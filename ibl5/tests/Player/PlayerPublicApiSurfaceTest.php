@@ -99,6 +99,7 @@ class PlayerPublicApiSurfaceTest extends TestCase
         'getTotalRemainingSalary(): int',
         'getWeightPounds(): ?int',
         'getYearsOfExperience(): ?int',
+        'isOnWaivers(): bool',
         'isPlayerFreeAgent(Season\Season $season): bool',
         'isSalaryPlaceholder(): bool',
         'static withHistoricalPlrRow(mysqli $db, array $plrRow): Player\Player',

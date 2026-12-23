@@ -36,6 +36,9 @@ interface PlayerInterface
 
     public function getTeamName(): ?string;
 
+    /** True when a waiver drop raised the player's ordinal above WAIVERS_ORDINAL. */
+    public function isOnWaivers(): bool;
+
     public function getTeamColor1(): ?string;
 
     public function getTeamColor2(): ?string;

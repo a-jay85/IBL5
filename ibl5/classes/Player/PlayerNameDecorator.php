@@ -28,7 +28,7 @@ class PlayerNameDecorator implements PlayerNameDecoratorInterface
             return '';
         }
 
-        if ($playerData->ordinal > \League\JsbConstants::WAIVERS_ORDINAL) {
+        if ($playerData->isOnWaivers()) {
             return 'player-waived';
         }
 

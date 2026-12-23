@@ -10,7 +10,7 @@
 # Usage:
 #   bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
 #   bin/automouse/queue                          # show current queue
-#   bin/automouse/queue requeue                  # move all skipped plans back to queue
+#   bin/automouse/queue requeue                  # move all skipped plans back to queue (plans sent to a cloud session stay)
 #   bin/automouse/queue remove <plan-slug>       # remove a plan from the queue
 #   bin/automouse/queue reorder <slug1> ...      # rename the queue into this order
 #   bin/automouse/queue dispose <slug> <done|skipped> [--staleness]
@@ -91,6 +91,16 @@ source "$SCRIPT_DIR/../lib/automouse-queue-order.sh"
 source "$SCRIPT_DIR/../lib/plan-overlap.sh"
 # One-shot cutover of a legacy bare-named queue; a no-op once every entry is prefixed.
 normalize_queue "$QUEUE_DIR"
+
+# True while bin/cloud-build is still parking or sending this plan. Its marker holds
+# the pid only for that time, and the name check rules out a reused pid.
+cloud_send_running() {  # <slug>.md
+    local pid
+    pid=$(sed -n 's/^pid=//p' "$SKIPPED_DIR/$1.cloud" 2>/dev/null) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    case "$(ps -p "$pid" -o command= 2>/dev/null)" in *cloud-build*) return 0 ;; esac
+    return 1
+}
 
 # Evict any stale same-basename disposition symlink (and its sidecar counters)
 # from skipped/ and done/ before (re)queuing. queue/ is the cut vertex: a plan
@@ -567,8 +577,11 @@ if [ "$1" = "requeue" ]; then
                 continue ;;
         esac
         if [ -e "$f.cloud" ]; then
-            echo "  skip: $name (sent to a cloud session, see $f.cloud)"
-            continue
+            # A leftover parked marker means nothing was sent, so that plan goes back too.
+            if cloud_send_running "$name" || ! grep -q '^state=parked$' "$f.cloud"; then
+                echo "  skip: $name (sent to a cloud session, see $f.cloud)"
+                continue
+            fi
         fi
         if queue_entry_for_slug "$QUEUE_DIR" "$name" >/dev/null; then
             echo "  skip: $name (already queued)"
@@ -792,6 +805,11 @@ case "$FILENAME" in
         echo "Error: plan name $FILENAME starts with three digits and a dash, which the queue reserves for run order. Rename the plan." >&2
         exit 1 ;;
 esac
+
+if cloud_send_running "$FILENAME"; then
+    echo "Error: bin/cloud-build is sending $FILENAME to a cloud session right now. Wait a minute, then run bin/automouse/queue status." >&2
+    exit 1
+fi
 
 if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
     EXISTING=$(readlink "$QUEUE_DIR/$QUEUED_ENTRY" 2>/dev/null || true)

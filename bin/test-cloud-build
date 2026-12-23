@@ -188,6 +188,12 @@ case_rules() {
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
+    rule_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.' 'runs a local-stack test: Run `bin/db-test-up'
+    rule_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.' 'runs a local-stack test: run'
+    rule_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.' 'runs a local-stack test: bin/e2e-wt'
+    rule_case 'test e2e in a phase' 'Then `bin/test e2e` passes.' 'runs a local-stack test: bin/test e2e'
+    rule_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts' 'runs a local-stack test: npx playwright test'
+    rule_case 'mutation check' $'## Executable Mutations\n\n- file: a.php\n  check: docker compose ps' 'a mutation check needs a local stack: docker compose ps'
     rule_case 'db-query single quotes' "Check with bin/db-query 'SELECT 1'." 'reads the local database'
     rule_case 'button' $'Press the Save button\non real data.' 'presses a button on real data'
     rule_case 'db-query' $'Check with bin/db-query\n"SELECT 1".' 'reads the local database'
@@ -234,6 +240,7 @@ case_near_miss() {
     new_env
     mk_plan 'The `bin/wt-stack` script and the `bin/wt-up` script exist.
 The `bin/db-query` helper is not called here.
+The `bin/db-test-up` script and the `bin/e2e-wt` script stay as they are.
 See https://iblhoops.net for the site. This adds a button press test for one PR.
 The word Truly-manual appears in this sentence only.
 Read it with gh pr view 12 --json state
@@ -241,6 +248,8 @@ List with gh pr list
 Open with gh pr create'
     printf '%s\n' 'The release ships Friday. Fridays are fine.' 'Read it through cache first.' \
         'Compress the table by hand.' 'Push refs/xssh to iblhoops.net later.' >> "$P/demo.md"
+    printf '%s\n' '## Executable Mutations' '' '- file: a.sh' '  check: bash -n bin/db-test-up' \
+        '- file: b.sh' '  check: bin/test-db-query-target' >> "$P/demo.md"
     run_cb demo --dry-run
     h_eq "near-miss: exit 0" 0 "$RC"
     h_contains "near-miss: text pass" "$OUT" "text checks: pass"
@@ -596,6 +605,21 @@ case_race() {
 case_interrupt() {
     local pid rc i before
     ready_env
+    # The owner queues the plan again, then requeues all, while the send is in flight.
+    {
+        printf '"%s/bin/automouse/queue" demo > "$T/requeue.out" 2>&1\n' "$REPO"
+        printf 'echo "$?" > "$T/requeue.rc"\n'
+        printf '"%s/bin/automouse/queue" requeue > /dev/null 2>&1\n' "$REPO"
+    } > "$T/curl.hook"
+    run_cb demo
+    h_eq "queue during send: the send finishes" 0 "$RC"
+    h_eq "queue during send: queue refuses" 1 "$(slurp "$T/requeue.rc")"
+    h_contains "queue during send: says why" "$(slurp "$T/requeue.out")" "is sending demo.md to a cloud session right now"
+    h_absent "queue during send: not in the queue" "$N/queue/010-demo.md"
+    h_contains "queue during send: marker" "$(slurp "$N/skipped/demo.md.cloud")" "state=fired"
+    h_not_contains "queue during send: pid gone after" "$(slurp "$N/skipped/demo.md.cloud")" "pid="
+
+    ready_env
     printf 'sleep 2\n' > "$T/curl.hook"
     cb_env -- "$CB" demo > "$T/out" 2>&1 &
     pid=$!
@@ -752,6 +776,8 @@ case_poll_timeout() {
     h_eq "poll-timeout: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-timeout: DM on the errors channel" "$(slurp "$L/dm.argv")" "--error -"
     h_contains "poll-timeout: DM has the session" "$(slurp "$L/dm.msg")" "$FAKE_SESSION"
+    h_contains "poll-timeout: DM ships a claude/ branch by number" "$(slurp "$L/dm.msg")" \
+        "bin/post-plan-now --allow-test-only --auto --pr <number> --plan $P/demo.md"
     status_next "poll-timeout: status" "no PR came in time"
     pr_json 77 false > "$T/gh.json"
     run_cb --wait demo
@@ -842,6 +868,7 @@ case_poll_fail() {
     h_eq "poll-fail: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-fail: DM names the code" "$(slurp "$L/dm.msg")" "exit 76"
     h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "PR 77. Fix the cause, then run: bin/cloud-build --wait demo"
+    h_contains "poll-fail: DM says where to put a fix" "$(slurp "$L/dm.msg")" "in the PR's worktree on this laptop"
     h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
     status_next "poll-fail: status" "post-plan did not start"
     rm "$T/pp.rc"

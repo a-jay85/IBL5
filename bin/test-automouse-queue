@@ -296,6 +296,26 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     h_pass "cloud-requeue — a plan sent to a cloud session stays parked"
 
     setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=parked\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq requeue
+    h_eq "cloud-requeue-parked exit 0" "0" "$RC"
+    assert_queued "cloud-requeue-parked: queued" plan-r1
+    assert_absent "cloud-requeue-parked: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    h_pass "cloud-requeue-parked — a plan that was never sent goes back to the queue"
+
+    # Hand-built marker: a live pid that is not bin/cloud-build must not block an add.
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=sending\npid=%s\n' "$$" > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    h_eq "cloud-readd-stale-pid exit 0" "0" "$RC"
+    assert_queued "cloud-readd-stale-pid: queued" plan-r1
+    h_pass "cloud-readd-stale-pid — a reused pid does not block an add"
+
+    setup
     mkplan plan-a.md plan-b.md plan-old.md
     enq plan-a plan-b
     touch -t 200001010000 "$PDIR/plan-old.md"

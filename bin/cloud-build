@@ -113,6 +113,8 @@ write_marker() {  # <state> [url]: replace the marker in one rename
     local tmp="$MARKER.tmp.$$"
     {
         printf 'state=%s\nentry=%s\ntime=%s\n' "$1" "$ENTRY" "$(date -u +%FT%TZ)"
+        # bin/automouse/queue leaves the plan alone while this process sends it
+        [ "$1" != sending ] || printf 'pid=%s\n' "$$"
         [ -z "${2:-}" ] || printf 'url=%s\n' "$2"
         [ -z "$WAIT_ID" ] || printf 'wait=%s\n' "$WAIT_ID"
     } > "$tmp" && mv -f "$tmp" "$MARKER"
@@ -139,24 +141,41 @@ check_rule() {  # <reason> <ERE>
     [ -z "$hit" ] || REFUSALS+=("$1: ${hit:0:80}")
 }
 
+needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and it needs a stack
+    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test e2e( |\$)|playwright test|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    grep -qE -- "$stack_re" <<<"$1" || return 1
+    ! { is_whole_suite_cmd "$1" || is_parse_only_cmd "$1" || row_runs_in_ci "$1"; }
+}
+
 # The laptop's own gate runs these rows in a fresh worktree with no stack up, so
 # this reads them with the gate's own row parser and database pattern.
 check_matrix() {
-    local num cmd stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test e2e( |\$)|playwright test|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    local num cmd
     PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN") || return 0
     while IFS=$'\t' read -r num cmd; do
-        grep -qE -- "$stack_re" <<<"$cmd" || continue
-        if is_whole_suite_cmd "$cmd" || is_parse_only_cmd "$cmd" || row_runs_in_ci "$cmd"; then continue; fi
-        REFUSALS+=("matrix row $num needs a local stack: ${cmd:0:80}")
+        if needs_local_stack "$cmd"; then REFUSALS+=("matrix row $num needs a local stack: ${cmd:0:80}"); fi
     done <<<"$PLAN_ROW_ALL_CMDS"
 }
 
+check_mutations() {  # the gate runs each check: line under "## Executable Mutations" too
+    local cmd
+    while IFS= read -r cmd; do
+        if needs_local_stack "$cmd"; then REFUSALS+=("a mutation check needs a local stack: ${cmd:0:80}"); fi
+    done < <(awk '/^## / { on = ($0 ~ /^## Executable Mutations/) }
+        on && /^[ \t-]*check:/ { sub(/^[ \t-]*check:[ \t]*/, ""); print }' "$PLAN")
+}
+
 check_text() {
-    local hits line verb fields field model
+    local hits line verb fields field model whole
     # Phrases wrap across lines in real plans, so the rules read one long line.
     FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
 
     check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])'
+    # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
+    whole=$FLAT
+    FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' "$PLAN" | tr -s '[:space:]' ' ')
+    check_rule 'runs a local-stack test' 'bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test e2e( |`|$)|(npx|bunx) playwright test'
+    FLAT=$whole
     check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
     check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
     check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida($|[^a-z])|x32dbg|(JSB|UTM|Windows) VM'
@@ -191,6 +210,7 @@ check_text() {
         REFUSALS+=('has a Truly-manual row')
     fi
     check_matrix
+    check_mutations
 
     if model=$("$ROOT/bin/lib/plan-impl-model" "$PLAN" 2>/dev/null); then
         case "$model" in
@@ -355,7 +375,8 @@ park() {
     # The first check is a few gh calls old by now. A run may have tried the plan since.
     if [ -e "$QUEUE_DIR/$SLUG.md.attempts" ]; then refuse_now 'automouse already started it'; fi
     mkdir -p "$SKIPPED_DIR"
-    if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\n' "$ENTRY" "$(date -u +%FT%TZ)"; then
+    if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\npid=%s\n' \
+            "$ENTRY" "$(date -u +%FT%TZ)" "$$"; then
         release_plan_lock
         refuse_now 'already sent to the cloud'
     fi
@@ -528,7 +549,7 @@ wait_timed_out() {
     local url
     stop_if_replaced "$SENT"
     url=$(marker_get url)
-    notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. The session may have pushed to a claude/ branch; ship that PR by its number."
+    notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. If the session pushed to a claude/ branch, open its PR and ship it with: bin/post-plan-now --allow-test-only --auto --pr <number> --plan $PLAN"
     end_wait no-pr
     exit 7
 }
@@ -580,7 +601,7 @@ poll_and_ship() {
         exit 0
     fi
     if [ "$rc" -ne 0 ]; then
-        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG"
+        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG. Commit a code fix in the PR's worktree on this laptop, or pull it there first, because the checks run on that copy."
         end_wait failed
         rm -f "$SHIPPED"
         exit 8

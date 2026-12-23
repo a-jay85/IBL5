@@ -70,4 +70,37 @@ describe('test-state.php cleanup safety gates', () => {
       expect(await res.json()).toHaveProperty('error');
     }
   });
+
+  test('sim-save-remove deletes only its own archive', async (ctx) => {
+    // ci-seed.sql sets the current season ending year to 2026. The rollover
+    // actions for 2025 with folder=next write into that same season folder.
+    const post = (query: string) => fetch(`${stateUrl}?action=${query}`, { method: 'POST' });
+    const del = (query: string) => fetch(`${stateUrl}?action=${query}`, { method: 'DELETE' });
+    const folder = async (): Promise<string[]> => {
+      const res = await fetch(`${stateUrl}?action=rollover-status&year=2025`);
+      return ((await res.json()) as { next_folder: string[] }).next_folder;
+    };
+
+    const writableRes = await fetch(`${stateUrl}?action=rollover-backups-writable&year=2025`);
+    const { writable } = (await writableRes.json()) as { writable: boolean };
+    // A worktree stack mounts backups read-only, so nothing can be planted there.
+    if (!writable) ctx.skip();
+
+    try {
+      expect((await post('sim-save-plant&year=2026')).status).toBe(200);
+      expect(await folder()).toHaveLength(1);
+      expect((await del('sim-save-remove&year=2026')).status).toBe(200);
+      expect(await folder()).toEqual([]);
+
+      expect((await del('rollover-plant-save&year=2025&folder=next')).status).toBe(200);
+      const foreign = await folder();
+      expect(foreign).toHaveLength(1);
+      expect((await post('sim-save-plant&year=2026')).status).toBe(409);
+      expect((await del('sim-save-remove&year=2026')).status).toBe(200);
+      expect(await folder()).toEqual(foreign);
+    } finally {
+      await del('sim-save-remove&year=2026');
+      await del('rollover-restore&year=2025');
+    }
+  });
 });

@@ -73,7 +73,8 @@ export async function triggerUpdater(
     form.league = 'olympics';
   }
 
-  const resp = await request.post('scripts/updateAllTheThings.php', { form });
+  // Loading a new game takes longer than the config's action timeout.
+  const resp = await request.post('scripts/updateAllTheThings.php', { form, timeout: 90_000 });
   if (!resp.ok()) {
     throw new Error(`updateAllTheThings POST failed: ${resp.status()} ${await resp.text()}`);
   }

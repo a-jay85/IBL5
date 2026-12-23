@@ -166,6 +166,9 @@ $knownActions = [
     'stale-trade-offer',
     'trade-readback-plant',
     'trade-readback-restore',
+    'clear-shadow-rows',
+    'sim-save-plant',
+    'sim-save-remove',
     'tradition-plant',
     'tradition-restore',
     'waived-trade-offer',
@@ -633,6 +636,244 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
         $response = ['error' => $action . ': ' . $e->getMessage()];
     }
     echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// Empty the droppable shadow tables, so the engine spec can see one run write rows.
+if ($method === 'DELETE' && $action === 'clear-shadow-rows') {
+    $db->query('DELETE FROM ibl_box_scores_engine_shadow');
+    $db->query('DELETE FROM ibl_box_scores_engine_shadow_teams');
+    echo json_encode(['success' => true]);
+    $db->close();
+    exit;
+}
+
+// Sim save fixtures for the engine spec. Playwright calls them through
+// tests/e2e/helpers/season-rollover.ts.
+//   POST   ?action=sim-save-plant&year=YYYY   plant a .sch/.sco save the updater can load
+//   DELETE ?action=sim-save-remove&year=YYYY  delete only the saves this action planted
+// The save holds one newly played game and one unplayed game. Both go into the
+// tracked IBL5.sch bytes, so every other game stays as it is.
+if (($action === 'sim-save-plant' && $method === 'POST') || ($action === 'sim-save-remove' && $method === 'DELETE')) {
+    $marker = 'ibl5-e2e-sim-save';
+    $year = (int) ($_GET['year'] ?? 0);
+    if ($year < 1990 || $year > 2098) {
+        http_response_code(400);
+        echo json_encode(['error' => $action . ' requires year=1990..2098']);
+        $db->close();
+        exit;
+    }
+    $label = \BulkImport\BackupArchiveLocator::seasonLabel($year - 1, $year);
+    $backups = __DIR__ . '/backups';
+    $dir = $backups . '/' . $label;
+    $listFiles = static fn (): array => is_dir($dir)
+        ? array_values(array_diff(scandir($dir) ?: [], ['.', '..']))
+        : [];
+    $isPlanted = static function (string $path) use ($marker): bool {
+        $zip = new ZipArchive();
+        if (!is_file($path) || $zip->open($path, ZipArchive::RDONLY) !== true) {
+            return false;
+        }
+        $comment = $zip->getArchiveComment();
+        $zip->close();
+
+        return $comment === $marker;
+    };
+    $rows = static function (string $sql, string $types, int|string ...$params) use ($db): array {
+        $stmt = $db->prepare($sql);
+        if ($types !== '') {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $result = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        return $result;
+    };
+
+    try {
+        if ($action === 'sim-save-remove') {
+            foreach ($listFiles() as $file) {
+                if ($isPlanted($dir . '/' . $file) && !unlink($dir . '/' . $file)) {
+                    throw new RuntimeException('could not delete ' . $file);
+                }
+            }
+            if (is_dir($dir) && $listFiles() === [] && !rmdir($dir)) {
+                throw new RuntimeException('could not remove ' . $dir);
+            }
+            echo json_encode(['success' => true]);
+            $db->close();
+            exit;
+        }
+
+        foreach ($listFiles() as $file) {
+            if (!$isPlanted($dir . '/' . $file)) {
+                http_response_code(409);
+                echo json_encode(['error' => $label . ' already holds files this fixture did not plant']);
+                $db->close();
+                exit;
+            }
+        }
+
+        $sch = (string) file_get_contents(__DIR__ . '/IBL5.sch');
+        $size = \JsbParser\SchFileParser::RECORD_SIZE;
+        $slots = \JsbParser\SchFileParser::SLOTS_PER_DATE;
+        $days = \JsbParser\SchFileParser::DAYS_PER_MONTH;
+        $record = static function (int $month, int $day, int $slot) use (&$sch, $days, $slots, $size): string {
+            return substr($sch, (($month * $days + $day - 1) * $slots + $slot) * $size, $size);
+        };
+        $isEmpty = static fn (string $r): bool => rtrim(substr($r, 0, 4)) === '0';
+        $isPlayed = static fn (string $r): bool => !$isEmpty($r) && rtrim(substr($r, 4, 6)) !== '0';
+
+        // Box id 517 (2 November, slot 2) pins the byte layout before anything is written.
+        if (rtrim(substr($record(1, 2, 2), 0, 4)) !== '1401') {
+            throw new RuntimeException('IBL5.sch layout changed: 2 November slot 2 is not Phoenixes at Metros');
+        }
+
+        // Months counted from October: 1 is November, 6 is April.
+        $dates = [];
+        for ($month = 1; $month <= 6; $month++) {
+            $calendarMonth = $month + 10 > 12 ? $month - 2 : $month + 10;
+            $calendarYear = $month <= 2 ? $year - 1 : $year;
+            for ($day = $month === 1 ? 2 : 1; $day <= $days; $day++) {
+                if (checkdate($calendarMonth, $day, $calendarYear)) {
+                    $dates[] = [$month, $day, sprintf('%04d-%02d-%02d', $calendarYear, $calendarMonth, $day)];
+                }
+            }
+        }
+        $lastPlayed = -1;
+        $hasGame = [];
+        foreach ($dates as $i => [$month, $day]) {
+            for ($slot = 0; $slot < $slots; $slot++) {
+                $r = $record($month, $day, $slot);
+                $hasGame[$i] = ($hasGame[$i] ?? false) || !$isEmpty($r);
+                if ($isPlayed($r)) {
+                    $lastPlayed = $i;
+                }
+            }
+        }
+        $played = null;
+        $unplayed = null;
+        foreach ($dates as $i => $date) {
+            if ($played === null && $i < $lastPlayed && !$hasGame[$i]
+                && $rows('SELECT 1 FROM ibl_box_scores_teams WHERE game_date = ? LIMIT 1', 's', $date[2]) === []
+            ) {
+                $played = $date;
+            }
+            if ($unplayed === null && $i > $lastPlayed && $isEmpty($record($date[0], $date[1], 0))) {
+                $unplayed = $date;
+            }
+        }
+        if ($played === null || $unplayed === null) {
+            http_response_code(409);
+            echo json_encode(['error' => 'no free date to plant a played and an unplayed game']);
+            $db->close();
+            exit;
+        }
+
+        $teams = $rows('SELECT teamid, COUNT(*) AS c FROM ibl_plr WHERE ordinal <= 1440 AND teamid BETWEEN 1 AND 28 GROUP BY teamid ORDER BY c DESC, teamid LIMIT 2', '');
+        if (count($teams) !== 2) {
+            throw new RuntimeException('fewer than two teams have players');
+        }
+        $unplayedVisitor = (int) $teams[0]['teamid'];
+        $unplayedHome = (int) $teams[1]['teamid'];
+
+        $put = static function (array $date, int $visitor, int $home, string $scores) use (&$sch, $days, $slots, $size): void {
+            $offset = (($date[0] * $days + $date[1] - 1) * $slots) * $size;
+            $sch = substr_replace($sch, str_pad($visitor . str_pad((string) $home, 2, '0', STR_PAD_LEFT), 4) . str_pad($scores, 6), $offset, $size);
+        };
+        // Every team already has a full 82 games and the standings step rejects an
+        // 83rd, so each planted game takes the place of a meeting of the same two teams.
+        $drop = static function (int $a, int $b) use (&$sch, $dates, $slots, $days, $size, $record): void {
+            foreach (array_reverse($dates) as [$month, $day]) {
+                for ($slot = 0; $slot < $slots; $slot++) {
+                    $r = $record($month, $day, $slot);
+                    $teams = rtrim(substr($r, 0, 4));
+                    if (strlen($teams) < 3) {
+                        continue;
+                    }
+                    $pair = [(int) substr($teams, 0, -2), (int) substr($teams, -2)];
+                    if ($pair === [$a, $b] || $pair === [$b, $a]) {
+                        $offset = (($month * $days + $day - 1) * $slots + $slot) * $size;
+                        $sch = substr_replace($sch, str_pad('0', 4) . str_pad('0', 6), $offset, $size);
+
+                        return;
+                    }
+                }
+            }
+            throw new RuntimeException('IBL5.sch has no game between teams ' . $a . ' and ' . $b);
+        };
+        $drop(2, 1);
+        $drop($unplayedVisitor, $unplayedHome);
+        $put($played, 2, 1, '103117');
+        $put($unplayed, $unplayedVisitor, $unplayedHome, '0');
+
+        // Player lines for one team, summing to its score. Slot 0 is the team total.
+        $teamSlots = static function (int $teamid, int $points) use ($rows): array {
+            $players = $rows('SELECT pid, name, pos FROM ibl_plr WHERE teamid = ? AND ordinal <= 1440 ORDER BY ordinal LIMIT 5', 'i', $teamid);
+            if ($players === []) {
+                throw new RuntimeException('team ' . $teamid . ' has no players');
+            }
+            $count = count($players);
+            $lines = [];
+            $made = 0;
+            $free = 0;
+            foreach ($players as $i => $player) {
+                $share = intdiv($points, $count) + ($i === 0 ? $points % $count : 0);
+                $two = intdiv($share, 2);
+                $ft = $share % 2;
+                $made += $two;
+                $free += $ft;
+                $lines[] = \JsbParser\ScoFileWriter::buildPlayerSlot(substr((string) $player['name'], 0, \JsbParser\ScoFileWriter::W_NAME), (string) $player['pos'], (int) $player['pid'], 48, $two, $two, $ft, $ft, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            }
+            $name = $rows('SELECT team_name FROM ibl_team_info WHERE teamid = ?', 'i', $teamid);
+            array_unshift($lines, \JsbParser\ScoFileWriter::buildTeamTotalSlot(substr((string) ($name[0]['team_name'] ?? ''), 0, \JsbParser\ScoFileWriter::W_NAME), $made, $made, $free, $free, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+            $blank = str_repeat(' ', \JsbParser\ScoFileParser::PLAYER_SLOT_SIZE);
+
+            return array_pad($lines, \JsbParser\ScoFileParser::VISITOR_SLOT_COUNT, $blank);
+        };
+        // The .sco stores month since October, day - 1 and teamid - 1.
+        $gameInfo = \JsbParser\ScoFileWriter::buildGameInfo($played[0], $played[1] - 1, 0, 1, 0, 10000, 20000, 0, 0, 0, 0, [25, 25, 25, 28, 0], [30, 29, 28, 30, 0]);
+        $sco = str_repeat("\0", \JsbParser\ScoFileParser::HEADER_OFFSET_BYTES)
+            . \JsbParser\ScoFileWriter::buildRecord($gameInfo, array_merge($teamSlots(2, 103), $teamSlots(1, 117)));
+
+        foreach ([$backups, $dir] as $path) {
+            if (!is_dir($path) && (!mkdir($path) || !chmod($path, 0777))) {
+                throw new RuntimeException('could not create ' . $path);
+            }
+        }
+        // The updater builds standings from the saved league config, which the CI
+        // seed lacks. Only the spec asks for rows: it snapshots every table first.
+        if (($_GET['league'] ?? '') === '1'
+            && $rows('SELECT 1 FROM ibl_league_config WHERE season_ending_year = ? LIMIT 1', 'i', $year) === []
+        ) {
+            $stmt = $db->prepare("INSERT INTO ibl_league_config (season_ending_year, team_slot, team_name, teamid, conference, division, playoff_qualifiers_per_conf, playoff_round1_format, playoff_round2_format, playoff_round3_format, playoff_round4_format, team_count) SELECT ?, s.teamid, t.team_name, s.teamid, s.conference, s.division, 8, '4of7', '4of7', '4of7', '4of7', 28 FROM ibl_standings s JOIN ibl_team_info t ON t.teamid = s.teamid");
+            $stmt->bind_param('i', $year);
+            $stmt->execute();
+            $stmt->close();
+        }
+        $name = $label . '_99_e2e-sim.zip';
+        $zip = new ZipArchive();
+        if ($zip->open($dir . '/' . $name, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true
+            || !$zip->addFromString('IBL5.sch', $sch)
+            || !$zip->addFromString('IBL5.sco', $sco)
+            || !$zip->setArchiveComment($marker)
+            || !$zip->close()
+            || !chmod($dir . '/' . $name, 0666)
+        ) {
+            throw new RuntimeException('could not write ' . $name);
+        }
+        echo json_encode([
+            'playedDate' => $played[2],
+            'unplayedDate' => $unplayed[2],
+            'played' => ['visitor' => 2, 'home' => 1],
+            'unplayed' => ['visitor' => $unplayedVisitor, 'home' => $unplayedHome],
+        ]);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['error' => $action . ': ' . $e->getMessage()]);
+    }
     $db->close();
     exit;
 }
@@ -2122,7 +2363,8 @@ if ($method === 'GET' && $action === 'saved-rows') {
         'asg-ballot' => ['SELECT * FROM ibl_votes_ASG WHERE team_name = ?', 's', ['team']],
         'eoy-ballot' => ['SELECT * FROM ibl_votes_EOY WHERE team_name = ?', 's', ['team']],
         'tradition' => ['SELECT teamid, team_name, contract_avg_w, contract_avg_l FROM ibl_team_info ORDER BY teamid', '', []],
-        'standings' => ['SELECT teamid, conference, division, wins, losses, pct, league_record, conf_gb, div_gb
+        'standings' => ['SELECT teamid, conference, division, wins, losses, pct, league_record, conf_gb, div_gb,
+                                clinched_league, clinched_conference, clinched_division, clinched_playoffs
                          FROM ibl_standings ORDER BY teamid', '', []],
         'schedule-date' => ['SELECT * FROM ibl_schedule WHERE game_date = ? ORDER BY id', 's', ['date']],
         'box-score-teams-date' => ['SELECT * FROM ibl_box_scores_teams WHERE game_date = ? ORDER BY id', 's', ['date']],

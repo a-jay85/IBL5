@@ -41,6 +41,21 @@ class RetImporter
             return $result;
         }
 
+        // The newest save's list is the whole list for the season, so a stored
+        // retiree it lacks was dropped. A file that lacks more than half of them is
+        // truncated or from another season: write nothing, so a rerun refuses it too.
+        $stored = $this->repository->getRetiredPlayersForYear($retirementYear);
+        $dropped = array_diff_key($stored, array_flip(array_column($parsed, 'jsb_pid')));
+        if (count($dropped) * 2 > count($stored)) {
+            $result->addError(sprintf(
+                'RET for %d refused: it lacks %d of the %d stored retirees, so it looks truncated or from another season. Nothing was changed.',
+                $retirementYear,
+                count($dropped),
+                count($stored),
+            ));
+            return $result;
+        }
+
         foreach ($parsed as $entry) {
             $falseReason = self::KNOWN_FALSE_RETIREMENTS[$retirementYear][$entry['jsb_pid']] ?? null;
             if ($falseReason !== null) {
@@ -77,6 +92,20 @@ class RetImporter
                 } catch (\RuntimeException $e) {
                     $result->addError('Retired flag update failed for ' . $entry['player_name'] . ': ' . $e->getMessage());
                 }
+            }
+        }
+
+        foreach ($dropped as $jsbPid => $playerName) {
+            try {
+                $result->addRemoved($this->repository->removeRetiredPlayer($jsbPid, $retirementYear));
+                $result->addMessage(sprintf(
+                    'Removed retiree %s (%d) at %d: this save no longer lists him',
+                    $playerName,
+                    $jsbPid,
+                    $retirementYear,
+                ));
+            } catch (\RuntimeException $e) {
+                $result->addError('Retired player removal failed for ' . $playerName . ': ' . $e->getMessage());
             }
         }
 

@@ -14,6 +14,7 @@ class JsbImportResult
     public int $skipped = 0;
     public int $errors = 0;
     public int $rejected = 0;
+    public int $removed = 0;
 
     /** @var list<string> */
     public array $messages = [];
@@ -36,6 +37,11 @@ class JsbImportResult
     public function addRejected(int $count = 1): void
     {
         $this->rejected += $count;
+    }
+
+    public function addRemoved(int $count = 1): void
+    {
+        $this->removed += $count;
     }
 
     public function addError(string $message): void
@@ -97,6 +103,7 @@ class JsbImportResult
         $this->updated += $other->updated;
         $this->skipped += $other->skipped;
         $this->rejected += $other->rejected;
+        $this->removed += $other->removed;
         $this->errors += $other->errors;
         $this->messages = array_merge($this->messages, $other->messages);
     }
@@ -118,6 +125,9 @@ class JsbImportResult
         }
         if ($this->rejected > 0) {
             $parts[] = $this->rejected . ' rejected';
+        }
+        if ($this->removed > 0) {
+            $parts[] = $this->removed . ' removed';
         }
         if ($this->errors > 0) {
             $parts[] = $this->errors . ' errors';

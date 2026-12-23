@@ -22,6 +22,14 @@ final class RetImporterTest extends TestCase
     /** @var list<int> */
     private array $nameLookups = [];
 
+    /** @var array<int, string> */
+    private array $stored = [];
+
+    /** @var list<array{int, int}> */
+    private array $removals = [];
+
+    private ?\RuntimeException $removeThrows = null;
+
     /**
      * Build a synthetic .ret file from structured data.
      *
@@ -74,6 +82,16 @@ final class RetImporterTest extends TestCase
                 $this->marked[] = $pid;
                 if ($markThrows !== null) {
                     throw $markThrows;
+                }
+                return 1;
+            }
+        );
+        $repo->method('getRetiredPlayersForYear')->willReturnCallback(fn (): array => $this->stored);
+        $repo->method('removeRetiredPlayer')->willReturnCallback(
+            function (int $jsbPid, int $year): int {
+                $this->removals[] = [$jsbPid, $year];
+                if ($this->removeThrows !== null) {
+                    throw $this->removeThrows;
                 }
                 return 1;
             }
@@ -262,5 +280,114 @@ final class RetImporterTest extends TestCase
         self::assertSame(1, $result->inserted);
         self::assertSame(0, $result->skipped);
         self::assertSame([], $result->messages);
+    }
+
+    public function testDroppedRetireeIsRemoved(): void
+    {
+        $this->stored = [101 => 'First Retiree', 202 => 'Second Retiree', 303 => 'Dropped Retiree'];
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([
+            ['name' => 'First Retiree', 'pid' => 101],
+            ['name' => 'Second Retiree', 'pid' => 202],
+        ]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame([[303, 2031]], $this->removals);
+        $this->assertSame(1, $result->removed);
+        $this->assertSame(0, $result->errors);
+        $this->assertSame(
+            ['Removed retiree Dropped Retiree (303) at 2031: this save no longer lists him'],
+            $result->messages
+        );
+    }
+
+    public function testUnchangedListRemovesNobody(): void
+    {
+        $this->stored = [101 => 'First Retiree', 202 => 'Second Retiree'];
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([
+            ['name' => 'First Retiree', 'pid' => 101],
+            ['name' => 'Second Retiree', 'pid' => 202],
+        ]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame([], $this->removals);
+        $this->assertSame([], $result->messages);
+        $this->assertSame(0, $result->removed);
+    }
+
+    public function testExactlyHalfDroppedIsRemoved(): void
+    {
+        $this->stored = [101 => 'First Retiree', 202 => 'Dropped Retiree'];
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([['name' => 'First Retiree', 'pid' => 101]]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame([[202, 2031]], $this->removals);
+        $this->assertSame(0, $result->errors);
+    }
+
+    public function testMoreThanHalfDroppedRefusesFile(): void
+    {
+        $this->stored = [101 => 'First Retiree', 202 => 'Second Retiree', 303 => 'Third Retiree'];
+        $repo = $this->repository([101 => 'First Retiree']);
+        $data = $this->buildRetFile([
+            ['name' => 'First Retiree', 'pid' => 101],
+            ['name' => 'New Retiree', 'pid' => 404],
+        ]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame([], $this->marked);
+        $this->assertSame([], $this->removals);
+        $this->assertSame(
+            ['ERROR: RET for 2031 refused: it lacks 2 of the 3 stored retirees, so it looks truncated or from another season. Nothing was changed.'],
+            $result->messages
+        );
+    }
+
+    public function testEmptyFileWithStoredRetireesIsRefused(): void
+    {
+        $this->stored = [101 => 'First Retiree'];
+        $repo = $this->repository([]);
+
+        $result = (new RetImporter($repo))->import($this->buildRetFile([]), 2031);
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame([], $this->removals);
+    }
+
+    public function testRemovalFailureAddsError(): void
+    {
+        $this->stored = [101 => 'First Retiree', 303 => 'Dropped Retiree'];
+        $this->removeThrows = new \RuntimeException('delete boom');
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([['name' => 'First Retiree', 'pid' => 101]]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame(0, $result->removed);
+        $this->assertSame(
+            ['ERROR: Retired player removal failed for Dropped Retiree: delete boom'],
+            $result->messages
+        );
+    }
+
+    public function testSummaryAndMergeCarryRemovedCount(): void
+    {
+        $other = new \JsbParser\JsbImportResult();
+        $other->addRemoved();
+        $result = new \JsbParser\JsbImportResult();
+
+        $result->merge($other);
+
+        $this->assertSame(1, $result->removed);
+        $this->assertSame('1 removed', $result->summary());
     }
 }

@@ -105,6 +105,9 @@ class JsbImportRetIntegrationTest extends DatabaseTestCase
 
     public function testRetImportSkipsFalseGranger2007AndKeepsLaterRetirement(): void
     {
+        // A one-line file is refused when the database already stores 2007 retirees.
+        $this->db->query('DELETE FROM ibl_jsb_retired_players WHERE retirement_year = 2007');
+
         $pid = 5645;
         if ($this->fetchRetiredFlag($pid) === null) {
             $this->insertTestPlayer($pid, 'Danny Granger');
@@ -286,5 +289,44 @@ class JsbImportRetIntegrationTest extends DatabaseTestCase
         self::assertSame('flag boom', $message);
         self::assertSame(1, $this->countRetirements(200000304, 2031));
         self::assertSame(1, $this->fetchRetiredFlag(200000304));
+    }
+
+    public function testLaterSaveThatDropsRetireeRemovesRowAndFlag(): void
+    {
+        $this->insertThreeRetireesAt2031();
+
+        $result = $this->service->processRetData("Ret One 200000311\nRet Two 200000312\n", 2031);
+
+        self::assertSame(0, $result->errors);
+        self::assertSame(1, $result->removed);
+        self::assertSame(0, $this->countRetirements(200000313, 2031));
+        self::assertSame(0, $this->fetchRetiredFlag(200000313));
+        foreach ([200000311, 200000312] as $kept) {
+            self::assertSame(1, $this->countRetirements($kept, 2031));
+            self::assertSame(1, $this->fetchRetiredFlag($kept));
+        }
+    }
+
+    public function testRefusedFileLeavesStoredRetireesUnchanged(): void
+    {
+        $this->insertThreeRetireesAt2031();
+
+        foreach ([1, 2] as $run) {
+            $result = $this->service->processRetData('', 2031);
+            self::assertSame(1, $result->errors, 'run ' . $run);
+        }
+
+        foreach ([200000311, 200000312, 200000313] as $pid) {
+            self::assertSame(1, $this->countRetirements($pid, 2031));
+            self::assertSame(1, $this->fetchRetiredFlag($pid));
+        }
+    }
+
+    private function insertThreeRetireesAt2031(): void
+    {
+        $this->insertTestPlayer(200000311, 'Ret One');
+        $this->insertTestPlayer(200000312, 'Ret Two');
+        $this->insertTestPlayer(200000313, 'Ret Three');
+        $this->service->processRetData("Ret One 200000311\nRet Two 200000312\nRet Three 200000313\n", 2031);
     }
 }

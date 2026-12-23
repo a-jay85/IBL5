@@ -46,7 +46,9 @@ interface ComparePlayersRepositoryInterface
      * Get complete player data by exact name match
      * 
      * Retrieves all columns from `ibl_plr` for a single player, with the car_* values listed below replaced by totals from `ibl_hist`.
-     * Matches the full name. Case is ignored, because `ibl_plr.name` uses a case-insensitive collation.
+     * Matches the whole name, case-insensitive (`ibl_plr.name` uses utf8mb4_unicode_ci).
+     * When several players share a name, returns the active one (retired = 0).
+     * If that leaves a tie, the highest pid wins.
      * Returns a single row or null if player not found.
      * 
      * @param string $playerName Exact player name to search for
@@ -58,7 +60,7 @@ interface ComparePlayersRepositoryInterface
      *   - name: Player name (string)
      *   - pos: Position (string: PG/SG/SF/PF/C)
      *   - age: Current age (int)
-     *   - teamname: Current team (string)
+     *   - teamname: Current team name from ibl_team_info (string, null when no team row joins)
      * 
      *  Current Ratings (r_* prefix):
      *   - r_fga, r_fgp: 2-point attempt/percentage ratings (int)
@@ -93,7 +95,8 @@ interface ComparePlayersRepositoryInterface
      * 
      * IMPORTANT BEHAVIORS:
      *  - Uses prepared statements (SQL injection safe)
-     *  - Full name match required (case-insensitive)
+     *  - Whole-name match, case-insensitive (no partial matches)
+     *  - Shared names resolve by ORDER BY retired ASC, pid DESC
      *  - Returns ALL columns from `ibl_plr`; the 17 stored car_* values above are replaced.
      *    The stored `car_playoff_min` and `car_preseason_min` still come through unchanged
      *  - Returns null if player name doesn't exist

@@ -143,7 +143,7 @@ class ComparePlayersViewTest extends TestCase
         $result = $this->view->renderComparisonResults($comparisonData);
 
         // Verify current stats column headers
-        $expectedHeaders = ['g', 'gs', 'min', 'fgm', 'fga', 'ftm', 'fta', '3gm', '3ga', 'orb', 'drb', 'ast', 'stl', 'to', 'blk', 'pf', 'pts'];
+        $expectedHeaders = ['g', 'gs', 'min', 'fgm', 'fga', 'ftm', 'fta', '3gm', '3ga', 'orb', 'reb', 'ast', 'stl', 'to', 'blk', 'pf', 'pts'];
         foreach ($expectedHeaders as $header) {
             $this->assertStringContainsString('>' . $header . '<', $result);
         }

@@ -90,6 +90,31 @@ test.describe('Compare Players flow', () => {
     ]);
   });
 
+  test('comparison shows team names and total rebounds', async ({ page }) => {
+    // CI seed: pid 33 plays for teamid 12 (Royals), pid 36 for teamid 19 (Nuggets).
+    // Offensive + defensive rebounds: 50 + 150 and 58 + 168.
+    await page.locator('#Player1').fill('Royals Forward');
+    await page.locator('#Player2').fill('Nuggets Center');
+    await page.locator('form[action*="ComparePlayers"]').getByRole('button', { name: 'Compare', exact: true }).click();
+
+    const tables = page.locator('.ibl-data-table');
+    await expect(tables.nth(2)).toBeVisible();
+
+    for (let i = 0; i < 3; i++) {
+      await expect(tables.nth(i).locator('tbody .ibl-team-cell__text')).toHaveText(['Royals', 'Nuggets']);
+    }
+
+    const season = tables.nth(1);
+    await expect(season.locator('thead th').nth(12)).toHaveText('orb');
+    await expect(season.locator('thead th').nth(13)).toHaveText('reb');
+
+    const rows = season.locator('tbody tr');
+    await expect(rows.nth(0).locator('td').nth(12)).toHaveText('50');
+    await expect(rows.nth(0).locator('td').nth(13)).toHaveText('200');
+    await expect(rows.nth(1).locator('td').nth(12)).toHaveText('58');
+    await expect(rows.nth(1).locator('td').nth(13)).toHaveText('226');
+  });
+
   test('invalid player name shows error', async ({ page }) => {
     await page.locator('#Player1').fill('Nonexistent Player XYZ123');
     await page.locator('#Player2').fill('Another Fake Player ABC456');

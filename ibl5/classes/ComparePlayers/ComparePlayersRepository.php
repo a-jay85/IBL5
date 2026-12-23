@@ -50,10 +50,12 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
     {
         /** @var PlayerRow|null $player */
         $player = $this->fetchOne(
-            "SELECT p.*, t.team_city, t.color1, t.color2
+            "SELECT p.*, t.team_name AS teamname, t.team_city, t.color1, t.color2
             FROM `ibl_plr` p
             " . $this->playerTeamLeftJoin() . "
-            WHERE p.name = ? LIMIT 1",
+            WHERE p.name = ?
+            ORDER BY p.retired ASC, p.pid DESC
+            LIMIT 1",
             "s",
             $playerName
         );

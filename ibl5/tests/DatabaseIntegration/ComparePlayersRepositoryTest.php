@@ -94,6 +94,69 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         self::assertArrayHasKey('color2', $result);
     }
 
+    public function testGetPlayerByNameIgnoresLetterCase(): void
+    {
+        $this->insertTestPlayer(200090101, 'Compare CaseTest');
+
+        $result = $this->repo->getPlayerByName('compare casetest');
+
+        self::assertNotNull($result);
+        self::assertSame(200090101, $result['pid']);
+    }
+
+    public function testGetPlayerByNameMatchesNameWithApostrophe(): void
+    {
+        $this->insertTestPlayer(200090102, "O'Compare Lookup");
+
+        $result = $this->repo->getPlayerByName("O'Compare Lookup");
+
+        self::assertNotNull($result);
+        self::assertSame(200090102, $result['pid']);
+    }
+
+    public function testGetPlayerByNameReturnsTeamname(): void
+    {
+        $this->insertTestPlayer(200090103, 'Compare TeamName', ['teamid' => 1]);
+
+        $result = $this->repo->getPlayerByName('Compare TeamName');
+
+        self::assertNotNull($result);
+        self::assertSame('Metros', $result['teamname']);
+    }
+
+    public function testGetPlayerByNamePrefersActiveOverOlderRetiredNamesake(): void
+    {
+        $this->insertTestPlayer(200090104, 'Compare Namesake', ['retired' => 1]);
+        $this->insertTestPlayer(200090105, 'Compare Namesake', ['retired' => 0]);
+
+        $result = $this->repo->getPlayerByName('Compare Namesake');
+
+        self::assertNotNull($result);
+        self::assertSame(200090105, $result['pid']);
+    }
+
+    public function testGetPlayerByNamePrefersActiveOverNewerRetiredNamesake(): void
+    {
+        $this->insertTestPlayer(200090106, 'Compare Namesake', ['retired' => 0]);
+        $this->insertTestPlayer(200090107, 'Compare Namesake', ['retired' => 1]);
+
+        $result = $this->repo->getPlayerByName('Compare Namesake');
+
+        self::assertNotNull($result);
+        self::assertSame(200090106, $result['pid']);
+    }
+
+    public function testGetPlayerByNamePicksNewestPidWhenAllNamesakesRetired(): void
+    {
+        $this->insertTestPlayer(200090108, 'Compare Namesake', ['retired' => 1]);
+        $this->insertTestPlayer(200090109, 'Compare Namesake', ['retired' => 1]);
+
+        $result = $this->repo->getPlayerByName('Compare Namesake');
+
+        self::assertNotNull($result);
+        self::assertSame(200090109, $result['pid']);
+    }
+
     public function testGetPlayerByNameReturnsNullForUnknown(): void
     {
         $result = $this->repo->getPlayerByName('NoSuchPlayer999999');

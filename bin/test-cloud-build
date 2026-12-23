@@ -149,7 +149,7 @@ listing() { (cd "$N" && ls -l queue skipped); }
 calls() { if [ -f "$L/$1" ]; then grep -c . "$L/$1"; else echo 0; fi; }
 slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
 mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-pr_json() { printf '[{"number":%s,"headRefName":"demo","isCrossRepository":%s}]' "$1" "$2"; }
+pr_json() { printf '[{"number":%s,"headRefName":"demo","isCrossRepository":%s,"state":"OPEN"}]' "$1" "$2"; }
 
 assert_refused() {  # <label> <reason>: exit 3 with that reason and no other
     local n
@@ -186,6 +186,18 @@ rule_case() {  # <label> <body> <reason>
     assert_refused "$1" "$3"
 }
 
+# bin/cloud-build keeps its own list of what bin/cloud/gh takes.
+case_gh_flags() {
+    local want got
+    want=$(grep -E '\.add_argument\(' "$REPO/bin/cloud/gh" | grep -oE '"--?[A-Za-z][A-Za-z-]*"' | tr -d '"' | sort -u)
+    got=$(sed -n 's/^CLOUD_FLAGS_[A-Z]*=//p' "$CB" | grep -oE -- '--?[A-Za-z][A-Za-z-]*' | sort -u)
+    h_eq "gh-flags: same flags as the cloud stand-in" "$want" "$got"
+    new_env
+    mk_plan $'```bash\ngh pr list -R a/b --head x --base master --state merged --limit 100 --json number,title --jq ".[] | --search"\nbin/other --search foo\n```\nRun `gh pr view 5 --json state -q .state` then `bin/x --web`. `gh pr create --title "add --label" --body-file b.md --draft`'
+    run_cb demo --dry-run
+    h_eq "gh-flags: supported calls pass" 0 "$RC"
+}
+
 case_rules() {
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
@@ -220,6 +232,15 @@ case_rules() {
     rule_case 'home report' 'Read ~/claude-plans/_reports/a.md.' 'names a file only the laptop has: ~/claude-plans/_reports/a.md'
     rule_case 'home plan script' 'Run bash "$HOME/claude-plans/demo-corpus.sh".' 'names a file only the laptop has: $HOME/claude-plans/demo-corpus.sh'
     rule_case 'home sibling repo' 'Edit ~/GitHub/IBL5-backlog/a.md.' 'names a file only the laptop has: ~/GitHub/IBL5-backlog/a.md'
+    rule_case 'home other plan' 'Read ~/claude-plans/other-design.md.' 'names a file only the laptop has: ~/claude-plans/other-design.md'
+    rule_case 'gh list search' "Run \`gh pr list --state open --search 'foo' --json number,title\`." 'uses a gh pr list flag the cloud lacks: --search'
+    rule_case 'gh view flag' $'```bash\ngh pr view 5 --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    rule_case 'gh flag after a placeholder' 'Run `gh pr view <pr number> --comments`.' 'uses a gh pr view flag the cloud lacks: --comments'
+    rule_case 'gh flag after a substitution' $'```bash\ngh pr view $(cat n | head -1) --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    rule_case 'gh create flag' 'Run `gh pr create --title "a b" --body x --label ci`.' 'uses a gh pr create flag the cloud lacks: --label'
+    rule_case 'gh flag on a continued line' $'```bash\ngh pr list --state open \\\n  --author me\n```' 'uses a gh pr list flag the cloud lacks: --author'
+    rule_case 'gh field after a long query' "Run \`gh pr list --jq '.[] | .number' --json comments\`." 'reads a PR field the cloud lacks: comments'
+    rule_case 'gh limit' 'Run `gh pr list --state all --limit 200`.' 'lists more PRs than the cloud can (100): --limit 200'
     rule_case 'manual row' '| 1 | look at it | Truly-manual | eyes |' 'has a Truly-manual row'
 }
 
@@ -255,6 +276,7 @@ case_matrix() {
 
 case_near_miss() {
     new_env
+    echo ctx > "$P/prog-shared-context.md"
     mk_plan 'The `bin/wt-stack` script and the `bin/wt-up` script exist.
 The `bin/db-query` helper is not called here.
 The `bin/db-test-up` script and the `bin/e2e-wt` script stay as they are.
@@ -263,7 +285,7 @@ The word Truly-manual appears in this sentence only.
 Read it with gh pr view 12 --json state
 See gh pr view 12 --json=state,number too
 List with gh pr list
-The plan is ~/claude-plans/demo.md. The other is $HOME/claude-plans/other-plan.md.
+The plan is ~/claude-plans/demo.md. The other is $HOME/claude-plans/prog-shared-context.md.
 The repo is /Users/someone/GitHub/IBL5 and ~/GitHub/IBL5-worktrees/demo/bin/x.
 Open with gh pr create'
     printf '%s\n' 'The release ships Friday. Fridays are fine.' 'Read it through cache first.' \
@@ -607,6 +629,12 @@ case_race() {
     printf ': > "%s/queue/demo.md.attempts"\n' "$N" > "$T/gh.hook"
     run_cb demo
     assert_refused 'race attempt made' 'automouse already started it'
+    ready_env
+    printf ': > "%s/queue/demo.md.cap-refunds"\n' "$N" > "$T/gh.hook"
+    run_cb demo
+    assert_refused 'race refunded try' 'automouse already started it'
+    h_exists "race refunded try: still queued" "$N/queue/010-demo.md"
+    h_absent "race refunded try: lock released" "$N/queue/demo.md.lock"
     h_absent "race attempt made: lock released" "$N/queue/demo.md.lock"
     h_eq "race attempt made: no send" 0 "$(calls curl.argv)"
 
@@ -773,6 +801,47 @@ case_poll_ship() {
     h_contains "poll-ship: wait says why" "$OUT" "post-plan already ran"
 }
 
+case_poll_merged() {
+    mk_sent fired
+    printf '[{"number":77,"headRefName":"demo","isCrossRepository":false,"state":"MERGED"}]' > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=2
+    h_eq "poll-merged: exit 0" 0 "$RC"
+    h_eq "poll-merged: one look" 1 "$(calls gh.argv)"
+    h_eq "poll-merged: no post-plan" 0 "$(calls postplan.log)"
+    h_contains "poll-merged: DM says so" "$(slurp "$L/dm.msg")" "PR 77 for demo merged before this wait saw it"
+
+    mk_sent fired
+    printf '[{"number":77,"headRefName":"demo","isCrossRepository":false,"state":"CLOSED"}]' > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=2
+    h_eq "poll-merged: a closed PR keeps the wait going" 7 "$RC"
+    h_eq "poll-merged: a closed PR never ships" 0 "$(calls postplan.log)"
+}
+
+case_wait_reused_pid() {
+    # The claim's job died and an unrelated live process now has its pid.
+    mk_sent fired
+    sleep 30 &
+    printf 'pr=77\npid=%s\n' "$!" > "$N/skipped/demo.md.cloud-shipped"
+    run_cb --wait demo
+    kill "$!" 2>/dev/null
+    h_eq "wait-reused-pid: the wait starts" 0 "$RC"
+}
+
+case_job_files() {
+    local d
+    ready_env
+    d="$H/.claude/cloud-build"
+    mkdir -p "$d/jobs" "$d/logs"
+    : > "$d/jobs/old-1"; : > "$d/logs/old-1.log"; : > "$d/jobs/new-1"
+    touch -t 202001010000 "$d/jobs/old-1" "$d/logs/old-1.log"
+    run_cb demo
+    h_eq "job-files: exit 0" 0 "$RC"
+    h_absent "job-files: old runner gone" "$d/jobs/old-1"
+    h_absent "job-files: old log gone" "$d/logs/old-1.log"
+    h_exists "job-files: recent runner stays" "$d/jobs/new-1"
+    h_exists "job-files: credentials stay" "$d/credentials"
+}
+
 case_poll_race() {
     local p1 p2
     mk_sent fired
@@ -805,8 +874,8 @@ case_poll_timeout() {
     h_eq "poll-timeout: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-timeout: DM on the errors channel" "$(slurp "$L/dm.argv")" "--error -"
     h_contains "poll-timeout: DM has the session" "$(slurp "$L/dm.msg")" "$FAKE_SESSION"
-    h_contains "poll-timeout: DM ships a claude/ branch by number" "$(slurp "$L/dm.msg")" \
-        "bin/post-plan-now --allow-test-only --auto --pr <number> --plan $P/demo.md"
+    h_contains "poll-timeout: DM names the claude/ branch steps" "$(slurp "$L/dm.msg")" \
+        "copy that branch to demo and open the PR from there first"
     status_next "poll-timeout: status" "no PR came in time"
     pr_json 77 false > "$T/gh.json"
     run_cb --wait demo
@@ -1024,7 +1093,7 @@ case_launchd_real() {
     new_env
     rm -f "$B/launchctl" # the job must reach the real launchd
     printf 'state=fired\nentry=010-%s.md\ntime=2026-01-01T00:00:00Z\n' "$slug" > "$N/skipped/$slug.md.cloud"
-    printf '[{"number":77,"headRefName":"%s","isCrossRepository":false}]' "$slug" > "$T/gh.json"
+    printf '[{"number":77,"headRefName":"%s","isCrossRepository":false,"state":"OPEN"}]' "$slug" > "$T/gh.json"
     OUT=$(env -u LAUNCHCTL_CMD -u CLAUDE_HEADLESS HOME="$H" NIGHTLY_DIR="$N" PLANS_DIR="$P" \
         CLOUD_BUILD_MAIN_ROOT="$M" CLOUD_BUILD_POLL_SECS=1 CLOUD_BUILD_WAIT_SECS=30 \
         PATH="$B:$PATH" DISCORD_DM="$B/dm" "$CB" --wait "$slug" 2>&1)
@@ -1051,8 +1120,8 @@ case_launchd_real() {
     fi
 }
 
-ALL_CASES=(usage rules matrix near-miss all-reasons model state state-gh dry-run creds payload fire secret
-    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-offline poll-replaced
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons model state state-gh dry-run creds payload fire secret
+    reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)
 

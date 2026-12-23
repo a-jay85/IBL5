@@ -29,6 +29,10 @@ set -uo pipefail
 
 SETUP_POINTER='Setup: ibl5/docs/CLOUD_SESSIONS.md, section "Send a queued plan".'
 MAX_PAYLOAD=65536
+# What bin/cloud/gh accepts. bin/test-cloud-build fails when the two drift apart.
+CLOUD_FLAGS_VIEW='-R --repo --json -q --jq'
+CLOUD_FLAGS_LIST="$CLOUD_FLAGS_VIEW -H --head -B --base -s --state -L --limit"
+CLOUD_FLAGS_CREATE='-R --repo -t --title -b --body -F --body-file -B --base -H --head -d --draft'
 CLOUD_PR_FIELDS='number title body url isDraft state headRefName headRefOid baseRefName author labels createdAt updatedAt mergedAt'
 
 usage_error() {
@@ -181,15 +185,85 @@ check_home_files() {
         esac
         case "$rel" in
             ''|claude-plans|claude-plans/|GitHub/IBL5|GitHub/IBL5/*|GitHub/IBL5-worktrees|GitHub/IBL5-worktrees/*) continue ;;
+            # build_payload sends these and no other plan file
             claude-plans/*/*) ;;
-            claude-plans/*.md) continue ;;
+            "claude-plans/$SLUG.md"|claude-plans/*-shared-context.md) continue ;;
         esac
         REFUSALS+=("names a file only the laptop has: ${path:0:80}")
     done <<<"$hits"
 }
 
+gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the verb, then its words
+    # A command ends at the line break inside a code fence. In prose it can wrap, so
+    # there it ends at a backtick, a shell separator, a blank line or a new list item. Quoted text
+    # loses its spaces, so a word in a title or a search is never read as a flag.
+    awk '
+        /^[ \t]*(```|~~~)/ { fence = !fence; printf " ; "; next }
+        !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { printf " ; " }
+        /\\$/ { sub(/\\$/, ""); printf "%s ", $0; next }
+        { printf "%s%s ", $0, (fence ? " ;" : "") }' "$PLAN" \
+        | tr -s '[:space:]' ' ' \
+        | awk '{ gsub(/gh pr (list|view|create)/, "\n&"); print }' \
+        | awk '/^gh pr / {
+            out = ""; quote = ""; depth = 0
+            for (i = 7; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (quote != "") { if (c == quote) quote = ""; else if (c != " ") out = out c; continue }
+                if (c == "\047" || c == "\042") { quote = c; continue }
+                if (c == "`") break
+                if (c == "(") depth++
+                if (index("|;&)", c) && !depth) break
+                if (c == ")") depth--
+                out = out c
+            }
+            print out
+        }'
+}
+
+check_gh_pr() {
+    local line verb word name value flags field i
+    local -a words
+    while IFS= read -r line; do
+        read -ra words <<<"$line"
+        verb=${words[0]:-}
+        case "$verb" in
+            list) flags=$CLOUD_FLAGS_LIST ;;
+            view) flags=$CLOUD_FLAGS_VIEW ;;
+            create) flags=$CLOUD_FLAGS_CREATE ;;
+            *) continue ;;
+        esac
+        for ((i = 1; i < ${#words[@]}; i++)); do
+            word=${words[i]}
+            while [[ "$word" == *[.,:] ]]; do word=${word%?}; done
+            case "$word" in
+                --*=*) name=${word%%=*}; value=${word#*=} ;;
+                *) name=$word; value=${words[i+1]:-} ;;
+            esac
+            [[ "$name" =~ ^(-[A-Za-z]|--[a-z][a-z-]*)$ ]] || continue
+            case " $flags " in
+                *" $name "*) ;;
+                *) REFUSALS+=("uses a gh pr $verb flag the cloud lacks: $name"); continue ;;
+            esac
+            case "$name" in
+                -L|--limit)
+                    if [[ "$value" =~ ^[0-9]+$ ]] && (( 10#$value < 1 || 10#$value > 100 )); then
+                        REFUSALS+=("lists more PRs than the cloud can (100): $name $value")
+                    fi ;;
+                --json)
+                    for field in ${value//,/ }; do
+                        [[ "$field" =~ ^[A-Za-z]+$ ]] || continue
+                        case " $CLOUD_PR_FIELDS " in
+                            *" $field "*) ;;
+                            *) REFUSALS+=("reads a PR field the cloud lacks: $field") ;;
+                        esac
+                    done ;;
+            esac
+        done
+    done < <(gh_pr_commands)
+}
+
 check_text() {
-    local hits line verb fields field model whole
+    local hits verb model whole
     # Phrases wrap across lines in real plans, so the rules read one long line.
     FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
 
@@ -215,21 +289,7 @@ check_text() {
         REFUSALS+=("uses a gh command the cloud lacks: $verb")
     done <<<"$hits"
 
-    # One command per line first, or one match spans two commands and only the
-    # last field list is read.
-    hits=$(awk '{ gsub(/gh pr /, "\ngh pr "); print }' <<<"$FLAT" \
-        | grep -oE 'gh pr (view|list) [^|;`]{0,200}--json[ =]["'"'"']?[A-Za-z,]+') || true
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        fields=${line##*--json?}
-        fields=${fields#[\"\']}
-        for field in ${fields//,/ }; do
-            case " $CLOUD_PR_FIELDS " in
-                *" $field "*) ;;
-                *) REFUSALS+=("reads a PR field the cloud lacks: $field") ;;
-            esac
-        done
-    done <<<"$hits"
+    check_gh_pr
 
     if grep -qE '^\|.*\|[[:space:]]*\**Truly-manual\**[[:space:]]*\|' "$PLAN"; then
         REFUSALS+=('has a Truly-manual row')
@@ -398,7 +458,7 @@ park() {
     fi
     HELD_LOCK="$PLAN_LOCK"
     # The first check is a few gh calls old by now. A run may have tried the plan since.
-    if [ -e "$QUEUE_DIR/$SLUG.md.attempts" ]; then refuse_now 'automouse already started it'; fi
+    if queue_entry_tried "$QUEUE_DIR" "$SLUG.md"; then refuse_now 'automouse already started it'; fi
     mkdir -p "$SKIPPED_DIR"
     if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\npid=%s\n' \
             "$ENTRY" "$(date -u +%FT%TZ)" "$$"; then
@@ -509,6 +569,9 @@ submit_wait() {  # write a runner and hand it to launchd; sets JOB_LOG
             "$BASH" "$vars" "$(shq "$BASH")" "$(shq "$script")" "$(shq "$SLUG")" > "$runner"
     ) || return 1
     chmod 700 "$runner" || return 1
+    # A wait lasts hours, so a week-old runner or log belongs to a job that ended.
+    # dry-run-ok: a dry run exits before park, and --wait refuses --dry-run
+    find "$dir/jobs" "$dir/logs" -type f -mtime +7 -delete 2>/dev/null || true
     ljob_submit "com.ibl5.cloud-build-$SLUG-$stamp" "$JOB_LOG" "$runner"
 }
 
@@ -537,7 +600,7 @@ require_sent() {
     [ -e "$SHIPPED" ] || return 0
     if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
     pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
-    if [ "$MODE" != wait ] || { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }; then
+    if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
         refuse_now 'another wait job is starting post-plan now'
     fi
     # The job that claimed the PR died before post-plan started, so its claim is void.
@@ -578,7 +641,7 @@ wait_timed_out() {
     local url
     stop_if_replaced "$SENT"
     url=$(marker_get url)
-    notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. If the session pushed to a claude/ branch, open its PR and ship it with: bin/post-plan-now --allow-test-only --auto --pr <number> --plan $PLAN"
+    notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. If the session pushed to a claude/ branch, copy that branch to $SLUG and open the PR from there first. Steps: ibl5/docs/CLOUD_SESSIONS.md, exit code 7."
     end_wait no-pr
     exit 7
 }
@@ -590,16 +653,22 @@ stop_if_replaced() {  # <marker text at the start>: end the wait when the send w
 }
 
 poll_and_ship() {
-    local deadline json prs late_fails=0 rc=0
+    local deadline json prs merged late_fails=0 rc=0
     SENT=$(cat "$MARKER")
     deadline=$(( $(date +%s) + WAIT_SECS ))
     while :; do
         stop_if_replaced "$SENT"
-        if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state open --limit 20 \
-                    --json number,headRefName,isCrossRepository); then
-            prs=$(jq -r --arg s "$SLUG" \
-                '.[] | select(.headRefName == $s and .isCrossRepository == false) | .number' <<<"$json")
+        if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state all --limit 20 \
+                    --json number,headRefName,isCrossRepository,state); then
+            json=$(jq -c --arg s "$SLUG" '[.[] | select(.headRefName == $s and .isCrossRepository == false)]' <<<"$json")
+            prs=$(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$json")
             if [ -n "$prs" ]; then break; fi
+            merged=$(jq -r '[.[] | select(.state == "MERGED") | .number][0] // empty' <<<"$json")
+            if [ -n "$merged" ]; then
+                stop_if_replaced "$SENT"
+                notify "cloud-build: PR $merged for $SLUG merged before this wait saw it, so post-plan did not run on it."
+                exit 0
+            fi
             if [ "$(date +%s)" -ge "$deadline" ]; then wait_timed_out; fi
         else
             echo "gh failed, will try again"

@@ -309,10 +309,26 @@ for state in parked sending; do
     make_tree "c24$state"
     touch "$AM/skipped/s1.md"
     printf 'state=%s\n' "$state" > "$AM/skipped/s1.md.cloud"
+    # The send is refused after 2 s and the plan goes back to the queue.
+    ( sleep 2; mv "$AM/skipped/s1.md" "$AM/queue/010-s1.md"; rm "$AM/skipped/s1.md.cloud" ) &
     run_watch --slug s1 --force --wait 1
+    wait
     deny "$state: no cloud report yet" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
     deny "$state: no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "landed in skipped/"
 done
+# The runner exits while the send is still going, so the watcher waits for the send.
+make_tree c24exit
+touch "$AM/skipped/s1.md"
+printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
+mkdir "$T/stubs"
+touch "$T/alive"
+printf '#!/bin/sh\n[ -e "%s/alive" ] || exit 1\necho 424242\n' "$T" > "$T/stubs/pgrep"
+chmod +x "$T/stubs/pgrep"
+( sleep 2; rm "$T/alive"; sleep 3; printf 'state=fired\n' > "$AM/skipped/s1.md.cloud" ) &
+PATH="$T/stubs:$PATH" run_watch --slug s1 --force
+wait
+deny "no false runner-exit report" "$(cat "$T/dm.body" 2>/dev/null)" "without a disposition"
+want "the cloud message still comes" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 make_tree c24old
 touch "$AM/skipped/s1.md"
 printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"

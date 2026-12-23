@@ -317,6 +317,9 @@ while true; do
                 fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
             fi
         fi
+        # The send is still running, so the runner check below does not apply yet.
+        sleep "$POLL"
+        continue
     elif exists "$AM/skipped/$PLAN"; then
         fire "⚠️ automouse gave up on **$SLUG** — plan landed in skipped/ after failed attempts."
     fi

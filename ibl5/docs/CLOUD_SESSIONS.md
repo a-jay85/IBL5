@@ -97,13 +97,24 @@ plan slug, stop and change nothing.
 | 4 | Nothing was sent and the plan is back in the queue. | Fix the cause in the message and run it again. |
 | 5 | The send result is unknown and the plan stays parked. | Look at https://claude.ai/code. Run `bin/cloud-build --wait <slug>` if the session is there, or `bin/automouse/queue <slug>` if it is missing. |
 | 6 | The session started and the wait job did not. | Run `bin/cloud-build --wait <slug>`. |
-| 7 | No PR showed up before the time limit. | Check the session, then run `bin/cloud-build --wait <slug>`. That command finds only a PR from the branch `<slug>`. If the session pushed to a `claude/` branch, open its PR and run `bin/post-plan-now --allow-test-only --auto --pr <number> --plan ~/claude-plans/<slug>.md`. |
+| 7 | No PR showed up before the time limit. | Check the session, then run `bin/cloud-build --wait <slug>`. That command finds only a PR from the branch `<slug>`. If the session pushed to a `claude/` branch, copy it to `<slug>` first with the steps under this table. |
 | 8 | A PR showed up and post-plan did not run cleanly. | Fix the cause the wait log shows, then run `bin/cloud-build --wait <slug>`. Commit a code fix in the PR's worktree on the laptop, or pull it there first, because the checks run on that copy. If the message lists several PRs, close the extra ones first. |
+
+**Copy a `claude/` branch to the plan's branch**
+
+The wait, `bin/automouse/queue status` and `depends_on` all look for a PR from the branch `<slug>`. Close any PR the session opened from the `claude/` branch, then run:
+
+```bash
+git fetch origin <claude branch>
+git push origin FETCH_HEAD:refs/heads/<slug>
+gh pr create --repo a-jay85/IBL5 --base master --head <slug> --title "<title>" --body "<body>"
+bin/cloud-build --wait <slug>
+```
 
 **Limits**
 
 - The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again, and an older wait for the same plan then stops by itself.
-- The script refuses a plan that has a laptop step. That includes a phase step, a mutation check or a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR. It also includes a plan that names a file only the laptop has, such as one under `~/.claude/` or `~/claude-plans/_reports/`. The repo folders and `~/claude-plans/<name>.md` do not count.
+- The script refuses a plan that has a laptop step. That includes a phase step, a mutation check or a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR. It also includes a plan that names a file only the laptop has, such as one under `~/.claude/` or `~/claude-plans/_reports/`. The repo folders, the plan's own file and `<program>-shared-context.md` files do not count, because the cloud gets those.
 - The script refuses a plan with no Verification Matrix, because post-plan stops on its PR.
 - The checks match fixed phrases. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
 

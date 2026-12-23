@@ -348,6 +348,32 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     assert_queued "cloud-readd-queued: still queued" plan-r1
     assert_absent "cloud-readd-queued: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
     h_pass "cloud-readd-queued — an add of a queued plan clears a leftover marker"
+
+    # A replacement for a plan at the cloud waits for that plan's PR.
+    for _state in fired sending failed no-pr parked; do
+        setup
+        mkplan plan-xa.md
+        mkplan plan-xb.md
+        printf '\n<!-- supersedes-queued: plan-xa -->\n' >> "$PDIR/plan-xb.md"
+        ln -s "$PDIR/plan-xa.md" "$NDIR/skipped/plan-xa.md"
+        printf 'state=%s\n' "$_state" > "$NDIR/skipped/plan-xa.md.cloud"
+        rq plan-xb
+        case "$_state" in no-pr|parked) _want=0 ;; *) _want=1 ;; esac
+        h_eq "cloud-supersede-$_state: queued" "0" "$RC"
+        h_eq "cloud-supersede-$_state: waits for the cloud plan" "$_want" \
+            "$(grep -c '^depends_on: plan-xa$' "$PDIR/plan-xb.md")"
+    done
+
+    # The old plan is gone and its first replacement is at the cloud.
+    setup
+    mkplan plan-xb.md
+    mkplan plan-xc.md
+    printf '\n<!-- supersedes-queued: plan-xa -->\n' | tee -a "$PDIR/plan-xb.md" >> "$PDIR/plan-xc.md"
+    ln -s "$PDIR/plan-xb.md" "$NDIR/skipped/plan-xb.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-xb.md.cloud"
+    rq plan-xc
+    h_eq "cloud-supersede-second: waits for the first replacement" "1" \
+        "$(grep -c '^depends_on: plan-xb$' "$PDIR/plan-xc.md")"
 fi
 [ "$AQ_ONLY" != cloud ] || h_done
 

@@ -22,6 +22,7 @@ printf '/dev/disk3s5 900000000 1 %s 50%% /\n' "$((free * 1048576))"
 SH
 # $D/containers rows: id|autoremove|compose|/name. A non-empty third field means
 # Compose created the container. "image" means only the image carries a project label.
+# "oneoff" is a "docker compose run" container: a one-off label and no number.
 cat > "$T/bin/docker" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$D/docker.log"
@@ -39,6 +40,7 @@ case "$1" in
   # $3 is the --format text. Docker prints "<no value>" for a label a container does
   # not have, unless the format guards the lookup with "with".
   inspect) awk -F'|' -v OFS='|' -v fmt="$3" '$3 == "image" {$3 = fmt ~ /compose\.project"/ ? "ibl5" : ""}
+      $3 == "oneoff" {$3 = fmt ~ /compose\.oneoff"/ ? "True" : ""}
       $3 == "" && fmt !~ /with index/ {$3 = "<no value>"} 1' "$D/containers"
     [ "$(cat "$D/docker-mode")" != "partial" ] || exit 1 ;;
   # "slow-stop": the stop outlasts its limit, and the container is gone afterward.
@@ -76,7 +78,7 @@ new_case() {
   : > "$D/docker.log"
   : > "$D/dm-tries"
   printf '%s\n' 'aaa|true||/eager_copy' 'bbb|false|ibl5|/ibl5-php' \
-    'ccc|false||/jsb-native-ci-runner' 'ddd|true|ibl5|/ibl5-run-oneoff' > "$D/containers"
+    'ccc|false||/jsb-native-ci-runner' 'ddd|true|oneoff|/ibl5-run-oneoff' > "$D/containers"
 }
 guard() {
   OUT="$(DISK_GUARD_STATE_DIR="$D/state" DISK_GUARD_DF="$T/bin/df" DISK_GUARD_DOCKER="$T/bin/docker" \

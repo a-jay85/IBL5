@@ -152,8 +152,9 @@ throwaway_containers() {
   mapfile -t ids < <(printf '%s\n' "$list")
   # "with" prints nothing for a missing label. A bare "index" prints "<no value>".
   # Compose puts its project label on the images it builds, and "docker run" copies
-  # it from the image. Only a container Compose created has a container number.
-  out="$(limited 10 "$DOCKER" inspect --format '{{.Id}}|{{.HostConfig.AutoRemove}}|{{with .Config.Labels}}{{with index . "com.docker.compose.container-number"}}{{.}}{{end}}{{end}}|{{.Name}}' "${ids[@]}" 2>/dev/null)" || [ -n "$out" ] || return 1
+  # it from the image. Only a container Compose created has a container number or a
+  # one-off label. "docker compose run" sets the one-off label and no number.
+  out="$(limited 10 "$DOCKER" inspect --format '{{.Id}}|{{.HostConfig.AutoRemove}}|{{with .Config.Labels}}{{with index . "com.docker.compose.container-number"}}{{.}}{{end}}{{with index . "com.docker.compose.oneoff"}}{{.}}{{end}}{{end}}|{{.Name}}' "${ids[@]}" 2>/dev/null)" || [ -n "$out" ] || return 1
   while IFS='|' read -r id auto compose name; do
     if [ "$auto" = "true" ] && [ -z "$compose" ]; then printf '%s %s\n' "$id" "${name#/}"; fi
   done < <(printf '%s\n' "$out")

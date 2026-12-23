@@ -694,33 +694,24 @@ test.describe('Trade accept: stale offer is called off (UI)', () => {
   });
 });
 
-test.describe('Trade accept: waived player is refused (UI)', () => {
+test.describe('Trade accept: waived player offer is called off (UI)', () => {
   test.afterEach(async ({ request }) => {
     await setWaivedTradeOffer(request, false);
   });
 
-  test('accept offer with a waived player is refused and keeps the offer', async ({ appState, page, request }) => {
+  test('offer with a waived player shows a note in place of its Accept button', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     const before = await setWaivedTradeOffer(request, true);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
-    const card = page.locator('.trade-offer-card').filter({
-      has: page.locator('[data-preview-offer="9102"]'),
-    });
-    await expect(card).toHaveCount(1);
-
-    await Promise.all([
-      page.waitForURL(/result=accept_error/),
-      card.locator('.ibl-btn--success').click(),
-    ]);
-    await expect(page.locator('.ibl-alert--error')).toContainText('on waivers');
-    await assertNoPhpErrors(page, 'after waived accept');
-
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(card, 'refused offer stays so the GM can reject it').toHaveCount(1);
+    const note = page.locator('[data-trade-note="9102"]');
+    await expect(note).toContainText('put Waived Trade Target on waivers');
+    await expect(note.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+    await expect(page.locator('[data-preview-offer="9102"]')).toHaveCount(0);
+    await assertNoPhpErrors(page, 'on review page with a waived player offer');
 
     const after = await setWaivedTradeOffer(request, false);
-    expect(after.teams, 'neither player moves on a refused accept').toEqual(before.teams);
+    expect(after.teams, 'neither player moves').toEqual(before.teams);
   });
 });
 

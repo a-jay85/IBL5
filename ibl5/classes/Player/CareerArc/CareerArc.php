@@ -23,7 +23,6 @@ final readonly class CareerArc
         public array $events,
         public ?int $bestPpgYear,
         public ?int $bestRatingYear,
-        public bool $awardsHidden,
         public array $labels,
     ) {
     }

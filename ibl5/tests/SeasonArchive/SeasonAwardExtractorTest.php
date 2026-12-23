@@ -24,7 +24,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardReturnsWinnerOnExactMatch(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Jordan', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Jordan', 'pid' => null, 'table_id' => 1],
         ];
 
         $this->assertSame('Jordan', $this->extractor->extractAward($awards, 'Most Valuable Player (1st)'));
@@ -33,7 +33,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardReturnsEmptyStringWhenAwardAbsent(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'Defensive Player of the Year (1st)', 'name' => 'Rodman', 'table_id' => 2],
+            ['year' => 2000, 'award' => 'Defensive Player of the Year (1st)', 'name' => 'Rodman', 'pid' => null, 'table_id' => 2],
         ];
 
         $this->assertSame('', $this->extractor->extractAward($awards, 'Most Valuable Player (1st)'));
@@ -42,7 +42,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardTrimsAwardAndNameWhitespace(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'Most Valuable Player (1st)  ', 'name' => '  Jordan  ', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)  ', 'name' => '  Jordan  ', 'pid' => null, 'table_id' => 1],
         ];
 
         $this->assertSame('Jordan', $this->extractor->extractAward($awards, 'Most Valuable Player (1st)'));
@@ -51,7 +51,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardCollectsNameIntoAccumulator(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Jordan', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Jordan', 'pid' => null, 'table_id' => 1],
         ];
         $collected = [];
 
@@ -63,7 +63,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardDoesNotCollectEmptyName(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => '   ', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => '   ', 'pid' => null, 'table_id' => 1],
         ];
         $collected = [];
 
@@ -75,12 +75,24 @@ class SeasonAwardExtractorTest extends TestCase
 
     // ─── extractAwardList ────────────────────────────────────────────────────
 
+    public function testExtractAwardPidReturnsTheFirstMatchingRowsPid(): void
+    {
+        $awards = [
+            ['year' => 2000, 'award' => 'Scoring Leader (1st)', 'name' => 'Shared', 'pid' => 51, 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st) ', 'name' => 'Shared', 'pid' => 52, 'table_id' => 2],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Shared', 'pid' => 53, 'table_id' => 3],
+        ];
+
+        $this->assertSame(52, $this->extractor->extractAwardPid($awards, 'Most Valuable Player (1st)'));
+        $this->assertNull($this->extractor->extractAwardPid($awards, 'Rookie of the Year (1st)'));
+    }
+
     public function testExtractAwardListReturnsAllMatchingNames(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'table_id' => 1],
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Magic', 'table_id' => 2],
-            ['year' => 2000, 'award' => 'All-League Second Team', 'name' => 'Other', 'table_id' => 3],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'pid' => null, 'table_id' => 1],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Magic', 'pid' => null, 'table_id' => 2],
+            ['year' => 2000, 'award' => 'All-League Second Team', 'name' => 'Other', 'pid' => null, 'table_id' => 3],
         ];
 
         $this->assertSame(['Bird', 'Magic'], $this->extractor->extractAwardList($awards, 'All-League First Team'));
@@ -89,7 +101,7 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardListReturnsEmptyArrayWhenNoMatch(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'pid' => null, 'table_id' => 1],
         ];
 
         $this->assertSame([], $this->extractor->extractAwardList($awards, 'All-League Second Team'));
@@ -98,8 +110,8 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardListCollectsOnlyNonEmptyNames(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'table_id' => 1],
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => '', 'table_id' => 2],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'pid' => null, 'table_id' => 1],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => '', 'pid' => null, 'table_id' => 2],
         ];
         $collected = [];
 
@@ -112,8 +124,8 @@ class SeasonAwardExtractorTest extends TestCase
     public function testExtractAwardListWorksWithoutAccumulatorArgument(): void
     {
         $awards = [
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'table_id' => 1],
-            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Magic', 'table_id' => 2],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Bird', 'pid' => null, 'table_id' => 1],
+            ['year' => 2000, 'award' => 'All-League First Team', 'name' => 'Magic', 'pid' => null, 'table_id' => 2],
         ];
 
         $result = $this->extractor->extractAwardList($awards, 'All-League First Team');

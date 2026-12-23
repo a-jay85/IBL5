@@ -48,7 +48,7 @@ interface AwardHistoryRepositoryInterface
      *  - award: varchar(128) - Award name/type
      *  - name: varchar(32) - Player name
      *  - table_id: int(11) AUTO_INCREMENT PRIMARY KEY
-     *  - pid: int(11)|null - Player id from LEFT JOIN ibl_plr on name (null if no matching player)
+     *  - pid: int(11)|null - Player id stored on the award row (null when no player was matched)
      *
      * Examples:
      *  $result = $repo->searchAwards(['name' => 'Smith', 'award' => null, 'year' => null, 'sortby' => 1]);

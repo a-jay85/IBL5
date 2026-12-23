@@ -29,9 +29,7 @@ ORDER BY t.season_year, t.transaction_month, t.transaction_day, t.id';
 
     private const PLAYER_FACTS_SQL = 'SELECT name, draftyear, draftround, draftpickno, draftedby FROM `ibl_plr` WHERE pid = ? LIMIT 1';
 
-    private const NAME_COUNT_SQL = 'SELECT COUNT(*) AS n FROM `ibl_plr` WHERE name = ?';
-
-    private const AWARDS_SQL = 'SELECT year, award FROM `ibl_awards` WHERE name = ? GROUP BY year, award ORDER BY year ASC, award ASC';
+    private const AWARDS_SQL = 'SELECT year, award FROM `ibl_awards` WHERE pid = ? ORDER BY year ASC, award ASC, table_id ASC';
 
     public function __construct(\mysqli $db)
     {
@@ -126,21 +124,15 @@ ORDER BY t.season_year, t.transaction_month, t.transaction_day, t.id';
     }
 
     /**
-     * @see CareerArcRepositoryInterface::getAwardsForUniqueName()
+     * @see CareerArcRepositoryInterface::getAwards()
      */
-    public function getAwardsForUniqueName(string $name): ?array
+    public function getAwards(int $pid): array
     {
-        if (trim($name) === '') {
-            return null;
+        if ($pid <= 0) {
+            return [];
         }
 
-        $countRow = $this->fetchOne(self::NAME_COUNT_SQL, 's', $name);
-        $count = $countRow === null ? 0 : self::scalarToInt($countRow['n']);
-        if ($count !== 1) {
-            return null;
-        }
-
-        $rows = $this->fetchAll(self::AWARDS_SQL, 's', $name);
+        $rows = $this->fetchAll(self::AWARDS_SQL, 'i', $pid);
 
         $result = [];
         foreach ($rows as $row) {

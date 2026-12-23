@@ -40,6 +40,16 @@ class TradeDiscordTextTest extends TestCase
         self::assertSame("head\nand 1 more", TradeDiscordText::fit($parts, "\n"));
     }
 
+    public function testShortenedTextExactlyAtTheLimitKeepsThePart(): void
+    {
+        $first = str_repeat('a', TradeDiscordText::LIMIT - strlen("\nand 1 more"));
+
+        $text = TradeDiscordText::fit([$first, str_repeat('b', 100)], "\n");
+
+        self::assertSame($first . "\nand 1 more", $text);
+        self::assertSame(TradeDiscordText::LIMIT, self::units($text));
+    }
+
     /** @return array<string, array{string}> */
     public static function multibyteProvider(): array
     {
@@ -72,6 +82,14 @@ class TradeDiscordTextTest extends TestCase
 
         self::assertSame('ab' . str_repeat('🏀', 948) . '…', $text);
         self::assertSame(TradeDiscordText::LIMIT - 1, self::units($text));
+    }
+
+    public function testCutStopsAtTheFirstCharacterThatDoesNotFit(): void
+    {
+        // 1,895 units are left for emoji: 947 fit, and the spare unit must not go to the "z".
+        $text = TradeDiscordText::fit(['abcd' . str_repeat('🏀', 1000) . 'z'], "\n");
+
+        self::assertSame('abcd' . str_repeat('🏀', 947) . '…', $text);
     }
 
     public function testOverlongFirstPartIsCutAndTheRestAreCounted(): void

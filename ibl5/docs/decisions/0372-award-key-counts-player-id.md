@@ -1,6 +1,6 @@
 ---
 description: ibl_awards is unique by year, award, name and player ID, a missing ID counts as 0, and a trigger keeps name-only writes from adding a second copy.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0372: The award key counts the player ID
@@ -20,24 +20,24 @@ Migration 249 adds a stored column `pid_key`, equal to `COALESCE(pid, 0)`, and m
 
 The trigger `trg_awards_name_only_insert` handles an insert with no `pid`. When a row with the same year, award and name already has a `pid`, the trigger gives the new row the lowest one, so the unique key catches the repeat.
 
-A writer that knows the `pid` first takes over a row stored under that name with no `pid`, then inserts. `AswRepository`, `AwaRepository` and `OffseasonRepository::insertChampionAwards()` do this.
+Writers compare names without apostrophes or quote marks. The column collation also ignores case, accents and trailing spaces. A writer that knows the `pid` first takes over a row stored under that name with no `pid`, then inserts. `AswRepository`, `AwaRepository` and `OffseasonRepository::insertChampionAwards()` do this.
 
 The other writers find the `pid` this way:
 
 - **Votes.** A ballot entry holds a name and a team. The writer matches the name in `ibl_plr` and uses the team to settle a shared name. When that finds no single player, it looks the name up the way it does for `Leaders.htm`.
-- **`Leaders.htm`.** The writer matches the name plus the team in that season's `ibl_hist` rows. When `ibl_hist` has no row for the name, it reads `ibl_plr_snapshots`, then `ibl_plr`.
-- **Unclear winner.** When two players still fit, the row is stored without a `pid`, and the admin message names the award and the player. One row holds both such winners of one award.
-- **Finals MVP.** The form has only a name, so a shared name stays unlinked and the message says so.
-- **`.awa` import.** It takes over a stored row with no `pid` under the full name or the shortened `.car` name.
+- **`Leaders.htm`.** The writer matches the name in that season's `ibl_hist` and `ibl_plr_snapshots` rows, and uses the team to settle a shared name. It reads `ibl_plr` only when neither table has the name. `ibl_hist` holds only players with games, so the snapshots show a namesake who has none. The backfill, migration 245, follows the same rules without the team.
+- **Unclear winner.** When two players fit, or nobody does, the row is stored without a `pid`, and the admin message says which. One row holds two such winners of one award.
+- **Finals MVP.** The form has only a name, so it stays unlinked unless one player fits, and the message says why.
+- **`.awa` import.** It takes over a stored row with no `pid` under the full name or the shortened `.car` name. A player who is not in `ibl_plr` stays unlinked, even when a namesake is, and the updater log says so.
 - **Updater.** When last season has stat-leader rows with no `pid`, `PriorSeasonEndOfSeasonImportStep` reads the `.awa` file again. This pass only fills in a `pid` and adds no rows.
 
 | `ibl_awards` writer | Passes a `pid`? | Takes over a row with no `pid`? |
 |---|---|---|
-| `AwaImporter` | Yes, when the `.awa` player number is in `ibl_plr`. Otherwise the repository looks up the name. | Yes, under the full name or the `.car` name |
-| Control Panel award generation | Yes, when one player fits | Yes, under the same name. It skips a stat-leader spot that is already filled. |
+| `AwaImporter` | Yes, when the `.awa` player number is in `ibl_plr`. Otherwise the row has none. | Yes, under the full name or the `.car` name |
+| Control Panel award generation | Yes, when one player fits | Yes. It skips a filled stat-leader spot, unless that row has no `pid`. |
 | Control Panel Finals MVP | No. The repository looks up the name. | Yes, when one player fits the name |
-| `AswRepository` | Yes, from the `.asw` roster | Yes, under the same name |
-| `OffseasonRepository::insertChampionAwards()` | Yes, from the roster snapshot | Yes, under the same name |
+| `AswRepository` | Yes, from the `.asw` roster | Yes |
+| `OffseasonRepository::insertChampionAwards()` | Yes, from the roster snapshot | Yes |
 
 ## Alternatives Considered
 

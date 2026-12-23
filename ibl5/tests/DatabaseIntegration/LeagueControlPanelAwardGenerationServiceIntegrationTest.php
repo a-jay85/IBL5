@@ -189,7 +189,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
     }
@@ -201,7 +201,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
     }
@@ -210,7 +210,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
     {
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
-        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
 
@@ -221,7 +221,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
     public function testImporterAddsNoSecondNameWhenGenerationWroteRawName(): void
     {
         $this->stubVotingEmpty();
-        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
 
         $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
@@ -230,15 +230,43 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->assertSame(['Zeb OQuarter'], $this->scoringLeaderNames());
     }
 
-    public function testDpoyNameStaysAsLeadersHtmSpellsIt(): void
+    /** @return array<string, array{string, string}> Leaders.htm fixture name, award it wins */
+    public static function nameOnlyAwards(): array
+    {
+        return [
+            'defensive player' => ['IntDPOY1', 'Defensive Player of the Year (1st)'],
+            'all-defensive' => ['All DefenseP1', 'All-Defensive Team (1st)'],
+            'all-league fill' => ['All LeagueP1', 'All-League First Team'],
+            'all-rookie fill' => ['All RookieP1', 'All-Rookie Team (1st)'],
+            'stat leader' => ['IntScorer1', 'Scoring Leader (1st)'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nameOnlyAwards')]
+    public function testLeadersHtmNameWithoutApostropheIsLinkedAndRestored(string $fixtureName, string $award): void
     {
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntDPOY1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm([$fixtureName => 'Zeb OQuarter']));
 
-        $rows = $this->queryAwards(2091, 'Defensive Player of the Year (1st)');
-        $this->assertSame(['Zeb OQuarter'], array_column($rows, 'name'));
+        $this->assertSame([9002], $this->queryAwardPids(2091, $award, "Zeb O'Quarter"));
+        $names = array_column($this->queryAwards(2091, $award), 'name');
+        $this->assertContains("Zeb O'Quarter", $names);
+        $this->assertNotContains('Zeb OQuarter', $names);
+    }
+
+    public function testNameNobodyHasIsStoredWithoutAPidAndNamedInTheMessage(): void
+    {
+        $this->stubVotingEmpty();
+
+        $result = $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntDPOY1' => 'Zeb Nobody']));
+
+        $this->assertSame([null], $this->queryAwardPids(2091, 'Defensive Player of the Year (1st)', 'Zeb Nobody'));
+        $this->assertStringContainsString(
+            'Defensive Player of the Year (1st) for Zeb Nobody is not linked to a player because no player has that name.',
+            $result['message']
+        );
     }
 
     public function testFindPlayerNamePrefersExactName(): void
@@ -319,7 +347,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->insertHistRow(200000404, 'Htm Twin', 8888, ['teamid' => 2, 'team' => 'Stars']);
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(8888, $this->writeLeadersHtm('Htm Twin', 'Stars'));
+        $this->service->generateSeasonAwards(8888, $this->writeLeadersHtm(['IntDPOY1</td><td>Team1' => 'Htm Twin</td><td>Stars']));
 
         $this->assertSame([200000404], $this->queryAwardPids(8888, 'Defensive Player of the Year (1st)', 'Htm Twin'));
     }
@@ -416,26 +444,15 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
     // --- Leaders.htm fixture ---
 
-    /** @param array<string, string> $renames fixture name to the name written instead */
-    private function writeRenamedLeadersHtm(array $renames): string
-    {
-        $path = $this->writeLeadersHtm();
-        $html = file_get_contents($path);
-        $this->assertIsString($html);
-        file_put_contents($path, strtr($html, $renames));
-        return $path;
-    }
-
-    private function writeLeadersHtm(string $dpoyName = 'IntDPOY1', string $dpoyTeam = 'Team1'): string
+    /** @param array<string, string> $renames */
+    private function writeLeadersHtm(array $renames = []): string
     {
         $html = '<html><body><pre><table>';
 
         // DPOY
         $html .= '<tr><th>po</th><th>defensive player</th><th>team</th></tr>';
         for ($i = 1; $i <= 5; $i++) {
-            $name = $i === 1 ? $dpoyName : 'IntDPOY' . $i;
-            $team = $i === 1 ? $dpoyTeam : 'Team' . $i;
-            $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>' . $name . '</td><td>' . $team . '</td></tr>';
+            $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>IntDPOY' . $i . '</td><td>Team' . $i . '</td></tr>';
         }
 
         // Stat leaders
@@ -469,6 +486,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
         $html .= '</table></pre></body></html>';
         $path = $this->tempDir . '/Leaders.htm';
+        $html = strtr($html, $renames);
         file_put_contents($path, $html);
         return $path;
     }

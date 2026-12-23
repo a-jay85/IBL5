@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace JsbParser\Repositories;
 
+use JsbParser\PlayerNameNormalizer;
 use League\LeagueContext;
 
 class AwaRepository extends \Database\BaseMysqliRepository
 {
     use ResolvesAwardPid;
+
+    /** Pid to pass when the source names a player the site does not have, so no namesake is looked up. */
+    public const UNKNOWN_PLAYER = 0;
 
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null)
     {
@@ -17,14 +21,21 @@ class AwaRepository extends \Database\BaseMysqliRepository
 
     public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        $storedName = \JsbParser\PlayerNameNormalizer::normalize($name);
+        $storedName = PlayerNameNormalizer::normalize($name);
 
         // A pid looked up by name is a guess, so it never adds a row beside one whose pid is stored.
         if ($pid === null && $this->awardHasKnownPid($year, $award, $storedName)) {
             return 0;
         }
         $pid ??= $this->resolveAwardPid($year, $storedName);
-        if ($pid !== null && $this->claimUnresolvedAward($year, $award, $storedName, $pid)) {
+        if ($pid === null || $pid === self::UNKNOWN_PLAYER) {
+            $pid = null;
+            if ($this->awardHasNoPid($year, $award, $storedName)) {
+                return 0;
+            }
+        } elseif ($this->playerHoldsAward($year, $award, $pid)) {
+            return 0;
+        } elseif ($this->claimUnresolvedAward($year, $award, $storedName, $pid)) {
             return 2;
         }
 
@@ -47,45 +58,48 @@ class AwaRepository extends \Database\BaseMysqliRepository
      */
     public function findAwardPids(int $year, string $name, string $team): array
     {
-        return $this->awardPids($year, \JsbParser\PlayerNameNormalizer::normalize($name), $team);
+        return $this->awardPids($year, $name, $team);
     }
 
     public function awardHasNoPid(int $year, string $award, string $name): bool
     {
         return $this->fetchOne(
-            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND name = ? AND pid IS NULL LIMIT 1',
+            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND pid IS NULL AND ' . PlayerNameNormalizer::NAME_KEY_SQL . ' = ? LIMIT 1',
             'iss',
             $year,
             $award,
-            \JsbParser\PlayerNameNormalizer::normalize($name)
+            PlayerNameNormalizer::matchKey($name)
         ) !== null;
     }
 
     private function awardHasKnownPid(int $year, string $award, string $name): bool
     {
         return $this->fetchOne(
-            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND name = ? AND pid IS NOT NULL LIMIT 1',
+            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND pid IS NOT NULL AND ' . PlayerNameNormalizer::NAME_KEY_SQL . ' = ? LIMIT 1',
             'iss',
             $year,
             $award,
-            $name
+            PlayerNameNormalizer::matchKey($name)
+        ) !== null;
+    }
+
+    private function playerHoldsAward(int $year, string $award, int $pid): bool
+    {
+        return $this->fetchOne(
+            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND pid = ? LIMIT 1',
+            'isi',
+            $year,
+            $award,
+            $pid
         ) !== null;
     }
 
     /**
-     * Give this player the row that holds the award under his name with no pid. The unique key
-     * makes IGNORE skip the change when he already has his own row.
+     * Give this player one row that holds the award under his name with no pid.
      */
     private function claimUnresolvedAward(int $year, string $award, string $name, int $pid): bool
     {
-        return $this->execute(
-            'UPDATE IGNORE `ibl_awards` SET pid = ? WHERE year = ? AND award = ? AND name = ? AND pid IS NULL',
-            'iiss',
-            $pid,
-            $year,
-            $award,
-            $name
-        ) > 0;
+        return $this->claimLeaderSpot($year, $award, $name, $name, $pid);
     }
 
     /**
@@ -125,22 +139,16 @@ class AwaRepository extends \Database\BaseMysqliRepository
     public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName, ?int $pid): bool
     {
         if ($pid !== null) {
-            return $this->fetchOne(
-                'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND pid = ? LIMIT 1',
-                'isi',
-                $year,
-                $award,
-                $pid
-            ) !== null;
+            return $this->playerHoldsAward($year, $award, $pid);
         }
 
         $row = $this->fetchOne(
-            "SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND name IN (?, ?) LIMIT 1",
+            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND ' . PlayerNameNormalizer::NAME_KEY_SQL . ' IN (?, ?) LIMIT 1',
             'isss',
             $year,
             $award,
-            \JsbParser\PlayerNameNormalizer::normalize($fullName),
-            \JsbParser\PlayerNameNormalizer::normalize($carName),
+            PlayerNameNormalizer::matchKey($fullName),
+            PlayerNameNormalizer::matchKey($carName),
         );
 
         return $row !== null;
@@ -152,19 +160,20 @@ class AwaRepository extends \Database\BaseMysqliRepository
      */
     public function claimLeaderSpot(int $year, string $award, string $fullName, string $carName, int $pid): bool
     {
-        $storedFullName = \JsbParser\PlayerNameNormalizer::normalize($fullName);
+        $nameKey = PlayerNameNormalizer::NAME_KEY_SQL;
 
         return $this->execute(
             'UPDATE IGNORE `ibl_awards` SET pid = ?
-             WHERE year = ? AND award = ? AND name IN (?, ?) AND pid IS NULL
-             ORDER BY name = ? DESC LIMIT 1',
-            'iissss',
+             WHERE year = ? AND award = ? AND ' . $nameKey . ' IN (?, ?) AND pid IS NULL
+             ORDER BY ' . $nameKey . ' = ? DESC, name = ? DESC, table_id LIMIT 1',
+            'iisssss',
             $pid,
             $year,
             $award,
-            $storedFullName,
-            \JsbParser\PlayerNameNormalizer::normalize($carName),
-            $storedFullName
+            PlayerNameNormalizer::matchKey($fullName),
+            PlayerNameNormalizer::matchKey($carName),
+            PlayerNameNormalizer::matchKey($fullName),
+            PlayerNameNormalizer::normalize($fullName)
         ) > 0;
     }
 

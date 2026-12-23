@@ -174,7 +174,8 @@ interface LeagueControlPanelRepositoryInterface
      * @param int $year Season ending year
      * @param string $award Award name (e.g., "Most Valuable Player (1st)")
      * @param string $name Player name
-     * @param int|null $pid The winner's pid, or null when unknown
+     * @param int|null $pid The winner's pid, null when unknown, or 0 when he is not on the site
+     *     (no name lookup)
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
     public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;
@@ -182,7 +183,8 @@ interface LeagueControlPanelRepositoryInterface
     /**
      * Find every pid a winner's name can mean for a season.
      *
-     * Reads ibl_hist for the year, else ibl_plr_snapshots, else ibl_plr. When several players
+     * Reads ibl_hist and ibl_plr_snapshots for the year, and ibl_plr only when neither has the
+     * name. When several players
      * share the name and exactly one of them is on the team, only his pid is returned.
      *
      * @param int $year Season ending year
@@ -210,9 +212,10 @@ interface LeagueControlPanelRepositoryInterface
      * Find the ibl_plr spelling of a name that JSB may have written without its apostrophe.
      *
      * @param string $jsbName Name as Leaders.htm spells it, e.g. "Jermaine ONeal"
+     * @param int|null $pid The player the name was resolved to; his ibl_plr name wins
      * @return string|null The ibl_plr name, or null when no name or several different names match
      */
-    public function findPlayerName(string $jsbName): ?string;
+    public function findPlayerName(string $jsbName, ?int $pid = null): ?string;
 
     /**
      * Upsert a GM award row into `ibl_gm_awards`.

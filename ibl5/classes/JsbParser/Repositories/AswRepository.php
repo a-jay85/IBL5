@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JsbParser\Repositories;
 
+use JsbParser\PlayerNameNormalizer;
 use League\LeagueContext;
 
 class AswRepository extends \Database\BaseMysqliRepository
@@ -137,7 +138,8 @@ class AswRepository extends \Database\BaseMysqliRepository
      */
     public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null, bool $nameIsShared = false): int
     {
-        $storedName = \JsbParser\PlayerNameNormalizer::normalize($name);
+        $storedName = PlayerNameNormalizer::normalize($name);
+        $nameKey = PlayerNameNormalizer::NAME_KEY_SQL;
 
         if ($pid === null) {
             return $this->execute(
@@ -145,7 +147,7 @@ class AswRepository extends \Database\BaseMysqliRepository
                  SELECT ?, ?, ?, ? FROM DUAL
                   WHERE NOT EXISTS (
                       SELECT 1 FROM `ibl_awards`
-                       WHERE year = ? AND name = ? AND award IN (?, ?)
+                       WHERE year = ? AND ' . $nameKey . ' = ? AND award IN (?, ?)
                   )',
                 'issiisss',
                 $year,
@@ -153,7 +155,7 @@ class AswRepository extends \Database\BaseMysqliRepository
                 $storedName,
                 $this->resolveAwardPid($year, $storedName),
                 $year,
-                $storedName,
+                PlayerNameNormalizer::matchKey($name),
                 $award,
                 $siblingAward
             );
@@ -173,16 +175,17 @@ class AswRepository extends \Database\BaseMysqliRepository
 
         $claimed = $this->execute(
             'UPDATE `ibl_awards` SET pid = ?
-              WHERE year = ? AND name = ? AND pid IS NULL AND award IN (?, ?)
-              ORDER BY award = ? DESC, table_id
+              WHERE year = ? AND ' . $nameKey . ' = ? AND pid IS NULL AND award IN (?, ?)
+              ORDER BY award = ? DESC, name = ? DESC, table_id
               LIMIT 1',
-            'iissss',
+            'iisssss',
             $pid,
             $year,
-            $storedName,
+            PlayerNameNormalizer::matchKey($name),
             $award,
             $nameIsShared ? $award : $siblingAward,
-            $award
+            $award,
+            $storedName
         );
         if ($claimed > 0) {
             return 2;

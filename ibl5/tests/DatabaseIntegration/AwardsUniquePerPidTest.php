@@ -253,6 +253,125 @@ class AwardsUniquePerPidTest extends DatabaseTestCase
         self::assertSame(array_keys($expected), $keys, 'The pids come back as a plain list');
     }
 
+    public function testNamesakeWhoNeverPlayedStillLetsTheTeamChoose(): void
+    {
+        $this->insertHistRow(self::FIRST, self::NAME, self::YEAR, ['team' => 'Metros']);
+        $this->insertTwinSnapshot(self::SECOND, 2);
+        $repo = new AwaRepository($this->db);
+
+        self::assertSame([self::FIRST], $repo->findAwardPids(self::YEAR, self::NAME, 'Metros'));
+        self::assertSame([self::SECOND], $repo->findAwardPids(self::YEAR, self::NAME, 'Stars'));
+        self::assertCount(2, $repo->findAwardPids(self::YEAR, self::NAME, ''));
+    }
+
+    public function testPlayerWithGamesKeepsHisHistTeam(): void
+    {
+        $this->insertHistRow(self::FIRST, self::NAME, self::YEAR, ['team' => 'Metros']);
+        $this->insertHistRow(self::SECOND, self::NAME, self::YEAR, ['team' => 'Stars']);
+        // An earlier snapshot has the first twin on the other team.
+        $this->insertTwinSnapshot(self::FIRST, 2);
+
+        self::assertSame([self::SECOND], (new AwaRepository($this->db))->findAwardPids(self::YEAR, self::NAME, 'Stars'));
+    }
+
+    // ── Another spelling of the name ───────────────────────────────────────────
+
+    private const SPELLED = "Zed O'Neal";
+    private const DROPPED = 'Zed ONeal';
+    private const SPOT = 'Scoring Leader (1st)';
+    private const ZED = 200060103;
+
+    public function testEveryWriterTakesOverARowSpelledWithoutTheApostrophe(): void
+    {
+        $offseason = $this->offseasonWithZedOnTitleRoster();
+        $awards = [self::TITLE, self::SPOT, self::EAST, 'MVP'];
+        foreach ($awards as $award) {
+            $this->insertAwardRow(self::DROPPED, $award, self::YEAR);
+        }
+
+        self::assertSame(2, $this->jsb->upsertAward(self::YEAR, 'MVP', self::SPELLED, self::ZED));
+        self::assertTrue($this->jsb->claimLeaderSpot(self::YEAR, self::SPOT, self::SPELLED, self::SPELLED, self::ZED));
+        self::assertSame(2, $this->jsb->insertAwardUnlessFamilyExists(self::YEAR, self::EAST, self::SPELLED, self::WEST, self::ZED));
+        self::assertSame(0, $this->jsb->insertAwardUnlessFamilyExists(self::YEAR, self::EAST, self::SPELLED, self::WEST));
+        self::assertSame(0, $offseason->insertChampionAwards(self::YEAR, 1, self::TITLE));
+
+        foreach ($awards as $award) {
+            self::assertSame([[self::DROPPED, self::ZED]], $this->zedRows($award), $award);
+        }
+    }
+
+    public function testHolderUnderAnotherSpellingGetsNoSecondRow(): void
+    {
+        $offseason = $this->offseasonWithZedOnTitleRoster();
+        $awards = [self::TITLE, self::EAST, 'MVP'];
+        foreach ($awards as $award) {
+            $this->insertAwardRow(self::DROPPED, $award, self::YEAR, self::ZED);
+        }
+
+        self::assertSame(0, $this->jsb->upsertAward(self::YEAR, 'MVP', self::SPELLED, self::ZED));
+        self::assertSame(0, $this->jsb->insertAwardUnlessFamilyExists(self::YEAR, self::EAST, self::SPELLED, self::WEST, self::ZED));
+        self::assertSame(0, $offseason->insertChampionAwards(self::YEAR, 1, self::TITLE));
+
+        foreach ($awards as $award) {
+            self::assertSame([[self::DROPPED, self::ZED]], $this->zedRows($award), $award);
+        }
+    }
+
+    public function testTitleStepGivesThePidToOnlyOneOfTwoSpellings(): void
+    {
+        $offseason = $this->offseasonWithZedOnTitleRoster();
+        $this->insertAwardRow(self::DROPPED, self::TITLE, self::YEAR);
+        $this->insertAwardRow(self::SPELLED, self::TITLE, self::YEAR);
+
+        self::assertSame(0, $offseason->insertChampionAwards(self::YEAR, 1, self::TITLE));
+
+        self::assertEqualsCanonicalizing([self::ZED, null], array_column($this->zedRows(self::TITLE), 1));
+    }
+
+    public function testUnknownPlayerIsStoredWithoutTheNamesakesPid(): void
+    {
+        $this->jsb->upsertAward(self::YEAR, self::SPOT, self::NAME, AwaRepository::UNKNOWN_PLAYER);
+
+        self::assertSame([[self::SPOT, null]], $this->awards(self::YEAR));
+    }
+
+    private function offseasonWithZedOnTitleRoster(): OffseasonRepository
+    {
+        $this->insertTestPlayer(self::ZED, self::SPELLED);
+        $this->insertTwinSnapshot(self::ZED, 1, self::SPELLED);
+
+        return new OffseasonRepository($this->db);
+    }
+
+    private function insertTwinSnapshot(int $pid, int $teamid, string $name = self::NAME): void
+    {
+        $this->insertRow('ibl_plr_snapshots', [
+            'pid' => $pid,
+            'name' => $name,
+            'season_year' => self::YEAR,
+            'snapshot_phase' => 'playoffs',
+            'source_archive' => 'test',
+            'teamid' => $teamid,
+            'ordinal' => 1,
+        ]);
+    }
+
+    /** @return list<array{mixed, mixed}> name and pid of this season's rows for one award */
+    private function zedRows(string $award): array
+    {
+        $stmt = $this->db->prepare('SELECT name, pid FROM ibl_awards WHERE year = ? AND award = ?');
+        self::assertNotFalse($stmt);
+        $year = self::YEAR;
+        $stmt->bind_param('is', $year, $award);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $rows = array_map(static fn (array $row): array => [$row['name'], $row['pid']], $result->fetch_all(MYSQLI_ASSOC));
+        $stmt->close();
+
+        return $rows;
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     private function offseasonWithTwinsOnTitleRoster(): OffseasonRepository

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace JsbParser\Repositories;
 
+use JsbParser\PlayerNameNormalizer;
 use Repositories\PlayerTeamJoinQuery;
 
 /** @phpstan-require-extends \Database\BaseMysqliRepository */
@@ -23,28 +24,43 @@ trait ResolvesAwardPid
      * Every pid the name can mean in an award season. A team narrows a shared name when
      * exactly one of those players has a row on that team.
      *
+     * ibl_hist holds only players with games, so the snapshots are read too: a namesake who
+     * never played still makes the name ambiguous. The awards pid backfill migration uses the
+     * same rules, and AwardsPidBackfillMigrationTest runs both on the same cases.
+     *
      * @return list<int>
      */
     private function awardPids(int $year, string $name, string $team = ''): array
     {
-        $rows = $this->fetchAll('SELECT pid, team FROM `ibl_hist` WHERE name = ? AND year = ?', 'si', $name, $year);
-        if ($rows === []) {
-            $rows = $this->fetchAll(
-                'SELECT s.pid, t.team_name AS team FROM `ibl_plr_snapshots` s
-                 LEFT JOIN `ibl_team_info` t ON t.teamid = s.teamid
-                 WHERE s.name = ? AND s.season_year = ?',
-                'si',
-                $name,
-                $year
-            );
+        $key = PlayerNameNormalizer::matchKey($name);
+        $rows = $this->fetchAll(
+            'SELECT pid, team FROM `ibl_hist` WHERE year = ? AND ' . PlayerNameNormalizer::NAME_KEY_SQL . ' = ?',
+            'is',
+            $year,
+            $key
+        );
+        $played = array_column($rows, 'pid');
+        $snapshots = $this->fetchAll(
+            'SELECT DISTINCT s.pid, t.team_name AS team FROM `ibl_plr_snapshots` s
+             LEFT JOIN `ibl_team_info` t ON t.teamid = s.teamid
+             WHERE s.season_year = ? AND ' . PlayerNameNormalizer::SNAPSHOT_NAME_KEY_SQL . ' = ?',
+            'is',
+            $year,
+            $key
+        );
+        foreach ($snapshots as $snapshot) {
+            // A player with games keeps his ibl_hist team, not every team he passed through.
+            if (!in_array($snapshot['pid'], $played, true)) {
+                $rows[] = $snapshot;
+            }
         }
         if ($rows === []) {
             $rows = $this->fetchAll(
                 'SELECT p.pid, t.team_name AS team FROM `ibl_plr` p
                  ' . $this->playerTeamLeftJoin() . '
-                 WHERE p.name = ?',
+                 WHERE ' . PlayerNameNormalizer::PLAYER_NAME_KEY_SQL . ' = ?',
                 's',
-                $name
+                $key
             );
         }
 

@@ -8,6 +8,7 @@ use JsbParser\AwaFileParser;
 use JsbParser\CarFileParser;
 use JsbParser\Contracts\JsbImportRepositoryInterface;
 use JsbParser\JsbImportResult;
+use JsbParser\Repositories\AwaRepository;
 use PlrParser\PlrFieldSerializer;
 
 class AwaImporter
@@ -92,8 +93,12 @@ class AwaImporter
                             $result->addSkipped();
                             continue;
                         }
-                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName, $pid);
+                        // A player the site does not have gets no pid, not a namesake's.
+                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName, $pid ?? AwaRepository::UNKNOWN_PLAYER);
                         $result->recordUpsert($affected);
+                        if ($pid === null && $affected !== 0) {
+                            $result->addMessage("{$season['year']} {$awardName} for {$playerName} is not linked to a player because no player has ID {$leader['pid']}.");
+                        }
                     } catch (\RuntimeException $e) {
                         $result->addError('Award upsert failed for ' . $playerName . ': ' . $e->getMessage());
                     }

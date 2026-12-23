@@ -611,14 +611,15 @@ class LeagueControlPanelProcessorTest extends TestCase
     }
 
     /**
-     * @return array<string, array{bool, list<int>, bool}> [row has no pid, pids for the name, sentence shown]
+     * @return array<string, array{bool, list<int>, string}> [row has no pid, pids for the name, reason shown]
      */
     public static function finalsMvpNoteProvider(): array
     {
         return [
-            'shared name and no pid' => [true, [200000001, 200000002], true],
-            'shared name with a pid' => [false, [200000001, 200000002], false],
-            'one player and no pid' => [true, [200000001], false],
+            'shared name and no pid' => [true, [200000001, 200000002], 'two players share that name'],
+            'shared name with a pid' => [false, [200000001, 200000002], ''],
+            'one player and no pid' => [true, [200000001], ''],
+            'nobody and no pid' => [true, [], 'no player has that name'],
         ];
     }
 
@@ -626,7 +627,7 @@ class LeagueControlPanelProcessorTest extends TestCase
      * @param list<int> $pids
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('finalsMvpNoteProvider')]
-    public function testSetFinalsMvpSaysWhenASharedNameIsNotLinked(bool $noPid, array $pids, bool $noted): void
+    public function testSetFinalsMvpSaysWhyARowIsNotLinked(bool $noPid, array $pids, string $reason): void
     {
         $stub = self::createStub(LeagueControlPanelRepositoryInterface::class);
         $stub->method('getSetting')->willReturnMap([['Current Season Ending Year', '2026']]);
@@ -636,7 +637,7 @@ class LeagueControlPanelProcessorTest extends TestCase
 
         $result = $processor->dispatch('set_finals_mvp', ['finals_mvp_name' => 'James Harden']);
 
-        $note = $noted ? ' IBL Finals MVP for James Harden is not linked to a player because two players share that name.' : '';
+        $note = $reason === '' ? '' : " IBL Finals MVP for James Harden is not linked to a player because {$reason}.";
         $this->assertSame('IBL Finals MVP set to James Harden for 2026.' . $note, $result['message']);
     }
 

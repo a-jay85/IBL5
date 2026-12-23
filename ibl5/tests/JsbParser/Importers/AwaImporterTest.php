@@ -361,9 +361,22 @@ final class AwaImporterTest extends TestCase
 
     public function testStatLeaderWithoutPlayerRowPassesNoPid(): void
     {
-        $this->importSakura();
+        $result = $this->importSakura();
 
-        $this->assertSame([null], $this->upsertPids);
+        $this->assertSame([\JsbParser\Repositories\AwaRepository::UNKNOWN_PLAYER], $this->upsertPids);
+        $this->assertCount(1, $result->messages);
+        $this->assertStringEndsWith('is not linked to a player because no player has ID 1.', $result->messages[0]);
+    }
+
+    public function testNoNoteForALinkedOrUnchangedLeader(): void
+    {
+        $this->assertSame([], $this->importSakura([1 => 'Hanamichi Sakuragi'])->messages);
+
+        $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('upsertAward')->willReturn(0);
+        $result = (new AwaImporter($repo))->import($this->twoSeasonAwa(), $this->twoSeasonCar());
+        $this->assertSame([], $result->messages);
+        $this->assertSame(2, $result->skipped);
     }
 
     public function testSpotAlreadyHoldingPlayerSkipsUpsert(): void

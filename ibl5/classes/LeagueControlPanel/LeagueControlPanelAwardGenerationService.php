@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LeagueControlPanel;
 
 use JsbParser\LeadersHtmParser;
+use JsbParser\PlayerNameNormalizer;
 use LeagueControlPanel\Contracts\LeagueControlPanelAwardGenerationServiceInterface;
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
 use Voting\Contracts\VotingResultsServiceInterface;
@@ -15,7 +16,7 @@ use Voting\VotingResultsService;
  *
  * @see LeagueControlPanelAwardGenerationServiceInterface
  *
- * @phpstan-type AwardWinner array{name: string, pid: ?int, shared: bool}
+ * @phpstan-type AwardWinner array{name: string, pid: ?int, matches: int}
  */
 class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwardGenerationServiceInterface
 {
@@ -167,9 +168,6 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         $skipped = 0;
         $notes = [];
         foreach ($statLeaders as $category => $leaders) {
-            foreach ($leaders as $rank => $leader) {
-                $leaders[$rank]['name'] = $this->repository->findPlayerName($leader['name']) ?? $leader['name'];
-            }
             [$i, $s, $n] = $this->insertRankedAwards($year, $category, $this->leaderWinners($year, $leaders));
             $inserted += $i;
             $skipped += $s;
@@ -297,7 +295,7 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
                 continue;
             }
             $teams[$teamIndex][] = $winner;
-            $assigned[$winner['name']][] = $winner['pid'];
+            $assigned[self::nameKey($winner)][] = $winner['pid'];
         }
 
         // Fill remaining spots from Leaders.htm
@@ -314,13 +312,13 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
 
             foreach ($jsbPlayers as $index => $winner) {
                 if (self::isAssigned($assigned, $winner)) {
-                    if ($winner['shared'] && $index < count($ownJsbPlayers)) {
+                    if ($winner['matches'] > 1 && $index < count($ownJsbPlayers)) {
                         $notes[] = "{$winner['name']} was skipped for {$teamNames[$t]} because two players share that name and one already has a spot.";
                     }
                     continue;
                 }
                 $teams[$t][] = $winner;
-                $assigned[$winner['name']][] = $winner['pid'];
+                $assigned[self::nameKey($winner)][] = $winner['pid'];
                 if (count($teams[$t]) >= $teamSize) {
                     break;
                 }
@@ -348,7 +346,7 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
      */
     private static function isAssigned(array $assigned, array $winner): bool
     {
-        foreach ($assigned[$winner['name']] ?? [] as $pid) {
+        foreach ($assigned[self::nameKey($winner)] ?? [] as $pid) {
             if ($pid === null || $winner['pid'] === null || $pid === $winner['pid']) {
                 return true;
             }
@@ -356,8 +354,27 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         return false;
     }
 
+    /** @param AwardWinner $winner */
+    private static function nameKey(array $winner): string
+    {
+        return mb_strtolower(PlayerNameNormalizer::matchKey($winner['name']));
+    }
+
     /**
-     * Save one winner. One player holds each stat-leader spot, so a filled one is skipped.
+     * Say why a saved award has no player ID.
+     *
+     * @param int $matches How many players the name fits
+     */
+    public static function unlinkedNote(string $award, string $name, int $matches): string
+    {
+        $reason = $matches > 1 ? 'two players share that name' : 'no player has that name';
+
+        return "{$award} for {$name} is not linked to a player because {$reason}.";
+    }
+
+    /**
+     * Save one winner. One player holds each stat-leader spot, so a filled one is skipped,
+     * unless his own row there still lacks a pid.
      *
      * @param AwardWinner $winner
      * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
@@ -365,13 +382,17 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
     private function storeWinner(int $year, string $award, array $winner): array
     {
         // The .awa importer may have filled this spot under another spelling of the name.
-        if (str_contains($award, ' Leader (') && $this->repository->leaderSpotIsFilled($year, $award)) {
+        if (
+            str_contains($award, ' Leader (')
+            && $this->repository->leaderSpotIsFilled($year, $award)
+            && !$this->repository->awardHasNoPid($year, $award, $winner['name'])
+        ) {
             return [0, 1, []];
         }
         $affected = $this->repository->upsertAward($year, $award, $winner['name'], $winner['pid']);
         $notes = [];
-        if ($winner['shared'] && $this->repository->awardHasNoPid($year, $award, $winner['name'])) {
-            $notes[] = "{$award} for {$winner['name']} is not linked to a player because two players share that name.";
+        if ($winner['matches'] !== 1 && $this->repository->awardHasNoPid($year, $award, $winner['name'])) {
+            $notes[] = self::unlinkedNote($award, $winner['name'], $winner['matches']);
         }
         return $affected === 1 ? [1, 0, $notes] : [0, 1, $notes];
     }
@@ -393,7 +414,7 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
             }
             $name = VotingResultsService::extractPlayerName($voter['name']);
             $winners[] = $voter['pid'] > 0
-                ? ['name' => $name, 'pid' => $voter['pid'], 'shared' => false]
+                ? ['name' => $name, 'pid' => $voter['pid'], 'matches' => 1]
                 : $this->lookupWinner($year, $name, VotingResultsService::extractTeamName($voter['name']));
         }
         return $winners;
@@ -412,15 +433,21 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         return $winners;
     }
 
-    /** @return AwardWinner */
+    /**
+     * Find the player a name means and give it the spelling ibl_plr has. Every award whose source
+     * has only a name passes through here, because Leaders.htm can drop an apostrophe.
+     *
+     * @return AwardWinner
+     */
     private function lookupWinner(int $year, string $name, string $team): array
     {
         $pids = $this->repository->findAwardPids($year, $name, $team);
+        $pid = count($pids) === 1 ? $pids[0] : null;
 
         return [
-            'name' => $name,
-            'pid' => count($pids) === 1 ? $pids[0] : null,
-            'shared' => count($pids) > 1,
+            'name' => $this->repository->findPlayerName($name, $pid) ?? $name,
+            'pid' => $pid,
+            'matches' => count($pids),
         ];
     }
 }

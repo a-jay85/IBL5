@@ -68,6 +68,8 @@ interface JsbImportRepositoryInterface
      * @param int $year Season ending year
      * @param string $award Award name (e.g., "Scoring Leader (1st)")
      * @param string $name Player name
+     * @param int|null $pid The winner's pid, null to look the name up, or 0 when he is not on
+     *     the site (no name lookup)
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
     public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;

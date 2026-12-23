@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace OffseasonChecklist;
 
+use JsbParser\PlayerNameNormalizer;
+
 /**
  * Owns every SQL statement the offseason checklist runs.
  *
@@ -393,28 +395,37 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
      * Write one ibl_awards row per player on the team's title roster (same rule as
      * countTitleRoster, so a cut player in the free-agent area gets none). Returns the number of
      * rows inserted. The unique key counts the pid, so two players who share a name each get a
-     * row and a repeat is a no-op. A row stored earlier under the name with no pid is given to the
-     * lowest pid of that name that has no row yet, so it is not copied.
+     * row and a repeat is a no-op. A row stored earlier with no pid under any spelling of the name
+     * is given to the lowest pid of that name that has no row yet, so it is not copied. A player
+     * who already holds the award under another spelling gets no second row.
      */
     public function insertChampionAwards(int $year, int $teamid, string $award): int
     {
         $phase = $this->titleRosterPhase($year);
         $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
 
-        return $this->transactional(function () use ($year, $teamid, $award, $phase, $lastTeamOrdinal): int {
+        $snapshotKey = PlayerNameNormalizer::SNAPSHOT_NAME_KEY_SQL;
+        $awardKey = PlayerNameNormalizer::NAME_KEY_SQL;
+
+        return $this->transactional(function () use ($year, $teamid, $award, $phase, $lastTeamOrdinal, $snapshotKey, $awardKey): int {
             $this->execute(
                 "UPDATE `ibl_awards` a
                  JOIN (
-                     SELECT s.name, MIN(s.pid) AS pid
+                     SELECT " . $snapshotKey . " AS name_key, MIN(s.pid) AS pid
                      FROM `ibl_plr_snapshots` s
                      LEFT JOIN `ibl_awards` own ON own.year = ? AND own.award = ? AND own.pid = s.pid
                      WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
                        AND own.table_id IS NULL
-                     GROUP BY s.name
-                 ) w ON w.name = a.name
+                     GROUP BY name_key
+                 ) w
+                 JOIN (
+                     SELECT MIN(table_id) AS table_id, " . $awardKey . " AS name_key FROM `ibl_awards`
+                     WHERE year = ? AND award = ? AND pid IS NULL
+                     GROUP BY name_key
+                 ) free ON free.table_id = a.table_id AND free.name_key = w.name_key
                  SET a.pid = w.pid
                  WHERE a.year = ? AND a.award = ? AND a.pid IS NULL",
-                "isiisiis",
+                "isiisiisis",
                 $year,
                 $award,
                 $year,
@@ -422,15 +433,21 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
                 $phase,
                 $lastTeamOrdinal,
                 $year,
+                $award,
+                $year,
                 $award
             );
 
             return $this->execute(
                 "INSERT INTO `ibl_awards` (year, award, name, pid)
                  SELECT ?, ?, s.name, s.pid FROM `ibl_plr_snapshots` s
+                 LEFT JOIN `ibl_awards` own ON own.year = ? AND own.award = ? AND own.pid = s.pid
                  WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
-                 ON DUPLICATE KEY UPDATE table_id = table_id",
-                "isiisi",
+                   AND own.table_id IS NULL
+                 ON DUPLICATE KEY UPDATE table_id = `ibl_awards`.table_id",
+                "isisiisi",
+                $year,
+                $award,
                 $year,
                 $award,
                 $year,

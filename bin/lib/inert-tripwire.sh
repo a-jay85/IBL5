@@ -5,6 +5,17 @@
 # TW_ROOT holds inert.txt (one inert path per line), listed.txt and slot-N/ directories.
 TW_OLD=946684800
 
+tw_shims() { # <slot>; find and du lstat a named root and never follow the link, so step through it
+    local tool real
+    mkdir -p "$1/shim" || return 1
+    for tool in find du; do
+        real="$(command -v "$tool")" || return 1
+        # shellcheck disable=SC2016 # the shim expands $a and $@, not this shell
+        printf '#!/bin/sh\nfor a do [ -e "$a/." ]; done 2>/dev/null\nexec "%s" "$@"\n' "$real" >"$1/shim/$tool" || return 1
+        chmod +x "$1/shim/$tool" || return 1
+    done
+}
+
 tw_slot_make() { # <source repo> <slot dir>; builds <slot>/repo and <slot>/watch
     local src="$1" slot="$2" p flat url
     mkdir -p "$slot/inert" || return 1
@@ -23,7 +34,8 @@ tw_slot_make() { # <source repo> <slot dir>; builds <slot>/repo and <slot>/watch
         printf '%s\n%s\n' "$p" "$(dirname "$p")" >>"$slot/watch.tmp"
     done <"$TW_ROOT/inert.txt"
     (cd "$slot/repo" && echo .git/index && find .git/objects -type f) >>"$slot/watch.tmp" || return 1
-    sort -u "$slot/watch.tmp" >"$slot/watch"
+    sort -u "$slot/watch.tmp" >"$slot/watch" || return 1
+    tw_shims "$slot"
 }
 
 tw_arm() { # <slot>; sets every watched access time to TW_OLD
@@ -52,11 +64,12 @@ PY
 tw_canary() { # <slot>; proves each wire fires here and an unrelated read stays quiet
     local slot="$1" first name want hit ok
     first="$(sed -n '1p' "$TW_ROOT/inert.txt")"
-    for name in $(sed 's/^/stat:/' "$TW_ROOT/inert.txt") list index object quiet; do
+    for name in $(sed 's/^/stat:/' "$TW_ROOT/inert.txt") list find index object quiet; do
         tw_arm "$slot" || return 1
         case "$name" in
             stat:*) want="${name#stat:}" ;;
             list) want="$(dirname "$first")" ;;
+            find) want="$first" ;;
             index) want=.git/index ;;
             object) want=.git/objects ;;
             quiet) want="" ;;
@@ -66,6 +79,7 @@ tw_canary() { # <slot>; proves each wire fires here and an unrelated read stays 
             case "$name" in
                 stat:*) [ -e "$want/no-such-file" ] ;;
                 list) ls "$want" ;;
+                find) PATH="$slot/shim:$PATH" find "$want" -type f ;;
                 index) git ls-files ;;
                 object) git cat-file -p 'HEAD^{tree}' ;;
                 quiet) cat bin/lib/harness-covers.txt; git rev-parse --show-toplevel ;;
@@ -98,7 +112,7 @@ tw_run() { # <harness> <log> <argv ...>; runs argv in a slot, returns 97 on a re
     shift 2
     slot="$(tw_slot_take)"
     if ! tw_arm "$slot"; then echo "tripwire: cannot arm $slot" >"$log"; rm -f "$slot/busy"; return 98; fi
-    (cd "$slot/repo" && exec env -u OLDPWD ${GITHUB_WORKSPACE:+"GITHUB_WORKSPACE=$slot/repo"} "$@") >"$log" 2>&1 </dev/null || rc=$?
+    (cd "$slot/repo" && exec env -u OLDPWD PATH="$slot/shim:$PATH" ${GITHUB_WORKSPACE:+"GITHUB_WORKSPACE=$slot/repo"} "$@") >"$log" 2>&1 </dev/null || rc=$?
     hit="$(tw_tripped "$slot")"
     rm -f "$slot/busy"
     printf '%s' "$hit" >"$log.trip"

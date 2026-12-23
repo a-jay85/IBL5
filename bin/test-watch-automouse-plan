@@ -311,7 +311,7 @@ for state in parked sending; do
     printf 'state=%s\n' "$state" > "$AM/skipped/s1.md.cloud"
     run_watch --slug s1 --force --wait 1
     deny "$state: no cloud report yet" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
-    deny "$state: no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "gave up"
+    deny "$state: no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "landed in skipped/"
 done
 make_tree c24old
 touch "$AM/skipped/s1.md"

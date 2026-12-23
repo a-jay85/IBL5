@@ -279,7 +279,8 @@ def test_watch_timeout_with_head_change_restarts(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_remote_head_matches_fast_path(tmp_path):
-    """When gh returns the same sha, no fetch/reset, exactly one gh call."""
+    """When gh returns the same sha, no fetch/reset, exactly one gh call. The one git
+    call reads the worktree HEAD (backlog#2161)."""
     out = str(tmp_path / "out")
     os.makedirs(out)
 
@@ -294,7 +295,7 @@ def test_remote_head_matches_fast_path(tmp_path):
 
     assert bg is not None
     assert bg.sha == sha
-    assert run_git.calls == []
+    assert run_git.calls == [["rev-parse", "HEAD"]]
     calls_file = tmp_path / "gh.calls"
     lines = calls_file.read_text().strip().splitlines() if calls_file.exists() else []
     assert len(lines) == 1

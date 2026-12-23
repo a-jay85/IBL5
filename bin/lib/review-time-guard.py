@@ -10,7 +10,9 @@ other session. It denies two things:
      may run.
   2. Every tool call of a reviewer (a sub-agent) past the cutoff. The reviewer
      then writes up what it has. The parent keeps its tools, because it still
-     has to score and post the findings.
+     has to score and post the findings. The deny also creates the file named by
+     PRF_CUT_SHORT_FLAG, which makes bin/lib/post-review-findings.sh mark the
+     review degraded, so a review that was cut short never clears a PR.
 
 Every unreadable input fails open (the call proceeds).
 
@@ -31,12 +33,45 @@ import time
 
 START_VAR = "IBL5_REVIEW_START_EPOCH"
 CUTOFF_VAR = "IBL5_REVIEW_CUTOFF_SECS"
+CUT_SHORT_VAR = "PRF_CUT_SHORT_FLAG"
 
 SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
 SHELLS = {"bash", "sh", "zsh"}
-RUNNERS = {"timeout", "gtimeout", "nice", "caffeinate", "command", "env", "time", "nohup", "exec"}
+# Each wrapper with its options that take a separate value.
+RUNNERS = {
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "gtimeout": {"-s", "-k", "--signal", "--kill-after"},
+    "nice": {"-n"},
+    "caffeinate": {"-t", "-w"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir"},
+    "command": set(),
+    "time": set(),
+    "nohup": set(),
+    "exec": {"-a"},
+}
+XARGS_VALUE_OPTS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-a", "-E"}
+PYTEST_VALUE_OPTS = {
+    "-p", "-c", "-n", "-m", "-o", "-r", "-W", "--ignore", "--deselect", "--rootdir",
+    "--tb", "--maxfail", "--durations", "--basetemp", "--junitxml", "--confcutdir",
+}
+PHPUNIT_VALUE_OPTS = {
+    "-c", "-d", "-p", "--bootstrap", "--configuration", "--testsuite", "--group",
+    "--exclude-group", "--processes", "--runner", "--log-junit", "--cache-directory",
+}
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+VARIABLE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1.*?\n[ \t]*\2(?=\n|\Z)", re.S)
+QUOTED_OR_COMMENT_RE = re.compile(
+    r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?:(?<=\s)|\A)#[^\n]*", re.S
+)
+ARG_COUNT_TEST_RE = re.compile(r"^(?:if|while|\[\[?) [^\n]*\$#", re.M)
+FUNCTION_BODY_RE = re.compile(
+    r"^([ \t]*)(?:function[ \t]+)?[\w-]+[ \t]*\(\)[ \t]*[{(](?:[^\n]*[})][ \t]*$|.*?\n\1[})])",
+    re.S | re.M,
+)
+# "$1", "${1:-}", "$@", "$*" or "$#" outside a function body. `\$1` is stub text.
+TOP_LEVEL_ARG_RE = re.compile(r"(?<!\\)\$(?:\{?1\b|\{?[@*#](?![A-Za-z_]))")
+TEST_FILE_RE = re.compile(r"\.(?:spec|test)\.[cm]?[jt]sx?(?::\d+)?$")
 SUITE_SCRIPT_RE = re.compile(r"(?:^|/)test-[A-Za-z0-9_-]+$")
 SUITE_NAME_IN_TEXT_RE = re.compile(r"(?:^|[\s/'\"=(])test-[a-z*]")
 REDIRECT_RE = re.compile(r"^\d*(?:>>?|<)(.*)$", re.DOTALL)
@@ -46,7 +81,7 @@ SUITE_MESSAGE = (
     "review-time-guard: a review does not run whole test suites. CI runs them on "
     "this PR; read the result with `gh pr checks <N>`. To check one suspicion, run "
     "the changed script on a small input, or one test by name "
-    "(`bin/test-x <case>`, `pytest path/test_x.py -k name`, `phpunit --filter name`)."
+    "(`bin/test-x <case>` when that script takes a case, `pytest path/test_x.py -k name`, `phpunit --filter name`)."
 )
 CUTOFF_MESSAGE = (
     "review-time-guard: review time is up (%d of %d minutes used), so no more tool "
@@ -66,22 +101,46 @@ def _load_shell_parser():
     return module
 
 
-def strip_runners(argv):
-    """Drop shell keywords, assignments and wrappers such as `timeout 590`."""
+def skip_options(args, value_opts):
+    """Drop leading options, with the value of each option that takes one."""
     index = 0
-    while index < len(argv):
-        arg = argv[index]
-        if arg in SHELL_KEYWORDS or ASSIGN_RE.match(arg):
+    while index < len(args) and args[index].startswith("-") and args[index] != "-":
+        if args[index] == "--":
+            return args[index + 1:]
+        index += 2 if args[index] in value_opts else 1
+    return args[index:]
+
+
+def operands(args, value_opts):
+    """The arguments that are neither options nor the value of an option."""
+    kept = []
+    index = 0
+    while index < len(args):
+        if args[index].startswith("-"):
+            index += 2 if args[index] in value_opts else 1
+        else:
+            kept.append(args[index])
             index += 1
-        elif os.path.basename(arg) in RUNNERS:
-            index += 1
-            while index < len(argv) and (
-                argv[index].startswith("-") or DURATION_RE.match(argv[index])
-            ):
-                index += 1
+    return kept
+
+
+def has_option(args, *names):
+    return any(a == n or a.startswith(n + "=") for a in args for n in names)
+
+
+def strip_runners(argv):
+    """Drop shell keywords, assignments and wrappers such as `timeout -k 5 590`."""
+    while argv:
+        name = os.path.basename(argv[0])
+        if argv[0] in SHELL_KEYWORDS or ASSIGN_RE.match(argv[0]):
+            argv = argv[1:]
+        elif name in RUNNERS:
+            argv = skip_options(argv[1:], RUNNERS[name])
+            if name in ("timeout", "gtimeout") and argv:
+                argv = argv[1:]  # the duration
         else:
             break
-    return argv[index:]
+    return argv
 
 
 def drop_redirects(args):
@@ -99,60 +158,178 @@ def drop_redirects(args):
     return kept
 
 
+def names_few_files(files, suffixes):
+    """True for one to three named test files, and no glob."""
+    return (
+        0 < len(files) <= MAX_TEST_FILES
+        and all(f.endswith(suffixes) for f in files)
+        and not any("*" in f for f in files)
+    )
+
+
 def is_whole_pytest(args):
-    if any(a.startswith("-k") or a == "--version" or "::" in a for a in args):
+    if has_option(args, "--version", "--help", "-h", "--collect-only", "--co", "--fixtures"):
         return False
-    files = [a for a in args if a.endswith(".py")]
-    return not files or len(files) > MAX_TEST_FILES or any("*" in a for a in files)
+    if any(a.startswith("-k") for a in args):
+        return False
+    targets = operands(args, PYTEST_VALUE_OPTS)
+    if targets and all("::" in t for t in targets):
+        return False
+    return not names_few_files([t.split("::")[0] for t in targets], (".py",))
 
 
 def is_whole_phpunit(args):
-    return not any(
-        a.startswith("--filter") or a.startswith("--version") or a.endswith(".php")
-        for a in args
-    )
+    if has_option(args, "--filter", "--version", "--help", "-h", "--list-tests", "--list-suites"):
+        return False
+    return not names_few_files(operands(args, PHPUNIT_VALUE_OPTS), (".php",))
+
+
+def is_whole_js(argv):
+    """argv after a bun, bunx, npm or npx: a test run with no filter and no named file."""
+    words = [a for a in argv if not a.startswith("-")]
+    while words[:1] in (["run"], ["exec"], ["x"]):
+        words = words[1:]
+    if not words:
+        return False
+    tool = os.path.basename(words[0])
+    if tool == "playwright":
+        if words[1:2] != ["test"]:
+            return False
+        files = words[2:]
+    elif tool.startswith("test") or tool in ("vitest", "jest"):
+        files = words[1:]
+    else:
+        return False
+    if has_option(argv, "-g", "--grep", "-t", "--test-name-pattern", "--list", "--help"):
+        return False
+    files = [f for f in files if TEST_FILE_RE.search(f) or "*" in f]
+    return not files or len(files) > MAX_TEST_FILES or any("*" in f for f in files)
+
+
+def is_whole_go_test(args):
+    if has_option(args, "-run", "--run", "-list"):
+        return False
+    return any("..." in a for a in args)
+
+
+def blank_quoted(match):
+    """Keep double-quoted text, minus the single-quoted programs in a "$(awk '...')"."""
+    text = match.group(0)
+    if text[0] == '"':
+        return re.sub(r"'[^']*'", "''", text) if "$(" in text else text
+    return text if text[0] == "\\" else "''" if text[0] == "'" else ""
+
+
+def reads_arguments(script):
+    """True when the top level of a shell script uses $1, $@, $* or $#.
+
+    Stub scripts in here-documents and quotes, comments and function bodies all have
+    arguments of their own, so those go first."""
+    script = HEREDOC_RE.sub("\n", script)
+    if ARG_COUNT_TEST_RE.search(script):  # nested quotes can hide it from the next step
+        return True
+    script = QUOTED_OR_COMMENT_RE.sub(blank_quoted, script)
+    script = FUNCTION_BODY_RE.sub("", script)
+    script = re.sub(r"'[^'\n]*'", "''", script)  # left over from nested quotes
+    return bool(TOP_LEVEL_ARG_RE.search(script))
+
+
+def script_takes_arguments(path):
+    """True when a bin/test-* script reads its own arguments, so one can name a case.
+
+    A script that ignores its arguments runs every assertion whatever they are. The
+    copy next to this file answers for a path that cannot be read. An unknown script
+    gets the benefit of the doubt."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for candidate in (path, os.path.join(here, os.path.basename(path))):
+        try:
+            with open(candidate, encoding="utf-8", errors="replace") as handle:
+                return reads_arguments(handle.read())
+        except OSError:
+            continue
+    return True
+
+
+def variable_values(name, text, depth=3):
+    """The text a shell variable can stand for: its assignments and `for` lists.
+    A variable filled by `read` or `mapfile` can hold anything the command names."""
+    if re.search(r"\b(?:read|mapfile|readarray)\b[^;\n]*\b%s\b" % name, text):
+        return text
+    found = re.findall(r"\bfor\s+%s\s+in\s+([^;\n]*)" % name, text)
+    found += re.findall(r"(?:^|[\s;(&|])%s\+?=(\([^)]*\)|\$\([^)]*\)|\"[^\"]*\"|'[^']*'|[^\s;&|]*)" % name, text)
+    values = " ".join(found)
+    if depth:
+        for inner in VARIABLE_RE.findall(values):
+            if inner != name:
+                values += " " + variable_values(inner, text, depth - 1)
+    return values
 
 
 def argv_runs_suite(argv, text, parser):
     argv = strip_runners(argv)
     if not argv:
         return False
-    name = os.path.basename(argv[0])
+    program = argv[0]
+    name = os.path.basename(program)
     args = drop_redirects(argv[1:])
     if name in SHELLS:
-        for index, arg in enumerate(args):
-            if not arg.startswith("-"):
-                return argv_runs_suite(args[index:], text, parser)
-            if arg.startswith("--"):
+        while args and args[0].startswith("-"):
+            flag, args = args[0], args[1:]
+            if flag.startswith("--"):
                 continue
-            if "c" in arg:
-                return index + 1 < len(args) and runs_suite(args[index + 1], parser)
-            if "n" in arg:  # bash -n only checks syntax
+            if "c" in flag:
+                return bool(args) and runs_suite(args[0], parser)
+            if "n" in flag:  # bash -n only checks syntax
                 return False
-        return False
-    if name == "xargs":
-        while args and (args[0].startswith("-") or args[0].isdigit() or args[0] == "{}"):
-            args = args[1:]
-        if len(args) == 1 and os.path.basename(args[0]) in SHELLS:
-            return bool(SUITE_NAME_IN_TEXT_RE.search(text))  # `ls bin/test-* | xargs bash`
+            if flag.endswith(("o", "O")):  # bash -euo pipefail
+                args = args[1:]
         return argv_runs_suite(args, text, parser)
-    if SUITE_SCRIPT_RE.search(argv[0]):
-        return not args  # an argument names one case (or is --help)
+    if name in ("xargs", "find"):
+        if name == "xargs":
+            inner = skip_options(args, XARGS_VALUE_OPTS)
+        else:
+            starts = [i for i, a in enumerate(args) if a in ("-exec", "-execdir", "-ok")]
+            inner = args[starts[0] + 1:] if starts else []
+        inner = strip_runners([a for a in inner if a not in (";", "+")])
+        words = [a for a in inner[1:] if not a.startswith("-")]
+        if inner and (inner[0] == "{}" or os.path.basename(inner[0]) in SHELLS and words in ([], ["{}"])):
+            return bool(SUITE_NAME_IN_TEXT_RE.search(text))  # `ls bin/test-* | xargs bash`
+        return argv_runs_suite(inner, text, parser)
+    if SUITE_SCRIPT_RE.search(program):
+        return not args or not script_takes_arguments(program)
     if name == "run-shell-harnesses":
-        return True
-    if "$" in argv[0]:  # `for t in test-a test-b; do bin/$t; done`
-        return bool(SUITE_NAME_IN_TEXT_RE.search(text))
+        return not has_option(args, "--check-coverage", "--help", "-h", "--shard-union")
+    variables = VARIABLE_RE.findall(program)
+    if variables:  # `for t in test-a test-b; do bin/$t; done`
+        return any(SUITE_NAME_IN_TEXT_RE.search(" " + variable_values(v, text)) for v in variables)
     if name in ("pytest", "py.test"):
         return is_whole_pytest(args)
-    if name.startswith("python") and args[:2] == ["-m", "pytest"]:
-        return is_whole_pytest(args[2:])
-    if name == "phpunit":
+    if name.startswith("python"):
+        rest = skip_options(args, {"-W", "-X"}) if args[:1] != ["-m"] else args
+        module = args.index("-m") if "-m" in args else -1
+        if module >= 0 and args[module + 1:module + 2] == ["pytest"] and (
+            rest is args or len(rest) <= len(args) - module - 1
+        ):
+            return is_whole_pytest(args[module + 2:])
+        return False
+    if name == "php":
+        return argv_runs_suite(skip_options(args, {"-d", "-c"}), text, parser)
+    if name in ("phpunit", "paratest", "paratest.php"):
         return is_whole_phpunit(args)
     if name == "composer":
         words = [a for a in args if not a.startswith("-")]
-        if words[:1] in (["run"], ["run-script"]):
+        if words[:1] in (["run"], ["run-script"], ["exec"]):
             words = words[1:]
-        return bool(words) and words[0].startswith("test") and is_whole_phpunit(args)
+        if words[:1] in (["phpunit"], ["paratest"]) or (words and words[0].startswith("test")):
+            extra = args[args.index(words[0]) + 1:]
+            return is_whole_phpunit([a for a in extra if a != "--"])
+        return False
+    if name in ("bun", "bunx", "npm", "npx"):
+        return is_whole_js(args)
+    if name == "playwright":
+        return is_whole_js(["playwright"] + args)
+    if name == "go":
+        return args[:1] == ["test"] and is_whole_go_test(args[1:])
     return False
 
 
@@ -176,6 +353,16 @@ def read_clock(env):
     return int(start), int(cutoff)
 
 
+def record_cut_short(env):
+    path = env.get(CUT_SHORT_VAR, "")
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            sys.stderr.write("review-time-guard: cut-short flag not written (%s)\n" % exc)
+
+
 def deny_reason(data, env, now):
     clock = read_clock(env)
     if clock is None or not isinstance(data, dict):
@@ -183,6 +370,7 @@ def deny_reason(data, env, now):
     start, cutoff = clock
     # Claude Code sets agent_id only on a sub-agent's tool calls.
     if data.get("agent_id") and now - start >= cutoff:
+        record_cut_short(env)
         return CUTOFF_MESSAGE % ((now - start) // 60, cutoff // 60)
     if data.get("tool_name") not in ("Bash", "Monitor"):
         return None

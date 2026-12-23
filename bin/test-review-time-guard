@@ -59,6 +59,23 @@ add_case suite 'pytest tests/test_gate*.py'
 add_case suite 'cd ibl5 && vendor/bin/phpunit > /tmp/out.php'
 add_case suite 'composer run test'
 add_case suite 'bin/run-shell-harnesses --leg 0'
+add_case suite 'bin/test-review-time-guard anything'
+add_case suite 'vendor/bin/paratest'
+add_case suite 'php vendor/bin/phpunit'
+add_case suite 'php -d memory_limit=1G vendor/bin/phpunit'
+add_case suite 'vendor/bin/phpunit --bootstrap tests/bootstrap.php'
+add_case suite 'vendor/bin/phpunit a.php b.php c.php d.php e.php'
+add_case suite 'pytest --ignore=tests/slow.py'
+add_case suite 'pytest --deselect tests/a.py::one'
+add_case suite 'bunx playwright test'
+add_case suite 'bun run test:e2e'
+add_case suite 'go test ./...'
+add_case suite 'bash -euo pipefail bin/test-check-plan'
+add_case suite 'timeout -s KILL 600 bin/test-check-plan'
+add_case suite 'find bin -name "test-*" -exec bash {} \;'
+add_case suite 'ls bin/test-* | xargs -I{} bash {}'
+add_case suite 'T="test-burndown test-plan-now"; for t in $T; do bin/$t; done'
+add_case suite 'ls bin/test-* | while read -r t; do bash "$t"; done'
 add_case ok 'bin/test-jsb-parity-watch loop_targets_near_miss 2>&1'
 add_case ok 'python3 -m pytest -q tests/test_a.py'
 add_case ok 'pytest -q -k redact'
@@ -74,6 +91,17 @@ bin/test-burndown
 EOF"
 add_case ok 'bin/check-plan /tmp/plan.md'
 add_case ok 'git ls-files | xargs grep -l bin/test-burndown'
+add_case ok '"$GH" pr view 5054; sed -n 1,40p bin/test-burndown'
+add_case ok 'PY=python3; $PY bin/lib/x.py bin/test-burndown'
+add_case ok 'bin/run-shell-harnesses --check-coverage .github/workflows/harness-legs.txt'
+add_case ok 'bunx playwright test tests/e2e/smoke/trades.spec.ts'
+add_case ok 'bun run build'
+add_case ok 'bin/test-cloud-gh create_shape'
+add_case suite 'bin/test-check-docs some_case'
+add_case ok 'go test ./internal/sim -run TestOne'
+add_case ok 'vendor/bin/phpunit --bootstrap tests/bootstrap.php tests/TradeTest.php'
+add_case ok 'find bin -name "test-*" -newer x'
+add_case ok 'php -l classes/Foo.php'
 }
 GOT="$(python3 "$GUARD" --classify "$CASES" 2>&1)"
 while IFS=$'\t' read -r id want; do
@@ -99,8 +127,14 @@ h_contains "T3: message gives the time" "$ERR" "36 of 35 minutes used"
 h_contains "T3: message asks for the gaps" "$ERR" "Not checked:"
 run_hook $((CUTOFF + 60)) '{"tool_name":"Read","tool_input":{"file_path":"/x"},"agent_id":"a1"}'
 h_eq "T3: a non-Bash tool is denied too" "2" "$RC"
+export PRF_CUT_SHORT_FLAG="$TMP/cut-short"
 run_hook $((CUTOFF + 60)) "$(hook_json 'gh pr view 1' "")"
 h_eq "T3: the parent can still post" "0" "$RC"
+run_hook 10 "$(hook_json bin/test-burndown a1)"
+h_eq "T3: no cut-short flag before a cutoff deny" "no" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: a cutoff deny leaves the cut-short flag" "yes" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+unset PRF_CUT_SHORT_FLAG
 
 echo "# T4: off outside a review, and fails open"
 for env_pair in ":" "abc:2100" "100:" "100:0"; do

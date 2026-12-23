@@ -22,6 +22,10 @@
 # touches (default /tmp/pr-review-now-<PR>.done-failed). The bin/pr-review-now
 # runner reads that file after claude exits, because a helper's return code never
 # reaches the `claude -p` exit code.
+# PRF_CUT_SHORT_FLAG names a file that bin/lib/review-time-guard.py creates when the time
+# limit stops a reviewer. While it exists the marker says degraded=1.
+# PRF_NOT_CHECKED_FILE names a text file of what the reviewers did not get to. The
+# pr-review-done comment carries it.
 #
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
 
@@ -313,8 +317,10 @@ post_review_summary() {
 
     local out="$tmp/summary.txt"
     body="$(printf '%s' "$body" | jq --raw-input --slurp --join-output "$PRF_JQ_LABEL"'prf_safe')" || return 1
-    printf '<details><summary>✅ %s — no issues found</summary>\n\n### %s\n\n%s\n\n%s\n\n</details>\n' \
-        "$title" "$title" "$body" "$PRF_FOOTER" > "$out"
+    local headline="✅ ${title} — no issues found"
+    _prf_cut_short && headline="⚠️ ${title} — the time limit cut this review short"
+    printf '<details><summary>%s</summary>\n\n### %s\n\n%s\n\n%s\n\n</details>\n' \
+        "$headline" "$title" "$body" "$PRF_FOOTER" > "$out"
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
         printf '<!-- reviewed-head: %s -->\n' "$head" >> "$out"
     fi
@@ -349,6 +355,9 @@ _prf_fingerprint() (
     pdf_pr_fingerprint "$REPO_SLUG" "$1" "$2"
 )
 
+# _prf_cut_short — true when the time limit stopped a reviewer in this session.
+_prf_cut_short() { [ -n "${PRF_CUT_SHORT_FLAG:-}" ] && [ -e "$PRF_CUT_SHORT_FLAG" ]; }
+
 # prf_post_review_done PR HEAD IMPORTANT UNANCHORED DEGRADED
 #   Posts the pr-review-done marker comment for HEAD's tree. A HEAD that is not
 #   40-hex reads the PR's current head and forces DEGRADED=1. A 40-hex HEAD also adds
@@ -359,7 +368,12 @@ _prf_fingerprint() (
 #   degraded review instead of a clean one (fail closed on a missing record).
 prf_post_review_done() {
     local pr="$1" head="$2" imp="$3" unanch="$4" deg="$5" tree line visible
-    local view base="" fp="" reviewed=1
+    local view base="" fp="" reviewed=1 notes=""
+    _prf_cut_short && deg=1
+    if [ -s "${PRF_NOT_CHECKED_FILE:-}" ]; then
+        notes="$(jq --raw-input --slurp --raw-output "$PRF_JQ_LABEL"'.[0:8000] | prf_safe' \
+            "$PRF_NOT_CHECKED_FILE" 2>/dev/null)" || notes=""
+    fi
     view=$("$GH_CMD" pr view "$pr" --json headRefOid,baseRefName \
         --jq '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || view=""
     case "$view" in *" "*) base="${view#* }" ;; esac
@@ -378,6 +392,8 @@ prf_post_review_done() {
     if line=$(prf_review_done_line "${tree:-}" "$imp" "$unanch" "$deg" "$fp"); then
         visible="/pr-review finished on tree \`${tree:0:12}\`: ${imp} important, ${unanch} not on a diff line"
         [ "$deg" = 1 ] && visible="${visible}, review degraded"
+        _prf_cut_short && visible="${visible} (the time limit stopped a reviewer)"
+        [ -n "$notes" ] && visible="${visible}"$'\n\n'"**Not checked**"$'\n\n'"${notes}"
         if "$GH_CMD" pr comment "$pr" --body "$(printf '%s\n\n%s' "$visible" "$line")" >/dev/null; then
             return 0
         fi

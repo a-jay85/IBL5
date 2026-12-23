@@ -88,7 +88,7 @@ Launch applicable agents in parallel. Each agent receives:
 
 Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
-**Time limit.** Reviewers do not run whole test suites, because CI runs them on the PR. A named case, a filter or up to three test files is fine. In a review started by `bin/pr-review-now`, `bin/lib/review-time-guard.py` enforces this. It also stops every reviewer's tool calls after 35 minutes, so the reviewer reports what it has and ends with a `Not checked:` line. Treat that report as final and do not relaunch the reviewer. Copy each `Not checked:` line, with the reviewer's name, to the end of the first finding's `body` in Step 7, or to the end of the summary when nothing survived Step 5.
+**Time limit.** Reviewers do not run whole test suites, because CI runs them on the PR. One named case, a filter, or up to three pytest, PHPUnit or spec files is fine. In a review started by `bin/pr-review-now`, `bin/lib/review-time-guard.py` denies the whole-suite commands it recognizes. It also stops every reviewer's tool calls after 35 minutes, so the reviewer reports what it has and ends with a `Not checked:` line. Treat that report as final and do not relaunch the reviewer. The review then posts as degraded, which holds the PR for another review. Use the Write tool to save each `Not checked:` line, with the reviewer's name, to a text file, and pass that file in Step 7. Never paste those lines into a shell command.
 
 ## Step 4: Confidence scoring
 
@@ -145,6 +145,8 @@ HEAD_SHA="<headRefOid from Step 2a>"
 PRF_NIT_CAP=$(jq '[.[] | select(.label == "nit" and .score >= 80)] | [length, 5] | max' "<findings file>")
 post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 ```
+
+When Step 3 saved a `Not checked:` file, put `PRF_NOT_CHECKED_FILE="<that file>"` in front of the helper call, in either block. The helper adds the text to its last comment.
 
 Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand.
 

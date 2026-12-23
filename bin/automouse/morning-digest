@@ -148,11 +148,14 @@ if [ -d "$SKIPPED_DIR" ]; then
     SKIPPED_SEEN="${SKIPPED_SEEN}:${base}:"
     # bin/cloud-build writes this marker. state=parked means nothing was sent yet.
     if [ -f "$f.cloud" ] && ! grep -q '^state=parked$' "$f.cloud"; then
-      # In these two states the wait has ended, so the owner has to start it again.
-      if grep -qE '^state=(no-pr|failed)$' "$f.cloud"; then
-        base="$base (needs you: bin/cloud-build --wait ${base%.md})"
-      fi
-      CLOUD_PLANS+=("$base")
+      # A note follows the name when the owner has to act: the wait has ended, or
+      # nobody knows whether the send worked.
+      case "$(sed -n 's/^state=//p' "$f.cloud")" in
+        no-pr|failed) note=" (needs you: bin/cloud-build --wait ${base%.md})" ;;
+        sending) note=" (send not confirmed: bin/automouse/queue status)" ;;
+        *) note="" ;;
+      esac
+      CLOUD_PLANS+=("$base|$note")
       continue
     fi
     SKIPPED_PLANS+=("$base")
@@ -368,9 +371,10 @@ else
     [ -z "$p" ] && continue
     plan_lines+=$'\n'"⏭ $(plan_link "${p%.md}")"
   done
-  for p in "${sorted_cloud[@]:-}"; do
-    [ -z "$p" ] && continue
-    plan_lines+=$'\n'"☁️ $(plan_link "${p%.md}")"
+  for entry in "${sorted_cloud[@]:-}"; do
+    [ -z "$entry" ] && continue
+    plan_file="${entry%%|*}"
+    plan_lines+=$'\n'"☁️ $(plan_link "${plan_file%.md}")${entry#*|}"
   done
   for entry in "${sorted_failed[@]:-}"; do
     [ -z "$entry" ] && continue

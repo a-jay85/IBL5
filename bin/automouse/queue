@@ -953,6 +953,8 @@ append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1
 case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/$FILENAME.cloud" 2>/dev/null)" in
     fired|sending|no-pr)
         echo "Warning: a cloud session may still be building ${FILENAME%.md}. Stop it at https://claude.ai/code, or both will build this plan." >&2 ;;
+    failed)
+        echo "Warning: the cloud PR for ${FILENAME%.md} may still be open, and post-plan has not run on it. To keep that PR, run bin/automouse/queue remove ${FILENAME%.md} and run post-plan on the PR: bin/post-plan-now --auto --pr <number>." >&2 ;;
 esac
 evict_dispositions "$FILENAME"
 if [ "$CHECK_RC" -ne 0 ]; then

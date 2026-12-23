@@ -294,6 +294,8 @@ check_text() {
         REFUSALS+=("uses a gh command the cloud lacks: $verb")
     done <<<"$hits"
 
+    # The cloud stand-in reads the subcommand first, so it refuses gh -R <repo> pr list.
+    check_rule 'puts a flag before the gh subcommand' '(^|[^A-Za-z0-9])gh -(R|-repo)[ =]?[A-Za-z0-9<$"]'
     check_gh_pr
 
     if grep -qE '^\|.*\|[[:space:]]*\**Truly-manual\**[[:space:]]*\|' "$PLAN"; then

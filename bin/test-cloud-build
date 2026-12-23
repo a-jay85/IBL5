@@ -225,6 +225,7 @@ case_gh_flags() {
     h_eq "gh-flags: a quoted value is no flag, and bold marks are no path" 0 "$RC"
     rule_case 'quoted limit' 'Run `gh pr list --limit "200"` first.' 'lists more PRs than the cloud can (100): --limit 200'
     rule_case 'quoted field' 'Run `gh pr list --json "number,files"` first.' 'reads a PR field the cloud lacks: files'
+    rule_case 'repo flag first' 'Run `gh -R a-jay85/IBL5-backlog issue close 5`.' 'puts a flag before the gh subcommand: `gh -R a'
     rule_case 'joined limit' 'Run `gh pr list -L200` first.' 'lists more PRs than the cloud can (100): -L 200'
     rule_case 'joined unknown flag' 'Run `gh pr list -Sfoo` first.' 'uses a gh pr list flag the cloud lacks: -S'
 }
@@ -1038,8 +1039,11 @@ EOF
     h_absent "poll-killed: dead claim cleared" "$N/skipped/demo.md.cloud-shipped"
 
     # Hand-built: a claim whose job still runs is left alone.
-    printf 'pr=77\npid=%s\n' "$$" > "$N/skipped/demo.md.cloud-shipped"
+    printf 'sleep 60\n:\n' > "$T/cloud-build"
+    bash "$T/cloud-build" &
+    printf 'pr=77\npid=%s\n' "$!" > "$N/skipped/demo.md.cloud-shipped"
     run_cb --wait demo
+    pkill -P "$!"; kill "$!" 2>/dev/null; wait "$!" 2>/dev/null
     h_eq "poll-killed: live claim refused" 3 "$RC"
     h_exists "poll-killed: live claim kept" "$N/skipped/demo.md.cloud-shipped"
 }

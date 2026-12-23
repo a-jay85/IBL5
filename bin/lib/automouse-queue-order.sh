@@ -113,9 +113,12 @@ cloud_send_running() {  # <skipped_dir> <slug>.md
 }
 
 cloud_build_pid() {  # <pid>: rc 0 when a live bin/cloud-build has it
+    # The script itself, run by bash. A mere mention, such as a path in a worktree
+    # named cloud-build-script, does not count.
+    local cmd re='^([^ ]*/)?bash ([^ ]*/)?cloud-build( |$)'
     [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 1
-    case "$(ps -p "$1" -o command= 2>/dev/null)" in *cloud-build*) return 0 ;; esac
-    return 1
+    cmd=$(ps -p "$1" -o command= 2>/dev/null) || return 1
+    [[ "$cmd" =~ $re ]]
 }
 
 # True while a cloud session has, or may have, this skipped plan. A cut-off park never

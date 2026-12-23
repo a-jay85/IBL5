@@ -315,6 +315,32 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     assert_queued "cloud-readd-stale-pid: queued" plan-r1
     h_pass "cloud-readd-stale-pid — a reused pid does not block an add"
 
+    # Hand-built marker: the pid now runs another script from a folder named after this one.
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    mkdir -p "$NDIR/cloud-build-script/bin"
+    printf 'sleep 60 & echo $! > "$1"; wait\n' > "$NDIR/cloud-build-script/bin/other"
+    cp "$NDIR/cloud-build-script/bin/other" "$NDIR/cloud-build-script/bin/cloud-build"
+    for _other in other cloud-build; do
+        bash "$NDIR/cloud-build-script/bin/$_other" "$NDIR/child" &
+        _pid=$!
+        until [ -s "$NDIR/child" ]; do sleep 0.1; done
+        printf 'state=sending\npid=%s\n' "$_pid" > "$NDIR/skipped/plan-r1.md.cloud"
+        rq plan-r1
+        if [ "$_other" = other ]; then
+            h_eq "cloud-readd-other-script: queued" 0 "$RC"
+            rm "$NDIR/queue/"*plan-r1.md
+            ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+        else
+            h_eq "cloud-readd-live-send: refused" 1 "$RC"
+        fi
+        kill "$(cat "$NDIR/child")" "$_pid" 2>/dev/null
+        wait "$_pid" 2>/dev/null
+        rm "$NDIR/child"
+    done
+    h_pass "cloud-readd-other-script — only the script itself counts as a live send"
+
     setup
     mkplan plan-a.md plan-b.md plan-old.md
     enq plan-a plan-b
@@ -339,6 +365,15 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     assert_absent "cloud-readd: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
     assert_absent "cloud-readd: shipped claim gone" "$NDIR/skipped/plan-r1.md.cloud-shipped"
     h_pass "cloud-readd — an explicit add clears both cloud sidecars"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=failed\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    assert_queued "cloud-readd-failed: queued" plan-r1
+    h_contains "cloud-readd-failed: warns about the open PR" "$OUT" "the cloud PR for plan-r1 may still be open"
+    h_pass "cloud-readd-failed — an add names the PR it leaves behind"
 
     setup
     mkplan plan-r1.md

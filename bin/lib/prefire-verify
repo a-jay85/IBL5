@@ -12,6 +12,8 @@
 # The shell stage runs the bin/test-* harness lines mapped by name to the changed bin/ files,
 # within a local time budget; every other harness, and every caller harness, is left to CI.
 # It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
+# The static-guards stage runs the guards of CI's Static guards job (ADR-0369), read from
+# .github/workflows/tests.yml, in a throwaway clone of the working tree.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
 # CI job, unless the row's file: is in jsb-native/. "all" runs the rest in the local-mutations
 # stage (bin/lib/plan-checks-block local), behind the DB probe when a check needs the DB. The
@@ -26,7 +28,7 @@
 # a row fails on the findings CI fails on and passes on the info notes CI ignores.
 # A row that sets SHELLCHECK_OPTS inline overrides it.
 #
-# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all]
+# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all]
 #                               [--base <ref>] [--bypass <reason>] [--fire-point] [--dispositions <path>]
 #   review: pre-fire code review (main-checkout harness); 0 clean, 1 findings printed, 3 no record
 #   --dispositions  review only: JSON list of {path, line, action: fixed|declined, reason}
@@ -35,7 +37,9 @@
 #                 point's "all" run includes local-mutations, so the flag sets that stage's
 #                 limits there. bin/post-plan-now passes it; a pass under either limit is the
 #                 same record.
-#   --base        base ref for the phpunit, pytest and shell stages' diff (default: git config
+#   static-guards under --fire-point only warns when origin/<branch> exists: that PR is
+#                 already in CI, and a refusal here would block the re-fire that fixes it
+#   --base        base ref for the phpunit, pytest, shell and static-guards stages (default: git config
 #                 branch.<name>.iblBase, else origin/master)
 # Exit codes:
 #   0  every requested stage passed (fresh run, or a valid pass record for this tree)
@@ -55,6 +59,7 @@
 #   PREFIRE_PYTEST_CMD     default python3 -m pytest; "<cmd> --version" is the prerequisite probe; a run goes from tools/postplan-harness/ with -q -p no:xdist -p no:cacheprovider and the test paths
 #   PREFIRE_DB_PROBE_CMD   default bin/db-query "SELECT 1", run from the repo root
 #   PREFIRE_PHASES_CMD     default python3 -m harness.conformance, run from tools/postplan-harness/ as "<cmd> --phases <plan> <root>"; empty means the default
+#   PREFIRE_STATIC_GUARDS_CMD  default python3 bin/lib/static-guards-local.py; called with --root, --tree and --base; empty means the default
 #   PREFIRE_EXEC_MUTATIONS_LIB  default bin/lib/plan-exec-mutations
 #   PREFIRE_PLAN_CHECKS_BLOCK_LIB  default bin/lib/plan-checks-block
 #   PREFIRE_REVIEW_HARNESS  review stage's harness dir; unset or empty means <git common dir>/../tools/postplan-harness
@@ -141,9 +146,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STAGE" in
-    matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all) : ;;
+    matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all) : ;;
     infection) die 2 "--stage infection was removed; CI's required check \"Infection PHP (per-PR diff)\" covers mutation testing, so skip this call" ;;
-    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
+    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
 esac
 case "${PREFIRE_PHPUNIT_FULL:-}" in
     ''|0|1) : ;;
@@ -1137,6 +1142,43 @@ stage_shell() {
     return 0
 }
 
+# --- static-guards stage ----------------------------------------------------
+# Runs CI's Static guards on the tree CI would see (ADR-0369). The runner prints one RED line
+# per failing guard. A guard that is red on the base commit too prints WARN and does not count.
+stage_static_guards() {
+    local base mb tree log rc br
+    local -a runner
+    runner=(python3 "$SELF_DIR/static-guards-local.py")
+    [ -z "${PREFIRE_STATIC_GUARDS_CMD:-}" ] || runner=("$PREFIRE_STATIC_GUARDS_CMD")
+    base=$(prefire_phpunit_base)
+    git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1 || base="origin/$base"
+    mb=$(git merge-base "$base" HEAD 2>/dev/null) || {
+        say "FAIL static-guards: no merge-base between $base and HEAD; fetch the base, then re-run" >&2
+        return 3
+    }
+    cache_hit static-guards "${mb:0:12}" && return 0
+    tree=$(worktree_tree_hash .) || { say "FAIL static-guards: cannot hash the working tree" >&2; return 3; }
+    log="$STATE_DIR/$TREE.static-guards.log"
+    "${runner[@]}" --root "$ROOT" --tree "$tree" --base "$mb" > "$log" 2>&1; rc=$?
+    cat "$log"
+    case "$rc" in
+        0)  write_record static-guards "${mb:0:12}"
+            say "static-guards passed"
+            return 0 ;;
+        1)  br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || br=""
+            if [ "$FIRE_POINT" -eq 1 ] && git rev-parse --verify -q "refs/remotes/origin/$br" >/dev/null 2>&1; then
+                say "WARN static-guards red, but origin/$br exists, so CI and its fix rounds own it; log: $log" >&2
+                return 0 # static-guards-pushed: never block a re-fire
+            fi
+            say "FAIL static-guards: a check in CI's Static guards job is red (each RED line above names one); log: $log" >&2
+            return 1 ;;
+        5)  say "FAIL static-guards: a guard timed out; log: $log" >&2
+            return 5 ;;
+        *)  say "FAIL static-guards could not run (exit $rc); log: $log" >&2
+            return 3 ;;
+    esac
+}
+
 # --- exec-mutations stage ---------------------------------------------------
 # The short limits fit one 600 s foreground implementer Bash call (prompt-impl Step 6.9):
 # a row starts only inside the 300 s budget and can then take at most 120 s baseline + 120 s
@@ -1352,7 +1394,7 @@ stage_phases() {
 
 # --- run --------------------------------------------------------------------
 case "$STAGE" in
-    all) STAGES="phases matrix phpunit pytest shell local-mutations" ;;
+    all) STAGES="phases matrix phpunit pytest shell static-guards local-mutations" ;;
     *)   STAGES="$STAGE" ;;
 esac
 

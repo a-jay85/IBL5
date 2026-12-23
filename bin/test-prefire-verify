@@ -34,6 +34,8 @@ unset CLAUDE_HEADLESS SHELLCHECK_OPTS
 # The phases stage runs conformance against the plan; true ignores its arguments and
 # exits 0, so every case not about that stage passes it. Phases cases override this.
 export PREFIRE_PHASES_CMD=true
+# Same for the static-guards stage: fixture repos have no tests.yml. Its own cases unset this.
+export PREFIRE_STATIC_GUARDS_CMD=true
 
 WHY=""      # failure reasons for the current case
 OUT=""      # combined stdout+stderr of the last run
@@ -274,6 +276,186 @@ want_runs() { # <expected shell_runs line>...; order-insensitive; no args means 
     [ "$got" = "$want" ] || note "shell runs expected '$want', got '$got'"
 }
 edit_bin() { local p; for p in "$@"; do printf '# edit\n' >> "$R/$p"; done; }
+
+# guards_case: new_case plus a tests.yml whose static-guards job covers each step form the
+# runner treats differently, then branch feat. A guard is green until a bad-<name> file exists.
+guards_case() {
+    new_case
+    (
+        cd "$R" || exit 1
+        mkdir -p bin .github/workflows ibl5/bin
+        cat > .github/workflows/tests.yml <<'YML'
+name: Tests
+jobs:
+  other:
+    steps:
+      - name: Not a static guard
+        run: touch "$CNT/other-job"
+  static-guards:
+    name: Static guards
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      # A comment between steps.
+      - name: Guard one
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-one
+          bin/check-one
+      - name: Guard two
+        if: ${{ !cancelled() }}
+        working-directory: ibl5
+        run: bin/check-two && bin/check-two --self-test
+      - name: Base guard
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          [ "$EVENT_NAME" = pull_request ] || exit 0
+          git diff --name-only 'HEAD^1' >> "$CNT/changed" || exit 1
+      - name: Harness only
+        if: ${{ !cancelled() }}
+        run: bin/test-check-one
+      - name: Install a tool
+        if: ${{ !cancelled() }}
+        run: go install example.com/tool@v1
+      - name: Token step
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: touch "$CNT/token-step"
+
+  harness-select:
+    steps:
+      - name: After the job
+        run: touch "$CNT/other-job"
+YML
+        cat > bin/check-one <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --self-test ]; then echo run >> "$CNT/guard_harness"; exit 0; fi
+name="${0##*/check-}"
+echo run >> "$CNT/guard_$name"
+[ -z "${STUB_GUARD_SLEEP:-}" ] || sleep "$STUB_GUARD_SLEEP"
+root=$(git rev-parse --show-toplevel)
+if [ -e "$root/bad-$name" ]; then echo "bad-$name found"; exit 1; fi
+STUB
+        printf '#!/usr/bin/env bash\necho run >> "$CNT/guard_harness"\n' > bin/test-check-one
+        chmod +x bin/check-one bin/test-check-one
+        cp bin/check-one ibl5/bin/check-two
+        git add -A && git commit -q -m guards && git checkout -q -b feat
+    ) || { echo "HARNESS-SETUP: guards fixture failed" >&2; exit 2; }
+}
+run_guards() { PREFIRE_STATIC_GUARDS_CMD="" run_gate --stage static-guards "$@"; }
+
+case_guards_green_runs_and_caches() {
+    guards_case
+    echo x > "$R/new-file"   # untracked, so only a clone of the working tree shows it
+    run_guards
+    want_rc 0
+    want_out "3 guards run in"
+    want_out "static-guards passed"
+    want_out "left to CI: Install a tool (it installs a tool)"
+    want_out "left to CI: Token step (it reads a GitHub value)"
+    want_cnt guard_one 1; want_cnt guard_two 1; want_cnt guard_harness 0
+    [ "$(cat "$CNT/changed" 2>/dev/null)" = new-file ] || note "HEAD^1 is not the merge-base"
+    [ ! -e "$CNT/other-job" ] || note "a step of another job ran"
+    [ ! -e "$CNT/token-step" ] || note "the token step ran"
+    run_guards
+    want_rc 0
+    want_out "static-guards pass cached for tree"
+    want_cnt guard_one 1
+}
+
+case_guards_red_names_every_red_guard() {
+    guards_case
+    touch "$R/bad-one" "$R/bad-two"
+    run_guards
+    want_rc 1
+    want_out "RED Guard one (exit 1): bin/check-one"
+    want_out "RED Guard two (exit 1): bin/check-two"
+    want_out "bad-two found"
+    want_out "FAIL static-guards: a check in CI's Static guards job is red"
+    run_guards
+    want_rc 1   # a red run writes no pass record
+}
+
+case_guards_red_on_base_only_warns() {
+    guards_case
+    (cd "$R" && git checkout -q master && touch bad-one && git add -A && git commit -q -m red \
+        && git checkout -q feat && git merge -q --ff-only master)
+    run_guards
+    want_rc 0
+    want_out "WARN Guard one (exit 1) is red on the base commit too"
+    touch "$R/bad-two"
+    run_guards
+    want_rc 1
+    want_out "RED Guard two (exit 1)"
+    refute_out "RED Guard one"
+}
+
+case_guards_new_guard_red_counts() { # the base has no such script, so it exits 127 there
+    guards_case
+    (cd "$R" && cp bin/check-one bin/check-new && touch bad-new \
+        && python3 - <<'PY'
+p = ".github/workflows/tests.yml"
+s = open(p).read()
+open(p, "w").write(s.replace("      - name: Harness only\n", "      - name: New guard\n        run: bin/check-new\n      - name: Harness only\n"))
+PY
+    )
+    run_guards
+    want_rc 1
+    want_out "RED New guard (exit 1): bin/check-new"
+}
+
+case_guards_pushed_branch_warns_at_fire_point() {
+    guards_case
+    touch "$R/bad-one"
+    run_guards --fire-point
+    want_rc 1
+    git -C "$R" update-ref refs/remotes/origin/feat HEAD
+    run_guards --fire-point
+    want_rc 0
+    want_out "RED Guard one (exit 1)"
+    want_out "WARN static-guards red, but origin/feat exists"
+    run_guards
+    want_rc 1   # a session that runs the stage by hand still gets the red
+}
+
+case_guards_unreadable_job_refuses() {
+    guards_case
+    local yml="$R/.github/workflows/tests.yml"
+    cp "$yml" "$D/tests.yml"
+    sed 's/^  static-guards:/  renamed-guards:/' "$D/tests.yml" > "$yml"
+    run_guards
+    want_rc 3
+    want_out "cannot run: no static-guards job in .github/workflows/tests.yml"
+    sed 's/^        run: bin\/check-two.*/        run: >/' "$D/tests.yml" > "$yml"
+    run_guards
+    want_rc 3
+    want_out "step 'Guard two' has a run: form this parser does not know"
+    rm "$yml"
+    run_guards
+    want_rc 3
+    want_out "FAIL static-guards could not run (exit 3)"
+}
+
+case_guards_timeout_could_not_run() {
+    guards_case
+    printf '#!/usr/bin/env bash\nexec python3 "%s/bin/lib/static-guards-local.py" --timeout 1 "$@"\n' "$REPO" > "$D/stubs/guards"
+    chmod +x "$D/stubs/guards"
+    STUB_GUARD_SLEEP=20 PREFIRE_STATIC_GUARDS_CMD="$D/stubs/guards" run_gate --stage static-guards
+    want_rc 5
+    want_out "TIMED OUT Guard one after 1 s"
+    want_out "FAIL static-guards: a guard timed out"
+}
+
+case_guards_in_all() {
+    guards_case
+    touch "$R/bad-one"
+    PREFIRE_STATIC_GUARDS_CMD="" run_gate
+    want_rc 1
+    want_out "RED Guard one"
+}
 
 case_shell_name_mapping() {
     shell_case
@@ -610,7 +792,7 @@ case_shell_stage_rejects_unknown() {
     shell_case
     run_gate --stage shells
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'shells')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'shells')"
 }
 
 # write_plan <row-line>...  — each argument is a full table row.
@@ -862,7 +1044,7 @@ test_all_green_passes_and_records() {
     want_rc 0
     local n
     n=$(pass_files '\.pass$' | wc -l | tr -d ' ')
-    [ "$n" -eq 2 ] || note "expected 2 .pass files, got $n"
+    [ "$n" -eq 3 ] || note "expected 3 .pass files, got $n"
     refute_out "exec-mutations"
 }
 
@@ -1036,7 +1218,7 @@ test_all_never_invokes_infection() {
     chmod +x "$R/bin/mutation-diff" "$R/ibl5/bin/check-infection-excludes"
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_cnt mutation 0
     want_cnt excludes 0
     [ ! -e "$D/mutation-diff-called" ] || note "bin/mutation-diff ran under --stage all"
@@ -1496,7 +1678,7 @@ case_fire_point_skips_exec_mutations() {
     OUT=$(cd "$R" && PREFIRE_EXEC_MUTATIONS_LIB="$D/stubs/xmlib-sentinel" "$GATE" --base master --plan "$PLAN" --fire-point 2>&1); RC=$?
     want_rc 0
     refute_out "exec-mutations passed"
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     [ ! -e "$D/xmlib-called" ] || note "plan-exec-mutations ran at the fire point"
 }
 
@@ -1970,7 +2152,7 @@ test_xm_bad_stage_rejected() {
     new_case
     run_gate --stage exec_mutations
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all"
 }
 
 # ---------------------------------------------------------------------------
@@ -2136,7 +2318,7 @@ test_all_runs_local_mutations() {
     lm_plan 'grep -qx a ibl5/tracked.txt'
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_out "local-mutations passed"
 }
 
@@ -2153,7 +2335,8 @@ test_help_lists_exec_mutations() {
 test_prompt_impl_runs_fire_point_stages() {
     OUT=$(cat "$REPO/bin/automouse/prompt-impl")
     want_out '--stage exec-mutations'
-    want_out 'When all six return 0, proceed to Step 7.'
+    want_out '--stage static-guards'
+    want_out 'When all seven return 0, proceed to Step 7.'
     want_out "Never edit a"
     want_out 'never delete a mutation block'
     want_out 'Never move a phase to `## Out of Scope`'
@@ -2918,7 +3101,7 @@ test_stage_rejects_unknown_name_lists_pytest() {
     new_case
     run_gate --stage pytests
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'pytests')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'pytests')"
 }
 
 test_pytest_all_includes_pytest_stage() {
@@ -2927,7 +3110,7 @@ test_pytest_all_includes_pytest_stage() {
     touch_file tools/postplan-harness/tests/test_unrelated.py
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_cnt pytest 1
 }
 
@@ -3053,7 +3236,7 @@ case_review_not_in_all() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     [ ! -e "$CNT/review_argv" ] || note "--stage all ran the review harness"
     unset PREFIRE_REVIEW_HARNESS
 }
@@ -3133,7 +3316,7 @@ test_phases_all_order_runs_phases_first() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
 }
 
 # phases stage: a MISSING-PHASE item does not stop the all run
@@ -3145,7 +3328,7 @@ test_phases_missing_phase_all_still_passes() {
     export PREFIRE_PHASES_CMD=true
     want_rc 0
     want_out 'WARN phases (advisory'
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
 }
 
 # phases_real_case: new_case plus a tracked src/a.txt, the real harness symlinked
@@ -3914,6 +4097,14 @@ case_mutations_mixed_held_stays_1
 case_stage_loop_5_then_red_phpunit
 case_stage_loop_5_runs_later_stages
 case_stage_loop_5_then_env_3
+case_guards_green_runs_and_caches
+case_guards_red_names_every_red_guard
+case_guards_red_on_base_only_warns
+case_guards_new_guard_red_counts
+case_guards_pushed_branch_warns_at_fire_point
+case_guards_unreadable_job_refuses
+case_guards_timeout_could_not_run
+case_guards_in_all
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

@@ -170,6 +170,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0367](0367-nested-jsb-native-worktrees-skip-recordings.md) | Nested jsb-native worktrees skip recordings | Accepted | New nested jsb-native worktrees leave `parity/recordings` off disk through a sparse checkout; `bin/jsb-native-wt` makes them with the pattern file T3 also reads, and `--with-recordings` gives a full copy. |
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
+| [0369](0369-prefire-static-guards-stage.md) | Run CI's static guards in prefire-verify before a PR opens | Accepted | `bin/lib/prefire-verify` runs the guards of CI's `static-guards` job on the Mac, read from `tests.yml`, in a throwaway clone; a guard that is red on the merge-base too only warns. |
 
 ## When an ADR is Required
 

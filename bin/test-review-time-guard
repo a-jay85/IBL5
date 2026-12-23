@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-review-time-guard — regression tests for bin/lib/review-time-guard.py
+# and its wiring in .claude/settings.json and bin/pr-review-now.
+#
+# Run: bin/test-review-time-guard  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GUARD="$REPO_ROOT/bin/lib/review-time-guard.py"
+RUNNER="$REPO_ROOT/bin/pr-review-now"
+SETTINGS="$REPO_ROOT/.claude/settings.json"
+CUTOFF=2100
+h_tmp TMP
+unset IBL5_REVIEW_START_EPOCH IBL5_REVIEW_CUTOFF_SECS
+
+# hook_json <command> <agent_id or ""> [tool_name]
+hook_json() {
+    jq -cn --arg cmd "$1" --arg agent "$2" --arg tool "${3:-Bash}" \
+        '{tool_name: $tool, tool_input: {command: $cmd}}
+         + (if $agent == "" then {} else {agent_id: $agent} end)'
+}
+
+# run_hook <age in seconds> <stdin>: sets RC and ERR.
+run_hook() {
+    ERR="$(printf '%s' "$2" | IBL5_REVIEW_START_EPOCH="$(( $(date +%s) - $1 ))" \
+        IBL5_REVIEW_CUTOFF_SECS="$CUTOFF" python3 "$GUARD" 2>&1 >/dev/null)"
+    RC=$?
+}
+
+echo "# T1: which commands count as a whole suite"
+CASES="$TMP/cases.jsonl"
+WANT="$TMP/want.tsv"
+n=0
+add_case() {  # <suite|ok> <command>
+    n=$((n + 1))
+    jq -cn --arg id "$n" --arg c "$2" '{id: $id, command: $c}' >> "$CASES"
+    printf '%s\t%s\n' "$n" "$1" >> "$WANT"
+}
+# shellcheck disable=SC2016  # the cases are literal shell text
+{
+add_case suite 'bin/test-check-plan'
+add_case suite 'cd /tmp/pr-1 && (timeout 580 bin/test-check-plan > /tmp/x.log 2>&1; echo rc=$?)'
+add_case suite 'CHECK_PLAN_SHARD=1/3 bash bin/test-check-plan 2>&1 | tail -3'
+add_case suite 'for t in test-burndown test-plan-now; do bin/$t; done'
+add_case suite 'for t in bin/test-*; do bash "$t"; done'
+add_case suite 'out=$(bin/test-burndown 2>&1); echo "$out"'
+add_case suite 'bash -c "cd /tmp && bin/test-burndown"'
+add_case suite 'ls bin/test-* | xargs -P4 -n1 bash'
+add_case suite 'printf "%s\n" a | xargs -I{} bin/test-burndown'
+add_case suite 'cd tools/postplan-harness && python3 -m pytest -q'
+add_case suite 'pytest tests/test_a.py tests/test_b.py tests/test_c.py tests/test_d.py'
+add_case suite 'pytest tests/test_gate*.py'
+add_case suite 'cd ibl5 && vendor/bin/phpunit > /tmp/out.php'
+add_case suite 'composer run test'
+add_case suite 'bin/run-shell-harnesses --leg 0'
+add_case ok 'bin/test-jsb-parity-watch loop_targets_near_miss 2>&1'
+add_case ok 'python3 -m pytest -q tests/test_a.py'
+add_case ok 'pytest -q -k redact'
+add_case ok 'pytest "tests/test_a.py::test_one"'
+add_case ok 'vendor/bin/phpunit --filter testTrade'
+add_case ok 'composer run analyse'
+add_case ok 'cat bin/test-check-plan | head -50'
+add_case ok 'bash -n bin/test-check-plan'
+add_case ok 'grep -n "bin/test-burndown" .github/workflows/tests.yml'
+add_case ok 'for f in a b; do $CMD $f; done'
+add_case ok "cat > /tmp/x <<'EOF'
+bin/test-burndown
+EOF"
+add_case ok 'bin/check-plan /tmp/plan.md'
+add_case ok 'git ls-files | xargs grep -l bin/test-burndown'
+}
+GOT="$(python3 "$GUARD" --classify "$CASES" 2>&1)"
+while IFS=$'\t' read -r id want; do
+    cmd="$(jq -r --arg id "$id" 'select(.id == $id) | .command' "$CASES")"
+    h_eq "T1: ${cmd%%$'\n'*}" "$want" "$(awk -F'\t' -v id="$id" '$1 == id {print $2}' <<< "$GOT")"
+done < "$WANT"
+
+echo "# T2: the suite deny covers the parent and every reviewer"
+run_hook 10 "$(hook_json bin/test-burndown "")"
+h_eq "T2: parent exit 2" "2" "$RC"
+h_contains "T2: message points at CI" "$ERR" "gh pr checks"
+run_hook 10 "$(hook_json bin/test-burndown a1)"
+h_eq "T2: reviewer exit 2" "2" "$RC"
+run_hook 10 "$(hook_json bin/test-burndown a1 Monitor)"
+h_eq "T2: Monitor exit 2" "2" "$RC"
+
+echo "# T3: the cutoff stops reviewers only"
+run_hook $((CUTOFF - 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: reviewer before the cutoff runs" "0" "$RC"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: reviewer past the cutoff is denied" "2" "$RC"
+h_contains "T3: message gives the time" "$ERR" "36 of 35 minutes used"
+h_contains "T3: message asks for the gaps" "$ERR" "Not checked:"
+run_hook $((CUTOFF + 60)) '{"tool_name":"Read","tool_input":{"file_path":"/x"},"agent_id":"a1"}'
+h_eq "T3: a non-Bash tool is denied too" "2" "$RC"
+run_hook $((CUTOFF + 60)) "$(hook_json 'gh pr view 1' "")"
+h_eq "T3: the parent can still post" "0" "$RC"
+
+echo "# T4: off outside a review, and fails open"
+for env_pair in ":" "abc:2100" "100:" "100:0"; do
+    printf '%s' "$(hook_json bin/test-burndown a1)" \
+        | IBL5_REVIEW_START_EPOCH="${env_pair%%:*}" IBL5_REVIEW_CUTOFF_SECS="${env_pair#*:}" \
+            python3 "$GUARD" >/dev/null 2>&1
+    h_eq "T4: env '$env_pair' allows" "0" "$?"
+done
+for bad in '' 'not json' '[]' '{"tool_name":"Bash"}' '{"tool_name":"Bash","tool_input":[]}'; do
+    run_hook 10 "$bad"
+    h_eq "T4: input '$bad' allows" "0" "$RC"
+done
+
+echo "# T5: wiring"
+h_eq "T5: guard is executable" "yes" "$([ -x "$GUARD" ] && echo yes)"
+CMD="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[].command
+              | select(contains("review-time-guard.py"))' "$SETTINGS")"
+printf '%s' "$(hook_json bin/test-burndown a1)" | CLAUDE_PROJECT_DIR="$REPO_ROOT" \
+    IBL5_REVIEW_START_EPOCH="$(date +%s)" IBL5_REVIEW_CUTOFF_SECS="$CUTOFF" sh -c "$CMD" >/dev/null 2>&1
+h_eq "T5: the settings.json command denies during a review" "2" "$?"
+printf '%s' "$(hook_json bin/test-burndown a1)" | CLAUDE_PROJECT_DIR="$REPO_ROOT" sh -c "$CMD" >/dev/null 2>&1
+h_eq "T5: the settings.json command allows outside one" "0" "$?"
+
+echo "# T6: the cutoff leaves room before the session limit"
+limit="$(sed -nE 's/^ *caffeinate -s timeout ([0-9]+) .*/\1/p' "$RUNNER")"
+cutoff="$(sed -nE 's/.*IBL5_REVIEW_CUTOFF_SECS=([0-9]+).*/\1/p' "$RUNNER")"
+cmd_ms="$(sed -nE 's/.*BASH_MAX_TIMEOUT_MS=([0-9]+).*/\1/p' "$RUNNER")"
+# 720 s is the longest score-and-post step in 52 long reviews (2026-12-22).
+spare=$(( ${limit:-0} - ${cutoff:-0} - ${cmd_ms:-0} / 1000 - 720 ))
+if [ -n "$cutoff" ] && [ -n "$cmd_ms" ] && [ "$spare" -ge 0 ]; then
+    h_pass "T6: ${spare}s to spare"
+else
+    h_fail "T6: limit=$limit cutoff=$cutoff cmd_ms=$cmd_ms" "spare=$spare"
+fi
+
+h_done

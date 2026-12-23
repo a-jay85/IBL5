@@ -290,7 +290,12 @@ else
     # A signal turns into an exit, so the EXIT trap also covers TERM, HUP and INT.
     trap _label_off EXIT
     trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT
-    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
+    # bin/lib/review-time-guard.py reads the two IBL5_REVIEW_* values. Past the cutoff
+    # each reviewer writes up what it has, so the findings still post inside the hour.
+    # The Bash cap bounds a command that is already running at the cutoff.
+    IBL5_REVIEW_START_EPOCH="$(date +%s)" IBL5_REVIEW_CUTOFF_SECS=2100 \
+        BASH_MAX_TIMEOUT_MS=300000 \
+        CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
         PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" \
         caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
         --dangerously-skip-permissions \

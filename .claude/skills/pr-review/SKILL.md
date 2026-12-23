@@ -88,6 +88,8 @@ Launch applicable agents in parallel. Each agent receives:
 
 Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
+**Time limit.** Reviewers do not run whole test suites, because CI runs them on the PR. A named case, a filter or up to three test files is fine. In a review started by `bin/pr-review-now`, `bin/lib/review-time-guard.py` enforces this. It also stops every reviewer's tool calls after 35 minutes, so the reviewer reports what it has and ends with a `Not checked:` line. Treat that report as final and do not relaunch the reviewer. Copy each `Not checked:` line, with the reviewer's name, to the end of the first finding's `body` in Step 7, or to the end of the summary when nothing survived Step 5.
+
 ## Step 4: Confidence scoring
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.

@@ -10,9 +10,11 @@ use EventLog\EventLogRepository;
 use Logging\LoggerFactory;
 use Monolog\Handler\TestHandler;
 use Tests\EventLog\PendingEventFactory;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 use Trading\TradeDecisionService;
@@ -48,6 +50,7 @@ class TradeDecisionServiceTest extends TestCase
         ?LoggerInterface $auditLogger = null,
         ?LoggerInterface $tradeLogger = null,
         ?TeamIdentityRepositoryInterface $teamIdentityRepo = null,
+        ?TradeAutoRejectServiceInterface $autoReject = null,
     ): TradeDecisionService {
         return new TradeDecisionService(
             $offerRepo ?? self::createStub(TradeOfferRepositoryInterface::class),
@@ -55,6 +58,7 @@ class TradeDecisionServiceTest extends TestCase
             $teamIdentityRepo ?? self::createStub(TeamIdentityRepositoryInterface::class),
             $auditLogger ?? self::createStub(LoggerInterface::class),
             $tradeLogger ?? self::createStub(LoggerInterface::class),
+            $autoReject ?? self::createStub(TradeAutoRejectServiceInterface::class),
         );
     }
 
@@ -272,6 +276,81 @@ class TradeDecisionServiceTest extends TestCase
             ->reject(1, 'Non Party Team');
 
         $this->flushedAction(null);
+    }
+
+    public function testRejectOfADeadOfferAutoRejectsInsteadOfDeclining(): void
+    {
+        $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 1, 'trade_from' => 'Metros', 'trade_to' => 'Stars']]);
+        $offerRepo->expects(self::never())->method('deleteTradeOffer');
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+        $autoReject = self::createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects(self::once())->method('rejectIfDead')->with(1)->willReturn(['gone']);
+        $auditLogger = self::createMock(LoggerInterface::class);
+        $auditLogger->expects(self::never())->method('info');
+        $teamIdentityRepo = self::createMock(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepo->expects(self::never())->method('getTeamDiscordID');
+
+        EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
+        $verdict = $this->buildService(
+            offerRepo: $offerRepo,
+            executionService: $executionService,
+            auditLogger: $auditLogger,
+            teamIdentityRepo: $teamIdentityRepo,
+            autoReject: $autoReject,
+        )->reject(1, 'Metros');
+
+        self::assertSame(
+            ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected'],
+            $verdict
+        );
+        $this->flushedAction(null);
+    }
+
+    public function testRejectByANonPartyNeverChecksForADeadOffer(): void
+    {
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 1]]);
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(false);
+        $autoReject = self::createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects(self::never())->method('rejectIfDead');
+
+        $this->buildService(offerRepo: $offerRepo, executionService: $executionService, autoReject: $autoReject)
+            ->reject(1, 'Outsider');
+    }
+
+    /** @return array<string, array{list<array{tradeofferid: int, trade_from: string, trade_to: string}>}> */
+    public static function goneOfferProvider(): array
+    {
+        return [
+            'no rows' => [[]],
+            'removed before the delete' => [[['tradeofferid' => 1, 'trade_from' => 'Metros', 'trade_to' => 'Stars']]],
+        ];
+    }
+
+    /**
+     * @param list<array{tradeofferid: int, trade_from: string, trade_to: string}> $rows
+     */
+    #[DataProvider('goneOfferProvider')]
+    public function testRejectOfARemovedOfferLandsOnTheActingTeamsNote(array $rows): void
+    {
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn($rows);
+        $offerRepo->method('deleteTradeOffer')->willReturn(false);
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+        $autoReject = self::createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects(self::once())->method('hasNote')->with(1, 'Metros')->willReturn(true);
+
+        $verdict = $this->buildService(offerRepo: $offerRepo, executionService: $executionService, autoReject: $autoReject)
+            ->reject(1, 'Metros');
+
+        self::assertSame(
+            ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected'],
+            $verdict
+        );
     }
 
     /**

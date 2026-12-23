@@ -16,6 +16,13 @@ use Waivers\Contracts\WaiversRepositoryInterface;
  */
 class WaiversRepository extends BaseMysqliRepository implements WaiversRepositoryInterface
 {
+    protected function rewriteTableNames(string $query): string
+    {
+        // Waiver moves are IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     /**
      * Drop-list rule (TeamQueryRepository::getHealthyAndInjuredPlayersOrderedByName()).
      * Constants, not built strings, so PHPStan can prove the WHERE text is fixed.

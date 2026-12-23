@@ -202,7 +202,8 @@ class WaiversTeamRosterLockIntegrationTest extends DatabaseTestCase
             $season,
             new \Waivers\WaiversRosterSlotCounter(new \Team\TeamQueryRepository($this->db)),
             new \Repositories\TeamIdentityRepository($this->db),
-            new WaiversTeamLockRepository($this->db)
+            new WaiversTeamLockRepository($this->db),
+            self::createStub(\League\LeagueContext::class)
         );
 
         $result = $service->submit(['Action' => 'add', 'Player_ID' => '42'], $teamName);
@@ -376,7 +377,8 @@ class WaiversTeamRosterLockIntegrationTest extends DatabaseTestCase
             $season,
             new \Waivers\WaiversRosterSlotCounter(new \Team\TeamQueryRepository($this->db)),
             $teamIdentityRepo,
-            $teamLock ?? new WaiversTeamLockRepository($this->db)
+            $teamLock ?? new WaiversTeamLockRepository($this->db),
+            self::createStub(\League\LeagueContext::class)
         );
 
         return $service->submit(['Action' => 'add', 'Player_ID' => (string) $pid], $this->teamName(1));

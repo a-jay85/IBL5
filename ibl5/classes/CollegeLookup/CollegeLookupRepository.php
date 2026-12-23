@@ -41,7 +41,8 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
      * class row that still has no college. Returns the number of rows queued.
-     * A name on two class rows gets no re-applied college.
+     * A name on two class rows gets no re-applied college. $draftYear is the year
+     * of the class just uploaded, so only that year's approvals are re-applied.
      */
     public function enqueueDraftClassMissingCollege(int $draftYear): int
     {
@@ -290,24 +291,29 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * it to the target player table. An existing college is never overwritten:
      * only a blank college is filled.
      *
+     * $classYear is the draft year ibl_draft_class belongs to (Season::endingYear,
+     * the year uploadDraftClass.php queues the class under). The table has no year
+     * of its own. A lookup from any other year skips it, so a new prospect with the
+     * same name is neither filled nor counted as a namesake.
+     *
      * Returns:
      * - approved: a player row or draft class row got the college.
      * - approved_later: a draft_class row was approved but no player row changed
      *   yet; the college is kept for the next .plr import or class upload.
      * - unmatched: the player is gone (plr rows), already has a college, or two
-     *   or more draft class rows share the name; nothing was written and the
+     *   or more current class rows share the name; nothing was written and the
      *   lookup stays reviewable.
      * - invalid: $college failed validation; nothing was written.
      * - stale: the row is not suggested or unresolved; nothing was written.
      */
-    public function approve(int $id, string $college): string
+    public function approve(int $id, string $college, int $classYear): string
     {
         $college = trim($college);
         if (!SuggestionValidator::isValidCollege($college)) {
             return 'invalid';
         }
 
-        return $this->transactional(function () use ($id, $college): string {
+        return $this->transactional(function () use ($id, $college, $classYear): string {
             $row = $this->fetchOne(
                 "SELECT `target_kind`, `pid`, `player_name`, `draft_year` FROM `ibl_college_lookups`
                  WHERE `id` = ? AND `status` IN ('suggested', 'unresolved') FOR UPDATE",
@@ -331,9 +337,10 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                 }
             } else {
                 $changed = 0;
+                $draftYear = self::scalarToInt($row['draft_year']);
                 // The queue holds a name because a class re-upload renumbers every
                 // row. Two rows with the name cannot be told apart, so write neither.
-                $classRows = $this->fetchAll(
+                $classRows = $draftYear !== $classYear ? [] : $this->fetchAll(
                     "SELECT `id` FROM `ibl_draft_class` WHERE `name` = ? LIMIT 2",
                     's',
                     $name
@@ -360,7 +367,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                     "SELECT `pid` FROM `ibl_plr` WHERE `name` = ? AND `draftyear` = ? LIMIT 2",
                     'si',
                     $name,
-                    self::scalarToInt($row['draft_year'])
+                    $draftYear
                 );
                 if (count($players) === 1) {
                     $changed += $this->execute(

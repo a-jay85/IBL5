@@ -52,7 +52,9 @@ if ($method === 'POST') {
             if ($action === 'approve') {
                 $college = isset($_POST['college']) && is_string($_POST['college']) ? trim($_POST['college']) : '';
                 // approve() runs SuggestionValidator::isValidCollege() before any write.
-                $result = $repository->approve($id, $college);
+                // The class year is the one uploadDraftClass.php queues the class under.
+                $classYear = (new \Season\Season($mysqli_db))->endingYear;
+                $result = $repository->approve($id, $college, $classYear);
             } else {
                 $result = $repository->reject($id) ? 'rejected' : 'stale';
             }

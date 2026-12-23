@@ -47,7 +47,7 @@ class FillCollegeStepTest extends DatabaseTestCase
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
         (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass($classId, 'Metros', self::YEAR, 1, 7);
         $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
-        self::assertSame('approved', (new CollegeLookupRepository($this->db))->approve($id, 'Duke'));
+        self::assertSame('approved', (new CollegeLookupRepository($this->db))->approve($id, 'Duke', self::YEAR));
         self::assertSame(['Duke'], $this->collegesForName());
 
         (new LeagueControlPanelRepository($this->db))->deleteDraftPlaceholders();

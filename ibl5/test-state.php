@@ -1317,8 +1317,9 @@ if ($method === 'DELETE' && $action === 'delete-awards-after') {
 
 // College lookup fixtures for the Approve button on collegeLookupReview.php. Every
 // name must start with 'E2E Approve ', so no call can touch another row.
-//   POST   ?action=seed-college-lookup&name=NAME&prospects=1|2: one suggested
-//          lookup plus that many draft class rows with the name and no college.
+//   POST   ?action=seed-college-lookup&name=NAME&prospects=1|2[&years_ago=N]: one
+//          suggested lookup plus that many draft class rows with the name and no
+//          college. The lookup belongs to the current draft year minus N (0-50).
 //   GET    ?action=get-college-lookup&name=NAME: the lookup status and the saved
 //          college of each draft class row, in id order.
 //   DELETE ?action=delete-college-lookup&name=NAME: remove all of those rows.
@@ -1331,12 +1332,14 @@ if (
 ) {
     $name = $_GET['name'] ?? '';
     $prospects = (int)($_GET['prospects'] ?? 0);
+    $yearsAgo = (int)($_GET['years_ago'] ?? 0);
     if (
         !is_string($name) || preg_match('/\AE2E Approve [A-Za-z]{1,20}\z/', $name) !== 1
         || ($action === 'seed-college-lookup' && $prospects !== 1 && $prospects !== 2)
+        || $yearsAgo < 0 || $yearsAgo > 50
     ) {
         http_response_code(400);
-        echo json_encode(['error' => $action . " requires a name like 'E2E Approve Word', and prospects=1|2 to seed"]);
+        echo json_encode(['error' => $action . " requires a name like 'E2E Approve Word', prospects=1|2 to seed, and years_ago=0-50"]);
         $db->close();
         exit;
     }
@@ -1371,8 +1374,8 @@ if (
             $stmt->execute();
         }
         $stmt->close();
-        $stmt = $db->prepare("INSERT INTO ibl_college_lookups (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence) VALUES ('draft_class', 0, ?, 'PG', 20, 2026, 'suggested', 'Duke', 'high')");
-        $stmt->bind_param('s', $name);
+        $stmt = $db->prepare("INSERT INTO ibl_college_lookups (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence) SELECT 'draft_class', 0, ?, 'PG', 20, CAST(setting_value AS SIGNED) - ?, 'suggested', 'Duke', 'high' FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        $stmt->bind_param('si', $name, $yearsAgo);
         $stmt->execute();
         $stmt->close();
     }

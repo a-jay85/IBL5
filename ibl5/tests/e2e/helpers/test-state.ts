@@ -206,16 +206,20 @@ async function collegeLookupCall(
   return response.json();
 }
 
-/** Seed one 'Duke' suggestion and 1 or 2 blank-college prospects, all named `name`. */
+/**
+ * Seed one 'Duke' suggestion and 1 or 2 blank-college prospects, all named `name`.
+ * The suggestion is for the draft `yearsAgo` years before the current one.
+ */
 export async function seedCollegeLookup(
   request: APIRequestContext,
   name: string,
   prospects: 1 | 2,
+  yearsAgo = 0,
 ): Promise<void> {
   await collegeLookupCall(
     request,
     'POST',
-    `seed-college-lookup&name=${encodeURIComponent(name)}&prospects=${prospects}`,
+    `seed-college-lookup&name=${encodeURIComponent(name)}&prospects=${prospects}&years_ago=${yearsAgo}`,
   );
 }
 

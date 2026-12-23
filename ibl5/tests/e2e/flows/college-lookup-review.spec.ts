@@ -153,12 +153,14 @@ test.describe('collegeLookupReview.php', () => {
 test.describe('collegeLookupReview.php: Approve button', () => {
   const ONE_PROSPECT = 'E2E Approve One';
   const TWO_PROSPECTS = 'E2E Approve Twins';
+  const OLD_YEAR = 'E2E Approve Oldyear';
 
   test.describe.configure({ mode: 'serial' });
 
   test.afterEach(async ({ request }) => {
     await deleteCollegeLookup(request, ONE_PROSPECT);
     await deleteCollegeLookup(request, TWO_PROSPECTS);
+    await deleteCollegeLookup(request, OLD_YEAR);
   });
 
   test('saves the edited college to the matching prospect', async ({ page, request }) => {
@@ -175,6 +177,17 @@ test.describe('collegeLookupReview.php: Approve button', () => {
     await expect(page.getByRole('status')).toHaveText('Approved. The college was saved to the player.');
     await expect(rowFor(page, ONE_PROSPECT)).toHaveCount(0);
     expect(await getCollegeLookup(request, ONE_PROSPECT)).toEqual({ status: 'approved', colleges: ['Gonzaga'] });
+  });
+
+  test('an old-year lookup leaves a new prospect with the same name blank', async ({ page, request }) => {
+    await seedCollegeLookup(request, OLD_YEAR, 1, 10);
+
+    await page.goto(PAGE);
+    await submitAndLoad(page, rowFor(page, OLD_YEAR).getByRole('button', { name: 'Approve' }));
+
+    await expect(page).toHaveURL(/result=approved_later$/);
+    await expect(rowFor(page, OLD_YEAR)).toHaveCount(0);
+    expect(await getCollegeLookup(request, OLD_YEAR)).toEqual({ status: 'approved', colleges: [''] });
   });
 
   test('saves nothing when two prospects share the name, and Reject clears the row', async ({ page, request }) => {

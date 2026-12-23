@@ -139,4 +139,17 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => [1 => 'metros', 2 => 'stars']));
         $this->assertSame([[5, 1, 'metros'], [5, 2, 'stars']], $saved->getArrayCopy());
     }
+
+    public function testAutoRejectOfferDeletesTheOfferItsItemsAndItsCash(): void
+    {
+        $cash = $this->createMock(TradeCashRepositoryInterface::class);
+        $cash->expects($this->once())->method('deleteTradeCashByOfferId')->with(5);
+        $this->mockDb->setMockTradeInfo([['tradeofferid' => 5, 'approval' => 'Stars']]);
+        $repo = new TradeOfferRepository($this->mockDb, $cash);
+
+        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => []));
+
+        $this->assertQueryExecuted('DELETE FROM ibl_trade_info');
+        $this->assertQueryExecuted('DELETE FROM ibl_trade_offers');
+    }
 }

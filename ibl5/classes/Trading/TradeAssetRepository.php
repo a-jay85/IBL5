@@ -33,6 +33,13 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
         parent::__construct($db);
     }
 
+    protected function rewriteTableNames(string $query): string
+    {
+        // Trades exist only in the IBL. An Olympics page or cookie must not send
+        // these reads and writes to the Olympics tables.
+        return $query;
+    }
+
     /**
      * @see TradeAssetRepositoryInterface::getPlayerById()
      */

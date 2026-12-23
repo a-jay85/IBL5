@@ -11,7 +11,8 @@ namespace Trading\Contracts;
  * trade_info rows, enforces that the acting GM's team is a party (the authz/IDOR
  * gate), runs N-party cap + roster validation against each party's *resulting*
  * roster, and only then delegates the write to the low-level
- * {@see TradeProcessorInterface::processTrade()} executor.
+ * {@see TradeProcessorInterface::processTrade()} executor. A dead offer is removed
+ * through {@see TradeAutoRejectServiceInterface} and never reaches the executor.
  *
  * Works identically for 2-party and 3-party (N-party) trades.
  */
@@ -43,7 +44,7 @@ interface TradeExecutionServiceInterface
      * Run authz + N-party validation, then execute the trade atomically.
      *
      * Sequence: authz gate -> approval gate (only the team in the pending rows'
-     * `approval` column may accept) -> build per-party cap/roster deltas from the offer's
+     * `approval` column may accept) -> reject a dead offer -> build per-party cap/roster deltas from the offer's
      * trade_info rows -> validate every party's resulting cap and roster -> on
      * success call processTrade() (which owns the write transaction). On any
      * failure processTrade() is never entered.

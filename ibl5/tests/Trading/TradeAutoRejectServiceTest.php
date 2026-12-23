@@ -96,6 +96,41 @@ class TradeAutoRejectServiceTest extends TestCase
         self::assertSame(['Metros: note 7 metros', 'Stars: note 7 stars'], $this->messaged);
     }
 
+    public function testLongNoteIsShortenedForDiscordAndStoredWhole(): void
+    {
+        $note = implode("\n", array_fill(0, 100, str_repeat('a', 50)));
+        $finder = self::createStub(DeadTradeOfferFinderInterface::class);
+        $finder->method('findDead')->willReturn([7 => ['reasons' => ['gone'], 'notes' => [1 => $note]]]);
+        $stored = null;
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('autoRejectOffer')->willReturnCallback(
+            static function (int $offerId, \Closure $buildNotes) use (&$stored): bool {
+                $stored = $buildNotes(self::ROWS);
+
+                return true;
+            }
+        );
+        $sent = [];
+        $service = new TradeAutoRejectService(
+            $offers,
+            $finder,
+            self::createStub(TradeNoteRepositoryInterface::class),
+            $this->teams(),
+            static function (string $team, string $message) use (&$sent): void {
+                $sent[] = $message;
+            },
+            new NullLogger(),
+            new NullLogger(),
+        );
+
+        $service->rejectIfDead(7);
+
+        self::assertSame([1 => $note], $stored);
+        self::assertSame([\Trading\TradeDiscordText::fit(explode("\n", $note), "\n")], $sent);
+        self::assertStringEndsWith(' more', $sent[0]);
+        self::assertLessThanOrEqual(\Trading\TradeDiscordText::LIMIT, strlen($sent[0]));
+    }
+
     public function testNoMessageWhenAnotherCallerRemovedTheOffer(): void
     {
         $offers = self::createStub(TradeOfferRepositoryInterface::class);

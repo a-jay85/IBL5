@@ -195,7 +195,7 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
             $teamName = '';
             try {
                 $teamName = $this->teamIdentityRepository->getTeamnameFromTeamID($teamId) ?? '';
-                ($this->notify)($teamName, $note);
+                ($this->notify)($teamName, TradeDiscordText::fit(explode("\n", $note), "\n"));
             } catch (\Throwable $e) {
                 $this->tradeLogger->error('Auto-reject message failed', ['team' => $teamName, 'exception' => $e]);
             }

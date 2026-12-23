@@ -12,7 +12,7 @@ Within `Trading/`, the `Trading*` prefix is reserved for **module-level entry po
 | Prefix | Files | Rationale |
 |--------|-------|-----------|
 | `Trading*` | `TradingService`, `TradingView`, `TradingController` | Module-level orchestration and rendering |
-| `Trade*` | `TradeAssetRepository`, `TradeCashRepository`, `TradeExecutionRepository`, `TradeFormRepository`, `TradeItemType`, `TradeOffer`, `TradeOfferRepository`, `TradeProcessor`, `TradeRosterPreviewApiHandler`, `TradeValidator` | Single-trade-scoped domain objects |
+| `Trade*` | `TradeAssetRepository`, `TradeCashRepository`, `TradeDiscordText`, `TradeExecutionRepository`, `TradeFormRepository`, `TradeItemType`, `TradeOffer`, `TradeOfferRepository`, `TradeProcessor`, `TradeRosterPreviewApiHandler`, `TradeValidator` | Single-trade-scoped domain objects |
 | Concept-bearing | `BuyoutLedgerRepository`, `CashTransactionHandler` | Cross-trade cash obligations and transaction handling |
 
 ## Enforcement
@@ -21,11 +21,11 @@ Within `Trading/`, the `Trading*` prefix is reserved for **module-level entry po
 
 ## Auto-rejected offers
 
-A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer that names a team the league does not have is also dead. `DeadTradeOfferFinder` is the only place that decides this.
+A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer is also dead when the team sending a player or pick is one the league does not have. An unknown receiving team does not make it dead, and neither does an unknown team on a cash row. `DeadTradeOfferFinder` is the only place that decides this.
 
 Cash, cap space and roster size never cause an auto-reject.
 
-The review page only reads. These events write: a waiver drop, an accepted trade, the post-sim step, an Accept press and a Dismiss press.
+The review page only reads. These events write: a waiver drop, an accepted trade, the post-sim step, an Accept press, a Reject press, the bot's decline and a Dismiss press.
 
 Each team has its own row in `ibl_trade_notes`, so one team's Dismiss leaves the other team's note in place. A returning player does not bring the offer back.
 

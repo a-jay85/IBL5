@@ -26,7 +26,7 @@ interface TradeProcessorInterface
      * owner, most often because the offseason rollover already drafted and archived
      * it. Nothing in the trade moves.
      */
-    public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed. Reject this offer to clear it.';
+    public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
 
     /**
      * Error returned by processTrade() when a player or draft pick in the offer no
@@ -35,7 +35,7 @@ interface TradeProcessorInterface
      * unknown. Nothing in the trade moves and the offer rows stay, so the GM can
      * reject the offer.
      */
-    public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers, so the trade was not processed. Reject this offer to clear it.';
+    public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
 
     /**
      * Process a complete trade acceptance

@@ -256,7 +256,7 @@ GET /ibl5/api/v1/players/{uuid}/stats
 X-API-Key: <key>
 ```
 **Response `200`:** standard envelope; `data` is a player stats object. Fields: `uuid` (string), `pid` (int), `name` (string), `career_totals` (object: `games`, `minutes`, `points`, `rebounds`, `assists`, `steals`, `blocks`), `career_averages` (object: `points_per_game`, `rebounds_per_game`, `assists_per_game`), `career_percentages` (object: `fg_percentage`, `ft_percentage`, `three_pt_percentage`), `playoff_minutes` (int), `draft` (object: `year`, `round`, `pick`, `team`, `team_id`).
-**Source of the numbers:** `career_totals`, `career_averages` and `career_percentages` are summed from finished seasons in `ibl_hist`, with the same query as Compare Players (`Repositories\CareerTotalsQuery`). The season in progress and seasons with only HEAT or training-camp games do not count. During Draft and Free Agency the season that just ended does not count yet either. It joins the totals when the Current Season Ending Year setting moves to the next season. A player with no finished season gets 0 totals and null averages and percentages. The other fields come from `vw_player_career_stats`.
+**Source of the numbers:** `career_totals`, `career_averages` and `career_percentages` are summed from finished seasons in `ibl_hist`, with the same query as Compare Players (`Repositories\CareerTotalsQuery`). The season in progress and seasons with only HEAT or training-camp games do not count. During Draft and Free Agency the season that just ended does not count yet either. It joins the totals when the Current Season Ending Year setting moves to the next season. A player with no finished season gets 0 totals and null averages and percentages. The other fields come from `vw_player_career_stats`. `playoff_minutes` sums every playoff box score, including the current season's.
 **Caching:** the `ETag` is a hash of the served `data`. It changes when any served value changes, such as after an `ibl_hist` refresh or a change of the season setting. A tag saved from the older `updated_at` version never matches, so that client gets a full `200`.
 **Errors:** `404 not_found` — no player with that UUID.
 
@@ -677,7 +677,7 @@ Content-Type: application/json
 1. **`vw_player_current`** — Active players with current season stats and team info
 2. **`vw_team_standings`** — Real-time standings with calculated fields
 3. **`vw_schedule_upcoming`** — Schedule with team names and game status
-4. **`vw_player_career_stats`**: Career statistics summary with averages. Its career numbers read the stored `ibl_plr.car_*` columns, which are corrupt for some players, so the player stats route replaces them.
+4. **`vw_player_career_stats`**: Career statistics summary with averages. Sums `ibl_hist` for finished seasons, with the same season rules as `Repositories\CareerTotalsQuery`.
 5. **`vw_free_agency_offers`** — Free agency market overview
 
 ## Implementation Guidelines

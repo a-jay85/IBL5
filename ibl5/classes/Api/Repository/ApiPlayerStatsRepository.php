@@ -19,9 +19,9 @@ class ApiPlayerStatsRepository extends \Database\BaseMysqliRepository
     /**
      * Get career stats for a player by UUID.
      *
-     * The view still reads the stored `ibl_plr.car_*` columns, which are corrupt for some players.
-     * Its 13 career numbers are replaced here with the totals Compare Players shows. The ids, name,
-     * playoff minutes, draft fields and timestamps come from the view.
+     * The 13 career numbers are replaced here with the totals Compare Players shows. The view sums
+     * `ibl_hist` by the same rules. The ids, name, playoff minutes, draft fields and timestamps come
+     * from the view.
      *
      * @return CareerStatsRow|null
      */
@@ -37,7 +37,7 @@ class ApiPlayerStatsRepository extends \Database\BaseMysqliRepository
             $playerUuid
         );
 
-        // Same rule as Compare Players: nothing fills ibl_olympics_hist, so keep the stored values.
+        // Nothing fills ibl_olympics_hist, so return the view row as it is.
         if ($row === null || $this->isOlympicsContext()) {
             return $row;
         }

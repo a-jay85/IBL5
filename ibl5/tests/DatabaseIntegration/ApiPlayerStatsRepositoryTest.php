@@ -7,10 +7,14 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use Api\Repository\ApiPlayerStatsRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Tests ApiPlayerStatsRepository against real MariaDB —
  * career numbers and season history from ibl_hist, other career fields from vw_player_career_stats.
+ *
+ * The view sums ibl_hist too. getCareerStats() replaces the view's career numbers with its own totals,
+ * so the tests of the view's numbers read the view directly.
  */
 #[Group('database')]
 class ApiPlayerStatsRepositoryTest extends DatabaseTestCase
@@ -74,7 +78,8 @@ class ApiPlayerStatsRepositoryTest extends DatabaseTestCase
         self::assertSame('batch7-career-stats-00000085', $stats['player_uuid']);
         self::assertSame(200000085, $stats['pid']);
         self::assertSame('DB Test Career Stats', $stats['name']);
-        self::assertSame(777, $stats['playoff_minutes']);
+        // No playoff box score exists, so the stored car_playoff_min must not show.
+        self::assertSame(0, $stats['playoff_minutes']);
         self::assertSame(2006, $stats['draft_year']);
         self::assertSame(1, $stats['draft_round']);
         self::assertSame(4, $stats['draft_pick']);
@@ -93,14 +98,11 @@ class ApiPlayerStatsRepositoryTest extends DatabaseTestCase
         $this->insertPlayedSeason(200000086, 'DB Test Career Match', 2007, self::SEASON_2007);
         $this->insertPlayedSeason(200000086, 'DB Test Career Match', 2008, self::SEASON_2008);
 
-        $result = $this->db->query('SELECT * FROM vw_player_career_stats WHERE pid = 200000086');
-        self::assertInstanceOf(\mysqli_result::class, $result);
-        $viewRow = $result->fetch_assoc();
-        self::assertIsArray($viewRow);
+        $viewRow = $this->viewRow(200000086);
 
         $stats = $this->repo->getCareerStats('batch7-career-match-00000086');
 
-        // Same keys, order, types and rounding as the view gave before.
+        // The view and the PHP totals agree on keys, order, types and rounding.
         self::assertSame([...$viewRow, 'draft_team_id' => null], $stats);
     }
 
@@ -139,6 +141,273 @@ class ApiPlayerStatsRepositoryTest extends DatabaseTestCase
         $result = $this->repo->getCareerStats('nonexistent-uuid-career');
 
         self::assertNull($result);
+    }
+
+    // ── vw_player_career_stats ──────────────────────────────────
+
+    public function testGetCareerStatsReturnsPlayerData(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000285, 'DB Test View Totals', ['uuid' => 'view-totals-200000285']);
+        $this->insertPlayedSeason(200000285, 'DB Test View Totals', 2008, ['games' => 60, 'minutes' => 2000]);
+        $this->insertPlayedSeason(200000285, 'DB Test View Totals', 2007, ['games' => 40, 'minutes' => 1200]);
+
+        $row = $this->viewRow(200000285);
+
+        self::assertSame('view-totals-200000285', $row['player_uuid']);
+        self::assertSame(100, $row['career_games']);
+        self::assertSame(3200, $row['career_minutes']);
+    }
+
+    public function testGetCareerStatsIncludesCalculatedFields(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000286, 'DB Test View Averages', ['uuid' => 'view-avg-200000286']);
+        $this->insertPlayedSeason(200000286, 'DB Test View Averages', 2008, [
+            'games' => 50, 'minutes' => 1500, 'fgm' => 200, 'fga' => 400, 'ftm' => 80, 'fta' => 100,
+            'tgm' => 30, 'tga' => 80, 'orb' => 25, 'reb' => 150, 'ast' => 150, 'stl' => 40,
+            'blk' => 20, 'pts' => 510,
+        ]);
+
+        $row = $this->viewRow(200000286);
+
+        self::assertSame(510, $row['career_points']); // ibl_hist.pts
+        self::assertSame(150, $row['career_rebounds']); // ibl_hist.reb
+        self::assertSame('10.2', $row['ppg_career']);
+        self::assertSame('3.0', $row['rpg_career']);
+        self::assertSame('3.0', $row['apg_career']);
+        self::assertSame('0.500', $row['fg_pct_career']);
+        self::assertSame('0.800', $row['ft_pct_career']);
+        self::assertSame('0.375', $row['three_pt_pct_career']);
+    }
+
+    public function testCorruptStoredCareerColumnsAreIgnored(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000287, 'DB Test View Corrupt', [
+            'uuid' => 'view-corrupt-200000287',
+            'car_gm' => 65000,
+            'car_min' => 9000000,
+            'car_ast' => 9000000,
+            'car_3gm' => 9000000,
+        ]);
+        $this->insertPlayedSeason(200000287, 'DB Test View Corrupt', 2008, [
+            'games' => 50, 'minutes' => 1600, 'ast' => 150, 'pts' => 750,
+        ]);
+
+        $row = $this->viewRow(200000287);
+
+        self::assertSame(50, $row['career_games']);
+        self::assertSame(1600, $row['career_minutes']);
+        self::assertSame(150, $row['career_assists']);
+        self::assertSame(750, $row['career_points']);
+    }
+
+    public function testSeasonInProgressIsExcluded(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000288, 'DB Test View Current', ['uuid' => 'view-current-200000288']);
+        $this->insertPlayedSeason(200000288, 'DB Test View Current', 2009, ['games' => 30]);
+        $this->insertPlayedSeason(200000288, 'DB Test View Current', 2008, ['games' => 50]);
+
+        self::assertSame(50, $this->viewRow(200000288)['career_games']);
+    }
+
+    #[DataProvider('excludedPhaseProvider')]
+    public function testSeasonWithOnlyExcludedPhaseIsNotCounted(string $phase): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000289, 'DB Test View Excluded', ['uuid' => 'view-excluded-200000289']);
+        $this->insertHistRow(200000289, 'DB Test View Excluded', 2008, ['games' => 7]);
+        $this->insertSnapshot(200000289, 'DB Test View Excluded', 2008, $phase, 7);
+        $this->insertPlayedSeason(200000289, 'DB Test View Excluded', 2007, ['games' => 50]);
+
+        self::assertSame(50, $this->viewRow(200000289)['career_games']);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function excludedPhaseProvider(): iterable
+    {
+        foreach (self::excludedPhases(self::refreshSelectSql()) as $phase) {
+            yield $phase => [$phase];
+        }
+    }
+
+    #[DataProvider('regularPhaseProvider')]
+    public function testSeasonWithRegularPhaseIsCounted(string $phase): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000290, 'DB Test View Regular', ['uuid' => 'view-regular-200000290']);
+        $this->insertHistRow(200000290, 'DB Test View Regular', 2008, ['games' => 50]);
+        $this->insertSnapshot(200000290, 'DB Test View Regular', 2008, $phase, 50);
+
+        self::assertSame(50, $this->viewRow(200000290)['career_games']);
+    }
+
+    /**
+     * The last two are the near-miss names closest to the excluded lists.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function regularPhaseProvider(): iterable
+    {
+        foreach (['end-of-season', 'playoffs', 'finals', 'mid-season', 'all-star'] as $phase) {
+            yield $phase => [$phase];
+        }
+    }
+
+    public function testSeasonWithHeatAndRegularSnapshotsIsCountedOnce(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000291, 'DB Test View Once', ['uuid' => 'view-once-200000291']);
+        $this->insertHistRow(200000291, 'DB Test View Once', 2008, ['games' => 50]);
+        foreach (['heat', 'end-of-season', 'playoffs'] as $phase) {
+            $this->insertSnapshot(200000291, 'DB Test View Once', 2008, $phase, 50);
+        }
+
+        self::assertSame(50, $this->viewRow(200000291)['career_games']);
+    }
+
+    public function testSeasonWithoutGamesBearingSnapshotIsNotCounted(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000292, 'DB Test View No Games', ['uuid' => 'view-nogames-200000292']);
+        $this->insertHistRow(200000292, 'DB Test View No Games', 2008, ['games' => 50]);
+        $this->insertSnapshot(200000292, 'DB Test View No Games', 2008, 'end-of-season', 0);
+
+        self::assertSame(0, $this->viewRow(200000292)['career_games']);
+    }
+
+    public function testPlayerWithoutHistoryGetsZeroTotalsAndNullAverages(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000293, 'DB Test View Rookie', ['uuid' => 'view-rookie-200000293']);
+
+        $this->assertCareerNumbers([...self::NO_CAREER, 'playoff_minutes' => 0], $this->viewRow(200000293));
+    }
+
+    public function testPlayoffMinutesComeFromPlayoffBoxScores(): void
+    {
+        $this->insertTestPlayer(200000294, 'View Playoffs', [
+            'uuid' => 'view-playoffs-200000294',
+            'car_playoff_min' => 777,
+        ]);
+        $this->insertPlayerBoxscoreRow('2008-06-10', 200000294, 'View Playoffs', 'PG', 1, 2, 1, 30);
+
+        $result = $this->db->query('SELECT minutes FROM ibl_playoff_career_totals WHERE pid = 200000294');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $totals = $result->fetch_assoc();
+        self::assertIsArray($totals, 'the fixture box score is not a playoff game');
+        self::assertEquals(30, $totals['minutes']);
+
+        self::assertSame(30, $this->viewRow(200000294)['playoff_minutes']);
+    }
+
+    public function testCareerCountsAreIntegers(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200000295, 'DB Test View Types', ['uuid' => 'view-types-200000295']);
+        $this->insertPlayedSeason(200000295, 'DB Test View Types', 2008, self::SEASON_2008);
+
+        $row = $this->viewRow(200000295);
+
+        $counts = [
+            'career_games', 'career_minutes', 'career_points', 'career_rebounds',
+            'career_assists', 'career_steals', 'career_blocks', 'playoff_minutes',
+        ];
+        foreach ($counts as $key) {
+            self::assertIsInt($row[$key], $key);
+        }
+    }
+
+    public function testViewDefinitionReadsNoStoredCareerColumn(): void
+    {
+        $result = $this->db->query('SHOW CREATE VIEW vw_player_career_stats');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        self::assertIsArray($row);
+        $definition = $row['Create View'];
+        self::assertIsString($definition);
+
+        self::assertStringContainsString('ibl_hist', $definition);
+        self::assertDoesNotMatchRegularExpression('/`car_/', $definition);
+    }
+
+    public function testExcludedPhasesMatchesTheRefreshStep(): void
+    {
+        self::assertSame(
+            [
+                'post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp',
+                'preseason-x', 'heat', 'pre-heat', 'post-heat', 'heat-x', 'preseason', 'offseason-x',
+            ],
+            self::excludedPhases(self::refreshSelectSql()),
+        );
+    }
+
+    public function testExcludedPhasesIgnoresSimilarSql(): void
+    {
+        self::assertSame(
+            [],
+            self::excludedPhases("(s.snapshot_phase IN ('mid-season') OR s.snapshot_phase LIKE 'x-%') DESC"),
+        );
+        self::assertSame([], self::excludedPhases("s.snapshot_phase = 'heat'"));
+    }
+
+    /**
+     * The phases RefreshIblHistStep::SELECT_SQL excludes or demotes. A LIKE prefix yields one
+     * sample name ending in "x".
+     *
+     * @return list<string>
+     */
+    public static function excludedPhases(string $sql): array
+    {
+        $phases = [];
+
+        preg_match_all(
+            "/\(s\.snapshot_phase IN \(([^)]*)\) OR s\.snapshot_phase LIKE '([^']*)%'\) ASC/",
+            $sql,
+            $demoted,
+            PREG_SET_ORDER
+        );
+        foreach ($demoted as $match) {
+            preg_match_all("/'([^']+)'/", $match[1], $names);
+            array_push($phases, ...$names[1]);
+            $phases[] = $match[2] . 'x';
+        }
+
+        preg_match_all("/s\.snapshot_phase <> '([^']+)'/", $sql, $excluded);
+        array_push($phases, ...$excluded[1]);
+
+        preg_match_all("/s\.snapshot_phase NOT LIKE '([^']+)%'/", $sql, $prefixes);
+        foreach ($prefixes[1] as $prefix) {
+            $phases[] = $prefix . '-x';
+        }
+
+        return $phases;
+    }
+
+    private static function refreshSelectSql(): string
+    {
+        $sql = (new \ReflectionClassConstant(\Updater\Steps\RefreshIblHistStep::class, 'SELECT_SQL'))->getValue();
+        self::assertIsString($sql);
+
+        return $sql;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function viewRow(int $pid): array
+    {
+        $result = $this->db->query('SELECT * FROM vw_player_career_stats WHERE pid = ' . $pid);
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        self::assertSame(1, $result->num_rows);
+        $row = $result->fetch_assoc();
+        self::assertIsArray($row);
+
+        return $row;
     }
 
     // ── getSeasonHistory ────────────────────────────────────────

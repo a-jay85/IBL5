@@ -51,12 +51,12 @@ class TradeOfferEffectsTest extends TestCase
         $this->items = [];
         $this->cashRows = [];
         $this->rosterChecks = [];
-        Discord::init('');
+        Discord::init(false);
     }
 
     protected function tearDown(): void
     {
-        Discord::init('');
+        Discord::init(false);
         LoggerFactory::reset();
     }
 
@@ -262,7 +262,7 @@ class TradeOfferEffectsTest extends TestCase
         $discordLog = new TestHandler();
         LoggerFactory::forTesting($discordLog);
         $offer = $this->makeOffer(discordId: null);
-        Discord::init('iblhoops.net');
+        Discord::init(true);
 
         $offer->exposeSendTradeNotification(self::tradeData(), 'text', self::OFFER_ID);
 

@@ -364,7 +364,7 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         };
 
         $commonRepository = new \Repositories\TeamIdentityRepository($this->db);
-        $processor = new TradeProcessor($this->db, $commonRepository, '', null, $throwingAsset);
+        $processor = new TradeProcessor($this->db, $commonRepository, null, $throwingAsset);
 
         $threw = false;
         try {

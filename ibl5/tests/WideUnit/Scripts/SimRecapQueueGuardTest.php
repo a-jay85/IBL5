@@ -92,7 +92,7 @@ final class SimRecapQueueGuardTest extends TestCase
     public function testScriptInitialisesDiscordWithTheCanonicalHost(): void
     {
         self::assertStringContainsString("constant('IBL5_CANONICAL_HOST')", $this->src);
-        self::assertStringContainsString('Discord::init(canonicalHost())', $this->src);
+        self::assertStringContainsString('Discord::init(\Discord\Discord::isProductionHost(canonicalHost()))', $this->src);
     }
 
     /**

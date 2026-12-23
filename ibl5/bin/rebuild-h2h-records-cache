@@ -27,7 +27,7 @@ try {
 include $docRoot . '/ibl5/config.php';
 include $docRoot . '/ibl5/db/db.php';
 
-\Discord\Discord::init($serverName);
+\Discord\Discord::init(\Discord\Discord::isProductionHost($serverName));
 
 /** @var \mysqli $mysqli_db */
 

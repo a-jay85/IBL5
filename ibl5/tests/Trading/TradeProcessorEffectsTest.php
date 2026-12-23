@@ -296,7 +296,6 @@ class TradeProcessorEffectsTest extends TestCase
         return new TradeProcessorEffectsDouble(
             $this->db,
             $teams,
-            'localhost',
             $offers,
             $assets,
             $cash,

@@ -149,7 +149,11 @@ class TradeOfferEffectsTest extends TestCase
             static fn (\Monolog\LogRecord $record): bool => $record->level === \Monolog\Level::Error,
         ));
         $this->assertCount(1, $errors);
-        $this->assertSame('Failed to execute query: secret detail', $errors[0]->context['error']);
+        $this->assertSame([
+            'offering_team' => 'Metros',
+            'listening_team' => 'Stars',
+            'error' => 'Failed to execute query: secret detail',
+        ], $errors[0]->context);
     }
 
     public function testOfferIsRefusedWhenOnlyTheSecondCashLegFails(): void

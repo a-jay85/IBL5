@@ -121,6 +121,29 @@ class OffseasonStepRegistryTest extends TestCase
         self::assertStringContainsString('in the Free Agency phase', $labels['fa_factors_pfw']);
     }
 
+    public function testEndOfSeasonImportSaysNextSeasonStoresTheRetirees(): void
+    {
+        $labels = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $labels[$step->key] = $step->label;
+        }
+
+        self::assertStringContainsString('first sim updater run of next season', $labels['end_of_season_import']);
+        self::assertStringContainsString('the save uploaded in the last step', $labels['end_of_season_import']);
+        self::assertSame('jsb_export', array_key_last($labels));
+    }
+
+    public function testUpdaterOnlyRunsOnTheSaveFromBeforeEndSeason(): void
+    {
+        $labels = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $labels[$step->key] = $step->label;
+        }
+
+        self::assertStringContainsString('before End Season in JSB, then run the sim updater', $labels['end_of_season_save']);
+        self::assertStringContainsString('upload that save without running the sim updater', $labels['jsb_export']);
+    }
+
     public function testEveryKindIsKnownAndLinksCarryATarget(): void
     {
         foreach (OffseasonStepRegistry::steps() as $step) {

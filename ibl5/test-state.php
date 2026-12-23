@@ -779,6 +779,9 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
 
 // DELETE ?action=set-leaders-htm&present=1|0 — create or remove Leaders.htm
 // for E2E testing of the GenerateSeasonAwardsStep (Leaders.htm gate).
+// present=1&stat_leader=1&year=N writes a Leaders.htm with two stat leader rows and
+// plants the player they name, plus a rebounding spot held under another name.
+// present=0 removes either fixture and every planted row.
 if ($method === 'DELETE' && $action === 'set-leaders-htm') {
     $present = (int)($_GET['present'] ?? -1);
     if ($present !== 0 && $present !== 1) {
@@ -787,23 +790,72 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         $db->close();
         exit;
     }
-    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
-    $fixture = '<!-- E2E test fixture -->';
-    // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
-    $existing = file_exists($path) ? file_get_contents($path) : null;
-    $ok = true;
-    if ($present === 1 && $existing === null) {
-        $ok = @file_put_contents($path, $fixture) !== false;
-    } elseif ($present === 0 && $existing === $fixture) {
-        $ok = @unlink($path);
-    }
-    if (!$ok) {
-        http_response_code(500);
-        echo json_encode(['error' => 'set-leaders-htm could not write or remove ' . $path]);
+    $statLeader = (int)($_GET['stat_leader'] ?? 0) === 1;
+    $year = (int)($_GET['year'] ?? 0);
+    if ($statLeader && ($year < 1900 || $year > 2200)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-leaders-htm with stat_leader=1 requires a valid year']);
         $db->close();
         exit;
     }
-    echo json_encode(['leaders_htm' => $present === 1 ? 'created' : 'removed']);
+    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
+    $fixture = '<!-- E2E test fixture -->';
+    $pid = 990562;
+    $fullName = "E2E O'Leader";
+    $jsbName = 'E2E OLeader';
+    $priorHolder = 'E2E Prior Holder';
+    $statFixture = $fixture . '<html><body><pre><table>';
+    foreach (['scoring leader', 'rebound leader'] as $header) {
+        $statFixture .= '<tr><th>po</th><th>' . $header . '</th><th>team</th><th>ppg</th></tr>'
+            . '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>' . $jsbName . '</td><td>Team1</td><td>10.0</td></tr>';
+    }
+    $statFixture .= '</table></pre></body></html>';
+
+    try {
+        // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
+        $existing = file_exists($path) ? file_get_contents($path) : null;
+        $planted = $existing === $fixture || $existing === $statFixture;
+        if ($present === 1 && $statLeader && $existing !== null && !$planted) {
+            throw new RuntimeException($path . ' is a real file; move it away first');
+        }
+
+        if ($statLeader || $present === 0) {
+            $stmt = $db->prepare('DELETE FROM ibl_awards WHERE name IN (?, ?, ?)');
+            $stmt->bind_param('sss', $fullName, $jsbName, $priorHolder);
+            $stmt->execute();
+            $stmt->close();
+            $stmt = $db->prepare('DELETE FROM ibl_plr WHERE pid = ? AND name = ?');
+            $stmt->bind_param('is', $pid, $fullName);
+            $stmt->execute();
+            $stmt->close();
+        }
+
+        $ok = true;
+        if ($present === 1 && $statLeader) {
+            $ok = @file_put_contents($path, $statFixture) !== false;
+            // A pid that is already taken fails here on the primary key.
+            $stmt = $db->prepare('INSERT INTO ibl_plr (pid, name, uuid, teamid) VALUES (?, ?, UUID(), 1)');
+            $stmt->bind_param('is', $pid, $fullName);
+            $stmt->execute();
+            $stmt->close();
+            $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'Rebounding Leader (1st)', ?)");
+            $stmt->bind_param('is', $year, $priorHolder);
+            $stmt->execute();
+            $stmt->close();
+        } elseif ($present === 1 && $existing === null) {
+            $ok = @file_put_contents($path, $fixture) !== false;
+        } elseif ($present === 0 && $planted) {
+            $ok = @unlink($path);
+        }
+        if (!$ok) {
+            throw new RuntimeException('set-leaders-htm could not write or remove ' . $path);
+        }
+        $response = ['leaders_htm' => $present === 1 ? 'created' : 'removed'];
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }

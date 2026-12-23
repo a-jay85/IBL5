@@ -686,11 +686,16 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame(['__construct', 'generateSeasonAwards'], $names);
     }
 
-    public function testServiceCallsOnlyUpsertRepositoryMethods(): void
+    public function testServiceCallsOnlyAwardRepositoryMethods(): void
     {
         $mockRepository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $mockRepository->expects($this->never())->method(
-            self::logicalNot(self::logicalOr(self::equalTo('upsertAward'), self::equalTo('upsertGmAward')))
+            self::logicalNot(self::logicalOr(
+                self::equalTo('upsertAward'),
+                self::equalTo('upsertGmAward'),
+                self::equalTo('leaderSpotIsFilled'),
+                self::equalTo('findPlayerName'),
+            ))
         );
         $mockRepository->method('upsertAward')->willReturn(1);
         $mockRepository->method('upsertGmAward')->willReturn(1);
@@ -738,6 +743,94 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame($awardCalls, $result['skipped']);
     }
 
+    public function testFilledStatLeaderSpotIsSkippedAndCounted(): void
+    {
+        $this->stubRepository->method('leaderSpotIsFilled')
+            ->willReturnCallback(
+                static fn (int $year, string $award): bool => $award === 'Scoring Leader (1st)'
+            );
+        $written = [];
+        $result = $this->generateRecordingAwards($written);
+
+        $this->assertArrayNotHasKey('Scoring Leader (1st)', $written);
+        $this->assertSame(['S2'], $written['Scoring Leader (2nd)']);
+        $this->assertSame(1, $result['skipped']);
+    }
+
+    public function testStatLeaderIsWrittenUnderPlayerTableName(): void
+    {
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === 'S1' ? "S'1" : null);
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(["S'1"], $written['Scoring Leader (1st)']);
+    }
+
+    public function testStatLeaderKeepsLeadersHtmNameWhenNoPlayerMatches(): void
+    {
+        $this->stubRepository->method('findPlayerName')->willReturn(null);
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(['S1'], $written['Scoring Leader (1st)']);
+    }
+
+    public function testSixthStatLeaderIsNotWritten(): void
+    {
+        $written = [];
+        $this->generateRecordingAwards($written, 6);
+
+        $scoringAwards = array_values(array_filter(
+            array_keys($written),
+            static fn (string $award): bool => str_starts_with($award, 'Scoring Leader')
+        ));
+        $this->assertSame(
+            [
+                'Scoring Leader (1st)',
+                'Scoring Leader (2nd)',
+                'Scoring Leader (3rd)',
+                'Scoring Leader (4th)',
+                'Scoring Leader (5th)',
+            ],
+            $scoringAwards
+        );
+        $this->assertNotContains(['S6'], $written);
+    }
+
+    public function testDpoyAndTeamAwardsIgnoreSpotCheckAndNameLookup(): void
+    {
+        $this->stubRepository->method('leaderSpotIsFilled')->willReturn(true);
+        $this->stubRepository->method('findPlayerName')->willReturn('Changed');
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(['DPOY1'], $written['Defensive Player of the Year (1st)']);
+        $this->assertSame(
+            ['All Defense0P1', 'All Defense0P2', 'All Defense0P3', 'All Defense0P4', 'All Defense0P5'],
+            $written['All-Defensive Team (1st)']
+        );
+        $this->assertSame([], preg_grep('/ Leader \(/', array_keys($written)));
+    }
+
+    /**
+     * Run generation with empty votes and record every name written per award.
+     *
+     * @param array<string, list<string>> $written
+     * @return array{success: bool, message: string, inserted: int, skipped: int}
+     */
+    private function generateRecordingAwards(array &$written, int $statLeaderCount = 5): array
+    {
+        $this->stubVotingService->method('getEndOfYearResults')->willReturn([]);
+        $this->stubRepository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name) use (&$written): int {
+                $written[$award][] = $name;
+                return 1;
+            });
+
+        return $this->service->generateSeasonAwards(2025, $this->writeLeadersHtmWithTeams($statLeaderCount));
+    }
+
     /**
      * Write a minimal Leaders.htm with all required sections (empty players).
      */
@@ -782,7 +875,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     /**
      * Write Leaders.htm with known All-League teams for testing fill logic.
      */
-    private function writeLeadersHtmWithTeams(): string
+    private function writeLeadersHtmWithTeams(int $statLeaderCount = 5): string
     {
         $html = '<html><body><pre><table>';
 
@@ -795,7 +888,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         // Stat leaders (required)
         foreach (['scoring leader', 'rebound leader', 'assists leader', 'steals leader', 'blocks leader'] as $stat) {
             $html .= '<tr><th>po</th><th>' . $stat . '</th><th>team</th><th>ppg</th></tr>';
-            for ($i = 1; $i <= 5; $i++) {
+            for ($i = 1; $i <= $statLeaderCount; $i++) {
                 $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>S' . $i . '</td><td>T</td><td>10.0</td></tr>';
             }
         }

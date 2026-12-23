@@ -169,10 +169,10 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
     }
 
     /**
-     * @see JsbImportRepositoryInterface::leaderSpotHasPlayer()
+     * @see JsbImportRepositoryInterface::leaderSpotIsFilled()
      */
-    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool
+    public function leaderSpotIsFilled(int $year, string $award): bool
     {
-        return $this->awa->leaderSpotHasPlayer($year, $award, $fullName, $carName);
+        return $this->awa->leaderSpotIsFilled($year, $award);
     }
 }

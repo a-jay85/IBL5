@@ -10,7 +10,14 @@ import {
   rejectOfferSafe,
   type FormData,
 } from '../helpers/trading';
-import { setStaleTradeOffer, setWaivedTradeOffer } from '../helpers/test-state';
+import {
+  cleanUpTradeNoteOffer,
+  createRivalOffer,
+  getTradeNoteState,
+  setStaleTradeOffer,
+  setWaivedTradeOffer,
+  type RivalOffer,
+} from '../helpers/test-state';
 
 // Serial: tests create and consume trade offers sequentially.
 test.describe.configure({ mode: 'serial' });
@@ -481,6 +488,13 @@ test.describe('Trade submission: accept and reject', () => {
   let offeringTeam = '';
   let listeningTeam = '';
   let setupDone = false;
+  const rivalOffers: RivalOffer[] = [];
+
+  test.afterEach(async ({ request }) => {
+    for (const rival of rivalOffers.splice(0)) {
+      await cleanUpTradeNoteOffer(request, rival);
+    }
+  });
 
   test('create offers for accept/reject tests', async ({
     appState,
@@ -621,7 +635,7 @@ test.describe('Trade submission: accept and reject', () => {
     await expect(offerACard, 'refused offer must stay pending').toBeVisible();
   });
 
-  test('accept offer via UI', async ({ appState, page, request }) => {
+  test('accept offer via UI and call off the other offer for that player', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
@@ -638,6 +652,9 @@ test.describe('Trade submission: accept and reject', () => {
 
     const acceptBtn = acceptableCard.first().locator('.ibl-btn--success');
     const acceptedOfferId = await acceptableCard.first().locator('[data-preview-offer]').getAttribute('data-preview-offer');
+    const rival = await createRivalOffer(request, Number(acceptedOfferId));
+    rivalOffers.push(rival);
+    expect((await getTradeNoteState(request, rival)).offerRows).toBe(1);
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
@@ -657,6 +674,9 @@ test.describe('Trade submission: accept and reject', () => {
           has: page.locator(`[data-preview-offer="${acceptedOfferId}"]`),
         });
         await expect(acceptedCard, 'accepted offer card must be gone after trade is processed').toHaveCount(0);
+        const rivalState = await getTradeNoteState(request, rival);
+        expect(rivalState.offerRows, 'the other offer for the traded player must be called off').toBe(0);
+        expect(rivalState.noteTeams).toEqual([...rival.teams].sort());
       },
     });
 

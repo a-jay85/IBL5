@@ -46,10 +46,10 @@ class DeadTradeOfferFinderTest extends TestCase
     /**
      * @return array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, created_at: string, updated_at: string}
      */
-    private static function row(string $type, string $from = 'Stars', string $to = 'Metros', string $approval = 'Metros', int $itemId = 10): array
+    private static function row(string $type, string $from = 'Stars', string $to = 'Metros', string $approval = 'Metros', int $itemId = 10, int $offerId = 7): array
     {
         return [
-            'tradeofferid' => 7,
+            'tradeofferid' => $offerId,
             'itemid' => $itemId,
             'itemtype' => $type,
             'trade_from' => $from,
@@ -102,6 +102,67 @@ class DeadTradeOfferFinderTest extends TestCase
             self::row('cash'),
         ]));
         self::assertSame([], $finder->findDead([self::row('cash')]));
+    }
+
+    public function testPlayerWithNoOrdinalIsLive(): void
+    {
+        $finder = $this->finder([10 => ['name' => 'Al Ash', 'teamid' => 2, 'ordinal' => null]]);
+
+        self::assertSame([], $finder->findDead([self::row('1')]));
+    }
+
+    public function testEachPlayerAndPickIsLookedUpOnce(): void
+    {
+        $assets = $this->createMock(TradeAssetRepositoryInterface::class);
+        $assets->expects($this->once())->method('getPlayersByIds')->with([10, 12])->willReturn([]);
+        $assets->expects($this->once())->method('getDraftPicksByIds')->with([20, 22])->willReturn([]);
+        $finder = new DeadTradeOfferFinder($assets, self::createStub(TeamIdentityRepositoryInterface::class));
+
+        $dead = $finder->findDead([
+            self::row('1', itemId: 10),
+            self::row('1', itemId: 10, offerId: 8),
+            self::row('1', itemId: 12, offerId: 8),
+            self::row('0', itemId: 20),
+            self::row('0', itemId: 20, offerId: 8),
+            self::row('0', itemId: 22, offerId: 8),
+        ]);
+
+        self::assertSame([7, 8], array_keys($dead));
+    }
+
+    public function testNoteListsEveryReasonThenTheWholeOffer(): void
+    {
+        $finder = $this->finder(
+            [10 => ['name' => 'Al Ash', 'teamid' => 0, 'ordinal' => 1]],
+            [11 => ['year' => 2027, 'teampick' => 'Bulls', 'round' => 1, 'owner_teamid' => 3]],
+        );
+
+        $dead = $finder->findDead([
+            self::row('1'),
+            self::row('0', itemId: 11),
+            self::row('1', 'Metros', 'Stars', itemId: 99),
+            self::row('0', 'Metros', 'Stars', itemId: 98),
+        ]);
+
+        self::assertSame(implode("\n", [
+            'Trade offer #7 with the Stars was called off.',
+            'The Stars no longer have Al Ash, who is now a free agent.',
+            'The Stars no longer have the 2027 Bulls round 1 pick, which the Bulls now own.',
+            'The Metros no longer have a player in this offer, who has left the league.',
+            'The Metros no longer have a draft pick in this offer, because it was used or replaced.',
+            'The offer was:',
+            'The Stars send Al Ash to the Metros.',
+            'The Stars send the 2027 Bulls round 1 pick to the Metros.',
+            'The Metros send a player to the Stars.',
+            'The Metros send a draft pick to the Stars.',
+        ]), $dead[7]['notes'][1] ?? null);
+    }
+
+    public function testTeamsAfterAnUnknownTeamStillGetTheirNote(): void
+    {
+        $dead = $this->finder()->findDead([self::row('1', 'Sonics', 'Metros')]);
+
+        self::assertSame([1], array_keys($dead[7]['notes'] ?? []));
     }
 
     public function testCompletedTradeIsNeverDead(): void

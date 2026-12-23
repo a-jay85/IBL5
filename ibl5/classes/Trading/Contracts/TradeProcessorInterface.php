@@ -32,8 +32,7 @@ interface TradeProcessorInterface
      * Error returned by processTrade() when a player or draft pick in the offer no
      * longer belongs to the team sending it (another accepted offer took it), the
      * player was waived after the offer was made, or the sending team name is
-     * unknown. Nothing in the trade moves and the offer rows stay, so the GM can
-     * reject the offer.
+     * unknown. Nothing in the trade moves. The caller then auto-rejects the offer.
      */
     public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
 

@@ -1050,6 +1050,7 @@ class TradeExecutionServiceTest extends TestCase
 
         $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
         $this->assertSame('The Stars put Al Ash on waivers.', $result['notice'] ?? null);
+        $this->assertFalse($result['success']);
     }
 
     public function testAssetLostDuringAcceptIsAutoRejected(): void
@@ -1081,7 +1082,7 @@ class TradeExecutionServiceTest extends TestCase
 
         $result = $this->buildService([], autoReject: $autoReject)->validateAndExecute(1, 'Metros');
 
-        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        $this->assertSame(['success' => false, 'error' => TradeExecutionService::OFFER_AUTO_REJECTED_ERROR], $result);
     }
 
     public function testNonPartyAcceptNeverTriggersAutoReject(): void
@@ -1093,5 +1094,35 @@ class TradeExecutionServiceTest extends TestCase
             ->validateAndExecute(1, 'Heat');
 
         $this->assertSame('You are not authorized to act on this trade.', $result['error'] ?? null);
+    }
+
+    #[DataProvider('sweepAfterTradeProvider')]
+    public function testOnlyACompletedTradeSweepsTheOtherOffers(bool $success, int $sweeps): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => $success]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->exactly($sweeps))->method('sweep');
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame($success, $result['success']);
+    }
+
+    /**
+     * @return array<string, array{bool, int}>
+     */
+    public static function sweepAfterTradeProvider(): array
+    {
+        return ['trade completed' => [true, 1], 'trade failed' => [false, 0]];
     }
 }

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual review — changed renders</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 1.5rem; background: #fafafa; color: #1a1a1a; }
+  h1 { font-size: 1.4rem; }
+  section.vr-module { margin-bottom: 2rem; }
+  section.vr-module > h2 { font-size: 1.1rem; border-bottom: 1px solid #ddd; padding-bottom: .25rem; }
+  h3 { font-size: .95rem; margin: 1rem 0 .25rem; scroll-margin-top: 1rem; }
+  .vr-viewport { color: #777; font-weight: normal; }
+  .vr-cell { display: flex; flex-wrap: wrap; gap: 1rem; }
+  figure { margin: 0; }
+  figcaption { font-size: .75rem; color: #555; margin-bottom: .25rem; }
+  img { max-width: 360px; border: 1px solid #ccc; background: #fff; }
+</style>
+</head>
+<body>
+<h1>Visual review — changed renders</h1>
+<p><a href="compare.html?demo=1">Try the before/after drag slider on a demo pair</a></p>
+<section class="vr-module">
+<h2>trading</h2>
+<h3 id="trading">trading <span class="vr-viewport">(desktop)</span></h3>
+<div class="vr-cell">
+<figure><figcaption>Before (master)</figcaption><img loading="lazy" src="../../_vr-blobs/7d7f2885778311a5009adb244afcb24fe4548580cc42aed714f475dd35116205.png" alt="Before (master)"></figure>
+<figure><figcaption>After (this PR)</figcaption><img loading="lazy" src="../../_vr-blobs/168e1d52880bd29224f85d4e93871e9e1e3228e73212f06a507bd9599bf493ac.png" alt="After (this PR)"></figure>
+<figure><figcaption>Diff</figcaption><img loading="lazy" src="../../_vr-blobs/168e1d52880bd29224f85d4e93871e9e1e3228e73212f06a507bd9599bf493ac.png" alt="Diff"></figure>
+</div>
+<h3 id="trading-mobile">trading-mobile <span class="vr-viewport">(mobile)</span></h3>
+<div class="vr-cell">
+<figure><figcaption>Before (master)</figcaption><img loading="lazy" src="../../_vr-blobs/ec402306c4b290fcb66df796330aef113920bbb7e6dc57347b3a632cb206be8c.png" alt="Before (master)"></figure>
+<figure><figcaption>After (this PR)</figcaption><img loading="lazy" src="../../_vr-blobs/7c9e5a1506af5b691dc0c60e7dcb7c1d7c5ca582b2bb8c78fad4f32c72eb2221.png" alt="After (this PR)"></figure>
+<figure><figcaption>Diff</figcaption><img loading="lazy" src="../../_vr-blobs/7c9e5a1506af5b691dc0c60e7dcb7c1d7c5ca582b2bb8c78fad4f32c72eb2221.png" alt="Diff"></figure>
+</div>
+</section>
+</body>
+</html>

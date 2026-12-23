@@ -194,6 +194,16 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
     }
 
+    public function testSecondAwaImportCountsTheUnchangedLeaderAsSkipped(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $first = $this->importScoringLeader(9002, 'Zeb OQuarter');
+        $second = $this->importScoringLeader(9002, 'Zeb OQuarter');
+
+        $this->assertSame([1, 0, 0], [$first->inserted, $first->updated, $first->skipped]);
+        $this->assertSame([0, 0, 1], [$second->inserted, $second->updated, $second->skipped]);
+    }
+
     public function testGenerationAddsNoSecondNameAfterImporter(): void
     {
         $this->insertTestPlayer(9002, "Zeb O'Quarter");

@@ -394,6 +394,90 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertFalse($this->repo->hasDraftedClassPlayer());
     }
 
+    public function testNameSharedOnlyByTwoDraftSlotsDropsClassDataWhenRatingsDiffer(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertNull($candidate['dc_name']);
+        self::assertNull($candidate['fga']);
+        self::assertTrue($candidate['dc_name_shared']);
+    }
+
+    public function testNameSharedOnlyByTwoDraftSlotsKeepsClassDataWhenRatingsMatch(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 71]], $this->sharedNameCandidates());
+    }
+
+    public function testRookieCandidateJoinsAThirtyTwoCharacterMultibyteName(): void
+    {
+        $name = str_repeat('a', 31) . 'é';
+        $this->insertDraftClassRow($name, 'SG');
+        $this->insertTestPlayer(self::ROOKIE_PID, $name, ['exp' => 0]);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertSame($name, $candidate['dc_name']);
+        self::assertFalse($candidate['dc_name_shared']);
+    }
+
+    public function testHeldNamesListAProspectWhosePlayerHasOtherRatings(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Alpha', 'C', self::CENTER);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Alpha', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(['Integration Held Alpha'], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesLeaveOutTheSamePersonAndNamesNoPlayerHas(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Same', 'PG', self::GUARD);
+        $this->insertDraftClassRow('Integration Held Nobody', 'PG', self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Same', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame([], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesListBothClassTwinsWhenOnePlayerMatchesOne(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Twin', 'PG', self::GUARD);
+        $this->insertDraftClassRow('Integration Held Twin', 'C', self::CENTER);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Held Twin', ['pos' => 'PG'] + self::GUARD);
+
+        self::assertSame(['Integration Held Twin', 'Integration Held Twin'], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
+    public function testHeldNamesSkipDraftedRowsAndCountNullAsUndraftedInIdOrder(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Held Zulu', 'C', self::CENTER);
+        $this->insertDraftClassRow('Integration Held Drafted', 'C', self::CENTER + ['drafted' => 1]);
+        $nullId = $this->insertDraftClassRow('Integration Held Alpha', 'C', self::CENTER);
+        // insertRow() binds no NULLs, so set it after the insert.
+        $this->db->query('UPDATE `ibl_draft_class` SET `drafted` = NULL WHERE `id` = ' . $nullId);
+        foreach (['Zulu', 'Drafted', 'Alpha'] as $offset => $suffix) {
+            $this->insertTestPlayer(self::ROOKIE_PID + $offset, 'Integration Held ' . $suffix, ['pos' => 'PG'] + self::GUARD);
+        }
+
+        self::assertSame(['Integration Held Zulu', 'Integration Held Alpha'], $this->repo->getUndraftedNamesHeldByPlayers());
+    }
+
     private function clearDraftTables(): void
     {
         $this->db->query('DELETE FROM `ibl_draft`');

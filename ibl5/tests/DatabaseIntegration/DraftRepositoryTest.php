@@ -223,6 +223,20 @@ class DraftRepositoryTest extends DatabaseTestCase
         self::assertSame($before, $this->countPlrRows());
     }
 
+    public function testCreatePlayerFromDraftClassKeepsAThirtyTwoCharacterMultibyteNameWhole(): void
+    {
+        $name = str_repeat('a', 31) . 'é';
+        $classId = $this->insertDraftClassRow($name, 'PG');
+
+        self::assertTrue($this->repo->createPlayerFromDraftClass($classId, 'Metros', 2008, 1, 9));
+
+        $result = $this->db->query('SELECT `name` FROM `ibl_plr` WHERE `draftyear` = 2008 AND `draftround` = 1 AND `draftpickno` = 9 AND `pid` >= 90000');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        $result->free();
+        self::assertSame([['name' => $name]], $rows);
+    }
+
     // ── same-name prospects ────────────────────────────────────
 
     /**

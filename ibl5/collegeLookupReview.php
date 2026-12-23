@@ -24,8 +24,10 @@ const COLLEGE_LOOKUP_PAGE_URL = '/ibl5/collegeLookupReview.php';
 /** Fixed notices keyed by the PRG `result` parameter. The parameter itself is never echoed. */
 const COLLEGE_LOOKUP_NOTICES = [
     'approved' => ['Approved. The college was saved to the player.', 'success'],
-    'approved_later' => ['Approved, but no player was changed yet. The college is kept, and the next .plr import or draft class upload fills it in if it finds the player.', 'success'],
-    'unmatched' => ['No player was changed: that player is gone or already has a college, or two prospects share the name. Reject this row to clear it.', 'error'],
+    'approved_prospect' => ['Approved. The college was saved to the draft class prospect. No player was changed.', 'success'],
+    'approved_later' => ['Approved, but nobody with that name was found, so the college is not saved to anyone yet. The next .plr import or draft class upload saves it only if exactly one person has the name.', 'success'],
+    'shared' => ['The college was not saved to a player: two or more people from that draft share the name. Set the college by pid for the right player, then reject this row to clear it.', 'error'],
+    'unmatched' => ['No player was changed: that player is gone or already has a college. Reject this row to clear it.', 'error'],
     'rejected' => ['Rejected. No player was changed.', 'success'],
     'invalid' => ['That was invalid: nothing was saved. Use up to 40 letters, digits, spaces and . , \' & ( ) -', 'error'],
     'stale' => ['That row was already reviewed or is still being looked up. Nothing was saved.', 'error'],

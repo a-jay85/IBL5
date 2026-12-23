@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Updater\Steps;
 
+use Draft\ProspectName;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\StepResult;
 
@@ -22,10 +23,8 @@ use Updater\StepResult;
  * agrees. Only blank values are ever written.
  *
  * Colleges are known by name, so a name two people share in one draft year fills
- * nobody. The name counts as shared when two ibl_draft slots, two drafted
- * ibl_draft_class rows or two ibl_plr rows of that year hold it, whether or not
- * they have a college. This also keeps CollegeLookupRepository::approve()'s
- * refusal to write to namesakes in force after the import.
+ * nobody. ProspectName owns the rule for a shared name, and approve() reads the
+ * same rule, so its refusal to write to namesakes stays in force after the import.
  */
 class FillCollegeStep implements PipelineStepInterface
 {
@@ -40,9 +39,8 @@ class FillCollegeStep implements PipelineStepInterface
      * grouped, which forces materialization and avoids error 1093 (target
      * table read in the same UPDATE).
      *
-     * Derived table `d` holds the shared names. It counts rows before the
-     * blank-college filter in `c`, so a namesake with no college still counts.
-     * Names are cut to 32 characters, the length ibl_plr.name holds.
+     * Derived table `d` holds the shared names. A namesake with no college, or one
+     * nobody drafted, still counts. Names are cut to ProspectName::MAX_LENGTH.
      */
     private const FILL_COLLEGE_SQL = <<<'SQL'
         UPDATE `ibl_plr` p
@@ -67,7 +65,9 @@ class FillCollegeStep implements PipelineStepInterface
             FROM `ibl_college_lookups`
             WHERE `status` = 'approved'
             UNION ALL
-            SELECT (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> ''), LEFT(`name`, 32), `college`
+            SELECT
+        SQL . ' ' . ProspectName::NEWEST_DRAFT_YEAR_SQL . <<<'SQL'
+        , LEFT(`name`, 32), `college`
             FROM `ibl_draft_class`
             WHERE `drafted` = 1
           ) known
@@ -76,21 +76,8 @@ class FillCollegeStep implements PipelineStepInterface
           HAVING COUNT(DISTINCT college) = 1
         ) c ON c.y = s.y AND c.nm = s.nm
         LEFT JOIN (
-          SELECT y, nm
-          FROM (
-            SELECT 'slot' AS src, `year` AS y, LEFT(`player`, 32) AS nm
-            FROM `ibl_draft`
-            WHERE `player` <> ''
-            UNION ALL
-            SELECT 'class', (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> ''), LEFT(`name`, 32)
-            FROM `ibl_draft_class`
-            WHERE `drafted` = 1
-            UNION ALL
-            SELECT 'player', `draftyear`, `name`
-            FROM `ibl_plr`
-          ) holders
-          GROUP BY src, y, nm
-          HAVING COUNT(*) > 1
+        SQL . ' ' . ProspectName::SHARED_NAMES_SQL . <<<'SQL'
+
         ) d ON d.y = s.y AND d.nm = s.nm
         SET p.college = c.college
         WHERE COALESCE(p.college, '') = '' AND d.nm IS NULL

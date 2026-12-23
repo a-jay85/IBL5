@@ -25,8 +25,9 @@ interface PlrNewRowRepositoryInterface
      * the ibl_draft_class row with the same name. dc_name and the draft-class columns are
      * null when no such row exists.
      *
-     * Each pid comes back once. When two rookies or two class rows share the name, a rookie
-     * gets the class row whose drafted ratings, age and position equal its own. If that does
+     * Each pid comes back once. A name is shared when two rookies or two class rows share it,
+     * or Draft\ProspectName says it is shared in the rookie's draft year. A rookie with a
+     * shared name gets the class row whose drafted ratings, age and position equal its own. If that does
      * not leave exactly one row for exactly one rookie, dc_name and the draft-class columns
      * are null and dc_name_shared is true.
      *
@@ -68,4 +69,15 @@ interface PlrNewRowRepositoryInterface
      * @return list<RookieCandidate>
      */
     public function getUndraftedCandidates(int $firstPid): array;
+
+    /**
+     * Names of draft-class rows with drafted 0 or NULL that getUndraftedCandidates() leaves
+     * out because an ibl_plr row has the name (cut to 32 characters). Ordered by
+     * ibl_draft_class.id. A row is not listed when its name is on one class row only and a
+     * player with that name has the same ratings, age and position, because that is the
+     * same person.
+     *
+     * @return list<string>
+     */
+    public function getUndraftedNamesHeldByPlayers(): array;
 }

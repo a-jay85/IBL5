@@ -668,8 +668,10 @@ The site looks up blank player colleges on the web and asks an admin to approve 
 
 1. A draft class upload queues every row with a blank college in `ibl_college_lookups` (the CSV's optional college is field 36, after the offseason columns in fields 28-35), then asks GitHub to start the `College lookup` workflow for that draft year.
 2. The `College lookup` workflow (`.github/workflows/college-lookup.yml`) runs `bin/college-lookup-tick --year=YYYY`. One run works one draft year. It claims rows until the queue is empty, an auth or usage-limit failure stops it, or its 30-minute budget ends. An auth or usage-limit stop exits 3, so the job shows red. Each draft year has its own concurrency group, so a waiting run for one year never replaces a waiting run for another. It asks `claude` with only web tools and stores each answer as a suggestion. The job has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
-3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
-4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row. When two players of one draft year share a name, the step fills neither, and the owner sets `ibl_plr.college` by `pid` in the database.
+3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve. The notice says what was written: the player, or only the draft class prospect. Reject drops the row.
+4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row. When a name is shared in a draft year, the step fills nobody, and the owner sets `ibl_plr.college` by `pid` in the database.
+
+One rule decides whether a name is shared, and Approve, the class upload, this step and the rookie export all use it (`Draft\ProspectName`). A name is shared in a draft year when two `ibl_draft` slots of that year hold it, two `ibl_draft_class` rows of that year's class hold it (drafted or not), or two `ibl_plr` rows of that `draftyear` hold it. Names are compared on their first 32 characters.
 
 To queue the 2005 to 2008 players who have no college, run this once from an owner shell on prod:
 
@@ -685,7 +687,13 @@ A row that fails goes back to `pending` and carries that run's token, so the sam
 
 A lookup that finds no college is parked as `prompt` and retried the same way. A low-confidence college is stored as `unresolved` so the admin sees it on the review page, and the Discord summary names it. Approving fills only blank colleges and never overwrites one.
 
-Two notices on the review page need an action. "Approved, but no player was changed yet" means the college is kept but no player row was blank and matching right now. The next `.plr` import or draft class upload fills it in if it finds the player. "No player was changed: that player is gone or already has a college" means nothing was written and the row stays in the list. Reject the row to clear it.
+Three notices on the review page say that something did not reach a player:
+
+- "Approved, but nobody with that name was found" means the row is approved and the college is not saved to anyone yet. The next `.plr` import or draft class upload saves it only if exactly one person has the name.
+- "The college was not saved to a player: two or more people from that draft share the name" means nothing was written. The row stays on the review list until you set `ibl_plr.college` by `pid` for the right player and then reject the row.
+- "No player was changed: that player is gone or already has a college" means nothing was written and the row stays in the list. Reject the row to clear it.
+
+If a second prospect with the same name arrives in a later class upload, an earlier approval fills neither of them. That row has already left the review list, so set the college by `pid`.
 
 Each run that had failures posts one summary to the sim-recap ops Discord webhook and thread. Rows the run did not reach stay `pending` for the next run.
 

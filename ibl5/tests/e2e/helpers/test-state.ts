@@ -188,6 +188,8 @@ export interface CollegeLookupState {
   status: string | null;
   /** The saved college of each draft class row with the name, in id order. */
   colleges: string[];
+  /** The saved college of each planted player with the name, in pid order. */
+  player_colleges: string[];
 }
 
 async function collegeLookupCall(
@@ -207,19 +209,24 @@ async function collegeLookupCall(
 }
 
 /**
- * Seed one 'Duke' suggestion and 1 or 2 blank-college prospects, all named `name`.
- * The suggestion is for the draft `yearsAgo` years before the current one.
+ * Seed one 'Duke' suggestion with blank-college prospects and ibl_plr players, all
+ * named `name`. The suggestion and the players are for the draft `yearsAgo` years
+ * before the current one. `playerCollege` is the college the players already hold.
  */
 export async function seedCollegeLookup(
   request: APIRequestContext,
   name: string,
-  prospects: 1 | 2,
-  yearsAgo = 0,
+  prospects: 0 | 1 | 2,
+  {
+    yearsAgo = 0,
+    players = 0,
+    playerCollege = '',
+  }: { yearsAgo?: number; players?: 0 | 1 | 2; playerCollege?: string } = {},
 ): Promise<void> {
   await collegeLookupCall(
     request,
     'POST',
-    `seed-college-lookup&name=${encodeURIComponent(name)}&prospects=${prospects}&years_ago=${yearsAgo}`,
+    `seed-college-lookup&name=${encodeURIComponent(name)}&prospects=${prospects}&years_ago=${yearsAgo}&players=${players}&player_college=${encodeURIComponent(playerCollege)}`,
   );
 }
 
@@ -503,4 +510,74 @@ export function createCookieStateFixture() {
     await use(setStateFn);
     // No teardown needed — cookies are scoped to the browser context
   };
+}
+
+export interface CollegeFill {
+  approved_college: string;
+  /** Saved colleges in pid order: two namesakes, then a uniquely named player. */
+  colleges: string[];
+}
+
+async function fixtureCall<T>(
+  request: APIRequestContext,
+  method: 'GET' | 'DELETE',
+  action: string,
+): Promise<T> {
+  const response = await request.fetch(`test-state.php?action=${action}`, {
+    method,
+  });
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php ${action} failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as T;
+}
+
+/** Plant drafted players with blank colleges and approved lookups for their names. */
+export async function plantCollegeFill(
+  request: APIRequestContext,
+): Promise<CollegeFill> {
+  return fixtureCall<CollegeFill>(request, 'DELETE', 'college-fill-plant');
+}
+
+export async function getCollegeFill(
+  request: APIRequestContext,
+): Promise<CollegeFill> {
+  return fixtureCall<CollegeFill>(request, 'GET', 'get-college-fill');
+}
+
+export async function removeCollegeFill(
+  request: APIRequestContext,
+): Promise<void> {
+  await fixtureCall(request, 'DELETE', 'college-fill-restore');
+}
+
+export interface DraftClassColleges {
+  approved_college: string;
+  rows: { name: string; college: string }[];
+}
+
+/** Save ibl_draft_class and plant approved lookups for a unique and a shared name. */
+export async function plantDraftClassImport(
+  request: APIRequestContext,
+): Promise<void> {
+  await fixtureCall(request, 'DELETE', 'draft-class-plant');
+}
+
+export async function getDraftClassColleges(
+  request: APIRequestContext,
+): Promise<DraftClassColleges> {
+  return fixtureCall<DraftClassColleges>(
+    request,
+    'GET',
+    'get-draft-class-colleges',
+  );
+}
+
+/** Put the saved draft class back. Safe to call at any time. */
+export async function restoreDraftClass(
+  request: APIRequestContext,
+): Promise<void> {
+  await fixtureCall(request, 'DELETE', 'draft-class-restore');
 }

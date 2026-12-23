@@ -4,12 +4,18 @@ import { resolve } from 'node:path';
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors, detectPhpError } from '../helpers/php-errors';
 import { fetchToken } from '../helpers/csrf';
+import {
+  getDraftClassColleges,
+  plantDraftClassImport,
+  restoreDraftClass,
+} from '../helpers/test-state';
 
 /**
  * uploadDraftClass.php — CSRF rejection, preview flow, output escaping, and the
  * empty-session commit guard.
  *
- * ONLY THE LAST TEST PRESSES COMMIT. The commit path wipes ibl_draft_class and
+ * ONLY THE TWO IMPORT TESTS AT THE END PRESS COMMIT. They save ibl_draft_class first
+ * and put it back afterwards. The commit path wipes ibl_draft_class and
  * replaces it wholesale; draft.spec.ts, draft-history.spec.ts and
  * projected-draft-order*.spec.ts all read that table under fullyParallel
  * sharding. This file therefore runs in the `mutators` project
@@ -302,41 +308,83 @@ test.describe('uploadDraftClass.php', () => {
     await assertNoPhpErrors(page, 'on the escaped-error page');
   });
 
-  // ── Import queues blank colleges for lookup (plan matrix row 21) ──────────
-
-  test('importing a class queues each blank-college row on the review page', async ({
-    page,
-  }) => {
-    // Fresh names each run, so the delta stays 3 on a re-run against the same DB.
-    const suffix = randomBytes(4).toString('hex');
-    const blankNames = [`Queue A ${suffix}`, `Queue B ${suffix}`, `Queue C ${suffix}`];
-    const queued = page.getByTestId('count-queued');
-
-    await page.goto('collegeLookupReview.php');
-    const before = Number(await queued.textContent());
-    expect(Number.isInteger(before), 'Queued count is not a number').toBe(true);
-
-    await page.goto(PAGE);
-    await page.locator('#draftClassFile').setInputFiles({
-      name: 'queue.csv',
-      mimeType: 'text/csv',
-      // Three rows with no college field, and one row that names its college
-      // in field 36 (fields 28-35 left blank).
-      // Only the three blank rows may reach the queue.
-      buffer: Buffer.from(
-        `${blankNames.map((name) => csvRow(name)).join('\n')}\n${csvRow(`Queue D ${suffix}`)}${','.repeat(8)},Duke\n`,
-      ),
+  // ── Import presses ─────────────────────────────────────────────────────────
+  test.describe('Import', () => {
+    test.beforeEach(async ({ request }) => {
+      await plantDraftClassImport(request);
     });
-    await expect(page.locator('.ibl-data-table tbody tr')).toHaveCount(4);
 
-    await Promise.all([
-      page.waitForEvent('load'),
-      page.getByRole('button', { name: 'Import' }).click(),
-    ]);
-    await expect(page.getByText('Imported 4 players.')).toBeVisible();
+    test.afterEach(async ({ request }) => {
+      await restoreDraftClass(request);
+    });
 
-    await page.goto('collegeLookupReview.php');
-    await expect(queued).toHaveText(String(before + 3));
-    await assertNoPhpErrors(page, 'on the review page after an import');
+    // ── Import queues blank colleges for lookup (plan matrix row 21) ──────────
+
+    test('importing a class queues each blank-college row on the review page', async ({
+      page,
+    }) => {
+      // Fresh names each run, so the delta stays 3 on a re-run against the same DB.
+      const suffix = randomBytes(4).toString('hex');
+      const blankNames = [`Queue A ${suffix}`, `Queue B ${suffix}`, `Queue C ${suffix}`];
+      const queued = page.getByTestId('count-queued');
+
+      await page.goto('collegeLookupReview.php');
+      const before = Number(await queued.textContent());
+      expect(Number.isInteger(before), 'Queued count is not a number').toBe(true);
+
+      await page.goto(PAGE);
+      await page.locator('#draftClassFile').setInputFiles({
+        name: 'queue.csv',
+        mimeType: 'text/csv',
+        // Three rows with no college field, and one row that names its college
+        // in field 36 (fields 28-35 left blank).
+        // Only the three blank rows may reach the queue.
+        buffer: Buffer.from(
+          `${blankNames.map((name) => csvRow(name)).join('\n')}\n${csvRow(`Queue D ${suffix}`)}${','.repeat(8)},Duke\n`,
+        ),
+      });
+      await expect(page.locator('.ibl-data-table tbody tr')).toHaveCount(4);
+
+      await Promise.all([
+        page.waitForEvent('load'),
+        page.getByRole('button', { name: 'Import' }).click(),
+      ]);
+      await expect(page.getByText('Imported 4 players.')).toBeVisible();
+
+      await page.goto('collegeLookupReview.php');
+      await expect(queued).toHaveText(String(before + 3));
+      await assertNoPhpErrors(page, 'on the review page after an import');
+    });
+
+    // ── Import re-applies approvals only to a name one person holds ────────────
+
+    test('importing a class gives an approved college to a unique name, not a shared one', async ({
+      page,
+      request,
+    }) => {
+      await page.goto(PAGE);
+      await page.locator('#draftClassFile').setInputFiles({
+        name: 'approved.csv',
+        mimeType: 'text/csv',
+        // Two ibl_plr players of this draft year already hold the Twin name.
+        buffer: Buffer.from(
+          `${csvRow('E2E Import Solo')}\n${csvRow('E2E Import Twin')}\n`,
+        ),
+      });
+      await expect(page.locator('.ibl-data-table tbody tr')).toHaveCount(2);
+
+      await Promise.all([
+        page.waitForEvent('load'),
+        page.getByRole('button', { name: 'Import' }).click(),
+      ]);
+      await expect(page.getByText('Imported 2 players.')).toBeVisible();
+      await assertNoPhpErrors(page, 'after importing approved names');
+
+      const saved = await getDraftClassColleges(request);
+      expect(saved.rows).toEqual([
+        { name: 'E2E Import Solo', college: saved.approved_college },
+        { name: 'E2E Import Twin', college: '' },
+      ]);
+    });
   });
 });

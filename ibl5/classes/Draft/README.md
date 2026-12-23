@@ -27,6 +27,7 @@ Draft Module (Interface-Driven Architecture)
 ├── Dto/
 │   └── DraftBoardData
 ├── DraftPick (row-mapping value object, no interface; used by Team page data preparation)
+├── ProspectName (the one rule for a shared prospect name, and the 32-character name cut)
 └── Implementation Classes
     ├── DraftRepository (implements DraftRepositoryInterface)
     ├── DraftValidator (implements DraftValidatorInterface)

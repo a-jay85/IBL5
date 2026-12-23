@@ -17,8 +17,6 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
 {
     private TeamIdentityRepositoryInterface $commonRepository;
 
-    // Constants for player name matching
-    const IBL_PLR_NAME_MAX_LENGTH = 32;  // Matches varchar(32) in ibl_plr.name
     public const DRAFT_PID_START = 90000;  // First pid the site assigns to a new player
     const PARTIAL_NAME_MATCH_LENGTH = 30;  // For LIKE queries with diacritical differences
 
@@ -121,7 +119,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
         }
 
         $pid = $this->getNextAvailablePid();
-        $name = substr($draftClassPlayer['name'], 0, self::IBL_PLR_NAME_MAX_LENGTH);
+        $name = ProspectName::cut($draftClassPlayer['name']);
         $pos = $draftClassPlayer['pos'];
         $oo = $draftClassPlayer['oo'];
         $od = $draftClassPlayer['od'];

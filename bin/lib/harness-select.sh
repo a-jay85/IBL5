@@ -335,9 +335,8 @@ harness_select() { # <changed-file> <event> <out-file>; sets the selection state
         [ "$claimed" -eq 1 ] || hs_inert "$p" || { hs_all "unclaimed path $p"; return 0; }
     done <"$changed"
     while IFS="$(printf '\t')" read -r h _ reason; do
-        [ -n "$h" ] || continue
         if [ "$HS_INERT_ONLY" -eq 1 ] && hs_nonreader "$h"; then continue; fi
-        hs_pick "$h" "always-run: $reason"
+        [ -n "$h" ] && hs_pick "$h" "always-run: $reason"
     done < <(awk -F'\t' '$2 == "ALWAYS"' "$HS_TABLE")
     return 0
 }

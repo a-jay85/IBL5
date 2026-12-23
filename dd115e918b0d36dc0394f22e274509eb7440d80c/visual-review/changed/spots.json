@@ -1,0 +1,28 @@
+[
+  {
+    "module": "trading",
+    "viewport": "desktop",
+    "title": "trading",
+    "index": 1,
+    "count": 1,
+    "kind": "spot",
+    "region": "top, y 193-489 px",
+    "beforeFile": "changed/trading.1.before.png",
+    "afterFile": "changed/trading.1.after.png",
+    "sideFile": "changed/trading.1.side.png",
+    "stackFile": "changed/trading.1.stack.png"
+  },
+  {
+    "module": "trading",
+    "viewport": "mobile",
+    "title": "trading-mobile",
+    "index": 1,
+    "count": 1,
+    "kind": "spot",
+    "region": "top, y 125-502 px",
+    "beforeFile": "changed/trading-mobile.1.before.png",
+    "afterFile": "changed/trading-mobile.1.after.png",
+    "sideFile": "changed/trading-mobile.1.side.png",
+    "stackFile": "changed/trading-mobile.1.stack.png"
+  }
+]

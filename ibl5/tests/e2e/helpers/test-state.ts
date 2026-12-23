@@ -115,6 +115,18 @@ export async function setAward(
   }
 }
 
+/** Resets offer 9103 (cash only, Stars to Metros) and returns what the last press left behind. */
+export async function setCashLegOffer(
+  request: APIRequestContext,
+  state: 'off' | 'good' | 'no-cash-row',
+): Promise<{ ledger: { team: string; salary_yr1: number }[]; approvals: string[] }> {
+  const response = await request.delete(`test-state.php?action=cash-leg-offer&state=${state}`);
+  if (!response.ok()) {
+    throw new Error(`cash-leg-offer failed: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
 export async function setStaleTradeOffer(
   request: APIRequestContext,
   present: boolean,

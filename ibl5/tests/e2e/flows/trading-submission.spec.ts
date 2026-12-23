@@ -632,7 +632,8 @@ test.describe('Trade submission: accept and reject', () => {
     const acceptableCard = page.locator('.trade-offer-card').filter({
       has: page.locator('.ibl-btn--success'),
       hasNot: page.locator('[data-preview-offer="9101"]'),
-    }).filter({ hasNot: page.locator('[data-preview-offer="9102"]') });
+    }).filter({ hasNot: page.locator('[data-preview-offer="9102"]') })
+      .filter({ hasNot: page.locator('[data-preview-offer="9103"]') });
 
     await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
 

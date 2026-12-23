@@ -95,7 +95,7 @@ the work, commit, and only then `sed -n` the next phase's range. Never read two 
 bodies into context at once, and never re-read a phase you have already finished.
 
 Skip entirely unless a phase explicitly tells you to read it: `## Out of Scope`,
-`## Architectural trade-offs`, `## Automouse Hold Justification`, `## PR Checklist`,
+`## Architectural trade-offs`, `## Automouse Hold Justification` (older plans only, ignore it), `## PR Checklist`,
 evidence tables, and correction logs. They are written for the human reviewing the PR.
 
 Worked example — on a 4,022-line plan, the governing sections above total ~22KB (~5.7K
@@ -411,7 +411,7 @@ PYTHONPATH=/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness python3 -m harn
 
 After fixing, re-run the command above and confirm exit 0 before proceeding to Step 6.7.
 
-**Budget-wall fallback:** if you are close to the time budget (roughly 90% elapsed) and cannot resolve all items in time, proceed to Step 6.7 ANYWAY. If Step 6.7 comes back clean, write the handoff file in Step 7 and include an `"unresolved_conformance_items"` field listing each unresolved item string. Post-plan Phase 5.0 holds arming at condition (3) exactly as it does today. Do NOT use the Error Handling path; write the handoff.
+**Budget-wall fallback:** if you are close to the time budget (roughly 90% elapsed) and cannot resolve all items in time, proceed to Step 6.7 ANYWAY. If Step 6.7 comes back clean, write the handoff file in Step 7 and include an `"unresolved_conformance_items"` field listing each unresolved item string. The item shows as MISSING in the conformance report. Do NOT use the Error Handling path; write the handoff.
 
 **Exit 2 (could not evaluate):** the harness seam was unavailable or the plan path was unreadable. The reason is in the command's output. Proceed to Step 6.7. Do NOT block.
 
@@ -534,8 +534,8 @@ echo "DG_VERDICT=$DG_VERDICT"
 Act on the verdict line:
 
 - `clean`: proceed to Step 7.
-- `flagged`: for each `REMOVED-GUARD` line, restore the guard unless the plan's phases require its removal. Restoring is the default. Commit and rerun the block until every remaining key is one the plan requires. For each remaining key, write `<key><TAB><one-line reason of at least 15 chars>` to `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`. Rewrite the whole file on each pass so stale keys drop out. That path sits under the git dir and is never committed. Post-plan copies each reason into the PR body's `## Removed guards` block. A key without a reason holds auto-merge at condition (20).
-- `unavailable` or `error`: say so in the final message and continue. Post-plan's condition (20) fails closed on a detector error, so nothing ships unchecked.
+- `flagged`: for each `REMOVED-GUARD` line, restore the guard unless the plan's phases require its removal. Restoring is the default. Commit and rerun the block until every remaining key is one the plan requires. For each remaining key, write `<key><TAB><one-line reason of at least 15 chars>` to `$(git rev-parse --absolute-git-dir)/removed-guards-reasons.tsv`. Rewrite the whole file on each pass so stale keys drop out. That path sits under the git dir and is never committed. No later step reads that file or repeats this check, so also put each key and its reason in the message of a commit made after the last rerun. When nothing is left to commit, use `git commit --allow-empty` for that message.
+- `unavailable` or `error`: say so in the final message and continue. No later step repeats this check, so the message must say it did not run.
 
 Never edit the plan's `## Must preserve` or `### Intended removals` to silence a flag. The same rule applies to the Verification Matrix in Step 6.7.
 

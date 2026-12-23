@@ -208,7 +208,7 @@ edits are irreducible); interactive local-command sessions (heterogeneous, not o
 <tr><td>Phase 7 CI watch</td><td>compiled</td><td>single blocking <code>gh pr checks --watch</code> (live) / recorded outcome (replay)</td></tr>
 <tr><td>Phase 8–9 confirm + retrospective</td><td>split</td><td>terminal states compiled; lesson-worth-saving = bounded <code>retrospective</code> call</td></tr>
 <tr><td>Phase 10–11 preview + cleanup</td><td>dropped/kept-out</td><td>headless runs skip preview today; cleanup is a process concern of the live wrapper</td></tr>
-<tr><td>Human approval gates (feat:, auto_merge:false, golden, manual)</td><td><b>kept human</b></td><td>land in <code>SHIPPED_HELD</code> exactly as before</td></tr>
+<tr><td>Human approval gates (feat:, golden, manual)</td><td><b>kept human</b></td><td>land in <code>SHIPPED_HELD</code> exactly as before</td></tr>
 </table></div>
 
 <h2>5. What was compiled away (and what was kept)</h2>

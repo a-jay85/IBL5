@@ -33,12 +33,10 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
 from tests.arming_scenarios import php_review_fixture
 from harness.manual_testing import upsert_ticked_sentinel
-from harness.planfile import (parse_close_calls, parse_hold_justification,
-                              split_hold_justification)
+from harness.planfile import parse_close_calls
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
-HOLD_CHECK_LIB = os.path.join(REPO_ROOT, "bin", "lib", "hold-check.sh")
 
 SYN_DIFF = """diff --git a/ibl5/foo.php b/ibl5/foo.php
 index 111..222 100644
@@ -1048,61 +1046,6 @@ def test_reviewer_verification_empty_block_removes_pair():
     assert "## Notes" in cleaned  # rest of body preserved
 
 
-# ---------------------------------------------------------------------------
-# Phase 6: parity test — split_hold_justification vs. hold_check_section
-# ---------------------------------------------------------------------------
-
-# Shared fixture: has a Decision block and candidate lines on either side.
-_PARITY_PLAN = """\
-# Parity Test Plan
-
-## Automouse Hold Justification
-
-First candidate sentence.
-**Decision:** The team accepts this risk.
-Decision body explaining the reasoning.
-
-Second candidate sentence here.
-Third candidate sentence.
-
-## Other Section
-
-unrelated content
-"""
-
-
-def test_split_hold_justification_matches_shell(tmp_path):
-    """Python split_hold_justification and bash hold_check_section must produce
-    the same set of candidate lines for the shared fixture.  Kills a **Decision:**
-    exemption that ends at a different place in the two languages."""
-    if not os.path.isfile(HOLD_CHECK_LIB):
-        pytest.skip(f"hold-check.sh not found: {HOLD_CHECK_LIB}")
-
-    plan_file = tmp_path / "parity.md"
-    plan_file.write_text(_PARITY_PLAN)
-
-    # Python side
-    section = parse_hold_justification(_PARITY_PLAN)
-    _, py_candidates = split_hold_justification(section)
-
-    # Shell side
-    proc = subprocess.run(
-        ["bash", "-c", 'source "$1" && hold_check_section "$2"', "_",
-         HOLD_CHECK_LIB, str(plan_file)],
-        capture_output=True, text=True, check=True,
-    )
-    # Shell outputs `lineno:text`; strip lineno and keep non-blank text lines
-    shell_candidates = [
-        ln.split(":", 1)[1]
-        for ln in proc.stdout.splitlines()
-        if ":" in ln and ln.split(":", 1)[1].strip()
-    ]
-
-    assert py_candidates == shell_candidates, (
-        f"parser divergence\n python: {py_candidates}\n shell:  {shell_candidates}"
-    )
-
-
 @pytest.mark.parametrize("src,want,n", [
     ("Closes harness half of backlog issue #160 (skill half landed in PR #2158).",
      "Closes harness half of backlog issue a-jay85/IBL5-backlog#160 (skill half landed in PR #2158).", 1),
@@ -1612,6 +1555,71 @@ def test_close_calls_clear_and_bare_forks_yield_no_section():
     assert "## Close calls" not in out
     assert "close-calls-begin" not in out
     assert out == _CC_BODY
+
+
+# ---------------------------------------------------------------------------
+# Manual-confirmation block: render / upsert (moved from the retired hold-justification tests)
+# ---------------------------------------------------------------------------
+
+from harness.armable import manual_testing_clearance as _mt_clearance
+from harness.classify import (render_manual_confirmation, upsert_manual_confirmation)
+
+_MC_BASE = "## Summary\nstuff\n\n## Manual Testing\n\n- [x] ok\n"
+
+_HOSTILE_CONFIRMATION = (
+    "this plan documents the `## Manual Testing` heading and a - [x] checklist row."
+)
+
+
+def test_render_manual_confirmation_empty_returns_empty():
+    assert render_manual_confirmation("") == ""
+    assert render_manual_confirmation("   ") == ""
+
+
+def test_render_manual_confirmation_nonempty_contains_markers_and_heading():
+    block = render_manual_confirmation("some justification text")
+    assert "<!-- manual-confirmation:begin -->" in block
+    assert "<!-- manual-confirmation:end -->" in block
+    assert "## Manual confirmation needed" in block
+    assert "some justification text" in block
+
+
+def test_upsert_manual_confirmation_no_empty_heading():
+    assert "Manual confirmation needed" not in upsert_manual_confirmation(_MC_BASE, "")
+
+
+def test_upsert_manual_confirmation_idempotent():
+    block = render_manual_confirmation("hold text")
+    once = upsert_manual_confirmation(_MC_BASE, block)
+    twice = upsert_manual_confirmation(once, block)
+    assert twice.count("## Manual confirmation needed") == 1
+
+
+def test_upsert_manual_confirmation_ordering():
+    block = render_manual_confirmation("hold text")
+    result = upsert_manual_confirmation(_MC_BASE, block)
+    assert result.index("## Manual confirmation needed") < result.index("## Manual Testing")
+
+
+def test_upsert_manual_confirmation_removal():
+    block = render_manual_confirmation("hold text")
+    with_block = upsert_manual_confirmation(_MC_BASE, block)
+    removed = upsert_manual_confirmation(with_block, "")
+    assert "Manual confirmation needed" not in removed
+    assert "## Summary" in removed
+    assert "## Manual Testing" in removed
+
+
+def test_hostile_confirmation_does_not_manufacture_cleared():
+    block = render_manual_confirmation(_HOSTILE_CONFIRMATION)
+    body = upsert_manual_confirmation("## Summary\nstuff\n", block)
+    assert _mt_clearance(body) != "CLEARED"
+
+
+def test_hostile_confirmation_does_not_truncate_real_held_window():
+    base = "## Summary\nstuff\n\n## Manual Testing\n\n- [ ] eyeball the layout\n"
+    body = upsert_manual_confirmation(base, render_manual_confirmation(_HOSTILE_CONFIRMATION))
+    assert _mt_clearance(body) == "HELD"
 
 
 @pytest.mark.parametrize("false_opener", [

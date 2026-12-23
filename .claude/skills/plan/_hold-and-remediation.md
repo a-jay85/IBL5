@@ -1,6 +1,6 @@
 ---
 description: The conditional parts of plan/SKILL.md Steps 4.5 and 5 (the missing-check pass, drift remediation, staleness remediation), each loaded by the /plan orchestrator one section at a time and only when its trigger fires.
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 ---
 
 This file is Read-on-demand only, one section at a time. Never Read it whole. The SKILL.md Step 4.5 stub and two pointers in `_validate-and-write.md` § Step 5 each name a section and the `awk` command that loads it.
@@ -21,7 +21,7 @@ Build the check: add the mechanization phase (a lever-3 self-check from Verifica
 - **subjective UI/UX taste** (gate 14a/d): a genuine look-and-feel or flow judgment keeps its Truly-manual row with a `vr:` cell;
 - an **irreducible security surface** (gate 14b): a check that genuinely carries actor identity (`$loggedInTeamID`, session, current user), a new POST/form endpoint, a new SQL construction site, or new user-facing output rendering. Encode the defense and name the surface in the Approach section. A pure rewrite of an existing query carries its committed equivalence evidence rows (gate 14b);
 - an **irreversibly-destructive or design-data-blocked** change (gate 14c): DROP / lossy backfill / in-place data mutation, a column-rename sweep, an FK-ordering migration, or a migration whose *target shape* depends on prod data unreadable from CI;
-- a **gate weakening or bootstrap hazard** (gate 14e), named by which of its two tests it meets: gate weakening (a previously rejected input now passes) or bootstrap hazard (the diff rewrites the rule that governs its own merge). Making a gate stricter is not weakening. Touching a workflow, `bin/check-*`, `bin/lib/pr-*`, `tools/postplan-harness/`, or `/post-plan` prose on its own is not a trigger either; when its correctness is merely unverified, it takes the mechanizable path above;
+- a **bootstrap hazard** (gate 14e): the diff rewrites the rule that governs its own merge. A gate weakening (a previously rejected input now passes) is mechanizable: build a test that feeds the gate an input it must still reject. Making a gate stricter is not weakening. Touching a workflow, `bin/check-*`, `bin/lib/pr-*`, `tools/postplan-harness/`, or `/post-plan` prose on its own is not a trigger either; when its correctness is merely unverified, it takes the mechanizable path above;
 - a **golden-snapshot or capture change** (gate 14f): the plan declares `golden_change: <reason>` in its line-1 frontmatter;
 - a **recorded-and-unresolved design fork** (gate 14g): the Approach section records it.
 

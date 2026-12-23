@@ -2083,6 +2083,77 @@ assert_msg "golden-block-marker-fails" 1 "[13] golden_change must hold its reaso
 impl_model: sonnet
 golden_change: |-   # regenerated baseline below
 ---'"$M"
+
+assert_msg "golden-accented-letters-count-once-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: ééééééééé
+---'"$M"
+
+assert_msg "golden-accented-reason-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: José moved the row
+---'"$M"
+
+assert_msg "golden-crammed-new-key-does-not-count-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+golden_change: x, impl_model: sonnet
+impl_model: sonnet
+---'"$M"
+
+assert_msg "golden-template-text-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved>
+---'"$M"
+
+assert_msg "golden-quoted-hash-reason-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "#123 moved the baseline"
+---'"$M"
+
+assert_msg "golden-template-with-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved>  # note
+---'"$M"
+
+assert_msg "golden-quoted-empty-with-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "" # explain the move here
+---'"$M"
+
+assert_msg "golden-quoted-short-with-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x"   # explain the move here
+---'"$M"
+
+assert_msg "golden-quoted-template-with-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: "<why the baseline moved>"  # note
+---'"$M"
+
+assert_msg "golden-quoted-reason-with-comment-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "parity fixtures regenerate"  # note
+---'"$M"
+
+assert_msg "golden-comment-only-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: # explain the move here
+---'"$M"
+
+# Post-plan reads a quoted reason whole, so a key name inside the quotes ends nothing.
+assert_msg "golden-quoted-reason-with-key-name-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "moved, auto_merge: is only a word here"
+---'"$M"
+
+assert_msg "golden-quoted-short-before-old-key-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x", auto_merge: "false and more text"
+---'"$M"
+
+assert_msg "golden-unclosed-quote-before-old-key-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x, auto_merge: false and more text
+---'"$M"
 [ "$TCP_ONLY" != gateH ] || h_done
 
 # ---------------------------------------------------------------------------

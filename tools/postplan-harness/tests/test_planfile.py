@@ -14,7 +14,6 @@ from harness import conformance
 from harness.planfile import (EXEMPT_RE, _ABS_PREFIX_RE, _normalise_cf_path,
                               _strip_fenced,
                               count_executable_matrix_rows,
-                              frontmatter_auto_merge_false,
                               frontmatter_autonomy_contract, locate_plan,
                               parse_critical_files, parse_matrix,
                               parse_deferred_phase_numbers, parse_phases,
@@ -45,13 +44,6 @@ CSRF token on the new POST endpoint via `CsrfGuard::validateSubmittedToken`.
 - `ibl5/classes/EventLogger.php` — new logger class
 - `ibl5/schema.sql` (read-only reference) — do not edit
 """
-
-
-def test_frontmatter_gate():
-    assert frontmatter_auto_merge_false(PLAN)
-    assert not frontmatter_auto_merge_false(PLAN.replace("auto_merge: false", "auto_merge: true"))
-    # body mention without line-1 frontmatter must NOT self-select
-    assert not frontmatter_auto_merge_false("# doc\nuse `auto_merge: false` in plans\n")
 
 
 def test_matrix_and_critical_files():
@@ -245,7 +237,7 @@ echo hi
 def test_locate_plan_missing_and_override():
     assert not locate_plan("no-such-slug", plans_dir="/nonexistent").found
     info = locate_plan("x", content_override=PLAN)
-    assert info.found and info.auto_merge_false and info.has_matrix and info.has_security
+    assert info.found and info.has_matrix and info.has_security
 
 
 def test_conformance():
@@ -1947,6 +1939,20 @@ def test_close_call_doc_examples_parse():
     ("---\ngolden_change: moved the baseline on purpose\n---\n# P\n", "moved the baseline on purpose"),
     ('---\ngolden_change: "quoted reason, with comma"\n---\n# P\n', "quoted reason, with comma"),
     ("---\ngolden_change: 'single quoted'\n---\n# P\n", "single quoted"),
+    ("---\ngolden_change: regen for new row, auto_merge: false\n---\n# P\n", "regen for new row"),
+    ("---\ngolden_change: regen for new row, impl_minutes: 90\n---\n# P\n", "regen for new row"),
+    ('---\ngolden_change: "moved by the pace rule, evidence: parity run 41"\n---\n',
+     "moved by the pace rule, evidence: parity run 41"),
+    ("---\ngolden_change: 'moved it, hold_trigger: kept'\n---\n", "moved it, hold_trigger: kept"),
+    ('---\ngolden_change: "moved, evidence: run 41", auto_merge: "false"\n---\n',
+     "moved, evidence: run 41"),
+    ('---\ngolden_change: "regen for new row" , impl_minutes: 90\n---\n', "regen for new row"),
+    ('---\ngolden_change: "old" and "new"\n---\n', 'old" and "new'),
+    ('---\ngolden_change: "regen for new row"  # note\n---\n', "regen for new row"),
+    ("---\ngolden_change: 'see #123, it moved' # note\n---\n", "see #123, it moved"),
+    ('---\ngolden_change: "" # explain the move here\n---\n', ""),
+    ('---\ngolden_change: "old"#new "row"\n---\n', 'old"#new "row'),
+    ('---\ngolden_change: "never closed, auto_merge: false\n---\n', '"never closed'),
     ("---\ngolden_change:\n---\n# P\n", ""),
     ("---\ngolden_change:   \n---\n# P\n", ""),
     ("# P\n\ngolden_change: body only\n", ""),
@@ -1985,3 +1991,18 @@ def test_legacy_plan_with_old_keys_loads(tmp_path):
     assert info.found
     assert info.golden_change == ""
     assert info.legacy_golden_token == ""
+
+
+def test_legacy_plan_with_old_keys_and_section_loads(tmp_path):
+    from harness import planfile as pf
+    text = ("---\nauto_merge: false\nhold_trigger: gate-weakening, golden-new\n---\n"
+            "# Legacy plan\n\n## Automouse Hold Justification\n\n"
+            "Decision: should the owner approve this?\n\n"
+            "## Verification Matrix\n\n| Behavior | Test type | Test |\n|---|---|---|\n"
+            "| saves row | PHPUnit | `ibl5/tests/Unit/EventLoggerTest.php` |\n")
+    p = tmp_path / "legacy-old.md"
+    p.write_text(text)
+    info = pf.locate_plan("legacy-old", explicit_path=str(p))
+    assert info.found and not info.contract_error
+    assert info.legacy_golden_token == "golden-new"
+    assert not hasattr(info, "auto_merge_false")

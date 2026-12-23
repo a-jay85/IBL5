@@ -102,7 +102,7 @@ fi
 WT=$(git -C "${PFJ_GIT_DIR:-$ROOT}" worktree list --porcelain 2>/dev/null |
   awk -v want="refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0=="branch " want && !f {print p; f=1}') || WT=""
 
-# The plan, resolved the way bin/pr-refire-after-job's owner_call resolves it.
+# The plan, found by branch name.
 # shellcheck source=bin/lib/plan-resolve.sh
 . "$SELF_DIR/lib/plan-resolve.sh"
 # shellcheck disable=SC2034 # resolve_plan_file reads both

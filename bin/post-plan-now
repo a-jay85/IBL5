@@ -28,8 +28,7 @@
 #                               #   by bin/burndown-loop). post-plan ALWAYS opens the
 #                               #   PR; whether auto-merge ARMS is decided later by the
 #                               #   slim review seat and the /pr-review done marker
-#                               #   (ADR-0328, 0332). A plan's
-#                               #   `auto_merge: false` holds neither post-plan nor the merge.
+#                               #   (ADR-0328, 0332).
 #   bin/post-plan-now --foreground   # run the engine in THIS shell instead of
 #                               #   detaching via launchd; exits with post-plan's own
 #                               #   status. For a supervising caller (bin/automouse/run)
@@ -644,9 +643,8 @@ fi
 # --auto is the impl agent's automatic closing action. One gate applies only here;
 # a bare (human) invocation always fires, because running it by hand IS the
 # decision to ship. post-plan ALWAYS opens the PR — a "risky" plan is no longer
-# held here; the merge-hold decision now lives in /post-plan's arm step (slim seat,
-# review verdict, /pr-review marker, outcome guard). The plan's `auto_merge: false`
-# is an advisory Phase 6.5 condition there. Either way the post-plan run itself
+# held here; the merge-hold decision now lives in /post-plan's arm step (plan-file
+# guard, slim seat, review verdict, /pr-review marker). Either way the post-plan run itself
 # always runs.
 if [ "$AUTO" -eq 1 ]; then
     # We're already inside a headless/automouse run — the automouse runner fires

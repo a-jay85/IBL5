@@ -161,7 +161,7 @@ class TradeAcceptControllerTest extends WideUnitTestCase
     }
 
     /**
-     * Runs an accept whose pending rows exist at the first read and whose processTrade() then fails.
+     * Runs an accept whose pending rows exist at the first read and whose executeAuthorizedOffer() then fails.
      *
      * @param array{success: bool, error?: string} $processorResult
      */
@@ -173,9 +173,9 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $offerRepo->method('getTradesByOfferId')->willReturn([
             ['approval' => 'test', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
         ]);
-        $processor = $this->createMock(\Trading\Contracts\TradeProcessorInterface::class);
-        $processor->expects($this->once())
-            ->method('processTrade')
+        $execution = $this->createMock(\Trading\Contracts\TradeExecutionServiceInterface::class);
+        $execution->expects($this->once())
+            ->method('executeAuthorizedOffer')
             ->with(7)
             ->willReturn($processorResult);
         $responder = $this->createMock(JsonResponder::class);
@@ -184,7 +184,7 @@ class TradeAcceptControllerTest extends WideUnitTestCase
             ->method('error')
             ->with($status, $code, $message);
 
-        $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys());
+        $controller = new TradeAcceptController($commonStub, $offerRepo, $execution, $this->apiKeys());
         $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789']);
     }
 

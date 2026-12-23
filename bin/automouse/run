@@ -2292,8 +2292,8 @@ run_between_plans_canary() {
     # .github/workflows/promote-to-production.yml `Promote master to
     # production`) are in flight on every just-merged master, so without this
     # the verdict is "pending" at every plan boundary and master health goes
-    # unchecked. They are ignored ONLY while pending: a completed red run of
-    # either still lands in "checks failed:" below and parks. Exact names.
+    # unchecked. They are ignored here ONLY while pending. A completed red
+    # `deploy` run still lands in "checks failed:" below and parks. Exact names.
     # IGNORE_FAILED_CHECKS lists helper workflows that test no code, whose
     # FAILURE must not park the queue. "Keep the merge-line head current"
     # (.github/workflows/update-behind-prs.yml) fails on transient GitHub API
@@ -2326,8 +2326,15 @@ run_between_plans_canary() {
     # often in flight, and a pending run would return 4 and skip the smoke
     # check below. The promote callers ignore the same exact name. Exact
     # names: a red "recap-foo" still parks.
+    # "Promote master to production" (the job in
+    # .github/workflows/promote-to-production.yml) is in BOTH lists too.
+    # bin/promote-master-to-production exits 1 on any failing outcome, a GitHub
+    # API error included, and it tests no code of its own. One HTTP 502 turned
+    # it red on a healthy master and could park the queue (backlog#2419). The
+    # workflow failure alert still reports that red. A red `deploy` or any real
+    # test job still parks. Exact names.
     ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"

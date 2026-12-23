@@ -110,3 +110,36 @@ export async function restoreRollover(
 ): Promise<void> {
   await callTestState(request, 'delete', `rollover-restore&year=${year}`);
 }
+
+export interface SimSave {
+  /** YYYY-MM-DD of the played game: visitor 103 at home 117. */
+  playedDate: string;
+  /** YYYY-MM-DD of the game with no score yet. */
+  unplayedDate: string;
+  played: { visitor: number; home: number };
+  unplayed: { visitor: number; home: number };
+}
+
+/**
+ * Put a .sch/.sco save for the current season (ending in `year`) into backups.
+ * It also adds league config rows when the season has none, so call
+ * canWriteBackups and snapshotRollover first.
+ */
+export async function plantSimSave(
+  request: APIRequestContext,
+  year: number,
+): Promise<SimSave> {
+  const response = await request.post(`test-state.php?action=sim-save-plant&year=${year}&league=1`);
+  if (!response.ok()) {
+    throw new Error(`sim-save-plant failed: ${response.status()} ${await response.text()}`);
+  }
+  return (await response.json()) as SimSave;
+}
+
+/** Delete the planted sim saves. Safe to call when nothing was planted. */
+export async function removeSimSave(
+  request: APIRequestContext,
+  year: number,
+): Promise<void> {
+  await callTestState(request, 'delete', `sim-save-remove&year=${year}`);
+}

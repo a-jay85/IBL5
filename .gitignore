@@ -130,3 +130,4 @@ pr-body.md
 # engine/testdata/jsb-captures/ (ADR-0286, which replaces ADR-0278's hosting).
 /jsb-native/
 ibl5/composer.cloud.*
+.lighthouseci/

@@ -60,6 +60,23 @@ final class LighthouseThresholdsTest extends TestCase
         self::assertContains('best-practices', LighthouseThresholds::CATEGORIES);
     }
 
+    public function testMetricLimits(): void
+    {
+        self::assertSame(
+            [
+                'largest-contentful-paint' => ['level' => 'warn', 'maxNumericValue' => 4000.0],
+                'total-blocking-time' => ['level' => 'warn', 'maxNumericValue' => 600.0],
+                'total-byte-weight' => ['level' => 'warn', 'maxNumericValue' => 3500000.0],
+            ],
+            self::unfoldedConstant(LighthouseThresholds::METRIC_LIMITS)
+        );
+        // 2500.0 is Lighthouse's "good" LCP cutoff. ADR-0345 picks the looser "poor" one.
+        self::assertGreaterThan(
+            2500.0,
+            self::unfoldedConstant(LighthouseThresholds::METRIC_LIMITS['largest-contentful-paint']['maxNumericValue'])
+        );
+    }
+
     /**
      * The weekly audit report reads THRESHOLDS; a local `lhci autorun` reads
      * .lighthouserc.json. Both must hold the same floors (ADR-0345).
@@ -76,21 +93,34 @@ final class LighthouseThresholdsTest extends TestCase
         $assertions = $decoded['ci']['assert']['assertions'] ?? null;
         self::assertIsArray($assertions);
 
-        $fromRc = [];
+        $categoriesFromRc = [];
+        $metricsFromRc = [];
         foreach ($assertions as $key => $rule) {
             self::assertIsString($key);
             self::assertIsArray($rule);
             self::assertIsArray($rule[1] ?? null);
-            $fromRc[substr($key, strlen('categories:'))] = [
+            if (str_starts_with($key, 'categories:')) {
+                $categoriesFromRc[substr($key, strlen('categories:'))] = [
+                    'level' => $rule[0],
+                    'minScore' => (float) $rule[1]['minScore'],
+                ];
+                continue;
+            }
+            $metricsFromRc[$key] = [
                 'level' => $rule[0],
-                'minScore' => (float) $rule[1]['minScore'],
+                'maxNumericValue' => (float) $rule[1]['maxNumericValue'],
             ];
         }
 
         self::assertSame(
             LighthouseThresholds::THRESHOLDS,
-            $fromRc,
-            '.lighthouserc.json assert.assertions must stay equal to LighthouseThresholds::THRESHOLDS'
+            $categoriesFromRc,
+            '.lighthouserc.json categories:* assertions must stay equal to LighthouseThresholds::THRESHOLDS'
+        );
+        self::assertSame(
+            LighthouseThresholds::METRIC_LIMITS,
+            $metricsFromRc,
+            '.lighthouserc.json audit-id assertions must stay equal to LighthouseThresholds::METRIC_LIMITS'
         );
     }
 }

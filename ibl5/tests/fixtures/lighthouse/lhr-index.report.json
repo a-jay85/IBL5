@@ -1,0 +1,8 @@
+{
+  "requestedUrl": "http://localhost:8080/ibl5/index.php",
+  "audits": {
+    "largest-contentful-paint": {"id": "largest-contentful-paint", "numericValue": 1404.6, "numericUnit": "millisecond"},
+    "total-blocking-time": {"id": "total-blocking-time", "numericValue": 12.5, "numericUnit": "millisecond"},
+    "total-byte-weight": {"id": "total-byte-weight", "numericValue": 2091034, "numericUnit": "byte"}
+  }
+}

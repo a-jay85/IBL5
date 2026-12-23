@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 use Cli\LighthouseAuditReportFormatter;
 use Cli\LighthouseBaselineCommitResolver;
+use Cli\LighthouseManifestMetrics;
 
 $manifestPath = null;
 $sha = null;
@@ -12,6 +13,9 @@ $workflowUrl = null;
 $outTitle = null;
 $outBody = null;
 $baselineArtifactsPath = null;
+$embedMetrics = false;
+$usage = "Usage: bin/lighthouse-audit-report --manifest=PATH [--sha=HASH | --baseline-artifacts=PATH] [--workflow-url=URL] [--out-title=PATH] [--out-body=PATH]\n"
+    . "       bin/lighthouse-audit-report --manifest=PATH --embed-metrics\n";
 
 foreach ($argv as $i => $arg) {
     if ($i === 0) {
@@ -29,12 +33,14 @@ foreach ($argv as $i => $arg) {
         $outTitle = substr($arg, strlen('--out-title='));
     } elseif (str_starts_with($arg, '--out-body=')) {
         $outBody = substr($arg, strlen('--out-body='));
+    } elseif ($arg === '--embed-metrics') {
+        $embedMetrics = true;
     } elseif ($arg === '--help') {
-        fwrite(STDOUT, "Usage: bin/lighthouse-audit-report --manifest=PATH [--sha=HASH | --baseline-artifacts=PATH] [--workflow-url=URL] [--out-title=PATH] [--out-body=PATH]\n");
+        fwrite(STDOUT, $usage);
         exit(0);
     } else {
         fwrite(STDERR, "Unknown argument: $arg\n");
-        fwrite(STDERR, "Usage: bin/lighthouse-audit-report --manifest=PATH [--sha=HASH | --baseline-artifacts=PATH] [--workflow-url=URL] [--out-title=PATH] [--out-body=PATH]\n");
+        fwrite(STDERR, $usage);
         exit(2);
     }
 }
@@ -53,13 +59,37 @@ if ($worktreeClasses !== false && is_link(__DIR__ . '/../ibl5/vendor')) {
 
 if ($manifestPath === null) {
     fwrite(STDERR, "--manifest is required\n");
-    fwrite(STDERR, "Usage: bin/lighthouse-audit-report --manifest=PATH [--sha=HASH | --baseline-artifacts=PATH] [--workflow-url=URL] [--out-title=PATH] [--out-body=PATH]\n");
+    fwrite(STDERR, $usage);
     exit(2);
 }
 
 if (!file_exists($manifestPath)) {
     fwrite(STDERR, "Manifest file not found: $manifestPath\n");
     exit(2);
+}
+
+if ($embedMetrics) {
+    if ($sha !== null || $baselineArtifactsPath !== null || $workflowUrl !== null || $outTitle !== null || $outBody !== null) {
+        fwrite(STDERR, "--embed-metrics takes only --manifest\n");
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    $entriesJson = file_get_contents($manifestPath);
+    if ($entriesJson === false) {
+        fwrite(STDERR, "Could not read manifest file: $manifestPath\n");
+        exit(2);
+    }
+    /** @var list<array<string, mixed>> $entries */
+    $entries = json_decode($entriesJson, true, 512, JSON_THROW_ON_ERROR);
+    $embedded = (new LighthouseManifestMetrics())->embed($entries, dirname($manifestPath));
+    foreach ($embedded['warnings'] as $warning) {
+        fwrite(STDERR, "::warning::$warning; its LCP, TBT and page-weight cells will read n/a\n");
+    }
+    if (file_put_contents($manifestPath, json_encode($embedded['manifest'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n") === false) {
+        fwrite(STDERR, "Could not write manifest file: $manifestPath\n");
+        exit(2);
+    }
+    exit(0);
 }
 
 if ($baselineArtifactsPath !== null) {
@@ -88,7 +118,7 @@ if ($manifestJson === false) {
     exit(2);
 }
 
-/** @var list<array{url: string, summary: array<string, float>}> $manifest */
+/** @var list<array{url: string, summary: array<string, float>, metrics?: array<string, float>}> $manifest */
 $manifest = json_decode($manifestJson, true, 512, JSON_THROW_ON_ERROR);
 
 $formatter = new LighthouseAuditReportFormatter();

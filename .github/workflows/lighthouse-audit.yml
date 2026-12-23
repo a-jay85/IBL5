@@ -121,6 +121,7 @@ jobs:
             --outputDir=.lighthouseci
           jq '[.[] | select(.isRepresentativeRun == true)]' \
             .lighthouseci/manifest.json > .lighthouseci/manifest-filtered.json
+          ../bin/lighthouse-audit-report --manifest=.lighthouseci/manifest-filtered.json --embed-metrics
 
       - name: Generate report
         env:

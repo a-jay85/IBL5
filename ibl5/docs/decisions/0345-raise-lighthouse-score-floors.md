@@ -1,6 +1,6 @@
 ---
 description: Raise the Lighthouse score floors to just under the scores the site holds today (performance 0.70 warn, accessibility 0.93 error, best practices 0.90 warn) and pin the two copies of the floors equal with a unit test.
-last_verified: 2026-12-13
+last_verified: 2026-12-22
 ---
 
 # ADR-0345: Raise the Lighthouse score floors to today's scores
@@ -45,3 +45,11 @@ Set the floors just under the worst score of recent weeks:
 - `ibl5/classes/Cli/LighthouseAuditReportFormatter.php`
 - `.github/workflows/lighthouse-audit.yml`
 - `.claude/rules/lighthouse-pr-comments.md`
+
+## Addendum 2026-12-19: metric limits
+
+The weekly audit and `.lighthouserc.json` now also hold limits on three Lighthouse audits, all at `warn`: largest-contentful-paint 4000 ms, total-blocking-time 600 ms and total-byte-weight 3,500,000 bytes. `LighthouseThresholds::METRIC_LIMITS` owns them, and `LighthouseThresholdsTest` pins `.lighthouserc.json` to it.
+
+No weekly run had kept per-page metrics, so the limits come from a local 56-page `lhci collect` scan on 2026-12-19. The scan measured LCP median 1404 ms and max 9830 ms, TBT median 0 ms and max 1011 ms, and page weight median 2,029,922 bytes and max 3,308,782 bytes. LCP 4000 ms and TBT 600 ms are Lighthouse's "poor" cutoffs. The "good" cutoffs (2500 ms and 200 ms) would flag about 10 pages every week. The weight limit sits just above the heaviest page measured.
+
+The baseline artifact uploads manifest.json alone, so each manifest entry now carries a `metrics` map. `bin/lighthouse-audit-report --embed-metrics` copies it from the per-page report on the run that collected it (backlog#2389).

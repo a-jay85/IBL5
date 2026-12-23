@@ -70,7 +70,7 @@ class TeamPageDataPreparerTest extends TestCase
             'conf_magic_number' => 0, 'div_magic_number' => 0,
             'clinched_conference' => 0, 'clinched_division' => 0,
             'clinched_playoffs' => 0, 'clinched_league' => 0,
-            'wins' => $wins, 'homeGames' => 0, 'awayGames' => 0,
+            'wins' => $wins, 'losses' => 0, 'homeGames' => 0, 'awayGames' => 0,
             'conference' => $conference, 'division' => $division, 'color1' => '', 'color2' => '',
         ];
     }

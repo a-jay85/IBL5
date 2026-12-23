@@ -1020,11 +1020,17 @@ INSERT INTO ibl_olympics_team_info (teamid, team_city, team_name, color1, color2
   (3, 'Spain',  'Bulls',   'AA151B', 'F1BF00', 'd0000000-0000-0000-0000-000000000003'),
   (4, 'France', 'Coqs',    '002395', 'ED2939', 'd0000000-0000-0000-0000-000000000004');
 
-INSERT INTO ibl_olympics_standings (teamid, team_name, pct, league_record, wins, losses, conference, division) VALUES
-  (1, 'Eagles', 0.750, '3-1', 3, 1, 'Group A', ''),
-  (2, 'Maple',  0.500, '2-2', 2, 2, 'Group A', ''),
-  (3, 'Bulls',  0.500, '2-2', 2, 2, 'Group B', ''),
-  (4, 'Coqs',   0.250, '1-3', 1, 3, 'Group B', '');
+INSERT INTO ibl_olympics_standings (teamid, team_name, pct, league_record, wins, losses, conference, division, conf_gb, div_gb) VALUES
+  (1, 'Eagles', 0.750, '3-1', 3, 1, 'Group A', '', 0.0, 0.0),
+  (2, 'Maple',  0.500, '2-2', 2, 2, 'Group A', '', 1.0, 1.0),
+  (3, 'Bulls',  0.500, '2-2', 2, 2, 'Group B', '', 0.0, 0.0),
+  (4, 'Coqs',   0.250, '1-3', 1, 3, 'Group B', '', 1.0, 1.0);
+
+INSERT INTO ibl_olympics_power (teamid, last_win, last_loss, streak) VALUES
+  (1, 3, 1, 1),
+  (2, 2, 2, 1),
+  (3, 2, 2, 1),
+  (4, 1, 3, 1);
 
 INSERT INTO ibl_olympics_schedule (id, game_date, season_year, visitor_teamid, visitor_score, home_teamid, home_score, box_id, uuid) VALUES
   (1, '2026-07-01', 2026, 1, 95, 2, 88, 1, 'e0000000-0000-0000-0000-000000000001'),

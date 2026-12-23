@@ -109,7 +109,7 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
     public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int
     {
         return $this->execute(
-            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ? AND teamid = ? AND ordinal <= ?",
+            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ? AND teamid = ? AND (ordinal IS NULL OR ordinal <= ?)",
             "iiii",
             $newTeamId,
             $playerId,

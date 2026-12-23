@@ -117,7 +117,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
     {
         $ctor = new \ReflectionMethod(TradeOfferRepository::class, '__construct');
         $names = array_map(static fn (\ReflectionParameter $p): string => $p->getName(), $ctor->getParameters());
-        self::assertSame(['db', 'cashRepository'], $names);
+        self::assertSame(['db', 'cashRepository', 'noteRepository'], $names);
         self::assertFalse((new \ReflectionClass(TradeOfferRepository::class))->hasProperty('serverName'));
     }
 }

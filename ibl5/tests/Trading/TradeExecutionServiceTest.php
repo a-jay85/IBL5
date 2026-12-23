@@ -55,6 +55,7 @@ class TradeExecutionServiceTest extends TestCase
         ?TradeCashRepositoryInterface $cashRepo = null,
         ?Season $season = null,
         ?TeamIdentityRepositoryInterface $teamIdentity = null,
+        ?\Trading\Contracts\TradeAutoRejectServiceInterface $autoReject = null,
     ): TradeExecutionService {
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn($tradeRows);
@@ -87,6 +88,7 @@ class TradeExecutionServiceTest extends TestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            $autoReject ?? self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
         );
     }
 
@@ -1028,5 +1030,68 @@ class TradeExecutionServiceTest extends TestCase
         }
 
         return $names;
+    }
+
+    public function testDeadOfferIsAutoRejectedBeforeTheCapCheck(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($this->never())->method('processTrade');
+        $validator = $this->createMock(TradeValidatorInterface::class);
+        $validator->expects($this->never())->method('validateSalaryCapsForParties');
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(['The Stars put Al Ash on waivers.']);
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        $this->assertSame('The Stars put Al Ash on waivers.', $result['notice'] ?? null);
+    }
+
+    public function testAssetLostDuringAcceptIsAutoRejected(): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturnOnConsecutiveCalls(null, ['gone']);
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        $this->assertSame('gone', $result['notice'] ?? null);
+    }
+
+    public function testStaleAcceptOnAnAlreadyRejectedOfferReportsTheNote(): void
+    {
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('hasNote')->willReturn(true);
+        $autoReject->expects($this->never())->method('rejectIfDead');
+
+        $result = $this->buildService([], autoReject: $autoReject)->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+    }
+
+    public function testNonPartyAcceptNeverTriggersAutoReject(): void
+    {
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->never())->method('rejectIfDead');
+
+        $result = $this->buildService([$this->playerRow(101, 'Stars', 'Metros')], autoReject: $autoReject)
+            ->validateAndExecute(1, 'Heat');
+
+        $this->assertSame('You are not authorized to act on this trade.', $result['error'] ?? null);
     }
 }

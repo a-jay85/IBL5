@@ -163,7 +163,7 @@ class TradeAcceptControllerTest extends WideUnitTestCase
     /**
      * Runs an accept whose pending rows exist at the first read and whose executeAuthorizedOffer() then fails.
      *
-     * @param array{success: bool, error?: string} $processorResult
+     * @param array{success: bool, error?: string, notice?: string} $processorResult
      */
     private function assertProcessorFailureMapsTo(array $processorResult, int $status, string $code, string $message): void
     {
@@ -195,6 +195,20 @@ class TradeAcceptControllerTest extends WideUnitTestCase
             404,
             'not_found',
             'Trade offer not found or already processed.'
+        );
+    }
+
+    public function testDeadOfferAnswers409WithTheReason(): void
+    {
+        $this->assertProcessorFailureMapsTo(
+            [
+                'success' => false,
+                'error' => \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR,
+                'notice' => 'The Stars put Al Ash on waivers.',
+            ],
+            409,
+            'trade_auto_rejected',
+            'This trade offer was called off. The Stars put Al Ash on waivers.'
         );
     }
 

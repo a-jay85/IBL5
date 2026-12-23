@@ -95,7 +95,8 @@ $app->getContainer()->set('api.controllerFactory', static function (): \Closure 
                     new \Repositories\SalaryCapRepository($db),
                     $commonRepo,
                     new \Trading\TradeCashRepository($db),
-                    \Season\SharedSeason::get($db)
+                    \Season\SharedSeason::get($db),
+                    \Trading\TradeAutoRejectService::fromDb($db, $commonRepo)
                 ),
                 new \Api\Repository\ApiKeyRepository($db)
             );

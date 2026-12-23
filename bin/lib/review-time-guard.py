@@ -39,6 +39,8 @@ CUT_SHORT_VAR = "PRF_CUT_SHORT_FLAG"
 SCORER_DESCRIPTION = "Score findings"
 # `TCP_ONLY=gateOC bin/test-check-plan` picks one group of cases.
 SELECTOR_VAR_RE = re.compile(r"(?:^|_)(?:ONLY|CASES?|TESTS?|FILTER|GROUP)$")
+# Words after a JS test command that name everything, not one case.
+WHOLE_TREE_WORDS = {".", "test", "tests", "src", "e2e"}
 PROCESS_SUBSTITUTION_RE = re.compile(r"[<>]\(([^()]*)\)")
 
 SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
@@ -59,7 +61,7 @@ XARGS_VALUE_OPTS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-a", 
 PYTEST_VALUE_OPTS = {
     "-p", "-c", "-n", "-m", "-o", "-r", "-W", "--ignore", "--deselect", "--rootdir",
     "--tb", "--maxfail", "--durations", "--basetemp", "--junitxml", "--confcutdir",
-    "--timeout", "--log-level", "--log-cli-level", "--color", "--dist", "--capture",
+    "--timeout", "--log-level", "--log-cli-level", "--color", "--dist", "--capture", "--cov",
 }
 PHPUNIT_VALUE_OPTS = {
     "-c", "-d", "-p", "--bootstrap", "--configuration", "--testsuite", "--group",
@@ -223,11 +225,17 @@ def is_whole_js(argv):
             return False
         files = words[2:]
     elif tool.startswith("test") or tool in ("vitest", "jest"):
-        files = words[1:]
+        files = words[2:] if words[1:2] == ["run"] else words[1:]
     else:
         return False
-    if has_option(argv, "-g", "--grep", "-t", "--test-name-pattern", "--list", "--help"):
+    if has_option(argv, "-g", "--grep", "-t", "--test-name-pattern", "--list", "--help", "--version"):
         return False
+    if any(
+        not TEST_FILE_RE.search(f) and not f.endswith("/") and not re.search(r"[*$]", f)
+        and os.path.normpath(f) not in WHOLE_TREE_WORDS
+        for f in files
+    ):
+        return False  # `vitest run trade` runs only the files with that name
     files = [f for f in files if TEST_FILE_RE.search(f) or "*" in f]
     return not files or len(files) > MAX_TEST_FILES or any("*" in f for f in files)
 
@@ -392,21 +400,30 @@ def argv_runs_suite(argv, text, parser):
 def runs_suite(command, parser, cwd=None):
     """True when any simple command in the shell text runs a whole test suite."""
     cwd = cwd or os.getcwd()
+    assigned = {}
+
+    def expand(word):
+        return re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), word)
+
     text = parser.strip_heredoc_bodies(command)
     inner = PROCESS_SUBSTITUTION_RE.findall(text)  # `diff <(one) two`: not a separator
     outer = PROCESS_SUBSTITUTION_RE.sub("/dev/fd/63", text)
     for part in [outer] + inner:
         for segment in parser.split_segments(part):
             parsed = parser.parse_segment(segment)
+            if parsed and not parsed[1]:
+                assigned.update(parsed[0])
             if not parsed or any(SELECTOR_VAR_RE.search(name) for name in parsed[0]) and parsed[1]:
                 continue
             argv = strip_runners(parsed[1])
             if argv[:1] == ["cd"] and len(argv) > 1:
-                cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
+                cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(expand(argv[1]))))
                 continue
             # Name a test script by its full path, so its own tree answers for its cases.
             argv = [
-                os.path.join(cwd, a) if SUITE_SCRIPT_RE.search(a) and os.path.isfile(os.path.join(cwd, a)) else a
+                os.path.join(cwd, expand(a))
+                if SUITE_SCRIPT_RE.search(a) and os.path.isfile(os.path.join(cwd, expand(a)))
+                else a
                 for a in argv
             ]
             if argv_runs_suite(argv, text, parser):

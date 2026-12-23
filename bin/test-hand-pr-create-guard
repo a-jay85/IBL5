@@ -99,7 +99,7 @@ assert_eq "T4 cd-follow: exit 2" "$RC" "2"
 want "T4 cd-follow: route names the cd target" "$ERR" "(cd $IBL5_REPO && bin/post-plan-now --auto)"
 
 # A wrapper's own options do not hide the command behind them.
-for wrapped in 'env -u X gh pr create --fill' 'time -p gh pr create --fill'; do
+for wrapped in 'env -u X gh pr create --fill' 'time -p gh pr create --fill' 'time -a gh pr create --fill' 'exec -a x gh pr create --fill'; do
     run_hook "$(hook_json "$wrapped" "$IBL5_REPO")"
     assert_eq "T4 wrapper options: $wrapped" "$RC" "2"
 done

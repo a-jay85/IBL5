@@ -85,8 +85,8 @@ export async function handleTradeButton(interaction: ButtonInteraction): Promise
 
             await interaction.editReply({ embeds: [embed], components: [] });
         } else if (response.status === 409) {
-            // Refused on cap or roster limits. The offer is still pending, so send the
-            // reason as a new message and leave the offer and its buttons as they are.
+            // Refused: a cap or roster limit, or a player or pick that already moved. The offer is
+            // still pending, so send the reason as a new message and keep the offer and its buttons.
             const body = (await response.json().catch(() => null)) as TradeApiError | null;
             const embed = new EmbedBuilder()
                 .setTitle('Trade Not Allowed')

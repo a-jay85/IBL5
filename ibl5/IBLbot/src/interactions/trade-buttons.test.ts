@@ -46,6 +46,17 @@ describe('handleTradeButton', () => {
         expect(interaction.editReply).not.toHaveBeenCalled();
     });
 
+    it('posts a moved-asset refusal and keeps the buttons', async () => {
+        const reason = 'A pick in this offer is no longer available. Reject this offer to clear it.';
+        const interaction = await pressAccept(
+            new Response(JSON.stringify({ error: { message: reason } }), { status: 409 }),
+        );
+
+        expect(interaction.followUp).toHaveBeenCalledTimes(1);
+        expect(interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data.description).toBe(reason);
+        expect(interaction.editReply).not.toHaveBeenCalled();
+    });
+
     it('still replaces the message on a 500', async () => {
         const interaction = await pressAccept(new Response('{}', { status: 500 }));
 

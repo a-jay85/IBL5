@@ -218,6 +218,32 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         );
     }
 
+    /** @param array{success: bool, error?: string} $processorResult */
+    #[\PHPUnit\Framework\Attributes\DataProvider('processorFailureStatusTable')]
+    public function testProcessorFailureStatusTable(array $processorResult, int $status, string $code, string $message): void
+    {
+        $this->assertProcessorFailureMapsTo($processorResult, $status, $code, $message);
+    }
+
+    /** @return array<string, array{array{success: bool, error?: string}, int, string, string}> */
+    public static function processorFailureStatusTable(): array
+    {
+        $notOwned = \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR;
+        $pickGone = \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR;
+
+        return [
+            'offer already processed' => [
+                ['success' => false, 'error' => \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+                404, 'not_found', 'Trade offer not found or already processed.',
+            ],
+            'player or pick changed owner' => [['success' => false, 'error' => $notOwned], 409, 'trade_illegal', $notOwned],
+            'draft pick unavailable' => [['success' => false, 'error' => $pickGone], 409, 'trade_illegal', $pickGone],
+            'near miss of a known message' => [['success' => false, 'error' => $notOwned . ' '], 500, 'processing_error', $notOwned . ' '],
+            'unknown failure' => [['success' => false, 'error' => 'DB down'], 500, 'processing_error', 'DB down'],
+            'no error text' => [['success' => false], 500, 'processing_error', 'Failed to process trade.'],
+        ];
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();
@@ -362,6 +388,22 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $responder->expects($this->once())
             ->method('error')
             ->with(409, 'trade_illegal', "Cap reason\nRoster reason");
+        $responder->expects($this->never())->method('success');
+
+        $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
+    }
+
+    public function testUnavailablePickReplyTellsGmToRejectTheOffer(): void
+    {
+        $execution = self::createStub(\Trading\Contracts\TradeExecutionServiceInterface::class);
+        $execution->method('executeAuthorizedOffer')->willReturn([
+            'success' => false,
+            'error' => \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
+        ]);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(409, 'trade_illegal', self::stringContains('Reject this offer to clear it.'));
         $responder->expects($this->never())->method('success');
 
         $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);

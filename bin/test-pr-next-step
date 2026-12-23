@@ -11,6 +11,9 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 unset PLAN_OVERRIDE PLAN_DIR PNS_TRIAGE PNS_NOW GIT_DIR GIT_WORK_TREE CLAUDE_HEADLESS LJOB_LOCK_DIR LAUNCHCTL_CMD
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$TMP/usage" || exit 2
 PASS=0; FAIL=0; CASE=""
 ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $CASE $1"; }

@@ -51,7 +51,7 @@ def log_exempt(pr_files, commits, tested_at=None):
     if not exempt:
         return
     for c in sorted(commits, key=lambda c: c["at"]):
-        if tested_at is not None and c["at"] <= tested_at - MARGIN_S:
+        if tested_at is not None and tested_at - c["at"] >= MARGIN_S:
             continue
         files = set(c["files"])
         if (set(pr_files) - set(EXEMPT_FILES)) & files:

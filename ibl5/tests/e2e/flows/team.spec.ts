@@ -225,8 +225,8 @@ publicTest.describe('Team page: saved salaries', () => {
     await appState({ 'Current Season Phase': 'Regular Season', 'Current Season Ending Year': '2026' });
     await page.goto('modules.php?name=Team&op=team&teamid=1');
     await page.locator('.ibl-view-select').first().selectOption('contracts');
-    // Dropdown triggers page reload — wait for salary headers to appear
-    await publicExpect(page.locator('th.col-salary').first()).toBeVisible({ timeout: 10000 });
+    // Dropdown triggers page reload — wait for this season's salary header
+    await publicExpect(page.locator('th.col-salary').first()).toHaveText('25-26', { timeout: 10000 });
     await publicExpect(salaries.nth(0)).toHaveText(String(saved.salary_yr1));
     await publicExpect(salaries.nth(1)).toHaveText(String(saved.salary_yr2));
 

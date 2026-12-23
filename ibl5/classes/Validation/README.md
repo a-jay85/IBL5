@@ -1,6 +1,6 @@
 ---
 description: Cross-cutting validation primitives used by 3+ modules
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 ---
 
 # Validation

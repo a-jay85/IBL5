@@ -1,6 +1,6 @@
 ---
 description: The per-PR Infection job moves to its own workflow so it reports on every PR and can be a required check; branch protection gains it by a manual append-only POST with a checked read-back.
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 owner: ajaynicolas
 ---
 

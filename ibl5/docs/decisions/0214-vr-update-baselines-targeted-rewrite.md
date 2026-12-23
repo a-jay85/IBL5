@@ -1,6 +1,6 @@
 ---
 description: The update-baselines label rewrites only the VR snapshots the in-job strict pass flags, minus flake cells, and commits only those files.
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 owner: ajaynicolas
 ---
 

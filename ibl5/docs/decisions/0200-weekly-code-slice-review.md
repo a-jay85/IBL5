@@ -1,6 +1,6 @@
 ---
 description: A weekly scheduled job reviews one ibl5/classes module with the PR-review agent prompts, scores the findings with a second model call, and files the survivors in the backlog. It never fixes anything.
-last_verified: 2026-10-22
+last_verified: 2026-12-22
 ---
 
 # ADR-0200: Weekly rotating review of existing code

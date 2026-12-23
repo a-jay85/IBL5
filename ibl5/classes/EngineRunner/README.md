@@ -1,6 +1,6 @@
 ---
 description: Runs the compiled native sim binary as a stdin/stdout transform, streaming game results as NDJSON.
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 ---
 
 # EngineRunner

@@ -1,6 +1,6 @@
 ---
 description: Documentation organization, lifecycle rules, and the changelog policy (no CHANGELOG file; where change history lives).
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 ---
 
 # IBL5 Documentation Standards
@@ -41,7 +41,7 @@ last_verified: 2026-10-23
 
 #### Retroactive README coverage policy
 
-The original module refactor is complete, so the "when refactoring" trigger above never fires for the ~65 existing module directories that still lack a `README.md`. To keep that gap from persisting indefinitely, the policy is **opportunistic backfill**:
+The original module refactor is complete, so the "when refactoring" trigger above never fires for the 10 of 100 existing module directories that still lack a `README.md` (counted 2026-12-22). To keep that gap from persisting indefinitely, the policy is **opportunistic backfill**:
 
 - **Any PR making a non-trivial change to a module directory under `ibl5/classes/<Module>/` that has no `README.md` must add one in the same PR.** "Non-trivial" means new methods/classes, a behavior change, or a refactor — not a one-line fix or a comment/typo edit.
 - A bulk, immediate backfill of all README-less modules is **explicitly out of scope** — READMEs accrue as modules are touched, so the content is written with the context of real work rather than as low-value boilerplate.

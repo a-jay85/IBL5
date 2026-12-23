@@ -671,35 +671,26 @@ test.describe('Trade submission: accept and reject', () => {
 // Stale offer: the sender no longer holds one asset
 // ---------------------------------------------------------------------------
 
-test.describe('Trade accept: stale offer is refused (UI)', () => {
+test.describe('Trade accept: stale offer is called off (UI)', () => {
   test.afterEach(async ({ request }) => {
     await setStaleTradeOffer(request, false);
   });
 
-  test('accept stale offer via UI is refused and keeps the offer', async ({ appState, page, request }) => {
+  // Pressing Accept on an offer that dies after the page loads is covered by
+  // trading-auto-reject-note.spec.ts.
+  test('stale offer shows a note in place of its Accept button', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     const before = await setStaleTradeOffer(request, true);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 
-    const staleCard = page.locator('.trade-offer-card').filter({
-      has: page.locator('[data-preview-offer="9101"]'),
-    });
-    await expect(staleCard).toHaveCount(1);
-
-    await Promise.all([
-      page.waitForURL(/result=accept_error/),
-      staleCard.locator('.ibl-btn--success').click(),
-    ]);
-    await expect(page.locator('.ibl-alert--error')).toContainText(
-      'no longer belongs to the team sending it',
-    );
-    await assertNoPhpErrors(page, 'after stale accept');
-
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(staleCard, 'refused offer stays so the GM can reject it').toHaveCount(1);
+    const note = page.locator('[data-trade-note="9101"]');
+    await expect(note).toContainText('Cougars Forward');
+    await expect(note.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+    await expect(page.locator('[data-preview-offer="9101"]')).toHaveCount(0);
+    await assertNoPhpErrors(page, 'on review page with a stale offer');
 
     const after = await setStaleTradeOffer(request, false);
-    expect(after.teamid, 'pid 24 must not move on a refused accept').toBe(before.teamid);
+    expect(after.teamid, 'pid 24 must not move').toBe(before.teamid);
   });
 });
 

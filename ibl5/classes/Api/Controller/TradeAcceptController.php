@@ -102,6 +102,10 @@ class TradeAcceptController implements ControllerInterface
         }
 
         if ($result['success'] !== true) {
+            if (($result['error'] ?? null) === \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR) {
+                $responder->error(409, 'trade_auto_rejected', 'This trade offer was called off. ' . ($result['notice'] ?? ''));
+                return;
+            }
             // Another accept or a reject committed after the pending-rows read above.
             if (($result['error'] ?? null) === \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
                 $responder->error(404, 'not_found', 'Trade offer not found or already processed.');

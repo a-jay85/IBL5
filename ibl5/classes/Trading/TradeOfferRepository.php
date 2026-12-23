@@ -7,6 +7,7 @@ namespace Trading;
 use Database\BaseMysqliRepository;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 use Trading\Contracts\TradeCashRepositoryInterface;
+use Trading\Contracts\TradeNoteRepositoryInterface;
 
 /**
  * TradeOfferRepository - Trade offer CRUD database operations
@@ -22,18 +23,21 @@ use Trading\Contracts\TradeCashRepositoryInterface;
 class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRepositoryInterface
 {
     private TradeCashRepositoryInterface $cashRepository;
+    private TradeNoteRepositoryInterface $noteRepository;
 
     /**
      * Constructor
      *
      * @param \mysqli $db Active mysqli connection
      * @param TradeCashRepositoryInterface|null $cashRepository Cash repository for deleteTradeOffer coordination
+     * @param TradeNoteRepositoryInterface|null $noteRepository Note repository for autoRejectOffer coordination
      * @throws \RuntimeException If connection is invalid (error code 1002)
      */
-    public function __construct(\mysqli $db, ?TradeCashRepositoryInterface $cashRepository = null)
+    public function __construct(\mysqli $db, ?TradeCashRepositoryInterface $cashRepository = null, ?TradeNoteRepositoryInterface $noteRepository = null)
     {
         parent::__construct($db);
         $this->cashRepository = $cashRepository ?? new TradeCashRepository($db);
+        $this->noteRepository = $noteRepository ?? new TradeNoteRepository($db);
     }
 
     /**
@@ -158,6 +162,34 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
             $this->deleteTradeInfoByOfferId($offerId);
             $this->cashRepository->deleteTradeCashByOfferId($offerId);
             $this->deleteTradeOfferById($offerId);
+
+            return true;
+        });
+    }
+
+    /**
+     * @see TradeOfferRepositoryInterface::autoRejectOffer()
+     */
+    public function autoRejectOffer(int $offerId, \Closure $buildNotes): bool
+    {
+        return $this->transactional(function () use ($offerId, $buildNotes): bool {
+            // Waits for an accept or another sweep, then sees what it left.
+            $rows = $this->getTradesByOfferIdForUpdate($offerId);
+            if ($rows === []) {
+                return false;
+            }
+
+            $notes = $buildNotes($rows);
+            if ($notes === null) {
+                return false;
+            }
+
+            $this->deleteTradeInfoByOfferId($offerId);
+            $this->cashRepository->deleteTradeCashByOfferId($offerId);
+            $this->deleteTradeOfferById($offerId);
+            foreach ($notes as $teamId => $note) {
+                $this->noteRepository->insertNote($offerId, $teamId, $note);
+            }
 
             return true;
         });

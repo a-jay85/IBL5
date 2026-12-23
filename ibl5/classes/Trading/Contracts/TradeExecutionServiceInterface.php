@@ -17,6 +17,8 @@ namespace Trading\Contracts;
  */
 interface TradeExecutionServiceInterface
 {
+    public const OFFER_AUTO_REJECTED_ERROR = 'This trade offer was called off because a player or pick in it can no longer be sent.';
+
     /**
      * Derive the distinct set of party team names for an offer.
      *
@@ -48,7 +50,7 @@ interface TradeExecutionServiceInterface
      *
      * @param int $offerId Trade offer ID
      * @param string $actingTeam Team name resolved from the authenticated session
-     * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
+     * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}
      */
     public function validateAndExecute(int $offerId, string $actingTeam): array;
 
@@ -62,7 +64,7 @@ interface TradeExecutionServiceInterface
      * A cap or roster refusal returns `errors`; every other failure returns `error`.
      *
      * @param int $offerId Trade offer ID
-     * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
+     * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}
      */
     public function executeAuthorizedOffer(int $offerId): array;
 }

@@ -43,7 +43,8 @@ final class TradingFactory implements ModuleFactoryInterface
             $salaryCapRepo,
             $teamIdentityRepo,
             $cashRepo,
-            $season
+            $season,
+            \Trading\TradeAutoRejectService::fromDb($db, $teamIdentityRepo)
         );
 
         return new \Trading\TradingController(

@@ -66,6 +66,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
     }
 
@@ -79,6 +80,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $this->db->query("DELETE FROM nuke_stories WHERE sid > 2");
 
         foreach ($this->createdOfferIds as $offerId) {
+            $this->db->query("DELETE FROM ibl_trade_notes WHERE tradeofferid = $offerId");
             $this->db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = $offerId");
             $this->db->query("DELETE FROM ibl_trade_cash WHERE trade_offer_id = $offerId");
             $this->db->query("DELETE FROM ibl_trade_offers WHERE id = $offerId");
@@ -393,6 +395,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
     }
 
@@ -412,6 +415,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $teamIdentity,
             new TradeCashRepository($this->db),
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
 
         $gmLookup = self::createStub(TeamIdentityRepositoryInterface::class);
@@ -428,6 +432,31 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
 
         return new TradeAcceptController($gmLookup, $offerRepo, $service, $apiKeys);
+    }
+
+    /** A waived player on one side ends the offer, even when the trade would also break the cap. */
+    public function testAcceptingADeadOfferMovesNobodyAndWritesNotes(): void
+    {
+        $pidA = 200040072;
+        $pidB = 200040073;
+        $this->seedEqualSalaryPlayer($pidA, 'Dead A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Dead B', 2, 'SG');
+        $this->setSalaryInEveryYear($pidA, League::HARD_CAP_MAX);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ]);
+        $this->db->query("UPDATE ibl_plr SET ordinal = 1000 WHERE pid = $pidB");
+
+        $result = $this->service->validateAndExecute($offerId, 'Metros');
+
+        self::assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidA));
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+        self::assertSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
+        $notes = new \Trading\TradeNoteRepository($this->db);
+        self::assertTrue($notes->hasNote($offerId, 1));
+        self::assertTrue($notes->hasNote($offerId, 2));
     }
 
     private function setSalaryInEveryYear(int $pid, int $salary): void

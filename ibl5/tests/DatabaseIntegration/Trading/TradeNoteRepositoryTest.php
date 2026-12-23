@@ -1,0 +1,46 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\DatabaseIntegration\Trading;
+
+use PHPUnit\Framework\Attributes\Group;
+use Tests\DatabaseIntegration\DatabaseTestCase;
+use Trading\TradeNoteRepository;
+
+/**
+ * @covers \Trading\TradeNoteRepository
+ */
+#[Group('database')]
+class TradeNoteRepositoryTest extends DatabaseTestCase
+{
+    private const OFFER_ID = 990001;
+
+    public function testSecondNoteForSameOfferAndTeamIsRefused(): void
+    {
+        $repository = new TradeNoteRepository($this->db);
+        $repository->insertNote(self::OFFER_ID, 1, 'first');
+
+        try {
+            $repository->insertNote(self::OFFER_ID, 1, 'second');
+            self::fail('A second note for the same offer and team must be refused');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('Duplicate', $e->getMessage());
+        }
+
+        self::assertSame('first', $repository->getNotesForTeam(1)[self::OFFER_ID] ?? null);
+    }
+
+    public function testDeleteNoteRemovesOnlyThatTeamsNote(): void
+    {
+        $repository = new TradeNoteRepository($this->db);
+        $repository->insertNote(self::OFFER_ID, 1, 'metros');
+        $repository->insertNote(self::OFFER_ID, 2, 'stars');
+
+        self::assertSame(1, $repository->deleteNote(self::OFFER_ID, 1));
+
+        self::assertFalse($repository->hasNote(self::OFFER_ID, 1));
+        self::assertTrue($repository->hasNote(self::OFFER_ID, 2));
+        self::assertSame(0, $repository->deleteNote(self::OFFER_ID, 1));
+    }
+}

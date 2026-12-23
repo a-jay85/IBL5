@@ -59,7 +59,7 @@ interface TradeAssetRepositoryInterface
      * @param int $playerId Player ID
      * @param int $newTeamId New team ID
      * @param int $fromTeamId Team that must own the asset now; no row changes when it does not
-     * @return int Number of rows affected (0 when the sender no longer owns the player or he is on waivers)
+     * @return int Number of rows affected (0 when the sender no longer owns the player or has waived him)
      */
     public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int;
 

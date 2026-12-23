@@ -24,6 +24,7 @@ final class ModuleDirectAccessGuardTest extends TestCase
         'modules/Trading/maketradeoffer.php',
         'modules/Trading/accepttradeoffer.php',
         'modules/Trading/rejecttradeoffer.php',
+        'modules/Trading/dismisstradenote.php',
         'modules/Player/extension.php',
     ];
 
@@ -32,6 +33,7 @@ final class ModuleDirectAccessGuardTest extends TestCase
         'modules/Trading/maketradeoffer.php',
         'modules/Trading/accepttradeoffer.php',
         'modules/Trading/rejecttradeoffer.php',
+        'modules/Trading/dismisstradenote.php',
     ];
 
     /**

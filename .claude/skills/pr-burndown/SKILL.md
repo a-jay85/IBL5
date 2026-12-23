@@ -35,7 +35,8 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   PR that is NOT READY or has commits the review never saw need no owner call. Neither does a
   page defect you can see in a screenshot, such as an unstyled page, cut-off text or columns
   that don't line up. Fix it before the owner sees the page.
-  Step 4 runs them, and its hold and ask-first rules name the PRs where you ask before a re-fire.
+  Step 4 runs them. Its hold and ask-first rules list the facts that must be clean before you
+  launch or re-fire without asking.
 - Ask the owner for everything else: a UI sign-off, a manual-test box, a design fork (the
   fix could go two ways), a one-way door on an unarmed PR whose `human-signoff` passes (the
   `Merge danger:` line says so, and nothing holds it automatically), and a hold or a close.
@@ -65,7 +66,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer, or if Step 4 § When a round ends says to ask again.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
   - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A stuck fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
-- Ask about a PR only through a card on the page. Never list a PR in the reply as "still
+- Ask about a PR only through a card on the page. The one exception is the question whether to re-fire (Step 4 § Hold and ask-first rules). Never list a PR in the reply as "still
   waiting on you" without one. A NOT READY PR, or one whose review is older than its code, never
   gets a card. The bot fixes it and reviews it again first, always.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
@@ -455,8 +456,8 @@ order:
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
-6. Arm the PR with the merge line under "Unarmed PRs" above. A NOT READY PR is the
-   exception: the job leaves it unarmed, and the re-fire below decides.
+6. Arm the PR with the merge line under "Unarmed PRs" above. The job
+   leaves a NOT READY PR and an "Owner decides" PR (§ Hold and ask-first rules) unarmed.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.
@@ -508,35 +509,51 @@ Then apply the hold and ask-first rules below, do the Step 6 live-run check, and
 
 A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
 door as advisory notes, so neither stops the arm. Check these rules before you launch a fix job
-and before you fire by hand. Read the plan and the `Merge danger:` line yourself, even when a
-waiter's DM says it could not read them.
+and before you fire by hand. Read each fact yourself, even when a waiter's DM says it could not.
 
-- **Held.** When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in
-  the reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
-  comments first. The waiter reads no comments.
-- **Come back.** After a "Come back" job, ask before you fire, whatever the live states say.
-- **Owner decides.** When the PR has `auto_merge: false` or a one-way door, or its
-  `Merge danger:` line says `Self-governing: yes`, read two live states on the head you see now:
+Launch with the waiter, or fire, without asking only when you read all four facts and each one
+is clean:
+
+1. **No hold.** No PR comment and no line in the PR body asks to hold the merge. Step 6 records
+   an owner's hold as a PR comment, and the waiter reads no comments.
+2. **No open owner decision.** Nothing the Rules section gives to the owner still waits, and the
+   last job was not a "Come back" job the owner has yet to look at. A design fork that ended a
+   job `blocked:` is open until the owner picks. A pick is open until it is carried out. A UI
+   sign-off alone does not count, because `human-signoff` holds that merge. A PR does not count
+   just because it is unarmed.
+3. **Plan.** You read the PR's plan and its frontmatter has no `auto_merge: false`. The plan is
+   `~/claude-plans/<branch>.md`, or the highest-numbered `<branch>-N.md`. A PR with no plan file
+   fails this fact, and so does a plan that only matches under another name.
+4. **Door.** The PR body has exactly one `Merge danger:` line. It parses, says `Door: two-way`
+   and has no `Self-governing: yes`. A missing, second or garbled line fails this fact.
+
+Every other PR takes one of two paths:
+
+- **Held.** Fact 1 found a request to hold. Launch nothing and fire nothing. Name the PR in the
+  reply as held by the owner.
+- **Owner decides.** This is every PR that is neither clean nor held. A fact you could not read
+  puts the PR here, and so does a state these rules do not name. Build its fix job with
+  `--end not-ready`, so the job does not arm it. Read two live states on the head you see now:
   `gh pr view N --json autoMergeRequest --jq '.autoMergeRequest != null'` and
   `gh api 'repos/a-jay85/IBL5/commits/<head SHA>/status' --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"'`.
-- **Any other PR.** Launch the job with its waiter, or fire. Don't ask.
 
-For an "Owner decides" PR, the two states pick the step:
+For an "Owner decides" PR, the first row that matches wins:
 
-| Live state | Before a fix job | Before a re-fire by hand |
+| State | Before a fix job | Before a re-fire by hand |
 |---|---|---|
+| Fact 1 could not be read, or fact 2 is not clean | Launch without a waiter, and apply these rules again once the job lands | Ask |
 | Auto-merge is `true`, or `human-signoff` is `failure` | Launch with the waiter | Fire |
 | `human-signoff` is `pending` or `missing` | Launch with the waiter | Read again for up to 30 minutes, then ask if it has not changed |
-| `human-signoff` is `success` | Launch without a waiter, and ask once the job lands | Ask |
-| `human-signoff` is `error`, or a read failed | Launch with the waiter | Ask |
+| Anything else, such as `success`, `error` or a failed read | Launch without a waiter, and apply these rules again once the job lands | Ask |
 
-The top row that matches wins. The job's push makes a new head, so its waiter reads both states
-again after the push. It fires when auto-merge is on or `human-signoff` ends `failure`, and it
-skips and DMs the owner otherwise. The reply says the waiter decides and promises no fire.
+The waiter checks facts 3 and 4 and both live states again after the job's push. It cannot see
+facts 1 and 2, so the first row starts no waiter. The reply says the waiter decides and promises
+no fire.
 
-To ask, name the PR in the reply without a card. Say that the fix landed and that a re-review
-may merge it, and ask whether to fire. Don't fire until the owner says yes in chat. That yes
-still counts when the run it started dies. A late /pr-review can arm the PR too. Don't make the
+To ask, name the PR in the reply without a card. Say what is open or what you could not read, and
+that a re-review may merge the PR. Ask whether to fire. Don't fire until the owner says yes in
+chat. That yes still counts when the run it started dies. When the owner answers the open
+decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the
 PR a draft to hold it: /pr-review skips a draft, and its tail then writes a clean done marker,
 so the review never runs.
 
@@ -569,18 +586,19 @@ and then a check fails in CI on the new head.
 
 | Live state | Next step |
 |---|---|
+| You could not read the checks, threads, verdict or live runs | Launch nothing and fire nothing. Name the PR in the reply as unread. The next run tries again |
 | A job, a waiter or a post-plan run is live | Wait for it to end, then read this table again |
 | The owner holds the PR | Launch nothing and fire nothing. It stays held |
 | A problem is left that a new round may work on | Launch the next round |
-| A problem is left, every one needs the owner or has a stuck job, and the verdict is out of date | Re-fire post-plan first (§ Re-fire post-plan on a NOT READY or out-of-date verdict), then read this table again. A card needs a current verdict |
+| A problem is left, every one needs the owner or has a stuck job, and the verdict is out of date | Get a current verdict first, because a card needs one. § Hold and ask-first rules says whether to fire or ask. After a fire, read this table again |
 | A problem is left, and every one needs the owner or has a stuck job | Tell the owner, as the end of this section says |
-| No problem is left, and the verdict is out of date | Re-fire post-plan (§ Re-fire post-plan on a NOT READY or out-of-date verdict) |
+| No problem is left, and the verdict is out of date | The same: § Hold and ask-first rules says whether to fire or ask |
 | No problem is left, and the verdict covers the head | No job and no re-fire. Step 2 routes whatever still holds the merge |
 
-A re-fire with a problem still open follows the same died-run, hold and ask-first rules as any
-other. A READY verdict can arm the PR, so ask before you fire when the open problem is an owner's
-pick that is not carried out. When those rules stop the fire, tell the owner as the end of this
-section says.
+Both re-fire rows start with the died-run check in § Re-fire post-plan on a NOT READY or
+out-of-date verdict. An owner decision with no answer yet, or a pick not carried out, always means
+ask. That question is then the one next step, and it covers telling the owner. When the died-run
+check stops the fire, name the PR in the reply as that check says.
 
 `launchctl list | grep 'com.ibl5.pr-refire-N$'` finds a live waiter. Step 6 has the check for a
 live post-plan run.
@@ -716,7 +734,7 @@ treat each PR in it as a group of 1.
   was red. If it still fails, this PR has its own cause: find and fix it. When the picked
   commit has nothing to do with that cause, drop it with `git revert --no-edit <picked sha>`
   before you push." Two causes can print one key, so this re-run is what proves the shared
-  fix applies. Each sibling job is an ordinary fix job and still arms its own PR, unless that PR is NOT READY.
+  fix applies. Each sibling job is an ordinary fix job and still arms its own PR, with the same exceptions as step 6 of the job.
 - **Lead did not fix it.** It ended with no `.result`, or its `.result` has no `fix-commit:`
   line or names a blocker. If it says the check also fails on master, hold the siblings and
   report the lead as § When a round ends says. Say that the fix belongs on master and name the siblings that wait on it.
@@ -783,7 +801,7 @@ defined below):
 ```
 
 `--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from
-"Unarmed PRs". `not-ready` resolves them and does not arm. `look` saves before and after
+"Unarmed PRs". `not-ready` resolves them and does not arm. Use it for a NOT READY PR and for an "Owner decides" PR (Step 4 § Hold and ask-first rules). `look` saves before and after
 screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. The script reads the
 branch, worktree and plan itself. Pass `--plan` when the plan's name differs from the
 branch. It writes `$D/jobs/pN.txt` and prints its size. Exit 2 means it refused and wrote
@@ -910,7 +928,7 @@ can do it, and stop any watcher this session started (`TaskStop`).
 
 - A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). After a job without a waiter, Step 4 § When a round ends gives the next step.
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
-  itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
+  itself, with the exceptions Step 4 names, and the required checks decide the merge. A job with no `.result` yet needs nothing from
   this session when its waiter runs and `~/claude-plans/<branch>.md` exists: the waiter re-fires
   post-plan when the job passes. With no plan file the waiter DMs the owner and fires nothing,
   unless the PR has auto-merge on or `human-signoff` ends `failure`. After that DM,

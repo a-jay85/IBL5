@@ -158,7 +158,7 @@ endings = {
             "(ci-gotchas.md \u00a7 Conversation resolution). Then run: "
             "gh pr merge %s --squash --auto --match-head-commit <pushed head sha>. "
             "Name any thread still open in the .result.\n   %s" % (n, blocks)),
-    "not-ready": ("NOT READY verdict: resolve each thread you fixed and do NOT arm.\n   %s" % blocks),
+    "not-ready": ("NOT READY verdict or an open owner decision: resolve each thread you fixed and do NOT arm.\n   %s" % blocks),
     "look": ("Come back: save before/after screenshots at 1280 and 390 to %s/p%s-*.png, and do NOT arm.\n   %s"
              % (e["PFJ_JOBS"], n, blocks)),
 }

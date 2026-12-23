@@ -1,0 +1,770 @@
+#!/usr/bin/env bash
+# Usage: bin/cloud-build <slug>
+#        bin/cloud-build <slug> --dry-run
+#        bin/cloud-build --wait <slug>
+#        bin/cloud-build --poll <slug>
+# ---
+# Sends one queued automouse plan to a Claude cloud session. Then it waits on this
+# laptop for the session's PR and runs post-plan on it.
+# ---
+#   <slug>            check the plan, park it, send it, start the wait job
+#   <slug> --dry-run  print the verdict; change nothing and use no network
+#   --wait <slug>     start the wait job again for a plan already sent
+#   --poll <slug>     the wait job itself (launchd runs this)
+# ---
+# Exit codes:
+#   0  done, or the plan is eligible
+#   2  bad usage or missing setup; nothing changed
+#   3  plan refused; nothing changed
+#   4  nothing sent; the plan is back in the queue, or the output says how to put it back
+#   5  send result unknown; the plan stays parked
+#   6  session started but launchd refused the wait job
+#   7  no PR before the time limit
+#   8  a PR appeared but post-plan-now failed
+# ---
+# Setup steps: ibl5/docs/CLOUD_SESSIONS.md, section "Send a queued plan".
+#
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+SETUP_POINTER='Setup: ibl5/docs/CLOUD_SESSIONS.md, section "Send a queued plan".'
+MAX_PAYLOAD=65536
+# What bin/cloud/gh accepts, per verb. bin/test-cloud-build fails when the two drift apart.
+CLOUD_FLAGS_VIEW='-R --repo --json -q --jq'
+CLOUD_FLAGS_LIST="$CLOUD_FLAGS_VIEW -H --head -B --base -s --state -L --limit"
+CLOUD_FLAGS_CREATE='-R --repo -t --title -b --body -F --body-file -B --base -H --head -d --draft'
+CLOUD_PR_FIELDS='number title body url isDraft state headRefName headRefOid baseRefName author labels createdAt updatedAt mergedAt'
+
+usage_error() {
+    printf 'cloud-build: %s\n' "$1" >&2
+    echo 'Run bin/cloud-build --help for usage.' >&2
+    exit 2
+}
+
+MODE=send
+DRY_RUN=0
+SLUG=""
+SLUG_COUNT=0
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h) sed -n '/^# Usage:/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^#[ ]\{0,1\}//'; exit 0 ;;
+        --dry-run) DRY_RUN=1 ;;
+        --wait) [ "$MODE" = send ] || usage_error "choose one of --wait and --poll"; MODE="wait" ;;
+        --poll) [ "$MODE" = send ] || usage_error "choose one of --wait and --poll"; MODE=poll ;;
+        -*) usage_error "unknown flag: $arg" ;;
+        *) SLUG="$arg"; SLUG_COUNT=$((SLUG_COUNT + 1)) ;;
+    esac
+done
+[ "$SLUG_COUNT" -eq 1 ] || usage_error "give exactly one plan slug"
+if [ "$DRY_RUN" -eq 1 ] && [ "$MODE" != send ]; then
+    usage_error "--dry-run does not go with --$MODE"
+fi
+if [[ "$SLUG" =~ ^[0-9]{3}- ]]; then
+    bare=${SLUG#???-}
+    usage_error "give the slug without the queue number: ${bare%.md}"
+fi
+[[ "$SLUG" != *.md ]] || usage_error "give the slug without .md: ${SLUG%.md}"
+[[ "$SLUG" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || usage_error "bad plan slug: $SLUG"
+
+[ -n "${HOME:-}" ] || { echo 'cloud-build: HOME is not set' >&2; exit 2; }
+
+POLL_SECS="${CLOUD_BUILD_POLL_SECS:-60}"
+WAIT_SECS="${CLOUD_BUILD_WAIT_SECS:-10800}"
+[[ "$POLL_SECS" =~ ^[1-9][0-9]*$ ]] || usage_error "CLOUD_BUILD_POLL_SECS must be a whole number above 0"
+[[ "$WAIT_SECS" =~ ^[1-9][0-9]*$ ]] || usage_error "CLOUD_BUILD_WAIT_SECS must be a whole number above 0"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+: "${NIGHTLY_DIR:=$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+: "${PLANS_DIR:=$HOME/claude-plans}"
+export NIGHTLY_DIR PLANS_DIR
+
+# shellcheck source=bin/lib/launchd-job.sh
+. "$ROOT/bin/lib/launchd-job.sh"
+# shellcheck source=bin/lib/dm.sh
+. "$ROOT/bin/lib/dm.sh"
+# shellcheck source=bin/lib/automouse-queue-order.sh
+. "$ROOT/bin/lib/automouse-queue-order.sh"
+# shellcheck source=bin/lib/git-helpers.sh
+. "$ROOT/bin/lib/git-helpers.sh"
+# shellcheck source=bin/lib/plan-matrix-rows.sh
+. "$ROOT/bin/lib/plan-matrix-rows.sh"
+
+MAIN_ROOT="${CLOUD_BUILD_MAIN_ROOT:-$(resolve_canonical_root "$ROOT")}"
+QUEUE_DIR="$NIGHTLY_DIR/queue"
+SKIPPED_DIR="$NIGHTLY_DIR/skipped"
+PLAN="$PLANS_DIR/$SLUG.md"
+MARKER="$SKIPPED_DIR/$SLUG.md.cloud"
+SHIPPED="$SKIPPED_DIR/$SLUG.md.cloud-shipped"
+
+REFUSALS=()
+STAGE=start
+WORK=""
+ENTRY=""
+HELD_LOCK=""
+SENT=""
+WAIT_ID=""
+
+refuse_now() {
+    printf 'refuse: %s\n' "$1"
+    exit 3
+}
+
+marker_get() {  # <key>: its value in the marker file, empty when absent
+    awk -F= -v k="$1" '$1 == k && !f { sub(/^[^=]*=/, ""); print; f = 1 }' "$MARKER" 2>/dev/null
+}
+
+write_marker() {  # <state> [url]: replace the marker in one rename
+    local tmp="$MARKER.tmp.$$"
+    {
+        printf 'state=%s\nentry=%s\ntime=%s\n' "$1" "$ENTRY" "$(date -u +%FT%TZ)"
+        # bin/automouse/queue leaves the plan alone while this process sends it
+        [ "$1" != sending ] || printf 'pid=%s\n' "$$"
+        [ -z "${2:-}" ] || printf 'url=%s\n' "$2"
+        [ -z "$WAIT_ID" ] || printf 'wait=%s\n' "$WAIT_ID"
+    } > "$tmp" && mv -f "$tmp" "$MARKER"
+}
+
+# --- plan checks -------------------------------------------------------------
+
+front_value() {  # <key>: value of a frontmatter key, empty when absent
+    awk -v k="$1" '
+        NR == 1 { if ($0 != "---") exit; next }
+        $0 == "---" { exit }
+        index($0, k ":") == 1 {
+            v = substr($0, length(k) + 2)
+            gsub(/["\047]/, "", v)
+            gsub(/^[ \t]+|[ \t]+$/, "", v)
+            print v
+            exit
+        }' "$PLAN"
+}
+
+check_rule() {  # <reason> <ERE>
+    local hit
+    hit=$(grep -oE -- "$2" <<<"$FLAT" | head -n 1) || true
+    [ -z "$hit" ] || REFUSALS+=("$1: ${hit:0:80}")
+}
+
+needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and it needs a stack
+    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|playwright test|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    grep -qE -- "$stack_re" <<<"$1" || return 1
+    ! { is_whole_suite_cmd "$1" || is_parse_only_cmd "$1" || row_runs_in_ci "$1"; }
+}
+
+# The laptop's own gate runs these rows in a fresh worktree with no stack up, so
+# this reads them with the gate's own row parser and database pattern.
+check_matrix() {
+    local num cmd
+    if ! PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN"); then
+        REFUSALS+=('has no Verification Matrix, so post-plan would stop on its PR')
+        return 0
+    fi
+    while IFS=$'\t' read -r num cmd; do
+        if needs_local_stack "$cmd"; then REFUSALS+=("matrix row $num needs a local stack: ${cmd:0:80}"); fi
+    done <<<"$PLAN_ROW_ALL_CMDS"
+}
+
+check_mutations() {  # the gate runs each check: line under "## Executable Mutations" too
+    local cmd
+    while IFS= read -r cmd; do
+        if needs_local_stack "$cmd"; then REFUSALS+=("a mutation check needs a local stack: ${cmd:0:80}"); fi
+    done < <(awk '/^## / { on = ($0 ~ /^## Executable Mutations/) }
+        on && /^[ \t-]*check:/ { sub(/^[ \t-]*check:[ \t]*/, ""); print }' "$PLAN")
+}
+
+# The cloud has the repo and the text this script sends, so any other file under the
+# home folder exists only on the laptop. Naming one refuses the plan, read or edit.
+check_home_files() {
+    local hits path rel
+    hits=$(grep -oE '(~|\$HOME|\$\{HOME\}|/Users/[A-Za-z0-9._-]+)/[A-Za-z0-9._/*-]*' <<<"$FLAT" | sort -u) || true
+    while IFS= read -r path; do
+        while [[ "$path" == *. ]]; do path=${path%.}; done
+        # Bold or italic marks right after the file name are not part of it.
+        if [[ "$path" =~ ^(.*\.md)[*_.]+$ ]]; then path=${BASH_REMATCH[1]}; fi
+        case "$path" in
+            /Users/*) rel=${path#/Users/*/} ;;
+            *) rel=${path#*/} ;;
+        esac
+        case "$rel" in
+            ''|claude-plans|claude-plans/|GitHub/IBL5|GitHub/IBL5/*|GitHub/IBL5-worktrees|GitHub/IBL5-worktrees/*) continue ;;
+            # build_payload sends these and no other plan file
+            claude-plans/*/*) ;;
+            "claude-plans/$SLUG.md"|claude-plans/*-shared-context.md) continue ;;
+        esac
+        REFUSALS+=("names a file only the laptop has: ${path:0:80}")
+    done <<<"$hits"
+}
+
+gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the verb, then its words
+    # A command ends at the line break inside a code fence. In prose it can wrap, so
+    # there it ends at a backtick, a shell separator, a blank line or a new list item. Quoted text
+    # loses its spaces and keeps a leading ", so no word in a title or body reads as a flag.
+    awk '
+        /^[ \t]*(```|~~~)/ { fence = !fence; printf " ; "; next }
+        !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { printf " ; " }
+        /\\$/ { sub(/\\$/, ""); printf "%s ", $0; next }
+        { printf "%s%s ", $0, (fence ? " ;" : "") }' "$PLAN" \
+        | tr -s '[:space:]' ' ' \
+        | awk '{ gsub(/gh pr (list|view|create)/, "\n&"); print }' \
+        | awk '/^gh pr / {
+            out = ""; quote = ""; depth = 0
+            for (i = 7; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (quote != "") { if (c == quote) quote = ""; else if (c != " ") out = out c; continue }
+                if (c == "\047" || c == "\042") { quote = c; out = out "\042"; continue }
+                if (c == "`") break
+                if (c == "(") depth++
+                if (index("|;&)", c) && !depth) break
+                if (c == ")") depth--
+                out = out c
+            }
+            print out
+        }'
+}
+
+check_gh_pr() {
+    local line verb word name value flags field i
+    local -a words
+    while IFS= read -r line; do
+        read -ra words <<<"$line"
+        verb=${words[0]:-}
+        case "$verb" in
+            list) flags=$CLOUD_FLAGS_LIST ;;
+            view) flags=$CLOUD_FLAGS_VIEW ;;
+            create) flags=$CLOUD_FLAGS_CREATE ;;
+            *) continue ;;
+        esac
+        for ((i = 1; i < ${#words[@]}; i++)); do
+            word=${words[i]}
+            while [[ "$word" == *[.,:] ]]; do word=${word%?}; done
+            case "$word" in
+                --*=*) name=${word%%=*}; value=${word#*=} ;;
+                --*) name=$word; value=${words[i+1]:-} ;;
+                -[A-Za-z]?*) name=${word:0:2}; value=${word:2} ;;
+                *) name=$word; value=${words[i+1]:-} ;;
+            esac
+            [[ "$name" =~ ^(-[A-Za-z]|--[a-z][a-z-]*)$ ]] || continue
+            value=${value#\"}
+            case " $flags " in
+                *" $name "*) ;;
+                *) REFUSALS+=("uses a gh pr $verb flag the cloud lacks: $name"); continue ;;
+            esac
+            case "$name" in
+                -L|--limit)
+                    if [[ "$value" =~ ^[0-9]+$ ]] && (( 10#$value < 1 || 10#$value > 100 )); then
+                        REFUSALS+=("lists more PRs than the cloud can (100): $name $value")
+                    fi ;;
+                --json)
+                    for field in ${value//,/ }; do
+                        [[ "$field" =~ ^[A-Za-z]+$ ]] || continue
+                        case " $CLOUD_PR_FIELDS " in
+                            *" $field "*) ;;
+                            *) REFUSALS+=("reads a PR field the cloud lacks: $field") ;;
+                        esac
+                    done ;;
+            esac
+        done
+    done < <(gh_pr_commands)
+}
+
+check_text() {
+    local hits verb model whole
+    # Phrases wrap across lines in real plans, so the rules read one long line.
+    FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
+
+    check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
+    # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
+    whole=$FLAT
+    FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' "$PLAN" | tr -s '[:space:]' ' ')
+    check_rule 'runs a local-stack test' 'bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
+    FLAT=$whole
+    check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
+    check_home_files
+    check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"'<]|docker (ps|exec) [^|]{0,80}ibl5-'
+    check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida($|[^a-z])|x32dbg|(JSB|UTM|Windows) VM'
+    check_rule 'counts over past PRs' '[Oo]ver (the last )?[0-9]+ (real |recent )?(merged |closed )?PRs'
+    check_rule 'touches production' '(^|[^A-Za-z0-9])(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
+
+    hits=$(grep -oE '(^|[^A-Za-z0-9])gh ((pr|issue|run|workflow|release|label|search|repo|secret|variable|auth|cache) [a-z-]+|api graphql)' <<<"$FLAT" \
+        | sed -E 's/^[^g]//' | sort -u) || true
+    while IFS= read -r verb; do
+        case "$verb" in
+            ''|'gh pr list'|'gh pr view'|'gh pr create') continue ;;
+        esac
+        REFUSALS+=("uses a gh command the cloud lacks: $verb")
+    done <<<"$hits"
+
+    # The cloud stand-in reads the subcommand first, so it refuses gh -R <repo> pr list.
+    check_rule 'puts a flag before the gh subcommand' '(^|[^A-Za-z0-9])gh -(R|-repo)[ =]?[A-Za-z0-9<$"]'
+    check_gh_pr
+
+    if grep -qE '^\|.*\|[[:space:]]*\**Truly-manual\**[[:space:]]*\|' "$PLAN"; then
+        REFUSALS+=('has a Truly-manual row')
+    fi
+    check_matrix
+    check_mutations
+
+    if model=$("$ROOT/bin/lib/plan-impl-model" "$PLAN" 2>/dev/null); then
+        case "$model" in
+            claude-sonnet-*) ;;
+            *) REFUSALS+=("needs model $model") ;;
+        esac
+    else
+        REFUSALS+=("needs model $(front_value impl_model)")
+    fi
+    if [ "$(front_value manual_judge)" = opus ]; then
+        REFUSALS+=('needs an Opus judge')
+    fi
+}
+
+check_state() {
+    local state when url entry
+    if ! entry=$(queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md"); then
+        REFUSALS+=('not in the automouse queue')
+    elif ! [ "$QUEUE_DIR/$entry" -ef "$PLAN" ]; then
+        REFUSALS+=("the queue entry points to a different file than $PLAN")
+    fi
+    if queue_entry_started "$QUEUE_DIR" "$SLUG.md"; then
+        REFUSALS+=('automouse already started it')
+    fi
+    if [ -e "$MARKER" ]; then
+        state=$(marker_get state)
+        when=$(marker_get time)
+        url=$(marker_get url)
+        REFUSALS+=("already sent to the cloud (${state:-unknown} at ${when:-unknown time})${url:+ $url}")
+        if [ "$state" = parked ]; then
+            REFUSALS+=("a run was cut off before sending; bin/automouse/queue $SLUG clears the marker and queues it again")
+        fi
+    fi
+}
+
+check_remote() {
+    local dep json pr
+    dep=$("$ROOT/bin/lib/plan-depends-on" "$PLAN") || dep='the check itself failed'
+    [ "$dep" = met ] || REFUSALS+=("depends_on is not met: $dep")
+
+    if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state all --limit 20 \
+                --json number,headRefName,isCrossRepository) \
+        && pr=$(jq -r --arg s "$SLUG" \
+                '[.[] | select(.headRefName == $s and (.isCrossRepository | not)) | .number | tostring] | join(", ")' <<<"$json"); then
+        [ -z "$pr" ] || REFUSALS+=("a PR already exists for this branch: $pr")
+    else
+        REFUSALS+=('could not check for an existing PR')
+    fi
+}
+
+# One unit of a split plan names its program's file, <program>-shared-context.md, so
+# this sends every shared context file the plan names, plus the plan's own.
+gather_context() {  # writes $WORK/context
+    local names name own="$SLUG-shared-context.md"
+    names=$(grep -oE '[a-z0-9][a-z0-9._-]*-shared-context\.md' <<<"$FLAT" | sort -u) || true
+    [ ! -f "$PLANS_DIR/$own" ] || names=$(printf '%s\n%s\n' "$names" "$own" | sort -u)
+    : > "$WORK/context"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if [ ! -f "$PLANS_DIR/$name" ]; then
+            REFUSALS+=("names a shared context file that is missing: $name")
+            continue
+        fi
+        [ ! -s "$WORK/context" ] || printf '\n\n' >> "$WORK/context"  # dry-run-ok: this run's temp dir
+        # dry-run-ok: writes only to this run's temp dir, which on_exit removes
+        cat "$PLANS_DIR/$name" >> "$WORK/context" || usage_error "cannot read $PLANS_DIR/$name"
+    done <<<"$names"
+}
+
+build_payload() {
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/cloud-build.XXXXXX") || usage_error "cannot make a temp dir"
+    gather_context
+    jq -n --arg slug "$SLUG" --rawfile plan "$PLAN" --rawfile ctx "$WORK/context" \
+        '{text: ("Plan slug: " + $slug + "\n\n===== PLAN =====\n" + $plan + "\n\n===== SHARED CONTEXT =====\n" + $ctx)}' \
+        > "$WORK/payload.json" || usage_error "jq could not build the payload"
+    PAYLOAD_BYTES=$(jq '.text | utf8bytelength' "$WORK/payload.json") || usage_error "jq could not size the payload"
+    if (( PAYLOAD_BYTES > MAX_PAYLOAD )); then
+        REFUSALS+=("plan text is $PAYLOAD_BYTES bytes, limit $MAX_PAYLOAD")
+    fi
+}
+
+# --- credentials -------------------------------------------------------------
+
+check_credentials() {  # sets FIRE_URL and TOKEN; else sets CRED_ERROR and returns 1
+    { set +x; } 2>/dev/null
+    local file="$HOME/.claude/cloud-build/credentials" owner mode line
+    local url_re='^https://api\.anthropic\.com/v1/claude_code/routines/trig_[A-Za-z0-9_]+/fire$'
+    local token_re='^[A-Za-z0-9._-]{20,}$'
+    FIRE_URL=""
+    TOKEN=""
+    CRED_ERROR=""
+    if [ -L "$file" ] || [ ! -f "$file" ]; then
+        CRED_ERROR="no credentials file at $file (it must be a regular file, not a link)"
+        return 1
+    fi
+    owner=$(stat -c %u "$file" 2>/dev/null || stat -f %u "$file")
+    if [ "$owner" != "$(id -u)" ]; then
+        CRED_ERROR="$file is not owned by you"
+        return 1
+    fi
+    mode=$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")
+    case "$mode" in
+        ''|*[!0-7]*) CRED_ERROR="cannot read the mode of $file"; return 1 ;;
+    esac
+    if (( (8#$mode & 8#077) != 0 )); then
+        CRED_ERROR="$file is open to other users; run: chmod 600 $file"
+        return 1
+    fi
+    # Read as data. Never source the file.
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            fire_url=*) FIRE_URL=${line#fire_url=} ;;
+            token=*) TOKEN=${line#token=} ;;
+        esac
+    done < "$file"
+    if ! [[ "$FIRE_URL" =~ $url_re ]]; then
+        CRED_ERROR="fire_url in $file is missing or is not a routine fire URL"
+        return 1
+    fi
+    if ! [[ "$TOKEN" =~ $token_re ]]; then
+        CRED_ERROR="token in $file is missing or has a bad shape"
+        return 1
+    fi
+}
+
+# --- park, send, classify ----------------------------------------------------
+
+release_plan_lock() {
+    [ -z "$HELD_LOCK" ] || rm -rf "$HELD_LOCK"
+    HELD_LOCK=""
+}
+
+put_back() {  # return the parked plan to its old queue slot; rc 1 when it could not
+    local rc=0
+    trap '' INT TERM
+    # dry-run-ok: a dry run exits before park, so it never has a plan to put back
+    if queue_lock "$QUEUE_DIR"; then
+        if [ ! -L "$QUEUE_DIR/$ENTRY" ] && [ ! -e "$QUEUE_DIR/$ENTRY" ] \
+            && { [ -L "$SKIPPED_DIR/$SLUG.md" ] || [ -e "$SKIPPED_DIR/$SLUG.md" ]; }; then
+            mv "$SKIPPED_DIR/$SLUG.md" "$QUEUE_DIR/$ENTRY" || rc=1
+        fi
+        queue_unlock "$QUEUE_DIR"
+    else
+        rc=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        printf 'cloud-build: could not put the plan back. Run:\n  mv %q %q\n' \
+            "$SKIPPED_DIR/$SLUG.md" "$QUEUE_DIR/$ENTRY" >&2
+    fi
+    rm -f "$MARKER"
+    release_plan_lock
+    STAGE="done"
+    return "$rc"
+}
+
+park() {
+    ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md") || refuse_now 'not in the automouse queue'
+    # The same lock an automouse run takes, so only one of the two gets the plan.
+    PLAN_LOCK="$QUEUE_DIR/$SLUG.md.lock"
+    if ! { mkdir "$PLAN_LOCK" 2>/dev/null && claim_file "$PLAN_LOCK/pid" printf '%s\n' "$$"; }; then
+        refuse_now 'automouse just claimed it'
+    fi
+    HELD_LOCK="$PLAN_LOCK"
+    # The first check is a few gh calls old by now. A run may have tried the plan since.
+    if queue_entry_tried "$QUEUE_DIR" "$SLUG.md"; then refuse_now 'automouse already started it'; fi
+    mkdir -p "$SKIPPED_DIR"
+    if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\npid=%s\n' \
+            "$ENTRY" "$(date -u +%FT%TZ)" "$$"; then
+        release_plan_lock
+        refuse_now 'already sent to the cloud'
+    fi
+    STAGE=parked
+    if ! "$ROOT/bin/automouse/queue" dispose "$SLUG" skipped; then
+        put_back
+        echo 'cloud-build: could not take the plan out of the queue. Nothing was sent.' >&2
+        exit 4
+    fi
+    # The archive sweep in bin/automouse/run goes by the link's own age, so date it from today.
+    touch -h -- "$SKIPPED_DIR/$SLUG.md" 2>/dev/null || true
+    release_plan_lock
+}
+
+classify_fire() {  # <curl rc> <http code>: fired, rejected or unknown
+    case "$1" in
+        0) ;;
+        5|6|7|35|60) echo rejected; return ;;
+        *) echo unknown; return ;;
+    esac
+    case "$2" in
+        200) if [ -n "$SESSION_URL" ]; then echo fired; else echo unknown; fi ;;
+        408) echo unknown ;;
+        4??) echo rejected ;;
+        *) echo unknown ;;
+    esac
+}
+
+unknown_message() {
+    cat >&2 <<EOF
+cloud-build: the send result is unknown. A cloud session may be running.
+The plan stays parked and will not be sent again.
+Look at https://claude.ai/code, then run one of these:
+  bin/cloud-build --wait $SLUG     if the session is there
+  bin/automouse/queue $SLUG        if there is no session
+EOF
+}
+
+send_plan() {
+    local http curl_rc err_type why url_re='^https://claude\.ai/[A-Za-z0-9/_?=&.-]+$'
+    if ! write_marker sending; then
+        put_back
+        echo 'cloud-build: could not write the marker. Nothing was sent.' >&2
+        exit 4
+    fi
+    STAGE=sending
+    # The token goes to curl on stdin, so no process list or log shows it.
+    # One try only: a second send could start a second session.
+    http=$(printf 'url = "%s"\nheader = "Authorization: Bearer %s"\n' "$FIRE_URL" "$TOKEN" \
+        | curl -q --silent --connect-timeout 15 --max-time 60 \
+            --header 'anthropic-version: 2023-06-01' --header 'Content-Type: application/json' \
+            --data-binary "@$WORK/payload.json" --output "$WORK/resp" --write-out '%{http_code}' \
+            --config - 2>/dev/null)
+    curl_rc=$?
+    SESSION_URL=$(jq -r '.claude_code_session_url // empty' "$WORK/resp" 2>/dev/null) || SESSION_URL=""
+    [[ "$SESSION_URL" =~ $url_re ]] || SESSION_URL=""
+
+    case "$(classify_fire "$curl_rc" "$http")" in
+        fired)
+            write_marker fired "$SESSION_URL"
+            STAGE="done"
+            echo "session started: $SESSION_URL"
+            submit_or_exit
+            ;;
+        rejected)
+            err_type=$(jq -r '.error.type // empty' "$WORK/resp" 2>/dev/null) || err_type=""
+            [[ "$err_type" =~ ^[a-z_]+$ ]] || err_type=""
+            if [ "$curl_rc" -ne 0 ]; then why="curl code $curl_rc"; else why="HTTP $http"; fi
+            put_back
+            echo "cloud-build: the send was refused ($why${err_type:+, $err_type}). Nothing was sent." >&2
+            case "$http" in
+                401|403) echo "The token may be revoked. $SETUP_POINTER" >&2 ;;
+                429) echo 'The saved task allows 30 sends an hour. Try again later.' >&2 ;;
+            esac
+            exit 4
+            ;;
+        *)
+            STAGE="done"
+            unknown_message
+            exit 5
+            ;;
+    esac
+}
+
+# --- wait job ----------------------------------------------------------------
+
+submit_wait() {  # write a runner and hand it to launchd; sets JOB_LOG
+    local dir="$HOME/.claude/cloud-build" stamp runner script path gh_path vars
+    stamp=$(date +%Y%m%d%H%M%S)
+    runner="$dir/jobs/$SLUG-$stamp"
+    JOB_LOG="$dir/logs/$SLUG-$stamp.log"
+    script="$MAIN_ROOT/bin/cloud-build"
+    [ -x "$script" ] || script="$ROOT/bin/cloud-build"
+    path="/opt/homebrew/bin:/usr/local/bin:$PATH"
+    if gh_path=$(command -v gh); then path="${gh_path%/*}:$path"; fi
+    vars="PATH=$(shq "$path") NOTIFY=1 NIGHTLY_DIR=$(shq "$NIGHTLY_DIR") PLANS_DIR=$(shq "$PLANS_DIR")"
+    vars+=" CLOUD_BUILD_MAIN_ROOT=$(shq "$MAIN_ROOT")"
+    vars+=" CLOUD_BUILD_POLL_SECS=$(shq "$POLL_SECS") CLOUD_BUILD_WAIT_SECS=$(shq "$WAIT_SECS")"
+    [ -z "${DISCORD_DM:-}" ] || vars+=" DISCORD_DM=$(shq "$DISCORD_DM")"
+    (
+        umask 077
+        # dry-run-ok: a dry run exits before park, and --wait refuses --dry-run
+        mkdir -p "$dir/jobs" "$dir/logs" || exit 1
+        printf '#!%s\nexport %s\nexec %s %s --poll %s\n' \
+            "$BASH" "$vars" "$(shq "$BASH")" "$(shq "$script")" "$(shq "$SLUG")" > "$runner"
+    ) || return 1
+    chmod 700 "$runner" || return 1
+    # A wait lasts hours, so a week-old runner or log belongs to a job that ended.
+    # dry-run-ok: a dry run exits before park, and --wait refuses --dry-run
+    find "$dir/jobs" "$dir/logs" -type f -mtime +7 -delete 2>/dev/null || true
+    ljob_submit "com.ibl5.cloud-build-$SLUG-$stamp" "$JOB_LOG" "$runner"
+}
+
+submit_or_exit() {
+    if submit_wait; then
+        echo "waiting for the PR in the background. Log: $JOB_LOG"
+        exit 0
+    fi
+    printf 'cloud-build: the session started but launchd refused the wait job. Run:\n  bin/cloud-build --wait %s\n' "$SLUG" >&2
+    exit 6
+}
+
+require_sent() {
+    local state pid
+    [ -f "$MARKER" ] || refuse_now "no cloud session is recorded for $SLUG"
+    state=$(marker_get state)
+    # A wait taken over mid-send would drop the pid that keeps the plan out of the queue.
+    if cloud_send_running "$SKIPPED_DIR" "$SLUG.md"; then
+        refuse_now "bin/cloud-build is sending this plan right now; wait a minute, then run bin/automouse/queue status"
+    fi
+    case "$state" in
+        fired|sending) ;;
+        no-pr|failed) ;;  # an earlier wait ended without a post-plan run
+        merged) refuse_now 'its PR already merged; there is nothing to wait for' ;;
+        *) refuse_now "the plan was not sent (state ${state:-unknown}); bin/automouse/queue $SLUG queues it again" ;;
+    esac
+    [ -e "$SHIPPED" ] || return 0
+    if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
+    pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
+    if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
+        refuse_now 'another wait job is starting post-plan now'
+    fi
+    # The job that claimed the PR died before post-plan started, so its claim is void.
+    rm -f "$SHIPPED"
+}
+
+end_wait() {  # <state>: record how the wait ended, unless the plan was queued or sent again
+    [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] || return 0
+    ENTRY=$(marker_get entry)
+    write_marker "$1" "$(marker_get url)"
+}
+
+mark_started() {  # post-plan has the PR; an owner who queued the plan again already cleared the claim
+    [ -e "$SHIPPED" ] || return 0
+    # dry-run-ok: only --poll gets here, and it refuses --dry-run
+    printf 'started=1\n' >> "$SHIPPED"
+}
+
+reopen_wait() {  # hand the wait to a new job; an older job sees the new id and stops
+    local state
+    state=$(marker_get state)
+    # The owner runs --wait after an unknown send only once the session is found.
+    case "$state" in no-pr|failed|sending) state=fired ;; esac
+    ENTRY=$(marker_get entry)
+    WAIT_ID="$(date +%s).$$"
+    write_marker "$state" "$(marker_get url)" || usage_error "cannot write $MARKER"
+}
+
+notify() {  # <message>: print it, and DM it when the wait job asked for DMs
+    printf '%s\n' "$1"
+    DISCORD_DM=$(dm_bin "$ROOT/bin" DISCORD_DM)
+    if ljob_dm_ready cloud-build; then
+        ljob_dm_send cloud-build "$1" --error
+    fi
+}
+
+wait_timed_out() {
+    local url
+    stop_if_replaced "$SENT"
+    url=$(marker_get url)
+    notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. If the session pushed to a claude/ branch, copy that branch to $SLUG and open the PR from there first. Steps: ibl5/docs/CLOUD_SESSIONS.md, exit code 7."
+    end_wait no-pr
+    exit 7
+}
+
+stop_if_replaced() {  # <marker text at the start>: end the wait when the send was undone or a newer wait took over
+    [ "$(cat "$MARKER" 2>/dev/null)" = "$1" ] && return 0
+    echo "the plan was queued, sent or cleared again, or a newer wait took over. Nothing was run."
+    exit 0
+}
+
+poll_and_ship() {
+    local deadline json prs merged late_fails=0 rc=0
+    SENT=$(cat "$MARKER")
+    deadline=$(( $(date +%s) + WAIT_SECS ))
+    while :; do
+        stop_if_replaced "$SENT"
+        if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state all --limit 20 \
+                    --json number,headRefName,isCrossRepository,state); then
+            json=$(jq -c --arg s "$SLUG" '[.[] | select(.headRefName == $s and .isCrossRepository == false)]' <<<"$json")
+            prs=$(jq -r '.[] | select(.state == "OPEN") | .number' <<<"$json")
+            if [ -n "$prs" ]; then break; fi
+            merged=$(jq -r '[.[] | select(.state == "MERGED") | .number][0] // empty' <<<"$json")
+            if [ -n "$merged" ]; then
+                stop_if_replaced "$SENT"
+                notify "cloud-build: PR $merged for $SLUG merged before this wait saw it, so post-plan did not run on it."
+                end_wait merged
+                exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then wait_timed_out; fi
+        else
+            echo "gh failed, will try again"
+            # A Mac that slept past the limit wakes with no network, so one failed
+            # look proves nothing. Five in a row past the limit end the wait.
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                late_fails=$((late_fails + 1))
+                if [ "$late_fails" -ge 5 ]; then wait_timed_out; fi
+            fi
+        fi
+        sleep "$POLL_SECS"
+    done
+    if [[ "$prs" == *$'\n'* ]]; then
+        notify "cloud-build: more than one open PR for $SLUG: ${prs//$'\n'/, }. Nothing was run. Close the extra ones, then run: bin/cloud-build --wait $SLUG"
+        end_wait failed
+        exit 8
+    fi
+    stop_if_replaced "$SENT"
+    claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
+    # dry-run-ok: only --poll gets here, and it refuses --dry-run
+    printf 'pid=%s\n' "$$" >> "$SHIPPED"
+    echo "PR $prs found. Running post-plan."
+    # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
+    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --auto --pr "$prs" ) || rc=$?
+    if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
+        mark_started
+        echo "post-plan is paused for the usage limit and resumes by itself."
+        exit 0
+    fi
+    if [ "$rc" -ne 0 ]; then
+        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG. Commit a code fix in the PR's worktree on this laptop, or pull it there first, because the checks run on that copy."
+        end_wait failed
+        rm -f "$SHIPPED"
+        exit 8
+    fi
+    mark_started
+    exit 0
+}
+
+# --- main --------------------------------------------------------------------
+
+on_exit() {
+    local rc=$?
+    trap '' INT TERM
+    case "$STAGE" in
+        parked) put_back || true; rc=4 ;;
+        sending) unknown_message; rc=5 ;;
+    esac
+    release_plan_lock
+    [ -z "$WORK" ] || rm -rf "$WORK"
+    exit "$rc"
+}
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap on_exit EXIT
+
+case "$MODE" in
+    wait) require_sent; reopen_wait; submit_or_exit ;;
+    poll) require_sent; poll_and_ship ;;
+esac
+
+[ -f "$PLAN" ] && [ -r "$PLAN" ] || usage_error "no plan at $PLAN"
+
+check_text
+if [ "${#REFUSALS[@]}" -eq 0 ]; then echo 'text checks: pass'; else echo 'text checks: refused'; fi
+check_state
+build_payload
+if [ "$DRY_RUN" -eq 0 ]; then check_remote; fi
+# A plan can hit the same reason on many lines; each reason prints once.
+if [ "${#REFUSALS[@]}" -gt 0 ]; then printf 'refuse: %s\n' "${REFUSALS[@]}" | awk '!seen[$0]++'; fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo 'PR check: not checked in a dry run'
+    echo 'depends_on: not checked in a dry run'
+    if check_credentials; then echo 'setup: ready'; else echo "setup: $CRED_ERROR"; fi
+    echo "payload: $PAYLOAD_BYTES bytes of $MAX_PAYLOAD"
+    [ "${#REFUSALS[@]}" -eq 0 ] || exit 3
+    echo 'a real run would: take the plan out of the queue, send it to the cloud, start the wait job'
+    exit 0
+fi
+
+[ "${#REFUSALS[@]}" -eq 0 ] || exit 3
+if ! check_credentials; then
+    printf 'cloud-build: %s\n%s\n' "$CRED_ERROR" "$SETUP_POINTER" >&2
+    exit 2
+fi
+park
+send_plan

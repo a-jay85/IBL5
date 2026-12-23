@@ -3113,6 +3113,26 @@ case_route_automouse_skipped_requeues() {
     holds "old skipped report"
 }
 
+case_route_cloud_plan_waits() {
+    local state
+    for state in fired no-pr; do
+        route_sandbox "route_cloud_$state"
+        std_route "$FIRED" 1
+        mkdir -p "$S/automouse/skipped"
+        touch_at "$BASE" "$S/automouse/skipped/$SLUG.md"
+        printf 'state=%s\n' "$state" > "$S/automouse/skipped/$SLUG.md.cloud"
+        run_watch
+        if [ "$state" = fired ]; then
+            holds "plan at the cloud"
+            gh_pr MERGED
+            run_watch
+            h_eq "plan at the cloud, PR merged: landed" "landed - done" "$(verdict_line)"
+        else
+            h_eq "cloud wait ended with no PR: requeue" "retry requeue automouse-skipped" "$(verdict_line)"
+        fi
+    done
+}
+
 case_route_paused_holds() {
     route_sandbox route_paused
     std_route "$FIRED" 1 "$R_PAUSED"

@@ -614,4 +614,31 @@ calls=$(cat "$TMP/dm-calls.log" 2>/dev/null || true)
 assert_not_contains "row38: dotfile does not ping" "--ping" "$calls"
 assert_not_contains "row38: dotfile does not error" "--error" "$calls"
 h_pass "row38 — dotfiles in skipped/ and done/ are ignored"
+# --- row39: a plan sent to the cloud counts once ---
+setup
+pin "$NDIR/skipped/demo.md" "$NDIR/skipped/demo.md.cloud" "$NDIR/skipped/demo.md.cloud-shipped"
+body=$(run_digest --dry-run)
+assert_contains     "row39: the plan is listed" "demo" "$body"
+assert_not_contains "row39: no marker line" ".cloud" "$body"
+printf 'state=fired\n' > "$NDIR/skipped/demo.md.cloud"
+pin "$NDIR/skipped/half.md"
+printf 'state=parked\n' > "$NDIR/skipped/half.md.cloud"
+body=$(run_digest --dry-run)
+assert_contains     "row39: cloud plan has its own line" "☁️ demo" "$body"
+assert_not_contains "row39: a running cloud plan needs nothing" "needs you: bin/cloud-build" "$body"
+assert_contains     "row39: cloud count" "☁️ Sent to the cloud 1" "$body"
+assert_not_contains "row39: cloud plan is not skipped" "⏭ demo" "$body"
+assert_contains     "row39: an unsent plan stays skipped" "⏭ half" "$body"
+assert_contains     "row39: skipped count" "⏭ Skipped 1" "$body"
+for state in no-pr failed; do
+  printf 'state=%s\n' "$state" > "$NDIR/skipped/demo.md.cloud"
+  body=$(run_digest --dry-run)
+  assert_contains   "row39: $state names the next step" "☁️ demo (needs you: bin/cloud-build --wait demo)" "$body"
+done
+printf 'state=sending\n' > "$NDIR/skipped/demo.md.cloud"
+assert_contains     "row39: an unconfirmed send says so" "☁️ demo (send not confirmed: bin/automouse/queue status)" "$(run_digest --dry-run)"
+pin "$NDIR/skipped/plan-a.md"
+printf 'state=failed\n' > "$NDIR/skipped/plan-a.md.cloud"
+assert_contains     "row39: a note keeps the PR link" "☁️ [plan-a](<https://github.com/o/r/pull/7>) (needs you: bin/cloud-build --wait plan-a)" "$(run_digest --dry-run)"
+h_pass "row39 — cloud markers in skipped/ are not plans"
 h_done

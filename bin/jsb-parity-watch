@@ -140,6 +140,8 @@ REPO_ROOT="$SCRIPT_DIR/.."
 . "$SCRIPT_DIR/lib/launchd-sched.sh"
 # shellcheck source=bin/lib/claim-file.sh
 . "$SCRIPT_DIR/lib/claim-file.sh"
+# shellcheck source=bin/lib/automouse-queue-order.sh
+. "$SCRIPT_DIR/lib/automouse-queue-order.sh"
 MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT:-$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-parity-integration}"
 # The clone where an open PR's loop-path content is compared with origin/master.
@@ -1096,6 +1098,9 @@ route_verdict() {
     age=$((NOW - 10#${fired:-0}))
     if [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; then
         done_fresh=1
+        out=$(route_landing "$slug" "$fired" "$age")
+    elif [ -n "$slug" ] && cloud_has_plan "$AUTOMOUSE_DIR/skipped" "$slug.md"; then
+        # bin/cloud-build parks a sent plan in skipped/, and its PR lands like any other.
         out=$(route_landing "$slug" "$fired" "$age")
     elif [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-skipped-"$slug".md \
         "$AUTOMOUSE_DIR/skipped/$slug.md"; then

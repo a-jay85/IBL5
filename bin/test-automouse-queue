@@ -18,6 +18,7 @@
 #
 # Run: bin/test-automouse-queue  (exit 0 = all pass, 1 = any case failed)
 #      bin/test-automouse-queue judge  (only judge-ok / judge-missing, for plan mutation checks)
+#      bin/test-automouse-queue cloud  (the cloud-* rows, plus the always-on mp rows)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -270,6 +271,155 @@ hq_files() {
         touch "$HQ/$f"
     done
 }
+
+# ---------------------------------------------------------------------------
+# bin/cloud-build parks a sent plan in skipped/ with a <slug>.md.cloud marker.
+# requeue must leave it there; an explicit add clears both cloud sidecars.
+# (`bin/test-automouse-queue cloud` runs these after the mp rows)
+# ---------------------------------------------------------------------------
+if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
+    setup
+    mkplan plan-a.md plan-b.md plan-r1.md plan-r2.md
+    enq plan-a plan-b
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    ln -s "$PDIR/plan-r2.md" "$NDIR/skipped/plan-r2.md"
+    rq requeue
+    h_eq "cloud-requeue exit 0" "0" "$RC"
+    assert_entries "cloud-requeue: only the unmarked plan is queued, last" \
+                   "010-plan-a.md 020-plan-b.md 030-plan-r2.md"
+    assert_present "cloud-requeue: parked link stays" "$NDIR/skipped/plan-r1.md"
+    assert_present "cloud-requeue: marker stays" "$NDIR/skipped/plan-r1.md.cloud"
+    if ! grep -qF "plan-r1.md" <<< "$OUT"; then
+        h_fail "cloud-requeue: output names the parked plan" "$OUT"
+    fi
+    h_pass "cloud-requeue — a plan sent to a cloud session stays parked"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=parked\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq requeue
+    h_eq "cloud-requeue-parked exit 0" "0" "$RC"
+    assert_queued "cloud-requeue-parked: queued" plan-r1
+    assert_absent "cloud-requeue-parked: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    h_pass "cloud-requeue-parked — a plan that was never sent goes back to the queue"
+
+    # Hand-built marker: a live pid that is not bin/cloud-build must not block an add.
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=sending\npid=%s\n' "$$" > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    h_eq "cloud-readd-stale-pid exit 0" "0" "$RC"
+    assert_queued "cloud-readd-stale-pid: queued" plan-r1
+    h_pass "cloud-readd-stale-pid — a reused pid does not block an add"
+
+    # Hand-built marker: the pid now runs another script from a folder named after this one.
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    mkdir -p "$NDIR/cloud-build-script/bin"
+    printf 'sleep 60 & echo $! > "$1"; wait\n' > "$NDIR/cloud-build-script/bin/other"
+    cp "$NDIR/cloud-build-script/bin/other" "$NDIR/cloud-build-script/bin/cloud-build"
+    for _other in other cloud-build; do
+        bash "$NDIR/cloud-build-script/bin/$_other" "$NDIR/child" &
+        _pid=$!
+        until [ -s "$NDIR/child" ]; do sleep 0.1; done
+        printf 'state=sending\npid=%s\n' "$_pid" > "$NDIR/skipped/plan-r1.md.cloud"
+        rq plan-r1
+        if [ "$_other" = other ]; then
+            h_eq "cloud-readd-other-script: queued" 0 "$RC"
+            rm "$NDIR/queue/"*plan-r1.md
+            ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+        else
+            h_eq "cloud-readd-live-send: refused" 1 "$RC"
+        fi
+        kill "$(cat "$NDIR/child")" "$_pid" 2>/dev/null
+        wait "$_pid" 2>/dev/null
+        rm "$NDIR/child"
+    done
+    h_pass "cloud-readd-other-script — only the script itself counts as a live send"
+
+    setup
+    mkplan plan-a.md plan-b.md plan-old.md
+    enq plan-a plan-b
+    touch -t 200001010000 "$PDIR/plan-old.md"
+    ln -s "$PDIR/plan-old.md" "$NDIR/skipped/plan-old.md"
+    touch -h -t 200001010000 "$NDIR/skipped/plan-old.md"
+    rq requeue
+    h_eq "cloud-requeue-mtime exit 0" "0" "$RC"
+    assert_entries "cloud-requeue-mtime: unmarked ancient plan lands after incumbents" \
+                   "010-plan-a.md 020-plan-b.md 030-plan-old.md"
+    h_pass "cloud-requeue-mtime — an unmarked plan still requeues last"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    assert_queued "cloud-readd-fired: queued" plan-r1
+    h_contains "cloud-readd-fired: warns about the live session" "$OUT" "a cloud session may still be building plan-r1"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    : > "$NDIR/skipped/plan-r1.md.cloud-shipped"
+    rq plan-r1
+    h_eq "cloud-readd exit 0" "0" "$RC"
+    h_contains "cloud-readd: warns about the shipped PR" "$OUT" "a cloud session already built plan-r1, and post-plan has its PR"
+    assert_queued "cloud-readd: queued" plan-r1
+    assert_absent "cloud-readd: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    assert_absent "cloud-readd: shipped claim gone" "$NDIR/skipped/plan-r1.md.cloud-shipped"
+    h_pass "cloud-readd — an explicit add clears both cloud sidecars"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=failed\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    assert_queued "cloud-readd-failed: queued" plan-r1
+    h_contains "cloud-readd-failed: warns about the open PR" "$OUT" "the cloud PR for plan-r1 may still be open"
+    h_pass "cloud-readd-failed — an add names the PR it leaves behind"
+
+    setup
+    mkplan plan-r1.md
+    enq plan-r1
+    printf 'state=parked\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    h_eq "cloud-readd-queued exit 0" "0" "$RC"
+    assert_queued "cloud-readd-queued: still queued" plan-r1
+    assert_absent "cloud-readd-queued: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    h_pass "cloud-readd-queued — an add of a queued plan clears a leftover marker"
+
+    # A replacement for a plan at the cloud waits for that plan's PR.
+    for _state in fired sending failed merged no-pr parked; do
+        setup
+        mkplan plan-xa.md
+        mkplan plan-xb.md
+        printf '\n<!-- supersedes-queued: plan-xa -->\n' >> "$PDIR/plan-xb.md"
+        ln -s "$PDIR/plan-xa.md" "$NDIR/skipped/plan-xa.md"
+        printf 'state=%s\n' "$_state" > "$NDIR/skipped/plan-xa.md.cloud"
+        rq plan-xb
+        case "$_state" in no-pr|parked) _want=0 ;; *) _want=1 ;; esac
+        h_eq "cloud-supersede-$_state: queued" "0" "$RC"
+        h_eq "cloud-supersede-$_state: waits for the cloud plan" "$_want" \
+            "$(grep -c '^depends_on: plan-xa$' "$PDIR/plan-xb.md")"
+    done
+
+    # The old plan is gone and its first replacement is at the cloud.
+    setup
+    mkplan plan-xb.md
+    mkplan plan-xc.md
+    printf '\n<!-- supersedes-queued: plan-xa -->\n' | tee -a "$PDIR/plan-xb.md" >> "$PDIR/plan-xc.md"
+    ln -s "$PDIR/plan-xb.md" "$NDIR/skipped/plan-xb.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-xb.md.cloud"
+    rq plan-xc
+    h_eq "cloud-supersede-second: waits for the first replacement" "1" \
+        "$(grep -c '^depends_on: plan-xb$' "$PDIR/plan-xc.md")"
+fi
+[ "$AQ_ONLY" != cloud ] || h_done
 
 if [ "$AQ_ONLY" != judge ]; then
 # ---------------------------------------------------------------------------
@@ -1760,6 +1910,16 @@ mkdir -p "$NDIR/reports"
 touch "$NDIR/reports/2026-01-01-skipped-plan-s2.md" "$NDIR/reports/2026-02-01-skipped-plan-s2.md"
 out=$(run_queue status 2>&1); rc=$?
 st_check "row-status-skipped-report" "$rc" "$out" 'read reports/2026-02-01-skipped-plan-s2\.md, fix the cause, then bin/automouse/queue plan-s2$'
+
+setup
+mkplan plan-c1.md
+ln -s "$PDIR/plan-c1.md" "$NDIR/skipped/plan-c1.md"
+printf 'state=fired\n' > "$NDIR/skipped/plan-c1.md.cloud"
+out=$(run_queue status 2>&1); rc=$?
+st_check "row-status-cloud-waiting" "$rc" "$out" '^skipped +plan-c1 +next: wait for the PR from its cloud session'
+printf 'pr=7\nstarted=1\n' > "$NDIR/skipped/plan-c1.md.cloud-shipped"
+out=$(run_queue status 2>&1); rc=$?
+st_check "row-status-cloud-shipped" "$rc" "$out" '^skipped +plan-c1 +next: nothing; a cloud session built it'
 
 setup
 mkplan plan-s3.md

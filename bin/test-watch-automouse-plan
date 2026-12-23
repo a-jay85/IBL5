@@ -297,4 +297,53 @@ make_tree c22
 OUT=$(AUTOMOUSE_DIR="$AM" WATCH_AUTOMOUSE_GH_BIN="" "$T/bin/watch-automouse-plan" --slug s1 --smoke-test 2>&1); RC=$?
 want "empty seam falls back to gh" "$OUT" "gh resolves (gh)"
 
+echo "== 23. a plan sent to the cloud is not a failure"
+make_tree c23
+touch "$AM/skipped/s1.md" "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force
+want "names the cloud session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+deny "no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "gave up"
+
+echo "== 24. a send still in progress is not reported"
+for state in parked sending; do
+    make_tree "c24$state"
+    touch "$AM/skipped/s1.md"
+    printf 'state=%s\n' "$state" > "$AM/skipped/s1.md.cloud"
+    # The send is refused after 2 s and the plan goes back to the queue.
+    ( sleep 2; mv "$AM/skipped/s1.md" "$AM/queue/010-s1.md"; rm "$AM/skipped/s1.md.cloud" ) &
+    run_watch --slug s1 --force --wait 1
+    wait
+    deny "$state: no cloud report yet" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+    deny "$state: no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "landed in skipped/"
+done
+# The runner exits while the send is still going, so the watcher waits for the send.
+make_tree c24exit
+touch "$AM/skipped/s1.md"
+printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
+mkdir "$T/stubs"
+touch "$T/alive"
+printf '#!/bin/sh\necho x >> "%s/pgrep.calls"\n[ -e "%s/alive" ] || exit 1\necho 424242\n' "$T" "$T" > "$T/stubs/pgrep"
+chmod +x "$T/stubs/pgrep"
+# The watcher puts /usr/bin ahead of the caller's PATH, so the stub dir goes into the copy.
+sed "s|^export PATH=\"|&$T/stubs:|" "$SRC" > "$T/bin/watch-automouse-plan"
+( sleep 2; rm "$T/alive"; sleep 3; printf 'state=fired\n' > "$AM/skipped/s1.md.cloud" ) &
+run_watch --slug s1 --force
+wait
+[ -s "$T/pgrep.calls" ] && pass "the runner stand-in was asked" || fail "the runner stand-in was asked"
+deny "no false runner-exit report" "$(cat "$T/dm.body" 2>/dev/null)" "without a disposition"
+want "the cloud message still comes" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+make_tree c24old
+touch "$AM/skipped/s1.md"
+printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
+touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force --wait 1
+want "an old sending marker is reported" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+make_tree c24oldparked
+touch "$AM/skipped/s1.md"
+printf 'state=parked\n' > "$AM/skipped/s1.md.cloud"
+touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force --wait 1
+want "an old parked marker says nothing was sent" "$(cat "$T/dm.body" 2>/dev/null)" "never sent to the cloud. Run bin/automouse/queue s1"
+deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+
 h_done

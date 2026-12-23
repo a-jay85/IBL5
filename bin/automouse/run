@@ -2502,9 +2502,9 @@ write_repeat_failure_report() {
 # prompt-impl Step 6.7 when the plan's Verification Matrix cannot be realised, the
 # stop is not the time-budget wall, and no test or lint run this attempt was red.
 # Line 1 is the fixed marker; lines 2.. are the UNREALISED-ASSERTION: lines, each
-# with its indented `missing:` token line, and the MISSING-FILE: lines, verbatim. Exit 0 iff <file> exists and line 1 is exactly
-# the marker. A garbled or absent line 1 returns 1, so the attempt keeps the
-# normal retry ladder.
+# with its indented `missing:` token line, and the MISSING-FILE: lines, verbatim.
+# Exit 0 iff <file> exists and line 1 is exactly the marker. A garbled or absent
+# line 1 returns 1, so the attempt keeps the normal retry ladder.
 # Args: <sentinel_file>
 plan_defect_marker_present() {
     local _pdm_line=""
@@ -2788,7 +2788,7 @@ archive_stale() {
 # A lock whose owner PID is dead, or older than LOCK_TTL_SECS, is treated as stale
 # and stolen — covering a runner that crashed mid-plan. Only ever called as
 # `NEXT_PLAN=$(claim_next_plan) || NEXT_PLAN=""`, so the return-1 is set -e safe.
-claim_next_plan() {
+claim_next_plan() {  # [rescan count]: set only when it calls itself
     local plan plan_name lock owner now lock_epoch held rlock rheld fz fz_line
     # Resuming a paused impl: take over that one plan's held lock before anything else.
     if [ -n "${RESUME_PLAN:-}" ] && RESUME_PLAN=$(queue_path_for "$RESUME_PLAN"); then
@@ -2834,6 +2834,17 @@ claim_next_plan() {
         lock="$QUEUE_DIR/${plan_name}.lock"
         # Fast path: unlocked plan — claim atomically.
         if mkdir "$lock" 2>/dev/null && claim_file "$lock/pid" printf '%s\n' "$$"; then
+            # bin/cloud-build or a sibling can take the plan out of queue/ after the
+            # list was read, so look again now that the lock is ours.
+            if [ ! -e "$plan" ] && [ ! -L "$plan" ]; then
+                rm -rf "$lock"
+                # Renamed, not gone: every later path may be stale too, so read the list again.
+                if [ "${1:-0}" -lt 3 ] && queue_path_for "${plan_name%.md}" >/dev/null; then
+                    claim_next_plan "$(( ${1:-0} + 1 ))"
+                    return
+                fi
+                continue
+            fi
             printf '%s\n' "$plan"
             return 0
         fi
@@ -2862,6 +2873,15 @@ claim_next_plan() {
             # Reclaim under the <lock>.reclaim.lock mutex. _plan_lock_stale re-judges
             # there, so a second stealer sees this runner's fresh pid and falls through.
             if claim_reclaim "$lock" pid _plan_lock_stale printf '%s\n' "$$"; then
+                if [ ! -e "$plan" ] && [ ! -L "$plan" ]; then
+                    rm -rf "$lock"
+                    # Renamed, not gone: every later path may be stale too, so read the list again.
+                    if [ "${1:-0}" -lt 3 ] && queue_path_for "${plan_name%.md}" >/dev/null; then
+                        claim_next_plan "$(( ${1:-0} + 1 ))"
+                        return
+                    fi
+                    continue
+                fi
                 printf '[%s] stole stale lock for %s (dead/expired owner=%s)\n' \
                     "$(date +%H:%M:%S)" "$plan_name" "${owner:-?}" >> "$LOG"
                 printf '%s\n' "$plan"

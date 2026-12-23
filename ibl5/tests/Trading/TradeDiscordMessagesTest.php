@@ -143,10 +143,22 @@ class TradeDiscordMessagesTest extends TestCase
 
     // ── Declined offer ───────────────────────────────────────────
 
-    public function testDeclineIsSentToTheReceivingGm(): void
+    /** @return array<string, array{string, string}> */
+    public static function offerDirections(): array
+    {
+        return [
+            'the declining team made the offer' => ['Metros', 'Stars'],
+            'the declining team received the offer' => ['Stars', 'Metros'],
+        ];
+    }
+
+    #[DataProvider('offerDirections')]
+    public function testDeclineIsSentToTheOtherGm(string $from, string $to): void
     {
         $offers = self::createStub(TradeOfferRepositoryInterface::class);
-        $offers->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42]]);
+        $offers->method('getTradesByOfferId')->willReturn([
+            ['tradeofferid' => 42, 'trade_from' => $from, 'trade_to' => $to],
+        ]);
         $offers->method('deleteTradeOffer')->willReturn(true);
         $execution = self::createStub(TradeExecutionServiceInterface::class);
         $execution->method('assertActingTeamIsParty')->willReturn(true);
@@ -158,7 +170,7 @@ class TradeDiscordMessagesTest extends TestCase
             self::createStub(LoggerInterface::class),
         );
 
-        $service->reject(42, 'Metros', 'Metros', 'Stars');
+        $service->reject(42, 'Metros');
 
         $this->assertSame([[
             '222',

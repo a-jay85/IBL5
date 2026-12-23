@@ -756,7 +756,6 @@ class TradeRosterPreviewApiHandlerTest extends TestCase
         ];
     }
 
-
     public function testExtractedRosterMethodsCarryNoActorIdentityOrRequestState(): void
     {
         $ref = new \ReflectionClass(TradeRosterPreviewApiHandler::class);

@@ -1,6 +1,6 @@
 ---
 description: Daily and at-login health check for the nine com.ibl5 launchd UserAgents, with once-per-day Discord alerting.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0142: Daily and At-Login Health Check for the com.ibl5 launchd Jobs
@@ -18,7 +18,7 @@ Nine long-lived `com.ibl5.*` jobs run the league's unattended plumbing: `automou
 
 ## Addendum — expected jobs and CI wiring (2026-12-22) <!-- slop-ok -->
 
-The Context above names nine long-lived jobs. `bin/lib/launchd-expected-jobs.sh` now lists 16. They are `automouse`, `automouse-morning-digest`, `backups-sync`, `bug-bot`, `bug-pipeline-cron`, `db-backups-pull`, `db-sync-nightly`, `docfix-poll`, `errors-watch`, `flake-backlog-filer`, `review-late-push-starter`, `sim-recap-poll`, `usage-gate-coordinator`, `watch-pr-cycle`, `wt-gc`, and `wt-sync`, each under the `com.ibl5.` prefix.
+The Context above names nine long-lived jobs, and the frontmatter description repeats that count. `bin/lib/launchd-expected-jobs.sh` now lists 16. They are `automouse`, `automouse-morning-digest`, `backups-sync`, `bug-bot`, `bug-pipeline-cron`, `db-backups-pull`, `db-sync-nightly`, `docfix-poll`, `errors-watch`, `flake-backlog-filer`, `review-late-push-starter`, `sim-recap-poll`, `usage-gate-coordinator`, `watch-pr-cycle`, `wt-gc`, and `wt-sync`, each under the `com.ibl5.` prefix.
 
 The Decision's off-season exemption for `sim-recap-poll` no longer applies to any job. The library still defines a `phase-gated` mode, and `sim-recap-poll` is now listed as `standard`.
 

@@ -138,8 +138,10 @@ async function submitOffer(
 }
 
 // ---------------------------------------------------------------------------
-// Block 1 — happy path: matching the demands should produce
-// extension_accepted or extension_rejected (both are valid simulation outcomes).
+// Block 1 — happy path: matching the demands is accepted. The evaluator is
+// deterministic (ibl5/classes/Extension/ExtensionOfferEvaluator.php): the same
+// offer and demands give the same answer, and pid=30 accepts an offer equal to
+// the shown demands.
 // ---------------------------------------------------------------------------
 
 test.describe('Contract Extension submission: happy path', () => {
@@ -155,12 +157,13 @@ test.describe('Contract Extension submission: happy path', () => {
     await page.goto(NEGOTIATE_URL);
 
     const fields = await readExtensionForm(page);
-    // e2e-hygiene-allow: team ownership is user-specific; IBL_TEST_USER may not own Metros in all CI environments
-    test.skip(fields === null, 'IBL_TEST_USER does not own Metros — extension form not rendered');
+    expect(fields, 'the test user must own Metros, or the extension form does not render').not.toBeNull();
     if (fields === null) return;
 
     const offer = offerFromDemands(await readShownDemands(page));
     let location = '';
+    const before = await getContractState(request, EXTENSION_PID);
+    expect(before.used_extension_this_season).toBe(0);
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
@@ -173,18 +176,12 @@ test.describe('Contract Extension submission: happy path', () => {
         expect([301, 302, 303]).toContain(response.status());
         location = response.headers()['location'] ?? '';
         expect(location).toMatch(
-          /^\/ibl5\/modules\.php\?name=Team&op=team&teamid=\d+&display=contracts&result=extension_(accepted|rejected)&msg=[^&]+$/,
+          /^\/ibl5\/modules\.php\?name=Team&op=team&teamid=\d+&display=contracts&result=extension_accepted&msg=[^&]+$/,
         );
       },
       readBack: async () => {
         await page.goto(location.replace('/ibl5/', ''));
-        // e2e-hygiene-allow: simulation outcome is non-deterministic; cannot be forced via appState
-        if (location.includes('extension_accepted')) {
-          await expect(page.locator('.d-alert-success')).toBeVisible();
-        } else {
-          // extension_rejected: info banner expected
-          await expect(page.locator('.d-alert-info')).toBeVisible();
-        }
+        await expect(page.locator('.d-alert-success')).toBeVisible();
       },
     });
 

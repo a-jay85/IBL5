@@ -88,7 +88,7 @@ class CiFixGh:
 
     def pr_has_label_fresh(self, pr, label): return label in self.fresh_labels
     def e2e_runs_for_sha(self, sha): return list(self.e2e_runs)
-    def pr_comments_text(self, pr): return ""
+    def pr_comments_json(self, pr): return []
     def pr_label_remove(self, pr, label): self.label_calls.append(("remove", label)); return True
     def pr_label_add_checked(self, pr, label): self.label_calls.append(("add", label)); return True
     def post_review_summary(self, pr, title, body): self.comments.append((pr, title, body))

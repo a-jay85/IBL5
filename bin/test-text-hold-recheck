@@ -220,7 +220,7 @@ write_pr_json null
 
 # A re-arm comment newer than the sticky means the record is spent: a later manual disarm stands.
 jq -n --arg b "$STICKY_BODY" '[{user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"},
-    {user:{login:"github-actions[bot]"}, body:"Text-hold re-check: armed again.", created_at:"2026-11-12T01:00:00Z"}]' > "$TMP/rearmed-comments.json"
+    {user:{login:"a-jay85"}, body:"Text-hold re-check: armed again.", created_at:"2026-11-12T01:00:00Z"}]' > "$TMP/rearmed-comments.json"
 cp "$TMP/sticky-comments.json" "$TMP/sticky-comments.orig"
 cp "$TMP/rearmed-comments.json" "$TMP/sticky-comments.json"
 run_driver "$TMP/ok.diff" --pr 4242 --event edited
@@ -229,6 +229,22 @@ if [ "$D_RC" = 0 ] && [ "$D_OUT" = "NOARM already-rearmed" ] && [ ! -s "$TMP/gh.
 else
     fail driver_already_rearmed_noop "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
 fi
+
+# The repo is public: a re-arm comment from anyone but the owner must not spend the record.
+# a-jay85-bot kills a login test loosened to a prefix match.
+for who in mallory a-jay85-bot; do
+    jq -n --arg b "$STICKY_BODY" --arg w "$who" \
+        '[{user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"},
+          {user:{login:$w}, body:"Text-hold re-check: armed again.", created_at:"2026-11-12T01:00:00Z"}]' \
+        > "$TMP/sticky-comments.json"
+    run_driver "$TMP/ok.diff" --pr 4242 --event edited
+    nmerge=$(grep -c '^pr merge 4242 --auto --squash ' "$TMP/gh.log" || true)
+    if [ "$D_RC" = 0 ] && [ "$D_OUT" = "ARM cleared=18:MISSING" ] && [ "$nmerge" = 1 ]; then
+        pass "driver_stranger_rearm_comment_ignored[$who]"
+    else
+        fail "driver_stranger_rearm_comment_ignored[$who]" "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
+    fi
+done
 cp "$TMP/sticky-comments.orig" "$TMP/sticky-comments.json"
 
 run_driver "$TMP/bad.diff" --pr 4242 --event edited

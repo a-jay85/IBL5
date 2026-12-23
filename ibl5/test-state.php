@@ -174,6 +174,7 @@ $knownActions = [
     'shadow-log',
     'trade-note-cleanup',
     'trade-note-create-offer',
+    'trade-note-create-rival',
     'trade-note-state',
     'trade-note-waive-player',
 ];
@@ -2011,6 +2012,7 @@ $settingsLeague = is_string($_GET['league'] ?? null) ? $_GET['league'] : 'ibl';
 
 // Auto-rejected trade offer actions. Each test makes its own player and offer.
 //   DELETE ?action=trade-note-create-offer&sender=X&receiver=Y&waived=0|1
+//   DELETE ?action=trade-note-create-rival&offer=N  (second offer for a player in offer N, to a team outside it)
 //   DELETE ?action=trade-note-waive-player&pid=N
 //   GET    ?action=trade-note-state&offer=N&pid=N
 //   DELETE ?action=trade-note-cleanup&offer=N&pid=N
@@ -2056,6 +2058,33 @@ if (str_starts_with($action, 'trade-note-') && $method === ($action === 'trade-n
         $stmt->close();
 
         echo json_encode(['offerId' => $offerId, 'pid' => $pid, 'name' => $name]);
+    } elseif ($action === 'trade-note-create-rival') {
+        $stmt = $db->prepare("SELECT i.itemid, i.trade_from, p.name,
+                (SELECT t.team_name FROM ibl_team_info t
+                 WHERE t.teamid BETWEEN 1 AND ? AND t.team_name NOT IN (i.trade_from, i.trade_to)
+                 ORDER BY t.teamid LIMIT 1) AS receiver
+            FROM ibl_trade_info i JOIN ibl_plr p ON p.pid = i.itemid
+            WHERE i.tradeofferid = ? AND i.itemtype = '1' AND i.approval <> 'completed' LIMIT 1");
+        $maxTeamId = \League\League::MAX_REAL_TEAMID;
+        $stmt->bind_param('ii', $maxTeamId, $offerId);
+        $stmt->execute();
+        $held = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if ($held === null || $held['receiver'] === null) {
+            http_response_code(400);
+            echo json_encode(['error' => 'trade-note-create-rival requires a pending offer that holds a player']);
+            $db->close();
+            exit;
+        }
+
+        $db->query('INSERT INTO ibl_trade_offers () VALUES ()');
+        $rivalId = (int) $db->insert_id;
+        $stmt = $db->prepare("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES (?, ?, '1', ?, ?, ?)");
+        $stmt->bind_param('iisss', $rivalId, $held['itemid'], $held['trade_from'], $held['receiver'], $held['receiver']);
+        $stmt->execute();
+        $stmt->close();
+
+        echo json_encode(['offerId' => $rivalId, 'pid' => (int) $held['itemid'], 'name' => $held['name'], 'teams' => [$held['trade_from'], $held['receiver']]]);
     } elseif ($action === 'trade-note-waive-player') {
         $stmt = $db->prepare("UPDATE ibl_plr SET ordinal = ? WHERE pid = ? AND name LIKE 'E2E Note %'");
         $stmt->bind_param('ii', $waivedOrdinal, $pid);

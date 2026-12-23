@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use Monolog\Handler\TestHandler;
+use Monolog\Logger;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\Contracts\DeadTradeOfferFinderInterface;
@@ -71,6 +74,8 @@ class TradeAutoRejectServiceTest extends TestCase
         ?TradeOfferRepositoryInterface $offers = null,
         ?TradeNoteRepositoryInterface $notes = null,
         ?\Closure $notify = null,
+        ?LoggerInterface $auditLogger = null,
+        ?LoggerInterface $tradeLogger = null,
     ): TradeAutoRejectService {
         return new TradeAutoRejectService(
             $offers ?? $this->offers(),
@@ -80,8 +85,8 @@ class TradeAutoRejectServiceTest extends TestCase
             $notify ?? function (string $team, string $message): void {
                 $this->messaged[] = $team . ': ' . $message;
             },
-            new NullLogger(),
-            new NullLogger(),
+            $auditLogger ?? new NullLogger(),
+            $tradeLogger ?? new NullLogger(),
         );
     }
 
@@ -110,8 +115,14 @@ class TradeAutoRejectServiceTest extends TestCase
             $sent[] = $team;
         };
 
-        self::assertSame(['gone'], $this->service(notify: $notify)->rejectIfDead(7));
+        $log = new TestHandler();
+
+        self::assertSame(['gone'], $this->service(notify: $notify, tradeLogger: new Logger('trade', [$log]))->rejectIfDead(7));
         self::assertSame(['Stars'], $sent);
+        self::assertCount(1, $log->getRecords());
+        self::assertSame('Auto-reject message failed', $log->getRecords()[0]->message);
+        self::assertSame('Metros', $log->getRecords()[0]->context['team'] ?? null);
+        self::assertInstanceOf(\RuntimeException::class, $log->getRecords()[0]->context['exception'] ?? null);
     }
 
     public function testSweepContinuesAfterOneOfferFails(): void
@@ -128,13 +139,64 @@ class TradeAutoRejectServiceTest extends TestCase
             }
         );
 
-        self::assertSame(['pending' => 2, 'rejected' => 1, 'failed' => 1], $this->service(offers: $offers)->sweep());
+        $log = new TestHandler();
+
+        self::assertSame(
+            ['pending' => 2, 'rejected' => 1, 'failed' => 1],
+            $this->service(offers: $offers, tradeLogger: new Logger('trade', [$log]))->sweep()
+        );
+        self::assertCount(1, $log->getRecords());
+        self::assertSame('Auto-reject failed', $log->getRecords()[0]->message);
+        self::assertSame(7, $log->getRecords()[0]->context['offer_id'] ?? null);
+        self::assertInstanceOf(\RuntimeException::class, $log->getRecords()[0]->context['exception'] ?? null);
+    }
+
+    public function testSweepCountsOffersNotRows(): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('getAllTradeOffers')->willReturn([self::ROWS[0], self::ROWS[0], self::ROWS[1]]);
+        $offers->method('autoRejectOffer')->willReturn(false);
+
+        self::assertSame(['pending' => 2, 'rejected' => 0, 'failed' => 0], $this->service(offers: $offers)->sweep());
+    }
+
+    public function testAuditEntryKeepsTheWholeOffer(): void
+    {
+        $audit = new TestHandler();
+
+        $this->service(auditLogger: new Logger('audit', [$audit]))->rejectIfDead(7);
+
+        self::assertCount(1, $audit->getRecords());
+        self::assertSame('trade_offer_auto_rejected', $audit->getRecords()[0]->message);
+        self::assertSame(
+            ['offer_id' => 7, 'reasons' => ['gone'], 'rows' => self::ROWS],
+            $audit->getRecords()[0]->context
+        );
+    }
+
+    public function testReviewNotesAddsUnsavedNotesNewestFirstAndKeepsSavedText(): void
+    {
+        $notes = self::createStub(TradeNoteRepositoryInterface::class);
+        $notes->method('getNotesForTeam')->willReturn([7 => 'saved 7', 3 => 'saved 3']);
+
+        self::assertSame(
+            ['deadOfferIds' => [7, 8], 'notes' => [8 => 'note 8 metros', 7 => 'saved 7', 3 => 'saved 3']],
+            $this->service(notes: $notes)->reviewNotes(self::ROWS, 'Metros')
+        );
+    }
+
+    public function testReviewNotesForAnUnknownTeamAreEmpty(): void
+    {
+        self::assertSame(
+            ['deadOfferIds' => [7, 8], 'notes' => []],
+            $this->service()->reviewNotes(self::ROWS, 'Sonics')
+        );
     }
 
     public function testDismissOfALiveCheckedNoteRejectsTheOffer(): void
     {
         $offers = self::createMock(TradeOfferRepositoryInterface::class);
-        $offers->method('getTradesByOfferId')->willReturn([self::ROWS[0]]);
+        $offers->method('getTradesByOfferId')->willReturn([self::ROWS[0], self::ROWS[0]]);
         $offers->expects(self::once())->method('autoRejectOffer')->willReturn(true);
         $notes = self::createMock(TradeNoteRepositoryInterface::class);
         $notes->expects(self::once())->method('deleteNote')->with(7, 1)->willReturn(1);

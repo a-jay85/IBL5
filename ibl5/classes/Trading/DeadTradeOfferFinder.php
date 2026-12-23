@@ -21,6 +21,8 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
  *
  * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
  * @phpstan-import-type DeadOffer from DeadTradeOfferFinderInterface
+ * @phpstan-import-type DraftPickRow from TradeAssetRepositoryInterface
+ * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  */
 class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 {
@@ -35,10 +37,10 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
      */
     public function findDead(array $rows): array
     {
-        $rows = array_values(array_filter(
+        $rows = array_filter(
             $rows,
             static fn (array $row): bool => $row['approval'] !== 'completed'
-        ));
+        );
 
         $playerIds = [];
         $pickIds = [];
@@ -81,8 +83,8 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 
     /**
      * @param TradeInfoRow $row
-     * @param array<int, array<string, mixed>> $players
-     * @param array<int, array<string, mixed>> $picks
+     * @param array<int, PlayerRow> $players
+     * @param array<int, DraftPickRow> $picks
      * @return string|null Null when this row is live
      */
     private function reasonFor(array $row, array $players, array $picks): ?string
@@ -104,7 +106,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     }
 
     /**
-     * @param array<string, mixed>|null $player
+     * @param PlayerRow|null $player
      */
     private function playerReason(string $from, int $fromId, ?array $player): ?string
     {
@@ -112,8 +114,8 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
             return "The {$from} no longer have a player in this offer, who has left the league.";
         }
 
-        $name = $this->text($player, 'name');
-        $holderId = $this->number($player, 'teamid');
+        $name = $player['name'];
+        $holderId = $player['teamid'];
         if ($holderId === 0) {
             return "The {$from} no longer have {$name}, who is now a free agent.";
         }
@@ -122,8 +124,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
 
         // NULL counts as active.
-        $ordinal = $this->number($player, 'ordinal');
-        if ($ordinal > JsbConstants::WAIVERS_ORDINAL) {
+        if ($player['ordinal'] !== null && $player['ordinal'] > JsbConstants::WAIVERS_ORDINAL) {
             return "The {$from} put {$name} on waivers.";
         }
 
@@ -131,7 +132,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     }
 
     /**
-     * @param array<string, mixed>|null $pick
+     * @param DraftPickRow|null $pick
      */
     private function pickReason(string $from, int $fromId, ?array $pick): ?string
     {
@@ -139,7 +140,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
             return "The {$from} no longer have a draft pick in this offer, because it was used or replaced.";
         }
 
-        $ownerId = $this->number($pick, 'owner_teamid');
+        $ownerId = $pick['owner_teamid'];
         if ($ownerId === $fromId) {
             return null;
         }
@@ -154,8 +155,8 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     /**
      * @param non-empty-list<TradeInfoRow> $rows Rows of one offer
      * @param list<string> $reasons
-     * @param array<int, array<string, mixed>> $players
-     * @param array<int, array<string, mixed>> $picks
+     * @param array<int, PlayerRow> $players
+     * @param array<int, DraftPickRow> $picks
      * @return array<int, string> Note text keyed by team id
      */
     private function buildNotes(int $offerId, array $rows, array $reasons, array $players, array $picks): array
@@ -175,7 +176,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
                 continue;
             }
 
-            $others = array_values(array_filter($teams, static fn (string $other): bool => $other !== $team));
+            $others = array_filter($teams, static fn (string $other): bool => $other !== $team);
             $notes[$teamId] = implode("\n", [
                 "Trade offer #{$offerId} with {$this->teamList($others)} was called off.",
                 ...$reasons,
@@ -189,15 +190,15 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 
     /**
      * @param TradeInfoRow $row
-     * @param array<int, array<string, mixed>> $players
-     * @param array<int, array<string, mixed>> $picks
+     * @param array<int, PlayerRow> $players
+     * @param array<int, DraftPickRow> $picks
      */
     private function itemLabel(array $row, array $players, array $picks): string
     {
         if ($row['itemtype'] === TradeItemType::Player->value) {
             $player = $players[$row['itemid']] ?? null;
 
-            return $player === null ? 'a player' : $this->text($player, 'name');
+            return $player === null ? 'a player' : $player['name'];
         }
 
         if ($row['itemtype'] === TradeItemType::DraftPick->value) {
@@ -210,15 +211,15 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     }
 
     /**
-     * @param array<string, mixed> $pick
+     * @param DraftPickRow $pick
      */
     private function pickLabel(array $pick): string
     {
-        return "{$this->text($pick, 'year')} {$this->text($pick, 'teampick')} round {$this->text($pick, 'round')} pick";
+        return "{$pick['year']} {$pick['teampick']} round {$pick['round']} pick";
     }
 
     /**
-     * @param list<string> $teams
+     * @param array<string> $teams
      */
     private function teamList(array $teams): string
     {
@@ -231,25 +232,5 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
     private function teamName(int $teamId): string
     {
         return $this->teamIdentityRepository->getTeamnameFromTeamID($teamId) ?? 'another team';
-    }
-
-    /**
-     * @param array<string, mixed> $row
-     */
-    private function text(array $row, string $key): string
-    {
-        $value = $row[$key] ?? '';
-
-        return is_string($value) || is_int($value) ? (string) $value : '';
-    }
-
-    /**
-     * @param array<string, mixed> $row
-     */
-    private function number(array $row, string $key): int
-    {
-        $value = $row[$key] ?? 0;
-
-        return is_numeric($value) ? (int) $value : 0;
     }
 }

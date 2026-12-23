@@ -43,4 +43,19 @@ class TradeNoteRepositoryTest extends DatabaseTestCase
         self::assertTrue($repository->hasNote(self::OFFER_ID, 2));
         self::assertSame(0, $repository->deleteNote(self::OFFER_ID, 1));
     }
+
+    public function testTeamSeesAllItsNotesNewestFirst(): void
+    {
+        $repository = new TradeNoteRepository($this->db);
+        $repository->insertNote(self::OFFER_ID, 1, 'older');
+        $repository->insertNote(self::OFFER_ID + 1, 1, 'newer');
+
+        self::assertSame(
+            [self::OFFER_ID + 1 => 'newer', self::OFFER_ID => 'older'],
+            array_intersect_key(
+                $repository->getNotesForTeam(1),
+                [self::OFFER_ID => true, self::OFFER_ID + 1 => true]
+            )
+        );
+    }
 }

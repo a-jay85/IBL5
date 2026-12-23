@@ -1,6 +1,6 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-14
+last_verified: 2026-12-22
 ---
 
 # /fix-and-prevent remediation procedure
@@ -104,10 +104,16 @@ review layer: <layer> — <one-line reason>
 The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
 
 1. Take the introducing PR `#N` from the step 4 blame instruction.
-2. Run `gh pr view <N> --json comments --jq '[.comments[].body | select(startswith("## Code review"))] | length'`.
+2. Count the code review comments from a trusted author (owner, member or collaborator). Anyone can comment on this public repo. A clean "no issues found" review counts, because that review missed the defect.
+
+   ```bash
+   gh pr view <N> --json comments \
+     --jq '[.comments[] | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select(.body | test("\\A\\s*(#{1,6} +Code review|<details><summary>✅ Code review — no issues found</summary>)"))] | length'
+   ```
+
 3. Record exactly one of these for step 4:
    - Layer is not `phase-4-review`: `corpus case: n/a — layer is <layer>`
-   - The count is `0` (a hotfix, a pre-harness PR, or a direct push): `corpus case: skipped — introducing PR #<N> has no "## Code review" comment`
+   - The count is `0` (a hotfix, a pre-harness PR, or a direct push): `corpus case: skipped — introducing PR #<N> has no code review comment from a trusted author`
    - `gh` exits non-zero: `corpus case: skipped — gh pr view #<N> failed: <first error line>`
    - The count is above `0`: the block below.
 

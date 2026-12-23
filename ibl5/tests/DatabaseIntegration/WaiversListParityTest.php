@@ -95,6 +95,92 @@ class WaiversListParityTest extends DatabaseTestCase
         );
     }
 
+    public function testOffseasonAddListAndSignRuleRefuseRosteredExpiringPlayer(): void
+    {
+        $season = $this->seasonStub(true);
+        $addPids = array_column($this->league->getFreeAgentsResult($season), 'pid');
+        $before = $this->fetchPlayerRow(200000104);
+
+        self::assertNotContains(200000104, $addPids);
+        self::assertNotContains(200000105, $addPids);
+        self::assertFalse($this->repo->isPlayerSignable(200000104, $season));
+        self::assertFalse($this->repo->isPlayerSignable(200000105, $season));
+
+        // Team 4 is a rival. Team 2 is the player's own team. Both contract branches write.
+        foreach ([4, 2] as $actingTeam) {
+            foreach ([false, true] as $hasExistingContract) {
+                self::assertSame(WaiverSignOutcome::NotEligible, $this->repo->signPlayerFromWaivers(
+                    200000104,
+                    ['team_name' => '', 'teamid' => $actingTeam],
+                    ['hasExistingContract' => $hasExistingContract, 'salary' => 35],
+                    $season
+                ));
+            }
+        }
+
+        self::assertSame($before, $this->fetchPlayerRow(200000104));
+    }
+
+    public function testOffseasonNoTeamPlayerStaysListedAndSignable(): void
+    {
+        $season = $this->seasonStub(true);
+
+        self::assertContains(200000109, array_column($this->league->getFreeAgentsResult($season), 'pid'));
+        self::assertSame(WaiverSignOutcome::Signed, $this->repo->signPlayerFromWaivers(
+            200000109,
+            ['team_name' => '', 'teamid' => 4],
+            ['hasExistingContract' => false, 'salary' => 35],
+            $season
+        ));
+        self::assertSame(
+            ['teamid' => 4, 'ordinal' => 800, 'cy' => 0, 'salary_yr1' => 35, 'salary_yr2' => 0],
+            $this->fetchPlayerRow(200000109)
+        );
+    }
+
+    public function testOffseasonRosterOrdinalBoundary(): void
+    {
+        $season = $this->seasonStub(true);
+        $addPids = array_column($this->league->getFreeAgentsResult($season), 'pid');
+
+        self::assertNotContains(200000110, $addPids);
+        self::assertFalse($this->repo->isPlayerSignable(200000110, $season));
+        self::assertContains(200000111, $addPids);
+        self::assertTrue($this->repo->isPlayerSignable(200000111, $season));
+    }
+
+    /** The new list is the pre-#2240 list minus rostered players, with nothing added. */
+    public function testOffseasonAddListDropsExactlyRosteredPlayersFromOldRule(): void
+    {
+        $result = $this->db->query(
+            "SELECT pid, teamid, ordinal FROM ibl_plr
+             WHERE retired = 0 AND ((CASE COALESCE(cy, 0) + 1
+                 WHEN 1 THEN salary_yr1 WHEN 2 THEN salary_yr2 WHEN 3 THEN salary_yr3
+                 WHEN 4 THEN salary_yr4 WHEN 5 THEN salary_yr5 WHEN 6 THEN salary_yr6
+                 ELSE 0 END = 0)
+               OR (ordinal > 960 AND name != '(no starter)'))"
+        );
+        self::assertInstanceOf(\mysqli_result::class, $result);
+
+        $kept = [];
+        $removed = [];
+        while ($row = $result->fetch_assoc()) {
+            self::assertIsInt($row['pid']);
+            $rostered = (int) $row['teamid'] > 0 && (int) $row['ordinal'] <= JsbConstants::WAIVERS_ORDINAL;
+            if ($rostered) {
+                $removed[] = $row['pid'];
+            } else {
+                $kept[] = $row['pid'];
+            }
+        }
+        $actual = array_column($this->league->getFreeAgentsResult($this->seasonStub(true)), 'pid');
+        sort($kept);
+        sort($actual);
+
+        self::assertContains(200000104, $removed);
+        self::assertSame($kept, $actual);
+    }
+
     private function assertParity(bool $offseason): void
     {
         $season = $this->seasonStub($offseason);
@@ -155,7 +241,7 @@ class WaiversListParityTest extends DatabaseTestCase
         $this->insertTestPlayer(200000104, 'Parity Expiring', [
             'teamid' => 2, 'ordinal' => 100, 'cy' => 1, 'salary_yr1' => 500, 'salary_yr2' => 0,
         ]);
-        // cy 0 with salary only next year: on both offseason lists
+        // cy 0 with salary_yr2 only: on the offseason waive list; rostered, so never on the add list
         $this->insertTestPlayer(200000105, 'Parity Cy Zero', [
             'teamid' => 2, 'ordinal' => 100, 'cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 300,
         ]);
@@ -167,6 +253,16 @@ class WaiversListParityTest extends DatabaseTestCase
         $this->insertTestPlayer(200000108, 'Parity Waived Contracted', [
             'teamid' => 3, 'ordinal' => 1000, 'cy' => 1, 'salary_yr1' => 400, 'salary_yr2' => 450,
         ]);
+        // no team, roster-range ordinal: only the teamid test can admit this player
+        $this->insertTestPlayer(200000109, 'Parity No Team', ['teamid' => 0, 'ordinal' => 100] + $zeroSalary);
+        // on a team at the last roster ordinal, contract ending: refused
+        $this->insertTestPlayer(200000110, 'Parity Last Roster Ordinal', [
+            'teamid' => 2, 'ordinal' => JsbConstants::WAIVERS_ORDINAL,
+        ] + $zeroSalary);
+        // on a team at the first waived ordinal, contract ending: claimable
+        $this->insertTestPlayer(200000111, 'Parity First Waived Ordinal', [
+            'teamid' => 2, 'ordinal' => JsbConstants::WAIVERS_ORDINAL + 1,
+        ] + $zeroSalary);
     }
 
     /**

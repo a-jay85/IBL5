@@ -40,10 +40,12 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
         . " AND `name` != '(no starter)'";
 
     /**
-     * Offseason add-list rule (League::getFreeAgentsResult()): free agents, plus
-     * waived players even when they still hold next-season salary.
+     * Offseason add-list rule (League::getFreeAgentsResult()): players with no team
+     * and no next-season salary, plus waived players even when they still hold
+     * next-season salary. A rostered player is refused, whichever team asks.
      */
-    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND ((CASE COALESCE(`cy`, 0) + 1"
+    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND (`teamid` = 0 OR `ordinal` > " . JsbConstants::WAIVERS_ORDINAL
+        . ") AND ((CASE COALESCE(`cy`, 0) + 1"
         . " WHEN 1 THEN `salary_yr1` WHEN 2 THEN `salary_yr2` WHEN 3 THEN `salary_yr3`"
         . " WHEN 4 THEN `salary_yr4` WHEN 5 THEN `salary_yr5` WHEN 6 THEN `salary_yr6`"
         . " ELSE 0 END = 0)"

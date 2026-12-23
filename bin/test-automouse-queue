@@ -350,7 +350,7 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     h_pass "cloud-readd-queued — an add of a queued plan clears a leftover marker"
 
     # A replacement for a plan at the cloud waits for that plan's PR.
-    for _state in fired sending failed no-pr parked; do
+    for _state in fired sending failed merged no-pr parked; do
         setup
         mkplan plan-xa.md
         mkplan plan-xb.md

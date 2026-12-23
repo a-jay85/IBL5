@@ -145,7 +145,8 @@ mk_sent() {  # <state>: demo already parked and sent
 status_next() {  # <label> <text>: what `queue status` says about demo
     h_contains "$1" "$(cb_env -- "$REPO/bin/automouse/queue" status 2>&1)" "next: $2"
 }
-listing() { (cd "$N" && ls -l queue skipped); }
+# No times: parking redates the link, so a minute rollover would look like a change.
+listing() { (cd "$N" && find queue skipped | sort | while IFS= read -r f; do printf '%s -> %s\n' "$f" "$(readlink "$f")"; done); }
 calls() { if [ -f "$L/$1" ]; then grep -c . "$L/$1"; else echo 0; fi; }
 slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
 mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
@@ -205,6 +206,10 @@ case_rules() {
     rule_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.' 'runs a local-stack test: Run `bin/db-test-up'
     rule_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.' 'runs a local-stack test: run'
     rule_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.' 'runs a local-stack test: bin/e2e-wt'
+    rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
+    rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
+    rule_case 'test db in a phase' 'Then `bin/test db` passes.' 'runs a local-stack test: bin/test db'
+    rule_case 'mutation check bare host' $'## Executable Mutations\n\n- file: a.php\n  check: curl -sf demo.localhost/x' 'a mutation check needs a local stack: curl -sf demo.localhost/x'
     rule_case 'test e2e in a phase' 'Then `bin/test e2e` passes.' 'runs a local-stack test: bin/test e2e'
     rule_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts' 'runs a local-stack test: npx playwright test'
     rule_case 'mutation check' $'## Executable Mutations\n\n- file: a.php\n  check: docker compose ps' 'a mutation check needs a local stack: docker compose ps'
@@ -252,7 +257,8 @@ case_matrix() {
     local cmd
     for cmd in 'bin/e2e-wt demo tests/e2e/x.spec.ts' 'bin/test e2e -- x.spec.ts' \
         'bin/db-test-up && ls' 'bin/db-query "$(cat q.sql)"' 'cd ibl5 && bunx playwright test x' \
-        'wget -q http://demo.localhost/ibl5/index.php'; do
+        'wget -q http://demo.localhost/ibl5/index.php' 'curl -sf demo.localhost/ibl5/index.php' \
+        'curl -sf localhost:8080' 'bin/test db' 'bin/test db --filter X'; do
         new_env
         mk_plan "$(matrix_body "$cmd")"
         run_cb demo --dry-run
@@ -809,6 +815,7 @@ case_poll_merged() {
     h_eq "poll-merged: one look" 1 "$(calls gh.argv)"
     h_eq "poll-merged: no post-plan" 0 "$(calls postplan.log)"
     h_contains "poll-merged: DM says so" "$(slurp "$L/dm.msg")" "PR 77 for demo merged before this wait saw it"
+    h_contains "poll-merged: marker says so" "$(cat "$N/skipped/demo.md.cloud")" "state=merged"
 
     mk_sent fired
     printf '[{"number":77,"headRefName":"demo","isCrossRepository":false,"state":"CLOSED"}]' > "$T/gh.json"

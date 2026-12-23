@@ -478,6 +478,7 @@ if [ "$1" = "status" ]; then
                 sending) next="send result unknown; look at https://claude.ai/code, then run bin/cloud-build --wait $slug if the session is there, else bin/automouse/queue $slug" ;;
                 fired)   next="wait for the PR from its cloud session; after a reboot run bin/cloud-build --wait $slug" ;;
                 no-pr)   next="no PR came in time; check its cloud session, then run bin/cloud-build --wait $slug" ;;
+                merged)  next="nothing; its PR merged, and bin/automouse/self-heal moves it to done/" ;;
                 failed)  next="post-plan did not start on its cloud PR; fix the cause, then run bin/cloud-build --wait $slug" ;;
                 *)       next="read skipped/${name}.cloud; its state is unknown" ;;
             esac

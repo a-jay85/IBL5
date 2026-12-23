@@ -155,7 +155,10 @@ check_text() {
         REFUSALS+=("uses a gh command the cloud lacks: $verb")
     done <<<"$hits"
 
-    hits=$(grep -oE 'gh pr (view|list) [^|;`]{0,200}--json [A-Za-z,]+' <<<"$FLAT") || true
+    # One command per line first, or one match spans two commands and only the
+    # last field list is read.
+    hits=$(awk '{ gsub(/gh pr /, "\ngh pr "); print }' <<<"$FLAT" \
+        | grep -oE 'gh pr (view|list) [^|;`]{0,200}--json [A-Za-z,]+') || true
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         fields=${line##*--json }

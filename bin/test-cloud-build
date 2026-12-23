@@ -194,6 +194,7 @@ case_rules() {
     rule_case 'gh issue' $'File it with gh issue\ncreate.' 'uses a gh command the cloud lacks: gh issue create'
     rule_case 'gh graphql' $'Read it with gh api\ngraphql.' 'uses a gh command the cloud lacks: gh api graphql'
     rule_case 'gh field' $'gh pr view 12 --json\nstate,comments' 'reads a PR field the cloud lacks: comments'
+    rule_case 'gh field before a second command' $'gh pr view 1 --json comments\ngh pr view 2 --json state' 'reads a PR field the cloud lacks: comments'
     rule_case 'manual row' '| 1 | look at it | Truly-manual | eyes |' 'has a Truly-manual row'
 }
 

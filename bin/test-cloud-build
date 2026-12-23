@@ -1,0 +1,799 @@
+#!/usr/bin/env bash
+# bin/test-cloud-build [case...]: tests for bin/cloud-build.
+#
+# No case name runs every case except launchd-real, which starts a real launchd
+# job on this Mac and runs only when named.
+#
+# Every run gets its own HOME, queue, plans dir, worktrees root and fake main
+# checkout. curl, gh, launchctl and discord-dm are stubs, so nothing here reaches
+# the network or the real queue. The token and trigger id are made-up values.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${SELF_DIR%/bin}"
+# shellcheck source=bin/lib/harness.sh
+. "$SELF_DIR/lib/harness.sh"
+
+CB="$REPO/bin/cloud-build"
+FAKE_TOKEN='fake-token-0000000000000000'
+FAKE_TRIGGER='trig_fake01'
+FAKE_URL="https://api.anthropic.com/v1/claude_code/routines/$FAKE_TRIGGER/fire"
+FAKE_SESSION='https://claude.ai/code/session_fake01'
+OK_BODY="{\"claude_code_session_url\": \"$FAKE_SESSION\"}"
+
+# --- fixtures ----------------------------------------------------------------
+
+write_stub() {  # <path>: body on stdin; the case dir is baked in as $T
+    { printf '#!/bin/sh\nT=%s\n' "'$T'"; cat; } > "$1"
+    chmod +x "$1"
+}
+
+new_env() {
+    h_tmp T
+    T=$(cd "$T" && pwd) # TMPDIR ends in a slash on macOS
+    H="$T/home"
+    N="$T/nightly"
+    P="$T/plans"
+    W="$T/worktrees"
+    M="$T/main"
+    B="$T/stubs"
+    L="$T/logs"
+    mkdir -p "$H" "$N/queue" "$N/skipped" "$P" "$W" "$M/bin" "$B" "$L"
+
+    printf '200' > "$T/curl.code"
+    printf '0' > "$T/curl.rc"
+    printf '%s' "$OK_BODY" > "$T/curl.body"
+    write_stub "$B/curl" <<'EOF'
+printf '%s\n' "$*" >> "$T/logs/curl.argv"
+cat > "$T/logs/curl.stdin"
+env > "$T/logs/curl.env"
+out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --output) out=$2; shift ;;
+        --data-binary) cp "${2#@}" "$T/logs/curl.payload"; shift ;;
+    esac
+    shift
+done
+[ ! -f "$T/curl.hook" ] || . "$T/curl.hook"
+cat "$T/curl.body" > "$out"
+cat "$T/curl.code"
+exit "$(cat "$T/curl.rc")"
+EOF
+    # gh answers call n from gh.seq/n, else from gh.json. The word FAIL fails it.
+    printf '[]' > "$T/gh.json"
+    mkdir -p "$T/gh.seq"
+    write_stub "$B/gh" <<'EOF'
+printf '%s\n' "$*" >> "$T/logs/gh.argv"
+n=$(grep -c . "$T/logs/gh.argv")
+if [ -f "$T/gh.barrier" ]; then
+    : > "$T/barrier.$$"
+    i=0
+    while [ "$(ls "$T"/barrier.* | grep -c .)" -lt 2 ] && [ "$i" -lt 100 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+fi
+[ ! -f "$T/gh.hook" ] || . "$T/gh.hook"
+f="$T/gh.json"
+[ ! -f "$T/gh.seq/$n" ] || f="$T/gh.seq/$n"
+[ "$(cat "$f")" != FAIL ] || exit 1
+cat "$f"
+EOF
+    printf '0' > "$T/launchctl.rc"
+    write_stub "$B/launchctl" <<'EOF'
+printf '%s\n' "$*" >> "$T/logs/launchctl.argv"
+exit "$(cat "$T/launchctl.rc")"
+EOF
+    write_stub "$B/dm" <<'EOF'
+printf '%s\n' "$*" >> "$T/logs/dm.argv"
+cat >> "$T/logs/dm.msg"
+printf '\n' >> "$T/logs/dm.msg"
+EOF
+    write_stub "$M/bin/post-plan-now" <<'EOF'
+printf '%s|headless=%s|pwd=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" >> "$T/logs/postplan.log"
+[ ! -f "$T/pp.rc" ] || exit "$(cat "$T/pp.rc")"
+EOF
+}
+
+# cb_env [VAR=value ...] -- <command...>: run a command in the case environment.
+cb_env() {
+    local extra=()
+    while [ "$1" != -- ]; do extra+=("$1"); shift; done
+    shift
+    env -u CLOUD_BUILD_POLL_SECS -u CLOUD_BUILD_WAIT_SECS -u CLAUDE_HEADLESS -u NOTIFY \
+        HOME="$H" NIGHTLY_DIR="$N" PLANS_DIR="$P" WORKTREES_ROOT="$W" CLOUD_BUILD_MAIN_ROOT="$M" \
+        PATH="$B:$PATH" LAUNCHCTL_CMD="$B/launchctl" DISCORD_DM="$B/dm" \
+        "${extra[@]+"${extra[@]}"}" "$@"
+}
+
+run_cb() {  # <args...>: sets OUT and RC
+    OUT=$(cb_env -- "$CB" "$@" 2>&1)
+    RC=$?
+}
+
+mk_plan() {  # <body> [frontmatter lines]: plan "demo", queued at 010
+    local front=${2-'impl_model: sonnet'}
+    printf -- '---\n%s\n---\n# Plan: demo\n\n%s\n' "$front" "$1" > "$P/demo.md"
+    ln -sfn "$P/demo.md" "$N/queue/010-demo.md"
+}
+
+mk_creds() {
+    mkdir -p "$H/.claude/cloud-build"
+    printf 'fire_url=%s\ntoken=%s\n' "$FAKE_URL" "$FAKE_TOKEN" > "$H/.claude/cloud-build/credentials"
+    chmod 600 "$H/.claude/cloud-build/credentials"
+}
+
+ready_env() {  # an eligible queued plan with working credentials
+    new_env
+    mk_plan 'Add one test.'
+    mk_creds
+}
+
+mk_sent() {  # <state>: demo already parked and sent
+    new_env
+    printf -- '---\nimpl_model: sonnet\n---\n# Plan: demo\n' > "$P/demo.md"
+    ln -s "$P/demo.md" "$N/skipped/demo.md"
+    printf 'state=%s\nentry=010-demo.md\ntime=2026-01-01T00:00:00Z\nurl=%s\n' "$1" "$FAKE_SESSION" \
+        > "$N/skipped/demo.md.cloud"
+}
+
+listing() { (cd "$N" && ls -l queue skipped); }
+calls() { if [ -f "$L/$1" ]; then grep -c . "$L/$1"; else echo 0; fi; }
+slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
+mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+pr_json() { printf '[{"number":%s,"headRefName":"demo","isCrossRepository":%s}]' "$1" "$2"; }
+
+assert_refused() {  # <label> <reason>: exit 3 with that reason and no other
+    local n
+    n=$(grep -c '^refuse: ' <<<"$OUT")
+    h_eq "$1: exit 3" 3 "$RC"
+    h_eq "$1: one reason" 1 "$n"
+    h_contains "$1: reason" "$OUT" "refuse: $2"
+}
+
+# --- cases -------------------------------------------------------------------
+
+case_usage() {
+    local before args
+    ready_env
+    before=$(ls -lR "$T")
+    for args in '--bogus demo' '' 'demo other' '010-demo' 'demo.md' '../demo' 'nosuch' '--wait demo --dry-run'; do
+        # shellcheck disable=SC2086  # each word of the list entry is one argument
+        run_cb $args
+        h_eq "usage [$args]: exit 2" 2 "$RC"
+    done
+    run_cb --bogus demo
+    h_contains "usage: names the unknown flag" "$OUT" "--bogus"
+    run_cb 010-demo
+    h_contains "usage: queue number gives the slug" "$OUT" "queue number: demo"
+    run_cb demo.md
+    h_contains "usage: .md gives the slug" "$OUT" "without .md: demo"
+    h_eq "usage: nothing changed" "$before" "$(ls -lR "$T")"
+}
+
+rule_case() {  # <label> <body> <reason>
+    new_env
+    mk_plan "$2"
+    run_cb demo --dry-run
+    assert_refused "$1" "$3"
+}
+
+case_rules() {
+    rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
+    rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
+    rule_case 'button' $'Press the Save button\non real data.' 'presses a button on real data'
+    rule_case 'db-query' $'Check with bin/db-query\n"SELECT 1".' 'reads the local database'
+    rule_case 'docker' $'Look at docker exec -i\nibl5-mariadb ls.' 'reads the local database'
+    rule_case 'jsb vm' $'Confirm on the Windows\nVM.' 'needs the JSB machine'
+    rule_case 'frida' 'Hook it with Frida.' 'needs the JSB machine'
+    rule_case 'past PRs' $'Replay over the last 400\nmerged PRs.' 'counts over past PRs'
+    rule_case 'prod curl' $'curl -sI\nhttps://iblhoops.net/ibl5/' 'touches production'
+    rule_case 'prod script' $'Run\n`bin/db-sync-prod` once.' 'touches production'
+    rule_case 'gh issue' $'File it with gh issue\ncreate.' 'uses a gh command the cloud lacks: gh issue create'
+    rule_case 'gh graphql' $'Read it with gh api\ngraphql.' 'uses a gh command the cloud lacks: gh api graphql'
+    rule_case 'gh field' $'gh pr view 12 --json\nstate,comments' 'reads a PR field the cloud lacks: comments'
+    rule_case 'manual row' '| 1 | look at it | Truly-manual | eyes |' 'has a Truly-manual row'
+}
+
+case_near_miss() {
+    new_env
+    mk_plan 'The `bin/wt-stack` script and the `bin/wt-up` script exist.
+The `bin/db-query` helper is not called here.
+See https://iblhoops.net for the site. This adds a button press test for one PR.
+The word Truly-manual appears in this sentence only.
+Read it with gh pr view 12 --json state
+List with gh pr list
+Open with gh pr create'
+    run_cb demo --dry-run
+    h_eq "near-miss: exit 0" 0 "$RC"
+    h_contains "near-miss: text pass" "$OUT" "text checks: pass"
+    h_not_contains "near-miss: no refusal" "$OUT" "refuse:"
+}
+
+case_all_reasons() {
+    new_env
+    mk_plan $'bin/wt-stack start demo\ngh issue create'
+    run_cb demo --dry-run
+    h_eq "all-reasons: exit 3" 3 "$RC"
+    h_eq "all-reasons: two lines" 2 "$(grep -c '^refuse: ' <<<"$OUT")"
+    h_contains "all-reasons: stack" "$OUT" "refuse: starts a local stack"
+    h_contains "all-reasons: gh" "$OUT" "gh issue create"
+    h_contains "all-reasons: verdict" "$OUT" "text checks: refused"
+}
+
+model_case() {  # <label> <frontmatter> <reason>
+    new_env
+    mk_plan 'Add one test.' "$2"
+    run_cb demo --dry-run
+    assert_refused "$1" "$3"
+}
+
+case_model() {
+    model_case 'model opus' 'impl_model: opus' 'needs model claude-opus'
+    model_case 'model absent' 'title: x' 'needs model claude-opus'
+    model_case 'model bad' 'impl_model: gpt' 'needs model gpt'
+    model_case 'opus judge' $'impl_model: sonnet\nmanual_judge: opus' 'needs an Opus judge'
+    new_env
+    mk_plan 'Add one test.'
+    run_cb demo --dry-run
+    h_eq "model sonnet passes" 0 "$RC"
+    mk_plan 'manual_judge: opus'
+    run_cb demo --dry-run
+    h_eq "manual_judge in the body passes" 0 "$RC"
+}
+
+case_state() {
+    ready_env
+    rm "$N/queue/010-demo.md"
+    run_cb demo
+    assert_refused 'state not queued' 'not in the automouse queue'
+
+    ready_env
+    : > "$N/queue/demo.md.attempts"
+    run_cb demo
+    assert_refused 'state attempts' 'automouse already started it'
+
+    ready_env
+    mkdir "$N/queue/demo.md.lock"
+    run_cb demo
+    assert_refused 'state lock' 'automouse already started it'
+
+    ready_env
+    mkdir "$W/demo"
+    run_cb demo
+    assert_refused 'state worktree' 'automouse already started it'
+
+    mk_sent fired
+    mk_creds
+    run_cb demo
+    h_eq "state marker: exit 3" 3 "$RC"
+    h_contains "state marker: reason" "$OUT" "already sent to the cloud (fired at 2026-01-01T00:00:00Z) $FAKE_SESSION"
+    h_eq "state marker: no send" 0 "$(calls curl.argv)"
+
+    mk_sent parked
+    mk_creds
+    run_cb demo
+    h_contains "state parked: says how to clear" "$OUT" "bin/automouse/queue demo"
+}
+
+case_state_gh() {
+    ready_env
+    pr_json 12 false > "$T/gh.json"
+    run_cb demo
+    assert_refused 'state-gh open PR' 'a PR already exists for this branch: 12'
+    h_contains "state-gh: asks for every state" "$(slurp "$L/gh.argv")" "--state all"
+
+    ready_env
+    pr_json 9 false > "$T/gh.json"
+    run_cb demo
+    assert_refused 'state-gh merged PR' 'a PR already exists for this branch: 9'
+
+    ready_env
+    pr_json 13 true > "$T/gh.json"
+    run_cb demo
+    h_eq "state-gh fork passes" 0 "$RC"
+
+    ready_env
+    printf 'FAIL' > "$T/gh.json"
+    run_cb demo
+    assert_refused 'state-gh gh fails' 'could not check for an existing PR'
+    h_eq "state-gh gh fails: no send" 0 "$(calls curl.argv)"
+}
+
+case_dry_run() {
+    local before
+    new_env
+    mk_plan 'Add one test.'
+    before=$(ls -lR "$N" "$H")
+    run_cb demo --dry-run
+    h_eq "dry-run: exit 0" 0 "$RC"
+    h_contains "dry-run: PR check skipped" "$OUT" "PR check: not checked in a dry run"
+    h_contains "dry-run: depends skipped" "$OUT" "depends_on: not checked in a dry run"
+    h_contains "dry-run: setup reason" "$OUT" "setup: no credentials file"
+    h_contains "dry-run: size" "$OUT" "payload: "
+    h_contains "dry-run: what a real run does" "$OUT" "a real run would:"
+    h_eq "dry-run: no curl" 0 "$(calls curl.argv)"
+    h_eq "dry-run: no gh" 0 "$(calls gh.argv)"
+    h_eq "dry-run: no launchctl" 0 "$(calls launchctl.argv)"
+    h_eq "dry-run: nothing changed" "$before" "$(ls -lR "$N" "$H")"
+    mk_creds
+    run_cb demo --dry-run
+    h_contains "dry-run: ready setup" "$OUT" "setup: ready"
+}
+
+creds_case() {  # <label>: the credentials file is already broken
+    local before
+    before=$(listing)
+    run_cb demo
+    h_eq "creds $1: exit 2" 2 "$RC"
+    h_eq "creds $1: queue unchanged" "$before" "$(listing)"
+    h_eq "creds $1: no send" 0 "$(calls curl.argv)"
+    h_not_contains "creds $1: no token shown" "$OUT" "$FAKE_TOKEN"
+    h_not_contains "creds $1: no trigger shown" "$OUT" "$FAKE_TRIGGER"
+    h_contains "creds $1: points at setup" "$OUT" "ibl5/docs/CLOUD_SESSIONS.md"
+}
+
+case_creds() {
+    local f mode
+    ready_env; f="$H/.claude/cloud-build/credentials"
+    rm "$f"; creds_case missing
+    ready_env; f="$H/.claude/cloud-build/credentials"
+    mv "$f" "$f.real"; ln -s "$f.real" "$f"; creds_case symlink
+    for mode in 640 604; do
+        ready_env; chmod "$mode" "$H/.claude/cloud-build/credentials"; creds_case "mode $mode"
+    done
+    ready_env; : > "$H/.claude/cloud-build/credentials"; creds_case empty
+    ready_env; printf 'fire_url=%s\n' "$FAKE_URL" > "$H/.claude/cloud-build/credentials"
+    creds_case 'no token'
+    ready_env
+    printf 'fire_url=https://evil.example/v1/claude_code/routines/%s/fire\ntoken=%s\n' "$FAKE_TRIGGER" "$FAKE_TOKEN" \
+        > "$H/.claude/cloud-build/credentials"
+    creds_case 'other host'
+    ready_env
+    printf 'fire_url=%s\ntoken=%s\n' "http://${FAKE_URL#https://}" "$FAKE_TOKEN" > "$H/.claude/cloud-build/credentials"
+    creds_case 'plain http'
+    ready_env
+    run_cb demo
+    h_eq "creds 600: exit 0" 0 "$RC"
+}
+
+case_payload() {
+    local overhead base pad
+    new_env
+    mk_creds
+    mk_plan "Say \"hi\" and 'bye'. A back\\slash and \\n stays.
+\$(touch $T/pwned)
+| a | b |
+|---|---|
+| Ünïcode | 漢字 → ok |"
+    printf 'shared "notes" é\n' > "$P/demo-shared-context.md"
+    run_cb demo
+    h_eq "payload: exit 0" 0 "$RC"
+    {
+        printf 'Plan slug: demo\n\n===== PLAN =====\n'
+        cat "$P/demo.md"
+        printf '\n\n===== SHARED CONTEXT =====\n'
+        cat "$P/demo-shared-context.md"
+    } > "$T/want"
+    jq -j '.text' "$L/curl.payload" > "$T/got"
+    if cmp -s "$T/want" "$T/got"; then h_pass "payload: exact bytes"; else h_fail "payload: exact bytes"; fi
+    h_absent "payload: nothing ran" "$T/pwned"
+
+    overhead=$(printf 'Plan slug: demo\n\n===== PLAN =====\n\n\n===== SHARED CONTEXT =====\n' | wc -c)
+    for pad in 0 1; do
+        new_env
+        mk_creds
+        mk_plan 'x'
+        base=$(wc -c < "$P/demo.md")
+        head -c "$((65536 - overhead - base + pad))" /dev/zero | tr '\0' a >> "$P/demo.md"
+        run_cb demo
+        if [ "$pad" -eq 0 ]; then
+            h_eq "payload at limit: exit 0" 0 "$RC"
+            h_eq "payload at limit: sent" 1 "$(calls curl.argv)"
+        else
+            assert_refused 'payload over limit' 'plan text is 65537 bytes, limit 65536'
+            h_eq "payload over limit: no send" 0 "$(calls curl.argv)"
+        fi
+    done
+}
+
+case_fire() {
+    local argv stdin
+    ready_env
+    printf 'ls "%s/queue" > "$T/logs/queue-at-call"\n' "$N" > "$T/curl.hook"
+    run_cb demo
+    h_eq "fire: exit 0" 0 "$RC"
+    h_eq "fire: one curl call" 1 "$(calls curl.argv)"
+    argv=$(slurp "$L/curl.argv")
+    stdin=$(slurp "$L/curl.stdin")
+    h_contains "fire: config from stdin" "$argv" "--config -"
+    h_not_contains "fire: no retry" "$argv" "--retry"
+    h_not_contains "fire: no redirects" "$argv" "--location"
+    h_contains "fire: url on stdin" "$stdin" "url = \"$FAKE_URL\""
+    h_contains "fire: header on stdin" "$stdin" "header = \"Authorization: Bearer $FAKE_TOKEN\""
+    h_not_contains "fire: out of queue at send time" "$(slurp "$L/queue-at-call")" "010-demo.md"
+    h_exists "fire: plan parked" "$N/skipped/demo.md"
+    h_contains "fire: marker fired" "$(slurp "$N/skipped/demo.md.cloud")" "state=fired"
+    h_contains "fire: marker url" "$(slurp "$N/skipped/demo.md.cloud")" "url=$FAKE_SESSION"
+    h_contains "fire: prints session" "$OUT" "$FAKE_SESSION"
+    h_absent "fire: lock released" "$N/queue/demo.md.lock"
+}
+
+secret_scan() {  # <label> <file or text...>
+    local label=$1
+    shift
+    h_not_contains "secret $label: no token" "$*" "$FAKE_TOKEN"
+    h_not_contains "secret $label: no trigger" "$*" "$FAKE_TRIGGER"
+}
+
+case_secret() {
+    local code
+    for code in 200 401; do
+        ready_env
+        printf '%s' "$code" > "$T/curl.code"
+        OUT=$(cb_env -- "$BASH" -x "$CB" demo 2>&1)
+        secret_scan "$code output" "$OUT"
+        h_eq "secret $code: it did send" 1 "$(calls curl.argv)"
+        secret_scan "$code curl argv" "$(slurp "$L/curl.argv")"
+        secret_scan "$code curl env" "$(slurp "$L/curl.env")"
+        secret_scan "$code gh argv" "$(slurp "$L/gh.argv")"
+        secret_scan "$code launchctl argv" "$(slurp "$L/launchctl.argv")"
+        secret_scan "$code marker" "$(slurp "$N/skipped/demo.md.cloud")"
+        secret_scan "$code saved files" \
+            "$(find "$H/.claude/cloud-build/jobs" "$H/.claude/cloud-build/logs" -type f -exec cat {} + 2>/dev/null)"
+    done
+}
+
+reject_case() {  # <label> <http code> <curl rc>
+    local before
+    ready_env
+    printf '%s' "$2" > "$T/curl.code"
+    printf '%s' "$3" > "$T/curl.rc"
+    printf '{"error":{"type":"some_error"}}' > "$T/curl.body"
+    before=$(listing)
+    run_cb demo
+    h_eq "reject $1: exit 4" 4 "$RC"
+    h_eq "reject $1: queue as before" "$before" "$(listing)"
+    h_absent "reject $1: marker gone" "$N/skipped/demo.md.cloud"
+    h_absent "reject $1: lock gone" "$N/queue/demo.md.lock"
+    h_eq "reject $1: one try" 1 "$(calls curl.argv)"
+}
+
+case_reject() {
+    local code rc
+    for code in 400 401 403 404 429; do
+        reject_case "$code" "$code" 0
+        h_contains "reject $code: names it" "$OUT" "HTTP $code, some_error"
+        case "$code" in
+            401|403) h_contains "reject $code: token hint" "$OUT" "token may be revoked" ;;
+            429) h_contains "reject $code: limit hint" "$OUT" "30 sends an hour" ;;
+        esac
+    done
+    for rc in 6 7; do
+        reject_case "curl $rc" 000 "$rc"
+        h_contains "reject curl $rc: names it" "$OUT" "curl code $rc"
+    done
+}
+
+unknown_case() {  # <label> <http code> <curl rc> <body>
+    ready_env
+    printf '%s' "$2" > "$T/curl.code"
+    printf '%s' "$3" > "$T/curl.rc"
+    printf '%s' "$4" > "$T/curl.body"
+    run_cb demo
+    h_eq "unknown $1: exit 5" 5 "$RC"
+    h_exists "unknown $1: parked" "$N/skipped/demo.md"
+    h_absent "unknown $1: not queued" "$N/queue/010-demo.md"
+    h_contains "unknown $1: marker" "$(slurp "$N/skipped/demo.md.cloud")" "state=sending"
+    h_contains "unknown $1: tells owner" "$OUT" "bin/cloud-build --wait demo"
+    h_contains "unknown $1: other command" "$OUT" "bin/automouse/queue demo"
+    h_eq "unknown $1: one try" 1 "$(calls curl.argv)"
+    run_cb demo
+    h_eq "unknown $1: second run refused" 3 "$RC"
+    h_eq "unknown $1: never resent" 1 "$(calls curl.argv)"
+}
+
+case_unknown() {
+    local code
+    for code in 500 503 302 408; do
+        unknown_case "$code" "$code" 0 "$OK_BODY"
+    done
+    unknown_case 'curl 28' 000 28 ''
+    unknown_case '200 no url' 200 0 '{}'
+    unknown_case '200 bad url' 200 0 '{"claude_code_session_url":"https://evil.example/"}'
+}
+
+case_race() {
+    local p1 p2 r1 r2
+    ready_env
+    printf 'mkdir -p "%s/queue/demo.md.lock"\n' "$N" > "$T/gh.hook"
+    run_cb demo
+    assert_refused 'race lock taken' 'automouse just claimed it'
+    h_eq "race lock taken: no send" 0 "$(calls curl.argv)"
+    h_exists "race lock taken: still queued" "$N/queue/010-demo.md"
+    h_absent "race lock taken: no marker" "$N/skipped/demo.md.cloud"
+
+    ready_env
+    : > "$T/gh.barrier"
+    cb_env -- "$CB" demo > "$T/out1" 2>&1 &
+    p1=$!
+    cb_env -- "$CB" demo > "$T/out2" 2>&1 &
+    p2=$!
+    wait "$p1"; r1=$?
+    wait "$p2"; r2=$?
+    h_eq "race two runs: one wins" "0 3" "$(printf '%s\n%s\n' "$r1" "$r2" | sort | tr '\n' ' ' | sed 's/ $//')"
+    h_eq "race two runs: one send" 1 "$(calls curl.argv)"
+}
+
+case_interrupt() {
+    local pid rc i before
+    ready_env
+    printf 'sleep 2\n' > "$T/curl.hook"
+    cb_env -- "$CB" demo > "$T/out" 2>&1 &
+    pid=$!
+    for ((i = 0; i < 100; i++)); do
+        [ -f "$L/curl.argv" ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid"
+    wait "$pid"; rc=$?
+    h_eq "interrupt during send: exit 5" 5 "$rc"
+    h_exists "interrupt during send: parked" "$N/skipped/demo.md"
+    h_contains "interrupt during send: marker" "$(slurp "$N/skipped/demo.md.cloud")" "state=sending"
+
+    ready_env
+    write_stub "$B/mv" <<'EOF'
+case "$2" in */skipped/demo.md) exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+    before=$(listing)
+    run_cb demo
+    h_eq "failing dispose: exit 4" 4 "$RC"
+    h_eq "failing dispose: queue as before" "$before" "$(listing)"
+    h_absent "failing dispose: no lock left" "$N/queue/demo.md.lock"
+    h_eq "failing dispose: no send" 0 "$(calls curl.argv)"
+
+    ready_env
+    write_stub "$B/mv" <<'EOF'
+/bin/mv "$@"
+rc=$?
+case "$2" in */skipped/demo.md) : > "$T/moved"; sleep 2 ;; esac
+exit $rc
+EOF
+    before=$(listing)
+    cb_env -- "$CB" demo > "$T/out" 2>&1 &
+    pid=$!
+    for ((i = 0; i < 100; i++)); do
+        [ -f "$T/moved" ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid"
+    wait "$pid"; rc=$?
+    h_eq "interrupt while parking: exit 4" 4 "$rc"
+    h_eq "interrupt while parking: queue as before" "$before" "$(listing)"
+    h_eq "interrupt while parking: no send" 0 "$(calls curl.argv)"
+}
+
+runner_file() {
+    local f
+    for f in "$H/.claude/cloud-build/jobs/"demo-*; do
+        printf '%s\n' "$f"
+        return 0
+    done
+}
+
+case_submit() {
+    local runner text submit
+    new_env
+    N="$T/night ly"
+    mkdir -p "$N/queue" "$N/skipped"
+    mk_plan 'Add one test.'
+    mk_creds
+    run_cb demo
+    h_eq "submit: exit 0" 0 "$RC"
+    h_eq "submit: one launchctl call" 1 "$(calls launchctl.argv)"
+    submit=$(slurp "$L/launchctl.argv")
+    h_contains "submit: label" "$submit" "submit -l com.ibl5.cloud-build-demo-"
+    runner=$(runner_file)
+    text=$(slurp "$runner")
+    if "$BASH" -n "$runner"; then h_pass "submit: runner parses"; else h_fail "submit: runner parses"; fi
+    h_eq "submit: runner mode" 700 "$(mode_of "$runner")"
+    h_contains "submit: absolute script" "$text" "'$CB' --poll 'demo'"
+    h_contains "submit: quoted queue dir" "$text" "NIGHTLY_DIR='$N'"
+    h_contains "submit: poll default" "$text" "CLOUD_BUILD_POLL_SECS='60'"
+    h_contains "submit: wait default" "$text" "CLOUD_BUILD_WAIT_SECS='10800'"
+    h_contains "submit: notify on" "$text" "NOTIFY=1"
+    h_not_contains "submit: nothing left to expand" "$text" '$'
+
+    ready_env
+    printf '1' > "$T/launchctl.rc"
+    run_cb demo
+    h_eq "submit refused: exit 6" 6 "$RC"
+    h_contains "submit refused: says how to retry" "$OUT" "bin/cloud-build --wait demo"
+    h_exists "submit refused: stays parked" "$N/skipped/demo.md"
+    h_absent "submit refused: not requeued" "$N/queue/010-demo.md"
+}
+
+poll_cb() {  # [VAR=value ...]: one --poll run; sets OUT and RC
+    OUT=$(cb_env NOTIFY=1 CLOUD_BUILD_POLL_SECS=1 "$@" -- "$CB" --poll demo 2>&1)
+    RC=$?
+}
+
+case_poll_ship() {
+    local log
+    mk_sent fired
+    printf '[]' > "$T/gh.seq/1"
+    printf '[]' > "$T/gh.seq/2"
+    printf 'FAIL' > "$T/gh.seq/3"
+    pr_json 77 false > "$T/gh.json"
+    poll_cb CLAUDE_HEADLESS=1
+    h_eq "poll-ship: exit 0" 0 "$RC"
+    h_eq "poll-ship: post-plan once" 1 "$(calls postplan.log)"
+    log=$(slurp "$L/postplan.log")
+    h_eq "poll-ship: args, env and dir" "--auto --pr 77|headless=unset|pwd=$M" "$log"
+    h_eq "poll-ship: four looks" 4 "$(calls gh.argv)"
+    poll_cb
+    h_eq "poll-ship: second poll refused" 3 "$RC"
+    h_eq "poll-ship: still once" 1 "$(calls postplan.log)"
+}
+
+case_poll_race() {
+    local p1 p2
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    : > "$T/gh.barrier"
+    cb_env CLOUD_BUILD_POLL_SECS=1 -- "$CB" --poll demo > "$T/out1" 2>&1 &
+    p1=$!
+    cb_env CLOUD_BUILD_POLL_SECS=1 -- "$CB" --poll demo > "$T/out2" 2>&1 &
+    p2=$!
+    wait "$p1"
+    wait "$p2"
+    h_eq "poll-race: post-plan once" 1 "$(calls postplan.log)"
+}
+
+case_poll_fork() {
+    mk_sent fired
+    pr_json 78 true > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=2
+    h_eq "poll-fork: ends at the limit" 7 "$RC"
+    h_eq "poll-fork: never shipped" 0 "$(calls postplan.log)"
+}
+
+case_poll_timeout() {
+    local looks
+    mk_sent fired
+    poll_cb CLOUD_BUILD_WAIT_SECS=3
+    h_eq "poll-timeout: exit 7" 7 "$RC"
+    looks=$(calls gh.argv)
+    if [ "$looks" -ge 2 ]; then h_pass "poll-timeout: looked twice"; else h_fail "poll-timeout: looked twice" "$looks"; fi
+    h_eq "poll-timeout: one DM" 1 "$(calls dm.argv)"
+    h_contains "poll-timeout: DM on the errors channel" "$(slurp "$L/dm.argv")" "--error -"
+    h_contains "poll-timeout: DM has the session" "$(slurp "$L/dm.msg")" "$FAKE_SESSION"
+
+    mk_sent fired
+    printf '[]' > "$T/gh.seq/1"
+    pr_json 77 false > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=3 CLOUD_BUILD_POLL_SECS=4
+    h_eq "poll-timeout: PR on the last look ships" 0 "$RC"
+    h_eq "poll-timeout: shipped once" 1 "$(calls postplan.log)"
+}
+
+case_poll_fail() {
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    printf '76' > "$T/pp.rc"
+    poll_cb
+    h_eq "poll-fail: exit 8" 8 "$RC"
+    h_eq "poll-fail: one try" 1 "$(calls postplan.log)"
+    h_eq "poll-fail: one DM" 1 "$(calls dm.argv)"
+    h_contains "poll-fail: DM names the code" "$(slurp "$L/dm.msg")" "exit 76"
+    h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "bin/post-plan-now --auto --pr 77"
+}
+
+case_poll_env() {
+    local var want value
+    for var in CLOUD_BUILD_POLL_SECS:60 CLOUD_BUILD_WAIT_SECS:10800; do
+        want=${var#*:}
+        var=${var%:*}
+        mk_sent fired
+        run_cb --wait demo
+        h_contains "poll-env $var unset" "$(slurp "$(runner_file)")" "$var='$want'"
+        mk_sent fired
+        OUT=$(cb_env "$var=" -- "$CB" --wait demo 2>&1)
+        h_contains "poll-env $var empty" "$(slurp "$(runner_file)")" "$var='$want'"
+        for value in abc 0 -5; do
+            mk_sent fired
+            OUT=$(cb_env "$var=$value" -- "$CB" --wait demo 2>&1)
+            RC=$?
+            h_eq "poll-env $var=$value: exit 2" 2 "$RC"
+            h_contains "poll-env $var=$value: names it" "$OUT" "$var"
+            h_eq "poll-env $var=$value: no job" 0 "$(calls launchctl.argv)"
+        done
+    done
+}
+
+case_wait_cmd() {
+    mk_sent fired
+    rm "$N/skipped/demo.md.cloud"
+    run_cb --wait demo
+    h_eq "wait-cmd no marker: exit 3" 3 "$RC"
+    mk_sent parked
+    run_cb --wait demo
+    h_eq "wait-cmd parked: exit 3" 3 "$RC"
+    mk_sent fired
+    : > "$N/skipped/demo.md.cloud-shipped"
+    run_cb --wait demo
+    h_eq "wait-cmd shipped: exit 3" 3 "$RC"
+    mk_sent sending
+    run_cb --wait demo
+    h_eq "wait-cmd sending: exit 0" 0 "$RC"
+    h_eq "wait-cmd sending: one job" 1 "$(calls launchctl.argv)"
+    h_eq "wait-cmd sending: no send" 0 "$(calls curl.argv)"
+}
+
+case_bare_env() {
+    new_env
+    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin "$BASH" "$CB" --help 2>&1) && RC=0 || RC=$?
+    h_eq "bare-env: help exit 0" 0 "$RC"
+    h_contains "bare-env: help text" "$OUT" "Exit codes:"
+    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin "$BASH" "$CB" demo --dry-run 2>&1) && RC=0 || RC=$?
+    h_eq "bare-env: no HOME exit 2" 2 "$RC"
+    h_contains "bare-env: says so" "$OUT" "HOME is not set"
+    h_not_contains "bare-env: no unbound variable" "$OUT" "unbound variable"
+}
+
+case_launchd_real() {
+    local slug=zz-launchd-smoke i label
+    if [ "$(uname -s)" != Darwin ]; then
+        echo 'SKIP: launchd-real needs launchctl'
+        H_SKIP_OK=1
+        h_skip 'launchd-real'
+        return 0
+    fi
+    new_env
+    printf 'state=fired\nentry=010-%s.md\ntime=2026-01-01T00:00:00Z\n' "$slug" > "$N/skipped/$slug.md.cloud"
+    printf '[{"number":77,"headRefName":"%s","isCrossRepository":false}]' "$slug" > "$T/gh.json"
+    OUT=$(env -u LAUNCHCTL_CMD -u CLAUDE_HEADLESS HOME="$H" NIGHTLY_DIR="$N" PLANS_DIR="$P" \
+        CLOUD_BUILD_MAIN_ROOT="$M" CLOUD_BUILD_POLL_SECS=1 CLOUD_BUILD_WAIT_SECS=30 \
+        PATH="$B:$PATH" DISCORD_DM="$B/dm" "$CB" --wait "$slug" 2>&1)
+    RC=$?
+    h_eq "launchd-real: submitted" 0 "$RC"
+    for ((i = 0; i < 60; i++)); do
+        [ -f "$L/postplan.log" ] && break
+        sleep 1
+    done
+    h_eq "launchd-real: post-plan ran once" 1 "$(calls postplan.log)"
+    h_contains "launchd-real: args" "$(slurp "$L/postplan.log")" "--auto --pr 77|headless=unset"
+    # Let the job finish and drop its own label before the temp dir goes.
+    for label in "$H/.claude/cloud-build/jobs/$slug-"*; do
+        label="com.ibl5.cloud-build-$slug-${label##*-}"
+        label=${label%.once}
+        for ((i = 0; i < 20; i++)); do
+            launchctl list "$label" >/dev/null 2>&1 || break
+            sleep 1
+        done
+        launchctl remove "$label" >/dev/null 2>&1 || true
+    done
+    if [ "$(calls postplan.log)" -ne 1 ]; then
+        cat "$H/.claude/cloud-build/logs/"* 2>/dev/null
+    fi
+}
+
+ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
+    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-fail
+    poll-env wait-cmd bare-env)
+
+[ $# -gt 0 ] || set -- "${ALL_CASES[@]}"
+for name in "$@"; do
+    fn="case_${name//-/_}"
+    if ! declare -F "$fn" >/dev/null; then
+        echo "test-cloud-build: unknown case: $name" >&2
+        exit 2
+    fi
+done
+for name in "$@"; do
+    "case_${name//-/_}"
+done
+h_done

@@ -126,7 +126,7 @@ class PlrExportService implements PlrExportServiceInterface
 
         // Step 3c: Offseason only: write new rookie rows into empty slots
         if ($this->newRowRepository !== null) {
-            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $releasePids, $result);
+            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $releasePids, array_column($dbPlayers, 'name', 'pid'), $result);
         }
 
         // Step 2: Index player records (line index → pid), after relocation moved lines
@@ -212,12 +212,13 @@ class PlrExportService implements PlrExportServiceInterface
      *
      * @param array<int, string> $lines
      * @param array<int, true> $releasePids
+     * @param array<int, string> $dbNames pid => ibl_plr name
      * @return array<int, string>
      */
-    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, array $releasePids, PlrWriteResult $result): array
+    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, array $releasePids, array $dbNames, PlrWriteResult $result): array
     {
         $pidsInFile = PlrFileWriter::indexPlayerRecords($lines);
-        $undrafted = $this->undraftedCandidates($lines, $pidsInFile, $newRowRepository, $result);
+        $undrafted = $this->undraftedCandidates($lines, $pidsInFile, $dbNames, $newRowRepository, $result);
         $assembled = PlrRookieRowAssembler::assemble(
             array_merge($newRowRepository->getRookieCandidates(), $undrafted),
             $newRowRepository->getPositionBodyAverages(),
@@ -258,9 +259,10 @@ class PlrExportService implements PlrExportServiceInterface
      *
      * @param array<int, string> $lines
      * @param array<int, int> $pidsInFile line index => pid
+     * @param array<int, string> $dbNames pid => ibl_plr name
      * @return list<RookieCandidate>
      */
-    private function undraftedCandidates(array $lines, array $pidsInFile, PlrNewRowRepositoryInterface $newRowRepository, PlrWriteResult $result): array
+    private function undraftedCandidates(array $lines, array $pidsInFile, array $dbNames, PlrNewRowRepositoryInterface $newRowRepository, PlrWriteResult $result): array
     {
         if ($newRowRepository->hasOpenDraftPicks()) {
             $result->addMessage('WARNING: the draft has open picks; undrafted draft-class players get no .plr row until it ends');
@@ -280,10 +282,16 @@ class PlrExportService implements PlrExportServiceInterface
         ) + 1;
         $candidates = $newRowRepository->getUndraftedCandidates($firstPid);
 
-        // A file edited by hand can already hold the player under another pid.
+        // A file edited by hand can already hold the player under another pid. The repository has
+        // judged every row whose pid and name the database knows, so only the others count here.
         $namesInFile = [];
-        foreach (array_keys($pidsInFile) as $lineIndex) {
-            $namesInFile[] = strtolower(PlrNewRowWriter::readName($lines[$lineIndex]));
+        foreach ($pidsInFile as $lineIndex => $pid) {
+            $fileName = strtolower(PlrNewRowWriter::readName($lines[$lineIndex]));
+            $dbName = strtolower(PlrFieldSerializer::toCP1252($dbNames[$pid] ?? ''));
+            if ($dbName !== '' && $dbName === $fileName) {
+                continue;
+            }
+            $namesInFile[] = $fileName;
         }
 
         $undrafted = [];

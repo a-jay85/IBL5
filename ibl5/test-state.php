@@ -122,6 +122,9 @@ $knownActions = [
     'contract-state',
     'count-demands',
     'count-fa-stories',
+    'college-namesake-plant',
+    'college-namesake-read',
+    'college-namesake-restore',
     'count-shadow-rows',
     'delete-awards-after',
     'delete-google-sheet-connection',
@@ -638,7 +641,8 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
 // Offseason export fixtures. Playwright calls them through
 // tests/e2e/helpers/offseason-export.ts. They run here because jsbExport.php
 // writes its output as this web user too.
-//   DELETE ?action=offseason-export-plant     plant a save, a finished draft and one undrafted player
+//   DELETE ?action=offseason-export-plant     plant a save, a finished draft, one undrafted player and
+//                                             three prospects who share a name (two drafted, one not)
 //   DELETE ?action=offseason-export-restore   put everything back; safe to call at any time
 // The fixture uses season 2041, which has no backups folder, so jsbExport.php
 // falls back to the loose files in ibl5/. Real files with those names wait in
@@ -650,6 +654,9 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
     $draftedName = 'E2E Drafted Pick';
     $undraftedName = 'E2E Undrafted Camper';
     $veteranPid = 89777;
+    $namesakeName = 'E2E Namesake Rookie';
+    // pid => [draft pick, oo rating]. The third namesake, undrafted, has oo 9.
+    $namesakes = [89778 => [2, 3], 89779 => [3, 7]];
     $savedDir = __DIR__ . '/IBL5.e2e-offseason-saved';
     $stateFile = $savedDir . '/state.json';
     $files = ['IBL5.plr', 'IBL5.trn', 'IBL5.lge', 'IBL5_export.plr', 'IBL5_export.trn', 'IBL5_export.lge'];
@@ -730,21 +737,42 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
             $run('INSERT INTO ibl_plr_snapshots (pid, name, season_year, snapshot_phase, source_archive, teamid) VALUES (?, ?, ?, ?, ?, 0)', 'isiss', $veteranPid, 'E2E Veteran', $year, $phase, $marker);
             // One pick in 2041, already made, so the newest draft has no open pick.
             $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, 1)', 'iss', $year, $marker, $draftedName);
-            foreach ([$draftedName => 1, $undraftedName => 0] as $name => $drafted) {
+            // [name, drafted, oo]
+            $prospects = [[$draftedName, 1, 5], [$undraftedName, 0, 5], [$namesakeName, 0, 9]];
+            foreach ($namesakes as $pid => [$pick, $oo]) {
+                $prospects[] = [$namesakeName, 1, $oo];
+                $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, ?)', 'issi', $year, $marker, $namesakeName, $pick);
+                // The row the site's draft leaves behind: his own class row's ratings.
+                $run(
+                    'INSERT INTO ibl_plr (pid, name, uuid, teamid, pos, age, exp, retired, draftyear, draftround, draftpickno, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles)'
+                    . " VALUES (?, ?, UUID(), 1, 'SF', 21, 0, 0, ?, 1, ?, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3)",
+                    'isiii',
+                    $pid,
+                    $namesakeName,
+                    $year,
+                    $pick,
+                    $oo,
+                );
+            }
+            foreach ($prospects as [$name, $drafted, $oo]) {
                 $run(
                     'INSERT INTO ibl_draft_class (name, pos, age, fga, fgp, fta, ftp, r_3ga, r_3gp, orb, drb, ast, stl, tvr, blk, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, height_in, weight_lb, drafted)'
-                    . " VALUES (?, 'SF', 21, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, 5, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, 79, 215, ?)",
-                    'si',
+                    . " VALUES (?, 'SF', 21, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, 79, 215, ?)",
+                    'sii',
                     $name,
+                    $oo,
                     $drafted,
                 );
             }
             $run("UPDATE ibl_settings SET setting_value = ? WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'", 's', (string) $year);
-            $response = ['undrafted_name' => $undraftedName, 'veteran_pid' => $veteranPid];
+            $response = ['undrafted_name' => $undraftedName, 'veteran_pid' => $veteranPid, 'namesake_name' => $namesakeName];
         } else {
             $run('DELETE FROM ibl_plr_snapshots WHERE season_year = ? AND source_archive = ?', 'is', $year, $marker);
             $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
-            $run('DELETE FROM ibl_draft_class WHERE name IN (?, ?)', 'ss', $draftedName, $undraftedName);
+            $run('DELETE FROM ibl_draft_class WHERE name IN (?, ?, ?)', 'sss', $draftedName, $undraftedName, $namesakeName);
+            foreach (array_keys($namesakes) as $pid) {
+                $run('DELETE FROM ibl_plr WHERE pid = ? AND name = ?', 'is', $pid, $namesakeName);
+            }
 
             $restored = [];
             if (is_file($stateFile)) {
@@ -771,6 +799,76 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
                 throw new RuntimeException('could not remove ' . $savedDir);
             }
             $response = ['restored_files' => $restored];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// Same-name prospects for flows/updater-college-namesakes.spec.ts.
+//   DELETE ?action=college-namesake-plant    two drafted players with one name and blank colleges
+//   GET    ?action=college-namesake-read     pid => ibl_plr.college
+//   DELETE ?action=college-namesake-restore  remove them; safe to call at any time
+// The draft year is later than any seeded one, because FillCollegeStep reads
+// draft-class rows for the newest draft only.
+if (($method === 'DELETE' && ($action === 'college-namesake-plant' || $action === 'college-namesake-restore'))
+    || ($method === 'GET' && $action === 'college-namesake-read')
+) {
+    $year = 2091;
+    $marker = 'ibl5-e2e-college';
+    $name = 'E2E College Namesake';
+    // pid => [draft pick, oo rating, college on his draft-class row]
+    $players = [89780 => [1, 3, 'E2E Duke'], 89781 => [2, 7, 'E2E Kansas']];
+    $run = static function (string $sql, string $types, int|string ...$params) use ($db): void {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $stmt->close();
+    };
+
+    try {
+        if ($action === 'college-namesake-plant') {
+            foreach ($players as $pid => [$pick, $oo, $college]) {
+                $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, ?)', 'issi', $year, $marker, $name, $pick);
+                $run(
+                    'INSERT INTO ibl_draft_class (name, pos, age, team, fga, fgp, fta, ftp, r_3ga, r_3gp, orb, drb, ast, stl, tvr, blk, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, college, drafted)'
+                    . " VALUES (?, 'SF', 21, ?, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, ?, 1)",
+                    'ssis',
+                    $name,
+                    $marker,
+                    $oo,
+                    $college,
+                );
+                // The row the .plr import leaves behind: the class ratings and no college.
+                $run(
+                    'INSERT INTO ibl_plr (pid, name, uuid, teamid, pos, age, college, draftyear, draftround, draftpickno, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles)'
+                    . " VALUES (?, ?, UUID(), 0, 'SF', 21, '', ?, 1, ?, ?, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3)",
+                    'isiii',
+                    $pid,
+                    $name,
+                    $year,
+                    $pick,
+                    $oo,
+                );
+            }
+            $response = ['pids' => array_keys($players)];
+        } elseif ($action === 'college-namesake-read') {
+            $stmt = $db->prepare("SELECT pid, COALESCE(college, '') AS college FROM ibl_plr WHERE name = ? ORDER BY pid");
+            $stmt->bind_param('s', $name);
+            $stmt->execute();
+            $response = ['colleges' => array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'college', 'pid')];
+            $stmt->close();
+        } else {
+            foreach (array_keys($players) as $pid) {
+                $run('DELETE FROM ibl_plr WHERE pid = ? AND name = ?', 'is', $pid, $name);
+            }
+            $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_draft_class WHERE name = ? AND team = ?', 'ss', $name, $marker);
+            $response = ['removed' => true];
         }
     } catch (Throwable $e) {
         http_response_code(500);

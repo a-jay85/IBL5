@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\PlrParser;
 
 use PlrParser\Contracts\PlrExportRepositoryInterface;
+use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 use PlrParser\PlrExportService;
 use PlrParser\PlrFieldSerializer;
 use PlrParser\PlrFileWriter;
@@ -397,6 +398,45 @@ class PlrExportServiceTest extends TestCase
             $line = PlrFileWriter::splitIntoLines((string) file_get_contents($outputFile))[600];
             $this->assertSame('10000', substr($line, 132, 5));
             $this->assertSame(0, $result->errors);
+        } finally {
+            unlink($inputFile);
+            if (file_exists($outputFile)) {
+                unlink($outputFile);
+            }
+        }
+    }
+
+    /**
+     * The file stores names in Windows-1252 and the database in UTF-8. A player both of them
+     * know must not block an undrafted prospect with the same accented name.
+     */
+    public function testUndraftedNamesakeOfAnAccentedKnownPlayerIsWritten(): void
+    {
+        $name = 'José Núñez';
+        $inputFile = $this->writeTmpFile(JsbExportFixtures::content(33, [
+            970 => ['pid' => 500, 'teamid' => 0, 'name' => PlrFieldSerializer::toCP1252($name)],
+        ]));
+        $outputFile = $inputFile . '.out';
+
+        $this->stubRepo->method('getAllPlayerChangeableFields')->willReturn([
+            500 => PlrOffseasonExportTest::dbRow(500, $name, 0, ['exp' => 3, 'draftround' => 1]),
+        ]);
+        $this->stubRepo->method('getPreFaSnapshot')->willReturn([500 => ['teamid' => 0, 'ordinal' => 970]]);
+        $newRows = self::createStub(PlrNewRowRepositoryInterface::class);
+        $newRows->method('hasDraftedClassPlayer')->willReturn(true);
+        $newRows->method('getPositionBodyAverages')->willReturn(['ALL' => ['height_in' => 78, 'weight_lb' => 210]]);
+        $newRows->method('getUndraftedCandidates')->willReturnCallback(
+            static fn (int $firstPid): array => [PlrOffseasonExportTest::candidate($firstPid, 0, $name)],
+        );
+
+        try {
+            $result = (new PlrExportService($this->stubRepo, $newRows))->exportPlrFile($inputFile, $outputFile);
+            $this->assertSame(0, $result->errors);
+            $this->assertContains('Undrafted draft-class players written as free agents: 1', $result->messages);
+            $this->assertNotContains(
+                'WARNING: ' . $name . ' is already in the .plr file under another pid; no new row written',
+                $result->messages,
+            );
         } finally {
             unlink($inputFile);
             if (file_exists($outputFile)) {

@@ -8,7 +8,8 @@ import {
 
 /**
  * Presses "Run Offseason Export" and reads the .plr it saved. A draft-class
- * player nobody drafted must be in that file as a free agent.
+ * player nobody drafted must be in that file as a free agent, and prospects who
+ * share a name must each get one record with their own ratings.
  */
 test.describe.configure({ mode: 'serial', timeout: 90_000 });
 
@@ -17,6 +18,8 @@ interface PlrRow {
   name: string;
   pid: number;
   teamid: number;
+  /** The first ratings digit, which tells the planted namesakes apart. */
+  oo: number;
 }
 
 /** Read the filled player rows. A .plr line is fixed width. */
@@ -28,6 +31,7 @@ function readPlrRows(path: string): PlrRow[] {
       name: line.slice(4, 36).trim(),
       pid: Number(line.slice(38, 44)),
       teamid: Number(line.slice(44, 46)),
+      oo: Number(line.slice(112, 114)),
     }))
     .filter((row) => row.pid > 0);
 }
@@ -79,5 +83,18 @@ test.describe('JSB offseason export', () => {
       961,
     );
     expect(rows.map((row) => row.name)).not.toContain('E2E Drafted Pick');
+
+    // One record per namesake, each with the ratings of his own draft-class row.
+    const namesakes = rows.filter((row) => row.name === planted.namesake_name);
+    const drafted = namesakes
+      .filter((row) => row.teamid === 1)
+      .sort((a, b) => a.pid - b.pid);
+    expect(drafted.map((row) => [row.pid, row.oo])).toEqual([
+      [89778, 3],
+      [89779, 7],
+    ]);
+    const passedOver = namesakes.filter((row) => row.teamid === 0);
+    expect(passedOver.map((row) => row.oo)).toEqual([9]);
+    expect(namesakes).toHaveLength(3);
   });
 });

@@ -432,8 +432,9 @@ test.describe('EOY Voting: submission', () => {
       // For each slot (1st, 2nd, 3rd), pick a different candidate
       for (let slot = 1; slot <= 3; slot++) {
         const radios = table.locator(`input[type="radio"][name="${cat}[${slot}]"]`);
-        const count = await radios.count();
-        expect(count, `${cat} slot ${slot} needs ${slot} candidates`).toBeGreaterThanOrEqual(slot);
+        await expect
+          .poll(() => radios.count(), { message: `${cat} slot ${slot} needs ${slot} candidates` })
+          .toBeGreaterThanOrEqual(slot);
         await radios.nth(slot - 1).check();
         picks[`${columnPrefix[cat]}${slot}`] = await radios.nth(slot - 1).inputValue();
       }

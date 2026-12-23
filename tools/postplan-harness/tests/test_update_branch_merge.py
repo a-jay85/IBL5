@@ -614,6 +614,29 @@ def test_watch_or_reuse_commit_pushed_during_watch_stays_diverged(tmp_path, reba
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
 
 
+# runner.py starts the background watch, then calls watch_or_reuse with the same old sha.
+# The first call already moved the worktree to the update-branch merge. Mutation: drop
+# local_sha == remote from the update-branch arm, and a clean master merge ends diverged.
+def test_background_then_watch_or_reuse_keeps_update_branch_merge(tmp_path):
+    s = _build_scenario(tmp_path)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    bg = ciwatch.start_background_watch(s["wt"], 42, s["old_head"], out, timeout=5,
+                                        settle_tries=1, settle_wait=0,
+                                        verify_head=True, gh_cmd=gh_cmd)
+    assert bg is not None and bg.sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == merge_sha
+    bg.done.wait(timeout=10)
+    _seed_outcome(out, merge_sha)
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is False
+    assert outcome.head_sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == merge_sha
+
+
 # The same reviewed work rebased, with local already on the rebased head, still syncs.
 # Mutation: make carries_expected only accept local_sha == expected_sha.
 def test_rebased_reviewed_head_with_local_on_it_still_syncs(tmp_path):

@@ -275,7 +275,7 @@ def test_watch_timeout_with_head_change_restarts(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Required scenario 4: fast path — remote head matches, no git calls
+# Required scenario 4: fast path — remote head matches, one git call (rev-parse HEAD)
 # ---------------------------------------------------------------------------
 
 def test_remote_head_matches_fast_path(tmp_path):

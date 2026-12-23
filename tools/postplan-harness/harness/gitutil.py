@@ -502,8 +502,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         return _adopt("patch-series-equivalent (rebased onto newer master)")
     # The update-branch arm proves the remote adds only master on top of expected_sha.
     # It says nothing about local commits past expected_sha, and _adopt resets them away,
-    # so it applies only when local holds nothing unpushed (backlog#2036).
-    if (local_has_nothing_unpushed(local_sha, expected_sha, worktree, run_git=run_git)
+    # so it applies only when local holds nothing unpushed (backlog#2036). Local already on
+    # the remote head is safe too: an earlier call (start_background_watch) adopted the merge
+    # and the caller still passes the old expected_sha.
+    if ((local_sha == remote
+         or local_has_nothing_unpushed(local_sha, expected_sha, worktree, run_git=run_git))
             and update_branch_merge_equivalent(expected_sha, remote, worktree, run_git=run_git)):
         log.info("reconcile_remote_head: remote %s is an update-branch merge of master onto "
                  "%s; adopting", remote[:8], expected_sha[:8])

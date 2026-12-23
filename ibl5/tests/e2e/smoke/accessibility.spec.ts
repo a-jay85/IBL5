@@ -195,12 +195,13 @@ publicTest.describe('Public page accessibility', () => {
   }
 });
 
-// --- Season archive detail heading structure ---
+// --- Season archive detail accessibility ---
 // SeasonDetailView (modules.php?name=SeasonArchive&year=N) stays out of publicPages on purpose.
 // Its team-color cells carry the same DB-configured contrast debt as 'season archive', and a
-// publicPages entry would also join the 375px target-size loop below. This row pins only the
-// heading outline: h1 page title, h2 section headings, h3 roster sub-headings.
-publicTest.describe('Season archive detail heading structure', () => {
+// publicPages entry would also join the 375px target-size loop below. Two rows run here. One pins
+// the heading outline: h1 page title, h2 section headings, h3 roster sub-headings. The other pins
+// text contrast on the nav links and the bracket hint only, which keeps team-color cells out.
+publicTest.describe('Season archive detail accessibility', () => {
   publicTest.beforeEach(async ({ appState }) => {
     await appState({ 'Trivia Mode': 'Off', 'Current Season Ending Year': '2026' });
   });
@@ -212,6 +213,18 @@ publicTest.describe('Season archive detail heading structure', () => {
     await expect(page.locator('.season-archive-section').first()).toBeVisible();
     await assertNoA11yViolations(page, `heading structure on ${url}`, {
       onlyRules: ['heading-order', 'page-has-heading-one'],
+    });
+  });
+
+  publicTest('season archive detail nav links and bracket hint meet contrast', async ({ page }) => {
+    const url = 'modules.php?name=SeasonArchive&year=2026';
+    await gotoWithRetry(page, url);
+    // Guard both targets so an empty or fallback render cannot pass vacuously.
+    await expect(page.locator('.season-archive-nav a').first()).toBeVisible();
+    await expect(page.locator('.season-archive-bracket-hint')).toBeVisible();
+    await assertNoA11yViolations(page, `nav and bracket hint contrast on ${url}`, {
+      onlyRules: ['color-contrast'],
+      include: '.season-archive-nav a, .season-archive-bracket-hint',
     });
   });
 });

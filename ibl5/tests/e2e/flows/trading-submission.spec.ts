@@ -635,7 +635,7 @@ test.describe('Trade submission: accept and reject', () => {
     await expect(offerACard, 'refused offer must stay pending').toBeVisible();
   });
 
-  test('accept offer via UI and call off the other offer for that player', async ({ appState, page, request }) => {
+  test('accept offer via UI', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
 

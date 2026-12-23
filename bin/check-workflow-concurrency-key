@@ -68,9 +68,10 @@ fi
 
 # The one exempt group. A run whose head is no longer the open PR head gets a
 # per-run `-stale-<run id>` group, so it cannot cancel the current head's run.
+# An ignored label event gets a per-run `-ignored-<run id>` group for the same reason.
 # Any edit to the workflow's group line fails the gate until it is re-reviewed.
 ALLOW_GROUP=$(cat <<'ALLOW_EOF'
-${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
+${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.ignored == 'true' && format('-ignored-{0}', github.run_id) || needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
 ALLOW_EOF
 )
 

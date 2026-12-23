@@ -273,3 +273,17 @@ A lookup failure, a closed unmerged PR, a PR merged into another base, a changed
 The evaluate job set `approved_at` from the newest `human-approved` labeled event on the PR. A run from an earlier add that finished after the re-add's run (its head already stale) then carried the re-add's time, passed the write-time `newer-label` check, and overwrote the re-add run's record.
 
 The evaluate step now passes the stub run's `created_at` (`github.event.workflow_run.created_at`) to `hs_newest_label_at`, which returns the newest labeled event at or before it. The late run gets its own label time, the existing `newer-label` check sees the re-add, and the late write is skipped. An empty or bad bound fails closed with an empty `approved_at`. `hs_drop_hold` still calls the helper with one argument. Backlog#2353.
+
+## Update 2026-12-22: label events the gate ignores
+
+The verdict reads one label, `human-approved`. Every other label event still ran the whole gate. In the window measured on 2026-12-22, 276 of 567 trigger runs came from a label the gate ignores. Each one posted `pending`, ran the evaluation and wrote the same verdict again.
+
+- The stub `.github/workflows/human-signoff-trigger.yml` now skips its job when the event names a label other than `human-approved`. The run still completes, with conclusion `skipped`, and the title still names the action and the label.
+- The `ignored` step in `.github/workflows/human-signoff.yml` runs before the `pending` post. It reads the stub run by id through the API, because the `requested` payload carries the PR title and that title is untrusted. A skipped run that names an ignored label sets `ignored`. The gate then skips the evaluation and every status write, so the verdict on the head stands.
+- A failed read, an unfinished run, an empty label or a missing master library leaves the full gate running.
+- An ignored run gets its own `-ignored-<run id>` concurrency group, so it cannot cancel a live evaluation of the same PR.
+- A PR that holds `human-approved` with a pending or missing status still gets the full gate. `hs_drop_hold` defers a revoke while another gate run is unfinished (backlog#2157), and that revoke may be waiting on this run.
+
+The build rejected a switch to `types: [completed]`. The drop-hold check needs the approving gate run to exist while its stub is still queued.
+
+The trust check compares the stub's blob on the PR head with master's. A branch that predates this change therefore holds for a human until it picks up master.

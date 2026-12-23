@@ -3,6 +3,7 @@ name: Human Sign-off trigger
 # PR-side signal for the human-signoff gate (ADR-0062 Update). GitHub runs the PR's copy of
 # this file, so it decides nothing. Master's copy of human-signoff.yml starts on each run of
 # this workflow and judges the PR from API data. A PR that edits this file holds for a human.
+# The job `if` only saves a runner on ignored labels. Master's gate re-checks the run before it skips.
 run-name: "hs:${{ github.event.action }}:${{ github.event.label.name }}"
 
 on:
@@ -15,6 +16,7 @@ permissions: {}
 jobs:
   trigger:
     name: human-signoff trigger
+    if: github.event.label.name == null || github.event.label.name == 'human-approved'
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:

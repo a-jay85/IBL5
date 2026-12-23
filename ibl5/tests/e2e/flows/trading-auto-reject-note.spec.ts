@@ -125,6 +125,49 @@ test.describe('Trade offers: auto-reject note', () => {
     expect(after.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
+  test('dismiss works while trades are closed', async ({ appState, page, request }) => {
+    const offer = await makeOffer(request, 'Stars', 'Metros', true);
+    await appState({ 'Current Season Phase': 'Regular Season', 'Allow Trades': 'No' });
+    await gotoWithRetry(page, REVIEW_URL);
+
+    await expect(page.getByText('trades are not allowed right now')).toBeVisible();
+    const card = noteCard(page, offer.offerId);
+    await expect(card).toContainText(offer.name);
+    await expect(card.getByRole('button')).toHaveCount(1);
+    await expect(page.locator('form[name="tradeaccept"]')).toHaveCount(0);
+    await expect(page.locator('form[name="tradereject"]')).toHaveCount(0);
+    await expect(page.locator('form[name="Trade_Offer"]')).toHaveCount(0);
+    await expect(page.locator('a[href*="op=offertrade"]:visible')).toHaveCount(0);
+
+    await card.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page).toHaveURL(/result=note_dismissed/);
+    await expect(page.locator('.ibl-alert--success')).toHaveText('Note dismissed.');
+    await expect(noteCard(page, offer.offerId)).toHaveCount(0);
+    await assertNoPhpErrors(page, 'after trade note dismiss while trades are closed');
+
+    const state = await getTradeNoteState(request, offer);
+    expect(state.offerRows).toBe(0);
+    expect(state.noteTeams).toEqual(['Stars']);
+  });
+
+  test('stale Accept after trades closed lands on the note', async ({ appState, page, request }) => {
+    const offer = await makeOffer(request, 'Stars', 'Metros', false);
+    await gotoWithRetry(page, REVIEW_URL);
+    const accept = offerForms(page, 'tradeaccept', offer.offerId).getByRole('button', { name: 'Accept' });
+    await expect(accept).toBeVisible();
+
+    await waiveTradeNotePlayer(request, offer.pid);
+    await appState({ 'Current Season Phase': 'Regular Season', 'Allow Trades': 'No' });
+    await accept.click();
+
+    await expect(page).toHaveURL(/result=auto_rejected/);
+    await expect(page.getByText('trades are not allowed right now')).toBeVisible();
+    await expect(noteCard(page, offer.offerId)).toContainText(offer.name);
+    const after = await getTradeNoteState(request, offer);
+    expect(after.offerRows).toBe(0);
+    expect(after.noteTeams).toEqual(['Metros', 'Stars']);
+  });
+
   test('dismiss without a token is refused', async ({ page, request }) => {
     const offer = await makeOffer(request, 'Stars', 'Metros', true);
 

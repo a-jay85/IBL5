@@ -46,6 +46,19 @@ class TradeCashRepository extends BaseMysqliRepository implements TradeCashRepos
     }
 
     /**
+     * @see TradeCashRepositoryInterface::getCashRowsByOfferId()
+     */
+    public function getCashRowsByOfferId(int $offerId): array
+    {
+        /** @var list<TradeCashRow> */
+        return $this->fetchAll(
+            "SELECT * FROM `ibl_trade_cash` WHERE trade_offer_id = ? ORDER BY sending_team, id",
+            "i",
+            $offerId
+        );
+    }
+
+    /**
      * @see TradeCashRepositoryInterface::insertCashTradeOffer()
      */
     public function insertCashTradeOffer(int $tradeOfferId, string $sendingTeam, string $receivingTeam, int $salaryYr1, int $salaryYr2, int $salaryYr3, int $salaryYr4, int $salaryYr5, int $salaryYr6): int

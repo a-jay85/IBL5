@@ -101,6 +101,48 @@ class TradingControllerAcceptOfferTest extends TestCase
         $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed', $url);
     }
 
+    public function testAcceptOfAVanishedOfferLandsOnTheNote(): void
+    {
+        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->once())->method('hasNote')->with(42, 'Metros')->willReturn(true);
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            42,
+            'Metros'
+        );
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected', $url);
+    }
+
+    public function testAcceptOfAVanishedOfferWithoutANoteIsAlreadyProcessed(): void
+    {
+        $autoReject = self::createStub(TradeAutoRejectServiceInterface::class);
+        $autoReject->method('hasNote')->willReturn(false);
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            42,
+            'Metros'
+        );
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed', $url);
+    }
+
+    public function testOtherAcceptFailuresDoNotLookForANote(): void
+    {
+        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->never())->method('hasNote');
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => 'Over the hard cap'],
+            42,
+            'Metros'
+        );
+
+        $this->assertStringContainsString('result=accept_error', $url);
+    }
+
     public function testAcceptFailureRedirectUrlKeepsAcceptErrorForOtherErrors(): void
     {
         $url = TradingController::acceptFailureRedirectUrl([

@@ -299,8 +299,8 @@ class TradeProcessor implements TradeProcessorInterface
             return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
         }
 
-        // Moves the player only while the sender still owns him and he is not on waivers
-        $affectedRows = $this->assetRepository->updatePlayerTeam($itemId, $listeningTeamId, $offeringTeamId);
+        // Moves the player only while the sender could still offer him
+        $affectedRows = $this->assetRepository->updatePlayerTeam($itemId, $listeningTeamId, $offeringTeamId, $this->season->advancesContractYears());
         if ($affectedRows < 1) {
             return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
         }

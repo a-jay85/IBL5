@@ -160,7 +160,8 @@ class TradeExecutionService implements TradeExecutionServiceInterface
         $result = $this->processor->processTrade($offerId);
 
         // An asset moved between the check above and the trade.
-        if (($result['error'] ?? null) === TradeProcessorInterface::ASSET_NOT_OWNED_ERROR) {
+        $assetGoneErrors = [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR];
+        if (in_array($result['error'] ?? null, $assetGoneErrors, true)) {
             $reasons = $this->autoReject->rejectIfDead($offerId);
 
             return $reasons !== null ? $this->autoRejectedResult($reasons) : $result;

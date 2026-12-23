@@ -106,9 +106,11 @@ class TradingController implements TradingControllerInterface
         $season = \Season\SharedSeason::get($this->db);
 
         if (!$season->areTradesAllowed()) {
+            // Notes stay readable and dismissable while trades are closed.
+            $notes = $this->autoReject->reviewNotes($this->offerRepository->getAllTradeOffers(), $this->resolveActingTeam())['notes'];
             \PageLayout\PageLayout::header();
             $responder = new \Api\Response\HtmlResponder();
-            $responder->html($this->view->renderTradesClosed($season));
+            $responder->html($this->view->renderTradesClosed($season, $notes, $this->queryString('result'), $this->queryString('error')));
             \PageLayout\PageLayout::footer();
             return;
         }
@@ -376,7 +378,7 @@ class TradingController implements TradingControllerInterface
                 EventLogger::setAction('trade_offer_accepted');
                 \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&result=trade_accepted');
             } else {
-                \Utilities\HtmxHelper::redirect(self::acceptFailureRedirectUrl($result));
+                \Utilities\HtmxHelper::redirect($this->acceptFailureUrl($result, $offerId, $actingTeam));
             }
         } catch (\Exception $e) {
             $this->tradeLogger->error('Failed to process trade', ['error' => $e->getMessage()]);
@@ -393,6 +395,21 @@ class TradingController implements TradingControllerInterface
         $result = $this->autoReject->hasNote($offerId, $actingTeam) ? 'auto_rejected' : 'already_processed';
 
         return '/ibl5/modules.php?name=Trading&op=reviewtrade&result=' . $result;
+    }
+
+    /**
+     * A failed accept of an offer that is already gone goes where a missing offer goes, so the
+     * GM lands on the note when they have one. Other failures use acceptFailureRedirectUrl().
+     *
+     * @param array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string} $result
+     */
+    public function acceptFailureUrl(array $result, int $offerId, string $actingTeam): string
+    {
+        if (($result['error'] ?? null) === TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
+            return $this->missingOfferRedirectUrl($offerId, $actingTeam);
+        }
+
+        return self::acceptFailureRedirectUrl($result);
     }
 
     /**
@@ -487,12 +504,17 @@ class TradingController implements TradingControllerInterface
     private function renderTradeReview(string $username): void
     {
         $pageData = $this->service->getTradeReviewPageData($username);
-        $pageData['result'] = isset($_GET['result']) && is_string($_GET['result']) ? $_GET['result'] : null;
-        $pageData['error'] = isset($_GET['error']) && is_string($_GET['error']) ? $_GET['error'] : null;
+        $pageData['result'] = $this->queryString('result');
+        $pageData['error'] = $this->queryString('error');
         \PageLayout\PageLayout::header();
         $responder = new \Api\Response\HtmlResponder();
         $responder->html($this->view->renderTradeReview($pageData));
         \PageLayout\PageLayout::footer();
+    }
+
+    private function queryString(string $key): ?string
+    {
+        return isset($_GET[$key]) && is_string($_GET[$key]) ? $_GET[$key] : null;
     }
 
     private function renderTradeOffer(string $username, ?string $partner): void

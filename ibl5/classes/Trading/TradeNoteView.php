@@ -34,7 +34,7 @@ class TradeNoteView
         <form name="tradedismiss" method="post" action="/ibl5/modules/Trading/dismisstradenote.php">
             <input type="hidden" name="_csrf_token" value="<?= HtmlSanitizer::e($dismissToken) ?>">
             <input type="hidden" name="offer" value="<?= HtmlSanitizer::e($offerId) ?>">
-            <button type="submit" class="d-btn d-btn-primary d-btn-sm">Dismiss</button>
+            <button type="submit" class="d-btn d-btn-sm">Dismiss</button>
         </form>
     </div>
 </section>

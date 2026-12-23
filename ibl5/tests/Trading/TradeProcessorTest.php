@@ -101,18 +101,22 @@ class TradeProcessorTest extends TestCase
 
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferIdForUpdate')->willReturn([
-            ['itemid' => 1, 'itemtype' => 'unknown', 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
+            ['itemid' => 1, 'itemtype' => \Trading\TradeItemType::Player->value, 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
         ]);
 
         // Pull stubs out before new class(...) to keep self:: in outer-class scope
         $assetStub = self::createStub(TradeAssetRepositoryInterface::class);
+        $assetStub->method('getPlayerById')->willReturn(['pid' => 1, 'pos' => 'PG', 'name' => 'Player 1']);
+        $assetStub->method('updatePlayerTeam')->willReturn(1);
+        $teamStub = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
+        $teamStub->method('getTidFromTeamname')->willReturn(1);
         $cashStub = self::createStub(TradeCashRepositoryInterface::class);
         $buyoutStub = self::createStub(BuyoutLedgerRepositoryInterface::class);
         $seasonStub = self::createStub(Season::class);
 
         $processor = new class(
             $this->mockDb,
-            $this->mockCommonRepo,
+            $teamStub,
             '',
             $offerRepo,
             $assetStub,
@@ -142,12 +146,16 @@ class TradeProcessorTest extends TestCase
 
         $offerRepo = $this->createMock(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferIdForUpdate')->willReturn([
-            ['itemid' => 1, 'itemtype' => 'unknown', 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
+            ['itemid' => 1, 'itemtype' => \Trading\TradeItemType::Player->value, 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
             ['itemid' => 555, 'itemtype' => \Trading\TradeItemType::DraftPick->value, 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
         ]);
         $offerRepo->expects($this->never())->method('markTradeInfoCompleted');
 
         $assetStub = self::createStub(TradeAssetRepositoryInterface::class);
+        $assetStub->method('getPlayerById')->willReturn(['pid' => 1, 'pos' => 'PG', 'name' => 'Player 1']);
+        $assetStub->method('updatePlayerTeam')->willReturn(1);
+        $teamStub = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
+        $teamStub->method('getTidFromTeamname')->willReturn(1);
         $assetStub->method('getDraftPickById')->willReturn(null);
         $cashStub = self::createStub(TradeCashRepositoryInterface::class);
         $buyoutStub = self::createStub(BuyoutLedgerRepositoryInterface::class);
@@ -155,7 +163,7 @@ class TradeProcessorTest extends TestCase
 
         $processor = new class(
             $this->mockDb,
-            $this->mockCommonRepo,
+            $teamStub,
             '',
             $offerRepo,
             $assetStub,

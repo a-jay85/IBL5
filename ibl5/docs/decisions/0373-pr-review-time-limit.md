@@ -37,6 +37,7 @@ A review that reaches the cutoff does not clear the PR. The hook creates the fil
 ## Consequences
 
 - Positive: the limits leave 480 seconds to spare after the cutoff, one capped command and the longest recorded score-and-post step.
+- Negative: the suite guard reads command text, so an unusual command can still start a suite, and a rare narrow run can be refused. The 5-minute command cap and the 35-minute cutoff bound the first case. The refusal message names a form that works for the second.
 - Positive: a reader of the posted review can see what each stopped reviewer did not check.
 - Negative: a review that reaches the cutoff covers less of the PR, and the PR waits for another review.
 - Negative: no Bash command in a headless review may run longer than 5 minutes, including the parent's own.

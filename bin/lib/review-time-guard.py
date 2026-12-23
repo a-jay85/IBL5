@@ -101,6 +101,7 @@ TEST_FILE_RE = re.compile(r"\.(?:spec|test)\.[cm]?[jt]sx?(?::\d+)?$")
 SUITE_SCRIPT_RE = re.compile(r"(?:^|/)test-[A-Za-z0-9_-]+$")
 SUITE_NAME_IN_TEXT_RE = re.compile(r"(?:^|[\s/'\"=(])test-[a-z*]")
 REDIRECT_RE = re.compile(r"^\d*(?:>>?|<)(.*)$", re.DOTALL)
+REPO_RUNNERS = {"test", "e2e-wt", "e2e-local", "db-test-up"}
 MAX_TEST_FILES = 3  # more test files than this counts as a whole suite
 
 SUITE_MESSAGE = (
@@ -198,7 +199,7 @@ def names_few_files(files, suffixes):
 def is_whole_pytest(args):
     if has_option(args, "--version", "--help", "-h", "--collect-only", "--co", "--fixtures"):
         return False
-    if any(a.startswith("-k") for a in args):
+    if any(re.match(r"-[qvsxl]*k", a) for a in args):  # -k, -qk
         return False
     targets = operands(args, PYTEST_VALUE_OPTS)
     if targets and all("::" in t for t in targets):
@@ -284,6 +285,7 @@ def names_a_case(script, args):
     The script has to read its arguments, and the text of the script has to contain
     the one given. A script that only looks for a flag takes only that flag."""
     reads = argument_reads(script)
+    script = re.sub(r"^[ \t]*#.*$", "", script, flags=re.M)
     if not reads:
         return False
     if any("$" in arg or "*" in arg for arg in args):  # unknown until it runs
@@ -322,6 +324,31 @@ def variable_values(name, text, depth=3):
     return values
 
 
+def repo_runner_runs_suite(name, args):
+    """bin/test and the scripts it hands off to."""
+    if has_option(args, "--help", "-h", "--dry-run", "-n", "--no-run"):
+        return False
+    if name == "db-test-up":
+        return True  # it takes no filter
+    if name == "test":
+        kind, args = (args[0], args[1:]) if args[:1] and not args[0].startswith("-") else ("unit", args)
+        if kind != "e2e":
+            return kind == "db" or is_whole_phpunit([a for a in args if a != "--"])
+    if name == "e2e-wt":
+        args = args[1:]  # the worktree name
+    return is_whole_js(["playwright", "test"] + args)
+
+
+def reads_variable(path, names):
+    """True when the test script at `path` reads one of these variables."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            found = VARIABLE_RE.findall(handle.read())
+    except OSError:
+        return bool(names)
+    return any(name in found for name in names)
+
+
 def argv_runs_suite(argv, text, parser):
     argv = strip_runners(argv)
     if not argv:
@@ -353,12 +380,17 @@ def argv_runs_suite(argv, text, parser):
             return False
         if inner and (inner[0] == "{}" or os.path.basename(inner[0]) in SHELLS and words in ([], ["{}"])):
             return bool(SUITE_NAME_IN_TEXT_RE.search(text))  # `ls bin/test-* | xargs bash`
+        if inner and os.path.basename(inner[0]) in SHELLS and SUITE_NAME_IN_TEXT_RE.search(text):
+            inner = [a.replace("{}", "bin/test-x") for a in inner]  # xargs sh -c "bash {}"
         return argv_runs_suite(inner, text, parser)
     if SUITE_SCRIPT_RE.search(program):
         return not args or not picks_one_case(program, args)
     if name == "run-shell-harnesses":
         return not has_option(args, "--check-coverage", "--help", "-h", "--shard-union")
-    variables = VARIABLE_RE.findall(program)
+    if name in REPO_RUNNERS and "/" in program:
+        return repo_runner_runs_suite(name, args)
+    # Only the last part counts: `$W/vendor/bin/phpunit` is still phpunit.
+    variables = VARIABLE_RE.findall(name)
     if variables:  # `for t in test-a test-b; do bin/$t; done`
         return any(SUITE_NAME_IN_TEXT_RE.search(" " + variable_values(v, text)) for v in variables)
     if name in ("pytest", "py.test"):
@@ -401,6 +433,7 @@ def runs_suite(command, parser, cwd=None):
     """True when any simple command in the shell text runs a whole test suite."""
     cwd = cwd or os.getcwd()
     assigned = {}
+    exported = set()
 
     def expand(word):
         return re.sub(r"\$\{?(\w+)\}?", lambda m: assigned.get(m.group(1), m.group(0)), word)
@@ -413,8 +446,10 @@ def runs_suite(command, parser, cwd=None):
             parsed = parser.parse_segment(segment)
             if parsed and not parsed[1]:
                 assigned.update(parsed[0])
-            if not parsed or any(SELECTOR_VAR_RE.search(name) for name in parsed[0]) and parsed[1]:
+            if not parsed:
                 continue
+            if parsed[1][:1] == ["export"]:
+                exported.update(a.split("=", 1)[0] for a in parsed[1][1:])
             argv = strip_runners(parsed[1])
             if argv[:1] == ["cd"] and len(argv) > 1:
                 cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(expand(argv[1]))))
@@ -426,6 +461,10 @@ def runs_suite(command, parser, cwd=None):
                 else a
                 for a in argv
             ]
+            selectors = [n for n in exported.union(parsed[0]) if SELECTOR_VAR_RE.search(n)]
+            script = argv[1:2] if os.path.basename(argv[0] if argv else "") in SHELLS else argv[:1]
+            if script and SUITE_SCRIPT_RE.search(script[0]) and reads_variable(script[0], selectors):
+                continue
             if argv_runs_suite(argv, text, parser):
                 return True
     return False

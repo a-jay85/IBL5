@@ -47,7 +47,7 @@ class FillCollegeStepTest extends DatabaseTestCase
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
         (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->createPlayerFromDraftClass($classId, 'Metros', self::YEAR, 1, 7);
         $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
-        self::assertSame('approved', (new CollegeLookupRepository($this->db))->approve($id, 'Duke', self::YEAR));
+        self::assertSame('approved', (new CollegeLookupRepository($this->db))->approve($id, 'Duke'));
         self::assertSame(['Duke'], $this->collegesForName());
 
         (new LeagueControlPanelRepository($this->db))->deleteDraftPlaceholders();
@@ -197,7 +197,7 @@ class FillCollegeStepTest extends DatabaseTestCase
         $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, 'Kansas');
         $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
         $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
-        self::assertSame('shared', (new CollegeLookupRepository($this->db))->approve($id, 'Kansas', self::YEAR));
+        self::assertSame('shared', (new CollegeLookupRepository($this->db))->approve($id, 'Kansas'));
         self::assertSame('', $this->readCollege(self::PID + 1));
 
         $this->runStep();
@@ -288,6 +288,21 @@ class FillCollegeStepTest extends DatabaseTestCase
         $this->insertDraftRow(self::YEAR, 1, 8, 1, 'Newest Draft Pick');
         $this->insertLookup(self::NAME, self::YEAR - 1, 'approved', 'Duke');
         $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, '', self::YEAR - 1);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
+    /** The next class is loaded and its draft has not begun, so its twins belong to the next year. */
+    public function testTwinsInTheNextClassDoNotBlockADrafteeOfTheNewestDraft(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 0]);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 0]);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, 'Newest Draft Pick');
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
 
         $this->runStep();
 

@@ -38,7 +38,7 @@ const APPROVED_PROSPECT =
 const APPROVED_LATER =
   'Approved, but nobody with that name was found, so the college is not saved to anyone yet. The next .plr import or draft class upload saves it only if exactly one person has the name.';
 const SHARED =
-  'The college was not saved to a player: two or more people from that draft share the name. Set the college by pid for the right player, then reject this row to clear it.';
+  'The college was not saved to a player: two or more people from that draft share the name. Set it in the database for the right person: by pid in ibl_plr if drafted, by id in ibl_draft_class if not. Then reject this row to clear it.';
 const UNMATCHED =
   'No player was changed: that player is gone or already has a college. Reject this row to clear it.';
 

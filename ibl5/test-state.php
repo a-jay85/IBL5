@@ -1446,12 +1446,14 @@ if (
             $stmt->execute();
         }
         $stmt->close();
-        $stmt = $db->prepare("INSERT INTO ibl_college_lookups (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence) SELECT 'draft_class', 0, ?, 'PG', 20, CAST(setting_value AS SIGNED) - ?, 'suggested', 'Duke', 'high' FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        // The draft year is the class's own year, less years_ago.
+        $classYear = \Draft\ProspectName::CLASS_YEAR_SQL;
+        $stmt = $db->prepare("INSERT INTO ibl_college_lookups (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence) SELECT 'draft_class', 0, ?, 'PG', 20, {$classYear} - ?, 'suggested', 'Duke', 'high'");
         $stmt->bind_param('si', $name, $yearsAgo);
         $stmt->execute();
         $stmt->close();
         // Retired, so no roster page lists them. The shared-name rule counts them anyway.
-        $stmt = $db->prepare("INSERT INTO ibl_plr (pid, name, retired, college, draftyear) SELECT (SELECT COALESCE(MAX(pid), 200000399) + 1 FROM ibl_plr WHERE pid BETWEEN 200000400 AND 200000499), ?, 1, ?, CAST(setting_value AS SIGNED) - ? FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        $stmt = $db->prepare("INSERT INTO ibl_plr (pid, name, retired, college, draftyear) SELECT (SELECT COALESCE(MAX(pid), 200000399) + 1 FROM ibl_plr WHERE pid BETWEEN 200000400 AND 200000499), ?, 1, ?, {$classYear} - ?");
         $stmt->bind_param('ssi', $name, $playerCollege, $yearsAgo);
         for ($i = 0; $i < $players; $i++) {
             $stmt->execute();

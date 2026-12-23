@@ -26,7 +26,7 @@ const COLLEGE_LOOKUP_NOTICES = [
     'approved' => ['Approved. The college was saved to the player.', 'success'],
     'approved_prospect' => ['Approved. The college was saved to the draft class prospect. No player was changed.', 'success'],
     'approved_later' => ['Approved, but nobody with that name was found, so the college is not saved to anyone yet. The next .plr import or draft class upload saves it only if exactly one person has the name.', 'success'],
-    'shared' => ['The college was not saved to a player: two or more people from that draft share the name. Set the college by pid for the right player, then reject this row to clear it.', 'error'],
+    'shared' => ['The college was not saved to a player: two or more people from that draft share the name. Set it in the database for the right person: by pid in ibl_plr if drafted, by id in ibl_draft_class if not. Then reject this row to clear it.', 'error'],
     'unmatched' => ['No player was changed: that player is gone or already has a college. Reject this row to clear it.', 'error'],
     'rejected' => ['Rejected. No player was changed.', 'success'],
     'invalid' => ['That was invalid: nothing was saved. Use up to 40 letters, digits, spaces and . , \' & ( ) -', 'error'],
@@ -54,9 +54,7 @@ if ($method === 'POST') {
             if ($action === 'approve') {
                 $college = isset($_POST['college']) && is_string($_POST['college']) ? trim($_POST['college']) : '';
                 // approve() runs SuggestionValidator::isValidCollege() before any write.
-                // The class year is the one uploadDraftClass.php queues the class under.
-                $classYear = (new \Season\Season($mysqli_db))->endingYear;
-                $result = $repository->approve($id, $college, $classYear);
+                $result = $repository->approve($id, $college);
             } else {
                 $result = $repository->reject($id) ? 'rejected' : 'stale';
             }

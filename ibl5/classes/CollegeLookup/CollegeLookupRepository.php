@@ -39,26 +39,37 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
         return $query;
     }
 
+    /** The draft year ibl_draft_class belongs to (ProspectName::CLASS_YEAR_SQL). */
+    public function classYear(): int
+    {
+        $row = $this->fetchOne('SELECT ' . ProspectName::CLASS_YEAR_SQL . ' AS `class_year`');
+        if ($row === null || $row['class_year'] === null) {
+            throw new \RuntimeException('no draft pick matches the draft class and the season has no ending year');
+        }
+
+        return self::scalarToInt($row['class_year']);
+    }
+
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
      * class row that still has no college. Returns the number of rows queued.
-     * A shared name (Draft\ProspectName) gets no re-applied college. $draftYear is the
-     * year of the class just uploaded, so only that year's approvals are re-applied.
+     * A shared name (Draft\ProspectName) gets no re-applied college. Only
+     * approvals from the class's own draft year (classYear()) are re-applied.
      */
-    public function enqueueDraftClassMissingCollege(int $draftYear): int
+    public function enqueueDraftClassMissingCollege(): int
     {
+        $classYear = $this->classYear();
         $this->execute(
             "UPDATE `ibl_draft_class` dc
              JOIN `ibl_college_lookups` l
                ON l.`target_kind` = 'draft_class' AND LEFT(l.`player_name`, 32) = LEFT(dc.`name`, 32)
               AND l.`draft_year` = ? AND l.`status` = 'approved'
-             LEFT JOIN (" . ProspectName::SHARED_NAMES_FOR_CLASS_YEAR_SQL . ") s
+             LEFT JOIN (" . ProspectName::SHARED_NAMES_SQL . ") s
                ON s.y = l.`draft_year` AND s.nm = LEFT(dc.`name`, 32)
              SET dc.`college` = l.`approved_college`
              WHERE COALESCE(dc.`college`, '') = '' AND s.nm IS NULL",
-            'ii',
-            $draftYear,
-            $draftYear
+            'i',
+            $classYear
         );
 
         return $this->execute(
@@ -68,7 +79,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
              WHERE COALESCE(`college`, '') = ''
              ON DUPLICATE KEY UPDATE `ibl_college_lookups`.`id` = `ibl_college_lookups`.`id`",
             'i',
-            $draftYear
+            $classYear
         );
     }
 
@@ -293,10 +304,9 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * it to the target player table. An existing college is never overwritten:
      * only a blank college is filled.
      *
-     * $classYear is the draft year ibl_draft_class belongs to (Season::endingYear,
-     * the year uploadDraftClass.php queues the class under). The table has no year
-     * of its own. A lookup from any other year skips it, so a new prospect with the
-     * same name is neither filled nor counted as a namesake.
+     * A lookup touches ibl_draft_class only when its draft year is the class year
+     * (ProspectName::CLASS_YEAR_SQL). A lookup from any other year skips the table, so a
+     * new prospect with the same name is neither filled nor counted as a namesake.
      *
      * Returns:
      * - approved: the player's ibl_plr row got the college.
@@ -310,14 +320,14 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * - invalid: $college failed validation; nothing was written.
      * - stale: the row is not suggested or unresolved; nothing was written.
      */
-    public function approve(int $id, string $college, int $classYear): string
+    public function approve(int $id, string $college): string
     {
         $college = trim($college);
         if (!SuggestionValidator::isValidCollege($college)) {
             return 'invalid';
         }
 
-        return $this->transactional(function () use ($id, $college, $classYear): string {
+        return $this->transactional(function () use ($id, $college): string {
             $row = $this->fetchOne(
                 "SELECT `target_kind`, `pid`, `player_name`, `draft_year` FROM `ibl_college_lookups`
                  WHERE `id` = ? AND `status` IN ('suggested', 'unresolved') FOR UPDATE",
@@ -333,8 +343,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                 : $this->fillProspect(
                     ProspectName::cut(self::scalarToString($row['player_name'])),
                     self::scalarToInt($row['draft_year']),
-                    $college,
-                    $classYear
+                    $college
                 );
             if ($result === 'shared' || $result === 'unmatched') {
                 return $result;
@@ -357,15 +366,14 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * Write $college to the one player and the one class row that hold a draft_class
      * lookup's name. Returns the approve() result, before the lookup itself is saved.
      */
-    private function fillProspect(string $name, int $draftYear, string $college, int $classYear): string
+    private function fillProspect(string $name, int $draftYear, string $college): string
     {
         // The queue holds a name because a class re-upload renumbers every row. Two
         // people with the name cannot be told apart, so write neither.
         $shared = $this->fetchOne(
-            'SELECT 1 AS `shared` FROM (' . ProspectName::SHARED_NAMES_FOR_CLASS_YEAR_SQL . ') s
+            'SELECT 1 AS `shared` FROM (' . ProspectName::SHARED_NAMES_SQL . ') s
              WHERE s.nm = ? AND s.y = ? LIMIT 1',
-            'isi',
-            $classYear,
+            'si',
             $name,
             $draftYear
         );
@@ -373,10 +381,12 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
             return 'shared';
         }
 
-        $prospect = $draftYear !== $classYear ? null : $this->fetchOne(
-            "SELECT `id`, COALESCE(`college`, '') AS `college` FROM `ibl_draft_class` WHERE LEFT(`name`, 32) = ? LIMIT 1",
-            's',
-            $name
+        $prospect = $this->fetchOne(
+            "SELECT `id`, COALESCE(`college`, '') AS `college` FROM `ibl_draft_class` WHERE LEFT(`name`, 32) = ?
+             AND ? = " . ProspectName::CLASS_YEAR_SQL . ' LIMIT 1',
+            'si',
+            $name,
+            $draftYear
         );
         // The draft year keeps an older player with the same name out.
         $player = $this->fetchOne(

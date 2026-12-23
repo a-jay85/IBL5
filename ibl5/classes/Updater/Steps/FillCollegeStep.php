@@ -34,8 +34,8 @@ class FillCollegeStep implements PipelineStepInterface
      * Static SQL: no user input and no bound values.
      *
      * Derived table `c` holds the known colleges: approved lookups, plus the
-     * drafted rows of the current class. ibl_draft_class has no year, so its
-     * rows belong to the newest draft that has a pick. Derived table `u` is
+     * drafted rows of the current class. ibl_draft_class has no year, so
+     * ProspectName::CLASS_YEAR_SQL gives the draft it belongs to. Derived table `u` is
      * grouped, which forces materialization and avoids error 1093 (target
      * table read in the same UPDATE).
      *
@@ -66,7 +66,7 @@ class FillCollegeStep implements PipelineStepInterface
             WHERE `status` = 'approved'
             UNION ALL
             SELECT
-        SQL . ' ' . ProspectName::NEWEST_DRAFT_YEAR_SQL . <<<'SQL'
+        SQL . ' ' . ProspectName::CLASS_YEAR_SQL . <<<'SQL'
         , LEFT(`name`, 32), `college`
             FROM `ibl_draft_class`
             WHERE `drafted` = 1

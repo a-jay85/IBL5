@@ -14,6 +14,8 @@ namespace Draft;
  * - two ibl_draft_class rows, drafted or not, when the class belongs to that year
  * - two ibl_plr rows with that draftyear
  *
+ * CLASS_YEAR_SQL is the one place that says which draft year the class belongs to.
+ *
  * The approve button, the class upload, the updater's college fill and the rookie export all
  * read the rule from here. Names are compared after a cut to MAX_LENGTH characters.
  */
@@ -22,19 +24,37 @@ final class ProspectName
     /** Characters ibl_plr.name holds (varchar(32)). */
     public const MAX_LENGTH = 32;
 
-    /** ibl_draft_class has no year. Its rows belong to the newest draft that has a pick. */
-    public const NEWEST_DRAFT_YEAR_SQL = "(SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> '')";
+    /**
+     * The draft year ibl_draft_class belongs to. The table has no year of its own.
+     *
+     * It is the newest draft with a pick when more than half of that draft's picks are names
+     * in the class. That stays true after the season moves on, and after a class re-upload
+     * clears the drafted marks. Before the first pick the newest draft is last year's, so its
+     * picks are not in the class, and the class belongs to the season's ending year.
+     *
+     * NULL when neither is known, and NULL matches no draft year.
+     */
+    public const CLASS_YEAR_SQL = <<<'SQL'
+        COALESCE(
+          (SELECT picks.`year`
+           FROM `ibl_draft` picks
+           LEFT JOIN (SELECT DISTINCT LEFT(`name`, 32) AS nm FROM `ibl_draft_class`) prospects
+             ON prospects.nm = LEFT(picks.`player`, 32)
+           WHERE picks.`player` <> ''
+             AND picks.`year` = (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> '')
+           GROUP BY picks.`year`
+           HAVING COUNT(prospects.nm) * 2 > COUNT(*)),
+          (SELECT CAST(`setting_value` AS SIGNED)
+           FROM `ibl_settings`
+           WHERE `setting_key` = 'Current Season Ending Year' AND `league` = 'ibl')
+        )
+        SQL;
 
     /**
-     * SELECT of each shared name, one row per (y, nm). The class year is the bound `?` (int).
+     * SELECT of each shared name, one row per (y, nm). It has no bound value.
      * The GROUP BY makes MariaDB materialize it, so an UPDATE of a counted table may join it.
      */
-    public const SHARED_NAMES_FOR_CLASS_YEAR_SQL = self::SHARED_HEAD . '?' . self::SHARED_TAIL;
-
-    /** The same SELECT with no bound value. The class year is NEWEST_DRAFT_YEAR_SQL. */
-    public const SHARED_NAMES_SQL = self::SHARED_HEAD . self::NEWEST_DRAFT_YEAR_SQL . self::SHARED_TAIL;
-
-    private const SHARED_HEAD = <<<'SQL'
+    public const SHARED_NAMES_SQL = <<<'SQL'
         SELECT DISTINCT y, nm
         FROM (
           SELECT 'slot' AS src, `year` AS y, LEFT(`player`, 32) AS nm
@@ -45,9 +65,7 @@ final class ProspectName
           FROM `ibl_plr`
           UNION ALL
           SELECT 'class',
-        SQL . ' ';
-
-    private const SHARED_TAIL = <<<'SQL'
+        SQL . ' ' . self::CLASS_YEAR_SQL . <<<'SQL'
         , LEFT(`name`, 32)
           FROM `ibl_draft_class`
         ) holders

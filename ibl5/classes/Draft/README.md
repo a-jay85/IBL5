@@ -1,6 +1,6 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # Draft Module Architecture
@@ -27,7 +27,7 @@ Draft Module (Interface-Driven Architecture)
 ├── Dto/
 │   └── DraftBoardData
 ├── DraftPick (row-mapping value object, no interface; used by Team page data preparation)
-├── ProspectName (the one rule for a shared prospect name, and the 32-character name cut)
+├── ProspectName (the one rule for a shared prospect name, the draft year the class belongs to, and the 32-character name cut)
 └── Implementation Classes
     ├── DraftRepository (implements DraftRepositoryInterface)
     ├── DraftValidator (implements DraftValidatorInterface)

@@ -25,8 +25,8 @@ final class TradeDiscordText
         }
 
         $total = count($parts);
-        for ($kept = $total - 1; $kept > 0; $kept--) {
-            $text = implode($separator, array_slice($parts, 0, $kept)) . $separator . 'and ' . ($total - $kept) . ' more';
+        for ($dropped = 1; $dropped < $total; $dropped++) {
+            $text = implode($separator, array_slice($parts, 0, -$dropped)) . $separator . 'and ' . $dropped . ' more';
             if (self::length($text) <= self::LIMIT) {
                 return $text;
             }
@@ -48,10 +48,11 @@ final class TradeDiscordText
         $kept = '';
         $used = 0;
         foreach (mb_str_split($text, 1, 'UTF-8') as $character) {
-            $used += self::length($character);
-            if ($used > $max) {
+            $units = self::length($character);
+            if ($used + $units > $max) {
                 break;
             }
+            $used += $units;
             $kept .= $character;
         }
 

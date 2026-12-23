@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Voting;
 
+use Player\PlayerImageHelper;
 use PHPUnit\Framework\TestCase;
 use Voting\VotingBallotView;
 use Voting\Contracts\VotingBallotViewInterface;
@@ -16,9 +17,35 @@ class VotingBallotViewTest extends TestCase
 
     private const string PINNED_EOY_HTML = '<form name="EOYVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="GM"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="GM">GM of the Year</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="GM" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>1st</th><th>2nd</th><th>3rd</th><th>Name</th><th>Team</th></tr></thead><tbody><tr><td><input type="radio" name="GM[1]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[2]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="GM[3]" value="Pat O&apos;Brien, Boston Celtics"></td><td>Pat O&apos;Brien</td><td>Boston Celtics</td></tr><tr><td><input type="radio" name="GM[1]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[2]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="GM[3]" value="Jane Roe, Chicago Bulls"></td><td>Jane Roe</td><td>Chicago Bulls</td></tr></tbody></table><input type="hidden" name="teamname" value="Test Team"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
 
+    private const string PINNED_ASG_PLAYER_HTML = '<form name="ASGVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="MVP"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="MVP">Most Valuable Player</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="MVP" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>Vote</th><th>Name</th><th>GM</th><th>GS</th><th>MIN</th><th>FGM</th><th>FGA</th><th>FG%</th><th>FTM</th><th>FTA</th><th>FT%</th><th>3PM</th><th>3PA</th><th>3P%</th><th>ORB</th><th>DRB</th><th>REB</th><th>AST</th><th>STL</th><th>TO</th><th>BLK</th><th>PF</th><th>PTS</th><th>2x2</th><th>3x2</th></tr></thead><tbody><tr><td><input type="checkbox" name="MVP[]" value="Pat O&apos;Brien, Boston Celtics" checked></td><td class="ibl-player-cell"><THUMB-101>Pat O&apos;Brien, Boston Celtics</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>23.2</td><td>31</td><td>9</td></tr><tr><td><input type="checkbox" name="MVP[]" value="Jane Roe, Chicago Bulls"></td><td class="ibl-player-cell"><THUMB-202>Jane Roe, Chicago Bulls</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>19.5</td><td>31</td><td>9</td></tr><tr><td></td><td class="ibl-player-cell"><THUMB-303>Sam Own, Miami Heat</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>11.7</td><td>31</td><td>9</td></tr></tbody></table><input type="hidden" name="teamname" value="Miami Heat"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
+
+    private const string PINNED_EOY_PLAYER_HTML = '<form name="EOYVote" method="post" action="action.php"><CSRF><div class="voting-form-container"><img src="images/logo/1.jpg" alt="Team Logo" class="team-logo-banner"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button><div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="MVP"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="MVP">Most Valuable Player</button></h2><p class="voting-category-instruction">Select THREE.</p></div><table id="MVP" class="sortable ibl-data-table voting-form-table voting-collapsed"><thead><tr><th>1st</th><th>2nd</th><th>3rd</th><th>Name</th><th>GM</th><th>GS</th><th>MIN</th><th>FGM</th><th>FGA</th><th>FG%</th><th>FTM</th><th>FTA</th><th>FT%</th><th>3PM</th><th>3PA</th><th>3P%</th><th>ORB</th><th>DRB</th><th>REB</th><th>AST</th><th>STL</th><th>TO</th><th>BLK</th><th>PF</th><th>PTS</th><th>2x2</th><th>3x2</th></tr></thead><tbody><tr><td><input type="radio" name="MVP[1]" value="Pat O&apos;Brien, Boston Celtics" checked></td><td><input type="radio" name="MVP[2]" value="Pat O&apos;Brien, Boston Celtics"></td><td><input type="radio" name="MVP[3]" value="Pat O&apos;Brien, Boston Celtics"></td><td class="ibl-player-cell"><THUMB-101>Pat O&apos;Brien, Boston Celtics</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>23.2</td><td>31</td><td>9</td></tr><tr><td><input type="radio" name="MVP[1]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="MVP[2]" value="Jane Roe, Chicago Bulls"></td><td><input type="radio" name="MVP[3]" value="Jane Roe, Chicago Bulls" checked></td><td class="ibl-player-cell"><THUMB-202>Jane Roe, Chicago Bulls</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>19.5</td><td>31</td><td>9</td></tr><tr><td></td><td></td><td></td><td class="ibl-player-cell"><THUMB-303>Sam Own, Miami Heat</td><td>71</td><td>68</td><td>34.2</td><td>8.1</td><td>17.3</td><td>0.468</td><td>4.4</td><td>5.2</td><td>0.846</td><td>2.6</td><td>6.9</td><td>0.377</td><td>1.1</td><td>5.7</td><td>6.8</td><td>7.5</td><td>1.4</td><td>3.3</td><td>0.9</td><td>2.2</td><td>11.7</td><td>31</td><td>9</td></tr></tbody></table><input type="hidden" name="teamname" value="Miami Heat"><button type="submit" class="ibl-btn ibl-btn--primary ibl-btn--lg">Submit Votes!</button></div></form>';
+
+    private const string PINNED_RESULTS_EXPANDER_HTML = '<div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="Results"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="Results">Voting Results</button></h2><p class="voting-category-instruction"><em>Tap/click to reveal/hide results.</em></p></div><div id="Results" class="voting-collapsed"><p>RESULTS</p></div>';
+
+    private string $photoDir;
+
     protected function setUp(): void
     {
         $this->view = new VotingBallotView();
+
+        // Own photo files, so each player gets a distinct thumbnail for the str_replace calls.
+        $this->photoDir = sys_get_temp_dir() . '/ibl-photo-vote-' . bin2hex(random_bytes(4)) . '/';
+        mkdir($this->photoDir);
+        foreach ([101, 202, 303] as $playerID) {
+            touch($this->photoDir . $playerID . '.jpg');
+        }
+        PlayerImageHelper::usePhotoDirectory($this->photoDir);
+    }
+
+    protected function tearDown(): void
+    {
+        PlayerImageHelper::usePhotoDirectory(null);
+
+        foreach ([101, 202, 303] as $playerID) {
+            unlink($this->photoDir . $playerID . '.jpg');
+        }
+        rmdir($this->photoDir);
     }
 
     /**
@@ -309,6 +336,80 @@ class VotingBallotViewTest extends TestCase
         $html = (string) preg_replace('/<input type="hidden" name="_csrf_token" value="[^"]*">/', '<CSRF>', $html);
 
         $this->assertSame(self::PINNED_EOY_HTML, $html);
+    }
+
+    /**
+     * Three MVP candidates, each with different points per game. The third plays
+     * for the voter team, so its vote cells render empty.
+     *
+     * @return list<array{code: string, title: string, instruction: string, candidates: list<array<string, mixed>>}>
+     */
+    private function threePlayerCandidates(): array
+    {
+        $stats = (object) [
+            'seasonGamesPlayed' => 71, 'seasonGamesStarted' => 68, 'seasonMinutesPerGame' => '34.2',
+            'seasonFieldGoalsMadePerGame' => '8.1', 'seasonFieldGoalsAttemptedPerGame' => '17.3',
+            'seasonFieldGoalPercentage' => '0.468', 'seasonFreeThrowsMadePerGame' => '4.4',
+            'seasonFreeThrowsAttemptedPerGame' => '5.2', 'seasonFreeThrowPercentage' => '0.846',
+            'seasonThreePointersMadePerGame' => '2.6', 'seasonThreePointersAttemptedPerGame' => '6.9',
+            'seasonThreePointPercentage' => '0.377', 'seasonOffensiveReboundsPerGame' => '1.1',
+            'seasonDefensiveReboundsPerGame' => '5.7', 'seasonTotalReboundsPerGame' => '6.8',
+            'seasonAssistsPerGame' => '7.5', 'seasonStealsPerGame' => '1.4', 'seasonTurnoversPerGame' => '3.3',
+            'seasonBlocksPerGame' => '0.9', 'seasonPersonalFoulsPerGame' => '2.2',
+            'seasonPointsPerGame' => '23.2', 'seasonDoubleDoubles' => 31, 'seasonTripleDoubles' => 9,
+        ];
+
+        return [[
+            'code' => 'MVP',
+            'title' => 'Most Valuable Player',
+            'instruction' => 'Select THREE.',
+            'candidates' => [
+                ['name' => "Pat O'Brien", 'teamName' => 'Boston Celtics', 'playerID' => 101, 'stats' => $stats],
+                ['name' => 'Jane Roe', 'teamName' => 'Chicago Bulls', 'playerID' => 202, 'stats' => (object) (['seasonPointsPerGame' => '19.5'] + (array) $stats)],
+                ['name' => 'Sam Own', 'teamName' => 'Miami Heat', 'playerID' => 303, 'stats' => (object) (['seasonPointsPerGame' => '11.7'] + (array) $stats)],
+            ],
+        ]];
+    }
+
+    public function testAsgPlayerBallotHtmlIsPinned(): void
+    {
+        $html = $this->view->renderBallotForm('action.php', 'Miami Heat', 1, 'Regular Season', $this->threePlayerCandidates(), ['MVP' => ["Pat O'Brien, Boston Celtics"]]);
+        $html = (string) preg_replace('/<input type="hidden" name="_csrf_token" value="[^"]*">/', '<CSRF>', $html);
+        $html = str_replace(
+            [
+                PlayerImageHelper::renderThumbnail(101),
+                PlayerImageHelper::renderThumbnail(202),
+                PlayerImageHelper::renderThumbnail(303),
+            ],
+            ['<THUMB-101>', '<THUMB-202>', '<THUMB-303>'],
+            $html
+        );
+
+        $this->assertSame(self::PINNED_ASG_PLAYER_HTML, $html);
+    }
+
+    public function testEoyPlayerBallotHtmlIsPinned(): void
+    {
+        $html = $this->view->renderBallotForm('action.php', 'Miami Heat', 1, 'Playoffs', $this->threePlayerCandidates(), ['MVP' => [1 => "Pat O'Brien, Boston Celtics", 3 => 'Jane Roe, Chicago Bulls']]);
+        $html = (string) preg_replace('/<input type="hidden" name="_csrf_token" value="[^"]*">/', '<CSRF>', $html);
+        $html = str_replace(
+            [
+                PlayerImageHelper::renderThumbnail(101),
+                PlayerImageHelper::renderThumbnail(202),
+                PlayerImageHelper::renderThumbnail(303),
+            ],
+            ['<THUMB-101>', '<THUMB-202>', '<THUMB-303>'],
+            $html
+        );
+
+        $this->assertSame(self::PINNED_EOY_PLAYER_HTML, $html);
+    }
+
+    public function testResultsExpanderHtmlIsPinned(): void
+    {
+        $html = $this->view->renderResultsExpander('<p>RESULTS</p>');
+
+        $this->assertSame(self::PINNED_RESULTS_EXPANDER_HTML, $html);
     }
 
     public function testCategoryHeaderNamesItsToggleTarget(): void

@@ -16,7 +16,7 @@
 #      bin/test-check-plan gateHC  (only the gate [HC] How-column block, for plan mutation checks)
 #      bin/test-check-plan gateCR  (only the gate [CR] bare-marker block, for plan mutation checks)
 #      bin/test-check-plan gateNC  (only the gate [NC] near-cap cases, for plan mutation checks)
-#      bin/test-check-plan gateH  (only the gate [H] hold cases, for plan mutation checks)
+#      bin/test-check-plan gateH  (only the frontmatter-key cases, for plan mutation checks)
 #
 # shellcheck disable=SC2016  # backtick spans in the single-quoted plan fixtures
 # shellcheck disable=SC2034  # FAILED is read by h_done in bin/lib/harness.sh
@@ -36,7 +36,7 @@ trap 'rm -f "$TMP"/*.md 2>/dev/null; rmdir "$TMP" 2>/dev/null; h_cleanup' EXIT
 # `matrix-split` skips the cases outside gate XM; `gateSD` runs only the gate
 # [SD] cases and exits; `gateQ` runs only the gate [Q] seed-state cases and exits;
 # `gateCR` runs only the gate [CR] bare-marker cases and exits;
-# `gateH` runs only the gate [H] hold and hold_trigger cases and exits;
+# `gateH` runs only the old-key and golden_change frontmatter cases and exits;
 # `gateVsyntax` runs only the gate [V] parse-arm and bin/fixtures cases and exits.
 # `gatePT` runs only the gate [PT] parser-tool block (the first block) and exits.
 # `fencefollowup` runs only the backlog#2194 fence cases and exits. The selector
@@ -237,21 +237,6 @@ $FF_CF"
 $FF_MARKER
 ~~~
 $FF_CF"
-    # Gate H: a ~~~-fenced trace-pinned check line is an example, so it clears nothing.
-    FF_TP_TAG="needs a step running harness.trace_pinned check"
-    FF_TP_FM='---
-impl_model: opus
-auto_merge: false
-hold_trigger: trace-pinned
----
-'
-    FF_TP_LINE='python3 -m harness.trace_pinned check --branch toy'
-    ff_count "ff-gateh-unfenced-trace-check-clears" "$FF_TP_TAG" 0 "$FF_TP_FM$FF_REAL
-$FF_TP_LINE"
-    ff_count "ff-gateh-tilde-fenced-trace-check-cannot-clear" "$FF_TP_TAG" 1 "$FF_TP_FM$FF_REAL
-~~~
-$FF_TP_LINE
-~~~"
     # Gate ND keeps the backtick-only body: the harness honors a ~~~-fenced
     # marker, so hiding it would lose this violation.
     ff_count "ff-gatend-tilde-fenced-marker-still-fires" "[ND] **No diff:** marker outside" 1 "$FF_FM$FF_REAL
@@ -761,7 +746,7 @@ assert_viol "oc_placeholder_fails" 1 "[OC] outcome line too short or a placehold
 **Outcome:** TBD
 '
 # Proof line (ADR-0351): one **Proof:** line under ## Outcome names the proving
-# test in backticks, or says `no automated test: <reason>` with auto_merge: false.
+# test in backticks, or says `no automated test: <reason>`.
 assert_viol "oc_proof_missing" 1 "[OC] behavior plan needs one **Proof:** line" "$FM$CF_MATRIX"'
 ## Critical Files
 - `ibl5/classes/Trade/TradeService.php` (edit)
@@ -777,9 +762,18 @@ assert_viol "oc_proof_backticked_ok" 0 "[OC]" "$FM$CF_MATRIX"'
 **Outcome:** A GM proposes a trade and the other GM sees it in their inbox
 **Proof:** `tests/test_x.py` proves the inbox row appears
 '
-assert_viol "oc_proof_notest_automerge_true" 1 "[OC] a no-test Proof line needs auto_merge: false" '---
+assert_viol "oc_proof_notest_short_reason_fails" 1 "[OC] no-test Proof line needs a reason of at least 20 characters" '---
 impl_model: sonnet
-auto_merge: true
+---'"$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** no automated test: the relay is remote
+'
+assert_viol "oc_proof_notest_reason_only_ok" 0 "[OC]" '---
+impl_model: sonnet
 ---'"$CF_MATRIX"'
 ## Critical Files
 - `ibl5/classes/Trade/TradeService.php` (edit)
@@ -787,38 +781,6 @@ auto_merge: true
 ## Outcome
 **Outcome:** A GM proposes a trade and the other GM sees it in their inbox
 **Proof:** no automated test: the inbox renders only through the live mail relay
-'
-assert_viol "oc_proof_notest_short_reason" 1 "[OC] no-test Proof line needs a reason of at least 20 characters" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: gate-weakening
----'"$CF_MATRIX"'
-## Critical Files
-- `ibl5/classes/Trade/TradeService.php` (edit)
-
-## Outcome
-**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
-**Proof:** no automated test: too hard
-
-## Automouse Hold Justification
-
-**Decision:** Merge if the trade inbox shows the proposal to the other GM.
-'
-assert_viol "oc_proof_notest_holds_ok" 0 "[OC]" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: gate-weakening
----'"$CF_MATRIX"'
-## Critical Files
-- `ibl5/classes/Trade/TradeService.php` (edit)
-
-## Outcome
-**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
-**Proof:** no automated test: the inbox renders only through the live mail relay
-
-## Automouse Hold Justification
-
-**Decision:** Merge if the trade inbox shows the proposal to the other GM.
 '
 assert_viol "oc_proof_nearmiss_no_prefix" 1 "[OC] Proof line must name the proving test in backticks" "$FM$CF_MATRIX"'
 ## Critical Files
@@ -1957,20 +1919,8 @@ See ibl5/docs/decisions/NNNN-x.md for the decision.
 '
 fi # end gateH skip of the gate 8 cases
 
-# Gate H: a plan whose line-1 frontmatter declares `auto_merge: false` but has NO
-# `## Automouse Hold Justification` section must flag (exit 1). Frontmatter
-# also carries impl_model: sonnet so gate 13 (0 manual rows in M, no marker)
-# doesn't co-fire and reattribute this fixture's exit code.
-assert "gateH-hold-no-justification" 1 '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"
-
-# Gate H: the same hold WITH the justification section passes (exit 0).
-# Frontmatter carries impl_model: sonnet alongside auto_merge: false — without
-# it, gate 13 (0 manual rows, no impl_model marker) would fire rule (b) and
-# reattribute this fixture's exit code away from gate H.
+# Old keys with an old-style section pass (exit 0). The frontmatter carries
+# impl_model: sonnet, or gate 13 rule (b) would fail this fixture first.
 assert "gateH-hold-with-justification" 0 '---
 auto_merge: false
 hold_trigger: gate-weakening
@@ -1981,74 +1931,26 @@ impl_model: sonnet
 Intrinsic (gate 14b): touched security surface — per-site authz verdicts are distributed across the diff.
 '
 
-# Gate H: no hold (frontmatter without `auto_merge: false`) — section absent is
-# fine, must NOT flag (exit 0).
-assert "gateH-no-hold-armed" 0 '---
+# Old merge keys plus the old section: a legacy plan still passes once the plan
+# carries no merge verdict.
+assert "legacy-keys-and-section-pass" 0 '---
+auto_merge: false
+hold_trigger: gate-weakening
 impl_model: sonnet
----'"$M"
-
-# Gate H hold_trigger: a held plan must name a known token on its line-1
-# frontmatter. The first fixture copies the real events-review-likely-bot-split.md
-# frontmatter (auto_merge: false, no hold_trigger:). Each case also asserts the
-# message text, so the [H] exit is attributable to the hold_trigger check.
-HT_JUST='
+---'"$M"'
 ## Automouse Hold Justification
 
 **Decision:** Merge if you accept the stricter plan bookkeeping.
 '
-assert_msg "gateH-hold-trigger-missing-events-review-shape" 1 "no non-empty hold_trigger:" "" '---
-impl_model: sonnet
-auto_merge: false
----'"$M$HT_JUST"
-assert_msg "gateH-hold-trigger-golden-snapshot-passes" 0 "" "hold_trigger" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: golden-snapshot
----'"$M$HT_JUST"
-assert_msg "gateH-hold-trigger-unknown-golden-snap" 1 "hold_trigger token 'golden-snap'" "" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: golden-snap
----'"$M$HT_JUST"
-TP_STEP='
-## Pre-fire
 
-Run `python3 -m harness.trace_pinned check --branch toy` last.
-'
-assert_msg "gateH-trace-pinned-alone-passes" 0 "" "[H] hold_trigger" '---
+# No old key and no old section must NOT flag (exit 0).
+assert "gateH-no-hold-armed" 0 '---
 impl_model: sonnet
-auto_merge: false
-hold_trigger: trace-pinned
----'"$M$TP_STEP$HT_JUST"
-assert_msg "gateH-trace-pinned-with-golden-new-fails" 1 "must be the only token" "" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: trace-pinned, golden-new
----'"$M$TP_STEP$HT_JUST"
-assert_msg "gateH-trace-pinned-check-only-in-fence-fails" 1 "needs a step running harness.trace_pinned check" "" '---
-impl_model: sonnet
-auto_merge: false
-hold_trigger: trace-pinned
----'"$M"'
-## Pre-fire
+---'"$M"
 
-```
-python3 -m harness.trace_pinned check --branch toy
-```
-'"$HT_JUST"
-assert_msg "gateH-hold-trigger-body-only" 1 "no non-empty hold_trigger:" "" '---
-impl_model: sonnet
-auto_merge: false
----'"$M"'
-## Context
 
-hold_trigger: gate-weakening
-'"$HT_JUST"
-[ "$TCP_ONLY" != gateH ] || h_done
-
-# Gate H (a): the crammed one-line form must flag (exit 1). This is the whole
-# point of the sub-check — WITHOUT it the fixture below is silently read as
-# "auto_merge absent" (= true) and every downstream consumer arms the merge.
+# Gate 13: two keys crammed on one line must flag (exit 1). Without this check
+# the frontmatter does not parse and impl_model is silently lost.
 assert "gateHa-crammed-frontmatter" 1 '---
 impl_model: sonnet, auto_merge: false
 ---'"$M"'
@@ -2057,7 +1959,7 @@ impl_model: sonnet, auto_merge: false
 Intrinsic: touched security surface.
 '
 
-# Gate H (a): reversed key order is the same defect, must flag (exit 1).
+# Gate 13: reversed key order is the same defect, must flag (exit 1).
 assert "gateHa-crammed-reversed" 1 '---
 auto_merge: false, impl_model: sonnet
 ---'"$M"'
@@ -2066,7 +1968,7 @@ auto_merge: false, impl_model: sonnet
 Intrinsic: touched security surface.
 '
 
-# Gate H (a) FP-guard: a `description:` line that name-drops auto_merge in prose
+# Gate 13 FP-guard: a `description:` line that name-drops auto_merge in prose
 # AFTER a comma must NOT flag (exit 0) — the check is anchored at line start on
 # the key itself. Real corpus plans do this (jsb-faithful-foul-pair.md).
 assert "gateHa-prose-mentions-not-crammed" 0 '---
@@ -2074,209 +1976,114 @@ description: "gates passed mechanically, auto_merge: true stands"
 impl_model: sonnet
 ---'"$M"
 
-# ---------------------------------------------------------------------------
-# Gate H(b): hold-justification content — ask-shaped-sentence detection.
-# ---------------------------------------------------------------------------
-
-# Gate H(b): an ask-shaped sentence (actor-noun + directive-modal + discharge-verb)
-# in the hold justification section must flag (exit 1). This pins the motivating
-# defect (maint-2-13-freeagency-admin-split.md:1239) — the plain-English form
-# "A human must confirm X" is the exact sentence this gate rejects.
-assert_viol "gateHb-ask-shaped-sentence" 1 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-**What the human merge confirms.** A human must confirm every class reference resolves under the new namespace.
-'
-
-# Gate H(b): a `**Decision:**` line carrying the same ask-shaped words is exempt —
-# the escape hatch. The author writes the irreducible judgment on a Decision line
-# (e.g. "accept an irreversible move") and the gate stays silent (exit 0).
-assert_viol "gateHb-decision-line-exempt" 0 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-**Decision:** accept an irreversible namespace move on a surface where a human must confirm the blast radius.
-'
-
-# Gate H(b) NEGATIVE: the Decision block exemption is line-scoped — it runs from
-# the `**Decision:**` line through to the NEXT blank line. Content after the
-# blank line re-enters the checked zone. This fixture confirms a blank line
-# terminates the exemption: the post-blank ask-shaped sentence must still flag
-# (exit 1). A wrong implementation that treats the Decision line as a file-wide
-# switch would pass this test with exit 0 — then this fixture catches it.
-assert_viol "gateHb-decision-block-ends-at-blank-line" 1 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-**Decision:** the irreversible namespace move is accepted.
-
-A reviewer must verify the counts agree.
-'
-
-# Gate H(b) FP-guard: perception/taste holds must NOT flag (exit 0).
-# The calibrated exclusion list covers lines where the discharge is irreducibly
-# a human judgment: "feel right", "accept the ergonomics", etc. Those words
-# appear in the exclusion patterns so the gate stays silent even when a line
-# also contains "reviewer" or "must".
-assert_viol "gateHb-perception-hold-passes" 0 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-Intrinsic (gate 14a): does the drag-reorder flow feel right? A reviewer must accept the ergonomics before merge.
-'
-
-# Gate H(b) FP-guard: `can` is a capability modal, not a directive modal — the
-# positive patterns only match `must`, `should`, `needs to`, `need to`, `has to`.
-# A sentence where the reviewer CAN confirm something (= it is knowable from the
-# diff) is not asking a human to act; the gate must stay silent (exit 0).
-assert_viol "gateHb-capability-prose-passes" 0 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-Intrinsic (gate 14b): a reviewer can confirm each authz verdict from the diff, but the verdicts themselves are distributed across it.
-'
-
-# Gate H(b) FP-guard: fenced code blocks are stripped before pattern matching.
-# A plan that DOCUMENTS an ask-shaped sentence as an example (e.g. "avoid writing
-# sentences like this") must NOT flag (exit 0) — this fixture ensures fencing works.
-assert_viol "gateHb-fenced-example-passes" 0 "[H]" '---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'"$M"'
-## Automouse Hold Justification
-
-Intrinsic (gate 14b): see below for what NOT to write.
-
-```
-A human must confirm every reference resolves.
-```
-'
-
-# Gate H(b) FP-guard: the gate is hold-scoped — it only runs when the plan declares
-# `auto_merge: false`. An armed plan (auto_merge absent = true) that happens to carry
-# an ask-shaped `## Automouse Hold Justification` section is never content-checked
-# (exit 0). No hold → no FM_HOLD → the elif branch is never reached.
-assert_viol "gateHb-no-hold-section-not-checked" 0 "[H]" "$FM$M"'
-## Automouse Hold Justification
-
-A human must confirm every class reference resolves under the new namespace.
-'
-
-# ---------------------------------------------------------------------------
-# Gate H(c): the Decision paragraph is the only hold text the PR body shows, so
-# it is checked as reader-facing prose (check-prose tells, empty body, 40-word
-# total cap, legacy `The human accepts ...` opener).
-# ---------------------------------------------------------------------------
-FM_HOLD_DOC='---
-auto_merge: false
-hold_trigger: gate-weakening
-impl_model: sonnet
----'
-# _hc_words <n> — n filler words, so a case hits an exact word count.
-_hc_words() { local i out=""; for ((i = 0; i < $1; i++)); do out="$out held"; done; printf '%s' "${out# }"; }
-HC_W35=$(_hc_words 35)
-HC_W36=$(_hc_words 36)
-HC_W20=$(_hc_words 20)
-
-assert_viol "gateHc-clean-decision-passes" 0 "[H]" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Category:** intrinsic taste hold, the seamless leveraging of a robust paradigm.
-
-**Decision:** Merge if you'"'"'re OK with about 7% more PRs being held until their body declares scope.
-
-**Discharged by matrix rows:** 3, 4.
-
-Rows 3 and 4 cover the observable part, and the remaining judgment is taste.
-'
-
-assert_viol "gateHc-prose-tell-fails" 1 "[H] Decision line has a prose tell" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if the seamless rollout is worth about 7% more held PRs.
-'
-
-assert_viol "gateHc-over-cap-fails" 1 "[H] Decision line is 41 words" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if you'"'"'re OK with '"$HC_W36"'
-'
-
-assert_viol "gateHc-exactly-40-words-passes" 0 "[H]" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if you'"'"'re OK with '"$HC_W35"'
-'
-
-# The label is not counted: label + 40 body words must still pass.
-assert_viol "gateHc-label-not-counted" 0 "[H]" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if you'"'"'re OK with '"$HC_W35"'
-'
-
-assert_viol "gateHc-legacy-opener-fails" 1 "[H] Decision line opens with the legacy" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** The human accepts that about 7% more PRs are held.
-'
-
-assert_viol "gateHc-legacy-opener-reviewer-fails" 1 "[H] Decision line opens with the legacy" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** The reviewer accepts a slower merge queue for safety.
-'
-
-assert_viol "gateHc-accepts-mid-sentence-passes" 0 "[H]" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if you accept that about 7% more PRs are held.
-'
-
-assert_viol "gateHc-empty-decision-fails" 1 "[H] Decision line is empty" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:**
-'
-
-assert_viol "gateHc-two-blocks-total-over-cap-fails" 1 "[H] Decision line is 50 words" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Decision:** Merge if you'"'"'re OK with '"$HC_W20"'
-
-**Decision:** Merge if you'"'"'re OK with '"$HC_W20"'
-'
-
-assert_viol "gateHc-missing-decision-unchanged" 0 "[H]" "$FM_HOLD_DOC$M"'
-## Automouse Hold Justification
-
-**Category:** taste
-
-The copy tone is a taste call that no test can settle.
-'
-
-# Gate H FP-guard: a plan that merely DOCUMENTS the `auto_merge: false` syntax in
+# FP-guard: a plan that merely DOCUMENTS the old key's syntax in
 # its body (not in line-1 frontmatter) must NOT flag (exit 0).
 assert "gateH-body-mentions-syntax-only" 0 "$FM$M"'
 Note: setting `auto_merge: false` in the line-1 frontmatter holds the merge.
 '
+
+# Old merge keys are ignored on purpose; the cases below pin that and the two
+# surviving [13] frontmatter checks.
+assert "new-plan-without-old-keys-passes" 0 '---
+impl_model: sonnet
+---'"$M"
+
+assert "legacy-unknown-trigger-passes" 0 '---
+auto_merge: false
+hold_trigger: no-such-token
+impl_model: sonnet
+---'"$M"
+
+assert_msg "legacy-crammed-impl-model-fails" 1 "[13] line-1 frontmatter puts two keys on one line" "" '---
+impl_model: sonnet, auto_merge: false
+---'"$M"
+
+assert_msg "golden-change-reason-ok-passes" 0 "" "[13] golden_change" '---
+impl_model: sonnet
+golden_change: parity fixtures regenerate on purpose
+---'"$M"
+
+assert_msg "golden-change-empty-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change:
+---'"$M"
+
+assert_msg "golden-change-old-key-does-not-count" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: x, auto_merge: false
+---'"$M"
+
+assert_msg "golden-change-short-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: 12345678901234
+---'"$M"
+
+# A golden_change behind another key is never read, so its reason would vanish.
+assert_msg "golden-change-crammed-after-old-key-fails" 1 "so golden_change does not parse" "" '---
+impl_model: sonnet
+auto_merge: false, golden_change: parity fixtures regenerate on purpose
+---'"$M"
+
+assert_msg "golden-change-crammed-after-minutes-fails" 1 "so golden_change does not parse" "" '---
+impl_model: sonnet
+impl_minutes: 90, golden_change: parity fixtures regenerate on purpose
+---'"$M"
+
+assert_msg "golden-change-prose-comma-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: the impl model, not the plan, moved the golden
+---'"$M"
+# Any known key behind another one is lost, whatever the pair or the order.
+assert_msg "crammed-judge-after-golden-fails" 1 "so manual_judge does not parse" "" '---
+impl_model: sonnet
+golden_change: parity fixtures regenerate on purpose, manual_judge: opus
+---'"$M"
+
+assert_msg "crammed-minutes-after-golden-fails" 1 "so impl_minutes does not parse" "" '---
+impl_model: sonnet
+golden_change: parity fixtures regenerate on purpose, impl_minutes: 150
+---'"$M"
+
+assert_msg "crammed-minutes-after-old-key-fails" 1 "so impl_minutes does not parse" "" '---
+impl_model: sonnet
+auto_merge: false, impl_minutes: 150
+---'"$M"
+
+assert_msg "crammed-golden-after-stop-fails" 1 "so golden_change does not parse" "" '---
+impl_model: sonnet
+stop_condition: tests-green, golden_change: parity fixtures regenerate on purpose
+---'"$M"
+
+assert_msg "golden-prose-names-key-with-own-line-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: the layout moved, impl_model: note in reason
+---'"$M"
+
+assert_msg "golden-quotes-do-not-count-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "exactly13char"
+---'"$M"
+
+assert_msg "golden-quoted-reason-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "parity fixtures regenerate"
+---'"$M"
+
+assert_msg "golden-quoted-padding-does-not-count-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: "x                    "
+---'"$M"
+
+assert_msg "crammed-golden-after-unknown-key-fails" 1 "so golden_change does not parse" "" '---
+impl_model: sonnet
+status: ready, golden_change: parity fixtures regenerate on purpose
+---'"$M"
+
+assert_msg "golden-block-marker-fails" 1 "[13] golden_change must hold its reason on the same line" "" '---
+impl_model: sonnet
+golden_change: |-   # regenerated baseline below
+---'"$M"
+[ "$TCP_ONLY" != gateH ] || h_done
 
 # ---------------------------------------------------------------------------
 # Gate B: Security-Surface Discharge completeness (Step 4 gate 14b release).
@@ -3543,8 +3350,7 @@ Scheduling only: launchd firing on the prod box cannot be reproduced pre-prod.
 - \`bin/bug-pipeline-tick\`
 "
 
-# The marker is not a bare escape: without the justification section it FLAGS,
-# mirroring gate H's auto_merge: false <-> Automouse Hold Justification pairing.
+# The marker is not a bare escape: without the justification section it FLAGS.
 assert_viol "[P]-marker-without-justification-flags" 1 "[P]" "$FM_OPUS
 <!-- pre-prod-exception: launchd registration on the prod box -->
 | # | What to verify | Test type | Timing | Test file / location |
@@ -6389,15 +6195,14 @@ _corpus_guard_ok() {
     # Gate [CW] is the same: frozen plans shipped before prefire-verify ran their rows.
     # Gate [NC] is the same: frozen plans edit near-cap rules with no budget-cuts: line.
     # Gate [OC] is the same: frozen plans predate the Outcome section.
-    # The [H] missing-hold_trigger line is the same: frozen held plans predate the key.
     _cgo_other="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
-        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[OC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ && !/^\[H\].*no non-empty hold_trigger:/ {print}')"
+        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[OC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ {print}')"
     _cgo_dvio="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
-        v && (/^\[E\]/ || /^\[AB\]/ || /^\[CW\]/ || /^\[NC\]/ || /^\[V\].*unbalanced backtick after Phase 5\.0 strip/ || /^\[V\].*does not parse as shell after Phase 5\.0 strip/ || /^\[V\].*a bare bin\/fixtures\/ file path/ || /^\[F\] ## Critical Files entry has an absolute path/ || /^\[H\].*no non-empty hold_trigger:/) {print}' | head -1)"
+        v && (/^\[E\]/ || /^\[AB\]/ || /^\[CW\]/ || /^\[NC\]/ || /^\[OC\]/ || /^\[V\].*unbalanced backtick after Phase 5\.0 strip/ || /^\[V\].*does not parse as shell after Phase 5\.0 strip/ || /^\[V\].*a bare bin\/fixtures\/ file path/ || /^\[F\] ## Critical Files entry has an absolute path/) {print}' | head -1)"
     # Downgrade ONLY when: non-zero exit, zero non-downgradeable lines, and at
     # least one downgradeable line actually explains the failure. A non-zero exit
     # with no visible violation line still fails loudly instead of passing silently.
@@ -7207,131 +7012,6 @@ Once implemented, frontmatter will declare:
 stop_condition: evidence-present
 evidence: bin/lib/plan-autonomy-contract
 '
-
-# gateHb-pattern-file-parity — bash reader and Python reader must see the same
-# positive-pattern count and exclusion-pattern count from hold-check-patterns.txt.
-# Counting the two classes separately is load-bearing: a single total would stay
-# equal if one reader mis-classified an `!` line as a positive, which would
-# silently disable the perception-hold exclusion guard while the count matched.
-# Portability assertion: pattern LINES (non-comment, non-blank) must stay inside
-# the intersection of POSIX ERE and Python `re` — no POSIX bracket classes
-# ([[:alnum:]], [[:space:]]) and no \b/\d/\s/\w. Comments are excluded from the
-# portability grep because the header deliberately documents those forms as
-# examples of what NOT to use; filtering them out prevents false positives there.
-PATFILE=bin/lib/hold-check-patterns.txt
-BASH_POS=$(grep -c -v -e '^[[:space:]]*$' -e '^[[:space:]]*#' -e '^!' "$PATFILE")
-BASH_EXC=$(grep -c '^!' "$PATFILE")
-PY=$(python3 - "$PATFILE" <<'PY'
-import sys
-pos = exc = 0
-for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
-    s = line.strip()
-    if not s or s.startswith("#"):
-        continue
-    if s.startswith("!"):
-        exc += 1
-    else:
-        pos += 1
-print(f"{pos} {exc}")
-PY
-)
-_parity_failed=0
-if h_shard_primary; then
-if [ "$BASH_POS $BASH_EXC" != "$PY" ]; then
-    echo "FAIL: gateHb-pattern-file-parity — bash sees pos=$BASH_POS exc=$BASH_EXC, Python sees '$PY'"
-    FAILED=1; _parity_failed=1
-fi
-fi
-# Non-comment, non-blank pattern lines must use only the portable subset shared by
-# POSIX ERE (bash grep -E) and Python re. Comments are excluded because the header
-# deliberately shows [[:alnum:]], [[:space:]], \b, \d, \s, \w as negative examples.
-if h_shard_primary; then
-if grep -v -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$PATFILE" | grep -qE '\[\[:[a-z]+:\]\]|\\[bdsw]'; then
-    echo "FAIL: gateHb-pattern-file-parity — pattern lines contain non-portable syntax (POSIX bracket class or \\b/\\d/\\s/\\w)"
-    FAILED=1; _parity_failed=1
-fi
-fi
-if h_shard_primary; then
-if [ "$_parity_failed" -eq 0 ]; then
-    echo "ok: gateHb-pattern-file-parity (bash pos=$BASH_POS exc=$BASH_EXC, Python='$PY')"
-fi
-fi
-
-# hold_decision_paragraphs — prints only the `**Decision:**` block(s) of the hold
-# section. Each case writes a throwaway plan and compares exact stdout.
-# shellcheck source=lib/hold-check.sh
-. "$SCRIPT_DIR/lib/hold-check.sh"
-# _hdp_case <name> <plan-text> <expected-stdout>
-_hdp_case() {
-    local name="$1" text="$2" expected="$3" f out rc
-    h_shard_take || return 0
-    f="$TMP/hdp-$name.md"
-    printf '%s' "$text" > "$f"
-    out="$(hold_decision_paragraphs "$f")"; rc=$?
-    if [ "$rc" -eq 0 ] && [ "$out" = "$expected" ]; then
-        echo "ok: hold_decision_paragraphs-$name"
-    else
-        echo "FAIL: hold_decision_paragraphs-$name — rc=$rc, got: [$out]"
-        FAILED=1
-    fi
-}
-_hdp_case "four-part-skeleton" '# T
-
-## Automouse Hold Justification
-
-**Category:** taste
-
-**Decision:** Merge if you are OK with the new copy.
-
-**Discharged by matrix rows:** 3, 4
-
-Why-line prose.
-' '**Decision:** Merge if you are OK with the new copy.'
-_hdp_case "no-decision" '## Automouse Hold Justification
-
-**Category:** taste
-
-Prose only.
-' ''
-_hdp_case "two-blocks" '## Automouse Hold Justification
-
-**Decision:** D1
-
-middle
-
-**Decision:** D2
-' '**Decision:** D1
-
-**Decision:** D2'
-_hdp_case "two-line-decision" '## Automouse Hold Justification
-
-**Decision:** first
-continued
-
-after
-' '**Decision:** first
-continued'
-_hdp_case "fenced-decision" '## Automouse Hold Justification
-
-```
-**Decision:** hidden
-```
-' ''
-_hdp_case "outside-section" '## Before
-
-**Decision:** early
-
-## Automouse Hold Justification
-
-prose
-
-## After
-
-**Decision:** late
-' ''
-_hdp_case "no-trailing-newline" '## Automouse Hold Justification
-
-**Decision:** last line' '**Decision:** last line'
 
 # regex_canon_divergence — the three call sites must stay byte-identical.
 # Canon lives in bin/check-plan gate [D]; _hold-and-remediation.md and _architect-contract.md

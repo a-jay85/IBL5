@@ -599,8 +599,6 @@ slug: demo-slug
 branch: demo-slug
 base: master
 commit_type: "chore"
-auto_merge: false
-hold_trigger: gate-weakening
 impl_model: sonnet
 last_verified: 2026-07-29
 ---
@@ -635,10 +633,6 @@ Reuse the existing heredoc; no new helper, no new file.
 |---|---|---|---|---|
 | 1 | `bin/plan-now` still parses | CLI-executable | post-impl | `bash -n bin/plan-now` |
 | 2 | negative: no stray marker text added | CLI-executable | post-impl | `grep -c PLAN_FILE bin/plan-now` |
-
-## Automouse Hold Justification
-
-Intrinsic: this fixture exists only inside `bin/test-plan-now` and must never arm auto-merge.
 FIXTURE_EOF
 
 PARTIAL_DRAFT="$TMP/partial.draft.md"
@@ -721,6 +715,9 @@ want_no "NO_PLAN is not reported unconfirmed"         "$out" "RESULT unconfirmed
 # The prompt half of the contract: without the coda offering NO_PLAN:, a halting
 # model never prints it and the bug returns with every runner-side test green.
 want    "the coda offers NO_PLAN: as a legal last line" "$(cat "$TMP/noplan_argv.txt")" "NO_PLAN: <one line"
+want    "coda-records-fork-without-flag: coda asks for a recorded fork" "$(cat "$TMP/noplan_argv.txt")" "record the fork and your choice explicitly in"
+want_no "coda-records-fork-without-flag: coda never names the flag" "$(cat "$TMP/noplan_argv.txt")" "auto_merge"
+want_no "coda-records-fork-without-flag: coda never names the hold section" "$(cat "$TMP/noplan_argv.txt")" "Automouse Hold Justification"
 want    "NO_PLAN DMs the halt icon"                   "$(dm)" "⏹️ plan-now:"
 want    "NO_PLAN DMs its verdict"                     "$(dm)" "RESULT no-plan — "
 want    "NO_PLAN DM carries the reason"               "$(dm)" "already merged as #1957 and #1958"
@@ -1755,16 +1752,16 @@ tb_run --queue "$TIER_PROMPT_TB" "$TB3_ARGV"
     || fail "TB-3: coda auto_merge never reaches the task block"
 preflight_cleanup "$TPRE_OUT"
 
-# TB-4. --queue with an auto_merge hard constraint in the brief: the signal reaches the judge.
+# TB-4. --queue with an old auto_merge hard constraint in the brief: no sign-off signal reaches the judge.
 TIER_PROMPT_TB4="$TMP/tier-prompt-tb4.md"
 cp "$TIER_PROMPT_TB" "$TIER_PROMPT_TB4"
 printf '%s\n' '- Keep `auto_merge: false` so an owner signs off before merge.' >> "$TIER_PROMPT_TB4"
 TB4_ARGV="$TMP/tb4-judge-argv"
 tb_run --queue "$TIER_PROMPT_TB4" "$TB4_ARGV"
 [ "$TPRE_RC" = 0 ] && ok "TB-4: gate run exits 0" || fail "TB-4: gate run exits 0 (got $TPRE_RC)"
-[ "$(task_block_line "$TB4_ARGV" '- auto_merge false: an owner signs off before merge')" = 1 ] \
-    && ok "TB-4: auto_merge signal reaches the task block" \
-    || fail "TB-4: auto_merge signal reaches the task block"
+[ "$(task_block_line "$TB4_ARGV" '- auto_merge false: an owner signs off before merge')" = 0 ] \
+    && ok "TB-4: no auto_merge signal line reaches the task block" \
+    || fail "TB-4: no auto_merge signal line reaches the task block"
 preflight_cleanup "$TPRE_OUT"
 
 # T-6. PLAN_NOW_TIER_HINT unset → falls back to real bin/plan-tier-hint.

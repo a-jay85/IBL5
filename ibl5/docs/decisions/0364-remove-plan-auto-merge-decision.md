@@ -1,6 +1,6 @@
 ---
 description: Plans carry no merge verdict. The auto_merge and hold_trigger keys and the hold-justification section are retired, and arming condition number 7 is never reused.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0364: Remove the plan-level auto-merge decision
@@ -31,6 +31,10 @@ Each slice is its own PR, split from #4983. A slice's part holds only once that 
 | 5 | `plan-merge-flag-sweep` | `holdrepeat.py` skips a stored 7, and the scan test for the retired flag lands. |
 
 Until slice 2 merges, `bin/check-plan` still requires `hold_trigger:` and a hold section on a plan with `auto_merge: false`, and `bin/pr-refire-after-job` still leaves such a plan to the owner.
+
+### Rollout addendum 2026-12-22
+
+`plan-merge-flag-planner` merges before `plan-merge-flag-scripts`, because the two together were over the slim reviewer's 250,000-byte limit. The `bin/check-plan` part of slice 2 (gate `[H]`, the `[OC]` coupling and the `golden_change:` rule) ships with the `/plan` skill in slice 4. Slice 2 keeps the refire waiter, the harness cleanup and the queue displays.
 
 ## Alternatives Considered
 

@@ -132,6 +132,37 @@ class FutureSalaryCalculatorTest extends TestCase
         $this->assertSame(500, $result['player'][1]);
     }
 
+    public function testMissingContractYearStartsAtTheFirstSalarySlot(): void
+    {
+        $players = [['salary_yr1' => 100, 'salary_yr2' => 200]];
+
+        $result = $this->calculator->calculateFutureSalaries($players, $this->createSeasonStub('Regular Season'));
+
+        $this->assertSame([100, 200, 0, 0, 0, 0], $result['player']);
+    }
+
+    public function testMissingOrNonIntContractYearAdvancesToTheFirstSalarySlot(): void
+    {
+        $players = [
+            ['salary_yr1' => 100, 'salary_yr2' => 200],
+            ['cy' => 'bad', 'salary_yr1' => 10, 'salary_yr2' => 20],
+        ];
+
+        $result = $this->calculator->calculateFutureSalaries($players, $this->createSeasonStub('Playoffs'));
+
+        $this->assertSame([110, 220, 0, 0, 0, 0], $result['player']);
+    }
+
+    public function testMissingSalarySlotsAddNoSalaryAndNoHold(): void
+    {
+        $result = $this->calculator->calculateFutureSalaries([['cy' => 1]], $this->createSeasonStub('Regular Season'));
+
+        $this->assertSame(
+            ['player' => [0, 0, 0, 0, 0, 0], 'hold' => [0, 0, 0, 0, 0, 0]],
+            $result
+        );
+    }
+
     private function createSeasonStub(string $phase): Season
     {
         // Use the real mock Season (not a PHPUnit stub) so its phase-derived

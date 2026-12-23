@@ -111,6 +111,22 @@ class TradeReviewViewTest extends TestCase
         $this->assertStringNotContainsString('&amp;lt;', $html);
     }
 
+    public function testAngleBracketsInTeamNamesAreHexEncodedInTheConfigScript(): void
+    {
+        $pageData = [
+            'userTeam' => 'Lakers',
+            'userTeamId' => 1,
+            'tradeOffers' => [1 => $this->createTradeOffer(['from' => 'Lakers <x>'])],
+            'teams' => [],
+            'result' => null,
+            'error' => null,
+        ];
+
+        $html = $this->view->renderTradeReview($pageData);
+
+        $this->assertStringContainsString('"fromTeam":"Lakers \u003Cx\u003E"', $html);
+    }
+
     /**
      * @param array<string, mixed> $overrides
      * @return array<string, mixed>

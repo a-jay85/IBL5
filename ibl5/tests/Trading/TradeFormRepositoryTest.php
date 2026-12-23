@@ -101,4 +101,29 @@ class TradeFormRepositoryTest extends WideUnitTestCase
         $this->assertSame(3, $result);
         $this->assertQueryExecuted('salary');
     }
+
+    public function testGetTeamPlayerCountOffseasonTestsTheSalaryOfTheNextContractYear(): void
+    {
+        $this->repository->getTeamPlayerCount(2, true);
+
+        $this->assertStringEndsWith(
+            ' AND CASE COALESCE(cy, 0) + 1'
+            . ' WHEN 1 THEN salary_yr1'
+            . ' WHEN 2 THEN salary_yr2'
+            . ' WHEN 3 THEN salary_yr3'
+            . ' WHEN 4 THEN salary_yr4'
+            . ' WHEN 5 THEN salary_yr5'
+            . ' WHEN 6 THEN salary_yr6'
+            . ' ELSE 0'
+            . ' END != 0',
+            $this->getExecutedQueries()[0]
+        );
+    }
+
+    public function testGetTeamPlayerCountDefaultsToCountingEveryActivePlayer(): void
+    {
+        $this->repository->getTeamPlayerCount(2);
+
+        $this->assertStringEndsWith('AND ordinal <= 960', $this->getExecutedQueries()[0]);
+    }
 }

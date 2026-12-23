@@ -22,7 +22,6 @@ bin/test-bug-pipeline-cron-setup
 bin/test-bun-audit-triage
 bin/test-check-ci-image-registry
 bin/test-check-composite-contracts
-bin/test-check-docs
 bin/test-check-gitignore-negated-data-files
 bin/test-check-numbering
 bin/test-check-post-merge-recipe

@@ -105,7 +105,7 @@ class PlayerTeamJoinSitesSqlCharacterizationTest extends TestCase
                     (new \ComparePlayers\ComparePlayersRepository($db))->getPlayerByName('Pin Player');
                 },
                 [
-                    'SELECT p.*, t.team_city, t.color1, t.color2 FROM ibl_plr p LEFT JOIN ibl_team_info t ON p.teamid = t.teamid WHERE p.name = \'Pin Player\' LIMIT 1',
+                    'SELECT p.*, t.team_name AS teamname, t.team_city, t.color1, t.color2 FROM ibl_plr p LEFT JOIN ibl_team_info t ON p.teamid = t.teamid WHERE p.name = \'Pin Player\' ORDER BY p.retired ASC, p.pid DESC LIMIT 1',
                 ],
             ],
             'FreeAgencyPreview-getActivePlayers' => [

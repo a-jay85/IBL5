@@ -511,3 +511,38 @@ export function createCookieStateFixture() {
     // No teardown needed — cookies are scoped to the browser context
   };
 }
+
+export interface TraditionAverages {
+  teamid: number;
+  contract_avg_w: number;
+  contract_avg_l: number;
+}
+
+/** Plant two Metros-Stars seasons of `games` games; returns both teams' averages from before. */
+export async function plantTradition(
+  request: APIRequestContext,
+  games: 81 | 82,
+): Promise<TraditionAverages[]> {
+  const res = await request.post(`test-state.php?action=tradition-plant&games=${games}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { previous: TraditionAverages[] };
+  return body.previous;
+}
+
+/** Delete the planted seasons and write the saved averages back. */
+export async function restoreTradition(
+  request: APIRequestContext,
+  previous: TraditionAverages[],
+): Promise<void> {
+  const query = new URLSearchParams({ action: 'tradition-restore' });
+  for (const row of previous) {
+    query.set(`w${row.teamid}`, String(row.contract_avg_w));
+    query.set(`l${row.teamid}`, String(row.contract_avg_l));
+  }
+  const res = await request.delete(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-restore failed: ${res.status()} ${await res.text()}`);
+  }
+}

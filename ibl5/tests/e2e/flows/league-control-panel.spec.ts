@@ -1,6 +1,13 @@
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
-import { setAward } from '../helpers/test-state';
+import {
+  getSavedRows,
+  plantTradition,
+  restoreTradition,
+  setAward,
+  type TraditionAverages,
+} from '../helpers/test-state';
+import type { Locator, Page } from '@playwright/test';
 import { publicStorageState } from '../helpers/public-storage-state';
 
 // Finals MVP flow — sets Finals MVP for the current season year.
@@ -106,33 +113,75 @@ test.describe('LeagueControlPanel — Finals MVP flow', () => {
 // comes from the Processor return string, so it is engine-/seed-independent.
 
 test.describe('LeagueControlPanel — Update Tradition', () => {
-  test('update_tradition button submits and shows success flash', async ({
-    page,
-  }) => {
-    // Ensure Free Agency phase so the FA controls (incl. this button) render
+  // The planted seasons are visible to the whole database. CI runs the `mutators`
+  // project with one worker, so no other spec sees them there.
+  let previous: TraditionAverages[] | null = null;
+
+  test.afterEach(async ({ request }) => {
+    if (previous !== null) {
+      await restoreTradition(request, previous);
+      previous = null;
+    }
+  });
+
+  /** Put the panel in Free Agency, where the Update Tradition button renders. */
+  const openTraditionButton = async (page: Page): Promise<Locator> => {
     await page.goto('modules.php?name=LeagueControlPanel');
-    const phaseSelect = page.locator('select[name="SeasonPhase"]');
-    await phaseSelect.selectOption('Free Agency');
-    const phaseButton = page.locator('button[value="set_season_phase"]');
+    await page.locator('select[name="SeasonPhase"]').selectOption('Free Agency');
     await Promise.all([
       page.waitForURL(/success=/),
-      phaseButton.click(),
+      page.locator('button[value="set_season_phase"]').click(),
     ]);
     await assertNoPhpErrors(page, 'after setting phase to Free Agency');
 
     const traditionButton = page.locator('button[value="update_tradition"]');
     await expect(traditionButton).toBeVisible();
+    return traditionButton;
+  };
+
+  test('update_tradition button submits and shows success flash', async ({
+    page,
+    request,
+  }) => {
+    previous = await plantTradition(request, 82);
+    const traditionButton = await openTraditionButton(page);
+    const before = await getSavedRows(request, 'tradition');
+
+    await traditionButton.click();
+
+    // Only the two planted teams have a complete season.
+    await expect(page.locator('.ibl-alert--success')).toContainText(
+      'tradition factors updated for 2 team(s)',
+    );
+    await assertNoPhpErrors(page, 'after update_tradition click');
+
+    const after = await getSavedRows(request, 'tradition');
+    // (45 + 50) / 2 = 47.5 wins and (37 + 32) / 2 = 34.5 losses, rounded half up.
+    const expected: Record<number, { contract_avg_w: number; contract_avg_l: number }> = {
+      1: { contract_avg_w: 48, contract_avg_l: 35 },
+      2: { contract_avg_w: 35, contract_avg_l: 48 },
+    };
+    expect(after).toEqual(
+      before.map((row) => ({ ...row, ...(expected[Number(row.teamid)] ?? {}) })),
+    );
+  });
+
+  test('update_tradition refuses an incomplete season and saves nothing', async ({
+    page,
+    request,
+  }) => {
+    previous = await plantTradition(request, 81);
+    const traditionButton = await openTraditionButton(page);
+    const before = await getSavedRows(request, 'tradition');
 
     await Promise.all([
-      page.waitForURL(/success=/),
+      page.waitForURL(/error=/),
       traditionButton.click(),
     ]);
 
-    await assertNoPhpErrors(page, 'after update_tradition click');
-    await expect(page.locator('.ibl-alert--success')).toBeVisible();
-
-    const body = await page.locator('body').textContent();
-    expect(body).toContain('tradition factors updated');
+    await expect(page.locator('body')).toContainText('Tradition update aborted');
+    await assertNoPhpErrors(page, 'after a refused update_tradition click');
+    expect(await getSavedRows(request, 'tradition')).toEqual(before);
   });
 });
 

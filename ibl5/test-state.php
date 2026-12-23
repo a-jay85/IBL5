@@ -166,6 +166,8 @@ $knownActions = [
     'stale-trade-offer',
     'trade-readback-plant',
     'trade-readback-restore',
+    'tradition-plant',
+    'tradition-restore',
     'waived-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
@@ -1259,6 +1261,116 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
 
 // POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
 // with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
+// The date windows that hold the planted 2024 and 2025 seasons (Metros is team 1, Stars is team 2).
+$traditionWindows = "(game_date BETWEEN '2023-11-01' AND '2024-01-31' OR game_date BETWEEN '2024-11-01' AND '2025-01-31')";
+$traditionDeleteSql = "DELETE FROM ibl_box_scores_teams
+    WHERE visitor_teamid IN (1, 2) AND home_teamid IN (1, 2) AND $traditionWindows";
+
+// POST ?action=tradition-plant&games=81|82 — plant two Metros-Stars seasons for the Update Tradition button.
+if ($method === 'POST' && $action === 'tradition-plant') {
+    $games = $_GET['games'] ?? '';
+    if (!in_array($games, ['81', '82'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'tradition-plant requires games=81 or games=82']);
+        $db->close();
+        exit;
+    }
+    $games = (int) $games;
+
+    $existing = $db->query("SELECT COUNT(*) AS c FROM ibl_box_scores_teams
+        WHERE (visitor_teamid IN (1, 2) OR home_teamid IN (1, 2)) AND $traditionWindows")->fetch_assoc();
+    if ((int) $existing['c'] !== 0) {
+        http_response_code(409);
+        echo json_encode(['error' => 'tradition-plant: Metros or Stars already have box scores in the planted windows', 'rows' => (int) $existing['c']]);
+        $db->close();
+        exit;
+    }
+
+    $previous = $db->query('SELECT teamid, contract_avg_w, contract_avg_l FROM ibl_team_info
+        WHERE teamid IN (1, 2) ORDER BY teamid')->fetch_all(MYSQLI_ASSOC);
+
+    // Each planted game is a copy of the seeded Metros at Stars game with a new date and new quarter scores.
+    $insert = $db->prepare("INSERT INTO ibl_box_scores_teams
+            (game_date, name, game_of_that_day, visitor_teamid, home_teamid, attendance, capacity,
+             visitor_wins, visitor_losses, home_wins, home_losses,
+             visitor_q1_points, visitor_q2_points, visitor_q3_points, visitor_q4_points, visitor_ot_points,
+             home_q1_points, home_q2_points, home_q3_points, home_q4_points, home_ot_points,
+             game_min, game_2gm, game_2ga, game_ftm, game_fta, game_3gm, game_3ga,
+             game_orb, game_drb, game_ast, game_stl, game_tov, game_blk, game_pf)
+        SELECT ?, name, game_of_that_day, visitor_teamid, home_teamid, attendance, capacity,
+             visitor_wins, visitor_losses, home_wins, home_losses,
+             ?, ?, ?, ?, 0,
+             ?, ?, ?, ?, 0,
+             game_min, game_2gm, game_2ga, game_ftm, game_fta, game_3gm, game_3ga,
+             game_orb, game_drb, game_ast, game_stl, game_tov, game_blk, game_pf
+        FROM ibl_box_scores_teams
+        WHERE game_date = '2026-02-20' AND visitor_teamid = 1 AND home_teamid = 2
+        ORDER BY id");
+
+    // Metros (the visitor) win the first 45 games of 2024 and the first 50 of 2025.
+    foreach (['2023-11-01' => 45, '2024-11-01' => 50] as $firstDate => $metrosWins) {
+        for ($i = 0; $i < $games; $i++) {
+            $date = (new DateTimeImmutable($firstDate))->modify("+$i days")->format('Y-m-d');
+            $visitor = $i < $metrosWins ? 25 : 22;
+            $home = $i < $metrosWins ? 22 : 25;
+            $insert->bind_param('siiiiiiii', $date, $visitor, $visitor, $visitor, $visitor, $home, $home, $home, $home);
+            $insert->execute();
+            if ($insert->affected_rows !== 2) {
+                $db->query($traditionDeleteSql);
+                http_response_code(409);
+                echo json_encode(['error' => 'tradition-plant: the seeded Metros at Stars game of 2026-02-20 is missing']);
+                $db->close();
+                exit;
+            }
+        }
+    }
+    $insert->close();
+
+    $counts = $db->query("SELECT currentname, year, wins, losses FROM ibl_team_win_loss
+        WHERE currentname IN ('Metros', 'Stars') AND year IN (2024, 2025)")->fetch_all(MYSQLI_ASSOC);
+    $complete = array_filter($counts, static fn (array $row): bool => (int) $row['wins'] + (int) $row['losses'] === $games);
+    if (count($complete) !== 4) {
+        $db->query($traditionDeleteSql);
+        http_response_code(409);
+        echo json_encode(['error' => "tradition-plant: the view does not show $games games for both teams", 'counts' => $counts]);
+        $db->close();
+        exit;
+    }
+
+    echo json_encode(['previous' => $previous]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=tradition-restore&w1=&l1=&w2=&l2= — remove the planted seasons and write the averages back.
+if ($method === 'DELETE' && $action === 'tradition-restore') {
+    $averages = [];
+    foreach (['w1', 'l1', 'w2', 'l2'] as $key) {
+        $value = $_GET[$key] ?? '';
+        if (!is_string($value) || !ctype_digit($value)) {
+            http_response_code(400);
+            echo json_encode(['error' => "tradition-restore requires integer $key"]);
+            $db->close();
+            exit;
+        }
+        $averages[$key] = (int) $value;
+    }
+
+    $db->query($traditionDeleteSql);
+    $deleted = $db->affected_rows;
+
+    $stmt = $db->prepare('UPDATE ibl_team_info SET contract_avg_w = ?, contract_avg_l = ? WHERE teamid = ?');
+    foreach ([1, 2] as $teamid) {
+        $stmt->bind_param('iii', $averages["w$teamid"], $averages["l$teamid"], $teamid);
+        $stmt->execute();
+    }
+    $stmt->close();
+
+    echo json_encode(['deleted' => $deleted]);
+    $db->close();
+    exit;
+}
+
 if ($method === 'POST' && $action === 'trade-readback-plant') {
     $offerId = 9102;
     $pid = 6;

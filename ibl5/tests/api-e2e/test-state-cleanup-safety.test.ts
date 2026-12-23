@@ -62,4 +62,12 @@ describe('test-state.php cleanup safety gates', () => {
     expect(body).toHaveProperty('cleared');
     expect(typeof body.cleared).toBe('number');
   });
+
+  test('tradition-plant rejects any game count except 81 and 82', async () => {
+    for (const games of [0, 83, 999999]) {
+      const res = await fetch(`${stateUrl}?action=tradition-plant&games=${games}`, { method: 'POST' });
+      expect(res.status, `games=${games} must be refused`).toBe(400);
+      expect(await res.json()).toHaveProperty('error');
+    }
+  });
 });

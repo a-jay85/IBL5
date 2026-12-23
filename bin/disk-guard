@@ -292,10 +292,9 @@ elif [ "$docker_ok" = 0 ]; then
 elif [ -z "$stopped" ]; then
   if claim_slot "$STAMP"; then send=1; fi
 fi
-if [ -n "$stopped" ]; then
-  send=1
-  save "$STAMP" "$now" || log "could not write $STAMP"
-fi
+# A stop is always sent. It leaves the nothing-to-stop limit alone, so a disk that
+# stays low afterward is reported on the next run.
+[ -z "$stopped" ] || send=1
 if [ "$send" = 1 ] && ! { printf '%s\n' "$msg" >> "$UNSENT"; } 2>/dev/null; then  # dry-run-ok: a dry run exits above
   log "could not save the message, sending it directly"
   send_dm "$msg" || log "message not sent and not saved"

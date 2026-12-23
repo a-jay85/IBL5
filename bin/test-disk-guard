@@ -99,6 +99,13 @@ h_eq "low disk: lock is released" no "$(exists "$D/state/lock")"
 printf 'eee|true||/second_copy\n' > "$D/containers"; guard
 h_eq "a second stop inside the hour is still reported" 2 "$(dms)"
 
+new_case 19; guard
+printf 'bbb|false|ibl5|/ibl5-php\n' > "$D/containers"; guard
+h_eq "still low after a stop: a second message is sent" 2 "$(dms)"
+has "still low after a stop: it says something else fills the disk" "something else" "$(cat "$D/dm.log")"
+guard
+h_eq "still low after a stop: that message is sent once an hour" 2 "$(dms)"
+
 new_case 19; printf 'eee|true|image|/built_image_job\n' > "$D/containers"; guard
 h_eq "a --rm job from a Compose-built image stops" "eee " "$(stops)"
 

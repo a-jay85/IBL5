@@ -334,6 +334,7 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     : > "$NDIR/skipped/plan-r1.md.cloud-shipped"
     rq plan-r1
     h_eq "cloud-readd exit 0" "0" "$RC"
+    h_contains "cloud-readd: warns about the live session" "$OUT" "a cloud session may still be building plan-r1"
     assert_queued "cloud-readd: queued" plan-r1
     assert_absent "cloud-readd: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
     assert_absent "cloud-readd: shipped claim gone" "$NDIR/skipped/plan-r1.md.cloud-shipped"

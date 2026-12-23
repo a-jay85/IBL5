@@ -950,6 +950,10 @@ _sq=$(supersedes_target "$SOURCE")
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
 append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1
+case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/$FILENAME.cloud" 2>/dev/null)" in
+    fired|sending|no-pr)
+        echo "Warning: a cloud session may still be building ${FILENAME%.md}. Stop it at https://claude.ai/code, or both will build this plan." >&2 ;;
+esac
 evict_dispositions "$FILENAME"
 if [ "$CHECK_RC" -ne 0 ]; then
     FORCED_AT=$(date +%Y-%m-%dT%H:%M:%S%z)

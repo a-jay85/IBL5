@@ -187,12 +187,29 @@ rule_case() {  # <label> <body> <reason>
     assert_refused "$1" "$3"
 }
 
+stand_in_flags() {  # <verb>: the flags bin/cloud/gh's own parser takes for that verb
+    python3 - "$REPO/bin/cloud/gh" "$1" <<'PY'
+import runpy, sys
+sys.dont_write_bytecode = True
+gh = runpy.run_path(sys.argv[1])
+def show(self, argv):
+    print("\n".join(sorted(o for a in self._actions for o in a.option_strings if o not in ("-h", "--help"))))
+    sys.exit(0)
+gh["Parser"].parse_args = show
+gh["pr_" + sys.argv[2]]([])
+PY
+}
+
 # bin/cloud-build keeps its own list of what bin/cloud/gh takes.
 case_gh_flags() {
-    local want got
-    want=$(grep -E '\.add_argument\(' "$REPO/bin/cloud/gh" | grep -oE '"--?[A-Za-z][A-Za-z-]*"' | tr -d '"' | sort -u)
-    got=$(sed -n 's/^CLOUD_FLAGS_[A-Z]*=//p' "$CB" | grep -oE -- '--?[A-Za-z][A-Za-z-]*' | sort -u)
-    h_eq "gh-flags: same flags as the cloud stand-in" "$want" "$got"
+    local want got verb
+    for verb in list view create; do
+        want=$(stand_in_flags "$verb" | sort -u)
+        got=$(eval "$(sed -n '/^CLOUD_FLAGS_/p' "$CB")"
+            v="CLOUD_FLAGS_${verb^^}"; tr ' ' '\n' <<<"${!v}" | sort -u)
+        h_contains "gh-flags: read the $verb flags" "$want" "--repo"
+        h_eq "gh-flags: same $verb flags as the cloud stand-in" "$want" "$got"
+    done
     want=$(sed -n '/^FIELDS = {/,/^}/p' "$REPO/bin/cloud/gh" | grep -oE '"[A-Za-z]+": lambda' | cut -d'"' -f2 | sort)
     got=$(sed -n "s/^CLOUD_PR_FIELDS='\(.*\)'/\1/p" "$CB" | tr ' ' '\n' | sort)
     h_eq "gh-flags: same PR fields as the cloud stand-in" "$want" "$got"
@@ -203,6 +220,11 @@ case_gh_flags() {
     mk_plan 'Run `gh pr list -L50 -q.[]` first.'
     run_cb demo --dry-run
     h_eq "gh-flags: supported joined flags pass" 0 "$RC"
+    mk_plan 'Run `gh pr create --title "-x y" --body "- adds the script" --head demo` last. Edit **~/claude-plans/demo.md** and _~/claude-plans/demo.md_.'
+    run_cb demo --dry-run
+    h_eq "gh-flags: a quoted value is no flag, and bold marks are no path" 0 "$RC"
+    rule_case 'quoted limit' 'Run `gh pr list --limit "200"` first.' 'lists more PRs than the cloud can (100): --limit 200'
+    rule_case 'quoted field' 'Run `gh pr list --json "number,files"` first.' 'reads a PR field the cloud lacks: files'
     rule_case 'joined limit' 'Run `gh pr list -L200` first.' 'lists more PRs than the cloud can (100): -L 200'
     rule_case 'joined unknown flag' 'Run `gh pr list -Sfoo` first.' 'uses a gh pr list flag the cloud lacks: -S'
 }

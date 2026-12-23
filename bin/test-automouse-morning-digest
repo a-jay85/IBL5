@@ -625,9 +625,15 @@ pin "$NDIR/skipped/half.md"
 printf 'state=parked\n' > "$NDIR/skipped/half.md.cloud"
 body=$(run_digest --dry-run)
 assert_contains     "row39: cloud plan has its own line" "☁️ demo" "$body"
+assert_not_contains "row39: a running cloud plan needs nothing" "needs you: bin/cloud-build" "$body"
 assert_contains     "row39: cloud count" "☁️ Sent to the cloud 1" "$body"
 assert_not_contains "row39: cloud plan is not skipped" "⏭ demo" "$body"
 assert_contains     "row39: an unsent plan stays skipped" "⏭ half" "$body"
 assert_contains     "row39: skipped count" "⏭ Skipped 1" "$body"
+for state in no-pr failed; do
+  printf 'state=%s\n' "$state" > "$NDIR/skipped/demo.md.cloud"
+  body=$(run_digest --dry-run)
+  assert_contains   "row39: $state names the next step" "☁️ demo (needs you: bin/cloud-build --wait demo)" "$body"
+done
 h_pass "row39 — cloud markers in skipped/ are not plans"
 h_done

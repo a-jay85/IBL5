@@ -29,7 +29,7 @@ set -uo pipefail
 
 SETUP_POINTER='Setup: ibl5/docs/CLOUD_SESSIONS.md, section "Send a queued plan".'
 MAX_PAYLOAD=65536
-# What bin/cloud/gh accepts. bin/test-cloud-build fails when the two drift apart.
+# What bin/cloud/gh accepts, per verb. bin/test-cloud-build fails when the two drift apart.
 CLOUD_FLAGS_VIEW='-R --repo --json -q --jq'
 CLOUD_FLAGS_LIST="$CLOUD_FLAGS_VIEW -H --head -B --base -s --state -L --limit"
 CLOUD_FLAGS_CREATE='-R --repo -t --title -b --body -F --body-file -B --base -H --head -d --draft'
@@ -179,6 +179,8 @@ check_home_files() {
     hits=$(grep -oE '(~|\$HOME|\$\{HOME\}|/Users/[A-Za-z0-9._-]+)/[A-Za-z0-9._/*-]*' <<<"$FLAT" | sort -u) || true
     while IFS= read -r path; do
         while [[ "$path" == *. ]]; do path=${path%.}; done
+        # Bold or italic marks right after the file name are not part of it.
+        if [[ "$path" =~ ^(.*\.md)[*_.]+$ ]]; then path=${BASH_REMATCH[1]}; fi
         case "$path" in
             /Users/*) rel=${path#/Users/*/} ;;
             *) rel=${path#*/} ;;
@@ -196,7 +198,7 @@ check_home_files() {
 gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the verb, then its words
     # A command ends at the line break inside a code fence. In prose it can wrap, so
     # there it ends at a backtick, a shell separator, a blank line or a new list item. Quoted text
-    # loses its spaces, so a word in a title or a search is never read as a flag.
+    # loses its spaces and keeps a leading ", so no word in a title or body reads as a flag.
     awk '
         /^[ \t]*(```|~~~)/ { fence = !fence; printf " ; "; next }
         !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { printf " ; " }
@@ -209,7 +211,7 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
             for (i = 7; i <= length($0); i++) {
                 c = substr($0, i, 1)
                 if (quote != "") { if (c == quote) quote = ""; else if (c != " ") out = out c; continue }
-                if (c == "\047" || c == "\042") { quote = c; continue }
+                if (c == "\047" || c == "\042") { quote = c; out = out "\042"; continue }
                 if (c == "`") break
                 if (c == "(") depth++
                 if (index("|;&)", c) && !depth) break
@@ -242,6 +244,7 @@ check_gh_pr() {
                 *) name=$word; value=${words[i+1]:-} ;;
             esac
             [[ "$name" =~ ^(-[A-Za-z]|--[a-z][a-z-]*)$ ]] || continue
+            value=${value#\"}
             case " $flags " in
                 *" $name "*) ;;
                 *) REFUSALS+=("uses a gh pr $verb flag the cloud lacks: $name"); continue ;;

@@ -148,6 +148,10 @@ if [ -d "$SKIPPED_DIR" ]; then
     SKIPPED_SEEN="${SKIPPED_SEEN}:${base}:"
     # bin/cloud-build writes this marker. state=parked means nothing was sent yet.
     if [ -f "$f.cloud" ] && ! grep -q '^state=parked$' "$f.cloud"; then
+      # In these two states the wait has ended, so the owner has to start it again.
+      if grep -qE '^state=(no-pr|failed)$' "$f.cloud"; then
+        base="$base (needs you: bin/cloud-build --wait ${base%.md})"
+      fi
       CLOUD_PLANS+=("$base")
       continue
     fi

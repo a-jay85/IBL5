@@ -10,7 +10,7 @@ last_verified: 2026-12-22
 
 ## Context
 
-`ibl_awards` was unique by `(year, award, name)`. Two players who share a name and win the same award in one season, such as a title or an All-Star spot, could store only one row. Player pages read awards by `pid` since migration 244, so the second player's page would miss the award.
+`ibl_awards` was unique by `(year, award, name)`. Two players who share a name and win the same award in one season, such as a title or an All-Star spot, could store only one row. The second player's award had nowhere to go, so no page could show it as his.
 
 Some rows have no `pid`, because their name fits no player or more than one. MariaDB lets NULLs repeat in a unique key, so adding `pid` to the key would let those rows be stored twice. Production PHP from before migration 244 writes awards by name alone, and it runs on the new schema during a deploy and after a code rollback.
 
@@ -34,7 +34,7 @@ The other writers find the `pid` this way:
 | `ibl_awards` writer | Passes a `pid`? | Takes over a row with no `pid`? |
 |---|---|---|
 | `AwaImporter` | Yes, when the `.awa` player number is in `ibl_plr`. Otherwise the repository looks up the name. | Yes, under the full name or the `.car` name |
-| Control Panel award generation | Yes, when one player fits | Yes, under the same name |
+| Control Panel award generation | Yes, when one player fits | Yes, under the same name. It skips a stat-leader spot that is already filled. |
 | Control Panel Finals MVP | No. The repository looks up the name. | Yes, when one player fits the name |
 | `AswRepository` | Yes, from the `.asw` roster | Yes, under the same name |
 | `OffseasonRepository::insertChampionAwards()` | Yes, from the roster snapshot | Yes, under the same name |
@@ -49,6 +49,7 @@ The other writers find the `pid` this way:
 
 - Positive: two players who share a name each keep a title or an All-Star award.
 - Positive: the new key is wider than the old one, so no stored row can clash and none is removed or changed.
+- Neutral: a page that reads awards by name sees two rows for such a pair. Those queries keep one row per year, award and name, so the page shows the award once, as before.
 - Negative: the old key can return only while no two rows share a year, award and name.
 - Negative: a rule now lives in the database, where a reader of the PHP will not see it.
 

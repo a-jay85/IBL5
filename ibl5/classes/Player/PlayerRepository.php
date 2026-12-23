@@ -177,8 +177,7 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
                 SUM(CASE WHEN award LIKE 'Three-Point Contest%' THEN 1 ELSE 0 END) AS threePoint,
                 SUM(CASE WHEN award LIKE 'Slam Dunk Competition%' THEN 1 ELSE 0 END) AS dunkContest,
                 SUM(CASE WHEN award LIKE 'Rookie-Sophomore Challenge' THEN 1 ELSE 0 END) AS rookieSoph
-            FROM `ibl_awards`
-            WHERE name = ?",
+            FROM (SELECT DISTINCT year, award FROM `ibl_awards` WHERE name = ?) a",
             "s",
             $playerName
         );
@@ -203,7 +202,8 @@ class PlayerRepository extends BaseMysqliRepository implements PlayerRepositoryI
     {
         /** @var list<AwardRow> */
         return $this->fetchAll(
-            "SELECT * FROM `ibl_awards` WHERE name = ? ORDER BY year ASC, award ASC",
+            // Two players of one name can hold one award in one year; a name shows it once.
+            "SELECT year, award, name FROM `ibl_awards` WHERE name = ? GROUP BY year, award, name ORDER BY year ASC, award ASC",
             "s",
             $playerName
         );

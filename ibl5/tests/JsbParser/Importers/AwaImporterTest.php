@@ -406,6 +406,26 @@ final class AwaImporterTest extends TestCase
         $this->assertSame(1, $result->skipped);
     }
 
+    public function testSpotHoldingThePlayerDoesNotStopLaterSpotsInSameCategory(): void
+    {
+        $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
+            static fn (int $year, string $awardName): bool => $awardName === 'Scoring Leader (1st)'
+        );
+        $repo->method('upsertAward')->willReturnCallback(
+            function (int $year, string $awardName, string $playerName): int {
+                $this->upserts[] = [$year, $awardName, $playerName];
+                return 1;
+            }
+        );
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1, 5)]);
+
+        $result = (new AwaImporter($repo))->import($awa, $this->buildCarFile(['Player One']));
+
+        $this->assertSame([[2001, 'Scoring Leader (5th)', 'Player One']], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+    }
+
     public function testSpotCheckReceivesYearAndAward(): void
     {
         $this->importSakura([1 => 'Hanamichi Sakuragi']);

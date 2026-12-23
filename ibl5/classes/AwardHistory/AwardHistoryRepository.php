@@ -72,7 +72,8 @@ class AwardHistoryRepository extends BaseMysqliRepository implements AwardHistor
         $sortColumn = self::SORT_COLUMN_MAP[$params['sortby']] ?? 'year';
         // Clauses are constant-union literals with values bound; $sortColumn = SORT_COLUMN_MAP
         // allowlist value (?? 'year').
-        $query = "SELECT a.year, a.award, a.name, a.table_id, p.pid FROM `ibl_awards` a LEFT JOIN `ibl_plr` p ON a.name = p.name WHERE 1=1" . $yearClause . $awardClause . $nameClause . " ORDER BY " . $sortColumn . " ASC";
+        // The inner query keeps one row per year, award and name: two players of one name can hold the same award.
+        $query = "SELECT a.year, a.award, a.name, a.table_id, p.pid FROM (SELECT MIN(table_id) AS table_id, year, award, name FROM `ibl_awards` GROUP BY year, award, name) a LEFT JOIN `ibl_plr` p ON a.name = p.name WHERE 1=1" . $yearClause . $awardClause . $nameClause . " ORDER BY " . $sortColumn . " ASC";
 
         /** @var array<int, array{year: int, award: string, name: string, table_id: int, pid: int|null}> $results */
         $results = $this->fetchAll($query, $types, ...$bind);

@@ -10,6 +10,7 @@ use Season\SeasonQueryRepository;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 use Updater\SeasonRollover\RolloverOutcome;
 use Updater\SeasonRollover\SeasonRolloverApplier;
+use Updater\SeasonRollover\SeasonRolloverDecisionResult;
 
 #[Group('database')]
 class SeasonRolloverIntegrationTest extends DatabaseTestCase
@@ -224,6 +225,42 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
         self::assertSame($beforePhase, $this->readSetting('Current Season Phase'));
+    }
+
+    public function testFailedPhaseWriteRollsBackTheEndingYear(): void
+    {
+        // 'On' makes the Preseason side effect visible, so its rollback is observable.
+        $this->db->query(
+            "UPDATE `ibl_settings` SET setting_value = 'On'"
+            . " WHERE setting_key = 'Show Draft Link' AND league = 'ibl'"
+        );
+        $decision = SeasonRolloverDecisionResult::advance(2027, 'Preseason', 'forced failure test');
+
+        // Writes the phase for real, then fails.
+        $failingRepository = new class ($this->db) extends LeagueControlPanelRepository {
+            public function setSeasonPhase(string $phase): never
+            {
+                parent::setSeasonPhase($phase);
+                throw new \RuntimeException('forced phase write failure');
+            }
+        };
+
+        $caught = null;
+        try {
+            (new SeasonRolloverApplier($failingRepository))->apply($decision);
+        } catch (\RuntimeException $e) {
+            $caught = $e;
+        }
+
+        self::assertSame('forced phase write failure', $caught?->getMessage());
+        self::assertSame('2026', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('Free Agency', $this->readSetting('Current Season Phase'));
+        self::assertSame('On', $this->readSetting('Show Draft Link'));
+
+        (new SeasonRolloverApplier(new LeagueControlPanelRepository($this->db)))->apply($decision);
+
+        self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('Preseason', $this->readSetting('Current Season Phase'));
     }
 
     private function countPlayerSnapshots(): int

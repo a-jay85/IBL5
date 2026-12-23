@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { resetDraftPick } from '../helpers/cleanup';
+import { getSavedRows } from '../helpers/test-state';
 import { withPhases } from '../fixtures/phase';
 
 // Draft flow — authenticated tests with state control.
@@ -123,6 +124,13 @@ test.describe('Draft selection: submission', () => {
     await expect(radio).toBeVisible();
     await radio.check();
 
+    // Before: the pick is empty and nobody by that name is on a roster.
+    const pickParams = { year: 2026, round: 1, pick: 1 };
+    const pickBefore = await getSavedRows(request, 'draft-pick', pickParams);
+    expect(pickBefore).toHaveLength(1);
+    expect(pickBefore[0].player ?? '').toBe('');
+    expect(await getSavedRows(request, 'player-by-name', { name: playerName })).toEqual([]);
+
     // Submit the form — HTMX hx-boost intercepts the POST so waitForNavigation
     // doesn't reliably capture the op=select navigation. Just click and wait
     // for the success message to appear in the swapped body.
@@ -144,6 +152,18 @@ test.describe('Draft selection: submission', () => {
     expect(((await saved.json()) as { names: string[] }).names).toEqual([
       playerName,
     ]);
+
+    // Read-back: the pick, the draft class and the new player row were all saved.
+    expect(await getSavedRows(request, 'draft-pick', pickParams)).toEqual([
+      { player: playerName, teamid: 1 },
+    ]);
+    const classRows = await getSavedRows(request, 'draft-class-row', { name: playerName });
+    expect(classRows).toHaveLength(1);
+    expect(Number(classRows[0].drafted)).toBe(1);
+    expect(classRows[0].team).toBe('Metros');
+    const playerRows = await getSavedRows(request, 'player-by-name', { name: playerName });
+    expect(playerRows).toHaveLength(1);
+    expect(Number(playerRows[0].teamid)).toBe(1);
   });
 
   test('validation: no player selected', async ({ page }) => {

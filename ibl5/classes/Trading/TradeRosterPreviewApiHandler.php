@@ -98,7 +98,7 @@ class TradeRosterPreviewApiHandler
             // preview render the markers as non-clickable labels.
             $showActionLinks = $this->loggedInTeamID !== 0 && $teamid === $this->loggedInTeamID;
 
-            $tableHtml = $this->renderTable($display, $roster, $team, $season, $starterPids, $rosterPids, $split, $teamTableService, $removePids, $showActionLinks);
+            $tableHtml = $this->renderTable($display, $roster, $team, $season, $starterPids, $rosterPids, $split, $teamTableService, $removePids, $showActionLinks, $rosterData['incomingPidsByTeam']);
 
             $wrappedHtml = $this->wrapWithDropdown($tableHtml, $teamTableService, $teamRepository, $teamid, $display, $split, $season);
 
@@ -118,7 +118,7 @@ class TradeRosterPreviewApiHandler
      * considerations plus the synthetic cash rows for the in-progress trade.
      *
      * @param list<int> $addPids Incoming player PIDs
-     * @return array{roster: list<array<string, mixed>>, starterPids: list<int>}
+     * @return array{roster: list<array<string, mixed>>, starterPids: list<int>, incomingPidsByTeam: array<int, non-empty-list<int>>}
      */
     private function buildPreviewRoster(TeamTableService $teamTableService, int $teamid, array $addPids, string $display): array
     {
@@ -132,11 +132,25 @@ class TradeRosterPreviewApiHandler
         // Outgoing players stay in the roster — JS grays them out and
         // moves them to the bottom. We only need to append incoming players.
 
+        $incomingPidsByTeam = [];
+
         // Fetch and append incoming players
         if ($addPids !== []) {
             $incomingPlayers = $this->tradeAssetRepository->getPlayersByIds($addPids);
             foreach ($incomingPlayers as $incoming) {
                 $roster[] = $incoming;
+            }
+
+            // The stat views query each incoming player against his current team.
+            foreach ($roster as $row) {
+                $pid = $row['pid'] ?? null;
+                $playerTeamid = $row['teamid'] ?? null;
+                if (is_int($pid) && $pid > 0 && in_array($pid, $addPids, true)
+                    && is_int($playerTeamid) && $playerTeamid > 0
+                    && $playerTeamid !== $teamid
+                ) {
+                    $incomingPidsByTeam[$playerTeamid][] = $pid;
+                }
             }
         }
 
@@ -161,7 +175,7 @@ class TradeRosterPreviewApiHandler
             }
         }
 
-        return ['roster' => $roster, 'starterPids' => $starterPids];
+        return ['roster' => $roster, 'starterPids' => $starterPids, 'incomingPidsByTeam' => $incomingPidsByTeam];
     }
 
     /**
@@ -208,21 +222,29 @@ class TradeRosterPreviewApiHandler
      * @param list<int> $rosterPids All PIDs in the modified roster (for aggregate queries)
      * @param list<int> $removePids Outgoing player PIDs to exclude from cap totals
      * @param bool $showActionLinks When false, Contracts table hides clickable eligibility links
+     * @param array<int, non-empty-list<int>> $incomingPidsByTeam Incoming player PIDs keyed by their current team ID
      */
-    private function renderTable(string $display, array $roster, Team $team, Season $season, array $starterPids, array $rosterPids, ?string $split, TeamTableService $teamTableService, array $removePids = [], bool $showActionLinks = true): string
+    private function renderTable(string $display, array $roster, Team $team, Season $season, array $starterPids, array $rosterPids, ?string $split, TeamTableService $teamTableService, array $removePids = [], bool $showActionLinks = true, array $incomingPidsByTeam = []): string
     {
         switch ($display) {
             case 'contracts':
                 return \UI\Tables\Contracts::render($this->db, $roster, $team, $season, $starterPids, $removePids, $showActionLinks);
             case 'chunk':
-                return \BasketballStats\Tables\PeriodAverages::render($this->db, $team, $season, null, null, $starterPids, $rosterPids);
+                return \BasketballStats\Tables\PeriodAverages::render($this->db, $team, $season, null, null, $starterPids, $rosterPids, $incomingPidsByTeam);
             case 'playoffs':
-                return \BasketballStats\Tables\PeriodAverages::render($this->db, $team, $season, $season->playoffsStartDate, $season->playoffsEndDate, $starterPids, $rosterPids);
+                return \BasketballStats\Tables\PeriodAverages::render($this->db, $team, $season, $season->playoffsStartDate, $season->playoffsEndDate, $starterPids, $rosterPids, $incomingPidsByTeam);
             case 'split':
                 $splitRepo = new \Team\SplitStatsRepository($this->db);
                 $splitKey = $split ?? 'home';
                 $rows = $splitRepo->getSplitStats($team->teamid, $season->endingYear, $splitKey);
                 $rows = array_values(array_filter($rows, static fn (array $r): bool => in_array($r['pid'], $rosterPids, true)));
+                foreach ($incomingPidsByTeam as $incomingTeamid => $incomingPids) {
+                    foreach ($splitRepo->getSplitStats($incomingTeamid, $season->endingYear, $splitKey) as $incomingRow) {
+                        if (in_array($incomingRow['pid'], $incomingPids, true)) {
+                            $rows[] = $incomingRow;
+                        }
+                    }
+                }
                 $splitLabel = $splitRepo->getSplitLabel($splitKey);
                 return \BasketballStats\Tables\SplitStats::render($rows, $team, $splitLabel, $starterPids);
             default:

@@ -35,6 +35,8 @@ ROUTE_POST_PLAN = "(cd {wt} && bin/post-plan-now --auto)"
 ROUTE_TEST_ONLY = "(cd {wt} && bin/post-plan-now --auto --allow-test-only)"
 NAIVE_RE = re.compile(r"(?:^|[;&|(\n])\s*gh\s+pr\s+(?:create|new)\b")
 WRAPPERS = {"command", "env", "time", "nohup", "exec"}
+# Options of those wrappers that take a separate value, as in `env -u NAME gh`.
+WRAPPER_VALUE_OPTS = {"-u", "--unset", "-C", "--chdir", "-a", "-o", "-f"}
 
 # A `<<<` here-string is not a heredoc, hence the lookarounds.
 HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
@@ -148,7 +150,12 @@ def parse_segment(seg):
         match = ASSIGN_RE.match(tokens[start])
         if match:
             assigns[match.group(1)] = match.group(2)
-        elif tokens[start] not in WRAPPERS:
+        elif tokens[start] in WRAPPERS:
+            if tokens[start] == "command" and tokens[start + 1:start + 2] in (["-v"], ["-V"]):
+                return assigns, []  # a lookup, which runs nothing
+            while start + 1 < len(tokens) and tokens[start + 1].startswith("-"):
+                start += 2 if tokens[start + 1] in WRAPPER_VALUE_OPTS else 1
+        else:
             break
         start += 1
     return assigns, tokens[start:]

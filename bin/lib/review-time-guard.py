@@ -69,8 +69,20 @@ FUNCTION_BODY_RE = re.compile(
     r"^([ \t]*)(?:function[ \t]+)?[\w-]+[ \t]*\(\)[ \t]*[{(](?:[^\n]*[})][ \t]*$|.*?\n\1[})])",
     re.S | re.M,
 )
-# "$1", "${1:-}", "$@", "$*" or "$#" outside a function body. `\$1` is stub text.
-TOP_LEVEL_ARG_RE = re.compile(r"(?<!\\)\$(?:\{?1\b|\{?[@*#](?![A-Za-z_]))")
+# A line that starts by reading $1, $#, $@ or $*: a test, a case, a loop, an
+# assignment, or `main "$@"`.
+TOP_LEVEL_ARG_RE = re.compile(
+    r"^[ \t]*(?:(?:if|elif|while)[ \t]+)?(?:"
+    r"(?:\[\[?|\(\()[ \t]*(?:![ \t]*)?(?:-[nz][ \t]+)?\"?\$(?:\{?1\b|\#)"
+    r"|case[ \t]+\"?\$\{?1\b"
+    r"|for[ \t]+\w+[ \t]+in[ \t]+\"?\$[@*]"
+    r"|\w+=\(?\"?\$(?:\{?1\b|\{?[@*])"
+    r"|main[ \t]+\"?\$@"
+    r")[^\n]*",
+    re.M,
+)
+# `[ "${1:-}" = "--plan-refs" ]`: the script knows this one flag and no case names.
+FLAG_TEST_RE = re.compile(r"\$\{?1(?::-)?\}?\"?[ \t]+(==?|!=)[ \t]+\"?(--?[\w-]+)")
 TEST_FILE_RE = re.compile(r"\.(?:spec|test)\.[cm]?[jt]sx?(?::\d+)?$")
 SUITE_SCRIPT_RE = re.compile(r"(?:^|/)test-[A-Za-z0-9_-]+$")
 SUITE_NAME_IN_TEXT_RE = re.compile(r"(?:^|[\s/'\"=(])test-[a-z*]")
@@ -134,6 +146,8 @@ def strip_runners(argv):
         name = os.path.basename(argv[0])
         if argv[0] in SHELL_KEYWORDS or ASSIGN_RE.match(argv[0]):
             argv = argv[1:]
+        elif name == "command" and argv[1:2] in (["-v"], ["-V"]):
+            return []  # a lookup, which runs nothing
         elif name in RUNNERS:
             argv = skip_options(argv[1:], RUNNERS[name])
             if name in ("timeout", "gtimeout") and argv:
@@ -220,31 +234,43 @@ def blank_quoted(match):
     return text if text[0] == "\\" else "''" if text[0] == "'" else ""
 
 
-def reads_arguments(script):
-    """True when the top level of a shell script uses $1, $@, $* or $#.
+def argument_reads(script):
+    """The top-level lines of a shell script that read its own arguments.
 
     Stub scripts in here-documents and quotes, comments and function bodies all have
     arguments of their own, so those go first."""
     script = HEREDOC_RE.sub("\n", script)
-    if ARG_COUNT_TEST_RE.search(script):  # nested quotes can hide it from the next step
-        return True
+    counts = [m.group(0) for m in ARG_COUNT_TEST_RE.finditer(script)]
     script = QUOTED_OR_COMMENT_RE.sub(blank_quoted, script)
     script = FUNCTION_BODY_RE.sub("", script)
-    script = re.sub(r"'[^'\n]*'", "''", script)  # left over from nested quotes
-    return bool(TOP_LEVEL_ARG_RE.search(script))
+    # Nested quotes can hide a `$#` test from the two steps above, so add those back.
+    return counts + [m.group(0) for m in TOP_LEVEL_ARG_RE.finditer(script)]
 
 
-def script_takes_arguments(path):
-    """True when a bin/test-* script reads its own arguments, so one can name a case.
+def names_a_case(script, args):
+    """True when one of the arguments picks out part of this test script.
 
-    A script that ignores its arguments runs every assertion whatever they are. The
-    copy next to this file answers for a path that cannot be read. An unknown script
-    gets the benefit of the doubt."""
+    The script has to read its arguments, and the text of the script has to contain
+    the one given. A script that only looks for a flag takes only that flag."""
+    reads = argument_reads(script)
+    if not reads:
+        return False
+    if any("$" in arg or "*" in arg for arg in args):  # unknown until it runs
+        return True
+    if all(FLAG_TEST_RE.search(line) for line in reads):
+        flags = [f for line in reads for op, f in FLAG_TEST_RE.findall(line) if op != "!="]
+        return any(arg in flags for arg in args)
+    return any(arg in script for arg in args)
+
+
+def picks_one_case(path, args):
+    """names_a_case for the script at `path`. The copy next to this file answers for a
+    path that cannot be read. An unknown script gets the benefit of the doubt."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for candidate in (path, os.path.join(here, os.path.basename(path))):
         try:
             with open(candidate, encoding="utf-8", errors="replace") as handle:
-                return reads_arguments(handle.read())
+                return names_a_case(handle.read(), args)
         except OSError:
             continue
     return True
@@ -296,7 +322,7 @@ def argv_runs_suite(argv, text, parser):
             return bool(SUITE_NAME_IN_TEXT_RE.search(text))  # `ls bin/test-* | xargs bash`
         return argv_runs_suite(inner, text, parser)
     if SUITE_SCRIPT_RE.search(program):
-        return not args or not script_takes_arguments(program)
+        return not args or not picks_one_case(program, args)
     if name == "run-shell-harnesses":
         return not has_option(args, "--check-coverage", "--help", "-h", "--shard-union")
     variables = VARIABLE_RE.findall(program)

@@ -200,6 +200,8 @@ remediation_review_count_every_heading_shape() {
     is "$1 counts the current heading" "$(view A a-jay85 OWNER $'### Code review\n\nFound 1 issue' | review_count)" 1
     is "$1 counts the clean banner" \
         "$(view A a-jay85 OWNER '<details><summary>✅ Code review — no issues found</summary>' | review_count)" 1
+    is "$1 counts the cut-short banner" \
+        "$(view A a-jay85 OWNER '<details><summary>⚠️ Code review — the time limit cut this review short</summary>' | review_count)" 1
     # A real gh pr view capture, so the program names fields GitHub sends.
     is "$1 counts a real capture" \
         "$(jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')" "$ROOT/bin/fixtures/review-shared/post-plan-sticky-pr2892.json")" 1
@@ -221,9 +223,13 @@ remediation_review_count_pr_review_counted() {
 }
 
 # Both readers must accept the same heading shapes, so a new shape is added to both.
+# The cut-short banner is the one exception. It shows that a review ran, but it must not
+# count as covering a head, so only the remediation count accepts it.
 remediation_review_regex_matches_prior_review() {
     local re='test\("[^"]*Code review[^"]*"\)' mine theirs
+    local cut='<details><summary>⚠️ Code review — the time limit cut this review short</summary>|'
     mine="$(grep -oE "$re" "$ROOT/$REMEDIATION")"
+    mine="${mine/"$cut"/}"
     theirs="$(grep -oE "$re" "$ROOT/bin/lib/prior-review.sh")"
     is "$1" "$mine" "$theirs"
 }

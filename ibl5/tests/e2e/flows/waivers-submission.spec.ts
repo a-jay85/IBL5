@@ -100,6 +100,101 @@ test.describe('Waivers: add player', () => {
 });
 
 // ============================================================
+// Offseason add (Draft / Free Agency): no rostered players (backlog#2240)
+// ============================================================
+
+const OFFSEASON_STATE = {
+  'Current Season Phase': 'Free Agency',
+  'Allow Waiver Moves': 'Yes',
+  'Current Season Ending Year': '2026',
+};
+const OFFSEASON_PRESS_PID = '200000031';
+const ROSTERED_EXPIRING_PID = '200000033';
+
+test.describe('Waivers: offseason add player', () => {
+  test('submit offseason add: claim waived player', async ({ appState, page }) => {
+    await resetWaiverPlayer(page.request, 200000031);
+    await appState(OFFSEASON_STATE);
+
+    await page.goto('modules.php?name=Waivers&action=waive');
+    const waiveToken = await page
+      .locator('form[name="Waiver_Move"] input[name="_csrf_token"]')
+      .inputValue();
+    const waiveResponse = await page.request.post('modules.php?name=Waivers', {
+      form: { Action: 'waive', Player_ID: OFFSEASON_PRESS_PID, Team_Name: 'Metros', _csrf_token: waiveToken },
+      maxRedirects: 0,
+    });
+    expect(waiveResponse.headers()['location'] ?? '', 'setup waive must succeed').toContain(
+      'result=player_dropped',
+    );
+
+    await page.goto('modules.php?name=Waivers');
+    const form = page.locator('form[name="Waiver_Move"]');
+    await expect(form.locator('input[name="Action"]')).toHaveValue('add');
+    await form.locator('select[name="Player_ID"]').selectOption(OFFSEASON_PRESS_PID);
+
+    const responsePromise = page.waitForResponse(
+      resp => resp.url().includes('modules.php') && resp.request().method() === 'POST',
+    );
+
+    // Strip onclick handler — it disables button + calls form.submit() which
+    // races with Playwright's navigation tracking
+    const submitBtn = form.locator('button[type="submit"]').first();
+    await submitBtn.evaluate(btn => (btn as HTMLElement).removeAttribute('onclick'));
+
+    await submitFormAndAssertEffect(page, {
+      submit: async () => {
+        await submitBtn.click();
+        const response = await responsePromise;
+        const postStatus = response.status();
+        const postBody = await response.text().catch(() => '');
+        await expect(page).toHaveURL(/result=player_added/, { timeout: 15000 });
+        const url = page.url();
+        const bodySnippet = postBody.substring(0, 500).replace(/\s+/g, ' ').trim();
+        expect(url, `POST status=${postStatus} body=${bodySnippet}`).toContain('result=player_added');
+      },
+      expectSameSpot: async () => {
+        await expect(page.locator('.ibl-alert--success')).toBeVisible();
+        await assertNoPhpErrors(page, 'after offseason waiver add');
+      },
+      readBack: async () => {
+        // Back on the active roster, so the waive form lists him again.
+        await page.goto('modules.php?name=Waivers&action=waive');
+        await expect(
+          page.locator(`select[name="Player_ID"] option[value="${OFFSEASON_PRESS_PID}"]`),
+        ).toHaveCount(1);
+      },
+    });
+
+    await resetWaiverPlayer(page.request, 200000031);
+  });
+
+  test('offseason add refuses a rostered player whose contract is ending', async ({
+    appState,
+    page,
+  }) => {
+    await appState(OFFSEASON_STATE);
+    await page.goto('modules.php?name=Waivers');
+
+    const form = page.locator('form[name="Waiver_Move"]');
+    await expect(form).toBeVisible();
+    const select = form.locator('select[name="Player_ID"]');
+    // A non-empty list first, so an empty list cannot pass the absence check.
+    await expect.poll(() => select.locator('option[value]:not([value=""])').count()).toBeGreaterThan(0);
+    await expect(select.locator(`option[value="${ROSTERED_EXPIRING_PID}"]`)).toHaveCount(0);
+
+    const csrfToken = await form.locator('input[name="_csrf_token"]').inputValue();
+    const response = await page.request.post('modules.php?name=Waivers', {
+      form: { Action: 'add', Player_ID: ROSTERED_EXPIRING_PID, Team_Name: 'Metros', _csrf_token: csrfToken },
+      maxRedirects: 0,
+    });
+    const location = response.headers()['location'] ?? '';
+    expect(location, `rostered player must not be signed; got ${location}`).not.toContain('result=player_added');
+    expect(location, `expected the not-signable refusal; got ${location}`).toContain('error=That%20player%20is%20not%20available%20to%20sign.');
+  });
+});
+
+// ============================================================
 // Waive (drop) player
 // ============================================================
 

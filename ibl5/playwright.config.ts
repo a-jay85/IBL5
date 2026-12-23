@@ -152,7 +152,7 @@ export default defineConfig({
       // trading-review-offers deletes and re-seeds trade offers 1-6.
       // trading-submission accepts and rejects them, and trade-idor re-seeds
       // them. In chromium they raced trading.spec's offer-card reads.
-      // draft-class-upload presses Import once, which replaces every
+      // draft-class-upload presses Import, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
       // It also plants saves in both season folders, which would change what any other updater press imports.

@@ -115,6 +115,21 @@ export async function setAward(
   }
 }
 
+export async function setSeasonDraftPick(
+  request: APIRequestContext,
+  year: number,
+  present: boolean,
+): Promise<void> {
+  const response = await request.delete(
+    `test-state.php?action=set-season-draft-pick&year=${year}&present=${present ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php set-season-draft-pick failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
 export async function setStaleTradeOffer(
   request: APIRequestContext,
   present: boolean,

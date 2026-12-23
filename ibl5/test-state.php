@@ -143,6 +143,7 @@ $knownActions = [
     'reset-demands',
     'reset-draft-order',
     'reset-draft-pick',
+    'set-season-draft-pick',
     'reset-extension',
     'reset-fa-offers',
     'reset-fa-signings',
@@ -1879,6 +1880,34 @@ if ($method === 'GET' && $action === 'contract-state') {
     $state = array_map('intval', $row);
     $state['stories'] = $stories;
     echo json_encode($state);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-season-draft-pick&year=N&present=0|1 — plant or remove one
+// named pick in a season from before the league existed, so a spec can make the
+// draft read as started without writing any real season's slots. The year limit
+// keeps the action away from every real season.
+if ($method === 'DELETE' && $action === 'set-season-draft-pick') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = $_GET['present'] ?? '';
+    if ($year < 1900 || $year > 1979 || ($present !== '0' && $present !== '1')) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-season-draft-pick requires year 1900-1979 and present=0|1']);
+        $db->close();
+        exit;
+    }
+    $stmt = $db->prepare("DELETE FROM ibl_draft WHERE year = ? AND team = 'E2E Guard'");
+    $stmt->bind_param('i', $year);
+    $stmt->execute();
+    $stmt->close();
+    if ($present === '1') {
+        $stmt = $db->prepare("INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, 'E2E Guard', 1, 'E2E Guard Pick', 1, 1)");
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $stmt->close();
+    }
+    echo json_encode(['present' => (int) $present]);
     $db->close();
     exit;
 }

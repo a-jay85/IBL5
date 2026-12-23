@@ -67,3 +67,6 @@ tools/postplan-harness/harness/manual_html.py
 ibl5/IBL5.sch
 # Read by the LeagueConfig tests and JsbOffseasonExportScriptTest.
 ibl5/IBL5.lge
+# Read by bin/test-jsb-parity-watch, which scans engine Go code for doc reads.
+:(glob)engine/**/*.go
+engine/docs

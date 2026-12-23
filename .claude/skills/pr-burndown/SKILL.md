@@ -483,8 +483,10 @@ even when a waiter's DM says it could not:
   records an owner's hold as a PR comment, and the waiter reads no comments.
 - **`--decision`.** `open` when something the Rules section gives to the owner still waits, or a
   "Come back" job saved its pictures and the owner has yet to look. A design fork that ended a job
-  `blocked:` is open until the owner picks. `pick` when the owner picked and nobody carried it out
-  yet. `look` when the owner picked "Come back" and no pictures show the live change yet. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
+  `blocked:` is open until the owner picks. `pick:<id>` when the owner picked and nobody carried it
+  out yet. `look:<id>` when the owner picked "Come back" and no pictures show the live change yet.
+  `<id>` names that one answer. Use the time it was recorded, as in `pick:1223-0915`. Pass the same id
+  until the answer is carried out, and a new id for a new answer. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
   count just because it is unarmed.
 
 An "Owner decides" PR is one where the script prints an `owner-decides:` line.

@@ -3,17 +3,19 @@
 # It reads only. It never fires post-plan, launches a job, arms, labels or comments.
 #
 # Usage:
-#   bin/pr-next-step N --hold no|yes --decision none|open|pick|look --findings none|"<id> ..."
+#   bin/pr-next-step N --hold no|yes --decision none|open|pick:<id>|look:<id> --findings none|"<id> ..."
 #                      --last-run ok|no-cause|cleared|in-pr|outside
 #                      [--needs-owner "<id> ..."] [--blocker <slug> | --cleared <slug>] [--owner-yes]
 #
-# The script cannot judge these, so the caller reads and passes them. A missing one, or the value
-# "unread", never gives a launch or a fire:
+# The script cannot judge these, so the caller reads and passes them. With --hold, --decision or --findings
+# missing or "unread" it never launches and never fires. A missing or unread --last-run stops a fire only:
+# a fix job works on the PR's problems, and how the last run died does not change them.
 #   --hold         yes when a PR comment or the PR body asks to hold the merge.
 #   --decision     open: something only the owner can decide still waits, a design fork or a "Come back"
-#                  job the owner has yet to look at. pick: the owner chose, and nobody carried it out yet.
-#                  look: the owner asked to see the page again ("Come back"), and no pictures show the
-#                  live change yet.
+#                  job the owner has yet to look at. pick:<id>: the owner chose, and nobody carried it out
+#                  yet. look:<id>: the owner asked to see the page again ("Come back"), and no pictures show
+#                  the live change yet. <id> names that one answer, such as the time the owner gave it. Keep
+#                  it until the answer is carried out. A later answer gets a new id, or it reads as tried.
 #   --findings     important findings in the newest review that no later commit fixed. Give each one a
 #                  short id of letters, digits, dots and dashes, and reuse that id in later calls.
 #   --last-run     how the last post-plan run ended. ok: it finished, or no run failed. no-cause: it died
@@ -48,8 +50,13 @@
 # has to answer. Run that command first, or a green PR merges without the answer. When the PR itself could
 # not be read, "auto-merge: unknown" comes in its place.
 #
+# A verdict covers the live head only with proof: git replays the reviewed commit onto the live head's base
+# and gets the live head's exact files. A moved line, a conflict that somebody resolved, or a reviewed
+# commit nobody can find makes the verdict out of date. That costs one more review.
+#
 # Every loop ends. A round, a run and a note count against a change when its head has the same
-# git patch-id against origin/master as the live head, so a rebase alone resets nothing:
+# git patch-id against origin/master as the live head. That id ignores where a line stands, so neither a
+# rebase nor a moved line resets a count. A count that runs too high only stops the script sooner:
 #   fix rounds   no limit while they change the PR. bin/pr-refire-after-job --launch posts the round
 #                comment before the job starts, so a job that dies at once counts too. On an unchanged
 #                change each problem gets one round, then one more per named blocker. A round counts
@@ -59,8 +66,9 @@
 #   fires        two runs that died with no cause or left an incomplete review, or three fires.
 #   ask and tell once for the same reason on the same change.
 #   wait         12 hours for a live run, 30 minutes for human-signoff.
-# A run that ends in a READY verdict with a complete review clears the fires, failures and notes before it.
-# It clears no fix round, because post-plan can say READY while a check is still red.
+# A run that ends in a READY verdict with a complete review clears the failures and notes before it.
+# It clears no fix round, because post-plan can say READY while a check is still red. It clears no fire
+# either, or a run whose READY verdict never covers the live head would fire forever.
 #
 # Exit codes: 0 a step was printed, 2 bad input.
 # Test knobs: PNS_TRIAGE replaces bin/pr-triage. PNS_NOW (epoch seconds) replaces the clock.
@@ -190,7 +198,7 @@ run_limit() {
 # Only a PR with nothing left for the owner and nothing left out of the job may be armed.
 end_for() {
   END=not-ready
-  if [ "$1" = look ]; then END=look; return; fi
+  case "$1" in look:*) END=look; return ;; esac
   [ "$1$2$3" = nonenoneclean ] && [ -z "$5" ] || return 0
   case "$4" in "NOT READY"*) ;; *) END=arm ;; esac
 }
@@ -213,7 +221,7 @@ sorted() { # <id>...: sets SORTED to the ids in byte order, each one once
 #   decision findings needs lastrun        the arguments
 #   problems     what the live reads found
 #   verdict      bin/pr-triage's verdict text       degraded  1 when that verdict's review did not complete
-#   moved        1 when the commit that verdict reviewed carries another change than the live head
+#   moved        1 when nothing proves that verdict covers the live head (see verdict_covers)
 #   seen         1 when a round or a run ever left a comment on the PR
 #   failed_here  1 when the newest failure comment is on the live change
 #   rounds fails incompletes fires notes    read from the comments on the live change only
@@ -227,7 +235,7 @@ resolve() {
   read -r -a ids <<< "${F[problems]}"
   case "${F[findings]}" in none|unread) ;; *) for p in ${F[findings]}; do ids+=("finding:$p"); done ;; esac
   DEC="${F[decision]}"
-  case "$DEC" in pick|look) ids+=("$DEC"); DEC=open ;; esac
+  case "$DEC" in pick:*|look:*) ids+=("$DEC"); DEC=open ;; esac
   [ "$lastrun" != in-pr ] || ids+=(died-run)
   sorted ${ids[@]+"${ids[@]}"}; PROBLEMS="$SORTED"
   read -r -a ids <<< "${F[needs]}"
@@ -297,28 +305,67 @@ events() {
       else empty end'
 }
 
+# commit_of <sha>: sets FULL to the full SHA of a commit this checkout now holds, to "gone" when GitHub no
+# longer has it, or to "" on a failed read.
+commit_of() {
+  local out
+  FULL=""
+  out=$(gh api "repos/$PNS_REPO/commits/$1" --jq .sha 2>&1) || {
+    case "$out" in *"HTTP 404"*|*"HTTP 422"*) FULL=gone ;; esac
+    return 0
+  }
+  git -C "$ROOT" cat-file -e "$out^{commit}" 2>/dev/null || git -C "$ROOT" fetch -q origin "$out" 2>/dev/null || return 0
+  FULL="$out"
+}
+
+# Two questions, and each has its own safe mistake.
+#   Does the verdict cover this head? A wrong yes lets code through that nobody reviewed, so
+#   verdict_covers says yes only when the files prove it. A wrong no costs one review.
+#   Does an old round, run or note count here? A wrong no resets a count and could start an endless loop,
+#   so change_of ignores where a line stands. A wrong yes stops early and tells the owner.
+
+# verdict_covers <reviewed tree, 7 digits or ""> <"<tree> <sha>" lines>: 0 when the live head holds what the
+# verdict reviewed, 1 when it does not or nothing proves it, 2 on a failed read. No diff id can answer this:
+# with identical lines around it, a moved line gives the same diff at any context size.
+verdict_covers() {
+  local live base onto got t s rc found=1
+  live=$(git -C "$ROOT" rev-parse "$HEAD^{tree}") || return 2
+  [ -n "$1" ] || return 1
+  [[ "$live" != "$1"* ]] || return 0
+  onto=$(git -C "$ROOT" merge-base origin/master "$HEAD") || return 2
+  while read -r t s; do
+    [ -n "$s" ] && [[ "$t" == "$1"* ]] || continue
+    commit_of "$s"
+    case "$FULL" in '') return 2 ;; gone) continue ;; esac
+    base=$(git -C "$ROOT" merge-base origin/master "$FULL") || return 2
+    got=$(git -C "$ROOT" merge-tree --write-tree --merge-base="$base" "$onto" "$FULL" 2>/dev/null); rc=$?
+    [ "$rc" -le 1 ] || return 2 # 1 is a conflict, so somebody resolved it by hand
+    [ "$rc$got" = "0$live" ] || return 1
+    found=0
+  done <<< "$2"
+  return "$found"
+}
+
 declare -A CHANGE=()
 # change_of <sha>: sets CHG to the git patch-id of the PR's change at that head against origin/master,
 # to "empty" when that head changes nothing master lacks, to "gone" when GitHub no longer has the commit,
-# or to "" on a failed read. -U0 and --verbatim keep a nearby edit on master from reading as a change to the
-# PR, and a spaces-only fix from reading as none.
+# or to "" on a failed read. For the counts only. -U0 and --verbatim keep a nearby edit on master from
+# reading as a change to the PR, and a spaces-only fix from reading as none.
 # origin/master is the base for a stacked PR too, because a fix job always rebases onto it.
 change_of() {
-  local s="$1" full err
+  local s="$1"
   CHG="${CHANGE[$s]:-}"
   [ -z "$CHG" ] || return 0
-  err=$(gh api "repos/$PNS_REPO/commits/$s" --jq .sha 2>&1) || {
-    case "$err" in *"HTTP 404"*|*"HTTP 422"*) CHG=gone; CHANGE[$s]=gone ;; esac
-    return 0
-  }
-  full="$err"
-  git -C "$ROOT" cat-file -e "$full^{commit}" 2>/dev/null || git -C "$ROOT" fetch -q origin "$full" 2>/dev/null || return 0
-  git -C "$ROOT" diff -U0 --full-index "origin/master...$full" > "$TMPF" 2>/dev/null || return 0
+  commit_of "$s"
+  case "$FULL" in '') return 0 ;; gone) CHG=gone; CHANGE[$s]=gone; return 0 ;; esac
+  git -C "$ROOT" diff -U0 --full-index "origin/master...$FULL" > "$TMPF" 2>/dev/null || return 0
   if [ -s "$TMPF" ]; then CHG=$(git patch-id --verbatim < "$TMPF" | cut -d' ' -f1) || CHG=""
   else CHG=empty; fi
   CHANGE[$s]="$CHG"
 }
-# same_change <sha or -> <created_at>: 0 the same change as the live head, 1 another one, 2 unreadable.
+
+# same_change <sha or -> <created_at>: for the counts. 0 the same change as the live head, 1 another one,
+# 2 unreadable.
 # With no head to compare, a comment newer than the live head commit means nothing was pushed since.
 same_change() {
   [ "$1" != "$HEAD" ] || return 0
@@ -391,7 +438,9 @@ main() {
     esac
     case "$1" in
       --hold) case "$2" in no|yes|unread) hold="$2" ;; *) bad "unknown --hold: $2" ;; esac ;;
-      --decision) case "$2" in none|open|pick|look|unread) decision="$2" ;; *) bad "unknown --decision: $2" ;; esac ;;
+      --decision) case "$2" in none|open|unread) decision="$2" ;;
+        *) [[ "$2" =~ ^(pick|look):[A-Za-z0-9._-]+$ ]] || bad "unknown --decision: $2. A pick or a look names the answer, as in pick:1223-0915"
+          decision="$2" ;; esac ;;
       --findings)
         read -r findings <<< "$2"
         case " ${findings:=unread} " in " none "|" unread ") ;; *" none "*|*" unread "*) bad "--findings takes none or ids, not both" ;; esac ;;
@@ -404,7 +453,7 @@ main() {
     esac
     shift 2
   done
-  case "$decision" in open|pick|look) OWNER_WAITS=1 ;; esac
+  case "$decision" in open|pick:*|look:*) OWNER_WAITS=1 ;; esac
   if [ "$hold" = yes ] || [ -n "${needs// /}" ]; then OWNER_WAITS=1; fi
 
   local here
@@ -496,7 +545,11 @@ main() {
     [ -n "$kind" ] || continue
     case "$kind" in round|fail|crash|pause|incomplete) seen=1 ;; esac
     # A good run ended whatever came before it. A round stays: READY does not say its problem is gone.
-    [ "$kind" = round ] || [[ ! "$at" < "$good_at" ]] || continue
+    # A fire stays too, because the next one is due only when that verdict does not cover the live head.
+    case "$kind $rest" in
+      "round "*|"note fire "*) ;;
+      *) [[ ! "$at" < "$good_at" ]] || continue ;;
+    esac
     same_change "$sha" "$at"; rc=$?
     [ "$rc" -ne 2 ] || unread "the PR's change at $sha could not be read"
     [ "$kind" != fail ] || failed_here=$((rc == 0)) # the newest one is read last
@@ -539,14 +592,17 @@ main() {
   case "$line" in "read "*) problems="$problems ${line#read }" ;; *) unread "the review threads could not be read" ;; esac
 
   # bin/pr-triage counts newer commits by date, so an amend or a squash after a rebase counts as none.
-  # The force-push history still names the commit that carries the reviewed tree. Compare its change.
+  # The PR's own commits and the force-push history name the commit that carries the reviewed tree.
   local moved=0 tree
-  tree=$(sed -n 's/.*(reviewed tree \([0-9a-f]\{7\}\)[;)].*/\1/p' <<< "$verdict")
-  sha=$([ -z "$tree" ] || sed -n "s/^${tree}[0-9a-f]* //p" <<< "$pushed" | tail -n 1)
-  if [ -n "$sha" ]; then
-    change_of "$sha"
-    case "$CHG" in '') unread "the PR's change at $sha could not be read" ;; gone|"$LIVE_CHG") ;; *) moved=1 ;; esac
-  fi
+  case "$verdict" in
+    none*|*"newer commits"*) ;;
+    *)
+      tree=$(sed -n 's/.*(reviewed tree \([0-9a-f]\{7\}\))$/\1/p' <<< "$verdict")
+      line=$(git -C "$ROOT" log --format='%T %H' "origin/master..$HEAD") || unread "the PR's commits could not be read"
+      verdict_covers "$tree" "$line"$'\n'"$pushed"; rc=$?
+      [ "$rc" -ne 2 ] || unread "the change the verdict reviewed could not be read"
+      [ "$rc" -eq 0 ] || moved=1 ;;
+  esac
 
   # --- who decides the merge
   local owner=clean owner_why signoff merge=other

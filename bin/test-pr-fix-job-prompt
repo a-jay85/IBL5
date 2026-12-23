@@ -200,10 +200,10 @@ check "rebase stop names the head" has_f '"blocked: rebase conflict with master,
 # looks like a change to the PR. bin/test-pr-next-step runs that code.
 NEXT="$REPO/bin/pr-next-step"
 check "job rebases onto origin/master" has_f 'git rebase --onto origin/master ' "$P"
-check "stuck test diffs against origin/master" has_f 'diff -U0 --full-index "origin/master...$full"' "$NEXT"
+check "stuck test diffs against origin/master" has_f 'diff -U0 --full-index "origin/master...$FULL"' "$NEXT"
 check "stuck test fetches master" has_f 'fetch -q origin master' "$NEXT"
 # git fetch refuses a short SHA, so the script expands each one first.
-check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$s" --jq .sha' "$NEXT"
+check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$1" --jq .sha' "$NEXT"
 # bin/pr-next-step reads the pre-job head from this comment when /tmp was cleared.
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"

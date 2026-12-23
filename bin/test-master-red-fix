@@ -534,6 +534,11 @@ judge_error_no_label() {
     h_eq "judge_error_no_label: no label" "" "$(labels)"
     h_eq "judge_error_no_label: not stored as judged" null "$(period '.tries[-1].judged_sha')"
     h_eq "judge_error_no_label: counted" 1 "$(text_of "$STATE/master-red/unread")"
+    # A label from an older head, on a new head nobody could judge.
+    pr 900 "$BRANCH" "$FIX" '.labels = [{name: "hotfix"}]'
+    h_eq "judge_error_no_label: labeled before the tick" hotfix "$(labels)"
+    later 180; tick
+    h_eq "judge_error_no_label: the old label comes off" "" "$(labels)"
 }
 
 judge_error_alerts() {

@@ -290,7 +290,11 @@ mr_step() {
     MR_WHAT="I cannot read the master runs from GitHub"
     mr_read_state || return 1
     mr_fold || return 1
-    if [[ -z "$MR_PERIOD" ]]; then MR_SEEN=none; return 0; fi
+    if [[ -z "$MR_PERIOD" ]]; then
+        # A newer run over a red one is no answer yet, so a red post waits for one.
+        if [[ "$(jq -r .state <<< "$MR_STATE")" == unsettled ]]; then MR_SEEN=unsettled; else MR_SEEN=none; fi
+        return 0
+    fi
     MR_SEEN=period
     MR_WHAT="could not save the red period"
     mr_save || return 1
@@ -301,7 +305,12 @@ mr_step() {
     case "$MR_ACT" in
         start) mr_start || return 1 ;;
         live) mr_red_now "$sid" || return 1 ;;
-        judge) mr_judge "$(jq -r .number <<< "$MR_PR")" "$(jq -r .headRefOid <<< "$MR_PR")" || return 1 ;;
+        judge)
+            # No verdict on a new head: the label from an older head comes off until there is one.
+            if ! mr_judge "$(jq -r .number <<< "$MR_PR")" "$(jq -r .headRefOid <<< "$MR_PR")"; then
+                mr_unlabel "$(jq -r .number <<< "$MR_PR")" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
+                return 1
+            fi ;;
         held) mr_once held "master is red. I start no session because $MR_WHY." || return 1 ;;
         blocked) mr_once blocked "master is red and I cannot start a fix session: $MR_WHY. $(mr_run_url)" || return 1 ;;
         giveup) mr_give_up "$MR_WHY" || return 1 ;;
@@ -331,7 +340,7 @@ mr_tick() {
 
 # mr_post <id> <ts>: a red master post from #errors. It never starts a session.
 mr_post() {
-    local id="$1" ts="$2" text
+    local id="$1" ts="$2" text why="the Mac cannot read GitHub"
     text=$(jq -r '.fields.content // ""' "$EW_STATE/spool/$id.json") || text=""
     if [[ "$text" == *"IBL5 master red 4h:"* ]]; then ew_owner_posts "master is still red after 4 h" "$id"; return 0; fi
     case "$MR_SEEN" in
@@ -343,7 +352,8 @@ mr_post() {
         none) ew_close_gone ci-master-red "master is not red now" "$id" ;;
         *)
             if (( EW_NOW - ts >= 1800 )); then
-                ew_owner_posts "master red post, and the Mac cannot read GitHub" "$id"
+                if [[ "$MR_SEEN" == unsettled ]]; then why="no master run has settled since"; fi
+                ew_owner_posts "master red post, and $why" "$id"
             fi ;;
     esac
     return 0

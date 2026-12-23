@@ -52,9 +52,9 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
         $totalYears = 1 + $offerYears;
 
         try {
-            $this->execute(
-                "UPDATE `ibl_plr` SET cy = 1, cyt = ?, salary_yr1 = ?, salary_yr2 = ?, salary_yr3 = ?, salary_yr4 = ?, salary_yr5 = ?, salary_yr6 = ? WHERE pid = ?",
-                'iiiiiiii',
+            $updatedRows = $this->execute(
+                "UPDATE `ibl_plr` SET cy = 1, cyt = ?, salary_yr1 = ?, salary_yr2 = ?, salary_yr3 = ?, salary_yr4 = ?, salary_yr5 = ?, salary_yr6 = ? WHERE pid = ? AND COALESCE(ordinal, 0) <= ?",
+                'iiiiiiiii',
                 $totalYears,
                 $currentSalary,
                 $offer['year1'],
@@ -62,9 +62,10 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
                 $offer['year3'],
                 $offer['year4'],
                 $offer['year5'],
-                $playerID
+                $playerID,
+                \League\JsbConstants::WAIVERS_ORDINAL
             );
-            return true;
+            return $updatedRows > 0;
         } catch (\RuntimeException $e) {
             $this->dbLogger->error('updatePlayerContract failed', [
                 'exception' => $e,

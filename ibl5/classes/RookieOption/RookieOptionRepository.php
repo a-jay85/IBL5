@@ -21,8 +21,8 @@ class RookieOptionRepository extends \Database\BaseMysqliRepository implements R
         $contractYear = ($draftRound === 1) ? 'salary_yr4' : 'salary_yr3';
 
         // Use prepared statement via BaseMysqliRepository
-        $query = "UPDATE `ibl_plr` SET `" . $contractYear . "` = ? WHERE pid = ?";
-        $affectedRows = $this->execute($query, 'ii', $extensionAmount, $playerID);
+        $query = "UPDATE `ibl_plr` SET `" . $contractYear . "` = ? WHERE pid = ? AND COALESCE(ordinal, 0) <= ?";
+        $affectedRows = $this->execute($query, 'iii', $extensionAmount, $playerID, \League\JsbConstants::WAIVERS_ORDINAL);
         
         return $affectedRows > 0;
     }

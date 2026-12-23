@@ -21,12 +21,13 @@ interface ExtensionRepositoryInterface
     /**
      * Updates a player's contract with the new extension terms
      *
-     * The contract row is found by player id.
+     * The contract row is found by player id. A waived player's row does not
+     * change and the method returns false.
      *
      * @param int $playerID Player id for lookup
      * @param ExtensionOffer $offer Offer array with yearly salary amounts in thousands
      * @param int $currentSalary Player's current year salary (becomes salary_yr1)
-     * @return bool True if update succeeded, false on database error
+     * @return bool True if update succeeded, false when no row changed or on database error
      */
     public function updatePlayerContract(int $playerID, array $offer, int $currentSalary): bool;
 

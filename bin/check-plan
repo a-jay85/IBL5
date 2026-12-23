@@ -8,7 +8,7 @@
 # collapse to "run bin/check-plan, fix what it reports" instead of having the
 # Opus orchestrator re-execute them by reading ~40 lines of instructions every
 # invocation. The JUDGMENT gates (negative-path coverage, hot-file extraction,
-# security-surface resolution, auto_merge risk) stay in /plan — they need
+# security-surface resolution) stay in /plan — they need
 # reasoning a script cannot do. impl_model risk used to be on that list too;
 # gate 13 below mechanizes the consistency half of it (does the marker match
 # the matrix?) — whether Sonnet is *trustworthy* for a given plan's content is
@@ -79,7 +79,7 @@
 #                              only (body > scaffold); skips when the scaffold is
 #                              absent (SCAF=0). Draft mode runs this gate alone
 #                              because a draft has no frontmatter, so the
-#                              frontmatter-anchored gates — 13, [H], [T], [S],
+#                              frontmatter-anchored gates — 13, [T], [S],
 #                              [K] —
 #                              would all fire spuriously; draft mode exits 0/1 on
 #                              gate D alone.
@@ -89,15 +89,6 @@
 #                              (outside fences) must name **Invariant:**,
 #                              **Asserted by:** <path>Test.php, and **Not covered:**,
 #                              and that test path must appear in a matrix row.
-#   H  Hold justification    — a plan whose line-1 frontmatter declares
-#                              `auto_merge: false` must carry an
-#                              `## Automouse Hold Justification` section (the
-#                              Step-4.5 artifact). PRESENCE only — validity of the
-#                              rationale stays Opus judgment; this just catches a
-#                              hold declared with the challenge skipped entirely.
-#                              It also requires a non-empty line-1
-#                              `hold_trigger:` line whose every token is listed
-#                              in bin/lib/hold-trigger-tokens.txt.
 #   K  Autonomy contract    — a plan's optional `stop_condition:`/`evidence:`
 #                              line-1 frontmatter must be well-formed and PAIRED
 #                              (both or neither). Delegates the parse and the
@@ -196,8 +187,8 @@
 #                              that, a line-anchored `<!-- pre-prod-exception:
 #                              -->` marker plus a `## Pre-prod Exception
 #                              Justification` section (presence only — which
-#                              slice is truly intrinsic stays Opus judgment,
-#                              exactly like gate H). Mechanizes the FIRST of
+#                              slice is truly intrinsic stays Opus
+#                              judgment). Mechanizes the FIRST of
 #                              /plan Step 4 gate 16's three failure shapes: no
 #                              row at all. DECLARATION POSITION only — an
 #                              unannotated `## Critical Files` bullet (same
@@ -309,9 +300,7 @@
 #
 # Deliberately NOT linted (kept as /plan Opus judgment): tests-woven-inline,
 # production-comparison classification, test-file-path presence, negative-path
-# coverage, hot-file extraction, security surface, auto_merge risk (whether a
-# declared hold's rationale is actually valid — gate H below only checks a
-# justification section is PRESENT). Edit-anchor snippet VERBATIM matching is
+# coverage, hot-file extraction, security surface. Edit-anchor snippet VERBATIM matching is
 # still not linted: the real plan corpus quotes anchors as drifting descriptions
 # ("the Options struct", with file:line refs that go stale), not verbatim lines,
 # so a grep-the-snippet check would false-positive constantly. Gate S adds only a
@@ -420,7 +409,7 @@ usage() {
 CF_PRINT_ONLY=0
 # --draft: run ONLY gate [D] (phase-count drift) against an in-progress
 # sectioned-delivery draft, then exit. A draft has no line-1 YAML frontmatter
-# (its line 1 is the plan title), so the frontmatter-anchored gates — 13, [H],
+# (its line 1 is the plan title), so the frontmatter-anchored gates — 13,
 # [T], [S], [K] — would all fire spuriously; draft mode never reaches them.
 DRAFT_MODE=0
 # --require-must-preserve: gate [MP] fails an absent `## Must preserve`
@@ -469,11 +458,6 @@ source "$SCRIPT_DIR/lib/plan-matrix-rows.sh"
 
 # shellcheck source=bin/lib/post-merge-rows.sh
 source "$SCRIPT_DIR/lib/post-merge-rows.sh"
-
-# shellcheck source=lib/hold-check.sh
-if [ -r "$SCRIPT_DIR/lib/hold-check.sh" ]; then
-    . "$SCRIPT_DIR/lib/hold-check.sh"
-fi
 
 # Debug seam: print the canonical parse and stop. This is the observable
 # surface bin/test-postplan-arm-conditions feeds into the three-way parser
@@ -1058,142 +1042,64 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Gate H: Auto-merge hold justification present.
+# [13] Line-1 frontmatter shape.
 # ---------------------------------------------------------------------------
-# A plan that holds the merge (`auto_merge: false` in its line-1 frontmatter)
-# must carry an `## Automouse Hold Justification` section — the artifact /plan
-# Step 4.5 produces when it confirms a hold rather than dissolving it. This is a
-# PRESENCE backstop only: the script cannot judge whether the justification is
-# valid (reducible-confirmed vs intrinsic, infeasibility reasoning) — that stays
-# Opus judgment in Step 4.5. It only catches the case where a hold was declared
-# but the challenge was skipped entirely, leaving no recorded rationale.
-#
-# Parse ONLY the first frontmatter block (the `---`…`---` fence that, by the
-# Step-5 convention, opens the file). This keeps the check false-positive-free
-# against a plan BODY that merely documents the `auto_merge: false` syntax inside
-# a fenced code example.
-# Gate H (a): the frontmatter must not COMMA-CRAM two keys onto one line.
-# `impl_model: sonnet, auto_merge: false` is valid-looking but is not YAML two
-# scalars — every consumer parses this block with a line-anchored awk/case, so a
-# crammed line reads as "auto_merge absent", and absent DEFAULTS TO true. The
-# failure is silent and always biased toward merging: the queue's MERGE column
-# prints true, Gate H below goes quiet (no hold seen, no justification demanded),
-# and /post-plan Phase 6.5 condition (7) ARMS auto-merge on a plan that asked to
-# be held. Anchored at line start on the two keys themselves, so a `description:`
-# or `status:` line that merely name-drops `auto_merge:` in prose cannot trip it.
+# `auto_merge`, `hold_trigger` and an old hold section are ignored on purpose,
+# since about 830 older plans carry them.
+# Two keys on one line (`impl_model: sonnet, auto_merge: false`) do not parse:
+# every consumer reads this block line-anchored. The later key is lost, unless it
+# also has its own line. A short-value first key then reads the rest as its value.
+while IFS=$'\t' read -r fm_key fm_line; do
+    viol "[13] line-1 frontmatter puts two keys on one line (\`${fm_line}\`), so ${fm_key} does not parse; give each key its own line, or reword the text if it is prose"
+done < <(awk '
+    BEGIN {
+        n = split("impl_model impl_minutes manual_judge golden_change stop_condition evidence auto_merge hold_trigger", keys, " ")
+        for (i = 1; i <= n; i++) known[keys[i]] = 1
+        old["auto_merge"] = old["hold_trigger"] = 1
+        short["impl_model"] = short["impl_minutes"] = short["manual_judge"] = 1
+    }
+    NR==1 && /^---[[:space:]]*$/ { inf=1; next }
+    inf && /^---[[:space:]]*$/   { exit }
+    inf && match($0, /^[a-z_]+:/) {
+        key = substr($0, 1, RLENGTH - 1)
+        if (key in known) own[key] = 1
+        line[++m] = $0; first[m] = key
+    }
+    END {
+        for (j = 1; j <= m; j++) {
+            crammed = 0
+            for (i = 1; i <= n; i++) {
+                if (keys[i] == first[j] || line[j] !~ (",[[:space:]]*" keys[i] ":")) continue
+                crammed = 1
+                if (!(keys[i] in old) && !(keys[i] in own)) print keys[i] "\t" line[j]
+            }
+            if (crammed && (first[j] in short)) print first[j] "\t" line[j]
+        }
+    }
+' "$PLAN_FILE")
+
+# golden_change: post-plan copies the reason into the PR body. Absent passes.
 while IFS= read -r fm_line; do
-    case "$fm_line" in
-        impl_model:*,*auto_merge:*|auto_merge:*,*impl_model:*)
-            viol "[H] line-1 frontmatter comma-crams two keys onto one line (\`${fm_line}\`) — every consumer parses line-anchored, so this reads as auto_merge ABSENT, which defaults to true and arms auto-merge. Put impl_model and auto_merge on separate lines."
-            ;;
+    gc_reason="${fm_line#golden_change:}"
+    gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
+    gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
+    # The harness (planfile.py) drops one pair of quotes, trims again, and rejects a
+    # block marker.
+    case "$gc_reason" in
+        \"*\"|\'*\') [ "${#gc_reason}" -lt 2 ] || gc_reason="${gc_reason:1:${#gc_reason}-2}" ;;
     esac
+    gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
+    gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
+    if [[ "$gc_reason" =~ ^[|\>][-+0-9]*([[:space:]]+#.*)?$ ]]; then
+        viol "[13] golden_change must hold its reason on the same line; post-plan does not read a block value"
+    elif [ "${#gc_reason}" -lt 15 ]; then
+        viol "[13] golden_change needs a reason of at least 15 characters; post-plan copies it into the PR body"
+    fi
 done < <(awk '
     NR==1 && /^---[[:space:]]*$/ { inf=1; next }
     inf && /^---[[:space:]]*$/   { exit }
-    inf                          { print }
+    inf && /^golden_change:/     { print; exit }
 ' "$PLAN_FILE")
-
-FM_HOLD=0
-while IFS= read -r fm_line; do
-    case "$fm_line" in
-        auto_merge:*false*) FM_HOLD=1; break ;;
-    esac
-done < <(awk '
-    NR==1 && /^---[[:space:]]*$/ { inf=1; next }
-    inf && /^---[[:space:]]*$/   { exit }
-    inf                          { print }
-' "$PLAN_FILE")
-
-# [H] hold_trigger: a held plan names each gate-14 trigger on its line-1
-# frontmatter from bin/lib/hold-trigger-tokens.txt (pinned by
-# tools/postplan-harness/tests/test_hold_trigger_vocabulary.py). Parsing mirrors
-# planfile.frontmatter_hold_triggers: split on ',', trim, lower-case; empty
-# tokens (a trailing comma) are dropped.
-if [ "$FM_HOLD" -eq 1 ]; then # [H] hold_trigger gate
-    HT_VOCAB="$SCRIPT_DIR/lib/hold-trigger-tokens.txt"
-    HT_RAW=$(awk '
-        NR==1 && /^---[[:space:]]*$/ { inf=1; next }
-        inf && /^---[[:space:]]*$/   { exit }
-        inf && /^hold_trigger:/      { sub(/^hold_trigger:[[:space:]]*/, ""); print; exit }
-    ' "$PLAN_FILE")
-    HT_TOKENS=$(printf '%s\n' "$HT_RAW" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]' | awk 'NF')
-    if [ ! -r "$HT_VOCAB" ]; then
-        viol "[H] hold_trigger vocabulary file unreadable: $HT_VOCAB"
-    elif [ -z "$HT_TOKENS" ]; then
-        viol "[H] plan declares auto_merge: false but its line-1 frontmatter has no non-empty hold_trigger: line; add hold_trigger: <token>[, <token>...] naming each gate-14 trigger (vocabulary: bin/lib/hold-trigger-tokens.txt)"
-    else
-        HT_KNOWN=$(awk '!/^#/ && NF==2 { print $2 }' "$HT_VOCAB")
-        while IFS= read -r ht_tok; do
-            if ! grep -qxF -- "$ht_tok" <<< "$HT_KNOWN"; then
-                viol "[H] hold_trigger token '$ht_tok' is not in bin/lib/hold-trigger-tokens.txt; use one of: $(tr '\n' ' ' <<< "$HT_KNOWN")"
-            fi
-        done <<< "$HT_TOKENS"
-        # trace-pinned lifts condition (5) with no reviewer, so it must stand
-        # alone and the plan must run the evidence check. The check line is read from
-        # the fence-stripped body, so a fenced example does not count.
-        if grep -qxF -- "trace-pinned" <<< "$HT_TOKENS"; then
-            ht_other=$(grep -vxF -- "trace-pinned" <<< "$HT_TOKENS") || ht_other=''
-            if [ -n "$ht_other" ]; then
-                viol "[H] hold_trigger trace-pinned must be the only token"
-            fi
-            # fence-aware: $GATEP_BODY drops ``` and ~~~ examples; this read only clears the gate.
-            if ! grep -qF -- "harness.trace_pinned check" "$GATEP_BODY"; then
-                viol "[H] hold_trigger trace-pinned needs a step running harness.trace_pinned check"
-            fi
-        fi
-    fi
-fi
-
-# Gate H(b): hold-justification content — first content judgment this gate makes.
-# Three things a future reader needs:
-#   (a) gate H(a) checks frontmatter shape; gate H checks section presence; gate H(b)
-#       is the content check — the first content judgment, and deliberately narrow: only
-#       ask-shaped sentences (actor-noun + directive-modal + discharge-verb patterns).
-#   (b) a `**Decision:**` block is exempt by construction — that is what makes the gate
-#       fixable rather than merely punitive: the author moves the observable check into
-#       the Verification Matrix and writes the irreducible human judgment on a Decision
-#       line, which this gate then ignores.
-#   (c) patterns live in bin/lib/hold-check-patterns.txt because harness/classify.py
-#       reads the same file; the parity test in bin/test-check-plan keeps them from
-#       drifting between the two languages.
-#   (d) gate H(c): the **Decision:** paragraph is the only hold text /post-plan
-#       renders into the PR body, so it is checked as reader-facing prose:
-#       bin/check-prose tells, an empty body, more than 40 words in total, and
-#       the legacy "The human/reviewer/owner accepts ..." opener all fail. A hold
-#       section without a Decision line gets no H(c) check (unchanged).
-if [ "$FM_HOLD" -eq 1 ]; then
-    if ! grep -qiE '^##[[:space:]]+Automouse Hold Justification[[:space:]]*$' "$PLAN_FILE"; then
-        viol "[H] plan declares auto_merge: false but has no '## Automouse Hold Justification' section (Step 4.5 — record why the hold is reducible-confirmed or intrinsic)"
-    elif command -v hold_check_violations >/dev/null 2>&1; then
-        while IFS= read -r hb_hit; do
-            [ -n "$hb_hit" ] || continue
-            viol "[H] hold justification asks the human to run a check an agent can run (line ${hb_hit%%:*}): ${hb_hit#*:} — move the observable check into the Verification Matrix and keep only the irreducible judgment, on a '**Decision:**' line. See /plan Step 4.5 'Record the outcome'."
-        done < <(hold_check_violations "$PLAN_FILE")
-        # Gate H(c): Decision paragraph is reader-facing prose (see (d) above).
-        if command -v hold_decision_paragraphs >/dev/null 2>&1; then
-            HD_TEXT=$(hold_decision_paragraphs "$PLAN_FILE")
-            if [ -n "$HD_TEXT" ]; then
-                HD_BODY=$(sed -E 's/^[ ]*\*\*Decision:\*\*[ ]*//' <<< "$HD_TEXT")
-                HD_WORDS=$(wc -w <<< "$HD_BODY" | tr -d '[:space:]')
-                if [ "$HD_WORDS" -eq 0 ]; then
-                    viol "[H] Decision line is empty — write one plain yes/no sentence for the person pressing merge, e.g. \"Merge if you're OK with about 7% more PRs being held until their body declares scope.\""
-                elif [ "$HD_WORDS" -gt 40 ]; then
-                    viol "[H] Decision line is ${HD_WORDS} words (cap 40) — the PR body shows it to the person pressing merge; cut it to one short yes/no sentence"
-                fi
-                if grep -qiE '^[[:space:]]*the[[:space:]]+(human|reviewer|owner)([[:space:]]+[[:alpha:]-]+){0,2}[[:space:]]+accepts?([[:space:]]|$)' <<< "$HD_BODY"; then
-                    viol "[H] Decision line opens with the legacy 'The human accepts ...' shape — address the person pressing merge directly, e.g. \"Merge if you're OK with ...\""
-                fi
-                if [ -x "$SCRIPT_DIR/check-prose" ]; then
-                    HD_PROSE=$("$SCRIPT_DIR/check-prose" --stdin <<< "$HD_BODY" 2>&1)
-                    HD_PROSE_RC=$?
-                    if [ "$HD_PROSE_RC" -eq 1 ]; then
-                        viol "[H] Decision line has a prose tell: $(head -n 1 <<< "$HD_PROSE") — rewrite it as one plain sentence (bin/check-prose)"
-                    fi
-                fi
-            fi
-        fi
-    fi
-fi
 
 # ---------------------------------------------------------------------------
 # Gate [OC]: a behavior plan carries one outcome line, and it is not about looks.
@@ -1203,8 +1109,7 @@ fi
 # post-plan harness). Such a plan needs exactly one `**Outcome:** ` line under
 # `## Outcome`, outside fences: what a user or the commissioner does and the
 # result they get. The same section carries one `**Proof:** ` line: the test that
-# proves the Outcome line, in backticks, or `no automated test: <reason>` with
-# `auto_merge: false`. Post-plan copies the Outcome and Proof lines into the PR
+# proves the Outcome line, in backticks, or `no automated test: <reason>`. Post-plan copies the Outcome and Proof lines into the PR
 # body, and the slim reviewer checks the named proof test (ADR-0351).
 # Reference-marked entries never change, so they
 # drop out; a (conditional) entry may change, so it stays. Only `needs` exit 3
@@ -1265,16 +1170,13 @@ if [ "${#oc_paths[@]}" -gt 0 ]; then
         ' "$PLAN_FILE")
         if [ -z "$oc_proofs" ]; then oc_pcount=0; else oc_pcount=$(grep -c '' <<<"$oc_proofs"); fi
         if [ "$oc_pcount" -ne 1 ]; then
-            viol "[OC] behavior plan needs one **Proof:** line under ## Outcome: the test that proves the Outcome line in backticks, or 'no automated test: <reason>' with auto_merge: false (found $oc_pcount)"
+            viol "[OC] behavior plan needs one **Proof:** line under ## Outcome: the test that proves the Outcome line in backticks, or 'no automated test: <reason>' (found $oc_pcount)"
         else
             oc_ptext=$(sed -E 's/^\*\*Proof:\*\*[[:space:]]*//; s/[[:space:]]+$//' <<<"$oc_proofs")
             if [[ $oc_ptext == "no automated test: "* ]]; then
                 oc_preason="${oc_ptext#no automated test: }"
                 if [ "${#oc_preason}" -lt 20 ]; then
                     viol "[OC] no-test Proof line needs a reason of at least 20 characters"
-                fi
-                if [ "$FM_HOLD" -ne 1 ]; then
-                    viol "[OC] a no-test Proof line needs auto_merge: false in the frontmatter, so the Hold Justification records why"
                 fi
             elif ! grep -qE '`[^`]+`' <<<"$oc_ptext"; then
                 viol "[OC] Proof line must name the proving test in backticks, e.g. \`bin/test-foo\` case \`bar\` or \`tests/test_x.py::test_y\`"
@@ -3229,8 +3131,8 @@ if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY"; th
     GATEP_MARKER=1
 fi
 
-# A declared exception must carry its recorded rationale (mirrors gate H:
-# PRESENCE only; whether the slice is genuinely intrinsic is Step 4.5 judgment).
+# A declared exception must carry its recorded rationale
+# (PRESENCE only; whether the slice is genuinely intrinsic is Step 4.5 judgment).
 # fence-blind-ok: the marker read here raises a finding, so it keeps ~~~ lines visible.
 if grep -qE '^[[:space:]]*<!--[[:space:]]*pre-prod-exception:' "$GATEP_BODY_BT" \
    && ! grep -qiE '^##[[:space:]]+Pre-prod Exception Justification[[:space:]]*$' "$GATEP_BODY"; then

@@ -71,6 +71,9 @@ esac
 # EXPECTED_ABSENT: baseline tokens deliberately deleted; exempt from no-loss assertion.
 EXPECTED_ABSENT=(
   "Backlog / tracking-doc status update	replaced by the \"Backlog / GitHub Issue close\" bullet when ADR-0121 retired the in-repo markdown backlog corpus; there is no tracking doc row left to flip"
+  "Irreducible — the hold stands, and \`## Automouse Hold Justification\` still applies	retitled \"Irreducible: encode the defense and name the surface in Approach\" when the plan-level merge verdict was removed; the plan no longer carries a hold justification"
+  "[H]	gate [H] (hold justification) was deleted from bin/check-plan when the plan-level merge verdict was removed; no gate reads a hold section any more"
+  "## Self-apply the Automouse Hold Challenge	renamed \"## Build the missing check\" when the plan-level merge verdict was removed; the hold challenge became a check-building pass"
   "### Delegate — <phase name>	packet format updated: gate E (assertion binding) added Assertions field and expanded Self-verify field; old format intentionally superseded (PR #2346)"
 )
 
@@ -199,7 +202,7 @@ assert_canonical_gate_tokens() {
   local tok
   # Canonical bin/check-plan gate tokens that must appear in the contract file.
   # [D] was removed prior to this PR; [M][V] live in _plan-verification.md, not here.
-  for tok in '[C]' '[F]' '[H]' '[P]' '[S]' '[T]' '[8]' '[13]'; do
+  for tok in '[C]' '[F]' '[P]' '[S]' '[T]' '[8]' '[13]'; do
     if ! grep -qF -- "$tok" <<< "$gate_tokens"; then
       h_fail "$(printf 'gate class missing canonical token %s' "$tok")"
     fi
@@ -764,7 +767,7 @@ check_companion_reachability() {
 11. **Refactor characterization**
 12. **Security surface resolved**
 13. **impl_model criterion.**
-14. **auto-merge hold criterion.**
+14. **Checks to build before you write.**
 15. **verification-gap mechanization**
 16. **pre-prod exercise path.**
 17. **New `bin/` script exercise path.**
@@ -784,7 +787,7 @@ GATES
 **Pre-finalize drift check — run FIRST
 ### Staleness sweep (required)
 ### Declaring the implementation model (required)
-### Holding auto-merge (optional)
+### Merges and golden changes
 VALIDATE_TOKENS
 
   # Probe 3: conditional tokens live in hold and in neither SKILL.md nor validate.
@@ -797,7 +800,7 @@ VALIDATE_TOKENS
       h_fail "$(printf '[companion reachability]: conditional token left in an always-read file: %s' "$tok")"
     fi
   done <<'HOLD_TOKENS'
-Reducible holds — dissolve or prove infeasible.
+Mechanizable gaps.
 Second challenge.
 EXCESS_LINE=
 | What the token actually is | Repair |

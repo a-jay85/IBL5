@@ -131,7 +131,8 @@ ew_state_init() {
     mkdir -p "$EW_STATE/spool" "$EW_STATE/done" "$EW_STATE/keys" "$EW_STATE/runs" \
         "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" \
         "$EW_STATE/master-red/closed"
-    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" "$EW_STATE/master-red/closed" -type f -mtime +7 -delete 2>/dev/null || true
+    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" -type f -mtime +7 -delete 2>/dev/null || true
+    find "$EW_STATE/master-red/closed" -type f -mtime +7 -delete 2>/dev/null || true
 }
 
 ew_main_dir() {

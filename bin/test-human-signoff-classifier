@@ -12,6 +12,7 @@
 # HS_ONLY=composer runs only the composer exemption block.
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 # HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
+# HS_ONLY=parity runs only the parity loop exemption block (backlog#2579).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -31,6 +32,85 @@ expect() { # name expected_rc actual_rc
 }
 # want <name> <haystack> <needle> — substring assertion.
 want() { if [[ "$2" == *"$3"* ]]; then h_pass "$1"; else h_fail "$1" "missing [$3] in: $2"; fi; }
+
+# ---- parity loop PR exemption (ADR-0062 Update, backlog#2579) ----
+# HS_ONLY=parity runs only this block.
+if [ -z "${HS_ONLY:-}" ] || [ "${HS_ONLY:-}" = parity ]; then
+    HS_X_DIR=$(mktemp -d)
+    HS_X_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+    HS_X_REPO="a-jay85/IBL5"
+    HS_X_REF=jsb-parity-integration
+    # hs_x_pr <name> <want-rc> [hs_parity_loop_pr args...]
+    hs_x_pr() {
+        local name="$1" want_rc="$2" rc
+        shift 2
+        # shellcheck disable=SC2016  # expands in the child bash
+        LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_parity_loop_pr "$@"' "$LIB" "$@" 2>&1)
+        rc=$?
+        expect "$name" "$want_rc" "$rc"
+    }
+    hs_x_pr "parity: loop branch in this repo is exempt" 0 "$HS_X_REF" "$HS_X_REPO" "$HS_X_REPO"
+    for hs_x_ref in "$HS_X_REF-2" jsb-parity-integratio "x/$HS_X_REF" "refs/heads/$HS_X_REF" \
+        "$HS_X_REF " JSB-PARITY-INTEGRATION 'jsb-parity-*' jsb-parity-settings-milestones \
+        jsb-port-local-missing-capture-fields-2248 jsb-capture-x; do
+        hs_x_pr "parity: near-miss ref [$hs_x_ref] is not exempt" 1 "$hs_x_ref" "$HS_X_REPO" "$HS_X_REPO"
+    done
+    for hs_x_repo in someone/IBL5 a-jay85/IBL5-fork null; do
+        hs_x_pr "parity: head repo [$hs_x_repo] is not exempt" 1 "$HS_X_REF" "$hs_x_repo" "$HS_X_REPO"
+    done
+    hs_x_pr "parity: empty ref is not exempt" 1 "" "$HS_X_REPO" "$HS_X_REPO"
+    hs_x_pr "parity: empty head repo is not exempt" 1 "$HS_X_REF" "" "$HS_X_REPO"
+    hs_x_pr "parity: empty base repo is not exempt" 1 "$HS_X_REF" "$HS_X_REPO" ""
+    hs_x_pr "parity: both repos empty is not exempt" 1 "$HS_X_REF" "" ""
+    hs_x_pr "parity: no arguments is not exempt" 1
+
+    # Run the workflow's own evaluate text, from the exemption comment through
+    # the hs_eval_approval call, with every network read stubbed.
+    # shellcheck disable=SC2016  # literal workflow text
+    expect "parity: step end anchor is unique" 1 "$(command grep -cF 'hs_eval_approval "$ACTION"' "$HS_X_WF")"
+    expect "parity: step start anchor is unique" 1 "$(command grep -cF '# Parity loop PRs skip sign-off' "$HS_X_WF")"
+    HS_X_STEP=$(sed -n '/# Parity loop PRs skip sign-off/,/hs_eval_approval "\$ACTION"/p' "$HS_X_WF")
+    # hs_x_step <head_ref> <head_repo> <live_rc> <labels> <ui_verdict>
+    # Prints VERDICT=<v> RED=<r>; creates $HS_X_DIR/waited when the UI verdict is computed.
+    hs_x_step() {
+        rm -f "$HS_X_DIR/waited"
+        # shellcheck disable=SC2016  # expands in the child bash
+        LAST_OUT=$(HEAD_REF="$1" HEAD_REPO="$2" X_LIVE_RC="$3" LABELS="$4" X_UI="$5" \
+            X_DIR="$HS_X_DIR" X_STEP="$HS_X_STEP" GH_REPO="$HS_X_REPO" BASE_REF=master PR=1 \
+            HEAD_SHA=c6fda9d7fa8218494908b970c2bf17a984c565b9 PR_AUTHOR=a-jay85 PATHS=/dev/null \
+            RUNNER_TEMP="$HS_X_DIR" ACTION=synchronize EVENT_LABEL="" \
+            bash -c 'set -euo pipefail; source "$0"
+                ui_workflow_verdict() { : > "$X_DIR/waited"; echo "$X_UI"; [ "$X_UI" = not-ui ]; }
+                ui_live_pr_state() { [ "$X_LIVE_RC" = 0 ] || return "$X_LIVE_RC"; printf "%s\n" "$LABELS"; }
+                git() { return 1; }
+                gh() { return 1; }
+                eval "$X_STEP"
+                echo "VERDICT=$HS_VERDICT RED=${HS_GATE_RED:-}"' "$LIB" 2>&1)
+    }
+    for hs_x_ui in ui-paths ui-unknown vr-missing ui-vr; do
+        hs_x_step "$HS_X_REF" "$HS_X_REPO" 0 "" "$hs_x_ui"
+        want "parity step: loop PR passes on $hs_x_ui" "$LAST_OUT" "VERDICT=pass"
+        hs_x_step some-feature "$HS_X_REPO" 0 "" "$hs_x_ui"
+        want "parity step: other branch still holds on $hs_x_ui" "$LAST_OUT" "VERDICT=hold"
+        if [ -e "$HS_X_DIR/waited" ]; then h_pass "parity step: other branch computes the UI verdict ($hs_x_ui)"; else h_fail "parity step: other branch computes the UI verdict ($hs_x_ui)" "$LAST_OUT"; fi
+    done
+    hs_x_step "$HS_X_REF" "$HS_X_REPO" 0 "" ui-paths
+    if [ -n "$HS_X_STEP" ] && [ ! -e "$HS_X_DIR/waited" ]; then h_pass "parity step: loop PR skips the gallery wait"; else h_fail "parity step: loop PR skips the gallery wait" "$LAST_OUT"; fi
+    hs_x_step "$HS_X_REF" someone/IBL5 0 "" ui-paths
+    want "parity step: fork PR with the loop branch name holds" "$LAST_OUT" "VERDICT=hold"
+    hs_x_step "$HS_X_REF" "" 0 "" ui-paths
+    want "parity step: unreadable head repo holds" "$LAST_OUT" "VERDICT=hold"
+    hs_x_step some-feature "$HS_X_REPO" 0 "" not-ui
+    want "parity step: other non-UI branch still passes" "$LAST_OUT" "VERDICT=pass"
+    hs_x_step "$HS_X_REF" "$HS_X_REPO" 1 "" ui-paths
+    want "parity step: loop PR passes when the live re-read fails" "$LAST_OUT" "VERDICT=pass"
+    hs_x_step some-feature "$HS_X_REPO" 1 "" not-ui
+    want "parity step: other branch holds when the live re-read fails" "$LAST_OUT" "VERDICT=hold"
+    hs_x_step "$HS_X_REF" "$HS_X_REPO" 0 human-approved ui-paths
+    want "parity step: labeled loop PR with no record stays green" "$LAST_OUT" "VERDICT=drop RED=0"
+    rm -rf "$HS_X_DIR"
+    if [ "${HS_ONLY:-}" = parity ]; then h_done; exit $?; fi
+fi
 
 # ---- trigger event read from the stub run by id (backlog#2028) ----
 # The workflow_run payload's display_title is the PR title at `requested` time

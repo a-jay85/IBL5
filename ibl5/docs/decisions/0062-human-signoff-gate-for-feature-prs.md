@@ -273,3 +273,16 @@ A lookup failure, a closed unmerged PR, a PR merged into another base, a changed
 The evaluate job set `approved_at` from the newest `human-approved` labeled event on the PR. A run from an earlier add that finished after the re-add's run (its head already stale) then carried the re-add's time, passed the write-time `newer-label` check, and overwrote the re-add run's record.
 
 The evaluate step now passes the stub run's `created_at` (`github.event.workflow_run.created_at`) to `hs_newest_label_at`, which returns the newest labeled event at or before it. The late run gets its own label time, the existing `newer-label` check sees the re-add, and the late write is skipped. An empty or bad bound fails closed with an empty `approved_at`. `hs_drop_hold` still calls the helper with one argument. Backlog#2353.
+
+## Update 2026-12-22: the parity loop's day PR needs no sign-off
+
+The owner asked in [PR #4947](https://github.com/a-jay85/IBL5/pull/4947): "there should be no human-signoff check for parity loop PRs". That PR changed the loop's watcher and left the gate alone, so a day PR with a UI file, an unreadable path list or a missing gallery would still have waited for the owner. [backlog#2579](https://github.com/a-jay85/IBL5-backlog/issues/2579) tracked the gap. None of the 14 day PRs from #4679 to #4943 waited on it.
+
+`hs_parity_loop_pr` in `bin/lib/human-signoff-classifier.sh` now recognizes the day PR, and the evaluate step gives it the `not-ui` verdict without waiting for the gallery. Two facts from the pulls API must both match:
+
+- The head branch is exactly `jsb-parity-integration`. Since [ADR-0300](0300-jsb-parity-local-mode.md) the loop opens no other branch. The older `jsb-port-*` and `jsb-capture-*` lanes, and hand-written branches about the loop, are judged as usual.
+- The head repository is this repository. A fork can use any branch name, so a fork PR never gets the exemption.
+
+An empty value in either fact means no exemption. The holds for a missing open PR, a changed trigger stub and a missing classifier lib run earlier and still apply to the day PR. Master's copy of the lib decides, so a PR cannot widen the exemption for itself.
+
+This accepts one risk. A day PR that changes the site's look can merge without the owner seeing it. Anyone with push access can also use the branch name to skip sign-off. The other required checks still run on the day PR.

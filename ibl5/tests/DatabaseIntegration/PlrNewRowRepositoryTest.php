@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration;
 
 use Draft\DraftRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PlrParser\PlrNewRowRepository;
 use Repositories\TeamIdentityRepository;
@@ -209,6 +210,74 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
 
         self::assertSame(
             [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+    }
+
+    public function testTheOnlyRookieOnAClassRowKeepsItWhenHisRatingsDiffer(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 22]], $this->sharedNameCandidates());
+        self::assertFalse($this->candidateByPid(self::ROOKIE_PID)['dc_name_shared'] ?? null);
+    }
+
+    /** The draft years differ, so only the count of rookies on the class row shows the name is shared. */
+    public function testTwoRookiesOfDifferentDraftYearsOnOneClassRowAreShared(): void
+    {
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C', 'draftyear' => 2089] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, null, null]],
+            $this->sharedNameCandidates(),
+        );
+        self::assertTrue($this->candidateByPid(self::VETERAN_PID)['dc_name_shared'] ?? null);
+    }
+
+    /** Every copied column must match. One that differs is enough to rule a namesake's class row out. */
+    #[DataProvider('columnsThatTellNamesakesApart')]
+    public function testOneDifferentColumnTellsNamesakesApart(string $column, int|string $other): void
+    {
+        $same = ['pos' => 'PG'] + self::GUARD;
+        $different = [$column => $other] + $same;
+        foreach ([[$same, 71], [$different, 22]] as [$row, $fga]) {
+            $pos = $row['pos'];
+            unset($row['pos']);
+            $this->insertDraftClassRow(self::SHARED_NAME, $pos, $row + ['drafted' => 1, 'fga' => $fga]);
+        }
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0] + $same);
+
+        self::assertSame([[self::ROOKIE_PID, self::SHARED_NAME, 71]], $this->sharedNameCandidates());
+    }
+
+    /**
+     * @return array<string, array{string, int|string}>
+     */
+    public static function columnsThatTellNamesakesApart(): array
+    {
+        $cases = ['pos' => ['pos', 'SG']];
+        foreach (self::GUARD as $column => $value) {
+            $cases[$column] = [$column, $value + 1];
+        }
+
+        return $cases;
+    }
+
+    public function testANameSharedInSeveralTablesStillGivesEachRookieHisOwnClassRow(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + ['drafted' => 1, 'fga' => 71]);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'C', self::CENTER + ['drafted' => 1, 'fga' => 22]);
+        $this->insertDraftBoardRow(2090, 1, self::SHARED_NAME);
+        $this->insertDraftBoardRow(2090, 2, self::SHARED_NAME);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG', 'draftyear' => 2090] + self::GUARD);
+        $this->insertTestPlayer(self::VETERAN_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'C', 'draftyear' => 2090] + self::CENTER);
+
+        self::assertSame(
+            [[self::ROOKIE_PID, self::SHARED_NAME, 71], [self::VETERAN_PID, self::SHARED_NAME, 22]],
             $this->sharedNameCandidates(),
         );
     }

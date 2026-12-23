@@ -18,6 +18,7 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
 
     /** Draft year of the rows these tests put in ibl_draft_class. */
     private const CLASS_YEAR = 8888;
+    private const LONG_NAME = 'Zz Prospect With A Very Long Lookup Name';
 
     private CollegeLookupRepository $repo;
 
@@ -514,6 +515,42 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertSame([''], $this->classColleges('Zz Player Has One'));
         self::assertSame('Kansas', $this->plrCollege(self::PID));
         self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    public function testApproveLeavesThePlayerBlankWhenTheProspectHasACollege(): void
+    {
+        $this->insertDraftClassRow('Zz Prospect Has One', 'PG', ['college' => 'Kansas']);
+        $this->insertTestPlayer(self::PID, 'Zz Prospect Has One', ['college' => '', 'draftyear' => 8888]);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Prospect Has One', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga', self::CLASS_YEAR));
+        self::assertSame('', $this->plrCollege(self::PID));
+        self::assertSame(['Kansas'], $this->classColleges('Zz Prospect Has One'));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    /** ibl_college_lookups holds 64 characters of a name. ibl_draft_class and ibl_plr hold 32. */
+    public function testApproveCutsALongLookupNameToFindTheProspectAndThePlayer(): void
+    {
+        $cut = mb_substr(self::LONG_NAME, 0, 32);
+        $this->insertDraftClassRow($cut, 'PG', ['college' => '']);
+        $this->insertTestPlayer(self::PID, $cut, ['college' => '', 'draftyear' => 8888]);
+        $id = $this->insertLookup('draft_class', 0, self::LONG_NAME, 8888, 'suggested');
+
+        self::assertSame('approved', $this->repo->approve($id, 'Gonzaga', self::CLASS_YEAR));
+        self::assertSame(['Gonzaga'], $this->classColleges($cut));
+        self::assertSame('Gonzaga', $this->plrCollege(self::PID));
+    }
+
+    public function testReapplyCutsALongLookupNameToFindTheProspect(): void
+    {
+        $cut = mb_substr(self::LONG_NAME, 0, 32);
+        $this->insertDraftClassRow($cut, 'PG', ['college' => '']);
+        $this->insertLookup('draft_class', 0, self::LONG_NAME, 8888, 'approved', ['approved_college' => 'Gonzaga']);
+
+        $this->repo->enqueueDraftClassMissingCollege(8888);
+
+        self::assertSame(['Gonzaga'], $this->classColleges($cut));
     }
 
     public function testReapplySkipsNameOnOneDraftedAndOneUndraftedClassRow(): void

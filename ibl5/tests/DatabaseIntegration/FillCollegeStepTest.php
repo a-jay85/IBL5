@@ -320,6 +320,19 @@ class FillCollegeStepTest extends DatabaseTestCase
         self::assertSame('Duke', $this->readCollege(self::PID));
     }
 
+    public function testMatchesALongLookupNameAfterTheCharacterCut(): void
+    {
+        $long = 'College Prospect With A Very Long Lookup Name';
+        $cut = mb_substr($long, 0, 32);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $cut);
+        $this->insertLookup($long, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, $cut, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+    }
+
     public function testLogsFilledRowCountAndReturnsSuccess(): void
     {
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);

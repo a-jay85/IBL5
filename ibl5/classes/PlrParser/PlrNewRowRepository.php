@@ -125,7 +125,12 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
              ORDER BY dc.id',
         );
 
-        return array_values(array_map(static fn (array $row): string => self::scalarToString($row['name']), $rows));
+        $names = [];
+        foreach ($rows as $row) {
+            $names[] = self::scalarToString($row['name']);
+        }
+
+        return $names;
     }
 
     /**

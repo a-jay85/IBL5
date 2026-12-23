@@ -124,7 +124,8 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
 
         // NULL counts as active.
-        if ($player['ordinal'] !== null && $player['ordinal'] > JsbConstants::WAIVERS_ORDINAL) {
+        $ordinal = $player['ordinal'];
+        if ($ordinal !== null && $ordinal > JsbConstants::WAIVERS_ORDINAL) {
             return "The {$from} put {$name} on waivers.";
         }
 

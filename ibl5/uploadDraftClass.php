@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/mainfile.php';
 
 use DraftClassImport\DraftClassCsvParser;
+use DraftClassImport\DraftClassImportRepository;
 use Security\CsrfGuard;
 use Security\HtmlSanitizer;
 
@@ -30,6 +31,11 @@ const DRAFT_CLASS_CSRF_FORM = 'draft_class_upload';
 const DRAFT_CLASS_MAX_UPLOAD_BYTES = 1048576;
 
 const DRAFT_CLASS_PAGE_URL = '/ibl5/uploadDraftClass.php';
+
+/** Shown when the season's draft has already named a player. Used by the preview and the commit. */
+const DRAFT_CLASS_DRAFT_STARTED_MESSAGE = 'This season\'s draft has already started, so the draft class cannot be replaced. '
+    . 'Nothing was changed. A new upload would make players who were already picked available again. '
+    . 'To fix one player, send the change to A-Jay.';
 
 /**
  * The 36 columns this importer writes, in CSV field order (shared-context decision #1).
@@ -156,6 +162,13 @@ if ($method === 'POST' && $action === 'upload') {
     } else {
         $mysqli_db->begin_transaction();
         try {
+            // Inside the transaction: the check locks this season's draft slots, so no
+            // pick can land between it and the wipe below.
+            $seasonYear = (new \Season\Season($mysqli_db))->endingYear;
+            if ((new DraftClassImportRepository($mysqli_db))->hasDraftStarted($seasonYear)) {
+                throw new DomainException(DRAFT_CLASS_DRAFT_STARTED_MESSAGE);
+            }
+
             $mysqli_db->query('DELETE FROM ibl_draft_class');
 
             $stmt = $mysqli_db->prepare(
@@ -208,6 +221,10 @@ if ($method === 'POST' && $action === 'upload') {
                 error_log('college lookup follow-up failed: ' . $e->getMessage());
             }
             $importedCount = count($rows);
+        } catch (DomainException) {
+            $mysqli_db->rollback();
+            unset($_SESSION[DRAFT_CLASS_SESSION_KEY]);
+            $errorMessage = DRAFT_CLASS_DRAFT_STARTED_MESSAGE;
         } catch (Throwable $e) {
             $mysqli_db->rollback();
             // Never surface the driver message — the commissioner is non-technical.
@@ -235,7 +252,14 @@ if ($method === 'POST' && $action === 'upload') {
     }
 
     $pending = $_SESSION[DRAFT_CLASS_SESSION_KEY] ?? [];
-    if (is_array($pending) && $pending !== []) {
+    if (
+        is_array($pending) && $pending !== []
+        && (new DraftClassImportRepository($mysqli_db))->hasDraftStarted((new \Season\Season($mysqli_db))->endingYear)
+    ) {
+        // Early warning only. The commit branch checks again under a lock.
+        unset($_SESSION[DRAFT_CLASS_SESSION_KEY]);
+        $errorMessage = DRAFT_CLASS_DRAFT_STARTED_MESSAGE;
+    } elseif (is_array($pending) && $pending !== []) {
         /** @var list<array<string, int|string|null>> $rows */
         $rows = array_values($pending);
         $view = 'preview';

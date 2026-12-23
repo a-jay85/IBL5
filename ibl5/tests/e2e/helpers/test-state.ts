@@ -442,3 +442,68 @@ export function createCookieStateFixture() {
     // No teardown needed — cookies are scoped to the browser context
   };
 }
+
+export interface TradeNoteOffer {
+  offerId: number;
+  pid: number;
+  name: string;
+}
+
+export interface TradeNoteState {
+  offerRows: number;
+  playerTeamId: number | null;
+  noteTeams: string[];
+}
+
+async function tradeNoteAction<T>(
+  request: APIRequestContext,
+  method: 'get' | 'delete',
+  query: string,
+): Promise<T> {
+  const response = await request[method](`test-state.php?action=trade-note-${query}`);
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php trade-note-${query} failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as T;
+}
+
+/** Plants a temp player on `sender` and an offer that sends him to `receiver`. */
+export async function createTradeNoteOffer(
+  request: APIRequestContext,
+  sender: string,
+  receiver: string,
+  waived: boolean,
+): Promise<TradeNoteOffer> {
+  return tradeNoteAction<TradeNoteOffer>(
+    request,
+    'delete',
+    `create-offer&sender=${sender}&receiver=${receiver}&waived=${waived ? 1 : 0}`,
+  );
+}
+
+export async function waiveTradeNotePlayer(
+  request: APIRequestContext,
+  pid: number,
+): Promise<void> {
+  await tradeNoteAction(request, 'delete', `waive-player&pid=${pid}`);
+}
+
+export async function getTradeNoteState(
+  request: APIRequestContext,
+  offer: TradeNoteOffer,
+): Promise<TradeNoteState> {
+  return tradeNoteAction<TradeNoteState>(
+    request,
+    'get',
+    `state&offer=${offer.offerId}&pid=${offer.pid}`,
+  );
+}
+
+export async function cleanUpTradeNoteOffer(
+  request: APIRequestContext,
+  offer: TradeNoteOffer,
+): Promise<void> {
+  await tradeNoteAction(request, 'delete', `cleanup&offer=${offer.offerId}&pid=${offer.pid}`);
+}

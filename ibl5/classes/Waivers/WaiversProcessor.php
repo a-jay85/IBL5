@@ -35,6 +35,7 @@ class WaiversProcessor implements WaiversProcessorInterface
     private WaiversValidatorInterface $validator;
     private \Topics\News\Contracts\NewsRepositoryInterface $newsService;
     private \mysqli $db;
+    private \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject;
 
     /**
      * Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('audit').
@@ -61,6 +62,7 @@ class WaiversProcessor implements WaiversProcessorInterface
         WaiversValidatorInterface $validator,
         \Topics\News\Contracts\NewsRepositoryInterface $newsService,
         \mysqli $db,
+        \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject,
         ?\Psr\Log\LoggerInterface $logger = null,
         ?Season $season = null,
         ?\Clock\ClockInterface $clock = null,
@@ -73,6 +75,7 @@ class WaiversProcessor implements WaiversProcessorInterface
         $this->validator = $validator;
         $this->newsService = $newsService;
         $this->db = $db;
+        $this->autoReject = $autoReject;
         $this->contractCalculator = new PlayerContractCalculator();
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('audit');
         $this->season = $season;
@@ -337,6 +340,16 @@ class WaiversProcessor implements WaiversProcessorInterface
         $message = $notification['message'];
 
         $this->writeAuditEntry($notification['audit']);
+
+        // The waived player can no longer be traded, so call off any offer that holds them.
+        // Runs here, after the team lock commits, and before the sends so they cannot skip it.
+        if ($notification['audit']['event'] === 'player_waived') {
+            try {
+                $this->autoReject->sweep();
+            } catch (\Throwable $e) {
+                \Logging\LoggerFactory::getChannel('trade')->error('Trade sweep after waiver drop failed', ['exception' => $e]);
+            }
+        }
 
         if ($mailSubject !== null) {
             try {

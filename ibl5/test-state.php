@@ -172,6 +172,10 @@ $knownActions = [
     'set-player-name',
     'set-stat-leader-files',
     'shadow-log',
+    'trade-note-cleanup',
+    'trade-note-create-offer',
+    'trade-note-state',
+    'trade-note-waive-player',
 ];
 
 // A named-but-unrecognised action is a client mistake, not a method mistake.
@@ -1942,6 +1946,13 @@ if ($method === 'DELETE' && $action === 'reset-trade-offers') {
     $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid IN (1,2,3,4,5,6)');
     $db->query('DELETE FROM ibl_trade_offers WHERE id IN (1,2,3,4,5,6)');
     $db->query("UPDATE ibl_trade_info SET approval = 'test' WHERE tradeofferid IN (7,8)");
+    // An accept test moves the offered players and picks. An offer whose sender no
+    // longer holds them is auto-rejected, so put them back on their ci-seed owners.
+    $db->query('UPDATE ibl_plr SET teamid = 1 WHERE pid IN (2, 10, 20, 21, 22)');
+    $db->query('UPDATE ibl_plr SET teamid = 2 WHERE pid IN (4, 5)');
+    $db->query('UPDATE ibl_plr SET teamid = 14 WHERE pid IN (6, 7)');
+    $db->query('UPDATE ibl_plr SET teamid = 3 WHERE pid IN (23, 24)');
+    $db->query("UPDATE ibl_draft_picks SET ownerofpick = 'Metros', owner_teamid = 1 WHERE pickid = 1");
     $db->query('INSERT INTO ibl_trade_offers (id) VALUES (1), (2), (3), (4), (5), (6)');
     $db->query(
         "INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
@@ -1997,6 +2008,105 @@ if ($method === 'DELETE' && $action === 'reset-fa-signings') {
 }
 
 $settingsLeague = is_string($_GET['league'] ?? null) ? $_GET['league'] : 'ibl';
+
+// Auto-rejected trade offer actions. Each test makes its own player and offer.
+//   DELETE ?action=trade-note-create-offer&sender=X&receiver=Y&waived=0|1
+//   DELETE ?action=trade-note-waive-player&pid=N
+//   GET    ?action=trade-note-state&offer=N&pid=N
+//   DELETE ?action=trade-note-cleanup&offer=N&pid=N
+if (str_starts_with($action, 'trade-note-') && $method === ($action === 'trade-note-state' ? 'GET' : 'DELETE')) {
+    $offerId = (int) ($_GET['offer'] ?? 0);
+    $pid = (int) ($_GET['pid'] ?? 0);
+    $waivedOrdinal = \League\JsbConstants::WAIVERS_ORDINAL + 1;
+
+    if ($action === 'trade-note-create-offer') {
+        $sender = (string) ($_GET['sender'] ?? '');
+        $receiver = (string) ($_GET['receiver'] ?? '');
+        $ordinal = ($_GET['waived'] ?? '0') === '1' ? $waivedOrdinal : 1;
+
+        $teamStmt = $db->prepare('SELECT teamid FROM ibl_team_info WHERE team_name = ?');
+        $teamStmt->bind_param('s', $sender);
+        $teamStmt->execute();
+        $team = $teamStmt->get_result()->fetch_assoc();
+        $teamStmt->close();
+        if ($team === null || $receiver === '') {
+            http_response_code(400);
+            echo json_encode(['error' => 'trade-note-create-offer requires a known sender and a receiver']);
+            $db->close();
+            exit;
+        }
+        $teamId = (int) $team['teamid'];
+
+        $maxResult = $db->query('SELECT MAX(pid) AS max_pid FROM ibl_plr');
+        $max = $maxResult instanceof mysqli_result ? $maxResult->fetch_assoc() : null;
+        $pid = (int) ($max['max_pid'] ?? 0) + random_int(1, 100000);
+        $name = 'E2E Note ' . random_int(100000, 999999);
+
+        $stmt = $db->prepare("INSERT INTO ibl_plr (pid, name, age, peak, teamid, pos, ordinal, cy, cyt, salary_yr1, salary_yr2, retired, exp, uuid)
+            VALUES (?, ?, 20, 25, ?, 'PG', ?, 1, 2, 100, 100, 0, 1, UUID())");
+        $stmt->bind_param('isii', $pid, $name, $teamId, $ordinal);
+        $stmt->execute();
+        $stmt->close();
+
+        $db->query('INSERT INTO ibl_trade_offers () VALUES ()');
+        $offerId = (int) $db->insert_id;
+        $stmt = $db->prepare("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES (?, ?, '1', ?, ?, ?)");
+        $stmt->bind_param('iisss', $offerId, $pid, $sender, $receiver, $receiver);
+        $stmt->execute();
+        $stmt->close();
+
+        echo json_encode(['offerId' => $offerId, 'pid' => $pid, 'name' => $name]);
+    } elseif ($action === 'trade-note-waive-player') {
+        $stmt = $db->prepare("UPDATE ibl_plr SET ordinal = ? WHERE pid = ? AND name LIKE 'E2E Note %'");
+        $stmt->bind_param('ii', $waivedOrdinal, $pid);
+        $stmt->execute();
+        echo json_encode(['updated' => $stmt->affected_rows]);
+        $stmt->close();
+    } elseif ($action === 'trade-note-state') {
+        $stmt = $db->prepare('SELECT COUNT(*) AS total FROM ibl_trade_info WHERE tradeofferid = ?');
+        $stmt->bind_param('i', $offerId);
+        $stmt->execute();
+        $offerRows = (int) ($stmt->get_result()->fetch_assoc()['total'] ?? 0);
+        $stmt->close();
+
+        $stmt = $db->prepare('SELECT teamid FROM ibl_plr WHERE pid = ?');
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $player = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        $stmt = $db->prepare('SELECT t.team_name FROM ibl_trade_notes n JOIN ibl_team_info t ON t.teamid = n.teamid WHERE n.tradeofferid = ? ORDER BY t.team_name');
+        $stmt->bind_param('i', $offerId);
+        $stmt->execute();
+        $noteTeams = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'team_name');
+        $stmt->close();
+
+        echo json_encode([
+            'offerRows' => $offerRows,
+            'playerTeamId' => $player === null ? null : (int) $player['teamid'],
+            'noteTeams' => $noteTeams,
+        ]);
+    } else {
+        foreach ([
+            'DELETE FROM ibl_trade_info WHERE tradeofferid = ?',
+            'DELETE FROM ibl_trade_cash WHERE trade_offer_id = ?',
+            'DELETE FROM ibl_trade_offers WHERE id = ?',
+            'DELETE FROM ibl_trade_notes WHERE tradeofferid = ?',
+        ] as $sql) {
+            $stmt = $db->prepare($sql);
+            $stmt->bind_param('i', $offerId);
+            $stmt->execute();
+            $stmt->close();
+        }
+        $stmt = $db->prepare("DELETE FROM ibl_plr WHERE pid = ? AND name LIKE 'E2E Note %'");
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $stmt->close();
+        echo json_encode(['cleaned' => true]);
+    }
+    $db->close();
+    exit;
+}
 
 if ($method === 'GET') {
     $stmt = $db->prepare('SELECT setting_key, setting_value FROM ibl_settings WHERE league = ?');

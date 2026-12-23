@@ -1,6 +1,6 @@
 ---
 description: Trading module naming convention — Trading* prefix vs Trade* prefix rule.
-last_verified: 2026-11-21
+last_verified: 2026-12-22
 ---
 
 # Trading Module Naming Convention
@@ -18,3 +18,15 @@ Within `Trading/`, the `Trading*` prefix is reserved for **module-level entry po
 ## Enforcement
 
 `TradingPrefixConventionRule` (PHPStan, advisory severity) flags new classes under `Trading\` that use the `Trading*` prefix unless they implement one of `TradingServiceInterface`, `TradingViewInterface`, or `TradingControllerInterface`. Interfaces under `Trading\Contracts\` are exempt.
+
+## Auto-rejected offers
+
+A pending offer is dead when one of its sending teams can no longer deliver a player or pick in it. A player is gone when they have left the league, are a free agent, are on another team or are on waivers. A pick is gone when it no longer exists or another team owns it. An offer that names a team the league does not have is also dead. `DeadTradeOfferFinder` is the only place that decides this.
+
+Cash, cap space and roster size never cause an auto-reject.
+
+The review page only reads. These events write: a waiver drop, an accepted trade, the post-sim step, an Accept press and a Dismiss press.
+
+Each team has its own row in `ibl_trade_notes`, so one team's Dismiss leaves the other team's note in place. A returning player does not bring the offer back.
+
+Code that moves a player or pick in a new way should call `TradeAutoRejectService::sweep()` afterwards.

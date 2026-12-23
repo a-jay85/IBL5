@@ -93,6 +93,7 @@ class TradeDecisionServiceTest extends TestCase
             $teamIdentity,
             self::createStub(\Trading\Contracts\TradeCashRepositoryInterface::class),
             self::createStub(\Season\Season::class),
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
         );
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);

@@ -197,7 +197,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($offerRepo, $formRepo, $common, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($offerRepo, $formRepo, $common, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $teams = $service->getTradeReviewPageData('testuser')['teams'];
 
         $this->assertSame([6, 1, 24, 2, 13, 7], array_column($teams, 'teamid'));
@@ -228,7 +228,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $this->assertSame('Lakers', $result['userTeam']);
@@ -260,7 +260,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $this->assertCount(1, $result['tradeOffers']);
@@ -291,7 +291,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $this->assertTrue($result['tradeOffers'][1]['hasHammer']);
@@ -320,7 +320,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $this->assertCount(1, $result['teams']);
@@ -352,7 +352,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -383,7 +383,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -413,7 +413,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -457,7 +457,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -482,7 +482,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -510,7 +510,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $items = $result['tradeOffers'][1]['items'];
@@ -547,7 +547,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $preview = $result['tradeOffers'][1]['previewData'];
@@ -577,7 +577,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $preview = $result['tradeOffers'][1]['previewData'];
@@ -613,7 +613,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $preview = $result['tradeOffers'][1]['previewData'];
@@ -643,7 +643,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($mockAssetRepo, $mockCashRepo);
         $calculator = new FutureSalaryCalculator();
-        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator);
+        $service = new TradingService($mockOfferRepo, $mockFormRepo, $mockCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
         $result = $service->getTradeReviewPageData('testuser');
 
         $preview = $result['tradeOffers'][1]['previewData'];
@@ -667,7 +667,7 @@ class TradingServiceTest extends TestCase
 
         $grouper = new TradeOfferGrouper($stubAssetRepo, $stubCashRepo);
         $calculator = new FutureSalaryCalculator();
-        return new TradingService($stubOfferRepo, $stubFormRepo, $stubCommon, $this->mockDb, $grouper, $calculator);
+        return new TradingService($stubOfferRepo, $stubFormRepo, $stubCommon, $this->mockDb, $grouper, $calculator, null, $this->noDeadOffers());
     }
 
     private function createSeasonStub(string $phase): Season
@@ -992,6 +992,15 @@ class TradingServiceTest extends TestCase
         self::assertNotContains('cashRepository', $names);
         self::assertContains('offerGrouper', $names);
         self::assertContains('futureSalaryCalculator', $names);
+    }
+
+    /** These rows name players the mock database does not hold, so stand in for the dead-offer check. */
+    private function noDeadOffers(): \Trading\Contracts\TradeAutoRejectServiceInterface
+    {
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('reviewNotes')->willReturn(['notes' => [], 'deadOfferIds' => []]);
+
+        return $autoReject;
     }
 }
 

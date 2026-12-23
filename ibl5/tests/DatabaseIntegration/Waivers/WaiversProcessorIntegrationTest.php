@@ -40,7 +40,8 @@ class WaiversProcessorIntegrationTest extends DatabaseTestCase
             $this->playerLookupRepository,
             $validator,
             $newsService,
-            $this->db
+            $this->db,
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class)
         );
     }
 
@@ -130,6 +131,7 @@ class WaiversProcessorIntegrationTest extends DatabaseTestCase
             new WaiversValidator(),
             new NewsRepository($this->db),
             $this->db,
+            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             new \Season\Season($this->db)
         );

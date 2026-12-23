@@ -271,7 +271,7 @@ HTML), self::sections($html)[0]);
 <th>3gm</th>
 <th>3ga</th>
 <th>orb</th>
-<th>drb</th>
+<th>reb</th>
 <th>ast</th>
 <th>stl</th>
 <th>to</th>

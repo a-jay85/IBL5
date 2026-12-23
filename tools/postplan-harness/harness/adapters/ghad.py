@@ -63,12 +63,15 @@ CODE_REVIEW_RE = re.compile(r"(?m)^#{1,6} +Code review\b")
 def _last_code_review(data) -> dict:
     """{"scanned": True, "comment": {created_at, url, summary} | None} from a comments fetch.
 
-    The last non-sticky comment whose body opens a `Code review` heading wins. Malformed
-    data scans as "found nothing".
+    The last non-sticky OWNER/MEMBER/COLLABORATOR comment whose body opens a `Code review`
+    heading wins, so a stranger's comment is never quoted (backlog#2661). Malformed data
+    scans as "found nothing".
     """
     found = None
     try:
         for c in (data.get("comments") or []):
+            if c.get("authorAssociation") not in review_done.TRUSTED_ASSOCIATIONS:
+                continue
             body = c.get("body") or ""
             if PR_STICKY_MARKER in body:
                 continue

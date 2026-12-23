@@ -103,7 +103,8 @@ plan slug, stop and change nothing.
 **Limits**
 
 - The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again, and an older wait for the same plan then stops by itself.
-- The script refuses a plan that has a laptop step. That includes a phase step, a mutation check or a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR.
+- The script refuses a plan that has a laptop step. That includes a phase step, a mutation check or a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR. It also includes a plan that names a file only the laptop has, such as one under `~/.claude/` or `~/claude-plans/_reports/`. The repo folders and `~/claude-plans/<name>.md` do not count.
+- The script refuses a plan with no Verification Matrix, because post-plan stops on its PR.
 - The checks match fixed phrases. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
 
 ## Check the first session

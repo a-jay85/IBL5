@@ -151,7 +151,10 @@ needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and
 # this reads them with the gate's own row parser and database pattern.
 check_matrix() {
     local num cmd
-    PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN") || return 0
+    if ! PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN"); then
+        REFUSALS+=('has no Verification Matrix, so post-plan would stop on its PR')
+        return 0
+    fi
     while IFS=$'\t' read -r num cmd; do
         if needs_local_stack "$cmd"; then REFUSALS+=("matrix row $num needs a local stack: ${cmd:0:80}"); fi
     done <<<"$PLAN_ROW_ALL_CMDS"
@@ -163,6 +166,26 @@ check_mutations() {  # the gate runs each check: line under "## Executable Mutat
         if needs_local_stack "$cmd"; then REFUSALS+=("a mutation check needs a local stack: ${cmd:0:80}"); fi
     done < <(awk '/^## / { on = ($0 ~ /^## Executable Mutations/) }
         on && /^[ \t-]*check:/ { sub(/^[ \t-]*check:[ \t]*/, ""); print }' "$PLAN")
+}
+
+# The cloud has the repo and the text this script sends, so any other file under the
+# home folder exists only on the laptop. Naming one refuses the plan, read or edit.
+check_home_files() {
+    local hits path rel
+    hits=$(grep -oE '(~|\$HOME|\$\{HOME\}|/Users/[A-Za-z0-9._-]+)/[A-Za-z0-9._/*-]*' <<<"$FLAT" | sort -u) || true
+    while IFS= read -r path; do
+        while [[ "$path" == *. ]]; do path=${path%.}; done
+        case "$path" in
+            /Users/*) rel=${path#/Users/*/} ;;
+            *) rel=${path#*/} ;;
+        esac
+        case "$rel" in
+            ''|claude-plans|claude-plans/|GitHub/IBL5|GitHub/IBL5/*|GitHub/IBL5-worktrees|GitHub/IBL5-worktrees/*) continue ;;
+            claude-plans/*/*) ;;
+            claude-plans/*.md) continue ;;
+        esac
+        REFUSALS+=("names a file only the laptop has: ${path:0:80}")
+    done <<<"$hits"
 }
 
 check_text() {
@@ -177,7 +200,8 @@ check_text() {
     check_rule 'runs a local-stack test' 'bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test e2e( |`|$)|(npx|bunx) playwright test'
     FLAT=$whole
     check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
-    check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
+    check_home_files
+    check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"'<]|docker (ps|exec) [^|]{0,80}ibl5-'
     check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida($|[^a-z])|x32dbg|(JSB|UTM|Windows) VM'
     check_rule 'counts over past PRs' '[Oo]ver (the last )?[0-9]+ (real |recent )?(merged |closed )?PRs'
     check_rule 'touches production' '(^|[^A-Za-z0-9])(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
@@ -194,10 +218,11 @@ check_text() {
     # One command per line first, or one match spans two commands and only the
     # last field list is read.
     hits=$(awk '{ gsub(/gh pr /, "\ngh pr "); print }' <<<"$FLAT" \
-        | grep -oE 'gh pr (view|list) [^|;`]{0,200}--json [A-Za-z,]+') || true
+        | grep -oE 'gh pr (view|list) [^|;`]{0,200}--json[ =]["'"'"']?[A-Za-z,]+') || true
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        fields=${line##*--json }
+        fields=${line##*--json?}
+        fields=${fields#[\"\']}
         for field in ${fields//,/ }; do
             case " $CLOUD_PR_FIELDS " in
                 *" $field "*) ;;
@@ -500,6 +525,10 @@ require_sent() {
     local state pid
     [ -f "$MARKER" ] || refuse_now "no cloud session is recorded for $SLUG"
     state=$(marker_get state)
+    # A wait taken over mid-send would drop the pid that keeps the plan out of the queue.
+    if cloud_send_running "$SKIPPED_DIR" "$SLUG.md"; then
+        refuse_now "bin/cloud-build is sending this plan right now; wait a minute, then run bin/automouse/queue status"
+    fi
     case "$state" in
         fired|sending) ;;
         no-pr|failed) ;;  # an earlier wait ended without a post-plan run

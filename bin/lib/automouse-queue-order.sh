@@ -104,6 +104,16 @@ queue_entry_for_slug() {
     return 1
 }
 
+# True while bin/cloud-build is still parking or sending this plan. Its marker holds
+# the pid only for that time, and the name check rules out a reused pid.
+cloud_send_running() {  # <skipped_dir> <slug>.md
+    local pid
+    pid=$(sed -n 's/^pid=//p' "$1/$2.cloud" 2>/dev/null) || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    case "$(ps -p "$pid" -o command= 2>/dev/null)" in *cloud-build*) return 0 ;; esac
+    return 1
+}
+
 # queue_entry_started <queue_dir> <name> — exit 0 when the entry has started:
 # a run left .attempts or .failure, a runner holds <name>.lock, or impl left a
 # handoff in the sibling handoff/ dir. A refunded post-plan can leave only the

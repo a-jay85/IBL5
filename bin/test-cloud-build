@@ -117,6 +117,8 @@ run_cb() {  # <args...>: sets OUT and RC
 mk_plan() {  # <body> [frontmatter lines]: plan "demo", queued at 010
     local front=${2-'impl_model: sonnet'}
     printf -- '---\n%s\n---\n# Plan: demo\n\n%s\n' "$front" "$1" > "$P/demo.md"
+    # A plan with no matrix is refused, so a body that brings none gets an empty one.
+    [[ "$1" == *'## Verification Matrix'* ]] || printf '\n## Verification Matrix\n' >> "$P/demo.md"
     ln -sfn "$P/demo.md" "$N/queue/010-demo.md"
 }
 
@@ -208,6 +210,16 @@ case_rules() {
     rule_case 'gh field' $'gh pr view 12 --json\nstate,comments' 'reads a PR field the cloud lacks: comments'
     rule_case 'gh field before a second command' $'gh pr view 1 --json comments\ngh pr view 2 --json state' 'reads a PR field the cloud lacks: comments'
     rule_case 'db-query with flags' 'Check with bin/db-query -N -e "SELECT 1".' 'reads the local database'
+    rule_case 'gh field after equals' 'gh pr view 5 --json=state,statusCheckRollup' 'reads a PR field the cloud lacks: statusCheckRollup'
+    rule_case 'gh field in quotes' 'gh pr view 5 --json "comments"' 'reads a PR field the cloud lacks: comments'
+    rule_case 'db-query heredoc' $'Run:\nbin/db-query <<\'SQL\'\nSELECT 1;\nSQL' 'reads the local database'
+    rule_case 'home hook' 'Edit `~/.claude/hooks/bash-guard.sh`.' 'names a file only the laptop has: ~/.claude/hooks/bash-guard.sh'
+    rule_case 'home by variable' 'Append to "$HOME/.claude/settings.json".' 'names a file only the laptop has: $HOME/.claude/settings.json'
+    rule_case 'home by braces' 'Read ${HOME}/.zshrc first.' 'names a file only the laptop has: ${HOME}/.zshrc'
+    rule_case 'home by full path' 'Edit /Users/someone/.claude/CLAUDE.md.' 'names a file only the laptop has: /Users/someone/.claude/CLAUDE.md'
+    rule_case 'home report' 'Read ~/claude-plans/_reports/a.md.' 'names a file only the laptop has: ~/claude-plans/_reports/a.md'
+    rule_case 'home plan script' 'Run bash "$HOME/claude-plans/demo-corpus.sh".' 'names a file only the laptop has: $HOME/claude-plans/demo-corpus.sh'
+    rule_case 'home sibling repo' 'Edit ~/GitHub/IBL5-backlog/a.md.' 'names a file only the laptop has: ~/GitHub/IBL5-backlog/a.md'
     rule_case 'manual row' '| 1 | look at it | Truly-manual | eyes |' 'has a Truly-manual row'
 }
 
@@ -226,6 +238,11 @@ case_matrix() {
         h_eq "matrix [$cmd]: exit 3" 3 "$RC"
         h_contains "matrix [$cmd]: reason" "$OUT" "refuse: matrix row 1 needs a local stack: $cmd"
     done
+    new_env
+    printf -- '---\nimpl_model: sonnet\n---\n# Plan: demo\n\nAdd one test.\n' > "$P/demo.md"
+    ln -s "$P/demo.md" "$N/queue/010-demo.md"
+    run_cb demo --dry-run
+    assert_refused 'matrix missing' 'has no Verification Matrix'
     # The gate leaves these to CI or never starts a stack for them.
     for cmd in 'bin/e2e-wt demo' 'bin/db-test-up demo' 'bash -n bin/db-test-up' \
         'bin/test-db-query-target' 'bin/test-cloud-build matrix'; do
@@ -244,7 +261,10 @@ The `bin/db-test-up` script and the `bin/e2e-wt` script stay as they are.
 See https://iblhoops.net for the site. This adds a button press test for one PR.
 The word Truly-manual appears in this sentence only.
 Read it with gh pr view 12 --json state
+See gh pr view 12 --json=state,number too
 List with gh pr list
+The plan is ~/claude-plans/demo.md. The other is $HOME/claude-plans/other-plan.md.
+The repo is /Users/someone/GitHub/IBL5 and ~/GitHub/IBL5-worktrees/demo/bin/x.
 Open with gh pr create'
     printf '%s\n' 'The release ships Friday. Fridays are fine.' 'Read it through cache first.' \
         'Compress the table by hand.' 'Push refs/xssh to iblhoops.net later.' >> "$P/demo.md"
@@ -610,12 +630,21 @@ case_interrupt() {
         printf '"%s/bin/automouse/queue" demo > "$T/requeue.out" 2>&1\n' "$REPO"
         printf 'echo "$?" > "$T/requeue.rc"\n'
         printf '"%s/bin/automouse/queue" requeue > /dev/null 2>&1\n' "$REPO"
+        # The owner also asks for the status and tries to take over the wait.
+        printf '"%s/bin/automouse/queue" status > "$T/live.status" 2>&1\n' "$REPO"
+        printf '"%s" --wait demo > "$T/live.wait" 2>&1\n' "$CB"
+        printf 'echo "$?" > "$T/live.rc"\n'
+        printf '"%s/bin/automouse/queue" demo > /dev/null 2>&1\n' "$REPO"
     } > "$T/curl.hook"
     run_cb demo
     h_eq "queue during send: the send finishes" 0 "$RC"
     h_eq "queue during send: queue refuses" 1 "$(slurp "$T/requeue.rc")"
     h_contains "queue during send: says why" "$(slurp "$T/requeue.out")" "is sending demo.md to a cloud session right now"
     h_absent "queue during send: not in the queue" "$N/queue/010-demo.md"
+    h_contains "queue during send: status" "$(slurp "$T/live.status")" "bin/cloud-build is sending it now"
+    h_eq "wait during send: exit 3" 3 "$(slurp "$T/live.rc")"
+    h_contains "wait during send: says why" "$(slurp "$T/live.wait")" "refuse: bin/cloud-build is sending this plan right now"
+    h_eq "wait during send: one wait job" 1 "$(calls launchctl.argv)"
     h_contains "queue during send: marker" "$(slurp "$N/skipped/demo.md.cloud")" "state=fired"
     h_not_contains "queue during send: pid gone after" "$(slurp "$N/skipped/demo.md.cloud")" "pid="
 

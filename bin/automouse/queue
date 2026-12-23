@@ -92,16 +92,6 @@ source "$SCRIPT_DIR/../lib/plan-overlap.sh"
 # One-shot cutover of a legacy bare-named queue; a no-op once every entry is prefixed.
 normalize_queue "$QUEUE_DIR"
 
-# True while bin/cloud-build is still parking or sending this plan. Its marker holds
-# the pid only for that time, and the name check rules out a reused pid.
-cloud_send_running() {  # <slug>.md
-    local pid
-    pid=$(sed -n 's/^pid=//p' "$SKIPPED_DIR/$1.cloud" 2>/dev/null) || return 1
-    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
-    case "$(ps -p "$pid" -o command= 2>/dev/null)" in *cloud-build*) return 0 ;; esac
-    return 1
-}
-
 # Evict any stale same-basename disposition symlink (and its sidecar counters)
 # from skipped/ and done/ before (re)queuing. queue/ is the cut vertex: a plan
 # can land in two disposition folders only if a stale sibling survives queue
@@ -478,6 +468,8 @@ if [ "$1" = "status" ]; then
             status_line skipped "$slug" "nothing; a cloud session built it and post-plan has its PR"
         elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
             status_line skipped "$slug" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait $slug"
+        elif cloud_send_running "$SKIPPED_DIR" "$name"; then
+            status_line skipped "$slug" "bin/cloud-build is sending it now; wait a minute, then run bin/automouse/queue status"
         elif [ -e "$SKIPPED_DIR/${name}.cloud" ]; then
             # bin/cloud-build writes these states.
             case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/${name}.cloud")" in
@@ -578,7 +570,7 @@ if [ "$1" = "requeue" ]; then
         esac
         if [ -e "$f.cloud" ]; then
             # A leftover parked marker means nothing was sent, so that plan goes back too.
-            if cloud_send_running "$name" || ! grep -q '^state=parked$' "$f.cloud"; then
+            if cloud_send_running "$SKIPPED_DIR" "$name" || ! grep -q '^state=parked$' "$f.cloud"; then
                 echo "  skip: $name (sent to a cloud session, see $f.cloud)"
                 continue
             fi
@@ -806,7 +798,7 @@ case "$FILENAME" in
         exit 1 ;;
 esac
 
-if cloud_send_running "$FILENAME"; then
+if cloud_send_running "$SKIPPED_DIR" "$FILENAME"; then
     echo "Error: bin/cloud-build is sending $FILENAME to a cloud session right now. Wait a minute, then run bin/automouse/queue status." >&2
     exit 1
 fi

@@ -214,7 +214,7 @@ class ComparePlayersView implements ComparePlayersViewInterface
         $output .= '<td>' . $tgm . '</td>';
         $output .= '<td>' . (int)$player['stats_3ga'] . '</td>';
         $output .= '<td>' . (int)$player['stats_orb'] . '</td>';
-        $output .= '<td>' . (int)$player['stats_drb'] . '</td>';
+        $output .= '<td>' . ((int)$player['stats_orb'] + (int)$player['stats_drb']) . '</td>';
         $output .= '<td>' . (int)$player['stats_ast'] . '</td>';
         $output .= '<td>' . (int)$player['stats_stl'] . '</td>';
         $output .= '<td>' . (int)$player['stats_tvr'] . '</td>';

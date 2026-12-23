@@ -295,7 +295,7 @@ HTML), self::sections($html)[0]);
 <td>3</td>
 <td>130</td>
 <td>131</td>
-<td>132</td>
+<td>263</td>
 <td>133</td>
 <td>134</td>
 <td>135</td>
@@ -317,7 +317,7 @@ HTML), self::sections($html)[0]);
 <td>229</td>
 <td>230</td>
 <td>231</td>
-<td>232</td>
+<td>463</td>
 <td>233</td>
 <td>234</td>
 <td>235</td>
@@ -412,6 +412,30 @@ HTML), self::sections($html)[1]);
 </table>
 </div></div>
 HTML), self::sections($html)[2]);
+    }
+
+    public function testSeasonRebCellAddsOffensiveAndDefensiveRebounds(): void
+    {
+        $player = self::playerA();
+        $player['stats_orb'] = 40;
+        $player['stats_drb'] = 120;
+
+        $html = $this->view->renderComparisonResults(['player1' => $player, 'player2' => $player]);
+        $season = self::sections($html)[1];
+
+        $this->assertSame(2, substr_count($season, '<td>40</td><td>160</td>'));
+        $this->assertStringNotContainsString('<td>120</td>', $season);
+    }
+
+    public function testSeasonRebCellShowsOffensiveReboundsWhenDefensiveIsZero(): void
+    {
+        $player = self::playerA();
+        $player['stats_orb'] = 5;
+        $player['stats_drb'] = 0;
+
+        $html = $this->view->renderComparisonResults(['player1' => $player, 'player2' => $player]);
+
+        $this->assertSame(2, substr_count(self::sections($html)[1], '<td>5</td><td>5</td>'));
     }
 
     public function testMissingTeamKeysFallBackToDefaultColorsInAllThreeTables(): void

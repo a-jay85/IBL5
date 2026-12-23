@@ -20,7 +20,8 @@ with the same exit code and the same output (commit ids aside), the branch did n
 it prints a WARN and does not fail the run.
 
 Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;
-3 the job cannot be read or the clone cannot be made; 5 a guard timed out and none is red.
+3 the job cannot be read, the clone cannot be made or the runner hit an unexpected error;
+5 a guard timed out and none is red.
 """
 import argparse
 import os
@@ -148,8 +149,12 @@ def run_step(step, clone, sha, timeout):
     env.update(step["env"], GITHUB_SHA=sha, GIT_OPTIONAL_LOCKS="0", PYTHONDONTWRITEBYTECODE="1")
     argv = ["bash", "-e"] + (["-o", "pipefail"] if step.get("shell") == "bash" else []) + ["-c", step["run"]]
     began = time.monotonic()
+    cwd = os.path.join(clone, step.get("working-directory", "."))
+    # A red guard, not a crash: the base commit may lack a directory the branch adds.
+    if not os.path.isdir(cwd):
+        return 1, f"no such working-directory: {step['working-directory']}", 0.0
     # Its own process group, so a timeout also stops what the guard started.
-    p = subprocess.Popen(argv, cwd=os.path.join(clone, step.get("working-directory", ".")), env=env,
+    p = subprocess.Popen(argv, cwd=cwd, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, errors="replace", start_new_session=True)
     try:
@@ -232,6 +237,10 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
     except Unreadable as e:
         print(f"cannot run: {e}")
+        return 3
+    except Exception as e:
+        # Python exits 1 on an uncaught error, which the caller reads as a red guard.
+        print(f"cannot run: {type(e).__name__}: {e}")
         return 3
     mine = 0
     for (g, (rc, out, _)), before in zip(red, on_base):

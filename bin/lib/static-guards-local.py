@@ -15,8 +15,9 @@ tool installs, and steps that read a GitHub value this script does not have.
 
 A guard that times out runs once more, alone.
 
-A red guard runs again on <base>. When it fails there with the same exit code, the branch did
-not cause it, so it prints a WARN and does not fail the run.
+A red guard runs again on <base>, if the job on <base> has the same step. When it fails there
+with the same exit code and the same output (commit ids aside), the branch did not cause it, so
+it prints a WARN and does not fail the run.
 
 Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;
 3 the job cannot be read or the clone cannot be made; 5 a guard timed out and none is red.
@@ -166,6 +167,17 @@ def run_all(guards, clone, sha, jobs, timeout):
         return list(pool.map(lambda g: run_step(g, clone, sha, timeout), guards))
 
 
+def command(step):
+    return (step["run"], step["env"], step.get("shell"), step.get("working-directory"))
+
+
+def comparable(out, *shas):
+    """Guard output without the commit ids, which always differ between the two runs."""
+    for s in shas:
+        out = re.sub(rf"\b{s[:7]}[0-9a-f]*", "<commit>", out)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--root", required=True)
@@ -203,19 +215,27 @@ def main():
             wall = time.monotonic() - began
             red = [(g, r) for g, r in zip(guards, results) if r[0] not in (0, TIMED_OUT)]
             late = [g for g, r in zip(guards, results) if r[0] == TIMED_OUT]
-            on_base = []
+            on_base = [None] * len(red)
             if red:
+                # A step the base job does not have cannot already be red there.
+                try:
+                    known = [command(g) for g in
+                             select(job_steps(git(a.root, "show", f"{base}:{WORKFLOW}")), sha)[0]]
+                except Unreadable:
+                    known = []
+                old = [g for g, _ in red if command(g) in known]
                 git(clone, "checkout", "-q", "--force", "--detach", base)
                 git(clone, "clean", "-fdq")
-                on_base = run_all([g for g, _ in red], clone, base, a.jobs, a.timeout)
+                ran = iter(run_all(old, clone, base, a.jobs, a.timeout))
+                on_base = [next(ran) if command(g) in known else None for g, _ in red]
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     except Unreadable as e:
         print(f"cannot run: {e}")
         return 3
     mine = 0
-    for (g, (rc, out, _)), (base_rc, _, _) in zip(red, on_base):
-        if rc == base_rc:
+    for (g, (rc, out, _)), before in zip(red, on_base):
+        if before and before[0] == rc and comparable(before[1], sha, base) == comparable(out, sha, base):
             print(f"WARN {g['name']} (exit {rc}) is red on the base commit too, so this branch did not cause it")
             continue
         mine += 1

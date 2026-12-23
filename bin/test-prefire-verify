@@ -337,7 +337,7 @@ name="${0##*/check-}"
 echo run >> "$CNT/guard_$name"
 [ -z "${STUB_GUARD_SLEEP:-}" ] || sleep "$STUB_GUARD_SLEEP"
 root=$(git rev-parse --show-toplevel)
-if [ -e "$root/bad-$name" ]; then echo "bad-$name found"; exit 1; fi
+if [ -e "$root/bad-$name" ]; then echo "bad-$name found"; cat "$root/bad-$name"; exit 1; fi
 STUB
         printf '#!/usr/bin/env bash\necho run >> "$CNT/guard_harness"\n' > bin/test-check-one
         chmod +x bin/check-one bin/test-check-one
@@ -391,6 +391,10 @@ case_guards_red_on_base_only_warns() {
     want_rc 1
     want_out "RED Guard two (exit 1)"
     refute_out "RED Guard one"
+    echo "second violation" >> "$R/bad-one"   # same exit code as the base, new output
+    run_guards
+    want_rc 1
+    want_out "RED Guard one (exit 1)"
 }
 
 case_guards_new_guard_red_counts() { # the base has no such script, so it exits 127 there
@@ -405,6 +409,12 @@ PY
     run_guards
     want_rc 1
     want_out "RED New guard (exit 1): bin/check-new"
+    # A misspelled script fails the same way on both commits.
+    sed 's|run: bin/check-new|run: bin/check-nwe|' "$R/.github/workflows/tests.yml" > "$D/typo.yml"
+    cp "$D/typo.yml" "$R/.github/workflows/tests.yml"
+    run_guards
+    want_rc 1
+    want_out "RED New guard (exit 127): bin/check-nwe"
 }
 
 case_guards_open_pr_warns_at_fire_point() {

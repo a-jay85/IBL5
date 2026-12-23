@@ -1,6 +1,6 @@
 ---
 description: Development standards, priorities, and workflow for IBL5.
-last_verified: 2026-10-22
+last_verified: 2026-12-22
 ---
 
 # Development Guide
@@ -34,7 +34,7 @@ last_verified: 2026-10-22
    - ~~TradeValidator, FreeAgencyOfferValidator, WaiversValidator, DraftValidator, CommonContractValidator~~ - Added 183 tests
    - ~~PlayerInjuryCalculator, PlayerContractCalculator, NegotiationDemandCalculator, TeamStatsCalculator~~ - Added 127 tests
 
-2. **API Development** - REST API with JWT, rate limiting, OpenAPI docs
+2. **API Development** - REST API with API keys, rate limiting, OpenAPI docs
 3. **Security Hardening** - XSS audit, CSRF, security headers
 
 ---
@@ -436,11 +436,7 @@ Power Rankings is computed by `classes/Updater/PowerRankingsUpdater.php` (not a 
 - `view-rendering.md` → `**/*View.php`
 
 **Task-Discovery** (`.claude/skills/`): Auto-load when task matches
-- `refactoring-workflow/` - Module refactoring with templates
 - `security-audit/` - XSS/SQL injection patterns
-- `phpunit-testing/` - Test patterns and mocking
-- `basketball-stats/` - StatsFormatter usage
-- `code-review/` - PR validation checklist
 
 ---
 

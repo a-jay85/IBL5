@@ -1,6 +1,6 @@
 ---
 description: The post-plan lost-work proof reads the post-rebase tree per branch line instead of comparing numstat rows, so master edits to the same file no longer block; ambiguity still blocks.
-last_verified: 2026-10-22
+last_verified: 2026-12-22
 ---
 
 # ADR-0174: Lost-work proof compares branch changes against the post-rebase tree

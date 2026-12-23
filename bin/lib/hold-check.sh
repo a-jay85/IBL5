@@ -4,7 +4,7 @@
 # `## Automouse Hold Justification` plan sections.
 #
 # Consumers:
-#   bin/check-plan      gate [H] (hold_check_violations, hold_decision_paragraphs)
+#   No plan gate sources this file any more (ADR-0364).
 #   tools/postplan-harness/harness/classify.py (Python mirror)
 # hold_manual_confirmation_block has no live caller since the skill's Phase 6 was
 # retired. The harness builds that block in Python, and

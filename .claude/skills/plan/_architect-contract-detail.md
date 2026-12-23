@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect reads only its § Outcome and Proof lines, when the contract sends it there; load the rest only when editing the contract.
-last_verified: 2026-12-17
+last_verified: 2026-12-21
 ---
 
 Read-on-demand companion to `_architect-contract.md` (the plan-architect's output contract). This file holds the incident callbacks, counter-examples, procedure elaboration, and extended rationale for each operative rule in the spine. The plan-architect never reads it — the spine's pointer lines name the specific section to open when editing the contract.
@@ -115,7 +115,7 @@ Observed incident (`ibl5/IBLbot/src/bug-bot/php-client.test.ts:37`): a shared co
 
 ### Why bin/check-plan is off-limits to the architect
 
-Gates `[13]` (`impl_model` consistency, via `bin/lib/plan-model-consistency`), `[H]` (hold justification), `[T]` (tier binding, via `bin/lib/plan-impl-model`) and `[S]` (Sonnet-recipe completeness) all read the frontmatter at `NR==1`. A draft's first line is always `## <section title>` — never the `---` block, which the architect cannot write (the orchestrator writes line-1 at Step 5 assembly). So every violation those gates report against a draft is unreachable from where the architect sits: no edit permitted to the architect can clear them. Re-running to chase them is an unbounded loop that burns the run without ever converging.
+Gates `[13]` (`impl_model` consistency, via `bin/lib/plan-model-consistency`), `[T]` (tier binding, via `bin/lib/plan-impl-model`) and `[S]` (Sonnet-recipe completeness) all read the frontmatter at `NR==1`. A draft's first line is always `## <section title>` and never the `---` block, which the architect cannot write (the orchestrator writes line-1 at Step 5 assembly). So every violation those gates report against a draft is unreachable from where the architect sits: no edit permitted to the architect can clear them. Re-running to chase them is an unbounded loop that burns the run without ever converging.
 
 The prohibition is on *invoking the script*, not on the gates themselves: `[C]` (size budget), `[F]` (list-form `## Critical Files`), `[8]` (creation phrasing), and `[T]` (tier lines) remain **authoring constraints you satisfy while writing** — self-verify them by reading what you wrote.
 
@@ -160,11 +160,11 @@ Two correctness traps the watcher MUST handle:
 
 Artifacts live **outside** the repo (`~/.claude/…`, launchd plists) so they are worktree-exempt. Name the trigger script, the poll command, and the self-teardown in the plan. The objective is zero reliance on the user's memory/attention to execute a crucial post-merge step.
 
-### Why the UI/UX hold is NOT the pre-prod gate
+### Why the UI/UX row is NOT the pre-prod gate
 
-The Truly-manual UI/UX row plus `auto_merge: false` (Step 4 gate 14d) remains exactly the right output for a look-and-feel judgment. Do **not** collapse it with Step 4 gate 16, which asks a different question — does deploy-dependent *behavior* carry a pre-prod-exercisable row at all — and which never licenses dropping the row 14d forces.
+The Truly-manual UI/UX row (Step 4 gate 14d) remains exactly the right output for a look-and-feel judgment. Do **not** collapse it with Step 4 gate 16, which asks a different question: does deploy-dependent *behavior* carry a pre-prod-exercisable row at all? Gate 16 never licenses dropping the row 14d forces.
 
-If the judgment can only be rendered after *this PR's own* artifact is live on prod (a CI-deployed file, an applied migration, a registered daemon), the default is to **build the pre-prod exercise path and keep the row gating**: phrase it to run against the worktree Docker stack, CI, or the prod-clone `.github/workflows/deploy-rehearsal.yml` rehearsal. Recording it instead under a `## Post-merge verification` PR-body note plus a mechanized follow-up is a **narrow, marker-recorded exception** — requires `<!-- pre-prod-exception: ... -->` plus `## Pre-prod Exception Justification`, and may cover only the slice that is genuinely intrinsic. Dissolving a post-merge-only row means **building** the pre-prod path, never **deleting** the row — and never as a way to shed the forced UI/UX hold.
+If the judgment can only be rendered after *this PR's own* artifact is live on prod (a CI-deployed file, an applied migration, a registered daemon), the default is to **build the pre-prod exercise path and keep the row gating**: phrase it to run against the worktree Docker stack, CI, or the prod-clone `.github/workflows/deploy-rehearsal.yml` rehearsal. Recording it instead under a `## Post-merge verification` PR-body note plus a mechanized follow-up is a **narrow, marker-recorded exception**. It requires `<!-- pre-prod-exception: ... -->` plus `## Pre-prod Exception Justification`, and may cover only the slice that is genuinely intrinsic. Dissolving a post-merge-only row means **building** the pre-prod path, never **deleting** the row, and never as a way to shed the forced UI/UX row.
 
 ### Pre-prod testability — distinct from Verification-gap
 
@@ -192,7 +192,7 @@ SET SESSION sql_mode = ''
 
 Local/CI MariaDB is strict-by-default. A test left in strict mode would green-light a strict-only idiom (e.g. `CAST(... AS SIGNED)`) that merely *warns* on non-strict prod — passing test, unguarded prod. Under prod's mode, only the mode-independent erroring idiom from the guard passes. The DatabaseIntegration test is required-blocking on any migration PR, so a red guard-abort test holds the merge.
 
-This applies **only** when the target shape is chosen independently of prod data; a migration whose *shape* depends on unreadable prod data is genuinely design-data-blocked and stays held under gate 14(c).
+This applies **only** when the target shape is chosen independently of prod data; a migration whose *shape* depends on unreadable prod data is genuinely design-data-blocked. Record it as an open question in the Approach section.
 
 ### Security-surface — dischargeable taxonomy
 
@@ -201,7 +201,7 @@ This applies **only** when the target shape is chosen independently of prod data
 - A **pure-function move**: logic relocated with no new I/O and no authorization decision.
 - A **validator that never sees actor identity**: shape/range/enum checks over request parameters only.
 
-**Irreducible examples** — the hold stands:
+**Irreducible examples** (encode the defense and name the surface in the Approach section):
 - A check that genuinely *carries* actor identity (`$loggedInTeamID`, session, current user).
 - Moving or rewriting an **authorization decision** — per-site judgment, not a structural property.
 - A **new POST/form endpoint** (CSRF surface whose correctness is a live request/response property).
@@ -243,17 +243,15 @@ This does **not** regress the ~15K economics: tiny sub-tier phases still stay in
 Two past PRs were blocked by a delegate that tested one property where the plan wrote four. That incident is why each packet carries an `Assertions:` field.
 A grep for the property name is green from birth, so it cannot stand in for running the test.
 
-## Self-apply the Automouse Hold Challenge
+## Build the missing check
 
-### Why the hold challenge is self-applied
+### Why the check is built by the planner
 
-The orchestrator re-runs this challenge at Step 4.5, so an architect who skips it is not saved by that backstop. It merely catches the miss one step later, after the whole plan is already composed around a hold that did not need to exist. Applying it at authoring time is what makes the dissolved hold cheap: the mechanizing phase is written alongside the work it verifies, rather than bolted on once the phase list is frozen.
+The orchestrator re-runs this pass at Step 4.5, so an architect who skips it is not saved by that backstop. It merely catches the miss one step later, after the whole plan is already composed without the check. Applying it at authoring time is what makes the check cheap: the mechanizing phase is written alongside the work it verifies, rather than bolted on once the phase list is frozen.
 
-The pressure runs one way only. A *reducible* hold (one a buildable check would dissolve) is a defect, because it spends a human's attention on something a test could have settled. An *intrinsic* hold is the system working: subjective taste, an irreducible security surface, an irreversible change, or a change to the merge machinery that would otherwise gate its own merge. Talking an intrinsic hold into arming is a safety regression. The correct response is to name its category and leave it held.
+The pressure runs one way only. A gap a buildable check would close is a defect, because it spends a person's attention on something a test could have settled. Some checks stay manual: subjective taste, an irreducible security surface, an irreversible change, or a change to the merge machinery that would otherwise gate its own merge. Name the category in the Approach section and leave the row manual.
 
-The final clause (that every settleable sentence of a justification is an unwritten matrix row) exists because hold justifications drift into instructions. A justification that tells the human to go run something has not identified an irreducible judgment; it has deferred an observable claim. `bin/check-plan` gate `[H]` catches the ask-shaped phrasing, but the gate is a narrow pattern check and passing it is the floor.
-
-**Incident record.** Gate 15's second arm exists because PR #1753 held on 14(b), so arm 1 never ran, and a roster-blind recap could have no-op'd in prod indefinitely with CI green. The decision-only rule for hold justifications exists because `~/claude-plans/maint-2-13-freeagency-admin-split.md` verified a namespace move with matrix rows 9, 10, 14, 30 and 43, then asked the human to confirm those same properties again at the merge button.
+**Incident record.** Gate 15's second arm exists because PR #1753 was held on 14(b), so arm 1 never ran, and a roster-blind recap could have no-op'd in prod indefinitely with CI green. The same rule explains why a verification property goes in a matrix row: `~/claude-plans/maint-2-13-freeagency-admin-split.md` verified a namespace move with matrix rows 9, 10, 14, 30 and 43, then asked the human to confirm those same properties again at the merge button.
 
 ## Delegation packets: the `Rules:` field
 
@@ -304,7 +302,7 @@ Tag only a row that cannot run before the merge. A row a human can perform on th
 Gate `[PM]` catches three abuse shapes:
 - **Wrong type.** The tag sits on a row that is not `Truly-manual`, such as a PHPUnit row marked `post-merge: runs after deploy`. Automated rows run in CI on the open PR, so the tag has no meaning there.
 - **Thin or off-vocabulary reason.** `post-merge: easier after it ships` is under the vocabulary bar. A valid reason names the dependency, for example `post-merge: launchd scheduling on the live host only fires after deploy`.
-- **Look-and-feel row.** A row asking a human to judge a new layout carries the tag to avoid holding the merge. That judgment can happen on the open PR, so the row stays in the Manual-Testing window.
+- **Look-and-feel row.** A row asking a human to judge a new layout stays a pre-merge row. That judgment can happen on the open PR, so the row stays in the Manual-Testing window.
 
 ## Durable absence checks
 
@@ -332,7 +330,7 @@ Backtest on 2026-12-06 with the shipped gate: 42 of 1915 plans flagged, 4 of 4 b
 
 ## Outcome and Proof lines
 
-The plan carries `## Outcome` with one `**Outcome:** <who does what> and <the result they get>` line in the owner's words. A line about looks fails; a looks question goes in its own row. The same section carries one `**Proof:**` line naming the test that proves the Outcome line in backticks, such as `` `bin/test-foo` case `bar` `` or `` `tests/test_x.py::test_y` ``, and a Verification Matrix row runs that test. When no automated test can prove it, write `**Proof:** no automated test: <reason>` and tell the orchestrator to set `auto_merge: false`; gate [H] then requires the Hold Justification. The flag holds no merge. The slim reviewer holds that PR by reporting the line as `important`. Post-plan copies both lines into the PR body, and the slim reviewer checks the named test.
+The plan carries `## Outcome` with one `**Outcome:** <who does what> and <the result they get>` line in the owner's words. A line about looks fails; a looks question goes in its own row. The same section carries one `**Proof:**` line naming the test that proves the Outcome line in backticks, such as `` `bin/test-foo` case `bar` `` or `` `tests/test_x.py::test_y` ``, and a Verification Matrix row runs that test. When no automated test can prove it, write `**Proof:** no automated test: <reason>` and the Approach section says why none can be built. The slim reviewer holds that PR by reporting the line as `important`. Post-plan copies both lines into the PR body, and the slim reviewer checks the named test.
 
 When any phase changes a file in the private jsb-native repo, write `**jsb-native commit:** pending` on its own line below the `**Proof:**` line. The session that lands the jsb-native half replaces `pending` with the 40-hex main commit. Post-plan holds the IBL5 PR until it does (`.claude/rules/workflow-continuity-detail.md` § jsb-native landing flow).
 

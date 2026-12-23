@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -75,7 +75,7 @@ A def whose frontmatter pins `model: fable` always runs on Fable. Today that is 
 
 A human may route any task to either architect. When `bin/plan-now` sees a declared tier that disagrees with the hint and one side is xhigh, it exits 4, and `--tier-ok "<reason>"` records the override. Every verdict lands in `~/.claude/logs/plan-tier-hint.log` with its reason, so a tier pick that went wrong can be traced.
 
-The judge reads the `/plan` task line, the full brief with its tier-routing lines removed, the paths the brief names, and signal lines for a `feat:` title and a stated `auto_merge: false`. Burndown passes the backlog issue body as the brief. A design the brief already resolves counts as a mitigation.
+The judge reads the `/plan` task line, the full brief with its tier-routing lines removed, and the paths the brief names. Burndown passes the backlog issue body as the brief. A design the brief already resolves counts as a mitigation.
 
 ## Asm-level static RE (JSB engine): no default tier
 

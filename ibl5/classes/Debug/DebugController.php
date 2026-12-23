@@ -9,6 +9,7 @@ use Debug\Contracts\DebugControllerInterface;
 use Debug\DebugSession;
 use Security\CsrfGuard;
 use Utilities\HtmxHelper;
+use Utilities\ServerEnvironment;
 
 /**
  * @see DebugControllerInterface

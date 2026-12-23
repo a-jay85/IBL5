@@ -259,7 +259,6 @@ class TradingControllerPagesTest extends ModuleEntryPointTestCase
         ob_start(); // popped by footer()
         ob_start(); // spare, so a doubled footer() is countable
 
-        $output = '';
         try {
             $action();
         } finally {

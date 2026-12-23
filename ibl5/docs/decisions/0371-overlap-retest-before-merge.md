@@ -45,6 +45,8 @@ Planning measurement over 256 PRs merged to master from 2026-12-14 to 2026-12-23
 | Skip `*.md` | 16 (6.2%) | 18 | yes |
 | Also skip `.claude/`, `ibl5/docs/`, baselines, images and snapshots | 16 (6.2%) | 18 | yes |
 
+Re-measured on 2026-12-22 with the shipped rule (`bin/lib/overlap_retest.py backtest`): PR P counts as held if a PR merged before P, dated later than P's first `pull_request` run minus 120 seconds, changed a file P changes. Over 255 PRs from the same window, 20 were held (7.8%) across 24 pairs. 5023 was held by 5021. 5021 was not held. 7.8% is under the 25% line at which `*.md` would have been exempted.
+
 ## Remaining race
 
 - A PR whose own CI is still running is stopped. The gate reads master at that moment. Only the few seconds between that read and GitHub's merge remain.

@@ -60,6 +60,7 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
      * The live site has no outer transaction, so this runs the real BEGIN and
      * ROLLBACK path instead of the savepoint the harness transaction causes.
      */
+    #[Group('mutation-unsafe')]
     public function testFailedOfferLeavesNoRowsWithoutAnOuterTransaction(): void
     {
         $this->db->rollback();

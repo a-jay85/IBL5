@@ -144,6 +144,14 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     }
 
     /**
+     * @see LeagueControlPanelRepositoryInterface::runInTransaction()
+     */
+    public function runInTransaction(callable $work): mixed
+    {
+        return $this->transactional($work);
+    }
+
+    /**
      * Copy every player's roster and contract into ibl_plr_snapshots as the pre-FA phase.
      * The offseason JSB export reads it for previousTeamIndex. The first copy of each player in a
      * season wins. The copy is one statement: a row that already exists for (pid, season_year,

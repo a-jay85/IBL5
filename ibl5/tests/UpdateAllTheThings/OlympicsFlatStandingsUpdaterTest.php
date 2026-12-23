@@ -243,4 +243,127 @@ class OlympicsFlatStandingsUpdaterTest extends TestCase
 
         $this->assertStringContainsString('<p>Error: No league config found for season ending year 2003</p>', $output);
     }
+
+    public function testGamesBackIsMeasuredFromTheGroupLeader(): void
+    {
+        $this->runGroupScenario($this->splitSeriesGames());
+
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(1));
+        $this->assertSame([1.0, 1.0], $this->gamesBackFor(2));
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(3));
+    }
+
+    public function testNonBlankDivisionGetsItsOwnLeader(): void
+    {
+        $this->runGroupScenario($this->splitSeriesGames(), [1 => 'A1', 2 => 'A2']);
+
+        $this->assertSame([1.0, 0.0], $this->gamesBackFor(2));
+    }
+
+    public function testEqualWinPctLeaderIsTheTeamWithMoreWins(): void
+    {
+        $this->runGroupScenario([
+            self::win(1, 3),
+            self::win(2, 3),
+            self::win(2, 3),
+        ]);
+
+        $this->assertSame([0.5, 0.5], $this->gamesBackFor(1));
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(2));
+    }
+
+    public function testGamesBackIsNegativeWhenTheWinPctLeaderPlayedFewerGames(): void
+    {
+        $this->runGroupScenario([
+            self::win(1, 3),
+            self::win(2, 3),
+            self::win(2, 3),
+            self::win(2, 3),
+            self::win(3, 2),
+        ]);
+
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(1));
+        $this->assertSame([-0.5, -0.5], $this->gamesBackFor(2));
+    }
+
+    public function testWinlessGroupLeaderIsTheTeamWithFewerLosses(): void
+    {
+        $this->runGroupScenario([
+            self::win(3, 1),
+            self::win(3, 1),
+        ]);
+
+        $this->assertSame([1.0, 1.0], $this->gamesBackFor(1));
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(2));
+    }
+
+    /**
+     * T1 finishes 2-2, T2 1-3 and T3 5-3.
+     *
+     * @return list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}>
+     */
+    private function splitSeriesGames(): array
+    {
+        return [
+            self::win(1, 3),
+            self::win(1, 3),
+            self::win(3, 1),
+            self::win(3, 1),
+            self::win(2, 3),
+            self::win(3, 2),
+            self::win(3, 2),
+            self::win(3, 2),
+        ];
+    }
+
+    /**
+     * @return array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}
+     */
+    private static function win(int $winner, int $loser): array
+    {
+        return ['visitor_teamid' => $winner, 'visitor_score' => 90, 'home_teamid' => $loser, 'home_score' => 80];
+    }
+
+    /**
+     * Teams 1 and 2 sit in Group A, team 3 in Group B.
+     *
+     * @param list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}> $games
+     * @param array<int, string> $divisions
+     */
+    private function runGroupScenario(array $games, array $divisions = []): void
+    {
+        $this->mockDb->setReturnTrue(true);
+        $this->mockDb->onQuery('SELECT teamid, COUNT', []);
+        $this->updater->setTestTeamMap([
+            1 => ['conference' => 'Group A', 'division' => $divisions[1] ?? '', 'teamName' => 'Eagles'],
+            2 => ['conference' => 'Group A', 'division' => $divisions[2] ?? '', 'teamName' => 'Maple'],
+            3 => ['conference' => 'Group B', 'division' => $divisions[3] ?? '', 'teamName' => 'Bulls'],
+        ]);
+        $this->updater->setTestGames($games);
+
+        $this->updater->update();
+    }
+
+    /**
+     * The conf_gb and div_gb values of one team's upsert.
+     *
+     * @return array{float, float}
+     */
+    private function gamesBackFor(int $teamid): array
+    {
+        foreach ($this->mockDb->getExecutedQueries() as $query) {
+            if (preg_match('/VALUES \((.*?)\)\s*ON DUPLICATE KEY UPDATE/s', $query, $matches) !== 1) {
+                continue;
+            }
+            $values = array_map(
+                static fn (?string $value): string => trim((string) $value, " '"),
+                str_getcsv($matches[1], ',', "'", '\\'),
+            );
+            if ((int) $values[0] === $teamid) {
+                return [(float) $values[8], (float) $values[11]];
+            }
+        }
+
+        self::fail("No standings upsert found for teamid {$teamid}");
+    }
 }

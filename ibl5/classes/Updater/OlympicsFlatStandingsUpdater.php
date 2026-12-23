@@ -20,6 +20,23 @@ class OlympicsFlatStandingsUpdater extends StandingsUpdater
         $endDate = $this->season->endingYear . "-05-30";
         $scheduledCounts = $this->repository->fetchScheduledGameCountsPerTeam($startDate, $endDate);
 
+        // Best record first, so an equal-pct tie resolves to the team the Standings page lists first.
+        $ranked = $standings;
+        usort($ranked, static fn (array $a, array $b): int =>
+            [$b['wins'], $a['losses'], $a['teamid']] <=> [$a['wins'], $b['losses'], $b['teamid']]);
+
+        $byConference = [];
+        $byDivision = [];
+        foreach ($ranked as $team) {
+            $byConference[$team['conference']][] = $team;
+            if ($team['division'] !== '') {
+                $byDivision[$team['division']][] = $team;
+            }
+        }
+
+        $confLeaderGB = self::leaderGamesBackByGroup($byConference);
+        $divLeaderGB = self::leaderGamesBackByGroup($byDivision);
+
         foreach ($standings as $team) {
             $totalGames = $team['wins'] + $team['losses'];
             $pct = $totalGames > 0 ? round($team['wins'] / $totalGames, 3) : 0.000;
@@ -33,6 +50,11 @@ class OlympicsFlatStandingsUpdater extends StandingsUpdater
             $homeRecord = $team['home_wins'] . '-' . $team['home_losses'];
             $awayRecord = $team['away_wins'] . '-' . $team['away_losses'];
 
+            // Most Olympics teams have no division. Their card reads div_gb, so it carries the group value.
+            $teamGB = ($team['wins'] - $team['losses']) / 2.0;
+            $confGb = $confLeaderGB[$team['conference']] - $teamGB;
+            $divGb = $team['division'] !== '' ? $divLeaderGB[$team['division']] - $teamGB : $confGb;
+
             $this->repository->upsertStandings([
                 'teamid' => $team['teamid'],
                 'teamName' => $team['teamName'],
@@ -42,10 +64,10 @@ class OlympicsFlatStandingsUpdater extends StandingsUpdater
                 'pct' => $pct,
                 'gamesUnplayed' => $gamesUnplayed,
                 'conference' => $team['conference'],
-                'confGb' => 0.0,
+                'confGb' => $confGb,
                 'confRecord' => $confRecord,
                 'division' => $team['division'],
-                'divGb' => 0.0,
+                'divGb' => $divGb,
                 'divRecord' => $divRecord,
                 'homeRecord' => $homeRecord,
                 'awayRecord' => $awayRecord,

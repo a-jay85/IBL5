@@ -61,7 +61,7 @@ final class PlrOffseasonExportTest extends TestCase
     }
 
     /**
-     * @param array<string, int|string|null> $overrides
+     * @param array<string, bool|int|string|null> $overrides
      * @return RookieCandidate
      */
     public static function candidate(int $pid, int $teamid, string $name, array $overrides = []): array
@@ -70,7 +70,7 @@ final class PlrOffseasonExportTest extends TestCase
             'pid' => $pid, 'teamid' => $teamid, 'name' => $name, 'age' => 21, 'pos' => 'SG',
             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
             'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 0, 'draftpickno' => 0,
-            'dc_name' => $name,
+            'dc_name' => $name, 'dc_name_shared' => false,
             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
             'height_in' => 77, 'weight_lb' => 200, 'peak_age' => null, 'clutch' => null,

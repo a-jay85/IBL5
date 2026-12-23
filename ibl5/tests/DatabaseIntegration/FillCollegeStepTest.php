@@ -175,6 +175,98 @@ class FillCollegeStepTest extends DatabaseTestCase
         self::assertSame('', $this->readCollege(self::PID));
     }
 
+    public function testFillsNeitherOfTwoDraftedNamesakesWhenOneClassCollegeIsBlank(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testDoesNotUndoApproveRefusingTwoPlayersWithOneName(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, 'Kansas');
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
+        $id = $this->insertLookup(self::NAME, self::YEAR, 'suggested', null);
+        self::assertSame('approved_later', (new CollegeLookupRepository($this->db))->approve($id, 'Kansas', self::YEAR));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+
+        $this->runStep();
+
+        self::assertSame('Kansas', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testSkipsNameHeldByTwoPlayersWhenOnlyOneDraftSlotHasIt(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8, 'Kansas');
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testSkipsNameOnTwoDraftedClassRowsWhenOnlyOneDraftSlotHasIt(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow(self::NAME, 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testNamesThatMatchOnlyAfterThe32CharacterCutCountAsOneName(): void
+    {
+        $cut = 'College Prospect With A Long Nam';
+        self::assertSame(32, strlen($cut));
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, $cut);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, $cut . 'esake');
+        $this->insertLookup($cut, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, $cut, 1, 7);
+        // The .plr spells this one differently, so only ibl_draft shows the shared name.
+        $this->insertPlrAtSlot(self::PID + 1, 'College Prospect B', 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testFillsUniqueNameNextToASharedOneAndIgnoresOtherYears(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke']);
+        $this->insertDraftClassRow('College Prospect B', 'PG', ['drafted' => 1, 'college' => 'Kansas']);
+        $this->insertDraftClassRow('College Prospect B', 'C', ['drafted' => 1, 'college' => '']);
+        $this->insertDraftRow(self::YEAR - 1, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 2, 'College Prospect B');
+        $this->insertDraftRow(self::YEAR, 1, 9, 3, 'College Prospect B');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 7, '', self::YEAR - 1);
+        $this->insertPlrAtSlot(self::PID + 2, 'College Prospect B', 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+        self::assertSame('', $this->readCollege(self::PID + 2));
+    }
+
     public function testLogsFilledRowCountAndReturnsSuccess(): void
     {
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);

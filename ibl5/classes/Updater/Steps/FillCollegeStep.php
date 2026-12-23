@@ -20,6 +20,12 @@ use Updater\StepResult;
  * A row is filled only when exactly one ibl_draft row and exactly one ibl_plr
  * row hold the slot, and every known college for that name and draft year
  * agrees. Only blank values are ever written.
+ *
+ * Colleges are known by name, so a name two people share in one draft year fills
+ * nobody. The name counts as shared when two ibl_draft slots, two drafted
+ * ibl_draft_class rows or two ibl_plr rows of that year hold it, whether or not
+ * they have a college. This also keeps CollegeLookupRepository::approve()'s
+ * refusal to write to namesakes in force after the import.
  */
 class FillCollegeStep implements PipelineStepInterface
 {
@@ -33,11 +39,15 @@ class FillCollegeStep implements PipelineStepInterface
      * rows belong to the newest draft that has a pick. Derived table `u` is
      * grouped, which forces materialization and avoids error 1093 (target
      * table read in the same UPDATE).
+     *
+     * Derived table `d` holds the shared names. It counts rows before the
+     * blank-college filter in `c`, so a namesake with no college still counts.
+     * Names are cut to 32 characters, the length ibl_plr.name holds.
      */
     private const FILL_COLLEGE_SQL = <<<'SQL'
         UPDATE `ibl_plr` p
         JOIN (
-          SELECT `year` AS y, `round` AS r, `pick` AS k, MIN(`player`) AS nm
+          SELECT `year` AS y, `round` AS r, `pick` AS k, LEFT(MIN(`player`), 32) AS nm
           FROM `ibl_draft`
           WHERE `player` <> ''
           GROUP BY `year`, `round`, `pick`
@@ -53,11 +63,11 @@ class FillCollegeStep implements PipelineStepInterface
         JOIN (
           SELECT y, nm, MIN(college) AS college
           FROM (
-            SELECT `draft_year` AS y, `player_name` AS nm, `approved_college` AS college
+            SELECT `draft_year` AS y, LEFT(`player_name`, 32) AS nm, `approved_college` AS college
             FROM `ibl_college_lookups`
             WHERE `status` = 'approved'
             UNION ALL
-            SELECT (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> ''), `name`, `college`
+            SELECT (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> ''), LEFT(`name`, 32), `college`
             FROM `ibl_draft_class`
             WHERE `drafted` = 1
           ) known
@@ -65,8 +75,25 @@ class FillCollegeStep implements PipelineStepInterface
           GROUP BY y, nm
           HAVING COUNT(DISTINCT college) = 1
         ) c ON c.y = s.y AND c.nm = s.nm
+        LEFT JOIN (
+          SELECT y, nm
+          FROM (
+            SELECT 'slot' AS src, `year` AS y, LEFT(`player`, 32) AS nm
+            FROM `ibl_draft`
+            WHERE `player` <> ''
+            UNION ALL
+            SELECT 'class', (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> ''), LEFT(`name`, 32)
+            FROM `ibl_draft_class`
+            WHERE `drafted` = 1
+            UNION ALL
+            SELECT 'player', `draftyear`, `name`
+            FROM `ibl_plr`
+          ) holders
+          GROUP BY src, y, nm
+          HAVING COUNT(*) > 1
+        ) d ON d.y = s.y AND d.nm = s.nm
         SET p.college = c.college
-        WHERE COALESCE(p.college, '') = ''
+        WHERE COALESCE(p.college, '') = '' AND d.nm IS NULL
         SQL;
 
     /**

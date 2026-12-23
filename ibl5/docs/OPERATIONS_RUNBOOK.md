@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
-last_verified: 2026-12-17
+last_verified: 2026-12-22
 ---
 
 # IBL5 Operations Runbook
@@ -669,7 +669,7 @@ The site looks up blank player colleges on the web and asks an admin to approve 
 1. A draft class upload queues every row with a blank college in `ibl_college_lookups` (the CSV's optional college is field 36, after the offseason columns in fields 28-35), then asks GitHub to start the `College lookup` workflow for that draft year.
 2. The `College lookup` workflow (`.github/workflows/college-lookup.yml`) runs `bin/college-lookup-tick --year=YYYY`. One run works one draft year. It claims rows until the queue is empty, an auth or usage-limit failure stops it, or its 30-minute budget ends. An auth or usage-limit stop exits 3, so the job shows red. Each draft year has its own concurrency group, so a waiting run for one year never replaces a waiting run for another. It asks `claude` with only web tools and stores each answer as a suggestion. The job has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
 3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
-4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row.
+4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row. When two players of one draft year share a name, the step fills neither, and the owner sets `ibl_plr.college` by `pid` in the database.
 
 To queue the 2005 to 2008 players who have no college, run this once from an owner shell on prod:
 

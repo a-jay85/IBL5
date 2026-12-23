@@ -11,7 +11,7 @@ namespace PlrParser\Contracts;
  *     pid: int, teamid: int, name: string, age: int, pos: string,
  *     oo: int, od: int, r_drive_off: int, dd: int, po: int, pd: int, r_trans_off: int, td: int,
  *     talent: int, skill: int, intangibles: int, draftround: int, draftpickno: int,
- *     dc_name: string|null,
+ *     dc_name: string|null, dc_name_shared: bool,
  *     fga: int|null, fgp: int|null, fta: int|null, ftp: int|null, r_3ga: int|null, r_3gp: int|null,
  *     orb: int|null, drb: int|null, ast: int|null, stl: int|null, tvr: int|null, blk: int|null,
  *     height_in: int|null, weight_lb: int|null, peak_age: int|null, clutch: int|null,
@@ -24,6 +24,11 @@ interface PlrNewRowRepositoryInterface
      * Players shaped like a fresh draft pick (no experience, not retired), each joined to
      * the ibl_draft_class row with the same name. dc_name and the draft-class columns are
      * null when no such row exists.
+     *
+     * Each pid comes back once. When two rookies or two class rows share the name, a rookie
+     * gets the class row whose drafted ratings, age and position equal its own. If that does
+     * not leave exactly one row for exactly one rookie, dc_name and the draft-class columns
+     * are null and dc_name_shared is true.
      *
      * @return list<RookieCandidate>
      */

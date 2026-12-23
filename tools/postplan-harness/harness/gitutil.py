@@ -450,7 +450,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     """Single decision function. Every guarded site calls this one function.
 
     match   — remote head equals expected_sha; no mutation.
-    synced  — remote moved but is tree-equivalent, is the same patch series rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
+    synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
     diverged — remote head has different content; caller must fail closed.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
@@ -489,9 +489,14 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
         )
 
-    if content_equivalent(local_sha, remote, worktree, run_git=run_git):
+    # Matching local is not enough: a commit made and pushed from this worktree during
+    # the watch makes local and remote agree on work that expected_sha never had.
+    carries_expected = (local_sha == expected_sha
+                        or content_equivalent(expected_sha, remote, worktree, run_git=run_git)
+                        or patch_series_equivalent(expected_sha, remote, worktree, run_git=run_git))
+    if carries_expected and content_equivalent(local_sha, remote, worktree, run_git=run_git):
         return _adopt("tree-equivalent")
-    if patch_series_equivalent(local_sha, remote, worktree, run_git=run_git):
+    if carries_expected and patch_series_equivalent(local_sha, remote, worktree, run_git=run_git):
         log.info("reconcile_remote_head: remote %s is the same patch series as %s rebased "
                  "onto newer master; adopting", remote[:8], local_sha[:8])
         return _adopt("patch-series-equivalent (rebased onto newer master)")

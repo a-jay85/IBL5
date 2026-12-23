@@ -589,6 +589,48 @@ def test_watch_or_reuse_empty_local_head_stays_diverged(tmp_path, monkeypatch):
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
 
 
+# A commit made and pushed from this worktree during the watch: local and remote agree,
+# but the reviewed head never had it. Mutation: drop carries_expected in
+# reconcile_remote_head, and the watch adopts the unreviewed commit as "tree-equivalent".
+@pytest.mark.parametrize("rebased", [False, True], ids=["same-sha", "rebased-by-peer"])
+def test_watch_or_reuse_commit_pushed_during_watch_stays_diverged(tmp_path, rebased):
+    s = _build_scenario(tmp_path)
+    local = remote = _local_commit_past_old_head(s)
+    _sh("push", "-q", "--force", "origin", "HEAD:refs/heads/feat", cwd=s["wt"])
+    if rebased:
+        _sh("fetch", "-q", "origin", cwd=s["peer"])
+        _sh("checkout", "-q", "-B", "feat", local, cwd=s["peer"])
+        _sh("rebase", "-q", "origin/master", cwd=s["peer"])
+        _sh("push", "-q", "--force", "origin", "HEAD:refs/heads/feat", cwd=s["peer"])
+        remote = _sh("rev-parse", "HEAD", cwd=s["peer"])
+        assert remote != local
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, remote)             # green CI on the unreviewed head must not count
+    gh_cmd = _fake_gh(tmp_path, [remote])
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert outcome.head_sha == remote
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+
+
+# The same reviewed work rebased, with local already on the rebased head, still syncs.
+# Mutation: make carries_expected only accept local_sha == expected_sha.
+def test_rebased_reviewed_head_with_local_on_it_still_syncs(tmp_path):
+    s = _build_scenario(tmp_path)
+    _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+    _sh("rebase", "-q", "origin/master", cwd=s["peer"])
+    _force_push_peer_head(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    _sh("reset", "-q", "--hard", "origin/feat", cwd=s["wt"])
+    remote = _sh("rev-parse", "HEAD", cwd=s["wt"])
+    assert remote != s["old_head"]
+    r = gitutil.reconcile_remote_head(42, s["old_head"], remote, "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert r.action == "synced"
+    assert r.remote_sha == remote
+
+
 def test_local_has_nothing_unpushed(tmp_path):
     s = _build_scenario(tmp_path)
     wt, old = s["wt"], s["old_head"]

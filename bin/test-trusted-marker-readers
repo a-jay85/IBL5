@@ -182,12 +182,61 @@ post_review_findings_stranger_ignored() {
         '[[1,90,"a1"],[2,90,"a1"],[3,null,null],[4,null,null],[5,null,null]]'
 }
 
+# --- .claude/skills/fix-and-prevent/_remediation.md ---
+REMEDIATION=.claude/skills/fix-and-prevent/_remediation.md
+
+# review_count: what the corpus-case step prints for the VIEW comments on stdin.
+review_count() { comments | jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')"; }
+
+remediation_review_count_stranger_ignored() {
+    is "$1 is 0 for a stranger" "$(view B stranger NONE '### Code review' | review_count)" 0
+    is "$1 is 0 for an outside contributor" "$(view B someone CONTRIBUTOR '### Code review' | review_count)" 0
+    is "$1 counts only the owner's comment" \
+        "$({ view A a-jay85 OWNER '### Code review'; view B stranger NONE '### Code review'; } | review_count)" 1
+}
+
+remediation_review_count_every_heading_shape() {
+    is "$1 counts the old heading" "$(view A a-jay85 OWNER $'## Code review\n\nNo issues found.' | review_count)" 1
+    is "$1 counts the current heading" "$(view A a-jay85 OWNER $'### Code review\n\nFound 1 issue' | review_count)" 1
+    is "$1 counts the clean banner" \
+        "$(view A a-jay85 OWNER '<details><summary>✅ Code review — no issues found</summary>' | review_count)" 1
+    # A real gh pr view capture, so the program names fields GitHub sends.
+    is "$1 counts a real capture" \
+        "$(jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')" "$ROOT/bin/fixtures/review-shared/post-plan-sticky-pr2892.json")" 1
+}
+
+remediation_review_count_near_miss_ignored() {
+    is "$1 skips prose with no heading" "$(view A a-jay85 OWNER 'Code review looks fine' | review_count)" 0
+    is "$1 skips a quoted heading" "$(view A a-jay85 OWNER '> ### Code review' | review_count)" 0
+    is "$1 skips a heading below other text" "$(view A a-jay85 OWNER $'hi\n### Code review' | review_count)" 0
+}
+
+# Inline findings are posted as a PR review with no issue comment beside it.
+remediation_review_count_pr_review_counted() {
+    local body=$'### Code review\n\nFound 1 issue(s).'
+    is "$1 counts an owner PR review" \
+        "$(view A a-jay85 OWNER "$body" | jq -sc '{comments: [], reviews: .}' | jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')")" 1
+    is "$1 is 0 for a stranger's PR review" \
+        "$(view B stranger NONE "$body" | jq -sc '{comments: [], reviews: .}' | jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')")" 0
+}
+
+# Both readers must accept the same heading shapes, so a new shape is added to both.
+remediation_review_regex_matches_prior_review() {
+    local re='test\("[^"]*Code review[^"]*"\)' mine theirs
+    mine="$(grep -oE "$re" "$ROOT/$REMEDIATION")"
+    theirs="$(grep -oE "$re" "$ROOT/bin/lib/prior-review.sh")"
+    is "$1" "$mine" "$theirs"
+}
+
 CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_found pr_sticky_find_owner_sticky_found
     hp_pick_sticky_stranger_ready_ignored hp_pick_sticky_owner_found rest_fixture_has_author_association
     pr_cycle_verdict_stranger_ignored merge_digest_verdict_stranger_ignored view_fixture_verdict_found
     review_owed_count_trusted_only skip_review_count_trusted_only after_merge_checklist_bot_found_stranger_ignored
     backlog_report_stranger_ignored burndown_blocked_marker_stranger_ignored burndown_out_of_repo_stranger_ignored
-    burndown_memory_stranger_ignored post_review_findings_stranger_ignored)
+    burndown_memory_stranger_ignored post_review_findings_stranger_ignored
+    remediation_review_count_stranger_ignored remediation_review_count_every_heading_shape
+    remediation_review_count_near_miss_ignored remediation_review_regex_matches_prior_review
+    remediation_review_count_pr_review_counted)
 
 if [ "$#" -gt 0 ]; then
     case " ${CASES[*]} " in

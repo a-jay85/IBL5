@@ -997,7 +997,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     #[\PHPUnit\Framework\Attributes\DataProvider('filledSpots')]
     public function testFilledSpotIsWrittenOnlyToGiveARowItsPid(bool $noPid, int $writes): void
     {
-        $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository = self::createStub(LeagueControlPanelRepositoryInterface::class);
         $repository->method('leaderSpotIsFilled')->willReturn(true);
         $repository->method('awardHasNoPid')->willReturn($noPid);
         $repository->method('findAwardPids')->willReturn([7]);
@@ -1023,6 +1023,32 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['twin ONeal', 'Jets']]));
 
         $this->assertSame([['All-League First Team', "Twin O'Neal", 7]], $stored->getArrayCopy());
+    }
+
+    public function testAccentedLetterInAnotherCaseIsTheSameMan(): void
+    {
+        $stored = $this->captureAllLeague([]);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Émile Twin, Sharks', 7]]));
+
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['émile Twin', 'Jets']]));
+
+        $this->assertSame([['All-League First Team', 'Émile Twin', 7]], $stored->getArrayCopy());
+    }
+
+    public function testNoteBlamesASharedNameOnlyFromTwoMatchesUp(): void
+    {
+        $reasons = array_map(
+            static fn (int $matches): string => LeagueControlPanelAwardGenerationService::unlinkedNote('MVP', 'Twin', $matches),
+            [1, 2]
+        );
+
+        $this->assertSame(
+            [
+                'MVP for Twin is not linked to a player because no player has that name.',
+                'MVP for Twin is not linked to a player because two players share that name.',
+            ],
+            $reasons
+        );
     }
 
     public function testSkippedSharedNameIsReportedForItsOwnLeadersListOnly(): void

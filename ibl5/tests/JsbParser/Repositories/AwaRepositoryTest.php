@@ -36,7 +36,11 @@ class AwaRepositoryTest extends TestCase
     private function repository(bool $hasNoPidRow): AwaRepository
     {
         $result = self::createStub(\mysqli_result::class);
-        $result->method('fetch_assoc')->willReturn($hasNoPidRow ? ['1' => 1] : null);
+        $rows = $hasNoPidRow ? [['1' => 1]] : [];
+        // Hand each row out once, so code that reads every row stops.
+        $result->method('fetch_assoc')->willReturnCallback(static function () use (&$rows): ?array {
+            return array_shift($rows);
+        });
 
         $stmt = self::createStub(\mysqli_stmt::class);
         $stmt->method('bind_param')->willReturn(true);

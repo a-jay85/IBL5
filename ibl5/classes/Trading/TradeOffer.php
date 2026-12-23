@@ -34,6 +34,9 @@ class TradeOffer implements TradeOfferInterface
      */
     protected \Psr\Log\LoggerInterface $logger;
 
+    /** What the sender sees when any part of the offer fails to save. */
+    public const SAVE_FAILED_ERROR = 'Your trade offer was not sent because it could not be saved. Your selections are still on the form, so please try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -44,6 +47,8 @@ class TradeOffer implements TradeOfferInterface
     protected CashTransactionHandler $cashHandler;
     protected TradeValidator $validator;
     protected ?TradeCapCalculatorInterface $tradeCapCalculator = null;
+    /** Null only in test doubles that skip the constructor. */
+    protected ?TradeOfferTransaction $offerTransaction = null;
     protected ?Discord $discord;
 
     public function __construct(
@@ -59,6 +64,7 @@ class TradeOffer implements TradeOfferInterface
         ?TradeCapCalculatorInterface $tradeCapCalculator = null
     ) {
         $this->db = $db;
+        $this->offerTransaction = new TradeOfferTransaction($db);
         $this->commonRepository = $commonRepository;
         $this->offerRepository = $offerRepository ?? new TradeOfferRepository($db);
         $this->assetRepository = $assetRepository ?? new TradeAssetRepository($db);
@@ -93,9 +99,6 @@ class TradeOffer implements TradeOfferInterface
      */
     public function createTradeOffer(array $tradeData): array
     {
-        // Generate new trade offer ID
-        $tradeOfferId = $this->generateTradeOfferId();
-        
         // Validate cash amounts
         $cashValidation = $this->validator->validateMinimumCashAmounts(
             $tradeData['userSendsCash'], 
@@ -161,14 +164,36 @@ class TradeOffer implements TradeOfferInterface
             ];
         }
 
-        // Process the trade offer creation
-        $result = $this->insertTradeOfferData($tradeOfferId, $tradeData);
-        
+        try {
+            $result = $this->saveOffer($tradeData);
+        } catch (\Exception $e) {
+            $this->logger->error('Trade offer was not saved and was rolled back', [
+                'offering_team' => $tradeData['offeringTeam'],
+                'listening_team' => $tradeData['listeningTeam'],
+                'error' => $e->getMessage(),
+            ]);
+            return ['success' => false, 'error' => self::SAVE_FAILED_ERROR];
+        }
+
+        // Sent after the commit, so the other GM never hears about an offer that was rolled back.
         if ($result['success']) {
-            $this->sendTradeNotification($tradeData, $result['tradeText'], $tradeOfferId);
+            $this->sendTradeNotification($tradeData, $result['tradeText'], $result['tradeOfferId']);
         }
 
         return $result;
+    }
+
+    /**
+     * Save the offer row, its items and its cash rows together, or none of them.
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     * @return array{success: bool, tradeText: string, tradeOfferId: int}
+     */
+    private function saveOffer(array $tradeData): array
+    {
+        $write = fn (): array => $this->insertTradeOfferData($this->generateTradeOfferId(), $tradeData);
+
+        return $this->offerTransaction === null ? $write() : $this->offerTransaction->run($write);
     }
 
     /**
@@ -389,11 +414,14 @@ class TradeOffer implements TradeOfferInterface
      * @param array<int, int> $cashAmounts Cash amounts indexed by year (1-6)
      * @param string $approvalTeamName Team that needs to approve (should be listening team)
      * @return array{tradeText: string}
+     * @throws \RuntimeException If the cash row is not saved
      */
     protected function insertCashTradeOffer(int $tradeOfferId, string $offeringTeamName, string $listeningTeamName, array $cashAmounts, string $approvalTeamName): array
     {
-        // Insert cash data
-        $this->cashHandler->insertCashTradeData($tradeOfferId, $offeringTeamName, $listeningTeamName, $cashAmounts);
+        // The other GM can never accept a cash item without its cash row, so stop before writing the item.
+        if (!$this->cashHandler->insertCashTradeData($tradeOfferId, $offeringTeamName, $listeningTeamName, $cashAmounts)) {
+            throw new \RuntimeException('Trade cash row was not saved');
+        }
 
         // Insert trade info record for cash
         $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName) ?? 0;

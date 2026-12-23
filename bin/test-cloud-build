@@ -93,6 +93,7 @@ printf '\n' >> "$T/logs/dm.msg"
 EOF
     write_stub "$M/bin/post-plan-now" <<'EOF'
 printf '%s|headless=%s|pwd=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" >> "$T/logs/postplan.log"
+printf '%s' "$PLANS_DIR" > "$T/logs/postplan.plans"
 [ ! -f "$T/pp.rc" ] || exit "$(cat "$T/pp.rc")"
 EOF
 }
@@ -200,7 +201,33 @@ case_rules() {
     rule_case 'gh graphql' $'Read it with gh api\ngraphql.' 'uses a gh command the cloud lacks: gh api graphql'
     rule_case 'gh field' $'gh pr view 12 --json\nstate,comments' 'reads a PR field the cloud lacks: comments'
     rule_case 'gh field before a second command' $'gh pr view 1 --json comments\ngh pr view 2 --json state' 'reads a PR field the cloud lacks: comments'
+    rule_case 'db-query with flags' 'Check with bin/db-query -N -e "SELECT 1".' 'reads the local database'
     rule_case 'manual row' '| 1 | look at it | Truly-manual | eyes |' 'has a Truly-manual row'
+}
+
+matrix_body() {  # <location cell>: a Verification Matrix with one row
+    printf '## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n| 1 | it works | CLI-executable | post-impl | `%s` |\n' "$1"
+}
+
+case_matrix() {
+    local cmd
+    for cmd in 'bin/e2e-wt demo tests/e2e/x.spec.ts' 'bin/test e2e -- x.spec.ts' \
+        'bin/db-test-up && ls' 'bin/db-query "$(cat q.sql)"' 'cd ibl5 && bunx playwright test x' \
+        'wget -q http://demo.localhost/ibl5/index.php'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix [$cmd]: exit 3" 3 "$RC"
+        h_contains "matrix [$cmd]: reason" "$OUT" "refuse: matrix row 1 needs a local stack: $cmd"
+    done
+    # The gate leaves these to CI or never starts a stack for them.
+    for cmd in 'bin/e2e-wt demo' 'bin/db-test-up demo' 'bash -n bin/db-test-up' \
+        'bin/test-db-query-target' 'bin/test-cloud-build matrix'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix [$cmd]: passes" 0 "$RC"
+    done
 }
 
 case_near_miss() {
@@ -622,6 +649,17 @@ case_submit() {
     h_contains "submit: notify on" "$text" "NOTIFY=1"
     h_not_contains "submit: nothing left to expand" "$text" '$'
 
+    # Run the job the way launchd does, with a bare environment.
+    pr_json 77 false > "$T/gh.json"
+    printf '76' > "$T/pp.rc"
+    env -i HOME="$H" PATH=/usr/bin:/bin IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" \
+        "$runner" > "$T/runner.out" 2>&1
+    h_eq "submit: runner exit code" 8 "$?"
+    h_contains "submit: runner uses the main checkout" "$(slurp "$L/postplan.log")" "--pr 77|headless=unset|pwd=$M"
+    h_eq "submit: runner keeps the plans dir" "$P" "$(slurp "$L/postplan.plans")"
+    h_eq "submit: runner sends the DM" 1 "$(calls dm.argv)"
+    h_contains "submit: runner updates the marker" "$(slurp "$N/skipped/demo.md.cloud")" "state=failed"
+
     ready_env
     printf '1' > "$T/launchctl.rc"
     run_cb demo
@@ -746,6 +784,21 @@ case_poll_replaced() {
     h_eq "poll-replaced: second send, one look" 1 "$(calls gh.argv)"
 }
 
+case_wait_twice() {
+    # A second --wait starts while the first job still looks for the PR.
+    mk_sent fired
+    printf '[ -f "$T/hooked" ] || { : > "$T/hooked"; sleep 2; "%s" --wait demo > "$T/second.out" 2>&1; }\n' "$CB" > "$T/gh.hook"
+    poll_cb CLOUD_BUILD_WAIT_SECS=1
+    h_contains "wait-twice: second wait started" "$(slurp "$T/second.out")" "waiting for the PR"
+    h_eq "wait-twice: older job stops, exit 0" 0 "$RC"
+    h_contains "wait-twice: older job says why" "$OUT" "a newer wait took over"
+    h_eq "wait-twice: older job sends no DM" 0 "$(calls dm.argv)"
+    h_contains "wait-twice: marker still waits" "$(slurp "$N/skipped/demo.md.cloud")" "state=fired"
+    pr_json 77 false > "$T/gh.json"
+    poll_cb
+    h_eq "wait-twice: newer job ships" 1 "$(calls postplan.log)"
+}
+
 case_park_date() {
     ready_env
     touch -h -t 202001010000 "$N/queue/010-demo.md"
@@ -764,7 +817,7 @@ case_poll_fail() {
     h_eq "poll-fail: one try" 1 "$(calls postplan.log)"
     h_eq "poll-fail: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-fail: DM names the code" "$(slurp "$L/dm.msg")" "exit 76"
-    h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "bin/post-plan-now --allow-test-only --auto --pr 77"
+    h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "PR 77. Fix the cause, then run: bin/cloud-build --wait demo"
     h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
     status_next "poll-fail: status" "post-plan did not start"
     rm "$T/pp.rc"
@@ -917,9 +970,9 @@ case_launchd_real() {
     fi
 }
 
-ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
+ALL_CASES=(usage rules matrix near-miss all-reasons model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-offline poll-replaced
-    park-date poll-fail poll-killed poll-paused
+    wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"

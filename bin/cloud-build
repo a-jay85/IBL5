@@ -82,6 +82,8 @@ export NIGHTLY_DIR PLANS_DIR
 . "$ROOT/bin/lib/automouse-queue-order.sh"
 # shellcheck source=bin/lib/git-helpers.sh
 . "$ROOT/bin/lib/git-helpers.sh"
+# shellcheck source=bin/lib/plan-matrix-rows.sh
+. "$ROOT/bin/lib/plan-matrix-rows.sh"
 
 MAIN_ROOT="${CLOUD_BUILD_MAIN_ROOT:-$(resolve_canonical_root "$ROOT")}"
 QUEUE_DIR="$NIGHTLY_DIR/queue"
@@ -97,6 +99,7 @@ WORK=""
 ENTRY=""
 HELD_LOCK=""
 SENT=""
+WAIT_ID=""
 
 refuse_now() {
     printf 'refuse: %s\n' "$1"
@@ -112,6 +115,7 @@ write_marker() {  # <state> [url]: replace the marker in one rename
     {
         printf 'state=%s\nentry=%s\ntime=%s\n' "$1" "$ENTRY" "$(date -u +%FT%TZ)"
         [ -z "${2:-}" ] || printf 'url=%s\n' "$2"
+        [ -z "$WAIT_ID" ] || printf 'wait=%s\n' "$WAIT_ID"
     } > "$tmp" && mv -f "$tmp" "$MARKER"
 }
 
@@ -136,6 +140,18 @@ check_rule() {  # <reason> <ERE>
     [ -z "$hit" ] || REFUSALS+=("$1: ${hit:0:80}")
 }
 
+# The laptop's own gate runs these rows in a fresh worktree with no stack up, so
+# this reads them with the gate's own row parser and database pattern.
+check_matrix() {
+    local num cmd stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test e2e( |\$)|playwright test|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN") || return 0
+    while IFS=$'\t' read -r num cmd; do
+        grep -qE -- "$stack_re" <<<"$cmd" || continue
+        if is_whole_suite_cmd "$cmd" || is_parse_only_cmd "$cmd" || row_runs_in_ci "$cmd"; then continue; fi
+        REFUSALS+=("matrix row $num needs a local stack: ${cmd:0:80}")
+    done <<<"$PLAN_ROW_ALL_CMDS"
+}
+
 check_text() {
     local hits line verb fields field model
     # Phrases wrap across lines in real plans, so the rules read one long line.
@@ -143,7 +159,7 @@ check_text() {
 
     check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])'
     check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
-    check_rule 'reads the local database' 'bin/db-query ["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
+    check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
     check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida($|[^a-z])|x32dbg|(JSB|UTM|Windows) VM'
     check_rule 'counts over past PRs' '[Oo]ver (the last )?[0-9]+ (real |recent )?(merged |closed )?PRs'
     check_rule 'touches production' '(^|[^A-Za-z0-9])(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
@@ -175,6 +191,7 @@ check_text() {
     if grep -qE '^\|.*\|[[:space:]]*\**Truly-manual\**[[:space:]]*\|' "$PLAN"; then
         REFUSALS+=('has a Truly-manual row')
     fi
+    check_matrix
 
     if model=$("$ROOT/bin/lib/plan-impl-model" "$PLAN" 2>/dev/null); then
         case "$model" in
@@ -472,13 +489,13 @@ mark_started() {  # post-plan has the PR; an owner who queued the plan again alr
     printf 'started=1\n' >> "$SHIPPED"
 }
 
-reopen_wait() {  # a new wait job starts from "fired" again
-    case "$(marker_get state)" in
-        no-pr|failed)
-            ENTRY=$(marker_get entry)
-            write_marker fired "$(marker_get url)"
-            ;;
-    esac
+reopen_wait() {  # hand the wait to a new job; an older job sees the new id and stops
+    local state
+    state=$(marker_get state)
+    case "$state" in no-pr|failed) state=fired ;; esac
+    ENTRY=$(marker_get entry)
+    WAIT_ID="$(date +%s).$$"
+    write_marker "$state" "$(marker_get url)" || usage_error "cannot write $MARKER"
 }
 
 notify() {  # <message>: print it, and DM it when the wait job asked for DMs
@@ -491,15 +508,16 @@ notify() {  # <message>: print it, and DM it when the wait job asked for DMs
 
 wait_timed_out() {
     local url
+    stop_if_replaced "$SENT"
     url=$(marker_get url)
     notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. The session may have pushed to a claude/ branch; ship that PR by its number."
     end_wait no-pr
     exit 7
 }
 
-stop_if_replaced() {  # <marker text at the start>: end the wait when the send was undone
+stop_if_replaced() {  # <marker text at the start>: end the wait when the send was undone or a newer wait took over
     [ "$(cat "$MARKER" 2>/dev/null)" = "$1" ] && return 0
-    echo "the plan was queued, sent or cleared again since this wait began. Nothing was run."
+    echo "the plan was queued, sent or cleared again, or a newer wait took over. Nothing was run."
     exit 0
 }
 
@@ -527,7 +545,7 @@ poll_and_ship() {
         sleep "$POLL_SECS"
     done
     if [[ "$prs" == *$'\n'* ]]; then
-        notify "cloud-build: more than one open PR for $SLUG: ${prs//$'\n'/, }. Nothing was run."
+        notify "cloud-build: more than one open PR for $SLUG: ${prs//$'\n'/, }. Nothing was run. Close the extra ones, then run: bin/cloud-build --wait $SLUG"
         end_wait failed
         exit 8
     fi
@@ -544,7 +562,7 @@ poll_and_ship() {
         exit 0
     fi
     if [ "$rc" -ne 0 ]; then
-        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Run: bin/post-plan-now --allow-test-only --auto --pr $prs"
+        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG"
         end_wait failed
         rm -f "$SHIPPED"
         exit 8

@@ -304,4 +304,20 @@ run_watch --slug s1 --force
 want "names the cloud session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 deny "no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "gave up"
 
+echo "== 24. a send still in progress is not reported"
+for state in parked sending; do
+    make_tree "c24$state"
+    touch "$AM/skipped/s1.md"
+    printf 'state=%s\n' "$state" > "$AM/skipped/s1.md.cloud"
+    run_watch --slug s1 --force --wait 1
+    deny "$state: no cloud report yet" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+    deny "$state: no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "gave up"
+done
+make_tree c24old
+touch "$AM/skipped/s1.md"
+printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
+touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force --wait 1
+want "an old sending marker is reported" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+
 h_done

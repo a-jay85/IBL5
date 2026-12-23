@@ -307,7 +307,12 @@ while true; do
     if exists "$AM/done/$PLAN"; then
         fire "✅ automouse finished **$SLUG** — plan landed in done/."
     elif exists "$AM/skipped/$PLAN.cloud"; then
-        fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
+        # bin/cloud-build parks the plan first and takes it back when the send is refused.
+        # A send lasts about a minute, so an older parked or sending marker is final.
+        if ! grep -qE '^state=(parked|sending)$' "$AM/skipped/$PLAN.cloud" 2>/dev/null \
+            || [ -n "$(find "$AM/skipped/$PLAN.cloud" -mmin +2 2>/dev/null)" ]; then
+            fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
+        fi
     elif exists "$AM/skipped/$PLAN"; then
         fire "⚠️ automouse gave up on **$SLUG** — plan landed in skipped/ after failed attempts."
     fi

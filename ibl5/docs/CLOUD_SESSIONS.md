@@ -98,12 +98,12 @@ plan slug, stop and change nothing.
 | 5 | The send result is unknown and the plan stays parked. | Look at https://claude.ai/code. Run `bin/cloud-build --wait <slug>` if the session is there, or `bin/automouse/queue <slug>` if it is missing. |
 | 6 | The session started and the wait job did not. | Run `bin/cloud-build --wait <slug>`. |
 | 7 | No PR showed up before the time limit. | Check the session, then run `bin/cloud-build --wait <slug>`. |
-| 8 | A PR showed up and post-plan did not run cleanly. | Run `bin/post-plan-now --allow-test-only --auto --pr <n>`. If the message lists several PRs, close the extra ones first. |
+| 8 | A PR showed up and post-plan did not run cleanly. | Fix the cause the wait log shows, then run `bin/cloud-build --wait <slug>`. If the message lists several PRs, close the extra ones first. |
 
 **Limits**
 
-- The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again.
-- The script refuses a plan that has a laptop step.
+- The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again, and an older wait for the same plan then stops by itself.
+- The script refuses a plan that has a laptop step. That includes a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR.
 - The checks match fixed phrases. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
 
 ## Check the first session

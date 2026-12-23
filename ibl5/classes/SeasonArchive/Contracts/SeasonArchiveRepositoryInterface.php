@@ -10,7 +10,7 @@ namespace SeasonArchive\Contracts;
  * Defines methods for retrieving season archive data from the database,
  * including awards, playoff results, team awards, HEAT standings, and GM history.
  *
- * @phpstan-type AwardRow array{year: int, award: string, name: string, table_id: int}
+ * @phpstan-type AwardRow array{year: int, award: string, name: string, pid: int|null, table_id: int}
  * @phpstan-type PlayoffRow array{year: int, round: int, winner: string, loser: string, winner_games: int, loser_games: int}
  * @phpstan-type TeamAwardRow array{year: int, name: string, award: string, id: int}
  * @phpstan-type GmAwardWithTeamRow array{year: int, award: string, gm_display_name: string, team_name: string, table_id: int}

@@ -124,11 +124,10 @@ final class PlayerActionController
 
         // Trading card (mirrors PlayerPageController::renderPage assembly)
         $playerRepository = new PlayerRepository($this->mysqliDb);
-        $playerName = $player->getName() ?? '';
-        $asg = $playerRepository->getAllStarGameCount($playerName);
-        $threepointcontests = $playerRepository->getThreePointContestCount($playerName);
-        $dunkcontests = $playerRepository->getDunkContestCount($playerName);
-        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerName);
+        $asg = $playerRepository->getAllStarGameCount($playerID);
+        $threepointcontests = $playerRepository->getThreePointContestCount($playerID);
+        $dunkcontests = $playerRepository->getDunkContestCount($playerID);
+        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerID);
         $playerStats = PlayerStats::withPlayerID($this->mysqliDb, $playerID);
         $contractDisplay = implode('/', $player->getRemainingContractArray());
         $cardHtml = PlayerTradingCardFlipView::render(

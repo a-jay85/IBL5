@@ -11,8 +11,9 @@ use SeasonArchive\SeasonArchiveService;
 /**
  * Characterization pin for SeasonArchiveService::getSeasonDetail().
  *
- * Pins the full returned array (value types and key order), the order in which
- * player names reach getPlayerIdsByNames(), and the repository call order.
+ * Pins the full returned array (value types and key order), the names that get a
+ * player link, and the repository call order. playerIds is a lookup map, so its
+ * pairs are pinned but their order is not.
  *
  * @covers \SeasonArchive\SeasonArchiveService
  */
@@ -56,9 +57,6 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
 
     /** @var list<string> */
     private array $calls = [];
-
-    /** @var list<string> */
-    private array $lookedUpNames = [];
 
     public function testGetSeasonDetailReturnsFullyPinnedArrayInKeyOrder(): void
     {
@@ -158,16 +156,27 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
             'teamIds' => ['Hawks' => 1, 'Bulls' => 4],
         ];
 
-        self::assertSame($expected, $service->getSeasonDetail(2000));
+        $detail = $service->getSeasonDetail(2000);
+        self::assertNotNull($detail);
+        ksort($expected['playerIds']);
+        ksort($detail['playerIds']);
+
+        self::assertSame($expected, $detail);
     }
 
-    public function testPlayerIdLookupReceivesNamesInSectionInsertionOrder(): void
+    public function testPlayerIdsCoverSectionNamesAndSkipDecoyAward(): void
     {
         $service = $this->buildService(self::awardsFixture());
 
-        $service->getSeasonDetail(2000);
+        $detail = $service->getSeasonDetail(2000);
 
-        self::assertSame(self::EXPECTED_NAME_ORDER, $this->lookedUpNames);
+        self::assertNotNull($detail);
+        self::assertArrayNotHasKey('Zed Decoy', $detail['playerIds']);
+        $linked = array_keys($detail['playerIds']);
+        $expected = self::EXPECTED_NAME_ORDER;
+        sort($linked);
+        sort($expected);
+        self::assertSame($expected, $linked);
     }
 
     public function testRepositoryIsQueriedInOriginalOrderWithHeatYear(): void
@@ -185,7 +194,6 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
             'getHeatWinLossByYear(1999)',
             'getTeamColors()',
             'getTeamConferences()',
-            'getPlayerIdsByNames(33)',
         ], $this->calls);
     }
 
@@ -206,12 +214,11 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
     }
 
     /**
-     * @param list<array{year: int, award: string, name: string, table_id: int}> $awards
+     * @param list<array{year: int, award: string, name: string, pid: int|null, table_id: int}> $awards
      */
     private function buildService(array $awards): SeasonArchiveService
     {
         $this->calls = [];
-        $this->lookedUpNames = [];
 
         $repository = self::createStub(SeasonArchiveRepositoryInterface::class);
 
@@ -289,19 +296,6 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
                 return ['Hawks' => 'Eastern', 'Nets' => 'Eastern', 'Lakers' => 'Western', 'Bulls' => 'Western'];
             }
         );
-        $repository->method('getPlayerIdsByNames')->willReturnCallback(
-            function (array $names): array {
-                $this->calls[] = 'getPlayerIdsByNames(' . count($names) . ')';
-                $this->lookedUpNames = array_values($names);
-
-                $ids = [];
-                foreach (array_values($names) as $i => $name) {
-                    $ids[$name] = 101 + $i;
-                }
-
-                return $ids;
-            }
-        );
 
         return new SeasonArchiveService($repository);
     }
@@ -321,7 +315,7 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
      * Rows are deliberately in reverse of section order, so row order can never
      * masquerade as call order.
      *
-     * @return list<array{year: int, award: string, name: string, table_id: int}>
+     * @return list<array{year: int, award: string, name: string, pid: int|null, table_id: int}>
      */
     private static function awardsFixture(): array
     {
@@ -373,9 +367,14 @@ class SeasonArchiveServiceDetailCharacterizationTest extends TestCase
             ['Most Improved Player', 'Zed Decoy'],
         ];
 
+        $pids = ['Zed Decoy' => 999];
+        foreach (self::EXPECTED_NAME_ORDER as $i => $name) {
+            $pids[$name] = 101 + $i;
+        }
+
         $rows = [];
         foreach ($pairs as $i => [$award, $name]) {
-            $rows[] = ['year' => 2000, 'award' => $award, 'name' => $name, 'table_id' => $i + 1];
+            $rows[] = ['year' => 2000, 'award' => $award, 'name' => $name, 'pid' => $pids[$name] ?? null, 'table_id' => $i + 1];
         }
 
         return $rows;

@@ -138,13 +138,11 @@ final class PlayerRecordRepository extends \Database\BaseMysqliRepository
      */
     public function getMostAllStarAppearances(): array
     {
-        // Two players of one name can hold one award in one year; a name counts it once.
-        $query = "SELECT a.name, h.pid, COUNT(*) AS appearances
-            FROM (SELECT DISTINCT year, award, name FROM `ibl_awards`) a
-            LEFT JOIN (SELECT DISTINCT pid, name FROM `ibl_hist`) h ON h.name = a.name
+        $query = "SELECT MAX(a.name) AS name, a.pid, COUNT(*) AS appearances
+            FROM `ibl_awards` a
             WHERE a.award LIKE '%Conference All-Star'
-            GROUP BY a.name, h.pid
-            ORDER BY appearances DESC, a.name ASC
+            GROUP BY a.pid, CASE WHEN a.pid IS NULL THEN a.name END
+            ORDER BY appearances DESC, name ASC, COALESCE(a.pid, 0) ASC
             LIMIT 5";
 
         $rows = $this->fetchAll($query);

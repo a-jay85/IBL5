@@ -17,8 +17,9 @@ interface PlayerAwardsAndNewsViewInterface extends PlayerViewInterface
      * Shows all awards by year and a list of news articles
      * that mention the player.
      * 
-     * @param string $playerName Player name to fetch awards and articles for
+     * @param int $pid Player ID to fetch awards for
+     * @param string $playerName Player name to fetch articles for
      * @return string Rendered HTML content
      */
-    public function renderAwardsAndNews(string $playerName): string;
+    public function renderAwardsAndNews(int $pid, string $playerName): string;
 }

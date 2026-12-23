@@ -38,7 +38,7 @@ class SeasonArchiveEntryPointTest extends ModuleEntryPointTestCase
     {
         // Award row → getSeasonDetail(1989) returns non-null → detail page renders.
         $this->mockDb->onQuery('ibl_awards', [
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'pid' => null, 'table_id' => 1],
         ]);
 
         $output = $this->runModule('SeasonArchive', get: ['year' => '1989']);
@@ -70,7 +70,7 @@ class SeasonArchiveEntryPointTest extends ModuleEntryPointTestCase
     {
         // (int)'1989abc' === 1989, so the detail branch renders.
         $this->mockDb->onQuery('ibl_awards', [
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'pid' => null, 'table_id' => 1],
         ]);
 
         $output = $this->runModule('SeasonArchive', get: ['year' => '1989abc']);

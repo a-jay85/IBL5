@@ -189,12 +189,24 @@ class AwardHistoryRepositoryTest extends DatabaseTestCase
     {
         $pid = 200120001;
         $this->insertTestPlayer($pid, 'AWH PidKnown');
-        $this->insertAwardRow('AWH PidKnown', 'MVP', 2020);
+        $this->insertAwardRow('AWH PidKnown', 'MVP', 2020, $pid);
 
         $result = $this->repo->searchAwards($this->buildParams(['name' => 'AWH PidKnown']));
 
         self::assertSame(1, $result['count']);
         self::assertSame($pid, $result['results'][0]['pid']);
+    }
+
+    public function testSharedNameAwardReturnsOneRowWithItsOwnPid(): void
+    {
+        $this->insertTestPlayer(200120010, 'AWH Twin');
+        $this->insertTestPlayer(200120011, 'AWH Twin');
+        $this->insertAwardRow('AWH Twin', 'MVP', 2020, 200120011);
+
+        $result = $this->repo->searchAwards($this->buildParams(['name' => 'AWH Twin']));
+
+        self::assertSame(1, $result['count']);
+        self::assertSame([200120011], array_column($result['results'], 'pid'));
     }
 
     public function testPidNullForPlayersNotInPlr(): void

@@ -208,17 +208,17 @@ When refactoring player pages to use views:
 
 ## Repository Methods Available
 
-- `getAllStarGameCount(string $playerName): int`
-- `getThreePointContestCount(string $playerName): int`
-- `getDunkContestCount(string $playerName): int`
-- `getRookieSophChallengeCount(string $playerName): int`
+- `getAllStarGameCount(int $pid): int`
+- `getThreePointContestCount(int $pid): int`
+- `getDunkContestCount(int $pid): int`
+- `getRookieSophChallengeCount(int $pid): int`
 - `getSimDates(int $limit = 20): array`
 - `getBoxScoresBetweenDates(int $playerID, string $startDate, string $endDate): array`
 - `getHistoricalStats(int $playerID): array`
 - `getPlayoffStats(string $playerName): array`
 - `getHeatStats(string $playerName): array`
 - `getOlympicsStats(string $playerName): array`
-- `getAwards(string $playerName): array`
+- `getAwards(int $pid): array`
 
 ## Notes
 

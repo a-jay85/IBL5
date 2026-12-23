@@ -30,6 +30,18 @@ class SeasonArchiveRepositoryTest extends DatabaseTestCase
         self::assertSame($sorted, $result);
     }
 
+    public function testGetAwardsByYearReturnsAwardPid(): void
+    {
+        $this->insertTestPlayer(200090002, 'SA Pid Winner');
+        $this->insertAwardRow('SA Pid Winner', 'Test Award A', 2097, 200090002);
+        $this->insertAwardRow('SA No Pid Winner', 'Test Award B', 2097);
+
+        $pids = array_column($this->repo->getAwardsByYear(2097), 'pid', 'name');
+
+        self::assertSame(200090002, $pids['SA Pid Winner']);
+        self::assertNull($pids['SA No Pid Winner']);
+    }
+
     public function testGetAwardsByYearReturnsRowsForKnownYear(): void
     {
         // Insert a test award to ensure we have data for a specific year

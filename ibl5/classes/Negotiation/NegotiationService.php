@@ -62,11 +62,10 @@ class NegotiationService implements NegotiationServiceInterface
 
         // Trading card (mirrors PlayerPageController::renderPage assembly)
         $playerRepository = new \Player\PlayerRepository($this->db);
-        $playerName = $player->getName() ?? '';
-        $asg = $playerRepository->getAllStarGameCount($playerName);
-        $threepointcontests = $playerRepository->getThreePointContestCount($playerName);
-        $dunkcontests = $playerRepository->getDunkContestCount($playerName);
-        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerName);
+        $asg = $playerRepository->getAllStarGameCount($playerID);
+        $threepointcontests = $playerRepository->getThreePointContestCount($playerID);
+        $dunkcontests = $playerRepository->getDunkContestCount($playerID);
+        $rooksoph = $playerRepository->getRookieSophChallengeCount($playerID);
         $playerStats = \Player\Stats\PlayerStats::withPlayerID($this->db, $playerID);
         $contractDisplay = implode('/', $player->getRemainingContractArray());
         $cardHtml = \Player\Views\PlayerTradingCardFlipView::render(

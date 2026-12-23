@@ -146,7 +146,7 @@ class SeasonArchiveService implements SeasonArchiveServiceInterface
             'allStarCoaches' => $this->awardExtractor->getAllStarCoaches($gmAwards, $year, $teamConferences),
             'iblChampionCoach' => $this->awardExtractor->getIblChampionCoach($gmTenures, $iblFinals['winner'], $year),
             'teamColors' => $teamColors,
-            'playerIds' => $this->repository->getPlayerIdsByNames(array_keys($collectedPlayerNames)),
+            'playerIds' => self::playerIdsFromAwards($awards, $collectedPlayerNames),
             'teamIds' => $this->buildTeamIds($teamColors),
         ];
     }
@@ -368,5 +368,32 @@ class SeasonArchiveService implements SeasonArchiveServiceInterface
         }
 
         return 'https://challonge.com/iblplayoffs' . $year;
+    }
+
+    /**
+     * Name-to-pid links for one season's winners. A name gets no link when two winners share it
+     * that season, or when any of its rows has no pid.
+     *
+     * @param list<AwardRow> $awards
+     * @param array<string, mixed> $names
+     * @return array<string, int>
+     */
+    private static function playerIdsFromAwards(array $awards, array $names): array
+    {
+        /** @var array<string, int|null> $ids null marks a name that gets no link */
+        $ids = [];
+        foreach ($awards as $award) {
+            $name = $award['name'];
+            $pid = $award['pid'];
+            if (!array_key_exists($name, $names)) {
+                continue;
+            }
+            if (array_key_exists($name, $ids) && $ids[$name] !== $pid) {
+                $pid = null;
+            }
+            $ids[$name] = $pid;
+        }
+
+        return array_filter($ids, static fn (?int $pid): bool => $pid !== null);
     }
 }

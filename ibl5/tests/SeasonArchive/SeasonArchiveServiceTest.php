@@ -77,16 +77,16 @@ class SeasonArchiveServiceTest extends TestCase
     public function testGetSeasonDetailReturnsDataForValidYear(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'table_id' => 76],
-            ['year' => 1989, 'award' => 'Defensive Player of the Year (1st)', 'name' => 'Hakeem Olajuwon', 'table_id' => 77],
-            ['year' => 1989, 'award' => 'Rookie of the Year (1st)', 'name' => 'Test Rookie', 'table_id' => 78],
-            ['year' => 1989, 'award' => '6th Man Award (1st)', 'name' => 'Test SixthMan', 'table_id' => 79],
-            ['year' => 1989, 'award' => 'IBL Finals MVP', 'name' => 'Test FinalsMVP', 'table_id' => 80],
-            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Test Scorer', 'table_id' => 81],
-            ['year' => 1989, 'award' => 'Rebounding Leader (1st)', 'name' => 'Test Rebounder', 'table_id' => 82],
-            ['year' => 1989, 'award' => 'Assists Leader (1st)', 'name' => 'Test Assister', 'table_id' => 83],
-            ['year' => 1989, 'award' => 'Steals Leader (1st)', 'name' => 'Test Stealer', 'table_id' => 84],
-            ['year' => 1989, 'award' => 'Blocks Leader (1st)', 'name' => 'Test Blocker', 'table_id' => 85],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Arvydas Sabonis', 'pid' => 100, 'table_id' => 76],
+            ['year' => 1989, 'award' => 'Defensive Player of the Year (1st)', 'name' => 'Hakeem Olajuwon', 'pid' => null, 'table_id' => 77],
+            ['year' => 1989, 'award' => 'Rookie of the Year (1st)', 'name' => 'Test Rookie', 'pid' => null, 'table_id' => 78],
+            ['year' => 1989, 'award' => '6th Man Award (1st)', 'name' => 'Test SixthMan', 'pid' => null, 'table_id' => 79],
+            ['year' => 1989, 'award' => 'IBL Finals MVP', 'name' => 'Test FinalsMVP', 'pid' => null, 'table_id' => 80],
+            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Test Scorer', 'pid' => null, 'table_id' => 81],
+            ['year' => 1989, 'award' => 'Rebounding Leader (1st)', 'name' => 'Test Rebounder', 'pid' => null, 'table_id' => 82],
+            ['year' => 1989, 'award' => 'Assists Leader (1st)', 'name' => 'Test Assister', 'pid' => null, 'table_id' => 83],
+            ['year' => 1989, 'award' => 'Steals Leader (1st)', 'name' => 'Test Stealer', 'pid' => null, 'table_id' => 84],
+            ['year' => 1989, 'award' => 'Blocks Leader (1st)', 'name' => 'Test Blocker', 'pid' => null, 'table_id' => 85],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([
             ['year' => 1989, 'round' => 4, 'winner' => 'Clippers', 'loser' => 'Raptors', 'winner_games' => 4, 'loser_games' => 3],
@@ -101,9 +101,6 @@ class SeasonArchiveServiceTest extends TestCase
         ]);
         $this->mockRepository->method('getTeamColors')->willReturn([
             'Clippers' => ['color1' => 'C8102E', 'color2' => 'FFFFFF', 'teamid' => 5],
-        ]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([
-            'Arvydas Sabonis' => 100,
         ]);
 
         $result = $this->service->getSeasonDetail(1989);
@@ -128,7 +125,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testGetSeasonDetailPrefersEraTeamColorsForThatSeason(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1995, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1995, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -157,14 +154,13 @@ class SeasonArchiveServiceTest extends TestCase
     public function testGetSeasonDetailUsesHeatYearMinusOne(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
         $this->mockRepository->method('getAllGmAwardsWithTeams')->willReturn([]);
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         // Verify that getHeatWinLossByYear is called with year - 1
         $this->mockRepository->expects($this->once())
@@ -180,14 +176,13 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo = $this->createMock(SeasonArchiveRepositoryInterface::class);
         $mockRepo->method('getTeamConferences')->willReturn([]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([]);
         $mockRepo->method('getAllGmAwardsWithTeams')->willReturn([]);
         $mockRepo->method('getAllGmTenuresWithTeams')->willReturn([]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $mockRepo->expects($this->once())
             ->method('getTeamAwardsByYear')
@@ -201,8 +196,8 @@ class SeasonArchiveServiceTest extends TestCase
     public function testExtractAwardHandlesTrailingWhitespace(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => "One-on-One Tournament Champion\n", 'name' => 'Test Player', 'table_id' => 1],
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 2],
+            ['year' => 1989, 'award' => "One-on-One Tournament Champion\n", 'name' => 'Test Player', 'pid' => null, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 2],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -210,7 +205,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
@@ -220,7 +214,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testGmOfYearFromNormalizedData(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -231,7 +225,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1990);
         $this->assertNotNull($result);
@@ -241,7 +234,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testGmOfYearReturnsEmptyWhenNotFound(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -251,7 +244,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
@@ -261,7 +253,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testTeamAwardsHtmlStrippedAndCategorized(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([
@@ -272,7 +264,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
@@ -285,7 +276,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testChallongeHeatUrlGeneration(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -293,7 +284,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         // Season I (1989): HEAT year = 1988
         $result = $this->service->getSeasonDetail(1989);
@@ -305,7 +295,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testChallongeHeatUrl1994Exception(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1995, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1995, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -313,7 +303,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         // Season VII (1995): HEAT year = 1994, uses lowercase
         $result = $this->service->getSeasonDetail(1995);
@@ -325,7 +314,7 @@ class SeasonArchiveServiceTest extends TestCase
     {
         $this->mockRepository->method('getAllSeasonYears')->willReturn([1989, 1990, 1991]);
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -342,7 +331,7 @@ class SeasonArchiveServiceTest extends TestCase
     {
         $this->mockRepository->method('getAllSeasonYears')->willReturn([1988, 1989]);
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -356,7 +345,7 @@ class SeasonArchiveServiceTest extends TestCase
     public function testPlayoffBracketGroupedByRound(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([
             ['year' => 1989, 'round' => 1, 'winner' => 'Raptors', 'loser' => 'Pelicans', 'winner_games' => 3, 'loser_games' => 0],
@@ -369,7 +358,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
@@ -388,10 +376,10 @@ class SeasonArchiveServiceTest extends TestCase
     public function testAllStarRostersExtracted(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
-            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'Player East 1', 'table_id' => 2],
-            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'Player East 2', 'table_id' => 3],
-            ['year' => 1989, 'award' => 'Western Conference All-Star', 'name' => 'Player West 1', 'table_id' => 4],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'Player East 1', 'pid' => null, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'Player East 2', 'pid' => null, 'table_id' => 3],
+            ['year' => 1989, 'award' => 'Western Conference All-Star', 'name' => 'Player West 1', 'pid' => null, 'table_id' => 4],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -399,7 +387,6 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
-        $this->mockRepository->method('getPlayerIdsByNames')->willReturn([]);
 
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
@@ -411,9 +398,9 @@ class SeasonArchiveServiceTest extends TestCase
     public function testPlayerIdsCollectedFromAllSources(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'MVP Player', 'table_id' => 1],
-            ['year' => 1989, 'award' => 'All-League First Team', 'name' => 'Team Player', 'table_id' => 2],
-            ['year' => 1989, 'award' => 'IBL Champion', 'name' => 'Roster Player', 'table_id' => 3],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'MVP Player', 'pid' => 1, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'All-League First Team', 'name' => 'Team Player', 'pid' => 2, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'IBL Champion', 'name' => 'Roster Player', 'pid' => 3, 'table_id' => 3],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -422,35 +409,25 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
 
-        // Verify that getPlayerIdsByNames is called with all collected names
-        $this->mockRepository->expects($this->once())
-            ->method('getPlayerIdsByNames')
-            ->with(self::callback(static function (array $names): bool {
-                return in_array('MVP Player', $names, true)
-                    && in_array('Team Player', $names, true)
-                    && in_array('Roster Player', $names, true);
-            }))
-            ->willReturn(['MVP Player' => 1, 'Team Player' => 2, 'Roster Player' => 3]);
-
         $result = $this->service->getSeasonDetail(1989);
         $this->assertNotNull($result);
-        $this->assertSame(1, $result['playerIds']['MVP Player']);
+        $this->assertSame(['MVP Player' => 1, 'Team Player' => 2, 'Roster Player' => 3], $result['playerIds']);
     }
 
     public function testPlayerNamesAutoCollectedFromAllExtractAwardCalls(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'MVP Player', 'table_id' => 1],
-            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Scorer', 'table_id' => 2],
-            ['year' => 1989, 'award' => 'All-Star Game MVP', 'name' => 'ASG MVP', 'table_id' => 3],
-            ['year' => 1989, 'award' => 'One-on-One Tournament Champion', 'name' => '1v1 Champ', 'table_id' => 4],
-            ['year' => 1989, 'award' => 'All-League First Team', 'name' => 'First Teamer', 'table_id' => 5],
-            ['year' => 1989, 'award' => 'All-Defensive Team (1st)', 'name' => 'Defender', 'table_id' => 6],
-            ['year' => 1989, 'award' => 'All-Rookie Team (1st)', 'name' => 'Rookie', 'table_id' => 7],
-            ['year' => 1989, 'award' => 'IBL Champion', 'name' => 'Champ Player', 'table_id' => 8],
-            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'East Star', 'table_id' => 9],
-            ['year' => 1989, 'award' => 'Slam Dunk Competition - Winner', 'name' => 'Dunker', 'table_id' => 10],
-            ['year' => 1989, 'award' => 'Three-Point Contest', 'name' => 'Shooter', 'table_id' => 11],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'MVP Player', 'pid' => 1, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Scorer', 'pid' => 2, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'All-Star Game MVP', 'name' => 'ASG MVP', 'pid' => 3, 'table_id' => 3],
+            ['year' => 1989, 'award' => 'One-on-One Tournament Champion', 'name' => '1v1 Champ', 'pid' => 4, 'table_id' => 4],
+            ['year' => 1989, 'award' => 'All-League First Team', 'name' => 'First Teamer', 'pid' => 5, 'table_id' => 5],
+            ['year' => 1989, 'award' => 'All-Defensive Team (1st)', 'name' => 'Defender', 'pid' => 6, 'table_id' => 6],
+            ['year' => 1989, 'award' => 'All-Rookie Team (1st)', 'name' => 'Rookie', 'pid' => 7, 'table_id' => 7],
+            ['year' => 1989, 'award' => 'IBL Champion', 'name' => 'Champ Player', 'pid' => 8, 'table_id' => 8],
+            ['year' => 1989, 'award' => 'Eastern Conference All-Star', 'name' => 'East Star', 'pid' => 9, 'table_id' => 9],
+            ['year' => 1989, 'award' => 'Slam Dunk Competition - Winner', 'name' => 'Dunker', 'pid' => 10, 'table_id' => 10],
+            ['year' => 1989, 'award' => 'Three-Point Contest', 'name' => 'Shooter', 'pid' => 11, 'table_id' => 11],
         ]);
         $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
         $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
@@ -459,26 +436,21 @@ class SeasonArchiveServiceTest extends TestCase
         $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
         $this->mockRepository->method('getTeamColors')->willReturn([]);
 
-        $expectedNames = [
-            'MVP Player', 'Scorer', 'ASG MVP', '1v1 Champ',
-            'First Teamer', 'Defender', 'Rookie', 'Champ Player',
-            'East Star', 'Dunker', 'Shooter',
-        ];
-
-        $this->mockRepository->expects($this->once())
-            ->method('getPlayerIdsByNames')
-            ->with(self::callback(static function (array $names) use ($expectedNames): bool {
-                foreach ($expectedNames as $expected) {
-                    if (!in_array($expected, $names, true)) {
-                        return false;
-                    }
-                }
-
-                return true;
-            }))
-            ->willReturn([]);
-
-        $this->service->getSeasonDetail(1989);
+        $result = $this->service->getSeasonDetail(1989);
+        $this->assertNotNull($result);
+        $this->assertSame([
+            'MVP Player' => 1,
+            'Scorer' => 2,
+            'ASG MVP' => 3,
+            '1v1 Champ' => 4,
+            'First Teamer' => 5,
+            'Defender' => 6,
+            'Rookie' => 7,
+            'Champ Player' => 8,
+            'East Star' => 9,
+            'Dunker' => 10,
+            'Shooter' => 11,
+        ], $result['playerIds']);
     }
 
     public function testAccumulatorResetsBetweenCalls(): void
@@ -498,43 +470,33 @@ class SeasonArchiveServiceTest extends TestCase
                 $callCount++;
                 if ($callCount === 1) {
                     return [
-                        ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season1 MVP', 'table_id' => 1],
+                        ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season1 MVP', 'pid' => 1, 'table_id' => 1],
                     ];
                 }
 
                 return [
-                    ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season2 MVP', 'table_id' => 2],
+                    ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season2 MVP', 'pid' => 2, 'table_id' => 2],
                 ];
             },
         );
 
-        $capturedNames = [];
-        $stubRepo->method('getPlayerIdsByNames')->willReturnCallback(
-            static function (array $names) use (&$capturedNames): array {
-                $capturedNames[] = $names;
-
-                return [];
-            },
-        );
-
         $service = new SeasonArchiveService($stubRepo);
-        $service->getSeasonDetail(1989);
-        $service->getSeasonDetail(1990);
+        $first = $service->getSeasonDetail(1989);
+        $second = $service->getSeasonDetail(1990);
 
-        $this->assertCount(2, $capturedNames);
-        $this->assertContains('Season1 MVP', $capturedNames[0]);
-        $this->assertNotContains('Season2 MVP', $capturedNames[0]);
-        $this->assertContains('Season2 MVP', $capturedNames[1]);
-        $this->assertNotContains('Season1 MVP', $capturedNames[1]);
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertSame(['Season1 MVP' => 1], $first['playerIds']);
+        $this->assertSame(['Season2 MVP' => 2], $second['playerIds']);
     }
 
     public function testReusedInstanceCollectsSameNamesAsFreshInstance(): void
     {
         $awards1989 = [
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season1 MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season1 MVP', 'pid' => 1, 'table_id' => 1],
         ];
         $awards1990 = [
-            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season2 MVP', 'table_id' => 2],
+            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Season2 MVP', 'pid' => 2, 'table_id' => 2],
         ];
 
         $buildRepo = static function (array $awards) {
@@ -551,20 +513,10 @@ class SeasonArchiveServiceTest extends TestCase
             return $repo;
         };
 
-        // Fresh single-call instance for 1990 — the reference set of collected names.
-        $freshNames = [];
-        $freshRepo = $buildRepo($awards1990);
-        $freshRepo->method('getPlayerIdsByNames')->willReturnCallback(
-            static function (array $names) use (&$freshNames): array {
-                $freshNames = $names;
-
-                return [];
-            },
-        );
-        (new SeasonArchiveService($freshRepo))->getSeasonDetail(1990);
+        // Fresh single-call instance for 1990: the reference links.
+        $fresh = (new SeasonArchiveService($buildRepo($awards1990)))->getSeasonDetail(1990);
 
         // Reused instance: 1989 first (potential contaminant), then 1990 on the SAME instance.
-        $reusedNames = [];
         $callCount = 0;
         $reusedRepo = self::createStub(SeasonArchiveRepositoryInterface::class);
         $reusedRepo->method('getTeamConferences')->willReturn([]);
@@ -581,25 +533,16 @@ class SeasonArchiveServiceTest extends TestCase
                 return $callCount === 1 ? $awards1989 : $awards1990;
             },
         );
-        $reusedRepo->method('getPlayerIdsByNames')->willReturnCallback(
-            static function (array $names) use (&$reusedNames): array {
-                $reusedNames = $names;   // overwritten each call; ends on the 1990 call
-
-                return [];
-            },
-        );
 
         $service = new SeasonArchiveService($reusedRepo);
         $service->getSeasonDetail(1989);
-        $service->getSeasonDetail(1990);
+        $reused = $service->getSeasonDetail(1990);
 
-        // The reused instance's second (1990) collected-name set must EQUAL the fresh
-        // single-call set — no stale 'Season1 MVP' carryover changes the collected names.
-        sort($freshNames);
-        sort($reusedNames);
-        $this->assertSame($freshNames, $reusedNames);
-        $this->assertContains('Season2 MVP', $reusedNames);
-        $this->assertNotContains('Season1 MVP', $reusedNames);
+        // No 'Season1 MVP' may carry over from the first call.
+        $this->assertNotNull($fresh);
+        $this->assertNotNull($reused);
+        $this->assertSame(['Season2 MVP' => 2], $fresh['playerIds']);
+        $this->assertSame($fresh['playerIds'], $reused['playerIds']);
     }
 
     public function testAllStarCoachesIncludedInSeasonDetail(): void
@@ -610,7 +553,7 @@ class SeasonArchiveServiceTest extends TestCase
             'Clippers' => 'Western',
         ]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1990, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([]);
         $mockRepo->method('getTeamAwardsByYear')->willReturn([]);
@@ -621,7 +564,6 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo->method('getAllGmTenuresWithTeams')->willReturn([]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(1990);
@@ -639,7 +581,7 @@ class SeasonArchiveServiceTest extends TestCase
             'Sting' => 'Eastern',
         ]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 2003, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 2003, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([]);
         $mockRepo->method('getTeamAwardsByYear')->willReturn([]);
@@ -650,7 +592,6 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo->method('getAllGmTenuresWithTeams')->willReturn([]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(2003);
@@ -665,7 +606,7 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo = $this->createMock(SeasonArchiveRepositoryInterface::class);
         $mockRepo->method('getTeamConferences')->willReturn([]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([]);
         $mockRepo->method('getTeamAwardsByYear')->willReturn([]);
@@ -673,7 +614,6 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo->method('getAllGmTenuresWithTeams')->willReturn([]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(1989);
@@ -687,7 +627,7 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo = $this->createMock(SeasonArchiveRepositoryInterface::class);
         $mockRepo->method('getTeamConferences')->willReturn([]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([
             ['year' => 1989, 'round' => 4, 'winner' => 'Clippers', 'loser' => 'Raptors', 'winner_games' => 4, 'loser_games' => 3],
@@ -700,7 +640,6 @@ class SeasonArchiveServiceTest extends TestCase
         ]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(1989);
@@ -713,7 +652,7 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo = $this->createMock(SeasonArchiveRepositoryInterface::class);
         $mockRepo->method('getTeamConferences')->willReturn([]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([
             ['year' => 2000, 'round' => 4, 'winner' => 'Lakers', 'loser' => 'Raptors', 'winner_games' => 4, 'loser_games' => 2],
@@ -726,7 +665,6 @@ class SeasonArchiveServiceTest extends TestCase
         ]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(2000);
@@ -740,7 +678,7 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo = $this->createMock(SeasonArchiveRepositoryInterface::class);
         $mockRepo->method('getTeamConferences')->willReturn([]);
         $mockRepo->method('getAwardsByYear')->willReturn([
-            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Test MVP', 'pid' => null, 'table_id' => 1],
         ]);
         $mockRepo->method('getPlayoffResultsByYear')->willReturn([]);
         $mockRepo->method('getTeamAwardsByYear')->willReturn([]);
@@ -748,11 +686,75 @@ class SeasonArchiveServiceTest extends TestCase
         $mockRepo->method('getAllGmTenuresWithTeams')->willReturn([]);
         $mockRepo->method('getHeatWinLossByYear')->willReturn([]);
         $mockRepo->method('getTeamColors')->willReturn([]);
-        $mockRepo->method('getPlayerIdsByNames')->willReturn([]);
 
         $service = new SeasonArchiveService($mockRepo);
         $result = $service->getSeasonDetail(1989);
         $this->assertNotNull($result);
         $this->assertSame('', $result['iblChampionCoach']);
+    }
+
+    public function testPlayerIdsComeFromAwardRows(): void
+    {
+        $result = $this->detailForAwards([
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Linked Winner', 'pid' => 41, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Linked Winner', 'pid' => 41, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'Assists Leader (1st)', 'name' => 'Unknown Winner', 'pid' => null, 'table_id' => 3],
+        ]);
+
+        $this->assertSame('Unknown Winner', $result['statisticalLeaders']['assists']);
+        $this->assertSame(['Linked Winner' => 41], $result['playerIds']);
+    }
+
+    public function testPlayerIdsOmitNameHeldByTwoPids(): void
+    {
+        $result = $this->detailForAwards([
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Shared Name', 'pid' => 51, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Shared Name', 'pid' => 52, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'Assists Leader (1st)', 'name' => 'Only One', 'pid' => 53, 'table_id' => 3],
+        ]);
+
+        $this->assertSame('Shared Name', $result['majorAwards']['mvp']);
+        $this->assertSame(['Only One' => 53], $result['playerIds']);
+    }
+
+    /**
+     * @param list<array{year: int, award: string, name: string, pid: int|null, table_id: int}> $awards
+     * @return array<string, mixed>
+     */
+    private function detailForAwards(array $awards): array
+    {
+        $repo = self::createStub(SeasonArchiveRepositoryInterface::class);
+        $repo->method('getAwardsByYear')->willReturn($awards);
+
+        $result = (new SeasonArchiveService($repo))->getSeasonDetail(1989);
+        $this->assertNotNull($result);
+
+        return $result;
+    }
+
+    /**
+     * @return array<string, array{list<int|null>}>
+     */
+    public static function mixedPidProvider(): array
+    {
+        return [
+            'row without pid comes first' => [[null, 61]],
+            'row without pid comes last' => [[61, null]],
+        ];
+    }
+
+    /**
+     * @param list<int|null> $pids
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('mixedPidProvider')]
+    public function testPlayerIdsOmitNameWithAnyRowLackingAPid(array $pids): void
+    {
+        $result = $this->detailForAwards([
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Half Linked', 'pid' => $pids[0], 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Scoring Leader (1st)', 'name' => 'Half Linked', 'pid' => $pids[1], 'table_id' => 2],
+            ['year' => 1989, 'award' => 'Assists Leader (1st)', 'name' => 'Only One', 'pid' => 62, 'table_id' => 3],
+        ]);
+
+        $this->assertSame(['Only One' => 62], $result['playerIds']);
     }
 }

@@ -59,8 +59,7 @@ class SeasonArchiveRepository extends BaseMysqliRepository implements SeasonArch
     {
         /** @var list<AwardRow> */
         return $this->fetchAll(
-            // Two players of one name can hold one award in one year; a name is listed once.
-            "SELECT year, award, name, MIN(table_id) AS table_id FROM `ibl_awards` WHERE year = ? GROUP BY year, award, name ORDER BY award ASC, table_id ASC",
+            "SELECT year, award, name, pid, table_id FROM `ibl_awards` WHERE year = ? ORDER BY award ASC, table_id ASC",
             "i",
             $year
         );

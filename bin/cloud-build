@@ -89,7 +89,6 @@ MAIN_ROOT="${CLOUD_BUILD_MAIN_ROOT:-$(resolve_canonical_root "$ROOT")}"
 QUEUE_DIR="$NIGHTLY_DIR/queue"
 SKIPPED_DIR="$NIGHTLY_DIR/skipped"
 PLAN="$PLANS_DIR/$SLUG.md"
-CONTEXT="$PLANS_DIR/$SLUG-shared-context.md"
 MARKER="$SKIPPED_DIR/$SLUG.md.cloud"
 SHIPPED="$SKIPPED_DIR/$SLUG.md.cloud-shipped"
 
@@ -240,11 +239,29 @@ check_remote() {
     fi
 }
 
+# One unit of a split plan names its program's file, <program>-shared-context.md, so
+# this sends every shared context file the plan names, plus the plan's own.
+gather_context() {  # writes $WORK/context
+    local names name own="$SLUG-shared-context.md"
+    names=$(grep -oE '[a-z0-9][a-z0-9._-]*-shared-context\.md' <<<"$FLAT" | sort -u) || true
+    [ ! -f "$PLANS_DIR/$own" ] || names=$(printf '%s\n%s\n' "$names" "$own" | sort -u)
+    : > "$WORK/context"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if [ ! -f "$PLANS_DIR/$name" ]; then
+            REFUSALS+=("names a shared context file that is missing: $name")
+            continue
+        fi
+        [ ! -s "$WORK/context" ] || printf '\n\n' >> "$WORK/context"  # dry-run-ok: this run's temp dir
+        # dry-run-ok: writes only to this run's temp dir, which on_exit removes
+        cat "$PLANS_DIR/$name" >> "$WORK/context" || usage_error "cannot read $PLANS_DIR/$name"
+    done <<<"$names"
+}
+
 build_payload() {
-    local ctx_file=/dev/null
-    [ ! -f "$CONTEXT" ] || ctx_file="$CONTEXT"
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/cloud-build.XXXXXX") || usage_error "cannot make a temp dir"
-    jq -n --arg slug "$SLUG" --rawfile plan "$PLAN" --rawfile ctx "$ctx_file" \
+    gather_context
+    jq -n --arg slug "$SLUG" --rawfile plan "$PLAN" --rawfile ctx "$WORK/context" \
         '{text: ("Plan slug: " + $slug + "\n\n===== PLAN =====\n" + $plan + "\n\n===== SHARED CONTEXT =====\n" + $ctx)}' \
         > "$WORK/payload.json" || usage_error "jq could not build the payload"
     PAYLOAD_BYTES=$(jq '.text | utf8bytelength' "$WORK/payload.json") || usage_error "jq could not size the payload"
@@ -492,7 +509,8 @@ mark_started() {  # post-plan has the PR; an owner who queued the plan again alr
 reopen_wait() {  # hand the wait to a new job; an older job sees the new id and stops
     local state
     state=$(marker_get state)
-    case "$state" in no-pr|failed) state=fired ;; esac
+    # The owner runs --wait after an unknown send only once the session is found.
+    case "$state" in no-pr|failed|sending) state=fired ;; esac
     ENTRY=$(marker_get entry)
     WAIT_ID="$(date +%s).$$"
     write_marker "$state" "$(marker_get url)" || usage_error "cannot write $MARKER"

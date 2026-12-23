@@ -620,5 +620,14 @@ pin "$NDIR/skipped/demo.md" "$NDIR/skipped/demo.md.cloud" "$NDIR/skipped/demo.md
 body=$(run_digest --dry-run)
 assert_contains     "row39: the plan is listed" "demo" "$body"
 assert_not_contains "row39: no marker line" ".cloud" "$body"
+printf 'state=fired\n' > "$NDIR/skipped/demo.md.cloud"
+pin "$NDIR/skipped/half.md"
+printf 'state=parked\n' > "$NDIR/skipped/half.md.cloud"
+body=$(run_digest --dry-run)
+assert_contains     "row39: cloud plan has its own line" "☁️ demo" "$body"
+assert_contains     "row39: cloud count" "☁️ Sent to the cloud 1" "$body"
+assert_not_contains "row39: cloud plan is not skipped" "⏭ demo" "$body"
+assert_contains     "row39: an unsent plan stays skipped" "⏭ half" "$body"
+assert_contains     "row39: skipped count" "⏭ Skipped 1" "$body"
 h_pass "row39 — cloud markers in skipped/ are not plans"
 h_done

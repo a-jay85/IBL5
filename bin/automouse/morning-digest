@@ -120,6 +120,7 @@ SKIPPED_SEEN=""
 
 COMPLETED=()
 SKIPPED_PLANS=()
+CLOUD_PLANS=()
 FAILED=()
 PARKED=()
 RUNNING=()
@@ -145,6 +146,11 @@ if [ -d "$SKIPPED_DIR" ]; then
     base="$(normalize_plan_name "$base")"
     case "$SKIPPED_SEEN" in *":${base}:"*) continue ;; esac
     SKIPPED_SEEN="${SKIPPED_SEEN}:${base}:"
+    # bin/cloud-build writes this marker. state=parked means nothing was sent yet.
+    if [ -f "$f.cloud" ] && ! grep -q '^state=parked$' "$f.cloud"; then
+      CLOUD_PLANS+=("$base")
+      continue
+    fi
     SKIPPED_PLANS+=("$base")
   # ! -name '.*': Finder drops .DS_Store here when the owner browses the folder.
   done < <(find_in_window "$SKIPPED_DIR" \( -type f -o -type l \) ! -name '.*')
@@ -272,10 +278,11 @@ fi
 
 n_completed=${#COMPLETED[@]}
 n_skipped=${#SKIPPED_PLANS[@]}
+n_cloud=${#CLOUD_PLANS[@]}
 n_failed=${#FAILED[@]}
 n_parked=${#PARKED[@]}
 n_running=${#RUNNING[@]}
-total=$(( n_completed + n_skipped + n_failed + n_parked + n_running ))
+total=$(( n_completed + n_skipped + n_cloud + n_failed + n_parked + n_running ))
 
 if [ $total -eq 0 ]; then
   BODY="🌙 Automouse — no plans ran last night (${D})."
@@ -286,6 +293,10 @@ else
   if [ $n_skipped -gt 0 ]; then
     [ -n "$counts_line" ] && counts_line+=" · "
     counts_line+="⏭ Skipped ${n_skipped}"
+  fi
+  if [ $n_cloud -gt 0 ]; then
+    [ -n "$counts_line" ] && counts_line+=" · "
+    counts_line+="☁️ Sent to the cloud ${n_cloud}"
   fi
   if [ $n_failed -gt 0 ]; then
     [ -n "$counts_line" ] && counts_line+=" · "
@@ -309,6 +320,10 @@ else
   sorted_skipped=()
   if [ $n_skipped -gt 0 ]; then
     while IFS= read -r line; do sorted_skipped+=("$line"); done < <(printf '%s\n' "${SKIPPED_PLANS[@]}" | sort)
+  fi
+  sorted_cloud=()
+  if [ $n_cloud -gt 0 ]; then
+    while IFS= read -r line; do sorted_cloud+=("$line"); done < <(printf '%s\n' "${CLOUD_PLANS[@]}" | sort)
   fi
   sorted_failed=()
   if [ $n_failed -gt 0 ]; then
@@ -348,6 +363,10 @@ else
   for p in "${sorted_skipped[@]:-}"; do
     [ -z "$p" ] && continue
     plan_lines+=$'\n'"⏭ $(plan_link "${p%.md}")"
+  done
+  for p in "${sorted_cloud[@]:-}"; do
+    [ -z "$p" ] && continue
+    plan_lines+=$'\n'"☁️ $(plan_link "${p%.md}")"
   done
   for entry in "${sorted_failed[@]:-}"; do
     [ -z "$entry" ] && continue

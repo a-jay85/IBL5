@@ -311,7 +311,11 @@ while true; do
         # A send lasts about a minute, so an older parked or sending marker is final.
         if ! grep -qE '^state=(parked|sending)$' "$AM/skipped/$PLAN.cloud" 2>/dev/null \
             || [ -n "$(find "$AM/skipped/$PLAN.cloud" -mmin +2 2>/dev/null)" ]; then
-            fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
+            if grep -q '^state=parked$' "$AM/skipped/$PLAN.cloud" 2>/dev/null; then
+                fire "⚠️ **$SLUG** left the queue but was never sent to the cloud. Run bin/automouse/queue $SLUG to queue it again."
+            else
+                fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
+            fi
         fi
     elif exists "$AM/skipped/$PLAN"; then
         fire "⚠️ automouse gave up on **$SLUG** — plan landed in skipped/ after failed attempts."

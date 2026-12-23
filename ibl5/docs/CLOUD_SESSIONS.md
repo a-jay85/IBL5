@@ -93,7 +93,7 @@ plan slug, stop and change nothing.
 |------|---------|-----------|
 | 0 | Sent, shipped, or a passing dry run. | Read the output. |
 | 2 | Bad usage or missing setup. | Fix what the message names and check the setup steps above. |
-| 3 | The plan was refused. | Leave it for automouse to build on the laptop. |
+| 3 | The plan or the wait was refused, and nothing changed. | Read the reason. A plan still in the queue stays there for automouse to build on the laptop. For a plan already sent, `bin/automouse/queue status` names the next step. |
 | 4 | Nothing was sent and the plan is back in the queue. | Fix the cause in the message and run it again. |
 | 5 | The send result is unknown and the plan stays parked. | Look at https://claude.ai/code. Run `bin/cloud-build --wait <slug>` if the session is there, or `bin/automouse/queue <slug>` if it is missing. |
 | 6 | The session started and the wait job did not. | Run `bin/cloud-build --wait <slug>`. |

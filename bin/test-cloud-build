@@ -416,6 +416,30 @@ case_payload() {
     if cmp -s "$T/want" "$T/got"; then h_pass "payload: exact bytes"; else h_fail "payload: exact bytes"; fi
     h_absent "payload: nothing ran" "$T/pwned"
 
+    # A unit of a split plan points at the program's file.
+    new_env
+    mk_creds
+    mk_plan "Shared context: $P/prog-shared-context.md. The rule says <program>-shared-context.md."
+    printf 'frozen decision A\n' > "$P/prog-shared-context.md"
+    printf 'unrelated\n' > "$P/other-shared-context.md"
+    run_cb demo
+    h_eq "payload program file: exit 0" 0 "$RC"
+    h_contains "payload program file: sent" "$(jq -j '.text' "$L/curl.payload")" $'SHARED CONTEXT =====\nfrozen decision A'
+    h_not_contains "payload program file: no other file" "$(jq -j '.text' "$L/curl.payload")" "unrelated"
+    new_env
+    mk_creds
+    mk_plan "Shared context: $P/prog-shared-context.md"
+    printf 'frozen decision A\n' > "$P/prog-shared-context.md"
+    printf 'own note\n' > "$P/demo-shared-context.md"
+    run_cb demo
+    h_contains "payload two files: both sent" "$(jq -j '.text' "$L/curl.payload")" $'own note\n\n\nfrozen decision A'
+    new_env
+    mk_creds
+    mk_plan "Shared context: $P/prog-shared-context.md"
+    run_cb demo
+    assert_refused 'payload missing file' 'names a shared context file that is missing: prog-shared-context.md'
+    h_eq "payload missing file: no send" 0 "$(calls curl.argv)"
+
     overhead=$(printf 'Plan slug: demo\n\n===== PLAN =====\n\n\n===== SHARED CONTEXT =====\n' | wc -c)
     for pad in 0 1; do
         new_env
@@ -902,6 +926,7 @@ case_wait_cmd() {
     h_eq "wait-cmd sending: exit 0" 0 "$RC"
     h_eq "wait-cmd sending: one job" 1 "$(calls launchctl.argv)"
     h_eq "wait-cmd sending: no send" 0 "$(calls curl.argv)"
+    status_next "wait-cmd sending: status after the wait starts" "wait for the PR from its cloud session"
 }
 
 case_bare_env() {

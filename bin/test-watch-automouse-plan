@@ -319,5 +319,12 @@ printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
 touch -t 202001010000 "$AM/skipped/s1.md.cloud"
 run_watch --slug s1 --force --wait 1
 want "an old sending marker is reported" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+make_tree c24oldparked
+touch "$AM/skipped/s1.md"
+printf 'state=parked\n' > "$AM/skipped/s1.md.cloud"
+touch -t 202001010000 "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force --wait 1
+want "an old parked marker says nothing was sent" "$(cat "$T/dm.body" 2>/dev/null)" "never sent to the cloud. Run bin/automouse/queue s1"
+deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 
 h_done

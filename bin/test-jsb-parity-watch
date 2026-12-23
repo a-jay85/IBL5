@@ -1117,47 +1117,108 @@ case_loop_targets_read_docs() {
     targets "name that only ends like a read doc" 1 "loop target: none" '- `engine/docs/old-jsb-trace-capture.md`'
 }
 
-# go_doc_reads <engine dir>: print each docs/*.md name that a Go file under <engine dir>
-# loads, one per line. A read is a string that ends in the name of a file in its docs/,
-# outside a // comment. A file that names the docs dir but no such doc prints
-# "UNRESOLVED <file>", since it may list the directory or build the name. A string with a
-# space in it is a sentence that cites the doc, so it does not count as naming the dir.
+# go_doc_reads <engine dir> [known-good file]: the docs that Go files under <engine dir>
+# read, as "READ engine/docs/<path>", and each line the scan cannot place, as
+# "UNRESOLVED <file>:<line>: <source>". The rules are in the script's docstring.
 go_doc_reads() {
-    local f code names name found
-    names=$(cd "$1/docs" && find . -name '*.md' | sed 's|.*/||')
-    while IFS= read -r f; do
-        code=$(sed -E 's,(^|[[:space:]])//.*$,,' "$f")
-        found=0
-        while IFS= read -r name; do
-            case "$code" in
-                *"\"$name\""*|*"/$name\""*|*"\`$name\`"*|*"/$name\`"*) printf '%s\n' "$name"; found=1 ;;
-            esac
-        done <<< "$names"
-        if [ "$found" = 0 ] && grep -qE '["`]([^"` ]*/)?docs(/[^"` ]*)?["`]' <<< "$code"; then echo "UNRESOLVED $f"; fi
-    done < <(grep -rlE --include='*.go' 'docs|\.md' "$1")
+    python3 -I "$REPO/bin/lib/jsb-engine-doc-reads.py" "$1" ${2:+--known-good "$2"}
 }
 
+# go_reads <label> <want> <file> <line>...: scan a tree that holds only <file>, made of the
+# given lines. <want> joins the output lines with "|", without the UNRESOLVED source text.
+go_reads() {
+    local label="$1" want="$2" file="$3" got
+    shift 3
+    rm -rf "$S/eng"
+    mkdir -p "$S/eng/docs/sub" "$S/eng/x"
+    touch "$S/eng/docs/a.md" "$S/eng/docs/b.md" "$S/eng/docs/sub/j27-nested.md"
+    printf '%s\n' "$@" > "$S/eng/$file"
+    got=$(go_doc_reads "$S/eng" 2>&1 | sed -E 's/^(UNRESOLVED [^:]*:[0-9]+):.*/\1/' | paste -sd'|' -)
+    h_eq "go scan: $label" "$want" "$got"
+}
+
+case_go_doc_reads_resolved() {
+    local t=x/r_test.go
+    sandbox go_reads_ok
+    go_reads "literal path" "READ engine/docs/a.md" "$t" 'os.ReadFile("../docs/a.md")'
+    go_reads "joined path" "READ engine/docs/a.md" "$t" 'os.ReadFile(filepath.Join("..", "docs", "a.md"))'
+    go_reads "joined path over two lines" "READ engine/docs/a.md" "$t" 'os.Open(filepath.Join("..",' '"docs", "a.md"))'
+    go_reads "strings added together" "READ engine/docs/a.md" "$t" 'os.ReadFile("../do" + "cs/a" + ".md")'
+    go_reads "escaped string" "READ engine/docs/a.md" "$t" 'os.ReadFile("../\x64ocs/a.md")'
+    go_reads "nested folder keeps its path" "READ engine/docs/sub/j27-nested.md" "$t" \
+        'os.ReadFile("../docs/sub/j27-nested.md")'
+    go_reads "several reads in one file" "READ engine/docs/a.md|READ engine/docs/sub/j27-nested.md" "$t" \
+        'os.ReadFile("../docs/a.md")' 'os.ReadFile(filepath.Join("..", "docs", "sub", "j27-nested.md"))'
+    go_reads "doc cited in a sentence" "READ engine/docs/a.md" x/a.go 'var why = "Port (engine/docs/a.md): " + "done"'
+    go_reads "embed of one doc" "READ engine/docs/a.md" e.go '//go:embed docs/a.md' 'var s string'
+    go_reads "commented-out reads" "" "$t" '// os.ReadFile("../docs/a.md")' 'x := 1 // "../docs/a.md"' \
+        '/* os.ReadDir("../docs")' '*/'
+    go_reads "a // inside a string hides nothing" "READ engine/docs/a.md" "$t" \
+        'u := "http://x" ; os.ReadFile("../docs/a.md")'
+    go_reads "own files only" "" "$t" 'os.ReadFile(filepath.Join("testdata", "x.json"))' \
+        'filepath.Glob("*.go")' 'os.ReadDir(dir)' 'filepath.WalkDir("testdata", fn)' '//go:embed *.txt'
+}
+
+case_go_doc_reads_unresolved() {
+    local t=x/r_test.go doc='os.ReadFile("../docs/a.md")' ok="READ engine/docs/a.md" bad="UNRESOLVED x/r_test.go"
+    sandbox go_reads_bad
+    # Each read is judged alone: line 1 names a doc, and line 2 must still be reported.
+    go_reads "folder listing" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir("../docs")'
+    go_reads "listing of a joined folder" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir(filepath.Join("..", "docs"))'
+    go_reads "listing beside the doc" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir(filepath.Dir(p))'
+    go_reads "opened folder" "$ok|$bad:2" "$t" "$doc" 'os.Open("../docs")'
+    go_reads "glob" "$ok|$bad:2" "$t" "$doc" 'filepath.Glob("../docs/*.md")'
+    go_reads "glob that never says docs" "$bad:1" "$t" 'filepath.Glob("../*/*")'
+    go_reads "glob under an unknown root" "$bad:1" "$t" 'filepath.Glob(filepath.Join(root, "*", "*"))'
+    go_reads "walk of a folder above" "$ok|$bad:2" "$t" "$doc" 'filepath.WalkDir("..", fn)'
+    go_reads "walk of an unknown folder" "$bad:1" "$t" 'filepath.WalkDir(root, fn)'
+    go_reads "root folder in a variable" "$bad:1" "$t" 'root := filepath.Join("..", "..")'
+    go_reads "const folder" "$ok|$bad:2" "$t" "$doc" 'const dir = "../docs"' 'os.ReadFile(dir + "/" + name)'
+    go_reads "variable path" "$ok|$bad:2" "$t" "$doc" 'p := filepath.Join("..", "docs", "b.md")' 'os.ReadFile(p)'
+    go_reads "joined with a variable" "$ok|$bad:2" "$t" "$doc" 'os.ReadFile(filepath.Join("..", "docs", name))'
+    go_reads "name built from parts" "$ok|$bad:2" "$t" "$doc" 'os.ReadFile(dir + name + ".md")'
+    go_reads "known name in an unknown folder" "$bad:1" "$t" 'os.ReadFile(filepath.Join(dir, "a.md"))'
+    go_reads "doc that does not exist" "$bad:1" "$t" 'os.ReadFile("../docs/gone.md")'
+    go_reads "working dir moved" "$bad:1|$bad:2" "$t" 'os.Chdir("../docs/sub")' 'os.ReadFile("../docs/a.md")'
+    go_reads "non-test code has no known working dir" "UNRESOLVED x/a.go:1" x/a.go "$doc"
+    go_reads "embed of the folder" "UNRESOLVED e.go:1" e.go '//go:embed docs' 'var f embed.FS'
+    go_reads "embed glob" "$ok|UNRESOLVED e.go:2" e.go '//go:embed docs/a.md' '//go:embed all:d*/sub'
+    go_reads "shell command" "$bad:1" "$t" 'exec.Command("sh", "-c", "cat ../docs/*")'
+}
+
+# GO_KNOWN_GOOD: lines in engine Go code that the scan cannot place and a person has
+# checked read no engine doc. Each excuses one occurrence of that exact line.
+#   walk.go, possessionclock_*   walk the archive folder and keep only archive files
+#   jsbtrace_test.go             checks the trace-evidence folder's own README
+#   gaptags_test.go              walks engine/ and opens only .go files
+GO_KNOWN_GOOD='internal/calibrate/walk.go: if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+internal/jsbtrace/jsbtrace_test.go: if _, err := os.Stat(filepath.Join(got, "README.md")); err != nil {
+internal/jsbtrace/jsbtrace_test.go: t.Fatalf("default dir lacks README.md: %v", err)
+internal/offseason/gaptags_test.go: root := filepath.Join("..", "..")
+internal/offseason/gaptags_test.go: err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+internal/sim/possessionclock_baseline_archive_test.go: err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {'
+
 case_loop_read_docs_cover_go_reads() {
-    local e reads name
+    local reads line rc
     sandbox read_docs_go
-    # The scan itself: a comment is no read, a path is one, a bare dir is unresolved.
-    e="$S/eng"
-    mkdir -p "$e/docs" "$e/x"
-    touch "$e/docs/cited.md" "$e/docs/joined.md" "$e/docs/slashed.md"
-    printf '// see engine/docs/cited.md\nvar a = 1 // "cited.md"\n' > "$e/x/a.go"
-    printf 'os.ReadFile(filepath.Join("..", "docs", "joined.md"))\n' > "$e/x/b_test.go"
-    printf 'os.ReadFile("../docs/slashed.md")\n' > "$e/x/c_test.go"
-    printf 'os.ReadDir("../docs")\n' > "$e/x/d_test.go"
-    h_eq "scan finds the reads and nothing else" \
-        "UNRESOLVED $e/x/d_test.go joined.md slashed.md" "$(go_doc_reads "$e" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    # One known-good line excuses one occurrence, so a copy of it still counts.
+    mkdir -p "$S/eng/docs" "$S/eng/x"
+    printf 'filepath.WalkDir(root, fn)\nfilepath.WalkDir(root, fn)\n' > "$S/eng/x/a.go"
+    echo 'x/a.go: filepath.WalkDir(root, fn)' > "$S/known"
+    h_eq "known-good line excuses one occurrence" "UNRESOLVED x/a.go:2: filepath.WalkDir(root, fn)" \
+        "$(go_doc_reads "$S/eng" "$S/known")"
+    # The watcher skips a j27 doc in a subfolder, so the scan must report the full path.
+    targets "nested j27 doc is not held" 1 "loop target: none" '- `engine/docs/sub/j27-nested.md`'
     # The real tree: the watcher must hold for every doc the engine's Go code reads.
-    reads=$(go_doc_reads "$REPO/engine" | LC_ALL=C sort -u)
-    h_contains "real tree: the walk-table doc is found" "$reads" "j27-live-outcome-map-port.md"
-    while IFS= read -r name; do
-        case "$name" in
-            UNRESOLVED*) h_fail "$name names engine/docs but no doc in it; name the doc, or teach go_doc_reads the form"; continue ;;
+    printf '%s\n' "$GO_KNOWN_GOOD" > "$S/known"
+    reads=$(go_doc_reads "$REPO/engine" "$S/known"); rc=$?
+    h_eq "real tree: scan exits 0" 0 "$rc"
+    h_contains "real tree: the walk-table doc is found" "$reads" "READ engine/docs/j27-live-outcome-map-port.md"
+    while IFS= read -r line; do
+        case "$line" in
+            "READ "*) targets "Go code reads ${line#READ }; add it to LOOP_READ_DOC_RE" 0 "loop target: engine/" "- \`${line#READ }\`" ;;
+            *) h_fail "$line" "may read an engine doc. Read it with os.ReadFile and a constant path, or add the line to GO_KNOWN_GOOD if it reads none" ;;
         esac
-        targets "Go code reads $name; add it to LOOP_READ_DOC_RE" 0 "loop target: engine/" "- \`engine/docs/$name\`"
     done <<< "$reads"
 }
 

@@ -232,7 +232,9 @@ LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 #   jsb-trace-capture.md   jsb-native tools/parity_loop prompt-steps/stuck-row.md tells a
 #                          run to read it, and site_capture.py cites it in the port brief
 # Add a doc here when new code or a prompt reads it. bin/test-jsb-parity-watch fails when
-# Go code under engine/ reads a doc this list lacks; it cannot see jsb-native.
+# Go code under engine/ reads a doc this list lacks, or has a line that may read a doc and
+# is not in its GO_KNOWN_GOOD list. bin/lib/jsb-engine-doc-reads.py does the scan and names
+# what it cannot see. Nothing checks reads in jsb-native.
 # Other Markdown under engine/ still counts, since engine/.claude/ steers runs.
 LOOP_READ_DOC_RE='^engine/docs/(j27-[^/]*|jsb-trace-capture)\.md'
 # LOOP_DOC_PATH_RE matches a whole repo path, LOOP_DOC_TOKEN_RE one path inside a plan

@@ -267,10 +267,16 @@ if [ -n "$targets" ]; then
     cids["$name"]="$id"
   done < <(printf '%s\n' "$targets")
   for name in "${!pids[@]}"; do
-    if wait "${pids[$name]}"; then stopped="$stopped $name"; continue; fi
-    # A --rm job can end by itself before the stop reaches it. Only an answered,
-    # empty list proves that. No answer counts as a failed stop.
-    if left="$(limited 10 "$DOCKER" ps -q --filter "id=${cids[$name]}" 2>/dev/null)" && [ -z "$left" ]; then continue; fi
+    stop_rc=0; wait "${pids[$name]}" || stop_rc=$?
+    if [ "$stop_rc" -eq 0 ]; then stopped="$stopped $name"; continue; fi
+    # Only an answered, empty list proves the job is gone. No answer counts as a
+    # failed stop. A gone job counts as stopped when the stop hit its time limit
+    # (124), because Docker may have finished it late. Otherwise the --rm job ended
+    # by itself before the stop reached it.
+    if left="$(limited 10 "$DOCKER" ps -q --filter "id=${cids[$name]}" 2>/dev/null)" && [ -z "$left" ]; then
+      [ "$stop_rc" -ne 124 ] || stopped="$stopped $name"
+      continue
+    fi
     failed="$failed $name"; rc=1  # dm-ok: msg reports it, send_unsent delivers it
   done
 fi

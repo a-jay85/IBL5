@@ -32,7 +32,7 @@ if [ "$(cat "$D/docker-mode")" = "hang-$1" ]; then trap '' ALRM; sleep 8; fi
 case "$1" in
   # "ps --filter" is the check after a failed stop. A "gone" container is not listed.
   ps) case "$*:$(cat "$D/docker-mode")" in
-      *--filter*:gone) ;;
+      *--filter*:gone|*--filter*:slow-stop) ;;
       *--filter*:gone-ps-fails) exit 1 ;;
       *) cut -d'|' -f1 "$D/containers" ;;
     esac ;;
@@ -41,7 +41,11 @@ case "$1" in
   inspect) awk -F'|' -v OFS='|' -v fmt="$3" '$3 == "image" {$3 = fmt ~ /compose\.project"/ ? "ibl5" : ""}
       $3 == "" && fmt !~ /with index/ {$3 = "<no value>"} 1' "$D/containers"
     [ "$(cat "$D/docker-mode")" != "partial" ] || exit 1 ;;
-  stop) case "$(cat "$D/docker-mode")" in stop-fails|gone|gone-ps-fails) exit 1 ;; esac ;;
+  # "slow-stop": the stop outlasts its limit, and the container is gone afterward.
+  stop) case "$(cat "$D/docker-mode")" in
+      stop-fails|gone|gone-ps-fails) exit 1 ;;
+      slow-stop) trap '' ALRM; sleep 8 ;;
+    esac ;;
 esac
 SH
 cat > "$T/bin/dm" <<'SH'
@@ -167,6 +171,11 @@ done
 new_case 19 hang-stop; DISK_GUARD_CALL_SECS=1 guard
 h_eq "hung docker stop: exit 1" 1 "$RC"
 has "hung docker stop: message says so" "could not stop: eager_copy" "$(cat "$D/dm.log")"
+new_case 19 slow-stop; mkdir -p "$D/state"
+date +%s > "$D/state/last-message"; DISK_GUARD_CALL_SECS=1 guard
+h_eq "stop finished after its limit: exit 0" 0 "$RC"
+has "stop finished after its limit: reported as stopped despite the hourly limit" \
+  "I stopped these throwaway Docker jobs: eager_copy." "$(cat "$D/dm.log")"
 new_case 19 up hang; DISK_GUARD_CALL_SECS=1 guard
 h_eq "hung message: the stop still happened" "aaa " "$(stops)"
 h_eq "hung message: killed at the limit" 0 "$(dms)"

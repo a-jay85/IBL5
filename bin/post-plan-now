@@ -52,6 +52,9 @@
 #                               #   creating it with bin/wt-new --existing when no
 #                               #   worktree has that branch. Refuses a fork PR.
 #
+#   bin/post-plan-now --auto --closes 2629  # ad-hoc fix of a backlog issue: the PR body gets the
+#                               #   closing line. Repeatable; stored for the branch.
+#
 # Run from anywhere inside the target worktree.
 # Exit 7: refused because $ROOT is the main checkout (ADR-0062); nothing was fired.
 # Callers key on 7 to tell "wrong tree" apart from a generic failure (exit 1).
@@ -364,12 +367,14 @@ set -euo pipefail
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
-Usage: bin/post-plan-now [--auto] [--force] [--allow-test-only] [--state-changed] [--rebase-only] [--red-ci-rescue] [--thread-rescue] [--foreground] [--plan <path>] [--pr <n>]
+Usage: bin/post-plan-now [--auto] [--force] [--allow-test-only] [--state-changed] [--rebase-only] [--red-ci-rescue] [--thread-rescue] [--foreground] [--plan <path>] [--pr <n>] [--closes <n>]
 
 Fire a detached post-plan run on the current worktree's branch. Run from
 anywhere inside the target worktree.
 
 Options:
+  --closes <n>    write "Closes a-jay85/IBL5-backlog#<n>" in the PR body. Repeat it for
+                  more issues. Remembered for this branch; a later --closes replaces the list.
   --auto           Impl agent's closing action: fires unconditionally
                    (skips inside a headless/automouse run that owns post-plan,
                    unless IBL5_BURNDOWN_LOOP=1, which bin/burndown-loop sets).
@@ -444,6 +449,16 @@ if [ "${1:-}" = "--resume-paused" ]; then
 fi
 ORIG_ARGS=("$@")
 PP_CF_HEAD0=""
+PP_CLOSES=""
+# ppn_add_close <n>: append one backlog issue number to PP_CLOSES, once. Exits 1 on any other value.
+ppn_add_close() {
+    [[ "$1" =~ ^[1-9][0-9]{0,6}$ ]] \
+        || { echo "post-plan-now: --closes needs a backlog issue number such as 2629, got '$1'" >&2; exit 1; }
+    case " $PP_CLOSES " in
+        *" $1 "*) ;;
+        *) PP_CLOSES="${PP_CLOSES:+$PP_CLOSES }$1" ;;
+    esac
+}
 while [ $# -gt 0 ]; do
     case "$1" in
         --resume-paused) echo "post-plan-now: --resume-paused must be the only argument" >&2; exit 2 ;;
@@ -461,6 +476,9 @@ while [ $# -gt 0 ]; do
         --pr)     [ $# -ge 2 ] || { echo "post-plan-now: --pr requires a PR number argument" >&2; exit 1; }
                   PR_NUM="$2" ; shift 2 ;;
         --pr=*)   PR_NUM="${1#--pr=}" ; shift ;;
+        --closes) [ $# -ge 2 ] || { echo "post-plan-now: --closes requires a backlog issue number" >&2; exit 1; }
+                  ppn_add_close "$2" ; shift 2 ;;
+        --closes=*) ppn_add_close "${1#--closes=}" ; shift ;;
         --conflict-head0=*)
                   PP_CF_HEAD0="${1#--conflict-head0=}"
                   [[ "$PP_CF_HEAD0" =~ ^[0-9a-f]{40}$ ]] \
@@ -468,7 +486,7 @@ while [ $# -gt 0 ]; do
                   shift ;;
         --conflict-head0) echo "post-plan-now: --conflict-head0 takes the = form only (--conflict-head0=<sha>)" >&2; exit 1 ;;
         --skip-verify=*) SKIP_VERIFY_REASON="${1#--skip-verify=}" ; shift ;;
-        *)        echo "post-plan-now: unknown argument '$1' (accepts --auto, --force, --allow-test-only, --state-changed, --rebase-only, --red-ci-rescue, --thread-rescue, --foreground, --plan <path>, --pr <n>, --skip-verify=<reason>, --conflict-head0=<sha>)" >&2
+        *)        echo "post-plan-now: unknown argument '$1' (accepts --auto, --force, --allow-test-only, --state-changed, --rebase-only, --red-ci-rescue, --thread-rescue, --foreground, --plan <path>, --pr <n>, --closes <n>, --skip-verify=<reason>, --conflict-head0=<sha>)" >&2
                   exit 1 ;;
     esac
 done
@@ -558,6 +576,26 @@ fi
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) \
     || { echo "post-plan-now: not inside a git repo." >&2; exit 1; }
 cd "$ROOT"
+# Backlog issues this PR closes (backlog#2629). A flag replaces the branch's stored list. A fire
+# with no flag reuses it, so a retry after a refusal or a crash keeps the numbers. The list
+# lives in git's branch.<name> config section, which `git branch -D` removes. bin/wt-new also
+# drops it when it creates a branch, so a reused branch name starts with none.
+PP_CLOSES_BRANCH=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+case "$PP_CLOSES_BRANCH" in
+    ''|master|main) ;;
+    *)
+        PP_CLOSES_KEY="branch.$PP_CLOSES_BRANCH.postplan-closes"
+        if [ -n "$PP_CLOSES" ]; then
+            git config --local --replace-all "$PP_CLOSES_KEY" "$PP_CLOSES" \
+                || echo "post-plan-now: warn: could not store --closes for $PP_CLOSES_BRANCH; this fire still uses it, a retry must repeat the flag" >&2
+        else
+            PP_CLOSES=$(git config --local --get "$PP_CLOSES_KEY" 2>/dev/null || true)
+            if [ -n "$PP_CLOSES" ] && ! [[ "$PP_CLOSES" =~ ^[1-9][0-9]{0,6}(\ [1-9][0-9]{0,6})*$ ]]; then
+                echo "post-plan-now: warn: ignoring malformed git config $PP_CLOSES_KEY '$PP_CLOSES'; pass --closes <n>" >&2
+                PP_CLOSES=""
+            fi
+        fi ;;
+esac
 SLUG=$(git rev-parse --abbrev-ref HEAD)
 
 case "$SLUG" in
@@ -805,6 +843,24 @@ if [ ! -f "$PLAN_FILE" ]; then   # owner-request capture
     fi
 fi
 
+# Said here, after the refusals above, so a refused fire promises nothing.
+if [ -n "$PP_CLOSES" ]; then
+    PP_REFS_NOTE=""
+    [ ! -f "$PLAN_FILE" ] || PP_REFS_NOTE=" (a number the plan lists as refs stays open)"
+    # The two rescue modes that fail toward the full path may still write the line. A thread
+    # rescue never does. bin/post-plan-fleet drops these notes from its DM by their prefix.
+    if [ "$THREAD_RESCUE" -eq 1 ]; then
+        echo "post-plan-now: this run writes no PR body, so it adds no Closes line for: $PP_CLOSES" >&2
+    elif [ "$REBASE_ONLY" -eq 1 ] || [ "$RED_CI_RESCUE" -eq 1 ]; then
+        echo "post-plan-now: this run writes no PR body unless it falls through to a full run: a rescue that stops early adds no Closes line for: $PP_CLOSES; a full run writes it$PP_REFS_NOTE" >&2
+    else
+        echo "post-plan-now: this PR will close backlog issue(s): $PP_CLOSES$PP_REFS_NOTE" >&2
+    fi
+fi
+if [ ! -f "$PLAN_FILE" ] && [ -z "$PP_CLOSES" ]; then
+    echo "post-plan-now: no --closes given and no plan found, so this run adds no Closes line; one already in the PR body stays. For a full fix, fire with --closes <n>." >&2
+fi
+
 # The slim reviewer refuses a diff over its cap and then holds the PR. Say so before a run is spent.
 # A warning only: neither a big diff nor a failed measure stops the launch.
 _size=$(exec 2>/dev/null
@@ -916,19 +972,21 @@ fi
 # Fire source for the rerun report (runner.py _fired_by). An outer caller
 # (post-plan-fleet, automouse/run) exports its label; a direct run is post-plan-now.
 HARNESS_FIRED_BY_ENV="POSTPLAN_FIRED_BY=$(shq "${POSTPLAN_FIRED_BY:-post-plan-now}") "
+# Read by runner.py _backlog_issue_lists. Always set, so an ambient value never leaks in.
+HARNESS_CLOSES_ENV="POSTPLAN_CLOSES=$(shq "$PP_CLOSES") "
 OUTCOME_FN="$(declare -f blocked_ship_block); "
 PLAN_ARG="${PLAN_OVERRIDE:+ --plan $(shq "$PLAN_OVERRIDE")}"
 REBASE_ONLY_ARG="$(rebase_only_harness_arg "$REBASE_ONLY")"
 RED_CI_RESCUE_ARG="$(red_ci_rescue_harness_arg "$RED_CI_RESCUE")"
 THREAD_RESCUE_ARG="$(thread_rescue_harness_arg "$THREAD_RESCUE")"
 HARNESS_RUN_DIR="$HARNESS/out/live-$SAFE_SLUG-$TS"
-HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG}${THREAD_RESCUE_ARG}; rc=\$?; "
+HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CLOSES_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG}${THREAD_RESCUE_ARG}; rc=\$?; "
 # Foreground has no launchd job, so nothing points stdout at $LOG. Without the tee, $LOG
 # never exists: the RESULT capture below comes back empty and the Log line in the
 # rc=3 message points at a missing file. Foreground only:
 # under launchd, stdout already IS $LOG, and a tee there would write every line twice.
 [ "$FOREGROUND" -eq 1 ] \
-    && HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG}${THREAD_RESCUE_ARG} 2>&1 | tee -a \"$LOG\"; rc=\${PIPESTATUS[0]}; "
+    && HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${HARNESS_FORCE_ENV}${HARNESS_FIRED_BY_ENV}${HARNESS_CLOSES_ENV}${HARNESS_CONFIX_ENV}${HARNESS_FIXROUND_ENV}POSTPLAN_LOG_PATH=\"$LOG\" caffeinate -s \"$HARNESS/run\" isolated \"$ROOT\" \"$HARNESS_RUN_DIR\" --live${PLAN_ARG}${REBASE_ONLY_ARG}${RED_CI_RESCUE_ARG}${THREAD_RESCUE_ARG} 2>&1 | tee -a \"$LOG\"; rc=\${PIPESTATUS[0]}; "
 # The harness has already exited and flushed by the time HARNESS_SEG's `rc=` runs,
 # so $LOG holds its final RESULT: line. The capture now feeds only
 # postplan_failure_body; the exit-3 message comes from blocked_ship_block.

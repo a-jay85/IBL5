@@ -3703,12 +3703,35 @@ def _upsert_no_adr_markers(body: str, plan) -> str:
     return "\n".join(to_prepend) + "\n\n" + body
 
 
-def _apply_backlog_closes(body: str, plan, log) -> str:
-    """Normalize closing keywords from the plan's `## Backlog issues` section.
-    Plan-blind (plan.found False) or no section => both lists empty => passthrough."""
+# Space-separated issue numbers from `bin/post-plan-now --closes <n>`. The launcher always
+# sets it, so an ambient value in the caller's shell never reaches a run.
+FIRE_CLOSES_ENV = "POSTPLAN_CLOSES"
+
+
+def _backlog_issue_lists(plan, log) -> tuple[list[int], list[int]]:
+    """(closes, refs) for this PR: the plan's bullets plus the numbers named at fire time.
+    A number the plan lists as refs stays open, because closing a partly fixed issue
+    loses the rest of its work."""
     issues = plan.backlog_issues if (plan and plan.found) else []
     closes = [n for k, n in issues if k == "closes"]
     refs = [n for k, n in issues if k == "refs"]
+    for tok in os.environ.get(FIRE_CLOSES_ENV, "").split():
+        if not re.fullmatch(r"[1-9][0-9]*", tok):
+            log(f"phase2: WARN ignoring bad {FIRE_CLOSES_ENV} value {tok!r}")
+            continue
+        n = int(tok)
+        if n in refs:
+            log(f"phase2: WARN --closes {n} ignored: the plan lists backlog#{n} as refs")
+            continue
+        if n not in closes:
+            closes.append(n)
+    return closes, refs
+
+
+def _apply_backlog_closes(body: str, plan, log) -> str:
+    """Normalize closing keywords from the plan's `## Backlog issues` section and
+    from `--closes`. Neither source names an issue => passthrough."""
+    closes, refs = _backlog_issue_lists(plan, log)
     new = normalize_backlog_closes(body, closes, refs)
     if new != body:
         log(f"phase2: backlog closes normalized (closes={closes} refs={refs})")
@@ -3760,13 +3783,12 @@ def _apply_tracking_issue(body: str, plan, log) -> str:
 
 def _check_backlog_closes(gh, pr, plan, log, res=None) -> None:
     """Lever-3 self-check: ask GitHub which issues this PR will close. Logs a loud
-    WARN when the plan's closes disagree. Asks even when the plan lists none, so a
+    WARN when the closes from the plan or --closes disagree. Asks even when the plan lists none, so a
     plan-blind run still records the answer: on a master-based PR, sets
     res.backlog_closes ("backlog#N, ..." or "none") for the RESULT line and the
     finish DM. Never raises; never blocks arming."""
-    closes = [n for k, n in (plan.backlog_issues if plan and plan.found else [])
-              if k == "closes"]
     try:
+        closes, _ = _backlog_issue_lists(plan, log)
         base, refs = gh.pr_closing_refs(pr)
         if closes:
             log(backlog_closes_mismatch(closes, base, refs))

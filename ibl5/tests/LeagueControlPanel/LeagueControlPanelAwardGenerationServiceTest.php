@@ -776,6 +776,28 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame(['S1'], $written['Scoring Leader (1st)']);
     }
 
+    public function testSixthStatLeaderIsNotWritten(): void
+    {
+        $written = [];
+        $this->generateRecordingAwards($written, 6);
+
+        $scoringAwards = array_values(array_filter(
+            array_keys($written),
+            static fn (string $award): bool => str_starts_with($award, 'Scoring Leader')
+        ));
+        $this->assertSame(
+            [
+                'Scoring Leader (1st)',
+                'Scoring Leader (2nd)',
+                'Scoring Leader (3rd)',
+                'Scoring Leader (4th)',
+                'Scoring Leader (5th)',
+            ],
+            $scoringAwards
+        );
+        $this->assertNotContains(['S6'], $written);
+    }
+
     public function testDpoyAndTeamAwardsIgnoreSpotCheckAndNameLookup(): void
     {
         $this->stubRepository->method('leaderSpotIsFilled')->willReturn(true);
@@ -797,7 +819,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
      * @param array<string, list<string>> $written
      * @return array{success: bool, message: string, inserted: int, skipped: int}
      */
-    private function generateRecordingAwards(array &$written): array
+    private function generateRecordingAwards(array &$written, int $statLeaderCount = 5): array
     {
         $this->stubVotingService->method('getEndOfYearResults')->willReturn([]);
         $this->stubRepository->method('upsertAward')
@@ -806,7 +828,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
                 return 1;
             });
 
-        return $this->service->generateSeasonAwards(2025, $this->writeLeadersHtmWithTeams());
+        return $this->service->generateSeasonAwards(2025, $this->writeLeadersHtmWithTeams($statLeaderCount));
     }
 
     /**
@@ -853,7 +875,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     /**
      * Write Leaders.htm with known All-League teams for testing fill logic.
      */
-    private function writeLeadersHtmWithTeams(): string
+    private function writeLeadersHtmWithTeams(int $statLeaderCount = 5): string
     {
         $html = '<html><body><pre><table>';
 
@@ -866,7 +888,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         // Stat leaders (required)
         foreach (['scoring leader', 'rebound leader', 'assists leader', 'steals leader', 'blocks leader'] as $stat) {
             $html .= '<tr><th>po</th><th>' . $stat . '</th><th>team</th><th>ppg</th></tr>';
-            for ($i = 1; $i <= 5; $i++) {
+            for ($i = 1; $i <= $statLeaderCount; $i++) {
                 $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>S' . $i . '</td><td>T</td><td>10.0</td></tr>';
             }
         }

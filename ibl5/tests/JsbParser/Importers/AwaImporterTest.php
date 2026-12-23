@@ -123,16 +123,16 @@ final class AwaImporterTest extends TestCase
     private function repository(
         ?int $throwOnYear = null,
         array $plrNames = [],
-        bool $spotHasPlayer = false,
+        bool $spotIsFilled = false,
     ): JsbImportRepositoryInterface {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('getPlayerName')->willReturnCallback(
             static fn (int $pid): ?string => $plrNames[$pid] ?? null
         );
         $repo->method('leaderSpotIsFilled')->willReturnCallback(
-            function (int $year, string $awardName) use ($spotHasPlayer): bool {
+            function (int $year, string $awardName) use ($spotIsFilled): bool {
                 $this->spotChecks[] = [$year, $awardName];
-                return $spotHasPlayer;
+                return $spotIsFilled;
             }
         );
         $repo->method('upsertAward')->willReturnCallback(
@@ -300,12 +300,12 @@ final class AwaImporterTest extends TestCase
     /**
      * @param array<int, string> $plrNames
      */
-    private function importSakura(array $plrNames = [], bool $spotHasPlayer = false): \JsbParser\JsbImportResult
+    private function importSakura(array $plrNames = [], bool $spotIsFilled = false): \JsbParser\JsbImportResult
     {
         $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1)]);
         $car = $this->buildCarFile(['Hanamichi Sakura']);
 
-        return (new AwaImporter($this->repository(plrNames: $plrNames, spotHasPlayer: $spotHasPlayer)))
+        return (new AwaImporter($this->repository(plrNames: $plrNames, spotIsFilled: $spotIsFilled)))
             ->import($awa, $car);
     }
 
@@ -330,6 +330,19 @@ final class AwaImporterTest extends TestCase
 
         $this->assertSame([], $this->upserts);
         $this->assertSame(1, $result->skipped);
+    }
+
+    public function testFilledSpotMakesNoPlayerNameLookup(): void
+    {
+        $repo = $this->createMock(JsbImportRepositoryInterface::class);
+        $repo->method('leaderSpotIsFilled')->willReturn(true);
+        $repo->expects($this->never())->method('getPlayerName');
+        $repo->expects($this->never())->method('upsertAward');
+
+        $result = (new AwaImporter($repo))->import($this->twoSeasonAwa(), $this->twoSeasonCar());
+
+        $this->assertSame(2, $result->skipped);
+        $this->assertSame(0, $result->errors);
     }
 
     public function testHeldSpotDoesNotStopLaterSpotsInSameCategory(): void

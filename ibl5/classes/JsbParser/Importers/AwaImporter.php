@@ -70,12 +70,12 @@ class AwaImporter
                     $playerName = $carName;
 
                     try {
-                        // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
-                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
                         if ($this->repository->leaderSpotIsFilled($season['year'], $awardName)) {
                             $result->addSkipped();
                             continue;
                         }
+                        // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
+                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
                         $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName);
                         $result->recordUpsert($affected);
                     } catch (\RuntimeException $e) {

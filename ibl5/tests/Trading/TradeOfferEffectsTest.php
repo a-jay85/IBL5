@@ -46,11 +46,25 @@ class TradeOfferEffectsTest extends TestCase
     /** @var list<list<int>> */
     private array $rosterChecks = [];
 
+    private MockDatabase $mockDb;
+
+    /** 1-based cash insert that saves nothing or throws. 0 means every insert works. */
+    private int $failCashInsertOnCall = 0;
+
+    /** Thrown by the failing cash insert. Null makes it report 0 saved rows instead. */
+    private ?\Exception $cashInsertError = null;
+
+    private int $offerIdsMade = 0;
+
     protected function setUp(): void
     {
         $this->items = [];
         $this->cashRows = [];
         $this->rosterChecks = [];
+        $this->mockDb = new MockDatabase();
+        $this->failCashInsertOnCall = 0;
+        $this->cashInsertError = null;
+        $this->offerIdsMade = 0;
         Discord::init('');
     }
 
@@ -287,7 +301,10 @@ class TradeOfferEffectsTest extends TestCase
         $teams->method('getTeamDiscordID')->willReturn($discordId);
 
         $offers = self::createStub(TradeOfferRepositoryInterface::class);
-        $offers->method('generateNextTradeOfferId')->willReturn(self::OFFER_ID);
+        $offers->method('generateNextTradeOfferId')->willReturnCallback(function (): int {
+            $this->offerIdsMade++;
+            return self::OFFER_ID;
+        });
         $offers->method('insertTradeItem')->willReturnCallback(
             function (int $offerId, int $itemId, TradeItemType $type, string $from, string $to, string $approval): int {
                 $this->items[] = [$offerId, $itemId, $type, $from, $to, $approval];
@@ -306,6 +323,12 @@ class TradeOfferEffectsTest extends TestCase
         $cash = self::createStub(TradeCashRepositoryInterface::class);
         $cash->method('insertCashTradeOffer')->willReturnCallback(function (int|string ...$row): int {
             $this->cashRows[] = array_values($row);
+            if (count($this->cashRows) === $this->failCashInsertOnCall) {
+                if ($this->cashInsertError !== null) {
+                    throw $this->cashInsertError;
+                }
+                return 0;
+            }
             return 1;
         });
 
@@ -324,7 +347,7 @@ class TradeOfferEffectsTest extends TestCase
         $season->endingYear = 2031;
 
         return new TradeOfferEffectsDouble(
-            new MockDatabase(),
+            $this->mockDb,
             $teams,
             $offers,
             $assets,
@@ -393,6 +416,9 @@ class TradeOfferEffectsDouble extends TradeOffer
     /** @var list<array{string, string, string, int}> */
     public array $notices = [];
 
+    /** Runs when the notice goes out, so a test can see what was already committed. */
+    public ?\Closure $onNotice = null;
+
     public function turnDiscordOff(): void
     {
         $this->discord = null;
@@ -401,6 +427,9 @@ class TradeOfferEffectsDouble extends TradeOffer
     protected function sendTradeNotification(array $tradeData, string $tradeText, int $tradeOfferId): void
     {
         $this->notices[] = [$tradeData['offeringTeam'], $tradeData['listeningTeam'], $tradeText, $tradeOfferId];
+        if ($this->onNotice !== null) {
+            ($this->onNotice)();
+        }
     }
 
     /** @param TradeFormData $tradeData */

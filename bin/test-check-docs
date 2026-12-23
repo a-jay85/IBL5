@@ -170,12 +170,15 @@ commit_doc() {  # commit_doc <repo>
 # the branch edit that carried last_verified. The gate backtest sets
 # CHECK_DOCS_EDIT_DATE_REF to the PR's pre-squash head so editCommitDate() reads the
 # branch's own per-file dates. CI never sets it. Fixture shape:
-#   B : doc with last_verified 2026-10-23
-#   T : parent B, body edit only, author date 2026-10-23T12:00:00-05:00
-#   S : parent B, tree of T, author date 2026-10-24T00:35:00-05:00 (checked out)
+#   B : doc with last_verified EDR_LV
+#   T : parent B, body edit only, author date noon on EDR_LV
+#   S : parent B, tree of T, author date 00:35 on EDR_TODAY, the next day (checked out)
+#
+# Both dates move with the clock. CHECK_DOCS_TODAY does not pin the 60-day age check,
+# so a fixed date here starts failing 61 days later.
 
-EDR_LV="2026-10-23"
-EDR_TODAY="2026-10-24"
+EDR_LV=$(php -r 'echo (new DateTimeImmutable("-10 days"))->format("Y-m-d");')
+EDR_TODAY=$(php -r 'echo (new DateTimeImmutable("-9 days"))->format("Y-m-d");')
 
 make_edit_ref_fixture() {   # make_edit_ref_fixture <repo> <squash|branch>; sets EDR_BASE EDR_TIP
     local repo="$1" shape="$2"
@@ -188,7 +191,7 @@ make_edit_ref_fixture() {   # make_edit_ref_fixture <repo> <squash|branch>; sets
     EDR_TIP=$(git -C "$repo" rev-parse HEAD)
     if [[ "$shape" == squash ]]; then
         local squash
-        squash=$(GIT_AUTHOR_DATE="2026-10-24T00:35:00-05:00" git -C "$repo" commit-tree "${EDR_TIP}^{tree}" -p "$EDR_BASE" -m squash)
+        squash=$(GIT_AUTHOR_DATE="${EDR_TODAY}T00:35:00-05:00" git -C "$repo" commit-tree "${EDR_TIP}^{tree}" -p "$EDR_BASE" -m squash)
         git -C "$repo" reset -q --hard "$squash"
     fi
 }

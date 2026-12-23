@@ -157,6 +157,7 @@ $knownActions = [
     'rollover-restore',
     'rollover-snapshot',
     'rollover-status',
+    'saved-rows',
     'seed-api-key',
     'seed-confirm-user',
     'seed-google-sheet-connection',
@@ -1839,6 +1840,61 @@ if ($method === 'DELETE' && $action === 'reset-rookie-option') {
     $storiesDeleted = $stmt->affected_rows;
     $stmt->close();
     echo json_encode(['reset' => $reset, 'stories_deleted' => $storiesDeleted]);
+    $db->close();
+    exit;
+}
+
+// GET ?action=saved-rows&of=KEY[&param=...]: read back the rows a control saved.
+// `of` only selects a constant query. Every request value is bound.
+if ($method === 'GET' && $action === 'saved-rows') {
+    $savedRowQueries = [
+        'player' => ['SELECT pid, name, teamid, cy, cyt, bird, fa_signing_flag, salary_yr1, salary_yr2, salary_yr3,
+                             salary_yr4, salary_yr5, salary_yr6 FROM ibl_plr WHERE pid = ?', 'i', ['pid']],
+        'player-by-name' => ['SELECT pid, name, teamid FROM ibl_plr WHERE name = ?', 's', ['name']],
+        'draft-pick' => ['SELECT player, teamid FROM ibl_draft WHERE year = ? AND round = ? AND pick = ?',
+                         'iii', ['year', 'round', 'pick']],
+        'demands' => ['SELECT name, pid, dem1, dem2, dem3, dem4, dem5, dem6 FROM ibl_demands ORDER BY pid', '', []],
+        'trade-items' => ['SELECT id, tradeofferid, itemid, itemtype, trade_from, trade_to, approval
+                           FROM ibl_trade_info WHERE tradeofferid = ? ORDER BY id', 'i', ['offer']],
+        'pick-owner' => ['SELECT ownerofpick, owner_teamid FROM ibl_draft_picks WHERE pickid = ?', 'i', ['pick']],
+        'cash-considerations' => ['SELECT * FROM ibl_cash_considerations ORDER BY id', '', []],
+        'draft-class-row' => ['SELECT * FROM ibl_draft_class WHERE name = ?', 's', ['name']],
+        'asg-ballot' => ['SELECT * FROM ibl_votes_ASG WHERE team_name = ?', 's', ['team']],
+        'eoy-ballot' => ['SELECT * FROM ibl_votes_EOY WHERE team_name = ?', 's', ['team']],
+        'tradition' => ['SELECT teamid, team_name, contract_avg_w, contract_avg_l FROM ibl_team_info ORDER BY teamid', '', []],
+        'standings' => ['SELECT teamid, conference, division, wins, losses, pct, league_record, conf_gb, div_gb
+                         FROM ibl_standings ORDER BY teamid', '', []],
+        'schedule-date' => ['SELECT * FROM ibl_schedule WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'box-score-teams-date' => ['SELECT * FROM ibl_box_scores_teams WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'player-hist' => ['SELECT * FROM ibl_hist WHERE pid = ? ORDER BY year DESC LIMIT 1', 'i', ['pid']],
+    ];
+    $of = $_GET['of'] ?? '';
+    if (!is_string($of) || !isset($savedRowQueries[$of])) {
+        http_response_code(400);
+        echo json_encode(['error' => 'saved-rows: unknown key']);
+        $db->close();
+        exit;
+    }
+    [$sql, $types, $names] = $savedRowQueries[$of];
+    $values = [];
+    foreach ($names as $i => $name) {
+        $raw = $_GET[$name] ?? null;
+        $isInt = $types[$i] === 'i';
+        if (!is_string($raw) || $raw === '' || ($isInt && !ctype_digit($raw))) {
+            http_response_code(400);
+            echo json_encode(['error' => 'saved-rows: missing or invalid ' . $name]);
+            $db->close();
+            exit;
+        }
+        $values[] = $isInt ? (int) $raw : $raw;
+    }
+    $stmt = $db->prepare($sql);
+    if ($values !== []) {
+        $stmt->bind_param($types, ...$values);
+    }
+    $stmt->execute();
+    echo json_encode(['rows' => $stmt->get_result()->fetch_all(MYSQLI_ASSOC)]);
+    $stmt->close();
     $db->close();
     exit;
 }

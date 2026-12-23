@@ -286,6 +286,43 @@ export async function setDraftPickNotes(
   return body.previous;
 }
 
+export type SavedRowsKey =
+  | 'player'
+  | 'player-by-name'
+  | 'draft-pick'
+  | 'demands'
+  | 'trade-items'
+  | 'pick-owner'
+  | 'cash-considerations'
+  | 'draft-class-row'
+  | 'asg-ballot'
+  | 'eoy-ballot'
+  | 'tradition'
+  | 'standings'
+  | 'schedule-date'
+  | 'box-score-teams-date'
+  | 'player-hist';
+
+export type SavedRow = Record<string, string | number | null>;
+
+/** Reads back the rows a control saved (test-state.php `saved-rows`). */
+export async function getSavedRows(
+  request: APIRequestContext,
+  of: SavedRowsKey,
+  params: Record<string, string | number> = {},
+): Promise<SavedRow[]> {
+  const query = new URLSearchParams({ action: 'saved-rows', of });
+  for (const [key, value] of Object.entries(params)) {
+    query.set(key, String(value));
+  }
+  const res = await request.get(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`saved-rows ${of} failed: ${res.status()} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { rows: SavedRow[] };
+  return body.rows;
+}
+
 export interface TeamVoteStatus {
   asg_vote: string;
   eoy_vote: string;

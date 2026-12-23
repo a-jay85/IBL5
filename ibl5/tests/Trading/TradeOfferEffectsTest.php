@@ -30,6 +30,7 @@ use Validation\ValidationResultWithContext;
  * Every case runs the real TradeOffer constructor with injected collaborators.
  *
  * @covers \Trading\TradeOffer
+ * @covers \Trading\TradeOfferTransaction
  */
 class TradeOfferEffectsTest extends TestCase
 {
@@ -104,6 +105,99 @@ class TradeOfferEffectsTest extends TestCase
         $this->assertSame(['success' => true, 'tradeText' => $text, 'tradeOfferId' => self::OFFER_ID], $result);
         $this->assertSame([['Metros', 'Stars', $text, self::OFFER_ID]], $offer->notices);
     }
+
+    // ── Failed save ──────────────────────────────────────────────
+
+    public function testOfferIsRefusedWhenItsCashRowIsNotSaved(): void
+    {
+        $this->failCashInsertOnCall = 1;
+        $offer = $this->makeOffer();
+
+        $result = $offer->createTradeOffer(self::fullTradeData());
+
+        $this->assertSame(['success' => false, 'error' => TradeOffer::SAVE_FAILED_ERROR], $result);
+        $this->assertSame([], $offer->notices);
+        $this->assertSame([
+            [self::OFFER_ID, 501, TradeItemType::Player, 'Metros', 'Stars', 'Stars'],
+            [self::OFFER_ID, 61, TradeItemType::DraftPick, 'Metros', 'Stars', 'Stars'],
+        ], $this->items);
+    }
+
+    public function testFailedSaveRollsBackTheWholeOffer(): void
+    {
+        $this->failCashInsertOnCall = 1;
+
+        $this->makeOffer()->createTradeOffer(self::fullTradeData());
+
+        $this->assertSame(['BEGIN', 'ROLLBACK'], $this->transactionMarkers());
+        $this->assertSame(1, $this->offerIdsMade);
+    }
+
+    public function testCashInsertErrorIsHiddenFromTheSenderAndLogged(): void
+    {
+        $this->failCashInsertOnCall = 1;
+        $this->cashInsertError = new \RuntimeException('Failed to execute query: secret detail', 1003);
+        $tradeLog = new TestHandler();
+        LoggerFactory::forTesting($tradeLog);
+
+        $result = $this->makeOffer(logger: LoggerFactory::getChannel('trade'))
+            ->createTradeOffer(self::fullTradeData());
+
+        $this->assertSame(['success' => false, 'error' => TradeOffer::SAVE_FAILED_ERROR], $result);
+        $errors = array_values(array_filter(
+            $tradeLog->getRecords(),
+            static fn (\Monolog\LogRecord $record): bool => $record->level === \Monolog\Level::Error,
+        ));
+        $this->assertCount(1, $errors);
+        $this->assertSame('Failed to execute query: secret detail', $errors[0]->context['error']);
+    }
+
+    public function testOfferIsRefusedWhenOnlyTheSecondCashLegFails(): void
+    {
+        $this->failCashInsertOnCall = 2;
+        $offer = $this->makeOffer();
+
+        $result = $offer->createTradeOffer(self::fullTradeData());
+
+        $this->assertSame(['success' => false, 'error' => TradeOffer::SAVE_FAILED_ERROR], $result);
+        $this->assertSame([], $offer->notices);
+        $this->assertSame(['BEGIN', 'ROLLBACK'], $this->transactionMarkers());
+        $this->assertSame([
+            [self::OFFER_ID, 501, TradeItemType::Player, 'Metros', 'Stars', 'Stars'],
+            [self::OFFER_ID, 61, TradeItemType::DraftPick, 'Metros', 'Stars', 'Stars'],
+            [self::OFFER_ID, 14030, TradeItemType::Cash, 'Metros', 'Stars', 'Stars'],
+            [self::OFFER_ID, 62, TradeItemType::DraftPick, 'Stars', 'Metros', 'Stars'],
+            [self::OFFER_ID, 502, TradeItemType::Player, 'Stars', 'Metros', 'Stars'],
+        ], $this->items);
+    }
+
+    public function testSavedOfferIsCommittedBeforeTheNoticeGoesOut(): void
+    {
+        $offer = $this->makeOffer();
+        $markersAtNotice = null;
+        $offer->onNotice = function () use (&$markersAtNotice): void {
+            $markersAtNotice = $this->transactionMarkers();
+        };
+
+        $offer->createTradeOffer(self::fullTradeData());
+
+        $this->assertSame(['BEGIN', 'COMMIT'], $markersAtNotice);
+        $this->assertCount(1, $offer->notices);
+    }
+
+    public function testOfferRefusedByValidationMakesNoOfferId(): void
+    {
+        $validator = self::createStub(TradeValidator::class);
+        $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::failure('too little cash'));
+
+        $result = $this->makeOffer(validator: $validator)->createTradeOffer(self::fullTradeData());
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(0, $this->offerIdsMade);
+        $this->assertSame([], $this->transactionMarkers());
+    }
+
+    // ── Roster count ─────────────────────────────────────────────
 
     public function testRosterCheckCountsOnlyCheckedPlayersOnEachSide(): void
     {
@@ -284,6 +378,12 @@ class TradeOfferEffectsTest extends TestCase
     }
 
     // ── Helpers ──────────────────────────────────────────────────
+
+    /** @return list<string> */
+    private function transactionMarkers(): array
+    {
+        return array_values(array_intersect($this->mockDb->getOperationLog(), ['BEGIN', 'COMMIT', 'ROLLBACK']));
+    }
 
     private function makeOffer(
         ?TradeCapCalculatorInterface $calculator = null,

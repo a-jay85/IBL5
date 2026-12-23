@@ -112,7 +112,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::failure('Cash too low'));
 
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season);
@@ -126,7 +126,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCaps')->willReturn(self::capResult(['Over hard cap'], 999999, 0));
         $validator->method('getCurrentSeasonCashConsiderations')->willReturn([
@@ -150,7 +150,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCaps')->willReturn(self::capResult(['Over hard cap'], 999999, 0));
         $validator->method('getCurrentSeasonCashConsiderations')->willReturn([
@@ -171,7 +171,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $capResult = self::capResult(['Over hard cap'], 150000, 0);
         $validator->method('validateSalaryCaps')->willReturn($capResult);
@@ -194,7 +194,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::failure('Cash too low'));
         $validator->method('getCurrentSeasonCashConsiderations')->willReturn([
             'cashSentToThem' => 0,
@@ -213,7 +213,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCaps')->willReturn(self::capResult([], 0, 0));
         $validator->method('validateRosterLimits')->willReturn(ValidationResult::failures(['Roster over 15']));
@@ -237,7 +237,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCaps')->willReturn(self::capResult([], 50000, 50000));
         $validator->method('validateRosterLimits')->willReturn(ValidationResult::failures(['Over roster limit']));
@@ -384,7 +384,7 @@ class TradeOfferTest extends TestCase
     {
         [$offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season] = $this->makeStubs();
 
-        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
         $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::failure('Cash too low'));
 
         // Discord should never be called
@@ -444,9 +444,8 @@ class TradeOfferTest extends TestCase
     public function testConstructableWithInjectedCollaborators(): void
     {
         $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
-        $offerRepository->expects($this->once())
-            ->method('generateNextTradeOfferId')
-            ->willReturn(99);
+        $offerRepository->expects($this->never())
+            ->method('generateNextTradeOfferId');
 
         $assetRepository = self::createStub(TradeAssetRepositoryInterface::class);
         $cashRepository = self::createStub(TradeCashRepositoryInterface::class);

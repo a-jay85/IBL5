@@ -514,7 +514,8 @@ if [ "${#REFUSALS[@]}" -eq 0 ]; then echo 'text checks: pass'; else echo 'text c
 check_state
 build_payload
 if [ "$DRY_RUN" -eq 0 ]; then check_remote; fi
-if [ "${#REFUSALS[@]}" -gt 0 ]; then printf 'refuse: %s\n' "${REFUSALS[@]}"; fi
+# A plan can hit the same reason on many lines; each reason prints once.
+if [ "${#REFUSALS[@]}" -gt 0 ]; then printf 'refuse: %s\n' "${REFUSALS[@]}" | awk '!seen[$0]++'; fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo 'PR check: not checked in a dry run'

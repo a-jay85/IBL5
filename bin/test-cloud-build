@@ -770,6 +770,7 @@ case_launchd_real() {
         return 0
     fi
     new_env
+    rm -f "$B/launchctl" # the job must reach the real launchd
     printf 'state=fired\nentry=010-%s.md\ntime=2026-01-01T00:00:00Z\n' "$slug" > "$N/skipped/$slug.md.cloud"
     printf '[{"number":77,"headRefName":"%s","isCrossRepository":false}]' "$slug" > "$T/gh.json"
     OUT=$(env -u LAUNCHCTL_CMD -u CLAUDE_HEADLESS HOME="$H" NIGHTLY_DIR="$N" PLANS_DIR="$P" \

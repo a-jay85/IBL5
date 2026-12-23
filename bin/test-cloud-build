@@ -193,10 +193,18 @@ case_gh_flags() {
     want=$(grep -E '\.add_argument\(' "$REPO/bin/cloud/gh" | grep -oE '"--?[A-Za-z][A-Za-z-]*"' | tr -d '"' | sort -u)
     got=$(sed -n 's/^CLOUD_FLAGS_[A-Z]*=//p' "$CB" | grep -oE -- '--?[A-Za-z][A-Za-z-]*' | sort -u)
     h_eq "gh-flags: same flags as the cloud stand-in" "$want" "$got"
+    want=$(sed -n '/^FIELDS = {/,/^}/p' "$REPO/bin/cloud/gh" | grep -oE '"[A-Za-z]+": lambda' | cut -d'"' -f2 | sort)
+    got=$(sed -n "s/^CLOUD_PR_FIELDS='\(.*\)'/\1/p" "$CB" | tr ' ' '\n' | sort)
+    h_eq "gh-flags: same PR fields as the cloud stand-in" "$want" "$got"
     new_env
     mk_plan $'```bash\ngh pr list -R a/b --head x --base master --state merged --limit 100 --json number,title --jq ".[] | --search"\nbin/other --search foo\n```\nRun `gh pr view 5 --json state -q .state` then `bin/x --web`. `gh pr create --title "add --label" --body-file b.md --draft`'
     run_cb demo --dry-run
     h_eq "gh-flags: supported calls pass" 0 "$RC"
+    mk_plan 'Run `gh pr list -L50 -q.[]` first.'
+    run_cb demo --dry-run
+    h_eq "gh-flags: supported joined flags pass" 0 "$RC"
+    rule_case 'joined limit' 'Run `gh pr list -L200` first.' 'lists more PRs than the cloud can (100): -L 200'
+    rule_case 'joined unknown flag' 'Run `gh pr list -Sfoo` first.' 'uses a gh pr list flag the cloud lacks: -S'
 }
 
 case_rules() {
@@ -341,6 +349,12 @@ case_state() {
     rm "$N/queue/010-demo.md"
     run_cb demo
     assert_refused 'state not queued' 'not in the automouse queue'
+
+    ready_env
+    cp "$P/demo.md" "$T/demo.md"
+    ln -sfn "$T/demo.md" "$N/queue/010-demo.md"
+    run_cb demo
+    assert_refused 'state other file' 'the queue entry points to a different file than'
 
     ready_env
     : > "$N/queue/demo.md.attempts"
@@ -816,6 +830,8 @@ case_poll_merged() {
     h_eq "poll-merged: no post-plan" 0 "$(calls postplan.log)"
     h_contains "poll-merged: DM says so" "$(slurp "$L/dm.msg")" "PR 77 for demo merged before this wait saw it"
     h_contains "poll-merged: marker says so" "$(cat "$N/skipped/demo.md.cloud")" "state=merged"
+    run_cb --wait demo
+    assert_refused 'poll-merged: a new wait' 'its PR already merged; there is nothing to wait for'
 
     mk_sent fired
     printf '[{"number":77,"headRefName":"demo","isCrossRepository":false,"state":"CLOSED"}]' > "$T/gh.json"

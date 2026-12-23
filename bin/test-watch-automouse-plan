@@ -322,11 +322,14 @@ touch "$AM/skipped/s1.md"
 printf 'state=sending\n' > "$AM/skipped/s1.md.cloud"
 mkdir "$T/stubs"
 touch "$T/alive"
-printf '#!/bin/sh\n[ -e "%s/alive" ] || exit 1\necho 424242\n' "$T" > "$T/stubs/pgrep"
+printf '#!/bin/sh\necho x >> "%s/pgrep.calls"\n[ -e "%s/alive" ] || exit 1\necho 424242\n' "$T" "$T" > "$T/stubs/pgrep"
 chmod +x "$T/stubs/pgrep"
+# The watcher puts /usr/bin ahead of the caller's PATH, so the stub dir goes into the copy.
+sed "s|^export PATH=\"|&$T/stubs:|" "$SRC" > "$T/bin/watch-automouse-plan"
 ( sleep 2; rm "$T/alive"; sleep 3; printf 'state=fired\n' > "$AM/skipped/s1.md.cloud" ) &
-PATH="$T/stubs:$PATH" run_watch --slug s1 --force
+run_watch --slug s1 --force
 wait
+[ -s "$T/pgrep.calls" ] && pass "the runner stand-in was asked" || fail "the runner stand-in was asked"
 deny "no false runner-exit report" "$(cat "$T/dm.body" 2>/dev/null)" "without a disposition"
 want "the cloud message still comes" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 make_tree c24old

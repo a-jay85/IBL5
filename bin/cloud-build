@@ -16,7 +16,7 @@
 #   0  done, or the plan is eligible
 #   2  bad usage or missing setup; nothing changed
 #   3  plan refused; nothing changed
-#   4  nothing sent; the plan is back in the queue
+#   4  nothing sent; the plan is back in the queue, or the output says how to put it back
 #   5  send result unknown; the plan stays parked
 #   6  session started but launchd refused the wait job
 #   7  no PR before the time limit
@@ -237,6 +237,8 @@ check_gh_pr() {
             while [[ "$word" == *[.,:] ]]; do word=${word%?}; done
             case "$word" in
                 --*=*) name=${word%%=*}; value=${word#*=} ;;
+                --*) name=$word; value=${words[i+1]:-} ;;
+                -[A-Za-z]?*) name=${word:0:2}; value=${word:2} ;;
                 *) name=$word; value=${words[i+1]:-} ;;
             esac
             [[ "$name" =~ ^(-[A-Za-z]|--[a-z][a-z-]*)$ ]] || continue
@@ -311,9 +313,11 @@ check_text() {
 }
 
 check_state() {
-    local state when url
-    if ! queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md" >/dev/null; then
+    local state when url entry
+    if ! entry=$(queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md"); then
         REFUSALS+=('not in the automouse queue')
+    elif ! [ "$QUEUE_DIR/$entry" -ef "$PLAN" ]; then
+        REFUSALS+=("the queue entry points to a different file than $PLAN")
     fi
     if queue_entry_started "$QUEUE_DIR" "$SLUG.md"; then
         REFUSALS+=('automouse already started it')
@@ -595,6 +599,7 @@ require_sent() {
     case "$state" in
         fired|sending) ;;
         no-pr|failed) ;;  # an earlier wait ended without a post-plan run
+        merged) refuse_now 'its PR already merged; there is nothing to wait for' ;;
         *) refuse_now "the plan was not sent (state ${state:-unknown}); bin/automouse/queue $SLUG queues it again" ;;
     esac
     [ -e "$SHIPPED" ] || return 0

@@ -18,6 +18,7 @@
 #
 # Run: bin/test-automouse-queue  (exit 0 = all pass, 1 = any case failed)
 #      bin/test-automouse-queue judge  (only judge-ok / judge-missing, for plan mutation checks)
+#      bin/test-automouse-queue cloud  (the cloud-* rows, plus the always-on mp rows)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -270,6 +271,55 @@ hq_files() {
         touch "$HQ/$f"
     done
 }
+
+# ---------------------------------------------------------------------------
+# bin/cloud-build parks a sent plan in skipped/ with a <slug>.md.cloud marker.
+# requeue must leave it there; an explicit add clears both cloud sidecars.
+# (`bin/test-automouse-queue cloud` runs these after the mp rows)
+# ---------------------------------------------------------------------------
+if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
+    setup
+    mkplan plan-a.md plan-b.md plan-r1.md plan-r2.md
+    enq plan-a plan-b
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    ln -s "$PDIR/plan-r2.md" "$NDIR/skipped/plan-r2.md"
+    rq requeue
+    h_eq "cloud-requeue exit 0" "0" "$RC"
+    assert_entries "cloud-requeue: only the unmarked plan is queued, last" \
+                   "010-plan-a.md 020-plan-b.md 030-plan-r2.md"
+    assert_present "cloud-requeue: parked link stays" "$NDIR/skipped/plan-r1.md"
+    assert_present "cloud-requeue: marker stays" "$NDIR/skipped/plan-r1.md.cloud"
+    if ! grep -qF "plan-r1.md" <<< "$OUT"; then
+        h_fail "cloud-requeue: output names the parked plan" "$OUT"
+    fi
+    h_pass "cloud-requeue — a plan sent to a cloud session stays parked"
+
+    setup
+    mkplan plan-a.md plan-b.md plan-old.md
+    enq plan-a plan-b
+    touch -t 200001010000 "$PDIR/plan-old.md"
+    ln -s "$PDIR/plan-old.md" "$NDIR/skipped/plan-old.md"
+    touch -h -t 200001010000 "$NDIR/skipped/plan-old.md"
+    rq requeue
+    h_eq "cloud-requeue-mtime exit 0" "0" "$RC"
+    assert_entries "cloud-requeue-mtime: unmarked ancient plan lands after incumbents" \
+                   "010-plan-a.md 020-plan-b.md 030-plan-old.md"
+    h_pass "cloud-requeue-mtime — an unmarked plan still requeues last"
+
+    setup
+    mkplan plan-r1.md
+    ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+    printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    : > "$NDIR/skipped/plan-r1.md.cloud-shipped"
+    rq plan-r1
+    h_eq "cloud-readd exit 0" "0" "$RC"
+    assert_queued "cloud-readd: queued" plan-r1
+    assert_absent "cloud-readd: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    assert_absent "cloud-readd: shipped claim gone" "$NDIR/skipped/plan-r1.md.cloud-shipped"
+    h_pass "cloud-readd — an explicit add clears both cloud sidecars"
+fi
+[ "$AQ_ONLY" != cloud ] || h_done
 
 if [ "$AQ_ONLY" != judge ]; then
 # ---------------------------------------------------------------------------

@@ -36,7 +36,7 @@ Usage:
   bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
                                                 queue a plan; runs bin/check-plan --require-must-preserve first
   bin/automouse/queue                           show current queue
-  bin/automouse/queue requeue                   move all skipped plans back to queue
+  bin/automouse/queue requeue                   move all skipped plans back to queue (plans sent to a cloud session stay)
   bin/automouse/queue remove <plan-slug>        remove a plan from the queue
   bin/automouse/queue reorder <slug1> ...       reorder the full queue
   bin/automouse/queue swap <old> <new>          <new> takes <old>'s slot; refuses an <old> that has started
@@ -98,6 +98,7 @@ normalize_queue "$QUEUE_DIR"
 # entry. rm -f is a no-op when nothing is there.
 evict_dispositions() {
     local name=$1
+    rm -f "$SKIPPED_DIR/${name}.cloud" "$SKIPPED_DIR/${name}.cloud-shipped"
     rm -f "$SKIPPED_DIR/$name" "$SKIPPED_DIR/${name}.attempts" "$SKIPPED_DIR/${name}.staleness" "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" "$SKIPPED_DIR/${name}.force-override" \
           "$DONE_DIR/$name" "$DONE_DIR/${name}.attempts" "$DONE_DIR/${name}.staleness" "$DONE_DIR/${name}.failure" "$DONE_DIR/${name}.cap-refunds" "$DONE_DIR/${name}.prefire-refunds" "$DONE_DIR/${name}.force-override"
     local iced
@@ -550,6 +551,10 @@ if [ "$1" = "requeue" ]; then
                 echo "  skip: $name (NNN- plan names are reserved for run order; rename the plan)" >&2
                 continue ;;
         esac
+        if [ -e "$f.cloud" ]; then
+            echo "  skip: $name (sent to a cloud session, see $f.cloud)"
+            continue
+        fi
         if queue_entry_for_slug "$QUEUE_DIR" "$name" >/dev/null; then
             echo "  skip: $name (already queued)"
             continue

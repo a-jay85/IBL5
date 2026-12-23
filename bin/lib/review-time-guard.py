@@ -71,6 +71,20 @@ PHPUNIT_VALUE_OPTS = {
 JS_VALUE_OPTS = {
     "--prefix", "--cwd", "-C", "-w", "--workspace", "-c", "--config", "--project",
     "--workers", "--reporter", "-j", "--timeout", "--retries", "-p", "--package",
+    # playwright test
+    "--max-failures", "--shard", "--trace", "--repeat-each", "--output", "--global-timeout",
+    "--grep-invert", "-G", "--tsconfig", "--ui-host", "--ui-port", "--update-source-method",
+    "--only-changed", "--test-list", "--test-list-invert", "--add-reporter", "--browser",
+    "--last-failed-file", "--run-agents",
+    # vitest and jest
+    "--environment", "--pool", "--maxWorkers", "--minWorkers", "--testTimeout",
+    "--hookTimeout", "--teardownTimeout", "--bail", "--retry", "--outputFile", "--root",
+    "-r", "--dir", "--mode", "--max-concurrency", "--maxConcurrency", "--exclude",
+    "--attachmentsDir", "--changed", "--configLoader", "--diff", "--execArgv", "--repeats",
+    "--fsModuleCachePath", "--sequence", "--slowTestThreshold", "--tagsFilter",
+    "--vmMemoryLimit",
+    # bun test
+    "--rerun-each", "--preload", "--coverage-reporter", "--coverage-dir", "--reporter-outfile",
 }
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 VARIABLE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
@@ -102,6 +116,8 @@ SUITE_SCRIPT_RE = re.compile(r"(?:^|/)test-[A-Za-z0-9_-]+$")
 SUITE_NAME_IN_TEXT_RE = re.compile(r"(?:^|[\s/'\"=(])test-[a-z*]")
 REDIRECT_RE = re.compile(r"^\d*(?:>>?|<)(.*)$", re.DOTALL)
 REPO_RUNNERS = {"test", "e2e-wt", "e2e-local", "db-test-up"}
+SYSTEM_BIN_DIRS = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MAX_TEST_FILES = 3  # more test files than this counts as a whole suite
 
 SUITE_MESSAGE = (
@@ -213,6 +229,16 @@ def is_whole_phpunit(args):
     return not names_few_files(operands(args, PHPUNIT_VALUE_OPTS), (".php",))
 
 
+def names_a_directory(word):
+    """`tests/e2e` is a folder of tests with or without the last slash, not a name filter."""
+    if word.endswith("/") or os.path.basename(os.path.normpath(word)) in WHOLE_TREE_WORDS:
+        return True
+    return any(
+        os.path.isdir(os.path.join(base, word))
+        for base in (os.getcwd(), REPO_ROOT, os.path.join(REPO_ROOT, "ibl5"))
+    )
+
+
 def is_whole_js(argv):
     """argv after a bun, bunx, npm or npx: a test run with no filter and no named file."""
     words = operands(argv, JS_VALUE_OPTS)
@@ -229,11 +255,10 @@ def is_whole_js(argv):
         files = words[2:] if words[1:2] == ["run"] else words[1:]
     else:
         return False
-    if has_option(argv, "-g", "--grep", "-t", "--test-name-pattern", "--list", "--help", "--version"):
+    if has_option(argv, "-g", "--grep", "-t", "--test-name-pattern", "--testNamePattern", "--list", "--help", "--version"):
         return False
     if any(
-        not TEST_FILE_RE.search(f) and not f.endswith("/") and not re.search(r"[*$]", f)
-        and os.path.normpath(f) not in WHOLE_TREE_WORDS
+        not TEST_FILE_RE.search(f) and not re.search(r"[*$]", f) and not names_a_directory(f)
         for f in files
     ):
         return False  # `vitest run trade` runs only the files with that name
@@ -387,7 +412,8 @@ def argv_runs_suite(argv, text, parser):
         return not args or not picks_one_case(program, args)
     if name == "run-shell-harnesses":
         return not has_option(args, "--check-coverage", "--help", "-h", "--shard-union")
-    if name in REPO_RUNNERS and "/" in program:
+    # `/usr/bin/test -f x` is the system's file check, not the repo's bin/test.
+    if name in REPO_RUNNERS and "/" in program and os.path.dirname(program) not in SYSTEM_BIN_DIRS:
         return repo_runner_runs_suite(name, args)
     # Only the last part counts: `$W/vendor/bin/phpunit` is still phpunit.
     variables = VARIABLE_RE.findall(name)

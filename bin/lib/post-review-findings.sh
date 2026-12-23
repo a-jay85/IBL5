@@ -302,8 +302,9 @@ ${PRF_FOOTER}"
 #   Posts a single issue comment for the no-issues path (no findings survived the
 #   filter).  The heading and footer are emitted by this function; callers pass
 #   only the evidence body (e.g. "No issues found. Architecture clean.").
-#   This is always the clean path, so the comment is wrapped in a collapsed
-#   <details> (affirmative one-line summary) to save PR scroll space.
+#   The comment is a collapsed <details> to save PR scroll space. Its one-line
+#   summary says "no issues found", or that the time limit cut the review short
+#   when the cut-short flag exists.
 post_review_summary() {
     local pr="$1" title="$2" body="$3" head="${4:-}"
     local tmp; tmp="$(mktemp -d)"

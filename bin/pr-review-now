@@ -258,7 +258,7 @@ cd "$ROOT" || exit 1
 # (SKILL.md Step 1 (d) calls the same function, bin/lib/prior-review.sh). The skip fires
 # only when an own Code review covers `headRefOid`: a review whose commit.oid is the head,
 # or a comment carrying the reviewed-head marker. A moved head, an unmarked legacy comment,
-# or any gh failure runs the session.
+# a newest done marker that says degraded=1, or any gh failure runs the session.
 # Snapshotted BEFORE claude runs. When it matches, the session would only find the review
 # and quit, so the runner skips claude. The post-plan harness no longer posts a Code
 # review of its own (the slim seat replaced it), so the skip now covers only a head that

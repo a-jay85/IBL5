@@ -758,6 +758,28 @@ class TradeRosterPreviewApiHandlerTest extends TestCase
         $this->assertCount(1, $queries);
     }
 
+    public function testHandleRunsNoSecondStatQueryForARowThatWasNotRequested(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'chunk', 'addPids' => '201'];
+        $this->seedSuccessPath(self::rosterRows());
+        $repo = self::createStub(TradeAssetRepositoryInterface::class);
+        $repo->method('getPlayersByIds')->willReturn([
+            ['pid' => 201, 'teamid' => 2],
+            ['pid' => 301, 'teamid' => 3],
+        ]);
+
+        $handler = $this->buildHandler($repo);
+        $this->captureOutput(fn () => $handler->handle());
+
+        $queries = array_values(array_filter(
+            $this->mockDb->getExecutedQueries(),
+            static fn (string $q): bool => str_contains($q, 'ibl_box_scores') && str_contains($q, 'p.teamid =')
+        ));
+        $this->assertCount(2, $queries);
+        $this->assertStringContainsString('p.teamid = 1', $queries[0]);
+        $this->assertStringContainsString('p.teamid = 2', $queries[1]);
+    }
+
     public function testHandleSplitViewMarksTheSplitAsSelectedAndShowsOnlyRosterPlayers(): void
     {
         $_GET = ['teamid' => '1', 'display' => 'split', 'split' => 'road'];

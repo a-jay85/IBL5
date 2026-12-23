@@ -145,7 +145,7 @@ class TradeRosterPreviewApiHandler
             foreach ($roster as $row) {
                 $pid = $row['pid'] ?? null;
                 $playerTeamid = $row['teamid'] ?? null;
-                if (is_int($pid) && $pid > 0 && in_array($pid, $addPids, true)
+                if (in_array($pid, $addPids, true)
                     && is_int($playerTeamid) && $playerTeamid > 0
                     && $playerTeamid !== $teamid
                 ) {
@@ -224,7 +224,7 @@ class TradeRosterPreviewApiHandler
      * @param bool $showActionLinks When false, Contracts table hides clickable eligibility links
      * @param array<int, non-empty-list<int>> $incomingPidsByTeam Incoming player PIDs keyed by their current team ID
      */
-    private function renderTable(string $display, array $roster, Team $team, Season $season, array $starterPids, array $rosterPids, ?string $split, TeamTableService $teamTableService, array $removePids = [], bool $showActionLinks = true, array $incomingPidsByTeam = []): string
+    private function renderTable(string $display, array $roster, Team $team, Season $season, array $starterPids, array $rosterPids, ?string $split, TeamTableService $teamTableService, array $removePids, bool $showActionLinks, array $incomingPidsByTeam): string
     {
         switch ($display) {
             case 'contracts':

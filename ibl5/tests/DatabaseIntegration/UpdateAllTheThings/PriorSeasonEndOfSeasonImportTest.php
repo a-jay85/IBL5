@@ -332,6 +332,34 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
     }
 
     /**
+     * The retirees came from the prior season's archive. The current season's
+     * save lists one fewer, so that player loses his row and flag.
+     */
+    public function testRetireeDroppedByCurrentSaveLosesRowAndFlag(): void
+    {
+        $dropped = 200000303;
+        $this->insertTestPlayer(self::JSB_PID, 'Prior Ret');
+        $this->insertTestPlayer($dropped, 'Dropped Ret');
+        $this->insertChampion(self::PRIOR_YEAR);
+        $archive = $this->archiveResolver(['ret' => self::RET_DATA . "Dropped Ret 200000303\n"]);
+
+        $this->buildStep($archive)->execute();
+        self::assertSame(1, $this->countRetiredRows($dropped, self::PRIOR_YEAR));
+        self::assertSame(1, $this->fetchRetiredFlag($dropped));
+
+        $result = $this->buildStep($archive, $this->archiveResolver())->execute();
+
+        self::assertContains(
+            'Removed retiree Dropped Ret (200000303) at 2095: this save no longer lists him',
+            $result->messages,
+        );
+        self::assertSame(0, $this->countRetiredRows($dropped, self::PRIOR_YEAR));
+        self::assertSame(0, $this->fetchRetiredFlag($dropped));
+        self::assertSame(1, $this->countRetiredRows(self::JSB_PID, self::PRIOR_YEAR));
+        self::assertSame(1, $this->fetchRetiredFlag(self::JSB_PID));
+    }
+
+    /**
      * @param list<string> $messages
      * @return list<string>
      */
@@ -343,9 +371,17 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
         ));
     }
 
-    private function buildStep(JsbSourceResolverInterface $resolver): PriorSeasonEndOfSeasonImportStep
-    {
-        return new PriorSeasonEndOfSeasonImportStep($this->repo, $this->service, self::PRIOR_YEAR, $resolver);
+    private function buildStep(
+        JsbSourceResolverInterface $resolver,
+        ?JsbSourceResolverInterface $currentResolver = null,
+    ): PriorSeasonEndOfSeasonImportStep {
+        return new PriorSeasonEndOfSeasonImportStep(
+            $this->repo,
+            $this->service,
+            self::PRIOR_YEAR,
+            $resolver,
+            $currentResolver ?? $this->archiveResolver([]),
+        );
     }
 
     /**

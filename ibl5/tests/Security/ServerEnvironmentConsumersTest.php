@@ -131,4 +131,16 @@ final class ServerEnvironmentConsumersTest extends TestCase
         self::assertCount(1, $posts);
         self::assertSame('if (Discord::isProduction()) {', trim($lines[$posts[0] - 1]));
     }
+
+    public function testHstsFollowsTheServerAndHttps(): void
+    {
+        $live = new \Utilities\ServerEnvironment(false, false, 'litespeed', '/home/u/public_html/ibl5');
+        $development = new \Utilities\ServerEnvironment(true, false, 'apache2handler', '/var/www/html/ibl5');
+        $_SERVER['SERVER_NAME'] = 'localhost';
+
+        self::assertTrue(\Bootstrap\HeadersBootstrap::shouldSendHsts($live, 'on'));
+        self::assertFalse(\Bootstrap\HeadersBootstrap::shouldSendHsts($live, 'off'));
+        self::assertFalse(\Bootstrap\HeadersBootstrap::shouldSendHsts($live, null));
+        self::assertFalse(\Bootstrap\HeadersBootstrap::shouldSendHsts($development, 'on'));
+    }
 }

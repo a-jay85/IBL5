@@ -29,7 +29,7 @@ final class NavigationConfig
         public readonly string $seasonPhase = '',
         public readonly string $allowWaivers = '',
         public readonly string $showDraftLink = '',
-        public readonly ?string $serverName = null,
+        public readonly bool $isDevelopment = false,
         public readonly ?string $requestUri = null,
         public readonly bool $isDebugAdmin = false,
         public readonly bool $isAdmin = false,

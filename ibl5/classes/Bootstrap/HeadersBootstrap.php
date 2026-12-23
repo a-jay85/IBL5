@@ -6,6 +6,7 @@ namespace Bootstrap;
 
 use Bootstrap\Contracts\BootstrapStepInterface;
 use Bootstrap\Contracts\ContainerInterface;
+use Utilities\ServerEnvironment;
 
 /**
  * HTTP security headers: CSP, HSTS, X-Frame-Options, X-Content-Type-Options.
@@ -32,6 +33,14 @@ class HeadersBootstrap implements BootstrapStepInterface
     }
 
     /**
+     * Whether boot() sends HSTS. Public for the same reason as contentSecurityPolicy().
+     */
+    public static function shouldSendHsts(ServerEnvironment $environment, ?string $https): bool
+    {
+        return !$environment->isDevelopment() && $https !== null && $https !== 'off';
+    }
+
+    /**
      * @see BootstrapStepInterface::boot()
      */
     public function boot(ContainerInterface $container): void
@@ -46,9 +55,8 @@ class HeadersBootstrap implements BootstrapStepInterface
 
         header('Content-Security-Policy: ' . self::contentSecurityPolicy());
 
-        $serverName = $_SERVER['SERVER_NAME'] ?? '';
-        $isProduction = $serverName !== 'localhost';
-        if ($isProduction && isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+        $https = $_SERVER['HTTPS'] ?? null;
+        if (self::shouldSendHsts(ServerEnvironment::detect(), is_string($https) ? $https : null)) {
             header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
         }
     }

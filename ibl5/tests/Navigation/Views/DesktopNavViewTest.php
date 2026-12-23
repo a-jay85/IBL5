@@ -24,13 +24,13 @@ class DesktopNavViewTest extends TestCase
         bool $isLoggedIn = true,
         ?string $username = 'TestUser',
         string $currentLeague = 'ibl',
-        ?string $serverName = null,
+        bool $isDevelopment = false,
     ): DesktopNavView {
         $config = new NavigationConfig(
             isLoggedIn: $isLoggedIn,
             username: $username,
             currentLeague: $currentLeague,
-            serverName: $serverName,
+            isDevelopment: $isDevelopment,
             requestUri: '/ibl5/index.php',
         );
 
@@ -125,10 +125,21 @@ class DesktopNavViewTest extends TestCase
 
     public function testDevSwitchHiddenForNonAdmin(): void
     {
-        $view = $this->createView(username: 'RegularUser', serverName: 'localhost');
+        $view = $this->createView(username: 'RegularUser', isDevelopment: true);
         $html = $view->renderDevSwitch();
 
         $this->assertSame('', $html);
+    }
+
+    public function testDevSwitchTargetFollowsServerEnvironment(): void
+    {
+        $development = $this->createView(username: 'A-Jay', isDevelopment: true)->renderDevSwitch();
+        $this->assertStringContainsString('title="Switch to production"', $development);
+        $this->assertStringContainsString('href="https://www.iblhoops.net/ibl5/index.php"', $development);
+
+        $server = $this->createView(username: 'A-Jay', isDevelopment: false)->renderDevSwitch();
+        $this->assertStringContainsString('title="Switch to localhost"', $server);
+        $this->assertStringContainsString('href="http://localhost/ibl5/index.php"', $server);
     }
 
     // --- Account Merge Tests ---
@@ -202,7 +213,7 @@ class DesktopNavViewTest extends TestCase
             isLoggedIn: true,
             username: 'A-Jay',
             currentLeague: 'ibl',
-            serverName: 'www.iblhoops.net',
+            isDevelopment: false,
             requestUri: '/ibl5/?q="><script>',
         );
         $html = (new DesktopNavView($config, new LoginFormView(), new TeamsDropdownView()))->renderDevSwitch();

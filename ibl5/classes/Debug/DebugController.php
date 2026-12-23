@@ -26,13 +26,11 @@ class DebugController implements DebugControllerInterface
         }
 
         $username = $this->authService->getUsername() ?? '';
-        $serverName = $_SERVER['SERVER_NAME'] ?? null;
         $cookieValue = $_COOKIE[DebugSession::COOKIE_NAME] ?? null;
         $debugSession = new DebugSession(
             $username,
-            is_string($serverName) ? $serverName : null,
+            ServerEnvironment::detect()->isDevelopment(),
             is_string($cookieValue) ? $cookieValue : null,
-            getenv('E2E_TESTING') === '1',
         );
 
         if (!$debugSession->isDebugAdmin()) {

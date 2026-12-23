@@ -288,6 +288,7 @@ release_plan_lock() {
 put_back() {  # return the parked plan to its old queue slot; rc 1 when it could not
     local rc=0
     trap '' INT TERM
+    # dry-run-ok: a dry run exits before park, so it never has a plan to put back
     if queue_lock "$QUEUE_DIR"; then
         if [ ! -L "$QUEUE_DIR/$ENTRY" ] && [ ! -e "$QUEUE_DIR/$ENTRY" ] \
             && { [ -L "$SKIPPED_DIR/$SLUG.md" ] || [ -e "$SKIPPED_DIR/$SLUG.md" ]; }; then
@@ -416,6 +417,7 @@ submit_wait() {  # write a runner and hand it to launchd; sets JOB_LOG
     [ -z "${DISCORD_DM:-}" ] || vars+=" DISCORD_DM=$(shq "$DISCORD_DM")"
     (
         umask 077
+        # dry-run-ok: a dry run exits before park, and --wait refuses --dry-run
         mkdir -p "$dir/jobs" "$dir/logs" || exit 1
         printf '#!%s\nexport %s\nexec %s %s --poll %s\n' \
             "$BASH" "$vars" "$(shq "$BASH")" "$(shq "$script")" "$(shq "$SLUG")" > "$runner"
@@ -481,6 +483,10 @@ poll_and_ship() {
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
     echo "PR $prs found. Running post-plan."
     ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --auto --pr "$prs" ) || rc=$?
+    if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
+        echo "post-plan is paused for the usage limit and resumes by itself."
+        exit 0
+    fi
     if [ "$rc" -ne 0 ]; then
         notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Run: bin/post-plan-now --auto --pr $prs"
         exit 8

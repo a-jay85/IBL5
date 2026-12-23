@@ -693,6 +693,16 @@ case_poll_fail() {
     h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "bin/post-plan-now --auto --pr 77"
 }
 
+case_poll_paused() {
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    printf '75' > "$T/pp.rc"
+    poll_cb
+    h_eq "poll-paused: exit 0" 0 "$RC"
+    h_contains "poll-paused: says it resumes" "$OUT" "resumes by itself"
+    h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
+}
+
 case_poll_env() {
     local var want value
     for var in CLOUD_BUILD_POLL_SECS:60 CLOUD_BUILD_WAIT_SECS:10800; do
@@ -736,10 +746,10 @@ case_wait_cmd() {
 
 case_bare_env() {
     new_env
-    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin "$BASH" "$CB" --help 2>&1) && RC=0 || RC=$?
+    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" "$BASH" "$CB" --help 2>&1) && RC=0 || RC=$?
     h_eq "bare-env: help exit 0" 0 "$RC"
     h_contains "bare-env: help text" "$OUT" "Exit codes:"
-    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin "$BASH" "$CB" demo --dry-run 2>&1) && RC=0 || RC=$?
+    OUT=$(set -euo pipefail; env -i PATH=/usr/bin:/bin IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" "$BASH" "$CB" demo --dry-run 2>&1) && RC=0 || RC=$?
     h_eq "bare-env: no HOME exit 2" 2 "$RC"
     h_contains "bare-env: says so" "$OUT" "HOME is not set"
     h_not_contains "bare-env: no unbound variable" "$OUT" "unbound variable"
@@ -801,7 +811,7 @@ case_launchd_real() {
 }
 
 ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
-    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-fail
+    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-fail poll-paused
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"

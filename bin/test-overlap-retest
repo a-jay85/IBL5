@@ -1,0 +1,601 @@
+#!/usr/bin/env bash
+# Harness for the overlap retest: bin/lib/overlap_retest.py (the rule), bin/lib/overlap-retest.sh
+# (the gate inside bin/settle-pr-status and its --overlap-scan mode), bin/overlap-update-branch
+# and .github/workflows/overlap-retest.yml.
+#
+# Gate and scan cases build a real bare origin plus a clone in a temp dir and run the real
+# settle script against a `gh` shim that answers by API path. Nothing touches the network.
+#
+# Usage: bin/test-overlap-retest [--only=<case>]   (exit 0 = pass, 1 = a case failed, 2 = usage)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(dirname "$SCRIPT_DIR")"
+SETTLE="$SCRIPT_DIR/settle-pr-status"
+UPDATE="$SCRIPT_DIR/overlap-update-branch"
+PY="$SCRIPT_DIR/lib/overlap_retest.py"
+REPLAY="$SCRIPT_DIR/fixtures/overlap-retest/replay-5021-5023.json"
+
+CASES="replay core-base core-margin core-cap core-expiry core-exempt core-parse
+gate-hold gate-update gate-fingerprint gate-unreadable gate-env gate-repeat gate-shallow
+gate-base gate-red gate-cap gate-rename scan-flip scan-redispatch scan-failure scan-flags
+update-script workflow-shape"
+
+ONLY=""
+for arg in "$@"; do
+    case "$arg" in
+        --only=*) ONLY="${arg#--only=}" ;;
+        *) echo "usage: bin/test-overlap-retest [--only=<case>]" >&2; exit 2 ;;
+    esac
+done
+if [ -n "$ONLY" ]; then
+    case " $(tr '\n' ' ' <<< "$CASES") " in
+        *" $ONLY "*) ;;
+        *) echo "unknown case: $ONLY" >&2; exit 2 ;;
+    esac
+fi
+
+h_tmp TMP
+export IBL5_GH_RETRY_DELAYS="0 0"
+# A developer's global core.fsmonitor=true starts one daemon per temp repo.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false
+# A runner that exports these must not change the cases.
+unset OVERLAP_RETEST MASTER_RED_BRAKE GH_API_CMD CCG_NOW_EPOCH PDF_NO_FETCH
+
+# --- core: the rule ----------------------------------------------------------
+T=1000000   # the CI base in every core case
+
+# core_log <sha> <epoch> <file...> — append one commit to $TMP/log.
+core_log() {
+    local sha="$1" at="$2"
+    shift 2
+    printf '\001%s\t%s\n\n' "$sha" "$at" >> "$TMP/log"
+    printf '%s\n' "$@" >> "$TMP/log"
+}
+# core <pr-file> [decide flags] — prints "state reason"; stderr lands in $TMP/err.
+core() {
+    printf '%s\n' "$1" > "$TMP/files"
+    shift
+    python3 -I "$PY" decide --pr-files "$TMP/files" --log "$TMP/log" --now $((T + 10000)) "$@" 2>"$TMP/err" \
+        | awk -F'\t' '{print $1, $2}'
+}
+reset_log() { : > "$TMP/log"; }
+
+case_replay() {
+    local out
+    out="$(python3 -I "$PY" backtest "$REPLAY" 2>&1)"
+    h_contains "replay: 5023 is held by 5021" "$out" "HELD #5023 by #5021:"
+    h_not_contains "replay: 5021 is not held" "$out" "HELD #5021"
+    h_contains "replay: the total" "$out" "held 1/2 (50.0%) pairs 1"
+}
+
+case_core_base() {
+    reset_log; core_log aaaa $((T - 600)) a.php
+    h_eq "core-base: merged 10 min before the CI base clears" "clear no-overlap" "$(core a.php --tested-at $T)"
+    reset_log; core_log aaaa $((T + 600)) a.php
+    h_eq "core-base: merged after the CI base holds" "hold overlap" "$(core a.php --tested-at $T)"
+    h_eq "core-base: no shared file clears" "clear no-overlap" "$(core b.php --tested-at $T)"
+}
+
+case_core_margin() {
+    reset_log; core_log aaaa $((T - 119)) a.php
+    h_eq "core-margin: 119 s before the base holds" "hold overlap" "$(core a.php --tested-at $T)"
+    reset_log; core_log aaaa $((T - 120)) a.php
+    h_eq "core-margin: 120 s before the base clears" "clear no-overlap" "$(core a.php --tested-at $T)"
+}
+
+case_core_cap() {
+    reset_log; core_log aaaa $((T + 1)) a.php
+    h_eq "core-cap: 2 updates still hold" "hold overlap" "$(core a.php --updates 2)"
+    h_eq "core-cap: 3 updates release" "released cap" "$(core a.php --updates 3)"
+}
+
+case_core_expiry() {
+    reset_log; core_log aaaa $((T + 1)) a.php
+    h_eq "core-expiry: 89 min 59 s holds" "hold overlap" "$(core a.php --hold-since $((T + 10000 - 5399)))"
+    h_eq "core-expiry: 90 min releases" "released expired" "$(core a.php --hold-since $((T + 10000 - 5400)))"
+}
+
+case_core_exempt() {
+    local f
+    for f in ibl5/phpstan-baseline-counts.json ibl5/coverage-baseline.json; do
+        reset_log; core_log aaaaaaaaaa $((T + 1)) "$f"
+        h_eq "core-exempt: $f alone clears" "clear no-overlap" "$(core "$f")"
+        h_contains "core-exempt: $f is logged" "$(cat "$TMP/err")" "OVERLAP: exempt file $f shared with aaaaaaa"
+    done
+    reset_log; core_log aaaa $((T + 1)) .claude/rules/x.md
+    h_eq "core-exempt: a shared *.md file holds" "hold overlap" "$(core .claude/rules/x.md)"
+    h_eq "core-exempt: hotfix clears" "clear hotfix" "$(core .claude/rules/x.md --hotfix)"
+    reset_log; core_log aaaa $((T + 1)) ibl5/coverage-baseline.json a.php
+    printf '%s\n' ibl5/coverage-baseline.json a.php > "$TMP/files"
+    h_eq "core-exempt: an exempt file plus a real one holds" "hold overlap a.php" \
+        "$(python3 -I "$PY" decide --pr-files "$TMP/files" --log "$TMP/log" --now $T | awk -F'\t' '{print $1, $2, $4}')"
+}
+
+case_core_parse() {
+    local rc out
+    reset_log
+    h_eq "core-parse: an empty log clears" "clear no-overlap" "$(core a.php)"
+    core_log aaaa $((T + 1)) "dir/a file.php"
+    h_eq "core-parse: a path with a space survives" "hold overlap" "$(core "dir/a file.php")"
+    printf '{"commits": [' > "$TMP/bad.json"
+    out="$(python3 -I "$PY" backtest "$TMP/bad.json" 2>&1)"; rc=$?
+    h_eq "core-parse: truncated JSON exits non-zero" 1 "$rc"
+    h_eq "core-parse: with one line on stderr" 1 "$(grep -c . <<< "$out")"
+}
+
+# --- gate and scan fixtures --------------------------------------------------
+SHIM_DIR="$TMP/shim"
+mkdir -p "$SHIM_DIR"
+cat > "$SHIM_DIR/gh" <<'SHIM'
+#!/usr/bin/env bash
+echo "$*" >> "$FX/calls.log"
+args="$*"
+sha_of() { local p="${args##*commits/}"; printf '%s' "${p%%/*}"; }
+case "$args" in
+    *"-X POST"*statuses/*)  p="${args##*statuses/}"; jq -c --arg sha "${p%% *}" '. + {sha: $sha}' >> "$FX/posted.jsonl" ;;
+    *"-X POST"*overlap-retest.yml/dispatches*) jq -c . >> "$FX/dispatched.jsonl" ;;
+    *"-X PUT"*update-branch*)
+        case "${UPDATE_MODE:-ok}" in
+            ok)  echo '{"message":"Updating pull request branch."}' ;;
+            422) echo 'gh: expected head sha did not match current head ref. (HTTP 422)' >&2; exit 1 ;;
+            *)   echo 'gh: Server Error (HTTP 500)' >&2; exit 1 ;;
+        esac ;;
+    *commits/*/statuses*)   s="$(sha_of)"; if [ -f "$FX/hist-$s.json" ]; then cat "$FX/hist-$s.json"; else echo '[[]]'; fi ;;
+    *commits/*/status)      s="$(sha_of)"; [ -f "$FX/status-fail-$s" ] && exit 1
+                            if [ -f "$FX/status-$s.json" ]; then cat "$FX/status-$s.json"; else echo '{"statuses":[]}'; fi ;;
+    */commits\?sha=*)       if [ -f "$FX/commits.json" ]; then cat "$FX/commits.json"; else echo '[[]]'; fi ;;
+    *pulls\?state=open*)    cat "$FX/open.json" ;;
+    *git/commits/*)         cat "$FX/gitcommit.json" ;;
+    *issues/*/comments*)    cat "$FX/comments.json" ;;
+    *compare/*...master*)   [ -f "$FX/compare-fail" ] && exit 1
+                            s="${args##*compare/}"; s="${s%%...*}"
+                            jq -cn --argjson n "$(git -C "$ORIGIN" rev-list --count "$s..master")" \
+                                --arg mb "$(git -C "$ORIGIN" merge-base "$s" master)" \
+                                '{ahead_by: $n, merge_base_commit: {sha: $mb}}' ;;
+    *compare/*)             printf '{"merge_base_commit":{"sha":"%s"}}\n' "$(cat "$FX/base-sha")" ;;
+    *actions/runs\?head_sha=*event=pull_request*)
+                            [ -f "$FX/runs-fail" ] && exit 1; cat "$FX/ovruns.json" ;;
+    *actions/workflows/*/runs\?branch=master*)
+                            if [ -f "$FX/master-red" ]; then
+                                echo '{"workflow_runs":[{"status":"completed","conclusion":"failure","run_attempt":2,"head_sha":"abcdefabcdefabcdefabcdefabcdefabcdefabcd"}]}'
+                            else echo '{"workflow_runs":[]}'; fi ;;
+    *check-runs*)           echo '[{"check_runs":[{"name":"A","status":"completed","conclusion":"success","completed_at":"2026-01-01T00:00:00Z"}]}]' ;;
+    *actions/runs*)         echo '[{"workflow_runs":[{"name":"Tests","status":"completed"}]}]' ;;
+    */pulls/[0-9]*)         cat "$FX/pull.json" ;;
+    *)                      echo "shim: unexpected: $args" >&2; exit 1 ;;
+esac
+SHIM
+chmod +x "$SHIM_DIR/gh"
+
+BASE_AT=1700000000      # the shared base commit
+PR_AT=1700000100        # the PR head commit
+TESTED_AT=1700000300    # the CI base (earliest pull_request run)
+MASTER_AT=1700000600    # the sibling merge
+NOW=1700001200
+
+iso() { jq -rn --argjson n "$1" '$n | todate'; }
+g() { git -C "$WORK" "$@"; }
+# commit_at <epoch> <message> — commit everything in $WORK at a fixed time, print the sha.
+commit_at() {
+    g add -A
+    GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" g commit -qm "$2"
+    g rev-parse HEAD
+}
+# edit_line <file> <n> <text>
+edit_line() { awk -v n="$2" -v t="$3" 'NR==n{$0=t}1' "$WORK/$1" > "$WORK/$1.new" && mv "$WORK/$1.new" "$WORK/$1"; }
+
+set_runs() { printf '[{"workflow_runs":[{"created_at":"%s"}]}]' "$(iso "$1")" > "$FX/ovruns.json"; }
+# set_head <sha> — point the PR, its tree and its review marker at <sha>.
+set_head() {
+    local tree
+    tree="$(git -C "$ORIGIN" rev-parse "$1^{tree}")"
+    printf '{"number":7,"state":"open","head":{"sha":"%s"},"base":{"ref":"%s"},"user":{"login":"a-jay85","type":"User"},"labels":[]}' \
+        "$1" "${2:-master}" > "$FX/pull.json"
+    printf '{"tree":{"sha":"%s"}}' "$tree" > "$FX/gitcommit.json"
+    jq -cn --arg b "<!-- pr-review-done: v1 tree=$tree important=0 unanchored=0 degraded=0 -->" \
+        '[[{author_association: "OWNER", body: $b}]]' > "$FX/comments.json"
+}
+
+# fixture <name> — bare origin + clone. master: base commit, then one sibling commit at
+# MASTER_AT editing app.txt line 30. PR branch `feature`: one commit editing app.txt line 2.
+fixture() {
+    FX="$TMP/fx-$1"
+    rm -rf "$FX" "$FX-origin.git"
+    WORK="$FX/work"
+    mkdir -p "$FX"
+    h_git_repo "$WORK" --bare-origin
+    ORIGIN="$H_ORIGIN"
+    export FX ORIGIN
+    seq 1 40 > "$WORK/app.txt"; echo lib > "$WORK/lib.txt"; echo other > "$WORK/other.txt"
+    BASE_SHA="$(commit_at $BASE_AT base)"
+    printf '%s' "$BASE_SHA" > "$FX/base-sha"
+    g checkout -qb feature
+    edit_line app.txt 2 pr-change
+    PR_SHA="$(commit_at $PR_AT pr)"
+    g checkout -q master
+    edit_line app.txt 30 sibling-change
+    SIB_SHA="$(commit_at $MASTER_AT sibling)"
+    g push -q origin master feature
+    set_head "$PR_SHA"
+    set_runs $TESTED_AT
+    : > "$FX/calls.log"
+}
+
+# gate — run the settle script on PR 7 from $RUNDIR (default: the full clone).
+gate() {
+    ( cd "${RUNDIR:-$WORK}" && CCG_NOW_EPOCH="${AT:-$NOW}" GITHUB_WORKFLOW="" GH_API_CMD="$SHIM_DIR/gh api" \
+        "$SETTLE" --repo=a-jay85/IBL5 --anchor=A --pr=7 ) >"$FX/out" 2>"$FX/err"
+    RC=$?
+}
+scan() {
+    ( cd "$WORK" && CCG_NOW_EPOCH="$NOW" GITHUB_WORKFLOW="" GH_API_CMD="$SHIM_DIR/gh api" \
+        "$SETTLE" --repo=a-jay85/IBL5 --overlap-scan "$@" ) >"$FX/out" 2>"$FX/err"
+    RC=$?
+}
+lines() { if [ -f "$1" ]; then grep -c . "$1"; else echo 0; fi; }
+posted() { lines "$FX/posted.jsonl"; }
+dispatched() { lines "$FX/dispatched.jsonl"; }
+last_state() { tail -n 1 "$FX/posted.jsonl" 2>/dev/null | jq -r .state; }
+last_desc() { tail -n 1 "$FX/posted.jsonl" 2>/dev/null | jq -r .description; }
+reset_calls() { rm -f "$FX/posted.jsonl" "$FX/dispatched.jsonl"; : > "$FX/calls.log"; }
+# want_state <label> <state> — the run exited 0 and posted <state>.
+want_state() {
+    if [ "$RC" -eq 0 ] && [ "$(last_state)" = "$2" ]; then h_pass "$1"
+    else h_fail "$1" "rc=$RC state=$(last_state) desc=$(last_desc) err=$(cat "$FX/err")"; fi
+}
+# merge_master <epoch> — what update-branch does: merge master into feature and push.
+merge_master() {
+    g checkout -q feature
+    GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" g merge -q --no-ff -m "Merge branch 'master' into feature" master
+    MERGED_SHA="$(g rev-parse HEAD)"
+    g push -q origin feature
+    g checkout -q master
+}
+
+case_gate_hold() {
+    local post_at dispatch_at
+    fixture gate-hold
+    gate
+    want_state "gate-hold: an overlap posts pending" pending
+    h_eq "gate-hold: text" "OVERLAP: master ${SIB_SHA:0:7} changed app.txt; updating branch" "$(last_desc)"
+    h_eq "gate-hold: one dispatch" 1 "$(dispatched)"
+    h_eq "gate-hold: dispatch inputs" "7 $PR_SHA master" \
+        "$(jq -r '"\(.inputs.pr) \(.inputs.head_sha) \(.ref)"' "$FX/dispatched.jsonl" 2>/dev/null)"
+    post_at="$(grep -n -- '-X POST.*statuses/' "$FX/calls.log" | head -1 | cut -d: -f1)"
+    dispatch_at="$(grep -n 'overlap-retest.yml/dispatches' "$FX/calls.log" | head -1 | cut -d: -f1)"
+    if [ -n "$post_at" ] && [ -n "$dispatch_at" ] && [ "$post_at" -lt "$dispatch_at" ]; then
+        h_pass "gate-hold: the hold is posted before the update is requested"
+    else
+        h_fail "gate-hold: the hold is posted before the update is requested" "post=$post_at dispatch=$dispatch_at"
+    fi
+    # A head that shares no file with the sibling commit.
+    reset_calls
+    g checkout -qb lonely "$BASE_SHA"; echo mine > "$WORK/other.txt"
+    set_head "$(commit_at $PR_AT lonely && g push -q origin lonely)"
+    set_head "$(g rev-parse lonely)"; g checkout -q master
+    gate
+    want_state "gate-hold: no overlap posts success" success
+    h_eq "gate-hold: no overlap dispatches nothing" 0 "$(dispatched)"
+}
+
+case_gate_update() {
+    fixture gate-update
+    merge_master 1700000900
+    set_head "$MERGED_SHA"
+    # The new CI base is 60 s after the sibling commit, inside the margin: only ancestry clears it.
+    set_runs $((MASTER_AT + 60))
+    gate
+    want_state "gate-update: merging master into the branch clears the hold" success
+    h_eq "gate-update: no dispatch" 0 "$(dispatched)"
+}
+
+# fp_pair <sibling-line> — fingerprints before and after a clean master merge.
+fp_pair() {
+    fixture "fp-$1"
+    g checkout -q master
+    g reset -q --hard "$BASE_SHA"
+    edit_line app.txt "$1" sibling-change
+    commit_at $MASTER_AT sibling >/dev/null
+    merge_master 1700000900
+    FP_BEFORE="$(cd "$WORK" && . "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" && pdf_diff_fingerprint "$BASE_SHA" "$PR_SHA")"
+    FP_AFTER="$(cd "$WORK" && . "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" \
+        && pdf_diff_fingerprint "$(git merge-base "$MERGED_SHA" master)" "$MERGED_SHA")"
+}
+case_gate_fingerprint() {
+    fp_pair 22
+    if [ -n "$FP_BEFORE" ] && [ "$FP_BEFORE" = "$FP_AFTER" ]; then h_pass "gate-fingerprint: edits 20 lines apart keep it"
+    else h_fail "gate-fingerprint: edits 20 lines apart keep it" "$FP_BEFORE vs $FP_AFTER"; fi
+    fp_pair 4
+    if [ -n "$FP_BEFORE" ] && [ -n "$FP_AFTER" ] && [ "$FP_BEFORE" != "$FP_AFTER" ]; then h_pass "gate-fingerprint: edits 2 lines apart change it"
+    else h_fail "gate-fingerprint: edits 2 lines apart change it" "$FP_BEFORE vs $FP_AFTER"; fi
+}
+
+# shallow_clone <name> <ref> — a --depth=1 clone of master into $TMP/<name>.
+shallow_clone() {
+    RUNDIR="$TMP/$1"
+    rm -rf "$RUNDIR"
+    git clone -q --depth=1 "file://$ORIGIN" "$RUNDIR"
+}
+
+case_gate_unreadable() {
+    local mode
+    for mode in runs compare empty; do
+        fixture "unreadable-$mode"
+        RUNDIR=""
+        case "$mode" in
+            runs) : > "$FX/runs-fail" ;;
+            compare) : > "$FX/compare-fail"; shallow_clone "sh-unreadable" ;;
+            empty) echo '[{"workflow_runs":[]}]' > "$FX/ovruns.json" ;;
+        esac
+        gate
+        want_state "gate-unreadable: $mode posts success" success
+        h_contains "gate-unreadable: $mode warns" "$(cat "$FX/err")" "::warning::OVERLAP: state unreadable for PR 7; not holding"
+        RUNDIR=""
+    done
+}
+
+case_gate_env() {
+    fixture gate-env
+    gate
+    want_state "gate-env: unset holds" pending
+    reset_calls
+    OVERLAP_RETEST="" gate
+    want_state "gate-env: empty holds" pending
+    reset_calls
+    OVERLAP_RETEST=0 gate
+    want_state "gate-env: 0 is off" success
+    h_not_contains "gate-env: 0 makes no overlap read" "$(cat "$FX/calls.log")" "event=pull_request"
+}
+
+case_gate_repeat() {
+    fixture gate-repeat
+    gate
+    jq -cn --arg d "$(last_desc)" '{statuses: [{context: "All checks settled", state: "pending", description: $d}]}' \
+        > "$FX/status-$PR_SHA.json"
+    reset_calls
+    gate
+    h_eq "gate-repeat: exit 0" 0 "$RC"
+    h_eq "gate-repeat: an identical hold is not posted twice" 0 "$(posted)"
+    h_eq "gate-repeat: it is dispatched again" 1 "$(dispatched)"
+}
+
+case_gate_shallow() {
+    local i
+    fixture gate-shallow
+    # Put the sibling commit a few commits below the tip.
+    for i in 1 2 3; do
+        echo "$i" >> "$WORK/lib.txt"
+        commit_at $((MASTER_AT + i)) "later $i" >/dev/null
+    done
+    g push -q origin master
+    shallow_clone sh-hold
+    gate
+    want_state "gate-shallow: a depth-1 clone holds on the real shared file" pending
+    h_contains "gate-shallow: names the sibling commit" "$(last_desc)" "${SIB_SHA:0:7} changed app.txt"
+
+    # Only the shallow boundary commit (the whole tree) contains the PR's file.
+    reset_calls
+    g checkout -qb quiet master
+    edit_line app.txt 5 quiet-change
+    commit_at $((MASTER_AT + 10)) quiet >/dev/null
+    g push -q origin quiet
+    set_head "$(g rev-parse quiet)"
+    g checkout -q master
+    echo 4 >> "$WORK/lib.txt"; commit_at $((MASTER_AT + 20)) "later 4" >/dev/null
+    g push -q origin master
+    shallow_clone sh-clear
+    gate
+    want_state "gate-shallow: the boundary commit is not an overlap" success
+    h_not_contains "gate-shallow: and it was readable" "$(cat "$FX/err")" "state unreadable"
+    RUNDIR=""
+}
+
+case_gate_base() {
+    fixture gate-base
+    # The settle job fails a stacked PR before the overlap gate, so only the scan can reach
+    # the base check. The shim returns a stacked PR even though the scan asks for base=master.
+    open_prs "$(pr_json 7 "$PR_SHA" some-parent-branch)"
+    set_status "$PR_SHA" success
+    scan
+    h_eq "gate-base: a stacked PR is not held" "0 0 0" "$RC $(posted) $(dispatched)"
+    h_contains "gate-base: and says so" "$(cat "$FX/err")" "OVERLAP: PR 7 targets some-parent-branch; only master PRs are retested"
+    reset_calls
+    g checkout -qb level master
+    edit_line app.txt 2 level-change
+    commit_at $((MASTER_AT + 60)) level >/dev/null
+    g push -q origin level
+    set_head "$(g rev-parse level)"
+    g checkout -q master
+    gate
+    want_state "gate-base: a branch level with master (empty range) clears" success
+    h_not_contains "gate-base: empty range is readable" "$(cat "$FX/err")" "state unreadable"
+}
+
+case_gate_red() {
+    fixture gate-red
+    : > "$FX/master-red"
+    gate
+    want_state "gate-red: known-red master holds" pending
+    h_eq "gate-red: the text says the update waits" \
+        "OVERLAP: master ${SIB_SHA:0:7} changed app.txt; update waits for green master" "$(last_desc)"
+    h_eq "gate-red: no dispatch" 0 "$(dispatched)"
+}
+
+case_gate_cap() {
+    local real fake
+    fixture gate-cap
+    real='{"parents":[{},{}],"commit":{"message":"Merge branch '\''master'\'' into feature"}}'
+    printf '[[%s,%s,%s]]' "$real" "$real" "$real" > "$FX/commits.json"
+    gate
+    want_state "gate-cap: 3 update commits release" success
+    h_contains "gate-cap: released text" "$(last_desc)" "OVERLAP-RELEASED: cap;"
+    reset_calls
+    fake='{"parents":[{},{}],"commit":{"message":"Merge branch '\''master-x'\'' into feature"}}'
+    printf '[[%s,%s,{"parents":[{}],"commit":{"message":"Merge branch '\''master'\'' into feature"}}]]' \
+        "$fake" "$fake" > "$FX/commits.json"
+    gate
+    want_state "gate-cap: 3 look-alikes still hold" pending
+}
+
+case_gate_rename() {
+    fixture gate-rename
+    g reset -q --hard "$BASE_SHA"
+    g mv app.txt renamed.txt
+    commit_at $MASTER_AT rename >/dev/null
+    g push -qf origin master
+    gate
+    want_state "gate-rename: master renaming a file the PR edits holds" pending
+}
+
+# pr_json <n> <sha>
+pr_json() { printf '{"number":%s,"head":{"sha":"%s"},"base":{"ref":"%s"},"labels":[],"auto_merge":null}' "$1" "$2" "${3:-master}"; }
+open_prs() { local IFS=,; printf '[[%s]]' "$*" > "$FX/open.json"; }
+set_status() {
+    jq -cn --arg s "$2" --arg d "${3:-}" '{statuses: [{context: "All checks settled", state: $s, description: $d}]}' \
+        > "$FX/status-$1.json"
+}
+# lonely_head — a pushed branch that shares no file with the sibling commit; sets LONE_SHA.
+lonely_head() {
+    g checkout -qb lonely "$BASE_SHA"
+    echo mine > "$WORK/other.txt"
+    LONE_SHA="$(commit_at $PR_AT lonely)"
+    g push -q origin lonely
+    g checkout -q master
+}
+# second_head — a second overlapping branch; sets PR2_SHA.
+second_head() {
+    g checkout -qb second "$BASE_SHA"
+    edit_line app.txt 8 second-change
+    PR2_SHA="$(commit_at $PR_AT second)"
+    g push -q origin second
+    g checkout -q master
+}
+
+case_scan_flip() {
+    fixture scan-flip
+    lonely_head
+    open_prs "$(pr_json 7 "$PR_SHA")" "$(pr_json 8 "$LONE_SHA")"
+    set_status "$PR_SHA" success
+    set_status "$LONE_SHA" success
+    scan
+    h_eq "scan-flip: exit 0" 0 "$RC"
+    h_eq "scan-flip: one post" 1 "$(posted)"
+    h_eq "scan-flip: pending on the overlapping head" "pending $PR_SHA" \
+        "$(jq -r '"\(.state) \(.sha)"' "$FX/posted.jsonl" 2>/dev/null)"
+    h_eq "scan-flip: one dispatch" 1 "$(dispatched)"
+    h_not_contains "scan-flip: no status read for the other head" "$(cat "$FX/calls.log")" "commits/$LONE_SHA/status"
+    reset_calls
+    set_status "$PR_SHA" failure
+    scan
+    h_eq "scan-flip: a red head gets no post" 0 "$(posted)"
+    h_eq "scan-flip: a red head gets no dispatch" 0 "$(dispatched)"
+}
+
+case_scan_redispatch() {
+    fixture scan-redispatch
+    open_prs "$(pr_json 7 "$PR_SHA")"
+    set_status "$PR_SHA" pending "OVERLAP: master ${SIB_SHA:0:7} changed app.txt; updating branch"
+    scan
+    h_eq "scan-redispatch: exit 0" 0 "$RC"
+    h_eq "scan-redispatch: a held head is not re-posted" 0 "$(posted)"
+    h_eq "scan-redispatch: it is dispatched again" 1 "$(dispatched)"
+    reset_calls
+    set_status "$PR_SHA" pending "REVIEW-WAIT: no /pr-review done marker"
+    scan
+    h_eq "scan-redispatch: a review wait gets no post" 0 "$(posted)"
+    h_eq "scan-redispatch: a review wait gets no dispatch" 0 "$(dispatched)"
+}
+
+case_scan_failure() {
+    fixture scan-failure
+    second_head
+    open_prs "$(pr_json 7 "$PR_SHA")" "$(pr_json 9 "$PR2_SHA")"
+    : > "$FX/status-fail-$PR_SHA"
+    set_status "$PR2_SHA" success
+    scan
+    h_eq "scan-failure: exit 2" 2 "$RC"
+    h_contains "scan-failure: warns for the unreadable PR" "$(cat "$FX/err")" "::warning::SCAN: PR 7"
+    h_eq "scan-failure: the next PR is still held" "$PR2_SHA" "$(jq -r .sha "$FX/posted.jsonl" 2>/dev/null)"
+}
+
+case_scan_flags() {
+    fixture scan-flags
+    open_prs "$(pr_json 7 "$PR_SHA")"
+    set_status "$PR_SHA" success
+    scan --pr=1
+    h_eq "scan-flags: with --pr exits 2" 2 "$RC"
+    ( cd "$WORK" && GH_API_CMD="$SHIM_DIR/gh api" "$SETTLE" --repo=a-jay85/IBL5 --overlap-scan=1 ) >"$FX/out" 2>"$FX/err"
+    h_eq "scan-flags: a value exits 2" 2 "$?"
+    reset_calls
+    scan --dry-run
+    h_eq "scan-flags: dry run exits 0" 0 "$RC"
+    h_contains "scan-flags: dry run says what it would post" "$(cat "$FX/out")" "would POST repos/a-jay85/IBL5/statuses/$PR_SHA"
+    h_eq "scan-flags: dry run posts nothing" 0 "$(posted)"
+    h_eq "scan-flags: dry run dispatches nothing" 0 "$(dispatched)"
+    reset_calls
+    OVERLAP_RETEST=0 scan
+    h_eq "scan-flags: off exits 0" 0 "$RC"
+    h_eq "scan-flags: off makes no API call" 0 "$(lines "$FX/calls.log")"
+}
+
+# --- update script and workflow ----------------------------------------------
+# upd <mode> <pr> <sha> <token> — run the update script against the shim.
+upd() {
+    : > "$FX/calls.log"
+    UPDATE_MODE="$1" PR="$2" HEAD_SHA="$3" GH_TOKEN="$4" REPO=a-jay85/IBL5 GH_API_CMD="$SHIM_DIR/gh api" \
+        "$UPDATE" >"$FX/out" 2>&1
+    RC=$?
+}
+
+case_update_script() {
+    local sha=0123456789abcdef0123456789abcdef01234567 out rc
+    FX="$TMP/fx-update"; mkdir -p "$FX"; export FX
+    upd ok 7 "$sha" tok
+    h_eq "update-script: success exits 0" 0 "$RC"
+    h_contains "update-script: sends the expected head" "$(cat "$FX/calls.log")" \
+        "-X PUT repos/a-jay85/IBL5/pulls/7/update-branch -f expected_head_sha=$sha"
+    upd 422 7 "$sha" tok
+    h_eq "update-script: 422 exits 0" 0 "$RC"
+    h_contains "update-script: 422 warns" "$(cat "$FX/out")" "::warning::OVERLAP: PR 7 not updated"
+    upd 500 7 "$sha" tok
+    h_eq "update-script: 500 exits 1" 1 "$RC"
+    upd ok '1; id' "$sha" tok
+    h_eq "update-script: a bad PR exits 1 before any call" "1 0" "$RC $(lines "$FX/calls.log")"
+    upd ok 7 abc123 tok
+    h_eq "update-script: a short SHA exits 1 before any call" "1 0" "$RC $(lines "$FX/calls.log")"
+    upd ok 7 "$sha" ""
+    h_eq "update-script: an empty token exits 1 before any call" "1 0" "$RC $(lines "$FX/calls.log")"
+    out="$(env -i PATH="$(dirname "$BASH"):/usr/bin:/bin" "$UPDATE" 2>&1)"; rc=$?
+    h_eq "update-script: an empty environment exits 1" 1 "$rc"
+    h_not_contains "update-script: with no unbound variable crash" "$out" "unbound variable"
+}
+
+case_workflow_shape() {
+    local wf="$ROOT_DIR/.github/workflows/overlap-retest.yml" pat_at update_at
+    h_exists "workflow-shape: the workflow exists" "$wf"
+    h_not_contains "workflow-shape: no paths-ignore" "$(cat "$wf")" "paths-ignore"
+    h_not_contains "workflow-shape: nothing cancels a run" "$(cat "$wf")" "cancel-in-progress: true"
+    h_eq "workflow-shape: CI_PAT appears once" 1 "$(grep -c 'CI_PAT' "$wf")"
+    pat_at="$(grep -n 'CI_PAT' "$wf" | head -1 | cut -d: -f1)"
+    update_at="$(grep -n '^  update:' "$wf" | head -1 | cut -d: -f1)"
+    if [ -n "$pat_at" ] && [ -n "$update_at" ] && [ "$pat_at" -gt "$update_at" ]; then
+        h_pass "workflow-shape: CI_PAT is in the update job"
+    else
+        h_fail "workflow-shape: CI_PAT is in the update job" "CI_PAT line=$pat_at update line=$update_at"
+    fi
+    for f in overlap-retest.yml all-checks-settled.yml; do
+        h_contains "workflow-shape: $f passes OVERLAP_RETEST" "$(cat "$ROOT_DIR/.github/workflows/$f")" \
+            'OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}'
+    done
+}
+
+for c in $CASES; do
+    [ -z "$ONLY" ] || [ "$ONLY" = "$c" ] || continue
+    RUNDIR=""
+    "case_${c//-/_}"
+done
+h_done

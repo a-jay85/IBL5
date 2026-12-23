@@ -1,0 +1,68 @@
+name: overlap-retest
+# Retest a PR when a merged PR touched the same files. A master push can make an already-green
+# PR stale, so `scan` flips it to pending and `update` merges master into its branch, which
+# starts CI again. The settle job applies the same rule to a PR that settles later.
+# Off switch: set the repo variable OVERLAP_RETEST to exactly 0.
+on:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number to update. Leave empty to scan every open PR.
+        required: false
+        default: ''
+      head_sha:
+        description: Head commit the update expects.
+        required: false
+        default: ''
+permissions: {}
+jobs:
+  scan:
+    if: github.event_name != 'workflow_dispatch' || inputs.pr == ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: overlap-retest-scan
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Hold green PRs that overlap new master commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}
+        run: bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --overlap-scan
+  update:
+    if: github.event_name == 'workflow_dispatch' && inputs.pr != ''
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    concurrency:
+      group: overlap-retest-update-${{ inputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Merge master into the PR branch
+        env:
+          GH_TOKEN: ${{ secrets.CI_PAT }}
+          REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+        run: bin/overlap-update-branch

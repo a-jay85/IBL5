@@ -73,6 +73,7 @@
 1 bin/test-pr-fix-job-prompt
 1 bin/test-launchd-health-check
 1 bin/test-ci-checks-green
+1 bin/test-overlap-retest
 1 bin/test-pr-diff-fingerprint
 1 bin/test-bug-pipeline-hunt
 1 bin/test-phase-snapshot-detect

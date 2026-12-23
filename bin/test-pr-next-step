@@ -244,7 +244,7 @@ part_table() {
 CASE=table
 echo "== $CASE"
 local v w d n l x odd first launches n_rows=0
-local -A BROKE=() SAW=()
+local -A BROKE=() SAW=() F=() # F shadows the one in bin/pr-next-step; resolve reads this one
 for v in current newer notready none degraded moved; do for w in none new stuck blocked blocker; do
 for d in none open pick look unread; do for n in none item typo; do
 for l in ok no-cause cleared in-pr in-pr-old outside unread; do for x in "clean other no" "clean open yes" "owner open no"; do

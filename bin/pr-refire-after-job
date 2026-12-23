@@ -18,6 +18,10 @@
 #              defaults to <PROMPT minus .txt>.result. The job writes its pid to <stem>.pid, its
 #              output to <stem>.log and its exit code to <stem>.rc (<stem> = --result minus
 #              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
+#              Before the job starts, --launch posts "pr-burndown fix round: <date> <covers> (head <sha>)"
+#              on the PR, from line 1 of the prompt (bin/pr-fix-job-prompt writes it) and the live PR head.
+#              bin/pr-next-step counts rounds from it, so a job that dies at once is counted too. The job
+#              posts none. When line 1 has another form, or the head or the post fails, nothing starts (exit 2).
 #              Start the waiter with a second call that reads <stem>.pid.
 #              Tier. A prompt with a line that is exactly "fix-job-tier: simple" is a simple job. Any
 #              other prompt runs as before: one claude-opus-5-6 call, no retry, no outcome line.
@@ -71,7 +75,8 @@
 #      step 5 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
 #   7. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
 #
-# Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
+# Exit codes (foreground call): 0 detached or prep job started, 2 bad input, a round comment that could
+# not be posted, launch failure or a prep
 # job that wrote no pid in 30 tries, 7 a waiter for N is already
 # live (with --launch: a prep job or a waiter for N is already live, or another run holds N's launch lock; stderr names its pid, prompt file and age), 8 --launch inside the cooldown
 # (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
@@ -148,7 +153,7 @@ prra_launch_lock() {
 # T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
 # after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
 launch_job() {
-  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age outdir
+  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age outdir line1 head re
   prra_launch_lock
   snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
   if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
@@ -172,6 +177,14 @@ launch_job() {
   fi
   claude_bin=$(command -v claude) || { echo "pr-refire-after-job: claude is not on PATH. Nothing started." >&2; exit 2; }
   case "$claude_bin" in */claude) ;; *) echo "pr-refire-after-job: claude resolves to '$claude_bin', not a file path ending in /claude. Nothing started." >&2; exit 2 ;; esac
+  # The launch leaves the record of the round, because a job that dies at startup cannot.
+  IFS= read -r line1 < "$PROMPT"
+  re="^Fix job on PR #$N \\(branch [^ ]+\\), ([0-9]{4}-[0-9]{2}-[0-9]{2})\\. (.+)\$"
+  [[ "$line1" =~ $re ]] || { echo "pr-refire-after-job: line 1 of $PROMPT is not \"Fix job on PR #$N (branch <name>), <date>. <covers>\". Write it with bin/pr-fix-job-prompt. Nothing started." >&2; exit 2; }
+  line1="pr-burndown fix round: ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+  head=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "pr-refire-after-job: cannot read the head of #$N. Nothing started." >&2; exit 2; }
+  gh pr comment "$N" -R a-jay85/IBL5 --body "$line1 (head $head)" >/dev/null || { echo "pr-refire-after-job: could not post the fix-round comment on #$N. Nothing started." >&2; exit 2; }
   rm -f "$RESULT" "$STEM.rc" "$STEM.pid" "$STEM.sonnet.result" "$STEM.sonnet.log" "$STEM.retry.txt"
   jlabel="com.ibl5.prburndown-job-$N-$(date +%s)"
   jscript="$jdir/prburndown-job-$N-${jlabel##*-}.sh"
@@ -187,7 +200,7 @@ launch_job() {
         "Run git status and git log --oneline @{upstream}..HEAD before you change anything. Finish or abort any rebase or cherry-pick in progress yourself." \
         "Repeat the live post-plan check in step 1 first: a push by Sonnet may have started a run." \
         "Never run git reset --hard, git clean, git checkout -- . or git stash drop, and never force-push over a commit you have not read. Keep Sonnet's correct work and build on it." \
-        "If Sonnet already posted the \"pr-burndown fix round\" comment on the PR, do not post a second one." \
+        "The launch already posted the \"pr-burndown fix round\" comment on the PR. Do not post a second one." \
         "Then carry out the prompt below from the step Sonnet reached." "---"
       cat "$PROMPT"; } > "$STEM.retry.txt" || exit 2
     { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&

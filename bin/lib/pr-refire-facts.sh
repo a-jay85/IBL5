@@ -2,7 +2,8 @@
 # shellcheck shell=bash
 # The live facts that decide whether post-plan may fire on a PR. Sourced by
 # bin/pr-refire-after-job (the waiter) and bin/pr-next-step, so both read them one way.
-# The caller sources launchd-job.sh and plan-resolve.sh first and sets:
+# The caller sources launchd-job.sh before it calls run_live, and plan-resolve.sh before it calls
+# owner_call. It sets:
 #   N            PR number
 #   SLUG         ljob_safe_slug of the PR branch
 #   HARNESS_DIR  tools/postplan-harness

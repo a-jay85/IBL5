@@ -8,7 +8,8 @@
 #
 #   N           PR number. The branch comes from gh pr view N -R a-jay85/IBL5.
 #   --dir       the jobs directory. The prompt goes to <dir>/pN.txt, the result to <dir>/pN.result.
-#   --covers    what the job covers, in plain words. It is also the fix-round comment text.
+#   --covers    what the job covers, in plain words. bin/pr-refire-after-job
+#               --launch posts it from line 1 of the prompt as the fix-round comment, so it must be one line.
 #   --chores    a file holding the numbered chores (step 3). Missing or empty is refused.
 #   --end       step 7: arm (resolve threads, then gh pr merge N --squash --auto --match-head-commit
 #               <pushed head sha>), not-ready (resolve threads, do not arm) or look (screenshots, do not arm).
@@ -58,6 +59,7 @@ case "$N" in ''|*[!0-9]*) die "first arg must be a PR number" ;; esac
 [ -n "$DIR" ] || die "--dir is required"
 [ -d "$DIR" ] || die "--dir is not a directory: $DIR"
 [ -n "$COVERS" ] || die "--covers is required"
+case "$COVERS" in *$'\n'*) die "--covers must be one line" ;; esac
 [ -n "$CHORES" ] || die "--chores is required"
 [ -s "$CHORES" ] || die "--chores file is missing or empty: $CHORES"
 case "$END" in arm|not-ready|look) ;; '') die "--end is required (arm, not-ready or look)" ;; *) die "unknown --end: $END (arm, not-ready or look)" ;; esac

@@ -167,7 +167,8 @@ for the PR. Ignore an older `.result`. A `pN.txt` with none of those files besid
 prompt that no job ran, so it does not count. Step 4 § When a round ends says whether to
 launch another job. When the command prints nothing, the job files are gone or the PR never had
 a job. The PR's newest `pr-burndown fix round` comment then stands for the job: it says what the
-job was for and which head it started from. With no such comment, the PR has had no job.
+job was for and which head it started from. The launch posts it, so a job that died at once has one
+too. With no such comment, the PR has had no job.
 
 Read PR text through the digest. Name only the PRs you need:
 
@@ -447,8 +448,10 @@ last card. Use these icons there: ✅ done or armed, ⏳ running, ❌ blocked.
 ## Step 4: Run the fix job
 
 Every PR in the fix pile gets one fix job. A fix job is one plain Claude session per PR,
-headless from the PR's worktree (Step 6 launches it) or in-session. It does these in
-order:
+headless from the PR's worktree (Step 6 launches it) or in-session. The Step 6 launch posts the
+`pr-burndown fix round` comment. Before an in-session job starts, post it yourself in the same form:
+`pr-burndown fix round: <date> <covers> [for: <ids>] (head <40-character PR head sha>)`. The job does
+these in order:
 
 1. Rebase on `origin/master`.
 2. Fix the review findings and CI failures. For a review thread, also fix every site its
@@ -530,7 +533,9 @@ Judge the arguments from the PR itself:
 - **`--last-run`.** Read the waiter log (`wN.out`), the PR's newest failure comment and the newest
   `/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`.
   `<slug>` is the branch name with each `/` written as `-`. The digits keep a `<branch>-followup` log
-  out. A refused run posts no failure comment, so pass what it refused as a `--findings` id. `in-pr`
+  out. A run that `bin/post-plan-now` refused (exit 9, 10 or 11) posts no failure comment and uses up
+  no fire. Pass what it refused as a `--findings` id when a fix job can clear it, else pass
+  `outside`. Exit 75 is a usage pause that resumes on its own, so wait for it. `in-pr`
   counts only while the newest failure comment is on the live change. Clear a cause outside the PR, such as Docker being down, and
   pass `cleared`. Pass `outside` when you can't.
 - **`--blocker` or `--cleared`.** What stopped the last job, when the script asks. The `.result` names
@@ -546,10 +551,12 @@ What each step asks of you:
   Leave the `leave-out:` problems out of the chores. After a rebase conflict, pass `--conflicts` with
   each conflicted file and how to resolve it. Keep the old notes when a new file conflicts. For a job
   that ran out of time, split the chores and start from the work it left.
-- **`disarm:` line, on any step.** Run its command first. It turns off auto-merge on a PR the owner
-  has yet to settle.
-- **`fire`.** Do the Step 6 live-run check, then run the whole `run:` command. It posts the comment
-  that counts the fire, then fires.
+- **`disarm:` line, on any step, `unread` too.** Run its command first. It turns off auto-merge on a
+  PR the owner has yet to settle. `auto-merge: unknown` means the script could not read the PR, so it
+  may still merge on its own. Run the script again, and name the PR in the reply when it stays unread.
+- **`fire`.** Do the Step 6 live-run check, then run the whole `run:` command. It fires, and posts the
+  comment that counts the fire only when the fire worked. A `worktree: none yet` line means the
+  command makes the worktree first.
 - **`ask`.** Post the `note:` comment. Name the PR in the reply without a card. Say what is open, and
   that a re-review may merge the PR. Ask whether to fire. After a yes in chat, pass `--owner-yes`.
   When the owner answers the open decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the PR a draft
@@ -565,7 +572,7 @@ What each step asks of you:
 - **`wait`.** Run the script again when the live run ends.
 - **`nothing`.** Step 2 routes whatever still holds the merge.
 
-Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
+Each launch posts a `pr-burndown fix round` comment before the job starts. Count them before you
 write the chores:
 `gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`.
 From the third round on, list what each earlier round fixed and what came back in the chores,
@@ -701,8 +708,8 @@ run live` and `blocked: rebase conflict with master`, each followed by the
 head SHA. Each simple job appends its outcome to
 `~/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv`.
 
-Launch it detached from the PR's worktree. The first call reads the head SHA, starts the job,
-and prints the SHA. It saves the SHA in `pN.pre-sha` only after the launch worked, because a
+Launch it detached from the PR's worktree. The first call reads the head SHA, posts the
+`pr-burndown fix round` comment from line 1 of the prompt, starts the job, and prints the SHA. It saves the SHA in `pN.pre-sha` only after the launch worked, because a
 refused launch leaves the last job's files in place. When it cannot read the SHA, it launches
 nothing:
 
@@ -721,7 +728,7 @@ nothing:
 )
 ```
 
-Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line. After exit 0, start the waiter with the pid the job wrote to `pN.pid`:
+Exit 2 with `Nothing started` on stderr means the launch could not post the comment or found bad input. Fix what stderr names and launch again. Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line. After exit 0, start the waiter with the pid the job wrote to `pN.pid`:
 
 ```bash
 (cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \

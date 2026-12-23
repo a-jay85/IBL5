@@ -21,7 +21,8 @@ cat > "$TMP/shims/gh" <<'SHIM'
 #!/usr/bin/env bash
 [ ! -e "$FX/gh-fail" ] || exit 1
 case "${1:-} ${2:-}" in
-  "pr view") cat "$FX/gh-pr" ;;
+  "pr view") case "$*" in *headRefOid*) printf '%040d\n' 7 ;; *) cat "$FX/gh-pr" ;; esac ;;
+  "pr comment") printf '%s\n' "${@: -1}" >> "$FX/comments.log" ;;
   *) exit 1 ;;
 esac
 SHIM
@@ -168,13 +169,20 @@ check "plain has no no-wait rule" lacks_f 'Do not wait for CI' "$P"
 check "plain has no tier line" lacks_f 'fix-job-tier' "$P"
 check "plain still ends with 'Then stop.'" test "$(tail -n 1 "$P")" = 'Then stop.'
 
+# ---- the launcher reads --covers from line 1 ----
+setup_case covers_is_one_line
+gen_raw 101 --dir "$FX/jobs" --covers $'one\ntwo [for: check:a]' --chores "$FX/chores.txt" --end arm
+check "a second line exits 2" is_rc 2
+check "a second line writes nothing" nothing_written
+
 # ---- shape of the prompt ----
 setup_case prompt_shape
 gen 101 --conflicts "ibl5/a.php: take the rename from master; ibl5/b.php" --tests "bin/test-foo"
 P=$(prompt 101)
 check "first line starts as required" test "$(head -n 1 "$P" | cut -c1-44)" = 'Fix job on PR #101 (branch plain-branch), 20'
 check "date is today" has_f "$(date +%F)" "$P"
-check "covers appears in the fix-round comment" has_f 'pr-burndown fix round: ' "$P"
+check "the job posts no round comment of its own" lacks_f 'comment "pr-burndown fix round' "$P"
+check "it says the launch posted it" has_f 'The launch already posted this job' "$P"
 check "conflicts line" has_f 'Conflict notes: ibl5/a.php: take the rename from master; ibl5/b.php. Where a note does not say how, keep both sides'"'"' intent.' "$P"
 # Step 2 runs before the job reads any chore, so the stop line itself must send the job to the notes.
 # Without that, a relaunch with --conflicts stops at the same conflict again.
@@ -197,7 +205,6 @@ check "stuck test fetches master" has_f 'fetch -q origin master' "$NEXT"
 # git fetch refuses a short SHA, so the script expands each one first.
 check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$s" --jq .sha' "$NEXT"
 # bin/pr-next-step reads the pre-job head from this comment when /tmp was cleared.
-check "fix-round comment names the head" has_f ' (head <PR head sha>)" on the PR now' "$P"
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"
@@ -313,6 +320,7 @@ JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/
 check "launcher wrote a job script for the plain prompt" test -n "$JS"
 check "plain prompt stays on Opus alone" lacks_f 'claude-sonnet-5-6' "$JS"
 check "plain prompt has no cache env" lacks_f 'FORCE_PROMPT_CACHING_5M' "$JS"
+check "the launcher posts line 1 of this prompt as the round" test "$(tail -n 1 "$FX/comments.log")" = "pr-burndown fix round: $(date +%F) fixes the red check (head $(printf '%040d' 7))"
 unset LAUNCHCTL_CMD PRRA_POLL PRRA_COOLDOWN
 
 echo "== $PASS passed, $FAIL failed =="

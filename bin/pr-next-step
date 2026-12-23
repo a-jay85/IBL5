@@ -23,7 +23,7 @@
 #                  in-pr counts only while the newest failure comment is on the live change. A refused run
 #                  posts none, so pass what it refused as a --findings id.
 #   --needs-owner  problem ids, as this script prints them, that only the owner can settle. Drop an id once
-#                  the owner answered. While one is open nothing fires, arms or starts a waiter.
+#                  the owner answered. While one is passed nothing fires, arms or starts a waiter.
 #   --blocker      a short name for what stopped the last fix job, when the new job would deal with it.
 #                  Use "unknown" when nothing shows what stopped it.
 #   --cleared      a short name for what stopped the last fix job, when that is gone now.
@@ -36,23 +36,31 @@
 #   launch-with-waiter  start a fix job and its waiter. "covers:" goes at the end of --covers, and
 #                       "end:" is the --end value.
 #   launch-no-waiter    start a fix job and no waiter. Run this again when the job lands.
-#   fire                run the "run:" command. It posts the note that counts this fire, then fires.
+#   fire                run the "run:" command. It fires, then posts the note that counts this fire. A run
+#                       that bin/post-plan-now refuses to start posts none and uses up no fire. A PR
+#                       with no worktree gets one from bin/wt-new, which bin/post-plan-now --pr calls.
 #   ask                 ask the owner whether to fire. Post the "note:" comment.
 #   tell                tell the owner what blocks the PR. Post the "note:" comment.
 #   stopped             post-plan failed or never completed too often on this change. Tell the owner and
 #                       post the "note:" comment.
 #   nothing             no job and no fire.
-# "disarm:" comes with any step when auto-merge is on while the owner holds the PR or still has to answer.
-# Run that command first, or a green PR merges without the answer.
+# "disarm:" comes with any step, "unread" too, when auto-merge is on while the owner holds the PR or still
+# has to answer. Run that command first, or a green PR merges without the answer. When the PR itself could
+# not be read, "auto-merge: unknown" comes in its place.
 #
 # Every loop ends. A round, a run and a note count against a change when its head has the same
 # git patch-id against origin/master as the live head, so a rebase alone resets nothing:
-#   fix rounds   no limit while they change the PR. On an unchanged change each problem and each
-#                blocker gets one round, and the third round is the last. A problem no round can clear
-#                stops the fires too.
+#   fix rounds   no limit while they change the PR. bin/pr-refire-after-job --launch posts the round
+#                comment before the job starts, so a job that dies at once counts too. On an unchanged
+#                change each problem gets one round, then one more per named blocker. A round counts
+#                while a problem it was sent for is still there. Three such rounds are the last. A
+#                conflict id names the head it was found on, so a new conflict is a new problem. A
+#                problem no round can clear stops the fires too.
 #   fires        two runs that died with no cause or left an incomplete review, or three fires.
 #   ask and tell once for the same reason on the same change.
 #   wait         12 hours for a live run, 30 minutes for human-signoff.
+# A run that ends in a READY verdict with a complete review clears the fires, failures and notes before it.
+# It clears no fix round, because post-plan can say READY while a check is still red.
 #
 # Exit codes: 0 a step was printed, 2 bad input.
 # Test knobs: PNS_TRIAGE replaces bin/pr-triage. PNS_NOW (epoch seconds) replaces the clock.
@@ -60,7 +68,7 @@
 set -uo pipefail
 
 PNS_REPO="a-jay85/IBL5"
-MAX_ROUNDS=3 # fix rounds on one unchanged change
+MAX_ROUNDS=3 # fix rounds on one unchanged change that left a problem they were sent for
 MAX_RUNS=2   # runs with no cause or an incomplete review on one change
 MAX_FIRES=3  # fires by hand on one change
 MAX_LIVE=43200 MAX_SIGNOFF=1800 # seconds
@@ -134,28 +142,36 @@ decide() {
 
 has_word() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; } # <word> <list>
 
-# classify <problem ids> <needs-owner ids> <covered ids> <rounds on this change> <blocker id>
-# <covered ids>: what earlier rounds on this unchanged change were sent to fix. "*" covers every problem.
-# <blocker id>: "", "blocker:<slug>" or "cleared:<slug>". Sets WORK, COVER (ids for the new round) and
-# STUCK (ids left out of it).
+# covers <problem id> <round>: was that round sent to fix this problem? <round> is the round's ids. "*" in
+# it covers every problem but a conflict, which is named by its head.
+covers() { has_word "$1" "$2" || { has_word '*' "$2" && [[ "$1" != conflict:* ]]; }; }
+
+# classify <problem ids> <needs-owner ids> <rounds> <blocker id>
+# <rounds>: one line of ids for each earlier round on this unchanged change. A round none of whose problems
+# is left did its work, so it counts for nothing. <blocker id>: "", "blocker:<slug>" or "cleared:<slug>".
+# Sets WORK, COVER (ids for the new round), STUCK (ids left out of it) and ROUNDS (rounds that count).
 classify() {
-  local p fresh="" stuck="" owner=""
-  WORK=none COVER="" STUCK=""
+  local p line hit fresh="" stuck="" owner="" sent=""
+  WORK=none COVER="" STUCK="" ROUNDS=0
   set -f
+  while IFS= read -r line; do
+    hit=0
+    for p in $1; do if covers "$p" "$line"; then hit=1 sent="$sent $p"; fi; done
+    [ "$hit" = 0 ] || ROUNDS=$((ROUNDS + 1)) sent="$sent $line"
+  done <<< "$3"
   for p in $1; do
     if has_word "$p" "$2"; then owner="$owner $p"
-    elif has_word "$p" "$3" || has_word '*' "$3"; then stuck="$stuck $p"
+    elif has_word "$p" "$sent"; then stuck="$stuck $p"
     else fresh="$fresh $p"; fi
   done
   set +f
   STUCK="$owner$stuck"
   [ -n "$1" ] || return 0
-  if [ "$4" -ge "$MAX_ROUNDS" ]; then WORK=blocked STUCK=" $1"
-  elif [ -n "$fresh" ]; then WORK=workable COVER="$fresh"
-  elif [ -z "$stuck" ]; then WORK=blocked
-  elif [ -z "$5" ]; then WORK=unnamed
-  elif has_word "$5" "$3"; then WORK=blocked
-  else WORK=workable COVER="$stuck $5" STUCK="$owner"
+  if [ -n "$fresh" ]; then WORK=workable COVER="$fresh"
+  elif [ -z "$stuck" ] || [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then WORK=blocked
+  elif [ -z "$4" ]; then WORK=unnamed
+  elif has_word "$4" "$sent"; then WORK=blocked
+  else WORK=workable COVER="$stuck $4" STUCK="$owner"
   fi
   COVER="${COVER# }" STUCK="${STUCK# }"
 }
@@ -192,7 +208,7 @@ sorted() { # <id>...: sets SORTED to the ids in byte order, each one once
 }
 
 # resolve: turns every fact in F into the step. The only caller of the rules above, so each fact reaches
-# each rule. Sets STEP, WHY, PROBLEMS, ITEM, DEC, COVER, STUCK, END and KEY. The keys of F:
+# each rule. Sets STEP, WHY, PROBLEMS, ITEM, DEC, COVER, STUCK, ROUNDS, END and KEY. The keys of F:
 #   state hold owner merge yes blocker     as the rules above name them
 #   decision findings needs lastrun        the arguments
 #   problems     what the live reads found
@@ -200,7 +216,7 @@ sorted() { # <id>...: sets SORTED to the ids in byte order, each one once
 #   moved        1 when the commit that verdict reviewed carries another change than the live head
 #   seen         1 when a round or a run ever left a comment on the PR
 #   failed_here  1 when the newest failure comment is on the live change
-#   rounds covered fails incompletes fires notes    read from the comments on the live change only
+#   rounds fails incompletes fires notes    read from the comments on the live change only
 #   owner_why    why the owner decides the merge
 declare -A F=()
 resolve() {
@@ -225,7 +241,7 @@ resolve() {
     *"newer commits"*) vstate=out ;;
     "NOT READY"*) [ -n "$PROBLEMS" ] || vstate=out ;;
   esac
-  classify "$PROBLEMS" "$needs" "${F[covered]}" "${F[rounds]}" "${F[blocker]}"
+  classify "$PROBLEMS" "$needs" "${F[rounds]}" "${F[blocker]}"
   run_limit "${F[fails]}" "${F[incompletes]}" "${F[fires]}" "$lastrun"
   end_for "${F[decision]}" "$ITEM" "${F[owner]}" "${F[verdict]}" "$STUCK"
   case "$lastrun" in outside|unread) last="$lastrun" ;; esac
@@ -260,15 +276,17 @@ pid_age() { # <pid>: seconds since it started
 # events: comments JSON pages on stdin -> one line per comment that counts, oldest first:
 #   <kind> <created_at> <head or -> <rest>     kinds: round fail crash pause incomplete note
 # The repo is public, so only an OWNER comment counts. <rest> is the round's covered ids, or the
-# note's "<step> <key>". A round with no head is from the old format. Nothing says which change or which
-# problems it was for, so it covers only what it lists. A crash comment is written by the next run and
-# names that run's head, so it is no failure of the head it names.
+# note's "<step> <key>". The launcher ends a round comment with "[for: <ids>] (head <sha>)", so the last
+# match counts. A round with a head and no list covers "*". One with no head covers only what it lists.
+# A crash comment is written by the next run and names that run's head, so it is no failure of that head.
 events() {
   jq -rs '[.[][] | select(.author_association == "OWNER") | {t: .created_at, b: (.body // "")}] | sort_by(.t)[]
     | .t as $t | .b as $b
-    | def cap(re): ([$b | capture(re)] | first | .v) // null;
+    | def caps(re): [$b | capture(re; "g") | .v];
+      def cap(re): caps(re) | first;
       if ($b | startswith("pr-burndown fix round")) then
-        "round \($t) \(cap("\\(head (?<v>[0-9a-f]{7,40})\\)") // "-") \(cap("\\[for: (?<v>[^\\]]*)\\]") // (if cap("\\(head (?<v>[0-9a-f]{7,40})\\)") then "*" else "" end) | gsub("\\s+"; " "))"
+        (caps("\\(head (?<v>[0-9a-f]{7,40})\\)") | last) as $h
+        | "round \($t) \($h // "-") \((caps("\\[for: (?<v>[^\\]]*)\\]") | last) // (if $h then "*" else "" end) | gsub("\\s+"; " "))"
       elif ($b | startswith("<!-- postplan-failure -->")) then
         "\(if ($b | startswith("<!-- postplan-failure -->\n**post-plan paused for usage limit")) then "pause" elif ($b | startswith("<!-- postplan-failure -->\n**A previous post-plan run ended without cleaning up")) then "crash" else "fail" end) \($t) \(cap("(?m)^Head: `(?<v>[0-9a-f]{7,40})`") // "-")"
       elif ($b | startswith("<!-- slim-review-incomplete: v1 head=")) then
@@ -281,8 +299,9 @@ events() {
 
 declare -A CHANGE=()
 # change_of <sha>: sets CHG to the git patch-id of the PR's change at that head against origin/master,
-# to "gone" when GitHub no longer has the commit, or to "" on a failed read. -U0 and --verbatim keep a
-# nearby edit on master from reading as a change to the PR, and a spaces-only fix from reading as none.
+# to "empty" when that head changes nothing master lacks, to "gone" when GitHub no longer has the commit,
+# or to "" on a failed read. -U0 and --verbatim keep a nearby edit on master from reading as a change to the
+# PR, and a spaces-only fix from reading as none.
 # origin/master is the base for a stacked PR too, because a fix job always rebases onto it.
 change_of() {
   local s="$1" full err
@@ -295,7 +314,8 @@ change_of() {
   full="$err"
   git -C "$ROOT" cat-file -e "$full^{commit}" 2>/dev/null || git -C "$ROOT" fetch -q origin "$full" 2>/dev/null || return 0
   git -C "$ROOT" diff -U0 --full-index "origin/master...$full" > "$TMPF" 2>/dev/null || return 0
-  CHG=$(git patch-id --verbatim < "$TMPF" | cut -d' ' -f1) || CHG=""
+  if [ -s "$TMPF" ]; then CHG=$(git patch-id --verbatim < "$TMPF" | cut -d' ' -f1) || CHG=""
+  else CHG=empty; fi
   CHANGE[$s]="$CHG"
 }
 # same_change <sha or -> <created_at>: 0 the same change as the live head, 1 another one, 2 unreadable.
@@ -311,7 +331,20 @@ same_change() {
 }
 
 emit() { printf '%s: %s\n' "$1" "$2"; }
-unread() { emit step unread; emit why "$1. Launch nothing and fire nothing. Name the PR in the reply as unread"; exit 0; }
+# finish [<name> <value>]...: print STEP, WHY and the pairs, then exit. Every step leaves through here, so
+# each one carries the auto-merge line. ARMED is true, false, or "" while the PR is unread. OWNER_WAITS is 1
+# when the owner holds the PR, or an owner decision or a --needs-owner id was passed.
+ARMED="" OWNER_WAITS=0
+finish() {
+  emit step "$STEP"; emit why "$WHY"
+  case "$ARMED$OWNER_WAITS" in
+    true1) emit disarm "gh pr merge $N -R $PNS_REPO --disable-auto" ;;
+    0|1) emit auto-merge "unknown, because the PR could not be read. It may still merge on its own" ;;
+  esac
+  while [ $# -ge 2 ]; do emit "$1" "$2"; shift 2; done
+  exit 0
+}
+unread() { STEP=unread WHY="$1. Launch nothing and fire nothing. Name the PR in the reply as unread"; finish; }
 
 # live_since <launchctl list output>: sets LIVE_WHAT and LIVE_AT (epoch, or "" when nothing dates it).
 live_since() {
@@ -371,6 +404,8 @@ main() {
     esac
     shift 2
   done
+  case "$decision" in open|pick|look) OWNER_WAITS=1 ;; esac
+  if [ "$hold" = yes ] || [ -n "${needs// /}" ]; then OWNER_WAITS=1; fi
 
   local here
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -384,7 +419,7 @@ main() {
   . "$here/lib/held-prs.sh"
   # shellcheck source=bin/lib/pr-refire-facts.sh
   . "$here/lib/pr-refire-facts.sh"
-  TMPF=$(mktemp) || bad "mktemp failed"
+  TMPF=$(mktemp) || unread "no temporary file could be made"
   trap 'rm -f "$TMPF"' EXIT
   NOW="${PNS_NOW:-$(date +%s)}"
 
@@ -396,10 +431,12 @@ main() {
   local mergeable mss running
   read -r prstate draft HEAD PRF_BRANCH armed mergeable mss running <<< "$info"
   [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] && [ -n "$running" ] || unread "the PR head could not be read"
+  ARMED="$armed"
+  [ "$prstate" = OPEN ] || ARMED=false # a merged or closed PR has nothing left to turn off
   SLUG=$(ljob_safe_slug "$PRF_BRANCH")
   if [ "$prstate" != OPEN ] || [ "$draft" = true ]; then
     decide closed no none none clean no other none none go ok no
-    emit step "$STEP"; emit why "$WHY (state $prstate, draft $draft)"; exit 0
+    WHY="$WHY (state $prstate, draft $draft)"; finish
   fi
   pages=$(gh api "repos/$PNS_REPO/issues/$N/comments?per_page=100" --paginate 2>/dev/null) || unread "the PR comments could not be read"
   local ev
@@ -412,18 +449,29 @@ main() {
   git -C "$ROOT" fetch -q origin master 2>/dev/null || unread "origin/master could not be fetched"
   change_of "$HEAD"
   LIVE_CHG="$CHG"
-  case "$LIVE_CHG" in ''|gone) unread "the PR's own diff could not be read, or it is empty" ;; esac
+  case "$LIVE_CHG" in
+    ''|gone) unread "the PR's own diff could not be read" ;;
+    empty) unread "the PR changes nothing that origin/master lacks" ;;
+  esac
 
   # --- what is live
-  local snap sticky sticky_at lastkind="" lastat="" lastsha="" kind at sha rest rc
+  local snap sticky verdict_at good_at="" degraded=0 lastkind="" lastat="" lastsha="" kind at sha rest rc line
   snap=$(launchctl list 2>/dev/null) || unread "the launchd job list could not be read"
   sticky=$(hp_pick_sticky <<< "$pages")
-  sticky_at=$(jq -rs '[.[][] | select(.author_association == "OWNER" and ((.body // "") | test("<!-- pr-ready-verdict -->\\s*\\z"))) | .updated_at] | last // ""' <<< "$pages") || unread "the PR comments could not be parsed"
+  # The banner holds the time of the run. updated_at moves each time something edits the comment later.
+  line=$(hp_verdict_banner "$sticky")
+  verdict_at=$(hp_banner_utc "$line")
+  line="${line//\*/}"
+  # Only the head-keyed comments count incomplete reviews. The sticky may belong to an older change.
+  case "$(grep -E '^<!-- slim-review: v1 important=[0-9]+ degraded=[01] -->' <<< "$sticky" | tail -n 1)" in
+    *" degraded=1 "*) degraded=1 ;;
+    *" degraded=0 "*) case "${line#LATEST VERDICT: }" in "READY "*) good_at="$verdict_at" ;; esac ;;
+  esac
   live_since "$snap"
   while read -r kind at sha rest; do
     case "$kind" in pause|fail|crash|incomplete) lastkind="$kind" lastat="$at" lastsha="$sha" ;; esac
   done <<< "$ev"
-  if [ -z "$LIVE_WHAT" ] && [ "$lastkind" = pause ] && [[ "$lastat" > "$sticky_at" ]]; then
+  if [ -z "$LIVE_WHAT" ] && [ "$lastkind" = pause ] && [[ "$lastat" > "$verdict_at" ]]; then
     LIVE_WHAT="a post-plan run paused for a usage limit" LIVE_AT=$(iso_epoch "$lastat") || LIVE_AT=""
     # The PR moved on and the paused run never came back, so it holds nothing up any more.
     if [ -z "$LIVE_AT" ] || [ $((NOW - LIVE_AT)) -gt "$MAX_LIVE" ]; then
@@ -443,16 +491,20 @@ main() {
   fi
 
   # --- counts on this change
-  local rounds=0 covered="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0
+  local rounds="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0
   while read -r kind at sha rest; do
     [ -n "$kind" ] || continue
     case "$kind" in round|fail|crash|pause|incomplete) seen=1 ;; esac
+    # A good run ended whatever came before it. A round stays: READY does not say its problem is gone.
+    [ "$kind" = round ] || [[ ! "$at" < "$good_at" ]] || continue
     same_change "$sha" "$at"; rc=$?
     [ "$rc" -ne 2 ] || unread "the PR's change at $sha could not be read"
     [ "$kind" != fail ] || failed_here=$((rc == 0)) # the newest one is read last
     [ "$rc" -eq 0 ] || continue
     case "$kind" in
-      round) rounds=$((rounds + 1)); covered="$covered $rest" ;;
+      round)
+        ! has_word '*' "$rest" || rest="* conflict:${sha:0:7}" # sent for all it found at its own head
+        rounds="$rounds$rest"$'\n' ;;
       fail) fails=$((fails + 1)) ;;
       incomplete) incompletes=$((incompletes + 1)) ;;
       note) notes="$notes ${rest/ /:}"; case "$rest" in "fire "*) fires=$((fires + 1)) ;; esac ;;
@@ -460,7 +512,7 @@ main() {
   done <<< "$ev"
 
   # --- checks, threads and the verdict
-  local card line verdict="" problems="" ci name
+  local card verdict="" problems="" ci name
   card=$("${PNS_TRIAGE:-$here/pr-triage}" --card "$N" 2>/dev/null) || unread "bin/pr-triage --card $N could not read every field"
   verdict=$(sed -n 's/^verdict: //p' <<< "$card")
   ci=$(sed -n 's/^ci: .* real-failures: \(.*\) | owner-gates: .*/\1/p' <<< "$card")
@@ -474,8 +526,8 @@ main() {
     done <<< "${ci//, /$'\n'}"
   fi
   case "$mergeable" in
-    CONFLICTING) problems="$problems conflict" ;;
-    MERGEABLE) [ "$mss" != DIRTY ] || problems="$problems conflict" ;;
+    CONFLICTING) problems="$problems conflict:${HEAD:0:7}" ;;
+    MERGEABLE) [ "$mss" != DIRTY ] || problems="$problems conflict:${HEAD:0:7}" ;;
     *) unread "GitHub has not worked out yet whether the PR conflicts with master" ;;
   esac
   local q='query($o:String!,$r:String!,$p:Int!){repository(owner:$o,name:$r){pullRequest(number:$p){reviewThreads(first:100){pageInfo{hasNextPage} nodes{id isResolved}} timelineItems(itemTypes:HEAD_REF_FORCE_PUSHED_EVENT,last:100){nodes{... on HeadRefForcePushedEvent{beforeCommit{oid tree{oid}} afterCommit{oid tree{oid}}}}}}}}'
@@ -485,10 +537,6 @@ main() {
   local pushed="${line#*$'\n'}"
   line="${line%%$'\n'*}"
   case "$line" in "read "*) problems="$problems ${line#read }" ;; *) unread "the review threads could not be read" ;; esac
-  local degraded=0
-  line=$(grep -E '^<!-- slim-review: v1 important=[0-9]+ degraded=[01] -->' <<< "$sticky" | tail -n 1) || line=""
-  # Only the head-keyed comments count incomplete reviews. The sticky may belong to an older change.
-  case "$line" in *" degraded=1 "*) degraded=1 ;; esac
 
   # bin/pr-triage counts newer commits by date, so an amend or a squash after a rebase counts as none.
   # The force-push history still names the commit that carries the reviewed tree. Compare its change.
@@ -513,37 +561,35 @@ main() {
   F=([state]="$state" [hold]="$hold" [owner]="$owner" [merge]="$merge" [yes]="$yes" [blocker]="$blocker"
     [decision]="$decision" [findings]="$findings" [needs]="$needs" [lastrun]="$lastrun"
     [problems]="$problems" [verdict]="$verdict" [degraded]="$degraded" [moved]="$moved" [seen]="$seen" [failed_here]="$failed_here"
-    [rounds]="$rounds" [covered]="$covered" [fails]="$fails" [incompletes]="$incompletes" [fires]="$fires" [notes]="$notes"
+    [rounds]="$rounds" [fails]="$fails" [incompletes]="$incompletes" [fires]="$fires" [notes]="$notes"
     [owner_why]="$owner_why")
   resolve
 
-  emit step "$STEP"
-  emit why "$WHY${LIVE_WHAT:+ ($LIVE_WHAT)}"
-  emit problems "${PROBLEMS:-none}"
-  if [ "$armed" = true ] && { [ "$hold" = yes ] || [ "$DEC" = open ] || [ "$ITEM" = open ]; }; then
-    emit disarm "gh pr merge $N -R $PNS_REPO --disable-auto"
-  fi
+  WHY="$WHY${LIVE_WHAT:+ ($LIVE_WHAT)}"
+  local -a out=(problems "${PROBLEMS:-none}")
+  local post="gh pr comment $N -R $PNS_REPO --body 'pr-burndown step: $STEP key=$KEY head=$HEAD'"
   case "$STEP" in
     ask|tell|launch-*)
-      [ -z "$owner_why" ] || emit owner-decides "$owner_why"
-      [ "$DEC" = none ] || emit owner-decides "an owner decision is open"
-      [ "$ITEM" = none ] || emit owner-decides "the owner has yet to settle a problem in --needs-owner" ;;
+      [ -z "$owner_why" ] || out+=(owner-decides "$owner_why")
+      [ "$DEC" = none ] || out+=(owner-decides "an owner decision is open")
+      [ "$ITEM" = none ] || out+=(owner-decides "the owner has yet to settle a problem in --needs-owner") ;;
   esac
   case "$STEP" in
     launch-*)
-      emit covers "[for: $COVER]"
-      [ -z "$STUCK" ] || emit leave-out "$STUCK"
-      emit end "$END"
-      emit rounds "$rounds on this change" ;;
+      out+=(covers "[for: $COVER]")
+      [ -z "$STUCK" ] || out+=(leave-out "$STUCK")
+      out+=(end "$END" rounds "$ROUNDS on this change left a problem they were sent for") ;;
+    # The waiter unsets CLAUDE_HEADLESS too: with it set, bin/post-plan-now exits 0 and fires nothing.
     fire)
-      line=$(sed -n 's/^worktree: //p' <<< "$card")
-      case "$line" in ''|none) line="<worktree from bin/pr-wt-resolve $N>" ;; esac
-      emit run "gh pr comment $N -R $PNS_REPO --body 'pr-burndown step: fire key=$KEY head=$HEAD' && (cd $line && bin/post-plan-now --auto --allow-test-only)" ;;
+      if grep -qx 'worktree: none' <<< "$card"; then
+        out+=(worktree "none yet. The run: command makes one with bin/wt-new $SLUG --existing $PRF_BRANCH")
+      fi
+      out+=(run "(cd $ROOT && env -u CLAUDE_HEADLESS bin/post-plan-now --pr $N --auto --allow-test-only) && $post") ;;
     ask|tell|stopped)
-      [ -z "$blocker" ] || emit blocker "$blocker"
-      emit note "gh pr comment $N -R $PNS_REPO --body 'pr-burndown step: $STEP key=$KEY head=$HEAD'" ;;
+      [ -z "$blocker" ] || out+=(blocker "$blocker")
+      out+=(note "$post") ;;
   esac
-  exit 0
+  finish "${out[@]}"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

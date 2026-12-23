@@ -1351,3 +1351,20 @@ def test_ci_fix_loop_prompt_names_full_log(monkeypatch, tmp_path):
         assert fh.read() == body
     with open(args[3]["PHPUnit"], encoding="utf-8") as fh:
         assert fh.read().startswith("(" + cifix.FINISHED_LOG_LABEL)
+
+
+def test_oversize_sentinel_quotes_placeholder():
+    out = cifix_ship.quote_proposal(cifix_ship._OVERSIZE, str)
+    assert out == cifix_ship.QUOTE_OVERSIZE
+    assert "\0" not in out
+
+
+def test_mask_public_raises_when_scan_unavailable():
+    from harness import secret_scan
+
+    def mask(text):
+        raise secret_scan.ScanUnavailable("no scan")
+
+    with pytest.raises(secret_scan.ScanUnavailable):
+        cifix_ship.mask_public("some text", str, mask)
+    assert cifix_ship.quote_proposal("some text", str, mask) == cifix_ship.QUOTE_WITHHELD

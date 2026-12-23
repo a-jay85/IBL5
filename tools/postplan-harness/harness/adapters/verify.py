@@ -16,6 +16,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+from .. import public_cut
 from ..state import Classification
 
 
@@ -64,7 +65,7 @@ def fail_log_lines(tracks: list[TrackResult]) -> list[str]:
         if t.status != "fail":
             continue
         tail = [ln for ln in t.evidence.strip().splitlines() if ln.strip()]
-        lines.append(f"phase5 FAIL {t.name}: {tail[-1][:200] if tail else '(no output)'}")
+        lines.append(f"phase5 FAIL {t.name}: {public_cut.cut(tail[-1], 200) if tail else '(no output)'}")
     return lines
 
 
@@ -79,7 +80,7 @@ class LiveVerify:
     def _sh(self, cmd: str, cwd: str) -> tuple[int, str]:
         p = subprocess.run(["bash", "-c", cmd], cwd=cwd, capture_output=True,
                            text=True, timeout=self.timeout)
-        return p.returncode, (p.stdout + p.stderr)[-3000:]
+        return p.returncode, public_cut.cut(p.stdout + p.stderr, 3000, tail=True)
 
     def _guarded(self, name: str, fn: Callable[[], TrackResult]) -> TrackResult:
         """Run one track; a timeout or exception becomes that track's own `fail`
@@ -158,10 +159,10 @@ def _judge(name: str, text: str | None, ok_re: re.Pattern, fail_re: re.Pattern,
     if text is None:
         return TrackResult(name, "unavailable", "no recorded output in trace fixture")
     if fail_re.search(text):
-        return TrackResult(name, "fail", text[-400:])
+        return TrackResult(name, "fail", public_cut.cut(text, 400, tail=True))
     if ok_re.search(text):
-        return TrackResult(name, "pass", text[-200:])
-    return TrackResult(name, "unavailable", f"recorded output inconclusive: {text[-120:]!r}")
+        return TrackResult(name, "pass", public_cut.cut(text, 200, tail=True))
+    return TrackResult(name, "unavailable", f"recorded output inconclusive: {public_cut.cut(text, 120, tail=True)!r}")
 
 
 class ReplayVerify:

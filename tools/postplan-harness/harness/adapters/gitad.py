@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 from typing import NoReturn, Optional
 
-from .. import netretry, usage_pause
+from .. import netretry, public_cut, usage_pause
 from ..mutations import JOURNAL_DIRNAME
 from ..state import MUTATION_JOURNAL_PENDING, PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError
 from ..conflict import classify, parse_unmerged
@@ -108,7 +108,7 @@ PLAN_ROWS_KIND = "plan-rows"
 def _raise_if_plan_rows(out: str, cmd: str) -> None:
     """Raise kind plan-rows when a failed push's full output carries the hook marker."""
     if PLAN_ROWS_MARKER in out:
-        raise HarnessError(PLAN_ROWS_KIND, f"git push: {out[:600]}", cmd=cmd, output=out)
+        raise HarnessError(PLAN_ROWS_KIND, f"git push: {cut_output(out, 600)}", cmd=cmd, output=out)
 
 
 # bin/pre-commit-hook's byte-cap guidance, one per kind of file over its cap. It echoes
@@ -153,6 +153,16 @@ _NO_RERERE = ("-c", "rerere.enabled=false")
 
 _STALE_LEASE_MARKERS = ("stale info", "stale-lease:", "cannot lock ref",
                         "fetch first", "non-fast-forward")
+
+_CLASSIFY_MARKERS = tuple(dict.fromkeys(
+    (*_LOCAL_GATE_MARKERS, *(m for _, m in _GATE_CLASSES), *_STALE_LEASE_MARKERS,
+     PLAN_ROWS_MARKER)))
+
+
+def cut_output(text: str | None, limit: int, *, tail: bool = False) -> str:
+    """Mask then cut. `keep` lets the denial, stale-base and stale-lease classifiers
+    read the result even when the scan cannot run."""
+    return public_cut.cut(text, limit, tail=tail, keep=_CLASSIFY_MARKERS)
 
 
 def is_stale_lease(err: "HarnessError") -> bool:
@@ -388,8 +398,8 @@ class LiveGit:
             capture_output=True, text=True, errors="replace",
         )
         if proc.returncode != 0:
-            return (proc.stderr.strip() or proc.stdout.strip() or
-                    f"reset --keep {pre[:12]} exited {proc.returncode}")[:300]
+            return cut_output(proc.stderr.strip() or proc.stdout.strip() or
+                              f"reset --keep {pre[:12]} exited {proc.returncode}", 300)
         return ""
 
     def _bounded(self, args: tuple[str, ...], **kw):
@@ -414,13 +424,13 @@ class LiveGit:
             blob = f"{proc.stdout}\n{proc.stderr}"
             if any(m in blob for m in _LOCAL_GATE_MARKERS):
                 detail = "\n".join(s for s in (proc.stderr.strip(), proc.stdout.strip()) if s)
-                raise HarnessError("local-gate", f"git {' '.join(args)}: {detail[:600]}",
+                raise HarnessError("local-gate", f"git {' '.join(args)}: {cut_output(detail, 600)}",
                                    cmd=f"git {' '.join(args)}", output=detail)
             if netretry.is_remote_unreachable(args, proc.stderr):
                 raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND,
-                                   f"git {' '.join(args)}: {proc.stderr.strip()[:400]}",
+                                   f"git {' '.join(args)}: {cut_output(proc.stderr.strip(), 400)}",
                                    cmd=f"git {' '.join(args)}", output=proc.stderr.strip())
-            raise HarnessError("git", f"git {' '.join(args)}: {proc.stderr.strip()[:400]}",
+            raise HarnessError("git", f"git {' '.join(args)}: {cut_output(proc.stderr.strip(), 400)}",
                                cmd=f"git {' '.join(args)}", output=proc.stderr.strip())
         return proc.stdout
 
@@ -442,9 +452,9 @@ class LiveGit:
             blob = f"{stdout}\n{stderr}"
             if any(m in blob for m in _LOCAL_GATE_MARKERS):
                 detail = "\n".join(s for s in (stderr.strip(), stdout.strip()) if s)
-                raise HarnessError("local-gate", f"git {' '.join(args)}: {detail[:600]}",
+                raise HarnessError("local-gate", f"git {' '.join(args)}: {cut_output(detail, 600)}",
                                    cmd=f"git {' '.join(args)}", output=detail)
-            raise HarnessError("git", f"git {' '.join(args)}: {stderr.strip()[:400]}",
+            raise HarnessError("git", f"git {' '.join(args)}: {cut_output(stderr.strip(), 400)}",
                                cmd=f"git {' '.join(args)}", output=stderr.strip())
         return proc.stdout
 
@@ -544,8 +554,8 @@ class LiveGit:
                 capture_output=True, text=True, errors="replace",
             )
             if proc.returncode != 0:
-                return (proc.stderr.strip() or proc.stdout.strip() or
-                        f"reset --soft {base[:12]} exited {proc.returncode}")[:300]
+                return cut_output(proc.stderr.strip() or proc.stdout.strip() or
+                                  f"reset --soft {base[:12]} exited {proc.returncode}", 300)
             present = set(self._run("ls-tree", "-r", "-z", "--name-only", base, "--",
                                     *paths).split("\0")) - {""}
             absent = [p for p in paths if p not in present]
@@ -694,11 +704,11 @@ class LiveGit:
                 PRECOMMIT_HANG,
                 f"pre-commit hook hung past {COMMIT_HOOK_TIMEOUT}s and was killed "
                 "(step 'commit (pre-commit hook)')",
-                cmd="git commit", output=e.output) from None
+                cmd="git commit", output=e.full_output) from None
         if proc.returncode != 0:
             detail = "\n".join(s for s in (proc.stderr.strip(), proc.stdout.strip()) if s)
             raise HarnessError("local-gate",
-                               detail[:800] or f"git commit exited {proc.returncode}",
+                               cut_output(detail, 800) or f"git commit exited {proc.returncode}",
                                cmd="git commit", output=detail)
         return self._run("rev-parse", "HEAD").strip()
 
@@ -869,7 +879,7 @@ class LiveGit:
             return {}
         if proc.returncode != 1:
             raise HarnessError(
-                "git", f"git merge-tree (rc={proc.returncode}): {proc.stderr.strip()[:400]}")
+                "git", f"git merge-tree (rc={proc.returncode}): {cut_output(proc.stderr.strip(), 400)}")
         # Line 1 is the merged tree OID; skip it.
         body = "\n".join(proc.stdout.splitlines()[1:])
         try:
@@ -962,7 +972,7 @@ class LiveGit:
         would silently admit lost work."""
         rc, proof_out = self._run_lostwork(lostwork_path, key)
         if not ("TREE-EQUIVALENT" in proof_out and rc == 0):
-            return False, f"tree proof failed: {proof_out.strip()[:400]}"
+            return False, f"tree proof failed: {cut_output(proof_out.strip(), 400)}"
         return True, proof_out
 
     def _run_lostwork(self, lostwork_path: Path, key: str) -> tuple[int, str]:
@@ -1002,7 +1012,7 @@ class LiveGit:
         )
         if not ok:
             return (False,
-                    f"tree proof failed: {out.strip()[:400]} | adaptation rejected: {composed}",
+                    f"tree proof failed: {cut_output(out.strip(), 400)} | adaptation rejected: {composed}",
                     ())
         return True, composed, accepted
 
@@ -1043,7 +1053,7 @@ class LiveGit:
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"resolver declined: {targets[0].path} "
-                                     f"(regen failed: {str(exc)[:300]})")
+                                     f"(regen failed: {cut_output(str(exc), 300)})")
         # Every auto-merged and LLM-resolved file is staged, so the worktree-vs-index
         # diff holds only generator writes.
         changed = ({p for p in self._run("diff", "-z", "--name-only").split("\0") if p}
@@ -1383,7 +1393,7 @@ class LiveGit:
         if not self._rebase_in_progress():
             raise HarnessError(
                 "rebase-conflict",
-                f"rebase did not start: {(proc.stderr or proc.stdout).strip()[:400]}")
+                f"rebase did not start: {cut_output((proc.stderr or proc.stdout).strip(), 400)}")
         reason = ("premerged head is stale: replaying it onto origin/master conflicted; "
                   "rerun bin/postplan-fix --headless")
         self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=reason)
@@ -1620,7 +1630,7 @@ class LiveGit:
         rc, out = self._run_out("reset", "--hard", pre)
         problems = []
         if rc != 0:
-            problems.append(f"reset --hard {pre[:12]} failed: {out[:200]}")
+            problems.append(f"reset --hard {pre[:12]} failed: {cut_output(out, 200)}")
         if self._rebase_live():
             problems.append("rebase or merge still live")
         head = self._run("rev-parse", "HEAD", check=False).strip()
@@ -1732,12 +1742,12 @@ class LiveGit:
             # git refused before replaying (dirty tree, bad ref): nothing to abort.
             raise HarnessError(
                 "rebase-conflict",
-                f"rebase did not start: {(proc.stderr or proc.stdout).strip()[:400]}")
+                f"rebase did not start: {cut_output((proc.stderr or proc.stdout).strip(), 400)}")
         if proc.returncode == 0:
             self._assert_no_sync_merges(master_sha, pre_rebase_sha)
             self._rebind_carried_flag(branch, pre_rebase_sha)
             return
-        conflict_detail =(proc.stderr or proc.stdout).strip()[:400]
+        conflict_detail = cut_output((proc.stderr or proc.stdout).strip(), 400)
 
         if self.llm is None or not pre_patch.strip():
             # No LLM or no pre-patch: immediate abort-and-restore. Snapshot the
@@ -1755,7 +1765,7 @@ class LiveGit:
                 or self._run("rev-parse", "HEAD").strip() != replay_start):
             self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"rebase --abort before squash failed: "
-                                     f"{(abort_proc.stderr or abort_proc.stdout).strip()[:300]}")
+                                     f"{cut_output((abort_proc.stderr or abort_proc.stdout).strip(), 300)}")
         self._squashed_from = pre_rebase_sha  # armed BEFORE the ref moves
         squashed_head, squash_note, squash_fatal = self._squash_merge_range_for_replay(
             upstream, branch, replay_start, include_linear=True)
@@ -1773,7 +1783,7 @@ class LiveGit:
         if not self._rebase_in_progress():
             self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"rebase did not start: "
-                                     f"{(proc.stderr or proc.stdout).strip()[:400]}")
+                                     f"{cut_output((proc.stderr or proc.stdout).strip(), 400)}")
 
         if proc.returncode != 0:
             try:
@@ -1815,13 +1825,13 @@ class LiveGit:
                 if hook_proc.returncode != 0:
                     hook_out = "\n".join(s for s in (hook_proc.stderr.strip(), hook_proc.stdout.strip()) if s)
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"pre-commit hook denied the resolution: {hook_out[:400]}")
+                                      reason=f"pre-commit hook denied the resolution: {cut_output(hook_out, 400)}")
                 env = {**os.environ, "GIT_EDITOR": "true"}
                 cont_proc = self._bounded((*_NO_RERERE, "rebase", "--continue"),
                                           errors="replace", env=env)
                 if cont_proc.returncode != 0:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"rebase --continue failed: {(cont_proc.stderr or cont_proc.stdout).strip()[:400]}")
+                                      reason=f"rebase --continue failed: {cut_output((cont_proc.stderr or cont_proc.stdout).strip(), 400)}")
                 merge_reason = self._sync_merges_reason(master_sha)
                 if merge_reason:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
@@ -1833,10 +1843,10 @@ class LiveGit:
                 sweep_rc, sweep_out = conflict_marker_sweep(self._run_out, [*inventory.files, *inventory.lockfiles])
                 if sweep_rc == 0:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"conflict markers survive after resolution: {sweep_out.strip()[:200]}")
+                                      reason=f"conflict markers survive after resolution: {cut_output(sweep_out.strip(), 200)}")
                 if sweep_rc != 1:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"marker sweep failed rc={sweep_rc}: {sweep_out.strip()[:200]}")
+                                      reason=f"marker sweep failed rc={sweep_rc}: {cut_output(sweep_out.strip(), 200)}")
 
                 # A copy-only target was taken from master byte-for-byte, never
                 # three-way merged, so the text guard does not apply to it. Every
@@ -1984,7 +1994,7 @@ class LiveGit:
             input=msg, env=env, capture_output=True, text=True, errors="replace",
         )
         if proc.returncode != 0:
-            return "", f"squash skipped: commit-tree failed: {proc.stderr.strip()[:200]}", False
+            return "", f"squash skipped: commit-tree failed: {cut_output(proc.stderr.strip(), 200)}", False
         new = proc.stdout.strip()
 
         # Net-diff identity guard: the squash must not change what the PR ships. Checked
@@ -2005,7 +2015,7 @@ class LiveGit:
             f"refs/heads/{branch}", new, pre_sha,
         )
         if rc != 0:
-            return "", f"squash aborted: update-ref compare-and-swap failed: {out.strip()[:200]}", True
+            return "", f"squash aborted: update-ref compare-and-swap failed: {cut_output(out.strip(), 200)}", True
         return new, f"squashed {count} commits ({merges} merges) {pre_sha[:12]} -> {new[:12]} onto {mb[:12]}", False
 
     def _restore_pre_squash(self) -> None:
@@ -2034,7 +2044,7 @@ class LiveGit:
                    if same_tree else self._run_out("reset", "--keep", pre))
         if rc != 0:
             raise HarnessError("rebase-conflict",
-                               f"RESTORE-FAILED: pre-squash HEAD {pre[:12]} not restored: {out.strip()[:300]}")
+                               f"RESTORE-FAILED: pre-squash HEAD {pre[:12]} not restored: {cut_output(out.strip(), 300)}")
 
     def autoresolve_stacked_rebase(self) -> "StackedRebaseResult":
         resolved = False
@@ -2124,7 +2134,7 @@ class LiveGit:
         )
         check_out = check_proc.stdout + check_proc.stderr
         if "STOP: PRIOR-COLLAPSE-DETECTED" in check_out or check_proc.returncode != 0:
-            return StackedRebaseResult(False, f"collapse guard check failed: {check_out[:400]}")
+            return StackedRebaseResult(False, f"collapse guard check failed: {cut_output(check_out, 400)}")
         for line in check_out.splitlines():
             if "COLLAPSE-GUARD: WARN" in line:
                 collapse_warn = line.strip()
@@ -2138,7 +2148,7 @@ class LiveGit:
         if record_proc.returncode != 0:
             return StackedRebaseResult(
                 False,
-                f"collapse guard record failed: {(record_proc.stderr or record_proc.stdout).strip()[:400]}",
+                f"collapse guard record failed: {cut_output((record_proc.stderr or record_proc.stdout).strip(), 400)}",
             )
 
         # Step 7: the --onto rebase (bounded via _bounded, same shape as rebase_onto)
@@ -2180,7 +2190,7 @@ class LiveGit:
                     or self._run("rev-parse", "HEAD").strip() != pre_rebase_sha):
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=f"rebase --abort before linear squash failed: "
-                                         f"{(abort_proc.stderr or abort_proc.stdout).strip()[:300]}")
+                                         f"{cut_output((abort_proc.stderr or abort_proc.stdout).strip(), 300)}")
             self._squashed_from = pre_rebase_sha  # armed BEFORE the ref moves
             squashed_head, squash_note, squash_fatal = self._squash_merge_range_for_replay(
                 pre_base, branch, pre_rebase_sha, include_linear=True,
@@ -2203,7 +2213,7 @@ class LiveGit:
                 self._bounded(("rebase", "--abort"), errors="replace")
                 return StackedRebaseResult(
                     False,
-                    f"--onto rebase still conflicts: {(rebase_proc.stderr or rebase_proc.stdout).strip()[:400]}"
+                    f"--onto rebase still conflicts: {cut_output((rebase_proc.stderr or rebase_proc.stdout).strip(), 400)}"
                     f" | conflicted: {', '.join(files) or '?'}",
                 )
 
@@ -2232,7 +2242,7 @@ class LiveGit:
                                           errors="replace", env=env)
                 if cont_proc.returncode != 0:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"rebase --continue failed: {(cont_proc.stderr or cont_proc.stdout).strip()[:400]}")
+                                      reason=f"rebase --continue failed: {cut_output((cont_proc.stderr or cont_proc.stdout).strip(), 400)}")
 
                 # Marker sweep (conflict_marker_sweep): open/close markers across the
                 # tree, bare separators on the conflicted paths only. git grep exits 0 on
@@ -2240,10 +2250,10 @@ class LiveGit:
                 sweep_rc, sweep_out = conflict_marker_sweep(self._run_out, inventory.files)
                 if sweep_rc == 0:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"conflict markers survive after resolution: {sweep_out.strip()[:200]}")
+                                      reason=f"conflict markers survive after resolution: {cut_output(sweep_out.strip(), 200)}")
                 if sweep_rc != 1:
                     self._abort_restore(pre_rebase_sha=pre_rebase_sha,
-                                      reason=f"marker sweep failed rc={sweep_rc}: {sweep_out.strip()[:200]}")
+                                      reason=f"marker sweep failed rc={sweep_rc}: {cut_output(sweep_out.strip(), 200)}")
 
                 text_reason = assert_text_only(self.worktree, inventory.files)
                 if text_reason:
@@ -2367,7 +2377,7 @@ class LiveGit:
                               capture_output=True, text=True, errors="replace",
                               cwd=self.worktree)
         ok = "TREE-EQUIVALENT" in proc.stdout and proc.returncode == 0
-        return ok, (proc.stdout + proc.stderr).strip()[:400]
+        return ok, cut_output((proc.stdout + proc.stderr).strip(), 400)
 
     def _remote_tip_is_head(self, remote: str, branch: str) -> tuple[bool, None]:
         """netretry landed check for push: True when refs/heads/<branch> on the
@@ -2375,7 +2385,7 @@ class LiveGit:
         and re-raises the push's original error."""
         rc, out = self._run_out("ls-remote", remote, f"refs/heads/{branch}")
         if rc != 0:
-            raise HarnessError("push-failed", f"landed check: ls-remote failed: {out[:200]}")
+            raise HarnessError("push-failed", f"landed check: ls-remote failed: {cut_output(out, 200)}")
         tip = out.split()[0] if out.strip() else ""
         return (bool(tip) and tip == self.head(), None)
 
@@ -2395,10 +2405,10 @@ class LiveGit:
                 if rc != 0:
                     if netretry.is_remote_unreachable(("ls-remote",), out):
                         raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND,
-                                           f"lease read failed for {remote}/{branch}: {out[:400]}",
+                                           f"lease read failed for {remote}/{branch}: {cut_output(out, 400)}",
                                            output=out)
                     raise HarnessError("push-failed",
-                                       f"lease read failed for {remote}/{branch}: {out[:400]}",
+                                       f"lease read failed for {remote}/{branch}: {cut_output(out, 400)}",
                                        output=out)
                 return out
             out = netretry.call(_lease_read, label=f"git ls-remote {remote} (lease)")
@@ -2416,14 +2426,14 @@ class LiveGit:
                 _raise_if_plan_rows(
                     out, f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}")
                 if any(m in out for m in _LOCAL_GATE_MARKERS):
-                    raise HarnessError("local-gate", f"git push: {out[:600]}",
+                    raise HarnessError("local-gate", f"git push: {cut_output(out, 600)}",
                                        cmd=f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}",
                                        output=out)
                 if netretry.is_remote_unreachable(("push",), out):
-                    raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND, out[:600],
+                    raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND, cut_output(out, 600),
                                        cmd=f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}",
                                        output=out)
-                raise HarnessError("push-failed", out[:600],
+                raise HarnessError("push-failed", cut_output(out, 600),
                                    cmd=f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}",
                                    output=out)
 
@@ -2444,12 +2454,12 @@ class LiveGit:
             if rc != 0:
                 _raise_if_plan_rows(out, f"git push {remote} HEAD:refs/heads/{branch}")
                 if any(m in out for m in _LOCAL_GATE_MARKERS):
-                    raise HarnessError("local-gate", f"git push: {out[:600]}",
+                    raise HarnessError("local-gate", f"git push: {cut_output(out, 600)}",
                                        cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
                 if netretry.is_remote_unreachable(("push",), out):
-                    raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND, out[:600],
+                    raise HarnessError(netretry.REMOTE_UNREACHABLE_KIND, cut_output(out, 600),
                                        cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
-                raise HarnessError("push-failed", out[:600],
+                raise HarnessError("push-failed", cut_output(out, 600),
                                    cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)
 
         netretry.call(_push_once, label=f"git push {remote} {branch} (ff)",

@@ -1893,3 +1893,73 @@ def test_push_with_adr_draft_reraises_precommit_hang_as_is(tmp_path, monkeypatch
     assert exc_info.value.kind == PRECOMMIT_HANG
     assert exc_info.value.detail == _HOOK_HANG_DETAIL
     assert res.adr_drafted is False
+
+
+# ===========================================================================
+# Tests: harness-written commits are secret-scanned before they are pushed
+# ===========================================================================
+
+class _ScanGit:
+    def __init__(self):
+        self.pushes = 0
+
+    def head(self):
+        return "a" * 40
+
+    def is_dirty(self):
+        return False
+
+    def commit_all(self, message):
+        return "c" * 40
+
+    def push(self):
+        self.pushes += 1
+        raise HarnessError("local-gate", _ADR_TEXT)
+
+
+def test_adr_commit_with_secret_is_not_pushed(tmp_path, monkeypatch):
+    """Mutation caught: re-pushing the drafted commit without scanning it."""
+    monkeypatch.setattr(runner, "LiveGit", _ScanGit)
+    monkeypatch.setattr(runner, "_push_with_lease_retry",
+                        lambda git, *a, **k: git.push())
+    monkeypatch.setattr(runner.secret_scan, "scan_commits", lambda wt, base: "found it")
+    monkeypatch.setattr(
+        runner.adr_draft, "draft",
+        lambda *a, **k: adr_draft.AdrDraftResult(
+            "ibl5/docs/decisions/0134-x.md", "0134", "claude-opus-5-6", "b" * 40))
+    git = _ScanGit()
+
+    with pytest.raises(HarnessError) as ei:
+        runner._push_with_adr_draft(
+            git, _noop_log, "phase2", llm=None, worktree="/fake/wt",
+            out_dir=str(tmp_path), res=RunResult(terminal=TerminalState.FAILED))
+
+    assert ei.value.kind == "secret-scan"
+    assert git.pushes == 1
+
+
+def test_gate_fix_commit_with_secret_is_not_pushed(tmp_path, monkeypatch):
+    """Mutation caught: pushing the gate fixer's commit without scanning it."""
+    pushes = []
+
+    def _deny(*a, **k):
+        raise HarnessError("local-gate", "denied")
+
+    monkeypatch.setattr(runner, "LiveGit", _ScanGit)
+    monkeypatch.setattr(runner, "_push_with_adr_draft", _deny)
+    monkeypatch.setattr(runner, "_push_with_lease_retry", lambda *a, **k: pushes.append(1))
+    monkeypatch.setattr(runner, "_attempt_gate_fix",
+                        lambda *a, **k: type("O", (), {"status": "fixed"})())
+    monkeypatch.setattr(runner.gatefix, "record_of", lambda *a, **k: {})
+    monkeypatch.setattr(runner.secret_scan, "scan_commits", lambda wt, base: "found it")
+    res = RunResult(terminal=TerminalState.FAILED)
+
+    with pytest.raises(HarnessError) as ei:
+        runner._push_with_gate_fix(
+            _ScanGit(), _noop_log, "phase2", llm=None, worktree="/fake/wt",
+            out_dir=str(tmp_path), res=res)
+
+    assert ei.value.kind == "secret-scan"
+    assert not pushes
+    res.error_kind = ei.value.kind
+    assert runner.exit_code_for(res) == 3

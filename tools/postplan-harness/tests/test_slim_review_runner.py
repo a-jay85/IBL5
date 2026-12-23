@@ -681,6 +681,38 @@ def test_write_sticky_dispatches_after_write():
     assert order == []
 
 
+def _posted_sticky(body, logs=None):
+    posted = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: posted.append(b) or "9")
+    runner._write_sticky(gh, 7, body, (logs if logs is not None else []).append)
+    return posted[0]
+
+
+def test_write_sticky_masks_a_short_secret_and_keeps_machine_lines():
+    token = "ghp_" + "a1B2c3D4e5" * 4
+    password = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    keep = ["**READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->",
+            f"<!-- sticky-fp: v1 tree={T_} fp={'3' * 40} -->", runner.fidelity.STICKY_MARKER]
+    body = "\n".join(keep[:2] + [f"Auto-merge held: GITHUB_TOKEN={token}",
+                                 f"API_KEY={password}"] + keep[2:]) + "\n"
+    out = _posted_sticky(body)
+    assert token not in out and password not in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert _posted_sticky(out) == out   # a rewrite of a posted sticky changes nothing
+
+
+def test_write_sticky_keeps_the_hold_when_the_scan_cannot_run(monkeypatch):
+    def no_scan(text):
+        raise runner.secret_scan.ScanUnavailable("gitleaks not found")
+    monkeypatch.setattr(runner.secret_scan, "mask_secrets", no_scan)
+    token, hold, logs = "ghp_" + "a1B2c3D4e5" * 4, "<!-- slim-review: v1 important=1 degraded=0 -->", []
+    out = _posted_sticky(f"held: {token}\n{hold}\n", logs)
+    assert out == f"held: ***\n{hold}\n"
+    assert logs == ["sticky: secret scan could not run for PR #7 (gitleaks not found); "
+                    "token patterns masked only"]
+
+
 def test_write_sticky_without_dispatch_method_just_writes():
     gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "9")
     assert runner._write_sticky(gh, 7, "body", lambda m: None) == "9"

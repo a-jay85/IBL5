@@ -27,6 +27,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import public_cut
 from .armable import FLAG_STALE, conflict_flag_path, conflict_verdict_for
 from .conflict import VERDICT_CLEAN, VERDICT_FOUND_PROBLEM
 from .fidelity import MERGE_DIGEST_HEADING, STICKY_MARKER
@@ -108,7 +109,7 @@ def _read_review(verdict_path) -> dict:
     for line in lines[1:]:
         stripped = line.strip()
         if stripped and stripped not in tokens:
-            review["excerpt"] = stripped[:EXCERPT_CHARS]
+            review["excerpt"] = public_cut.cut(stripped, EXCERPT_CHARS)
             break
     return review
 
@@ -358,7 +359,8 @@ def neutralize(text: str, limit: int) -> str:
     """Make untrusted text inert inside a sticky: no control characters, no newlines, and
     no `<!--`, `-->`, `#`, `*` or backtick, so it cannot form STICKY_MARKER, SECTION_BEGIN
     or SECTION_END, a heading, or a bold verdict line."""
-    text = str(text).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    text = public_cut.mask(str(text))   # before the flatten: the mask rules are line-based
+    text = text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
     text = "".join(ch for ch in text if ch.isprintable())
     clipped = text if len(text) <= limit else text[:limit] + "..."
     escaped = html.escape(clipped, quote=False)
@@ -421,9 +423,9 @@ def _loss_words(losses: list[FileLoss]) -> str:
 
 def _detail_block(fl: FileLoss, budget: int) -> tuple[list[str], int]:
     """One <details> block for a file, plus the number of lines it used from the total budget."""
-    entries = [f"- (master) {neutralize(x, LINE_CHARS)}" for x in fl.master_lost]
-    entries += [f"- (branch) {neutralize(x, LINE_CHARS)}" for x in fl.branch_lost]
-    entries += [f"- (moved to {neutralize(to, LINE_CHARS)}) {neutralize(x, LINE_CHARS)}" for x, to in fl.moved]
+    entries = [("master", x, None) for x in fl.master_lost]
+    entries += [("branch", x, None) for x in fl.branch_lost]
+    entries += [("moved to", x, to) for x, to in fl.moved]
     count_bits = []
     if fl.master_lost:
         count_bits.append(f"{len(fl.master_lost)} master lines")
@@ -432,7 +434,10 @@ def _detail_block(fl: FileLoss, budget: int) -> tuple[list[str], int]:
     if fl.moved:
         count_bits.append(f"{len(fl.moved)} moved lines")
     allowed = max(0, min(PER_FILE_LINES, budget))
-    shown = entries[:allowed]
+    shown = [   # only the lines that get posted are masked
+        f"- ({side}{'' if to is None else ' ' + neutralize(to, LINE_CHARS)}) {neutralize(x, LINE_CHARS)}"
+        for side, x, to in entries[:allowed]
+    ]
     out = [
         f"<details><summary><code>{neutralize(fl.path, LINE_CHARS)}</code>: "
         f"{' and '.join(count_bits)} not in the resolved file</summary>",

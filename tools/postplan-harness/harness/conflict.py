@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, NoReturn
 
+from . import public_cut
 from .adaptations import RESOLVER_ADAPTATION_INSTRUCTIONS, parse_justifications
 
 # ── Conflict marker pattern (exact: 7-char leader + space or EOL, not >=7) ───
@@ -331,9 +332,10 @@ def _decline_reason(path: str, reply: str) -> str:
     runs of spaces inside a line are not collapsed. A literal `tree proof failed` in the
     model text is rewritten to `tree-proof failed`, so the reason never contains the key
     rebase_cause.py classifies on."""
-    lines = [l.strip() for l in reply.splitlines() if l.strip()]
-    said = " ".join(lines[:-1]).replace("tree proof failed", "tree-proof failed")
-    said = said[-DECLINE_REASON_CAP:]
+    # Mask the whole reply first: the lines are joined and cut below.
+    lines = [l.strip() for l in public_cut.mask(reply).splitlines() if l.strip()]
+    said = " ".join(lines if lines == [public_cut.WITHHELD] else lines[:-1])
+    said = said.replace("tree proof failed", "tree-proof failed")[-DECLINE_REASON_CAP:]
     return f"resolver declined: {path}" + (f" (model: {said})" if said else "")
 
 

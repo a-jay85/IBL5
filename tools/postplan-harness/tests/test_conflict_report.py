@@ -411,3 +411,9 @@ def test_cli_entry_prints_section_and_exits_zero(tmp_path, capsys):
     out = capsys.readouterr().out
     assert cr.HEADING in out
     assert "- (master) master&#95;line" in out
+
+
+def test_neutralize_masks_a_secret_in_text_that_fits():
+    token = "ghp_" + "a1B2" * 9
+    out = cr.neutralize(f"the diff quotes GITHUB_TOKEN={token}", 300)
+    assert token not in out

@@ -207,9 +207,16 @@ POSTPLAN_STICKY_LIB="${POSTPLAN_STICKY_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")
 # shellcheck source=/dev/null
 [ -r "$POSTPLAN_STICKY_LIB" ] && source "$POSTPLAN_STICKY_LIB"
 
+postplan_public_mask() {   # [--tail N]  stdin -> masked text; nonzero = withhold the text
+    # Runs inside the detached job (shipped by `declare -f`) and in bin/automouse/run, which
+    # sources this file. Neither can resolve a script path. Default: main checkout (ADR-0092).
+    local root="${POSTPLAN_HARNESS_DIR:-${HARNESS:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}}"
+    (cd "$root" 2>/dev/null && python3 -m harness.public_text "$@" 2>/dev/null)
+}
+
 # shellcheck disable=SC2016
 postplan_failure_body() {   # <rc> <label> <started>
-    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha
+    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha cause="" log_tail
     printf '%s\n' "$POSTPLAN_FAILURE_MARKER"
     if [ "$rc" = 75 ]; then
         printf '**post-plan paused for usage limit; auto-resumes after reset**\n\n'
@@ -219,10 +226,15 @@ postplan_failure_body() {   # <rc> <label> <started>
     else
         printf '**post-plan did not finish cleanly** (exit %s)\n\n' "$rc"
     fi
+    if [ "$rc" = 3 ] && [ -n "${HARNESS_RESULT:-}" ]; then
+        cause="$(printf '%s' "$HARNESS_RESULT" | postplan_public_mask)" \
+            || cause="(withheld: the secret scan could not run; see the log)"
+        cause="${cause:0:1200}"   # cut after masking: a cut secret matches no rule
+    fi
     if [ "$rc" != stale ]; then
         case "$rc" in
             75) printf 'Paused for usage limit; auto-resumes after reset.\n' ;;
-            3) printf 'The harness hit a fail-closed wall and deliberately did not fall back. Cause: %s\n' "${HARNESS_RESULT:-a rebase conflict, a local pre-commit/pre-push gate denial, a Claude usage limit, or an expired Claude login; the RESULT line in the log names which}" ;;
+            3) printf 'The harness hit a fail-closed wall and deliberately did not fall back. Cause: %s\n' "${cause:-a rebase conflict, a local pre-commit/pre-push gate denial, a Claude usage limit, or an expired Claude login; the RESULT line in the log names which}" ;;
             76) printf 'GitHub could not be reached (git or gh failed). The run stopped without falling back. Re-run once GitHub responds.\n' ;;
             *) printf 'The run ended abnormally — check the log under `/tmp/post-plan-now-*.log`.\n' ;;
         esac
@@ -233,9 +245,11 @@ postplan_failure_body() {   # <rc> <label> <started>
     [ -z "$label" ] || printf 'Launchd job: `%s`\n' "$label"
     [ -z "$log" ] || printf 'Log: `%s`\n' "$log"
     if [ "$rc" != stale ] && [ -n "$log" ] && [ -r "$log" ]; then
-        printf '\nLast log lines:\n\n~~~\n'
-        tail -n 5 "$log" 2>/dev/null || true
-        printf '~~~\n'
+        if log_tail="$(tail -n 200 "$log" 2>/dev/null | postplan_public_mask --tail 5)"; then
+            printf '\nLast log lines:\n\n~~~\n%s\n~~~\n' "$log_tail"
+        else
+            printf '\nLast log lines withheld: the secret scan could not run. Read them in the log file above.\n'
+        fi
     fi
     [ "$rc" = 75 ] || printf '\nRe-run with `bin/post-plan-now --auto` once the cause is addressed.\n'
 }
@@ -946,7 +960,7 @@ fi
 # DM. Exit 6 is a DIFFERENT namespace: it is this script's own in-flight duplicate-run
 # refusal, raised before any harness runs, and it never comes from runner.py.
 BADGE_FN="$(declare -f pr_sticky_find pr_sticky_delete \
-    postplan_failure_body postplan_badge_pr_number \
+    postplan_public_mask postplan_failure_body postplan_badge_pr_number \
     postplan_label_add postplan_label_remove postplan_label_present \
     postplan_failure_comment post_status_badge conclude_status_badge \
     postplan_sweep_stale_badge || true); "
@@ -993,7 +1007,7 @@ HARNESS_SEG="CLAUDE_HEADLESS=1 ${HARNESS_GATE_CTX}${HARNESS_STATE_CHANGED_ENV}${
 # The harness has already exited and flushed by the time HARNESS_SEG's `rc=` runs,
 # so $LOG holds its final RESULT: line. The capture now feeds only
 # postplan_failure_body; the exit-3 message comes from blocked_ship_block.
-POST_HARNESS_SEG="HARNESS_RESULT=\$(grep -m1 '^RESULT:' \"$LOG\" 2>/dev/null || true); HARNESS_RESULT=\${HARNESS_RESULT:0:1200}; "
+POST_HARNESS_SEG="HARNESS_RESULT=\$(grep -m1 '^RESULT:' \"$LOG\" 2>/dev/null || true); "
 FIX_ROOT="$(resolve_canonical_root "$ROOT")"
 # Quoted here so OUTCOME_SEG keeps a single command substitution (the far-side one).
 LOG_Q="$(shq "$LOG")"
@@ -1074,7 +1088,7 @@ PP_UNLOCK_TRAP="; wtlock_release \"\$PP_WTLOCK\" \$\$"
 # so usage_token_reclaim_dead keeps it alive while the run is in flight. No-op when the
 # session does not hold the token (normal-zone runs never acquire it).
 ACQUIRE_SEG="if [ \"\$(usage_token_holder)\" = $(shq "$SESSION_ID") ]; then usage_token_acquire $(shq "$SESSION_ID") \$\$ 2>/dev/null || true; fi; "
-CMD="export PATH=\"/usr/local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:\$PATH\"; ${PLAN_SLUG_SEG}${LOCK_SEG}export POSTPLAN_LABEL=$(shq "$LABEL") POSTPLAN_STARTED=$(shq "$STARTED") POSTPLAN_BADGE_MARKER=$(shq "$POSTPLAN_BADGE_MARKER") POSTPLAN_RUNNING_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL") POSTPLAN_FAILURE_MARKER=$(shq "$POSTPLAN_FAILURE_MARKER") POSTPLAN_LOG_FILE=$(shq "$LOG") FAILDM_FIRER_PIDS=$(shq "$FIRER_PIDS") POSTPLAN_STATUS_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL"); ${BADGE_FN}_sigterm_received=0; trap 'conclude_status_badge \"\${pp_rc:-1}\"${PP_UNLOCK_TRAP}' EXIT INT HUP; trap '_sigterm_received=1; conclude_status_badge \"\${pp_rc:-1}\"' TERM; cd \"$ROOT\" && { . \"$ROOT/bin/lib/usage-gate.sh\"; postplan_sweep_stale_badge \"\$(postplan_badge_pr_number)\"; ${ACQUIRE_SEG}${OUTCOME_FN}${HARNESS_SEG}${POST_HARNESS_SEG}${OUTCOME_SEG}}; ${RC_SEG}${PAUSE_SEG}${FAILDM_SEG}${RELEASE_SEG}${CMD_TAIL}"
+CMD="export PATH=\"/usr/local/bin:/opt/homebrew/bin:\$HOME/.bun/bin:\$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:\$PATH\"; ${PLAN_SLUG_SEG}${LOCK_SEG}export POSTPLAN_LABEL=$(shq "$LABEL") POSTPLAN_STARTED=$(shq "$STARTED") POSTPLAN_BADGE_MARKER=$(shq "$POSTPLAN_BADGE_MARKER") POSTPLAN_RUNNING_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL") POSTPLAN_FAILURE_MARKER=$(shq "$POSTPLAN_FAILURE_MARKER") POSTPLAN_LOG_FILE=$(shq "$LOG") FAILDM_FIRER_PIDS=$(shq "$FIRER_PIDS") POSTPLAN_HARNESS_DIR=$(shq "$HARNESS") POSTPLAN_STATUS_LABEL=$(shq "$POSTPLAN_RUNNING_LABEL"); ${BADGE_FN}_sigterm_received=0; trap 'conclude_status_badge \"\${pp_rc:-1}\"${PP_UNLOCK_TRAP}' EXIT INT HUP; trap '_sigterm_received=1; conclude_status_badge \"\${pp_rc:-1}\"' TERM; cd \"$ROOT\" && { . \"$ROOT/bin/lib/usage-gate.sh\"; postplan_sweep_stale_badge \"\$(postplan_badge_pr_number)\"; ${ACQUIRE_SEG}${OUTCOME_FN}${HARNESS_SEG}${POST_HARNESS_SEG}${OUTCOME_SEG}}; ${RC_SEG}${PAUSE_SEG}${FAILDM_SEG}${RELEASE_SEG}${CMD_TAIL}"
 
 if [ "$FOREGROUND" -eq 1 ]; then
     echo "post-plan-now: foreground mode on branch '$SLUG' — engine: $ENGINE"

@@ -10,6 +10,7 @@ import re
 import time
 from typing import Callable, Optional, Sequence, TypeVar
 
+from . import public_cut
 from .state import PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError
 
 T = TypeVar("T")
@@ -171,7 +172,7 @@ def call(fn: Callable[[], T], *, label: str,
 
 def _rate_limited(e: HarnessError, note: str) -> HarnessError:
     return HarnessError(e.kind, f"{e.detail} [GitHub API rate limit: {note}]",
-                        cmd=e.cmd, output=e.output)
+                        cmd=e.cmd, output=e.full_output)
 
 
 def call_rate_limited(fn: Callable[[], T], *, label: str,
@@ -218,7 +219,7 @@ def call_rate_limited(fn: Callable[[], T], *, label: str,
             if match_rate_limit(f"{p.detail}\n{p.output}") is not None:
                 last_probe = "probe still rate limited"
             else:
-                last_probe = f"last probe error: {p.detail[:200]}"
+                last_probe = f"last probe error: {public_cut.cut(p.detail, 200)}"
             continue  # probe failed: sleep again
         break
     log.warning("netretry %s: GraphQL probe cleared after %.0fs", label, waited)

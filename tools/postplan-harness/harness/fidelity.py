@@ -14,7 +14,7 @@ import re
 import subprocess
 
 from .state import HarnessError
-from . import body_edits, llm_calls
+from . import body_edits, llm_calls, public_cut
 from . import review_done
 from . import slim_review
 from . import schemas
@@ -749,7 +749,7 @@ def findings_excerpt(path: str, verdict_present: bool) -> str:
         out.append(_escape_quoted(line))
     text = "\n".join(out).strip("\n")
     if len(text) > EXCERPT_LIMIT:
-        text = text[:EXCERPT_LIMIT] + "… (truncated)"
+        text = public_cut.cut(text, EXCERPT_LIMIT) + "… (truncated)"
     return text
 
 

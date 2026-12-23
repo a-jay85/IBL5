@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import runner
 from harness import fidelity, gatefix, rules_budget_carveout
 
 # --- Phase 1 -------------------------------------------------------------------------
@@ -500,3 +501,38 @@ def test_result_json_gate_fix_omitted_when_empty_present_when_set():
     res = state.RunResult(terminal=term)
     res.gate_fix = _fixed_record()
     assert json.loads(res.to_json())["gate_fix"]["status"] == "fixed"
+
+
+def test_excerpt_is_redacted_before_the_cut(monkeypatch):
+    def boom(*args, **kwargs):
+        raise gatefix.HarnessError("x", "y")
+
+    monkeypatch.setattr(gatefix, "snapshot", boom)
+    token = "ghp" + "_" + "A1b2C3d4" * 5
+    pad = "x" * (gatefix.GATE_EXCERPT_LIMIT - 20)
+    outcome = gatefix.attempt_gate_fix(None, ".", gate_text=token + " " + pad,
+                                       failed_cmd="git push", log=lambda m: None,
+                                       redact=runner._redact)
+    assert token[-10:] not in repr(outcome)
+
+
+def _snapshot_fails(*args, **kwargs):
+    raise gatefix.HarnessError("x", "y")
+
+
+def _excerpt_of(text: str) -> str:
+    return gatefix.attempt_gate_fix(None, ".", gate_text=text, failed_cmd="git push",
+                                    log=lambda m: None, redact=runner._redact).gate_excerpt
+
+
+def test_excerpt_is_secret_masked(monkeypatch):
+    monkeypatch.setattr(gatefix, "snapshot", _snapshot_fails)
+    first, second = "Qz7m" + "Lp2x", "Xk29fjQp" + "L0zR7wNb"
+    excerpt = _excerpt_of(f"MYSQL_PWD={first}\n" + "db_" + f'password = "{second}"')
+    assert first not in excerpt and second not in excerpt
+
+
+def test_excerpt_is_withheld_when_scan_unavailable(monkeypatch):
+    monkeypatch.setattr(gatefix, "snapshot", _snapshot_fails)
+    monkeypatch.setattr(gatefix.secret_scan, "resolve_gitleaks", lambda *a, **k: None)
+    assert _excerpt_of("hook said no") == gatefix.EXCERPT_WITHHELD

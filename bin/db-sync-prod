@@ -305,6 +305,51 @@ remote_dump() {
         "$@"
 }
 
+# Ends the dump group. The group runs in the left side of a pipe followed by `||`,
+# where bash ignores errexit, so each pass must check its own status. The exit
+# leaves only that subshell; pipefail carries the status to the `||` branch.
+dump_failed() {  # <pass-label> <exit-status>
+    printf 'ERROR: the %s dump pass failed (exit %s). Later passes were skipped.\n' "$1" "$2" >&2
+    exit 1
+}
+
+# A failed load can leave schema_migrations empty or holding prod's rows. The next
+# run would read that as the local history, skip the preserved-table replay, and
+# then mark those migrations applied. Put the pre-sync list back. An empty list
+# means a first load or an unreadable history, so there is nothing to put back.
+# Always returns 0: the caller exits 1 for the load failure.
+restore_pre_sync_history() {
+    local v list="" values="" skipped=0 saved
+    while IFS= read -r v; do
+        case "$v" in
+            '') continue ;;
+            *[!A-Za-z0-9_.-]*) skipped=$((skipped + 1)); continue ;;
+        esac
+        list="${list:+$list,}'$v'"
+        values="${values:+$values,}('$v')"
+    done <<< "$PRE_SYNC_VERSIONS"
+    if [ "$skipped" -gt 0 ]; then
+        printf 'WARNING: %s migration name(s) left out of the restore (unexpected characters).\n' "$skipped" >&2
+    fi
+    [ -n "$list" ] || return 0
+    if ! db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "/* restore-history */
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version VARCHAR(255) PRIMARY KEY,
+    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+START TRANSACTION;
+DELETE FROM schema_migrations WHERE version NOT IN ($list);
+INSERT IGNORE INTO schema_migrations (version) VALUES $values;
+COMMIT;" 2> >(db_strip_warnings >&2); then
+        saved="$(mktemp)"
+        printf '%s\n' "$PRE_SYNC_VERSIONS" > "$saved"
+        printf 'ERROR: could not restore the pre-sync migration history in %s.\n' "$DB_CONTAINER" >&2
+        printf '  The next sync would skip preserved-table migrations. Put the rows back in schema_migrations first.\n' >&2
+        printf '  The version list is saved at: %s\n' "$saved" >&2
+    fi
+    return 0
+}
+
 # Tables holding LOCAL-ONLY state that a prod sync must not destroy.
 #
 # Prod either has no rows here or has different ones, so the prod dump's
@@ -498,6 +543,7 @@ if [ -n "$SNAPSHOT" ]; then
           printf '  The surviving state may be partial (--force runs all DROPs before returning).\n' >&2
           printf '  Re-run the replay with: bin/db-query db_import_sql %s < %s\n' "$DB_CONTAINER" "$PRESERVE_TMP" >&2
       fi
+      restore_pre_sync_history # snapshot load failed
       exit 1
   }
 
@@ -507,6 +553,7 @@ if [ -n "$SNAPSHOT" ]; then
           printf 'ERROR: replay of preserved-tables backup failed. The state may be partial.\n' >&2
           printf '  Backup file retained at: %s\n' "$PRESERVE_TMP" >&2
           printf '  Re-run the replay with: bin/db-query db_import_sql %s < %s\n' "$DB_CONTAINER" "$PRESERVE_TMP" >&2
+          restore_pre_sync_history # backup replay failed
           exit 1
       }
       rm -f "$PRESERVE_TMP"
@@ -517,22 +564,27 @@ else
       echo "  [$STEP/$TOTAL_STEPS] Schema (tables, views, triggers)..." >&2
       # shellcheck disable=SC2086
       remote_dump --triggers --no-data --max-statement-time="$SCHEMA_TIMEOUT" \
-          $IGNORE_ARGS "$REMOTE_DATABASE"
+          $IGNORE_ARGS "$REMOTE_DATABASE" || dump_failed schema "$?"
 
       STEP=$((STEP + 1))
       echo "  [$STEP/$TOTAL_STEPS] Table data..." >&2
       # shellcheck disable=SC2086
       remote_dump --no-create-info --skip-triggers --skip-add-locks \
-          "$REMOTE_DATABASE" $REGULAR_TABLES
+          "$REMOTE_DATABASE" $REGULAR_TABLES || dump_failed "table data" "$?"
 
       if [ -n "$GENERATED_TABLES" ]; then
           STEP=$((STEP + 1))
           echo "  [$STEP/$TOTAL_STEPS] Generated-column table data..." >&2
           # shellcheck disable=SC2086
           remote_dump --no-create-info --skip-triggers --skip-add-locks \
-              "$REMOTE_DATABASE" $GENERATED_TABLES
+              "$REMOTE_DATABASE" $GENERATED_TABLES || dump_failed "generated-column table data" "$?"
       fi
-  } | db_import_sql "$DB_CONTAINER" || exit 1
+  } | db_import_sql "$DB_CONTAINER" || {
+      printf 'ERROR: prod sync failed. %s holds a partial copy; fix the cause and run the sync again.\n' \
+          "$DB_CONTAINER" >&2
+      restore_pre_sync_history # prod load failed
+      exit 1
+  }
 
   # Routines pass: separate, time-bounded, non-fatal. --no-create-info/--no-data
   # emit neither DROP nor CREATE TABLE, so a stall or timeout here leaves the

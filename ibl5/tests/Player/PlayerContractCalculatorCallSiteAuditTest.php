@@ -48,7 +48,6 @@ class PlayerContractCalculatorCallSiteAuditTest extends TestCase
             self::createStub(\Waivers\Contracts\WaiversValidatorInterface::class),
             self::createStub(\Topics\News\NewsRepository::class),
             $mockDb,
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             self::createStub(\Psr\Log\LoggerInterface::class),
         );
 

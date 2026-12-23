@@ -944,7 +944,6 @@ class WaiversSubmissionServiceTest extends TestCase
             $validator,
             self::createStub(NewsRepository::class),
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             $logger,
             $season,
             null,

@@ -39,8 +39,7 @@ class WaiversProcessorWriteTest extends TestCase
             $this->playerLookupRepoStub,
             $this->validatorStub,
             $this->newsServiceStub,
-            $dbStub,
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class)
+            $dbStub
         );
     }
 
@@ -163,7 +162,6 @@ class WaiversProcessorWriteTest extends TestCase
             $validatorMock,
             $this->newsServiceStub,
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             new \Tests\WideUnit\Mocks\Season(self::createStub(\mysqli::class))
         );
@@ -199,7 +197,6 @@ class WaiversProcessorWriteTest extends TestCase
             $validatorMock,
             $this->newsServiceStub,
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             $season
         );
@@ -235,7 +232,6 @@ class WaiversProcessorWriteTest extends TestCase
             $validatorMock,
             $this->newsServiceStub,
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             $season
         );
@@ -271,7 +267,6 @@ class WaiversProcessorWriteTest extends TestCase
             $validatorMock,
             $this->newsServiceStub,
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             $season
         );
@@ -417,7 +412,6 @@ class WaiversProcessorWriteTest extends TestCase
             $this->validatorStub,
             $this->newsServiceStub,
             self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             null,
             $season
         );
@@ -468,8 +462,7 @@ class WaiversProcessorWriteTest extends TestCase
             $this->playerLookupRepoStub,
             $validator ?? $this->validatorStub,
             $this->newsServiceStub,
-            self::createStub(\mysqli::class),
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class)
+            self::createStub(\mysqli::class)
         );
     }
 }

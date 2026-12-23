@@ -113,19 +113,15 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
     /**
      * @see TradeAssetRepositoryInterface::updatePlayerTeam()
      */
-    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId, bool $contractYearsAdvanced): int
+    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int
     {
-        // The ELT() is TradePlayerContract::amount() in SQL.
         return $this->execute(
-            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ? AND teamid = ? AND (ordinal IS NULL OR ordinal <= ?)
-                AND retired = 0
-                AND COALESCE(ELT(GREATEST(COALESCE(cy, 0) + ?, 1), salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6), 0) <> 0",
-            "iiiii",
+            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ? AND teamid = ? AND (ordinal IS NULL OR ordinal <= ?)",
+            "iiii",
             $newTeamId,
             $playerId,
             $fromTeamId,
-            \League\JsbConstants::WAIVERS_ORDINAL,
-            $contractYearsAdvanced ? 1 : 0
+            \League\JsbConstants::WAIVERS_ORDINAL
         );
     }
 

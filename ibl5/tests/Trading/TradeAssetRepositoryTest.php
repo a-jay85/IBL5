@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
-use PHPUnit\Framework\Attributes\TestWith;
 use Tests\WideUnit\WideUnitTestCase;
 use Trading\TradeAssetRepository;
 
@@ -63,25 +62,5 @@ class TradeAssetRepositoryTest extends WideUnitTestCase
         $result = $this->repository->playerIdExists(123);
 
         $this->assertFalse($result);
-    }
-
-    #[TestWith([false, 0])]
-    #[TestWith([true, 1])]
-    public function testUpdatePlayerTeamChecksTheContractYearTheTradeCountsIn(bool $advanced, int $expectedOffset): void
-    {
-        $repository = new class ($this->mockDb) extends TradeAssetRepository {
-            /** @var array<mixed> */
-            public array $bound = [];
-
-            protected function execute(string $query, string $types = '', mixed ...$params): int
-            {
-                $this->bound = array_values($params);
-
-                return 1;
-            }
-        };
-
-        self::assertSame(1, $repository->updatePlayerTeam(5, 2, 1, $advanced));
-        self::assertSame([2, 5, 1, \League\JsbConstants::WAIVERS_ORDINAL, $expectedOffset], $repository->bound);
     }
 }

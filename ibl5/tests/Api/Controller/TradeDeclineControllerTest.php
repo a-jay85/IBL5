@@ -12,7 +12,6 @@ use Logging\LoggerFactory;
 use Monolog\Handler\TestHandler;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\WideUnit\WideUnitTestCase;
-use Trading\Contracts\TradeAutoRejectServiceInterface;
 
 class TradeDeclineControllerTest extends WideUnitTestCase
 {
@@ -50,18 +49,11 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         ]);
         return $keys;
     }
-
-    /** A stub that finds every offer live. */
-    private function autoReject(): TradeAutoRejectServiceInterface
-    {
-        return self::createStub(TradeAutoRejectServiceInterface::class);
-    }
-
     public function testReturns400WhenOfferIdMissing(): void
     {
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerStub  = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
-        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
         $responder = $this->createMock(JsonResponder::class);
 
         $responder->expects($this->once())
@@ -75,7 +67,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
     {
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerStub  = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
-        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
         $responder = $this->createMock(JsonResponder::class);
 
         $responder->expects($this->once())
@@ -90,7 +82,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerStub  = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
         $offerStub->method('getTradesByOfferId')->willReturn([]);
-        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
         $responder = $this->createMock(JsonResponder::class);
 
         $responder->expects($this->once())
@@ -112,7 +104,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $offerStub->method('getTradesByOfferId')->willReturn([
             ['approval' => 'completed', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
         ]);
-        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
         $responder = $this->createMock(JsonResponder::class);
 
         $responder->expects($this->once())
@@ -143,7 +135,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->method('success')
             ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '']);
 
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys());
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
     }
 
@@ -163,7 +155,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->method('error')
             ->with(404, 'not_found', 'Trade offer not found or already processed.');
 
-        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
     }
 
@@ -193,7 +185,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->method('success')
             ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '987654321']);
 
-        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
 
         // Stars: authorization. First Metros: the notice. Second Metros: the response body.
@@ -220,7 +212,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->method('success')
             ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '']);
 
-        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
 
         self::assertTrue($handler->hasWarningThatContains('sendDM skipped: recipient has no Discord ID'));
@@ -244,7 +236,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
                 'updated_at' => '2024-01-01 00:00:00',
             ],
         ]);
-        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys(), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
         $responder = $this->createMock(JsonResponder::class);
 
         $responder->expects($this->once())
@@ -278,7 +270,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->with(403, 'forbidden', 'Only the IBLbot service key can decline trades.');
         $responder->expects($this->never())->method('success');
 
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys($tier), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys($tier));
         $controller->handle($params, [], $responder, $body);
     }
 
@@ -308,7 +300,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $responder->expects($this->never())->method('error');
         $responder->expects($this->once())->method('success');
 
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'));
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789012345678']);
     }
 
@@ -325,45 +317,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->with(403, 'forbidden', self::anything());
         $responder->expects($this->never())->method('success');
 
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'), $this->autoReject());
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'));
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789012345678']);
-    }
-
-    public function testDeadOfferAnswers409AndIsNotDeclined(): void
-    {
-        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
-        $commonStub->method('getTeamDiscordID')->willReturn(123456789);
-        $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
-        $offerRepo->method('getTradesByOfferId')->willReturn([
-            ['approval' => 'Stars', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
-        ]);
-        $offerRepo->expects($this->never())->method('deleteTradeOffer');
-        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
-        $autoReject->expects($this->once())->method('rejectIfDead')->with(8)->willReturn(['First.', 'Second.']);
-        $responder = $this->createMock(JsonResponder::class);
-        $responder->expects($this->never())->method('success');
-        $responder->expects($this->once())
-            ->method('error')
-            ->with(409, 'trade_auto_rejected', 'This trade offer was called off. First. Second.');
-
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys(), $autoReject);
-        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
-    }
-
-    public function testNonGmNeverTriggersTheDeadOfferCheck(): void
-    {
-        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
-        $commonStub->method('getTeamDiscordID')->willReturn(123456789);
-        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
-        $offerRepo->method('getTradesByOfferId')->willReturn([
-            ['approval' => 'Stars', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
-        ]);
-        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
-        $autoReject->expects($this->never())->method('rejectIfDead');
-        $responder = $this->createMock(JsonResponder::class);
-        $responder->expects($this->once())->method('error')->with(403, 'forbidden', self::anything());
-
-        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys(), $autoReject);
-        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '000000000']);
     }
 }

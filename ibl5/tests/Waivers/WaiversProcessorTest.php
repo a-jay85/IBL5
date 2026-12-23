@@ -35,8 +35,7 @@ class WaiversProcessorTest extends TestCase
             $playerLookupRepoStub,
             $validatorStub,
             $newsServiceStub,
-            $dbStub,
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class)
+            $dbStub
         );
         
         // Create mock Season for regular season
@@ -472,113 +471,4 @@ class WaiversProcessorTest extends TestCase
         $this->assertSame('35', $contract);
     }
 
-
-    public function testFailedSweepDoesNotFailTheWaiverDrop(): void
-    {
-        $repo = self::createStub(WaiversRepositoryInterface::class);
-        $repo->method('isPlayerDroppableByTeam')->willReturn(true);
-        $repo->method('dropPlayerToWaivers')->willReturn(true);
-        $teams = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $teams->method('getTeamByName')->willReturn(['teamid' => 1]);
-        $players = self::createStub(\Repositories\Contracts\PlayerLookupRepositoryInterface::class);
-        $players->method('getPlayerByID')->willReturn(['name' => 'Al Ash']);
-        $validator = self::createStub(WaiversValidatorInterface::class);
-        $validator->method('validateDrop')->willReturn(\Validation\ValidationResult::success());
-        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->expects($this->once())->method('sweep')->willThrowException(new \RuntimeException('lock timeout'));
-        $posted = [];
-        $log = new \Monolog\Handler\TestHandler();
-        \Logging\LoggerFactory::forTesting($log);
-
-        $processor = new WaiversProcessor(
-            $repo,
-            $teams,
-            $players,
-            $validator,
-            self::createStub(\Topics\News\NewsRepository::class),
-            self::createStub(\mysqli::class),
-            $autoReject,
-            season: $this->mockSeasonRegular,
-            discordPoster: function (string $channel, string $message) use (&$posted): void {
-                $posted[] = $channel;
-            },
-        );
-
-        $result = $processor->processDrop(1, 'Metros', 15, 1000);
-
-        $this->assertTrue($result['success']);
-        $this->assertArrayHasKey('notification', $result);
-        $processor->finishCommittedMove($result['notification']);
-        $this->assertSame(['#waiver-wire'], $posted);
-        $failures = array_values(array_filter(
-            $log->getRecords(),
-            static fn (\Monolog\LogRecord $record): bool => $record->message === 'Trade sweep after waiver drop failed'
-        ));
-        $this->assertCount(1, $failures);
-        $this->assertInstanceOf(\RuntimeException::class, $failures[0]->context['exception'] ?? null);
-    }
-
-    public function testProcessDropLeavesTheSweepToFinishCommittedMove(): void
-    {
-        $repo = self::createStub(WaiversRepositoryInterface::class);
-        $repo->method('isPlayerDroppableByTeam')->willReturn(true);
-        $repo->method('dropPlayerToWaivers')->willReturn(true);
-        $teams = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $teams->method('getTeamByName')->willReturn(['teamid' => 1]);
-        $players = self::createStub(\Repositories\Contracts\PlayerLookupRepositoryInterface::class);
-        $players->method('getPlayerByID')->willReturn(['name' => 'Al Ash']);
-        $validator = self::createStub(WaiversValidatorInterface::class);
-        $validator->method('validateDrop')->willReturn(\Validation\ValidationResult::success());
-        /** @var \ArrayObject<int, true> $sweeps */
-        $sweeps = new \ArrayObject();
-        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->method('sweep')->willReturnCallback(function () use ($sweeps): array {
-            $sweeps->append(true);
-            return ['pending' => 0, 'rejected' => 0, 'failed' => 0];
-        });
-
-        $processor = new WaiversProcessor(
-            $repo,
-            $teams,
-            $players,
-            $validator,
-            self::createStub(\Topics\News\NewsRepository::class),
-            self::createStub(\mysqli::class),
-            $autoReject,
-            season: $this->mockSeasonRegular,
-            discordPoster: function (string $channel, string $message): void {
-            },
-        );
-
-        $result = $processor->processDrop(1, 'Metros', 15, 1000);
-
-        $this->assertCount(0, $sweeps);
-        $this->assertArrayHasKey('notification', $result);
-        $processor->finishCommittedMove($result['notification']);
-        $this->assertCount(1, $sweeps);
-    }
-
-    public function testFinishCommittedMoveNeverSweepsForAnAdd(): void
-    {
-        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->expects($this->never())->method('sweep');
-
-        $processor = new WaiversProcessor(
-            self::createStub(WaiversRepositoryInterface::class),
-            self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class),
-            self::createStub(\Repositories\Contracts\PlayerLookupRepositoryInterface::class),
-            self::createStub(WaiversValidatorInterface::class),
-            self::createStub(\Topics\News\NewsRepository::class),
-            self::createStub(\mysqli::class),
-            $autoReject,
-            discordPoster: function (string $channel, string $message): void {
-            },
-        );
-
-        $processor->finishCommittedMove([
-            'mailSubject' => null,
-            'message' => 'The Metros sign Al Ash from waivers for 100.',
-            'audit' => ['event' => 'player_signed_from_waivers', 'context' => []],
-        ]);
-    }
 }

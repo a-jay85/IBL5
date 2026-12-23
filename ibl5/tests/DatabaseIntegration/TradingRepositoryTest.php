@@ -288,7 +288,7 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200030109, 'Trade Update P', ['teamid' => 1]);
 
-        $affected = $this->assetRepo->updatePlayerTeam(200030109, 5, 1, false);
+        $affected = $this->assetRepo->updatePlayerTeam(200030109, 5, 1);
         self::assertSame(1, $affected);
 
         $player = $this->assetRepo->getPlayerById(200030109);
@@ -301,8 +301,8 @@ class TradingRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer(200030150, 'Trade Round Trip P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
         $this->insertTestPlayer(200030151, 'Trade Bystander P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
 
-        $this->assetRepo->updatePlayerTeam(200030150, 5, 1, false);
-        $this->assetRepo->updatePlayerTeam(200030150, 1, 5, false);
+        $this->assetRepo->updatePlayerTeam(200030150, 5, 1);
+        $this->assetRepo->updatePlayerTeam(200030150, 1, 5);
 
         $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
         self::assertNotFalse($stmt);
@@ -352,12 +352,12 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200030152, 'Trade Guard P', ['teamid' => 1]);
 
-        self::assertSame(0, $this->assetRepo->updatePlayerTeam(200030152, 5, 2, false));
+        self::assertSame(0, $this->assetRepo->updatePlayerTeam(200030152, 5, 2));
         $unchanged = $this->assetRepo->getPlayerById(200030152);
         self::assertNotNull($unchanged);
         self::assertSame(1, $unchanged['teamid']);
 
-        self::assertSame(1, $this->assetRepo->updatePlayerTeam(200030152, 5, 1, false));
+        self::assertSame(1, $this->assetRepo->updatePlayerTeam(200030152, 5, 1));
         $moved = $this->assetRepo->getPlayerById(200030152);
         self::assertNotNull($moved);
         self::assertSame(5, $moved['teamid']);

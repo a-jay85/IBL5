@@ -353,13 +353,13 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         $throwingAsset = new class ($this->db) extends \Trading\TradeAssetRepository {
             public int $playerUpdateCalls = 0;
 
-            public function updatePlayerTeam(int $playerId, int $teamId, int $fromTeamId, bool $contractYearsAdvanced): int
+            public function updatePlayerTeam(int $playerId, int $teamId, int $fromTeamId): int
             {
                 $this->playerUpdateCalls++;
                 if ($this->playerUpdateCalls >= 2) {
                     throw new \RuntimeException('forced mid-trade failure');
                 }
-                return parent::updatePlayerTeam($playerId, $teamId, $fromTeamId, $contractYearsAdvanced);
+                return parent::updatePlayerTeam($playerId, $teamId, $fromTeamId);
             }
         };
 
@@ -564,47 +564,6 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
 
         self::assertTrue($this->processor->processTrade($offer)['success']);
         self::assertSame(2, $this->getPlayerTeamId($pid));
-    }
-
-    // ── Scenario 10: players the offer form would no longer list ──
-
-    public function testRetiredPlayerCannotBeTraded(): void
-    {
-        $pidX = 200043501;
-        $pidY = 200043502;
-        $this->seedPlayer($pidX, 'Retired Test X', 1, 'PG');
-        $this->seedPlayer($pidY, 'Retired Test Y', 2, 'SG');
-        $offerId = $this->seedPendingTrade([
-            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
-            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
-        ]);
-        (new \JsbParser\Repositories\RetRepository($this->db))->markPlayerRetired($pidX);
-
-        $result = $this->processor->processTrade($offerId);
-
-        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
-        self::assertSame(1, $this->getPlayerTeamId($pidX));
-        self::assertSame(2, $this->getPlayerTeamId($pidY));
-    }
-
-    public function testPlayerWithAnExpiredContractCannotBeTradedInTheOffseason(): void
-    {
-        $processor = $this->processorInPhase('Free Agency');
-        $pidX = 200043501;
-        $pidY = 200043502;
-        $this->seedPlayer($pidY, 'Expiring Test Y', 2, 'SG');
-        $this->insertTestPlayer($pidX, 'Expiring Test X', ['teamid' => 1, 'cy' => 1, 'salary_yr1' => 1500, 'salary_yr2' => 0]);
-        $this->createdPids[] = $pidX;
-        $offerId = $this->seedPendingTrade([
-            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
-            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
-        ]);
-
-        $result = $processor->processTrade($offerId);
-
-        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
-        self::assertSame(1, $this->getPlayerTeamId($pidX));
-        self::assertSame(2, $this->getPlayerTeamId($pidY));
     }
 
     // ── Helpers ─────────────────────────────────────────────────

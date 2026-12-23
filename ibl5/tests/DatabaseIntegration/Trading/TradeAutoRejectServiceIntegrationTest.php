@@ -4,22 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Trading;
 
-use Api\Controller\TradeDeclineController;
-use Api\Repository\ApiKeyRepository;
-use Api\Response\JsonResponder;
 use Database\BaseMysqliRepository;
-use JsbParser\Repositories\RetRepository;
-use League\JsbConstants;
 use League\LeagueContext;
-use Monolog\Handler\TestHandler;
-use Monolog\Logger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
-use Repositories\PlayerLookupRepository;
 use Repositories\SalaryCapRepository;
-use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Repositories\TeamIdentityRepository;
 use Season\Season;
 use Tests\DatabaseIntegration\DatabaseNameResolver;
@@ -31,17 +21,11 @@ use Trading\TradeAutoRejectService;
 use Trading\TradeCashRepository;
 use Trading\TradeDecisionService;
 use Trading\TradeExecutionService;
-use Trading\TradeFormRepository;
 use Trading\TradeItemType;
 use Trading\TradeNoteRepository;
-use Trading\TradeOfferFormView;
 use Trading\TradeOfferRepository;
 use Trading\TradeProcessor;
 use Trading\TradeValidator;
-use Validation\ValidationResult;
-use Waivers\Contracts\WaiversValidatorInterface;
-use Waivers\WaiversProcessor;
-use Waivers\WaiversRepository;
 
 /**
  * Auto-rejection against the real schema. Several cases need committed rows
@@ -125,141 +109,6 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND teamid = 1"));
         self::assertSame(1, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND teamid = 2"));
         self::assertSame(['Metros', 'Stars'], $this->sortedMessaged());
-    }
-
-    /** @return array<string, array{string}> */
-    public static function retiredEntryPointProvider(): array
-    {
-        return ['rejectIfDead' => ['rejectIfDead'], 'sweep' => ['sweep']];
-    }
-
-    #[DataProvider('retiredEntryPointProvider')]
-    public function testOfferForARetiredPlayerIsRemovedAndNoted(string $entryPoint): void
-    {
-        $offerId = $this->seedPlayerOffer();
-        // The .ret import's own write: the player keeps his team.
-        self::assertSame(1, (new RetRepository($this->db))->markPlayerRetired(self::PID_A));
-
-        $entryPoint === 'sweep' ? $this->service()->sweep() : $this->service()->rejectIfDead($offerId);
-
-        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
-        self::assertSame(0, $this->countRows("ibl_trade_offers WHERE id = $offerId"));
-        $reason = 'The Metros can no longer send Auto A, who has retired.';
-        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId AND note LIKE '%$reason%'"));
-    }
-
-    public function testAuditEntryKeepsTheCashOfBothTeams(): void
-    {
-        $offerId = $this->seedOffer([
-            [self::PID_A, TradeItemType::Player->value, 'Metros', 'Stars'],
-            [0, TradeItemType::Cash->value, 'Metros', 'Stars'],
-            [0, TradeItemType::Cash->value, 'Stars', 'Metros'],
-        ]);
-        $metros = ['salary_yr1' => 110, 'salary_yr2' => 120, 'salary_yr3' => 130, 'salary_yr4' => 140, 'salary_yr5' => 150, 'salary_yr6' => 160];
-        $stars = ['salary_yr1' => 210, 'salary_yr2' => 220, 'salary_yr3' => 230, 'salary_yr4' => 240, 'salary_yr5' => 250, 'salary_yr6' => 260];
-        $this->insertTradeCashRow($offerId, 'Stars', 'Metros', $stars);
-        $this->insertTradeCashRow($offerId, 'Metros', 'Stars', $metros);
-        $this->db->query('UPDATE ibl_plr SET ordinal = 1000 WHERE pid = ' . self::PID_A);
-        $audit = new TestHandler();
-
-        self::assertNotNull($this->service(auditLogger: new Logger('audit', [$audit]))->rejectIfDead($offerId));
-
-        $cash = $audit->getRecords()[0]->context['cash'] ?? [];
-        self::assertIsArray($cash);
-        self::assertSame(
-            [
-                ['trade_offer_id' => $offerId, 'sending_team' => 'Metros', 'receiving_team' => 'Stars'] + $metros,
-                ['trade_offer_id' => $offerId, 'sending_team' => 'Stars', 'receiving_team' => 'Metros'] + $stars,
-            ],
-            array_map(static fn (array $row): array => array_diff_key($row, ['id' => true]), $cash)
-        );
-        self::assertSame(0, $this->countRows("ibl_trade_cash WHERE trade_offer_id = $offerId"));
-    }
-
-    /** @return iterable<string, array{array<string, int|null>, bool, bool}> columns, contract years advanced, tradeable */
-    public static function tradeabilityProvider(): iterable
-    {
-        $rostered = ['retired' => 0, 'ordinal' => 1, 'cy' => 1, 'salary_yr1' => 100, 'salary_yr2' => 100, 'salary_yr6' => 0];
-        // name => [changed columns, tradeable in season, tradeable with contract years advanced]
-        $matrix = [
-            'live' => [[], true, true],
-            'retired' => [['retired' => 1], false, false],
-            'waiver line' => [['ordinal' => JsbConstants::WAIVERS_ORDINAL], true, true],
-            'waived' => [['ordinal' => JsbConstants::WAIVERS_ORDINAL + 1], false, false],
-            'no ordinal' => [['ordinal' => null], true, true],
-            'cy 0 with a first-year salary' => [['cy' => 0, 'salary_yr2' => 0], true, true],
-            'cy 0 without one' => [['cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 0], false, false],
-            'last contract year' => [['salary_yr2' => 0], true, false],
-            'cy 6' => [['cy' => 6, 'salary_yr6' => 100], true, false],
-        ];
-
-        foreach ($matrix as $name => [$changes, $inSeason, $advanced]) {
-            yield "$name, in season" => [array_merge($rostered, $changes), false, $inSeason];
-            yield "$name, advanced" => [array_merge($rostered, $changes), true, $advanced];
-        }
-    }
-
-    /**
-     * The offer form, the dead-offer check and the Accept guard must agree.
-     *
-     * @param array<string, int|null> $columns
-     */
-    #[DataProvider('tradeabilityProvider')]
-    public function testFormFinderAndAcceptGuardAgree(array $columns, bool $advanced, bool $tradeable): void
-    {
-        $set = [];
-        foreach ($columns as $column => $value) {
-            $set[] = "$column = " . ($value ?? 'NULL');
-        }
-        $this->db->query('UPDATE ibl_plr SET ' . implode(', ', $set) . ' WHERE pid = ' . self::PID_A);
-        $offerId = $this->seedPlayerOffer();
-
-        $finder = new DeadTradeOfferFinder(
-            new TradeAssetRepository($this->db),
-            new TeamIdentityRepository($this->db),
-            static fn (): bool => $advanced,
-        );
-        $dead = $finder->findDead((new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
-
-        self::assertSame($tradeable, $this->formOffersPlayer(self::PID_A, $advanced), 'offer form');
-        self::assertSame($tradeable, !isset($dead[$offerId]), 'finder');
-        self::assertSame(
-            $tradeable ? 1 : 0,
-            (new TradeAssetRepository($this->db))->updatePlayerTeam(self::PID_A, 2, 1, $advanced),
-            'accept guard'
-        );
-    }
-
-    /** Whether the rendered offer form has a checkbox for this Metros player. */
-    private function formOffersPlayer(int $pid, bool $advanced): bool
-    {
-        $html = (new TradeOfferFormView())->renderTradeOfferForm([
-            'userTeam' => 'Metros',
-            'userTeamId' => 1,
-            'partnerTeam' => 'Stars',
-            'partnerTeamId' => 2,
-            'userPlayers' => (new TradeFormRepository($this->db))->getTeamPlayersForTrading(1),
-            'userPicks' => [],
-            'userFutureSalary' => ['player' => [0, 0, 0, 0, 0, 0], 'hold' => [0, 0, 0, 0, 0, 0]],
-            'partnerPlayers' => [],
-            'partnerPicks' => [],
-            'partnerFutureSalary' => ['player' => [0, 0, 0, 0, 0, 0], 'hold' => [0, 0, 0, 0, 0, 0]],
-            'seasonEndingYear' => 2025,
-            'seasonPhase' => $advanced ? 'Free Agency' : 'Regular Season',
-            'cashStartYear' => 1,
-            'cashEndYear' => 6,
-            'userTeamColor1' => '000000',
-            'userTeamColor2' => 'FFFFFF',
-            'partnerTeamColor1' => '000000',
-            'partnerTeamColor2' => 'FFFFFF',
-        ]);
-
-        // A player who cannot be traded gets a hidden "check" field, or no row at all.
-        if (preg_match('/name="index(\d+)" value="' . $pid . '"/', $html, $match) !== 1) {
-            return false;
-        }
-
-        return str_contains($html, 'type="checkbox" name="check' . $match[1] . '"');
     }
 
     public function testThreeTeamOfferWritesThreeNotes(): void
@@ -409,33 +258,6 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $other"));
     }
 
-    public function testWaiverDropRejectsTheOfferHoldingThatPlayer(): void
-    {
-        $offerId = $this->seedPlayerOffer();
-        $validator = self::createStub(WaiversValidatorInterface::class);
-        $validator->method('validateDrop')->willReturn(ValidationResult::success());
-        $processor = new WaiversProcessor(
-            new WaiversRepository($this->db),
-            new TeamIdentityRepository($this->db),
-            new PlayerLookupRepository($this->db),
-            $validator,
-            self::createStub(\Topics\News\NewsRepository::class),
-            $this->db,
-            $this->service(),
-            season: new Season($this->db),
-            discordPoster: function (string $channel, string $message): void {
-            },
-        );
-
-        $result = $processor->processDrop(self::PID_A, 'Metros', 15, 1000);
-
-        self::assertTrue($result['success']);
-        self::assertArrayHasKey('notification', $result);
-        $processor->finishCommittedMove($result['notification']);
-        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
-        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
-    }
-
     /** @return array<string, array{string}> */
     public static function entryPointProvider(): array
     {
@@ -503,41 +325,6 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         $this->assertRejectAutoRejects('Metros');
     }
 
-    public function testApiDeclineOfADeadOfferLeavesTwoNotes(): void
-    {
-        $offerId = $this->seedDeadOffer('waived');
-        $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
-        $teams = self::createStub(TeamIdentityRepositoryInterface::class);
-        $teams->method('getTeamDiscordID')->willReturn(123456789);
-        $keys = self::createStub(ApiKeyRepository::class);
-        $keys->method('findByHash')->willReturn([
-            'key_hash'         => hash('sha256', 'test-bot-key'),
-            'key_prefix'       => 'test-bot',
-            'owner_name'       => 'x',
-            'permission_level' => 'public',
-            'rate_limit_tier'  => 'unlimited',
-        ]);
-        $responder = self::createMock(JsonResponder::class);
-        $responder->expects(self::never())->method('success');
-        $responder->expects(self::once())->method('error')->with(409, 'trade_auto_rejected', self::anything());
-        $controller = new TradeDeclineController(
-            $teams,
-            new TradeOfferRepository($this->db),
-            $keys,
-            $this->service(),
-            new NullLogger()
-        );
-
-        try {
-            $controller->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => '123456789']);
-        } finally {
-            unset($_SERVER['HTTP_X_API_KEY']);
-        }
-
-        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
-        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
-    }
-
     private function assertRejectAutoRejects(string $actingTeam): void
     {
         $offerId = $this->seedDeadOffer('waived');
@@ -593,7 +380,6 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         return new DeadTradeOfferFinder(
             new TradeAssetRepository($db),
             new TeamIdentityRepository($db),
-            static fn (): bool => (new Season($db))->advancesContractYears(),
         );
     }
 
@@ -601,7 +387,6 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         ?\mysqli $db = null,
         ?TradeOfferRepository $offers = null,
         ?DeadTradeOfferFinderInterface $finder = null,
-        ?LoggerInterface $auditLogger = null,
     ): TradeAutoRejectService {
         $db ??= $this->db;
 
@@ -614,7 +399,7 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
                 $this->messaged[] = $team;
                 $this->messageTexts[] = $message;
             },
-            $auditLogger ?? new NullLogger(),
+            new NullLogger(),
             new NullLogger(),
         );
     }

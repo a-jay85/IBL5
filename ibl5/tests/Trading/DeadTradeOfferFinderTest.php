@@ -22,7 +22,7 @@ class DeadTradeOfferFinderTest extends TestCase
      * @param array<int, array<string, mixed>> $players
      * @param array<int, array<string, mixed>> $picks
      */
-    private function finder(array $players = [], array $picks = [], bool $contractYearsAdvanced = false): DeadTradeOfferFinder
+    private function finder(array $players = [], array $picks = []): DeadTradeOfferFinder
     {
         $assets = self::createStub(TradeAssetRepositoryInterface::class);
         $assets->method('getPlayersByIds')->willReturn($players);
@@ -40,11 +40,11 @@ class DeadTradeOfferFinderTest extends TestCase
             static fn (int $id): ?string => self::TEAMS[$id] ?? null
         );
 
-        return new DeadTradeOfferFinder($assets, $teams, static fn (): bool => $contractYearsAdvanced);
+        return new DeadTradeOfferFinder($assets, $teams);
     }
 
     /**
-     * A rostered player on the Stars, in the first year of a one-year contract.
+     * A rostered player on the Stars.
      *
      * @param array<string, mixed> $overrides
      * @return array<string, mixed>
@@ -52,8 +52,7 @@ class DeadTradeOfferFinderTest extends TestCase
     private static function player(array $overrides = []): array
     {
         return $overrides + [
-            'name' => 'Al Ash', 'teamid' => 2, 'ordinal' => 1, 'retired' => 0, 'cy' => 1,
-            'salary_yr1' => 100, 'salary_yr2' => 0, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0,
+            'name' => 'Al Ash', 'teamid' => 2, 'ordinal' => 1,
         ];
     }
 
@@ -85,9 +84,6 @@ class DeadTradeOfferFinderTest extends TestCase
             'free agent' => ['1', 'Stars', [10 => self::player(['teamid' => 0])], [], 'The Stars no longer have Al Ash, who is now a free agent.'],
             'moved player' => ['1', 'Stars', [10 => self::player(['teamid' => 3])], [], 'The Stars no longer have Al Ash, who is now on the Bulls.'],
             'waived player' => ['1', 'Stars', [10 => self::player(['ordinal' => JsbConstants::WAIVERS_ORDINAL + 1])], [], 'The Stars put Al Ash on waivers.'],
-            'retired player' => ['1', 'Stars', [10 => self::player(['retired' => 1])], [], 'The Stars can no longer send Al Ash, who has retired.'],
-            'retired beats free agent' => ['1', 'Stars', [10 => self::player(['retired' => 1, 'teamid' => 0])], [], 'The Stars can no longer send Al Ash, who has retired.'],
-            'no contract amount' => ['1', 'Stars', [10 => self::player(['salary_yr1' => 0])], [], 'The Stars can no longer send Al Ash, whose contract is up.'],
             'missing pick' => ['0', 'Stars', [], [], 'The Stars no longer have a draft pick in this offer, because it was used or replaced.'],
             'pick with no owner' => ['0', 'Stars', [], [10 => $pick + ['owner_teamid' => 0]], 'The Stars no longer have the 2027 Bulls round 1 pick, which no team owns now.'],
             'moved pick' => ['0', 'Stars', [], [10 => $pick + ['owner_teamid' => 3]], 'The Stars no longer have the 2027 Bulls round 1 pick, which the Bulls now own.'],
@@ -140,43 +136,12 @@ class DeadTradeOfferFinderTest extends TestCase
         self::assertSame([], $finder->findDead([self::row('1')]));
     }
 
-    public function testContractIsUpOnlyWhenContractYearsHaveAdvanced(): void
-    {
-        $players = [10 => self::player()];
-
-        self::assertSame([], $this->finder($players)->findDead([self::row('1')]));
-        self::assertSame(
-            ['The Stars can no longer send Al Ash, whose contract is up.'],
-            $this->finder($players, contractYearsAdvanced: true)->findDead([self::row('1')])[7]['reasons'] ?? null
-        );
-    }
-
-    public function testContractYearZeroWithAFirstYearSalaryIsLive(): void
-    {
-        $finder = $this->finder([10 => self::player(['cy' => 0])]);
-
-        self::assertSame([], $finder->findDead([self::row('1')]));
-    }
-
-    public function testContractPhaseIsNotReadWhenNoOfferHoldsAPlayer(): void
-    {
-        $finder = new DeadTradeOfferFinder(
-            self::createStub(TradeAssetRepositoryInterface::class),
-            self::createStub(TeamIdentityRepositoryInterface::class),
-            static fn (): bool => throw new \LogicException('contract phase read'),
-        );
-
-        $dead = $finder->findDead([self::row('0'), self::row('cash')]);
-
-        self::assertSame([7], array_keys($dead));
-    }
-
     public function testEachPlayerAndPickIsLookedUpOnce(): void
     {
         $assets = $this->createMock(TradeAssetRepositoryInterface::class);
         $assets->expects($this->once())->method('getPlayersByIds')->with([10, 12])->willReturn([]);
         $assets->expects($this->once())->method('getDraftPicksByIds')->with([20, 22])->willReturn([]);
-        $finder = new DeadTradeOfferFinder($assets, self::createStub(TeamIdentityRepositoryInterface::class), static fn (): bool => false);
+        $finder = new DeadTradeOfferFinder($assets, self::createStub(TeamIdentityRepositoryInterface::class));
 
         $dead = $finder->findDead([
             self::row('1', itemId: 10),

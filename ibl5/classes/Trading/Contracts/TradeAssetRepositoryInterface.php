@@ -52,16 +52,18 @@ interface TradeAssetRepositoryInterface
     /**
      * Update player's team after trade
      *
-     * Moves the player only while the sending team owns him and he is not on waivers
-     * (ordinal at or below JsbConstants::WAIVERS_ORDINAL). A waiver drop keeps teamid,
-     * so the team check alone still matches a waived player.
+     * Moves the player only while the sending team owns him, he is not on waivers
+     * (ordinal at or below JsbConstants::WAIVERS_ORDINAL), he is not retired and
+     * TradePlayerContract::amount() is not zero. A waiver drop or a retirement keeps
+     * teamid, so the team check alone still matches those players.
      *
      * @param int $playerId Player ID
      * @param int $newTeamId New team ID
      * @param int $fromTeamId Team that must own the asset now; no row changes when it does not
-     * @return int Number of rows affected (0 when the sender no longer owns the player or has waived him)
+     * @param bool $contractYearsAdvanced True when the trade counts in next season
+     * @return int Number of rows affected (0 when the sender can no longer send the player)
      */
-    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int;
+    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId, bool $contractYearsAdvanced): int;
 
     /**
      * Update draft pick owner

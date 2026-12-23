@@ -270,7 +270,7 @@ class TradeProcessorEffectsTest extends TestCase
             static fn (int $pid): array => ['pid' => $pid, 'pos' => 'PG', 'name' => 'Player ' . $pid]
         );
         $assets->method('getDraftPickById')->willReturn(['year' => '2032', 'teampick' => 'Kings', 'round' => '1']);
-        $assets->method('updatePlayerTeam')->willReturnCallback(function (int $pid, int $to, int $from): int {
+        $assets->method('updatePlayerTeam')->willReturnCallback(function (int $pid, int $to, int $from, bool $contractYearsAdvanced): int {
             $this->assetMoves[] = ['player', $pid, $to, $from];
             return 1;
         });

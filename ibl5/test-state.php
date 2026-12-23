@@ -1183,7 +1183,7 @@ if ($method === 'DELETE' && $action === 'set-award') {
 // DELETE ?action=stale-trade-offer&present=0|1 — a pending offer whose sender no
 // longer holds one asset. Returns pid 24's team so a test can prove it stayed put.
 if ($method === 'DELETE' && $action === 'stale-trade-offer') {
-    // Offer 9101: Stars "send" pid 24 (a Cougars player) to Metros, Metros send pid 10.
+    // Offer 9101: Stars "send" pid 24 (a Cougars player) to Metros, Metros send pid 27.
     // Stale by construction: the ownership guard must refuse it on Accept.
     $present = (int)($_GET['present'] ?? -1);
     if ($present !== 0 && $present !== 1) {
@@ -1198,7 +1198,7 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
         $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9101)");
         $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
             (9101, 24, '1', 'Stars', 'Metros', 'Metros'),
-            (9101, 10, '1', 'Metros', 'Stars', 'Metros')");
+            (9101, 27, '1', 'Metros', 'Stars', 'Metros')");
     }
     $result = $db->query("SELECT teamid FROM ibl_plr WHERE pid = 24");
     $row = $result instanceof mysqli_result ? $result->fetch_assoc() : null;
@@ -1226,7 +1226,7 @@ if ($method === 'DELETE' && $action === 'waived-trade-offer') {
         $row = $result instanceof mysqli_result ? $result->fetch_assoc() : null;
         return is_array($row) ? (int)$row['teamid'] : null;
     };
-    $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(10)];
+    $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(27)];
     $db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = 9102");
     $db->query("DELETE FROM ibl_trade_offers WHERE id = 9102");
     $db->query("DELETE FROM ibl_plr WHERE pid = 200002545");
@@ -1238,8 +1238,8 @@ if ($method === 'DELETE' && $action === 'waived-trade-offer') {
         $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9102)");
         $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
             (9102, 200002545, '1', 'Stars', 'Metros', 'Metros'),
-            (9102, 10, '1', 'Metros', 'Stars', 'Metros')");
-        $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(10)];
+            (9102, 27, '1', 'Metros', 'Stars', 'Metros')");
+        $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(27)];
     }
     echo json_encode(['offer' => $present === 1 ? 'inserted' : 'removed', 'teams' => $teams]);
     $db->close();
@@ -1949,7 +1949,7 @@ if ($method === 'DELETE' && $action === 'reset-trade-offers') {
     $db->query("UPDATE ibl_trade_info SET approval = 'test' WHERE tradeofferid IN (7,8)");
     // An accept test moves the offered players and picks. An offer whose sender no
     // longer holds them is auto-rejected, so put them back on their ci-seed owners.
-    $db->query('UPDATE ibl_plr SET teamid = 1 WHERE pid IN (2, 10, 20, 21, 22)');
+    $db->query('UPDATE ibl_plr SET teamid = 1 WHERE pid IN (2, 10, 20, 21, 22, 27)');
     $db->query('UPDATE ibl_plr SET teamid = 2 WHERE pid IN (4, 5)');
     $db->query('UPDATE ibl_plr SET teamid = 14 WHERE pid IN (6, 7)');
     $db->query('UPDATE ibl_plr SET teamid = 3 WHERE pid IN (23, 24)');
@@ -1968,7 +1968,7 @@ if ($method === 'DELETE' && $action === 'reset-trade-offers') {
           (5, 7, '1', 'Phoenixes', 'Metros', 'Metros'),
           (5, 22, '1', 'Metros', 'Phoenixes', 'Metros'),
           (6, 24, '1', 'Cougars', 'Metros', 'Metros'),
-          (6, 10, '1', 'Metros', 'Cougars', 'Metros')"
+          (6, 27, '1', 'Metros', 'Cougars', 'Metros')"
     );
     echo json_encode(['reset' => $db->affected_rows]);
     $db->close();

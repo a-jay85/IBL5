@@ -179,7 +179,8 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
                 return false;
             }
 
-            $notes = $buildNotes($rows);
+            // Read before the delete below. The audit entry keeps these amounts.
+            $notes = $buildNotes($rows, $this->cashRepository->getCashRowsByOfferId($offerId));
             if ($notes === null) {
                 return false;
             }

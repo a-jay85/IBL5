@@ -41,6 +41,14 @@ DECL_RE = re.compile(
     r"|^func\s+(?:Test|Fuzz)\w+\(|^\s*(?:async\s+)?def\s+test_\w*\(")
 ASSERT_RE = re.compile(
     r"\bassert\w*\s*\(|\bexpect\w*\s*\(|^\s*assert\s|\bt\.(?:Error|Fatal)f?\(|^\s*(?:want|h_[a-z]+)\s")
+# Comments are dropped before tests and assertions are counted. Strings are matched first, so a
+# `/*` or `//` inside one opens no comment.
+QUOTED = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
+C_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*")
+PHP_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*|#(?!\[)[^\n]*")
+PY_COMMENT_RE = re.compile(rf"'''(?s:.*?)'''|\"\"\"(?s:.*?)\"\"\"|(?P<keep>{QUOTED})|#[^\n]*")
+SH_COMMENT_RE = re.compile(rf"(?P<keep>\\.|{QUOTED})|(?<![^\s;&|()])#[^\n]*")
+EARLY_RETURN_RE = re.compile(r"^\s*(?:return(?:\s+(?:None|0))?|exit\s+0)\s*;?\s*$")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -60,6 +68,19 @@ def git(repo, *args, stdin=None):
     return done.stdout
 
 
+def code_lines(path, lines):
+    """The lines without their comments; line breaks stay."""
+    if path.endswith(".php"):
+        rx = PHP_COMMENT_RE
+    elif path.endswith(".py"):
+        rx = PY_COMMENT_RE
+    elif path.endswith((".js", ".jsx", ".ts", ".tsx", ".go")):
+        rx = C_COMMENT_RE
+    else:
+        rx = SH_COMMENT_RE
+    return rx.sub(lambda m: m["keep"] or "\n" * m[0].count("\n"), "\n".join(lines)).split("\n")
+
+
 def judge_file(status, path, old, new):
     """old and new are lists of lines; an absent side is []."""
     found = []
@@ -72,6 +93,10 @@ def judge_file(status, path, old, new):
     if any(SKIP_RE.search(line) for line in added):
         found.append(f"adds a skip or ignore marker: {path}")
     if is_test and status != "D":
+        old, new = code_lines(path, old), code_lines(path, new)
+        early = [Counter(l.strip() for l in side if EARLY_RETURN_RE.search(l)) for side in (old, new)]
+        if early[1] - early[0]:
+            found.append(f"adds an early return or exit: {path}")
         for what, rx in (("test", DECL_RE), ("assertion", ASSERT_RE)):
             if sum(bool(rx.search(l)) for l in new) < sum(bool(rx.search(l)) for l in old):
                 found.append(f"has fewer {what}s than before: {path}")

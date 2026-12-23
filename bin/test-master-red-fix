@@ -234,6 +234,27 @@ judge_fewer_assertions() {
     h_eq "judge_fewer_assertions: a changed and an added assertion pass" "0 pass" "$RC $OUT"
 }
 
+judge_disabled_check() {
+    local head='<?php\npublic function testVote()\n{\n' both='    $this->assertSame(1, vote());\n    $this->assertTrue(ok());\n'
+    judge_repo
+    put tests/VoteTest.php "$head"'    // $this->assertSame(1, vote());\n    $this->assertTrue(ok());\n}\n'
+    judge "$(snap "line comment")"
+    h_eq "judge_disabled_check: a commented assertion is lost" "1 reject has fewer assertions than before: tests/VoteTest.php" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put tests/VoteTest.php '<?php\n/*\npublic function testVote()\n{\n'"$both"'}\n*/\n'
+    judge "$(snap "block comment")"
+    h_eq "judge_disabled_check: a commented test is refused" 1 "$RC"
+    h_contains "judge_disabled_check: the test is lost" "$OUT" "reject has fewer tests than before: tests/VoteTest.php"
+    git -C "$REPO" checkout -q "$BASE"
+    put tests/VoteTest.php "$head"'    return;\n'"$both"'}\n'
+    judge "$(snap "early return")"
+    h_eq "judge_disabled_check: an early return is refused" "1 reject adds an early return or exit: tests/VoteTest.php" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put tests/VoteTest.php "$head"'    $glob = "a/*"; // see */\n'"$both"'}\n'
+    judge "$(snap "comment marks in a string")"
+    h_eq "judge_disabled_check: a comment mark in a string hides nothing" "0 pass" "$RC $OUT"
+}
+
 judge_revert() {
     local green="" broke=""
     judge_repo
@@ -649,7 +670,7 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_fewer_assertions judge_revert judge_near_miss judge_git_error
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_fewer_assertions judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none

@@ -292,7 +292,7 @@ Single-PR runs, including one that seeded an artifact from trusted context (Step
 
 A recorded decision is **no longer a fork**: it does not trip Step 4 gate 7 (unresolved decision) and needs no further step (gate 14g). The human judgment already happened at plan-time.
 
-Do **not** ask when: the fork is conventional (let the Plan agent's self-resolution stand), the judgment is `irreducible` (distributed per-site/per-test, or data-blocked — that legitimately keeps the plan supervised), or asking is ceremony. `AskUserQuestion` is for forks where the answer actually changes the implementation.
+Do **not** ask when: the fork is conventional (let the Plan agent's self-resolution stand), the judgment is `irreducible` (distributed per-site/per-test, or data-blocked), or asking is ceremony. `AskUserQuestion` is for forks where the answer actually changes the implementation.
 
 ## Step 4: Validate the matrix
 

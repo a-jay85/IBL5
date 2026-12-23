@@ -1,12 +1,10 @@
 # bin/lib/hold-check-patterns.txt — ask-shaped-sentence patterns for the
 # `## Automouse Hold Justification` decision-vs-check split.
 #
-# READ BY TWO LANGUAGES. bin/check-plan gate H(b) reads this with
+# READ BY TWO LANGUAGES. bin/lib/hold-check.sh reads this with
 # `while IFS= read -r pat` + `grep -iE`; harness/classify.py reads it with
 # `open(...).read().splitlines()` + `re.search(..., re.IGNORECASE)`.
-# bin/test-check-plan case `gateHb-pattern-file-parity` asserts the two
-# readers see the same counts, so the file MUST stay in the intersection
-# of POSIX ERE and Python `re`:
+# The file MUST stay in the intersection of POSIX ERE and Python `re`:
 #   - NO POSIX bracket classes ([[:alnum:]], [[:space:]]) — Python `re`
 #     reads those as literal character sets, silently changing the match.
 #   - NO \b, \d, \s, \w — BSD grep (macOS) does not accept them.

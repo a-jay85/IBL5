@@ -535,7 +535,11 @@ cat > "$J20_BRIEF" <<'J20_EOF'
 J20_EOF
 reset_recorder
 run_hint "$BASE_TMP/judge-rec" --signals feat-title,auto-merge-false --brief "$J20_BRIEF"
+# An empty dump also reads 0000, so check that the hint ran and the judge got the brief.
+expect_eq "no-owner-signoff-signal: --signals is still accepted" "0" "$RC"
 J20_DUMP="$(fence_dump)"
+expect_eq "no-owner-signoff-signal: the judge got the brief" "1" \
+    "$(grep -cF 'Add a thing.' <<< "$J20_DUMP")"
 expect_eq "no-owner-signoff-signal: the old flag and a feat: brief print no Signals block" "0000" \
     "$(printf '%s\n' "$J20_DUMP" | awk '
         $0 == "Signals:" { h = 1 }
@@ -545,6 +549,7 @@ expect_eq "no-owner-signoff-signal: the old flag and a feat: brief print no Sign
         END { printf "%d%d%d%d", h, a, b, c }')"
 reset_recorder
 run_hint "$BASE_TMP/judge-rec" --brief "$J20_BRIEF"
+expect_eq "no-owner-signoff-signal: a brief alone exits 0" "0" "$RC"
 expect_eq "no-owner-signoff-signal: a brief alone raises no Signals header" "0" \
     "$(fence_dump | awk '$0 == "Signals:" { n++ } END { print n + 0 }')"
 J20_PROMPT="$(cat "$HINT")"

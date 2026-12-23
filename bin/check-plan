@@ -1081,6 +1081,10 @@ done < <(awk '
 # golden_change: post-plan copies the reason into the PR body. Absent passes.
 while IFS= read -r fm_line; do
     gc_reason="${fm_line#golden_change:}"
+    # An old key crammed behind the reason is not part of it.
+    while [[ "$gc_reason" =~ ^(.*),[[:space:]]*(auto_merge|hold_trigger): ]]; do
+        gc_reason="${BASH_REMATCH[1]}"
+    done
     gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
     gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
     # The harness (planfile.py) drops one pair of quotes, trims again, and rejects a

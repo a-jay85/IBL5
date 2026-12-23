@@ -2008,6 +2008,11 @@ impl_model: sonnet
 golden_change:
 ---'"$M"
 
+assert_msg "golden-change-old-key-does-not-count" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: x, auto_merge: false
+---'"$M"
+
 assert_msg "golden-change-short-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
 impl_model: sonnet
 golden_change: 12345678901234

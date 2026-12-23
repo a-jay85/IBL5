@@ -24,6 +24,7 @@ Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;
 import argparse
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -186,7 +187,9 @@ def main():
         for name, why in left:
             if why != "it only runs a test harness":
                 print(f"left to CI: {name} ({why})")
-        with tempfile.TemporaryDirectory(prefix="prefire-guards.", ignore_cleanup_errors=True) as tmp:
+        # Not TemporaryDirectory(ignore_cleanup_errors=True): the Mac system python is 3.9.
+        tmp = tempfile.mkdtemp(prefix="prefire-guards.")
+        try:
             clone = os.path.join(tmp, "repo")
             git(a.root, "clone", "-q", "--shared", "--no-checkout", a.root, clone)
             git(clone, "update-ref", "refs/remotes/origin/master", base)
@@ -205,6 +208,8 @@ def main():
                 git(clone, "checkout", "-q", "--force", "--detach", base)
                 git(clone, "clean", "-fdq")
                 on_base = run_all([g for g, _ in red], clone, base, a.jobs, a.timeout)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     except Unreadable as e:
         print(f"cannot run: {e}")
         return 3

@@ -297,4 +297,11 @@ make_tree c22
 OUT=$(AUTOMOUSE_DIR="$AM" WATCH_AUTOMOUSE_GH_BIN="" "$T/bin/watch-automouse-plan" --slug s1 --smoke-test 2>&1); RC=$?
 want "empty seam falls back to gh" "$OUT" "gh resolves (gh)"
 
+echo "== 23. a plan sent to the cloud is not a failure"
+make_tree c23
+touch "$AM/skipped/s1.md" "$AM/skipped/s1.md.cloud"
+run_watch --slug s1 --force
+want "names the cloud session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
+deny "no failure text" "$(cat "$T/dm.body" 2>/dev/null)" "gave up"
+
 h_done

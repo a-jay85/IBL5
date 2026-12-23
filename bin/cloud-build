@@ -96,6 +96,7 @@ STAGE=start
 WORK=""
 ENTRY=""
 HELD_LOCK=""
+SENT=""
 
 refuse_now() {
     printf 'refuse: %s\n' "$1"
@@ -141,13 +142,14 @@ check_text() {
     FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
 
     check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])'
-    check_rule 'presses a button on real data' '[Pp]ress[^.|]{0,60}(on real data|by hand)'
+    check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
     check_rule 'reads the local database' 'bin/db-query ["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
-    check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida|x32dbg|(JSB|UTM|Windows) VM'
+    check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida($|[^a-z])|x32dbg|(JSB|UTM|Windows) VM'
     check_rule 'counts over past PRs' '[Oo]ver (the last )?[0-9]+ (real |recent )?(merged |closed )?PRs'
-    check_rule 'touches production' '(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
+    check_rule 'touches production' '(^|[^A-Za-z0-9])(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
 
-    hits=$(grep -oE 'gh (pr|issue|run|workflow|release|label|search|repo|secret|variable|auth|cache) [a-z-]+|gh api graphql' <<<"$FLAT" | sort -u) || true
+    hits=$(grep -oE '(^|[^A-Za-z0-9])gh ((pr|issue|run|workflow|release|label|search|repo|secret|variable|auth|cache) [a-z-]+|api graphql)' <<<"$FLAT" \
+        | sed -E 's/^[^g]//' | sort -u) || true
     while IFS= read -r verb; do
         case "$verb" in
             ''|'gh pr list'|'gh pr view'|'gh pr create') continue ;;
@@ -440,14 +442,43 @@ submit_or_exit() {
 }
 
 require_sent() {
-    local state
+    local state pid
     [ -f "$MARKER" ] || refuse_now "no cloud session is recorded for $SLUG"
     state=$(marker_get state)
     case "$state" in
         fired|sending) ;;
+        no-pr|failed) ;;  # an earlier wait ended without a post-plan run
         *) refuse_now "the plan was not sent (state ${state:-unknown}); bin/automouse/queue $SLUG queues it again" ;;
     esac
-    [ ! -e "$SHIPPED" ] || refuse_now 'post-plan already ran for this plan'
+    [ -e "$SHIPPED" ] || return 0
+    if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
+    pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
+    if [ "$MODE" != wait ] || { [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }; then
+        refuse_now 'another wait job is starting post-plan now'
+    fi
+    # The job that claimed the PR died before post-plan started, so its claim is void.
+    rm -f "$SHIPPED"
+}
+
+end_wait() {  # <state>: record how the wait ended, unless the plan was queued or sent again
+    [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] || return 0
+    ENTRY=$(marker_get entry)
+    write_marker "$1" "$(marker_get url)"
+}
+
+mark_started() {  # post-plan has the PR; an owner who queued the plan again already cleared the claim
+    [ -e "$SHIPPED" ] || return 0
+    # dry-run-ok: only --poll gets here, and it refuses --dry-run
+    printf 'started=1\n' >> "$SHIPPED"
+}
+
+reopen_wait() {  # a new wait job starts from "fired" again
+    case "$(marker_get state)" in
+        no-pr|failed)
+            ENTRY=$(marker_get entry)
+            write_marker fired "$(marker_get url)"
+            ;;
+    esac
 }
 
 notify() {  # <message>: print it, and DM it when the wait job asked for DMs
@@ -462,6 +493,7 @@ wait_timed_out() {
     local url
     url=$(marker_get url)
     notify "cloud-build: no PR for $SLUG before the time limit. Session: ${url:-see https://claude.ai/code}. Wait again with: bin/cloud-build --wait $SLUG. The session may have pushed to a claude/ branch; ship that PR by its number."
+    end_wait no-pr
     exit 7
 }
 
@@ -472,11 +504,11 @@ stop_if_replaced() {  # <marker text at the start>: end the wait when the send w
 }
 
 poll_and_ship() {
-    local deadline json prs sent late_fails=0 rc=0
-    sent=$(cat "$MARKER")
+    local deadline json prs late_fails=0 rc=0
+    SENT=$(cat "$MARKER")
     deadline=$(( $(date +%s) + WAIT_SECS ))
     while :; do
-        stop_if_replaced "$sent"
+        stop_if_replaced "$SENT"
         if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state open --limit 20 \
                     --json number,headRefName,isCrossRepository); then
             prs=$(jq -r --arg s "$SLUG" \
@@ -496,20 +528,28 @@ poll_and_ship() {
     done
     if [[ "$prs" == *$'\n'* ]]; then
         notify "cloud-build: more than one open PR for $SLUG: ${prs//$'\n'/, }. Nothing was run."
+        end_wait failed
         exit 8
     fi
-    stop_if_replaced "$sent"
+    stop_if_replaced "$SENT"
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
+    # dry-run-ok: only --poll gets here, and it refuses --dry-run
+    printf 'pid=%s\n' "$$" >> "$SHIPPED"
     echo "PR $prs found. Running post-plan."
-    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --auto --pr "$prs" ) || rc=$?
+    # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
+    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --auto --pr "$prs" ) || rc=$?
     if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
+        mark_started
         echo "post-plan is paused for the usage limit and resumes by itself."
         exit 0
     fi
     if [ "$rc" -ne 0 ]; then
-        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Run: bin/post-plan-now --auto --pr $prs"
+        notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Run: bin/post-plan-now --allow-test-only --auto --pr $prs"
+        end_wait failed
+        rm -f "$SHIPPED"
         exit 8
     fi
+    mark_started
     exit 0
 }
 
@@ -531,7 +571,7 @@ trap 'exit 143' TERM
 trap on_exit EXIT
 
 case "$MODE" in
-    wait) require_sent; submit_or_exit ;;
+    wait) require_sent; reopen_wait; submit_or_exit ;;
     poll) require_sent; poll_and_ship ;;
 esac
 

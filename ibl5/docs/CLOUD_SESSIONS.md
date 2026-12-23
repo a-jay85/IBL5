@@ -74,7 +74,9 @@ plan slug, stop and change nothing.
    Push to that exact branch name. If the push is refused, use the branch
    the session started on and say so in the PR body.
 3. Do every phase in order. Where the plan says vendor/bin/phpunit, run
-   bin/cloud-session test <file> --group default
+   bin/cloud-session test <file>
+   Add --group default for a plain unit test. Add the class's own group,
+   such as --group cli, when it has one. A database test needs no flag.
    Leave PHPStan and E2E tests to CI.
 4. Never print, commit or send any secret or environment value.
 5. If a step needs the laptop, Docker, production or a tool you lack, skip
@@ -96,7 +98,7 @@ plan slug, stop and change nothing.
 | 5 | The send result is unknown and the plan stays parked. | Look at https://claude.ai/code. Run `bin/cloud-build --wait <slug>` if the session is there, or `bin/automouse/queue <slug>` if it is missing. |
 | 6 | The session started and the wait job did not. | Run `bin/cloud-build --wait <slug>`. |
 | 7 | No PR showed up before the time limit. | Check the session, then run `bin/cloud-build --wait <slug>`. |
-| 8 | A PR showed up and post-plan did not run cleanly. | Run `bin/post-plan-now --auto --pr <n>`. If the message lists several PRs, close the extra ones first. |
+| 8 | A PR showed up and post-plan did not run cleanly. | Run `bin/post-plan-now --allow-test-only --auto --pr <n>`. If the message lists several PRs, close the extra ones first. |
 
 **Limits**
 

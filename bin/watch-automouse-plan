@@ -306,6 +306,8 @@ while true; do
     # phase whose stream never reached the `result` event.
     if exists "$AM/done/$PLAN"; then
         fire "✅ automouse finished **$SLUG** — plan landed in done/."
+    elif exists "$AM/skipped/$PLAN.cloud"; then
+        fire "☁️ **$SLUG** went to a cloud session, so automouse will not build it. Check it with bin/automouse/queue status."
     elif exists "$AM/skipped/$PLAN"; then
         fire "⚠️ automouse gave up on **$SLUG** — plan landed in skipped/ after failed attempts."
     fi

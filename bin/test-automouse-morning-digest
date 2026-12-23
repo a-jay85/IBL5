@@ -614,4 +614,11 @@ calls=$(cat "$TMP/dm-calls.log" 2>/dev/null || true)
 assert_not_contains "row38: dotfile does not ping" "--ping" "$calls"
 assert_not_contains "row38: dotfile does not error" "--error" "$calls"
 h_pass "row38 — dotfiles in skipped/ and done/ are ignored"
+# --- row39: a plan sent to the cloud counts once ---
+setup
+pin "$NDIR/skipped/demo.md" "$NDIR/skipped/demo.md.cloud" "$NDIR/skipped/demo.md.cloud-shipped"
+body=$(run_digest --dry-run)
+assert_contains     "row39: the plan is listed" "demo" "$body"
+assert_not_contains "row39: no marker line" ".cloud" "$body"
+h_pass "row39 — cloud markers in skipped/ are not plans"
 h_done

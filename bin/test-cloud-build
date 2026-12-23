@@ -139,6 +139,9 @@ mk_sent() {  # <state>: demo already parked and sent
         > "$N/skipped/demo.md.cloud"
 }
 
+status_next() {  # <label> <text>: what `queue status` says about demo
+    h_contains "$1" "$(cb_env -- "$REPO/bin/automouse/queue" status 2>&1)" "next: $2"
+}
 listing() { (cd "$N" && ls -l queue skipped); }
 calls() { if [ -f "$L/$1" ]; then grep -c . "$L/$1"; else echo 0; fi; }
 slurp() { if [ -f "$1" ]; then cat "$1"; fi; }
@@ -209,6 +212,8 @@ The word Truly-manual appears in this sentence only.
 Read it with gh pr view 12 --json state
 List with gh pr list
 Open with gh pr create'
+    printf '%s\n' 'The release ships Friday. Fridays are fine.' 'Read it through cache first.' \
+        'Compress the table by hand.' 'Push refs/xssh to iblhoops.net later.' >> "$P/demo.md"
     run_cb demo --dry-run
     h_eq "near-miss: exit 0" 0 "$RC"
     h_contains "near-miss: text pass" "$OUT" "text checks: pass"
@@ -642,11 +647,15 @@ case_poll_ship() {
     h_eq "poll-ship: exit 0" 0 "$RC"
     h_eq "poll-ship: post-plan once" 1 "$(calls postplan.log)"
     log=$(slurp "$L/postplan.log")
-    h_eq "poll-ship: args, env and dir" "--auto --pr 77|headless=unset|pwd=$M" "$log"
+    h_eq "poll-ship: args, env and dir" "--allow-test-only --auto --pr 77|headless=unset|pwd=$M" "$log"
+    status_next "poll-ship: status" "nothing; a cloud session built it"
     h_eq "poll-ship: four looks" 4 "$(calls gh.argv)"
     poll_cb
     h_eq "poll-ship: second poll refused" 3 "$RC"
     h_eq "poll-ship: still once" 1 "$(calls postplan.log)"
+    run_cb --wait demo
+    h_eq "poll-ship: wait refused" 3 "$RC"
+    h_contains "poll-ship: wait says why" "$OUT" "post-plan already ran"
 }
 
 case_poll_race() {
@@ -681,6 +690,15 @@ case_poll_timeout() {
     h_eq "poll-timeout: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-timeout: DM on the errors channel" "$(slurp "$L/dm.argv")" "--error -"
     h_contains "poll-timeout: DM has the session" "$(slurp "$L/dm.msg")" "$FAKE_SESSION"
+    status_next "poll-timeout: status" "no PR came in time"
+    pr_json 77 false > "$T/gh.json"
+    run_cb --wait demo
+    h_eq "poll-timeout: wait again" 0 "$RC"
+    status_next "poll-timeout: status waits again" "wait for the PR"
+    h_contains "poll-timeout: keeps the session link" "$(slurp "$N/skipped/demo.md.cloud")" "url=$FAKE_SESSION"
+    h_contains "poll-timeout: keeps the queue entry" "$(slurp "$N/skipped/demo.md.cloud")" "entry=010-demo.md"
+    poll_cb
+    h_eq "poll-timeout: the new wait ships" 1 "$(calls postplan.log)"
 
     mk_sent fired
     printf '[]' > "$T/gh.seq/1"
@@ -746,7 +764,37 @@ case_poll_fail() {
     h_eq "poll-fail: one try" 1 "$(calls postplan.log)"
     h_eq "poll-fail: one DM" 1 "$(calls dm.argv)"
     h_contains "poll-fail: DM names the code" "$(slurp "$L/dm.msg")" "exit 76"
-    h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "bin/post-plan-now --auto --pr 77"
+    h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "bin/post-plan-now --allow-test-only --auto --pr 77"
+    h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
+    status_next "poll-fail: status" "post-plan did not start"
+    rm "$T/pp.rc"
+    run_cb --wait demo
+    h_eq "poll-fail: wait again" 0 "$RC"
+    poll_cb
+    h_eq "poll-fail: the new wait ships" 0 "$RC"
+    status_next "poll-fail: status after the retry" "nothing; a cloud session built it"
+}
+
+case_poll_killed() {
+    # The wait job dies while it starts post-plan: the claim must not read as shipped.
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    write_stub "$M/bin/post-plan-now" <<'EOF'
+kill -9 "$(sed -n 's/^pid=//p' "$T/nightly/skipped/demo.md.cloud-shipped")"
+EOF
+    { poll_cb; } 2>/dev/null
+    h_eq "poll-killed: killed" 137 "$RC"
+    h_exists "poll-killed: claim left behind" "$N/skipped/demo.md.cloud-shipped"
+    status_next "poll-killed: status" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait demo"
+    run_cb --wait demo
+    h_eq "poll-killed: wait again" 0 "$RC"
+    h_absent "poll-killed: dead claim cleared" "$N/skipped/demo.md.cloud-shipped"
+
+    # Hand-built: a claim whose job still runs is left alone.
+    printf 'pr=77\npid=%s\n' "$$" > "$N/skipped/demo.md.cloud-shipped"
+    run_cb --wait demo
+    h_eq "poll-killed: live claim refused" 3 "$RC"
+    h_exists "poll-killed: live claim kept" "$N/skipped/demo.md.cloud-shipped"
 }
 
 case_poll_paused() {
@@ -756,6 +804,7 @@ case_poll_paused() {
     poll_cb
     h_eq "poll-paused: exit 0" 0 "$RC"
     h_contains "poll-paused: says it resumes" "$OUT" "resumes by itself"
+    status_next "poll-paused: status" "nothing; a cloud session built it"
     h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
 }
 
@@ -789,11 +838,13 @@ case_wait_cmd() {
     mk_sent parked
     run_cb --wait demo
     h_eq "wait-cmd parked: exit 3" 3 "$RC"
+    status_next "wait-cmd parked: status" "nothing was sent to the cloud; run bin/automouse/queue demo"
     mk_sent fired
-    : > "$N/skipped/demo.md.cloud-shipped"
+    printf 'pr=77\nstarted=1\n' > "$N/skipped/demo.md.cloud-shipped"
     run_cb --wait demo
     h_eq "wait-cmd shipped: exit 3" 3 "$RC"
     mk_sent sending
+    status_next "wait-cmd sending: status" "send result unknown"
     run_cb --wait demo
     h_eq "wait-cmd sending: exit 0" 0 "$RC"
     h_eq "wait-cmd sending: one job" 1 "$(calls launchctl.argv)"
@@ -868,7 +919,7 @@ case_launchd_real() {
 
 ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-offline poll-replaced
-    park-date poll-fail poll-paused
+    park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"

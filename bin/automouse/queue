@@ -464,10 +464,21 @@ if [ "$1" = "status" ]; then
         name=$(basename "$f"); slug="${name%.md}"
         if [ ! -e "$f" ]; then
             status_line skipped "$slug" "plan file is gone; bin/automouse/self-heal reaps it"
-        elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
+        elif grep -qs '^started=1$' "$SKIPPED_DIR/${name}.cloud-shipped"; then
             status_line skipped "$slug" "nothing; a cloud session built it and post-plan has its PR"
+        elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
+            status_line skipped "$slug" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait $slug"
         elif [ -e "$SKIPPED_DIR/${name}.cloud" ]; then
-            status_line skipped "$slug" "wait for the PR from its cloud session, see skipped/${name}.cloud"
+            # bin/cloud-build writes these states.
+            case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/${name}.cloud")" in
+                parked)  next="nothing was sent to the cloud; run bin/automouse/queue $slug" ;;
+                sending) next="send result unknown; look at https://claude.ai/code, then run bin/cloud-build --wait $slug if the session is there, else bin/automouse/queue $slug" ;;
+                fired)   next="wait for the PR from its cloud session; after a reboot run bin/cloud-build --wait $slug" ;;
+                no-pr)   next="no PR came in time; check its cloud session, then run bin/cloud-build --wait $slug" ;;
+                failed)  next="post-plan did not start on its cloud PR; fix the cause, then run bin/cloud-build --wait $slug" ;;
+                *)       next="read skipped/${name}.cloud; its state is unknown" ;;
+            esac
+            status_line skipped "$slug" "$next"
         elif [ -e "$SKIPPED_DIR/${name}.staleness" ]; then
             status_line skipped "$slug" "fix the stale path in the plan, then bin/automouse/self-heal"
         else
@@ -789,6 +800,8 @@ if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
         EXISTING_PHYS=$( (cd "$(dirname "$EXISTING")" && printf '%s/%s' "$(pwd)" "$(basename "$EXISTING")") 2>/dev/null || true )
     fi
     if [ "$EXISTING" = "$SOURCE" ] || [ "$EXISTING_PHYS" = "$SOURCE" ]; then
+        # A bin/cloud-build killed before it moved the plan leaves a marker that blocks every later send.
+        rm -f "$SKIPPED_DIR/$FILENAME.cloud" "$SKIPPED_DIR/$FILENAME.cloud-shipped"
         if [ "$FRONT" = 1 ]; then
             # Best effort, like append_entry: the plan is queued either way.
             FRONT_RC=1

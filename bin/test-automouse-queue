@@ -318,6 +318,16 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     assert_absent "cloud-readd: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
     assert_absent "cloud-readd: shipped claim gone" "$NDIR/skipped/plan-r1.md.cloud-shipped"
     h_pass "cloud-readd — an explicit add clears both cloud sidecars"
+
+    setup
+    mkplan plan-r1.md
+    enq plan-r1
+    printf 'state=parked\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    rq plan-r1
+    h_eq "cloud-readd-queued exit 0" "0" "$RC"
+    assert_queued "cloud-readd-queued: still queued" plan-r1
+    assert_absent "cloud-readd-queued: marker gone" "$NDIR/skipped/plan-r1.md.cloud"
+    h_pass "cloud-readd-queued — an add of a queued plan clears a leftover marker"
 fi
 [ "$AQ_ONLY" != cloud ] || h_done
 
@@ -1814,10 +1824,10 @@ st_check "row-status-skipped-report" "$rc" "$out" 'read reports/2026-02-01-skipp
 setup
 mkplan plan-c1.md
 ln -s "$PDIR/plan-c1.md" "$NDIR/skipped/plan-c1.md"
-touch "$NDIR/skipped/plan-c1.md.cloud"
+printf 'state=fired\n' > "$NDIR/skipped/plan-c1.md.cloud"
 out=$(run_queue status 2>&1); rc=$?
 st_check "row-status-cloud-waiting" "$rc" "$out" '^skipped +plan-c1 +next: wait for the PR from its cloud session'
-touch "$NDIR/skipped/plan-c1.md.cloud-shipped"
+printf 'pr=7\nstarted=1\n' > "$NDIR/skipped/plan-c1.md.cloud-shipped"
 out=$(run_queue status 2>&1); rc=$?
 st_check "row-status-cloud-shipped" "$rc" "$out" '^skipped +plan-c1 +next: nothing; a cloud session built it'
 

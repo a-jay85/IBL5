@@ -104,6 +104,17 @@ mkdir -p "$GATE_DIR"
 export IBL5_USAGE_GATE_STATE_DIR="$GATE_DIR"
 printf '#!/bin/sh\nexit 1\n' > "$SHIM/security"
 chmod +x "$SHIM/security"
+# The close hint compares the /plan line with the issue's live title. This stub answers from
+# titles/<N> and fails for any other issue, so no case reaches GitHub.
+mkdir -p "$TMP/titles"
+cat > "$SHIM/gh-title-stub" <<SHIM_EOF
+#!/usr/bin/env bash
+[ "\$1 \$2 \$4 \$5" = "issue view --repo a-jay85/IBL5-backlog" ] || exit 64
+echo "\$3" >> "$TMP/titles/calls"
+cat "$TMP/titles/\$3" 2>/dev/null
+SHIM_EOF
+chmod +x "$SHIM/gh-title-stub"
+export PLAN_NOW_GH="$SHIM/gh-title-stub"
 export PATH="$SHIM:$PATH"
 
 # Every real-hint call in this file goes through a stub judge
@@ -721,6 +732,7 @@ want_no "NO_PLAN with no issue offers no close command" "$(dm)" "bin/backlog clo
 # backlog#2576: the DM names the close command for the issue on the /plan line, and
 # only that one. The brief's other issues are background.
 NPI_PROMPT="$TMP/npi-prompt.md"
+echo 'a demo' > "$TMP/titles/2509"
 printf '/plan Resolve a-jay85/IBL5-backlog#2509 (a demo)\nBackground: backlog#1111.\n' > "$NPI_PROMPT"
 out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
 want    "NO_PLAN DM names the close command"      "$(dm)" "if the work is done: bin/backlog close 2509 "
@@ -733,6 +745,88 @@ printf '/plan Resolve backlog#2509 and backlog#2518\n' > "$NPI_PROMPT"
 out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
 want    "two issues on the /plan line still finish"     "$out"  "RESULT no-plan"
 want_no "two issues on the /plan line give no command"  "$(dm)" "bin/backlog close"
+
+# A lookup that fails must not stop the run or change its verdict.
+printf '/plan Resolve backlog#2510 (no such title)\n' > "$NPI_PROMPT"
+out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
+want    "a failed title lookup still finishes"      "$out"  "RESULT no-plan"
+want_no "a failed title lookup gives no command"    "$(dm)" "bin/backlog close"
+
+# backlog#2577: the hint names an issue only when the /plan line is one exact form.
+# The function is lifted from the script, so each wording costs no planner run.
+eval "$(sed -n '/^run_backlog_issue() {$/,/^}$/p' "$ROOT/bin/plan-now")"
+hint_case() {   # <expected number or empty> <text after "/plan ">
+    local PROMPT="$TMP/hint-prompt.md" GH_BIN="$PLAN_NOW_GH" got
+    printf '/plan %s\nBackground: backlog#1111.\n' "$2" > "$PROMPT"
+    got=$(run_backlog_issue)
+    want "close hint for '$2' is '${1:-none}'" "[$got]" "[$1]"
+}
+echo 'Unfixed findings from PRs #4947 and #4950'  > "$TMP/titles/2509"
+echo 'Unfixed review findings from PR #4947'      > "$TMP/titles/2579"
+echo 'Step 1 names a save (and `run()` [x] * $HOME)' > "$TMP/titles/2559"
+echo 'Phase 7 close action leaves no footprint'   > "$TMP/titles/822"
+echo 'Port the draft'                             > "$TMP/titles/2337"
+: > "$TMP/titles/2600"
+# Exact forms.
+hint_case 2495 'Fix backlog #2495'
+hint_case 2495 'Fix backlog #2495  '
+hint_case 2495 'Fix backlog issue #2495.'
+hint_case 2495 'Resolve the backlog issue #2495'
+hint_case 2509 'Resolve backlog#2509 (Unfixed findings from PRs #4947 and #4950). Read it.'
+hint_case 2579 'Resolve a-jay85/IBL5-backlog#2579 (Unfixed review findings from PR #4947). Read the issue first.'
+hint_case 2579 'Resolve a-jay85/IBL5-backlog#2579 (Unfixed review findings from PR #4947). Read the issue first with `gh issue view 2579 -R a-jay85/IBL5-backlog`.'
+hint_case 2559 'Resolve backlog#2559 (Step 1 names a save (and `run()` [x] * $HOME)). Read the issue first.'
+hint_case 822  'Resolve backlog#822 (Phase 7 close action leaves no footprint)'
+hint_case 2337 'Resolve backlog#2337 (Port the draft). '
+# Text in the paren that is not the live title, or no title to compare with.
+hint_case ''   'Resolve backlog#2337 (port the draft, item 3)'
+hint_case ''   'Resolve backlog#2337 (the second half)'
+hint_case ''   'Resolve backlog#2337 (item 3)'
+hint_case ''   'Resolve backlog#2337 (part B)'
+hint_case ''   'Resolve backlog#2337 (phase two)'
+hint_case ''   'Resolve backlog#2510 (no such title)'
+hint_case ''   'Resolve backlog#2600 ()'
+# Text after the title or the ref.
+hint_case ''   'Fix backlog#2337 (Port the draft). Only finding 2.'
+hint_case ''   'Resolve a-jay85/IBL5-backlog#2337 (Port the draft). Only item 3.'
+hint_case ''   'Resolve backlog#2337 (Port the draft). Read the issue first. Only item 3.'
+hint_case ''   'Resolve backlog#2337 (Port the draft). Read the issue first with `gh issue view 2338 -R a-jay85/IBL5-backlog`.'
+hint_case ''   'Fix backlog#2337 (Title). Only finding 2.'
+hint_case ''   'Resolve backlog#2337 (Port the `run()` draft). Only item 3.'
+hint_case ''   'Resolve backlog#2337. The second half.'
+hint_case ''   'Resolve backlog#2337. Only item 3.'
+hint_case ''   'Resolve backlog#2337. Only the login half.'
+hint_case ''   'Resolve backlog#2337 item 3'
+hint_case ''   'Resolve backlog#2337: item 3'
+hint_case ''   'Resolve backlog#2337:item 3'
+hint_case ''   'Resolve backlog#2337.item 3'
+hint_case ''   'Resolve backlog#2337 part B (the draft port)'
+hint_case ''   'Resolve backlog#2337 but only the login half (the rest stays open)'
+# Two issues.
+hint_case ''   'Resolve backlog#2518 and #2509'
+hint_case ''   'Resolve backlog#2518 and 2509 (both)'
+hint_case ''   'Resolve backlog#2518. Then resolve 2509.'
+hint_case ''   'Resolve backlog#2518 (one title), #2509 (another title)'
+hint_case ''   'Stop the double post (backlog#2518 and #2509)'
+hint_case ''   'Stop the double post (backlog#2518) and issue 2509'
+# A trailing ref: free text before it cannot be told apart from a scope limit.
+hint_case ''   'Stop the double post (backlog #2495)'
+hint_case ''   'Stop the double post (a-jay85/IBL5-backlog#2495).'
+hint_case ''   'Port the first half (backlog#2337)'
+hint_case ''   'Port the draft (backlog#2337 item 3)'
+hint_case ''   'Port the draft (parity milestone 3, backlog#2351)'
+hint_case ''   'Port item 3 of the list (backlog#2337)'
+hint_case ''   'Port phase B of the list (backlog#2337)'
+hint_case ''   'Resolve item 3 of backlog#2337'
+hint_case ''   'Follow up on backlog#2337'
+hint_case ''   'Follow up on the close hint fix (backlog#2337)'
+hint_case ''   'Ship the follow-ups to the close hint (backlog#2337)'
+hint_case ''   'Add the same guard that fixed the merge race (backlog#2278) to the other runner'
+hint_case ''   'Fix #2495'
+# No paren text means no lookup.
+: > "$TMP/titles/calls"
+hint_case 2495 'Fix backlog #2495'
+[ ! -s "$TMP/titles/calls" ] && ok "a bare ref makes no title lookup" || fail "a bare ref looked up a title"
 
 # The real bug's guess named a PEER's plan that appeared mid-run. The slugless
 # prompt keeps both recovery legs out, so only the guess branch could name it.

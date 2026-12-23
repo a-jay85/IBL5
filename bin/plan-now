@@ -592,6 +592,7 @@ CONTINUE_MSG="Your previous turn ended before the plan was finished (a usage lim
     printf 'KICK_LAUNCHD_LIB=%q\n' "$PLAN_NOW_LIB_DIR/launchd-job.sh"
     printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PLAN_NOW_DISCORD_DM)"
     printf 'CLAUDE_BIN=%q\n' "${PLAN_NOW_CLAUDE:-claude}"
+    printf 'GH_BIN=%q\n' "${PLAN_NOW_GH:-gh}"
     printf 'USAGE_GATE_LIB=%q\n' "$PLAN_NOW_LIB_DIR/usage-gate.sh"
     printf 'LOGIN_PREFLIGHT_LIB=%q\n' "$PLAN_NOW_LIB_DIR/login-preflight.sh"
     printf 'LOGIN_NIGHTLY_DIR=%q\n' "${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
@@ -743,15 +744,35 @@ run_slug() {
     grep -ioE 'branch slug[^`]{0,24}`[^`]+`' "$PROMPT" 2>/dev/null | head -1 \
         | grep -oE '`[^`]+`' | head -1 | tr -d '`'
 }
-# The backlog issue number on the prompt's `/plan` line, or nothing. Only that line
-# counts: the rest of a brief cites other issues as background. Two different
-# numbers also print nothing, because closing the wrong issue is worse than no hint.
+# The backlog issue this run was sent to finish, or nothing. Closing the wrong issue is
+# worse than no hint, so the prompt's `/plan` line must be exactly one of these:
+#   /plan Resolve a-jay85/IBL5-backlog#N                 (or `Fix the backlog issue #N.`)
+#   /plan Resolve a-jay85/IBL5-backlog#N (<live title>)  (then nothing, or "Read it."/"Read the issue first ...")
+# The paren text must equal the issue's title on GitHub. A failed lookup prints nothing.
+# bin/lib/burndown.sh (bd_cmd_prompt) writes the second form. Do not add word lists here.
 run_backlog_issue() {
-    local nums
-    nums=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null \
-        | grep -oiE 'backlog#[0-9]+' | grep -oE '[0-9]+' | sort -u) || return 0
-    case "$nums" in *[!0-9]*) return 0 ;; esac
-    printf '%s\n' "$nums"
+    local line lower n rest title repo='a-jay85/IBL5-backlog'
+    local form='^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?((a-jay85/)?ibl5-)?backlog( issue)? ?#([0-9]+)'
+    line=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null) || return 0
+    line="${line%"${line##*[![:space:]]}"}"
+    lower=$(printf '%s\n' "$line" | tr '[:upper:]' '[:lower:]') || return 0
+    [[ "$lower" =~ $form ]] || return 0
+    n="${BASH_REMATCH[6]}"
+    rest="${line:${#BASH_REMATCH[0]}}"
+    case "$rest" in
+        ''|.) printf '%s\n' "$n"; return 0 ;;
+        ' ('*) ;;
+        *) return 0 ;;
+    esac
+    title=$(GH_PROMPT_DISABLED=1 timeout -k 2 10 "$GH_BIN" issue view "$n" --repo "$repo" \
+        --json title --jq .title </dev/null 2>/dev/null) || return 0
+    [ -n "$title" ] || return 0
+    case "$rest" in
+        " ($title)" | " ($title)." | " ($title). Read it." | " ($title). Read the issue first." \
+            | " ($title). Read the issue first with \`gh issue view $n -R $repo\`.")
+            printf '%s\n' "$n" ;;
+    esac
+    return 0
 }
 # Identity line: the first line of every plan-now log. bin/jsb-parity-watch links a
 # ledger row to its log by the slug= field. Keep the prefix and field order stable;

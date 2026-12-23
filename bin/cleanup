@@ -60,6 +60,7 @@ source "$(dirname "$0")/lib/gh-pr.sh"
 _date_ago() { date -v-"$1"d +%F 2>/dev/null || date -d "$1 days ago" +%F; }
 
 source "$(dirname "$0")/lib/git-helpers.sh"
+source "$(dirname "$0")/lib/wt-compose.sh"
 # Resolve to the main repo root, even when run from a worktree. cwd-based on
 # purpose: bin/test-cleanup-safety runs this script inside a fixture repo.
 REPO_ROOT="$(main_checkout_root .)" || {
@@ -701,6 +702,10 @@ if [ "$ALL" = true ]; then
     # Clean up orphaned Docker environments.
     # Worktree Docker stacks use compose project name "ibl5-$SLUG".
     # Find projects that don't belong to any active worktree.
+    # A stack goes only when this checkout is shown to have started it
+    # (wt_stack_owned in bin/lib/wt-compose.sh). Docker names are host-wide, so a
+    # clone sees every other checkout's stacks. Unknown owner means left alone;
+    # the owner can remove a leftover by hand with `docker volume rm <name>`.
     if command -v docker &>/dev/null; then
         # Collect slugs from all remaining worktrees' .wt-slug files
         active_slugs=""
@@ -725,8 +730,20 @@ if [ "$ALL" = true ]; then
             # (e.g. a CI compose file run from inside a worktree without -p).
             if [[ "$project" == ibl5-* ]]; then
                 slug="${project#ibl5-}"
+                _owned=true
+                wt_stack_owned "$project" || _owned=false
+                # Containers name the checkout that started them. Record it now:
+                # once they are gone, the record is the only proof left.
+                if [ "$DRY_RUN" != true ] && [ "$WT_STACK_SOURCE" = "containers" ]; then
+                    wt_stack_record "$project" "$WT_STACK_ROOT" \
+                        || echo "  WARN: could not record who started $project" >&2
+                fi
                 # Skip if slug belongs to an active worktree
                 if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
+                    continue
+                fi
+                if [ "$_owned" != true ]; then
+                    echo "  Left alone Docker: $project ($WT_STACK_WHY)"
                     continue
                 fi
             else
@@ -796,6 +813,10 @@ if [ "$ALL" = true ]; then
             if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
                 continue
             fi
+            if ! wt_stack_owned "${img%-*}"; then
+                echo "  Left alone image: $img ($WT_STACK_WHY)"
+                continue
+            fi
             if [ "$DRY_RUN" = true ]; then
                 echo "  WOULD remove orphaned image: $img"
             else
@@ -816,6 +837,10 @@ if [ "$ALL" = true ]; then
             [ "$slug" = "$vol" ] && continue
             # Skip if slug belongs to an active worktree
             if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
+                continue
+            fi
+            if ! wt_stack_owned "${vol%_*}"; then
+                echo "  Left alone volume: $vol ($WT_STACK_WHY)"
                 continue
             fi
             if [ "$DRY_RUN" = true ]; then

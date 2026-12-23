@@ -348,6 +348,97 @@ ln -s "$e" "$e.link"
 assert_has "stack-symlink-path-still-owned" "WOULD tear down Docker: ibl5-own4" \
     "$(run_cleanup_docker "$e" "$(stack_fx 'project\tibl5-own4' "workdir\tibl5-own4\t$e.link/docker")")"
 
+# Refusals.
+a="$(new_env)"; b="$(new_env)"
+fx="$(stack_fx 'project\tibl5-far' 'image\tibl5-far-php' 'vol\tibl5-far_db-data')"
+own_workdir "$a" "$fx" ibl5-far
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" Docker ibl5-far "started from $(phys "$a")"
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" image ibl5-far-php "started from $(phys "$a")"
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" volume ibl5-far_db-data "started from $(phys "$a")"
+
+e="$(new_env)"
+stack_left "stack-unknown-image-left" "$e" "$(stack_fx 'image\tibl5-lost-php')" \
+    image ibl5-lost-php "no containers, and no record"
+stack_left "stack-unknown-volume-left" "$e" "$(stack_fx 'vol\tibl5-lost_db-data')" \
+    volume ibl5-lost_db-data "no containers, and no record"
+
+a="$(new_env)"; b="$(new_env)"
+own_record "$a" ibl5-reuse
+own_record "$b" ibl5-reuse
+fx="$(stack_fx 'vol\tibl5-reuse_db-data')"
+stack_left "stack-reused-slug-follows-last-wt-up" "$a" "$fx" volume ibl5-reuse_db-data "started from $(phys "$b")"
+assert_has "stack-reused-slug-last-wt-up-sweeps" "WOULD remove orphaned volume: ibl5-reuse_db-data" \
+    "$(run_cleanup_docker "$b" "$fx")"
+
+a="$(new_env)"; b="$(new_env)"
+own_record "$a" ibl5-beat
+fx="$(stack_fx 'project\tibl5-beat' 'vol\tibl5-beat_db-data')"
+own_workdir "$b" "$fx" ibl5-beat
+stack_left "stack-containers-beat-record" "$a" "$fx" Docker ibl5-beat "started from $(phys "$b")"
+stack_left "stack-containers-beat-record" "$a" "$fx" volume ibl5-beat_db-data "started from $(phys "$b")"
+
+a="$(new_env)"; b="$(new_env)"
+fx="$(stack_fx 'project\tibl5-mix')"
+own_workdir "$a" "$fx" ibl5-mix
+own_workdir "$b" "$fx" ibl5-mix
+stack_left "stack-mixed-containers-left" "$a" "$fx" Docker ibl5-mix "its containers do not name one checkout"
+
+e="$(new_env)"
+stack_left "stack-blank-label-left" "$e" "$(stack_fx 'project\tibl5-blank' 'workdir\tibl5-blank\t')" \
+    Docker ibl5-blank "its containers do not name one checkout"
+
+e="$(new_env)"; p="$(phys "$e")"
+fx="$(stack_fx 'project\tibl5-near1' "workdir\tibl5-near1\t$p-old/docker" \
+    'project\tibl5-near2' "workdir\tibl5-near2\t$p/docker-old" \
+    'project\tibl5-near3' "workdir\tibl5-near3\t$p/docker/sub")"
+stack_left "stack-near-miss-path-left-sibling" "$e" "$fx" Docker ibl5-near1 "started from $p-old"
+stack_left "stack-near-miss-path-left-suffix" "$e" "$fx" Docker ibl5-near2 "its containers do not name one checkout"
+stack_left "stack-near-miss-path-left-subdir" "$e" "$fx" Docker ibl5-near3 "its containers do not name one checkout"
+
+e="$(new_env)"
+own_record "$e" ibl5-blind
+fx="$(stack_fx 'workdirfail\tibl5-blind' 'vol\tibl5-blind_db-data')"
+stack_left "stack-lookup-failure-left" "$e" "$fx" volume ibl5-blind_db-data "docker could not list its containers"
+
+# State carried from one run to the next.
+e="$(new_env)"
+git -C "$e" worktree add -q -b legacy "$e/worktrees/legacy" master 2>/dev/null
+echo legacy > "$e/worktrees/legacy/.wt-slug"
+fx="$(stack_fx 'project\tibl5-legacy')"
+own_workdir "$e" "$fx" ibl5-legacy
+run_cleanup_docker_real "$e" "$fx" >/dev/null
+assert_has "stack-legacy-adopted-record" "$(phys "$e")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-legacy" 2>/dev/null)"
+assert_absent "stack-legacy-active-not-removed" '^(rm|rmi|volume rm|network rm) .*ibl5-legacy' \
+    "$(cat "$DOCKER_LOG")"
+rm -f "$e/worktrees/legacy/.wt-slug"
+git -C "$e" worktree remove --force "$e/worktrees/legacy"
+assert_has "stack-legacy-adopted-then-swept" "WOULD remove orphaned volume: ibl5-legacy_db-data" \
+    "$(run_cleanup_docker "$e" "$(stack_fx 'vol\tibl5-legacy_db-data')")"
+
+a="$(new_env)"; b="$(new_env)"
+rm -f "$IBL5_STACK_RECORD_DIR/ibl5-far"
+fx="$(stack_fx 'project\tibl5-far' 'image\tibl5-far-php' 'vol\tibl5-far_db-data' \
+    'project\tibl5-ctl' 'image\tibl5-ctl-php')"
+own_workdir "$a" "$fx" ibl5-far
+own_workdir "$b" "$fx" ibl5-ctl
+run_cleanup_docker_real "$b" "$fx" >/dev/null
+assert_absent "stack-real-run-spares-other-checkout" '^(rm|rmi|volume rm|network rm) .*ibl5-far' \
+    "$(cat "$DOCKER_LOG")"
+assert_match "stack-real-run-control-removed" '^rmi ibl5-ctl-php' "$(cat "$DOCKER_LOG")"
+assert_has "stack-real-run-record-names-owner" "$(phys "$a")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-far" 2>/dev/null)"
+
+e="$(new_env)"
+fx="$(stack_fx 'project\tibl5-dry')"
+own_workdir "$e" "$fx" ibl5-dry
+run_cleanup_docker "$e" "$fx" >/dev/null
+if [ -e "$IBL5_STACK_RECORD_DIR/ibl5-dry" ]; then
+    failcase "stack-dry-run-writes-no-record"
+else
+    pass "stack-dry-run-writes-no-record"
+fi
+
 if [ "${1:-}" = "--stacks-only" ]; then
     h_done
 fi

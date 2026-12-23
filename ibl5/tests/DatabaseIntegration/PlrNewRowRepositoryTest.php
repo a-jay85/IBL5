@@ -91,6 +91,7 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertSame(70, $candidate['games']);
         self::assertSame(30, $candidate['avg_min']);
         self::assertSame(150, $candidate['pf']);
+        self::assertFalse($candidate['dc_name_shared']);
     }
 
     public function testRookieCandidatesCarryDraftRoundAndPick(): void
@@ -164,6 +165,28 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
             $this->sharedNameCandidates(),
         );
         self::assertTrue($this->candidateByPid(self::ROOKIE_PID)['dc_name_shared'] ?? null);
+    }
+
+    public function testUncertainNamesakeGetsNoneOfTheClassColumns(): void
+    {
+        $classData = [
+            'drafted' => 1, 'fga' => 71, 'fgp' => 45, 'fta' => 31, 'ftp' => 76, 'r_3ga' => 21, 'r_3gp' => 34,
+            'orb' => 11, 'drb' => 12, 'ast' => 13, 'stl' => 14, 'tvr' => 15, 'blk' => 16,
+            'height_in' => 79, 'weight_lb' => 215, 'peak_age' => 26, 'clutch' => 4,
+            'consistency' => 3, 'games' => 70, 'avg_min' => 30, 'pf' => 150,
+        ];
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + $classData);
+        $this->insertDraftClassRow(self::SHARED_NAME, 'PG', self::GUARD + $classData);
+        $this->insertTestPlayer(self::ROOKIE_PID, self::SHARED_NAME, ['exp' => 0, 'pos' => 'PG'] + self::GUARD);
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertNull($candidate['dc_name']);
+        unset($classData['drafted']);
+        foreach (array_keys($classData) as $column) {
+            self::assertNull($candidate[$column], $column);
+        }
     }
 
     public function testOneClassRowIsNeverGivenToTwoRookies(): void

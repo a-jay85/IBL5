@@ -371,7 +371,7 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         $affected = $this->repository->upsertAward($year, $award, $winner['name'], $winner['pid']);
         $notes = [];
         if ($winner['shared'] && $this->repository->awardHasNoPid($year, $award, $winner['name'])) {
-            $notes[] = "{$award} for {$winner['name']} is not on a player page because two players share that name.";
+            $notes[] = "{$award} for {$winner['name']} is not linked to a player because two players share that name.";
         }
         return $affected === 1 ? [1, 0, $notes] : [0, 1, $notes];
     }

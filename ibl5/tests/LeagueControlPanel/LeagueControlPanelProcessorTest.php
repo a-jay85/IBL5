@@ -636,7 +636,7 @@ class LeagueControlPanelProcessorTest extends TestCase
 
         $result = $processor->dispatch('set_finals_mvp', ['finals_mvp_name' => 'James Harden']);
 
-        $note = $noted ? ' IBL Finals MVP for James Harden is not on a player page because two players share that name.' : '';
+        $note = $noted ? ' IBL Finals MVP for James Harden is not linked to a player because two players share that name.' : '';
         $this->assertSame('IBL Finals MVP set to James Harden for 2026.' . $note, $result['message']);
     }
 

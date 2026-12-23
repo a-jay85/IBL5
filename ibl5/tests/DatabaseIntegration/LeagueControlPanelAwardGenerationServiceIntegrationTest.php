@@ -336,7 +336,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $countAfterFirst = $this->countAwards(8888);
         $second = $service->generateSeasonAwards(8888, $leadersPath);
 
-        $note = 'Most Valuable Player (1st) for Same Twin is not on a player page';
+        $note = 'Most Valuable Player (1st) for Same Twin is not linked to a player';
         $this->assertStringContainsString($note, $first['message']);
         $this->assertStringContainsString($note, $second['message']);
         $this->assertSame([null], $this->queryAwardPids(8888, 'Most Valuable Player (1st)', 'Same Twin'));

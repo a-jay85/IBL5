@@ -945,7 +945,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame([null], $pids);
         $this->assertSame(
             'Season awards generated: 1 inserted, 0 already existed. Total: 1. '
-                . 'Defensive Player of the Year (1st) for Twin is not on a player page because two players share that name.',
+                . 'Defensive Player of the Year (1st) for Twin is not linked to a player because two players share that name.',
             $result['message']
         );
     }
@@ -962,7 +962,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
 
         $result = $service->generateSeasonAwards(2025, $this->writeMinimalLeadersHtm());
 
-        preg_match_all('/(?<=\\. )[^.]+(?= is not on a player page)/', $result['message'], $notes);
+        preg_match_all('/(?<=\\. )[^.]+(?= is not linked to a player)/', $result['message'], $notes);
         $this->assertSame(
             [
                 'Most Valuable Player (1st) for Voter',

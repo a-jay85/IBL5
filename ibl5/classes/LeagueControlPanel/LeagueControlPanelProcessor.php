@@ -405,7 +405,7 @@ class LeagueControlPanelProcessor implements LeagueControlPanelProcessorInterfac
             $this->repository->awardHasNoPid($year, 'IBL Finals MVP', $name)
             && count($this->repository->findAwardPids($year, $name)) > 1
         ) {
-            $message .= " IBL Finals MVP for {$name} is not on a player page because two players share that name.";
+            $message .= " IBL Finals MVP for {$name} is not linked to a player because two players share that name.";
         }
 
         return ['success' => true, 'message' => $message];

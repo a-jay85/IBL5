@@ -132,6 +132,19 @@ variable_load() {
   entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
   commit change
 }
+helper_load() {                                             # <entry capture number>
+  capture pl-0007.jsonl 1
+  capture pl-0045.jsonl 2
+  capture pl-0046.jsonl 3
+  printf 'package sim\n\nfunc load(t *testing.T) { _ = jsbtrace.MustLoad(t, "pl-0045.jsonl") }\n\nfunc setup(t *testing.T) {\n\tload(t)\n}\n\nfunc unused(t *testing.T) {\n\t_ = jsbtrace.MustLoad(t, "pl-0046.jsonl")\n}\n\nfunc TestPl0045(t *testing.T) {\n\t_ = jsbtrace.MustLoad(t, "pl-0007.jsonl")\n\tsetup(t)\n}\n' \
+    > "$R/$SIM/pl0045_test.go"
+  readme_base
+  entry port-pl-0045.json pl0045_test.go TestPl0045 "pl-$1.jsonl"
+  commit change
+}
+helper_called() { helper_load 0045; }
+helper_uncalled() { helper_load 0046; }
+
 capture_missing() {
   readme_base
   trio 0010
@@ -264,6 +277,8 @@ run_case occ-4244-r4712510841-sha-check3           occ_4712510841_sha       1 'c
 run_case check1-test-file-missing                  test_file_missing        1 'check 1'
 run_case check2-comment-near-miss                  comment_near_miss        1 'check 2'
 run_case check2-variable-load                      variable_load            0 'OK'
+run_case check2-helper-load                        helper_called            0 'OK'
+run_case check2-uncalled-helper                    helper_uncalled          1 'check 2'
 run_case check3-capture-missing                    capture_missing          1 'check 3'
 run_case check4-copy-kept                          copy_kept                0 'OK'
 run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'

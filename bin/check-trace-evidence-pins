@@ -25,6 +25,8 @@ CAPTURES = "engine/testdata/jsb-captures"
 HEX_NAME = re.compile(r"^(?P<stem>.+)-[0-9a-f]{7,40}\.jsonl$")
 GO_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 JSONL_LITERAL = re.compile(r'["`]([^"`\s]+\.jsonl)["`]')
+GO_FUNC = re.compile(r"^func (?:\([^)\n]*\) )?(\w+)(?:[^\n]*\{[^\n]*\}$|.*?^\})", re.M | re.S)
+CALL = re.compile(r"\b(\w+)\(")
 KEYS = ("capture", "capture_sha256", "file", "test", "test_blob")
 
 
@@ -95,12 +97,27 @@ def literals(code):
     return {PurePosixPath(name).name for name in JSONL_LITERAL.findall(code)}
 
 
+def helper_literals(code, body):
+    """Names in the same-file functions the body calls, directly or through another helper."""
+    funcs = {m[1]: m[0] for m in GO_FUNC.finditer(code)}
+    seen, names, todo = set(), set(), [body]
+    while todo:
+        for called in CALL.findall(todo.pop()):
+            if called in funcs and called not in seen:
+                seen.add(called)
+                names |= literals(funcs[called])
+                todo.append(funcs[called])
+    return names
+
+
 def loaded_names(source, test):
-    """Names the test can load: its own body first, the whole file when the body has none."""
+    """Names the test can load: its body and the helpers it calls, or the whole file when the body has none."""
     code = strip_comments(source)
     body = re.search(r"^func " + re.escape(test) + r"\(.*?^\}", code, re.M | re.S)
     if body is None:
         return None
+    if literals(body[0]):
+        return literals(body[0]) | helper_literals(code, body[0])
     return literals(body[0]) or literals(code)
 
 

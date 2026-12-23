@@ -1053,10 +1053,20 @@ class TradeExecutionServiceTest extends TestCase
         $this->assertFalse($result['success']);
     }
 
-    public function testAssetLostDuringAcceptIsAutoRejected(): void
+    /** @return array<string, array{string}> */
+    public static function assetGoneErrorProvider(): array
+    {
+        return [
+            'asset not owned' => [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR],
+            'draft pick unavailable' => [TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR],
+        ];
+    }
+
+    #[DataProvider('assetGoneErrorProvider')]
+    public function testAssetLostDuringAcceptIsAutoRejected(string $error): void
     {
         $processor = self::createStub(TradeProcessorInterface::class);
-        $processor->method('processTrade')->willReturn(['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR]);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => $error]);
         $validator = self::createStub(TradeValidatorInterface::class);
         $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
         $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));

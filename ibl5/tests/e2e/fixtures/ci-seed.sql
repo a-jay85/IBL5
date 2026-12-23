@@ -1065,7 +1065,7 @@ INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to
   (5, 22, '1', 'Metros', 'Phoenixes', 'Metros'),
   -- Offer 6: Cougars Forward (pid=24) from Cougars to Metros
   (6, 24, '1', 'Cougars', 'Metros', 'Metros'),
-  (6, 10, '1', 'Metros', 'Cougars', 'Metros');
+  (6, 27, '1', 'Metros', 'Cougars', 'Metros');
 
 -- Offers 7-8 reserved for api-v1-rest.spec.ts (REST trade accept/decline happy paths).
 -- approval='test' bypasses the Discord-ID gate in TradeAcceptController / TradeDeclineController.

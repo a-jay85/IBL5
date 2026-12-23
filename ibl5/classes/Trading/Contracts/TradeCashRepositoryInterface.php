@@ -24,6 +24,14 @@ interface TradeCashRepositoryInterface
     public function getCashTransactionByOffer(int $offerId, string $sendingTeam): ?array;
 
     /**
+     * Get every cash row of one offer, ordered by sending team then id
+     *
+     * @param int $offerId Trade offer ID
+     * @return list<TradeCashRow>
+     */
+    public function getCashRowsByOfferId(int $offerId): array;
+
+    /**
      * Insert cash trade offer into `ibl_trade_cash`
      *
      * @param int $tradeOfferId Trade offer ID

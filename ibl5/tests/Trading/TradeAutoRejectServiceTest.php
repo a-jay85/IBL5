@@ -30,6 +30,10 @@ class TradeAutoRejectServiceTest extends TestCase
         ['tradeofferid' => 8, 'itemid' => 11, 'itemtype' => '1', 'trade_from' => 'Stars', 'trade_to' => 'Metros', 'approval' => 'Metros', 'created_at' => '', 'updated_at' => ''],
     ];
 
+    private const CASH = [
+        ['trade_offer_id' => 7, 'sending_team' => 'Stars', 'receiving_team' => 'Metros', 'salary_yr1' => 100, 'salary_yr2' => 200, 'salary_yr3' => 300, 'salary_yr4' => 400, 'salary_yr5' => 500, 'salary_yr6' => 600],
+    ];
+
     private function teams(): TeamIdentityRepositoryInterface
     {
         $teams = self::createStub(TeamIdentityRepositoryInterface::class);
@@ -64,7 +68,7 @@ class TradeAutoRejectServiceTest extends TestCase
         $offers->method('getAllTradeOffers')->willReturn(self::ROWS);
         $offers->method('getTradesByOfferId')->willReturn([self::ROWS[0]]);
         $offers->method('autoRejectOffer')->willReturnCallback(
-            static fn (int $offerId, \Closure $buildNotes): bool => $buildNotes(self::ROWS) !== null
+            static fn (int $offerId, \Closure $buildNotes): bool => $buildNotes(self::ROWS, self::CASH) !== null
         );
 
         return $offers;
@@ -105,7 +109,7 @@ class TradeAutoRejectServiceTest extends TestCase
         $offers = self::createStub(TradeOfferRepositoryInterface::class);
         $offers->method('autoRejectOffer')->willReturnCallback(
             static function (int $offerId, \Closure $buildNotes) use (&$stored): bool {
-                $stored = $buildNotes(self::ROWS);
+                $stored = $buildNotes(self::ROWS, self::CASH);
 
                 return true;
             }
@@ -170,7 +174,7 @@ class TradeAutoRejectServiceTest extends TestCase
                     throw new \RuntimeException('lock timeout');
                 }
 
-                return $buildNotes(self::ROWS) !== null;
+                return $buildNotes(self::ROWS, self::CASH) !== null;
             }
         );
 
@@ -204,7 +208,7 @@ class TradeAutoRejectServiceTest extends TestCase
         self::assertCount(1, $audit->getRecords());
         self::assertSame('trade_offer_auto_rejected', $audit->getRecords()[0]->message);
         self::assertSame(
-            ['offer_id' => 7, 'reasons' => ['gone'], 'rows' => self::ROWS],
+            ['offer_id' => 7, 'reasons' => ['gone'], 'rows' => self::ROWS, 'cash' => self::CASH],
             $audit->getRecords()[0]->context
         );
     }

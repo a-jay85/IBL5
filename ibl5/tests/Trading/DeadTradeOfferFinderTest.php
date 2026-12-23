@@ -104,6 +104,18 @@ class DeadTradeOfferFinderTest extends TestCase
         self::assertSame([], $finder->findDead([self::row('cash')]));
     }
 
+    public function testUnknownReceivingTeamDoesNotMakeTheOfferDead(): void
+    {
+        $finder = $this->finder([10 => ['name' => 'Al Ash', 'teamid' => 2, 'ordinal' => 1]]);
+
+        self::assertSame([], $finder->findDead([self::row('1', 'Stars', 'Sonics')]));
+    }
+
+    public function testUnknownSenderOfACashRowDoesNotMakeTheOfferDead(): void
+    {
+        self::assertSame([], $this->finder()->findDead([self::row('cash', 'Sonics', 'Metros')]));
+    }
+
     public function testPlayerWithNoOrdinalIsLive(): void
     {
         $finder = $this->finder([10 => ['name' => 'Al Ash', 'teamid' => 2, 'ordinal' => null]]);

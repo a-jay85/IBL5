@@ -65,14 +65,15 @@ class TradingController implements TradingControllerInterface
         $this->authService = $authService;
         $this->auditLogger = $auditLogger ?? \Logging\LoggerFactory::getChannel('audit');
         $this->tradeLogger = $tradeLogger ?? \Logging\LoggerFactory::getChannel('trade');
+        $this->autoReject = $autoReject ?? TradeAutoRejectService::fromDb($db, $teamIdentityRepo);
         $this->decisionService = $decisionService ?? new TradeDecisionService(
             $this->offerRepository,
             $this->executionService,
             $this->teamIdentityRepo,
             $this->auditLogger,
-            $this->tradeLogger
+            $this->tradeLogger,
+            $this->autoReject
         );
-        $this->autoReject = $autoReject ?? TradeAutoRejectService::fromDb($db, $teamIdentityRepo);
     }
 
     /**

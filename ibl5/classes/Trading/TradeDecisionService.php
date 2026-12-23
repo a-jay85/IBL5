@@ -7,6 +7,7 @@ namespace Trading;
 use EventLog\EventLogger;
 use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 
@@ -21,6 +22,7 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
         private TeamIdentityRepositoryInterface $teamIdentityRepo,
         private LoggerInterface $auditLogger,
         private LoggerInterface $tradeLogger,
+        private TradeAutoRejectServiceInterface $autoReject,
     ) {}
 
     /**
@@ -34,7 +36,7 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
             static fn (array $row): bool => ($row['approval'] ?? '') !== 'completed'
         );
         if ($pendingRows === []) {
-            return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'];
+            return $this->goneVerdict($offerId, $actingTeam);
         }
 
         // Authz/IDOR gate: only a GM whose team is a party to the offer may reject
@@ -47,9 +49,14 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
             return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=reject_error'];
         }
 
+        // No GM may reject a dead offer. The note replaces the decline message.
+        if ($this->autoReject->rejectIfDead($offerId) !== null) {
+            return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected'];
+        }
+
         // Another team may have accepted since the read above.
         if (!$this->offerRepository->deleteTradeOffer($offerId)) {
-            return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'];
+            return $this->goneVerdict($offerId, $actingTeam);
         }
 
         $this->auditLogger->info('trade_offer_rejected', [
@@ -73,6 +80,18 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
         EventLogger::setAction('trade_offer_rejected');
 
         return ['success' => true, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=trade_rejected'];
+    }
+
+    /**
+     * The offer no longer has pending rows. A note means a sweep removed it.
+     *
+     * @return array{success: false, redirect: string}
+     */
+    private function goneVerdict(int $offerId, string $actingTeam): array
+    {
+        $result = $this->autoReject->hasNote($offerId, $actingTeam) ? 'auto_rejected' : 'already_processed';
+
+        return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=' . $result];
     }
 
     /**

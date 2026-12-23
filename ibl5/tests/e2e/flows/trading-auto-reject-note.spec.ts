@@ -93,6 +93,38 @@ test.describe('Trade offers: auto-reject note', () => {
     expect(after.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
+  test('stale Reject lands on the note', async ({ page, request }) => {
+    const offer = await makeOffer(request, 'Stars', 'Metros', false);
+    await gotoWithRetry(page, REVIEW_URL);
+    const reject = offerForms(page, 'tradereject', offer.offerId).getByRole('button', { name: 'Reject' });
+    await expect(reject).toBeVisible();
+
+    await waiveTradeNotePlayer(request, offer.pid);
+    await reject.click();
+
+    await expect(page).toHaveURL(/result=auto_rejected/);
+    await expect(noteCard(page, offer.offerId)).toContainText(offer.name);
+    const after = await getTradeNoteState(request, offer);
+    expect(after.offerRows).toBe(0);
+    expect(after.noteTeams).toEqual(['Metros', 'Stars']);
+  });
+
+  test('stale withdraw by the offering GM lands on the note', async ({ page, request }) => {
+    const offer = await makeOffer(request, 'Metros', 'Stars', false);
+    await gotoWithRetry(page, REVIEW_URL);
+    const withdraw = offerForms(page, 'tradereject', offer.offerId).getByRole('button', { name: 'Reject' });
+    await expect(withdraw).toBeVisible();
+
+    await waiveTradeNotePlayer(request, offer.pid);
+    await withdraw.click();
+
+    await expect(page).toHaveURL(/result=auto_rejected/);
+    await expect(noteCard(page, offer.offerId)).toContainText(offer.name);
+    const after = await getTradeNoteState(request, offer);
+    expect(after.offerRows).toBe(0);
+    expect(after.noteTeams).toEqual(['Metros', 'Stars']);
+  });
+
   test('dismiss without a token is refused', async ({ page, request }) => {
     const offer = await makeOffer(request, 'Stars', 'Metros', true);
 

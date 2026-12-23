@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Trading;
 
+use Api\Controller\TradeDeclineController;
+use Api\Repository\ApiKeyRepository;
+use Api\Response\JsonResponder;
+use Database\BaseMysqliRepository;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\NullLogger;
 use Repositories\PlayerLookupRepository;
 use Repositories\SalaryCapRepository;
+use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Repositories\TeamIdentityRepository;
 use Season\Season;
 use Tests\DatabaseIntegration\DatabaseNameResolver;
@@ -18,6 +24,7 @@ use Trading\DeadTradeOfferFinder;
 use Trading\TradeAssetRepository;
 use Trading\TradeAutoRejectService;
 use Trading\TradeCashRepository;
+use Trading\TradeDecisionService;
 use Trading\TradeExecutionService;
 use Trading\TradeItemType;
 use Trading\TradeNoteRepository;
@@ -46,6 +53,8 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
     private array $pickIds = [];
     /** @var list<string> Team names that got a message */
     private array $messaged = [];
+    /** @var list<string> */
+    private array $messageTexts = [];
 
     protected function setUp(): void
     {
@@ -58,6 +67,7 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
 
     protected function tearDown(): void
     {
+        BaseMysqliRepository::clearSharedLeagueContext();
         if (!isset($this->db)) {
             parent::tearDown();
             return;
@@ -249,19 +259,8 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
     {
         $accepted = $this->seedPlayerOffer();
         $other = $this->seedOffer([[self::PID_A, TradeItemType::Player->value, 'Metros', 'Cougars']]);
-        $teams = new TeamIdentityRepository($this->db);
-        $execution = new TradeExecutionService(
-            new TradeOfferRepository($this->db),
-            new TradeProcessor($this->db, $teams),
-            new TradeValidator($this->db),
-            new SalaryCapRepository($this->db),
-            $teams,
-            new TradeCashRepository($this->db),
-            new Season($this->db),
-            $this->service(),
-        );
 
-        $result = $execution->executeAuthorizedOffer($accepted);
+        $result = $this->execution()->executeAuthorizedOffer($accepted);
 
         self::assertTrue($result['success']);
         self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $other"));
@@ -295,6 +294,158 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
     }
 
+    /** @return array<string, array{string}> */
+    public static function entryPointProvider(): array
+    {
+        return [
+            'rejectIfDead' => ['rejectIfDead'],
+            'sweep' => ['sweep'],
+            'dismiss' => ['dismiss'],
+            'reviewNotes' => ['reviewNotes'],
+        ];
+    }
+
+    #[DataProvider('entryPointProvider')]
+    public function testOlympicsContextLeavesALiveOfferAlone(string $entryPoint): void
+    {
+        $offerId = $this->seedPlayerOffer();
+        $this->insertTradeCashRow($offerId, 'Metros', 'Stars');
+        $this->useOlympicsContext();
+        $service = $this->service();
+
+        match ($entryPoint) {
+            'rejectIfDead' => self::assertNull($service->rejectIfDead($offerId)),
+            'sweep' => $service->sweep(),
+            'dismiss' => self::assertFalse($service->dismiss($offerId, 'Metros')),
+            'reviewNotes' => $this->assertNoDeadOfferReported($service, $offerId),
+            default => self::fail("unknown entry point $entryPoint"),
+        };
+
+        self::assertSame(1, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
+        self::assertSame(1, $this->countRows("ibl_trade_cash WHERE trade_offer_id = $offerId"));
+        self::assertSame(0, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
+        // A sweep may message about other offers in the database.
+        self::assertSame([], array_values(array_filter(
+            $this->messageTexts,
+            static fn (string $text): bool => str_contains($text, "#{$offerId} ")
+        )));
+    }
+
+    public function testOlympicsContextStillRejectsAWaivedPlayersOffer(): void
+    {
+        $offerId = $this->seedDeadOffer('waived');
+        $this->useOlympicsContext();
+
+        self::assertSame(['The Metros put Auto A on waivers.'], $this->service()->rejectIfDead($offerId));
+        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
+    }
+
+    public function testOlympicsContextAcceptMovesThePlayer(): void
+    {
+        $offerId = $this->seedPlayerOffer();
+        $this->useOlympicsContext();
+
+        $result = $this->execution()->executeAuthorizedOffer($offerId);
+
+        self::assertTrue($result['success']);
+        self::assertSame(1, $this->countRows('ibl_plr WHERE teamid = 2 AND pid = ' . self::PID_A));
+    }
+
+    public function testRejectOfADeadOfferByTheReceivingGmLeavesTwoNotes(): void
+    {
+        $this->assertRejectAutoRejects('Stars');
+    }
+
+    public function testWithdrawOfADeadOfferByTheOfferingGmLeavesTwoNotes(): void
+    {
+        $this->assertRejectAutoRejects('Metros');
+    }
+
+    public function testApiDeclineOfADeadOfferLeavesTwoNotes(): void
+    {
+        $offerId = $this->seedDeadOffer('waived');
+        $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
+        $teams = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teams->method('getTeamDiscordID')->willReturn(123456789);
+        $keys = self::createStub(ApiKeyRepository::class);
+        $keys->method('findByHash')->willReturn([
+            'key_hash'         => hash('sha256', 'test-bot-key'),
+            'key_prefix'       => 'test-bot',
+            'owner_name'       => 'x',
+            'permission_level' => 'public',
+            'rate_limit_tier'  => 'unlimited',
+        ]);
+        $responder = self::createMock(JsonResponder::class);
+        $responder->expects(self::never())->method('success');
+        $responder->expects(self::once())->method('error')->with(409, 'trade_auto_rejected', self::anything());
+        $controller = new TradeDeclineController(
+            $teams,
+            new TradeOfferRepository($this->db),
+            $keys,
+            $this->service(),
+            new NullLogger()
+        );
+
+        try {
+            $controller->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => '123456789']);
+        } finally {
+            unset($_SERVER['HTTP_X_API_KEY']);
+        }
+
+        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
+        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
+    }
+
+    private function assertRejectAutoRejects(string $actingTeam): void
+    {
+        $offerId = $this->seedDeadOffer('waived');
+        $decision = new TradeDecisionService(
+            new TradeOfferRepository($this->db),
+            $this->execution(),
+            new TeamIdentityRepository($this->db),
+            new NullLogger(),
+            new NullLogger(),
+            $this->service(),
+        );
+
+        $verdict = $decision->reject($offerId, $actingTeam);
+
+        self::assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected', $verdict['redirect']);
+        self::assertSame(0, $this->countRows("ibl_trade_info WHERE tradeofferid = $offerId"));
+        self::assertSame(2, $this->countRows("ibl_trade_notes WHERE tradeofferid = $offerId"));
+    }
+
+    private function assertNoDeadOfferReported(TradeAutoRejectService $service, int $offerId): void
+    {
+        $review = $service->reviewNotes((new TradeOfferRepository($this->db))->getTradesByOfferId($offerId), 'Metros');
+
+        self::assertSame([], $review['deadOfferIds']);
+        self::assertArrayNotHasKey($offerId, $review['notes']);
+    }
+
+    private function useOlympicsContext(): void
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+        BaseMysqliRepository::setSharedLeagueContext($context);
+    }
+
+    private function execution(): TradeExecutionService
+    {
+        $teams = new TeamIdentityRepository($this->db);
+
+        return new TradeExecutionService(
+            new TradeOfferRepository($this->db),
+            new TradeProcessor($this->db, $teams),
+            new TradeValidator($this->db),
+            new SalaryCapRepository($this->db),
+            $teams,
+            new TradeCashRepository($this->db),
+            new Season($this->db),
+            $this->service(),
+        );
+    }
+
     private function finder(\mysqli $db): DeadTradeOfferFinder
     {
         return new DeadTradeOfferFinder(new TradeAssetRepository($db), new TeamIdentityRepository($db));
@@ -314,6 +465,7 @@ class TradeAutoRejectServiceIntegrationTest extends DatabaseTestCase
             new TeamIdentityRepository($db),
             function (string $team, string $message): void {
                 $this->messaged[] = $team;
+                $this->messageTexts[] = $message;
             },
             new NullLogger(),
             new NullLogger(),

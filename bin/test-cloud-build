@@ -521,7 +521,8 @@ case_race() {
     ready_env
     printf ': > "%s/queue/demo.md.attempts"\n' "$N" > "$T/gh.hook"
     run_cb demo
-    assert_refused 'race attempt made' 'automouse just claimed it'
+    assert_refused 'race attempt made' 'automouse already started it'
+    h_absent "race attempt made: lock released" "$N/queue/demo.md.lock"
     h_eq "race attempt made: no send" 0 "$(calls curl.argv)"
 
     ready_env

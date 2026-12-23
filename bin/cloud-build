@@ -310,14 +310,14 @@ put_back() {  # return the parked plan to its old queue slot; rc 1 when it could
 
 park() {
     ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md") || refuse_now 'not in the automouse queue'
-    # The first check is a few gh calls old by now, so ask again.
-    ! queue_entry_started "$QUEUE_DIR" "$SLUG.md" || refuse_now 'automouse just claimed it'
     # The same lock an automouse run takes, so only one of the two gets the plan.
     PLAN_LOCK="$QUEUE_DIR/$SLUG.md.lock"
     if ! { mkdir "$PLAN_LOCK" 2>/dev/null && claim_file "$PLAN_LOCK/pid" printf '%s\n' "$$"; }; then
         refuse_now 'automouse just claimed it'
     fi
     HELD_LOCK="$PLAN_LOCK"
+    # The first check is a few gh calls old by now. A run may have tried the plan since.
+    if [ -e "$QUEUE_DIR/$SLUG.md.attempts" ]; then refuse_now 'automouse already started it'; fi
     mkdir -p "$SKIPPED_DIR"
     if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\n' "$ENTRY" "$(date -u +%FT%TZ)"; then
         release_plan_lock

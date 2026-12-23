@@ -566,6 +566,19 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pid));
     }
 
+    public function testPlayerWithNoOrdinalCountsAsActiveAndMoves(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Waived Test A', 1, 'PG');
+        $offer = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $this->db->query("UPDATE ibl_plr SET ordinal = NULL WHERE pid = {$pid}");
+
+        self::assertTrue($this->processor->processTrade($offer)['success']);
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */

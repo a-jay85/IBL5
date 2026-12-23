@@ -10,7 +10,8 @@ use Module\ModuleServices;
 /**
  * Composition root for modules/Trading/index.php.
  *
- * maketradeoffer.php, accepttradeoffer.php and rejecttradeoffer.php call controller() too.
+ * maketradeoffer.php, accepttradeoffer.php, rejecttradeoffer.php and dismisstradenote.php
+ * call controller() too.
  */
 final class TradingFactory implements ModuleFactoryInterface
 {

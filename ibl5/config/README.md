@@ -34,4 +34,4 @@ When deploying to production:
 
 ### Testing
 
-For local development, you can use test webhook URLs in your `discord.config.php`. The Discord class automatically uses the `testing` webhook when `SERVER_NAME` is `localhost` or `127.0.0.1`.
+For local development, you can use test webhook URLs in your `discord.config.php`. The Discord class uses the `testing` webhook unless the process was set up as the live site. Web requests decide that with `Utilities\ServerEnvironment::isLiveSite()`, so the request's host name plays no part. CLI scripts pass `Discord::isProductionHost()` the server name they were started with.

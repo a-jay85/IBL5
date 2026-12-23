@@ -251,28 +251,6 @@ class SeasonArchiveRepository extends BaseMysqliRepository implements SeasonArch
     }
 
     /**
-     * @see SeasonArchiveRepositoryInterface::getPlayerIdsByNames()
-     */
-    public function getPlayerIdsByNames(array $names): array
-    {
-        $rows = $this->fetchAllInList(
-            "SELECT pid, name FROM `ibl_plr` WHERE name IN ({IN})",
-            's',
-            $names
-        );
-
-        /** @var array<string, int> $map */
-        $map = [];
-        foreach ($rows as $row) {
-            $name = is_string($row['name']) ? $row['name'] : '';
-            $pid = is_int($row['pid']) ? $row['pid'] : 0;
-            $map[$name] = $pid;
-        }
-
-        return $map;
-    }
-
-    /**
      * @see SeasonArchiveRepositoryInterface::getTeamConferences()
      */
     public function getTeamConferences(): array

@@ -75,6 +75,18 @@ class SeasonAwardExtractorTest extends TestCase
 
     // ─── extractAwardList ────────────────────────────────────────────────────
 
+    public function testExtractAwardPidReturnsTheFirstMatchingRowsPid(): void
+    {
+        $awards = [
+            ['year' => 2000, 'award' => 'Scoring Leader (1st)', 'name' => 'Shared', 'pid' => 51, 'table_id' => 1],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st) ', 'name' => 'Shared', 'pid' => 52, 'table_id' => 2],
+            ['year' => 2000, 'award' => 'Most Valuable Player (1st)', 'name' => 'Shared', 'pid' => 53, 'table_id' => 3],
+        ];
+
+        $this->assertSame(52, $this->extractor->extractAwardPid($awards, 'Most Valuable Player (1st)'));
+        $this->assertNull($this->extractor->extractAwardPid($awards, 'Rookie of the Year (1st)'));
+    }
+
     public function testExtractAwardListReturnsAllMatchingNames(): void
     {
         $awards = [

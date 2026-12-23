@@ -98,14 +98,6 @@ interface SeasonArchiveRepositoryInterface
     public function getTeamColorsByYear(): array;
 
     /**
-     * Batch-lookup player IDs by name
-     *
-     * @param list<string> $names Player names to look up
-     * @return array<string, int> Map of player name => pid (only found names included)
-     */
-    public function getPlayerIdsByNames(array $names): array;
-
-    /**
      * Get team conference assignments from standings
      *
      * @return array<string, string> Map of team_name => 'Eastern'|'Western'

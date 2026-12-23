@@ -343,23 +343,6 @@ class SeasonArchiveRepositoryTest extends DatabaseTestCase
         self::assertArrayHasKey('teamid', $firstTeam);
     }
 
-    public function testGetPlayerIdsByNamesReturnsMappedPids(): void
-    {
-        $this->insertTestPlayer(200090001, 'SA Test Player', ['teamid' => 0, 'ordinal' => 1000]);
-
-        $result = $this->repo->getPlayerIdsByNames(['SA Test Player']);
-
-        self::assertArrayHasKey('SA Test Player', $result);
-        self::assertSame(200090001, $result['SA Test Player']);
-    }
-
-    public function testGetPlayerIdsByNamesReturnsEmptyForEmptyInput(): void
-    {
-        $result = $this->repo->getPlayerIdsByNames([]);
-
-        self::assertSame([], $result);
-    }
-
     public function testGetTeamConferencesReturnsMap(): void
     {
         $result = $this->repo->getTeamConferences();

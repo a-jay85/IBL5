@@ -73,6 +73,7 @@ class SeasonArchiveService implements SeasonArchiveServiceInterface
                 'iblChampion' => $iblChampion,
                 'heatChampion' => $heatChampion,
                 'mvp' => $mvp,
+                'mvpPid' => $this->awardExtractor->extractAwardPid($awards, 'Most Valuable Player (1st)'),
             ];
         }
 

@@ -327,6 +327,20 @@ class SeasonArchiveServiceTest extends TestCase
         $this->assertSame(1989, $seasons[2]['year']);
     }
 
+    public function testGetAllSeasonsTakesMvpPidFromThatSeasonsAwardRow(): void
+    {
+        $this->mockRepository->method('getAllSeasonYears')->willReturn([1989, 1990]);
+        $this->mockRepository->method('getAwardsByYear')->willReturnCallback(static fn (int $year): array => [
+            ['year' => $year, 'award' => 'Most Valuable Player (1st)', 'name' => 'Shared Name', 'pid' => $year === 1989 ? 51 : 52, 'table_id' => $year],
+        ]);
+        $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
+        $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
+
+        $seasons = $this->service->getAllSeasons();
+
+        $this->assertSame([52, 51], array_column($seasons, 'mvpPid'));
+    }
+
     public function testGetAllSeasonsSkipsYear1988(): void
     {
         $this->mockRepository->method('getAllSeasonYears')->willReturn([1988, 1989]);

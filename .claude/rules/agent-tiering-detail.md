@@ -1,6 +1,6 @@
 ---
 description: Rationale behind agent-tiering.md: direct tool calls vs. spawns, nested sub-agents, fan-out, Sonnet pins, Explore tiers, and the /plan orchestrator.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 paths:
   - ".claude/agents/*.md"
 ---
@@ -100,7 +100,7 @@ Tier the orchestrator by the judgment **it** retains:
 Getting to a Sonnet orchestrator from an Opus session: the operative rule is in `agent-tiering.md` § `/plan` orchestrator model. Mechanics and evidence:
 
 - `/plan-prompt` (`.claude/skills/plan-prompt/SKILL.md`) drafts the handoff and fires it via `bin/plan-now`; the clipboard copy remains, for running it by hand.
-- Because the fired run has no human in it, `/plan-prompt` Step 4.5 makes the *drafting* session resolve the user-facing forks that `/plan` Step 3.5 would otherwise put to a human, and `bin/plan-now` holds auto-merge on any fork that survives.
+- Because the fired run has no human in it, `/plan-prompt` Step 4.5 makes the *drafting* session resolve the user-facing forks that `/plan` Step 3.5 would otherwise put to a human, and `bin/plan-now` has the run record any fork that survives in the plan's Approach section.
 - **Measured 2026-08-02** over ~30 days of this project's transcripts (capacity-proxy $ as a throughput measure, not billing): 195 architect spawns, of which **114 (58%) ran inline inside interactive sessions** rather than in a dedicated `/plan` run. Orchestrator cost per spawn: **Opus $7.36** (53 spawns, $390) vs **Sonnet $2.66** (142 spawns, $377). The architect tier is unchanged either way, so the delta is pure orchestrator overhead.
 - Sonnet-orchestrating is only cheaper if the context actually crosses the session boundary — the handoff prompt is the thing that carries it.
 

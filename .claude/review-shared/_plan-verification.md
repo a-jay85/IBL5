@@ -1,6 +1,6 @@
 ---
 description: Requires plans to classify every verification step into the test-type taxonomy at plan-write time; no deferred manual items; E2E assertions must be seed- and DOM-grounded.
-last_verified: 2026-11-15
+last_verified: 2026-12-21
 ---
 
 # Plan Verification Matrix
@@ -54,7 +54,7 @@ Every row names its test type and its file or command; a bare "run X and check Y
 
 ### Visual-regression rows that expect no baseline change
 
-The post-plan harness treats each test row's backticked token as a file the diff must touch. A row planning an untouched baseline (backlog#1222) would hold arming condition (3) with `MISSING:` forever. Mark it `(no-change)` right after the token's closing backtick:
+The post-plan harness treats each test row's backticked token as a file the diff must touch. A row planning an untouched baseline (backlog#1222) would show as `MISSING:` in the conformance report on every run. Mark it `(no-change)` right after the token's closing backtick:
 
 ```
 | 4 | CSS split leaves every smoke baseline byte-identical | Visual-regression | post-impl | `ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots` (no-change) |
@@ -156,7 +156,7 @@ Phrase the Truly-manual row as a question of taste — never with an automatable
 | N | Does the new notification bell + inbox look right, and does the mark-read flow feel right? | Truly-manual | post-impl | manual (reviewer walkthrough) |
 ```
 
-A plan that trips this trigger therefore **cannot** carry the "All verification is automated — no manual testing needed" line, and per `/plan` Step 4 gate 14(d) must set `auto_merge: false`.
+A plan that trips this trigger therefore **cannot** carry the "All verification is automated — no manual testing needed" line.
 
 ## Forced integration-verification trigger
 

@@ -97,6 +97,8 @@ MARKER="$SKIPPED_DIR/$SLUG.md.cloud"
 SHIPPED="$SKIPPED_DIR/$SLUG.md.cloud-shipped"
 
 REFUSALS=()
+TESTS_ONLY=0  # 1 when the plan starts a stack only to run tests
+STACK_WHY=""
 STAGE=start
 WORK=""
 ENTRY=""
@@ -267,17 +269,156 @@ check_gh_pr() {
     done < <(gh_pr_commands)
 }
 
+# --- a stack used only for tests ---------------------------------------------
+# The cloud has a test database, and CI runs the chromium and mutators specs on the PR.
+# So a plan may start a stack when a database test or a spec is all it uses it for.
+# Three things must hold: no phrase from STACK_BLOCKERS, a test named next to each
+# stack step, and no other use of the stack. Any doubt keeps the refusal.
+
+STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
+STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
+DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration'
+E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
+E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing)?|FAIL(ED)?|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions))([^A-Za-z]|$)'
+SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
+SABOTAGE_RE='[Mm]utation|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily)|(go(es)?|turns?) red|must fail'
+MUTATE_BY_HAND_RE='[Mm]utations? by hand'
+ON_STACK_RE='[Oo]n (the|a|this|its|your) ([A-Za-z-]+ ){0,3}stack'
+TEST_WORD_RE='\.spec\.ts|[Pp][Hh][Pp][Uu]nit|[Ii]ntegration|E2E|(^|[^A-Za-z])CI([^A-Za-z]|$)|[Rr]ows? [0-9]'
+# "<reason>=<ERE>". These have no refusal of their own: today only the stack rules stop them.
+STACK_BLOCKERS=(
+    'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender)(s|ed)? (the|a|each|this) [a-z -]{0,20}page'
+    'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Ll]og in)[^.|]{0,60} (in|with) (a|the|your) (real )?browser|[Ss]creenshot|by hand on the ([A-Za-z-]+ ){0,3}stack'
+    'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack'
+    'dumps or compares data=mysqldump|mariadb-dump|[Bb]efore[- ](and[- ]after )?(dump|capture)|[Aa]fter (dump|capture)|[Dd]ump `?SELECT|php /tmp/'
+    'reads the local database=bin/(db-query|wt-db-query)|docker (exec|compose exec|ps)'
+)
+
+plan_units() {  # "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading
+    awk '
+        function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
+        { gsub(/\t/, " ") }
+        /^ *(```|~~~)/ { fence = !fence; u = u " ; "; blank = 0; next }
+        fence { u = u " " $0 " ;"; next }
+        /^ *$/ { blank = 1; next }
+        /^## / { m = ($0 ~ /^## Verification Matrix/) }
+        /^#+ / { flush(); s++; print s "\tp\t" $0; blank = 0; next }
+        /^\|/ { flush(); print (s + 0) "\t" (m ? "m" : "p") "\t" $0; blank = 0; next }
+        /^ *([-*+]|[0-9]+[.)]) / || (blank && !/^ /) { flush() }
+        { blank = 0; u = u " " $0 }
+        END { flush() }' "$PLAN" | tr -s ' '
+}
+
+names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
+    local t=$1
+    # --no-run only prepares the database, so it says nothing about what uses it.
+    if [[ "$t" == *--no-run* ]]; then
+        t=$(sed -E 's#bin/(db-test-up|wt-db-test)[^`;|&]*--no-run##g' <<<"$t")
+    fi
+    [[ "$t" =~ $DB_TEST_RE ]] || [[ "$t" =~ $E2E_TEST_RE ]]
+}
+
+e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the same result
+    local cmd word prev
+    local -a words
+    [[ "$1" =~ $E2E_TEST_RE ]] || return 0
+    if [[ "$1" =~ $E2E_RED_RE ]]; then
+        STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[2]}"
+        return 1
+    fi
+    while IFS= read -r cmd; do
+        prev=""
+        read -ra words <<<"$cmd"
+        for word in "${words[@]}"; do
+            word=${word//[\"\']/}
+            while [[ "$word" == *[.,:\)] ]]; do word=${word%?}; done
+            if [ "$prev" = --project ]; then word="--project=$word"; fi
+            prev=$word
+            case "$word" in
+                *visual*|*vr-*|*manual-rows*) ;;
+                --project=chromium|--project=mutators|--project|--workers|--workers=*|--reporter=*|--grep|--grep=*|-g|--|-) continue ;;
+                -*) ;;
+                *) continue ;;
+            esac
+            STACK_WHY="runs Playwright in a way CI does not: $word"
+            return 1
+        done
+    done < <(grep -oE '((npx|bunx) playwright test|bin/e2e-wt|bin/test e2e)[^`;|&]*' <<<"$1")
+}
+
+stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1
+    local text rule reason hit unit sec kind i seen=0
+    local -a secs=() kinds=() units=()
+    STACK_WHY=""
+    # Pointing Playwright at the worktree host is part of running a spec.
+    text=$(sed -E 's#BASE_URL="?https?://[^ "`;]*"?##g' <<<"$FLAT")
+    for rule in "${STACK_BLOCKERS[@]}"; do
+        reason=${rule%%=*}
+        hit=$(grep -oE -- "${rule#*=}" <<<"$text" | sed -n 1p) || true
+        [ -z "$hit" ] || { STACK_WHY="$reason: ${hit:0:60}"; return 1; }
+    done
+    if [[ "$FLAT" =~ $E2E_TEST_RE ]] && [[ "$FLAT" =~ $MUTATE_BY_HAND_RE ]]; then
+        STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[0]}"
+        return 1
+    fi
+    while IFS=$'\t' read -r sec kind unit; do
+        secs+=("$sec"); kinds+=("$kind"); units+=("$unit")
+    done < <(plan_units)
+    # Sections that run a spec. Breaking code there is meant to turn that spec red.
+    local e2e_secs=" "
+    for ((i = 0; i < ${#units[@]}; i++)); do
+        [[ "${units[i]}" =~ $E2E_TEST_RE ]] && [ "${kinds[i]}" = p ] && e2e_secs+="${secs[i]} "
+    done
+    for ((i = 0; i < ${#units[@]}; i++)); do
+        unit=${units[i]}
+        if [ "${kinds[i]}" = p ] && [[ "$FLAT" =~ $E2E_TEST_RE ]] && [[ "$unit" =~ $SABOTAGE_RE ]]; then
+            hit=${BASH_REMATCH[0]}
+            if [[ "$unit" =~ $SPEC_WORD_RE ]] || [[ "$e2e_secs" == *" ${secs[i]} "* ]]; then
+                STACK_WHY="needs a local E2E run to go red: $hit"
+                return 1
+            fi
+        fi
+        if [ "${kinds[i]}" = p ]; then
+            e2e_runs_in_ci "$unit" || return 1
+            if [[ "$unit" =~ $ON_STACK_RE ]]; then
+                hit=${BASH_REMATCH[0]}
+                if ! names_a_test "$unit" && ! [[ "$unit" =~ $TEST_WORD_RE ]]; then
+                    STACK_WHY="uses the stack for a step that names no test: ${hit:0:60}"
+                    return 1
+                fi
+            fi
+        fi
+        [[ "$unit" =~ $STACK_START_RE ]] \
+            || { [ "${kinds[i]}" = p ] && [[ "$unit" =~ $STACK_TEST_RE ]]; } || continue
+        seen=1
+        names_a_test "$unit" && continue
+        # Plans often start the stack in one paragraph and run the test in the next.
+        if [ "${secs[i+1]:-}" = "${secs[i]}" ] && names_a_test "${units[i+1]}"; then continue; fi
+        STACK_WHY="no database test or E2E spec is named with it"; return 1
+    done
+    [ "$seen" = 1 ] || { STACK_WHY="could not find the step that needs it"; return 1; }
+}
+
 check_text() {
-    local hits verb model whole
+    local hits verb model whole i
     # Phrases wrap across lines in real plans, so the rules read one long line.
     FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
 
-    check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
+    check_rule 'starts a local stack' "$STACK_START_RE"
     # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
     whole=$FLAT
     FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' "$PLAN" | tr -s '[:space:]' ' ')
-    check_rule 'runs a local-stack test' 'bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
+    check_rule 'runs a local-stack test' "$STACK_TEST_RE"
     FLAT=$whole
+    # Only the two stack rules have run so far, so REFUSALS holds nothing else.
+    if [ "${#REFUSALS[@]}" -gt 0 ]; then
+        if stack_is_for_tests; then
+            REFUSALS=()
+            TESTS_ONLY=1
+        else
+            for i in "${!REFUSALS[@]}"; do REFUSALS[i]+=" ($STACK_WHY)"; done
+        fi
+    fi
     check_rule 'presses a button on real data' '(^|[^A-Za-z])[Pp]ress[^.|]{0,60}(on real data|by hand)'
     check_home_files
     check_rule 'reads the local database' 'bin/db-query (-[^ ]+ )*["'"'"'<]|docker (ps|exec) [^|]{0,80}ibl5-'

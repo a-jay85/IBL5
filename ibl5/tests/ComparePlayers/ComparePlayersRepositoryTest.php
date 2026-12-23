@@ -52,6 +52,26 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->assertNull($result);
     }
 
+    public function testGetPlayerByNameSelectsTeamNameAsTeamname(): void
+    {
+        $this->repository->getPlayerByName('Clyde Drexler');
+
+        self::assertStringContainsString(
+            't.team_name AS teamname',
+            implode("\n", $this->mockDb->getExecutedQueries())
+        );
+    }
+
+    public function testGetPlayerByNameOrdersActiveThenNewestPid(): void
+    {
+        $this->repository->getPlayerByName('Clyde Drexler');
+
+        self::assertStringContainsString(
+            'ORDER BY p.retired ASC, p.pid DESC',
+            implode("\n", $this->mockDb->getExecutedQueries())
+        );
+    }
+
     public function testGetPlayerByNameHandlesApostrophes(): void
     {
         // Test that apostrophes don't cause SQL errors — mock returns null (no data)

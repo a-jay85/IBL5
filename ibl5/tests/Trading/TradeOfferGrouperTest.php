@@ -418,6 +418,33 @@ class TradeOfferGrouperTest extends TestCase
         self::assertSame('Celtics', $result[2]['oppositeTeam']);
     }
 
+    public function testGroupOffersShowsTheOtherPartyFromEitherSide(): void
+    {
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->method('getPlayersByIds')->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $rows = [
+            $this->makeRow(1, 100, '1', 'Stars', 'Metros'),
+            $this->makeRow(2, 200, '1', 'Metros', 'Cougars'),
+        ];
+
+        $result = $grouper->groupOffers($rows, 'Metros', 2025);
+
+        self::assertSame('Stars', $result[1]['oppositeTeam']);
+        self::assertSame('Cougars', $result[2]['oppositeTeam']);
+    }
+
+    public function testOppositeTeamReturnsTheOtherParty(): void
+    {
+        self::assertSame('Stars', TradeOfferGrouper::oppositeTeam('Metros', 'Stars', 'Metros'));
+        self::assertSame('Stars', TradeOfferGrouper::oppositeTeam('Stars', 'Metros', 'Metros'));
+        self::assertSame('Metros', TradeOfferGrouper::oppositeTeam('Metros', 'Metros', 'Metros'));
+    }
+
     public function testHasHammerIsTrueWhenApprovalIsTestAccount(): void
     {
         putenv('E2E_TESTING=1');

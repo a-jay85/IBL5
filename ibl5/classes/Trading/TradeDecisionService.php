@@ -10,6 +10,9 @@ use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 
+/**
+ * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
+ */
 class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
 {
     public function __construct(
@@ -23,7 +26,7 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
     /**
      * @see Contracts\TradeDecisionServiceInterface::reject()
      */
-    public function reject(int $offerId, string $actingTeam, string $teamRejecting, string $teamReceiving): array
+    public function reject(int $offerId, string $actingTeam): array
     {
         // An accepted trade keeps its rows as 'completed' for the .trn export.
         $pendingRows = array_filter(
@@ -35,8 +38,7 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
         }
 
         // Authz/IDOR gate: only a GM whose team is a party to the offer may reject
-        // it. $actingTeam comes from the authenticated session, never from
-        // $teamRejecting (attacker-controlled, Discord-DM addressing only).
+        // it. $actingTeam comes from the authenticated session.
         if (!$this->executionService->assertActingTeamIsParty($offerId, $actingTeam)) {
             $this->tradeLogger->warning('Rejected non-party trade reject attempt', [
                 'offer_id' => $offerId,
@@ -54,19 +56,38 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
             'offer_id' => $offerId,
         ]);
 
-        try {
-            $discord = new \Discord\Discord($this->teamIdentityRepo);
-            $rejectingUserDiscordID = $discord->getDiscordIDFromTeamname($teamRejecting);
-            $receivingUserDiscordID = $discord->getDiscordIDFromTeamname($teamReceiving);
-            $declineMessage = TradingService::buildDeclineMessage($rejectingUserDiscordID, $teamRejecting);
-            \Discord\Discord::sendDM($receivingUserDiscordID, $declineMessage);
-        } catch (\Exception $e) {
-            // Silently fail if Discord notification fails
-            // The trade rejection itself has already succeeded
+        $receivingTeam = $this->otherParty($pendingRows, $actingTeam);
+        if ($receivingTeam !== '') {
+            try {
+                $discord = new \Discord\Discord($this->teamIdentityRepo);
+                $rejectingUserDiscordID = $discord->getDiscordIDFromTeamname($actingTeam);
+                $receivingUserDiscordID = $discord->getDiscordIDFromTeamname($receivingTeam);
+                $declineMessage = TradingService::buildDeclineMessage($rejectingUserDiscordID, $actingTeam);
+                \Discord\Discord::sendDM($receivingUserDiscordID, $declineMessage);
+            } catch (\Exception $e) {
+                // Silently fail if Discord notification fails
+                // The trade rejection itself has already succeeded
+            }
         }
 
         EventLogger::setAction('trade_offer_rejected');
 
         return ['success' => true, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=trade_rejected'];
+    }
+
+    /**
+     * The team on the other side of the offer, or '' when no pending row names $actingTeam.
+     *
+     * @param array<int, TradeInfoRow> $pendingRows
+     */
+    private function otherParty(array $pendingRows, string $actingTeam): string
+    {
+        foreach ($pendingRows as $row) {
+            if ($row['trade_from'] === $actingTeam || $row['trade_to'] === $actingTeam) {
+                return TradeOfferGrouper::oppositeTeam($row['trade_from'], $row['trade_to'], $actingTeam);
+            }
+        }
+
+        return '';
     }
 }

@@ -423,19 +423,12 @@ class TradingController implements TradingControllerInterface
         }
 
         $offerId = (int) $offerRaw;
-        $teamRejecting = is_string($post['teamRejecting'] ?? null) ? $post['teamRejecting'] : '';
-        $teamReceiving = is_string($post['teamReceiving'] ?? null) ? $post['teamReceiving'] : '';
 
         // Decision, mutation, audit and notification all live in the service, which
         // RETURNS its verdict instead of exiting — that is what makes the authz gate
         // (and its non-mutation guarantee) unit-assertable. See
         // Trading\Contracts\TradeDecisionServiceInterface.
-        $verdict = $this->decisionService->reject(
-            $offerId,
-            $this->resolveActingTeam(),
-            $teamRejecting,
-            $teamReceiving
-        );
+        $verdict = $this->decisionService->reject($offerId, $this->resolveActingTeam());
 
         \Utilities\HtmxHelper::redirect($verdict['redirect']);
     }

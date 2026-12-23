@@ -71,7 +71,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
 
         $accept = $this->startAccept();
         $startedAt = hrtime(true);
-        $verdict = $service->reject($this->offerId, 'Metros', 'Metros', 'Stars');
+        $verdict = $service->reject($this->offerId, 'Metros');
         $this->assertWaitedForAccept($startedAt);
         $this->finishAccept($accept);
 
@@ -107,7 +107,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
         $auditLogger->expects(self::once())->method('info')
             ->with('trade_offer_rejected', ['offer_id' => $this->offerId]);
 
-        $verdict = $this->decisionService($auditLogger)->reject($this->offerId, 'Metros', 'Metros', 'Stars');
+        $verdict = $this->decisionService($auditLogger)->reject($this->offerId, 'Metros');
 
         self::assertTrue($verdict['success']);
         self::assertSame([], $this->approvals());

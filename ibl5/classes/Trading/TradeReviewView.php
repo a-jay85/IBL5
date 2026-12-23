@@ -20,7 +20,6 @@ class TradeReviewView
     {
         /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string} $pageData */
 
-        $userTeam = $pageData['userTeam'];
         $userTeamId = $pageData['userTeamId'];
         $tradeOffers = $pageData['tradeOffers'];
         $teams = $pageData['teams'];
@@ -68,7 +67,7 @@ class TradeReviewView
             'userTeamId' => $userTeamId,
         ];
     ?>
-        <?= HtmlSanitizer::trusted($this->renderTradeOfferCard((int) $offerId, $offer, $userTeam, $userTeamId, $acceptToken, $rejectToken)) ?>
+        <?= HtmlSanitizer::trusted($this->renderTradeOfferCard((int) $offerId, $offer, $userTeamId, $acceptToken, $rejectToken)) ?>
     <?php endforeach; ?>
 <?php endif; ?>
     </div>
@@ -132,7 +131,7 @@ class TradeReviewView
      * @param string $acceptToken Shared per-render CSRF token for the accept form (see renderReview)
      * @param string $rejectToken Shared per-render CSRF token for the reject form (see renderReview)
      */
-    private function renderTradeOfferCard(int $offerId, array $offer, string $userTeam, int $userTeamId, string $acceptToken, string $rejectToken): string
+    private function renderTradeOfferCard(int $offerId, array $offer, int $userTeamId, string $acceptToken, string $rejectToken): string
     {
         ob_start();
         ?>
@@ -153,8 +152,6 @@ class TradeReviewView
         <form name="tradereject" method="post" action="/ibl5/modules/Trading/rejecttradeoffer.php" class="trade-offer-card__form">
             <input type="hidden" name="_csrf_token" value="<?= HtmlSanitizer::e($rejectToken) ?>">
             <input type="hidden" name="offer" value="<?= HtmlSanitizer::e($offerId) ?>">
-            <input type="hidden" name="teamRejecting" value="<?= HtmlSanitizer::safeHtmlOutput($userTeam) ?>">
-            <input type="hidden" name="teamReceiving" value="<?= HtmlSanitizer::safeHtmlOutput($offer['oppositeTeam']) ?>">
             <button type="submit" class="ibl-btn ibl-btn--danger">Reject</button>
         </form>
     </div>

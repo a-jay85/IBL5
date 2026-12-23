@@ -66,11 +66,29 @@ class TradeReviewViewTest extends TestCase
 
         $html = $this->view->renderTradeReview($pageData);
 
-        foreach (['U', 'O', 'D', 'N'] as $prefix) {
+        foreach (['D', 'N'] as $prefix) {
             $this->assertGreaterThanOrEqual(1, substr_count($html, $prefix . self::ESCAPED), $prefix);
         }
         $this->assertStringNotContainsString('<xss>', $html);
         $this->assertStringNotContainsString('&amp;lt;', $html);
+    }
+
+    public function testRejectFormPostsOnlyTheTokenAndTheOfferId(): void
+    {
+        $pageData = [
+            'userTeam' => 'Lakers',
+            'userTeamId' => 1,
+            'tradeOffers' => [1 => $this->createTradeOffer()],
+            'teams' => [],
+            'result' => null,
+            'error' => null,
+        ];
+
+        $html = $this->view->renderTradeReview($pageData);
+
+        self::assertSame(1, preg_match_all('/<form name="tradereject".*?<\/form>/s', $html, $forms));
+        preg_match_all('/<input[^>]*\bname="([^"]+)"/', $forms[0][0], $inputs);
+        self::assertSame(['_csrf_token', 'offer'], $inputs[1]);
     }
 
     public function testHostileTeamCityEscapedExactlyOnceInTeamCell(): void

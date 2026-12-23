@@ -73,8 +73,6 @@ test.describe('Forged CSRF token is rejected', () => {
         form: {
           _csrf_token: forgedToken(),
           offer: '999999',
-          teamRejecting: 'Metros',
-          teamReceiving: 'Stars',
         },
         maxRedirects: 0,
       },

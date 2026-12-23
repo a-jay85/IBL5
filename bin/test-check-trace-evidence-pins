@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Fixtures for bin/check-trace-evidence-pins (backlog#2048).
+# Usage: bin/test-check-trace-evidence-pins [case-name-substring]
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO/bin/check-trace-evidence-pins"
+FILTER="${1:-}"
+CAP=engine/testdata/jsb-captures
+EV=engine/trace-evidence
+SIM=engine/internal/sim
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+ran=0
+failed=0
+
+g() { git -C "$R" "$@"; }
+commit() { g add -A && g commit -q -m "$1"; }
+capture() { printf '{"seq":%s}\n' "$2" > "$R/$CAP/$1"; }   # <name> <number>
+go_test() {                                                  # <file> <Test> <loaded name>
+  printf 'package sim\n\nfunc %s(t *testing.T) {\n\tc := jsbtrace.MustLoad(t, "%s")\n\t_ = c\n}\n' \
+    "$2" "$3" > "$R/$SIM/$1"
+}
+# entry <entry.json> <go file> <Test> <capture name>
+# Writes correct values. BLOB=... or SHA=... in front of the call overrides one.
+entry() {
+  local blob sha
+  blob="${BLOB:-$(g hash-object "$SIM/$2")}"
+  sha="${SHA:-$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$R/$CAP/$4")}"
+  cat > "$R/$EV/$1" <<EOF
+{
+  "branch": "port",
+  "schema": 2,
+  "tests": [
+    {
+      "capture": "$CAP/$4",
+      "capture_sha256": "$sha",
+      "file": "$SIM/$2",
+      "package": "./internal/sim",
+      "ported_files": ["$SIM/gameloop.go"],
+      "test": "$3",
+      "test_blob": "$blob"
+    }
+  ],
+  "token": "trace-pinned"
+}
+EOF
+}
+# trio <number> — capture pl-<number>.jsonl, a test that loads it, and a correct entry.
+trio() {
+  capture "pl-$1.jsonl" 1
+  go_test "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+  entry "port-pl-$1.json" "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+}
+# base_state — commit what is in the tree and tag it as the diff base.
+base_state() { commit base && g tag base; }
+readme_base() { printf 'fixture\n' > "$R/README"; base_state; }
+base_trio() { trio "$1"; base_state; }
+
+ZEROS=0000000000000000000000000000000000000000000000000000000000000000
+STALE_BLOB=0000000000000000000000000000000000000000
+
+# Review thread r4690371294: the entry records an older blob of its test file.
+occ_4690371294_thread() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  local old
+  old="$(g hash-object "$SIM/pl0010_test.go")"
+  printf '// remediation removed a subtest\n' >> "$R/$SIM/pl0010_test.go"
+  BLOB="$old" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+occ_4690371294_overwrite() { base_trio 0010; capture pl-0010.jsonl 2; commit change; }
+
+# Review thread r4697870450: a re-trace overwrites a pinned plain-named capture.
+occ_4697870450_thread() { base_trio 0025; capture pl-0025.jsonl 2; commit change; }
+occ_4697870450_blob() {
+  capture pl-0025.jsonl 1
+  go_test pl0025_test.go TestPl0025 pl-0025.jsonl
+  readme_base
+  entry port-pl-0025.json pl0025_test.go TestPl0025 pl-0025.jsonl
+  printf '// edited after the entry was recorded\n' >> "$R/$SIM/pl0025_test.go"
+  commit change
+}
+
+# Review thread r4712510841: one record appended to a pinned plain-named capture.
+occ_4712510841_thread() {
+  base_trio 0025
+  printf '{"seq":2}\n' >> "$R/$CAP/pl-0025.jsonl"
+  commit change
+}
+occ_4712510841_sha() {
+  capture pl-0025.jsonl 1
+  go_test pl0025_test.go TestPl0025 pl-0025.jsonl
+  readme_base
+  SHA="$ZEROS" entry port-pl-0025.json pl0025_test.go TestPl0025 pl-0025.jsonl
+  commit change
+}
+
+other_name() {                                               # <number> <hex>
+  capture "pl-$1.jsonl" 1
+  capture "pl-$1-$2.jsonl" 2
+  go_test "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+  readme_base
+  entry "port-pl-$1.json" "pl$1_test.go" "TestPl$1" "pl-$1-$2.jsonl"
+  commit change
+}
+occ_pl0028() { other_name 0028 2ba5afc; }
+occ_pl0010() { other_name 0010 d322a86; }
+
+test_file_missing() {
+  readme_base
+  trio 0010
+  rm "$R/$SIM/pl0010_test.go"
+  commit change
+}
+comment_near_miss() {
+  capture pl-0010.jsonl 1
+  capture pl-0011.jsonl 2
+  printf 'package sim\n\nfunc TestPl0010(t *testing.T) {\n\t// was jsbtrace.MustLoad(t, "pl-0010.jsonl")\n\tc := jsbtrace.MustLoad(t, "pl-0011.jsonl")\n\t_ = c\n}\n' \
+    > "$R/$SIM/pl0010_test.go"
+  readme_base
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+variable_load() {
+  capture pl-0010.jsonl 1
+  printf 'package sim\n\nvar pins = []string{"pl-0010.jsonl"}\n\nfunc TestPl0010(t *testing.T) {\n\tfor _, name := range pins {\n\t\t_ = jsbtrace.MustLoad(t, name)\n\t}\n}\n' \
+    > "$R/$SIM/pl0010_test.go"
+  readme_base
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+capture_missing() {
+  readme_base
+  trio 0010
+  rm "$R/$CAP/pl-0010.jsonl"
+  commit change
+}
+
+overwrite_keeping() {                                        # <copy name>
+  base_trio 0010
+  cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/$1"
+  capture pl-0010.jsonl 2
+  commit change
+}
+copy_kept() { overwrite_keeping pl-0010-abcdef1.jsonl; }
+copy_near_miss() { overwrite_keeping pl-0010-draws.jsonl; }
+deleted() { base_trio 0010; rm "$R/$CAP/pl-0010.jsonl"; commit change; }
+
+refresh_stale_pin() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  SHA="$ZEROS" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  capture pl-0010.jsonl 2
+  commit change
+}
+refresh_unpinned() { capture pl-0010.jsonl 1; base_state; capture pl-0010.jsonl 2; commit change; }
+retired_entry() {
+  base_trio 0010
+  rm "$R/$EV/port-pl-0010.json"
+  capture pl-0010.jsonl 2
+  commit change
+}
+stale_base_entry() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  BLOB="$STALE_BLOB" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+}
+old_entry_stale() { stale_base_entry; trio 0011; commit change; }
+port_plain_pin() {
+  capture pl-0051.jsonl 1
+  readme_base
+  go_test pl0051_test.go TestPl0051 pl-0051.jsonl
+  entry port-pl-0051.json pl0051_test.go TestPl0051 pl-0051.jsonl
+  commit change
+}
+
+merge_commit() {                                             # SHA=... breaks the port entry
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  g checkout -q -b port
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit port
+  g checkout -q master
+  printf '// master moved on\n' >> "$R/$SIM/pl0010_test.go"
+  capture pl-0010.jsonl 2
+  commit master-moves
+  g merge -q --no-ff --no-edit port
+  ARGS=(--base=HEAD^1)
+}
+merge_bad_entry() { SHA="$ZEROS" merge_commit; }
+untracked_entry() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  SHA="$ZEROS" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+}
+hex_capture_edited() {
+  capture pl-0010-d322a86.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010-d322a86.jsonl
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010-d322a86.jsonl
+  base_state
+  capture pl-0010-d322a86.jsonl 2
+  commit change
+  ARGS=()
+}
+stacked() {
+  g checkout -q -b parent
+  capture pl-0012.jsonl 1
+  go_test pl0012_test.go TestPl0012 pl-0012.jsonl
+  BLOB="$STALE_BLOB" entry port-pl-0012.json pl0012_test.go TestPl0012 pl-0012.jsonl
+  trio 0010
+  commit parent
+  g checkout -q -b child
+  trio 0011
+  commit child
+  g checkout -q parent
+  entry port-pl-0012.json pl0012_test.go TestPl0012 pl-0012.jsonl
+  capture pl-0010.jsonl 2
+  commit parent-moves
+  g checkout -q child
+  ARGS=(--base=parent)
+}
+empty_range() { stale_base_entry; ARGS=(--base=HEAD); }
+unknown_flag() { readme_base; ARGS=(--bse=HEAD); }
+empty_base() { readme_base; ARGS=(--base=); }
+bad_base() { readme_base; ARGS=(--base=nope); }
+bad_json() { readme_base; printf '{' > "$R/$EV/port-pl-0010.json"; commit change; }
+
+run_case() {                                                 # <name> <setup fn> <want rc> <want text>
+  case "$1" in *"$FILTER"*) ;; *) return 0 ;; esac
+  ran=$((ran + 1))
+  R="$TMP/$1"
+  ARGS=(--base=base)
+  git init -q -b master "$R"
+  g config user.name t; g config user.email t@example.com; g config commit.gpgsign false
+  g config core.hooksPath /dev/null
+  mkdir -p "$R/$CAP" "$R/$EV" "$R/$SIM"
+  "$2"
+  local out rc
+  out="$(cd "$R" && "$GATE" "${ARGS[@]+"${ARGS[@]}"}" 2>&1)"; rc=$?
+  if [ "$rc" -ne "$3" ] || [[ "$out" != *"$4"* ]]; then
+    failed=$((failed + 1))
+    printf 'FAIL %s: rc=%s want %s, want text: %s\n%s\n' "$1" "$rc" "$3" "$4" "$out"
+  fi
+}
+
+# The three "occ-...-r469.../r471..." threads were re-read while building. The first case of
+# each keeps the plan's name and carries the fault the thread reports. The -check sibling
+# keeps one failing fixture for the other check under the same filter string.
+run_case occ-4242-r4690371294-plain-overwritten    occ_4690371294_thread    1 'check 1'
+run_case occ-4242-r4690371294-overwrite-check4     occ_4690371294_overwrite 1 'check 4'
+run_case occ-4244-r4691704144-pl0028-other-name    occ_pl0028               1 'check 2'
+run_case occ-4244-r4697870450-stale-blob           occ_4697870450_thread    1 'check 4'
+run_case occ-4244-r4697870450-blob-check1          occ_4697870450_blob      1 'check 1'
+run_case occ-4244-r4706166502-pl0010-other-name    occ_pl0010               1 'check 2'
+run_case occ-4244-r4712510841-wrong-sha            occ_4712510841_thread    1 'check 4'
+run_case occ-4244-r4712510841-sha-check3           occ_4712510841_sha       1 'check 3'
+run_case check1-test-file-missing                  test_file_missing        1 'check 1'
+run_case check2-comment-near-miss                  comment_near_miss        1 'check 2'
+run_case check2-variable-load                      variable_load            0 'OK'
+run_case check3-capture-missing                    capture_missing          1 'check 3'
+run_case check4-copy-kept                          copy_kept                0 'OK'
+run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'
+run_case check4-deleted                            deleted                  1 'check 4'
+run_case noblock-refresh-of-stale-pin              refresh_stale_pin        0 'OK'
+run_case noblock-refresh-unpinned                  refresh_unpinned         0 'OK'
+run_case noblock-retired-entry                     retired_entry            0 'OK'
+run_case noblock-old-entry-stale                   old_entry_stale          0 'OK'
+run_case noblock-port-plain-pin                    port_plain_pin           0 'OK'
+run_case merge-reads-pr-head                       merge_commit             0 'OK'
+run_case merge-bad-entry                           merge_bad_entry          1 'check 3'
+run_case untracked-entry                           untracked_entry          1 'check 3'
+run_case wholetree-hex-capture-edited              hex_capture_edited       1 'check 3'
+run_case stacked-base-moved-on                     stacked                  0 'OK'
+run_case empty-range                               empty_range              0 'OK'
+run_case usage-unknown-flag                        unknown_flag             2 'unrecognized arguments'
+run_case usage-empty-base                          empty_base               2 '--base needs a ref'
+run_case usage-bad-base                            bad_base                 2 'nope'
+run_case bad-json-entry                            bad_json                 2 'not a valid evidence entry'
+
+if [ "$ran" -eq 0 ]; then
+  printf 'no case matches: %s\n' "$FILTER" >&2
+  exit 2
+fi
+if [ "$failed" -gt 0 ]; then
+  printf '%s of %s cases failed\n' "$failed" "$ran"
+  exit 1
+fi
+printf '%s cases passed\n' "$ran"

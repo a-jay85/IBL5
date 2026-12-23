@@ -171,6 +171,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0369](0369-prefire-static-guards-stage.md) | Run CI's static guards in prefire-verify before a PR opens | Accepted | `bin/lib/prefire-verify` runs the guards of CI's `static-guards` job on the Mac, read from `tests.yml`, in a throwaway clone; a red guard only warns when it fails on the merge-base with the same exit code and output, or when the branch has an open PR at the fire point. |
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
+| [0368](0368-trace-evidence-pins.md) | Trace evidence pins | Accepted | `bin/check-trace-evidence-pins` checks each evidence entry a PR adds or edits against its test and capture, and fails a PR that replaces a pinned capture without a hex-named copy of the old bytes. |
 
 ## When an ADR is Required
 

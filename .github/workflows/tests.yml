@@ -761,6 +761,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # HEAD^1 and HEAD^2 for bin/check-trace-evidence-pins
       # infection-excludes: a stale exclude can be introduced by editing
       # ibl5/infection.json5 alone, which no path-filter covers.
       - name: Check infection.json5 file excludes resolve
@@ -920,6 +922,20 @@ jobs:
         run: |
           bin/test-check-two-dot-diff-base
           bin/check-two-dot-diff-base
+      # trace-evidence-pins: an engine/trace-evidence entry that names a capture its
+      # test does not load, records a stale blob or sha, or loses its capture to a
+      # later refresh (backlog#2048). Old entries are snapshots, so a PR run checks
+      # what the PR touches. A push run checks the hex-named captures only. The
+      # harness runs first in the same step, so the gate never ships unwired.
+      - name: Check trace evidence pins match the test and capture
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-trace-evidence-pins
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            bin/check-trace-evidence-pins --base="$(git rev-parse HEAD^1)"
+          else
+            bin/check-trace-evidence-pins
+          fi
       # seed-id-uniqueness: seed fixtures load with ON DUPLICATE KEY UPDATE, so a
       # reused pid/teamid silently clobbers an earlier row instead of failing
       # (PR #1024). Also catches hand-picked duplicate migration numbers.

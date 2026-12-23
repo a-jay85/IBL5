@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+# gate-backtest-argv: --base={base}
+"""Check that engine/trace-evidence entries pin what they claim (backlog#2048).
+
+Always: a pinned capture with a hex-suffixed name exists and matches its sha256.
+With --base=REF, on what the change touches:
+  check 1  test_blob is the git blob hash of the test file       (entries added or edited)
+  check 2  the named test loads the pinned capture name          (entries added or edited)
+  check 3  capture_sha256 matches the capture                    (entries added or edited)
+  check 4  a pinned capture that is replaced or deleted keeps its
+           old bytes under a hex-suffixed name                   (captures edited or deleted)
+An older entry is a snapshot of the PR that wrote it, so checks 1 and 2 skip it.
+Exit 0 clean, 1 findings, 2 usage error or unreadable input.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+EVIDENCE = "engine/trace-evidence"
+CAPTURES = "engine/testdata/jsb-captures"
+HEX_NAME = re.compile(r"^(?P<stem>.+)-[0-9a-f]{7,40}\.jsonl$")
+GO_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
+JSONL_LITERAL = re.compile(r'["`]([^"`\s]+\.jsonl)["`]')
+KEYS = ("capture", "capture_sha256", "file", "test", "test_blob")
+
+
+class GateError(Exception):
+    """Input the gate cannot judge."""
+
+
+def git(root, *args):
+    proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if proc.returncode != 0:
+        raise GateError(f"git {' '.join(args)}: {proc.stderr.decode(errors='replace').strip()}")
+    return proc.stdout
+
+
+def split_z(raw):
+    return [name for name in raw.decode().split("\0") if name]
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def blob_hash(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+class Tree:
+    """Files at one commit, or in the working tree when ref is None."""
+
+    def __init__(self, root, ref=None):
+        self.root, self.ref = root, ref
+
+    def read(self, path):
+        if self.ref is None:
+            full = self.root / path
+            return full.read_bytes() if full.is_file() else None
+        proc = subprocess.run(
+            ["git", "-C", str(self.root), "cat-file", "blob", f"{self.ref}:{path}"], capture_output=True)
+        return proc.stdout if proc.returncode == 0 else None
+
+    def names(self, directory):
+        if self.ref is None:
+            return sorted(f"{directory}/{p.name}" for p in (self.root / directory).glob("*") if p.is_file())
+        return split_z(git(self.root, "ls-tree", "--name-only", "-z", self.ref, directory + "/"))
+
+    def tests(self, path):
+        try:
+            tests = json.loads(self.read(path) or b"")["tests"]
+            if not tests or any(not isinstance(t[key], str) for t in tests for key in KEYS):
+                raise ValueError("tests is empty or holds a non-string field")
+        except (ValueError, KeyError, TypeError) as err:
+            raise GateError(f"{path}: not a valid evidence entry ({err!r})") from err
+        return tests
+
+    def entries(self):
+        return [name for name in self.names(EVIDENCE) if name.endswith(".json")]
+
+
+def capture_name(test):
+    return PurePosixPath(test["capture"]).name
+
+
+def strip_comments(source):
+    return GO_TOKEN.sub(lambda m: " " if m[0].startswith("/") else m[0], source)
+
+
+def literals(code):
+    return {PurePosixPath(name).name for name in JSONL_LITERAL.findall(code)}
+
+
+def loaded_names(source, test):
+    """Names the test can load: its own body first, the whole file when the body has none."""
+    code = strip_comments(source)
+    body = re.search(r"^func " + re.escape(test) + r"\(.*?^\}", code, re.M | re.S)
+    if body is None:
+        return None
+    return literals(body[0]) or literals(code)
+
+
+def capture_findings(tree, path, test):
+    name = capture_name(test)
+    data = tree.read(f"{CAPTURES}/{name}")
+    if data is None:
+        return [f"{path}: check 3 (capture_sha256): {CAPTURES}/{name} does not exist"]
+    if sha256(data) != test["capture_sha256"]:
+        return [f"{path}: check 3 (capture_sha256): {name} is {sha256(data)}, entry says {test['capture_sha256']}"]
+    return []
+
+
+def entry_findings(tree, path):
+    found = []
+    for test in tree.tests(path):
+        file = test["file"] if test["file"].startswith("engine/") else f"engine/{test['file']}"
+        name = capture_name(test)
+        source = tree.read(file)
+        if source is None:
+            found.append(f"{path}: check 1 (test_blob): {file} does not exist")
+        else:
+            if blob_hash(source) != test["test_blob"]:
+                found.append(f"{path}: check 1 (test_blob): {file} is {blob_hash(source)}, entry says {test['test_blob']}")
+            names = loaded_names(source.decode("utf-8", "replace"), test["test"].split("/")[0])
+            if names is None or name not in names:
+                found.append(f"{path}: check 2 (capture name): {test['test']} in {file} does not load {name}")
+        found += capture_findings(tree, path, test)
+    return found
+
+
+def frozen_findings(tree):
+    found = []
+    for path in tree.entries():
+        for test in tree.tests(path):
+            if HEX_NAME.match(capture_name(test)):
+                found += capture_findings(tree, path, test)
+    return found
+
+
+def overwrite_findings(root, base):
+    old, new = Tree(root, base), Tree(root)
+    pins = {}
+    for path in old.entries():
+        if new.read(path) is None:
+            continue  # the change retires this entry
+        for test in old.tests(path):
+            pins.setdefault(f"{CAPTURES}/{capture_name(test)}", {})[test["capture_sha256"]] = path
+    kept = {sha256(new.read(p)) for p in new.names(CAPTURES) if HEX_NAME.match(PurePosixPath(p).name)}
+    found = []
+    for path in split_z(git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=MDT", base, "--", CAPTURES)):
+        data = old.read(path)
+        if new.read(path) == data:
+            continue
+        sha = sha256(data)
+        if sha in pins.get(path, {}) and sha not in kept:
+            name = PurePosixPath(path).name
+            hexed = HEX_NAME.match(name)
+            stem = hexed["stem"] if hexed else name.removesuffix(".jsonl")
+            found.append(
+                f"{pins[path][sha]}: check 4 (overwritten capture): this change replaces or deletes {path}, which the "
+                f"entry pins. Keep the old bytes: git show {base}:{path} > {CAPTURES}/{stem}-{sha[:7]}.jsonl")
+    return found
+
+
+def changed_entries(root, base):
+    tracked = git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMT", base, "--", EVIDENCE)
+    untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", EVIDENCE)
+    return sorted(name for name in split_z(tracked) + split_z(untracked) if name.endswith(".json"))
+
+
+def content_ref(root, base):
+    """On a PR merge commit read the PR's own head. Master may have moved the test or capture since."""
+    parents = git(root, "rev-list", "--parents", "-n", "1", "HEAD").decode().split()[1:]
+    if len(parents) == 2 and parents[0] == base:
+        return parents[1]
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check engine/trace-evidence pins.", allow_abbrev=False)
+    parser.add_argument("--base", metavar="REF", help="also check what changed since REF")
+    args = parser.parse_args()
+    if args.base is not None and not args.base.strip():
+        parser.error("--base needs a ref")
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))
+    found, entries = [], []
+    if args.base is not None:
+        ref = git(root, "rev-parse", "--verify", args.base + "^{commit}").decode().strip()
+        base = git(root, "merge-base", ref, "HEAD").decode().strip()
+        content = Tree(root, content_ref(root, base))
+        entries = changed_entries(root, base)
+        for path in entries:
+            found += entry_findings(content, path)
+        found += overwrite_findings(root, base)
+    found += [line for line in frozen_findings(Tree(root)) if line not in found]
+    for line in found:
+        print(line)
+    if found:
+        print("For checks 1 to 3, fix the test or capture name, then re-record the entry: cd tools/postplan-harness && "
+              "python3 -m harness.trace_pinned record --help")
+        return 1
+    print(f"check-trace-evidence-pins: OK ({len(Tree(root).entries())} entries, {len(entries)} added or edited)")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except GateError as err:
+        print(f"check-trace-evidence-pins: {err}", file=sys.stderr)
+        sys.exit(2)

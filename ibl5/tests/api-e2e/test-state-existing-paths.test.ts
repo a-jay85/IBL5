@@ -62,4 +62,35 @@ describe('test-state.php existing endpoints', () => {
     const res = await fetch(stateUrl, { method: 'PUT' });
     expect(res.status).toBe(405);
   });
+
+  test('saved-rows returns the seeded demand rows', async () => {
+    const res = await fetch(`${stateUrl}?action=saved-rows&of=demands`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { rows: Array<Record<string, number | string>> };
+    expect(body.rows.map((r) => Number(r.pid))).toEqual([10, 11, 12]);
+    expect(body.rows.map((r) => Number(r.dem1))).toEqual([800, 500, 400]);
+  });
+
+  test('saved-rows rejects an unknown key', async () => {
+    const res = await fetch(`${stateUrl}?action=saved-rows&of=ibl_plr`);
+    expect(res.status).toBe(400);
+  });
+
+  test('saved-rows rejects a missing or non-numeric id', async () => {
+    const missing = await fetch(`${stateUrl}?action=saved-rows&of=player`);
+    expect(missing.status).toBe(400);
+    const injected = await fetch(
+      `${stateUrl}?action=saved-rows&of=player&pid=${encodeURIComponent('1 OR 1=1')}`,
+    );
+    expect(injected.status).toBe(400);
+  });
+
+  test('saved-rows binds string values', async () => {
+    const res = await fetch(
+      `${stateUrl}?action=saved-rows&of=player-by-name&name=${encodeURIComponent("' OR '1'='1")}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { rows: unknown[] };
+    expect(body.rows).toEqual([]);
+  });
 });

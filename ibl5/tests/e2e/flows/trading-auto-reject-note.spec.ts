@@ -6,9 +6,11 @@ import {
   cleanUpTradeNoteOffer,
   createTradeNoteOffer,
   getTradeNoteState,
+  setState,
   waiveTradeNotePlayer,
   type TradeNoteOffer,
 } from '../helpers/test-state';
+import { runUpdater } from '../helpers/updater';
 import type { APIRequestContext, Page } from '@playwright/test';
 
 // Each test makes its own player and offer. The Waive test changes the Metros
@@ -138,6 +140,25 @@ test.describe('Trade offers: auto-reject note', () => {
     const state = await getTradeNoteState(request, offer);
     expect(state.offerRows).toBe(1);
     expect(state.noteTeams).toEqual([]);
+  });
+
+  test('Update All The Things button ends a dead offer', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const offer = await makeOffer(request, 'Stars', 'Metros', true);
+    expect((await getTradeNoteState(request, offer)).offerRows).toBe(1);
+
+    // The control panel and the updater read the phase from the DB, so the appState cookie has no effect.
+    const { previous } = await setState(request, { 'Current Season Phase': 'Regular Season' });
+    try {
+      await runUpdater(page);
+    } finally {
+      await setState(request, previous);
+    }
+
+    await expect(page.getByText('Dead trade offers rejected', { exact: true })).toBeVisible();
+    const state = await getTradeNoteState(request, offer);
+    expect(state.offerRows).toBe(0);
+    expect(state.noteTeams).toEqual(['Metros', 'Stars']);
   });
 
   test('note passes accessibility and phone width', async ({ page, request }) => {

@@ -487,6 +487,8 @@ class WaiversProcessorTest extends TestCase
         $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
         $autoReject->expects($this->once())->method('sweep')->willThrowException(new \RuntimeException('lock timeout'));
         $posted = [];
+        $log = new \Monolog\Handler\TestHandler();
+        \Logging\LoggerFactory::forTesting($log);
 
         $processor = new WaiversProcessor(
             $repo,
@@ -508,6 +510,12 @@ class WaiversProcessorTest extends TestCase
         $this->assertArrayHasKey('notification', $result);
         $processor->finishCommittedMove($result['notification']);
         $this->assertSame(['#waiver-wire'], $posted);
+        $failures = array_values(array_filter(
+            $log->getRecords(),
+            static fn (\Monolog\LogRecord $record): bool => $record->message === 'Trade sweep after waiver drop failed'
+        ));
+        $this->assertCount(1, $failures);
+        $this->assertInstanceOf(\RuntimeException::class, $failures[0]->context['exception'] ?? null);
     }
 
     public function testProcessDropLeavesTheSweepToFinishCommittedMove(): void
@@ -524,9 +532,9 @@ class WaiversProcessorTest extends TestCase
         /** @var \ArrayObject<int, true> $sweeps */
         $sweeps = new \ArrayObject();
         $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
-        $autoReject->method('sweep')->willReturnCallback(function () use ($sweeps): int {
+        $autoReject->method('sweep')->willReturnCallback(function () use ($sweeps): array {
             $sweeps->append(true);
-            return 0;
+            return ['pending' => 0, 'rejected' => 0, 'failed' => 0];
         });
 
         $processor = new WaiversProcessor(

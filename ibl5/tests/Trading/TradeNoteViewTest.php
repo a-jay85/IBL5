@@ -20,6 +20,7 @@ class TradeNoteViewTest extends TestCase
     public function testNoNotesRenderNothing(): void
     {
         self::assertSame('', (new TradeNoteView())->render([]));
+        self::assertSame([], $_SESSION, 'No card means no form token');
     }
 
     public function testNoteCardOffersOnlyDismiss(): void

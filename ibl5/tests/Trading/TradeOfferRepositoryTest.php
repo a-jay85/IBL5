@@ -120,4 +120,23 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         self::assertSame(['db', 'cashRepository', 'noteRepository'], $names);
         self::assertFalse((new \ReflectionClass(TradeOfferRepository::class))->hasProperty('serverName'));
     }
+
+    public function testAutoRejectOfferSavesEveryNoteThroughTheGivenRepository(): void
+    {
+        /** @var \ArrayObject<int, array{int, int, string}> $saved */
+        $saved = new \ArrayObject();
+        $notes = self::createStub(\Trading\Contracts\TradeNoteRepositoryInterface::class);
+        $notes->method('insertNote')->willReturnCallback(
+            static function (int $offerId, int $teamId, string $note) use ($saved): int {
+                $saved->append([$offerId, $teamId, $note]);
+
+                return 1;
+            }
+        );
+        $this->mockDb->setMockTradeInfo([['tradeofferid' => 5, 'approval' => 'Stars']]);
+        $repo = new TradeOfferRepository($this->mockDb, self::createStub(TradeCashRepositoryInterface::class), $notes);
+
+        $this->assertTrue($repo->autoRejectOffer(5, static fn (array $rows): array => [1 => 'metros', 2 => 'stars']));
+        $this->assertSame([[5, 1, 'metros'], [5, 2, 'stars']], $saved->getArrayCopy());
+    }
 }

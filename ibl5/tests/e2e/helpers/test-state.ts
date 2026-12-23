@@ -483,6 +483,20 @@ export async function createTradeNoteOffer(
   );
 }
 
+/** A second pending offer for a player who is already in another offer. */
+export interface RivalOffer extends TradeNoteOffer {
+  /** The sending team, then the receiving team. */
+  teams: string[];
+}
+
+/** Offers a player from `offerId` to a team outside that offer too. */
+export async function createRivalOffer(
+  request: APIRequestContext,
+  offerId: number,
+): Promise<RivalOffer> {
+  return tradeNoteAction<RivalOffer>(request, 'delete', `create-rival&offer=${offerId}`);
+}
+
 export async function waiveTradeNotePlayer(
   request: APIRequestContext,
   pid: number,

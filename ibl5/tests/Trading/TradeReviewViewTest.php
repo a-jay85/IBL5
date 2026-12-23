@@ -158,4 +158,24 @@ class TradeReviewViewTest extends TestCase
         ];
         return array_merge($default, $overrides);
     }
+
+    public function testTradeNotesRenderAboveTheOffers(): void
+    {
+        $html = $this->view->renderTradeReview([
+            'userTeam' => 'Lakers',
+            'userTeamId' => 1,
+            'tradeOffers' => [1 => $this->createTradeOffer()],
+            'teams' => [],
+            'result' => null,
+            'error' => null,
+            'tradeNotes' => [7 => 'Trade offer #7 with the Heat was called off.'],
+        ]);
+
+        $notePosition = strpos($html, 'data-trade-note="7"');
+        $offerPosition = strpos($html, 'trade-offer-card');
+        $this->assertNotFalse($notePosition);
+        $this->assertNotFalse($offerPosition);
+        $this->assertLessThan($offerPosition, $notePosition);
+        $this->assertStringContainsString('Trade offer #7 with the Heat was called off.', $html);
+    }
 }

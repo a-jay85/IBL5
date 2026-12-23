@@ -13,9 +13,11 @@ interface SentMessage {
     components?: unknown[];
 }
 
-function fakeInteraction() {
+type TradeAction = 'accept' | 'decline';
+
+function fakeInteraction(action: TradeAction) {
     return {
-        customId: 'trade_accept_42',
+        customId: `trade_${action}_42`,
         user: { id: '123456789' },
         deferUpdate: vi.fn(),
         editReply: vi.fn<(message: SentMessage) => void>(),
@@ -23,11 +25,15 @@ function fakeInteraction() {
     };
 }
 
-async function pressAccept(response: Response): Promise<ReturnType<typeof fakeInteraction>> {
+async function press(action: TradeAction, response: Response): Promise<ReturnType<typeof fakeInteraction>> {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
-    const interaction = fakeInteraction();
+    const interaction = fakeInteraction(action);
     await handleTradeButton(interaction as unknown as ButtonInteraction);
     return interaction;
+}
+
+function pressAccept(response: Response): Promise<ReturnType<typeof fakeInteraction>> {
+    return press('accept', response);
 }
 
 describe('handleTradeButton', () => {
@@ -46,15 +52,40 @@ describe('handleTradeButton', () => {
         expect(interaction.editReply).not.toHaveBeenCalled();
     });
 
-    it('posts a moved-asset refusal and keeps the buttons', async () => {
-        const reason = 'A pick in this offer is no longer available. Reject this offer to clear it.';
+    it('posts any other refusal about a pick and keeps the buttons', async () => {
+        const reason = 'A draft pick in this trade is no longer available. In Discord, press Decline.';
         const interaction = await pressAccept(
-            new Response(JSON.stringify({ error: { message: reason } }), { status: 409 }),
+            new Response(JSON.stringify({ error: { code: 'trade_illegal', message: reason } }), { status: 409 }),
         );
 
         expect(interaction.followUp).toHaveBeenCalledTimes(1);
         expect(interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data.description).toBe(reason);
         expect(interaction.editReply).not.toHaveBeenCalled();
+    });
+
+    it.each(['accept', 'decline'] as const)('says why and removes the buttons when %s finds a called-off offer', async (action) => {
+        const reason = 'The Metros can no longer send Test Player, who is on waivers.';
+        const interaction = await press(
+            action,
+            new Response(JSON.stringify({ error: { code: 'trade_auto_rejected', message: reason } }), { status: 409 }),
+        );
+
+        expect(interaction.editReply).toHaveBeenCalledTimes(1);
+        const message = interaction.editReply.mock.calls[0]?.[0];
+        expect(message?.embeds[0]?.data.title).toBe('Trade Called Off');
+        expect(message?.embeds[0]?.data.description).toBe(reason);
+        expect(message?.components).toEqual([]);
+        expect(interaction.followUp).not.toHaveBeenCalled();
+    });
+
+    it('still removes the buttons when a called-off answer has no reason', async () => {
+        const interaction = await pressAccept(
+            new Response(JSON.stringify({ error: { code: 'trade_auto_rejected' } }), { status: 409 }),
+        );
+
+        const message = interaction.editReply.mock.calls[0]?.[0];
+        expect(message?.embeds[0]?.data.description).toBe('A player or pick in this trade can no longer be traded.');
+        expect(message?.components).toEqual([]);
     });
 
     it('still replaces the message on a 500', async () => {

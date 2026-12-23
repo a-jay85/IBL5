@@ -14,10 +14,12 @@ interface TradeApiResponse {
 }
 
 interface TradeApiError {
-    error?: { message?: string };
+    error?: { code?: string; message?: string };
 }
 
 const REFUSAL_FALLBACK = 'This trade would break the salary cap or a roster limit.';
+const CALLED_OFF_CODE = 'trade_auto_rejected';
+const CALLED_OFF_FALLBACK = 'A player or pick in this trade can no longer be traded.';
 
 export async function handleTradeButton(interaction: ButtonInteraction): Promise<void> {
     const customId = interaction.customId;
@@ -85,9 +87,22 @@ export async function handleTradeButton(interaction: ButtonInteraction): Promise
 
             await interaction.editReply({ embeds: [embed], components: [] });
         } else if (response.status === 409) {
-            // Refused: a cap or roster limit, or a player or pick that already moved. The offer is
-            // still pending, so send the reason as a new message and keep the offer and its buttons.
             const body = (await response.json().catch(() => null)) as TradeApiError | null;
+
+            // The server called the offer off and deleted it, so the buttons must go.
+            if (body?.error?.code === CALLED_OFF_CODE) {
+                const calledOff = new EmbedBuilder()
+                    .setTitle('Trade Called Off')
+                    .setDescription(body.error.message || CALLED_OFF_FALLBACK)
+                    .setColor(0xfee75c)
+                    .setTimestamp();
+
+                await interaction.editReply({ embeds: [calledOff], components: [] });
+                return;
+            }
+
+            // Any other 409 is a refusal, and the offer is still pending. Send the reason
+            // as a new message and leave the offer and its buttons as they are.
             const embed = new EmbedBuilder()
                 .setTitle('Trade Not Allowed')
                 .setDescription(body?.error?.message || REFUSAL_FALLBACK)

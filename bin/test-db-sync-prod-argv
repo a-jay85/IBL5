@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bin/test-db-sync-prod-argv — characterization harness for the mariadb argv that
-# bin/db-sync-prod sends to `docker exec` on the --snapshot path, plus the
+# bin/db-sync-prod sends to `docker exec` on the --snapshot and prod paths, plus the
 # bin/lib/db-helpers.sh constants and db_cmd helper behind it.
 #
 # Pins the six preserve-tables probes, the in-container preserved-tables dump,
@@ -12,6 +12,7 @@
 # M1-M3 DB_CMD composition in db-migrate/db-test-up/wt-up, E1 e2e-wt pin, P1 keep-list
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
+# G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -45,7 +46,16 @@ case "$1" in
     ps)   printf 'ibl5-mariadb\n'; exit 0 ;;
     exec)
         case "$*" in
-            *'/* pre-sync */'*)      printf '%s' "${STUB_PRE_VERSIONS:-}" ;;
+            *'/* restore-history */'*)
+                if [ "${STUB_RESTORE_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 2002 (HY000): stub restore failure" >&2
+                    exit "$STUB_RESTORE_RC"
+                fi
+                if [ -n "${STUB_HIST:-}" ]; then
+                    sed -nE 's/.*VALUES (.*);$/\1/p' <<<"$*" | tr -d "()'" | tr ',' '\n' > "$STUB_HIST"
+                fi ;;
+            *'/* pre-sync */'*)
+                if [ -n "${STUB_HIST:-}" ]; then cat "$STUB_HIST"; else printf '%s' "${STUB_PRE_VERSIONS:-}"; fi ;;
             *'/* post-backfill */'*) printf '%s' "${STUB_POST_VERSIONS:-}" ;;
             *information_schema.tables*)
                 if [ "${STUB_PROBE_RC:-0}" -ne 0 ]; then
@@ -57,8 +67,12 @@ case "$1" in
                 [ -n "${STUB_DUMP_STDERR:-}" ] && echo "$STUB_DUMP_STDERR" >&2
                 printf -- '-- stub dump body\nINSERT INTO ibl_api_keys VALUES (1);\n' ;;
             *--force*)
-                cat >/dev/null
-                [ -n "${STUB_IMPORT_ERROR:-}" ] && echo "$STUB_IMPORT_ERROR" ;;
+                body=$(cat)
+                # STUB_HIST models schema_migrations: a load recreates the table empty.
+                if [ -n "${STUB_HIST:-}" ]; then : > "$STUB_HIST"; fi
+                if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
+                    echo "$STUB_IMPORT_ERROR"
+                fi ;;
             *) : ;;
         esac
         exit 0 ;;
@@ -66,6 +80,32 @@ case "$1" in
 esac
 STUB
 chmod +x "$STUBBIN/docker"
+
+# Host clients for the prod path. The dump stub names the pass from the argv,
+# logs it, and exits 3 when STUB_FAIL_PASS names that pass.
+cat > "$STUBBIN/mariadb" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *GENERATED*)            printf '%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
+    *'engine IS NOT NULL'*) printf 'ibl_plr\nibl_team_info\n%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
+esac
+STUB
+cat > "$STUBBIN/mariadb-dump" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+    *' --triggers '*)     p=schema ;;
+    *' --routines '*)     p=routines ;;
+    *' ibl_box_scores '*) p=generated ;;
+    *)                    p=data ;;
+esac
+printf '%s\n' "$p" >> "$STUB_ARGV_LOG.dump"
+printf -- '-- stub %s dump\n' "$p"
+if [ "$p" = "${STUB_FAIL_PASS:-}" ]; then
+    echo "mariadb-dump: Error 2013: Lost connection to server during query" >&2
+    exit 3
+fi
+STUB
+chmod +x "$STUBBIN/mariadb" "$STUBBIN/mariadb-dump"
 
 # Sandbox checkout so REPO_ROOT inside db-sync-prod resolves here and
 # worktrees_parent_dir sees a git repo.
@@ -92,6 +132,28 @@ run_sync() {   # usage: run_sync [VAR=value ...] — extra env assignments for a
     set -e
     ERR=$(cat "$TMP/err")
     LOG=$(cat "$STUB_ARGV_LOG.docker")
+}
+
+# The prod path (no --snapshot) reads this sandbox .env. "none" skips the SSH tunnel.
+printf 'REMOTE_HOST=prod.example\nREMOTE_USER=stub\nREMOTE_PASSWORD=stub\nREMOTE_SSH_HOST=none\n' > "$MAIN/.env"
+
+run_prod() {   # usage: run_prod [VAR=value ...], the prod path with host clients stubbed
+    : > "$STUB_ARGV_LOG.docker"
+    : > "$STUB_ARGV_LOG.dump"
+    set +e
+    OUT=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
+          STUB_ARGV_LOG="$STUB_ARGV_LOG" "$@" "$MAIN/bin/db-sync-prod" 2>"$TMP/err")
+    RC=$?
+    set -e
+    ERR=$(cat "$TMP/err")
+    LOG=$(cat "$STUB_ARGV_LOG.docker")
+    DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
+}
+prod_case() {  # <label> <want-rc> <want-complete 0|1> <want-dump-passes>
+    printf 'VERDICT %s rc=%s complete=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")"
+    assert_eq "$1 exit code" "$2" "$RC"
+    assert_eq "$1 Sync Complete printed" "$3" "$(count_in '=== Sync Complete ===' "$OUT")"
+    assert_eq "$1 dump passes run" "$4" "$DUMPS"
 }
 
 # The default-argv pin. The expected strings are what the unmodified
@@ -399,6 +461,90 @@ if [ "$RC" -ne 0 ]; then pass "R9 exits non-zero"; else failcase "R9 exits non-z
 assert_match "R9 names the bad name" "unexpected migration name 199_Bad Name.sql" "$ERR"
 assert_eq "R9 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
 r_teardown
+
+# G1-G7: the exit status of every prod dump pass reaches the script's exit code.
+G_RESTORE='/* restore-history */'
+run_prod
+prod_case G1 0 1 "schema data generated routines"          # healthy
+assert_eq "G1 history untouched" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+run_prod STUB_FAIL_PASS=schema
+prod_case G2 1 0 "schema"
+assert_match "G2 names the pass" "the schema dump pass failed (exit 3)" "$ERR"
+assert_eq "G2 no backfill" "0" "$(count_in 'Backfilling schema_migrations' "$OUT")"
+
+run_prod STUB_FAIL_PASS=data                                # a later pass succeeds
+prod_case G3 1 0 "schema data"
+assert_match "G3 names the pass" "the table data dump pass failed (exit 3)" "$ERR"
+assert_eq "G3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+run_prod STUB_FAIL_PASS=data STUB_GEN_TABLES=               # trailing if returns 0
+prod_case G4 1 0 "schema data"
+
+run_prod STUB_FAIL_PASS=generated
+prod_case G5 1 0 "schema data generated"
+assert_match "G5 names the pass" "the generated-column table data dump pass failed (exit 3)" "$ERR"
+
+run_prod STUB_FAIL_PASS=routines STUB_PRE_VERSIONS="$R_PRE" # non-fatal by design
+prod_case G6 0 1 "schema data generated routines"
+assert_match "G6 warning" "WARNING: routines dump failed or timed out" "$ERR"
+assert_eq "G6 history untouched" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+run_prod STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub schema dump"
+prod_case G7 1 0 "schema data generated"
+
+# G8-G12, S2-S3: a failed load puts the pre-sync migration history back.
+G_A="'153_create_bug_pipeline_tables.sql'"
+G_B="'178_add_roster_error_class_to_bug_reports.sql'"
+G_DEL="DELETE FROM schema_migrations WHERE version NOT IN ($G_A,$G_B);"
+G_INS="INSERT IGNORE INTO schema_migrations (version) VALUES ($G_A),($G_B);"
+run_prod STUB_FAIL_PASS=data STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "G8 exit 1" "1" "$RC"
+assert_eq "G8 rows the load added are removed" "1" "$(count_in "$G_DEL" "$LOG")"
+assert_eq "G8 pre-sync rows are put back" "1" "$(count_in "$G_INS" "$LOG")"
+
+run_prod STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "G9 import failure exits 1" "1" "$RC"
+assert_eq "G9 import failure restores history" "1" "$(count_in "$G_INS" "$LOG")"
+
+# G10 near-miss: names with a quote or a space never reach SQL.
+run_prod STUB_FAIL_PASS=data STUB_PRE_VERSIONS="$R_PRE"$'\n1\'); DROP TABLE x; --\nbad name.sql'
+assert_eq "G10 exit 1" "1" "$RC"
+assert_eq "G10 only valid names restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "G10 quoted name absent from argv" "0" "$(count_in 'DROP TABLE x' "$LOG")"
+assert_match "G10 counts the skipped names" "2 migration name(s) left out of the restore" "$ERR"
+
+# G11: a failed restore keeps exit 1 and saves the list.
+run_prod STUB_FAIL_PASS=data STUB_PRE_VERSIONS="$R_PRE" STUB_RESTORE_RC=1
+assert_eq "G11 exit 1" "1" "$RC"
+assert_match "G11 says so" "could not restore the pre-sync migration history" "$ERR"
+G_SAVED=$(sed -n 's/.*version list is saved at: //p' <<<"$ERR")
+if [ -n "$G_SAVED" ] && [ -f "$G_SAVED" ]; then
+    assert_eq "G11 saved list" "$R_PRE" "$(cat "$G_SAVED")"
+else
+    failcase "G11 saved list" "no file at [$G_SAVED]"
+fi
+
+# G12: two real runs share $TMP/hist, the stub's schema_migrations. Run 1 fails after the
+# load emptied it; run 2 must still see 198 as new to this database and replay it.
+r_fixture "$R_OK_BODY"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_prod STUB_HIST="$TMP/hist" STUB_FAIL_PASS=data STUB_POST_VERSIONS="$R_POST"
+assert_eq "G12 run 1 exits 1" "1" "$RC"
+assert_eq "G12 run 1 restores the history" "$R_PRE" "$(cat "$TMP/hist")"
+run_prod STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "G12 rerun exits 0" "0" "$RC"
+assert_match "G12 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+r_teardown
+
+# S2: the snapshot load fails. S3: the load passes and the backup replay after it fails.
+run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S2 exit 1" "1" "$RC"
+assert_eq "S2 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub dump body" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S3 exit 1" "1" "$RC"
+assert_match "S3 backup replay failed" "replay of preserved-tables backup failed" "$ERR"
+assert_eq "S3 history restored" "1" "$(count_in "$G_INS" "$LOG")"
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on

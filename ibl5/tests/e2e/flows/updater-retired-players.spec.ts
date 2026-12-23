@@ -71,6 +71,29 @@ test.describe('Updater retired players import', () => {
     expect(after.year_total).toBe(before.year_total + 2);
   });
 
+  test('a later save that drops a retiree removes the stored row', async ({
+    page,
+    request,
+  }) => {
+    await plantRetireeSave(request, SEASON_YEAR, SEASON_YEAR);
+    await runUpdater(page);
+    const stored = await getRetirees(request, SEASON_YEAR);
+    expect(stored.planted.map((row) => row.jsb_pid)).toEqual([990101, 990102]);
+
+    await plantRetireeSave(request, SEASON_YEAR, SEASON_YEAR, 1);
+    await runUpdater(page);
+
+    await expect(
+      page.getByText(
+        `Removed retiree E2E Retiree Two (990102) at ${SEASON_YEAR}: this save no longer lists him`,
+      ),
+    ).toBeVisible({ timeout: 60_000 });
+    await assertNoPhpErrors(page);
+    const after = await getRetirees(request, SEASON_YEAR);
+    expect(after.planted.map((row) => row.jsb_pid)).toEqual([990101]);
+    expect(after.year_total).toBe(stored.year_total - 1);
+  });
+
   test('a save made before the season closed stores no retirees and says why', async ({
     page,
     request,

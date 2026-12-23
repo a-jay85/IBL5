@@ -942,7 +942,8 @@ if ($method === 'DELETE' && $action === 'set-title-fixture') {
 
 // Retired-player import fixtures for flows/updater-retired-players.spec.ts.
 //   DELETE ?action=plant-retiree-save&year=N&his_year=M&present=1
-//          write a made-up save (loose IBL5.his and IBL5.ret) whose .his ends at season M
+//          write a made-up save (loose IBL5.his and IBL5.ret) whose .his ends at season M;
+//          listed=1 leaves the second retiree out of the .ret
 //   DELETE ?action=plant-retiree-save&year=N&present=0
 //          remove that save and every row the updater stored from it
 //   GET    ?action=get-retirees&year=N
@@ -980,7 +981,8 @@ if (($method === 'DELETE' && $action === 'plant-retiree-save') || ($method === '
             $response = ['planted' => $planted, 'year_total' => $total];
         } else {
             $ret = '';
-            foreach ($retirees as $pid => $name) {
+            $listed = (int) ($_GET['listed'] ?? 2) === 1 ? 1 : 2;
+            foreach (array_slice($retirees, 0, $listed, true) as $pid => $name) {
                 $ret .= $name . ' ' . $pid . "\r\n";
             }
             // JSB writes the year a season began, one less than its ending year.
@@ -1005,7 +1007,7 @@ if (($method === 'DELETE' && $action === 'plant-retiree-save') || ($method === '
                         throw new RuntimeException('could not write ' . basename($path));
                     }
                 }
-                $response = ['retirees' => array_values($retirees)];
+                $response = ['retirees' => array_values(array_slice($retirees, 0, $listed, true))];
             } else {
                 foreach ($files as $path => [$name, $contents]) {
                     if (file_exists($path) && $isOurs($path, $name) && !unlink($path)) {

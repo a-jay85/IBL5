@@ -18,7 +18,7 @@ class TradeReviewView
      */
     public function renderTradeReview(array $pageData): string
     {
-        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string} $pageData */
+        /** @var array{userTeam: string, userTeamId: int, tradeOffers: array<int, array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>, fromTeamId: int, toTeamId: int, fromColor1: string, toColor1: string, fromCash: array<int, int>, toCash: array<int, int>, cashStartYear: int, cashEndYear: int, seasonEndingYear: int}}>, teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>, result?: string, error?: string, tradeNotes?: array<int, string>} $pageData */
 
         $userTeamId = $pageData['userTeamId'];
         $tradeOffers = $pageData['tradeOffers'];
@@ -36,6 +36,7 @@ class TradeReviewView
 </div>
 <div class="trading-review-wrapper">
     <div class="trading-review-offers">
+<?= HtmlSanitizer::trusted($this->renderTradeNotes($pageData['tradeNotes'] ?? [])) ?>
 <?php if ($tradeOffers !== []):
     // One CSRF token per action shared by every offer card's accept/reject form
     // on this render. Generating a token per card overflowed CsrfGuard's
@@ -79,6 +80,14 @@ class TradeReviewView
 <?php endif; ?>
         <?php
         return (string) ob_get_clean();
+    }
+
+    /**
+     * @param array<int, string> $notes Note text keyed by trade offer ID
+     */
+    private function renderTradeNotes(array $notes): string
+    {
+        return (new TradeNoteView())->render($notes);
     }
 
     /**

@@ -77,6 +77,7 @@ interface TradingServiceInterface
      *             seasonEndingYear: int
      *         }
      *     }>,
+     *     tradeNotes: array<int, string>,
      *     teams: list<array{name: string, city: string, fullName: string, teamid: int, color1: string, color2: string, mobileOrder: int}>
      * }
      */

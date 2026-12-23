@@ -1,6 +1,15 @@
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
-import { setAward } from '../helpers/test-state';
+import {
+  deleteAwardsAfter,
+  getAwards,
+  setAward,
+  setEoyVotes,
+  setLeadersHtm,
+  setLeadersHtmWithAwardTeams,
+  setState,
+} from '../helpers/test-state';
+import type { AwardRow } from '../helpers/test-state';
 import { publicStorageState } from '../helpers/public-storage-state';
 
 // Finals MVP flow — sets Finals MVP for the current season year.
@@ -356,6 +365,162 @@ test.describe('LeagueControlPanel — Generate Season Awards', () => {
 
     const body = await page.locator('body').textContent();
     expect(body).toContain('Leaders.htm');
+  });
+
+  test.describe('success press', () => {
+    // Highest row ids before the press. The button writes real player names, so
+    // cleanup deletes by row id and leaves rows that were already there.
+    let snapshot: { awardId: number; gmId: number } | null = null;
+    let previousYear: Record<string, string> = {};
+
+    // The button writes to the season in the database. A local copy may sit on
+    // another season than the CI seed, and cleanup only covers SEASON_YEAR.
+    test.beforeEach(async ({ request }) => {
+      const result = await setState(request, {
+        'Current Season Ending Year': String(SEASON_YEAR),
+      });
+      previousYear = result.previous;
+    });
+
+    test.afterEach(async ({ request }) => {
+      if (snapshot !== null) {
+        await deleteAwardsAfter(request, SEASON_YEAR, snapshot.awardId, snapshot.gmId);
+      }
+      snapshot = null;
+      await setLeadersHtm(request, false);
+      await setEoyVotes(request, 0);
+      await setState(request, { ...previousYear, 'Current Season Phase': 'Free Agency' });
+    });
+
+    test('Generate Season Awards succeeds and a second press adds nothing', async ({
+      page,
+      request,
+    }) => {
+      await setEoyVotes(request, 21);
+      await setLeadersHtm(request, true);
+      const before = await getAwards(request, SEASON_YEAR);
+      snapshot = {
+        awardId: Math.max(0, ...before.awards.map((r) => r.table_id)),
+        gmId: Math.max(0, ...before.gm_awards.map((r) => r.table_id)),
+      };
+
+      await page.goto('modules.php?name=LeagueControlPanel');
+      const phaseSelect = page.locator('select[name="SeasonPhase"]');
+      await phaseSelect.selectOption('Playoffs');
+      const phaseButton = page.locator('button[value="set_season_phase"]');
+      await Promise.all([
+        page.waitForURL(/success=/),
+        phaseButton.click(),
+      ]);
+
+      const generateButton = page.locator('button[value="generate_awards"]');
+      const alert = page.locator('.ibl-alert--success');
+      // The page is already on a success= URL, so wait for the next document.
+      await Promise.all([
+        page.waitForEvent('load'),
+        generateButton.click(),
+      ]);
+      await expect(alert).toHaveText(/Season awards generated: [1-9]\d* inserted/);
+      await assertNoPhpErrors(page, 'after the first awards press');
+
+      await Promise.all([
+        page.waitForEvent('load'),
+        generateButton.click(),
+      ]);
+      await expect(alert).toHaveText(/Season awards generated: 0 inserted/);
+      await assertNoPhpErrors(page, 'after the second awards press');
+    });
+
+    test('a voted player that Leaders.htm lists without their apostrophe gets one spot per team type', async ({
+      page,
+      request,
+    }) => {
+      const player = "E2E O'Leader";
+      await setLeadersHtmWithAwardTeams(request);
+      const before = await getAwards(request, SEASON_YEAR);
+      snapshot = {
+        awardId: Math.max(0, ...before.awards.map((r) => r.table_id)),
+        gmId: Math.max(0, ...before.gm_awards.map((r) => r.table_id)),
+      };
+      const teamRows = (rows: AwardRow[]) => rows.filter((r) => /^All-.* Team/.test(r.award));
+      expect(teamRows(before.awards)).toEqual([]);
+
+      await setState(request, { 'Current Season Phase': 'Playoffs' });
+      await page.goto('modules.php?name=LeagueControlPanel');
+      const generateButton = page.locator('button[value="generate_awards"]');
+      const alert = page.locator('.ibl-alert--success');
+      await Promise.all([page.waitForURL(/success=/), generateButton.click()]);
+      await expect(alert).toHaveText(/Season awards generated: [1-9]\d* inserted/);
+      await assertNoPhpErrors(page, 'after the first awards press');
+
+      const { awards } = await getAwards(request, SEASON_YEAR);
+      expect(awards.filter((r) => r.name === 'E2E OLeader')).toEqual([]);
+      expect(
+        awards.filter((r) => r.award === 'Defensive Player of the Year (1st)').map((r) => r.name),
+      ).toEqual([player]);
+
+      const perTeam: Record<string, number> = {};
+      for (const row of teamRows(awards)) {
+        perTeam[row.award] = (perTeam[row.award] ?? 0) + 1;
+      }
+      expect(perTeam).toEqual({
+        'All-League First Team': 5,
+        'All-League Second Team': 5,
+        'All-League Third Team': 5,
+        'All-Defensive Team (1st)': 5,
+        'All-Defensive Team (2nd)': 5,
+        'All-Defensive Team (3rd)': 5,
+        'All-Rookie Team (1st)': 5,
+        'All-Rookie Team (2nd)': 5,
+        'All-Rookie Team (3rd)': 5,
+      });
+      for (const type of ['All-League', 'All-Defensive', 'All-Rookie']) {
+        const spots = teamRows(awards).filter(
+          (r) => r.award.startsWith(type) && r.name === player,
+        );
+        expect(spots, `${type} spots`).toHaveLength(1);
+      }
+
+      await Promise.all([page.waitForEvent('load'), generateButton.click()]);
+      await expect(alert).toHaveText(/Season awards generated: 0 inserted/);
+      await assertNoPhpErrors(page, 'after the second awards press');
+      expect((await getAwards(request, SEASON_YEAR)).awards).toEqual(awards);
+    });
+
+    test('a rerun deletes the misspelled rows of a player saved under both spellings', async ({
+      page,
+      request,
+    }) => {
+      const player = "E2E O'Leader";
+      const misspelled = 'E2E OLeader';
+      const before = await getAwards(request, SEASON_YEAR);
+      snapshot = {
+        awardId: Math.max(0, ...before.awards.map((r) => r.table_id)),
+        gmId: Math.max(0, ...before.gm_awards.map((r) => r.table_id)),
+      };
+      // Real MVP ballots in a local copy can fill every All-League spot, so check the rookie teams.
+      const spots = (rows: AwardRow[], name: string) =>
+        rows.filter((r) => r.name === name && r.award.startsWith('All-Rookie ')).map((r) => r.award);
+
+      // An earlier press saved both spellings, before the name matching.
+      await setLeadersHtmWithAwardTeams(request, SEASON_YEAR);
+      const old = (await getAwards(request, SEASON_YEAR)).awards;
+      expect(spots(old, player)).toHaveLength(1);
+      expect(spots(old, misspelled)).toHaveLength(1);
+      expect(spots(old, misspelled)).not.toEqual(spots(old, player));
+
+      await setState(request, { 'Current Season Phase': 'Playoffs' });
+      await page.goto('modules.php?name=LeagueControlPanel');
+      const generateButton = page.locator('button[value="generate_awards"]');
+      const alert = page.locator('.ibl-alert--success');
+
+      await Promise.all([page.waitForURL(/success=/), generateButton.click()]);
+      await expect(alert).toHaveText(/Season awards generated: [1-9]\d* inserted/);
+      await assertNoPhpErrors(page, 'after the rerun');
+      const { awards } = await getAwards(request, SEASON_YEAR);
+      expect(awards.filter((r) => r.name === misspelled)).toEqual([]);
+      expect(spots(awards, player)).toEqual(spots(old, player));
+    });
   });
 
   test('generate_awards button absent in Regular Season', async ({

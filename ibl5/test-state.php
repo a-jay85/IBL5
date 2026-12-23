@@ -785,7 +785,12 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
 // for E2E testing of the GenerateSeasonAwardsStep (Leaders.htm gate).
 // present=1&stat_leader=1&year=N writes a Leaders.htm with two stat leader rows and
 // plants the player they name, plus a rebounding spot held under another name.
-// present=0 removes either fixture and every planted row.
+// present=1&award_teams=1 writes a Leaders.htm with five players for the defensive award
+// and for each of the nine teams. The planted player is in it without their apostrophe.
+// It also plants a ballot from team 0 that votes for them with the apostrophe.
+// With &old_rows=1&year=N it also saves the player's All-Rookie spots under both spellings,
+// as presses did before the name matching.
+// present=0 removes any of these fixtures and every planted row.
 if ($method === 'DELETE' && $action === 'set-leaders-htm') {
     $present = (int)($_GET['present'] ?? -1);
     if ($present !== 0 && $present !== 1) {
@@ -795,10 +800,12 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         exit;
     }
     $statLeader = (int)($_GET['stat_leader'] ?? 0) === 1;
+    $awardTeams = (int)($_GET['award_teams'] ?? 0) === 1;
+    $oldRows = $awardTeams && (int)($_GET['old_rows'] ?? 0) === 1;
     $year = (int)($_GET['year'] ?? 0);
-    if ($statLeader && ($year < 1900 || $year > 2200)) {
+    if (($statLeader || $oldRows) && ($year < 1900 || $year > 2200)) {
         http_response_code(400);
-        echo json_encode(['error' => 'set-leaders-htm with stat_leader=1 requires a valid year']);
+        echo json_encode(['error' => 'set-leaders-htm with stat_leader=1 or old_rows=1 requires a valid year']);
         $db->close();
         exit;
     }
@@ -815,17 +822,45 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
     }
     $statFixture .= '</table></pre></body></html>';
 
+    // The raw name sits on the 2nd All League and All Rookie teams, and first for defense.
+    $td = static fn (string $name): string => '<td CLASS=tdp>PG</td><td CLASS=tdp>' . $name . '</td><td>Team1</td>';
+    $awardFixture = $fixture . '<html><body><pre><table><tr><th>po</th><th>defensive player</th><th>team</th></tr>';
+    for ($i = 1; $i <= 5; $i++) {
+        $awardFixture .= '<tr>' . $td($i === 1 ? $jsbName : 'E2E Filler DPOY ' . $i) . '</tr>';
+    }
+    foreach (['All League' => 2, 'All Defense' => 1, 'All Rookie' => 2] as $section => $rawTeam) {
+        $awardFixture .= '<tr>';
+        foreach (['1st', '2nd', '3rd'] as $rank) {
+            $awardFixture .= '<th></th><th>' . $section . ' ' . $rank . '</th><th></th>';
+        }
+        $awardFixture .= '</tr><tr>' . str_repeat('<th>po</th><th>player</th><th>team</th>', 3) . '</tr>';
+        for ($i = 1; $i <= 5; $i++) {
+            $awardFixture .= '<tr>';
+            for ($t = 1; $t <= 3; $t++) {
+                $awardFixture .= $td($i === 1 && $t === $rawTeam ? $jsbName : "E2E Filler {$section} {$t}-{$i}");
+            }
+            $awardFixture .= '</tr>';
+        }
+    }
+    $awardFixture .= '</table></pre></body></html>';
+    $ballotTeam = 'E2E Ballot';
+
     try {
         // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
         $existing = file_exists($path) ? file_get_contents($path) : null;
-        $planted = $existing === $fixture || $existing === $statFixture;
-        if ($present === 1 && $statLeader && $existing !== null && !$planted) {
+        $planted = in_array($existing, [$fixture, $statFixture, $awardFixture], true);
+        if ($present === 1 && ($statLeader || $awardTeams) && $existing !== null && !$planted) {
             throw new RuntimeException($path . ' is a real file; move it away first');
         }
 
-        if ($statLeader || $present === 0) {
+        if ($statLeader || $awardTeams || $present === 0) {
             $stmt = $db->prepare('DELETE FROM ibl_awards WHERE name IN (?, ?, ?)');
             $stmt->bind_param('sss', $fullName, $jsbName, $priorHolder);
+            $stmt->execute();
+            $stmt->close();
+            $db->query("DELETE FROM ibl_awards WHERE name LIKE 'E2E Filler %'");
+            $stmt = $db->prepare('DELETE FROM ibl_votes_EOY WHERE teamid = 0 AND team_name = ?');
+            $stmt->bind_param('s', $ballotTeam);
             $stmt->execute();
             $stmt->close();
             $stmt = $db->prepare('DELETE FROM ibl_plr WHERE pid = ? AND name = ?');
@@ -835,17 +870,31 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         }
 
         $ok = true;
-        if ($present === 1 && $statLeader) {
-            $ok = @file_put_contents($path, $statFixture) !== false;
+        if ($present === 1 && ($statLeader || $awardTeams)) {
+            $ok = @file_put_contents($path, $statLeader ? $statFixture : $awardFixture) !== false;
             // A pid that is already taken fails here on the primary key.
             $stmt = $db->prepare('INSERT INTO ibl_plr (pid, name, uuid, teamid) VALUES (?, ?, UUID(), 1)');
             $stmt->bind_param('is', $pid, $fullName);
             $stmt->execute();
             $stmt->close();
-            $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'Rebounding Leader (1st)', ?)");
-            $stmt->bind_param('is', $year, $priorHolder);
+            if ($statLeader) {
+                $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'Rebounding Leader (1st)', ?)");
+                $stmt->bind_param('is', $year, $priorHolder);
+            } else {
+                $vote = $fullName . ', Metros';
+                $gm = 'E2E GM';
+                // Every spot is filled, so the ballot adds no blank votes.
+                $stmt = $db->prepare('INSERT INTO ibl_votes_EOY (teamid, team_name, mvp_1, mvp_2, mvp_3, six_1, six_2, six_3, roy_1, roy_2, roy_3, gm_1, gm_2, gm_3) VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                $stmt->bind_param('sssssssssssss', $ballotTeam, $vote, $vote, $vote, $vote, $vote, $vote, $vote, $vote, $vote, $gm, $gm, $gm);
+            }
             $stmt->execute();
             $stmt->close();
+            if ($oldRows) {
+                $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'All-Rookie Team (1st)', ?), (?, 'All-Rookie Team (2nd)', ?)");
+                $stmt->bind_param('isis', $year, $fullName, $year, $jsbName);
+                $stmt->execute();
+                $stmt->close();
+            }
         } elseif ($present === 1 && $existing === null) {
             $ok = @file_put_contents($path, $fixture) !== false;
         } elseif ($present === 0 && $planted) {

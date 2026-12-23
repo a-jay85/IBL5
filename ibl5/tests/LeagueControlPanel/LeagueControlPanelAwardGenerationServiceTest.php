@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\LeagueControlPanel;
 
+use JsbParser\LeadersHtmParser;
 use LeagueControlPanel\LeagueControlPanelAwardGenerationService;
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
 use PHPUnit\Framework\TestCase;
@@ -118,6 +119,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     protected function setUp(): void
     {
         $this->stubRepository = self::createStub(LeagueControlPanelRepositoryInterface::class);
+        $this->stubRepository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $this->stubVotingService = self::createStub(VotingResultsServiceInterface::class);
         $this->service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->stubVotingService);
         $this->tempDir = sys_get_temp_dir() . '/award_gen_test_' . uniqid();
@@ -193,6 +195,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testInsertsGmOfTheYear(): void
     {
         $mockRepository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $mockRepository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $stubVotingService = self::createStub(VotingResultsServiceInterface::class);
         $service = new LeagueControlPanelAwardGenerationService($mockRepository, $stubVotingService);
 
@@ -504,6 +507,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testEmptyVoteCategoriesFillTeamsFromJsbAndWriteNoRankedVoteAwards(): void
     {
         $mockRepository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $mockRepository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $stubVotingService = self::createStub(VotingResultsServiceInterface::class);
         $service = new LeagueControlPanelAwardGenerationService($mockRepository, $stubVotingService);
 
@@ -695,10 +699,15 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
                 self::equalTo('upsertGmAward'),
                 self::equalTo('leaderSpotIsFilled'),
                 self::equalTo('findPlayerName'),
+                self::equalTo('renameAward'),
+                self::equalTo('findHeldAwards'),
+                self::equalTo('deleteAward'),
+                self::equalTo('runInTransaction'),
                 self::equalTo('findAwardPids'),
                 self::equalTo('awardHasNoPid'),
             ))
         );
+        $mockRepository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $mockRepository->method('upsertAward')->willReturn(1);
         $mockRepository->method('upsertGmAward')->willReturn(1);
 
@@ -813,6 +822,323 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame([], preg_grep('/ Leader \(/', array_keys($written)));
     }
 
+    public function testVotedPlayerIsNotRepeatedUnderLeadersHtmSpelling(): void
+    {
+        $leadersPath = $this->writeLeadersHtmWithTeams();
+        $rawName = LeadersHtmParser::parseFile($leadersPath)['teams']['All-League Second Team'][0]['name'];
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === $rawName ? "O'Voted" : null);
+        $votes = [];
+        foreach (["O'Voted", 'V2', 'V3', 'V4', 'V5'] as $i => $name) {
+            $votes[] = ['name' => $name . ', T', 'votes' => 10 - $i, 'pid' => $i + 1];
+        }
+        $this->stubVotingService->method('getEndOfYearResults')->willReturn([
+            ['title' => 'Most Valuable Player', 'rows' => $votes],
+        ]);
+        /** @var array<string, list<string>> $namesByAward */
+        $namesByAward = [];
+        $this->stubRepository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name) use (&$namesByAward): int {
+                $namesByAward[$award][] = $name;
+                return 1;
+            });
+
+        $this->service->generateSeasonAwards(2025, $leadersPath);
+
+        $this->assertContains("O'Voted", $namesByAward['All-League First Team']);
+        $this->assertCount(5, $namesByAward['All-League Second Team']);
+        $this->assertNotContains("O'Voted", $namesByAward['All-League Second Team']);
+        $this->assertNotContains($rawName, $namesByAward['All-League Second Team']);
+        $this->assertNotContains($rawName, $namesByAward['All-League Third Team']);
+    }
+
+    public function testDpoyAndDefensiveTeamsUsePlayerTableName(): void
+    {
+        $this->stubRepository->method('findPlayerName')->willReturnCallback(
+            static fn (string $name): ?string => ['DPOY1' => "DPOY'1", 'All Defense0P1' => "All Defense0P'1"][$name] ?? null
+        );
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(["DPOY'1"], $written['Defensive Player of the Year (1st)']);
+        $this->assertSame(['DPOY2'], $written['Defensive Player of the Year (2nd)']);
+        $this->assertSame("All Defense0P'1", $written['All-Defensive Team (1st)'][0]);
+    }
+
+    public function testRowsUnderLeadersHtmSpellingAreRenamedBeforeSaving(): void
+    {
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === 'DPOY1' ? "DPOY'1" : null);
+        $searched = [];
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static function (int $year, array $awards, string $name) use (&$searched): array {
+                // The team fill also looks up every other player.
+                if (!in_array($name, ['DPOY1', "DPOY'1"], true)) {
+                    return [];
+                }
+                $searched[] = $awards;
+                return $name === 'DPOY1' ? ['Defensive Player of the Year (1st)'] : [];
+            }
+        );
+        /** @var array<string, list<string>> $written */
+        $written = [];
+        $renames = [];
+        $this->stubRepository->method('renameAward')->willReturnCallback(
+            function (int $year, string $award, string $old, string $new) use (&$written, &$renames): int {
+                $renames[] = [$year, $award, $old, $new, isset($written['Defensive Player of the Year (1st)'])];
+                return 1;
+            }
+        );
+        $this->generateRecordingAwards($written);
+
+        $ranks = [];
+        foreach (['(1st)', '(2nd)', '(3rd)', '(4th)', '(5th)'] as $rank) {
+            $ranks[] = 'Defensive Player of the Year ' . $rank;
+        }
+        $this->assertSame([$ranks, $ranks], $searched);
+        $this->assertSame([[2025, 'Defensive Player of the Year (1st)', 'DPOY1', "DPOY'1", false]], $renames);
+    }
+
+    public function testUnknownAndMatchingNamesAreNotRenamed(): void
+    {
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === 'DPOY1' ? 'DPOY1' : null);
+        $this->stubRepository->method('findHeldAwards')
+            ->willReturnCallback(static fn (int $year, array $awards): array => $awards);
+        $changes = 0;
+        $countChange = static function () use (&$changes): int {
+            $changes++;
+            return 1;
+        };
+        $this->stubRepository->method('renameAward')->willReturnCallback($countChange);
+        $this->stubRepository->method('deleteAward')->willReturnCallback($countChange);
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(0, $changes);
+        $this->assertSame(['DPOY1'], $written['Defensive Player of the Year (1st)']);
+        $this->assertSame(['DPOY2'], $written['Defensive Player of the Year (2nd)']);
+    }
+
+    public function testStatLeaderRowsAreNeverRenamed(): void
+    {
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === 'S1' ? "S'1" : null);
+        $renames = 0;
+        $this->stubRepository->method('renameAward')->willReturnCallback(function () use (&$renames): int {
+            $renames++;
+            return 0;
+        });
+        $this->stubRepository->method('findHeldAwards')
+            ->willReturnCallback(static fn (int $year, array $awards): array => $awards);
+        $this->stubRepository->method('deleteAward')->willReturnCallback(function () use (&$renames): int {
+            $renames++;
+            return 0;
+        });
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(0, $renames);
+        $this->assertSame(["S'1"], $written['Scoring Leader (1st)']);
+    }
+
+    /** @return array<string, array{string, list<string>, list<string>}> leader, renamed rows, deleted rows */
+    public static function twiceSavedDpoyLeaders(): array
+    {
+        $first = 'Defensive Player of the Year (1st)';
+        $second = 'Defensive Player of the Year (2nd)';
+
+        return [
+            'ranked on one of the rows' => ['DPOY2', [$second], [$first]],
+            'ranked on neither row' => ['DPOY3', [], [$first, $second]],
+        ];
+    }
+
+    /**
+     * @param list<string> $renamed
+     * @param list<string> $deleted
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('twiceSavedDpoyLeaders')]
+    public function testTwiceSavedDpoyKeepsOnlyTheRowThisRunGives(string $leader, array $renamed, array $deleted): void
+    {
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === $leader ? "O'Leader" : null);
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static fn (int $year, array $awards, string $name): array => $name === $leader
+                ? ['Defensive Player of the Year (1st)', 'Defensive Player of the Year (2nd)']
+                : []
+        );
+        $seen = ['rename' => [], 'delete' => []];
+        $this->stubRepository->method('renameAward')->willReturnCallback(
+            static function (int $year, string $award) use (&$seen): int {
+                $seen['rename'][] = $award;
+                return 1;
+            }
+        );
+        $this->stubRepository->method('deleteAward')->willReturnCallback(
+            static function (int $year, string $award) use (&$seen): int {
+                $seen['delete'][] = $award;
+                return 1;
+            }
+        );
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(['rename' => $renamed, 'delete' => $deleted], $seen);
+    }
+
+    /** @return array<string, array{string, list<string>, list<string>}> leader, renamed rows, deleted rows */
+    public static function onceSavedDpoyLeaders(): array
+    {
+        $second = 'Defensive Player of the Year (2nd)';
+
+        return [
+            'now ranked higher' => ['DPOY1', [], [$second]],
+            'still ranked there' => ['DPOY2', [$second], []],
+            'now ranked lower' => ['DPOY3', [], [$second]],
+        ];
+    }
+
+    /**
+     * @param list<string> $renamed
+     * @param list<string> $deleted
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('onceSavedDpoyLeaders')]
+    public function testOnceSavedDpoyIsRenamedOnlyAtTheRankThisRunGives(string $leader, array $renamed, array $deleted): void
+    {
+        $changes = $this->recordRowChanges($leader, 'Defensive Player of the Year (2nd)');
+        $written = [];
+        $this->generateRecordingAwards($written);
+
+        $this->assertSame(['rename' => $renamed, 'delete' => $deleted], $changes->getArrayCopy());
+    }
+
+    public function testVotedPlayersOnlyMisspelledRowOnAnotherTeamIsDeleted(): void
+    {
+        $changes = $this->recordRowChanges('Twin', 'All-League Second Team');
+        $stored = $this->captureAllLeague([]);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([["O'Leader, Jets", 7]]));
+
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueSecond: [['Twin', 'Jets']]));
+
+        $this->assertSame(['rename' => [], 'delete' => ['All-League Second Team']], $changes->getArrayCopy());
+        $this->assertSame([['All-League First Team', "O'Leader", 7]], $stored->getArrayCopy());
+    }
+
+    /**
+     * Save one award row under a misspelled name, and record how the run changes it.
+     *
+     * @return \ArrayObject<string, list<string>> Awards renamed and deleted
+     */
+    private function recordRowChanges(string $misspelled, string $savedAward): \ArrayObject
+    {
+        /** @var \ArrayObject<string, list<string>> $changes */
+        $changes = new \ArrayObject(['rename' => [], 'delete' => []]);
+        $this->stubRepository->method('findPlayerName')
+            ->willReturnCallback(static fn (string $name): ?string => $name === $misspelled ? "O'Leader" : null);
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static fn (int $year, array $awards, string $name): array => $name === $misspelled
+                ? array_values(array_intersect($awards, [$savedAward]))
+                : []
+        );
+        $this->stubRepository->method('renameAward')->willReturnCallback(
+            static function (int $year, string $award) use ($changes): int {
+                $changes['rename'] = [...$changes['rename'] ?? [], $award];
+                return 1;
+            }
+        );
+        $this->stubRepository->method('deleteAward')->willReturnCallback(
+            static function (int $year, string $award) use ($changes): int {
+                $changes['delete'] = [...$changes['delete'] ?? [], $award];
+                return 1;
+            }
+        );
+        return $changes;
+    }
+
+    public function testTwiceSavedPlayerKeepsHisOwnRowNotHisNamesakes(): void
+    {
+        $first = 'Defensive Player of the Year (1st)';
+        $second = 'Defensive Player of the Year (2nd)';
+        $this->stubNoVotes();
+        $this->stubRepository->method('findAwardPids')->willReturnCallback(
+            static fn (int $year, string $name, string $team = ''): array => $team === 'Jets' ? [7] : [8]
+        );
+        $this->stubRepository->method('findPlayerName')->willReturn("Tw'in");
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static fn (int $year, array $awards, string $name, ?int $pid = null): array => $name === 'Twin' && $pid === 8
+                ? [$first, $second]
+                : []
+        );
+        $renamed = [];
+        $this->stubRepository->method('renameAward')->willReturnCallback(
+            static function (int $year, string $award, string $old, string $new, ?int $pid = null) use (&$renamed): int {
+                $renamed[] = [$award, $pid];
+                return 1;
+            }
+        );
+
+        $this->service->generateSeasonAwards(2025, $this->writeLeaders(dpoy: [['Twin', 'Jets'], ['Twin', 'Sharks']]));
+
+        $this->assertSame([[$second, 8]], $renamed);
+    }
+
+    public function testRowsUnderTwoSpellingsDoNotHoldThePlayerToEitherTeam(): void
+    {
+        $this->stubNoVotes();
+        $this->stubRepository->method('findPlayerName')->willReturn("Twin O'Neal");
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static fn (int $year, array $awards, string $name): array => match ($name) {
+                'Twin ONeal' => ['All-League Second Team'],
+                'Twin Oneal' => ['All-League Third Team'],
+                default => [],
+            }
+        );
+        $stored = $this->captureAllLeague([]);
+
+        $this->service->generateSeasonAwards(
+            2025,
+            $this->writeLeaders(allLeagueFirst: [['Twin ONeal', 'Jets']], allLeagueSecond: [['Twin Oneal', 'Jets']]),
+        );
+
+        $this->assertSame([['All-League First Team', "Twin O'Neal", null]], $stored->getArrayCopy());
+    }
+
+    /** @return array<string, array{list<int>, ?int}> ids the name fits, rows the cleanup may touch */
+    public static function cleanupScopes(): array
+    {
+        return [
+            'one player' => [[7], 7],
+            'nobody on the season roster' => [[], null],
+            'two players share the name' => [[7, 8], 0],
+        ];
+    }
+
+    /** @param list<int> $pids */
+    #[\PHPUnit\Framework\Attributes\DataProvider('cleanupScopes')]
+    public function testCleanupOnlyTouchesRowsThatCanBeThisPlayer(array $pids, ?int $scope): void
+    {
+        $this->stubNoVotes();
+        $this->stubRepository->method('findAwardPids')->willReturn($pids);
+        $this->stubRepository->method('findPlayerName')->willReturn("Tw'in");
+        $this->stubRepository->method('findHeldAwards')->willReturnCallback(
+            static fn (int $year, array $awards, string $name): array => $name === 'Twin'
+                ? ['Defensive Player of the Year (1st)']
+                : []
+        );
+        $scopes = [];
+        $this->stubRepository->method('renameAward')->willReturnCallback(
+            static function (int $year, string $award, string $old, string $new, ?int $pid = null) use (&$scopes): int {
+                $scopes[] = $pid;
+                return 1;
+            }
+        );
+
+        $this->service->generateSeasonAwards(2025, $this->writeLeaders(dpoy: [['Twin', 'Sharks']]));
+
+        $this->assertSame([$scope], $scopes);
+    }
+
     /**
      * Run generation with empty votes and record every name written per award.
      *
@@ -834,6 +1160,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testVotePidIsPassedOnForRankedAndTeamAwards(): void
     {
         $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $repository->expects($this->never())->method('findAwardPids');
         // A vote that carries a pid is never unclear, so there is nothing to check afterwards.
         $repository->expects($this->never())->method('awardHasNoPid');
@@ -856,6 +1183,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testVoteWithoutPidLooksUpByNameAndTheTeamInItsLabel(): void
     {
         $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $repository->expects($this->exactly(2))
             ->method('findAwardPids')
             ->with(2025, 'Twin', 'Sharks')
@@ -973,6 +1301,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testNoteAndPidFollowTheNumberOfMatches(array $pids, bool $noPid, ?int $pid, string $reason): void
     {
         $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $repository->method('findAwardPids')->willReturn($pids);
         $repository->method('awardHasNoPid')->willReturn($noPid);
         $repository->expects($this->once())->method('findPlayerName')->with('Twin', $pid)->willReturn("Tw'in");
@@ -998,6 +1327,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
     public function testFilledSpotIsWrittenOnlyToGiveARowItsPid(bool $noPid, int $writes): void
     {
         $repository = self::createStub(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('runInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work());
         $repository->method('leaderSpotIsFilled')->willReturn(true);
         $repository->method('awardHasNoPid')->willReturn($noPid);
         $repository->method('findAwardPids')->willReturn([7]);

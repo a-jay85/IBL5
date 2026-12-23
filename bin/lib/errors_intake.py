@@ -129,6 +129,8 @@ def raw_key(shape, text, channel):
     match = re.search(r"\AProduction deploy FAILED at step: (.+)", text)
     if match:
         return "ci-deploy-" + re.sub(r"[^a-z0-9]+", "-", match.group(1).strip().lower())
+    if re.search(r"\AIBL5 master red(?: 4h)?: ", text):
+        return "ci-master-red"
     if text.startswith("IBL5 smoke "):
         return "ci-smoke"
     if text.startswith("Weekly mutation testing"):

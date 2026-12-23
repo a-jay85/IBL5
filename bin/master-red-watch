@@ -135,7 +135,7 @@ state() {
   local name file row
   local rows=()
   while IFS=$'\t' read -r name file <&3; do
-    row=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=50" | jq -ce --arg name "$name" --arg file "$file" '
+    row=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=50" | jq -ce --arg name "$name" --arg file "$file" ' # pipefail-ok: the last line of this statement falls back to api_fail
       (.workflow_runs | if type == "array" then . else error("no run list") end) as $r
       | ($r[0]) as $n
       | ([$r[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure"))][0]) as $d

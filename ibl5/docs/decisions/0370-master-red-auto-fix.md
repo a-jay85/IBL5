@@ -1,0 +1,38 @@
+---
+description: The errors-watch tick starts one capped headless session when master is confirmed red, and a script judges its diff before the shell adds the hotfix label.
+last_verified: 2026-12-22
+---
+
+# ADR-0370: Start one automatic fix session when master is confirmed red
+
+**Status:** Accepted
+**Date:** 2026-12-22
+
+## Context
+
+On 2026-12-22 `Tests and Analysis` went red on master at 22:38Z and stayed red until 02:01Z. The first fix PR opened at 00:15Z. Every other PR waited for that time, because a red master blocks merges. The watcher from [ADR-0337](0337-errors-auto-handler.md) starts a session only after a Discord post arrives, and its session has no way to label a fix PR for the hotfix lane from [ADR-0223](0223-hotfix-merge-lane.md).
+
+## Decision
+
+- **Trigger.** Each `bin/errors-watch` tick reads the live GitHub state before it reads Discord. A Discord outage cannot delay a fix.
+- **What red means.** `bin/master-red-watch --state` owns the definition: the newest run of a gating workflow failed on attempt 2 or later. The first failure still gets its automatic rerun.
+- **Cap.** One red period gets at most 2 sessions, one at a time. A new red commit joins the running session through a file the runner updates. After the second try the owner gets a message and nothing more starts.
+- **Label.** The session never labels its PR. `bin/lib/master_red_fix.py` compares the PR with master and refuses a deleted test, a skip marker, a lost assertion and any change to a check, workflow or baseline. An exact revert of a commit from the red range is exempt. The shell adds `hotfix` only after that check passes, and it checks every new head again.
+- **Refusal.** A refused PR loses the label and becomes a draft, so it cannot merge once master is green. The owner decides from there.
+- **Untrusted text.** CI logs and commit messages reach the prompt between markers with a random nonce. No message to Discord carries log text.
+
+The diff check is a floor under the review seat. It catches the cheap ways to turn a check green. The seat still judges whether the fix is right.
+
+## Alternatives Considered
+
+- **Start from the Discord post.** It adds up to 3 minutes and fails when Discord does. The post now only gets an emoji that follows the red period.
+- **Let the session add the label.** The model that wrote the fix would then decide that it may skip the red-master hold.
+- **Run the session in GitHub Actions.** It needs a Claude credential in CI and cannot use the local worktree and post-plan tools.
+
+## Consequences
+
+- Positive: a session starts within one tick of the second failure. A replay of 2026-12-22 starts it at 23:12:00Z, 63 minutes before the first fix PR of that night.
+- Positive: the generic handler no longer starts a second session for the same red master.
+- Negative: a gate or workflow bug that makes master red cannot be fixed this way. The check refuses the PR and the owner gets it.
+- Negative: nothing starts while the Mac sleeps or is offline.
+- Negative: a push after the label keeps it until the next tick reads the new head, at most about 3 minutes.

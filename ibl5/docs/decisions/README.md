@@ -1,6 +1,7 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
 last_verified: 2026-12-24
+last_verified: 2026-12-22
 ---
 
 # IBL5 Architecture Decision Records
@@ -170,6 +171,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0367](0367-nested-jsb-native-worktrees-skip-recordings.md) | Nested jsb-native worktrees skip recordings | Accepted | New nested jsb-native worktrees leave `parity/recordings` off disk through a sparse checkout; `bin/jsb-native-wt` makes them with the pattern file T3 also reads, and `--with-recordings` gives a full copy. |
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
+| [0370](0370-master-red-auto-fix.md) | Start one automatic fix session when master is confirmed red | Accepted | The `bin/errors-watch` tick reads `bin/master-red-watch --state`, starts at most 2 sessions per red period, and adds `hotfix` only after a script checks the PR's diff. |
 
 ## When an ADR is Required
 

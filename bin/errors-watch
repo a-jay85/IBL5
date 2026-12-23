@@ -6,11 +6,15 @@
 #   bin/errors-watch --dry-run            print `id key shape owner_direct` per new post; writes nothing
 #   bin/errors-watch --handle <key>       run the handler session for a pending key (submitted job)
 #   bin/errors-watch --reap <key> <sid>   report a handler run that never finished (submitted job)
+#   bin/errors-watch --master-red-handle <sid>    run the red master fix session (submitted job)
+#   bin/errors-watch --master-red-dry-run         print what the red master step would do; writes nothing
+#   bin/errors-watch --master-red-dry-run=<run id>  print the brief for that finished run; writes nothing
 #   bin/errors-watch -h                   this help
 # ---
 # State lives in ${EW_STATE_DIR:-~/.claude/errors-watch}. Rule: .claude/rules/errors-watch.md.
 # Test seams: CLAUDE_BIN, DISCORD_DM, EW_STATE_DIR, EW_ENV_FILE, EW_DISCORD_API, EW_NOW,
-# EW_REACT_GAP, EW_TIMEOUT, EW_FETCH_BUDGET_S, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
+# EW_REACT_GAP, EW_TIMEOUT, EW_FETCH_BUDGET_S, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT,
+# MASTER_RED_WATCH_BIN.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
@@ -113,6 +117,9 @@ VERDICT_RE='^ERRORS_VERDICT: (FIXED|ALREADY_HANDLED|NOT_FIXED|NEEDS_OWNER)$'
 . "$SELF_DIR/lib/launchd-job.sh"
 # shellcheck source=bin/lib/worktree-lock.sh
 . "$SELF_DIR/lib/worktree-lock.sh"
+MASTER_RED_WATCH_BIN="${MASTER_RED_WATCH_BIN:-$SELF_DIR/master-red-watch}"
+# shellcheck source=bin/lib/master-red-fix.sh
+. "$SELF_DIR/lib/master-red-fix.sh"
 
 # ---- small helpers ----------------------------------------------------------
 ew_write() { # <file> <content>
@@ -122,8 +129,9 @@ ew_write() { # <file> <content>
 
 ew_state_init() {
     mkdir -p "$EW_STATE/spool" "$EW_STATE/done" "$EW_STATE/keys" "$EW_STATE/runs" \
-        "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks"
-    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" -type f -mtime +7 -delete 2>/dev/null || true
+        "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" \
+        "$EW_STATE/master-red/closed"
+    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" "$EW_STATE/master-red/closed" -type f -mtime +7 -delete 2>/dev/null || true
 }
 
 ew_main_dir() {
@@ -736,9 +744,11 @@ ew_submit() {
     ljob_submit "$label" "$EW_STATE/logs/$label.log" "$script" >/dev/null
 }
 
+ew_new_sid() { { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z'; }
+
 ew_start_session() { # <key> <id>
     local key="$1" id="$2" kd="$EW_STATE/keys/$1" sid main pending text
-    sid=$( { uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z') || sid=""
+    sid=$(ew_new_sid) || sid=""
     [[ -n "$sid" ]] || { ew_fail "no session id available"; exit 1; }
     main=$(ew_main_dir)
     mkdir -p "$kd" "$EW_STATE/runs/$sid"
@@ -873,6 +883,7 @@ ew_dispatch() {
         if [[ "$(jq -r '.stray_part // false' "$rec")" == true ]]; then
             ew_owner_posts "part of a split post with no first part" "$id"; continue
         fi
+        if [[ "$key" == ci-master-red ]]; then mr_post "$id" "$ts"; continue; fi
         if ew_handler_sent "$first60" "$ts"; then
             if ew_sid_live "$EW_SENT_SID"; then
                 printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_mark working "$id"; ew_retire "$id"
@@ -1124,8 +1135,23 @@ ew_started_notice() {
     return 0
 }
 
+# ew_run_claude <sid> <name> <prompt>: the one place that starts Claude. Returns its exit code.
+ew_run_claude() {
+    local sid="$1" name="$2" prompt="$3"
+    perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
+      --session-id "$sid" --name "$name" --dangerously-skip-permissions \
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
+}
+
+# ew_verdict <out file> <exit code>: the verdict on the last non-empty line, or NO_VERDICT.
+ew_verdict() {
+    local last
+    last=$(ew_plain "$1" | awk 'NF {l = $0} END {print l}') || last=""
+    if [[ "$2" == 0 && "$last" =~ $VERDICT_RE ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf 'NO_VERDICT'; fi
+}
+
 ew_handle() { # <key>
-    local key="$1" kd="$EW_STATE/keys/$1" sid run nonce block prompt started last verdict
+    local key="$1" kd="$EW_STATE/keys/$1" sid run nonce block prompt started verdict
     local ew_rc folded pending
     local -a ids=()
     exec </dev/null
@@ -1151,13 +1177,9 @@ ew_handle() { # <key>
     export IBL5_ERRORS_HANDLER_RUN="$sid" EW_STATE_DIR="$EW_STATE"
     cd "$(ew_main_dir)"
     ew_rc=0
-    perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
-      --session-id "$sid" --name "errors-watch: $key" --dangerously-skip-permissions \
-      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
+    ew_run_claude "$sid" "errors-watch: $key" "$prompt" || ew_rc=$?
     unset IBL5_ERRORS_HANDLER_RUN
-    last=$(ew_plain "$run/out.txt" | awk 'NF {l = $0} END {print l}') || last=""
-    verdict="NO_VERDICT"
-    if [[ "$ew_rc" == 0 && "$last" =~ $VERDICT_RE ]]; then verdict="${BASH_REMATCH[1]}"; fi
+    verdict=$(ew_verdict "$run/out.txt" "$ew_rc")
 
     ew_lock_wait || exit 1
     # The run can take 90 minutes. Cooldown and owned/ expiry count from its end.
@@ -1234,6 +1256,7 @@ ew_tick() {
     ew_state_init
     ew_try_lock || exit 0
     ew_trap_err
+    mr_tick || true
     if ! ew_token; then ew_fail "no DISCORD_TOKEN in the env file"; exit 1; fi
     ew_sweep
     ew_flush_outbox
@@ -1255,13 +1278,19 @@ ew_dry_run() {
 
 ew_help() { sed -n '/^# Usage:/,/^$/p' "$SELF_DIR/errors-watch" | sed 's/^# \{0,1\}//'; }
 
-MODE=tick KEY="" SID=""
+MODE=tick KEY="" SID="" MR_RUN=""
 ew_usage() { echo "errors-watch: $1" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) MODE=dry; shift ;;
         --handle) MODE=handle; KEY="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
         --reap) MODE=reap; KEY="${2:-}"; SID="${3:-}"; shift $(( $# > 2 ? 3 : $# )) ;;
+        --master-red-handle) MODE=master-red-handle; SID="${2:-}"; shift $(( $# > 1 ? 2 : 1 )) ;;
+        --master-red-dry-run) MODE=master-red-dry; shift ;;
+        --master-red-dry-run=*)
+            MODE=master-red-dry; MR_RUN="${1#*=}"
+            [[ "$MR_RUN" =~ ^[0-9]+$ ]] || ew_usage "--master-red-dry-run= needs a run id"
+            shift ;;
         -h|--help) ew_help; exit 0 ;;
         *) echo "errors-watch: unknown flag: $1" >&2; exit 2 ;;
     esac
@@ -1269,14 +1298,16 @@ done
 if [[ "$MODE" == handle || "$MODE" == reap ]]; then
     [[ "$KEY" =~ ^[a-z0-9-]{1,60}$ ]] || ew_usage "--$MODE needs a key"
 fi
-if [[ "$MODE" == reap ]]; then
-    [[ "$SID" =~ ^[a-z0-9-]{1,64}$ ]] || ew_usage "--reap needs a session id"
+if [[ "$MODE" == reap || "$MODE" == master-red-handle ]]; then
+    [[ "$SID" =~ ^[a-z0-9-]{1,64}$ ]] || ew_usage "--$MODE needs a session id"
 fi
 
 case "$MODE" in
     tick) ew_tick ;;
     dry) ew_dry_run ;;
     handle) ew_state_init; ew_trap_err; ew_handle "$KEY" ;;
+    master-red-handle) ew_state_init; ew_trap_err; mr_handle "$SID" ;;
+    master-red-dry) mr_dry_run "$MR_RUN" ;;
     reap) ew_state_init; ew_trap_err; ew_lock_wait || exit 1; ew_reap_one "$KEY" "$SID"
           if ew_token; then ew_sync_marks || true; fi ;;
 esac

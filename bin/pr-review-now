@@ -266,7 +266,7 @@ cd "$ROOT" || exit 1
 # START_HEAD is the head the review reads. The settle call keys its fallback marker on
 # that head's tree.
 # A flag left by an earlier session (an interactive /pr-review) must not degrade this run.
-rm -f -- "$DONE_FAIL_FLAG" "$CUT_SHORT_FLAG"
+rm -f -- "$DONE_FAIL_FLAG" "$CUT_SHORT_FLAG" "$CUT_SHORT_FLAG.scoring"
 START_HEAD="$("$GH_BIN" pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
 [[ "$START_HEAD" =~ ^[0-9a-f]{40}$ ]] || START_HEAD=""
 PRIOR_REVIEW=0
@@ -325,6 +325,7 @@ if [ -e "$CUT_SHORT_FLAG" ]; then
     [ "$_settle_rc" = 0 ] && _settle_rc=1
     rm -f -- "$CUT_SHORT_FLAG"
 fi
+rm -f -- "$CUT_SHORT_FLAG.scoring"
 _prior_flag=(); [ "$PRIOR_REVIEW" = 1 ] && _prior_flag=(--review-prior)
 _settle=(python3 runner.py); [ -n "${SETTLE_BIN:-}" ] && _settle=("$SETTLE_BIN")
 ARM_LINE="$(cd "$ROOT/tools/postplan-harness" && "${_settle[@]}" \

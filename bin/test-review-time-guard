@@ -105,6 +105,17 @@ add_case suite 'bin/test-bug-pipeline-tick some_case'
 add_case suite 'bin/test-automouse-postplan-worktree some_case'
 add_case suite 'bin/test-review-shared-skip --skip-mutation'
 add_case suite 'env -u X bin/test-check-plan'
+add_case suite 'bin/test-check-jq-index-context -v'
+add_case suite 'bin/test-check-jq-index-context 1'
+add_case suite 'npm --prefix ibl5 test'
+add_case suite 'bun --cwd ibl5 run test'
+add_case suite 'uv run pytest'
+add_case suite 'diff <(bin/test-check-plan) old.txt'
+add_case ok 'diff <(git show origin/master:bin/test-check-plan) bin/test-check-plan'
+add_case ok 'TCP_ONLY=gateOC bin/test-check-plan'
+add_case ok 'ls bin/test-* | xargs bash -n'
+add_case ok 'pytest --timeout 60 tests/test_a.py'
+add_case ok 'vendor/bin/phpunit --colors never tests/TradeTest.php'
 add_case suite 'time -p bin/test-check-plan'
 add_case suite 'timeout 60 env -u X bin/test-check-plan'
 add_case ok 'bin/test-burndown --plan-refs'
@@ -148,7 +159,25 @@ run_hook 10 "$(hook_json bin/test-burndown a1)"
 h_eq "T3: no cut-short flag before a cutoff deny" "no" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
 run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
 h_eq "T3: a cutoff deny leaves the cut-short flag" "yes" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+rm -f "$PRF_CUT_SHORT_FLAG"
+agent_json() { jq -cn --arg d "$1" '{tool_name: "Agent", tool_input: {description: $d}}'; }
+run_hook 10 "$(agent_json 'Bug hunter')"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: launching a reviewer keeps the cutoff" "2" "$RC"
+rm -f "$PRF_CUT_SHORT_FLAG"
+run_hook 10 "$(agent_json 'Score findings')"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a2)"
+h_eq "T3: the scorer keeps its tools past the cutoff" "0" "$RC"
+h_eq "T3: the scorer leaves no cut-short flag" "no" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
 unset PRF_CUT_SHORT_FLAG
+
+# A case that exists only in another tree counts when the command goes there first.
+mkdir -p "$TMP/tree/bin"
+printf '#!/bin/bash\nONLY="${1:-}"\ncase_only_here() { :; }\n' > "$TMP/tree/bin/test-check-plan"
+run_hook 10 "$(hook_json "cd $TMP/tree && bin/test-check-plan only_here" "")"
+h_eq "T3: a case in the tree named by cd runs" "0" "$RC"
+run_hook 10 "$(hook_json "bin/test-check-plan only_here" "")"
+h_eq "T3: the same case is unknown in this tree" "2" "$RC"
 
 echo "# T4: off outside a review, and fails open"
 for env_pair in ":" "abc:2100" "100:" "100:0"; do

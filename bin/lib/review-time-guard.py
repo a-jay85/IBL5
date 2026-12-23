@@ -34,6 +34,12 @@ import time
 START_VAR = "IBL5_REVIEW_START_EPOCH"
 CUTOFF_VAR = "IBL5_REVIEW_CUTOFF_SECS"
 CUT_SHORT_VAR = "PRF_CUT_SHORT_FLAG"
+# The parent launches its scorer with this description, after every reviewer has reported
+# (.claude/skills/pr-review/SKILL.md Step 4). From then on the cutoff has no one to stop.
+SCORER_DESCRIPTION = "Score findings"
+# `TCP_ONLY=gateOC bin/test-check-plan` picks one group of cases.
+SELECTOR_VAR_RE = re.compile(r"(?:^|_)(?:ONLY|CASES?|TESTS?|FILTER|GROUP)$")
+PROCESS_SUBSTITUTION_RE = re.compile(r"[<>]\(([^()]*)\)")
 
 SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
 SHELLS = {"bash", "sh", "zsh"}
@@ -53,10 +59,16 @@ XARGS_VALUE_OPTS = {"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-a", 
 PYTEST_VALUE_OPTS = {
     "-p", "-c", "-n", "-m", "-o", "-r", "-W", "--ignore", "--deselect", "--rootdir",
     "--tb", "--maxfail", "--durations", "--basetemp", "--junitxml", "--confcutdir",
+    "--timeout", "--log-level", "--log-cli-level", "--color", "--dist", "--capture",
 }
 PHPUNIT_VALUE_OPTS = {
     "-c", "-d", "-p", "--bootstrap", "--configuration", "--testsuite", "--group",
     "--exclude-group", "--processes", "--runner", "--log-junit", "--cache-directory",
+    "--colors", "--order-by", "--random-order-seed",
+}
+JS_VALUE_OPTS = {
+    "--prefix", "--cwd", "-C", "-w", "--workspace", "-c", "--config", "--project",
+    "--workers", "--reporter", "-j", "--timeout", "--retries", "-p", "--package",
 }
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 VARIABLE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
@@ -200,7 +212,7 @@ def is_whole_phpunit(args):
 
 def is_whole_js(argv):
     """argv after a bun, bunx, npm or npx: a test run with no filter and no named file."""
-    words = [a for a in argv if not a.startswith("-")]
+    words = operands(argv, JS_VALUE_OPTS)
     while words[:1] in (["run"], ["exec"], ["x"]):
         words = words[1:]
     if not words:
@@ -247,6 +259,17 @@ def argument_reads(script):
     return counts + [m.group(0) for m in TOP_LEVEL_ARG_RE.finditer(script)]
 
 
+def arg_in_script(arg, script):
+    """A case name appears as a whole word, `_` aside. A flag appears quoted or as a
+    `case` arm, which keeps the `-v` of `command -v` from counting."""
+    if arg.startswith("-"):
+        flag = re.escape(arg.split("=", 1)[0])
+        return bool(re.search(r"(?:[\"'|(]|^[ \t]*)%s(?:[\"'|)=]|$)" % flag, script, re.M))
+    return len(arg) > 1 and bool(
+        re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(arg), script)
+    )
+
+
 def names_a_case(script, args):
     """True when one of the arguments picks out part of this test script.
 
@@ -260,7 +283,7 @@ def names_a_case(script, args):
     if all(FLAG_TEST_RE.search(line) for line in reads):
         flags = [f for line in reads for op, f in FLAG_TEST_RE.findall(line) if op != "!="]
         return any(arg in flags for arg in args)
-    return any(arg in script for arg in args)
+    return any(arg_in_script(arg, script) for arg in args)
 
 
 def picks_one_case(path, args):
@@ -318,6 +341,8 @@ def argv_runs_suite(argv, text, parser):
             inner = args[starts[0] + 1:] if starts else []
         inner = strip_runners([a for a in inner if a not in (";", "+")])
         words = [a for a in inner[1:] if not a.startswith("-")]
+        if "-n" in inner[1:]:  # `xargs bash -n` only checks syntax
+            return False
         if inner and (inner[0] == "{}" or os.path.basename(inner[0]) in SHELLS and words in ([], ["{}"])):
             return bool(SUITE_NAME_IN_TEXT_RE.search(text))  # `ls bin/test-* | xargs bash`
         return argv_runs_suite(inner, text, parser)
@@ -338,6 +363,11 @@ def argv_runs_suite(argv, text, parser):
         ):
             return is_whole_pytest(args[module + 2:])
         return False
+    if name == "uv":  # uv run pytest
+        words = skip_options(args, set())
+        return words[:1] == ["run"] and argv_runs_suite(
+            skip_options(words[1:], {"--with", "-p", "--python", "--project"}), text, parser
+        )
     if name == "php":
         return argv_runs_suite(skip_options(args, {"-d", "-c"}), text, parser)
     if name in ("phpunit", "paratest", "paratest.php"):
@@ -359,13 +389,28 @@ def argv_runs_suite(argv, text, parser):
     return False
 
 
-def runs_suite(command, parser):
+def runs_suite(command, parser, cwd=None):
     """True when any simple command in the shell text runs a whole test suite."""
+    cwd = cwd or os.getcwd()
     text = parser.strip_heredoc_bodies(command)
-    for segment in parser.split_segments(text):
-        parsed = parser.parse_segment(segment)
-        if parsed and argv_runs_suite(parsed[1], text, parser):
-            return True
+    inner = PROCESS_SUBSTITUTION_RE.findall(text)  # `diff <(one) two`: not a separator
+    outer = PROCESS_SUBSTITUTION_RE.sub("/dev/fd/63", text)
+    for part in [outer] + inner:
+        for segment in parser.split_segments(part):
+            parsed = parser.parse_segment(segment)
+            if not parsed or any(SELECTOR_VAR_RE.search(name) for name in parsed[0]) and parsed[1]:
+                continue
+            argv = strip_runners(parsed[1])
+            if argv[:1] == ["cd"] and len(argv) > 1:
+                cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(argv[1])))
+                continue
+            # Name a test script by its full path, so its own tree answers for its cases.
+            argv = [
+                os.path.join(cwd, a) if SUITE_SCRIPT_RE.search(a) and os.path.isfile(os.path.join(cwd, a)) else a
+                for a in argv
+            ]
+            if argv_runs_suite(argv, text, parser):
+                return True
     return False
 
 
@@ -379,14 +424,19 @@ def read_clock(env):
     return int(start), int(cutoff)
 
 
-def record_cut_short(env):
+def touch_flag(env, suffix=""):
     path = env.get(CUT_SHORT_VAR, "")
     if path:
         try:
-            with open(path, "a", encoding="utf-8"):
+            with open(path + suffix, "a", encoding="utf-8"):
                 pass
         except OSError as exc:
-            sys.stderr.write("review-time-guard: cut-short flag not written (%s)\n" % exc)
+            sys.stderr.write("review-time-guard: flag not written (%s)\n" % exc)
+
+
+def scoring_started(env):
+    path = env.get(CUT_SHORT_VAR, "")
+    return bool(path) and os.path.exists(path + ".scoring")
 
 
 def deny_reason(data, env, now):
@@ -395,14 +445,18 @@ def deny_reason(data, env, now):
         return None
     start, cutoff = clock
     # Claude Code sets agent_id only on a sub-agent's tool calls.
-    if data.get("agent_id") and now - start >= cutoff:
-        record_cut_short(env)
+    if data.get("agent_id") and now - start >= cutoff and not scoring_started(env):
+        touch_flag(env)
         return CUTOFF_MESSAGE % ((now - start) // 60, cutoff // 60)
+    tool_input = data.get("tool_input")
+    if data.get("tool_name") in ("Agent", "Task") and not data.get("agent_id"):
+        if isinstance(tool_input, dict) and tool_input.get("description") == SCORER_DESCRIPTION:
+            touch_flag(env, ".scoring")
+        return None
     if data.get("tool_name") not in ("Bash", "Monitor"):
         return None
-    tool_input = data.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if isinstance(command, str) and runs_suite(command, _load_shell_parser()):
+    if isinstance(command, str) and runs_suite(command, _load_shell_parser(), data.get("cwd")):
         return SUITE_MESSAGE
     return None
 

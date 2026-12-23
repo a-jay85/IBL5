@@ -493,8 +493,8 @@ grep -qE '^IBL5_REVIEW_START_EPOCH=[0-9]+$' "$SCRATCH/claude-env.txt" \
     || fail "review-time-env: claude started without the review clock (got: $(cat "$SCRATCH/claude-env.txt" 2>/dev/null))"
 # The head was reviewed, but the newest marker says degraded -> runs. A later clean
 # marker covers it again -> skips.
-_DEG='{"author":{"login":"me"},"body":"/pr-review finished\\n\\n<!-- pr-review-done: v1 tree=@H0@ important=0 unanchored=0 degraded=1 -->"}'
-_REV='{"author":{"login":"me"},"commit":{"oid":"@H1@"},"body":"### Code review\\nfindings"}'
+_DEG='{"author":{"login":"me"},"body":"/pr-review finished\n\n<!-- pr-review-done: v1 tree=@H0@ important=0 unanchored=0 degraded=1 -->"}'
+_REV='{"author":{"login":"me"},"commit":{"oid":"@H1@"},"body":"### Code review\nfindings"}'
 _run_runner '{"headRefOid":"@H1@","comments":['"$_DEG"'],"reviews":['"$_REV"']}'
 _expect_run "degraded review of this head"
 _run_runner '{"headRefOid":"@H1@","comments":['"$_DEG,${_DEG/degraded=1/degraded=0}"'],"reviews":['"$_REV"']}'

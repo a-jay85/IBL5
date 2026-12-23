@@ -25,7 +25,8 @@ prior_review_covers_head() {
     # marker never sits on that line (IBL5-backlog issue 2095).
     prog='(.headRefOid // "") as $h
       | ([ .comments[]? | select(.author.login == "'"$me"'") | (.body // "")
-           | capture("(?<m><!-- pr-review-done: v1 [^>]*-->)\\s*\\z").m ]
+           | split("\n") | map(select(test("\\S"))) | (.[-1] // "")
+           | select(test("\\A<!-- pr-review-done: v1 ")) ]
          | (.[-1] // "") | test("degraded=1")) as $cut
       | if ($h | test("\\A[0-9a-f]{40}\\z")) and ($cut | not) then
           [ (.comments[]?, .reviews[]?)

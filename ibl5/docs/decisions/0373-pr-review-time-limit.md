@@ -21,7 +21,7 @@ last_verified: 2026-12-22
 `bin/lib/review-time-guard.py` enforces the review's time limits as a PreToolUse hook on every tool, wired in `.claude/settings.json`. `bin/pr-review-now` turns it on by exporting `IBL5_REVIEW_START_EPOCH` and `IBL5_REVIEW_CUTOFF_SECS`, and the hook does nothing in a session without them. It denies two things:
 
 - **Whole test suites.** The deny covers the parent and every reviewer. A named case, a filter or up to three test files may run.
-- **Reviewer tool calls after 2100 seconds.** The deny message tells the reviewer to write its report and end it with a `Not checked:` line. The parent keeps its tools so it can score and post.
+- **Reviewer tool calls after 2100 seconds.** The deny message tells the reviewer to write its report and end it with a `Not checked:` line. The parent keeps its tools so it can score and post. The cutoff ends when the parent launches its scorer with the description `Score findings`, because every reviewer has reported by then.
 
 The runner also sets `BASH_MAX_TIMEOUT_MS=300000`, which bounds a command that is already running at the cutoff. `.claude/skills/pr-review/SKILL.md` tells the parent to treat a cut-off report as final and to pass each `Not checked:` line to the posting helper in a file.
 

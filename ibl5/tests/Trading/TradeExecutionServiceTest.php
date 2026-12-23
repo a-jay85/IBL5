@@ -1084,6 +1084,29 @@ class TradeExecutionServiceTest extends TestCase
         $this->assertSame('gone', $result['notice'] ?? null);
     }
 
+    /** The dead-offer check finds nothing wrong, so the offer stays and the GM sees the error. */
+    #[DataProvider('assetGoneErrorProvider')]
+    public function testAssetErrorOnALiveOfferKeepsTheProcessorError(string $error): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => $error]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->exactly(2))->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->never())->method('sweep');
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(['success' => false, 'error' => $error], $result);
+    }
+
     public function testStaleAcceptOnAnAlreadyRejectedOfferReportsTheNote(): void
     {
         $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);

@@ -17,6 +17,7 @@ use Trading\Contracts\BuyoutLedgerRepositoryInterface;
  * each rollover (ibl5-bugs#24, #25). This class performs the advance exactly
  * once per season ending year, guarded by the
  * `Cash Considerations Last Advanced Year` setting seeded by migration 189.
+ * The advance and the marker write commit together or not at all.
  */
 final class CashConsiderationsYearAdvancer
 {
@@ -63,9 +64,11 @@ final class CashConsiderationsYearAdvancer
             return 0;
         }
 
-        $rowsAdvanced = $this->ledger->advanceAllCy();
-        $this->settings->updateSetting($key, (string) $targetYear);
+        return $this->settings->runInTransaction(function () use ($key, $targetYear): int {
+            $rowsAdvanced = $this->ledger->advanceAllCy();
+            $this->settings->updateSetting($key, (string) $targetYear);
 
-        return $rowsAdvanced;
+            return $rowsAdvanced;
+        });
     }
 }

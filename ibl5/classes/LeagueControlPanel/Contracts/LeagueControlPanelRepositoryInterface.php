@@ -58,6 +58,18 @@ interface LeagueControlPanelRepositoryInterface
     public function advanceSeason(int $endingYear, string $phase): void;
 
     /**
+     * Run a unit of work in one database transaction on this repository's connection.
+     *
+     * Writes made on the same connection commit together. If the callback throws,
+     * all of them roll back and the exception reaches the caller.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    public function runInTransaction(callable $work): mixed;
+
+    /**
      * Set the sim length in days
      *
      * @param int $days Number of days

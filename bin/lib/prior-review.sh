@@ -9,6 +9,8 @@
 # issue comment covers it only when its body carries the hidden reviewed-head
 # marker for that head (written by post_review_summary and harness/review.py).
 # Legacy unmarked comments never cover a head.
+# When the newest own pr-review-done marker says degraded=1, nothing is covered, so a
+# review that the time limit cut short can run again on the same head.
 #
 # Callers: bin/pr-review-now (embedded in the runner with `declare -f`) and
 # .claude/skills/pr-review/SKILL.md Step 1 (d) (sources this file).
@@ -22,7 +24,11 @@ prior_review_covers_head() {
     # is exactly the marker for the current head. Finding text that quotes a
     # marker never sits on that line (IBL5-backlog issue 2095).
     prog='(.headRefOid // "") as $h
-      | if ($h | test("\\A[0-9a-f]{40}\\z")) then
+      | ([ .comments[]? | select(.author.login == "'"$me"'") | (.body // "")
+           | split("\n") | map(select(test("\\S"))) | (.[-1] // "")
+           | select(test("\\A<!-- pr-review-done: v1 ")) ]
+         | (.[-1] // "") | test("degraded=1")) as $cut
+      | if ($h | test("\\A[0-9a-f]{40}\\z")) and ($cut | not) then
           [ (.comments[]?, .reviews[]?)
             | select(.author.login == "'"$me"'")
             | (.body // "") as $b

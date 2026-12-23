@@ -104,11 +104,11 @@ review layer: <layer> — <one-line reason>
 The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
 
 1. Take the introducing PR `#N` from the step 4 blame instruction.
-2. Count the code review comments from a trusted author (owner, member or collaborator). Anyone can comment on this public repo. Some reviews are posted only as a PR review, so count both `comments` and `reviews`. A clean "no issues found" review counts, because that review missed the defect.
+2. Count the code review comments from a trusted author (owner, member or collaborator). Anyone can comment on this public repo. Some reviews are posted only as a PR review, so count both `comments` and `reviews`. A clean "no issues found" review counts, because that review missed the defect. So does one that the time limit cut short.
 
    ```bash
    gh pr view <N> --json comments,reviews \
-     --jq '[(.comments[], .reviews[]?) | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select(.body | test("\\A\\s*(#{1,6} +Code review|<details><summary>✅ Code review — no issues found</summary>)"))] | length'
+     --jq '[(.comments[], .reviews[]?) | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select(.body | test("\\A\\s*(#{1,6} +Code review|<details><summary>⚠️ Code review — the time limit cut this review short</summary>|<details><summary>✅ Code review — no issues found</summary>)"))] | length'
    ```
 
 3. Record exactly one of these for step 4:

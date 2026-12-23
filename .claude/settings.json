@@ -31,6 +31,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"${IBL5_REVIEW_START_EPOCH:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/lib/review-time-guard.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [

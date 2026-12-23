@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -14,7 +14,7 @@ Provide a code review for the given pull request. This command optimizes token u
 ## Step 1: Eligibility check
 
 Use a **Haiku** agent to check if the pull request:
-(a) is closed, (b) is a draft, (c) does not need a code review (e.g. automated PR, or very simple and obviously ok), or (d) already has a code review from you that covers the PR's current head. Run `source bin/lib/prior-review.sh && prior_review_covers_head <PR> && echo COVERED || echo NOT-COVERED`. Only `COVERED` makes (d) true. The helper checks both PR issue comments and PR reviews, and counts one by the reviewing identity whose first non-blank line is a `Code review` heading or the collapsed no-issues banner, and only when it is a review on the current `headRefOid` or carries `<!-- reviewed-head: <headRefOid> -->`. A review of an older head, an unmarked comment, a quoted heading, or any gh failure prints `NOT-COVERED`, so the review runs. `bin/pr-review-now` runs the same helper before it starts this session.
+(a) is closed, (b) is a draft, (c) does not need a code review (e.g. automated PR, or very simple and obviously ok), or (d) already has a code review from you that covers the PR's current head. Run `source bin/lib/prior-review.sh && prior_review_covers_head <PR> && echo COVERED || echo NOT-COVERED`. Only `COVERED` makes (d) true. The helper checks both PR issue comments and PR reviews, and counts one by the reviewing identity whose first non-blank line is a `Code review` heading or the collapsed no-issues banner, and only when it is a review on the current `headRefOid` or carries `<!-- reviewed-head: <headRefOid> -->`. A review of an older head, an unmarked comment, a quoted heading, a newest `pr-review-done` marker that says `degraded=1`, or any gh failure prints `NOT-COVERED`, so the review runs. `bin/pr-review-now` runs the same helper before it starts this session.
 
 If any of these are true, do not proceed. Tell the user why.
 
@@ -88,6 +88,8 @@ Launch applicable agents in parallel. Each agent receives:
 
 Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
+**Time limit.** Reviewers do not run whole test suites, because CI runs them on the PR. One named case, a filter, or up to three pytest, PHPUnit or spec files is fine. In a review started by `bin/pr-review-now`, `bin/lib/review-time-guard.py` denies the whole-suite commands it recognizes. It also stops every reviewer's tool calls after 35 minutes, until scoring starts, so the reviewer reports what it has and ends with a `Not checked:` line. Treat that report as final and do not relaunch the reviewer. The review then posts as degraded, which holds the PR for another review. Use the Write tool to save each `Not checked:` line, with the reviewer's name, to a text file, and pass that file in Step 7. Never paste those lines into a shell command.
+
 ## Step 4: Confidence scoring
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
@@ -104,7 +106,7 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 - Description: add any rule citation or separate failing input that only another report gave.
 - Which agents reported it and the `severity` each one gave. Step 5 needs both.
 
-**Then score.** Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md`. Leave out the Scoring scale, the full Automatic Zero list and the false-positive list. The filter above already applied both lists to Agent B's findings, and the prompts for Agents A and E carry their own limits. Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
+**Then score.** Wait until every reviewer has reported. Launch a **single Haiku agent** with the description `Score findings`, exactly that text, because `bin/lib/review-time-guard.py` turns its cutoff off when it sees it. Pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md`. Leave out the Scoring scale, the full Automatic Zero list and the false-positive list. The filter above already applied both lists to Agent B's findings, and the prompts for Agents A and E carry their own limits. Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
 Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
@@ -143,6 +145,8 @@ HEAD_SHA="<headRefOid from Step 2a>"
 PRF_NIT_CAP=$(jq '[.[] | select(.label == "nit" and .score >= 80)] | [length, 5] | max' "<findings file>")
 post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 ```
+
+When Step 3 saved a `Not checked:` file, put `PRF_NOT_CHECKED_FILE="<that file>"` in front of the helper call, in either block. The helper adds the text to its last comment.
 
 Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand.
 

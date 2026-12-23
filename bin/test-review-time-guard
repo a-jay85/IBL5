@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-review-time-guard — regression tests for bin/lib/review-time-guard.py
+# and its wiring in .claude/settings.json and bin/pr-review-now.
+#
+# Run: bin/test-review-time-guard  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GUARD="$REPO_ROOT/bin/lib/review-time-guard.py"
+RUNNER="$REPO_ROOT/bin/pr-review-now"
+SETTINGS="$REPO_ROOT/.claude/settings.json"
+CUTOFF=2100
+h_tmp TMP
+unset IBL5_REVIEW_START_EPOCH IBL5_REVIEW_CUTOFF_SECS
+
+# hook_json <command> <agent_id or ""> [tool_name]
+hook_json() {
+    jq -cn --arg cmd "$1" --arg agent "$2" --arg tool "${3:-Bash}" \
+        '{tool_name: $tool, tool_input: {command: $cmd}}
+         + (if $agent == "" then {} else {agent_id: $agent} end)'
+}
+
+# run_hook <age in seconds> <stdin>: sets RC and ERR.
+run_hook() {
+    ERR="$(printf '%s' "$2" | IBL5_REVIEW_START_EPOCH="$(( $(date +%s) - $1 ))" \
+        IBL5_REVIEW_CUTOFF_SECS="$CUTOFF" python3 "$GUARD" 2>&1 >/dev/null)"
+    RC=$?
+}
+
+echo "# T1: which commands count as a whole suite"
+CASES="$TMP/cases.jsonl"
+WANT="$TMP/want.tsv"
+n=0
+add_case() {  # <suite|ok> <command>
+    n=$((n + 1))
+    jq -cn --arg id "$n" --arg c "$2" '{id: $id, command: $c}' >> "$CASES"
+    printf '%s\t%s\n' "$n" "$1" >> "$WANT"
+}
+# shellcheck disable=SC2016  # the cases are literal shell text
+{
+add_case suite 'bin/test-check-plan'
+add_case suite 'cd /tmp/pr-1 && (timeout 580 bin/test-check-plan > /tmp/x.log 2>&1; echo rc=$?)'
+add_case suite 'CHECK_PLAN_SHARD=1/3 bash bin/test-check-plan 2>&1 | tail -3'
+add_case suite 'for t in test-burndown test-plan-now; do bin/$t; done'
+add_case suite 'for t in bin/test-*; do bash "$t"; done'
+add_case suite 'out=$(bin/test-burndown 2>&1); echo "$out"'
+add_case suite 'bash -c "cd /tmp && bin/test-burndown"'
+add_case suite 'ls bin/test-* | xargs -P4 -n1 bash'
+add_case suite 'printf "%s\n" a | xargs -I{} bin/test-burndown'
+add_case suite 'cd tools/postplan-harness && python3 -m pytest -q'
+add_case suite 'pytest tests/test_a.py tests/test_b.py tests/test_c.py tests/test_d.py'
+add_case suite 'pytest tests/test_gate*.py'
+add_case suite 'cd ibl5 && vendor/bin/phpunit > /tmp/out.php'
+add_case suite 'composer run test'
+add_case suite 'bin/run-shell-harnesses --leg 0'
+add_case suite 'bin/test-review-time-guard anything'
+add_case suite 'vendor/bin/paratest'
+add_case suite 'php vendor/bin/phpunit'
+add_case suite 'php -d memory_limit=1G vendor/bin/phpunit'
+add_case suite 'vendor/bin/phpunit --bootstrap tests/bootstrap.php'
+add_case suite 'vendor/bin/phpunit a.php b.php c.php d.php e.php'
+add_case suite 'pytest --ignore=tests/slow.py'
+add_case suite 'pytest --deselect tests/a.py::one'
+add_case suite 'bunx playwright test'
+add_case suite 'bun run test:e2e'
+add_case suite 'go test ./...'
+add_case suite 'bash -euo pipefail bin/test-check-plan'
+add_case suite 'timeout -s KILL 600 bin/test-check-plan'
+add_case suite 'find bin -name "test-*" -exec bash {} \;'
+add_case suite 'ls bin/test-* | xargs -I{} bash {}'
+add_case suite 'T="test-burndown test-plan-now"; for t in $T; do bin/$t; done'
+add_case suite 'ls bin/test-* | while read -r t; do bash "$t"; done'
+add_case ok 'bin/test-jsb-parity-watch loop_targets_near_miss 2>&1'
+add_case ok 'python3 -m pytest -q tests/test_a.py'
+add_case ok 'pytest -q -k redact'
+add_case ok 'pytest "tests/test_a.py::test_one"'
+add_case ok 'vendor/bin/phpunit --filter testTrade'
+add_case ok 'composer run analyse'
+add_case ok 'cat bin/test-check-plan | head -50'
+add_case ok 'bash -n bin/test-check-plan'
+add_case ok 'grep -n "bin/test-burndown" .github/workflows/tests.yml'
+add_case ok 'for f in a b; do $CMD $f; done'
+add_case ok "cat > /tmp/x <<'EOF'
+bin/test-burndown
+EOF"
+add_case ok 'bin/check-plan /tmp/plan.md'
+add_case ok 'git ls-files | xargs grep -l bin/test-burndown'
+add_case ok '"$GH" pr view 5054; sed -n 1,40p bin/test-burndown'
+add_case ok 'PY=python3; $PY bin/lib/x.py bin/test-burndown'
+add_case ok 'bin/run-shell-harnesses --check-coverage .github/workflows/harness-legs.txt'
+add_case ok 'bunx playwright test tests/e2e/smoke/trades.spec.ts'
+add_case ok 'bun run build'
+add_case ok 'bin/test-cloud-gh create_shape'
+add_case suite 'bin/test-check-docs some_case'
+add_case suite 'bin/test-burndown some_case'
+add_case suite 'bin/test-fleet-status some_case'
+add_case suite 'bin/test-check-plan some_case'
+add_case suite 'bin/test-bug-pipeline-tick some_case'
+add_case suite 'bin/test-automouse-postplan-worktree some_case'
+add_case suite 'bin/test-review-shared-skip --skip-mutation'
+add_case suite 'env -u X bin/test-check-plan'
+add_case suite 'bin/test-check-jq-index-context -v'
+add_case suite 'bin/test-check-jq-index-context 1'
+add_case suite 'npm --prefix ibl5 test'
+add_case suite 'bun --cwd ibl5 run test'
+add_case suite 'uv run pytest'
+add_case suite 'diff <(bin/test-check-plan) old.txt'
+add_case ok 'diff <(cat bin/test-check-plan) bin/test-check-plan'
+add_case suite 'W=/tmp/x; $W/ibl5/vendor/bin/phpunit'
+add_case ok 'W=/tmp/test-review; $W/run.sh'
+add_case suite 'bin/test'
+add_case suite 'bin/test unit'
+add_case suite 'bin/test db'
+add_case suite 'bin/test e2e --headed'
+add_case suite 'ibl5/bin/e2e-local'
+add_case suite 'bin/e2e-wt my-feature'
+add_case suite 'bin/db-test-up my-feature'
+add_case ok 'bin/test unit --filter TradeTest'
+add_case ok 'bin/test -n e2e'
+add_case ok 'bin/e2e-wt my-feature --grep trading'
+add_case ok 'bin/db-test-up my-feature --no-run'
+add_case ok 'test -f bin/test-check-plan'
+add_case suite 'ls bin/test-* | xargs -I{} sh -c "bash {}"'
+add_case ok 'ls bin/test-* | xargs -I{} sh -c "grep -c foo {}"'
+add_case suite 'CASE=x bin/test-pr-review-now'
+add_case suite 'TEST=1 vendor/bin/phpunit'
+add_case ok 'export TCP_ONLY=gateOC; bin/test-check-plan'
+add_case ok 'pytest -qk redact test_a.py'
+add_case ok 'bunx vitest run trade'
+add_case ok 'bun test trade'
+add_case ok 'bunx playwright test trades'
+# A folder is not a name filter, with or without the last slash.
+add_case suite 'bunx playwright test tests/e2e'
+add_case suite 'bunx playwright test ./tests/e2e'
+add_case suite 'bunx playwright test tests/e2e/smoke'
+add_case suite 'bin/e2e-wt my-feature tests/e2e'
+add_case suite 'bin/test e2e tests/e2e'
+add_case suite 'bunx vitest run tests'
+add_case ok 'bin/e2e-wt my-feature trading'
+# The value of an option is not a name filter.
+add_case suite 'bunx playwright test --max-failures 1'
+add_case suite 'bunx playwright test --shard 1/4'
+add_case suite 'bunx playwright test --trace on'
+add_case suite 'bunx playwright test --repeat-each 3'
+add_case suite 'bunx vitest run --environment jsdom'
+add_case ok 'bunx playwright test --repeat-each 3 trades'
+add_case ok 'bunx vitest run --testNamePattern=trade'
+# The system file check shares its name with bin/test.
+add_case ok '/usr/bin/test -f composer.json'
+add_case ok '/bin/test -d /tmp'
+add_case ok 'npx vitest --version'
+add_case ok 'pytest --cov harness tests/test_a.py'
+add_case suite 'bun test tests/'
+add_case suite 'bunx vitest run src'
+add_case suite 'pytest --cov harness'
+add_case suite 'time -a bin/test-check-plan'
+add_case ok 'TCP_ONLY=gateOC bin/test-check-plan'
+add_case ok 'ls bin/test-* | xargs bash -n'
+add_case ok 'pytest --timeout 60 tests/test_a.py'
+add_case ok 'vendor/bin/phpunit --colors never tests/TradeTest.php'
+add_case suite 'time -p bin/test-check-plan'
+add_case suite 'timeout 60 env -u X bin/test-check-plan'
+add_case ok 'bin/test-burndown --plan-refs'
+add_case ok 'bin/test-check-plan gateOC'
+add_case ok 'bin/test-check-plan "$CASE"'
+add_case ok 'command -v bin/test-check-plan'
+add_case ok 'if command -v bin/test-check-plan; then echo y; fi'
+add_case ok 'go test ./internal/sim -run TestOne'
+add_case ok 'vendor/bin/phpunit --bootstrap tests/bootstrap.php tests/TradeTest.php'
+add_case ok 'find bin -name "test-*" -newer x'
+add_case ok 'php -l classes/Foo.php'
+}
+GOT="$(python3 "$GUARD" --classify "$CASES" 2>&1)"
+while IFS=$'\t' read -r id want; do
+    cmd="$(jq -r --arg id "$id" 'select(.id == $id) | .command' "$CASES")"
+    h_eq "T1: ${cmd%%$'\n'*}" "$want" "$(awk -F'\t' -v id="$id" '$1 == id {print $2}' <<< "$GOT")"
+done < "$WANT"
+
+echo "# T2: the suite deny covers the parent and every reviewer"
+run_hook 10 "$(hook_json bin/test-burndown "")"
+h_eq "T2: parent exit 2" "2" "$RC"
+h_contains "T2: message points at CI" "$ERR" "gh pr checks"
+run_hook 10 "$(hook_json bin/test-burndown a1)"
+h_eq "T2: reviewer exit 2" "2" "$RC"
+run_hook 10 "$(hook_json bin/test-burndown a1 Monitor)"
+h_eq "T2: Monitor exit 2" "2" "$RC"
+
+echo "# T3: the cutoff stops reviewers only"
+run_hook $((CUTOFF - 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: reviewer before the cutoff runs" "0" "$RC"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: reviewer past the cutoff is denied" "2" "$RC"
+h_contains "T3: message gives the time" "$ERR" "36 of 35 minutes used"
+h_contains "T3: message asks for the gaps" "$ERR" "Not checked:"
+run_hook $((CUTOFF + 60)) '{"tool_name":"Read","tool_input":{"file_path":"/x"},"agent_id":"a1"}'
+h_eq "T3: a non-Bash tool is denied too" "2" "$RC"
+export PRF_CUT_SHORT_FLAG="$TMP/cut-short"
+run_hook $((CUTOFF + 60)) "$(hook_json 'gh pr view 1' "")"
+h_eq "T3: the parent can still post" "0" "$RC"
+run_hook 10 "$(hook_json bin/test-burndown a1)"
+h_eq "T3: no cut-short flag before a cutoff deny" "no" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: a cutoff deny leaves the cut-short flag" "yes" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+rm -f "$PRF_CUT_SHORT_FLAG"
+agent_json() { jq -cn --arg d "$1" '{tool_name: "Agent", tool_input: {description: $d}}'; }
+run_hook 10 "$(agent_json 'Bug hunter')"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a1)"
+h_eq "T3: launching a reviewer keeps the cutoff" "2" "$RC"
+rm -f "$PRF_CUT_SHORT_FLAG"
+run_hook 10 "$(agent_json 'Score findings')"
+run_hook $((CUTOFF + 60)) "$(hook_json 'git log -1' a2)"
+h_eq "T3: the scorer keeps its tools past the cutoff" "0" "$RC"
+h_eq "T3: the scorer leaves no cut-short flag" "no" "$([ -e "$PRF_CUT_SHORT_FLAG" ] && echo yes || echo no)"
+unset PRF_CUT_SHORT_FLAG
+
+# A case that exists only in another tree counts when the command goes there first.
+mkdir -p "$TMP/tree/bin"
+printf '#!/bin/bash\nONLY="${1:-}"\ncase_only_here() { :; }\n' > "$TMP/tree/bin/test-check-plan"
+run_hook 10 "$(hook_json "cd $TMP/tree && bin/test-check-plan only_here" "")"
+h_eq "T3: a case in the tree named by cd runs" "0" "$RC"
+run_hook 10 "$(hook_json "W=$TMP/tree; cd \"\$W\" && bin/test-check-plan only_here" "")"
+h_eq "T3: a case in the tree named by a variable runs" "0" "$RC"
+run_hook 10 "$(hook_json "bin/test-check-plan only_here" "")"
+h_eq "T3: the same case is unknown in this tree" "2" "$RC"
+
+echo "# T4: off outside a review, and fails open"
+for env_pair in ":" "abc:2100" "100:" "100:0"; do
+    printf '%s' "$(hook_json bin/test-burndown a1)" \
+        | IBL5_REVIEW_START_EPOCH="${env_pair%%:*}" IBL5_REVIEW_CUTOFF_SECS="${env_pair#*:}" \
+            python3 "$GUARD" >/dev/null 2>&1
+    h_eq "T4: env '$env_pair' allows" "0" "$?"
+done
+for bad in '' 'not json' '[]' '{"tool_name":"Bash"}' '{"tool_name":"Bash","tool_input":[]}'; do
+    run_hook 10 "$bad"
+    h_eq "T4: input '$bad' allows" "0" "$RC"
+done
+
+echo "# T5: wiring"
+h_eq "T5: guard is executable" "yes" "$([ -x "$GUARD" ] && echo yes)"
+CMD="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "*") | .hooks[].command
+              | select(contains("review-time-guard.py"))' "$SETTINGS")"
+printf '%s' "$(hook_json bin/test-burndown a1)" | CLAUDE_PROJECT_DIR="$REPO_ROOT" \
+    IBL5_REVIEW_START_EPOCH="$(date +%s)" IBL5_REVIEW_CUTOFF_SECS="$CUTOFF" sh -c "$CMD" >/dev/null 2>&1
+h_eq "T5: the settings.json command denies during a review" "2" "$?"
+printf '%s' "$(hook_json bin/test-burndown a1)" | CLAUDE_PROJECT_DIR="$REPO_ROOT" sh -c "$CMD" >/dev/null 2>&1
+h_eq "T5: the settings.json command allows outside one" "0" "$?"
+
+echo "# T6: the cutoff leaves room before the session limit"
+limit="$(sed -nE 's/^ *caffeinate -s timeout ([0-9]+) .*/\1/p' "$RUNNER")"
+cutoff="$(sed -nE 's/.*IBL5_REVIEW_CUTOFF_SECS=([0-9]+).*/\1/p' "$RUNNER")"
+cmd_ms="$(sed -nE 's/.*BASH_MAX_TIMEOUT_MS=([0-9]+).*/\1/p' "$RUNNER")"
+# 720 s is the longest score-and-post step in 52 long reviews (2026-12-22).
+spare=$(( ${limit:-0} - ${cutoff:-0} - ${cmd_ms:-0} / 1000 - 720 ))
+if [ -n "$cutoff" ] && [ -n "$cmd_ms" ] && [ "$spare" -ge 0 ]; then
+    h_pass "T6: ${spare}s to spare"
+else
+    h_fail "T6: limit=$limit cutoff=$cutoff cmd_ms=$cmd_ms" "spare=$spare"
+fi
+
+h_done

@@ -164,6 +164,8 @@ $knownActions = [
     'seed-reset-user',
     'set-award',
     'stale-trade-offer',
+    'trade-readback-plant',
+    'trade-readback-restore',
     'waived-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
@@ -1251,6 +1253,134 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
         'offer' => $present === 1 ? 'inserted' : 'removed',
         'teamid' => is_array($row) ? (int)$row['teamid'] : null,
     ]);
+    $db->close();
+    exit;
+}
+
+// POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
+// with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
+if ($method === 'POST' && $action === 'trade-readback-plant') {
+    $offerId = 9102;
+    $pid = 6;
+    $pickId = 1;
+    $cash = 100;
+    $metrosId = 1;
+
+    $offer = $db->query('SELECT id FROM ibl_trade_offers WHERE id = 9102')->fetch_assoc();
+    $player = $db->query(
+        'SELECT p.teamid, p.dc_teamid, t.team_name FROM ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid
+         WHERE p.pid = 6'
+    )->fetch_assoc();
+    $pick = $db->query('SELECT owner_teamid FROM ibl_draft_picks WHERE pickid = 1')->fetch_assoc();
+    $metros = $db->query('SELECT team_name FROM ibl_team_info WHERE teamid = 1')->fetch_assoc();
+
+    if ($offer !== null || !is_array($player) || (int) $player['teamid'] === $metrosId
+        || $player['dc_teamid'] !== $player['teamid'] || !is_array($pick) || (int) $pick['owner_teamid'] !== $metrosId
+        || !is_array($metros)
+    ) {
+        http_response_code(409);
+        echo json_encode(['error' => 'trade-readback-plant: offer 9102, pid 6 or pick 1 is not in the seeded state']);
+        $db->close();
+        exit;
+    }
+
+    $partnerName = (string) $player['team_name'];
+    $metrosName = (string) $metros['team_name'];
+
+    $stmt = $db->prepare('INSERT INTO ibl_trade_offers (id) VALUES (?)');
+    $stmt->bind_param('i', $offerId);
+    $stmt->execute();
+    $stmt->close();
+
+    $stmt = $db->prepare(
+        'INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $items = [
+        [$pid, '1', $partnerName, $metrosName],
+        [$pickId, '0', $metrosName, $partnerName],
+        [$offerId, 'cash', $partnerName, $metrosName],
+    ];
+    foreach ($items as [$itemId, $itemType, $from, $to]) {
+        $stmt->bind_param('iissss', $offerId, $itemId, $itemType, $from, $to, $metrosName);
+        $stmt->execute();
+    }
+    $stmt->close();
+
+    $stmt = $db->prepare(
+        'INSERT INTO ibl_trade_cash (trade_offer_id, sending_team, receiving_team, salary_yr1)
+         VALUES (?, ?, ?, ?)'
+    );
+    $stmt->bind_param('issi', $offerId, $partnerName, $metrosName, $cash);
+    $stmt->execute();
+    $stmt->close();
+
+    $max = $db->query('SELECT COALESCE(MAX(id), 0) AS m FROM ibl_cash_considerations')->fetch_assoc();
+    echo json_encode([
+        'offerId' => $offerId,
+        'pid' => $pid,
+        'pickId' => $pickId,
+        'partnerTeamid' => (int) $player['teamid'],
+        'cash' => $cash,
+        'cashMaxId' => (int) ($max['m'] ?? 0),
+    ]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=trade-readback-restore&cashAfterId=N: undo trade-readback-plant,
+// accepted or not. Succeeds when nothing is planted.
+if ($method === 'DELETE' && $action === 'trade-readback-restore') {
+    $raw = $_GET['cashAfterId'] ?? null;
+    if (!is_string($raw) || !ctype_digit($raw)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'trade-readback-restore requires an integer cashAfterId']);
+        $db->close();
+        exit;
+    }
+    $cashAfterId = (int) $raw;
+    $items = $db->query(
+        'SELECT i.itemid, i.itemtype, i.trade_from, t.teamid AS from_teamid
+         FROM ibl_trade_info i JOIN ibl_team_info t ON t.team_name = i.trade_from
+         WHERE i.tradeofferid = 9102'
+    )->fetch_all(MYSQLI_ASSOC);
+
+    foreach ($items as $item) {
+        $itemId = (int) $item['itemid'];
+        $fromId = (int) $item['from_teamid'];
+        $fromName = (string) $item['trade_from'];
+        if ($item['itemtype'] === '1') {
+            // The accept clears dc_teamid. The plant requires it to equal teamid, so both go back.
+            $stmt = $db->prepare('UPDATE ibl_plr SET teamid = ?, dc_teamid = ? WHERE pid = ?');
+            $stmt->bind_param('iii', $fromId, $fromId, $itemId);
+            $stmt->execute();
+            $stmt->close();
+        } elseif ($item['itemtype'] === '0') {
+            $stmt = $db->prepare('UPDATE ibl_draft_picks SET ownerofpick = ?, owner_teamid = ? WHERE pickid = ?');
+            $stmt->bind_param('sii', $fromName, $fromId, $itemId);
+            $stmt->execute();
+            $stmt->close();
+        }
+    }
+
+    $stmt = $db->prepare('DELETE FROM ibl_cash_considerations WHERE id > ?');
+    $stmt->bind_param('i', $cashAfterId);
+    $stmt->execute();
+    $stmt->close();
+
+    $player = $db->query('SELECT name FROM ibl_plr WHERE pid = 6')->fetch_assoc();
+    if ($items !== [] && is_array($player)) {
+        $pattern = '%' . (string) $player['name'] . '%';
+        $stmt = $db->prepare('DELETE FROM nuke_stories WHERE catid = 2 AND hometext LIKE ?');
+        $stmt->bind_param('s', $pattern);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    $db->query('DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9102');
+    $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid = 9102');
+    $db->query('DELETE FROM ibl_trade_offers WHERE id = 9102');
+    echo json_encode(['restored' => count($items)]);
     $db->close();
     exit;
 }

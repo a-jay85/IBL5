@@ -323,6 +323,37 @@ export async function getSavedRows(
   return body.rows;
 }
 
+export interface ReadbackTrade {
+  offerId: number;
+  pid: number;
+  pickId: number;
+  partnerTeamid: number;
+  cash: number;
+  cashMaxId: number;
+}
+
+/** Plants offer 9102 (player, pick and cash) for the accept read-back. */
+export async function plantReadbackTrade(request: APIRequestContext): Promise<ReadbackTrade> {
+  const res = await request.post('test-state.php?action=trade-readback-plant');
+  if (!res.ok()) {
+    throw new Error(`trade-readback-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  return (await res.json()) as ReadbackTrade;
+}
+
+/** Undoes plantReadbackTrade and deletes cash rows newer than `cashAfterId`. */
+export async function restoreReadbackTrade(
+  request: APIRequestContext,
+  cashAfterId: number,
+): Promise<void> {
+  const res = await request.delete(
+    `test-state.php?action=trade-readback-restore&cashAfterId=${cashAfterId}`,
+  );
+  if (!res.ok()) {
+    throw new Error(`trade-readback-restore failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
 export interface TeamVoteStatus {
   asg_vote: string;
   eoy_vote: string;

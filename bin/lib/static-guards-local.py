@@ -13,6 +13,8 @@ shape CI checks out for a pull request. The caller's working tree is never touch
 Left to CI, each with its reason in the output: harness lines (bin/test-*, --self-test),
 tool installs, and steps that read a GitHub value this script does not have.
 
+A guard that times out runs once more, alone.
+
 A red guard runs again on <base>. When it fails there with the same exit code, the branch did
 not cause it, so it prints a WARN and does not fail the run.
 
@@ -191,6 +193,10 @@ def main():
             git(clone, "checkout", "-q", "--detach", sha)
             began = time.monotonic()
             results = run_all(guards, clone, sha, a.jobs, a.timeout)
+            # A busy machine can push a healthy guard past the limit, so each late one
+            # gets a second run on its own, without the other guards competing with it.
+            results = [run_step(g, clone, sha, a.timeout) if r[0] == TIMED_OUT else r
+                       for g, r in zip(guards, results)]
             wall = time.monotonic() - began
             red = [(g, r) for g, r in zip(guards, results) if r[0] not in (0, TIMED_OUT)]
             late = [g for g, r in zip(guards, results) if r[0] == TIMED_OUT]

@@ -5,19 +5,25 @@ Run: cd tools/postplan-harness && python3 -m pytest -q tests/test_baseline_guard
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from harness import baseline_guard as bg
-from harness.adapters.ghad import RecordingGh
+from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.state import HarnessError
 
 SHA = "a" * 40
 
 
+def comment(body, assoc="OWNER"):
+    return {"user": {"login": "a-jay85"}, "author_association": assoc, "body": body}
+
+
 class FakeGh:
     """Logs every call; `raises` maps a method name to an exception to raise."""
 
-    def __init__(self, *, labels=(), runs=(), comments="", raises=None, add_results=(True,)):
+    def __init__(self, *, labels=(), runs=(), comments=(), raises=None, add_results=(True,)):
         self.labels = list(labels)
         self.runs = list(runs)
         self.comments = comments
@@ -39,9 +45,9 @@ class FakeGh:
         self._maybe_raise("e2e_runs_for_sha")
         return list(self.runs)
 
-    def pr_comments_text(self, pr):
-        self.calls.append(("pr_comments_text", pr))
-        self._maybe_raise("pr_comments_text")
+    def pr_comments_json(self, pr):
+        self.calls.append(("pr_comments_json", pr))
+        self._maybe_raise("pr_comments_json")
         return self.comments
 
     def post_review_summary(self, pr, title, body):
@@ -156,15 +162,58 @@ def test_refire_at_most_once_per_head():
     # A fresh process has an empty _REFIRED; the marker comment on the PR is the durable record.
     bg._REFIRED.clear()
     gh2 = FakeGh(labels=["update-baselines"], runs=[run(conclusion="failure")],
-                 comments=f"older text\n{bg.marker(SHA)}\nmore")
+                 comments=[comment(f"older text\n{bg.marker(SHA)}\nmore")])
     assert bg.maybe_refire(gh2, 7, SHA, lambda _m: None) == "skip-marker"
     assert gh2.mutations() == []
 
 
 def test_marker_for_another_head_does_not_block():
     gh = FakeGh(labels=["update-baselines"], runs=[run(conclusion="failure")],
-                comments=bg.marker("b" * 40))
+                comments=[comment(bg.marker("b" * 40))])
     assert bg.maybe_refire(gh, 7, SHA, lambda _m: None) == "refired"
+
+
+def _refire_gh(comments):
+    return FakeGh(labels=["update-baselines"], runs=[run(conclusion="cancelled")],
+                  comments=comments)
+
+
+@pytest.mark.parametrize("assoc", ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"])
+def test_stranger_marker_does_not_suppress_refire(assoc):
+    gh = _refire_gh([comment(bg.marker(SHA), assoc)])
+    assert bg.maybe_refire(gh, 7, SHA, lambda _m: None) == "refired"
+    assert gh.mutations().count("pr_label_remove") == 1
+    assert gh.mutations().count("pr_label_add_checked") == 1
+
+
+@pytest.mark.parametrize("assoc", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_trusted_marker_suppresses_refire(assoc):
+    gh = _refire_gh([comment(f"older text\n{bg.marker(SHA)}\nmore", assoc)])
+    assert bg.maybe_refire(gh, 7, SHA, lambda _m: None) == "skip-marker"
+    assert gh.mutations() == []
+
+
+@pytest.mark.parametrize("entry", [
+    comment(bg.marker(SHA), ""),
+    comment(bg.marker(SHA), None),
+    comment(bg.marker(SHA), "owner"),
+    {"body": bg.marker(SHA)},
+], ids=["empty", "null", "lower-case", "absent"])
+def test_association_near_misses_are_untrusted(entry):
+    assert bg.maybe_refire(_refire_gh([entry]), 7, SHA, lambda _m: None) == "refired"
+
+
+def test_trusted_prose_without_marker_does_not_suppress():
+    gh = _refire_gh([comment(f"baseline-refire:{SHA} looks stuck")])
+    assert bg.maybe_refire(gh, 7, SHA, lambda _m: None) == "refired"
+
+
+@pytest.mark.parametrize("comments", [None, ["text"]])
+def test_malformed_comment_list_is_a_read_error(comments):
+    gh = _refire_gh(())
+    gh.comments = comments
+    assert bg.maybe_refire(gh, 7, SHA, lambda _m: None) == "skip-read-error"
+    assert gh.mutations() == []
 
 
 def test_remove_failure_stops_before_add():
@@ -201,12 +250,12 @@ def test_recording_gh_label_remove_is_a_mutation(tmp_path):
 
 def test_recording_gh_replay_reads(tmp_path):
     gh = RecordingGh(str(tmp_path), {"fresh_labels": ["update-baselines"],
-                                     "e2e_runs": [run()], "pr_comments": ["a", "b"],
+                                     "e2e_runs": [run()], "pr_comments_json": [{"body": "a"}, {"body": "b"}],
                                      "label_add_failures": 1})
     assert gh.pr_has_label_fresh(7, "update-baselines") is True
     assert gh.pr_has_label_fresh(7, "other") is False
     assert gh.e2e_runs_for_sha(SHA)[0]["databaseId"] == 9
-    assert gh.pr_comments_text(7) == "a\nb"
+    assert [c["body"] for c in gh.pr_comments_json(7)] == ["a", "b"]
     assert gh.pr_label_add_checked(7, "update-baselines") is False
     assert gh.pr_label_add_checked(7, "update-baselines") is True
     assert gh.actions()[-1]["action"] == "label_add"
@@ -218,3 +267,14 @@ def test_recording_gh_replay_read_errors_raise(tmp_path):
         gh.pr_has_label_fresh(7, "update-baselines")
     with pytest.raises(HarnessError):
         gh.e2e_runs_for_sha(SHA)
+
+
+def test_live_comments_json_raises_when_gh_fails(tmp_path, monkeypatch):
+    """The guard is safe only if a failed comment read raises instead of returning []."""
+    stub = tmp_path / "gh"
+    stub.write_text("#!/bin/sh\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    with pytest.raises(Exception):
+        gh.pr_comments_json(1)

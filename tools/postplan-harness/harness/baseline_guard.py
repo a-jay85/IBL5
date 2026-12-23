@@ -7,10 +7,12 @@ failed jobs then burns CI on a state the label owns. This module decides when th
 stand down, and when a cancelled or failed regen deserves one more try.
 
 Pure functions over the gh adapter (`pr_has_label_fresh`, `e2e_runs_for_sha`,
-`pr_comments_text`, `post_review_summary`, `pr_label_remove`, `pr_label_add_checked`).
+`pr_comments_json`, `post_review_summary`, `pr_label_remove`, `pr_label_add_checked`).
 Every read fails closed: an error skips the probe and never fires a mutation.
 """
 from __future__ import annotations
+
+from . import review_done
 
 LABEL = "update-baselines"
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
@@ -58,6 +60,21 @@ def _comment(gh, pr: int, title: str, body: str) -> bool:
         return False
 
 
+def _marker_posted(gh, pr: int, sha: str) -> bool:
+    """True when a trusted account posted this head's marker.
+
+    The repo is public, so a marker from any other author is ignored. A read error or a
+    malformed comment list raises, and the caller turns that into `skip-read-error`.
+    """
+    want = marker(sha)
+    for c in gh.pr_comments_json(pr):
+        if c.get("author_association") not in review_done.TRUSTED_ASSOCIATIONS:
+            continue
+        if want in (c.get("body") or ""):
+            return True
+    return False
+
+
 def maybe_refire(gh, pr: int, sha: str, log) -> str:
     """Remove and re-add the label once per head when the regen was cancelled or failed.
 
@@ -84,10 +101,10 @@ def maybe_refire(gh, pr: int, sha: str, log) -> str:
     if newest.get("conclusion") not in REGEN_INCOMPLETE:
         return done("skip-regen-not-incomplete")
     try:
-        comments = gh.pr_comments_text(pr)
+        posted = _marker_posted(gh, pr, sha)
     except Exception:  # noqa: BLE001
         return done("skip-read-error")
-    if marker(sha) in comments:
+    if posted:
         return done("skip-marker")
 
     # The marker comment goes first: a crash after it still blocks a second re-fire for this head.

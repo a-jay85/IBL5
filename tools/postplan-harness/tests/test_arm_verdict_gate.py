@@ -287,7 +287,7 @@ class _RescueGh:
 
     def pr_has_label_fresh(self, pr, label): return False
     def e2e_runs_for_sha(self, sha): return []
-    def pr_comments_text(self, pr): return ""
+    def pr_comments_json(self, pr): return []
     def pr_label_remove(self, pr, label): return True
     def pr_label_add_checked(self, pr, label): return True
     def post_review_summary(self, pr, title, body): pass

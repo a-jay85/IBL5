@@ -375,9 +375,6 @@ class RecordingGh:
             raise HarnessError("gh", "replay: e2e run read failed")
         return list(self.fixture.get("e2e_runs") or [])
 
-    def pr_comments_text(self, pr: int) -> str:
-        return "\n".join(self.fixture.get("pr_comments") or [])
-
     def pr_comments_json(self, pr: int) -> list[dict]:
         if self.fixture.get("pr_comments_json_error"):
             raise HarnessError("gh", "replay: comment read failed")
@@ -1072,10 +1069,6 @@ class LiveGh(RecordingGh):
         return json.loads(self._gh(
             "run", "list", "--workflow", "e2e-tests.yml", "--commit", sha,
             "--json", "databaseId,status,conclusion,event,createdAt", "--limit", "20"))
-
-    def pr_comments_text(self, pr: int) -> str:
-        return self._gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments",
-                        "--jq", ".[].body")
 
     def pr_comments_json(self, pr: int) -> list[dict]:
         pages = json.loads(self._gh("api", "--paginate", "--slurp",

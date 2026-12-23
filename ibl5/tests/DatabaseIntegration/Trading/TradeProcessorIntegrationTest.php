@@ -459,6 +459,80 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
     }
 
+    // ── Scenario 9: players waived after the offer was made ──
+
+    public function testPlayerWaivedAfterOfferCannotBeTraded(): void
+    {
+        $pidX = 200043501;
+        $pidY = 200043502;
+        $this->seedPlayer($pidX, 'Waived Test X', 1, 'PG');
+        $this->seedPlayer($pidY, 'Waived Test Y', 2, 'SG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidY, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidX, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $this->setPlayerOrdinal($pidX, 1000);
+        $storiesBefore = $this->countNewsStories();
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertSame(1, $this->getPlayerTeamId($pidX));
+        self::assertSame(2, $this->getPlayerTeamId($pidY));
+        self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        self::assertStringContainsString('on waivers', $result['error'] ?? '');
+        self::assertCount(2, $this->offerRowsFor($offerId));
+        self::assertSame($storiesBefore, $this->countNewsStories());
+    }
+
+    public function testPlayerJustPastWaiversOrdinalCannotBeTraded(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Waived Test X', 1, 'PG');
+        $this->setPlayerOrdinal($pid, 961);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertFalse($result['success']);
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+    }
+
+    public function testPlayerAtWaiversOrdinalBoundaryStillTrades(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Boundary Test', 1, 'PG');
+        $this->setPlayerOrdinal($pid, 960);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerId)['success']);
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
+    public function testRosteredPlayerWithZeroContractYearStillTrades(): void
+    {
+        $pid = 200043501;
+        $this->insertTestPlayer($pid, 'Zero Cy Test', [
+            'teamid' => 1,
+            'pos' => 'PG',
+            'cy' => 0,
+            'cyt' => 3,
+            'salary_yr1' => 1500,
+        ]);
+        $this->createdPids[] = $pid;
+        $this->setPlayerOrdinal($pid, 1);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerId)['success']);
+        self::assertSame(2, $this->getPlayerTeamId($pid));
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */
@@ -507,6 +581,15 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         }
 
         return $offerId;
+    }
+
+    private function setPlayerOrdinal(int $pid, int $ordinal): void
+    {
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET ordinal = ? WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('ii', $ordinal, $pid);
+        $stmt->execute();
+        $stmt->close();
     }
 
     private function countNewsStories(): int

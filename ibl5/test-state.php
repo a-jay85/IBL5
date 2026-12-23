@@ -163,6 +163,7 @@ $knownActions = [
     'seed-reset-user',
     'set-award',
     'stale-trade-offer',
+    'waived-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
     'set-eoy-votes',
@@ -1148,6 +1149,42 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
         'offer' => $present === 1 ? 'inserted' : 'removed',
         'teamid' => is_array($row) ? (int)$row['teamid'] : null,
     ]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=waived-trade-offer&present=0|1 — a pending offer holding a player
+// who was waived after it was made. Uses its own throwaway player (pid 200002545).
+// Returns both players' teams so a test can prove neither moved.
+if ($method === 'DELETE' && $action === 'waived-trade-offer') {
+    $present = (int)($_GET['present'] ?? -1);
+    if ($present !== 0 && $present !== 1) {
+        http_response_code(400);
+        echo json_encode(['error' => 'waived-trade-offer requires present=0|1']);
+        $db->close();
+        exit;
+    }
+    $teamOf = static function (int $pid) use ($db): ?int {
+        $result = $db->query("SELECT teamid FROM ibl_plr WHERE pid = " . $pid);
+        $row = $result instanceof mysqli_result ? $result->fetch_assoc() : null;
+        return is_array($row) ? (int)$row['teamid'] : null;
+    };
+    $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(10)];
+    $db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = 9102");
+    $db->query("DELETE FROM ibl_trade_offers WHERE id = 9102");
+    $db->query("DELETE FROM ibl_plr WHERE pid = 200002545");
+    if ($present === 1) {
+        $db->query("INSERT INTO ibl_plr (pid, name, age, teamid, pos, stamina, exp, bird, cy, cyt,
+            salary_yr1, salary_yr2, retired, ordinal, droptime, uuid) VALUES
+            (200002545, 'Waived Trade Target', 27, 2, 'PG', 80, 5, 3, 1, 3,
+            100, 100, 0, 1000, 0, 'test-200002545-0000-000000000001')");
+        $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9102)");
+        $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
+            (9102, 200002545, '1', 'Stars', 'Metros', 'Metros'),
+            (9102, 10, '1', 'Metros', 'Stars', 'Metros')");
+        $teams = ['waived' => $teamOf(200002545), 'other' => $teamOf(10)];
+    }
+    echo json_encode(['offer' => $present === 1 ? 'inserted' : 'removed', 'teams' => $teams]);
     $db->close();
     exit;
 }

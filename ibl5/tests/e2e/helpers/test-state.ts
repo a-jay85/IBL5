@@ -128,6 +128,25 @@ export async function setStaleTradeOffer(
   return response.json();
 }
 
+export interface CashLedgerRow {
+  team: string;
+  salary_yr1: number;
+  cyt: number;
+}
+
+export async function setCashTradeOffer(
+  request: APIRequestContext,
+  present: boolean,
+): Promise<{ ledger: CashLedgerRow[] }> {
+  const response = await request.delete(
+    `test-state.php?action=cash-trade-offer&present=${present ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(`cash-trade-offer failed: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
 export async function setWaivedTradeOffer(
   request: APIRequestContext,
   present: boolean,

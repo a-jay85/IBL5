@@ -166,6 +166,7 @@ $knownActions = [
     'seed-reset-user',
     'set-award',
     'stale-trade-offer',
+    'cash-trade-offer',
     'waived-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
@@ -1253,6 +1254,45 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
         'offer' => $present === 1 ? 'inserted' : 'removed',
         'teamid' => is_array($row) ? (int)$row['teamid'] : null,
     ]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=cash-trade-offer&present=0|1 — a pending cash-only offer from the
+// Stars to the Metros. Returns the ledger rows booked for it, then clears them.
+if ($method === 'DELETE' && $action === 'cash-trade-offer') {
+    $present = (int)($_GET['present'] ?? -1);
+    if ($present !== 0 && $present !== 1) {
+        http_response_code(400);
+        echo json_encode(['error' => 'cash-trade-offer requires present=0|1']);
+        $db->close();
+        exit;
+    }
+    $ledger = [];
+    $result = $db->query("SELECT t.team_name AS team, c.salary_yr1, c.cyt FROM ibl_cash_considerations c
+        JOIN ibl_team_info t ON t.teamid = c.teamid
+        WHERE c.trade_offer_id = 9103 ORDER BY c.salary_yr1 DESC");
+    if ($result instanceof mysqli_result) {
+        while ($row = $result->fetch_assoc()) {
+            $ledger[] = [
+                'team' => $row['team'],
+                'salary_yr1' => (int)$row['salary_yr1'],
+                'cyt' => (int)$row['cyt'],
+            ];
+        }
+    }
+    $db->query("DELETE FROM ibl_cash_considerations WHERE trade_offer_id = 9103");
+    $db->query("DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9103");
+    $db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = 9103");
+    $db->query("DELETE FROM ibl_trade_offers WHERE id = 9103");
+    if ($present === 1) {
+        $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9103)");
+        $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
+            (9103, 9103, 'cash', 'Stars', 'Metros', 'Metros')");
+        $db->query("INSERT INTO ibl_trade_cash (trade_offer_id, sending_team, receiving_team, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6) VALUES
+            (9103, 'Stars', 'Metros', 100, 0, 0, 0, 0, 0)");
+    }
+    echo json_encode(['ledger' => $ledger]);
     $db->close();
     exit;
 }

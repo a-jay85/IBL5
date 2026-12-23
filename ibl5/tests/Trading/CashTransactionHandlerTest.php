@@ -23,7 +23,9 @@ class CashTransactionHandlerTest extends TestCase
     protected function setUp(): void
     {
         $this->mockDb = new MockDatabase();
-        $this->mockCommonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teams = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teams->method('getTidFromTeamname')->willReturn(7);
+        $this->mockCommonRepo = $teams;
     }
 
     // ============================================
@@ -452,10 +454,10 @@ class CashTransactionHandlerTest extends TestCase
     }
 
     /**
-     * Pins today's behavior: salaries are cast to int, but the year count and the
-     * trade text read the raw array, so a string "0" counts as a paid year.
+     * Salaries, the year count and the trade text all read the cast amount, so a
+     * string "0" is an unpaid year.
      */
-    public function testCreateCashTransactionCastsStringAmountsButReadsRawValuesForYearsAndText(): void
+    public function testCreateCashTransactionCastsStringAmountsForSalariesYearsAndText(): void
     {
         $rows = [];
         $handler = $this->createRecordingHandler($rows);
@@ -464,55 +466,74 @@ class CashTransactionHandlerTest extends TestCase
         $result = $handler->createCashTransaction('Miami Heat', 'Boston Celtics', [1 => '101', 2 => '202', 3 => '303', 4 => '404', 5 => '505', 6 => '0'], 2007, 999);
 
         $this->assertSame([
-            self::ledgerRow(7, 'Cash to Boston Celtics', 12, 999, 6, [101, 202, 303, 404, 505, 0]),
-            self::ledgerRow(12, 'Cash from Miami Heat', 7, 999, 6, [-101, -202, -303, -404, -505, 0]),
+            self::ledgerRow(7, 'Cash to Boston Celtics', 12, 999, 5, [101, 202, 303, 404, 505, 0]),
+            self::ledgerRow(12, 'Cash from Miami Heat', 7, 999, 5, [-101, -202, -303, -404, -505, 0]),
         ], $rows);
         $this->assertSame(
             'The Miami Heat send 101 in cash to the Boston Celtics for 2006-2007.<br>'
             . 'The Miami Heat send 202 in cash to the Boston Celtics for 2007-2008.<br>'
             . 'The Miami Heat send 303 in cash to the Boston Celtics for 2008-2009.<br>'
             . 'The Miami Heat send 404 in cash to the Boston Celtics for 2009-2010.<br>'
-            . 'The Miami Heat send 505 in cash to the Boston Celtics for 2010-2011.<br>'
-            . 'The Miami Heat send 0 in cash to the Boston Celtics for 2011-2012.<br>',
+            . 'The Miami Heat send 505 in cash to the Boston Celtics for 2010-2011.<br>',
             $result['tradeLine']
         );
     }
 
-    public function testCreateCashTransactionUsesTeamIdZeroForUnknownTeams(): void
+    #[DataProvider('unknownTeamScenarios')]
+    public function testCreateCashTransactionRejectsUnknownTeamsBeforeAnyInsert(string $from, string $to, string $missing): void
     {
         $rows = [];
         $handler = $this->createRecordingHandler($rows);
+        $message = null;
 
-        $result = $handler->createCashTransaction('Seattle SuperSonics', 'Vancouver Grizzlies', [1 => 101], 2007, 999);
+        try {
+            $handler->createCashTransaction($from, $to, [1 => 101], 2007, 999);
+        } catch (\RuntimeException $e) {
+            $message = $e->getMessage();
+        }
 
-        $this->assertSame([
-            self::ledgerRow(0, 'Cash to Vancouver Grizzlies', 0, 999, 1, [101, 0, 0, 0, 0, 0]),
-            self::ledgerRow(0, 'Cash from Seattle SuperSonics', 0, 999, 1, [-101, 0, 0, 0, 0, 0]),
-        ], $rows);
-        $this->assertTrue($result['success']);
-    }
-
-    #[DataProvider('failedInsertScenarios')]
-    public function testCreateCashTransactionReportsFailureWhenEitherInsertAffectsNoRows(int $first, int $second): void
-    {
-        $rows = [];
-        $handler = $this->createRecordingHandler($rows, [$first, $second]);
-
-        $result = $handler->createCashTransaction('Miami Heat', 'Boston Celtics', [1 => 101], 2007);
-
-        $this->assertFalse($result['success']);
-        $this->assertCount(2, $rows);
+        $this->assertSame("Cash trade stopped: no team named '{$missing}'.", $message);
+        $this->assertSame([], $rows);
     }
 
     /**
-     * @return array<string, array{int, int}>
+     * @return array<string, array{string, string, string}>
+     */
+    public static function unknownTeamScenarios(): array
+    {
+        return [
+            'unknown sender' => ['Seattle SuperSonics', 'Boston Celtics', 'Seattle SuperSonics'],
+            'unknown receiver' => ['Miami Heat', 'Vancouver Grizzlies', 'Vancouver Grizzlies'],
+            'both unknown' => ['Seattle SuperSonics', 'Vancouver Grizzlies', 'Seattle SuperSonics'],
+        ];
+    }
+
+    #[DataProvider('failedInsertScenarios')]
+    public function testCreateCashTransactionStopsWhenALedgerInsertAffectsNoRows(int $first, int $second, string $team, int $attempted): void
+    {
+        $rows = [];
+        $handler = $this->createRecordingHandler($rows, [$first, $second]);
+        $message = null;
+
+        try {
+            $handler->createCashTransaction('Miami Heat', 'Boston Celtics', [1 => 101], 2007);
+        } catch (\RuntimeException $e) {
+            $message = $e->getMessage();
+        }
+
+        $this->assertSame("Cash trade stopped: no ledger row was written for {$team}.", $message);
+        $this->assertCount($attempted, $rows);
+    }
+
+    /**
+     * @return array<string, array{int, int, string, int}>
      */
     public static function failedInsertScenarios(): array
     {
         return [
-            'first insert writes nothing' => [0, 1],
-            'second insert writes nothing' => [1, 0],
-            'neither insert writes' => [0, 0],
+            'first insert writes nothing' => [0, 1, 'Miami Heat', 1],
+            'second insert writes nothing' => [1, 0, 'Boston Celtics', 2],
+            'neither insert writes' => [0, 0, 'Miami Heat', 1],
         ];
     }
 
@@ -587,13 +608,21 @@ class CashTransactionHandlerTest extends TestCase
         $this->assertCount(1, $calls);
     }
 
-    public function testCalculateContractTotalYearsTreatsStringZeroAsAPaidYear(): void
+    #[DataProvider('stringZeroYears')]
+    public function testCalculateContractTotalYearsReadsStringZeroAsUnpaid(int $year): void
     {
         $handler = new CashTransactionHandler($this->mockDb, $this->mockCommonRepo);
 
-        // @phpstan-ignore argument.type (string amounts are the behavior under test)
-        $this->assertSame(6, $handler->calculateContractTotalYears([1 => 100, 6 => '0']));
-        $this->assertSame(1, $handler->calculateContractTotalYears([1 => 100, 6 => 0]));
+        $this->assertSame(1, $handler->calculateContractTotalYears([1 => 100, $year => '0']));
+        $this->assertSame($year, $handler->calculateContractTotalYears([1 => 100, $year => '5']));
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function stringZeroYears(): array
+    {
+        return ['year 2' => [2], 'year 3' => [3], 'year 4' => [4], 'year 5' => [5], 'year 6' => [6]];
     }
 
     public function testHasCashInTradeReadsStringZeroAsNoCash(): void
@@ -630,11 +659,11 @@ class CashTransactionHandlerTest extends TestCase
         );
     }
 
-    public function testFormatCashTradeTextPrintsAStringZeroAmount(): void
+    public function testFormatCashTradeTextSkipsAStringZeroAmount(): void
     {
         // @phpstan-ignore argument.type (string amounts are the behavior under test)
-        $text = CashTransactionHandler::formatCashTradeText([1 => '0', 2 => 0], 'Miami Heat', 'Boston Celtics', 2007);
+        $text = CashTransactionHandler::formatCashTradeText([1 => '0', 2 => '202'], 'Miami Heat', 'Boston Celtics', 2007);
 
-        $this->assertSame('The Miami Heat send 0 in cash to the Boston Celtics for 2006-2007.<br>', $text);
+        $this->assertSame('The Miami Heat send 202 in cash to the Boston Celtics for 2007-2008.<br>', $text);
     }
 }

@@ -10,7 +10,7 @@ import {
   rejectOfferSafe,
   type FormData,
 } from '../helpers/trading';
-import { setStaleTradeOffer, setWaivedTradeOffer } from '../helpers/test-state';
+import { setCashTradeOffer, setStaleTradeOffer, setWaivedTradeOffer } from '../helpers/test-state';
 
 // Serial: tests create and consume trade offers sequentially.
 test.describe.configure({ mode: 'serial' });
@@ -731,11 +731,15 @@ test.describe('Trade submission: accept and reject', () => {
     // Find any offer card with an Accept button (user has the "hammer").
     // Self-created offers show "Awaiting Approval" — only partner-created
     // or seeded offers (where approval = user's team) have Accept.
-    // Skip the stale-offer card (9101) in case one is left over.
+    // Skip the stale (9101), waived (9102) and cash (9103) cards in case one is left over.
     const acceptableCard = page.locator('.trade-offer-card').filter({
       has: page.locator('.ibl-btn--success'),
       hasNot: page.locator('[data-preview-offer="9101"]'),
-    }).filter({ hasNot: page.locator('[data-preview-offer="9102"]') });
+    }).filter({
+      hasNot: page.locator('[data-preview-offer="9102"]'),
+    }).filter({
+      hasNot: page.locator('[data-preview-offer="9103"]'),
+    });
 
     await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
 
@@ -833,6 +837,39 @@ test.describe('Trade accept: waived player is refused (UI)', () => {
 
     const after = await setWaivedTradeOffer(request, false);
     expect(after.teams, 'neither player moves on a refused accept').toEqual(before.teams);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cash-only offer: Accept books both ledger rows
+// ---------------------------------------------------------------------------
+
+test.describe('Trade accept: cash-only offer is booked (UI)', () => {
+  test.afterEach(async ({ request }) => {
+    await setCashTradeOffer(request, false);
+  });
+
+  test('accept cash offer via UI writes both ledger rows', async ({ appState, page, request }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    await setCashTradeOffer(request, true);
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+
+    const cashCard = page.locator('.trade-offer-card').filter({
+      has: page.locator('[data-preview-offer="9103"]'),
+    });
+    await expect(cashCard).toHaveCount(1);
+
+    await Promise.all([
+      page.waitForURL(/result=trade_accepted/),
+      cashCard.locator('.ibl-btn--success').click(),
+    ]);
+    await assertNoPhpErrors(page, 'after cash accept');
+
+    const after = await setCashTradeOffer(request, false);
+    expect(after.ledger).toEqual([
+      { team: 'Stars', salary_yr1: 100, cyt: 1 },
+      { team: 'Metros', salary_yr1: -100, cyt: 1 },
+    ]);
   });
 });
 

@@ -262,6 +262,10 @@ h_eq "dry run stops nothing" "" "$(stops)"
 h_eq "dry run sends nothing" 0 "$(dms)"
 h_eq "dry run writes no state" no "$(exists "$D/state")"
 
+new_case 19 down; guard --dry-run
+h_eq "dry run with Docker down: exit 1" 1 "$RC"
+has "dry run with Docker down: says so" "Docker did not answer" "$OUT"
+
 guard --dry-run --install-schedule
 h_eq "dry run never installs: exit 2" 2 "$RC"
 has "dry run never installs: message says why" "works only with a check" "$OUT"

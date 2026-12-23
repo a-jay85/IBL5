@@ -254,6 +254,7 @@ docker_ok=1
 targets="$(throwaway_containers)" || { docker_ok=0; rc=1; }  # dm-ok: msg reports it, send_unsent delivers it
 
 if [ "$DRY_RUN" = 1 ]; then
+  [ "$docker_ok" = 1 ] || targets="nothing (Docker did not answer)"
   printf '%s GB free, limit %s GB: would stop: %s\n' "$free" "$MIN_GB" "${targets:-nothing}"
   exit "$rc"
 fi

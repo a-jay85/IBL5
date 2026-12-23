@@ -164,7 +164,9 @@ bash -c 'ls -t /tmp/pr-burndown/*/jobs/pN.{pid,rc,result} 2>/dev/null | head -n 
 The folder of the file it prints holds the newest job, and that job counts as this run's job
 for the PR. Ignore an older `.result`. A `pN.txt` with none of those files beside it is a
 prompt that no job ran, so it does not count. Step 4 § When a round ends says whether to
-launch another job. When the command prints nothing, the PR has had no job.
+launch another job. When the command prints nothing, the job files are gone or the PR never had
+a job. The PR's newest `pr-burndown fix round` comment then stands for the job: it says what the
+job was for and which head it started from. With no such comment, the PR has had no job.
 
 Read PR text through the digest. Name only the PRs you need:
 
@@ -469,7 +471,7 @@ out of date when one of these is true:
 - It says NOT READY, and every check, thread and finding it names is now green, resolved or
   fixed.
 - Post-plan held the PR because the slim review did not complete.
-- The PR has no verdict, and a fix job pushed to it.
+- The PR has no verdict, and a fix job ran on it or its last post-plan run died.
 
 The page hides a PR with newer commits until the review covers them. `bin/pr-cycle-tick` won't
 fire the re-review: it skips a PR whose checks are green. The Step 6 waiter fires it when the
@@ -491,8 +493,8 @@ or the next run dies the same way:
   launch a round with it as a chore.
 - The cause is outside the PR, such as Docker being down. Clear it, then fire. When you can't
   clear it, don't fire. Name the PR in the reply with the cause and what would clear it.
-- Nothing shows the cause. Fire once more. When that run dies with no cause too, stop and name
-  the PR in the reply.
+- Nothing shows the cause. Fire once more. When the PR already has two failure comments on this
+  head with no cause, don't fire. Name the PR in the reply.
 
 Then apply the hold and ask-first rules below, do the Step 6 live-run check, and fire:
 
@@ -602,19 +604,22 @@ round's chores.
 
 A job is stuck when all three of these are true:
 
-1. It ended. `pN.rc` is not empty, or the pid in `pN.pid` is gone.
+1. It ended. `pN.rc` is not empty, the pid in `pN.pid` is gone, or its files are gone.
 2. A problem it was sent to fix is still there. Read that live.
 3. The PR's own change is the same now as before the job started.
 
 The head SHA cannot answer the third test, because a rebase makes a new SHA with the same
 change. Compare the change itself. Run this from the main checkout. `<pre SHA>` is the head from
-before the job, which Step 6 saves in `pN.pre-sha`:
+before the job, which Step 6 saves in `pN.pre-sha`. When that file is missing, use the head in the
+newest `pr-burndown fix round` comment. With neither, treat the job as stuck. A short SHA works:
 
 ```bash
-git fetch -q origin master <pre SHA> <live head SHA> || exit 1
+git fetch -q origin master || exit 1
 f="$(mktemp)" || exit 1
 for s in <pre SHA> <live head SHA>; do
-  git diff -U0 --full-index "origin/master...$s" > "$f" || exit 1
+  full="$(gh api "repos/a-jay85/IBL5/commits/$s" --jq .sha)" || exit 1
+  git fetch -q origin "$full" || exit 1
+  git diff -U0 --full-index "origin/master...$full" > "$f" || exit 1
   git patch-id --verbatim < "$f" | cut -d' ' -f1
 done
 rm -f "$f"
@@ -628,29 +633,30 @@ ids. When the base PR merged during the job, the ids also differ. That costs one
 Keep `-U0` and `--verbatim`. Without them an edit on master near the PR's lines looks like a
 change to the PR, and a fix that only changes spaces looks like no change.
 
-An older job may have no `pN.pre-sha`. Then use the head SHA its `.result` names, if the
-`.result` says the job pushed nothing. When the `.result` names a commit the job pushed, the
-job is not stuck. With neither, treat the job as stuck.
-
 After a stuck job, do not launch the same chores again, because the next job would stop at the
-same place. Launch a new round only when one of these is true:
+same place. Find what stopped it, which is the blocker. Launch a new round only when one of these
+is true:
 
 - The blocker cleared. For example, master is fixed, or the live post-plan run ended.
-- The new chores deal with the blocker itself.
+- The new chores deal with the blocker itself, and no earlier round sent to deal with it ended
+  stuck on it.
 - The PR has another problem that the job was not sent to fix.
 
-A job that crashed, ran out of time, or ended `pass:` with the problem still there names no
-blocker. Find it before you launch anything, because a launch into the same `$D` overwrites the
-log. Read `pN.log` and `pN.rc` (142 means the job ran out of time). When the log says nothing,
-read the PR's newest comments and the worktree's `git status` and `git log` to see how far the
-job got. Then launch a new round with chores that deal with what stopped it. For example, split
-the chores of a job that ran out of time, and start from the work it left. When nothing shows
-what stopped it, make finding that out the first chore.
+So each blocker gets one round of its own. When that round also ends stuck on it, no job can clear
+it, and you tell the owner as below. Rounds that change the PR have no limit. Name the blocker in
+`--covers`. The job's fix-round comment then tells a later run that the blocker had its round.
 
-Launch that find-the-cause round only once. When it also ends stuck and nothing shows why,
-launch no more rounds for that problem, even though the new chores name the blocker. Tell the
-owner about it as any other blocker, below. This puts no limit on rounds that change the PR or
-have a known cause to deal with.
+- **Rebase conflict.** The job stops in the rebase, before it reads any chore. Pass `--conflicts`
+  with each conflicted file and how to resolve it. The `.result` names the files. When the next
+  job stops on one of those files again, that is the same blocker. A conflict only in other files
+  is a new one, so pass the old notes and the new ones together.
+- **No blocker named.** The job crashed, ran out of time, or ended `pass:` with the problem still
+  there. Look before you launch, because a launch into the same `$D` overwrites the log. Read
+  `pN.log` and `pN.rc` (142 means the job ran out of time). When they say nothing or are gone, read
+  the PR's newest comments and the worktree's `git status` and `git log` to see how far the job got.
+  For a job that ran out of time, split the chores and start from the work it left. When nothing
+  shows what stopped it, make finding that out the first chore. Two jobs in a row that stop with
+  nothing to show why have the same blocker.
 
 When no new round can start, tell the owner once per blocker:
 
@@ -773,7 +779,7 @@ defined below):
 ```bash
 <main checkout>/bin/pr-fix-job-prompt N --dir <D>/jobs --covers "<plain words>" \
   --chores <D>/jobs/pN.chores.txt --end arm|not-ready|look \
-  [--conflicts "<files>"] [--tests "<extra tests>"] [--plan <file>] [--simple]
+  [--conflicts "<file>: <how to resolve it>; ..."] [--tests "<extra tests>"] [--plan <file>] [--simple]
 ```
 
 `--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from

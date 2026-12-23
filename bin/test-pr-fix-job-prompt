@@ -170,12 +170,19 @@ check "plain still ends with 'Then stop.'" test "$(tail -n 1 "$P")" = 'Then stop
 
 # ---- shape of the prompt ----
 setup_case prompt_shape
-gen 101 --conflicts "ibl5/a.php, ibl5/b.php" --tests "bin/test-foo"
+gen 101 --conflicts "ibl5/a.php: take the rename from master; ibl5/b.php" --tests "bin/test-foo"
 P=$(prompt 101)
 check "first line starts as required" test "$(head -n 1 "$P" | cut -c1-44)" = 'Fix job on PR #101 (branch plain-branch), 20'
 check "date is today" has_f "$(date +%F)" "$P"
 check "covers appears in the fix-round comment" has_f 'pr-burndown fix round: ' "$P"
-check "conflicts line" has_f 'Expected conflicts: ibl5/a.php, ibl5/b.php. Keep both sides'"'"' intent.' "$P"
+check "conflicts line" has_f 'Conflict notes: ibl5/a.php: take the rename from master; ibl5/b.php. Where a note does not say how, keep both sides'"'"' intent.' "$P"
+# Step 2 runs before the job reads any chore, so the stop line itself must send the job to the notes.
+# Without that, a relaunch with --conflicts stops at the same conflict again.
+stop_line=$(grep -F 'git rebase --abort' "$P")
+check "one rebase stop line" test "$(grep -cF 'git rebase --abort' "$P")" = 1
+check "stop line follows the conflict notes first" grep -qF 'follow the conflict notes above first' <<< "$stop_line"
+check "stop line stops only past the notes" grep -qF 'On any conflict the notes do not cover or do not settle, run git rebase --abort' <<< "$stop_line"
+check "stop line names the conflicted files" grep -qF 'name each conflicted file' <<< "$stop_line"
 check "extra tests" has_f 'when PHP changed, plus bin/test-foo.' "$P"
 check "result path" has_f "$FX/jobs/p101.result" "$P"
 # bin/pr-refire-after-job matches the words before the comma; /pr-burndown reads the SHA after it.
@@ -185,8 +192,12 @@ check "rebase stop names the head" has_f '"blocked: rebase conflict with master,
 # stacked PR looks like a change to the PR.
 SKILL="$REPO/.claude/skills/pr-burndown/SKILL.md"
 check "job rebases onto origin/master" has_f 'git rebase --onto origin/master ' "$P"
-check "stuck test diffs against origin/master" has_f 'git diff -U0 --full-index "origin/master...$s"' "$SKILL"
-check "stuck test fetches master" has_f 'git fetch -q origin master <pre SHA> <live head SHA>' "$SKILL"
+check "stuck test diffs against origin/master" has_f 'git diff -U0 --full-index "origin/master...$full"' "$SKILL"
+check "stuck test fetches master" has_f 'git fetch -q origin master || exit 1' "$SKILL"
+# git fetch refuses a short SHA, so the block expands each one first.
+check "stuck test expands a short SHA" has_f 'full="$(gh api "repos/a-jay85/IBL5/commits/$s" --jq .sha)" || exit 1' "$SKILL"
+# The skill reads the pre-job head from this comment when /tmp was cleared.
+check "fix-round comment names the head" has_f ' (head <PR head sha>)" on the PR now' "$P"
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"

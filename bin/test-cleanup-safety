@@ -439,9 +439,9 @@ else
     pass "stack-dry-run-writes-no-record"
 fi
 
-if [ "${1:-}" = "--stacks-only" ]; then
-    h_done
-fi
+# --stacks-only skips everything from here to the closing fi above h_done.
+# The body stays unindented to keep its heredocs and history intact.
+if [ "${1:-}" != "--stacks-only" ]; then
 
 # ----------------------------------------------------------------------------
 # Positive (characterization): a genuinely-merged CLEAN worktree is STILL cleaned.
@@ -2152,5 +2152,7 @@ if [ -d "$(dirname "$e")/ibl5-WORKTREES" ]; then
 else
     echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
 fi
+
+fi # end of the cases --stacks-only skips
 
 h_done

@@ -735,6 +735,7 @@ if [ "$ALL" = true ]; then
                 # Containers name the checkout that started them. Record it now:
                 # once they are gone, the record is the only proof left.
                 if [ "$DRY_RUN" != true ] && [ "$WT_STACK_SOURCE" = "containers" ]; then
+                    # dry-run-ok: the enclosing if runs this only when DRY_RUN is not true
                     wt_stack_record "$project" "$WT_STACK_ROOT" \
                         || echo "  WARN: could not record who started $project" >&2
                 fi

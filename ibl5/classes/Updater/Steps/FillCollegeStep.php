@@ -12,9 +12,9 @@ use Updater\StepResult;
  * Fill blank ibl_plr.college after the .plr import.
  *
  * The draft flow and CollegeLookupRepository::approve() write college on the
- * placeholder row (pid 90000+), but
- * LeagueControlPanelRepository::deleteDraftPlaceholders() deletes that row
- * before the import, and the PlrParser upsert never writes college. This step
+ * placeholder row (pid 90000+). An admin deletes that row with the "Delete Draft
+ * Player Placeholders" button before the import (no import step deletes it), and
+ * the PlrParser upsert never writes college. This step
  * finds the drafted name in ibl_draft by slot (year, round, pick) and copies
  * that prospect's college onto the surviving row.
  *

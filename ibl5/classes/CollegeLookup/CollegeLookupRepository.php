@@ -311,11 +311,12 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * Returns:
      * - approved: the player's ibl_plr row got the college.
      * - approved_prospect: only the draft class row got it. No player row changed.
-     * - approved_later: no player and no class row has the name. The college is kept
-     *   for the next .plr import or class upload.
-     * - shared: two or more people hold the name (Draft\ProspectName). Nothing was
+     * - approved_later: no player and no class row of that draft has the name. The college
+     *   is kept. A later .plr import can fill it, and so can a class upload when the
+     *   lookup's draft year is the class year.
+     * - shared: two or more rows hold the name (Draft\ProspectName). Nothing was
      *   written and the lookup stays reviewable.
-     * - unmatched: the player is gone (plr rows) or already has a college. Nothing
+     * - unmatched: the player is gone (plr rows), or the player or class row already has a college. Nothing
      *   was written and the lookup stays reviewable.
      * - invalid: $college failed validation; nothing was written.
      * - stale: the row is not suggested or unresolved; nothing was written.

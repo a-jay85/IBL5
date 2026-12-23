@@ -36,11 +36,11 @@ const APPROVED = 'Approved. The college was saved to the player.';
 const APPROVED_PROSPECT =
   'Approved. The college was saved to the draft class prospect. No player was changed.';
 const APPROVED_LATER =
-  'Approved, but nobody with that name was found, so the college is not saved to anyone yet. The next .plr import or draft class upload saves it only if exactly one person has the name.';
+  'Approved, but nobody with that name was found for that draft, so the college is not saved to anyone yet. A later .plr import can save it if exactly one player drafted that year has the name.';
 const SHARED =
-  'The college was not saved to a player: two or more people from that draft share the name. Set it in the database for the right person: by pid in ibl_plr if drafted, by id in ibl_draft_class if not. Then reject this row to clear it.';
+  'The college was not saved to a player: two or more rows from that draft have the name. Set it in the database for the right person: by pid in ibl_plr if drafted, by id in ibl_draft_class if not. Then reject this row to clear it.';
 const UNMATCHED =
-  'No player was changed: that player is gone or already has a college. Reject this row to clear it.';
+  'No player was changed: that player is gone, or the site already has a college for that name. Reject this row to clear it.';
 
 function rowFor(page: Page, name: string): Locator {
   return page.locator('#collegeLookupTable tbody tr', { hasText: name });

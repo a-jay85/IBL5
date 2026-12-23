@@ -14,7 +14,7 @@ use Trading\TestApproval;
 
 class TradeAcceptController implements ControllerInterface
 {
-    /** A player or pick in the offer already moved. A retry fails the same way until the GM rejects the offer. */
+    /** The trade failed on a player or pick, but the dead-offer check found nothing wrong, so the offer is still pending. */
     private const MOVED_ASSET_ERRORS = [
         \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR,
         \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,

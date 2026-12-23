@@ -811,7 +811,7 @@ if (($action === 'sim-save-plant' && $method === 'POST') || ($action === 'sim-sa
 
         // Player lines for one team, summing to its score. Slot 0 is the team total.
         $teamSlots = static function (int $teamid, int $points) use ($rows): array {
-            $players = $rows('SELECT pid, name, pos FROM ibl_plr WHERE teamid = ? AND ordinal <= 1440 ORDER BY ordinal LIMIT 5', 'i', $teamid);
+            $players = $rows('SELECT pid, name, pos FROM ibl_plr WHERE teamid = ? AND ordinal <= 1440 AND pid < 1000000 ORDER BY ordinal LIMIT 5', 'i', $teamid);
             if ($players === []) {
                 throw new RuntimeException('team ' . $teamid . ' has no players');
             }

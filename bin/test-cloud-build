@@ -187,6 +187,14 @@ rule_case() {  # <label> <body> <reason>
     assert_refused "$1" "$3"
 }
 
+tests_only_case() {  # <label> <body>: the stack is only for tests, so the plan passes
+    new_env
+    mk_plan "$2"
+    run_cb demo --dry-run
+    h_contains "$1: passes" "$OUT" 'text checks: pass'
+    h_not_contains "$1: no refusal" "$OUT" 'refuse:'
+}
+
 stand_in_flags() {  # <verb>: the flags bin/cloud/gh's own parser takes for that verb
     python3 - "$REPO/bin/cloud/gh" "$1" <<'PY'
 import runpy, sys
@@ -234,16 +242,9 @@ case_rules() {
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
-    rule_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.' 'runs a local-stack test: Run `bin/db-test-up'
-    rule_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.' 'runs a local-stack test: run'
-    rule_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.' 'runs a local-stack test: bin/e2e-wt'
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
-    rule_case 'test db in a phase' 'Then `bin/test db` passes.' 'runs a local-stack test: bin/test db'
-    rule_case 'composer test db in a phase' 'Then `composer run test:db` passes.' 'runs a local-stack test: composer run test:db'
     rule_case 'mutation check bare host' $'## Executable Mutations\n\n- file: a.php\n  check: curl -sf demo.localhost/x' 'a mutation check needs a local stack: curl -sf demo.localhost/x'
-    rule_case 'test e2e in a phase' 'Then `bin/test e2e` passes.' 'runs a local-stack test: bin/test e2e'
-    rule_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts' 'runs a local-stack test: npx playwright test'
     rule_case 'mutation check' $'## Executable Mutations\n\n- file: a.php\n  check: docker compose ps' 'a mutation check needs a local stack: docker compose ps'
     rule_case 'db-query single quotes' "Check with bin/db-query 'SELECT 1'." 'reads the local database'
     rule_case 'button' $'Press the Save button\non real data.' 'presses a button on real data'
@@ -1174,7 +1175,110 @@ case_launchd_real() {
     fi
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons model state state-gh dry-run creds payload fire secret
+# bin/cloud-build lets a plan skip a local chromium or mutators run because CI runs
+# both on every PR. This fails when that stops being true.
+case_ci_projects() {
+    local wf="$REPO/.github/workflows/e2e-tests.yml" text pr p rc
+    text=$(cat "$wf")
+    for p in chromium mutators; do
+        h_contains "ci-projects: CI runs $p" "$text" "--project=$p "
+    done
+    pr=$(awk '/^  pull_request:/ { on = 1; next } /^  [a-z]/ { on = 0 } on && !/^ *#/' "$wf")
+    h_contains "ci-projects: runs on new pushes" "$pr" "synchronize"
+    h_not_contains "ci-projects: no branch filter" "$pr" "branches"
+    h_not_contains "ci-projects: no path filter" "$pr" "paths"
+    for p in ibl5/tests/e2e/flows/x.spec.ts ibl5/classes/Trading/TradeOffer.php; do
+        rc=0
+        "$REPO/bin/website-affecting" <<<"$p" >/dev/null 2>&1 || rc=$?
+        h_eq "ci-projects: $p starts the E2E jobs" 0 "$rc"
+    done
+}
+
+case_stack_db_tests() {
+    tests_only_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.'
+    tests_only_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.'
+    tests_only_case 'test db in a phase' 'Then `bin/test db` passes.'
+    tests_only_case 'composer test db in a phase' 'Then `composer run test:db` passes.'
+    tests_only_case 'stack then database group' 'Start it with `bin/wt-stack start demo`. Run the new file in the `database` group.'
+    tests_only_case 'red run in the next paragraph' $'**Setup.** Start its stack with `bin/wt-stack start demo`.\n\n**Red run.** `bin/wt-db-test demo` must report testX as FAILED.'
+    tests_only_case 'commands in a fence' $'Run these:\n```bash\nbin/wt-up demo\nbin/db-test-up demo\n```'
+}
+
+case_stack_e2e() {
+    tests_only_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.'
+    tests_only_case 'test e2e in a phase' 'Then `bin/test e2e` passes.'
+    tests_only_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts'
+    tests_only_case 'mutators project is no mutation' 'Start it with `bin/wt-stack start demo`, then run `bunx playwright test --project=mutators --workers=1 tests/e2e/flows/x.spec.ts`.'
+    tests_only_case 'redirect is not red' 'Run `BASE_URL=http://demo.localhost/ibl5/ npx playwright test a.spec.ts` and check the redirect.'
+    tests_only_case 'test e2e with a file' 'Run `bin/test e2e -- flows/x.spec.ts`.'
+    tests_only_case 'PHPUnit red run in its own section' $'Sanity mutation (one-time): change the ternary, the PHPUnit test must fail.\n\n## Phase 2\n\nRun `bunx playwright test a.spec.ts`.'
+}
+
+STACK_DB_STEP=$'Start it with `bin/wt-stack start demo`, then run `bin/wt-db-test demo`.\n\n'
+
+stack_blocked_case() {  # <added sentence> <reason in brackets>
+    rule_case "blocked [$1]" "$STACK_DB_STEP$1" "starts a local stack: bin/wt-stack start ($2"
+}
+
+case_stack_blocked() {
+    stack_blocked_case 'Then fetch `http://demo.localhost/ibl5/modules.php?name=Team`.' 'opens a page on the local stack'
+    stack_blocked_case 'Then open the trade page.' 'opens a page on the local stack'
+    stack_blocked_case 'Click the button in a browser.' 'looks at the site by hand'
+    stack_blocked_case 'Check the actions by hand on the worktree stack.' 'looks at the site by hand'
+    stack_blocked_case 'Compare the rows on real data.' 'uses real data'
+    stack_blocked_case 'Use a prod-copy database.' 'uses real data'
+    stack_blocked_case 'Use a copy of production.' 'uses real data'
+    stack_blocked_case 'Take the before dump.' 'dumps or compares data'
+    stack_blocked_case 'Run `php /tmp/rows.php`.' 'dumps or compares data'
+    stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
+    stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
+    # The stack refusal is gone here, so the later rule decides by itself.
+    rule_case 'later rule: button' "${STACK_DB_STEP}Press it by hand." 'presses a button on real data'
+    rule_case 'later rule: home file' "${STACK_DB_STEP}"'Read `~/.claude/x.json`.' 'names a file only the laptop has'
+    tests_only_case 'real database is not real data' "${STACK_DB_STEP}Prove it against the real database."
+}
+
+e2e_refused_case() {  # <body> <reason in brackets>
+    rule_case "e2e refused [$1]" "$1" 'runs a local-stack test: '
+    h_contains "e2e refused [$1]: why" "$OUT" "($2"
+}
+
+case_stack_e2e_refused() {
+    local cmd
+    for cmd in 'bunx playwright test --config=playwright.visual.config.ts' \
+        'npx playwright test --project=setup' \
+        'npx playwright test --project webkit a.spec.ts' \
+        'npx playwright test --update-snapshots' \
+        'npx playwright test --repeat-each=10 a.spec.ts' \
+        "npx playwright test '--headed' a.spec.ts" \
+        'npx playwright test tests/e2e/smoke/visual-regression.spec.ts'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    e2e_refused_case 'On the old code `bunx playwright test a.spec.ts` must fail.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nApply the spec mutations by hand.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\n## Phase 2\n\n**Negative check (mutation, then restore).** Change the view and re-run the league spec.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nTemporarily comment out the navigation and run it again.' 'needs a local E2E run to go red'
+    # The sabotage test misses these two, so each pins one other red-run test.
+    e2e_refused_case 'On the old code `bunx playwright test a.spec.ts` fails.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\n## Phase 2\n\nApply the mutations by hand.' 'needs a local E2E run to go red'
+}
+
+case_stack_unexplained() {
+    local start='Start it with `bin/wt-stack start demo`.' run='Run `bin/wt-db-test demo`.'
+    local why='starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    rule_case 'stack alone' "$start" "$why"
+    rule_case 'test in another section' "$start"$'\n\n## Next\n\n'"$run" "$why"
+    rule_case 'test two paragraphs on' "$start"$'\n\nRead the class first.\n\n'"$run" "$why"
+    rule_case 'no-run only' 'Run `bin/db-test-up demo --no-run`.' 'runs a local-stack test: '
+    h_contains 'no-run only: why' "$OUT" '(no database test or E2E spec is named with it'
+    rule_case 'whole suite' 'Run `composer run test:all`.' 'runs a local-stack test: '
+    h_contains 'whole suite: why' "$OUT" '(no database test or E2E spec is named with it'
+    rule_case 'stack step with no test' "${STACK_DB_STEP}On the worktree stack, tick a player and look for the split." \
+        'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
+}
+
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-unexplained
+    model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)

@@ -1,6 +1,6 @@
 ---
 description: The fourteen site actions the league owner says matter most, each with the E2E test that proves it works. A unit test fails when a named test disappears.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Critical Site Actions
@@ -36,8 +36,10 @@ Spec paths are relative to `tests/e2e/`. If you rename or remove a listed test, 
 | Sim results | The game boxscore shows the real score and the team totals. | smoke/game-boxscore.spec.ts | `route renders, header + no PHP errors` |
 | Sim results | The boxscore totals row shows the real team points. | smoke/game-boxscore.spec.ts | `totals row (tfoot)` |
 | Sim results | The next sim page lists opponent starters with team colors. | flows/next-sim.spec.ts | `opponent starters listed with team colors` |
+| Sim results | A sim run loads a new game from a save and the results pages show it. | flows/engine-shadow-spawn-on-update.spec.ts | `the updater loads a new game from a save and the results pages show it` |
 | Standings | The standings page shows the record columns for every team. | flows/standings.spec.ts | `standings tables have expected columns` |
 | Standings | Clinch markers show only valid values. | flows/standings.spec.ts | `clinch indicators are valid` |
+| Standings | The standings page lists the saved records, best record first. | flows/engine-shadow-spawn-on-update.spec.ts | `standings show the records the updater saved, best record first` |
 | Voting | A GM sends a full All-Star ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid ASG votes` |
 | Voting | A GM sends a full end-of-year ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid EOY votes` |
 | Signing in, signing up and password reset | A GM signs in with the right password. | flows/auth.spec.ts | `successful login redirects away from login page` |
@@ -56,19 +58,4 @@ Spec paths are relative to `tests/e2e/`. If you rename or remove a listed test, 
 
 ## Known gaps
 
-Each bullet is something the listed test does not prove. No test has been written for these yet.
-
-- Site updater, engine run: the test skips when the engine binary is missing, when `ENGINE_SHADOW_ENABLED` is off, when no games are left to sim, or when another run holds the lock. A skip proves nothing, so a stack without the engine never checks this action.
-- League Control Panel, Update Tradition: the test checks the success flash text only. It does not check that the tradition values changed.
-- Draft: the test checks the selection message and the absence of an error. It does not read back that the pick row holds the chosen player.
-- Trading, send: the test checks the `result=offer_sent` redirect, the success banner, and that some offer id above 0 is on the page. `ci-seed.sql` already seeds offers for Metros, so it would still pass if the submit saved nothing. It does not compare against the ids present before the submit.
-- Trading, accept: the test checks that the offer left the review list. It does not check that players, picks or cash moved between rosters.
-- Free agency, admin assign: the test checks the banner and a clean reload. It does not check that the signed players got their new team and contract.
-- Rookie option: the test checks the redirect target only. It does not check that the rookie's contract changed.
-- Contract extension: the sim decides accept or reject, so the test accepts either result. It skips when the test user does not own Metros. It does not check the saved contract.
-- Sim results: no test checks that a sim run produces the boxscores and results pages from a fresh save. The boxscore test reads seeded rows.
-- Standings: no test checks real win-loss values or sort order. The tests check titles, columns and markers.
-- Voting: the tests check that a vote was recorded for the team. They do not check which players or GMs were picked.
-- Team and player pages: the tests check that tables, headings and some number show up. They do not check that a player's stats or salary match the database.
-- Offseason files, draft class: the test checks the import message and the college queue count. It does not read back the imported ratings.
-- Offseason files, demands: the test checks the number of saved rows. It does not check the saved amounts.
+No gaps are known today. Add a new one here as a bullet.

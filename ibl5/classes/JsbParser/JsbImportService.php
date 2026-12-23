@@ -94,9 +94,9 @@ class JsbImportService implements JsbImportServiceInterface
     }
 
     /** @see JsbImportServiceInterface::processAwaData() */
-    public function processAwaData(string $awaData, string $carData, ?int $filterYear = null): JsbImportResult
+    public function processAwaData(string $awaData, string $carData, ?int $filterYear = null, bool $claimOnly = false): JsbImportResult
     {
-        return $this->awa->import($awaData, $carData, $filterYear);
+        return $this->awa->import($awaData, $carData, $filterYear, $claimOnly);
     }
 
     /** @see JsbImportServiceInterface::processAwaFile() */

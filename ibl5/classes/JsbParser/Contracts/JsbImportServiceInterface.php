@@ -89,9 +89,10 @@ interface JsbImportServiceInterface
      * @param string $awaData Raw .awa file contents
      * @param string $carData Raw .car file contents for PID→name resolution
      * @param int|null $filterYear If set, only import awards for this season year
+     * @param bool $claimOnly Only give stored rows their pid; add no rows
      * @return JsbImportResult Summary of import results
      */
-    public function processAwaData(string $awaData, string $carData, ?int $filterYear = null): JsbImportResult;
+    public function processAwaData(string $awaData, string $carData, ?int $filterYear = null, bool $claimOnly = false): JsbImportResult;
 
     /**
      * Process an .awa file and upsert stat leader awards into `ibl_awards`.

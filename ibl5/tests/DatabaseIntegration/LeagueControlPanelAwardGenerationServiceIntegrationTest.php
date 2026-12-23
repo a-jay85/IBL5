@@ -13,6 +13,8 @@ use LeagueControlPanel\LeagueControlPanelAwardGenerationService;
 use LeagueControlPanel\LeagueControlPanelRepository;
 use PHPUnit\Framework\Attributes\Group;
 use Voting\Contracts\VotingResultsServiceInterface;
+use Voting\VotingRepository;
+use Voting\VotingResultsService;
 
 /**
  * Integration tests for LeagueControlPanelAwardGenerationService::generateSeasonAwards() against real MariaDB.
@@ -187,7 +189,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
     }
@@ -199,7 +201,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
     }
@@ -208,7 +210,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
     {
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
-        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
 
         $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
 
@@ -219,7 +221,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
     public function testImporterAddsNoSecondNameWhenGenerationWroteRawName(): void
     {
         $this->stubVotingEmpty();
-        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
 
         $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
@@ -233,7 +235,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->insertTestPlayer(9002, "Zeb O'Quarter");
         $this->stubVotingEmpty();
 
-        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntDPOY1' => 'Zeb OQuarter']));
+        $this->service->generateSeasonAwards(2091, $this->writeRenamedLeadersHtm(['IntDPOY1' => 'Zeb OQuarter']));
 
         $rows = $this->queryAwards(2091, 'Defensive Player of the Year (1st)');
         $this->assertSame(['Zeb OQuarter'], array_column($rows, 'name'));
@@ -298,6 +300,84 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         return array_column($this->queryAwards(2091, 'Scoring Leader (1st)'), 'name');
     }
 
+    public function testVoteWinnerWithASharedNameGetsThePidOfTheVotedTeam(): void
+    {
+        $this->insertTestPlayer(200000401, 'Vote Twin', ['teamid' => 1]);
+        $this->insertTestPlayer(200000402, 'Vote Twin', ['teamid' => 2]);
+        $this->castMvpBallot('Vote Twin, Stars');
+
+        $this->serviceWithRealVoting()->generateSeasonAwards(8888, $this->writeLeadersHtm());
+
+        $this->assertSame([200000402], $this->queryAwardPids(8888, 'Most Valuable Player (1st)', 'Vote Twin'));
+    }
+
+    public function testLeadersHtmTwinIsPickedByTheSeasonTeam(): void
+    {
+        $this->insertTestPlayer(200000403, 'Htm Twin', ['teamid' => 1]);
+        $this->insertTestPlayer(200000404, 'Htm Twin', ['teamid' => 2]);
+        $this->insertHistRow(200000403, 'Htm Twin', 8888, ['teamid' => 1, 'team' => 'Metros']);
+        $this->insertHistRow(200000404, 'Htm Twin', 8888, ['teamid' => 2, 'team' => 'Stars']);
+        $this->stubVotingEmpty();
+
+        $this->service->generateSeasonAwards(8888, $this->writeLeadersHtm('Htm Twin', 'Stars'));
+
+        $this->assertSame([200000404], $this->queryAwardPids(8888, 'Defensive Player of the Year (1st)', 'Htm Twin'));
+    }
+
+    public function testUnclearWinnerIsStoredWithoutAPidAndNamedInTheMessage(): void
+    {
+        $this->insertTestPlayer(200000405, 'Same Twin', ['teamid' => 2]);
+        $this->insertTestPlayer(200000406, 'Same Twin', ['teamid' => 2]);
+        $this->castMvpBallot('Same Twin, Stars');
+        $service = $this->serviceWithRealVoting();
+        $leadersPath = $this->writeLeadersHtm();
+
+        $first = $service->generateSeasonAwards(8888, $leadersPath);
+        $countAfterFirst = $this->countAwards(8888);
+        $second = $service->generateSeasonAwards(8888, $leadersPath);
+
+        $note = 'Most Valuable Player (1st) for Same Twin is not on a player page';
+        $this->assertStringContainsString($note, $first['message']);
+        $this->assertStringContainsString($note, $second['message']);
+        $this->assertSame([null], $this->queryAwardPids(8888, 'Most Valuable Player (1st)', 'Same Twin'));
+        $this->assertSame(0, $second['inserted']);
+        $this->assertSame($countAfterFirst, $this->countAwards(8888));
+    }
+
+    private function serviceWithRealVoting(): LeagueControlPanelAwardGenerationService
+    {
+        return new LeagueControlPanelAwardGenerationService(
+            new LeagueControlPanelRepository($this->db),
+            new VotingResultsService(new VotingRepository($this->db)),
+        );
+    }
+
+    private function castMvpBallot(string $voteName): void
+    {
+        self::assertNotFalse($this->db->query('DELETE FROM ibl_votes_EOY'));
+        $this->insertRow('ibl_votes_EOY', ['teamid' => 1, 'mvp_1' => $voteName]);
+    }
+
+    /**
+     * @return list<?int>
+     */
+    private function queryAwardPids(int $year, string $award, string $name): array
+    {
+        $stmt = $this->db->prepare('SELECT pid FROM ibl_awards WHERE year = ? AND award = ? AND name = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('iss', $year, $award, $name);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+
+        $pids = [];
+        while ($row = $result->fetch_assoc()) {
+            $pids[] = $row['pid'] === null ? null : (int) $row['pid'];
+        }
+        $stmt->close();
+        return $pids;
+    }
+
     // --- Voting stubs ---
 
     private function stubVotingEmpty(): void
@@ -336,15 +416,26 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
     // --- Leaders.htm fixture ---
 
-    /** @param array<string, string> $renames */
-    private function writeLeadersHtm(array $renames = []): string
+    /** @param array<string, string> $renames fixture name to the name written instead */
+    private function writeRenamedLeadersHtm(array $renames): string
+    {
+        $path = $this->writeLeadersHtm();
+        $html = file_get_contents($path);
+        $this->assertIsString($html);
+        file_put_contents($path, strtr($html, $renames));
+        return $path;
+    }
+
+    private function writeLeadersHtm(string $dpoyName = 'IntDPOY1', string $dpoyTeam = 'Team1'): string
     {
         $html = '<html><body><pre><table>';
 
         // DPOY
         $html .= '<tr><th>po</th><th>defensive player</th><th>team</th></tr>';
         for ($i = 1; $i <= 5; $i++) {
-            $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>IntDPOY' . $i . '</td><td>Team' . $i . '</td></tr>';
+            $name = $i === 1 ? $dpoyName : 'IntDPOY' . $i;
+            $team = $i === 1 ? $dpoyTeam : 'Team' . $i;
+            $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>' . $name . '</td><td>' . $team . '</td></tr>';
         }
 
         // Stat leaders
@@ -378,7 +469,6 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
         $html .= '</table></pre></body></html>';
         $path = $this->tempDir . '/Leaders.htm';
-        $html = strtr($html, $renames);
         file_put_contents($path, $html);
         return $path;
     }

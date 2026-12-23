@@ -43,6 +43,10 @@ test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
 const SEASON_YEAR = 2026;
 
+// A seeded player (ibl_plr in ci-seed.sql). The name belongs to one pid only, so
+// the award writer must find it.
+const FINALS_MVP = { name: 'Test Player', pid: 1 };
+
 /**
  * Click a card's button and wait for the redirect back to the League Control
  * Panel. Fails if the panel rejected the form (missing or stale CSRF token).
@@ -190,6 +194,9 @@ test.describe('Updater awards — GenerateSeasonAwardsStep', () => {
     expect(newAwards.map((r) => r.award)).toContain(
       'Most Valuable Player (1st)',
     );
+    expect(
+      newAwards.find((r) => r.award === 'Most Valuable Player (1st)')?.pid,
+    ).toEqual(expect.any(Number));
     expect(newGmAwards.map((r) => r.award)).toContain('GM of the Year');
     // The test Leaders.htm is a comment with no tables, so every new
     // ibl_awards row comes from the seeded votes.
@@ -259,7 +266,20 @@ test.describe('Updater awards — GenerateSeasonAwardsStep', () => {
 });
 
 test.describe('Updater awards — EndOfSeasonImportStep', () => {
+  // Highest row ids before the Finals MVP press. The press saves a real player
+  // name, so cleanup deletes by row id. Null until the press test sets it.
+  let snapshot: { awardId: number; gmId: number } | null = null;
+
   test.afterEach(async ({ request }) => {
+    if (snapshot !== null) {
+      await deleteAwardsAfter(
+        request,
+        SEASON_YEAR,
+        snapshot.awardId,
+        snapshot.gmId,
+      );
+    }
+    snapshot = null;
     await setChampion(request, SEASON_YEAR, false);
     await setAward(request, SEASON_YEAR, 'IBL Finals MVP', false);
     await setState(request, { 'Current Season Phase': 'Regular Season' });
@@ -314,7 +334,7 @@ test.describe('Updater awards — EndOfSeasonImportStep', () => {
     ).not.toBeVisible();
   });
 
-  test('Set Finals MVP button: award is recorded', async ({
+  test('Set Finals MVP button: award is recorded with the player pid', async ({
     page,
     request,
   }) => {
@@ -324,24 +344,28 @@ test.describe('Updater awards — EndOfSeasonImportStep', () => {
     expect(
       before.awards.filter((r) => r.award === 'IBL Finals MVP'),
     ).toHaveLength(0);
+    snapshot = {
+      awardId: Math.max(0, ...before.awards.map((r) => r.table_id)),
+      gmId: Math.max(0, ...before.gm_awards.map((r) => r.table_id)),
+    };
 
     await runUpdater(page);
 
     const card = page.locator('.ibl-card', { hasText: 'IBL Finals MVP' });
     await expect(card).toBeVisible({ timeout: 60_000 });
-    // The afterEach above deletes this row by the '__e2e_test' name.
-    await card.locator('input[name="finals_mvp_name"]').fill('__e2e_test');
+    await card.locator('input[name="finals_mvp_name"]').fill(FINALS_MVP.name);
     await clickAndLand(
       page,
       card.getByRole('button', { name: 'Set Finals MVP' }),
     );
 
     await expect(page.locator('.ibl-alert--success')).toContainText(
-      `IBL Finals MVP set to __e2e_test for ${SEASON_YEAR}.`,
+      `IBL Finals MVP set to ${FINALS_MVP.name} for ${SEASON_YEAR}.`,
     );
     const after = await getAwards(request, SEASON_YEAR);
     const rows = after.awards.filter((r) => r.award === 'IBL Finals MVP');
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.name).toBe('__e2e_test');
+    expect(rows.map((r) => [r.name, r.pid])).toEqual([
+      [FINALS_MVP.name, FINALS_MVP.pid],
+    ]);
   });
 });

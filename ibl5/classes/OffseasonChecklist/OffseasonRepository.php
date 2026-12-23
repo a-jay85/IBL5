@@ -392,24 +392,52 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     /**
      * Write one ibl_awards row per player on the team's title roster (same rule as
      * countTitleRoster, so a cut player in the free-agent area gets none). Returns the number of
-     * rows inserted. The unique key (year, award, name) makes a repeat a no-op.
+     * rows inserted. The unique key counts the pid, so two players who share a name each get a
+     * row and a repeat is a no-op. A row stored earlier under the name with no pid is given to the
+     * lowest pid of that name that has no row yet, so it is not copied.
      */
     public function insertChampionAwards(int $year, int $teamid, string $award): int
     {
+        $phase = $this->titleRosterPhase($year);
         $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
 
-        return $this->execute(
-            "INSERT INTO `ibl_awards` (year, award, name)
-             SELECT ?, ?, s.name FROM `ibl_plr_snapshots` s
-             WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
-             ON DUPLICATE KEY UPDATE table_id = table_id",
-            "isiisi",
-            $year,
-            $award,
-            $year,
-            $teamid,
-            $this->titleRosterPhase($year),
-            $lastTeamOrdinal
-        );
+        return $this->transactional(function () use ($year, $teamid, $award, $phase, $lastTeamOrdinal): int {
+            $this->execute(
+                "UPDATE `ibl_awards` a
+                 JOIN (
+                     SELECT s.name, MIN(s.pid) AS pid
+                     FROM `ibl_plr_snapshots` s
+                     LEFT JOIN `ibl_awards` own ON own.year = ? AND own.award = ? AND own.pid = s.pid
+                     WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
+                       AND own.table_id IS NULL
+                     GROUP BY s.name
+                 ) w ON w.name = a.name
+                 SET a.pid = w.pid
+                 WHERE a.year = ? AND a.award = ? AND a.pid IS NULL",
+                "isiisiis",
+                $year,
+                $award,
+                $year,
+                $teamid,
+                $phase,
+                $lastTeamOrdinal,
+                $year,
+                $award
+            );
+
+            return $this->execute(
+                "INSERT INTO `ibl_awards` (year, award, name, pid)
+                 SELECT ?, ?, s.name, s.pid FROM `ibl_plr_snapshots` s
+                 WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
+                 ON DUPLICATE KEY UPDATE table_id = table_id",
+                "isiisi",
+                $year,
+                $award,
+                $year,
+                $teamid,
+                $phase,
+                $lastTeamOrdinal
+            );
+        });
     }
 }

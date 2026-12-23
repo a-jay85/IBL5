@@ -18,8 +18,20 @@ final class AwaImporterTest extends TestCase
     /** @var list<array{int, string, string}> */
     private array $upserts = [];
 
-    /** @var list<array{int, string, string, string}> */
+    /** @var list<int|null> pid argument of each upsertAward call */
+    private array $upsertPids = [];
+
+    /** @var list<array{int, string}> arguments of each leaderSpotIsFilled call */
     private array $spotChecks = [];
+
+    /** @var list<array{int, string, string, string}> first four arguments of each leaderSpotHasPlayer call */
+    private array $playerChecks = [];
+
+    /** @var list<int|null> pid argument of each leaderSpotHasPlayer call */
+    private array $spotPids = [];
+
+    /** @var list<array{int, string, string, string, int}> */
+    private array $claimCalls = [];
 
     /** @var list<string> */
     private array $tempFiles = [];
@@ -124,6 +136,8 @@ final class AwaImporterTest extends TestCase
         ?int $throwOnYear = null,
         array $plrNames = [],
         bool $spotIsFilled = false,
+        bool $claims = false,
+        bool $spotHasPlayer = false,
     ): JsbImportRepositoryInterface {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('getPlayerName')->willReturnCallback(
@@ -135,9 +149,23 @@ final class AwaImporterTest extends TestCase
                 return $spotIsFilled;
             }
         );
+        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
+            function (int $year, string $awardName, string $fullName, string $carName, ?int $pid) use ($spotHasPlayer): bool {
+                $this->playerChecks[] = [$year, $awardName, $fullName, $carName];
+                $this->spotPids[] = $pid;
+                return $spotHasPlayer;
+            }
+        );
+        $repo->method('claimLeaderSpot')->willReturnCallback(
+            function (int $year, string $awardName, string $fullName, string $carName, int $pid) use ($claims): bool {
+                $this->claimCalls[] = [$year, $awardName, $fullName, $carName, $pid];
+                return $claims;
+            }
+        );
         $repo->method('upsertAward')->willReturnCallback(
-            function (int $year, string $awardName, string $playerName) use ($throwOnYear): int {
+            function (int $year, string $awardName, string $playerName, ?int $pid = null) use ($throwOnYear): int {
                 $this->upserts[] = [$year, $awardName, $playerName];
+                $this->upsertPids[] = $pid;
                 if ($year === $throwOnYear) {
                     throw new \RuntimeException('db down');
                 }
@@ -324,6 +352,20 @@ final class AwaImporterTest extends TestCase
         $this->assertSame(0, $result->skipped);
     }
 
+    public function testStatLeaderImportPassesPlayerPid(): void
+    {
+        $this->importSakura([1 => 'Hanamichi Sakuragi']);
+
+        $this->assertSame([1], $this->upsertPids);
+    }
+
+    public function testStatLeaderWithoutPlayerRowPassesNoPid(): void
+    {
+        $this->importSakura();
+
+        $this->assertSame([null], $this->upsertPids);
+    }
+
     public function testSpotAlreadyHoldingPlayerSkipsUpsert(): void
     {
         $result = $this->importSakura([1 => 'Hanamichi Sakuragi'], true);
@@ -332,11 +374,10 @@ final class AwaImporterTest extends TestCase
         $this->assertSame(1, $result->skipped);
     }
 
-    public function testFilledSpotMakesNoPlayerNameLookup(): void
+    public function testFilledSpotAddsNoRowWhenNothingCanBeClaimed(): void
     {
         $repo = $this->createMock(JsbImportRepositoryInterface::class);
         $repo->method('leaderSpotIsFilled')->willReturn(true);
-        $repo->expects($this->never())->method('getPlayerName');
         $repo->expects($this->never())->method('upsertAward');
 
         $result = (new AwaImporter($repo))->import($this->twoSeasonAwa(), $this->twoSeasonCar());
@@ -372,6 +413,25 @@ final class AwaImporterTest extends TestCase
         $this->assertSame([[2001, 'Scoring Leader (1st)']], $this->spotChecks);
     }
 
+    public function testPlayerCheckReceivesPlayerTableAndCarNames(): void
+    {
+        $this->importSakura([1 => 'Hanamichi Sakuragi']);
+
+        $this->assertSame(
+            [[2001, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura']],
+            $this->playerChecks
+        );
+    }
+
+    public function testSpotHoldingThePlayerIsNeverClaimedAgain(): void
+    {
+        $result = $this->importSakuragi(claims: true, spotHasPlayer: true);
+
+        $this->assertSame([], $this->claimCalls);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+    }
+
     public function testSpotLookupFailureAddsErrorAndContinues(): void
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
@@ -394,5 +454,101 @@ final class AwaImporterTest extends TestCase
 
         $this->assertSame(1, $result->errors);
         $this->assertSame([[2002, 'Scoring Leader (1st)', 'Player Two']], $this->upserts);
+    }
+
+    private function importSakuragi(
+        bool $claims = false,
+        bool $claimOnly = false,
+        bool $known = true,
+        bool $spotHasPlayer = false,
+    ): \JsbParser\JsbImportResult {
+        $repo = $this->repository(
+            plrNames: $known ? [1 => 'Hanamichi Sakuragi'] : [],
+            spotHasPlayer: $spotHasPlayer,
+            claims: $claims,
+        );
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1)]);
+
+        return (new AwaImporter($repo))->import($awa, $this->buildCarFile(['Hanamichi Sakura']), claimOnly: $claimOnly);
+    }
+
+    public function testSpotCheckReceivesThePid(): void
+    {
+        $this->importSakuragi();
+
+        $this->assertSame([1], $this->spotPids);
+    }
+
+    public function testClaimedRowCountsAsUpdatedAndAddsNoRow(): void
+    {
+        $result = $this->importSakuragi(claims: true);
+
+        $this->assertSame(
+            [[2001, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura', 1]],
+            $this->claimCalls
+        );
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->updated);
+        $this->assertSame(0, $result->skipped);
+    }
+
+    public function testClaimedSpotDoesNotStopLaterSpotsInSameCategory(): void
+    {
+        $repo = $this->repository(plrNames: [1 => 'Player One'], claims: true);
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1, 5)]);
+
+        $result = (new AwaImporter($repo))->import($awa, $this->buildCarFile(['Player One']));
+
+        $this->assertSame(['Scoring Leader (1st)', 'Scoring Leader (5th)'], array_column($this->claimCalls, 1));
+        $this->assertSame(2, $result->updated);
+    }
+
+    public function testClaimOnlyRunLooksAtEverySpotInACategory(): void
+    {
+        $repo = $this->repository(plrNames: [1 => 'Player One']);
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1, 5)]);
+
+        $result = (new AwaImporter($repo))->import($awa, $this->buildCarFile(['Player One']), claimOnly: true);
+
+        $this->assertSame(['Scoring Leader (1st)', 'Scoring Leader (5th)'], array_column($this->claimCalls, 1));
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(2, $result->skipped);
+    }
+
+    public function testClaimOnlyClaimsAStoredRow(): void
+    {
+        $result = $this->importSakuragi(claims: true, claimOnly: true);
+
+        $this->assertSame(1, $result->updated);
+        $this->assertSame([], $this->upserts);
+    }
+
+    public function testClaimOnlyAddsNoRowWhenNothingCanBeClaimed(): void
+    {
+        $result = $this->importSakuragi(claimOnly: true);
+
+        $this->assertCount(1, $this->claimCalls);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+        $this->assertSame(0, $result->updated);
+    }
+
+    public function testUnknownPidKeepsTheNameCheckAndNeverClaims(): void
+    {
+        $result = $this->importSakuragi(claims: true, known: false, spotHasPlayer: true);
+
+        $this->assertSame([null], $this->spotPids);
+        $this->assertSame([], $this->claimCalls);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+    }
+
+    public function testUnknownPidAddsNoRowOnAClaimOnlyRun(): void
+    {
+        $result = $this->importSakuragi(claims: true, claimOnly: true, known: false);
+
+        $this->assertSame([], $this->claimCalls);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->skipped);
     }
 }

@@ -168,14 +168,38 @@ interface LeagueControlPanelRepositoryInterface
     /**
      * Upsert an award row into `ibl_awards`.
      *
-     * Uses INSERT ... ON DUPLICATE KEY UPDATE on (year, award, name).
+     * A repeat adds nothing. Two winners who share a name each keep a row when their pids are
+     * passed. Without a pid the writer looks the name up, and stores no pid when it cannot tell.
      *
      * @param int $year Season ending year
      * @param string $award Award name (e.g., "Most Valuable Player (1st)")
      * @param string $name Player name
+     * @param int|null $pid The winner's pid, or null when unknown
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
-    public function upsertAward(int $year, string $award, string $name): int;
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;
+
+    /**
+     * Find every pid a winner's name can mean for a season.
+     *
+     * Reads ibl_hist for the year, else ibl_plr_snapshots, else ibl_plr. When several players
+     * share the name and exactly one of them is on the team, only his pid is returned.
+     *
+     * @param int $year Season ending year
+     * @param string $name Player name
+     * @param string $team Team name, or '' when unknown
+     * @return list<int> Empty when unknown, one entry when clear, several when shared
+     */
+    public function findAwardPids(int $year, string $name, string $team = ''): array;
+
+    /**
+     * Check if a row for this season, award and name has no pid.
+     *
+     * @param int $year Season ending year
+     * @param string $award Award name
+     * @param string $name Player name
+     */
+    public function awardHasNoPid(int $year, string $award, string $name): bool;
 
     /**
      * Check if a stat-leader spot already holds a name. One player holds each spot.

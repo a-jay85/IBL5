@@ -610,6 +610,36 @@ class LeagueControlPanelProcessorTest extends TestCase
         $this->assertStringContainsString('2026', $result['message']);
     }
 
+    /**
+     * @return array<string, array{bool, list<int>, bool}> [row has no pid, pids for the name, sentence shown]
+     */
+    public static function finalsMvpNoteProvider(): array
+    {
+        return [
+            'shared name and no pid' => [true, [200000001, 200000002], true],
+            'shared name with a pid' => [false, [200000001, 200000002], false],
+            'one player and no pid' => [true, [200000001], false],
+        ];
+    }
+
+    /**
+     * @param list<int> $pids
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('finalsMvpNoteProvider')]
+    public function testSetFinalsMvpSaysWhenASharedNameIsNotLinked(bool $noPid, array $pids, bool $noted): void
+    {
+        $stub = self::createStub(LeagueControlPanelRepositoryInterface::class);
+        $stub->method('getSetting')->willReturnMap([['Current Season Ending Year', '2026']]);
+        $stub->method('awardHasNoPid')->willReturn($noPid);
+        $stub->method('findAwardPids')->willReturn($pids);
+        $processor = new LeagueControlPanelProcessor($stub, self::createStub(LeagueControlPanelAwardGenerationServiceInterface::class));
+
+        $result = $processor->dispatch('set_finals_mvp', ['finals_mvp_name' => 'James Harden']);
+
+        $note = $noted ? ' IBL Finals MVP for James Harden is not on a player page because two players share that name.' : '';
+        $this->assertSame('IBL Finals MVP set to James Harden for 2026.' . $note, $result['message']);
+    }
+
     // --- Admin Action Logging ---
 
     public function testDispatchLogsOnSuccessfulAction(): void

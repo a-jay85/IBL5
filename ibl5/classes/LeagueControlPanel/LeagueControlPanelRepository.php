@@ -366,9 +366,25 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     /**
      * @see LeagueControlPanelRepositoryInterface::upsertAward()
      */
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        return $this->awaRepository->upsertAward($year, $award, $name);
+        return $this->awaRepository->upsertAward($year, $award, $name, $pid);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findAwardPids()
+     */
+    public function findAwardPids(int $year, string $name, string $team = ''): array
+    {
+        return $this->awaRepository->findAwardPids($year, $name, $team);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::awardHasNoPid()
+     */
+    public function awardHasNoPid(int $year, string $award, string $name): bool
+    {
+        return $this->awaRepository->awardHasNoPid($year, $award, $name);
     }
 
     /**

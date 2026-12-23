@@ -400,7 +400,15 @@ class LeagueControlPanelProcessor implements LeagueControlPanelProcessorInterfac
 
         $this->repository->upsertAward($year, 'IBL Finals MVP', $name);
 
-        return ['success' => true, 'message' => 'IBL Finals MVP set to ' . $name . ' for ' . $year . '.'];
+        $message = 'IBL Finals MVP set to ' . $name . ' for ' . $year . '.';
+        if (
+            $this->repository->awardHasNoPid($year, 'IBL Finals MVP', $name)
+            && count($this->repository->findAwardPids($year, $name)) > 1
+        ) {
+            $message .= " IBL Finals MVP for {$name} is not on a player page because two players share that name.";
+        }
+
+        return ['success' => true, 'message' => $message];
     }
 
     /**

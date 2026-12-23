@@ -22,7 +22,8 @@ class AwaImporter
         $this->repository = $repository;
     }
 
-    public function import(string $awaData, string $carData, ?int $filterYear = null): JsbImportResult
+    /** @param bool $claimOnly Only give stored rows their pid; add no rows */
+    public function import(string $awaData, string $carData, ?int $filterYear = null, bool $claimOnly = false): JsbImportResult
     {
         $result = new JsbImportResult();
 
@@ -70,13 +71,28 @@ class AwaImporter
                     $playerName = $carName;
 
                     try {
+                        // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
+                        $canonicalName = $this->repository->getPlayerName($leader['pid']);
+                        $playerName = $canonicalName ?? $carName;
+                        $pid = $canonicalName !== null ? $leader['pid'] : null;
+                        // Checked before the claim, so a second row under his other name never takes his pid too.
+                        if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName, $pid)) {
+                            $result->addSkipped();
+                            continue;
+                        }
+                        if ($pid !== null && $this->repository->claimLeaderSpot($season['year'], $awardName, $playerName, $carName, $pid)) {
+                            $result->addUpdated();
+                            continue;
+                        }
                         if ($this->repository->leaderSpotIsFilled($season['year'], $awardName)) {
                             $result->addSkipped();
                             continue;
                         }
-                        // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
-                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
-                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName);
+                        if ($claimOnly) {
+                            $result->addSkipped();
+                            continue;
+                        }
+                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName, $pid);
                         $result->recordUpsert($affected);
                     } catch (\RuntimeException $e) {
                         $result->addError('Award upsert failed for ' . $playerName . ': ' . $e->getMessage());

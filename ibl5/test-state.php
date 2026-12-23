@@ -1652,6 +1652,24 @@ if ($method === 'DELETE' && $action === 'reset-vote') {
     $stmt->execute();
     $affected = $stmt->affected_rows;
     $stmt->close();
+
+    // Blank the saved ballot too, so a later read-back starts from empty slots.
+    $ballotSql = [
+        'asg' => "UPDATE ibl_votes_ASG
+                  SET east_f1 = '', east_f2 = '', east_f3 = '', east_f4 = '',
+                      east_b1 = '', east_b2 = '', east_b3 = '', east_b4 = '',
+                      west_f1 = '', west_f2 = '', west_f3 = '', west_f4 = '',
+                      west_b1 = '', west_b2 = '', west_b3 = '', west_b4 = ''
+                  WHERE team_name = ?",
+        'eoy' => "UPDATE ibl_votes_EOY
+                  SET mvp_1 = '', mvp_2 = '', mvp_3 = '', six_1 = '', six_2 = '', six_3 = '',
+                      roy_1 = '', roy_2 = '', roy_3 = '', gm_1 = '', gm_2 = '', gm_3 = ''
+                  WHERE team_name = ?",
+    ];
+    $stmt = $db->prepare($ballotSql[$type]);
+    $stmt->bind_param('s', $team);
+    $stmt->execute();
+    $stmt->close();
     echo json_encode(['reset' => $column, 'team' => $team, 'affected' => $affected]);
     $db->close();
     exit;

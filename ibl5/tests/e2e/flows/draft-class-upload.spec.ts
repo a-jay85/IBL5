@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors, detectPhpError } from '../helpers/php-errors';
 import { fetchToken } from '../helpers/csrf';
+import { getSavedRows } from '../helpers/test-state';
 
 /**
  * uploadDraftClass.php — CSRF rejection, preview flow, output escaping, and the
@@ -45,10 +46,10 @@ function forgedToken(): string {
  * A syntactically valid 27-field row. Field 4 (team) is deliberately blank —
  * that is what the real export ships.
  */
-function csvRow(name: string, pos = 'PG'): string {
-  const ratings = [
-    50, 45, 20, 80, 10, 35, 5, 10, 8, 4, 3, 2, 60, 55, 50, 45, 50, 50, 50, 50,
-  ].join(',');
+const DEFAULT_RATINGS = [50, 45, 20, 80, 10, 35, 5, 10, 8, 4, 3, 2, 60, 55, 50, 45, 50, 50, 50, 50];
+
+function csvRow(name: string, pos = 'PG', ratingList: number[] = DEFAULT_RATINGS): string {
+  const ratings = ratingList.join(',');
   return `${name},${pos},20,,${ratings},70,60,55`;
 }
 
@@ -274,6 +275,7 @@ test.describe('uploadDraftClass.php', () => {
 
   test('an HTML payload echoed inside an error message renders as literal text', async ({
     page,
+    request,
   }) => {
     let dialogFired = false;
     page.on('dialog', (dialog) => {
@@ -300,13 +302,28 @@ test.describe('uploadDraftClass.php', () => {
     await expect(page.locator('.ibl-data-table')).toHaveCount(0);
 
     await assertNoPhpErrors(page, 'on the escaped-error page');
+    // The rejected file saved nothing, not even its good row.
+    expect(await getSavedRows(request, 'draft-class-row', { name: 'Safe Prospect' })).toEqual([]);
   });
 
   // ── Import queues blank colleges for lookup (plan matrix row 21) ──────────
 
   test('importing a class queues each blank-college row on the review page', async ({
     page,
+    request,
   }) => {
+    // Twenty different-enough ratings, so a column saved to the wrong field shows up.
+    const ratings = [50, 45, 20, 80, 10, 35, 5, 11, 8, 4, 3, 2, 60, 59, 58, 57, 56, 55, 54, 53];
+    const ratingColumns = [
+      'fga', 'fgp', 'fta', 'ftp', 'r_3ga', 'r_3gp', 'orb', 'drb', 'ast', 'stl',
+      'tvr', 'blk', 'oo', 'r_drive_off', 'po', 'r_trans_off', 'od', 'dd', 'pd', 'td',
+    ];
+    const saved: Record<string, number> = {
+      ...Object.fromEntries(ratingColumns.map((column, i) => [column, ratings[i]])),
+      talent: 70,
+      skill: 60,
+      intangibles: 55,
+    };
     // Fresh names each run, so the delta stays 3 on a re-run against the same DB.
     const suffix = randomBytes(4).toString('hex');
     const blankNames = [`Queue A ${suffix}`, `Queue B ${suffix}`, `Queue C ${suffix}`];
@@ -324,7 +341,7 @@ test.describe('uploadDraftClass.php', () => {
       // in field 36 (fields 28-35 left blank).
       // Only the three blank rows may reach the queue.
       buffer: Buffer.from(
-        `${blankNames.map((name) => csvRow(name)).join('\n')}\n${csvRow(`Queue D ${suffix}`)}${','.repeat(8)},Duke\n`,
+        `${blankNames.map((name) => csvRow(name, 'PG', ratings)).join('\n')}\n${csvRow(`Queue D ${suffix}`, 'PG', ratings)}${','.repeat(8)},Duke\n`,
       ),
     });
     await expect(page.locator('.ibl-data-table tbody tr')).toHaveCount(4);
@@ -334,6 +351,14 @@ test.describe('uploadDraftClass.php', () => {
       page.getByRole('button', { name: 'Import' }).click(),
     ]);
     await expect(page.getByText('Imported 4 players.')).toBeVisible();
+
+    // Read-back: all four rows hold the uploaded values.
+    for (const name of [...blankNames, `Queue D ${suffix}`]) {
+      const rows = await getSavedRows(request, 'draft-class-row', { name });
+      expect(rows, `${name} must be saved once`).toHaveLength(1);
+      expect(rows[0]).toMatchObject(saved);
+      expect(rows[0].college ?? '').toBe(name.startsWith('Queue D') ? 'Duke' : '');
+    }
 
     await page.goto('collegeLookupReview.php');
     await expect(queued).toHaveText(String(before + 3));

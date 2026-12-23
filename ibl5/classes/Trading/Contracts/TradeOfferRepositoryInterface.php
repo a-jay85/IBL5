@@ -10,8 +10,6 @@ namespace Trading\Contracts;
  * Handles creation, retrieval, and deletion of trade offers and their items.
  * Extracted from TradingRepositoryInterface to follow single-responsibility principle.
  *
- * @phpstan-import-type TradeCashRow from TradeCashRepositoryInterface
- *
  * @phpstan-type TradeInfoRow array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, season_ending_year?: int|null, created_at: string, updated_at: string}
  */
 interface TradeOfferRepositoryInterface
@@ -124,8 +122,8 @@ interface TradeOfferRepositoryInterface
      * Remove a dead offer and store one note per team, all in one locked transaction.
      *
      * @param int $offerId Trade offer ID
-     * @param \Closure(list<TradeInfoRow>, list<TradeCashRow>): (array<int, string>|null) $buildNotes Gets the
-     *        locked pending rows and the offer's cash rows, read before anything is deleted. Returns notes keyed by team id, or null when the offer is live.
+     * @param \Closure(list<TradeInfoRow>): (array<int, string>|null) $buildNotes Gets the locked pending
+     *        rows. Returns notes keyed by team id, or null when the offer is live.
      * @return bool true only for the one caller that removed the offer
      */
     public function autoRejectOffer(int $offerId, \Closure $buildNotes): bool;

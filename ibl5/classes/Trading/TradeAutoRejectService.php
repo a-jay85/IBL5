@@ -21,7 +21,6 @@ use Trading\Contracts\TradeOfferRepositoryInterface;
  * @see TradeAutoRejectServiceInterface For method contracts
  *
  * @phpstan-import-type TradeInfoRow from \Trading\Contracts\TradeOfferRepositoryInterface
- * @phpstan-import-type TradeCashRow from \Trading\Contracts\TradeCashRepositoryInterface
  */
 class TradeAutoRejectService implements TradeAutoRejectServiceInterface
 {
@@ -57,7 +56,6 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
             new DeadTradeOfferFinder(
                 new TradeAssetRepository($db),
                 $teamIdentityRepository,
-                static fn (): bool => \Season\SharedSeason::get($db)->advancesContractYears(),
             ),
             new TradeNoteRepository($db),
             $teamIdentityRepository,
@@ -73,18 +71,16 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
     public function rejectIfDead(int $offerId): ?array
     {
         $rows = [];
-        $cash = [];
         $reasons = [];
         $notes = [];
         $removed = $this->offerRepository->autoRejectOffer(
             $offerId,
-            function (array $lockedRows, array $lockedCash) use ($offerId, &$rows, &$cash, &$reasons, &$notes): ?array {
+            function (array $lockedRows) use ($offerId, &$rows, &$reasons, &$notes): ?array {
                 $dead = $this->finder->findDead($lockedRows)[$offerId] ?? null;
                 if ($dead === null) {
                     return null;
                 }
                 $rows = $lockedRows;
-                $cash = $lockedCash;
                 $reasons = $dead['reasons'];
                 $notes = $dead['notes'];
 
@@ -96,12 +92,11 @@ class TradeAutoRejectService implements TradeAutoRejectServiceInterface
             return null;
         }
 
-        // The full rows and cash amounts let an admin re-enter the offer by hand.
+        // The full rows record what the offer held.
         $this->auditLogger->info('trade_offer_auto_rejected', [
             'offer_id' => $offerId,
             'reasons' => $reasons,
             'rows' => $rows,
-            'cash' => $cash,
         ]);
         $this->sendMessages($notes);
 

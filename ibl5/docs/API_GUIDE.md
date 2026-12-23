@@ -1,6 +1,6 @@
 ---
 description: REST API architectural overview — auth, rate limiting, ETag caching, controller inventory, route table, and full per-endpoint reference.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # API Guide
@@ -495,7 +495,7 @@ Content-Type: application/json
 ```
 **Response `200`:** standard envelope; `data` fields: `declined` (bool, always `true`), `offering_team` (string — team name of the offering side), `offering_gm_discord_id` (string — Discord ID of the offering GM).
 **Conditional requests:** not supported.
-**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_auto_rejected` means a player or pick in the offer can no longer be sent; the offer is removed, each team gets a note, no decline message is sent and the response message gives the reasons.
+**Errors:** `400 bad_request` — missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden` — caller's Discord ID does not match the receiving team's GM. `404 not_found` — offer not found or already processed.
 **Service key.** A missing or standard-tier key gets `403 forbidden` with the message `Only the IBLbot service key can decline trades.` This check runs before the offer ID or body is read.
 
 ### POST /bug-pipeline/enqueue

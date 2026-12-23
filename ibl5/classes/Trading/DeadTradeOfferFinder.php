@@ -13,9 +13,9 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
  * DeadTradeOfferFinder - The one place that decides whether an offer is dead or live
  *
  * An offer is dead when a player or pick in it can no longer be sent by the team
- * named as its sender, or the offer form would no longer list it. The page, the
- * stored note, the Discord message and the API reason all take their text from
- * here. Cash, salary cap and roster size never make an offer dead.
+ * named as its sender. The page, the stored note, the Discord message and the
+ * API reason all take their text from here. Cash, salary cap and roster size
+ * never make an offer dead.
  *
  * @see DeadTradeOfferFinderInterface For method contracts
  *
@@ -26,13 +26,9 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
  */
 class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
 {
-    /**
-     * @param \Closure(): bool $contractYearsAdvanced True when a trade counts in next season
-     */
     public function __construct(
         private readonly TradeAssetRepositoryInterface $assetRepository,
         private readonly TeamIdentityRepositoryInterface $teamIdentityRepository,
-        private readonly \Closure $contractYearsAdvanced,
     ) {
     }
 
@@ -57,7 +53,6 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
         $players = $playerIds === [] ? [] : $this->assetRepository->getPlayersByIds(array_values(array_unique($playerIds)));
         $picks = $pickIds === [] ? [] : $this->assetRepository->getDraftPicksByIds(array_values(array_unique($pickIds)));
-        $advanced = $playerIds !== [] && ($this->contractYearsAdvanced)();
 
         $offers = [];
         foreach ($rows as $row) {
@@ -68,7 +63,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         foreach ($offers as $offerId => $offerRows) {
             $reasons = [];
             foreach ($offerRows as $row) {
-                $reason = $this->reasonFor($row, $players, $picks, $advanced);
+                $reason = $this->reasonFor($row, $players, $picks);
                 if ($reason !== null) {
                     $reasons[$reason] = $reason;
                 }
@@ -92,7 +87,7 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
      * @param array<int, DraftPickRow> $picks
      * @return string|null Null when this row is live
      */
-    private function reasonFor(array $row, array $players, array $picks, bool $advanced): ?string
+    private function reasonFor(array $row, array $players, array $picks): ?string
     {
         $type = TradeItemType::tryFrom($row['itemtype']);
         if ($type !== TradeItemType::Player && $type !== TradeItemType::DraftPick) {
@@ -106,25 +101,20 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         }
 
         return $type === TradeItemType::Player
-            ? $this->playerReason($from, $fromId, $players[$row['itemid']] ?? null, $advanced)
+            ? $this->playerReason($from, $fromId, $players[$row['itemid']] ?? null)
             : $this->pickReason($from, $fromId, $picks[$row['itemid']] ?? null);
     }
 
     /**
      * @param PlayerRow|null $player
      */
-    private function playerReason(string $from, int $fromId, ?array $player, bool $advanced): ?string
+    private function playerReason(string $from, int $fromId, ?array $player): ?string
     {
         if ($player === null) {
             return "The {$from} no longer have a player in this offer, who has left the league.";
         }
 
         $name = $player['name'];
-        // A retired player keeps his teamid, so this comes before the team checks.
-        if ($player['retired'] !== 0) {
-            return "The {$from} can no longer send {$name}, who has retired.";
-        }
-
         $holderId = $player['teamid'];
         if ($holderId === 0) {
             return "The {$from} no longer have {$name}, who is now a free agent.";
@@ -137,10 +127,6 @@ class DeadTradeOfferFinder implements DeadTradeOfferFinderInterface
         $ordinal = $player['ordinal'];
         if ($ordinal !== null && $ordinal > JsbConstants::WAIVERS_ORDINAL) {
             return "The {$from} put {$name} on waivers.";
-        }
-
-        if (TradePlayerContract::amount($player, $advanced) === 0) {
-            return "The {$from} can no longer send {$name}, whose contract is up.";
         }
 
         return null;

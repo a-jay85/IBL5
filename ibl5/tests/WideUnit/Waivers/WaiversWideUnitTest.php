@@ -43,7 +43,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $validatorStub = self::createStub(\Waivers\Contracts\WaiversValidatorInterface::class);
         $newsServiceStub = self::createStub(\Topics\News\NewsRepository::class);
         $dbStub = self::createStub(\mysqli::class);
-        $this->processor = new WaiversProcessor($repoStub, $teamIdentityRepoStub, $playerLookupRepoStub, $validatorStub, $newsServiceStub, $dbStub, self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class));
+        $this->processor = new WaiversProcessor($repoStub, $teamIdentityRepoStub, $playerLookupRepoStub, $validatorStub, $newsServiceStub, $dbStub);
         $this->validator = new WaiversValidator();
 
         // Prevent Discord notifications during tests

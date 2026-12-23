@@ -363,7 +363,6 @@ class WaiversTeamRosterLockIntegrationTest extends DatabaseTestCase
             new \Waivers\WaiversValidator(),
             new \Topics\News\NewsRepository($this->db),
             $this->db,
-            self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
             $logger ?? self::createStub(\Psr\Log\LoggerInterface::class),
             $season,
             null,

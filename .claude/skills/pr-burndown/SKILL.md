@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # /pr-burndown
@@ -478,10 +478,10 @@ even when a waiter's DM says it could not:
 
 - **`--hold`.** `yes` when a PR comment or a line in the PR body asks to hold the merge. Step 6
   records an owner's hold as a PR comment, and the waiter reads no comments.
-- **`--decision`.** `open` when something the Rules section gives to the owner still waits, or the
-  last job was a "Come back" job the owner has yet to look at. A design fork that ended a job
+- **`--decision`.** `open` when something the Rules section gives to the owner still waits, or a
+  "Come back" job saved its pictures and the owner has yet to look. A design fork that ended a job
   `blocked:` is open until the owner picks. `pick` when the owner picked and nobody carried it out
-  yet. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
+  yet. `look` when the owner picked "Come back" and no pictures show the live change yet. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
   count just because it is unarmed.
 
 An "Owner decides" PR is one where the script prints an `owner-decides:` line.
@@ -524,11 +524,14 @@ Judge the arguments from the PR itself:
 
 - **`--findings`.** Each important finding in the newest review that no later commit fixed. A nit does
   not count.
-- **`--needs-owner`.** Each printed problem that needs a decision the Rules section gives to the owner.
+- **`--needs-owner`.** Each printed problem that needs a decision the Rules section gives to the
+  owner, spelled as `problems:` prints it. Nothing fires or arms while one is listed, so drop an id
+  once the owner answers it.
 - **`--last-run`.** Read the waiter log (`wN.out`), the PR's newest failure comment and the newest
   `/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`.
   `<slug>` is the branch name with each `/` written as `-`. The digits keep a `<branch>-followup` log
-  out. A refused run counts as died. Clear a cause outside the PR, such as Docker being down, and
+  out. A refused run posts no failure comment, so pass what it refused as a `--findings` id. `in-pr`
+  counts only while the newest failure comment is on the live change. Clear a cause outside the PR, such as Docker being down, and
   pass `cleared`. Pass `outside` when you can't.
 - **`--blocker` or `--cleared`.** What stopped the last job, when the script asks. The `.result` names
   it. With no `.result`, read `pN.log` and `pN.rc` (142 means the job ran out of time) before you
@@ -543,7 +546,10 @@ What each step asks of you:
   Leave the `leave-out:` problems out of the chores. After a rebase conflict, pass `--conflicts` with
   each conflicted file and how to resolve it. Keep the old notes when a new file conflicts. For a job
   that ran out of time, split the chores and start from the work it left.
-- **`fire`.** Do the Step 6 live-run check. Post the `note:` comment, then run the `run:` command.
+- **`disarm:` line, on any step.** Run its command first. It turns off auto-merge on a PR the owner
+  has yet to settle.
+- **`fire`.** Do the Step 6 live-run check, then run the whole `run:` command. It posts the comment
+  that counts the fire, then fires.
 - **`ask`.** Post the `note:` comment. Name the PR in the reply without a card. Say what is open, and
   that a re-review may merge the PR. Ask whether to fire. After a yes in chat, pass `--owner-yes`.
   When the owner answers the open decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the PR a draft
@@ -671,7 +677,8 @@ defined below):
 ```
 
 `--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from
-"Unarmed PRs". `not-ready` resolves them and does not arm. Use it for a NOT READY PR and for an "Owner decides" PR (Step 4 § Hold and ask-first rules). `look` saves before and after
+"Unarmed PRs". `not-ready` resolves them and does not arm. `bin/pr-next-step` prints which one to use. It prints
+`not-ready` for a NOT READY PR, for an "Owner decides" PR (Step 4 § Hold and ask-first rules) and when a problem stays out of the job. It prints `look` for a "Come back" pick. `look` saves before and after
 screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. The script reads the
 branch, worktree and plan itself. Pass `--plan` when the plan's name differs from the
 branch. It writes `$D/jobs/pN.txt` and prints its size. Exit 2 means it refused and wrote

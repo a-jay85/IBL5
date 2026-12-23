@@ -1,7 +1,5 @@
 """The PR comment bin/pr-next-step counts when a slim review does not complete."""
-import inspect
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -69,9 +67,20 @@ def test_a_reason_cannot_break_the_marker():
     assert gh.posts[0][1].count("<!--") == 1
 
 
-def test_main_posts_only_on_a_live_run():
-    src = inspect.getsource(runner.main)
-    assert re.search(r"if args\.live:\n\s+_note_incomplete_review\(res, rc, LiveGh\(", src)
+@pytest.mark.parametrize("live", [True, False])
+def test_main_posts_only_on_a_live_run(monkeypatch, tmp_path, live):
+    out, canned, gh = tmp_path / "out", tmp_path / "canned.json", _Gh()
+    out.mkdir()
+    canned.write_text("{}")
+    argv = ["runner.py", "--mode", "isolated", "--worktree", str(tmp_path / "wt"), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv + (["--live"] if live else ["--canned", str(canned)]))
+    monkeypatch.setattr(runner, "_install_sigterm_handler", lambda: None)
+    res = _res()
+    res.terminal = TerminalState.SHIPPED_HELD
+    monkeypatch.setattr(runner, "run", lambda *a, **k: res)
+    monkeypatch.setattr(runner, "LiveGh", lambda *a, **k: gh)
+    assert runner.main() == 0
+    assert len(gh.posts) == (1 if live else 0)
 
 
 def test_both_clients_have_the_method(tmp_path):

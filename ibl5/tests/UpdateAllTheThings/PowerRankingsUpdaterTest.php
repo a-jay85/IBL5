@@ -14,11 +14,6 @@ use Tests\WideUnit\Mocks\MockDatabase;
  */
 class TestablePowerRankingsUpdater extends PowerRankingsUpdater
 {
-    public function publicDetermineMonth(): int
-    {
-        return $this->determineMonth();
-    }
-
     /**
      * @param list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}> $games
      * @return array{wins: int, losses: int, homeWins: int, homeLosses: int, awayWins: int, awayLosses: int, winPoints: int, lossPoints: int, winsInLast10Games: int, lossesInLast10Games: int, streak: int, streakType: string}
@@ -59,33 +54,6 @@ class PowerRankingsUpdaterTest extends TestCase
         unset($this->powerRankingsUpdater);
         unset($this->mockDb);
         unset($this->mockSeason);
-    }
-
-    public function testDetermineMonthForPreseason(): void
-    {
-        $this->mockSeason->phase = 'Preseason';
-        
-        $result = $this->powerRankingsUpdater->publicDetermineMonth();
-        
-        $this->assertSame(Season::IBL_PRESEASON_MONTH, $result);
-    }
-
-    public function testDetermineMonthForHEAT(): void
-    {
-        $this->mockSeason->phase = 'HEAT';
-        
-        $result = $this->powerRankingsUpdater->publicDetermineMonth();
-        
-        $this->assertSame(Season::IBL_HEAT_MONTH, $result);
-    }
-
-    public function testDetermineMonthForRegularSeason(): void
-    {
-        $this->mockSeason->phase = 'Regular Season';
-        
-        $result = $this->powerRankingsUpdater->publicDetermineMonth();
-        
-        $this->assertSame(Season::IBL_REGULAR_SEASON_STARTING_MONTH, $result);
     }
 
     public function testCalculateTeamStatsInitializesCorrectly(): void

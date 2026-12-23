@@ -146,13 +146,24 @@ class StandingsUpdater {
     }
 
     /**
+     * @return array{0: string, 1: string}
+     */
+    protected function gameDateWindow(): array
+    {
+        return SeasonPhaseHelper::getGameDateWindow(
+            $this->season->phase,
+            $this->season->beginningYear,
+            $this->season->endingYear,
+            $this->isOlympics,
+        );
+    }
+
+    /**
      * @return list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}>
      */
     protected function fetchPlayedGames(): array
     {
-        $month = SeasonPhaseHelper::getMonthForPhase($this->season->phase);
-        $startDate = $this->season->beginningYear . "-{$month}-01";
-        $endDate = $this->season->endingYear . "-05-30";
+        [$startDate, $endDate] = $this->gameDateWindow();
         return $this->repository->fetchPlayedGamesForSeason($startDate, $endDate);
     }
 
@@ -439,9 +450,7 @@ class StandingsUpdater {
         $second = $topTeams[1];
 
         if ($first['wins'] === $second['wins']) {
-            $month = SeasonPhaseHelper::getMonthForPhase($this->season->phase);
-            $startDate = $this->season->beginningYear . "-{$month}-01";
-            $endDate = $this->season->endingYear . '-05-30';
+            [$startDate, $endDate] = $this->gameDateWindow();
             $winnerId = $this->repository->getHeadToHeadWinner($first['teamid'], $second['teamid'], $startDate, $endDate);
             if ($winnerId === $second['teamid']) {
                 [$first, $second] = [$second, $first];

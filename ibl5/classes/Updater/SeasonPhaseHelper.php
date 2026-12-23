@@ -26,4 +26,23 @@ class SeasonPhaseHelper
         }
         return Season::IBL_REGULAR_SEASON_STARTING_MONTH;
     }
+
+    /**
+     * First and last game date that count toward the current standings.
+     *
+     * DateParser and Boxscore stamp every Olympics game in August of the ending
+     * year, so the Olympics window is that month in every phase.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public static function getGameDateWindow(string $phase, int $beginningYear, int $endingYear, bool $isOlympics): array
+    {
+        if ($isOlympics) {
+            $month = sprintf('%02d', Season::IBL_OLYMPICS_MONTH);
+            return ["{$endingYear}-{$month}-01", "{$endingYear}-{$month}-31"];
+        }
+
+        $month = self::getMonthForPhase($phase);
+        return ["{$beginningYear}-{$month}-01", "{$endingYear}-05-30"];
+    }
 }

@@ -114,6 +114,51 @@ class LeagueControlPanelRepositoryTest extends TestCase
         $this->assertTrue($repository->setSimRecapPosting('On'));
     }
 
+    public function testFindPlayerNameReturnsTheSavedSpellingForAKnownPid(): void
+    {
+        $repository = $this->repositoryWithPlayers([9002 => "Zeb O'Quarter"], []);
+
+        $this->assertSame("Zeb O'Quarter", $repository->findPlayerName('Zeb OQuarter', 9002));
+    }
+
+    public function testFindPlayerNameFallsBackToTheNameWhenThePidIsUnknown(): void
+    {
+        $repository = $this->repositoryWithPlayers([], ["Zeb O'Quarter"]);
+
+        $this->assertSame("Zeb O'Quarter", $repository->findPlayerName('Zeb OQuarter', 9002));
+    }
+
+    /**
+     * @param array<int, string> $byPid names the pid lookup finds
+     * @param list<string> $byName names the spelling lookup finds
+     */
+    private function repositoryWithPlayers(array $byPid, array $byName): LeagueControlPanelRepository
+    {
+        $db = self::createStub(\mysqli::class);
+        $db->method('prepare')->willReturnCallback(function (string $query) use ($byPid, $byName): \mysqli_stmt {
+            $stmt = self::createStub(\mysqli_stmt::class);
+            $names = $byName;
+            $stmt->method('bind_param')->willReturnCallback(
+                static function (string $types, mixed $value) use ($query, $byPid, &$names): bool {
+                    if (str_contains($query, 'WHERE pid = ?')) {
+                        $names = isset($byPid[$value]) ? [$byPid[$value]] : [];
+                    }
+                    return true;
+                }
+            );
+            $stmt->method('execute')->willReturn(true);
+            $result = self::createStub(\mysqli_result::class);
+            $result->method('fetch_assoc')->willReturnCallback(static function () use (&$names): ?array {
+                $name = array_shift($names);
+                return $name === null ? null : ['name' => $name];
+            });
+            $stmt->method('get_result')->willReturn($result);
+            return $stmt;
+        });
+
+        return new LeagueControlPanelRepository($db);
+    }
+
     private function createMockDatabase(): \mysqli
     {
         return self::createStub(\mysqli::class);

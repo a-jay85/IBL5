@@ -37,8 +37,9 @@
 #                 point's "all" run includes local-mutations, so the flag sets that stage's
 #                 limits there. bin/post-plan-now passes it; a pass under either limit is the
 #                 same record.
-#   static-guards under --fire-point only warns when origin/<branch> exists: that PR is
-#                 already in CI, and a refusal here would block the re-fire that fixes it
+#   static-guards under --fire-point only warns when gh shows an open PR for the branch: that
+#                 PR is already in CI, and a refusal here would block the re-fire that fixes it.
+#                 A pushed branch with no PR, a detached HEAD or a failed gh call still fails
 #   --base        base ref for the phpunit, pytest, shell and static-guards stages (default: git config
 #                 branch.<name>.iblBase, else origin/master)
 # Exit codes:
@@ -1146,7 +1147,7 @@ stage_shell() {
 # Runs CI's Static guards on the tree CI would see (ADR-0369). The runner prints one RED line
 # per failing guard. A guard that is red on the base commit too prints WARN and does not count.
 stage_static_guards() {
-    local base mb tree log rc br
+    local base mb tree log rc br pr
     local -a runner
     runner=(python3 "$SELF_DIR/static-guards-local.py")
     [ -z "${PREFIRE_STATIC_GUARDS_CMD:-}" ] || runner=("$PREFIRE_STATIC_GUARDS_CMD")
@@ -1165,9 +1166,11 @@ stage_static_guards() {
         0)  write_record static-guards "${mb:0:12}"
             say "static-guards passed"
             return 0 ;;
-        1)  br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || br=""
-            if [ "$FIRE_POINT" -eq 1 ] && git rev-parse --verify -q "refs/remotes/origin/$br" >/dev/null 2>&1; then
-                say "WARN static-guards red, but origin/$br exists, so CI and its fix rounds own it; log: $log" >&2
+        1)  # A pushed ref is not enough: checkpoint pushes happen before any PR or CI run.
+            if [ "$FIRE_POINT" -eq 1 ] && br=$(git symbolic-ref -q --short HEAD) \
+                && pr=$(gh pr list --head "$br" --state open --json number --jq '.[0].number // empty') \
+                && [ -n "$pr" ]; then
+                say "WARN static-guards red, but PR #$pr is open for $br, so CI and its fix rounds own it; log: $log" >&2
                 return 0 # static-guards-pushed: never block a re-fire
             fi
             say "FAIL static-guards: a check in CI's Static guards job is red (each RED line above names one); log: $log" >&2

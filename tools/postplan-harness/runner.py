@@ -5933,6 +5933,28 @@ def _settle_pause_marker(res: RunResult, rc: int) -> int:
     return rc
 
 
+def _note_incomplete_review(res: RunResult, rc: int, gh) -> bool:
+    """Leave one PR comment per clean exit whose slim review did not complete.
+
+    Such a run exits 0, so bin/post-plan-now posts no failure comment, and the sticky is
+    edited in place. Without this line nothing on the PR counts the repeats.
+    bin/pr-next-step reads it. A failed run is skipped: its failure comment counts it."""
+    why = (res.slim_review or {}).get("degraded")
+    if rc != 0 or not why or not res.pr_number:
+        return False
+    heads = (res.ci_head, res.slim_review.get("head"))
+    head = next((h for h in heads if h and re.fullmatch(r"[0-9a-f]{40}", h)), "unknown")
+    reason = " ".join(_redact(str(why)).split()).replace("<!--", "").replace("-->", "")[:200]
+    try:
+        gh.post_incomplete_review(
+            res.pr_number, f"<!-- slim-review-incomplete: v1 head={head} -->\n"
+                           f"The slim review did not complete on this run: {reason}")
+    except Exception as exc:  # noqa: BLE001 - a lost note must not fail a finished run
+        print(f"slim-review: incomplete note not posted ({type(exc).__name__})", file=sys.stderr)
+        return False
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--mode", choices=["replay", "isolated", "prefire-review"], default="replay")
@@ -6034,6 +6056,8 @@ def main() -> int:
     t = ledger.totals()
     rc = exit_code_for(res)
     rc = _settle_pause_marker(res, rc)
+    if args.live:
+        _note_incomplete_review(res, rc, LiveGh(args.out, args.worktree, ""))
     if rc != PAUSE_EXIT:
         usage_pause.ledger_clear()
     # First harness line (the launcher may write a `started` line above it), so

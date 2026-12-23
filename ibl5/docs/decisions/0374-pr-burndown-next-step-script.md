@@ -1,0 +1,44 @@
+---
+description: A read-only script picks the next step for a stuck PR in /pr-burndown, and every loop in it ends on an unchanged change.
+last_verified: 2026-12-22
+---
+
+# ADR-0374: Pick the next step for a stuck PR in a tested script
+
+**Status:** Accepted
+**Date:** 2026-12-22
+
+## Context
+
+`/pr-burndown` decides after each fix job whether to launch another one, fire post-plan again, wait, or ask the owner. That choice has eleven inputs. The skill held it as tables and prose, and no test walked the cases. Six review rounds on one PR each found one more state the prose missed. The last one was a re-fire with no stop: a run whose slim review never completes exits 0 and posts no failure comment, so the count of failure comments stayed at zero.
+
+## Decision
+
+`bin/pr-next-step` reads one PR live and prints one step with its reason. It never fires, launches, arms, labels or comments. The skill runs it and does what it prints. One pure function, `decide`, turns the facts into the step, and `bin/test-pr-next-step` walks every combination of its inputs. A fact the script cannot read, or a value it does not know, gives `unread`, which never launches or fires.
+
+- **Judgment stays with the caller.** Whether a comment asks to hold the merge, whether an owner decision is open, and what stopped a job come in as arguments. A missing one counts as not clean.
+- **History lives in the PR's comments.** Fix rounds, failures, fires and questions are read from OWNER comments, so a cleared `/tmp` resets nothing. The harness posts `<!-- slim-review-incomplete: v1 head=<sha> -->` when a run ends with exit 0 and an incomplete review.
+- **Counts belong to the change.** Two heads with the same `git patch-id` against `origin/master` count as one, because post-plan rebases before it reviews and each rerun has a new SHA.
+- **Every loop ends on an unchanged change.** The limits are in the script's `--help`. Fix rounds that change the PR have no limit, as the owner settled on 2026-12-22.
+
+`bin/lib/pr-refire-facts.sh` holds the live reads that this script shares with the waiter, `bin/pr-refire-after-job`.
+
+## Alternatives Considered
+
+- **Add the missing rows to the skill's tables.** Rejected because: six rounds of that each left a state out, and nothing could test the result.
+- **Add a mode to `bin/pr-refire-after-job`.** Rejected because: that script fires post-plan and launches jobs, and a read-only command is easier to prove read-only on its own.
+- **Count incomplete reviews per head SHA.** Rejected because: a rerun after a master push has a new SHA, so the count would never reach two.
+
+## Consequences
+
+- Positive: a new state is one test row, and a broken rule turns the test red.
+- Positive: the skill no longer holds a second copy of the rules.
+- Negative: the caller must post the printed `note:` comment, or a question can repeat.
+- Negative: each incomplete review adds one comment to the PR.
+
+## References
+
+- `bin/pr-next-step`, `bin/test-pr-next-step`
+- `bin/lib/pr-refire-facts.sh`, `bin/pr-refire-after-job`
+- `tools/postplan-harness/runner.py`, `tools/postplan-harness/tests/test_incomplete_review_note.py`
+- `.claude/skills/pr-burndown/SKILL.md`

@@ -188,15 +188,15 @@ check "result path" has_f "$FX/jobs/p101.result" "$P"
 # bin/pr-refire-after-job matches the words before the comma; /pr-burndown reads the SHA after it.
 check "live-run stop names the head" has_f '"blocked: post-plan run live, head <PR head sha>"' "$P"
 check "rebase stop names the head" has_f '"blocked: rebase conflict with master, head <PR head sha>"' "$P"
-# The stuck test in SKILL.md must diff against the branch the job rebases onto, or a rebase of a
-# stacked PR looks like a change to the PR.
-SKILL="$REPO/.claude/skills/pr-burndown/SKILL.md"
+# bin/pr-next-step must diff against the branch the job rebases onto, or a rebase of a stacked PR
+# looks like a change to the PR. bin/test-pr-next-step runs that code.
+NEXT="$REPO/bin/pr-next-step"
 check "job rebases onto origin/master" has_f 'git rebase --onto origin/master ' "$P"
-check "stuck test diffs against origin/master" has_f 'git diff -U0 --full-index "origin/master...$full"' "$SKILL"
-check "stuck test fetches master" has_f 'git fetch -q origin master || exit 1' "$SKILL"
-# git fetch refuses a short SHA, so the block expands each one first.
-check "stuck test expands a short SHA" has_f 'full="$(gh api "repos/a-jay85/IBL5/commits/$s" --jq .sha)" || exit 1' "$SKILL"
-# The skill reads the pre-job head from this comment when /tmp was cleared.
+check "stuck test diffs against origin/master" has_f 'diff -U0 --full-index "origin/master...$full"' "$NEXT"
+check "stuck test fetches master" has_f 'fetch -q origin master' "$NEXT"
+# git fetch refuses a short SHA, so the script expands each one first.
+check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$s" --jq .sha' "$NEXT"
+# bin/pr-next-step reads the pre-job head from this comment when /tmp was cleared.
 check "fix-round comment names the head" has_f ' (head <PR head sha>)" on the PR now' "$P"
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"

@@ -1,0 +1,492 @@
+#!/usr/bin/env bash
+# Harness for bin/pr-next-step. Three layers:
+#   1. The pure rules: every combination of decide's inputs, and unit cases for classify and run_limit.
+#   2. The command on a throwaway git repo with fake gh, launchctl and card. No network.
+#   3. Loops: what each step prints is fed back in as the next run's state on an unchanged head, and
+#      each loop must reach an end.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+unset PLAN_OVERRIDE PLAN_DIR PNS_TRIAGE PNS_NOW GIT_DIR GIT_WORK_TREE CLAUDE_HEADLESS LJOB_LOCK_DIR LAUNCHCTL_CMD
+PASS=0; FAIL=0; CASE=""
+ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $CASE $1"; }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2', got '$3')"; fi; } # <label> <want> <got>
+check() { local label="$1"; shift; if "$@"; then ok "$label"; else bad "$label"; fi; }
+
+# ---------------------------------------------------------------- 2. the command
+# A throwaway checkout: the real script, libs and harness modules, with its own origin.
+CO="$TMP/co"
+git init -q --bare "$TMP/origin.git"
+git init -q "$CO"
+g() { git -C "$CO" -c user.email=t@t -c user.name=t -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+mkdir -p "$CO/bin" "$CO/tools/postplan-harness"
+cp "$REPO/bin/pr-next-step" "$CO/bin/"; cp -R "$REPO/bin/lib" "$CO/bin/lib"
+cp -R "$REPO/tools/postplan-harness/harness" "$CO/tools/postplan-harness/harness"
+g symbolic-ref HEAD refs/heads/master
+g remote add origin "$TMP/origin.git"
+git -C "$TMP/origin.git" config uploadpack.allowAnySHA1InWant true
+printf '%s\n' a b c d e f g h > "$CO/f.txt"; echo x > "$CO/m.txt"
+printf 'bin\ntools\n' > "$CO/.gitignore"
+commit() { g add -A; GIT_COMMITTER_DATE="$1" g commit -qm "$2"; g rev-parse HEAD; } # <date> <msg>
+commit 2026-01-01T00:00:00Z base >/dev/null; g push -q origin master
+g checkout -q -b pr; sed 's/^d$/D1/' "$CO/f.txt" > "$TMP/f"; cp "$TMP/f" "$CO/f.txt"
+H1=$(commit 2026-01-02T00:00:00Z fix)                 # the PR's change
+g checkout -q master; echo y > "$CO/m.txt"; sed 's/^e$/E/' "$CO/f.txt" > "$TMP/f"; cp "$TMP/f" "$CO/f.txt"
+commit 2026-01-03T00:00:00Z "master moves next to it" >/dev/null; g push -q origin master
+g checkout -q -b pr2; sed 's/^d$/D1/' "$CO/f.txt" > "$TMP/f"; cp "$TMP/f" "$CO/f.txt"
+H2=$(commit 2026-01-04T00:00:00Z fix)                 # the same change, rebased
+g checkout -q -b pr3; sed 's/^D1$/D2/' "$CO/f.txt" > "$TMP/f"; cp "$TMP/f" "$CO/f.txt"
+H3=$(commit 2026-01-05T00:00:00Z again)               # another change
+g push -q origin pr pr2 pr3
+g checkout -q master
+GONE=dddddddddddddddddddddddddddddddddddddddd
+[ -n "$H1" ] && [ -n "$H2" ] && [ -n "$H3" ] || { echo "FAIL: fixture commits"; exit 1; }
+
+mkdir -p "$TMP/shims"
+cat > "$TMP/shims/launchctl" <<'SHIM'
+#!/usr/bin/env bash
+[ "${1:-}" = list ] || { echo "$*" >> "$FX/wrote"; exit 0; }
+[ ! -e "$FX/no-launchctl" ] || exit 1
+printf 'PID\tStatus\tLabel\n'; cat "$FX/live" 2>/dev/null; exit 0
+SHIM
+# Fake gh: serves JSON fixtures and runs the caller's own --jq on them. Any call it does not know, and
+# any call without the repo, fails and is logged to $FX/wrote.
+cat > "$TMP/shims/gh" <<'SHIM'
+#!/usr/bin/env bash
+jqx=.; a=("$@")
+for ((i = 0; i < ${#a[@]}; i++)); do [ "${a[$i]}" != --jq ] || jqx="${a[$((i + 1))]}"; done
+out() { [ ! -e "$FX/no-$1" ] || exit 1; jq -r "$jqx" "$FX/$1.json"; exit; }
+R=repos/a-jay85/IBL5
+case "$*" in
+  "pr view 101 -R a-jay85/IBL5 --json body "*) out body ;;
+  "pr view 101 -R a-jay85/IBL5 --json state,"*) out pr ;;
+  "api $R/issues/101/comments?per_page=100 --paginate") out comments ;;
+  "api $R/issues/101/events?per_page=100 --paginate "*) out events ;;
+  "api graphql "*) out threads ;;
+  "api $R/commits/"*"/status?"*) out status ;;
+  "api $R/commits/"*)
+    s="${2##*/}"
+    [ ! -e "$FX/no-commits" ] || { echo "error connecting to api.github.com" >&2; exit 1; }
+    full=$(git -C "$CO" rev-parse -q --verify "$s^{commit}" 2>/dev/null) || { echo "gh: No commit found for SHA: $s (HTTP 422)" >&2; exit 1; }
+    at=$(TZ=UTC0 git -C "$CO" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$full")
+    jq -nr --arg s "$full" --arg t "$at" "{sha: \$s, commit: {committer: {date: \$t}}} | $jqx" ;;
+  *) echo "$*" >> "$FX/wrote"; exit 1 ;;
+esac
+SHIM
+cat > "$TMP/shims/card" <<'SHIM'
+#!/usr/bin/env bash
+[ ! -e "$FX/no-card" ] || exit 1
+cat "$FX/card"
+SHIM
+chmod +x "$TMP"/shims/*
+export PATH="$TMP/shims:$PATH" CO PNS_TRIAGE="$TMP/shims/card"
+
+two='Door: two-way · Blast radius: localized · Why: a test fixture line for this case'
+# setup <name>: a clean PR at H2 with a READY verdict that covers the head and nothing to do.
+setup() {
+  CASE="$1"; FX="$TMP/fx-$1"; export FX
+  mkdir -p "$FX/home"; export HOME="$FX/home" PLAN_OVERRIDE="$FX/plan.md" PNS_NOW
+  PNS_NOW=$(epoch 2026-01-10T00:00:00Z)
+  HD=$H2 VERDICT='READY (reviewed tree x)' CI=none ARMED=null MSS=BLOCKED LABELS='[]' BRANCH=pr2 MERGEABLE=MERGEABLE PSTATE=OPEN
+  echo '[]' > "$FX/comments.json"; echo '[]' > "$FX/events.json"
+  signoff success; threads
+  printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
+  body "$two"
+  ARGS=(--hold no --decision none --findings none --last-run ok)
+  echo "== $CASE"
+}
+epoch() { jq -nr --arg t "$1" '$t | fromdateiso8601'; }
+iso() { jq -nr --argjson t "$1" '$t | todate'; }
+body() { local l; for l in "$@"; do printf '**Merge danger:** %s\n\n' "$l"; done | jq -Rs '{body: .}' > "$FX/body.json"; }
+signoff() { jq -n --arg s "$1" '{statuses: (if $s == "missing" then [] else [{context: "human-signoff", state: $s}] end)}' > "$FX/status.json"; }
+threads() { # <open id>...
+  printf '%s\n' "$@" | jq -Rn '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: false}, nodes: ([{id: "T_done", isResolved: true}] + [inputs | select(. != "") | {id: ., isResolved: false}])}}}}}' > "$FX/threads.json"
+}
+comment() { # <created_at> <text> [association]
+  jq --arg t "$1" --arg b "$2" --arg a "${3:-OWNER}" '. + [{created_at: $t, updated_at: $t, author_association: $a, body: $b}]' "$FX/comments.json" > "$FX/c.tmp" && mv "$FX/c.tmp" "$FX/comments.json"
+}
+LATE=2026-01-09T00:00:00Z
+round() { comment "$1" "pr-burndown fix round: 2026-01-09 $2${3:+ (head $3)}"; } # <at> <covers> [head]
+failed() { comment "$1" "$(printf '<!-- postplan-failure -->\n**post-plan did not finish cleanly** (exit %s)\n\nStarted x. Ended y.\nHead: `%s`' "$3" "$2")"; } # <at> <head> <exit>
+incomplete() { comment "$1" "$(printf '<!-- slim-review-incomplete: v1 head=%s -->\nThe slim review did not complete on this run: diff over 250000 bytes' "$2")"; }
+paused() { comment "$1" "$(printf '<!-- postplan-failure -->\n**post-plan paused for usage limit; auto-resumes after reset**\n\nHead: `%s`' "$HD")"; }
+sticky() { comment "$1" "$(printf '**READY** x\n<!-- slim-review: v1 important=0 degraded=%s -->\n<!-- pr-ready-verdict -->' "$2")"; }
+stale() { VERDICT='READY (reviewed tree x; 2 newer commits)'; }
+run() { # runs the command; OUT holds stdout, STEP and WHY the first two lines
+  jq -n --arg h "$HD" --arg b "$BRANCH" --argjson a "$ARMED" --arg m "$MERGEABLE" --arg s "$MSS" --argjson l "$LABELS" --arg p "$PSTATE" \
+    '{state: $p, isDraft: false, headRefOid: $h, headRefName: $b, autoMergeRequest: $a, mergeable: $m, mergeStateStatus: $s, labels: $l}' > "$FX/pr.json"
+  printf 'head: %s mss=%s\nci: pass=9 fail=0 pending=0 real-failures: %s | owner-gates: none\nthreads: 0\nverdict: %s\nlive-run: none\nworktree: /w/pr2\n' \
+    "${HD:0:7}" "$MSS" "$CI" "$VERDICT" > "$FX/card"
+  OUT=$("$CO/bin/pr-next-step" 101 "${ARGS[@]}" "$@" 2>"$FX/err"); RC=$?
+  STEP=$(sed -n '1s/^step: //p' <<< "$OUT") WHY=$(sed -n '2s/^why: //p' <<< "$OUT")
+}
+field() { sed -n "s/^$1: //p" <<< "$OUT"; }
+step() { # <label> <want step> [text the reason must hold] [args...]
+  local label="$1" want="$2" why="${3:-}"; shift 2; [ $# -eq 0 ] || shift
+  run "$@"
+  eq "$label" "$want" "$STEP"
+  eq "$label: one step line" 1 "$(grep -c '^step: ' <<< "$OUT")"
+  if [ -n "$why" ]; then case "$WHY" in *"$why"*) ok "$label: says why" ;; *) bad "$label: says why (want '$why', got '$WHY')" ;; esac; fi
+}
+
+# ---------------------------------------------------------------- 3. loops on an unchanged head
+# loop <label> <want last step> <want steps> [args...]: run, do what the output says the way a run that
+# changes nothing would, and run again. AFTER names what a fire leaves behind: fail, incomplete, nothing.
+loop() {
+  local label="$1" last="$2" want="$3" i at trail=""; shift 3
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    run "$@"
+    PNS_NOW=$((PNS_NOW + 600)); at=$(iso "$PNS_NOW")
+    trail="$trail${trail:+ }$STEP"
+    case "$STEP" in
+      launch-*) round "$at" "a job $(field covers)" "$HD" ;;
+      fire) comment "$at" "$(sed -n "s/^note: gh pr comment 101 -R a-jay85\/IBL5 --body '\(.*\)'$/\1/p" <<< "$OUT")"
+        case "$AFTER" in fail) failed "$at" "${HD:0:7}" 1 ;; incomplete) incomplete "$at" "$HD" ;; esac ;;
+      ask|tell|stopped) comment "$at" "$(sed -n "s/^note: gh pr comment 101 -R a-jay85\/IBL5 --body '\(.*\)'$/\1/p" <<< "$OUT")" ;;
+      wait) PNS_NOW=$((PNS_NOW + 3600)) ;;
+      *) break ;;
+    esac
+  done
+  eq "$label: ends" "$last" "$STEP"; eq "$label: steps" "$want" "$trail"
+}
+part_pure() {
+# ---------------------------------------------------------------- 1. pure rules
+# shellcheck source=bin/pr-next-step
+. "$REPO/bin/pr-next-step"
+
+CASE=walk
+echo "== $CASE"
+# Each rule below is stated on its own, as what must never come out. None repeats decide's own order.
+walk() {
+  local st h d o y m w v l lim t n=0 odd="" clean s0
+  declare -gA SEEN=() BROKE=()
+  for st in ok live hung closed unread; do for h in no yes unread; do for d in none open unread; do
+  for o in clean owner; do for y in no yes; do for m in open waiting late other; do
+  for w in none workable blocked unnamed; do for v in current out none; do for l in go outside unread; do
+  for lim in ok runs fires; do
+    s0=""
+    for t in no yes; do
+      n=$((n + 1)) STEP="" WHY=""
+      decide "$st" "$h" "$d" "$o" "$y" "$m" "$w" "$v" "$l" "$lim" "$t"
+      SEEN[$STEP]=1
+      odd="$st $h $d $o $y $m $w $v $l $lim $t -> $STEP"
+      case "$STEP" in unread|wait|held|launch-with-waiter|launch-no-waiter|fire|ask|tell|stopped|nothing) ;; *) BROKE[one-known-step]="$odd" ;; esac
+      [ -n "$WHY" ] || BROKE[has-a-reason]="$odd"
+      # The waiter fires on its own, so it needs what a fire needs, or a live state it reads again.
+      clean=0; if [ "$d" = none ] && { [ "$o" = clean ] || [ "$m" = open ]; }; then clean=1; fi
+      case "$STEP" in
+        fire)
+          [ "$st$h" = okno ] && [ "$d" != unread ] || BROKE[fire-needs-every-fact]="$odd"
+          [ "$clean" = 1 ] || [ "$y" = yes ] || BROKE[fire-needs-clean-or-a-yes]="$odd"
+          [ "$v" = out ] || BROKE[fire-needs-an-old-verdict]="$odd"
+          [ "$l" = go ] || BROKE[fire-needs-the-last-run-cleared]="$odd"
+          [ "$lim" = ok ] || BROKE[fire-stops-at-the-limit]="$odd"
+          case "$w" in workable|unnamed) BROKE[fire-waits-for-the-fix]="$odd" ;; esac ;;
+        launch-*)
+          [ "$st$h" = okno ] && [ "$d" != unread ] || BROKE[launch-needs-every-fact]="$odd"
+          [ "$w" = workable ] || BROKE[launch-needs-workable]="$odd" ;;
+      esac
+      if [ "$STEP" = launch-with-waiter ]; then
+        [ "$clean" = 1 ] || { [ "$d" = none ] && [ "$m" != other ]; } || BROKE[waiter-needs-clean]="$odd"
+      fi
+      if [ "$h" = yes ]; then case "$STEP" in held|wait|nothing|unread) ;; *) BROKE[a-hold-stops-all]="$odd" ;; esac; fi
+      if [ "$STEP" = wait ]; then [ "$st" = live ] || [ "$m" = waiting ] || BROKE[wait-has-an-end]="$odd"; fi
+      if [ "$t" = yes ]; then
+        case "$STEP" in ask|tell|stopped) BROKE[told-once]="$odd" ;; esac
+        case "$s0" in ask|tell|stopped) [ "$STEP" = nothing ] || BROKE[told-ends]="$odd" ;; *) [ "$STEP" = "$s0" ] || BROKE[told-changes-only-tells]="$odd" ;; esac
+      fi
+      # Something needs the owner or a fire, so "nothing" would hide it.
+      if [ "$STEP" = nothing ] && [ "$t" = no ] && [ "$st" != closed ]; then
+        [ "$v" != out ] && [ "$w" = none ] || BROKE[nothing-hides-nothing]="$odd"
+      fi
+      s0="$STEP"
+    done
+  done; done; done; done; done; done; done; done; done; done
+  WALKED=$n
+}
+walk
+eq "covers every combination" 155520 "$WALKED"
+for r in one-known-step has-a-reason fire-needs-every-fact fire-needs-clean-or-a-yes fire-needs-an-old-verdict \
+  fire-needs-the-last-run-cleared fire-stops-at-the-limit fire-waits-for-the-fix launch-needs-every-fact launch-needs-workable \
+  waiter-needs-clean a-hold-stops-all wait-has-an-end told-once told-ends told-changes-only-tells nothing-hides-nothing; do
+  eq "$r" "" "${BROKE[$r]:-}"
+done
+eq "every broken rule is listed above" 0 "${#BROKE[@]}"
+eq "all ten steps are reachable" 10 "${#SEEN[@]}"
+
+CASE=unknown-value
+echo "== $CASE"
+good=(ok no none clean yes open workable out go ok no)
+decide "${good[@]}"; eq "the base row launches" launch-with-waiter "$STEP"
+for i in 0 1 2 3 4 5 6 7 8 9 10; do
+  for v in "" bogus; do
+    row=("${good[@]}"); row[i]="$v"
+    decide "${row[@]}"
+    eq "input $((i + 1)) as '$v' is unread" unread "$STEP"
+  done
+done
+
+CASE=classify
+echo "== $CASE"
+cl() { # <label> <want WORK|COVER|STUCK> <classify args...>
+  local label="$1" want="$2"; shift 2
+  classify "$@"; eq "$label" "$want" "$WORK|$COVER|$STUCK"
+}
+cl "no problem" "none||" "" "" "" 0 ""
+cl "a new problem" "workable|check:a|" "check:a" "" "" 0 ""
+cl "an owner problem" "blocked||check:a" "check:a" "check:a" "" 0 ""
+cl "a stuck problem with no blocker" "unnamed||check:a" "check:a" "" "check:a" 1 ""
+cl "a stuck problem next to a new one" "workable|check:b|check:a" "check:a check:b" "" "check:a" 1 ""
+cl "a named blocker gets a round" "workable|check:a blocker:x|" "check:a" "" "check:a" 1 blocker:x
+cl "the same blocker gets no second round" "blocked||check:a" "check:a" "" "check:a blocker:x" 2 blocker:x
+cl "a cleared blocker gets a round" "workable|check:a cleared:x|" "check:a" "" "check:a blocker:x" 2 cleared:x
+cl "the third round on one change is the last" "blocked||check:a" "check:a" "" "check:a" 3 cleared:y
+cl "a third round stops a new problem too" "blocked||check:b" "check:b" "" "check:a" 3 ""
+cl "a round with no list covers every problem" "unnamed||check:a check:b" "check:a check:b" "" "*" 1 ""
+cl "a named blocker works after a round with no list" "workable|check:a blocker:x|" "check:a" "" "*" 1 blocker:x
+
+CASE=run_limit
+echo "== $CASE"
+rl() { run_limit "$3" "$4" "$5" "$6"; eq "$1" "$2" "$LIMIT"; }
+rl "one failure is under the limit" ok 1 0 0 no-cause
+rl "two failures stop" runs 2 0 0 no-cause
+rl "one failure and one incomplete review stop" runs 1 1 0 no-cause
+rl "two incomplete reviews stop" runs 0 2 0 ok
+rl "a named cause takes the failures out" ok 5 0 0 cleared
+rl "a named cause leaves the incomplete reviews in" runs 0 2 0 cleared
+rl "three fires stop, whatever the cause" fires 0 0 3 cleared
+
+}
+
+part_command() {
+setup clean_and_current
+step "nothing to do" nothing "no problem is left"
+CI="PHPUnit (cancelled), E2E tests"
+step "a red check launches" launch-with-waiter
+eq "covers names both checks" "[for: check:phpunit check:e2e-tests]" "$(field covers)"
+eq "a clean READY PR is armed" arm "$(field end)"
+VERDICT='NOT READY (reviewed tree x)'; run
+eq "a NOT READY PR is not armed" not-ready "$(field end)"
+PSTATE=MERGED; step "a merged PR" nothing "not open"
+
+setup missing_judgment
+CI=PHPUnit
+ARGS=(--decision none --findings none --last-run ok); step "no --hold" unread "--hold"
+ARGS=(--hold no --findings none --last-run ok); step "no --decision" unread "--decision"
+ARGS=(--hold no --decision none --last-run ok); step "no --findings" unread "--findings"
+CI=none; stale
+ARGS=(--hold no --decision none --findings none); step "no --last-run before a fire" unread "--last-run"
+ARGS=(--hold unread --decision none --findings none --last-run ok); step "an unreadable hold" unread "--hold"
+
+# The name is the read that fails. None of these may launch or fire, with a red check or an old verdict.
+setup unreadable_live_state
+stale
+for f in pr comments commits launchctl card threads body; do
+  touch "$FX/no-$f"
+  step "$f fails" unread "Launch nothing and fire nothing"
+  rm "$FX/no-$f"
+done
+touch "$FX/no-status"; step "human-signoff fails" unread "human-signoff"; rm "$FX/no-status"
+MERGEABLE=UNKNOWN; step "GitHub is still working out conflicts" unread "conflicts with master"; MERGEABLE=MERGEABLE
+VERDICT='unknown (fetch failed)'; step "the verdict failed" unread "verdict"; stale
+jq '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage = true' "$FX/threads.json" > "$FX/t" && mv "$FX/t" "$FX/threads.json"
+step "more than 100 threads" unread "threads"; threads
+round "$LATE" "x" "$H1"; g remote set-url origin "$TMP/none.git"
+step "a failed fetch of master" unread "origin/master"; g remote set-url origin "$TMP/origin.git"
+step "all reads back" fire
+
+setup hold
+stale; CI=PHPUnit
+step "a hold stops the launch and the fire" held "" --hold yes
+
+setup owner_decision
+stale
+step "an open decision asks" ask "" --decision open
+step "a pick is a problem, and starts no waiter" launch-no-waiter "" --decision pick
+eq "the pick is covered" "[for: pick]" "$(field covers)"
+eq "the owner decides, so the job does not arm" not-ready "$(field end)"
+eq "the open decision is printed" "an owner decision is open" "$(field owner-decides)"
+step "the owner said yes" fire "" --decision open --owner-yes
+
+# Facts 3 and 4: every one of these leaves the merge to the owner.
+setup owner_decides_merge
+stale
+PLAN_OVERRIDE="$FX/none.md"; step "a missing plan" ask; PLAN_OVERRIDE="$FX/plan.md"
+eq "the reason is printed" "could not read the plan at $FX/none.md" "$(field owner-decides)"
+printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"; step "auto_merge: false" ask
+printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
+body; step "no Merge danger line" ask
+body "$two" "$two"; step "a doubled Merge danger line" ask
+body "${two/two-way/one-way}"; step "a one-way door" ask
+CI=PHPUnit; step "a job without a waiter" launch-no-waiter; CI=none
+ARMED='{}'; step "an armed PR fires" fire; ARMED=null
+signoff failure; step "a failed human-signoff fires" fire
+signoff error; step "an errored human-signoff asks" ask
+signoff missing; PNS_NOW=$(epoch 2026-01-04T00:10:00Z); step "human-signoff just missing" wait "human-signoff"
+PNS_NOW=$(epoch 2026-01-04T00:31:00Z); step "human-signoff missing for 31 minutes" ask
+CI=PHPUnit; signoff pending; PNS_NOW=$(epoch 2026-01-04T00:10:00Z); step "human-signoff pending before a job" launch-with-waiter
+
+setup plan_lookup_by_branch
+stale; unset PLAN_OVERRIDE; mkdir -p "$HOME/claude-plans"
+printf '%s\n' '---' 'auto_merge: false' '---' > "$HOME/claude-plans/pr2.md"
+step "the plan is found by the PR branch" ask
+eq "it was read" "plan has auto_merge: false" "$(field owner-decides)"
+
+setup live_runs
+stale
+now=$(date -r "$PNS_NOW" +%Y%m%d-%H%M%S 2>/dev/null || date -d "@$PNS_NOW" +%Y%m%d-%H%M%S)
+printf '12\t0\tcom.ibl5.postplan-now-pr2-followup-%s-9\n' "$now" > "$FX/live"
+step "a run on <branch>-followup is another PR's" fire
+printf '12\t0\tcom.ibl5.postplan-now-pr2-%s-9\n' "$now" > "$FX/live"
+step "a post-plan run" wait "postplan-now-pr2"
+printf '12\t0\tcom.ibl5.prburndown-job-101-%s\n' "$PNS_NOW" > "$FX/live"; step "a fix job" wait
+printf '%s\t0\tcom.ibl5.pr-refire-101\n' "$$" > "$FX/live"; PNS_NOW=$(date +%s); step "a waiter" wait
+printf '%s\t0\tcom.ibl5.post-plan-fleet-101\n' "$$" > "$FX/live"; step "a fleet run" wait
+printf -- '-\t0\tcom.ibl5.pr-refire-101\n' > "$FX/live"; step "a waiter with no age is reported" tell "too long"
+rm "$FX/live"; PNS_NOW=$(epoch 2026-01-10T00:00:00Z)
+paused 2026-01-09T20:00:00Z; step "a paused run counts as live" wait "usage limit"
+sticky 2026-01-09T21:00:00Z 0; step "a pause older than the verdict is over" fire
+LABELS='[{"name":"post-plan-running"}]'
+jq -n '[{event: "labeled", label: {name: "post-plan-running"}, created_at: "2026-01-09T23:00:00Z"}]' > "$FX/events.json"
+step "the running label alone" wait "post-plan-running"
+
+setup verdict_state
+VERDICT=none; step "no verdict and no trace of a run" nothing
+failed "$LATE" "${H2:0:7}" 1; step "no verdict and a crashed run" fire "" --last-run no-cause
+setup no_verdict_job_pushed_nothing
+VERDICT=none; round "$LATE" "x [for: check:a]" "$H2"; step "no problem is left, so review it" fire
+setup not_ready_all_fixed
+VERDICT='NOT READY (reviewed tree x)'; step "NOT READY with no problem left" fire
+
+setup last_run
+stale; failed "$LATE" "${H2:0:7}" 1
+step "stopped by the PR's code" launch-with-waiter "" --last-run in-pr
+eq "the job covers the died run" "[for: died-run]" "$(field covers)"
+step "stopped by something outside" tell "outside the PR" --last-run outside
+step "cleared" fire "" --last-run cleared
+failed "$LATE" "${H1:0:7}" 1
+step "two crashes on one change, across a rebase" stopped "2 times" --last-run no-cause
+step "two crashes with the cause cleared" fire "" --last-run cleared
+HD=$H3 BRANCH=pr3; step "a real change starts over" fire "" --last-run no-cause
+
+# Open thread on SKILL.md:497: the review never completes, exits 0 and posts no failure comment.
+setup slim_review_never_completes
+sticky "$LATE" 1
+step "the first incomplete review fires again" fire
+incomplete "$LATE" "$H1"; step "its own comment is not counted twice" fire
+incomplete "$LATE" "$H2"; step "the second one stops, across a rebase" stopped "incomplete"
+step "a clear verdict on the cause does not restart it" stopped "" --last-run cleared
+HD=$H3 BRANCH=pr3; run; eq "a real change starts over" fire "$STEP"
+
+setup stuck_job
+CI=PHPUnit; round "$LATE" "red PHPUnit [for: check:phpunit]" "$H1"
+step "the same chores, after a rebase only, wait for a cause" unread "--blocker"
+CI="PHPUnit, E2E"; step "a problem the job was not sent to fix" launch-with-waiter
+eq "covers only the new one" "[for: check:e2e]" "$(field covers)"
+eq "leaves the stuck one out" "check:phpunit" "$(field leave-out)"
+CI=PHPUnit; HD=$H3 BRANCH=pr3; step "the job changed the PR" launch-with-waiter
+HD=$H2 BRANCH=pr2; step "find the cause" launch-with-waiter "" --blocker unknown
+round "$LATE" "find the cause ${OUT##*covers: }" "$H2"
+step "find-the-cause does not repeat" tell "no fix round can clear" --blocker unknown
+step "the owner's problem" tell "" --needs-owner check:phpunit
+stale; step "a stuck problem does not hide the re-fire" fire "" --blocker unknown
+
+setup short_and_gone_heads
+CI=PHPUnit; round "$LATE" "x [for: check:phpunit]" "${H1:0:9}"; step "a short SHA" unread "--blocker"
+echo '[]' > "$FX/comments.json"; round 2026-01-05T00:00:00Z "x [for: check:phpunit]" "$GONE"
+step "a head GitHub dropped, newer than this head" unread "--blocker"
+echo '[]' > "$FX/comments.json"; round 2026-01-02T00:00:00Z "x [for: check:phpunit]" "$GONE"
+step "a head GitHub dropped, older than this head" launch-with-waiter
+echo '[]' > "$FX/comments.json"; round 2026-01-02T00:00:00Z "x"; step "an old comment with no head stands for the last job" unread "--blocker"
+eq "it is not counted as a round" "" "$(field rounds)"
+comment "$LATE" "pr-burndown fix round: x [for: check:e2e] (head $H2)" NONE; step "a stranger's comment does not count" unread "--blocker"
+
+setup rebase_conflict
+MSS=DIRTY MERGEABLE=CONFLICTING; round "$LATE" "x [for: check:a]" "$H2"
+step "a new conflict" launch-with-waiter; eq "is covered" "[for: conflict]" "$(field covers)"
+round "$LATE" "x [for: conflict]" "$H2"; step "the same file again" launch-with-waiter "" --blocker conflict-foo.php
+round "$LATE" "x [for: conflict blocker:conflict-foo.php]" "$H2"; step "is not tried a third time" tell "" --blocker conflict-foo.php
+
+setup threads_and_findings
+threads PRRT_1; step "an open thread" launch-with-waiter; eq "is covered" "[for: thread:PRRT_1]" "$(field covers)"
+threads; run --findings "sql-join a.b"; eq "findings are covered" "[for: finding:sql-join finding:a.b]" "$(field covers)"
+
+setup bad_input
+for a in "--hold maybe" "--last-run died" "--bogus x" "--blocker" "--findings a;b"; do
+  read -r -a av <<< "$a"; run "${av[@]}"; eq "'$a' exits 2" 2 "$RC"; eq "'$a' prints no step" "" "$OUT"
+done
+run --blocker a --cleared b; eq "a blocker and a cleared blocker exit 2" 2 "$RC"
+
+}
+
+part_loops() {
+setup loop_fire
+stale; AFTER=fail; loop "crash with no cause" nothing "fire fire stopped nothing" --last-run no-cause
+setup loop_fire_incomplete
+stale; AFTER=incomplete; loop "review never completes" nothing "fire fire stopped nothing"
+setup loop_fire_cleared
+stale; AFTER=fail; loop "a cause that keeps coming back" nothing "fire fire fire stopped nothing" --last-run cleared
+setup loop_fire_silent
+stale; AFTER=nothing; loop "a run that leaves no trace" nothing "fire fire fire stopped nothing"
+setup loop_fire_owner_yes
+stale; AFTER=fail; loop "an old yes" nothing "fire fire stopped nothing" --decision open --owner-yes --last-run no-cause
+setup loop_launch
+CI=PHPUnit; AFTER=nothing; loop "same chores" unread "launch-with-waiter unread"
+setup loop_launch_blocker
+CI=PHPUnit; loop "same blocker" nothing "launch-with-waiter launch-with-waiter tell nothing" --blocker x
+setup loop_launch_no_waiter
+loop "a pick no job carries out" nothing "launch-no-waiter launch-no-waiter tell nothing" --decision pick --blocker x
+setup loop_ask
+stale; loop "ask" nothing "ask nothing" --decision open
+setup loop_tell
+stale; loop "tell" nothing "tell nothing" --last-run outside
+# A new blocker is news, so the owner hears it once.
+step "a changed reason is told again" tell "" --last-run outside --findings a --needs-owner finding:a --blocker b
+setup loop_wait
+stale; printf '12\t0\tcom.ibl5.prburndown-job-101-%s\n' "$PNS_NOW" > "$FX/live"
+loop "a live run that never ends" nothing "wait wait wait wait wait wait wait wait wait wait wait tell nothing"
+setup loop_wait_signoff
+stale; signoff pending; PNS_NOW=$(epoch 2026-01-04T00:01:00Z); body "${two/two-way/one-way}"
+loop "human-signoff that never settles" nothing "wait ask nothing"
+
+CASE=changing_rounds
+echo "== $CASE"
+setup changing_rounds
+CI=PHPUnit; for i in 1 2 3 4 5 6 7 8 9; do round 2026-01-03T00:00:00Z "x [for: check:phpunit]" "$H1"; done
+HD=$H3 BRANCH=pr3; step "nine rounds that changed the PR set no limit" launch-with-waiter
+
+}
+
+# The parts share nothing, so they run at once, each on its own checkout. A part that dies early
+# leaves no "part done" line and fails the harness.
+pids=()
+for part in pure command loops; do
+  cp -R "$CO" "$TMP/co-$part"
+  ( trap - EXIT; CO="$TMP/co-$part"; "part_$part"; echo "part done: $part" ) > "$TMP/$part.out" 2>&1 &
+  pids+=("$!")
+done
+wait "${pids[@]}"
+for part in pure command loops; do
+  cat "$TMP/$part.out"
+  PASS=$((PASS + $(grep -c "^  PASS: " "$TMP/$part.out"))) FAIL=$((FAIL + $(grep -c "^  FAIL: " "$TMP/$part.out")))
+  CASE=parts; check "$part ran to its end" grep -qx "part done: $part" "$TMP/$part.out"
+done
+
+# ---------------------------------------------------------------- the writers this script reads
+CASE=contracts
+echo "== $CASE"
+check "it holds no arming, firing or launching call" test -z "$(grep -vE '^ *(#|emit (note|run) )' "$REPO/bin/pr-next-step" | grep -E 'gh pr (merge|comment|edit|ready)|--add-label|owner-approve|THEN_FINISH|post-plan-now --|launchctl submit|--launch|ljob_submit')"
+check "no run in this harness made a call that writes" test -z "$(cat "$TMP"/fx-*/wrote 2>/dev/null)"
+check "bin/pr-triage prints the ci line this reads" grep -qF 'real-failures: ${real:-none} | owner-gates: ' "$REPO/bin/pr-triage"
+check "bin/pr-triage prints the newer commits this reads" grep -qF 'newer commits' "$REPO/bin/pr-triage"
+check "bin/post-plan-now names the head this reads" grep -qF "printf 'Head: \`%s\`\\n'" "$REPO/bin/post-plan-now"
+check "bin/post-plan-now names the pause this reads" grep -qF 'post-plan paused for usage limit' "$REPO/bin/post-plan-now"
+check "the fix-job template names the round and head this reads" grep -qF 'pr-burndown fix round: @@DATE@@ @@COVERS@@ (head <PR head sha>)' "$REPO/.claude/skills/pr-burndown/fix-job-template.txt"
+check "the shared lib is sourced, so it has no exec bit" test ! -x "$REPO/bin/lib/pr-refire-facts.sh"
+
+echo "== $PASS passed, $FAIL failed =="
+exit $(( FAIL > 0 ? 1 : 0 ))

@@ -464,98 +464,27 @@ interactive repair run.
 
 ### Re-fire post-plan on a NOT READY or out-of-date verdict
 
-The fix changes the code, but the old verdict stays until post-plan runs again. A verdict is
-out of date when one of these is true:
-
-- The card's `verdict:` line ends in `N newer commits`. A fix job's own commits count. A rebase
-  alone adds none.
-- It says NOT READY, and every check, thread and finding it names is now green, resolved or
-  fixed.
-- Post-plan held the PR because the slim review did not complete.
-- The PR has no verdict, and a fix job ran on it or its last post-plan run died.
-
-The page hides a PR with newer commits until the review covers them. `bin/pr-cycle-tick` won't
-fire the re-review: it skips a PR whose checks are green. The Step 6 waiter fires it when the
-job's result starts with `pass:` and the PR head moved.
-
-This session fires it by hand when § When a round ends says to. That turns on live state only.
-It does not matter whether a job ran, or whether the last waiter fired, skipped or died.
-
-First find out whether the last post-plan run died. A refused run and a run whose slim review did
-not complete count as died. Read the waiter log (`wN.out`), the newest
-`/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`
-and the PR's newest failure comment. `<slug>` is the branch name with each `/` written as `-`. The
-date and time digits keep a `<branch>-followup` log out. When it died, deal with what stopped it,
-or the next run dies the same way:
-
-- The log says `RESULT: post-plan PAUSED`. The run resumes on its own, so it counts as live.
-  Wait for it.
-- The cause is in the PR, such as a pre-fire check that fails on its code. That is a problem, so
-  launch a round with it as a chore.
-- The cause is outside the PR, such as Docker being down. Clear it, then fire. When you can't
-  clear it, don't fire. Name the PR in the reply with the cause and what would clear it.
-- Nothing shows the cause. Fire once more. When the PR already has two failure comments on this
-  head with no cause, don't fire. Name the PR in the reply.
-
-Then apply the hold and ask-first rules below, do the Step 6 live-run check, and fire:
-
-```bash
-(cd <abs worktree path> && bin/post-plan-now --auto --allow-test-only)
-```
-
-`--allow-test-only` keeps the command from refusing a PR that only touches tests.
+The fix changes the code, but the old verdict stays until post-plan runs again. The Step 6 waiter
+fires it when the job's result starts with `pass:` and the PR head moved. `bin/pr-cycle-tick` won't:
+it skips a PR whose checks are green. The page hides a PR with newer commits until the review covers
+them. This session fires by hand only when `bin/pr-next-step` prints `fire` (§ When a round ends).
 
 #### Hold and ask-first rules
 
-A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
-door as advisory notes, so neither stops the arm. Check these rules before you launch a fix job
-and before you fire by hand. Read each fact yourself, even when a waiter's DM says it could not.
+A READY verdict can arm the PR, even with `auto_merge: false` in its plan or a one-way door. So run
+`bin/pr-next-step` before you launch a fix job too. It reads the plan, the `Merge danger:` line,
+auto-merge and `human-signoff` itself. Two facts need your judgment, and you read each one yourself
+even when a waiter's DM says it could not:
 
-Launch with the waiter, or fire, without asking only when you read all four facts and each one
-is clean:
+- **`--hold`.** `yes` when a PR comment or a line in the PR body asks to hold the merge. Step 6
+  records an owner's hold as a PR comment, and the waiter reads no comments.
+- **`--decision`.** `open` when something the Rules section gives to the owner still waits, or the
+  last job was a "Come back" job the owner has yet to look at. A design fork that ended a job
+  `blocked:` is open until the owner picks. `pick` when the owner picked and nobody carried it out
+  yet. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
+  count just because it is unarmed.
 
-1. **No hold.** No PR comment and no line in the PR body asks to hold the merge. Step 6 records
-   an owner's hold as a PR comment, and the waiter reads no comments.
-2. **No open owner decision.** Nothing the Rules section gives to the owner still waits, and the
-   last job was not a "Come back" job the owner has yet to look at. A design fork that ended a
-   job `blocked:` is open until the owner picks. A pick is open until it is carried out. A UI
-   sign-off alone does not count, because `human-signoff` holds that merge. A PR does not count
-   just because it is unarmed.
-3. **Plan.** You read the PR's plan and its frontmatter has no `auto_merge: false`. The plan is
-   `~/claude-plans/<branch>.md`, or the highest-numbered `<branch>-N.md`. A PR with no plan file
-   fails this fact, and so does a plan that only matches under another name.
-4. **Door.** The PR body has exactly one `Merge danger:` line. It parses, says `Door: two-way`
-   and has no `Self-governing: yes`. A missing, second or garbled line fails this fact.
-
-Every other PR takes one of two paths:
-
-- **Held.** Fact 1 found a request to hold. Launch nothing and fire nothing. Name the PR in the
-  reply as held by the owner.
-- **Owner decides.** This is every PR that is neither clean nor held. A fact you could not read
-  puts the PR here, and so does a state these rules do not name. Build its fix job with
-  `--end not-ready`, so the job does not arm it. Read two live states on the head you see now:
-  `gh pr view N --json autoMergeRequest --jq '.autoMergeRequest != null'` and
-  `gh api 'repos/a-jay85/IBL5/commits/<head SHA>/status' --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"'`.
-
-For an "Owner decides" PR, the first row that matches wins:
-
-| State | Before a fix job | Before a re-fire by hand |
-|---|---|---|
-| Fact 1 could not be read, or fact 2 is not clean | Launch without a waiter, and apply these rules again once the job lands | Ask |
-| Auto-merge is `true`, or `human-signoff` is `failure` | Launch with the waiter | Fire |
-| `human-signoff` is `pending` or `missing` | Launch with the waiter | Read again for up to 30 minutes, then ask if it has not changed |
-| Anything else, such as `success`, `error` or a failed read | Launch without a waiter, and apply these rules again once the job lands | Ask |
-
-The waiter checks facts 3 and 4 and both live states again after the job's push. It cannot see
-facts 1 and 2, so the first row starts no waiter. The reply says the waiter decides and promises
-no fire.
-
-To ask, name the PR in the reply without a card. Say what is open or what you could not read, and
-that a re-review may merge the PR. Ask whether to fire. Don't fire until the owner says yes in
-chat. That yes still counts when the run it started dies. When the owner answers the open
-decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the
-PR a draft to hold it: /pr-review skips a draft, and its tail then writes a clean done marker,
-so the review never runs.
+An "Owner decides" PR is one where the script prints an `owner-decides:` line.
 
 ### Rebase only what the merge line can't fix
 
@@ -576,118 +505,59 @@ check, and updates only that one (ADR-0081).
 
 ### When a round ends
 
-There is no limit on fix rounds, and the owner is never asked whether to run another one. The
-owner settled that on 2026-12-22: the answer is always yes. A round is one fix job with its
-re-fire. The re-fire has its own hold and ask-first rules (§ Hold and ask-first rules).
+There is no limit on fix rounds that change the PR, and the owner is never asked whether to run
+another one. The owner settled that on 2026-12-22: the answer is always yes. A round is one fix job
+with its re-fire.
 
-When a job has ended, or the verdict is out of date with no job run, read the PR live and take the
-first row that matches. The first word of the `.result` does not matter: a job can pass and push,
-and then a check fails in CI on the new head.
-
-| Live state | Next step |
-|---|---|
-| You could not read the checks, threads, verdict or live runs | Launch nothing and fire nothing. Name the PR in the reply as unread. The next run tries again |
-| A job, a waiter or a post-plan run is live | Wait for it to end, then read this table again |
-| The owner holds the PR | Launch nothing and fire nothing. It stays held |
-| A problem is left that a new round may work on | Launch the next round |
-| A problem is left, every one needs the owner or has a stuck job, and the verdict is out of date | Get a current verdict first, because a card needs one. § Hold and ask-first rules says whether to fire or ask. After a fire, read this table again |
-| A problem is left, and every one needs the owner or has a stuck job | Tell the owner, as the end of this section says |
-| No problem is left, and the verdict is out of date | The same: § Hold and ask-first rules says whether to fire or ask |
-| No problem is left, and the verdict covers the head | No job and no re-fire. Step 2 routes whatever still holds the merge |
-
-Both re-fire rows start with the died-run check in § Re-fire post-plan on a NOT READY or
-out-of-date verdict. An owner decision with no answer yet, or a pick not carried out, always means
-ask. That question is then the one next step, and it covers telling the owner. When the died-run
-check stops the fire, name the PR in the reply as that check says.
-
-`launchctl list | grep 'com.ibl5.pr-refire-N$'` finds a live waiter. Step 6 has the check for a
-live post-plan run.
-
-A problem is one of these:
-
-- A failed check. One that is still running is not a problem yet, and it does not delay a
-  re-fire: `All checks settled` stays pending until the re-review ends. `human-signoff` does not
-  count, because it waits on the owner.
-- A merge conflict with master.
-- An open review thread.
-- An important finding in the newest review that no later commit fixed.
-- A NOT READY verdict that is not out of date.
-- An owner's pick that is not carried out yet.
-- Something in the PR that made its last post-plan run die.
-
-A nit or an out-of-date verdict alone is not a problem. A new round may work on a problem unless
-it needs a decision the Rules section gives to the owner, such as a design fork, or a job got
-stuck on it and the stuck-job rules below allow no relaunch. Leave those problems out of the new
-round's chores.
-
-A job is stuck when all three of these are true:
-
-1. It ended. `pN.rc` is not empty, the pid in `pN.pid` is gone, or its files are gone.
-2. A problem it was sent to fix is still there. Read that live.
-3. The PR's own change is the same now as before the job started.
-
-The head SHA cannot answer the third test, because a rebase makes a new SHA with the same
-change. Compare the change itself. Run this from the main checkout. `<pre SHA>` is the head from
-before the job, which Step 6 saves in `pN.pre-sha`. When that file is missing, use the head in the
-newest `pr-burndown fix round` comment. With neither, treat the job as stuck. A short SHA works:
+When a job has ended, or the verdict is out of date with no job run, ask the script for the next step:
 
 ```bash
-git fetch -q origin master || exit 1
-f="$(mktemp)" || exit 1
-for s in <pre SHA> <live head SHA>; do
-  full="$(gh api "repos/a-jay85/IBL5/commits/$s" --jq .sha)" || exit 1
-  git fetch -q origin "$full" || exit 1
-  git diff -U0 --full-index "origin/master...$full" > "$f" || exit 1
-  git patch-id --verbatim < "$f" | cut -d' ' -f1
-done
-rm -f "$f"
+bin/pr-next-step N --hold no --decision none --findings none --last-run ok
 ```
 
-Two equal ids mean the change is the same. Two different ids mean someone changed the PR, so
-the job is not stuck. Fewer than two ids means a read failed or a PR has an empty diff, so
-look at the diff before you decide. Use `origin/master` for a stacked PR too, because the fix job
-always rebases onto it. Against the PR's own base branch, a rebase alone gives two different
-ids. When the base PR merged during the job, the ids also differ. That costs one extra round.
-Keep `-U0` and `--verbatim`. Without them an edit on master near the PR's lines looks like a
-change to the PR, and a fix that only changes spaces looks like no change.
+It reads the PR live, prints one `step:` with its reason, and changes nothing. Do what it prints. Its
+`--help` lists every step, every argument and where each loop stops. Never launch or fire on a step
+you worked out yourself. When it prints `unread` and names an argument, find that fact and run it
+again. Any other `unread` waits for the next run. Name that PR in the reply.
 
-After a stuck job, do not launch the same chores again, because the next job would stop at the
-same place. Find what stopped it, which is the blocker. Launch a new round only when one of these
-is true:
+Judge the arguments from the PR itself:
 
-- The blocker cleared. For example, master is fixed, or the live post-plan run ended.
-- The new chores deal with the blocker itself, and no earlier round sent to deal with it ended
-  stuck on it.
-- The PR has another problem that the job was not sent to fix.
+- **`--findings`.** Each important finding in the newest review that no later commit fixed. A nit does
+  not count.
+- **`--needs-owner`.** Each printed problem that needs a decision the Rules section gives to the owner.
+- **`--last-run`.** Read the waiter log (`wN.out`), the PR's newest failure comment and the newest
+  `/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`.
+  `<slug>` is the branch name with each `/` written as `-`. The digits keep a `<branch>-followup` log
+  out. A refused run counts as died. Clear a cause outside the PR, such as Docker being down, and
+  pass `cleared`. Pass `outside` when you can't.
+- **`--blocker` or `--cleared`.** What stopped the last job, when the script asks. The `.result` names
+  it. With no `.result`, read `pN.log` and `pN.rc` (142 means the job ran out of time) before you
+  launch, because a launch into the same `$D` overwrites the log. Then read the PR's newest comments
+  and the worktree's `git status` and `git log`. Pass `--blocker unknown` when nothing shows it, and
+  make finding it the first chore. Give the same blocker the same name every time.
 
-So each blocker gets one round of its own. When that round also ends stuck on it, no job can clear
-it, and you tell the owner as below. Rounds that change the PR have no limit. Name the blocker in
-`--covers`. The job's fix-round comment then tells a later run that the blocker had its round.
+What each step asks of you:
 
-- **Rebase conflict.** The job stops in the rebase, before it reads any chore. Pass `--conflicts`
-  with each conflicted file and how to resolve it. The `.result` names the files. When the next
-  job stops on one of those files again, that is the same blocker. A conflict only in other files
-  is a new one, so pass the old notes and the new ones together.
-- **No blocker named.** The job crashed, ran out of time, or ended `pass:` with the problem still
-  there. Look before you launch, because a launch into the same `$D` overwrites the log. Read
-  `pN.log` and `pN.rc` (142 means the job ran out of time). When they say nothing or are gone, read
-  the PR's newest comments and the worktree's `git status` and `git log` to see how far the job got.
-  For a job that ran out of time, split the chores and start from the work it left. When nothing
-  shows what stopped it, make finding that out the first chore. Two jobs in a row that stop with
-  nothing to show why have the same blocker.
-
-When no new round can start, tell the owner once per blocker:
-
-- The blocker is a decision the Rules section gives to the owner, or the job could not carry
-  out an answer the owner already gave. Send the card. When the owner already answered a card
-  for this same change, set `ask_again` and put the blocker in `ask_again_why`. A rebase since
-  that answer does not matter. When the owner already answered a card that showed this blocker,
-  carry out that answer.
-- Any other blocker. Make no card. Name the PR in the reply with the blocker and what would
-  clear it.
-
-A PR that is NOT READY or still has an out-of-date verdict never gets a card, so name it in the
-reply with its blocker in both cases.
+- **`launch-with-waiter`, `launch-no-waiter`.** Put the printed `[for: ...]` list at the end of
+  `--covers` and use the printed `--end`. The next call reads that list from the fix-round comment.
+  Leave the `leave-out:` problems out of the chores. After a rebase conflict, pass `--conflicts` with
+  each conflicted file and how to resolve it. Keep the old notes when a new file conflicts. For a job
+  that ran out of time, split the chores and start from the work it left.
+- **`fire`.** Do the Step 6 live-run check. Post the `note:` comment, then run the `run:` command.
+- **`ask`.** Post the `note:` comment. Name the PR in the reply without a card. Say what is open, and
+  that a re-review may merge the PR. Ask whether to fire. After a yes in chat, pass `--owner-yes`.
+  When the owner answers the open decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the PR a draft
+  to hold it: /pr-review skips a draft, and its tail then writes a clean done marker, so the review
+  never runs.
+- **`tell`, `stopped`.** Post the `note:` comment, then tell the owner what blocks the PR and what
+  would clear it. Send a card only when the blocker is a decision the Rules section gives to the
+  owner, or a job could not carry out an answer the owner already gave. When the owner already
+  answered a card for this same change, set `ask_again` and put the blocker in `ask_again_why`. When
+  that answered card already showed this blocker, carry out the answer. Every other blocker goes in
+  the reply with no card, and so does any PR that is NOT READY or has an out-of-date verdict.
+- **`held`.** Name the PR in the reply as held by the owner.
+- **`wait`.** Run the script again when the live run ends.
+- **`nothing`.** Step 2 routes whatever still holds the merge.
 
 Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
 write the chores:

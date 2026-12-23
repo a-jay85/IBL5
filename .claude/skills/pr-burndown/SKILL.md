@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-21
+last_verified: 2026-12-23
 ---
 
 # /pr-burndown
@@ -35,7 +35,8 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   PR that is NOT READY or has commits the review never saw need no owner call. Neither does a
   page defect you can see in a screenshot, such as an unstyled page, cut-off text or columns
   that don't line up. Fix it before the owner sees the page.
-  Step 4 runs them.
+  Step 4 runs them. Its hold and ask-first rules list the facts that must be clean before you
+  launch or re-fire without asking.
 - Ask the owner for everything else: a UI sign-off, a manual-test box, a design fork (the
   fix could go two ways), a one-way door on an unarmed PR whose `human-signoff` passes (the
   `Merge danger:` line says so, and nothing holds it automatically), and a hold or a close.
@@ -61,11 +62,11 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - An answer the owner already gave stays given. Each card's `memory:` lines are the owner's earlier picks and complaints, read from marked PR comments, each with the commit it was given on. Also read this run's chat for an earlier pick.
-  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or a fix job for the PR ended `blocked:` or `fail:` and its `.result` names the live head SHA, so no new commit landed. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
-  - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer.
+  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or Step 4 § When a round ends says to ask again after a stuck fix job. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
+  - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer, or if Step 4 § When a round ends says to ask again.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
-  - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A blocked or failed fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
-- Ask about a PR only through a card on the page. Never list a PR in the reply as "still
+  - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A stuck fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
+- Ask about a PR only through a card on the page. The one exception is the question whether to re-fire (Step 4 § Hold and ask-first rules). Never list a PR in the reply as "still
   waiting on you" without one. A NOT READY PR, or one whose review is older than its code, never
   gets a card. The bot fixes it and reviews it again first, always.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
@@ -152,8 +153,22 @@ For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` fo
 
 - A pick that is done, such as an arm that landed: make no card and launch no job.
 - A pick still in progress: carry it out (Step 6). Do not ask the owner again.
-- A `.result` that names the PR's live head SHA: count it as this run's job for that PR.
-  Use its pictures on the card and do not start another job for the same chores.
+- A `.result` that names the PR's live head SHA: use its pictures on the card.
+
+Then find the newest fix job of every PR that still has a problem. Do this for a PR with a
+printed result too, because a later job may have ended without writing one:
+
+```bash
+bash -c 'ls -t /tmp/pr-burndown/*/jobs/pN.{pid,rc,result} 2>/dev/null | head -n 1'
+```
+
+The folder of the file it prints holds the newest job, and that job counts as this run's job
+for the PR. Ignore an older `.result`. A `pN.txt` with none of those files beside it is a
+prompt that no job ran, so it does not count. Step 4 § When a round ends says whether to
+launch another job. When the command prints nothing, the job files are gone or the PR never had
+a job. The PR's newest `pr-burndown fix round` comment then stands for the job: it says what the
+job was for and which head it started from. The launch posts it, so a job that died at once has one
+too. With no such comment, the PR has had no job.
 
 Read PR text through the digest. Name only the PRs you need:
 
@@ -184,17 +199,15 @@ Then put each PR in one pile:
 - **Fix pile.** The PR is red, conflicted, has unresolved review threads, or its last
   verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
-  out only if the PR then still needs the owner. When the job ended `blocked:` or `fail:`,
-  pushed nothing, and its `.result` names the live head SHA, the head still carries the
-  owner's earlier answer. Send the card with `ask_again`, and put the job's blocker in
-  `ask_again_why`. Ask once per result. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
+  out only if the PR then still needs the owner. When the PR already had a job, Step 4
+  § When a round ends says whether to launch another. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
   A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
-  new verdict (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
+  new verdict. An out-of-date verdict needs only the re-fire
+  (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
-  kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
-  round cap in Step 4 gets no card while its review says NOT READY. Name it in the reply as stuck.
+  kinds: UI sign-off, manual-test boxes, design fork, or hold or close.
 
 Find the stacked PRs before you launch any job. A PR whose `baseRefName` in
 `$D/pr/N.json` is not `master` sits on top of another PR's branch:
@@ -255,8 +268,8 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   look for that pick first in the PR body's Owner request block, the PR comments and the
   session that block names. Only a pick you can't find makes a design-fork card.
 - `post-plan held: slim review did not complete (<why>)`. The review never ran on this head.
-  Confirm no post-plan run is live, then fire a fresh post-plan run in the PR's worktree
-  (`bin/post-plan-now --auto`) for a new verdict. Make no card until it lands.
+  The verdict is out of date, so follow Step 4 § When a round ends. Make no card until a new
+  verdict lands.
 - `no hold reason found`. No live state or verdict explains the hold. This is a pr-triage
   bug: say so in the reply and file it to a-jay85/IBL5-backlog.
 
@@ -385,7 +398,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 ]}
 ```
 
-- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or a fix job for the PR ended `blocked:` or `fail:` and its `.result` names the live head SHA. The card prints the reason after "Asking you again:". Ask once per result. When the owner already answered a card that showed that result, carry out the answer. A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
+- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or Step 4 § When a round ends says to ask again after a stuck fix job. The card prints the reason after "Asking you again:". A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
 - The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
@@ -435,8 +448,10 @@ last card. Use these icons there: ✅ done or armed, ⏳ running, ❌ blocked.
 ## Step 4: Run the fix job
 
 Every PR in the fix pile gets one fix job. A fix job is one plain Claude session per PR,
-headless from the PR's worktree (Step 6 launches it) or in-session. It does these in
-order:
+headless from the PR's worktree (Step 6 launches it) or in-session. The Step 6 launch posts the
+`pr-burndown fix round` comment. Before an in-session job starts, post it yourself in the same form:
+`pr-burndown fix round: <date> <covers> [for: <ids>] (head <40-character PR head sha>)`. The job does
+these in order:
 
 1. Rebase on `origin/master`.
 2. Fix the review findings and CI failures. For a review thread, also fix every site its
@@ -444,55 +459,37 @@ order:
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
-6. Arm the PR with the merge line under "Unarmed PRs" above. A NOT READY PR is the
-   exception: the job leaves it unarmed, and the re-fire below decides.
+6. Arm the PR with the merge line under "Unarmed PRs" above. The job
+   leaves a NOT READY PR and an "Owner decides" PR (§ Hold and ask-first rules) unarmed.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.
 
 ### Re-fire post-plan on a NOT READY or out-of-date verdict
 
-The card's `verdict:` line ends in `N newer commits` when the PR gained its own commits after
-the review. A fix job you ran tonight does that too. The page hides that PR until the review
-covers the new code, so re-fire post-plan the same way as for NOT READY. A rebase alone adds
-no newer commits.
+The fix changes the code, but the old verdict stays until post-plan runs again. The Step 6 waiter
+fires it when the job's result starts with `pass:` and the PR head moved. `bin/pr-cycle-tick` won't:
+it skips a PR whose checks are green. The page hides a PR with newer commits until the review covers
+them. This session fires by hand only when `bin/pr-next-step` prints `fire` (§ When a round ends).
 
-The fix changes the code, but the old NOT READY comment stays until post-plan runs again.
-`bin/pr-cycle-tick` won't: it skips a PR whose checks are green. The Step 6 waiter fires it
-when the job's result starts with `pass:`. This session fires it by hand only when no waiter
-will: after a waiter's DM says it could not read a plan, or when no job ran. Do the Step 6
-live-run check first:
+#### Hold and ask-first rules
 
-```bash
-(cd <abs worktree path> && bin/post-plan-now --auto --allow-test-only)
-```
+A READY verdict can arm the PR, even with `auto_merge: false` in its plan or a one-way door. So run
+`bin/pr-next-step` before you launch a fix job too. It reads the plan, the `Merge danger:` line,
+auto-merge and `human-signoff` itself. Two facts need your judgment, and you read each one yourself
+even when a waiter's DM says it could not:
 
-`--allow-test-only` keeps the command from refusing a PR that only touches tests.
+- **`--hold`.** `yes` when a PR comment or a line in the PR body asks to hold the merge. Step 6
+  records an owner's hold as a PR comment, and the waiter reads no comments.
+- **`--decision`.** `open` when something the Rules section gives to the owner still waits, or a
+  "Come back" job saved its pictures and the owner has yet to look. A design fork that ended a job
+  `blocked:` is open until the owner picks. `pick:<id>` when the owner picked and nobody carried it
+  out yet. `look:<id>` when the owner picked "Come back" and no pictures show the live change yet.
+  `<id>` names that one answer. Use the time it was recorded, as in `pick:1223-0915`. Pass the same id
+  until the answer is carried out, and a new id for a new answer. A UI sign-off alone does not count, because `human-signoff` holds that merge. A PR does not
+  count just because it is unarmed.
 
-A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
-
-A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
-door as advisory notes, so neither stops the arm. The waiter reads the plan, the Merge
-danger line, auto-merge and `human-signoff`, but no PR comment.
-
-- When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in the
-  reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
-  comments first.
-- When the PR has `auto_merge: false` or a one-way door, or its `Merge danger:` line says
-  `Self-governing: yes`, read two live states on the head you see now:
-  `gh pr view N --json autoMergeRequest --jq '.autoMergeRequest != null'` and
-  `gh api 'repos/a-jay85/IBL5/commits/<head SHA>/status' --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"'`.
-  When the first prints `true`, or the second prints anything but `success`, launch the job
-  with its waiter and don't ask. The job's push makes a new head, so
-  the waiter makes the call after the push: it fires post-plan when the PR has auto-merge on
-  or `human-signoff` ends `failure` on the new head, and it skips and DMs the owner otherwise.
-  A failed read counts the same way, because the waiter fails closed. The reply says the
-  waiter decides and promises no fire.
-- When neither live state holds, launch the job without a waiter, and don't fire post-plan
-  until the owner says yes in chat. A late /pr-review can arm the PR too. Don't make the PR a
-  draft to hold it: /pr-review skips a draft, and its tail then writes a clean done marker,
-  so the review never runs. The reply may name this PR without a card: say the fix landed,
-  that a re-review may merge it, and ask whether to fire.
+An "Owner decides" PR is one where the script prints an `owner-decides:` line.
 
 ### Rebase only what the merge line can't fix
 
@@ -511,13 +508,77 @@ check, and updates only that one (ADR-0081).
 - **Arm order.** The merge line goes by the time each PR was armed, oldest first, with
   `hotfix` PRs ahead. Arm in the Step 2 rank order, so they merge in that order.
 
-Count rounds per PR across runs. A round is one fix job with its re-fire. Each fix job posts a
-`pr-burndown fix round` comment when it starts, so a job that fails still counts. Start from
-`gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`. Stop after 2 rounds that still
-leave a red check, a new review finding or a NOT READY verdict. Don't start a third. A card
-shows only when the review says READY, and then offers: close it, redesign the approach,
-or arm it with the open findings filed to the backlog. Otherwise name the PR in the reply as stuck. Count rounds by job. The reviewer gives each new edge case
-its own class name, so a count of bug classes never repeats.
+### When a round ends
+
+There is no limit on fix rounds that change the PR, and the owner is never asked whether to run
+another one. The owner settled that on 2026-12-22: the answer is always yes. A round is one fix job
+with its re-fire.
+
+When a job has ended, or the verdict is out of date with no job run, ask the script for the next step:
+
+```bash
+bin/pr-next-step N --hold no --decision none --findings none --last-run ok
+```
+
+It reads the PR live, prints one `step:` with its reason, and changes nothing. Do what it prints. Its
+`--help` lists every step, every argument and where each loop stops. Never launch or fire on a step
+you worked out yourself. When it prints `unread` and names an argument, find that fact and run it
+again. Any other `unread` waits for the next run. Name that PR in the reply.
+
+Judge the arguments from the PR itself:
+
+- **`--findings`.** Each important finding in the newest review that no later commit fixed. A nit does
+  not count.
+- **`--needs-owner`.** Each printed problem that needs a decision the Rules section gives to the
+  owner, spelled as `problems:` prints it. Nothing fires or arms while one is listed, so drop an id
+  once the owner answers it.
+- **`--last-run`.** Read the waiter log (`wN.out`), the PR's newest failure comment and the newest
+  `/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`.
+  `<slug>` is the branch name with each `/` written as `-`. The digits keep a `<branch>-followup` log
+  out. A run that `bin/post-plan-now` refused (exit 9, 10 or 11) posts no failure comment and uses up
+  no fire. Pass what it refused as a `--findings` id when a fix job can clear it, else pass
+  `outside`. Exit 75 is a usage pause that resumes on its own, so wait for it. `in-pr`
+  counts only while the newest failure comment is on the live change. Clear a cause outside the PR, such as Docker being down, and
+  pass `cleared`. Pass `outside` when you can't.
+- **`--blocker` or `--cleared`.** What stopped the last job, when the script asks. The `.result` names
+  it. With no `.result`, read `pN.log` and `pN.rc` (142 means the job ran out of time) before you
+  launch, because a launch into the same `$D` overwrites the log. Then read the PR's newest comments
+  and the worktree's `git status` and `git log`. Pass `--blocker unknown` when nothing shows it, and
+  make finding it the first chore. Give the same blocker the same name every time.
+
+What each step asks of you:
+
+- **`launch-with-waiter`, `launch-no-waiter`.** Put the printed `[for: ...]` list at the end of
+  `--covers` and use the printed `--end`. The next call reads that list from the fix-round comment.
+  Leave the `leave-out:` problems out of the chores. After a rebase conflict, pass `--conflicts` with
+  each conflicted file and how to resolve it. Keep the old notes when a new file conflicts. For a job
+  that ran out of time, split the chores and start from the work it left.
+- **`disarm:` line, on any step, `unread` too.** Run its command first. It turns off auto-merge on a
+  PR the owner has yet to settle. `auto-merge: unknown` means the script could not read the PR, so it
+  may still merge on its own. Run the script again, and name the PR in the reply when it stays unread.
+- **`fire`.** Do the Step 6 live-run check, then run the whole `run:` command. It fires, and posts the
+  comment that counts the fire only when the fire worked. A `worktree: none yet` line means the
+  command makes the worktree first.
+- **`ask`.** Post the `note:` comment. Name the PR in the reply without a card. Say what is open, and
+  that a re-review may merge the PR. Ask whether to fire. After a yes in chat, pass `--owner-yes`.
+  When the owner answers the open decision instead, carry that answer out. A late /pr-review can arm the PR too. Don't make the PR a draft
+  to hold it: /pr-review skips a draft, and its tail then writes a clean done marker, so the review
+  never runs.
+- **`tell`, `stopped`.** Post the `note:` comment, then tell the owner what blocks the PR and what
+  would clear it. Send a card only when the blocker is a decision the Rules section gives to the
+  owner, or a job could not carry out an answer the owner already gave. When the owner already
+  answered a card for this same change, set `ask_again` and put the blocker in `ask_again_why`. When
+  that answered card already showed this blocker, carry out the answer. Every other blocker goes in
+  the reply with no card, and so does any PR that is NOT READY or has an out-of-date verdict.
+- **`held`.** Name the PR in the reply as held by the owner.
+- **`wait`.** Run the script again when the live run ends.
+- **`nothing`.** Step 2 routes whatever still holds the merge.
+
+Each launch posts a `pr-burndown fix round` comment before the job starts. Count them before you
+write the chores:
+`gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`.
+From the third round on, list what each earlier round fixed and what came back in the chores,
+and tell the job to fix the shared cause of those findings.
 
 ### Fix a shared CI failure once
 
@@ -558,10 +619,12 @@ treat each PR in it as a group of 1.
   was red. If it still fails, this PR has its own cause: find and fix it. When the picked
   commit has nothing to do with that cause, drop it with `git revert --no-edit <picked sha>`
   before you push." Two causes can print one key, so this re-run is what proves the shared
-  fix applies. Each sibling job is an ordinary fix job and still arms its own PR, unless that PR is NOT READY.
-- **Lead did not fix it.** Its `.result` has no `fix-commit:` line or names a blocker. If it
-  says the check also fails on master, hold the siblings and say on the lead's card that
-  the fix belongs on master. Otherwise launch each sibling's own fix job.
+  fix applies. Each sibling job is an ordinary fix job and still arms its own PR, with the same exceptions as step 6 of the job.
+- **Lead did not fix it.** It ended with no `.result`, or its `.result` has no `fix-commit:`
+  line or names a blocker. If it says the check also fails on master, hold the siblings and
+  report the lead as § When a round ends says. Say that the fix belongs on master and name the siblings that wait on it.
+  Launch the lead and the siblings again once master is fixed. Otherwise launch each
+  sibling's own fix job. § When a round ends decides whether the lead gets a new round.
 
 Each job is a headless session (Sonnet with one Opus retry for a `--simple` job, otherwise
 Opus) with its own worktree stack, and too many stacks starve
@@ -571,7 +634,7 @@ Under 9 GB, run at most 4 jobs at once. From 9 GB, run at most 6. From 13 GB, ru
 most 8. Docker reports a little less than its setting, so a 14 GB setting prints 14 and
 a 6 GB setting prints 6. A busy stack (PHPUnit or a browser check) uses about 1 to 2
 GB, and the main stack holds about 1 GB. Queue the rest in `$D/jobs/queue.txt` and start
-the next when a `.result` lands.
+the next when a job ends, with or without a `.result`.
 
 Run a read-only chore yourself when it is one command, such as a replay script or a query
 the review asks for. Post its output as a PR comment. A job costs a whole session.
@@ -619,11 +682,12 @@ defined below):
 ```bash
 <main checkout>/bin/pr-fix-job-prompt N --dir <D>/jobs --covers "<plain words>" \
   --chores <D>/jobs/pN.chores.txt --end arm|not-ready|look \
-  [--conflicts "<files>"] [--tests "<extra tests>"] [--plan <file>] [--simple]
+  [--conflicts "<file>: <how to resolve it>; ..."] [--tests "<extra tests>"] [--plan <file>] [--simple]
 ```
 
 `--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from
-"Unarmed PRs". `not-ready` resolves them and does not arm. `look` saves before and after
+"Unarmed PRs". `not-ready` resolves them and does not arm. `bin/pr-next-step` prints which one to use. It prints
+`not-ready` for a NOT READY PR, for an "Owner decides" PR (Step 4 § Hold and ask-first rules) and when a problem stays out of the job. It prints `look` for a "Come back" pick. `look` saves before and after
 screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. The script reads the
 branch, worktree and plan itself. Pass `--plan` when the plan's name differs from the
 branch. It writes `$D/jobs/pN.txt` and prints its size. Exit 2 means it refused and wrote
@@ -638,33 +702,43 @@ Pass `--simple` only when all of these hold:
 - No design choice or owner call is open.
 - No merge conflict is expected beyond a keep-both.
 
-Everything else runs on Opus: round 2 of any PR, a failure with an unknown cause, and
+Everything else runs on Opus: round 2 or later of any PR, a failure with an unknown cause, and
 jsb-native engine work. A `--simple` job runs Sonnet first and does not wait on CI. When
 Sonnet's `.result` does not start `pass:`, the same job reruns once on Opus in the same
 round. The waiter sees only the final result. Two blocks get no retry: `blocked: post-plan
-run live` and `blocked: rebase conflict with master`. Each simple job appends its outcome to
+run live` and `blocked: rebase conflict with master`, each followed by the
+head SHA. Each simple job appends its outcome to
 `~/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv`.
 
-Launch it detached from the PR's worktree. Read the head SHA, start the job, then start
-its waiter with the pid the job wrote to `pN.pid`:
+Launch it detached from the PR's worktree. The first call reads the head SHA, posts the
+`pr-burndown fix round` comment from line 1 of the prompt, starts the job, and prints the SHA. It saves the SHA in `pN.pre-sha` only after the launch worked, because a
+refused launch leaves the last job's files in place. When it cannot read the SHA, it launches
+nothing:
 
 ```bash
-(cd <abs worktree path> && gh pr view N --json headRefOid --jq .headRefOid)
+(
+  cd <abs worktree path> || exit 1
+  pre=<D>/jobs/pN.pre-sha
+  gh pr view N --json headRefOid --jq .headRefOid > "$pre.new"
+  if ! grep -qxE '[0-9a-f]{40}' "$pre.new"; then
+    rm -f "$pre.new"; echo "cannot read the head of #N; nothing launched" >&2; exit 1
+  fi
+  <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$pre.new"; exit "$rc"; fi
+  mv -f "$pre.new" "$pre" && cat "$pre"
+)
 ```
 
-```bash
-(cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt)
-```
-
-Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line.
+Exit 2 with `Nothing started` on stderr means the launch could not post the comment or found bad input. Fix what stderr names and launch again. Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line. After exit 0, start the waiter with the pid the job wrote to `pN.pid`:
 
 ```bash
 (cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
-  --result <D>/jobs/pN.result --pre-sha <head SHA from the first call> \
+  --result <D>/jobs/pN.result --pre-sha <SHA in pN.pre-sha> \
   --wt <abs worktree path>)
 ```
 
-Skip the third call when Step 4 says to launch without a waiter, and on a "Come back"
+Skip the second call when Step 4 says to launch without a waiter, and on a "Come back"
 job: the waiter's re-fire could arm a PR the owner asked to see again first.
 
 `<main checkout>` is the first path `git worktree list` prints. Call its copy of the
@@ -681,7 +755,8 @@ skip. Two live states override each of those skips and fire: the PR has auto-mer
 `human-signoff` ends `failure` on the new head after the waiter waits up to 30 minutes for
 it to settle. A failed read counts as neither. It fires nothing and sends no DM when a
 post-plan run is already live, because that run DMs at its end. The waiter never arms or
-labels a PR. Its re-fire replaces a re-fire by hand after a fix job. Exit 7 means a job or waiter for the PR is still live. Exit 8 means one
+labels a PR. When it fires nothing, or the run it fired dies, Step 4 § When a round ends gives
+the next step. Exit 7 means a job or waiter for the PR is still live. Exit 8 means one
 started or ended in the last five minutes. Retry neither at once.
 
 Then:
@@ -718,7 +793,8 @@ if [ -z "$sha" ] || [ "${sha:0:${#short}}" != "$short" ]; then echo "no card hea
 else bm_post "$n" complaint "$sha" "$text"; fi
 ```
 
-- The finished `.result` file is the completion signal. Never poll on the main thread.
+- The finished `.result` file is the completion signal. A job that ended without one still
+  writes `pN.rc` or leaves a dead pid in `pN.pid`. Never poll on the main thread.
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
@@ -736,13 +812,13 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
-- A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). A job launched without a waiter needs you to fire post-plan once its `.result` lands and the owner says yes (Step 4).
+- A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). After a job without a waiter, Step 4 § When a round ends gives the next step.
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
-  itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
+  itself, with the exceptions Step 4 names, and the required checks decide the merge. A job with no `.result` yet needs nothing from
   this session when its waiter runs and `~/claude-plans/<branch>.md` exists: the waiter re-fires
   post-plan when the job passes. With no plan file the waiter DMs the owner and fires nothing,
-  unless the PR has auto-merge on or `human-signoff` ends `failure`. After that DM, this
-  session owns the re-fire (Step 4).
+  unless the PR has auto-merge on or `human-signoff` ends `failure`. After that DM,
+  Step 4 § When a round ends gives the next step.
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a
   Monitor or background Bash wait on a `$D/jobs/` file. The Bash guard hook
@@ -800,5 +876,6 @@ When the owner stops or the list ends, list:
 - PRs still running, with their `.result` and waiter log paths. They run under launchd,
   so closing this session does not stop them. The owner gets a DM for each one that
   ends without a re-fire.
+- PRs whose last job got stuck, each with its blocker and what would clear it
 - PRs waiting on the owner, and the decision each needs
 - PRs held, and why

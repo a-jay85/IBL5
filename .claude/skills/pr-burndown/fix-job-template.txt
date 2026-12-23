@@ -2,12 +2,13 @@ Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
 @@PLAN_LINE@@
 1. @@WORKTREE@@
    First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)', the post-plan-running label on the PR@@PGREP@@.
-   If one is live, do not touch the worktree. Write "blocked: post-plan run live" to @@RESULT@@ and stop.
-   Otherwise comment "pr-burndown fix round: @@DATE@@ @@COVERS@@" on the PR now, before any other step, so the round counts even when a later step stops the job.
+   Then read <PR head sha>, all 40 characters: gh pr view @@N@@ --json headRefOid --jq .headRefOid.
+   If a run is live, do not touch the worktree. Write "blocked: post-plan run live, head <PR head sha>" to @@RESULT@@ and stop.
+   The launch already posted this job's "pr-burndown fix round" comment on the PR. Do not post another one.
 2. Rebase onto origin/master: git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)".
    bin/pre-push-adr-hook refuses to push a branch that lacks origin/master, and ~/.claude/hooks/bash-guard.sh denies a local merge of master.
    @@CONFLICTS@@
-   If the rebase conflicts beyond a trivial keep-both, run git rebase --abort, write "blocked: rebase conflict with master" to @@RESULT@@, and stop.
+   If the rebase conflicts, follow the conflict notes above first. A trivial keep-both needs no note. On any conflict the notes do not cover or do not settle, run git rebase --abort, write "blocked: rebase conflict with master, head <PR head sha>" to @@RESULT@@, name each conflicted file on the next line, and stop.
 3. Chores:
 @@CHORES@@
    For each review thread you fix, also fix every site its "other instances" line names.

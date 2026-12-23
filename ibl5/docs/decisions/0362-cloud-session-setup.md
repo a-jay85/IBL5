@@ -1,6 +1,6 @@
 ---
 description: A Claude cloud session writes code, runs tests and opens a PR, and the laptop keeps review, merge and cleanup.
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 ---
 
 # ADR-0362: Cloud sessions write and test code, and the laptop ships it
@@ -50,3 +50,15 @@ A cloud session writes code, runs tests and opens a PR. The laptop keeps review,
 - `.claude/settings.json`
 - `bin/test-cloud-session`
 - `bin/test-cloud-gh`
+
+## Addendum 2026-12-22: sending a queued plan
+
+`bin/cloud-build` starts a cloud session for a queued plan through a saved task's API trigger. The laptop still runs post-plan on the PR, and the merge path stays as it was.
+
+- The script parks the plan in `skipped/` with a `.cloud` sidecar before it sends, so automouse cannot build the same plan.
+- An unclear answer to the send keeps the plan parked. The script never sends it again, because the trigger has no idempotency key.
+- The fire URL and token live in one owner-only file outside the repo.
+
+Rejected: the macOS Keychain for the credentials, because the tests run on Linux CI.
+
+Rejected: polling from a cloud or T3 scheduled task, because the wait must not call a model.

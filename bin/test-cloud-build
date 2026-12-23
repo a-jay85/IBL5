@@ -744,6 +744,23 @@ case_bare_env() {
     h_not_contains "bare-env: no unbound variable" "$OUT" "unbound variable"
 }
 
+case_docs() {
+    local doc="$REPO/ibl5/docs/CLOUD_SESSIONS.md" adr="$REPO/ibl5/docs/decisions/0362-cloud-session-setup.md"
+    local section prompt code hits
+    section=$(awk '/^## / { on = ($0 == "## Send a queued plan") } on' "$doc")
+    prompt=$(awk '/^```text$/ { on = 1; next } /^```$/ { on = 0 } on' <<<"$section")
+    h_contains "docs: prompt makes the branch" "$prompt" 'git switch -c <plan slug>'
+    h_contains "docs: prompt runs tests in the cloud" "$prompt" 'bin/cloud-session test'
+    h_contains "docs: prompt adds the unit group" "$prompt" '--group default'
+    h_contains "docs: prompt opens the PR last" "$prompt" 'Open the PR last'
+    for code in 2 3 4 5 6 7 8; do
+        h_contains "docs: exit code $code is named" "$section" "| $code |"
+    done
+    hits=$(grep -lE 'sk-ant-oat01-[A-Za-z0-9]|trig_[A-Za-z0-9]{16,}' \
+        "$doc" "$adr" "$CB" "$REPO/bin/test-cloud-build" || true)
+    h_eq "docs: no real token or trigger id" "" "$hits"
+}
+
 case_launchd_real() {
     local slug=zz-launchd-smoke i label
     if [ "$(uname -s)" != Darwin ]; then
@@ -783,7 +800,7 @@ case_launchd_real() {
 
 ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-fail
-    poll-env wait-cmd bare-env)
+    poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"
 for name in "$@"; do

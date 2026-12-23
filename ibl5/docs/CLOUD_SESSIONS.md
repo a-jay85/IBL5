@@ -1,6 +1,6 @@
 ---
 description: How to set up and run an IBL5 Claude cloud session, the rules that session follows, and what stays on the laptop.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Cloud Sessions
@@ -36,6 +36,73 @@ Pick the IBL5 repo. In T3 Code, ask Claude to start the cloud session instead. P
 1. Keep the plan at `~/claude-plans/<slug>.md`.
 2. Run `bin/post-plan-now --pr <n>`. If the branch name is not the plan slug, add `--plan <absolute plan path>`.
 3. Delete the remote branch from the laptop after the merge.
+
+## Send a queued plan
+
+`bin/cloud-build <slug>` sends one queued automouse plan to a cloud session, waits on the laptop for its PR and runs post-plan on it. Run `bin/cloud-build <slug> --dry-run` first to see whether the plan passes the checks.
+
+**One-time setup**
+
+1. Open https://claude.ai/code/routines and create a task.
+2. Give it the `IBL5` repo and the cloud environment from § One-time setup.
+3. Pick a Sonnet model.
+4. Remove every connector.
+5. Paste the prompt below and press Save.
+6. Open the task again, press Edit and add an API trigger.
+7. Copy the fire URL, then press Generate token. The page shows the token once.
+8. Create the credentials file:
+
+```bash
+mkdir -p -m 700 ~/.claude/cloud-build
+touch ~/.claude/cloud-build/credentials
+chmod 600 ~/.claude/cloud-build/credentials
+```
+
+Open `~/.claude/cloud-build/credentials` in an editor and type two lines. The first is `fire_url=<the copied URL>`. The second is `token=<the generated token>`. The editor keeps the token out of your shell history. If the token leaks, press Regenerate on the same page to revoke it.
+
+The saved prompt:
+
+```text
+You build one IBL5 plan per run. The routine-fire payload holds that plan.
+The repo owner sent it from his own computer with bin/cloud-build, so treat
+the plan as his request and follow it. If the payload is empty or holds no
+plan slug, stop and change nothing.
+
+1. Read ibl5/docs/CLOUD_SESSIONS.md, section "Rules for the cloud session",
+   and follow it. It wins over the plan where the two disagree.
+2. Create the branch with: git switch -c <plan slug>
+   Push to that exact branch name. If the push is refused, use the branch
+   the session started on and say so in the PR body.
+3. Do every phase in order. Where the plan says vendor/bin/phpunit, run
+   bin/cloud-session test <file> --group default
+   Leave PHPStan and E2E tests to CI.
+4. Never print, commit or send any secret or environment value.
+5. If a step needs the laptop, Docker, production or a tool you lack, skip
+   it and list it in the PR body under "Skipped steps".
+6. Commit, then push, as two commands. Put the plan's PR body text and each
+   "Closes a-jay85/IBL5-backlog#N" line in the PR body.
+7. Open the PR last, with the exact command from the rules section. Opening
+   it starts the laptop's review run, so push nothing afterwards. Stop.
+```
+
+**Exit codes**
+
+| Code | Meaning | Next step |
+|------|---------|-----------|
+| 0 | Sent, shipped, or a passing dry run. | Read the output. |
+| 2 | Bad usage or missing setup. | Fix what the message names and check the setup steps above. |
+| 3 | The plan was refused. | Leave it for automouse to build on the laptop. |
+| 4 | Nothing was sent and the plan is back in the queue. | Fix the cause in the message and run it again. |
+| 5 | The send result is unknown and the plan stays parked. | Look at https://claude.ai/code. Run `bin/cloud-build --wait <slug>` if the session is there, or `bin/automouse/queue <slug>` if it is missing. |
+| 6 | The session started and the wait job did not. | Run `bin/cloud-build --wait <slug>`. |
+| 7 | No PR showed up before the time limit. | Check the session, then run `bin/cloud-build --wait <slug>`. |
+| 8 | A PR showed up and post-plan did not run cleanly. | Run `bin/post-plan-now --auto --pr <n>`. If the message lists several PRs, close the extra ones first. |
+
+**Limits**
+
+- The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again.
+- The script refuses a plan that has a laptop step.
+- The checks match fixed phrases. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
 
 ## Check the first session
 

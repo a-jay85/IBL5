@@ -7,6 +7,7 @@ namespace Tests\Extension;
 use Extension\Contracts\ExtensionProcessorInterface;
 use Extension\ExtensionController;
 use League\League;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -282,5 +283,48 @@ final class ExtensionControllerTest extends TestCase
             'discordNotificationSent' => false,
             'discordChannel' => '',
         ];
+    }
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
+    }
+
+    public function testOlympicsContextRefusesBeforeProcessor(): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::never())->method('processExtension');
+        $controller = new ExtensionController($this->teams('Boston'), $processor, $this->leagueContextStub(true));
+
+        $result = $this->submit($controller, ['teamName' => 'Boston']);
+
+        self::assertSame(
+            self::TEAM_BASE_URL . '&result=extension_error&msg='
+                . rawurlencode('Contract extensions are not available in the Olympics.'),
+            $result,
+        );
+    }
+
+    public function testIblContextReachesProcessor(): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::once())
+            ->method('processExtension')
+            ->willReturn(['success' => false, 'error' => 'x']);
+        $controller = new ExtensionController($this->teams('Boston'), $processor, $this->leagueContextStub(false));
+
+        $this->submit($controller, ['teamName' => 'Boston']);
+    }
+
+    public function testForeignTeamStillForbiddenInOlympicsContext(): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::never())->method('processExtension');
+        $controller = new ExtensionController($this->teams('Boston'), $processor, $this->leagueContextStub(true));
+
+        self::assertSame(self::FORBIDDEN_URL, $this->submit($controller, ['teamName' => 'Chicago']));
     }
 }

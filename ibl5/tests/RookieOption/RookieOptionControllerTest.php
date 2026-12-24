@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\RookieOption;
 
 use League\League;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -29,6 +30,7 @@ class RookieOptionControllerTest extends TestCase
     private function makeController(
         RookieOptionRepositoryInterface $repository,
         ?TeamIdentityRepositoryInterface $teams = null,
+        ?LeagueContext $leagueContext = null,
     ): RookieOptionController {
         $this->mockDb = new MockDatabase();
         $player = TestDataFactory::createPlayer(['pid' => 1, 'exp' => 10, 'draftround' => 3]);
@@ -46,6 +48,7 @@ class RookieOptionControllerTest extends TestCase
             self::createStub(LoggerInterface::class),
             self::createStub(LoggerInterface::class),
             $season,
+            $leagueContext,
         );
     }
 
@@ -556,4 +559,66 @@ class RookieOptionControllerTest extends TestCase
         self::assertStringContainsString('Failed%20to%20update%20player%20contract', $result);
     }
 
+    // ============================================
+    // OLYMPICS REFUSAL (backlog#2688)
+    // ============================================
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
+    }
+
+    public function testHandleSubmissionRefusedInOlympicsContext(): void
+    {
+        $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
+        $teams->expects(self::never())->method('getTeamnameFromUsername');
+
+        $result = $this->makeController($this->repositoryExpectingNoWrite(), $teams, $this->leagueContextStub(true))
+            ->handleSubmission(
+                static fn (): bool => true,
+                static fn (): bool => true,
+                static fn (): string => 'gm',
+                ['teamname' => 'Test Team', 'playerID' => '1'],
+            );
+
+        self::assertNotNull($result);
+        self::assertStringContainsString(rawurlencode('Rookie options are not available in the Olympics.'), $result);
+        self::assertCount(0, $this->mockDb->getExecutedQueries());
+    }
+
+    public function testHandleSubmissionReachesOwnershipGateInIblContext(): void
+    {
+        $result = $this->makeController(
+            $this->repositoryExpectingNoWrite(),
+            $this->teamsMapping('gm', 'Test Team'),
+            $this->leagueContextStub(false),
+        )->handleSubmission(
+            static fn (): bool => true,
+            static fn (): bool => true,
+            static fn (): string => 'gm',
+            ['teamname' => 'Other Team', 'playerID' => '1'],
+        );
+
+        self::assertNotNull($result);
+        self::assertStringContainsString(rawurlencode('You can only exercise options for your own team.'), $result);
+    }
+
+    public function testHandleSubmissionRejectsBadCsrfInOlympicsContext(): void
+    {
+        $result = $this->makeController($this->repositoryExpectingNoWrite(), leagueContext: $this->leagueContextStub(true))
+            ->handleSubmission(
+                static fn (): bool => true,
+                static fn (): bool => false,
+                static fn (): string => 'gm',
+                ['teamname' => 'Test Team', 'playerID' => '1'],
+            );
+
+        self::assertSame(
+            'modules.php?name=Player&error=' . rawurlencode('Invalid or expired form submission. Please reload and try again.'),
+            $result,
+        );
+    }
 }

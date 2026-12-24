@@ -1,6 +1,7 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
-import { assertNoPhpErrors } from '../helpers/php-errors';
+import { assertNoPhpErrors, detectPhpError } from '../helpers/php-errors';
 import { offerForm } from '../helpers/free-agency';
 import { resetFaSignings } from '../helpers/cleanup';
 
@@ -30,6 +31,16 @@ test.afterAll(async ({ request }) => {
 });
 
 // The `offerForm` locator helper is shared via helpers/free-agency.ts.
+
+async function switchToOlympics(page: Page): Promise<void> {
+  await page.context().addCookies([
+    { name: 'ibl_league', value: 'olympics', domain: new URL(page.url()).hostname, path: '/' },
+  ]);
+}
+
+async function switchToIbl(page: Page): Promise<void> {
+  await page.context().clearCookies({ name: 'ibl_league' });
+}
 
 test.describe('Free Agency -- submit and manage offers', () => {
   test.describe.configure({ mode: 'serial' });
@@ -349,6 +360,35 @@ test.describe('block.php — Free Agency admin clear_offers flow', () => {
     ).toBeVisible();
   });
 
+  test('clear_offers is refused in Olympics context and offers remain', async ({
+    page,
+  }) => {
+    await page.goto('block.php');
+    const csrfToken = await page
+      .locator('input[name="_csrf_token"]')
+      .first()
+      .getAttribute('value');
+    expect(csrfToken).toBeTruthy();
+
+    // Stale tab: token from IBL context, league cookie switched before the submit.
+    await switchToOlympics(page);
+    const response = await page.request.post('block.php', {
+      form: { _csrf_token: csrfToken!, action: 'clear_offers' },
+    });
+    expect(response.status()).toBeLessThan(500);
+    const body = await response.text();
+    expect(body).toMatch(
+      /id="actionMessage"[^>]*>\s*Free agency offers cannot be cleared in the Olympics\./,
+    );
+    expect(detectPhpError(body)).toBeNull();
+
+    await switchToIbl(page);
+    await page.goto('block.php');
+    await expect(
+      page.locator('h2', { hasText: /total number of offers:\s*3/i }),
+    ).toBeVisible();
+  });
+
   test('clear_offers without CSRF token fails validation', async ({
     page,
   }) => {
@@ -399,6 +439,50 @@ test.describe('Free Agency admin: assign free agents', () => {
     // Re-seed offers so processDay(1) has data to compute signings from.
     // (The outer file-level beforeAll cleared them; this describe needs them present.)
     await request.delete('test-state.php?action=reset-fa-offers');
+  });
+
+  // Runs before the IBL press below, so day 1 is still unprocessed.
+  test('assign_free_agents is refused in Olympics context and signs nothing', async ({
+    page,
+    appState,
+    request,
+  }) => {
+    await appState({ 'Current Season Phase': 'Free Agency', 'Current Season Ending Year': '2026' });
+    await page.goto('block.php?day=1');
+    const signingsData = await page.locator('#signingsDataInput').getAttribute('value');
+    expect(signingsData).toBeTruthy();
+    expect(signingsData).not.toBe('[]');
+    const csrfToken = await page
+      .locator('#assignFreeAgentsForm input[name="_csrf_token"]')
+      .getAttribute('value');
+    expect(csrfToken).toBeTruthy();
+    const newsHometext = await page.locator('#newsHometextArea').inputValue();
+    const newsBodytext = await page.locator('#newsBodytextArea').inputValue();
+
+    await switchToOlympics(page);
+    const response = await page.request.post('block.php?day=1', {
+      form: {
+        action: 'assign_free_agents',
+        signings_data: signingsData!,
+        news_hometext: newsHometext,
+        news_bodytext: newsBodytext,
+        _csrf_token: csrfToken!,
+      },
+    });
+    expect(response.status()).toBeLessThan(500);
+    const body = await response.text();
+    expect(body).toMatch(
+      /id="actionMessage"[^>]*>\s*Free agency signings are not available in the Olympics\./,
+    );
+    expect(body).not.toContain('id="executedBanner"');
+    expect(detectPhpError(body)).toBeNull();
+
+    await switchToIbl(page);
+    await page.goto('block.php?day=1');
+    await expect(page.locator('#dayProcessedBanner')).toHaveCount(0);
+    const countResponse = await request.get('test-state.php?action=count-fa-stories');
+    const countData = await countResponse.json() as { count: number };
+    expect(countData.count).toBe(0);
   });
 
   test('assign_free_agents reaches completed state', async ({ page, appState }) => {

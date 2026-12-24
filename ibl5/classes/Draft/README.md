@@ -1,6 +1,6 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-12-08
+last_verified: 2026-12-23
 ---
 
 # Draft Module Architecture
@@ -144,7 +144,7 @@ handleDraftSelection(string $teamName, ?string $playerName, int $draftRound, int
 ```
 
 **Workflow (write path):**
-1. `submitSelection()` enforces five guards in order: logged in, CSRF token, POST team equals session team, session team owns the posted slot, posted slot is the first empty slot for the year (`getCurrentDraftPick()`). It narrows POST values, then delegates to `handleDraftSelection()`.
+1. `submitSelection()` enforces six guards in order: logged in, CSRF token, IBL league context (Olympics is refused), POST team equals session team, session team owns the posted slot, posted slot is the first empty slot for the year (`getCurrentDraftPick()`). It narrows POST values, then delegates to `handleDraftSelection()`.
 2. Get current draft selection (if any)
 3. Check if player already drafted
 4. Validate selection (player, pick, status)
@@ -226,7 +226,7 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 - View layer responsible for output safety
 
 ### Authorization
-- `submitSelection()` is the only entry point `ibl5/modules/Draft/index.php` calls for `op=select`, and it carries the five guards listed in the write workflow
+- `submitSelection()` is the only entry point `ibl5/modules/Draft/index.php` calls for `op=select`, and it carries the six guards listed in the write workflow
 - `handleDraftSelection()` has no guards of its own; call it only from `submitSelection()`
 - The on-the-clock slot is read from `ibl_draft` on every submit; no POST field is trusted for it
 

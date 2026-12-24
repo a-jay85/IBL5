@@ -152,6 +152,70 @@ class FreeAgencyDayRerunGuardTest extends DatabaseTestCase
         self::assertSame(0, $afterReplay['fa_signing_flag']);
     }
 
+    public function testExecutedIblDayCannotRerunFromOlympicsContext(): void
+    {
+        $day = 7;
+        $pid = 900021;
+        $teamName = 'Metros';
+        $newsTitle = '2006 IBL Free Agency, Days 7-8';
+
+        $this->insertTestPlayer($pid, 'FA Olympics Replay Player', [
+            'teamid' => 0,
+            'cy' => 5,
+            'cyt' => 0,
+            'salary_yr1' => 0,
+            'fa_signing_flag' => 0,
+        ]);
+        $this->setHasMle($teamName, 1);
+
+        $signings = [
+            [
+                'playerId' => $pid,
+                'teamId' => 1,
+                'offerYears' => 3,
+                'offers' => [
+                    'offer1' => 1500,
+                    'offer2' => 1600,
+                    'offer3' => 1700,
+                    'offer4' => 0,
+                    'offer5' => 0,
+                    'offer6' => 0,
+                ],
+                'usedMle' => true,
+                'usedLle' => false,
+                'teamName' => $teamName,
+            ],
+        ];
+
+        $first = $this->processor->executeSignings($day, $signings, $newsTitle, 'Home text.', 'Body text.');
+        self::assertTrue($first['success'], 'the IBL run must succeed');
+
+        $afterFirst = $this->readFullPlayerRow($pid);
+        self::assertSame(1, $afterFirst['teamid'], 'the IBL run writes ibl_plr');
+        self::assertSame(1, $afterFirst['fa_signing_flag']);
+
+        $olympics = new LeagueContext();
+        $olympics->setLeague(LeagueContext::LEAGUE_OLYMPICS);
+        $olympicsProcessor = new FreeAgencyAdminProcessor(
+            new FreeAgencyAdminRepository($this->db, $olympics),
+            $this->db,
+            new NullLogger(),
+            self::createStub(FreeAgencyDiscordDispatcherInterface::class),
+            $olympics
+        );
+
+        $second = $olympicsProcessor->executeSignings($day, $signings, $newsTitle, 'Home text.', 'Body text.');
+
+        self::assertFalse($second['success'], 'the Olympics-context run must be refused');
+        self::assertSame('Free agency signings are not available in the Olympics.', $second['message']);
+        self::assertSame($afterFirst, $this->readFullPlayerRow($pid));
+        self::assertSame(1, $this->countStories($newsTitle));
+        self::assertSame(
+            0,
+            $this->countMarkers(LeagueContext::LEAGUE_OLYMPICS, $this->currentSeasonEndingYear(), $day)
+        );
+    }
+
     // ---- helpers -------------------------------------------------------------
 
     /**
@@ -172,6 +236,23 @@ class FreeAgencyDayRerunGuardTest extends DatabaseTestCase
             'teamid' => (int) $row['teamid'],
             'fa_signing_flag' => (int) $row['fa_signing_flag'],
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function readFullPlayerRow(int $pid): array
+    {
+        $stmt = $this->db->prepare('SELECT * FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+
+        return $row;
     }
 
     private function resetPlayerToFreeAgency(int $pid): void

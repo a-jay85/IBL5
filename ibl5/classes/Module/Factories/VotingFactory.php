@@ -27,7 +27,7 @@ final class VotingFactory implements ModuleFactoryInterface
     public function controller(): \Voting\VotingController
     {
         $db = $this->services->db();
-        $repository = new VotingRepository($db);
+        $repository = new VotingRepository($db, $this->services->leagueContext());
         $ballotService = new VotingBallotService($db);
         $ballotView = new VotingBallotView();
         $submissionService = new VotingSubmissionService($repository, leagueContext: $this->services->leagueContext());

@@ -1210,6 +1210,12 @@ case_stack_e2e() {
     tests_only_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts'
     tests_only_case 'mutators project is no mutation' 'Start it with `bin/wt-stack start demo`, then run `bunx playwright test --project=mutators --workers=1 tests/e2e/flows/x.spec.ts`.'
     tests_only_case 'redirect is not red' 'Run `BASE_URL=http://demo.localhost/ibl5/ npx playwright test a.spec.ts` and check the redirect.'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=https://iblhoops.net/ibl5/ npx playwright test a.spec.ts` after deploy.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=http://localhost.example.com/ibl5/ npx playwright test a.spec.ts`.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=http://localhost@iblhoops.net/ibl5/ npx playwright test a.spec.ts`.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
     tests_only_case 'test e2e with a file' 'Run `bin/test e2e -- flows/x.spec.ts`.'
     tests_only_case 'PHPUnit red run in its own section' $'Sanity mutation (one-time): change the ternary, the PHPUnit test must fail.\n\n## Phase 2\n\nRun `bunx playwright test a.spec.ts`.'
 }

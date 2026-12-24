@@ -28,6 +28,14 @@ class IblOnlyActionGuardTest extends TestCase
         $this->assertStringContainsString('Switch to the IBL', $html);
     }
 
+    public function testRefusalHtmlPutsTheMessageInsideTheAlertBox(): void
+    {
+        $this->assertSame(
+            '<div class="ibl-alert ibl-alert--warning" role="status">' . IblOnlyActionGuard::REFUSAL_TEXT . '</div>',
+            $this->guardFor(true)->refusalHtml(),
+        );
+    }
+
     private function guardFor(bool $isOlympics): IblOnlyActionGuard
     {
         $leagueContext = self::createStub(LeagueContext::class);

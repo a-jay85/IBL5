@@ -677,8 +677,10 @@ _pr_patch_id() {
     _ppf="$RUNDIR/patchid-$_ppn.txt"
     [ -f "$_ppf" ] && { tr -d '\n' < "$_ppf"; return 0; }
 
-    local _pid=""
-    _pid="$(pcw_patch_id "$ROOT" "$_ppn")" || true
+    local _pid="" _ppoid=""
+    _ppoid="$(jq -r --argjson n "$_ppn" '.[] | select(.number == $n) | .headRefOid // ""' \
+        "$RUNDIR/armed-state.json" 2>/dev/null || true)"
+    _pid="$(pcw_patch_id "$ROOT" "$_ppn" "$_ppoid")" || true
 
     # Validate: must be exactly 40 lowercase hex characters.
     if [[ "${_pid:-}" =~ ^[0-9a-f]{40}$ ]]; then

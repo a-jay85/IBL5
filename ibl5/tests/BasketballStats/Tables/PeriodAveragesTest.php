@@ -423,6 +423,39 @@ final class PeriodAveragesTest extends TestCase
         $this->assertStringNotContainsString('<td></td>', $html);
     }
 
+    public function testIncomingTeamsAreQueriedAfterTheViewedTeam(): void
+    {
+        $db = $this->defaultDb();
+
+        PeriodAverages::render($db, $this->makeTeam(), $this->makeSeason(), null, null, [], [101], [2 => [201], 3 => [301, 302]]);
+
+        $queries = $this->playerStatQueries($db);
+        $this->assertCount(3, $queries);
+        $this->assertStringContainsString('p.teamid = 7', $queries[0]);
+        $this->assertStringContainsString('p.teamid = 2', $queries[1]);
+        $this->assertStringContainsString('bs.pid IN (201,-1', $queries[1]);
+        $this->assertStringContainsString('p.teamid = 3', $queries[2]);
+        $this->assertStringContainsString('bs.pid IN (301,302,-1', $queries[2]);
+    }
+
+    public function testNoIncomingTeamsRunsOnlyTheViewedTeamQuery(): void
+    {
+        $db = $this->defaultDb();
+
+        $this->renderWithDefaultRows($db, null, null, [], [101]);
+
+        $this->assertCount(1, $this->playerStatQueries($db));
+    }
+
+    /** @return list<string> executed player-stat queries, in run order */
+    private function playerStatQueries(MockDatabase $db): array
+    {
+        return array_values(array_filter(
+            $db->getExecutedQueries(),
+            static fn (string $q): bool => str_contains($q, 'ibl_box_scores') && str_contains($q, 'p.teamid =')
+        ));
+    }
+
     public function testPeriodAveragesExposesOnlyRenderAsPublicMethod(): void
     {
         $class = new \ReflectionClass(PeriodAverages::class);
@@ -438,7 +471,7 @@ final class PeriodAveragesTest extends TestCase
         $render = $class->getMethod('render');
         $this->assertTrue($render->isStatic());
         $this->assertSame(
-            ['db', 'team', 'season', 'startDate', 'endDate', 'starterPids', 'pidFilter'],
+            ['db', 'team', 'season', 'startDate', 'endDate', 'starterPids', 'pidFilter', 'incomingPidsByTeam'],
             array_map(static fn (\ReflectionParameter $p): string => $p->getName(), $render->getParameters())
         );
         $dbType = $render->getParameters()[0]->getType();

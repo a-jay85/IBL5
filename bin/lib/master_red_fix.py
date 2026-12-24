@@ -28,11 +28,15 @@ GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
     r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
-    r"|playwright\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$")
+    r"|playwright\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$"
+    # What the checks run, or what decides whether they run.
+    r"|^bin/lib/(?:harness|ui-change-classifier)\.sh$|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting)$"
+    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$")
 TEST_PATH_RE = re.compile(
     r"(?:^|/)tests?/|^bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 SKIP_RE = re.compile(
     r"markTest(?:Skipped|Incomplete)\b|\b(?:it|test|describe)\.(?:skip|only|fixme|todo)\b|->skip\(|\bt\.Skip"
+    r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
     r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
     r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z]+(?:-[a-z]+)*-ok(?::|\s*-->)")
@@ -40,7 +44,16 @@ DECL_RE = re.compile(
     r"^\s*(?:(?:final|public|static)\s+)*function\s+test\w*\s*\(|^\s*#\[Test\]|^\s*(?:it|test)\("
     r"|^func\s+(?:Test|Fuzz)\w+\(|^\s*(?:async\s+)?def\s+test_\w*\(")
 ASSERT_RE = re.compile(
-    r"\bassert\w*\s*\(|\bexpect\w*\s*\(|^\s*assert\s|\bt\.(?:Error|Fatal)f?\(|^\s*(?:want|h_[a-z]+)\s")
+    r"\bassert\w*\s*\(|\bexpect\w*(?:\.(?:soft|poll))*\s*\(|^\s*assert\s|\bt\.(?:Error|Fatal)f?\(|^\s*(?:want|h_[a-z]+)\s"
+    # A formatter may put `.poll(` on the line after `await expect`.
+    r"|^\s*(?:await\s+)?expect\s*$")
+# Shell checks are commands, so a helper name counts where a command can start.
+SH_START = r"(?:[;&|{(]|\b(?:then|else|do)\b)"
+SH_ASSERT_RE = re.compile(
+    ASSERT_RE.pattern
+    + rf"|(?:^|{SH_START})\s*(?:(?:assert|expect|check|chk)(?:_\w+)?|h_\w+|t_ok|t_bad|ok|bad|fail|eq)(?=\s|;|$)")
+# EARLY_RETURN_RE sees an `exit 0` on its own line; this one sees it after another command.
+SH_EXIT_RE = re.compile(rf"{SH_START}\s*exit\s+0\b")
 # Comments are dropped before tests and assertions are counted. Strings are matched first, so a
 # `/*` or `//` inside one opens no comment.
 QUOTED = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
@@ -66,6 +79,10 @@ def git(repo, *args, stdin=None):
     if done.returncode != 0:
         raise GitError(f"git {args[0]}: " + done.stderr.decode("utf-8", "replace").strip()[:300])
     return done.stdout
+
+
+def is_shell(path):
+    return not path.endswith((".php", ".py", ".js", ".jsx", ".ts", ".tsx", ".go"))
 
 
 def code_lines(path, lines):
@@ -94,10 +111,12 @@ def judge_file(status, path, old, new):
         found.append(f"adds a skip or ignore marker: {path}")
     if is_test and status != "D":
         old, new = code_lines(path, old), code_lines(path, new)
-        early = [Counter(l.strip() for l in side if EARLY_RETURN_RE.search(l)) for side in (old, new)]
+        sh = is_shell(path)
+        early = [Counter(l.strip() for l in side if EARLY_RETURN_RE.search(l) or (sh and SH_EXIT_RE.search(l)))
+                 for side in (old, new)]
         if early[1] - early[0]:
             found.append(f"adds an early return or exit: {path}")
-        for what, rx in (("test", DECL_RE), ("assertion", ASSERT_RE)):
+        for what, rx in (("test", DECL_RE), ("assertion", SH_ASSERT_RE if sh else ASSERT_RE)):
             if sum(bool(rx.search(l)) for l in new) < sum(bool(rx.search(l)) for l in old):
                 found.append(f"has fewer {what}s than before: {path}")
     return found

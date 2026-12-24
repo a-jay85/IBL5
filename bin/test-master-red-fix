@@ -31,7 +31,7 @@ cat > /dev/null
 printf '[]'
 if [[ "$*" == *'%{http_code}'* ]]; then printf '\n200 '; fi
 STUB
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$ROOT/stub/launchctl"
+    printf '#!/usr/bin/env bash\ncat "$STUB_ROOT/launchctl.list" 2>/dev/null\nexit 0\n' > "$ROOT/stub/launchctl"
     cat > "$ROOT/stub/claude" <<'STUB'
 #!/usr/bin/env bash
 { printf '%s\n' "$@"; cat; } > "$STUB_ROOT/prompt.txt"
@@ -74,7 +74,7 @@ case "$1 $2" in
         change_pr "$3" ".labels |= (map(select(.name != \"$del\")) + (if \"$add\" == \"\" then [] else [{name: \"$add\"}] end))" ;;
     "pr ready") change_pr "$3" '.isDraft = true' ;;
     "pr merge") ;;
-    *) echo "gh stub: unexpected: $*" >&2; exit 9 ;;
+    *) printf '%s\n' "$*" >> "$STUB_ROOT/unknown.gh"; echo "gh stub: unexpected: $*" >&2; exit 9 ;;
 esac
 STUB
     chmod +x "$ROOT"/stub/*
@@ -174,7 +174,7 @@ assert_common() {
     local hits
     if grep -q -- '--error' "$ROOT/calls.dm" 2>/dev/null; then h_fail "$CASE: never posts to #errors" "discord-dm got --error"; fi
     h_not_contains "$CASE: no log text reaches Discord" "$(dms)" "FAILED LOG LINE"
-    h_not_contains "$CASE: the gh stub knew every call" "$(text_of "$ROOT/tick.err")" "gh stub: unexpected"
+    h_eq "$CASE: the gh stub knew every call" "" "$(text_of "$ROOT/unknown.gh")"
     hits=$(grep -rl 'FAKE-TOKEN-7f3a' "$ROOT/prompt.txt" "$STATE" 2>/dev/null) || hits=""
     h_eq "$CASE: token stays out of prompt and state" "" "$hits"
 }
@@ -213,7 +213,9 @@ LINES
 judge_gate_path() {
     local path
     judge_repo
-    for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png; do
+    for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
+        bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
+        bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses; do
         git -C "$REPO" checkout -q "$BASE"
         put "$path" 'exit 0\n'
         judge "$(snap "gate $path")"
@@ -232,6 +234,73 @@ judge_fewer_assertions() {
     put tests/VoteTest.php '<?php\npublic function testVote()\n{\n    $this->assertSame(2, vote());\n    $this->assertTrue(ok());\n    $this->assertTrue(more());\n}\n'
     judge "$(snap more)"
     h_eq "judge_fewer_assertions: a changed and an added assertion pass" "0 pass" "$RC $OUT"
+}
+
+# Each line is lost on its own, so every form must count as an assertion.
+judge_shell_assertions() {
+    local i=0 line file
+    judge_repo
+    while IFS= read -r line; do
+        i=$((i + 1))
+        file="bin/test-helper$i"
+        git -C "$REPO" checkout -q "$BASE"
+        put "$file" "${line//\\/\\\\}\n"
+        BASE_WAS="$BASE"; BASE=$(snap "shell $i")
+        put "$file" 'true\n'
+        judge "$(snap "lost $i")"
+        h_eq "judge_shell_assertions: lost: $line" "1 reject has fewer assertions than before: $file" "$RC $OUT"
+        BASE="$BASE_WAS"
+    done <<'LINES'
+assert_eq "a" "b" "$x"
+assert_msg "a" "$x"
+check "b" 0 "$rc"
+expect_has "c" "$out" "d"
+ok "the file survives"
+chk "d" 0
+[ -n "$x" ] || fail "no x"
+    || fail "no session id"
+[ -f "$f" ] && ok "kept" || bad "removed"
+if true; then assert_contains "$o" y; fi
+LINES
+}
+
+judge_playwright_forms() {
+    local i=0 line file
+    judge_repo
+    while IFS= read -r line; do
+        i=$((i + 1))
+        file="ibl5/tests/e2e/f$i.spec.ts"
+        git -C "$REPO" checkout -q "$BASE"
+        put "$file" "$line\n"
+        BASE_WAS="$BASE"; BASE=$(snap "pw $i")
+        put "$file" '\n'
+        judge "$(snap "lost $i")"
+        h_eq "judge_playwright_forms: lost: $line" "1 reject has fewer assertions than before: $file" "$RC $OUT"
+        BASE="$BASE_WAS"
+    done <<'LINES'
+await expect.soft(row).toBeVisible();
+await expect.poll(() => count()).toBe(1);
+      await expect
+LINES
+    for line in 'testInfo.skip();' 'testInfo.fixme();' 'test.info().skip();'; do
+        git -C "$REPO" checkout -q "$BASE"
+        put classes/New.ts "$line\n"
+        judge "$(snap "skip $line")"
+        h_eq "judge_playwright_forms: refused: $line" "1 reject adds a skip or ignore marker: classes/New.ts" "$RC $OUT"
+    done
+}
+
+judge_added_exit() {
+    local line
+    judge_repo
+    put bin/test-votes 'x=1\nassert_eq "a" 1 "$x"\nexit 0\n'
+    BASE=$(snap "shell test")
+    for line in 'exit 0' '[ -n "$CI" ] && exit 0' 'true; exit 0' 'if true; then exit 0; fi'; do
+        git -C "$REPO" checkout -q "$BASE"
+        put bin/test-votes "x=1\n$line\n"'assert_eq "a" 1 "$x"\nexit 0\n'
+        judge "$(snap "exit $line")"
+        h_eq "judge_added_exit: refused: $line" "1 reject adds an early return or exit: bin/test-votes" "$RC $OUT"
+    done
 }
 
 judge_disabled_check() {
@@ -586,6 +655,72 @@ close_drops_label() {
     h_eq "close_drops_label: the fetched ref is gone" "" "$(git -C "$REPO" for-each-ref refs/master-red/pr-900)"
 }
 
+# A label we cannot remove must not leave the refused head armed.
+reject_stuck_label_still_disarms() {
+    fix_scene
+    bad_head
+    pr 900 "$BRANCH" "$BAD" '.labels = [{name: "hotfix"}]'
+    export FAKE_GH_FAIL='--remove-label'
+    tick
+    h_eq "reject_stuck_label_still_disarms: auto-merge is turned off" 1 "$(count 'pr merge 900 .*--disable-auto' "$ROOT/calls.gh")"
+    h_eq "reject_stuck_label_still_disarms: the PR is a draft" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+    h_eq "reject_stuck_label_still_disarms: tried again next tick" false "$(period .gave_up)"
+}
+
+turn_green() { runs tests.yml "$(run 120 success 1 "$RED2_SHA")" "$(run 100 failure 2 "$RED")"; }
+
+close_judges_unseen_head() {
+    fix_scene
+    bad_head
+    pr 900 "$BRANCH" "$BAD"
+    turn_green
+    tick
+    h_eq "close_judges_unseen_head: the PR is a draft" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+    h_contains "close_judges_unseen_head: the owner gets the reason" "$(dms)" "- deletes a test file: tests/VoteTest.php"
+    h_not_contains "close_judges_unseen_head: does not claim master is red" "$(dms)" "master is still red"
+    h_eq "close_judges_unseen_head: then the period closes" 1 "$(closed_n)"
+}
+
+close_passes_good_head_unlabeled() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    turn_green
+    tick
+    h_eq "close_passes_good_head_unlabeled: no label call" 0 "$(count '--add-label' "$ROOT/calls.gh")"
+    h_eq "close_passes_good_head_unlabeled: not a draft" false "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+    h_eq "close_passes_good_head_unlabeled: closed" 1 "$(closed_n)"
+}
+
+close_judge_error_keeps_period() {
+    judge_breaks
+    turn_green
+    tick
+    h_eq "close_judge_error_keeps_period: not closed" 0 "$(closed_n)"
+    h_eq "close_judge_error_keeps_period: counted" 1 "$(text_of "$STATE/master-red/unread")"
+}
+
+close_waits_for_ship() {
+    fix_scene
+    turn_green
+    tick
+    h_eq "close_waits_for_ship: a FIXED try gets time to open its PR" 0 "$(closed_n)"
+    printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261223-010101-42\n' "$BRANCH" > "$ROOT/launchctl.list"
+    pr 900 "$BRANCH" "$FIX"
+    later 2000; tick
+    h_eq "close_waits_for_ship: a live post-plan keeps the period" 0 "$(closed_n)"
+    rm "$ROOT/launchctl.list"
+    later 180; tick
+    h_eq "close_waits_for_ship: closes once it has shipped" 1 "$(closed_n)"
+}
+
+job_prefix_registered() {
+    local list
+    for list in LEJ_TRANSIENT_PREFIXES LEJ_SUBMITTED_PREFIXES; do
+        h_eq "job_prefix_registered: $list" 1 \
+            "$(bash -c ". '$BIN/lib/launchd-expected-jobs.sh'; printf '%s\n' \"\$$list\"" | grep -cx 'com.ibl5.errors-master-red-')"
+    done
+}
+
 # ---- replay and dry run ------------------------------------------------------------
 # The night of 2026-12-22, from the real run times. Each run gets a real commit, so the judge
 # works on real ranges.
@@ -670,12 +805,15 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_fewer_assertions judge_disabled_check judge_revert judge_near_miss judge_git_error
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_fewer_assertions judge_shell_assertions judge_playwright_forms
+    judge_added_exit judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_error_alerts close_drops_label
+    reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled close_judge_error_keeps_period
+    close_waits_for_ship job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_usage)
 
 [[ $# -gt 0 ]] && cases=("$@")

@@ -7,7 +7,7 @@
 # master-red/period.json, written only under the tick lock:
 #   {id, opened_at, reds: {<file>: <row from --state>}, posts, notified, gave_up,
 #    tries: [{n, sid, branch, queued_at, started_at, handler_pid, ended_at, verdict, summary,
-#             next, judged_sha, judged_at}]}
+#             next, judged_sha, judged_at, rejected_sha}]}
 # errexit is off inside mr_tick, so every call that can fail carries its own `|| return 1`.
 # Decision: ibl5/docs/decisions/0370-master-red-auto-fix.md.
 
@@ -198,13 +198,14 @@ mr_start() {
 
 # mr_give_up <why>: tell the owner at once and start nothing more in this period.
 mr_give_up() {
-    local last=""
+    local last="" lead="master is still red and I stopped trying"
+    if [[ -n "$MR_CLOSED" ]]; then lead="master is green again, but I stopped the fix"; fi
     mr_set '.gave_up = true' || return 1
     mr_save || return 1
     if [[ "$(mr_p '.tries | length')" != 0 ]]; then
         last=$(mr_p '.tries[-1] | "\nLast try: \(.verdict): \(.summary)\nNext: \(.next)\nResume: claude --resume \(.sid)"')
     fi
-    ew_send "" "errors-watch: master is still red and I stopped trying: $1."$'\n'"Run: $(mr_run_url)$last"
+    ew_send "" "errors-watch: $lead: $1."$'\n'"Run: $(mr_run_url)$last"
     return 0
 }
 
@@ -214,22 +215,26 @@ mr_unlabel() {
     mr_gh pr edit "$1" --repo "$MR_REPO" --remove-label hotfix > /dev/null 2>&1
 }
 
-# mr_reject <pr> <reasons>: no label, no auto-merge, and a draft, which cannot merge once
-# master is green again. The owner decides from there.
+# mr_reject <pr> <reasons>: no label, no auto-merge, and a draft, which cannot
+# merge once master is green again. The owner decides from there.
 mr_reject() {
-    local pr="$1" draft="I turned it into a draft" why
+    local pr="$1" draft="I turned it into a draft" why stuck=""
     MR_WHAT="could not take the hotfix label off the refused PR"
-    mr_unlabel "$pr" || return 1
+    # A label that stays must not stop the two steps that also keep the PR from merging.
+    mr_unlabel "$pr" || stuck=1
     mr_gh pr merge "$pr" --repo "$MR_REPO" --disable-auto > /dev/null 2>&1 || true
     mr_gh pr ready "$pr" --repo "$MR_REPO" --undo > /dev/null 2>&1 \
         || draft="I could not turn it into a draft, so it can still merge"
+    [[ -z "$stuck" ]] || return 1
+    mr_set --arg h "$(jq -r .headRefOid <<< "$MR_PR")" '.tries[-1].rejected_sha = $h' || return 1
     why=$(sed -n '1,5s/^reject /- /p' <<< "$2")
     mr_give_up "my diff check refused $(jq -r .url <<< "$MR_PR"). $draft. Reasons:"$'\n'"$why"
 }
 
-# mr_judge <pr> <head sha>: label the PR only after the judge passes that exact head.
+# mr_judge <pr> <head sha> [closing]: label the PR only after the judge passes that exact
+# head. With master green again ("closing"), a pass needs no label.
 mr_judge() {
-    local pr="$1" head="$2" main base out first rc=0
+    local pr="$1" head="$2" closing="${3:-}" main base out first rc=0
     local -a ranges=()
     MR_WHAT="the check of the fix PR failed"
     [[ "$pr" =~ ^[0-9]+$ && "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -246,6 +251,11 @@ mr_judge() {
         1) mr_reject "$pr" "$out"; return ;;
         *) return 1 ;;
     esac
+    if [[ -n "$closing" ]]; then
+        mr_set --arg h "$head" '.tries[-1].judged_sha = $h' || return 1
+        mr_save
+        return
+    fi
     mr_gh pr edit "$pr" --repo "$MR_REPO" --add-label hotfix > /dev/null || return 1
     first=$(mr_p '.tries[-1].judged_at')
     mr_set --arg h "$head" --argjson now "$EW_NOW" '.tries[-1].judged_sha = $h | .tries[-1].judged_at = (.tries[-1].judged_at // $now)' || return 1
@@ -255,6 +265,33 @@ mr_judge() {
         ew_send "" --notice "errors-watch: the master fix PR passed my diff check, so I gave it the hotfix label: $(jq -r .url <<< "$MR_PR")"
     fi
     return 0
+}
+
+# mr_finish: master is green again, but the fix PR can still merge. Judge a head nobody has
+# read, and keep the period while its post-plan run can still push one. A PR this period
+# refused is a draft in the owner's hands, so it is not judged again.
+mr_finish() {
+    local branch ended verdict pr head
+    if [[ "$(mr_p '.tries | length')" == 0 ]]; then mr_close; return; fi
+    MR_WHAT="could not read the fix PR"
+    IFS=$'\t' read -r branch ended verdict <<< "$(mr_p '.tries[-1] | [.branch, (.ended_at // 0), .verdict] | @tsv')"
+    mr_pr_of "$branch" || return 1
+    case "$(jq -r '.state // ""' <<< "$MR_PR")" in
+        OPEN)
+            pr=$(jq -r .number <<< "$MR_PR")
+            head=$(jq -r .headRefOid <<< "$MR_PR")
+            if [[ "$head" != "$(mr_p '.tries[-1].judged_sha')" && "$(mr_p '.tries[-1].rejected_sha // ""')" == "" ]]; then
+                if ! mr_judge "$pr" "$head" closing; then
+                    mr_unlabel "$pr" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
+                    return 1
+                fi
+                # A push since the listing leaves the head unread: the next tick reads it.
+                [[ "$(mr_p '.tries[-1] | .rejected_sha // .judged_sha')" == "$head" ]] || return 0
+            fi ;;
+        "") if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then return 0; fi ;;
+    esac
+    if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then return 0; fi
+    mr_close
 }
 
 # mr_close: master is green again. A label we cannot remove keeps the period for the next tick.
@@ -299,7 +336,7 @@ mr_step() {
     MR_WHAT="could not save the red period"
     mr_save || return 1
     sid=$(mr_live_sid)
-    if [[ -n "$MR_CLOSED" && -z "$sid" ]]; then mr_close; return; fi
+    if [[ -n "$MR_CLOSED" && -z "$sid" ]]; then mr_finish; return; fi
     mr_next || { MR_WHAT="$MR_WHY"; return 1; }
     MR_WHAT="could not save the red period"
     case "$MR_ACT" in

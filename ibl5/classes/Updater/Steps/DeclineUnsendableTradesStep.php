@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Updater\Steps;
 
+use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\UnsendableTradeOfferSweeper;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\StepResult;
@@ -22,9 +23,9 @@ class DeclineUnsendableTradesStep implements PipelineStepInterface
     ) {
     }
 
-    public static function fromDb(\mysqli $db): self
+    public static function fromDb(\mysqli $db, TeamIdentityRepositoryInterface $teamRepository): self
     {
-        return new self(UnsendableTradeOfferSweeper::fromDb($db));
+        return new self(UnsendableTradeOfferSweeper::fromDb($db, $teamRepository));
     }
 
     public function getLabel(): string

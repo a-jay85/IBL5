@@ -68,7 +68,10 @@ class UnsendableTradeOfferSweeperIntegrationTest extends DatabaseTestCase
 
         try {
             // Dry run: fromDb wires the real Discord sender, which must not fire here.
-            UnsendableTradeOfferSweeper::fromDb($this->db)->sweep(true, static function (string $line) use (&$lines): void {
+            UnsendableTradeOfferSweeper::fromDb(
+                $this->db,
+                new \Repositories\TeamIdentityRepository($this->db),
+            )->sweep(true, static function (string $line) use (&$lines): void {
                 $lines .= $line . "\n";
             });
         } finally {

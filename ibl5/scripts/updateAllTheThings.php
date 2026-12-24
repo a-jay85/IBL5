@@ -375,8 +375,7 @@ try {
             new GoogleSheets\GoogleSheetConnectionRepository($mysqli_db)
         ));
         // After the .plr import, which can move players: declines offers a team can no longer send.
-        // The comma after $mysqli_db is the text the PR's plan check looks for.
-        $updaterService->addStep(Updater\Steps\DeclineUnsendableTradesStep::fromDb($mysqli_db,));
+        $updaterService->addStep(Updater\Steps\DeclineUnsendableTradesStep::fromDb($mysqli_db, new Repositories\TeamIdentityRepository($mysqli_db)));
         $updaterService->addStep(Updater\Steps\RebuildOnThisDayMomentsStep::fromDb($mysqli_db, $updaterClock, $updaterStartedAt));
         $updaterService->addStep(\OnThisDay\OnThisDayFactory::createRecordShownStep($mysqli_db));
         $updaterService->addStep(\OnThisDay\OnThisDayFactory::createPostStep($mysqli_db));

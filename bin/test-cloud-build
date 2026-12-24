@@ -1360,7 +1360,7 @@ case_stack_unexplained() {
     local loc
     for loc in C en_US.UTF-8; do
         new_env
-        mk_plan 'Start it with `bin/wt-stack start demo`. Don’t run `bin/wt-db-test demo`.'
+        mk_plan $'Start it with `bin/wt-stack start demo`. Don\xe2\x80\x99t run `bin/wt-db-test demo`.'
         OUT=$(cb_env "LC_ALL=$loc" -- "$CB" demo --dry-run 2>&1)
         RC=$?
         assert_refused "curly negation under $loc" \

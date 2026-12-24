@@ -290,7 +290,8 @@ STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[S
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration'
 E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
-E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing)?|FAIL(ED)?|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions))([^A-Za-z]|$)'
+E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions))([^A-Za-z]|$)'
+E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu]nchanged code|[Bb]aseline'
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 SABOTAGE_RE='[Mm]utation|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily)|(go(es)?|turns?) red|must fail'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
@@ -358,7 +359,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the
 }
 
 stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1
-    local text rule reason hit unit sec kind i seen=0
+    local text rule reason hit unit near sec kind i seen=0
     local -a secs=() kinds=() units=()
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
@@ -395,6 +396,25 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         fi
         if [ "${kinds[i]}" = p ]; then
             e2e_runs_in_ci "$unit" || return 1
+            if [[ "$unit" =~ $E2E_TEST_RE ]]; then
+                # The next paragraph, or a lead-in ending in a colon, can say how the run must go.
+                near=$unit
+                if (( i > 0 )) && [ "${secs[i-1]}" = "${secs[i]}" ] && [[ "${units[i-1]}" =~ :[*\ ]*$ ]]; then
+                    near="${units[i-1]} $near"
+                fi
+                if [ "${secs[i+1]:-}" = "${secs[i]}" ] && [ "${kinds[i+1]}" = p ] \
+                    && ! [[ "${units[i+1]}" =~ $DB_TEST_RE|[Pp][Hh][Pp][Uu]nit ]]; then
+                    near+=" ${units[i+1]}"
+                fi
+                if [[ "$near" =~ $E2E_RED_RE ]]; then
+                    STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[2]}"
+                    return 1
+                fi
+                if [[ "$near" =~ $E2E_BEFORE_RE ]]; then
+                    STACK_WHY="needs a local E2E run before the edit: ${BASH_REMATCH[0]}"
+                    return 1
+                fi
+            fi
             if [[ "$unit" =~ $ON_STACK_RE ]]; then
                 hit=${BASH_REMATCH[0]}
                 if ! names_a_test "$unit" && ! [[ "$unit" =~ $TEST_WORD_RE ]]; then

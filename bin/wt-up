@@ -94,6 +94,12 @@ if [ -z "$SNAPSHOT_FILE" ] && [ "$SEED_DB" = false ] && [ "$PROD_DB" = false ] &
     PROD_DB=true
 fi
 
+# Retry hints must repeat these: without --force a retry can skip the re-seed,
+# and without --pr it builds a second stack under the name slug.
+RETRY_FLAGS=""
+if [ "$FORCE" = true ]; then RETRY_FLAGS+=" --force"; fi
+if [ "$USE_PR" = true ]; then RETRY_FLAGS+=" --pr"; fi
+
 WORKTREE_PATH="$WT_PARENT/$WORKTREE_NAME"
 if [ ! -d "$WORKTREE_PATH" ]; then
     echo "Error: Worktree not found at $WORKTREE_PATH" >&2
@@ -269,7 +275,7 @@ if [ "$PROD_DB" = true ] || [ -n "$SNAPSHOT_FILE" ]; then
         # DB_SYNC_ARGS includes --snapshot "$SNAPSHOT_FILE" when a snapshot is set
         echo "Error: db-sync-prod failed. The worktree is up but the database may be empty." >&2
         echo "  Fix REMOTE_* creds in $REPO_ROOT/.env and re-run: bin/db-sync-prod $WORKTREE_NAME" >&2
-        echo "  Or rerun wt-up with --seed (ci fixtures) or --no-data (schema only)." >&2
+        echo "  Or rerun: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS (ci fixtures) or --no-data$RETRY_FLAGS (schema only)." >&2
         exit 1
     fi
 fi
@@ -282,7 +288,7 @@ if [ "$SEED_DB" = true ]; then
         if ! db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD < "$CI_SEED"; then
             echo "Error: importing ci-seed.sql into $DB_CONTAINER failed. The worktree is up but its database is missing seed data." >&2
             echo "  Fix the error printed above (if there is none, check the container: docker logs $DB_CONTAINER)." >&2
-            echo "  Then re-run: bin/wt-up $WORKTREE_NAME --seed" >&2
+            echo "  Then re-run: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS" >&2
             exit 1
         fi
         # ci-seed.sql has no login user. CI creates one in
@@ -298,13 +304,13 @@ INSERT IGNORE INTO auth_users (email, password, username, status, verified, rese
 UPDATE ibl_team_info SET gm_username = '$DEV_USER' WHERE team_name = 'Metros';
 SQL
                 echo "Error: creating dev login user $DEV_USER in $DB_CONTAINER failed. The seed data loaded, but auto-login will not work." >&2
-                echo "  Fix the error printed above, then re-run: bin/wt-up $WORKTREE_NAME --seed" >&2
+                echo "  Fix the error printed above, then re-run: bin/wt-up $WORKTREE_NAME --seed$RETRY_FLAGS" >&2
                 exit 1
             fi
         fi
     else
         echo "Error: ci-seed.sql not found at $CI_SEED, so --seed has nothing to import." >&2
-        echo "  Restore the file, or re-run without seed data: bin/wt-up $WORKTREE_NAME --no-data" >&2
+        echo "  Restore the file, or re-run without seed data: bin/wt-up $WORKTREE_NAME --no-data$RETRY_FLAGS" >&2
         exit 1
     fi
 fi

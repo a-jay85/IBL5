@@ -363,7 +363,12 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     local -a secs=() kinds=() units=()
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
-    text=$(sed -E 's#BASE_URL="?https?://[^ "`;]*"?##g' <<<"$FLAT")
+    # Only a local host is dropped. CI cannot stand in for a run against any other one.
+    text=$(sed -E 's#BASE_URL="?https?://(([^ "`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "`;]*)?("|([ `;])|$)#\6#g' <<<"$FLAT")
+    if [[ "$text" =~ BASE_URL=[^\ \`\;]* ]]; then
+        STACK_WHY="points a run at a host that is not local: ${BASH_REMATCH[0]:0:60}"
+        return 1
+    fi
     for rule in "${STACK_BLOCKERS[@]}"; do
         reason=${rule%%=*}
         hit=$(grep -oE -- "${rule#*=}" <<<"$text" | sed -n 1p) || true

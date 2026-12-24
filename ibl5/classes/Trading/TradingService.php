@@ -181,6 +181,15 @@ class TradingService implements TradingServiceInterface
         return 'Trade offer withdrawn by ' . self::mentionOrTeamName($withdrawingGmDiscordId, $withdrawingTeamName) . '.';
     }
 
+    /**
+     * Mention to append to text that already names the team: a leading space plus
+     * the mention, or '' when the GM has no Discord ID.
+     */
+    public static function spacedMention(string $discordId): string
+    {
+        return $discordId !== '' ? ' ' . self::mentionOrTeamName($discordId, '') : '';
+    }
+
     private static function mentionOrTeamName(string $discordId, string $teamName): string
     {
         return $discordId !== '' ? '<@!' . $discordId . '>' : $teamName;

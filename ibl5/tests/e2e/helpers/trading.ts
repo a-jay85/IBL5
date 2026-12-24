@@ -125,6 +125,24 @@ export async function collectOfferIdSet(page: Page): Promise<Set<number>> {
 }
 
 /**
+ * Cookie header that renders the review page even when the database has trading
+ * closed: the `request` fixture does not carry the `appState` override cookie.
+ * An explicit header replaces the cookie jar, so the jar cookies are repeated.
+ */
+async function tradingOpenCookie(request: APIRequestContext): Promise<string> {
+  const { cookies } = await request.storageState();
+  const override = encodeURIComponent(
+    JSON.stringify({ 'Current Season Phase': 'Free Agency' }),
+  );
+  return [
+    ...cookies
+      .filter((cookie) => cookie.name !== '_test_overrides')
+      .map((cookie) => `${cookie.name}=${cookie.value}`),
+    `_test_overrides=${override}`,
+  ].join('; ');
+}
+
+/**
  * Reject a trade offer via API POST for cleanup.
  *
  * An already-processed offer is a no-op. Every other failure throws, so a
@@ -135,7 +153,8 @@ export async function rejectOfferSafe(
   offerId: number,
 ): Promise<void> {
   const reviewPath = 'modules.php?name=Trading&op=reviewtrade';
-  const review = await (await request.get(reviewPath)).text();
+  const headers = { Cookie: await tradingOpenCookie(request) };
+  const review = await (await request.get(reviewPath, { headers })).text();
   // Only a rendered review page proves a missing card means the offer is gone.
   // With no cards left it also has no reject form to take a token from.
   if (
@@ -145,7 +164,7 @@ export async function rejectOfferSafe(
     return;
   }
 
-  const token = await fetchToken(request, reviewPath, 'tradereject');
+  const token = await fetchToken(request, reviewPath, 'tradereject', headers);
   const response = await request.post(
     '/ibl5/modules/Trading/rejecttradeoffer.php',
     { form: { offer: String(offerId), _csrf_token: token }, maxRedirects: 0 },

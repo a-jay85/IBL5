@@ -525,7 +525,7 @@ want "ignored-wf: the slow trigger read is skipped too" "$HS_T_PEND" "        id
 if [ "${HS_TEST_ONLY:-}" = ignored-label ]; then
     rm -rf "${HS_T_DIR:?}"
     echo "HS_TEST_ONLY=ignored-label: stopped after the ignored-label section"
-    h_done
+    h_done; exit $?
 fi
 
 # hs_pr_closed: pc_case <name> <expected_rc> <body|FAIL>; the fetcher prints the body or fails.

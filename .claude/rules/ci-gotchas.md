@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 paths: ".github/workflows/**"
 ---
 

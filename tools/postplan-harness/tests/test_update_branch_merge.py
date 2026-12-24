@@ -19,7 +19,9 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import runner
 from harness import gitutil, ciwatch
+from harness.state import HarnessError
 from harness.ciwatch import BackgroundWatch, _write_outcome
 
 
@@ -93,10 +95,10 @@ def _force_push_peer_head(s):
     return _sh("rev-parse", "HEAD", cwd=s["peer"])
 
 
-def _reconcile(s, remote_sha, tmp_path):
+def _reconcile(s, remote_sha, tmp_path, run_git=None):
     gh_cmd = _fake_gh(tmp_path, [remote_sha])
     return gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "feat", s["wt"],
-                                         gh_cmd=gh_cmd)          # run_git=None → real git
+                                         gh_cmd=gh_cmd, run_git=run_git)   # None → real git
 
 
 def _update_branch_merge(s, *, message="Merge branch 'master' into feat"):
@@ -741,6 +743,7 @@ def test_dirty_tracked_edit_declines_adopt(tmp_path, staged):
     assert r.action == "diverged"
     assert r.remote_sha == remote
     assert "uncommitted" in r.evidence
+    assert r.error_kind == "uncommitted-edits"
     assert edited.read_text() == "uncommitted edit\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
     # A later push must still lease on the old head, so it cannot overwrite the remote.
@@ -762,7 +765,7 @@ def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
     local_file.write_text("untracked local work\n")
     with pytest.raises(gitutil.HarnessError) as ei:
         _reconcile(s, remote, tmp_path)
-    assert ei.value.kind == "remote-head-diverged"
+    assert ei.value.kind == "uncommitted-edits"
     assert local_file.read_text() == "untracked local work\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
@@ -787,3 +790,42 @@ def test_git_status_failure_declines_adopt(tmp_path, failure):
                                       gh_cmd=_fake_gh(tmp_path, [remote]), run_git=run_git)
     assert r.action == "diverged"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# A failed `git status` is not a divergence, so it must not get the reset advice.
+def test_failed_git_status_declines_as_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+
+    def run_git(args, cwd):
+        if args[0] == "status":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: index file corrupt")
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
+
+
+# The kind survives each route from Reconcile to the raised error.
+def test_dirty_tree_kind_reaches_raise_log_and_ci_outcome(tmp_path, monkeypatch):
+    why = "remote head moved; not synced: tracked files have uncommitted edits"
+    declined = gitutil.Reconcile("diverged", "b" * 40, why, error_kind="uncommitted-edits")
+    monkeypatch.setattr(gitutil, "reconcile_remote_head", lambda *a, **k: declined)
+    bg = ciwatch.start_background_watch(str(tmp_path), 7, "a" * 40, str(tmp_path),
+                                        verify_head=True)
+    assert (bg.status, bg.error_kind) == ("diverged", "uncommitted-edits")
+    out = ciwatch.watch_or_reuse(str(tmp_path), 7, "a" * 40, str(tmp_path), None,
+                                 verify_head=True)
+    assert (out.diverged, out.error_kind) == (True, "uncommitted-edits")
+    logs = []
+    with pytest.raises(HarnessError) as ei:
+        runner._fail_closed_on_divergence(None, logs.append, None, "phase7", why,
+                                          disarm=False, kind=out.error_kind)
+    assert ei.value.kind == "uncommitted-edits"
+    assert "remote-head-diverged" not in logs[0]
+
+    logs.clear()
+    with pytest.raises(HarnessError) as ei:
+        runner._fail_closed_on_phase2_watch(logs.append, bg, "a" * 40)
+    assert ei.value.kind == "uncommitted-edits"
+    assert logs == [f"phase2: ERROR {why}; failing closed"]

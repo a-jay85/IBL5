@@ -640,9 +640,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             bg_ci = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                                    verify_head=True)
             if bg_ci is not None and getattr(bg_ci, "status", "") == "diverged":
-                log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
-                    f"pushed {sha[:8]} with different content; failing closed")
-                raise HarnessError("remote-head-diverged", bg_ci.evidence)
+                _fail_closed_on_phase2_watch(log, bg_ci, sha)
             if bg_ci is not None and getattr(bg_ci, "sha", sha) != sha:
                 log(f"phase2: remote head moved to {bg_ci.sha[:8]} (tree-equivalent); "
                     "worktree synced, CI watch re-keyed")
@@ -1087,7 +1085,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
-                                           disarm=True)
+                                           disarm=True, kind=outcome.error_kind)
             if outcome.head_sha and outcome.head_sha != sha:
                 log(f"phase7: CI re-keyed to remote head {outcome.head_sha[:8]}")
                 sha = outcome.head_sha
@@ -1517,7 +1515,7 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                                               allow_stacked_child=False)  # pre-push site never adopts a stacked child
             if r.action == "diverged":
                 log(f"{phase}: ERROR {r.evidence}; refusing to push over it")
-                raise HarnessError("remote-head-diverged", f"{phase}: {r.evidence}")
+                raise HarnessError(r.error_kind, f"{phase}: {r.evidence}")
             if r.action == "synced":
                 log(f"{phase}: {r.evidence}; nothing to push")
                 return r.remote_sha
@@ -1751,15 +1749,27 @@ def _record_stacked_child(res, sc) -> None:
                                  + f" merged into this branch at {sc.remote_sha[:8]} ({sc.phase})")
 
 
+def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
+    """The watch started on the pushed head came back "diverged"."""
+    if bg_ci.error_kind == gitutil.UNCOMMITTED_KIND:
+        log(f"phase2: ERROR {bg_ci.evidence}; failing closed")
+    else:
+        log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
+            f"pushed {sha[:8]} with different content; failing closed")
+    raise HarnessError(bg_ci.error_kind, bg_ci.evidence)
+
+
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
-                               disarm: bool, deleted_lease: str = "") -> None:
-    """Remote PR head was rewritten with different content. Never push over it.
+                               disarm: bool, deleted_lease: str = "",
+                               kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
+    """Remote PR head was rewritten with different content, or the sync to it was
+    refused (`kind` = UNCOMMITTED_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
         gh.pr_disable_auto_merge(pr)
-    log(f"{phase}: ERROR {evidence}; failing closed (remote-head-diverged)")
-    err = HarnessError("remote-head-diverged", f"{phase}: {evidence}")
+    log(f"{phase}: ERROR {evidence}; failing closed ({kind})")
+    err = HarnessError(kind, f"{phase}: {evidence}")
     err.deleted_lease = deleted_lease
     raise err
 
@@ -1772,7 +1782,8 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
                               gh_cmd=gh_cmd, run_git=run_git)  # pre-arm site
     if r.action == "diverged":
         ciwatch.reap_background_watch(bg_ci)
-        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence, disarm=False)
+        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence, disarm=False,
+                                   kind=r.error_kind)
     if r.action == "synced":
         log(f"phase6.5: {r.evidence}; CI watch restarted on {r.remote_sha[:8]}")
         ciwatch.reap_background_watch(bg_ci)
@@ -1816,7 +1827,8 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         if worktree and os.path.isdir(worktree):
             r = _reconcile_or_restart(git, gh, log, pr, sha, worktree, "phase7", stacked_restarts=stacked_restarts)  # BEHIND loop
             if r.action == "diverged":
-                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True)
+                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True,
+                                           kind=r.error_kind)
             if r.action == "synced":
                 log(f"phase7: {r.evidence}")
                 sha = r.remote_sha
@@ -1832,7 +1844,8 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
             _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
-            _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
+            _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                       disarm=True, kind=outcome.error_kind)
         if outcome.head_sha:
             sha = outcome.head_sha
         ciwatch.reap_background_watch(bg)
@@ -2066,7 +2079,8 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     if outcome.stacked_child is not None:
         _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
     if outcome.diverged:
-        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
+        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                   disarm=True, kind=outcome.error_kind)
     if outcome.head_sha and outcome.head_sha != sha:
         sha = outcome.head_sha
         res.ci_head = sha
@@ -2461,7 +2475,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         if mode != "replay":
             r = _reconcile_or_restart(git, gh, log, pr, sha, worktree, "phase7", stacked_restarts=stacked_restarts)  # ci-fix loop
             if r.action == "diverged":
-                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True)
+                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True,
+                                           kind=r.error_kind)
             if r.action == "synced":
                 sha = r.remote_sha
 
@@ -2483,7 +2498,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
                 except HarnessError as e:
-                    if e.kind == "remote-head-diverged":
+                    if e.kind in gitutil.REMOTE_HEAD_KINDS:
                         raise
                     if _cifix_plan_rows_refused(e, log):
                         last = "plan-rows"
@@ -2587,7 +2602,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     cifix.CI_FIX_COMMIT_MSG.format(n=attempt), log, phase="phase7",
                     llm=llm, res=res, ledger=True)
         except HarnessError as e:
-            if e.kind in ("remote-head-diverged", _PR_MERGED_MID_FIX):
+            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX):
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
@@ -2671,7 +2686,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         sha = pushed if pushed and pushed != head_before else pre_push_head
                         _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
                 except HarnessError as push_err:
-                    if push_err.kind == "remote-head-diverged":
+                    if push_err.kind in gitutil.REMOTE_HEAD_KINDS:
                         raise
                     if _cifix_plan_rows_refused(push_err, log):
                         last = "plan-rows"
@@ -2717,8 +2732,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     if outcome.stacked_child is not None:
                         _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
                     if outcome.diverged:
-                        _fail_closed_on_divergence(gh, log, pr, "phase7",
-                                                   outcome.evidence, disarm=True)
+                        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                                   disarm=True, kind=outcome.error_kind)
                     if outcome.head_sha and outcome.head_sha != sha:
                         sha = outcome.head_sha
                         res.ci_head = sha
@@ -4537,7 +4552,7 @@ def _finish(res: RunResult, out_dir: str) -> RunResult:
 
 # Deterministic walls a full skill re-run cannot climb — see exit_code_for. A
 # subprocess-timeout is one too: the skill re-run would hang on the same step.
-_FAIL_CLOSED_KINDS = ("rebase-conflict", "local-gate", "remote-head-diverged",
+_FAIL_CLOSED_KINDS = ("rebase-conflict", "local-gate", *gitutil.REMOTE_HEAD_KINDS,
                       "llm-usage-limit", "llm-auth-expired",
                       "usage-pause-unconfirmed", "usage-pause-dirty", "base-resolve",
                       SUBPROCESS_TIMEOUT, PRECOMMIT_HANG)
@@ -4582,14 +4597,15 @@ def _reported_gate_class(res: RunResult) -> str:
 def exit_code_for(res: RunResult) -> int:
     """Process exit code from a terminal RunResult.
     3 = fail-closed sentinel: bin/post-plan-now MUST NOT escalate to the /post-plan
-        skill session. Five kinds land here. `rebase-conflict` — a stacked-branch
+        skill session. Six kinds land here. `rebase-conflict` — a stacked-branch
         rebase a human must judge. `local-gate` — a pre-commit/pre-push hook denial
         (ADR trigger, stale doc, rules byte budget). `remote-head-diverged`: the PR
         branch was rewritten on GitHub with content the harness did not produce; a
-        skill re-run would re-rebase and push over it. `llm-usage-limit`: the Claude
+        skill re-run would re-rebase and push over it. `uncommitted-edits`: the sync to a
+        moved PR branch was refused to protect work in the worktree. `llm-usage-limit`: the Claude
         CLI returned a session/rate/API limit message; a skill re-run would hit the
         same wall immediately. `llm-auth-expired`: the Claude CLI login expired; the
-        skill re-run uses the same login. All five are deterministic walls the ~1M-token skill
+        skill re-run uses the same login. All six are deterministic walls the ~1M-token skill
         re-run cannot climb.
     1 = any other typed failure: bin/post-plan-now re-runs the full /post-plan skill.
     0 = shipped (armed or held), nothing to ship, degraded, hold-repeat declined,
@@ -4751,7 +4767,7 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
     leaf = (res.slug or "branch").rsplit("/", 1)[-1]
     wt = worktree or "(the worktree folder)"
     log = log_path or "(see the run log)"
-    if res.error_kind in ("rebase-conflict", "remote-head-diverged", "llm-usage-limit",
+    if res.error_kind in ("rebase-conflict", *gitutil.REMOTE_HEAD_KINDS, "llm-usage-limit",
                           "llm-auth-expired",
                           "usage-pause-unconfirmed", "usage-pause-dirty"):
         key = res.error_kind
@@ -4807,6 +4823,11 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         steps = ["git fetch origin", f"git log --oneline HEAD..origin/{b}  (shows what was pushed)",
                  f"git rebase origin/{b}  (keeps their commits; to take GitHub's copy as is "
                  f"instead, run: git reset --hard origin/{b})"]
+    elif key == gitutil.UNCOMMITTED_KIND:
+        why = ("This branch moved on GitHub, and this folder was not updated to match, to "
+               "protect uncommitted work here (or git status could not be read).")
+        steps = ["git status  (shows the edits and new files; if it fails, fix that first)",
+                 "Commit them, or set them aside: git stash push --include-untracked"]
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]
@@ -4828,19 +4849,19 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
 
     cmd = _cmd_text(res.error_cmd)
     detail: list[str] = []
-    if key in ("unknown", "remote-head-diverged"):
+    if key in ("unknown", *gitutil.REMOTE_HEAD_KINDS):
         detail.append(f"Stopped during: {_stage_of(res)}")
     if res.stacked_child_restart:
         detail.append(f"Stacked child: {res.stacked_child_restart}")
-    if key in ("unknown", "gate-unknown", "remote-head-diverged"):
+    if key in ("unknown", "gate-unknown", *gitutil.REMOTE_HEAD_KINDS):
         if cmd:
             detail.append(f"Command: {cmd}")
         src = res.error_output_tail or err
-        if key == "remote-head-diverged" and src.startswith("remote-head-diverged: "):
-            src = src[len("remote-head-diverged: "):]
+        if key in gitutil.REMOTE_HEAD_KINDS and src.startswith(f"{key}: "):
+            src = src[len(key) + 2:]
         tail = _error_tail(src)
         if tail:
-            detail.append("Evidence:" if key == "remote-head-diverged" else "Last error lines:")
+            detail.append("Evidence:" if key in gitutil.REMOTE_HEAD_KINDS else "Last error lines:")
             detail.extend(f"> {t}" for t in tail)
 
     def render(limit: int, show_detail: bool) -> str:
@@ -5797,6 +5818,14 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"ERROR terminal=failed kind=usage-pause-dirty. "
                     + (f"{detail} " if detail else "")
                     + "Inspect `git status` in the worktree, then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.UNCOMMITTED_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — uncommitted edits stopped the branch sync "
+                    f"at {_stage_of(res)}; ERROR terminal=failed "
+                    f"kind={res.error_kind}{pr}. {evidence} "
+                    "Run `git status` in the worktree, commit or stash the edits, "
+                    "then re-run bin/post-plan-now.")
         if res.error_kind == "remote-head-diverged":
             ev = res.error or ""
             if ev.startswith("remote-head-diverged: "):

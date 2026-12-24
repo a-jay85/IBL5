@@ -300,6 +300,11 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
     return tuple(prs)  # every commit is a merged child PR
 
 
+REMOTE_DIVERGED_KIND = "remote-head-diverged"   # the remote holds content this folder does not
+UNCOMMITTED_KIND = "uncommitted-edits"          # sync refused to protect work in the folder
+REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND)
+
+
 def sync_to_remote(branch, worktree, *, run_git=None) -> str:
     """Reset the worktree HEAD to origin/<branch>. Precondition: content_equivalent, patch_series_equivalent, update_branch_merge_equivalent or stacked_child_merge_equivalent is True."""
     _run = run_git or _default_run_git
@@ -308,10 +313,10 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
         # --keep, unlike --hard, refuses to overwrite an untracked file.
         reset_r = _run(["reset", "--keep", f"origin/{branch}"], worktree)
         if reset_r.returncode != 0:
-            raise HarnessError("remote-head-diverged",
-                                f"sync failed: reset --keep origin/{branch}: "
+            # No cmd: the failed command is a reset, which must not reach the owner.
+            raise HarnessError(UNCOMMITTED_KIND,
+                                f"sync refused: could not update to origin/{branch}: "
                                 + (reset_r.stderr or "").strip()[:200],
-                                cmd=f"git reset --keep origin/{branch}",
                                 output=(reset_r.stderr or ""))
         head_r = _run(["rev-parse", "HEAD"], worktree)
         return head_r.stdout.strip()
@@ -427,6 +432,7 @@ class Reconcile:
     remote_sha: str
     evidence: str
     child_prs: tuple[int, ...] = ()   # merged stacked child PRs; set only for "stacked-child"
+    error_kind: str = "remote-head-diverged"   # HarnessError kind to raise when "diverged"
 
 
 def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=None) -> bool:
@@ -465,7 +471,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     match   — remote head equals expected_sha; no mutation.
     synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content, or an adopt was declined because tracked files have uncommitted edits (or `git status` failed); caller must fail closed.
+    diverged — remote head has different content, or an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND); caller must fail closed with r.error_kind.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
@@ -514,7 +520,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         why = (f"remote head moved {expected_sha[:8]} -> {remote[:8]}; not synced: tracked "
                "files have uncommitted edits, or git status failed")
         log.error("reconcile_remote_head: %s", why)
-        return Reconcile("diverged", remote, why)
+        return Reconcile("diverged", remote, why, error_kind=UNCOMMITTED_KIND)
 
     def _adopt(kind: str) -> Reconcile:
         if not tracked_tree_is_clean(worktree, run_git=run_git):

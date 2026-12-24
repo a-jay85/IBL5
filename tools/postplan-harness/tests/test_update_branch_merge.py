@@ -771,6 +771,38 @@ def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
+# git words a modified tracked file as "not uptodate"; it is still local work.
+def test_sync_refused_by_modified_tracked_file_is_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    _update_branch_merge(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    changed = _sh("diff", "--name-only", "HEAD", "origin/feat", cwd=s["wt"]).splitlines()[0]
+    (pathlib.Path(s["wt"]) / changed).parent.mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(s["wt"]) / changed).write_text("local edit\n")
+    with pytest.raises(gitutil.HarnessError) as ei:
+        gitutil.sync_to_remote("feat", s["wt"])
+    assert ei.value.kind == "uncommitted-edits"
+
+
+# A clean tree whose reset fails must not be reported as uncommitted edits.
+def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    (pathlib.Path(s["wt"]) / ".git" / "index.lock").write_text("")
+
+    def run_git(args, cwd):
+        if args[0] == "status":   # the lock must reach the reset, not the status check
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return gitutil._default_run_git(args, cwd)
+
+    with pytest.raises(gitutil.HarnessError) as ei:
+        _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    assert "index.lock" in str(ei.value) and "File exists" in str(ei.value)
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
+
+
 # Mutation: treat a failed `git status` as a clean tree.
 @pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
 def test_git_status_failure_declines_adopt(tmp_path, failure):

@@ -1751,7 +1751,7 @@ def _record_stacked_child(res, sc) -> None:
 
 def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
     """The watch started on the pushed head came back "diverged"."""
-    if bg_ci.error_kind == gitutil.UNCOMMITTED_KIND:
+    if bg_ci.error_kind in (gitutil.UNCOMMITTED_KIND, gitutil.SYNC_FAILED_KIND):
         log(f"phase2: ERROR {bg_ci.evidence}; failing closed")
     else:
         log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
@@ -1763,7 +1763,7 @@ def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "",
                                kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
     """Remote PR head was rewritten with different content, or the sync to it was
-    refused (`kind` = UNCOMMITTED_KIND). Never push over it.
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
@@ -4597,15 +4597,16 @@ def _reported_gate_class(res: RunResult) -> str:
 def exit_code_for(res: RunResult) -> int:
     """Process exit code from a terminal RunResult.
     3 = fail-closed sentinel: bin/post-plan-now MUST NOT escalate to the /post-plan
-        skill session. Six kinds land here. `rebase-conflict` — a stacked-branch
+        skill session. Seven kinds land here. `rebase-conflict` — a stacked-branch
         rebase a human must judge. `local-gate` — a pre-commit/pre-push hook denial
         (ADR trigger, stale doc, rules byte budget). `remote-head-diverged`: the PR
         branch was rewritten on GitHub with content the harness did not produce; a
         skill re-run would re-rebase and push over it. `uncommitted-edits`: the sync to a
-        moved PR branch was refused to protect work in the worktree. `llm-usage-limit`: the Claude
+        moved PR branch was refused to protect work in the worktree. `sync-failed`: git
+        could not make that update for another reason. `llm-usage-limit`: the Claude
         CLI returned a session/rate/API limit message; a skill re-run would hit the
         same wall immediately. `llm-auth-expired`: the Claude CLI login expired; the
-        skill re-run uses the same login. All six are deterministic walls the ~1M-token skill
+        skill re-run uses the same login. All seven are deterministic walls the ~1M-token skill
         re-run cannot climb.
     1 = any other typed failure: bin/post-plan-now re-runs the full /post-plan skill.
     0 = shipped (armed or held), nothing to ship, degraded, hold-repeat declined,
@@ -4828,6 +4829,11 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
                "protect uncommitted work here (or git status could not be read).")
         steps = ["git status  (shows the edits and new files; if it fails, fix that first)",
                  "Commit them, or set them aside: git stash push --include-untracked"]
+    elif key == gitutil.SYNC_FAILED_KIND:
+        why = ("This branch moved on GitHub, and git could not update this folder to "
+               "match. Git's own message is below.")
+        steps = ["git status  (check the state of this folder)",
+                 "Fix what git's message reports"]
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]
@@ -5826,6 +5832,13 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"kind={res.error_kind}{pr}. {evidence} "
                     "Run `git status` in the worktree, commit or stash the edits, "
                     "then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.SYNC_FAILED_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — git could not update the folder to the "
+                    f"moved PR branch at {_stage_of(res)}; ERROR terminal=failed "
+                    f"kind={res.error_kind}{pr}. {evidence} "
+                    "Fix what git reports, then re-run bin/post-plan-now.")
         if res.error_kind == "remote-head-diverged":
             ev = res.error or ""
             if ev.startswith("remote-head-diverged: "):

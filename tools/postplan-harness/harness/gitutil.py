@@ -302,7 +302,12 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
 
 REMOTE_DIVERGED_KIND = "remote-head-diverged"   # the remote holds content this folder does not
 UNCOMMITTED_KIND = "uncommitted-edits"          # sync refused to protect work in the folder
-REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND)
+SYNC_FAILED_KIND = "sync-failed"                # git could not update the folder, for another reason
+REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND)
+
+# How `reset --keep` words a refusal that protects work in the folder. An unstaged
+# edit is reported as "not uptodate", not "would be overwritten".
+_LOCAL_WORK_REFUSALS = ("would be overwritten", "not uptodate")
 
 
 def sync_to_remote(branch, worktree, *, run_git=None) -> str:
@@ -314,10 +319,17 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
         reset_r = _run(["reset", "--keep", f"origin/{branch}"], worktree)
         if reset_r.returncode != 0:
             # No cmd: the failed command is a reset, which must not reach the owner.
-            raise HarnessError(UNCOMMITTED_KIND,
-                                f"sync refused: could not update to origin/{branch}: "
-                                + (reset_r.stderr or "").strip()[:200],
-                                output=(reset_r.stderr or ""))
+            err = (reset_r.stderr or "").strip()
+            if any(m in err for m in _LOCAL_WORK_REFUSALS):
+                raise HarnessError(UNCOMMITTED_KIND,
+                                    f"sync refused: could not update to origin/{branch}: "
+                                    + err[:200],
+                                    output=err)
+            # git prints the cause first and generic advice last; keep the cause.
+            cause = err.splitlines()[0] if err else f"git exited {reset_r.returncode}"
+            raise HarnessError(SYNC_FAILED_KIND,
+                                f"could not update to origin/{branch}: {cause}",
+                                output=cause)
         head_r = _run(["rev-parse", "HEAD"], worktree)
         return head_r.stdout.strip()
     except HarnessError:

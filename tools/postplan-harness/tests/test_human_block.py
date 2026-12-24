@@ -276,3 +276,17 @@ def test_extractors_return_empty_on_no_match(fn):
     assert extractor("") == []
     assert extractor(None) == []
     assert extractor("nothing useful here, just prose.") == []
+
+
+def test_sync_failed_block_and_result_quote_git_and_claim_no_edits():
+    cause = "fatal: Unable to create '/w/.git/index.lock': File exists."
+    res = _res("sync-failed", "sync-failed: could not update to origin/feat/thing: " + cause,
+               error_output_tail=cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    assert runner.exit_code_for(res) == 3
+    assert "kind=sync-failed" in line
+    for text in (block, line):
+        assert "index.lock': File exists." in text
+        assert "uncommitted" not in text and "stash" not in text
+        assert "git reset" not in text and "rebase" not in text

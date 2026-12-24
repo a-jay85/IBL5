@@ -295,8 +295,8 @@ E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fi
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 SABOTAGE_RE='[Mm]utation|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily)|(go(es)?|turns?) red|must fail'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
-ON_STACK_RE='[Oo]n (the|a|this|its|your) ([A-Za-z-]+ ){0,3}stack'
-TEST_WORD_RE='\.spec\.ts|[Pp][Hh][Pp][Uu]nit|[Ii]ntegration|E2E|(^|[^A-Za-z])CI([^A-Za-z]|$)|[Rr]ows? [0-9]'
+ON_STACK_RE='(^|[^A-Za-z])([Oo]n|[Aa]gainst|[Ww]ith|[Ii]n|[Tt]o|[Ff]rom|[Uu]sing|[Vv]ia|[Tt]hrough) (the|a|this|its|your) ([A-Za-z-]+ ){0,3}stack'
+TEST_WORD_RE='\.spec\.ts|[Pp][Hh][Pp][Uu]nit|[Ii]ntegration|E2E'
 # "<reason>=<ERE>". These have no refusal of their own: today only the stack rules stop them.
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender)(s|ed)? (the|a|each|this) [A-Za-z -]{0,20}page'
@@ -416,7 +416,7 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
                 fi
             fi
             if [[ "$unit" =~ $ON_STACK_RE ]]; then
-                hit=${BASH_REMATCH[0]}
+                hit=${BASH_REMATCH[0]#[^A-Za-z]}
                 if ! names_a_test "$unit" && ! [[ "$unit" =~ $TEST_WORD_RE ]]; then
                     STACK_WHY="uses the stack for a step that names no test: ${hit:0:60}"
                     return 1

@@ -369,8 +369,12 @@ orphan_cases() {
     admin="$(sed -n '1s/^gitdir: //p' "$wts/live/.git")"
     printf 'gitdir: ../../%s/.git/worktrees/%s\n' "${e##*/}" "${admin##*/}" > "$wts/relcopy/.git"
     printf 'new\n' > "$wts/relcopy/new.txt"
+    # A slashed branch name nests the worktree under a folder git does not list.
+    git -C "$e" worktree add -q -b feat/nested "$wts/feat/nested" master >/dev/null 2>&1
 
     out="$(run_cleanup "$e")"
+    assert_has "orphan-group-folder-kept" \
+        "SKIP orphan feat: a registered worktree lives inside it" "$out"
     for name in plain inrepo jsbempty; do
         assert_has "orphan-$name-removed" "WOULD remove orphan: $name" "$out"
     done

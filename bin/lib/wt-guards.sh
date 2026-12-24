@@ -395,11 +395,29 @@ nested_jsb_native_keep_reason() {
 # ownership (backlog#2530). Anything that cannot be proven is a keep reason.
 orphan_dir_keep_reason() {
     local dir="${1%/}" root="${2%/}" common ptr base owner sib sib_common
+    local registered line parent
     common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
     if [ -z "$common" ]; then
         echo "cannot tell which repository owns it (git failed in $root)"
         return 0
     fi
+    # A slashed branch name (feat/foo) nests its worktree one level down, so
+    # git does not list the parent folder although live work sits inside it.
+    if ! registered=$(git -C "$root" worktree list --porcelain 2>/dev/null); then
+        echo "cannot tell what is inside it (git worktree list failed in $root)"
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ "$line" == 'worktree '* ]] || continue
+        parent="${line#worktree }"
+        while [[ "$parent" == /*/* ]]; do
+            parent="${parent%/*}"
+            if [ "$parent" -ef "$dir" ]; then
+                echo "a registered worktree lives inside it (${line#worktree })"
+                return 0
+            fi
+        done
+    done <<< "$registered"
     if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
         if [ -d "$dir/.git" ]; then
             echo "it is a standalone clone"

@@ -31,6 +31,7 @@ com.ibl5.bug-bot keepalive
 com.ibl5.bug-pipeline-cron standard
 com.ibl5.db-backups-pull standard
 com.ibl5.db-sync-nightly standard
+com.ibl5.disk-guard standard
 com.ibl5.docfix-poll standard
 com.ibl5.errors-watch opt-in
 com.ibl5.flake-backlog-filer standard

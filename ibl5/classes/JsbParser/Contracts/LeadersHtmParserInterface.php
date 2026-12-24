@@ -17,9 +17,9 @@ interface LeadersHtmParserInterface
      *
      * @param string $filePath Path to the Leaders.htm file
      * @return array{
-     *   individual: array<string, list<string>>,
-     *   stat_leaders: array<string, list<array{name: string, stat: string}>>,
-     *   teams: array<string, list<string>>
+     *   individual: array<string, list<array{name: string, team: string}>>,
+     *   stat_leaders: array<string, list<array{name: string, team: string, stat: string}>>,
+     *   teams: array<string, list<array{name: string, team: string}>>
      * }
      * @throws \RuntimeException If file cannot be read or has invalid structure
      */

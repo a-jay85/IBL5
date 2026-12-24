@@ -21,8 +21,9 @@ class AllStarAppearancesRepository extends \Database\BaseMysqliRepository implem
      */
     public function getAllStarAppearances(): array
     {
+        // Two players of one name can hold one award in one year; a name counts it once.
         $query = "SELECT a.name, h.pid, COUNT(*) as appearances
-            FROM `ibl_awards` a
+            FROM (SELECT DISTINCT year, award, name FROM `ibl_awards`) a
             LEFT JOIN (SELECT DISTINCT pid, name FROM `ibl_hist`) h ON h.name = a.name
             WHERE a.award LIKE '%Conference All-Star'
             GROUP BY a.name, h.pid

@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# bin/disk-guard: stop throwaway Docker containers when the Mac's disk runs low (ADR-0366).
+#
+# launchd runs it every 30 seconds (com.ibl5.disk-guard). When free space drops
+# below DISK_GUARD_MIN_GB it stops every running container that was started with
+# --rm and was not created by Docker Compose, then sends the owner one message.
+# Compose sites and long-lived containers such as the CI runner are never stopped.
+# With nothing to stop it only sends the message, at most once per
+# DISK_GUARD_DM_SECS. A failed stop and a silent Docker each have their own such
+# limit, so the first one is always sent. A message that fails to send is kept and
+# tried again after 1 minute, then 2, 4, 8 and at most 15. A stop goes unreported
+# only when the disk is too full to keep the message and Discord is unreachable too.
+#
+# An unreadable disk reading stops nothing. Every Docker and message call is
+# killed at its time limit, so one stuck call cannot hold up later runs. A disk
+# too full for the lock or message files does not stop the check.
+#
+# Usage:
+#   bin/disk-guard                       one check (what launchd runs)
+#   bin/disk-guard --dry-run             print what a check would do; change nothing
+#   bin/disk-guard --print-schedule      print the launchd plist; change nothing
+#   bin/disk-guard --install-schedule    install and load the job (main checkout only)
+#   bin/disk-guard --uninstall-schedule  unload and remove the job
+#
+# Env:
+#   DISK_GUARD_ENABLED    "0" turns the check off (1)
+#   DISK_GUARD_MIN_GB     act below this many free GB (20)
+#   DISK_GUARD_DM_SECS    least seconds between messages when nothing was stopped (3600)
+#   DISK_GUARD_STATE_DIR  lock, stamps and unsent message (~/.local/state/ibl5-disk-guard)
+#   DISK_GUARD_CALL_SECS  one time limit for every Docker and message call (0 = built-in limits)
+#   DISK_GUARD_DF, DISK_GUARD_DOCKER, DISCORD_DM_BIN   test seams
+#
+# Exit codes: 0 = check done or skipped, 1 = disk or Docker could not be read, or a
+# stop failed, 2 = usage error.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+: "${HOME:?disk-guard: HOME is unset}"
+
+ACTION="check"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)            DRY_RUN=1 ;;
+    --print-schedule)     ACTION="print" ;;
+    --install-schedule)   ACTION="install" ;;
+    --uninstall-schedule) ACTION="uninstall" ;;
+    -h|--help) awk 'NR<3{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"; exit 0 ;;
+    *) printf 'disk-guard: unknown option: %s\n' "$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$DRY_RUN:$ACTION" in
+  1:install|1:uninstall) echo 'disk-guard: --dry-run works only with a check' >&2; exit 2 ;;
+esac
+
+# shellcheck source=bin/lib/launchd-sched.sh
+. "$REPO_ROOT/bin/lib/launchd-sched.sh"
+# shellcheck source=bin/lib/tick-guards.sh
+. "$REPO_ROOT/bin/lib/tick-guards.sh"
+# shellcheck source=bin/lib/dm.sh
+. "$REPO_ROOT/bin/lib/dm.sh"
+
+# ── Schedule ─────────────────────────────────────────────────────────────────
+LABEL="com.ibl5.disk-guard"
+PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
+MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
+DEFAULT_STATE_DIR="$HOME/.local/state/ibl5-disk-guard"
+
+plist_body() {
+  lsched_key_string Label "$LABEL"
+  lsched_wrapped_program_arguments "$MAIN_WT/bin/disk-guard"
+  lsched_key_integer StartInterval 30
+  lsched_key_bool RunAtLoad true
+  lsched_key_string WorkingDirectory "$MAIN_WT"
+  lsched_env_path "$LSCHED_JOB_PATH"
+  lsched_key_string StandardOutPath "$DEFAULT_STATE_DIR/run.log"
+  lsched_key_string StandardErrorPath "$DEFAULT_STATE_DIR/run.log"
+}
+
+case "$ACTION" in
+  print) lsched_plist plist_body; exit 0 ;;
+  install)
+    if [ "$REPO_ROOT" != "$MAIN_WT" ]; then
+      printf 'disk-guard: install from the main checkout (%s), not %s\n' "$MAIN_WT" "$REPO_ROOT" >&2
+      exit 1
+    fi
+    lsched_install "$LABEL" "$PLIST_PATH" plist_body "$DEFAULT_STATE_DIR" || exit 1  # dry-run-ok: --dry-run with install exits 2 above
+    printf 'Installed %s (every 30 s). Program: %s\n' "$LABEL" "$MAIN_WT/bin/disk-guard"
+    exit 0 ;;
+  uninstall) lsched_uninstall "$LABEL" "$PLIST_PATH"; exit 0 ;;
+esac
+
+# ── One check ────────────────────────────────────────────────────────────────
+[ "${DISK_GUARD_ENABLED:-1}" != "0" ] || exit 0
+
+MIN_GB="${DISK_GUARD_MIN_GB:-20}"
+DM_SECS="${DISK_GUARD_DM_SECS:-3600}"
+CALL_SECS="${DISK_GUARD_CALL_SECS:-0}"
+for n in "$MIN_GB" "$DM_SECS" "$CALL_SECS"; do
+  case "$n" in
+    ''|*[!0-9]*|??????????*)
+      printf 'disk-guard: DISK_GUARD_MIN_GB, DISK_GUARD_DM_SECS and DISK_GUARD_CALL_SECS must be whole numbers\n' >&2; exit 2 ;;
+  esac
+done
+MIN_GB=$((10#$MIN_GB)); DM_SECS=$((10#$DM_SECS)); CALL_SECS=$((10#$CALL_SECS))
+DF_BIN="${DISK_GUARD_DF:-/bin/df}"
+DOCKER="${DISK_GUARD_DOCKER:-docker}"
+DM_CMD="$(dm_bin "$REPO_ROOT/bin" DISCORD_DM_BIN)"
+STATE_DIR="${DISK_GUARD_STATE_DIR:-$DEFAULT_STATE_DIR}"
+UNSENT="$STATE_DIR/unsent-message"
+RETRY="$STATE_DIR/retry-after"
+STAMP="$STATE_DIR/last-message"
+LOCK="$STATE_DIR/lock"
+
+log() { printf '%s disk-guard: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+lock_event() { [ "$1" != "write-failed" ] || log "could not write lock $2"; }
+# limited <seconds> <cmd...>: run cmd, and SIGKILL it and its children at the limit
+# (exit 124). macOS ships perl but no timeout(1). SIGALRM alone is not enough: the
+# docker CLI is a Go program and ignores it.
+limited() {
+  local secs="$1"; shift
+  [ "$CALL_SECS" -eq 0 ] || secs="$CALL_SECS"
+  perl -e '
+    my $secs = shift;
+    my $pid = fork;
+    exit 127 unless defined $pid;
+    if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    my $end = sub { kill "KILL", -$pid, $pid; exit 124 };
+    $SIG{ALRM} = $SIG{TERM} = $SIG{INT} = $end;
+    alarm $secs;
+    waitpid $pid, 0;
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$secs" "$@"
+}
+# save <file> <text>: replace the file. Returns nonzero when it cannot be written.
+save() { { printf '%s\n' "$2" > "$1"; } 2>/dev/null; }
+
+# throwaway_containers: "<id> <name>" per running --rm container outside Compose.
+# Returns 1 when Docker did not answer. A container that ends between the two
+# calls makes inspect exit nonzero while it still prints the others, so only an
+# empty answer counts as a failure there. It reads through pipes because bash may
+# put a here-string in a temp file, which fails on a full disk.
+throwaway_containers() {
+  local list out id auto compose name
+  local -a ids
+  list="$(limited 10 "$DOCKER" ps -q --no-trunc 2>/dev/null)" || return 1
+  [ -n "$list" ] || return 0
+  mapfile -t ids < <(printf '%s\n' "$list")
+  # "with" prints nothing for a missing label. A bare "index" prints "<no value>".
+  # Compose puts its project label on the images it builds, and "docker run" copies
+  # it from the image. Only a container Compose created has a container number or a
+  # one-off label. "docker compose run" sets the one-off label and no number.
+  out="$(limited 10 "$DOCKER" inspect --format '{{.Id}}|{{.HostConfig.AutoRemove}}|{{with .Config.Labels}}{{with index . "com.docker.compose.container-number"}}{{.}}{{end}}{{with index . "com.docker.compose.oneoff"}}{{.}}{{end}}{{end}}|{{.Name}}' "${ids[@]}" 2>/dev/null)" || [ -n "$out" ] || return 1
+  while IFS='|' read -r id auto compose name; do
+    if [ "$auto" = "true" ] && [ -z "$compose" ]; then printf '%s %s\n' "$id" "${name#/}"; fi
+  done < <(printf '%s\n' "$out")
+  return 0
+}
+
+# send_dm <text>: --chunk because discord-dm otherwise cuts a long text and exits 0.
+# It names the caller, because discord-dm would find the perl wrapper of `limited`.
+send_dm() { DISCORD_DM_CALLER=disk-guard limited 20 "$DM_CMD" --attempts 1 --no-fallback --quiet --chunk "$1" >/dev/null 2>&1; }
+
+# send_unsent: send the saved messages, and drop each one only once it is delivered.
+# It sends whole lines in batches that fit one Discord message, so a failure does
+# not send the earlier batches again. discord-dm logs the full text of every failed
+# send, so each failure doubles the wait before the next try.
+send_unsent() {
+  local next=0 wait=0 now batch n
+  local -a lines
+  [ -f "$UNSENT" ] && [ -s "$UNSENT" ] || return 0
+  now="$(date +%s)"
+  if [ -f "$RETRY" ]; then read -r next wait < "$RETRY" || true; fi
+  case "$next:$wait" in :*|*:|*[!0-9:]*) next=0; wait=0 ;; esac
+  # A time more than 15 minutes ahead means the clock was set back.
+  if [ "$now" -lt "$next" ] && [ $((next - now)) -le 900 ]; then return 0; fi
+  mapfile -t lines < "$UNSENT"
+  while [ "${#lines[@]}" -gt 0 ]; do
+    batch="${lines[0]}"; n=1
+    while [ "$n" -lt "${#lines[@]}" ] && [ $((${#batch} + 1 + ${#lines[n]})) -le 1900 ]; do
+      batch+=$'\n'"${lines[n]}"; n=$((n + 1))
+    done
+    send_dm "$batch" || break
+    lines=("${lines[@]:n}")
+    # Emptying the file works on a full disk. A rewrite goes through a second file,
+    # so a failed write keeps every saved line.
+    if [ "${#lines[@]}" -eq 0 ]; then
+      : > "$UNSENT"
+    elif ! { save "$UNSENT.new" "$(printf '%s\n' "${lines[@]}")" && mv -f "$UNSENT.new" "$UNSENT"; }; then
+      log "could not drop sent lines from $UNSENT"
+    fi
+  done
+  if [ "${#lines[@]}" -eq 0 ]; then
+    rm -f "$RETRY"
+    return 0
+  fi
+  wait=$((wait * 2))
+  [ "$wait" -ge 60 ] || wait=60
+  [ "$wait" -le 900 ] || wait=900
+  save "$RETRY" "$((now + wait)) $wait"
+  log "message not sent, will try again in $wait seconds"
+}
+
+# claim_slot <stamp>: true when no message of this kind went out in the last
+# DM_SECS, and records this one. When the stamp cannot be written, it is true only
+# in the first 30 seconds (one run) of every 10 minutes, so a full disk does not
+# send a message on every run.
+claim_slot() {
+  local last period="$DM_SECS"
+  last="$(cat "$1" 2>/dev/null || true)"
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  # A stamp in the future means the clock was set back.
+  [ "$last" -le "$now" ] || last=0
+  [ $((now - last)) -ge "$DM_SECS" ] || return 1
+  ! save "$1" "$now" || return 0
+  log "could not write $1"
+  [ "$period" -le 600 ] || period=600
+  [ "$period" -eq 0 ] || [ $((now % period)) -lt 30 ]
+}
+
+if [ "$DRY_RUN" != 1 ]; then
+  # A full disk can refuse these writes, and that is when the check matters most.
+  mkdir -p "$STATE_DIR" || log "could not make $STATE_DIR"
+  # No run lasts 10 minutes. An older lock is from a crash, and after a reboot its
+  # PID may belong to another program.
+  [ -z "$(find "$LOCK" -mmin +10 2>/dev/null)" ] || tick_lock_release "$LOCK"
+  lock_rc=0
+  tick_lock_acquire "$LOCK" lock_event || lock_rc=$?
+  case "$lock_rc" in
+    0) trap 'tick_lock_release "$LOCK"' EXIT ;;
+    1) exit 0 ;;
+  esac
+fi
+
+rc=0
+free="$(free_disk_gb "$DF_BIN" "$HOME")" || { log "could not read free disk space"; exit 1; }
+
+if [ "$free" -ge "$MIN_GB" ]; then
+  if [ "$DRY_RUN" = 1 ]; then
+    printf '%s GB free, limit %s GB: nothing to do\n' "$free" "$MIN_GB"
+    exit 0
+  fi
+  send_unsent
+  exit 0
+fi
+
+docker_ok=1
+# Both rc=1 paths below alert through $msg: claim_slot limits it to one per
+# DISK_GUARD_DM_SECS, it is saved to $UNSENT, and send_unsent sends it before exit.
+targets="$(throwaway_containers)" || { docker_ok=0; rc=1; }  # dm-ok: msg reports it, send_unsent delivers it
+
+if [ "$DRY_RUN" = 1 ]; then
+  [ "$docker_ok" = 1 ] || targets="nothing (Docker did not answer)"
+  printf '%s GB free, limit %s GB: would stop: %s\n' "$free" "$MIN_GB" "${targets:-nothing}"
+  exit "$rc"
+fi
+
+stopped=""; failed=""
+if [ -n "$targets" ]; then
+  # All at once: a job that ignores the stop signal must not delay the next one.
+  declare -A pids=() cids=()
+  while read -r id name; do
+    limited 15 "$DOCKER" stop -t 2 "$id" >/dev/null 2>&1 &
+    pids["$name"]=$!
+    cids["$name"]="$id"
+  done < <(printf '%s\n' "$targets")
+  for name in "${!pids[@]}"; do
+    stop_rc=0; wait "${pids[$name]}" || stop_rc=$?
+    if [ "$stop_rc" -eq 0 ]; then stopped="$stopped $name"; continue; fi
+    # Only an answered, empty list proves the job is gone. No answer counts as a
+    # failed stop. A gone job counts as stopped when the stop hit its time limit
+    # (124), because Docker may have finished it late. Otherwise the --rm job ended
+    # by itself before the stop reached it.
+    if left="$(limited 10 "$DOCKER" ps -q --filter "id=${cids[$name]}" 2>/dev/null)" && [ -z "$left" ]; then
+      [ "$stop_rc" -ne 124 ] || stopped="$stopped $name"
+      continue
+    fi
+    failed="$failed $name"; rc=1  # dm-ok: msg reports it, send_unsent delivers it
+  done
+fi
+
+msg="Mac disk is low: ${free} GB free (limit ${MIN_GB} GB)."
+[ -z "$stopped" ] || msg="$msg I stopped these throwaway Docker jobs:${stopped}."
+[ -z "$failed" ] || msg="$msg I could not stop:${failed}."
+[ "$docker_ok" = 1 ] || msg="$msg Docker did not answer, so I stopped nothing."
+[ -n "$targets" ] || [ "$docker_ok" = 0 ] || msg="$msg No throwaway Docker job is running, so something else is filling it."
+[ -z "$targets" ] || [ -n "$stopped$failed" ] || msg="$msg The throwaway Docker jobs ended on their own."
+log "$msg"
+
+now="$(date +%s)"
+send=0
+if [ -n "$failed" ]; then
+  if claim_slot "$STAMP-failed-stop"; then send=1; fi
+elif [ "$docker_ok" = 0 ]; then
+  if claim_slot "$STAMP-no-docker"; then send=1; fi
+elif [ -z "$stopped" ]; then
+  if claim_slot "$STAMP"; then send=1; fi
+fi
+# A stop is always sent. It leaves the nothing-to-stop limit alone, so a disk that
+# stays low afterward is reported on the next run.
+[ -z "$stopped" ] || send=1
+if [ "$send" = 1 ] && ! { printf '%s\n' "$msg" >> "$UNSENT"; } 2>/dev/null; then  # dry-run-ok: a dry run exits above
+  log "could not save the message, sending it directly"
+  send_dm "$msg" || log "message not sent and not saved"
+fi
+send_unsent
+exit "$rc"

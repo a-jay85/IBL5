@@ -138,7 +138,8 @@ class JsbImportResultTest extends TestCase
         $result->recordUpsert(0);
 
         $this->assertSame(0, $result->inserted);
-        $this->assertSame(1, $result->updated);
+        $this->assertSame(0, $result->updated);
+        $this->assertSame(1, $result->skipped);
     }
 
     public function testFromScoResultMapsFields(): void

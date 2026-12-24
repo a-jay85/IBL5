@@ -25,14 +25,22 @@ class DiscordRecorder
     /** When set, every send throws it in place of recording */
     public static ?\Exception $sendFailure = null;
 
+    private static bool $isProduction = false;
+
     public function __construct(
         private TeamIdentityRepositoryInterface $commonRepo,
         public readonly ?\Psr\Log\LoggerInterface $logger = null
     ) {
     }
 
-    public static function init(string $serverName): void
+    public static function init(bool $isProduction): void
     {
+        self::$isProduction = $isProduction;
+    }
+
+    public static function isProduction(): bool
+    {
+        return self::$isProduction;
     }
 
     public function getDiscordIDFromTeamname(string $teamname): string

@@ -42,7 +42,7 @@ export interface OpenPr {
   isDraft: boolean;
   labels: string[]; // label names
   body: string; // PR body ('' when null)
-  comments: string[]; // EVERY issue-comment body on the PR, any author, API order
+  comments: string[]; // issue-comment bodies by trusted authors (isTrustedMarkerComment), API order
   behindBy: number | null; // compare(master...head).behind_by; null = lookup failed/not fetched
 }
 export type SelectMode =
@@ -80,6 +80,24 @@ export interface TidyAction {
 export interface TidyPlan {
   actions: TidyAction[];
   noops: { pr: number; kind: TidyKind }[]; // already in the target state
+}
+
+// Author fields of one REST issue comment (`gh api .../issues/N/comments`). `user` is
+// null when the account is gone. The gh CLI shape for PR comments names these
+// fields differently, so do not pass that shape here.
+export interface RestCommentAuthor {
+  author_association?: string | null;
+  user?: { login?: string | null; type?: string | null } | null;
+}
+const TRUSTED_ASSOCIATIONS: readonly string[] = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+const MARKER_BOT_LOGIN = 'github-actions[bot]';
+
+// The repo is public, so anyone can post a comment that carries one of our markers.
+// ADR-0365, REST row, "Marker the bot may write": a trusted association, or the Actions bot.
+// The Actions bot's own association is CONTRIBUTOR, so the bot clause is required.
+export function isTrustedMarkerComment(c: RestCommentAuthor): boolean {
+  if (TRUSTED_ASSOCIATIONS.includes(c.author_association ?? '')) return true;
+  return c.user?.login === MARKER_BOT_LOGIN && c.user.type === 'Bot';
 }
 
 const SECONDS_PER_DAY = 86400;
@@ -175,7 +193,8 @@ export function refreshGalleryDir(pr: OpenPr): string | null {
   return last !== undefined && isStackedNote(last) ? `pr/${pr.number}/visual-review` : null;
 }
 
-// Every gallery SHA any open PR still links, plus every head SHA. No base,
+// Every gallery SHA an open PR still links from its body or a trusted author's
+// comment, plus every head SHA. No base,
 // draft, fork, or label filter: over-keeping costs disk, under-keeping breaks images.
 export function computeKeepList(prs: OpenPr[]): string[] {
   const keep = new Set<string>();

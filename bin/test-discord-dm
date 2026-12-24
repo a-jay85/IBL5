@@ -528,10 +528,16 @@ run_wh 204 "hi"
 [ "$(curl_calls)" = 1 ] && ok "W2: 204 is one curl call" || fail "W2: $(curl_calls) curl calls"
 [ ! -s "$SPOOL" ] && ok "W2: 204 not spooled" || fail "W2: 204 spooled"
 
+# W2b: a full disk refuses temp files. A TMPDIR that does not exist fails mktemp the same way.
+TMPDIR="$TMP/no-such-dir" run_wh 200 "disk is full"
+[ "$W_RC" = 0 ] && ok "W2b: sends with no temp folder" || fail "W2b: exit $W_RC"
+[ "$(body 1 | jq -r .content)" = "disk is full" ] && ok "W2b: the body arrives whole" || fail "W2b: body [$(body 1)]"
+
 # W3: 429 waits retry_after (0.2 rounds up to 1s), not the 15s backoff.
 SECONDS=0; run_wh 429,200 "hi"; W3_SECS=$SECONDS
 [ "$W_RC" = 0 ] && ok "W3: 429 then 200 exits 0" || fail "W3: exit $W_RC"
 [ "$(curl_calls)" = 2 ] && ok "W3: 429 retried once" || fail "W3: $(curl_calls) curl calls"
+[ "$(body 2 | jq -r .content)" = hi ] && ok "W3: the retry carries the body again" || fail "W3: body [$(body 2)]"
 [ "$W3_SECS" -lt 10 ] && ok "W3: waited retry_after, not the backoff" || fail "W3: took ${W3_SECS}s"
 
 # W4: other 4xx is permanent: one call, exit 1, spooled.

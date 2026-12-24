@@ -98,20 +98,28 @@ class TradeProcessorEffectsTest extends TestCase
         ], $this->assetMoves);
     }
 
-    /** Today an unknown receiving team gets team ID 0. The sender check is the only fail-closed side. */
-    public function testUnknownListeningTeamResolvesToTeamZero(): void
+    public function testUnknownListeningTeamRefusesPlayerLegWithoutMove(): void
     {
-        $processor = $this->makeProcessor([
-            self::leg(501, TradeItemType::Player->value, 'Metros', 'Nobody'),
-            self::leg(77, TradeItemType::DraftPick->value, 'Metros', 'Nobody'),
-        ]);
+        $processor = $this->makeProcessor([self::leg(501, TradeItemType::Player->value, 'Metros', 'Nobody')]);
 
-        $processor->processTrade(self::OFFER_ID);
+        $this->assertSame(
+            ['success' => false, 'error' => TradeProcessor::ASSET_NOT_OWNED_ERROR],
+            $processor->processTrade(self::OFFER_ID)
+        );
+        $this->assertSame([], $this->assetMoves);
+        $this->assertNotContains('COMMIT', $this->db->getOperationLog());
+    }
 
-        $this->assertSame([
-            ['player', 501, 0, 14],
-            ['pick', 77, 'Nobody', 0, 14],
-        ], $this->assetMoves);
+    public function testUnknownListeningTeamRefusesPickLegWithoutMove(): void
+    {
+        $processor = $this->makeProcessor([self::leg(77, TradeItemType::DraftPick->value, 'Metros', 'Nobody')]);
+
+        $this->assertSame(
+            ['success' => false, 'error' => TradeProcessor::ASSET_NOT_OWNED_ERROR],
+            $processor->processTrade(self::OFFER_ID)
+        );
+        $this->assertSame([], $this->assetMoves);
+        $this->assertNotContains('COMMIT', $this->db->getOperationLog());
     }
 
     public function testUnknownItemTypeReportsFailureWithNoTradeLine(): void

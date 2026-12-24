@@ -88,10 +88,14 @@ interface VotingRepositoryInterface
     public function fetchEndOfYearTotals(array $columnsWithWeights): array;
 
     /**
-     * Batch-resolve player IDs from player names
+     * Batch-resolve player IDs from vote names
      *
-     * @param list<string> $names Player names to look up
-     * @return array<string, int> Map of player name => pid (missing names omitted)
+     * A vote name is "Player Name, Team" or a bare player name. When one player has the name,
+     * his pid is used whatever the team says. When several share it, the team picks among them,
+     * and the entry is omitted unless exactly one of them is on that team.
+     *
+     * @param list<string> $names Vote names to look up
+     * @return array<string, int> Map of the vote name as passed in => pid (unresolved names omitted)
      */
     public function fetchPlayerIdsByNames(array $names): array;
 }

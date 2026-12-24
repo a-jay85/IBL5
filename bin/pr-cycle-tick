@@ -731,7 +731,7 @@ green_stale_hold() {
     # pcw_patch_id runs here only for its fetch. It brings in the PR head with its history, so the
     # fingerprint never falls back to a depth-1 fetch, which would cut that history in a shallow clone.
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
-    pcw_patch_id "$ROOT" "$pr" > /dev/null
+    pcw_patch_id "$ROOT" "$pr" "$sha" > /dev/null
     # cur_pid is the patch-id the marker's fp= carries (--binary --no-renames). The id pcw_patch_id
     # prints hashes a plain git diff, so the two never match on a rename or binary PR.
     # dry-run-ok: reads the merge base and fetches a commit only when it is missing; no ref, branch or worktree changes
@@ -879,7 +879,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     # rebase-and-push does not reset the cap. Captured here, before launch. Falls back to
     # the head SHA (today's keying, which never strands a PR) and says so once per head.
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
-    key="$(pcw_patch_id "$ROOT" "$pr")"
+    key="$(pcw_patch_id "$ROOT" "$pr" "$sha")"
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
     pcw_drop_pr_ref "$ROOT" "$pr"
     if [[ -z "$key" ]]; then

@@ -23,6 +23,7 @@ class WaiversSubmissionService implements WaiversSubmissionServiceInterface
     private readonly WaiversRosterSlotCounterInterface $slotCounter;
     private readonly TeamIdentityRepositoryInterface $teamIdentityRepo;
     private readonly WaiversTeamLockInterface $teamLock;
+    private readonly \League\LeagueContext $leagueContext;
 
     public function __construct(
         WaiversProcessorInterface $processor,
@@ -30,7 +31,8 @@ class WaiversSubmissionService implements WaiversSubmissionServiceInterface
         Season $season,
         WaiversRosterSlotCounterInterface $slotCounter,
         TeamIdentityRepositoryInterface $teamIdentityRepo,
-        WaiversTeamLockInterface $teamLock
+        WaiversTeamLockInterface $teamLock,
+        \League\LeagueContext $leagueContext
     ) {
         $this->processor = $processor;
         $this->salaryCapRepo = $salaryCapRepo;
@@ -38,6 +40,7 @@ class WaiversSubmissionService implements WaiversSubmissionServiceInterface
         $this->slotCounter = $slotCounter;
         $this->teamIdentityRepo = $teamIdentityRepo;
         $this->teamLock = $teamLock;
+        $this->leagueContext = $leagueContext;
     }
 
     /**
@@ -45,6 +48,12 @@ class WaiversSubmissionService implements WaiversSubmissionServiceInterface
      */
     public function submit(array $postData, ?string $verifiedTeamName): array
     {
+        // backlog#2671: waivers are IBL-only. In Olympics context the roster count, cap total and
+        // team lock would read Olympics tables, so refuse before any lock, read or write.
+        if ($this->leagueContext->isOlympics()) {
+            return ['success' => false, 'error' => 'Waiver moves are not available in the Olympics.'];
+        }
+
         // Acting team is the verified session team — never read from POST (IDOR fix D-08).
         // Authz verdict, not a redirect: the caller owns the response (backlog 6.22).
         if ($verifiedTeamName === null || $verifiedTeamName === '') {

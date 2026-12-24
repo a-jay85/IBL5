@@ -503,7 +503,8 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
             $season,
             new \Waivers\WaiversRosterSlotCounter(new \Team\TeamQueryRepository($conn)),
             $teamIdentityRepo,
-            $lock ?? new WaiversTeamLockRepository($conn)
+            $lock ?? new WaiversTeamLockRepository($conn),
+            self::createStub(\League\LeagueContext::class)
         );
     }
 

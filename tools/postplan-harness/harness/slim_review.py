@@ -33,6 +33,9 @@ PLAN_INLINE_CAP = 30_000
 # still push the prompt past MAX_PROMPT_BYTES, which degrades the seat and holds the PR.
 BODY_INLINE_CAP = 10_000
 MASTER_CONTEXT_CAP = 15_000
+# The PR files a partial diff leaves out, capped so the list cannot push a partial review
+# past MAX_PROMPT_BYTES. A full review carries no such list.
+LEFT_OUT_CAP = 5_000
 # An over-cap diff goes to a file outside the worktree, and the seat Reads it in ranges.
 # DIFF_FILE_CAP is the largest diff the seat attempts. Above it the seat is degraded and
 # the PR held. The ceiling math is in ADR-0328's 2026-12-08 addendum.
@@ -112,17 +115,58 @@ def _cap(text: str, cap: int, what: str) -> str:
             + f"\n[{what} cut at {cap} bytes]")
 
 
+def _left_out_section(left_out, worktree: str) -> str:
+    """The partial-diff note: `<status> <path>` for each PR file the diff leaves out.
+
+    Nothing left out gives an empty string, so a full review's prompt does not change.
+    """
+    entries = list(left_out or ())
+    if not entries:
+        return ""
+    shown: list[str] = []
+    size = 0
+    for entry in entries:
+        size += len(entry.encode()) + 1
+        if size > LEFT_OUT_CAP:
+            break
+        shown.append(entry)
+    cut = ""
+    tail = ("A file the plan or PR body promises that is on neither list is still missing, "
+            "and you report it as usual.")
+    if len(shown) < len(entries):
+        cut = (f"\n\nThis list was cut at {LEFT_OUT_CAP} bytes. The PR changes "
+               f"{len(entries) - len(shown)} more file(s) that it does not name.")
+        tail = ("A file on neither list may be one of the unnamed files, so look for it under "
+                "the worktree before you call it missing.")
+    listing = "\n".join(shown)
+    fence = _fence(listing)
+    return (f"## Partial diff: {len(entries)} other PR file(s) not shown\n\n"
+            "The diff below covers part of this PR. The PR also changes the files in this "
+            "list, and the harness left them out of the diff on purpose.\n\n"
+            f"{fence}text\n{listing}\n{fence}{cut}\n\n"
+            "Do not report a listed file as missing from the diff or the PR. This rule beats "
+            "any other instruction to report a test or file that is missing from the diff, for "
+            "the listed files only. Work the PR body or plan places in a listed file is not "
+            "missing just because the diff does not show it. "
+            f"Read that file under `{worktree}` and report the work only when it is not there. "
+            "A real defect you see there is still a finding. "
+            f"A `D` file is deleted by this PR. {tail}")
+
+
 def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
-                 pr_body: str, worktree: str, master_context: str = "", diff_file: str = "", harness_checks: str = "") -> str:
+                 pr_body: str, worktree: str, master_context: str = "", diff_file: str = "", harness_checks: str = "",
+                 left_out=()) -> str:
     """PR title and body, harness checks, owner request, security checklist, file list, diff, then the plan.
 
     The plan goes last and is capped at PLAN_INLINE_CAP. `master_context` is master's change
     to the shared files after a rebase. Empty context leaves the prompt byte-identical. `diff_file` is the absolute path of the
     full diff when it is over the inline cap. Empty keeps today's prompt.
     `harness_checks` is text the harness wrote itself, so it sits outside every fence. Empty
-    leaves the prompt byte-identical.
+    leaves the prompt byte-identical. `left_out` lists the PR files a partial diff omits (see
+    `_left_out_section`). Empty leaves the prompt byte-identical.
     """
     files = changed_files(diff)
+    scope = " in this diff" if left_out else ""
     cut = ""
     if len(diff.encode()) > DIFF_INLINE_CAP:
         full_size = len(diff.encode())
@@ -139,7 +183,7 @@ def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
                    "by this PR.")
         else:
             cut = (f"\n\nThe diff above was cut at {DIFF_INLINE_CAP} bytes. The changed-files "
-                   "list above names every file. Read each file the diff does not reach under "
+                   f"list above names every file{scope}. Read each file the diff does not reach under "
                    f"`{worktree}` before you answer. A `D` file is deleted by this PR.")
     pr_body = _cap(pr_body or "", BODY_INLINE_CAP, "PR body")
     master_context = _cap(master_context or "", MASTER_CONTEXT_CAP, "master diff")
@@ -157,6 +201,9 @@ def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
                      "already on master and are not part of this PR. Report a finding only on a "
                      "line the diff below adds, and only when it clashes with these changes.\n\n"
                      f"{master_fence}diff\n{master_context}\n{master_fence}")
+    partial_note = _left_out_section(left_out, worktree)
+    if partial_note:
+        parts.append(partial_note)
     if files:
         parts.append(f"## Changed files ({len(files)})\n\n"
                      + "\n".join(f"- `{f}`" for f in files))
@@ -287,7 +334,7 @@ def parse(stdout: str) -> dict:
 
 
 def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
-        master_context: str = "", harness_checks: str = "") -> dict:
+        master_context: str = "", harness_checks: str = "", left_out=()) -> dict:
     """Run the seat once. Never touches git; returns a degraded record on any failure.
 
     A record parsed from a reply carries `digest`; an early degraded return does not.
@@ -313,7 +360,8 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
             tool_kw["add_dirs"] = (spill_dir,)
         prompt = build_prompt(diff, plan or "", intent, pr_title or "", pr_body or "",
                               worktree, master_context=master_context or "",
-                              diff_file=diff_file, harness_checks=harness_checks)
+                              diff_file=diff_file, harness_checks=harness_checks,
+                              left_out=left_out)
         if len(prompt.encode()) > MAX_PROMPT_BYTES:
             # The adapter would cut the tail, and the seat would review a partial prompt.
             return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")

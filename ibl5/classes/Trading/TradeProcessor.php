@@ -249,11 +249,12 @@ class TradeProcessor implements TradeProcessorInterface
                     $pickData['teampick'] . " Round " .
                     $pickData['round'] . " draft pick to the $listeningTeamName.<br>";
 
-        // Resolve team IDs. An unknown sender fails closed: teamid 0 means free
-        // agents / unowned picks, so a `?? 0` default would let it take those.
-        $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName) ?? 0;
+        // Resolve team IDs. An unknown team on either side fails closed: teamid 0
+        // means free agents / unowned picks, so a `?? 0` default would take a pick
+        // from there or send this one there.
+        $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName);
         $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName);
-        if ($offeringTeamId === null) {
+        if ($offeringTeamId === null || $listeningTeamId === null) {
             return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
         }
 
@@ -278,8 +279,6 @@ class TradeProcessor implements TradeProcessorInterface
      */
     private function processPlayer(int $itemId, string $offeringTeamName, string $listeningTeamName): array
     {
-        $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName) ?? 0;
-
         // Get full player data from repository
         $playerData = $this->assetRepository->getPlayerById($itemId);
 
@@ -291,8 +290,10 @@ class TradeProcessor implements TradeProcessorInterface
                     $playerData['pos'] . " " .
                     $playerData['name'] . " to the $listeningTeamName.<br>";
 
+        // An unknown team on either side fails closed, as in processDraftPick().
+        $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName);
         $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName);
-        if ($offeringTeamId === null) {
+        if ($listeningTeamId === null || $offeringTeamId === null) {
             return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
         }
 

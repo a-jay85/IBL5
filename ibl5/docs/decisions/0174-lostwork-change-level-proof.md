@@ -1,6 +1,6 @@
 ---
 description: The post-plan lost-work proof reads the post-rebase tree per branch line instead of comparing numstat rows, so master edits to the same file no longer block; ambiguity still blocks.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0174: Lost-work proof compares branch changes against the post-rebase tree
@@ -141,11 +141,15 @@ lost deletion), `tools/postplan-harness/tests/test_gitad_squash_before_onto.py` 
 base with a reversed master deletion, a branch deletion still charged, the non-ancestor
 parent), and `bin/test-postplan-arm-conditions` §5.9g.
 
+## Addendum 2026-12-23: where the behavior table is pinned
+
+Decision item 5 and the 2026-10-19 addendum cite §5.9g of `bin/test-postplan-arm-conditions`. That script has no such section and no lost-work cases. The proof's fixtures are in `tools/postplan-harness/tests/test_lostwork_change_level.py`, with the stacked-base cases in `tools/postplan-harness/tests/test_gitad_squash_before_onto.py`.
+
 ## References
 
 - `.claude/review-shared/scripts/lostwork.sh`: the proof.
 - `tools/postplan-harness/harness/adapters/gitad.py`: `_load_lostwork`, `_prove_tree_equivalent`, `prove_lostwork` consume the unchanged contract.
 - `tools/postplan-harness/harness/adapters/gitad.py` and `tools/postplan-harness/harness/conflict_ladder.py`: the conflict-resolution path that runs the proof.
-- `tools/postplan-harness/tests/test_lostwork_change_level.py` and `bin/test-postplan-arm-conditions` §5.9g: the behavior table.
+- `tools/postplan-harness/tests/test_lostwork_change_level.py`: the behavior table.
 - `tools/postplan-harness/scripts/lostwork-backtest.sh`: reconstructs the seven real runs.
 - `ibl5/docs/decisions/0134-harness-conflict-autoresolve.md`: the conjunctive gate this proof sits behind.

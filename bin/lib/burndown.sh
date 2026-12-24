@@ -1294,10 +1294,12 @@ bd_out_of_repo_comment_body() {
     printf 'Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes.\n\n<!-- burndown-out-of-repo -->'
 }
 
-# bd_last_blocked_marker <comments-json> — print N from the last
-# blocked-skip comment, whose whole body must match bd_blocked_comment_body, or nothing.
+# bd_last_blocked_marker <comments-json> — print N from the last blocked-skip
+# comment, or nothing. The whole body must match bd_blocked_comment_body. One
+# trailing claude-attribution footer line is dropped first, because the gh hook
+# adds it to every comment. bd_apply_skip_label drops the same footer.
 bd_last_blocked_marker() {
-    jq -r '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR" or .author.login == "github-actions") | (.body // "") | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- burndown-blocked-by: (?<n>[0-9]+) -->\\s*\\z") | .n] | last // empty' <<< "$1"
+    jq -r '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR" or .author.login == "github-actions") | (.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- burndown-blocked-by: (?<n>[0-9]+) -->\\s*\\z") | .n] | last // empty' <<< "$1"
 }
 
 # bd_apply_skip_label <issue> <reason> [<blocked_by>] — create the label
@@ -1324,7 +1326,7 @@ bd_apply_skip_label() {
     if [ "$reason" = "$BD_LABEL_BLOCKED" ]; then
         [ "$(bd_last_blocked_marker "$comments")" != "$blocked_by" ] || present=1
     else
-        jq -e 'any(.comments[]?; (.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR" or .author.login == "github-actions") and ((.body // "") | test("\\ASkipped by /burndown: the target files live outside the IBL5 repo[^\\n]*\\r?\\n\\r?\\n<!-- burndown-out-of-repo -->\\s*\\z")))' \
+        jq -e 'any(.comments[]?; (.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR" or .author.login == "github-actions") and ((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | test("\\ASkipped by /burndown: the target files live outside the IBL5 repo[^\\n]*\\r?\\n\\r?\\n<!-- burndown-out-of-repo -->\\s*\\z")))' \
             <<< "$comments" >/dev/null 2>&1 && present=1
     fi
     if [ "$present" -eq 0 ]; then

@@ -1484,6 +1484,51 @@ def test_local_head_fails_closed_on_git_error():
     assert ciwatch._local_head("/wt", run_git=slow) == ""
 
 
+@pytest.mark.parametrize("restart_head,allowed", [(_A, True), (_C, False)],
+                         ids=["head-at-sha", "unpushed-local-commit"])
+def test_watch_or_reuse_restart_loop_stacked_child(monkeypatch, tmp_path,
+                                                   restart_head, allowed):
+    """A child that merges mid-watch is reported by the head-move loop's reconcile, which
+    opts in only while the local head still equals sha."""
+    from harness import gitutil
+    out = str(tmp_path / "out")
+    os.makedirs(out)
+    bg = ciwatch.BackgroundWatch(sha=_A, pr=42, worktree="/wt",
+                                 path=ciwatch.outcome_path(out, _A),
+                                 started=time.time(), verify_head=True)
+    ciwatch._write_outcome(bg, "head-changed", [], "seed")
+    bg.done.set()
+    seen = []
+
+    def fake_reconcile(pr, expected_sha, local_sha, branch, worktree, *,
+                       allow_stacked_child=False, **kw):
+        seen.append(allow_stacked_child)
+        if len(seen) == 1:      # entry reconcile: the child has not merged yet
+            return gitutil.Reconcile("match", expected_sha, "")
+        if allow_stacked_child:
+            return gitutil.Reconcile("stacked-child", _B, "ev", child_prs=(4340,))
+        return gitutil.Reconcile("diverged", _B, "ev")
+
+    heads = iter([_A, restart_head])
+
+    def no_more_watching(*a, **k):
+        raise AssertionError("kept watching after the restart reconcile")
+
+    monkeypatch.setattr(ciwatch.gitutil, "reconcile_remote_head", fake_reconcile)
+    monkeypatch.setattr(ciwatch, "start_background_watch", no_more_watching)
+    monkeypatch.setattr(ciwatch, "watch_live", no_more_watching)
+    got = ciwatch.watch_or_reuse(
+        "/wt", 42, _A, out, bg, timeout=30, verify_head=True, allow_stacked_child=True,
+        run_git=lambda a, c: subprocess.CompletedProcess(a, 0, next(heads) + "\n", ""))
+
+    assert seen == [True, allowed]
+    assert got.head_sha == _B
+    assert got.diverged is (not allowed)
+    assert (got.stacked_child is not None) is allowed
+    if allowed:
+        assert got.stacked_child.child_prs == (4340,)
+
+
 # Mutation: the restart-loop reconcile passes sha as local_sha again.
 def test_watch_or_reuse_restart_passes_real_local_head(monkeypatch, tmp_path):
     from harness import gitutil

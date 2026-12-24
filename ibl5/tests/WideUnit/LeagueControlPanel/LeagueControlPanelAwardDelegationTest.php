@@ -20,7 +20,7 @@ class LeagueControlPanelAwardDelegationTest extends WideUnitTestCase
             /** @var list<array{int, string, string}> */
             public array $calls = [];
 
-            public function upsertAward(int $year, string $award, string $name): int
+            public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
             {
                 $this->calls[] = [$year, $award, $name];
 
@@ -38,7 +38,7 @@ class LeagueControlPanelAwardDelegationTest extends WideUnitTestCase
     public function testUpsertAwardIssuesNoIblAwardsSqlOfItsOwn(): void
     {
         $spy = new class($this->mockDb) extends AwaRepository {
-            public function upsertAward(int $year, string $award, string $name): int
+            public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
             {
                 return 1;
             }

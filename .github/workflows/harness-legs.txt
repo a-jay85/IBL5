@@ -134,6 +134,7 @@
 2 bin/test-launchd-job
 2 bin/test-bug-pipeline-classify
 2 bin/test-pr-refire-after-job
+2 bin/test-pr-next-step
 2 bin/test-mutation-diff
 2 bin/test-review-shared-skip
 2 bin/test-check-old-code-compat
@@ -187,7 +188,9 @@
 1 bin/test-jsb-parity-watch
 2 bin/test-long-job
 2 bin/test-automouse-impl-minutes
+2 bin/test-e2e-wt
 2 bin/test-pr-sticky
 2 bin/test-cloud-session
 2 bin/test-cloud-gh
 2 bin/test-cloud-build
+1 bin/test-disk-guard

@@ -86,6 +86,7 @@ export default defineConfig({
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
+        /champion-award-press\.spec\.ts$/,
       ],
     },
     {
@@ -192,6 +193,7 @@ export default defineConfig({
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
+        /champion-award-press\.spec\.ts$/,
       ],
     },
   ],

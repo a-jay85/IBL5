@@ -14,8 +14,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
 from harness import gitutil
+from harness.adapters.ghad import RecordingGh
+from harness.adapters.llm import FixtureLlm
+from harness.adapters.probe import FixtureProbe
+from harness.adapters.verify import ReplayVerify
 from harness.ciwatch import CiOutcome
-from harness.state import HarnessError, RunResult, TerminalState
+from harness.state import HarnessError, RunResult, TerminalState, UsageLedger
+from test_runner_replay import CANNED, _INLINE_FIXTURE, _LiveShapedGit, _actions
 
 SHA = "a" * 40
 CHILD_SHA = "b" * 40
@@ -193,6 +198,83 @@ def test_ciwatch_stacked_child_on_restart_pass_fails_closed(stacked, monkeypatch
     assert exc.value.kind == "remote-head-diverged"
     assert [kw["allow_stacked_child"] for kw in seen] == [False]
     assert gh.disarms == [7]
+
+
+# --- stacked child seen by the Phase 7 watches ------------------------------
+
+def _stacked_watch(monkeypatch, bg):
+    """Stub the CI watch to report a merged stacked child. Returns the kwargs each
+    watch_or_reuse call received."""
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: bg)
+    seen = []
+
+    def fake_watch(worktree, pr, sha, out_dir, bg, **kw):
+        seen.append(kw)
+        child = gitutil.Reconcile("stacked-child", CHILD_SHA, "ev", child_prs=(4340,))
+        return CiOutcome(-1, [], "ev", head_sha=CHILD_SHA, stacked_child=child)
+
+    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse", fake_watch)
+    return seen
+
+
+class _LiveModeGit(_LiveShapedGit):
+    """_LiveShapedGit plus what _run_pass calls only when mode is not replay."""
+
+    def stage_all(self): pass
+    def fetch_base(self, base="origin/master"): pass
+    def predict_rebase_conflict(self): return ()
+
+
+class _LiveGitStandIn:
+    """Replaces runner.LiveGit. A class, because _run_pass runs isinstance(git, LiveGit);
+    the instance is deliberately not one, which skips the jsb-native proof."""
+
+    def __new__(cls, worktree, **kw):
+        return _LiveModeGit(_INLINE_FIXTURE)
+
+
+def test_phase7_main_watch_stacked_child_restarts_review(stacked, monkeypatch, tmp_path):
+    """A live-mode pass over fake git/gh: every earlier reconcile matches, so only the
+    Phase 7 watch reports the child."""
+    fx = _INLINE_FIXTURE
+    out = str(tmp_path / "out")
+    monkeypatch.setattr(runner, "LiveGit", _LiveGitStandIn)
+    monkeypatch.setattr(runner, "LiveGh", lambda od, worktree, slug: RecordingGh(od, fx))
+    monkeypatch.setattr(runner, "LiveVerify", lambda worktree: ReplayVerify(fx))
+    monkeypatch.setattr(runner, "_dm", lambda *a, **k: None)
+    # tmp_path carries no bin/ gate scripts.
+    monkeypatch.setattr(runner, "_commit_with_adr_draft", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "run_meta_checks_local", lambda *a, **k: True)
+    monkeypatch.setattr(runner.gitutil, "reconcile_remote_head",
+                        lambda pr, expected, *a, **k: gitutil.Reconcile("match", expected, ""))
+    bg = types.SimpleNamespace(sha=_LiveShapedGit.POST_REBASE_SHA, status="", failed=[],
+                               done=types.SimpleNamespace(is_set=lambda: False),
+                               path="ci.json")
+    seen = _stacked_watch(monkeypatch, bg)
+
+    res = runner._run_pass(fx, out, FixtureLlm(UsageLedger(), dict(CANNED)), mode="live",
+                           live=True, worktree=str(tmp_path), probe=FixtureProbe(fx),
+                           plans_dir=str(tmp_path / "plans"),
+                           state_dir=str(tmp_path / "state"))
+
+    assert [kw["allow_stacked_child"] for kw in seen] == [True]
+    assert res.error_kind == "stacked-child-restart", res.error
+    assert "#4340" in res.stacked_child_restart
+    assert "(phase7)" in res.stacked_child_restart
+    assert _actions(out)[-1]["action"] == "pr_disable_auto_merge"
+
+
+def test_phase7_rewatch_stacked_child_restarts_review(stacked, monkeypatch):
+    seen = _stacked_watch(monkeypatch, "rewatch-bg")
+    gh = FakeGh()
+    with pytest.raises(runner.StackedChildAdopted) as exc:
+        runner._phase7_rewatch(gh, stacked.logs.append, types.SimpleNamespace(ci_head=None),
+                               "/wt", 7, SHA, "/out", time.time())
+    assert [kw["allow_stacked_child"] for kw in seen] == [True]
+    assert exc.value.child_prs == (4340,)
+    assert exc.value.phase == "phase7"
+    assert gh.disarms == [7]
+    assert "rewatch-bg" in stacked.reaped
 
 
 # --- run() wrapper ----------------------------------------------------------

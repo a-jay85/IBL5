@@ -337,7 +337,12 @@ name="${0##*/check-}"
 echo run >> "$CNT/guard_$name"
 [ -z "${STUB_GUARD_SLEEP:-}" ] || sleep "$STUB_GUARD_SLEEP"
 root=$(git rev-parse --show-toplevel)
-if [ -e "$root/bad-$name" ]; then echo "bad-$name found"; cat "$root/bad-$name"; exit 1; fi
+if [ -e "$root/bad-$name" ]; then
+    echo "bad-$name found"; cat "$root/bad-$name"
+    scanned=("$root"/bin/*)
+    echo "check-$name: ${#scanned[@]} files scanned, 1 flagged"
+    exit 1
+fi
 STUB
         printf '#!/usr/bin/env bash\necho run >> "$CNT/guard_harness"\n' > bin/test-check-one
         chmod +x bin/check-one bin/test-check-one
@@ -383,6 +388,10 @@ case_guards_red_on_base_only_warns() {
     guards_case
     (cd "$R" && git checkout -q master && touch bad-one && git add -A && git commit -q -m red \
         && git checkout -q feat && git merge -q --ff-only master)
+    run_guards
+    want_rc 0
+    want_out "WARN Guard one (exit 1) is red on the base commit too"
+    touch "$R/bin/unrelated"   # only the guard's scanned-file count changes
     run_guards
     want_rc 0
     want_out "WARN Guard one (exit 1) is red on the base commit too"

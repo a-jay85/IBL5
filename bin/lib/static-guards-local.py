@@ -16,8 +16,8 @@ tool installs, and steps that read a GitHub value this script does not have.
 A guard that times out runs once more, alone.
 
 A red guard runs again on <base>, if the job on <base> has the same step. When it fails there
-with the same exit code and the same output (commit ids aside), the branch did not cause it, so
-it prints a WARN and does not fail the run.
+with the same exit code and the same output (commit ids and scanned-file counts aside), the
+branch did not cause it, so it prints a WARN and does not fail the run.
 
 Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;
 3 the job cannot be read, the clone cannot be made or the runner hit an unexpected error;
@@ -177,10 +177,13 @@ def command(step):
 
 
 def comparable(out, *shas):
-    """Guard output without the commit ids, which always differ between the two runs."""
+    """Guard output without what differs between the two runs on its own.
+
+    That is the commit ids, and the scanned-file count, which grows with any file the branch adds.
+    """
     for s in shas:
         out = re.sub(rf"\b{s[:7]}[0-9a-f]*", "<commit>", out)
-    return out
+    return re.sub(r"\b\d+(?= files? scanned\b)", "<n>", out)
 
 
 def main():

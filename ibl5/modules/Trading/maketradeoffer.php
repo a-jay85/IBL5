@@ -23,7 +23,7 @@ try {
 }
 
 // Backlog #2713: trades write IBL-only tables, so refuse them in Olympics context.
-$iblOnlyGuard = new \League\IblOnlyActionGuard();
+$iblOnlyGuard = $services->factory(\Module\Factories\TradingFactory::class)->iblOnlyGuard();
 if ($iblOnlyGuard->isRefused()) {
     $iblOnlyGuard->renderNotice();
     return;

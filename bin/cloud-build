@@ -285,20 +285,26 @@ check_gh_pr() {
 # --- a stack used only for tests ---------------------------------------------
 # The cloud has a test database, and CI runs the chromium and mutators specs on the PR.
 # So a plan may start a stack when a database test or a spec is all it uses it for.
-# Three things must hold: no phrase from STACK_BLOCKERS, a test named next to each
-# stack step, and no other use of the stack. Any doubt keeps the refusal.
+# Four things must hold: no phrase from STACK_BLOCKERS, no spec run that must go red, a
+# test named next to each stack step, and only known words in each paragraph that names
+# the stack. Any doubt keeps the refusal.
 
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration'
 E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
-E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions))([^A-Za-z]|$)'
+E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
 E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu]nchanged code|[Bb]aseline'
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
-SABOTAGE_RE='[Mm]utation|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily)|(go(es)?|turns?) red|must fail'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
-ON_STACK_RE='(^|[^A-Za-z])([Oo]n|[Aa]gainst|[Ww]ith|[Ii]n|[Tt]o|[Ff]rom|[Uu]sing|[Vv]ia|[Tt]hrough) (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
-TEST_WORD_RE='\.spec\.ts|[Pp][Hh][Pp][Uu]nit|[Ii]ntegration|E2E'
+# "Stacks on `other-branch`" is about branches.
+STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]| o[^n])|[Cc]ontainers([^A-Za-z]|$))|bin/wt-up'
+# Commands that start or stop the stack or run a test on it, up to their arguments.
+STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|(npx|bunx) playwright test)'
+# The only other words a clause about the stack may use. Never add a verb that acts on the site.
+STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason recorded red registered repo reported reports rerun resets root rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
+# A clause that starts this way gives a test result, a reason or a ban, so its other words are free.
+TEST_RESULT_RE='^ *([0-9][a-z]? )?(because|expected|no|nothing|never|((both|all|each|every|the) ([a-z0-9-]+ ){0,3}|an? ([a-z]+ )?)(tests?|rows?|runs?|methods?))([^a-z]|$)'
 # "<reason>=<ERE>". These have no refusal of their own: today only the stack rules stop them.
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)'
@@ -308,15 +314,23 @@ STACK_BLOCKERS=(
     'reads the local database=bin/(db-query|wt-db-query)|docker (exec|compose exec|ps)'
 )
 
-plan_units() {  # "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading
+# "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading.
+# A section is a whole "## " phase. The "# " heading above it is repeated inside it.
+plan_units() {
     awk '
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
         /^ *(```|~~~)/ { fence = !fence; u = u " ; "; blank = 0; next }
-        fence { if (sub(/\\ *$/, "")) u = u " " $0; else u = u " " $0 " ;"; next }  # a trailing \ continues the command
+        x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
+        fence {  # one code span per command; a trailing \ continues it
+            gsub(/`/, ""); more = sub(/\\ *$/, "")
+            u = u (cont ? " " : " `") $0 (more ? "" : "` ;"); cont = more; next
+        }
         /^ *$/ { blank = 1; next }
-        /^## / { m = ($0 ~ /^## Verification Matrix/) }
-        /^#+ / { flush(); s++; print s "\tp\t" $0; blank = 0; next }
+        /^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
+        /^# / { top = $0 }
+        /^##? / { flush(); s++; if (top != "" && top != $0) print s "\tp\t" top }
+        /^#+ / { flush(); print (s + 0) "\tp\t" $0; blank = 0; next }
         /^\|/ { flush(); print (s + 0) "\t" (m ? "m" : "p") "\t" $0; blank = 0; next }
         /^ *([-*+]|[0-9]+[.)]) / || (blank && !/^ /) { flush() }
         { blank = 0; u = u " " $0 }
@@ -324,12 +338,34 @@ plan_units() {  # "<section>\t<m for a matrix row, else p>\t<text>" per paragrap
 }
 
 names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
-    local t=$1
-    # --no-run only prepares the database, so it says nothing about what uses it.
-    if [[ "$t" == *--no-run* ]]; then
-        t=$(sed -E 's#bin/(db-test-up|wt-db-test)[^`;|&]*--no-run##g' <<<"$t")
-    fi
+    local t
+    # --no-run only prepares the database, and a "do not run" says nothing about what uses it.
+    t=$(sed -E "s#bin/(db-test-up|wt-db-test)[^\`;|&]*--no-run##g
+        s#(is|are|does) not (up|running|exist)##g
+        s#(^|[^A-Za-z-])([Nn]ot?|[Nn]ever|[Cc]annot|[A-Za-z]+n['’]t|[Ww]ithout|[Ss]kip|[Ii]nstead|[Rr]ather)[^A-Za-z]([^.;]|\.[^ ])*##g" <<<"$1")
     [[ "$t" =~ $DB_TEST_RE ]] || [[ "$t" =~ $E2E_TEST_RE ]]
+}
+
+other_stack_use() {  # <unit>: prints the first clause that does more than start, stop or test the stack
+    local known=$STACK_WORDS
+    if names_a_test "$1"; then known+=' command commands file files'; fi
+    sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
+        s#\`(cd [^\`;|&]* && )?(BASE_URL=[^ \`;|&]* )?$STACK_CMD_RE( [^\`;|&]*)?\`# #g
+        s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
+        s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g
+        s#(tests|\.claude/rules)/[A-Za-z0-9_/.*-]*[A-Za-z0-9*]# #g
+        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# \3#g" <<<"$1" \
+        | awk -v known="$known" -v result="$TEST_RESULT_RE" '
+            BEGIN { n = split(known, w, " "); for (i = 1; i <= n; i++) ok[w[i]] = 1 }
+            {
+                t = tolower($0); gsub(/[*`"]/, "", t)
+                n = split(t, part, /[.,;:!?()]+( |$)|[()]| (and|or|but|then|after|before|once|when|while|until) /)
+                for (i = 1; i <= n; i++) {
+                    if (part[i] ~ result && part[i] !~ /stack|container/) continue
+                    m = split(part[i], w, /[^a-z]+/)
+                    for (j = 1; j <= m; j++) if (w[j] != "" && !(w[j] in ok)) { print w[j] ":" part[i]; exit }
+                }
+            }'
 }
 
 e2e_commands() {  # one line per spec run on stdin, with all its words
@@ -353,14 +389,9 @@ e2e_commands() {  # one line per spec run on stdin, with all its words
     }'
 }
 
-e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the same result
+e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such command
     local cmd word prev
     local -a words
-    [[ "$1" =~ $E2E_TEST_RE ]] || return 0
-    if [[ "$1" =~ $E2E_RED_RE ]]; then
-        STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[2]}"
-        return 1
-    fi
     while IFS= read -r cmd; do
         prev=""
         read -ra words <<<"$cmd"
@@ -382,7 +413,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the
 }
 
 stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1
-    local text rule reason hit unit near sec kind i j seen=0
+    local text rule reason hit unit sec kind i seen=0 in_list=0
     local -a secs=() kinds=() units=()
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
@@ -408,53 +439,31 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     while IFS=$'\t' read -r sec kind unit; do
         secs+=("$sec"); kinds+=("$kind"); units+=("$unit")
     done < <(plan_units)
-    # Sections that run a spec. Breaking code there is meant to turn that spec red.
+    # Phases that run a spec. A red word there, or next to a spec anywhere, may be about that run.
     local e2e_secs=" "
     for ((i = 0; i < ${#units[@]}; i++)); do
         [[ "${units[i]}" =~ $E2E_TEST_RE ]] && [ "${kinds[i]}" = p ] && e2e_secs+="${secs[i]} "
     done
     for ((i = 0; i < ${#units[@]}; i++)); do
         unit=${units[i]}
-        if [ "${kinds[i]}" = p ] && [[ "$FLAT" =~ $E2E_TEST_RE ]] && [[ "$unit" =~ $SABOTAGE_RE ]]; then
-            hit=${BASH_REMATCH[0]}
-            if [[ "$unit" =~ $SPEC_WORD_RE ]] || [[ "$e2e_secs" == *" ${secs[i]} "* ]]; then
-                STACK_WHY="needs a local E2E run to go red: $hit"
-                return 1
-            fi
-        fi
         if [ "${kinds[i]}" = p ]; then
             e2e_runs_in_ci "$unit" || return 1
-            if [[ "$unit" =~ $E2E_TEST_RE ]]; then
-                # The section heading, the next paragraph, a bold label, or a lead-in ending
-                # in a colon can say how the run must go.
-                near=$unit
-                if (( i > 0 )) && [ "${secs[i-1]}" = "${secs[i]}" ] \
-                    && [[ "${units[i-1]}" =~ :[*\ ]*$|^\ *\*\*[^*]+\*\*[.\ ]*$ ]]; then
-                    near="${units[i-1]} $near"
-                fi
-                for ((j = i - 1; j >= 0; j--)); do
-                    [ "${secs[j]}" = "${secs[i]}" ] || break
-                    if [[ "${units[j]}" =~ ^#+\  ]]; then near="${units[j]} $near"; break; fi
-                done
-                if [ "${secs[i+1]:-}" = "${secs[i]}" ] && [ "${kinds[i+1]}" = p ] \
-                    && ! [[ "${units[i+1]}" =~ $DB_TEST_RE|[Pp][Hh][Pp][Uu]nit ]]; then
-                    near+=" ${units[i+1]}"
-                fi
-                if [[ "$near" =~ $E2E_RED_RE ]]; then
+            if [[ "$e2e_secs" == *" ${secs[i]} "* ]] || { [ "$e2e_secs" != " " ] && [[ "$unit" =~ $SPEC_WORD_RE ]]; }; then
+                if [[ "$unit" =~ $E2E_RED_RE ]]; then
                     STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[2]}"
                     return 1
                 fi
-                if [[ "$near" =~ $E2E_BEFORE_RE ]]; then
+                if [[ "$unit" =~ $E2E_BEFORE_RE ]]; then
                     STACK_WHY="needs a local E2E run before the edit: ${BASH_REMATCH[0]}"
                     return 1
                 fi
             fi
-            if [[ "$unit" =~ $ON_STACK_RE ]]; then
-                hit=${BASH_REMATCH[0]#[^A-Za-z]}
-                if ! names_a_test "$unit" && ! [[ "$unit" =~ $TEST_WORD_RE ]]; then
-                    STACK_WHY="uses the stack for a step that names no test: ${hit:0:60}"
-                    return 1
-                fi
+            # A stack step that ends in a colon also covers the list under it.
+            if ! [[ "$unit" =~ $STACK_WORD_RE ]] && ! [[ "$unit" =~ ^\ *([-*+]|[0-9]+[.\)])\  ]]; then in_list=0; fi
+            if [ "$in_list" = 1 ] || [[ "$unit" =~ $STACK_WORD_RE ]]; then
+                [[ "$unit" =~ :[*\ ]*$ ]] && in_list=1
+                hit=$(other_stack_use "$unit") || hit='could not read the step'
+                [ -z "$hit" ] || { STACK_WHY="may use the stack for more than tests: ${hit:0:80}"; return 1; }
             fi
         fi
         [[ "$unit" =~ $STACK_START_RE ]] \

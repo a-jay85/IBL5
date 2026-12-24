@@ -115,6 +115,20 @@ class PlayerEntryPointTest extends ModuleEntryPointTestCase
         $this->assertNotSame('', $output);
     }
 
+    public function testNegotiateInOlympicsRendersTheRefusal(): void
+    {
+        $olympics = new \League\LeagueContext();
+        $olympics->setLeague(\League\LeagueContext::LEAGUE_OLYMPICS);
+        $GLOBALS['leagueContext'] = $olympics;
+
+        $output = $this->runModule('Player', ['pa' => 'negotiate', 'pid' => '1']);
+
+        $this->assertStringContainsString('d-alert d-alert-error', $output);
+        $this->assertStringContainsString('Contract extensions are not available in the Olympics.', $output);
+        $this->assertStringNotContainsString('<form name="ExtensionOffer"', $output);
+        $this->assertQueryNotExecuted('gm_username');
+    }
+
     /**
      * Authenticate with a username (authenticateAs() leaves getUsername() null, which
      * TeamIdentityRepository::getTeamnameFromUsername() maps to Free Agents).

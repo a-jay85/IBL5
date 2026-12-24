@@ -20,7 +20,9 @@ final class ExtensionController implements ExtensionControllerInterface
     private const HOME_URL = '/ibl5/index.php';
     private const FORBIDDEN_URL = '/ibl5/index.php?result=extension_forbidden';
 
-    private const OLYMPICS_REFUSAL = 'Contract extensions are not available in the Olympics.';
+    public const OLYMPICS_REFUSAL_MESSAGE = 'Contract extensions are not available in the Olympics.';
+    /** The Team page cannot host this: its Olympics team table has other ids. */
+    private const OLYMPICS_REFUSAL_URL = '/ibl5/modules.php?name=Player&pa=negotiate&result=extension_error&msg=';
 
     private readonly \League\LeagueContext $leagueContext;
 
@@ -44,6 +46,12 @@ final class ExtensionController implements ExtensionControllerInterface
         // Auth + ownership gate (IDOR fix D-10).
         if (!$isUser()) {
             return self::HOME_URL;
+        }
+
+        // backlog#2688: extensions are IBL-only. Refuse before any read: the Olympics
+        // team table has no gm_username for the ownership lookup below.
+        if ($this->leagueContext->isOlympics()) {
+            return self::OLYMPICS_REFUSAL_URL . rawurlencode(self::OLYMPICS_REFUSAL_MESSAGE);
         }
 
         $username = $resolveUsername();
@@ -82,10 +90,7 @@ final class ExtensionController implements ExtensionControllerInterface
             'offer' => $offer,
         ];
 
-        // backlog#2688: extensions are IBL-only. The processor would validate against Olympics rows.
-        $result = $this->leagueContext->isOlympics()
-            ? ['success' => false, 'error' => self::OLYMPICS_REFUSAL]
-            : $this->processor->processExtension($extensionData);
+        $result = $this->processor->processExtension($extensionData);
 
         $teamid = $this->teamIdentityRepo->getTidFromTeamname($teamName);
 

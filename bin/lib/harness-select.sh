@@ -673,7 +673,7 @@ hs_st_tripwire() { # each kind of read fails a listed harness, and a dead wire s
     hs_st_trip_case findrelative trip 'cd ibl5; find classes -name "*.php" >/dev/null'
     hs_st_trip_case duroot trip 'du -s ibl5/classes >/dev/null'
     hs_st_trip_case gitindex trip 'git ls-files >/dev/null'
-    hs_st_trip_case gitobject trip 'git show HEAD:ibl5/classes/A.php >/dev/null'
+    hs_st_trip_case gitobject trip 'git show HEAD:ibl5/classes/A.php >/dev/null' # exit-ok: fixture text the tripwire case runs, not a capture in this script
     hs_st_trip_case clean clean 'cat bin/helper >/dev/null'
     out="$(
         # shellcheck source=bin/lib/inert-tripwire.sh

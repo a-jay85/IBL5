@@ -295,6 +295,7 @@ DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|-
 E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
 E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
 E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu]nchanged code|[Bb]aseline'
+E2E_ROW_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu](nchanged|ntouched|nfixed)'
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
 # "Stacks on `other-branch`" is about branches.
@@ -449,6 +450,12 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     done
     for ((i = 0; i < ${#units[@]}; i++)); do
         unit=${units[i]}
+        # A spec row run before the edit needs a local run too. "fails if ..." and VR
+        # baselines are normal in rows, so only words about the unedited code count here.
+        if [ "${kinds[i]}" = m ] && [[ "$unit" =~ $E2E_TEST_RE|\.spec\.ts ]] && [[ "$unit" =~ $E2E_ROW_BEFORE_RE ]]; then
+            STACK_WHY="needs a local E2E run before the edit: ${BASH_REMATCH[0]}"
+            return 1
+        fi
         if [ "${kinds[i]}" = p ]; then
             e2e_runs_in_ci "$unit" || return 1
             if [[ "$e2e_secs" == *" ${secs[i]} "* ]] || [[ "$unit" =~ $SPEC_WORD_RE ]]; then

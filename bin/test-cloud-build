@@ -1328,6 +1328,11 @@ case_stack_e2e_refused() {
     e2e_refused_case $'Run `bin/e2e-wt demo a.spec.ts`.\n\nRead the output.\n\nIt fails on the missing column.' 'needs a local E2E run to go red'
     e2e_refused_case $'## Phase 1\n\nWrite the spec and confirm it fails.\n\n## Phase 2\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
     e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nIt must be green on the unchanged code.' 'needs a local E2E run before the edit'
+    # A matrix row alone can ask for the run before the edit.
+    local row=$'Run `bunx playwright test a.spec.ts`.\n\n## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    e2e_refused_case "$row"'| 1 | spec fails on the unfixed view | E2E | pre-impl | `bunx playwright test a.spec.ts` |' 'needs a local E2E run before the edit'
+    e2e_refused_case "$row"'| 1 | fails on the unfixed view | E2E | CI | `tests/e2e/a.spec.ts` |' 'needs a local E2E run before the edit'
+    tests_only_case 'post-impl row that says what breaks it' "$row"'| 1 | baseline rows stay; fails if the block is deleted | E2E | post-impl | `tests/e2e/a.spec.ts` |'
 }
 
 case_stack_unexplained() {

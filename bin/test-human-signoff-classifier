@@ -13,6 +13,7 @@
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 # HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
 # HS_ONLY=parity runs only the parity loop exemption block (backlog#2579).
+# HS_ONLY=vrneed stops after the vrneed replay block near the top.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -333,6 +334,112 @@ pc_case "pr-closed: a closed PR on another head is not closed" 1 "[$(pc_pr close
 
 rm -rf "$HS_T_DIR"
 if [ "${HS_ONLY:-}" = trigger ]; then h_done; fi
+
+# ---- vrneed replay: the E2E memo decision step must fail open ----
+# Runs the real run: script of the step with a fake gh and a stub classifier.
+# The step has no shell: key, so GitHub runs it as `bash -e {0}`; so does this.
+# HS_ONLY=vrneed stops after this section.
+VN_YML="$REPO_ROOT/.github/workflows/e2e-tests.yml"
+VN_STEP='Decide whether the memo hit still needs Visual Regression'
+VN_DIR=$(mktemp -d)
+mkdir -p "$VN_DIR/bin" "$VN_DIR/ws/bin/lib" "$VN_DIR/tmp"
+# vn_extract <yml>: the dedented run: script of the step named exactly $VN_STEP.
+vn_extract() {
+    awk -v name="      - name: $VN_STEP" '
+        $0 == name { s = 1; next }
+        s && !r && /^      - / { exit }
+        s && !r && /^        run: \|$/ { r = 1; next }
+        r && /^          / { print substr($0, 11); next }
+        r && /^[[:space:]]*$/ { print ""; next }
+        r { exit }
+    ' "$1"
+}
+cat > "$VN_DIR/bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+    "api --paginate repos/o/r/pulls/7/files --jq .[] | .filename, (.previous_filename // empty)") ;;
+    *) exit 1 ;;
+esac
+[ "$VN_GH" != fail ] || exit 1
+printf 'ibl5/classes/Foo.php\n'
+[ "$VN_GH" = ok ]
+FAKE
+chmod +x "$VN_DIR/bin/gh"
+cat > "$VN_DIR/ws/bin/lib/ui-change-classifier.sh" <<'FAKE'
+printf '%s|%s|%s\n' "$1" "$(cat "$2")" "$3" >> "$VN_DIR/cls.log"
+[ -z "$VN_CLS_OUT" ] || printf '%s\n' "$VN_CLS_OUT"
+exit "$VN_CLS_RC"
+FAKE
+# vn_run <script> <gh: ok|fail|partial> <classifier stdout> <classifier rc>:
+# prints the vr_needed value(s) the step wrote, after "step-failed" if it died.
+vn_run() {
+    printf '%s\n' "$1" > "$VN_DIR/step.sh"
+    : > "$VN_DIR/out"
+    : > "$VN_DIR/cls.log"
+    (cd "$VN_DIR/ws" && env PATH="$VN_DIR/bin:$PATH" TMPDIR="$VN_DIR/tmp" VN_DIR="$VN_DIR" \
+        VN_GH="$2" VN_CLS_OUT="$3" VN_CLS_RC="$4" \
+        GITHUB_OUTPUT="$VN_DIR/out" GH_REPO=o/r PR=7 PR_AUTHOR=someone \
+        bash -e "$VN_DIR/step.sh") > /dev/null 2>&1 || printf 'step-failed '
+    sed -n 's/^vr_needed=//p' "$VN_DIR/out" | paste -sd, -
+}
+vn_same() { # <name> <got> <want>
+    if [ "$2" = "$3" ]; then h_pass "$1"; else h_fail "$1" "got [$2] want [$3]"; fi
+}
+vn_case() { # <name> <gh> <classifier stdout> <classifier rc> <want>
+    vn_same "vrneed replay: $1" "$(vn_run "$VN_BODY" "$2" "$3" "$4")" "$5"
+}
+
+VN_BODY=$(vn_extract "$VN_YML") || VN_BODY=''
+VN_ANCHORS=$(command grep -cxF -- "      - name: $VN_STEP" "$VN_YML" || true)
+# shellcheck disable=SC2016  # the needles are literal workflow text
+if [ "$VN_ANCHORS" = 1 ] && [[ "$VN_BODY" == *'vr_paths=$(mktemp)'* && "$VN_BODY" == *'--vr-needed'* \
+    && "$VN_BODY" == *'>>"$GITHUB_OUTPUT"'* && "$VN_BODY" != *'runs-on:'* ]]; then
+    h_pass "vrneed extract: one step, on target"
+else
+    h_fail "vrneed extract: one step, on target" "$VN_ANCHORS step(s) named '$VN_STEP', or the script is not the decision step"
+fi
+# A step whose name only starts the same, and the step after, stay out.
+{
+    printf '      - name: %s again\n        run: |\n          echo wrong\n' "$VN_STEP"
+    printf '      - name: %s\n        id: x\n        run: |\n          echo right\n' "$VN_STEP"
+    printf '      - name: Next\n        run: |\n          echo after\n'
+} > "$VN_DIR/near.yml"
+vn_same "vrneed extract: a near-miss step name and the next step stay out" "$(vn_extract "$VN_DIR/near.yml")" "echo right"
+
+# Positive control: only this case may yield false.
+vn_case "classifier says false, VR is skipped" ok false 0 false
+vn_same "vrneed replay: the classifier gets the flag, the PR paths and the author" \
+    "$(cat "$VN_DIR/cls.log")" "--vr-needed|ibl5/classes/Foo.php|someone"
+vn_case "classifier says true, VR runs" ok true 0 true
+vn_case "gh fails, VR runs" fail false 0 true
+vn_same "vrneed replay: a failed file list never reaches the classifier" "$(cat "$VN_DIR/cls.log")" ""
+vn_case "gh fails after a partial list, VR runs" partial false 0 true
+vn_case "classifier prints false then fails, VR runs" ok false 1 true
+vn_case "classifier fails with no output, VR runs" ok '' 1 true
+vn_case "classifier prints an unknown word, VR runs" ok falsey 0 true
+vn_case "classifier prints nothing, VR runs" ok '' 0 true
+
+# Built-in mutants: each breaks the real script and must change the verdict in
+# the scenario above that guards it. A replay that cannot fail proves nothing.
+vn_mutant() { # <name> <old> <new> <gh> <classifier stdout> <classifier rc> <wrong verdict>
+    local mut
+    mut=${VN_BODY/"$2"/"$3"}
+    if [ "$mut" = "$VN_BODY" ]; then
+        h_fail "vrneed mutant caught: $1" "the text to mutate is gone from the step; update this mutant"
+        return 0
+    fi
+    vn_same "vrneed mutant caught: $1" "$(vn_run "$mut" "$4" "$5" "$6")" "$7"
+}
+# shellcheck disable=SC2016  # the needles are literal workflow text
+{
+    vn_mutant "default flipped to false" $'v=true\nvr_paths=' $'v=false\nvr_paths=' fail false 0 false
+    vn_mutant "classifier failure flipped to false" '|| { v=true;' '|| { v=false;' ok '' 1 false
+    vn_mutant "unknown-word guard removed" '[ "$v" = false ] || v=true' ':' ok falsey 0 falsey
+    vn_mutant "partial file list trusted" '>"$vr_paths"; then' '>"$vr_paths" || true; then' partial false 0 false
+    vn_mutant "output hardwired to true" 'echo "vr_needed=$v"' 'echo "vr_needed=true"' ok false 0 true
+}
+rm -rf "$VN_DIR"
+if [ "${HS_ONLY:-}" = vrneed ]; then h_done; fi
 
 # ---- post-status: a label-backed success needs the label still on the PR ----
 # Only the evaluate job has a concurrency group, so an older run can reach
@@ -3672,6 +3779,8 @@ if grep -qF "needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.ou
 else
     h_fail "workflow_e2e_memo_hit_vr_arm" "the e2e job if has no memo-hit VR arm"
 fi
+# Static wiring only (continue-on-error is a YAML key). The vrneed replay
+# section near the top of this file runs the step's script.
 # shellcheck disable=SC2016  # the needles are literal workflow text
 if grep -qF 'bash bin/lib/ui-change-classifier.sh --vr-needed' <<<"$MEMO_BLOCK" \
     && grep -qF '[ "$v" = false ] || v=true' <<<"$MEMO_BLOCK" \

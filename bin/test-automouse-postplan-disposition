@@ -24,6 +24,124 @@
 # Run: bin/test-automouse-postplan-disposition (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# nothing-to-ship (post-plan-now rc=13, backlog#2594): begin
+NTS_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse/run"
+NTS_FAIL=0
+nts_check() { # <label> <got> <want>
+    if [ "$2" = "$3" ]; then echo "ok: nts $1"; else echo "FAIL: nts $1 (want '$3', got '$2')"; NTS_FAIL=1; fi
+}
+nts_has() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+nts_line() { if grep -qxF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
+nts_fn() { awk -v n="$1() {" '$0 == n {p=1} p {print} p && $0 == "}" {exit}' "$NTS_RUN"; }
+nts_block() { sed -n "/# $1: begin/,/# $1: end/p" "$NTS_RUN"; }
+nts_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t \
+        -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+# nts_case <kind> <rc>: builds a worktree, runs the shipped blocks, leaves results in $NTS_T.
+nts_case() {
+    local kind="$1" rc="$2" n
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/night/queue" "$NTS_T/handoff" "$NTS_T/bin" "$NTS_T/lock"
+    : > "$NTS_T/night/queue/p1.md"; : > "$NTS_T/handoff/p1.md.json"
+    # A second handoff path the disposition never deletes. The breaker therefore
+    # stays off only because PP_TERMINAL is 1.
+    : > "$NTS_T/handoff-present"
+    printf 'earlier line\npost-plan-now: nothing to do\n' > "$NTS_T/run.log"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/wt-down.log"\n' "$NTS_T" > "$NTS_T/bin/wt-down"
+    chmod +x "$NTS_T/bin/wt-down"
+    nts_git init -q -b master "$NTS_T/wts/p1"
+    nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m base
+    n="$NTS_T/wts/p1/jsb-native"; mkdir -p "$n"
+    case "$kind" in
+        none) ;;  # a jsb-native directory with no .git: git -C would walk up to p1
+        unknown) printf 'gitdir: /nonexistent-nts\n' > "$n/.git" ;;
+        *)
+            nts_git init -q -b main "$n"
+            nts_git -C "$n" commit -q --allow-empty -m base
+            nts_git -C "$n" update-ref refs/remotes/origin/main HEAD
+            nts_git -C "$n" checkout -q -b p1-native ;;
+    esac
+    case "$kind" in
+        ahead) nts_git -C "$n" commit -q --allow-empty -m work ;;
+        dirty) : > "$n/new.txt" ;;
+    esac
+    {
+        cat <<'EOS'
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+EOS
+        nts_fn nested_jsb_native_state
+        nts_fn dispose_plan_postplan_nothing_to_ship
+        cat <<'EOS'
+dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
+reap_empty_worktree() { echo "$1" >> "$T/reaped"; }
+note_skip() { echo "$1" >> "$T/notes"; }
+note_stop() { :; }
+refund_attempt() { echo refund >> "$T/breaker"; }
+write_env_stop_report() { :; }
+phase_env_error() { return 1; }
+phase_stalled() { return 1; }
+REPO="$T"; NIGHTLY_DIR="$T/night"; HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"
+ATTEMPT_FILE="$T/a"; FAILURE_FILE="$T/f"; CAP_REFUND_FILE="$T/c"; PREFIRE_REFUND_FILE="$T/p"
+PP_WORKTREE="$T/wts/p1"; PP_START_MARKER="$T/start"; CURRENT_LOCK="$T/lock"
+PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1; PP_STATUS="$RC"; PP_TERMINAL=0
+PP_PREFIRE_DEFERRED=0; PP_DUR=0; MIN_VIABLE_SECS=60; STALL_KILL_SECS=60
+HANDOFF_FILE="$T/handoff-present"
+for _nts in 1; do
+EOS
+        nts_block postplan-rc13-nothing-to-ship
+        nts_block postplan-env-breaker
+        printf 'echo next > "$T/continued"\ndone\n'
+    } > "$NTS_T/drive.sh"
+    T="$NTS_T" RC="$rc" bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts $kind driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+    NTS_REPORT="$NTS_T/night/reports/$(date +%Y-%m-%d)-skipped-p1.md"
+}
+
+nts_case ahead 13
+nts_check "ahead: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "ahead: breaker stays off" "$(nts_has "$NTS_T/breaker")" no
+nts_check "ahead: loop goes on to the next plan" "$(nts_has "$NTS_T/continued")" yes
+nts_check "ahead: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "ahead: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+nts_check "ahead: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "ahead: stack stopped" "$(nts_line "$NTS_T/wt-down.log" "--stop $NTS_T/wts/p1")" yes
+nts_check "ahead: one skip note" "$(grep -c . "$NTS_T/notes" 2>/dev/null || true)" 1
+nts_check "ahead: plan lock released" "$(nts_has "$NTS_T/lock")" no
+nts_check "ahead: handoff removed" "$(nts_has "$NTS_T/handoff/p1.md.json")" no
+eval "$(nts_fn skip_report_is_owner_hold)"
+if skip_report_is_owner_hold "$NTS_REPORT"; then NTS_HOLD=yes; else NTS_HOLD=no; fi
+nts_check "ahead: no skip fixer takes it" "$NTS_HOLD" yes
+rm -rf "$NTS_T"
+
+nts_case dirty 13
+nts_check "dirty: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "dirty: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+rm -rf "$NTS_T"
+
+nts_case unknown 13
+nts_check "unknown: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "unknown: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+rm -rf "$NTS_T"
+
+nts_case clean 13
+nts_check "clean: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+rm -rf "$NTS_T"
+
+nts_case none 13
+nts_check "none: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+nts_check "none: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+rm -rf "$NTS_T"
+
+# Control: a fast rc=1 exit is still environmental.
+nts_case ahead 1
+nts_check "rc1: breaker still refunds" "$(nts_line "$NTS_T/breaker" refund)" yes
+nts_check "rc1: plan stays queued" "$(nts_has "$NTS_T/night/queue/p1.md")" yes
+nts_check "rc1: loop stops" "$(nts_has "$NTS_T/continued")" no
+rm -rf "$NTS_T"
+[ "$NTS_FAIL" -eq 0 ] || exit 1
+# nothing-to-ship (post-plan-now rc=13, backlog#2594): end
 set -u
 _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 [ -n "$(trap -p EXIT)" ] || trap 'rm -rf "$_USAGE_TMP"' EXIT

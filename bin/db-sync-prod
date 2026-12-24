@@ -317,7 +317,8 @@ dump_failed() {  # <pass-label> <exit-status>
 # run would read that as the local history, skip the preserved-table replay, and
 # then mark those migrations applied. Put the pre-sync list back. An empty list
 # means a first load or an unreadable history, so there is nothing to put back.
-# Always returns 0: the caller exits 1 for the load failure.
+# A failed backfill or preserved-table replay leaves the same trap, so both call this too.
+# Always returns 0: the caller exits 1 for the failure.
 restore_pre_sync_history() {
     local v list="" values="" skipped=0 saved
     while IFS= read -r v; do
@@ -600,14 +601,20 @@ fi
 
 echo ""
 echo "Backfilling schema_migrations from prod dump..."
-db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "
+if ! db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "
     CREATE TABLE IF NOT EXISTS schema_migrations (
         version VARCHAR(255) PRIMARY KEY,
         applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     INSERT IGNORE INTO schema_migrations (version)
         SELECT migration FROM migrations WHERE migration LIKE '%.sql';
-" 2> >(db_strip_warnings >&2) || true
+" 2> >(db_strip_warnings >&2); then
+    printf 'ERROR: the schema_migrations backfill failed. %s holds the synced data without an up-to-date migration list.\n' \
+        "$DB_CONTAINER" >&2
+    printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
+    restore_pre_sync_history # backfill failed
+    exit 1
+fi
 
 # The backfill marks every prod-applied migration done, so a migration that changes a
 # preserved table (whose local copy the prod dump did not touch) would never reach it.
@@ -622,6 +629,7 @@ echo "Replaying migrations that touch preserved tables..."
 if ! replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
         "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES; then
     echo "ERROR: preserved-table migration replay failed; the local bug tables may be behind prod's schema." >&2
+    restore_pre_sync_history # preserved-table replay failed
     exit 1
 fi
 

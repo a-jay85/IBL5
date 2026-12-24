@@ -446,7 +446,7 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
 MLOG="$(cat "$STUB_ARGV_LOG.migrate")"
 if [ "$RC" -ne 0 ]; then pass "R6 exits non-zero"; else failcase "R6 exits non-zero" "rc=$RC"; fi
 assert_match "R6 names the refusal" "is not marked re-runnable" "$ERR"
-assert_eq "R6 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
+assert_eq "R6 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
 assert_eq "R6 no db-migrate call" "0" "$(count_in 'CALL' "$MLOG")"
 
 # R7 boundary: an empty pre-sync history skips the replay.
@@ -469,7 +469,7 @@ r_fixture "$R_OK_BODY" "199_Bad Name.sql" $'ALTER TABLE ibl_bug_reports ADD COLU
 run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"$'\n199_Bad Name.sql'
 if [ "$RC" -ne 0 ]; then pass "R9 exits non-zero"; else failcase "R9 exits non-zero" "rc=$RC"; fi
 assert_match "R9 names the bad name" "unexpected migration name 199_Bad Name.sql" "$ERR"
-assert_eq "R9 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
+assert_eq "R9 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
 r_teardown
 
 # G1-G7: the exit status of every prod dump pass reaches the script's exit code.
@@ -580,6 +580,35 @@ assert_eq "G13 history restored" "1" "$(count_in "$G_INS" "$LOG")"
 run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub routines dump" STUB_PRE_VERSIONS="$R_PRE"
 prod_case G14 0 1 "schema data generated routines"
 assert_match "G14 warning" "WARNING: routines dump failed or timed out" "$ERR"
+
+# B1-B3: a failed schema_migrations backfill stops the sync and puts the history back.
+run_prod STUB_BACKFILL_RC=1 STUB_PRE_VERSIONS="$R_PRE"
+prod_case B1 1 0 "schema data generated routines"
+assert_match "B1 names the backfill" "ERROR: the schema_migrations backfill failed" "$ERR"
+assert_match "B1 cause on stderr" "ERROR 1146" "$ERR"
+assert_eq "B1 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "B1 no replay" "0" "$(count_in 'Replaying migrations' "$OUT")"
+run_sync STUB_BACKFILL_RC=137 STUB_PRE_VERSIONS="$R_PRE" STUB_RESTORE_RC=1
+assert_eq "B2 exit 1" "1" "$RC"
+assert_match "B2 failed restore saves the list" "The version list is saved at: " "$ERR"
+assert_eq "B2 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+run_prod STUB_BACKFILL_RC=1
+assert_eq "B3 first load, exit 1" "1" "$RC"
+assert_eq "B3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+# R10: two real runs share $TMP/hist. Run 1 refuses an unmarked 198. Once 198 is fixed, run 2
+# must still see it as new to this database and replay it.
+r_fixture $'ALTER TABLE ibl_bug_reports ADD COLUMN z INT;\n'
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "R10 run 1 exits 1" "1" "$RC"
+assert_eq "R10 run 1 restores the history" "$R_PRE" "$(cat "$TMP/hist")"
+assert_match "R10 run 1 says to record the hand apply" "add its name to the local schema_migrations table" "$ERR"
+r_fixture "$R_OK_BODY"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "R10 rerun exits 0" "0" "$RC"
+assert_match "R10 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+r_teardown
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
 I_BIN="$TMP/import-bin"

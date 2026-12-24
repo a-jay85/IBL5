@@ -140,7 +140,7 @@ replay_preserved_migrations() {
             continue
         fi
         if ! migration_is_rerunnable "$dir/$v"; then
-            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it. Apply it by hand against the local DB, then rerun the sync." >&2
+            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it. Apply it by hand against the local DB, add its name to the local schema_migrations table, then rerun the sync." >&2
             bad=1
             continue
         fi

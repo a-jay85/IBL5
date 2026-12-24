@@ -388,6 +388,61 @@ nested_jsb_native_keep_reason() {
     return 0
 }
 
+# orphan_dir_keep_reason <dir> <repo_root>: print why bin/cleanup must keep a
+# directory that git does not list as a worktree of <repo_root>; print nothing
+# when it is this checkout's leftover. Always returns 0. A second clone beside
+# the main checkout shares IBL5-worktrees, so "not in my list" is no proof of
+# ownership (backlog#2530). Anything that cannot be proven is a keep reason.
+orphan_dir_keep_reason() {
+    local dir="${1%/}" root="${2%/}" common ptr base owner sib sib_common
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+    if [ -z "$common" ]; then
+        echo "cannot tell which repository owns it (git failed in $root)"
+        return 0
+    fi
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+        if [ -d "$dir/.git" ]; then
+            echo "it is a standalone clone"
+            return 0
+        fi
+        ptr=$(sed -n '1s/^gitdir: //p' "$dir/.git" 2>/dev/null || true)
+        case "$ptr" in
+            '') echo "cannot tell which repository owns it (its .git file names no gitdir)"; return 0 ;;
+            /*) ;;
+            *) ptr="$dir/$ptr" ;;
+        esac
+        # A linked worktree points at <git dir>/worktrees/<id>.
+        base="${ptr%/*}"
+        owner="${base%/*}"
+        if [ "${base##*/}" != worktrees ]; then
+            echo "cannot tell which repository owns it (its .git file points at $ptr)"
+            return 0
+        fi
+        # -ef also matches through symlinks and a different letter case.
+        if ! [ "$owner" -ef "$common" ]; then
+            echo "it belongs to another repository ($owner)"
+            return 0
+        fi
+        # The has_* guards read a broken gitdir as "clean", so ask git first.
+        if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+            echo "git can no longer read it, so unsaved work cannot be ruled out"
+        fi
+        return 0
+    fi
+    # No .git: only the location can prove ownership. Another clone that shares
+    # this parent folder could have left it. Folders inside the repo have no
+    # such neighbour.
+    for sib in "$(dirname "$(dirname "$dir")")"/*/; do
+        sib="${sib%/}"
+        [ -e "$sib/.git" ] && [ -e "$sib/bin/wt-new" ] || continue
+        sib_common=$(git -C "$sib" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || sib_common=""
+        [ "$sib_common" -ef "$common" ] && continue
+        echo "it has no .git file, and $sib uses the same worktrees folder"
+        return 0
+    done
+    return 0
+}
+
 # Print the reason a worktree must be kept; print nothing when it is empty.
 # Empty = HEAD has 0 commits not on origin/master AND no tracked diff AND no
 # untracked non-ignored file AND no work in a nested jsb-native checkout

@@ -470,6 +470,16 @@ if [ "$ALL" = true ]; then
                 continue  # registered with git, already handled above
             fi
 
+            # Not in this checkout's list is no proof that it is ours: a second
+            # clone shares IBL5-worktrees (backlog#2530). Ask before the process
+            # kill below, so another clone's preview is never stopped.
+            orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT")"
+            if [ -n "$orphan_reason" ]; then
+                echo "  SKIP orphan $dir_name: $orphan_reason"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+            fi
+
             if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
                 # Low-disk sweep with the operator present: keep previews and
                 # kill nothing, as in check_worktree.
@@ -497,6 +507,15 @@ if [ "$ALL" = true ]; then
                 continue
             fi
 
+            # jsb-native/ is ignored by IBL5's git, so the check below never sees
+            # work in there. It applies with or without a .git file.
+            orphan_reason="$(nested_jsb_native_keep_reason "$dir")"
+            if [ -n "$orphan_reason" ]; then
+                echo "  SKIP orphan $dir_name: $orphan_reason"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+            fi
+
             # Safety: skip if this is a real git worktree with uncommitted OR
             # untracked work. Only trust git here if the directory has its own
             # .git file — without one, git walks up to the main repo and reports
@@ -514,10 +533,10 @@ if [ "$ALL" = true ]; then
             if [ "$DRY_RUN" = true ]; then
                 echo "  WOULD remove orphan: $dir_name"
             else
-                # Tear down Docker if applicable
-                if [ -f "$dir/.wt-slug" ]; then
-                    "$REPO_ROOT/bin/wt-down" "$dir_name" --force 2>/dev/null || true
-                fi
+                # Its Docker stack goes in the sweep further down, which removes a
+                # stack only when this checkout started it and no remaining
+                # worktree uses the slug. Never call wt-down here: it can resolve
+                # this name to another worktree (backlog#2530).
                 echo "  Removing orphan: $dir_name"
                 # Docker on macOS sets deny-delete ACLs on bind-mount dirs (e.g. ibl5/backups)
                 chmod -R -N "$dir" 2>/dev/null || true
@@ -718,6 +737,14 @@ if [ "$ALL" = true ]; then
                 fi
             done
         done
+
+        # Registered worktrees can also live outside those folders.
+        while IFS= read -r reg_dir; do
+            if [ -f "$reg_dir/.wt-slug" ]; then
+                active_slugs="$active_slugs $(cat "$reg_dir/.wt-slug")"
+            fi
+        done < <(git -C "$REPO_ROOT" worktree list --porcelain \
+            | awk '/^worktree / { print substr($0, 10) }')
 
         # Scan all Docker containers for worktree compose projects
         while IFS= read -r project; do

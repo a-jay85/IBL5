@@ -1349,6 +1349,7 @@ case_stack_unexplained() {
     local start='Start it with `bin/wt-stack start demo`.' run='Run `bin/wt-db-test demo`.'
     local why='starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
     rule_case 'stack alone' "$start" "$why"
+    rule_case 'seed file is no test' "$start"$'\n\nUse the tests/DatabaseIntegration/Fixtures/db-seed.sql accounts.' "$why"
     rule_case 'test in another section' "$start"$'\n\n## Next\n\n'"$run" "$why"
     rule_case 'test two paragraphs on' "$start"$'\n\nRead the class first.\n\n'"$run" "$why"
     rule_case 'no-run only' 'Run `bin/db-test-up demo --no-run`.' 'runs a local-stack test: '

@@ -291,7 +291,7 @@ check_gh_pr() {
 
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
-DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration'
+DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
 E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
 E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
 E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu]nchanged code|[Bb]aseline'

@@ -60,9 +60,10 @@ type plrDiffEntry struct {
 	// Slot is the row's ordinal. It is set, with PID 0, on a row that holds no
 	// player.
 	Slot int `json:"slot,omitempty"`
-	// Line counts from 1. It is set, with PID and Slot 0, on an entry about a line
-	// that is neither a player row nor a slot row. It is the JSB file's line number,
-	// or the engine file's when only the engine has the line.
+	// Line counts from 1. It is set, with PID and Slot 0, on a "line" entry, about a
+	// line that is neither a player row nor a slot row, and on a "bytes" entry, which
+	// can point at any line. It is the JSB file's line number, or the engine file's
+	// when only the engine has the line.
 	Line   int    `json:"line,omitempty"`
 	Field  string `json:"field"`
 	JSB    string `json:"jsb"`

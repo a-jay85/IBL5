@@ -65,10 +65,11 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or Step 4 § When a round ends says to ask again after a stuck fix job. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
   - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer, or if Step 4 § When a round ends says to ask again.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
-  - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A stuck fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
+  - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page can still show a row for a held PR the judgment left out (§ Step 3). List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A stuck fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
 - Ask about a PR only through a card on the page. The one exception is the question whether to re-fire (Step 4 § Hold and ask-first rules). Never list a PR in the reply as "still
-  waiting on you" without one. A NOT READY PR, or one whose review is older than its code, never
-  gets a card. The bot fixes it and reviews it again first, always.
+  waiting on you" without one. A NOT READY PR, or one whose review is older than its code, gets no
+  card, because the bot fixes it and reviews it again first. The one exception is the owner
+  conflict card (§ Step 3, `conflict_needs_you`).
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
   UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
@@ -201,11 +202,12 @@ Then put each PR in one pile:
 - **Fix pile.** The PR is red, conflicted, has unresolved review threads, or its last
   verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
-  out only if the PR then still needs the owner. When the PR already had a job, Step 4
+  out only if the PR then still needs the owner. The owner conflict card (§ Step 3,
+  `conflict_needs_you`) does not wait. When the PR already had a job, Step 4
   § When a round ends says whether to launch another. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
-  A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
+  A NOT READY PR gets no card, except the owner conflict card. Fix what the verdict names, then re-fire post-plan for a
   new verdict. An out-of-date verdict needs only the re-fire
   (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
@@ -300,7 +302,8 @@ Tell the owner the count in each pile and name the PRs that need a card.
 ## Step 3: Build the card
 
 Build the cards for owner decisions right away. Build a fix-pile PR's card once its job is
-done, and only if the PR still needs the owner. Send the cards together, each with its own
+done, and only if the PR still needs the owner. The owner conflict card (`conflict_needs_you`,
+below) does not wait for the job. Send the cards together, each with its own
 options. A batched card uses the full shape below. Never shrink a card to a title and
 options to fit more cards in one message. Even the shortest card carries:
 
@@ -403,10 +406,10 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 - Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or Step 4 § When a round ends says to ask again after a stuck fix job. The card prints the reason after "Asking you again:". A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
-- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
+- The page hides a PR whose verdict is NOT READY, whose review is older than its code, or whose E2E gallery is missing, and names it under the table, because the bot fixes it first; the one exception is a `DIRTY` PR with `owner_call: true` and `"conflict_needs_you": true` whose recommended option has `merges: false`, which shows its card, and then every option needs `merges: false` or the script exits 2.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
-- With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
-- Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. It also refuses one on a behavior PR whose outcome is broken, could-not-check, stale, missing, garbled, unreadable or absent. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
+- With `owner_call: true`, every field above is required except `why_next`, `notes`, `risks`, and `screenshots` and `media`, which the next two bullets cover. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
+- Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
 - With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link. When the card has `media`, every CI screenshot stays a link.
 - A PR that waits on `human-signoff` needs `media`, or the script exits 2. The owner can't judge a visual change from words. Start the PR's site with `bin/wt-stack start <slug>`, take the shots with Playwright, and stop the site after. When the change shows on no page, such as a Discord bot change, give `no_picture` in place of `media`: one line saying why there is nothing to see. The script refuses it when the card has visual links.
   - Show today and the new version in one picture, one above the other, with each labeled. Crop it to the part that changed, because the page is about 700 pixels wide. The script refuses a picture over 1500 pixels on a side.
@@ -430,9 +433,9 @@ bin/pr-burndown-gadget \
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out=<D>/scoreboard.md` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. The script shows that note on a READY verdict when `human-signoff` failed or the PR is held for UI sign-off. The card's `ui-verdict:` line says why the check failed, so read that line. A `vr-missing` verdict means E2E has not posted screenshots for the head yet, and the script shows no note. Treat that as a fix: wait for E2E or re-run it, then build the card again. Do not ask the owner to sign off on it. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. The script shows that note on a READY verdict when `human-signoff` failed or the PR is held for UI sign-off, unless the entry gives `no_picture`. The card's `ui-verdict:` line says why the check failed, so read that line. A `vr-missing` verdict means E2E has not posted screenshots for the head yet, and the script shows no note. Treat that as a fix: wait for E2E or re-run it, then build the card again. Do not ask the owner to sign off on it. A ❌ or 🚨 cell adds up to four red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. The page drops that row when the verdict is NOT READY, when the review is older than the code, or when the E2E gallery is missing. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row has a "more" link that opens its full card. A card asked again shows "Asking you again:" and the reason from `ask_again_why`. The card shows why the PR is next, what it does, any screenshot links, what undo means (with the merge danger when the door isn't two-way), each risk with its evidence, a "Waiting on you" list, a "Waiting on the bot" list, the numbered options and your 💡 pick. The two lists name only what must change before the PR can merge, each thing once. The script sorts each live field and hold reason onto one list, and a hold reason it has no rule for goes to "Waiting on you". Failing checks, open comments, a running bot and a missing review wait on the bot. A READY review and the auto-merge state never print there. "Waiting on you" always prints, and says "Just your pick below. Nothing else blocks it." when both lists are empty. "Waiting on the bot" prints only when it has an item. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. A card asked again shows "Asking you again:" and the reason from `ask_again_why`. The card shows why the PR is next, what it does, any screenshot links, what undo means (with the merge danger when the door isn't two-way), each risk with its evidence, a "Waiting on you" list, a "Waiting on the bot" list, the numbered options and your 💡 pick. The two lists name only what must change before the PR can merge, each thing once. The script sorts each live field and hold reason onto one list, and a hold reason it has no rule for goes to "Waiting on you". Failing checks, open comments, a running bot and a missing review wait on the bot. A READY review and the auto-merge state never print there. "Waiting on you" always prints, and says "Just your pick below. Nothing else blocks it." when both lists are empty (a held row missing from the judgment says "Just your OK to merge." instead of the first sentence). A conflict card shown before the bot's fix puts the page sign-off on neither list. "Waiting on the bot" prints only when it has an item. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 
@@ -473,7 +476,8 @@ interactive repair run.
 The fix changes the code, but the old verdict stays until post-plan runs again. The Step 6 waiter
 fires it when the job's result starts with `pass:` and the PR head moved. `bin/pr-cycle-tick` won't:
 it skips a PR whose checks are green. The page hides a PR with newer commits until the review covers
-them. This session fires by hand only when `bin/pr-next-step` prints `fire` (§ When a round ends).
+them, except the owner conflict card (§ Step 3, `conflict_needs_you`). This session fires by hand
+only when `bin/pr-next-step` prints `fire` (§ When a round ends).
 
 #### Hold and ask-first rules
 
@@ -572,7 +576,7 @@ What each step asks of you:
   owner, or a job could not carry out an answer the owner already gave. When the owner already
   answered a card for this same change, set `ask_again` and put the blocker in `ask_again_why`. When
   that answered card already showed this blocker, carry out the answer. Every other blocker goes in
-  the reply with no card, and so does any PR that is NOT READY or has an out-of-date verdict.
+  the reply with no card, and so does any PR that is NOT READY or has an out-of-date verdict, except the owner conflict card (§ Step 3, `conflict_needs_you`).
 - **`held`.** Name the PR in the reply as held by the owner.
 - **`wait`.** Run the script again when the live run ends.
 - **`nothing`.** Step 2 routes whatever still holds the merge.

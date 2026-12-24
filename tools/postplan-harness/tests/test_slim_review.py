@@ -830,3 +830,31 @@ def test_run_threads_left_out_to_the_prompt(tmp_path):
     slim_review.run(_PromptLLM(), str(tmp_path), _small_diff(), "", 1, "t", "b", "",
                     lambda _m: None, left_out=_LEFT_OUT)
     assert "A tests/test_tool.py" in _note(prompts[0])
+
+
+@pytest.mark.skipif(os.environ.get("SLIM_REVIEW_LIVE") != "1",
+                    reason="live Opus seat run; set SLIM_REVIEW_LIVE=1")
+def test_live_seat_does_not_report_left_out_file_as_missing(tmp_path):
+    from harness.adapters.llm import ClaudeCli
+    from harness.state import UsageLedger
+
+    # The seat runs in tmp_path, and the CLI finds the reviewer agent under its cwd.
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "pr-slim-reviewer.md").write_text(Path(AGENT_DEF).read_text())
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "bin/tool.py").write_text("def double(n):\n    return n * 2\n")
+    (tmp_path / "tests/test_tool.py").write_text(
+        "from bin.tool import double\n\n\ndef test_double():\n    assert double(2) == 4\n")
+    diff = ("diff --git a/bin/tool.py b/bin/tool.py\n--- a/bin/tool.py\n+++ b/bin/tool.py\n"
+            "@@ -1,2 +1,2 @@\n def double(n):\n-    return n + n\n+    return n * 2\n")
+    plan = "Change `double` in bin/tool.py and prove it with a new test, tests/test_tool.py."
+    llm = ClaudeCli(UsageLedger(), out_dir=str(tmp_path))
+    try:
+        rec = slim_review.run(llm, str(tmp_path), diff, plan, 1, "fix: double", plan, "",
+                              lambda _m: None, left_out=["A tests/test_tool.py"])
+    finally:
+        llm.close()
+    assert not rec["degraded"], rec
+    assert not [f for f in rec["important"] if "test_tool" in f], rec

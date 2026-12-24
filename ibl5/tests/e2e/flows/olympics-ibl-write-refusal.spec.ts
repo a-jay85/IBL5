@@ -75,9 +75,10 @@ test.describe('Olympics refusal: rookie option', () => {
     await button.click();
     await page.waitForURL(/[?&](error|result)=/);
 
-    expect(new URL(page.url()).searchParams.get('error')).toBe(
-      'Rookie options are not available in the Olympics.',
-    );
+    const url = new URL(page.url());
+    expect(url.searchParams.get('pa')).toBe('rookieoption');
+    expect(url.searchParams.get('error')).toBe('Rookie options are not available in the Olympics.');
+    await expect(page.getByRole('alert')).toHaveText('Rookie options are not available in the Olympics.');
     await expectNoServerError(page, statuses, 'after refused rookie option');
     expect(await getContractState(request, ROOKIE_PID)).toEqual(before);
   });

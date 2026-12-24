@@ -68,12 +68,15 @@ echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
 [ -e "$JSB_STUB_DIR/fix/gh-fail" ] && exit 1
 if [ "$1 $2" = "pr view" ] && [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
 if [ "$1 $2" = "pr list" ]; then [ -f "$JSB_STUB_DIR/fix/gh-pr-list.txt" ] && cat "$JSB_STUB_DIR/fix/gh-pr-list.txt"; exit 0; fi
-if [ "$1 $2" = "pr diff" ]; then
-    [ -e "$JSB_STUB_DIR/fix/gh-pr-diff-fail" ] && exit 1
-    [ -f "$JSB_STUB_DIR/fix/gh-pr-diff" ] && cat "$JSB_STUB_DIR/fix/gh-pr-diff"
-    exit 0
+# The paged files list runs the caller's own -q filter over the PR's JSON pages.
+if [ "$1 $2 $4" = "api --paginate -q" ]; then
+    [ -e "$JSB_STUB_DIR/fix/gh-pr-files-fail" ] && exit 1
+    num="${3#repos/a-jay85/IBL5/pulls/}"; num="${num%%/*}"
+    [ -f "$JSB_STUB_DIR/fix/gh-pr-files-$num.json" ] || exit 0
+    jq -r "$5" "$JSB_STUB_DIR/fix/gh-pr-files-$num.json" || exit 1
+    [ ! -e "$JSB_STUB_DIR/fix/gh-pr-files-partial" ]
+    exit
 fi
-if [ "$1 $2" = "api --paginate" ] && [ -f "$JSB_STUB_DIR/fix/gh-pr-files" ]; then cat "$JSB_STUB_DIR/fix/gh-pr-files"; exit 0; fi
 exit 1
 STUB
     write_stub curl <<'STUB'
@@ -1075,6 +1078,150 @@ case_loop_targets_near_miss() {
     targets "watcher path" 0 "loop target: bin/jsb-" '- `bin/jsb-parity-watch`'
 }
 
+case_loop_targets_engine_docs() {
+    sandbox targets_docs
+    targets "engine doc only" 1 "loop target: none" '## Critical Files' \
+        '- `engine/docs/a.md`' '- edit engine/docs/b.md, engine/docs/sub/c.md.'
+    targets "doc and code on one line" 0 "loop target: engine/" '## Critical Files' \
+        '- `engine/docs/a.md` and `engine/sim/foul.go`'
+    targets "doc and watcher on one line" 0 "loop target: bin/jsb-" '- `engine/docs/a.md`, `bin/jsb-x`'
+    targets "other engine markdown" 0 "loop target: engine/" '- `engine/.claude/rules/x.md`'
+    targets "not markdown" 0 "loop target: engine/" '- `engine/docs/a.mdx`'
+    targets "template beside doc" 0 "loop target: engine/" '- `engine/docs/a.md.tmpl`'
+    targets "go file beside doc" 0 "loop target: engine/" '- edit engine/docs/a.md.go'
+    targets "longer path before the same doc" 0 "loop target: engine/" \
+        '- edit engine/docs/a.md.go and engine/docs/a.md'
+    targets "sentence-ending doc" 1 "loop target: none" '- read engine/docs/a.md. Then stop.'
+    targets "docs dir" 0 "loop target: engine/" '- `engine/docs/`'
+    # A glob or a brace list may cover a doc that is read, so it holds.
+    targets "docs glob" 0 "loop target: engine/" '- `engine/docs/**`'
+    targets "docs brace list" 0 "loop target: engine/" '- `engine/docs/{a,b}.md`'
+}
+
+# READ_DOCS: engine docs that a Go test, bin/check-docs or a loop prompt reads.
+READ_DOCS="engine/docs/j27-live-outcome-map-port.md engine/docs/j27-foul-volume-port.md engine/docs/jsb-trace-capture.md"
+
+case_loop_targets_read_docs() {
+    local d
+    sandbox targets_read
+    for d in $READ_DOCS; do
+        targets "$d in a plan" 0 "loop target: engine/" '## Critical Files' "- \`$d\`"
+        targets "$d ends a sentence" 0 "loop target: engine/" "- edit $d."
+    done
+    targets "unread doc, then a read doc" 0 "loop target: engine/" \
+        '- engine/docs/a.md, engine/docs/jsb-trace-capture.md'
+    targets "watcher, then a read doc" 0 "loop target: bin/jsb-" \
+        '- `bin/jsb-x`, `engine/docs/jsb-trace-capture.md`'
+    targets "read doc as reference" 1 "loop target: none" '## Critical Files' \
+        '- `engine/docs/jsb-trace-capture.md` (reference)'
+    targets "name that only ends like a read doc" 1 "loop target: none" '- `engine/docs/old-jsb-trace-capture.md`'
+}
+
+# go_doc_reads <engine dir> [known-good file]: the docs that Go files under <engine dir>
+# read, as "READ engine/docs/<path>", and each line the scan cannot place, as
+# "UNRESOLVED <file>:<line>: <source>". The rules are in the script's docstring.
+go_doc_reads() {
+    python3 -I "$REPO/bin/lib/jsb-engine-doc-reads.py" "$1" ${2:+--known-good "$2"}
+}
+
+# go_reads <label> <want> <file> <line>...: scan a tree that holds only <file>, made of the
+# given lines. <want> joins the output lines with "|", without the UNRESOLVED source text.
+go_reads() {
+    local label="$1" want="$2" file="$3" got
+    shift 3
+    rm -rf "$S/eng"
+    mkdir -p "$S/eng/docs/sub" "$S/eng/x"
+    touch "$S/eng/docs/a.md" "$S/eng/docs/b.md" "$S/eng/docs/sub/j27-nested.md"
+    printf '%s\n' "$@" > "$S/eng/$file"
+    got=$(go_doc_reads "$S/eng" 2>&1 | sed -E 's/^(UNRESOLVED [^:]*:[0-9]+):.*/\1/' | paste -sd'|' -)
+    h_eq "go scan: $label" "$want" "$got"
+}
+
+case_go_doc_reads_resolved() {
+    local t=x/r_test.go
+    sandbox go_reads_ok
+    go_reads "literal path" "READ engine/docs/a.md" "$t" 'os.ReadFile("../docs/a.md")'
+    go_reads "joined path" "READ engine/docs/a.md" "$t" 'os.ReadFile(filepath.Join("..", "docs", "a.md"))'
+    go_reads "joined path over two lines" "READ engine/docs/a.md" "$t" 'os.Open(filepath.Join("..",' '"docs", "a.md"))'
+    go_reads "strings added together" "READ engine/docs/a.md" "$t" 'os.ReadFile("../do" + "cs/a" + ".md")'
+    go_reads "escaped string" "READ engine/docs/a.md" "$t" 'os.ReadFile("../\x64ocs/a.md")'
+    go_reads "nested folder keeps its path" "READ engine/docs/sub/j27-nested.md" "$t" \
+        'os.ReadFile("../docs/sub/j27-nested.md")'
+    go_reads "several reads in one file" "READ engine/docs/a.md|READ engine/docs/sub/j27-nested.md" "$t" \
+        'os.ReadFile("../docs/a.md")' 'os.ReadFile(filepath.Join("..", "docs", "sub", "j27-nested.md"))'
+    go_reads "doc cited in a sentence" "READ engine/docs/a.md" x/a.go 'var why = "Port (engine/docs/a.md): " + "done"'
+    go_reads "embed of one doc" "READ engine/docs/a.md" e.go '//go:embed docs/a.md' 'var s string'
+    go_reads "commented-out reads" "" "$t" '// os.ReadFile("../docs/a.md")' 'x := 1 // "../docs/a.md"' \
+        '/* os.ReadDir("../docs")' '*/'
+    go_reads "a // inside a string hides nothing" "READ engine/docs/a.md" "$t" \
+        'u := "http://x" ; os.ReadFile("../docs/a.md")'
+    go_reads "own files only" "" "$t" 'os.ReadFile(filepath.Join("testdata", "x.json"))' \
+        'filepath.Glob("*.go")' 'os.ReadDir(dir)' 'filepath.WalkDir("testdata", fn)' '//go:embed *.txt'
+}
+
+case_go_doc_reads_unresolved() {
+    local t=x/r_test.go doc='os.ReadFile("../docs/a.md")' ok="READ engine/docs/a.md" bad="UNRESOLVED x/r_test.go"
+    sandbox go_reads_bad
+    # Each read is judged alone: line 1 names a doc, and line 2 must still be reported.
+    go_reads "folder listing" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir("../docs")'
+    go_reads "listing of a joined folder" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir(filepath.Join("..", "docs"))'
+    go_reads "listing beside the doc" "$ok|$bad:2" "$t" "$doc" 'os.ReadDir(filepath.Dir(p))'
+    go_reads "opened folder" "$ok|$bad:2" "$t" "$doc" 'os.Open("../docs")'
+    go_reads "glob" "$ok|$bad:2" "$t" "$doc" 'filepath.Glob("../docs/*.md")'
+    go_reads "glob that never says docs" "$bad:1" "$t" 'filepath.Glob("../*/*")'
+    go_reads "glob under an unknown root" "$bad:1" "$t" 'filepath.Glob(filepath.Join(root, "*", "*"))'
+    go_reads "walk of a folder above" "$ok|$bad:2" "$t" "$doc" 'filepath.WalkDir("..", fn)'
+    go_reads "walk of an unknown folder" "$bad:1" "$t" 'filepath.WalkDir(root, fn)'
+    go_reads "root folder in a variable" "$bad:1" "$t" 'root := filepath.Join("..", "..")'
+    go_reads "const folder" "$ok|$bad:2" "$t" "$doc" 'const dir = "../docs"' 'os.ReadFile(dir + "/" + name)'
+    go_reads "variable path" "$ok|$bad:2" "$t" "$doc" 'p := filepath.Join("..", "docs", "b.md")' 'os.ReadFile(p)'
+    go_reads "joined with a variable" "$ok|$bad:2" "$t" "$doc" 'os.ReadFile(filepath.Join("..", "docs", name))'
+    go_reads "name built from parts" "$ok|$bad:2" "$t" "$doc" 'os.ReadFile(dir + name + ".md")'
+    go_reads "known name in an unknown folder" "$bad:1" "$t" 'os.ReadFile(filepath.Join(dir, "a.md"))'
+    go_reads "doc that does not exist" "$bad:1" "$t" 'os.ReadFile("../docs/gone.md")'
+    go_reads "working dir moved" "$bad:1|$bad:2" "$t" 'os.Chdir("../docs/sub")' 'os.ReadFile("../docs/a.md")'
+    go_reads "non-test code has no known working dir" "UNRESOLVED x/a.go:1" x/a.go "$doc"
+    go_reads "embed of the folder" "UNRESOLVED e.go:1" e.go '//go:embed docs' 'var f embed.FS'
+    go_reads "embed glob" "$ok|UNRESOLVED e.go:2" e.go '//go:embed docs/a.md' '//go:embed all:d*/sub'
+    go_reads "shell command" "$bad:1" "$t" 'exec.Command("sh", "-c", "cat ../docs/*")'
+}
+
+# GO_KNOWN_GOOD: lines in engine Go code that the scan cannot place and a person has
+# checked read no engine doc. Each excuses one occurrence of that exact line.
+#   walk.go, possessionclock_*   walk the archive folder and keep only archive files
+#   jsbtrace_test.go             checks the trace-evidence folder's own README
+#   gaptags_test.go              walks engine/ and opens only .go files
+GO_KNOWN_GOOD='internal/calibrate/walk.go: if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+internal/jsbtrace/jsbtrace_test.go: if _, err := os.Stat(filepath.Join(got, "README.md")); err != nil {
+internal/jsbtrace/jsbtrace_test.go: t.Fatalf("default dir lacks README.md: %v", err)
+internal/offseason/gaptags_test.go: root := filepath.Join("..", "..")
+internal/offseason/gaptags_test.go: err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+internal/sim/possessionclock_baseline_archive_test.go: err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {'
+
+case_loop_read_docs_cover_go_reads() {
+    local reads line rc
+    sandbox read_docs_go
+    # One known-good line excuses one occurrence, so a copy of it still counts.
+    mkdir -p "$S/eng/docs" "$S/eng/x"
+    printf 'filepath.WalkDir(root, fn)\nfilepath.WalkDir(root, fn)\n' > "$S/eng/x/a.go"
+    echo 'x/a.go: filepath.WalkDir(root, fn)' > "$S/known"
+    h_eq "known-good line excuses one occurrence" "UNRESOLVED x/a.go:2: filepath.WalkDir(root, fn)" \
+        "$(go_doc_reads "$S/eng" "$S/known")"
+    # The watcher skips a j27 doc in a subfolder, so the scan must report the full path.
+    targets "nested j27 doc is not held" 1 "loop target: none" '- `engine/docs/sub/j27-nested.md`'
+    # The real tree: the watcher must hold for every doc the engine's Go code reads.
+    printf '%s\n' "$GO_KNOWN_GOOD" > "$S/known"
+    reads=$(go_doc_reads "$REPO/engine" "$S/known"); rc=$?
+    h_eq "real tree: scan exits 0" 0 "$rc"
+    h_contains "real tree: the walk-table doc is found" "$reads" "READ engine/docs/j27-live-outcome-map-port.md"
+    while IFS= read -r line; do
+        case "$line" in
+            "READ "*) targets "Go code reads ${line#READ }; add it to LOOP_READ_DOC_RE" 0 "loop target: engine/" "- \`${line#READ }\`" ;;
+            *) h_fail "$line" "may read an engine doc. Read it with os.ReadFile and a constant path, or add the line to GO_KNOWN_GOOD if it reads none" ;;
+        esac
+    done <<< "$reads"
+}
+
 case_loop_targets_reference_entries() {
     local entries
     sandbox targets_ref
@@ -1287,8 +1434,19 @@ loop_plan() {
     printf '# Route fix\n\n## Critical Files\n\n- `%s`\n' "$2" > "$1"
 }
 loop_queued() { loop_plan "$S/automouse/queue/001-route-fix.md" jsb-native/tools/parity_loop/route.py; }
-# loop_pr <branch> <number> <title> <paths> <file count>: one open PR with its files.
-loop_pr() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$S/fix/gh-pr-list.txt"; }
+# loop_pr <branch> <number> <title> <paths>: one open PR with the files gh pr list names.
+loop_pr() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$S/fix/gh-pr-list.txt"; }
+# pr_files <number> <path | old:new>...: one more page of that PR's paged files list.
+pr_files() {
+    local num="$1" f page='[]'
+    shift
+    for f in "$@"; do
+        page=$(jq -c --arg f "$f" '. + [($f | split(":")) as $p
+            | if ($p | length) == 2 then {filename: $p[1], status: "renamed", previous_filename: $p[0]}
+              else {filename: $f, status: "modified"} end]' <<< "$page")
+    done
+    printf '%s\n' "$page" >> "$S/fix/gh-pr-files-$num.json"
+}
 # pr_git <dir> <args...>: git with a fixed identity, for the PR-origin fixtures.
 pr_git() { local d="$1"; shift; git -C "$d" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false "$@"; }
 # pr_origin: $S/pw is a work repo, $S/origin.git its bare origin, $S/prrepo a clone of
@@ -1322,8 +1480,8 @@ pr_equal_fixture() {
     pr_commit engine/a.go a2 "squash of the same fix"
     pr_publish 812
 }
-# loop_pr_head <branch> <number> <title> <paths> <count> <sha>: a six-field PR row.
-loop_pr_head() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >> "$S/fix/gh-pr-list.txt"; }
+# loop_pr_head <branch> <number> <title> <paths> <sha>: a five-field PR row.
+loop_pr_head() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$S/fix/gh-pr-list.txt"; }
 # both_logs: the last run's stdout and stderr, where the watcher's log lines land.
 both_logs() { cat "$S/out" "$S/err" 2>/dev/null; }
 QUEUE_HOLD="decision: hold (loop fix in flight: queue route-fix tools/parity_loop/)"
@@ -1408,6 +1566,24 @@ case_loop_hold_postplan_planless_no_hold() {
     postplan_job wt-page
     run_wt_watch
     fires "planless post-plan, IBL5-only path"
+    hold_sandbox hold_planless_doc
+    w=$(planless_wt wt-doc)
+    mkdir -p "$w/engine/docs"
+    printf 'x\n' > "$w/engine/docs/x.md"
+    postplan_job wt-doc
+    run_wt_watch
+    fires "planless post-plan, engine doc only"
+    hold_sandbox hold_planless_rename
+    w=$(planless_wt wt-moved)
+    mkdir -p "$w/engine/sim" "$w/engine/docs"
+    printf 'x\n' > "$w/engine/sim/x.go"
+    git -C "$w" add engine/sim/x.go
+    git -C "$w" -c user.name=t -c user.email=t@example.invalid commit -q -m code
+    git -C "$w" update-ref refs/remotes/origin/master HEAD
+    git -C "$w" mv engine/sim/x.go engine/docs/x.md
+    postplan_job wt-moved
+    run_wt_watch
+    held "planless post-plan, code renamed to a doc" "post-plan wt-moved engine/"
     hold_sandbox hold_planless_gone
     postplan_job wt-gone
     run_wt_watch
@@ -1416,16 +1592,151 @@ case_loop_hold_postplan_planless_no_hold() {
 
 case_loop_hold_open_pr() {
     hold_sandbox hold_pr
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php" 2
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php"
     run_watch
     held "open PR" "pr #812:fix-foul engine/"
+}
+
+case_loop_hold_pr_engine_docs() {
+    hold_sandbox hold_pr_doc
+    loop_pr doc-fix 812 "Fix a doc" "engine/docs/a.md ibl5/a.php"
+    pr_files 812 engine/docs/a.md ibl5/a.php
+    run_watch
+    fires "PR with an engine doc only"
+    # gh pr list names only the new path of a rename; the old path still holds.
+    hold_sandbox hold_pr_doc_renamed
+    loop_pr doc-fix 812 "Move a rule" "engine/docs/x.md"
+    pr_files 812 engine/.claude/rules/x.md:engine/docs/x.md
+    run_watch
+    held "PR renaming a rule into engine docs" "pr #812:doc-fix engine/"
+    hold_sandbox hold_pr_doc_renamed_fail
+    loop_pr doc-fix 812 "Move a rule" "engine/docs/x.md"
+    touch "$S/fix/gh-pr-files-fail"
+    run_watch
+    h_contains "old-path read fails: says so" "$(slurp "$S/err")" \
+        "gh api pulls/812/files failed; any file or old path of #812 it did not return counts as none"
+    fires "old-path read fails"
+    hold_sandbox hold_pr_doc_code
+    loop_pr doc-fix 812 "Fix a doc" "engine/docs/a.md engine/sim/foul.go"
+    run_watch
+    held "PR with an engine doc and code" "pr #812:doc-fix engine/"
+    hold_sandbox hold_pr_rules
+    loop_pr doc-fix 812 "Fix a rule" "engine/.claude/rules/x.md"
+    run_watch
+    held "PR with an engine rule file" "pr #812:doc-fix engine/"
+    # A listed doc must not stop the full read of a capped PR.
+    hold_sandbox hold_pr_doc_cap
+    loop_pr big 900 Refactor "engine/docs/a.md ibl5/a.php"
+    pr_files 900 engine/docs/a.md ibl5/a.php
+    pr_files 900 engine/sim/x.go
+    run_watch
+    held "capped PR with a listed doc" "pr #900:big engine/"
+}
+
+# A doc that a test or a loop prompt reads holds the loop by itself.
+case_loop_hold_pr_read_docs() {
+    local d n=0 w sha
+    for d in $READ_DOCS; do
+        n=$((n + 1))
+        hold_sandbox "hold_pr_read_$n"
+        loop_pr doc-fix 812 "Fix a doc" "$d"
+        pr_files 812 "$d"
+        run_watch
+        held "PR with only $d" "pr #812:doc-fix engine/"
+    done
+    hold_sandbox hold_pr_unread
+    loop_pr doc-fix 812 "Fix a doc" "engine/docs/team-scoring-coupling-trace.md"
+    pr_files 812 engine/docs/team-scoring-coupling-trace.md
+    run_watch
+    fires "PR with only a doc nothing reads"
+    hold_sandbox hold_wt_read
+    w=$(planless_wt wt-doc)
+    mkdir -p "$w/engine/docs"
+    printf 'x\n' > "$w/engine/docs/jsb-trace-capture.md"
+    postplan_job wt-doc
+    run_wt_watch
+    held "planless post-plan, read doc only" "post-plan wt-doc engine/"
+    # The code is already on master; the read doc left in the merge still holds.
+    hold_sandbox hold_pr_read_left
+    pr_equal_fixture >/dev/null
+    pr_git "$S/pw" checkout -q pr
+    mkdir -p "$S/pw/engine/docs"
+    pr_commit engine/docs/jsb-trace-capture.md d "read doc on branch"
+    sha=$(pr_publish 812)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go engine/docs/jsb-trace-capture.md" "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "only a read doc is left in the merge" "pr #812:fix-foul engine/"
+}
+
+# A paged read that dies midway still counts the pages it returned.
+case_loop_hold_pr_partial_pages() {
+    hold_sandbox hold_pr_partial
+    loop_pr big 900 Refactor "ibl5/a.php"
+    pr_files 900 ibl5/a.php
+    pr_files 900 engine/sim/x.go
+    touch "$S/fix/gh-pr-files-partial"
+    run_watch
+    h_contains "partial read: says so" "$(slurp "$S/err")" "gh api pulls/900/files failed"
+    held "loop file on a page read before the failure" "pr #900:big engine/"
+}
+
+# The scan reads the old path of every rename, whatever the new path is.
+case_loop_hold_pr_rename() {
+    local sha
+    hold_sandbox hold_pr_rename_engine
+    loop_pr move-foul 812 "Move foul" "ibl5/foul.go"
+    pr_files 812 engine/sim/foul.go:ibl5/foul.go
+    run_watch
+    held "rename out of engine/" "pr #812:move-foul engine/"
+    hold_sandbox hold_pr_rename_bin
+    loop_pr move-x 812 "Move x" "bin/x"
+    pr_files 812 bin/jsb-x:bin/x
+    run_watch
+    held "rename of bin/jsb-x to bin/x" "pr #812:move-x bin/jsb-"
+    hold_sandbox hold_pr_rename_none
+    loop_pr move-page 812 "Move a page" "ibl5/b.php"
+    pr_files 812 ibl5/a.php:ibl5/b.php
+    run_watch
+    fires "rename between two non-loop paths"
+    h_eq "non-loop rename: one files read" 1 "$(grep -c '^api --paginate repos/a-jay85/IBL5/pulls/812/files' "$S/log/gh.argv")"
+    hold_sandbox hold_pr_rename_doc
+    loop_pr move-doc 812 "Turn code into a doc" "engine/docs/foul.md"
+    pr_files 812 engine/sim/foul.go:engine/docs/foul.md
+    run_watch
+    held "rename into engine/docs" "pr #812:move-doc engine/"
+    # The merge check agrees: the merge deletes the old loop path.
+    hold_sandbox hold_pr_rename_merge
+    pr_origin
+    pr_git "$S/pw" checkout -q -b pr
+    pr_git "$S/pw" mv engine/a.go ibl5/a.go
+    pr_git "$S/pw" commit -qm "move out"
+    pr_git "$S/pw" checkout -q master
+    sha=$(pr_publish 812)
+    loop_pr_head move-foul 812 "Move a" "ibl5/a.go" "$sha"
+    pr_files 812 engine/a.go:ibl5/a.go
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "rename out, real merge" "pr #812:move-foul engine/"
+}
+
+# The code change is already on master, so only the doc is left in the merge.
+case_loop_hold_pr_content_doc_left() {
+    local sha
+    hold_sandbox hold_pr_doc_left
+    pr_equal_fixture >/dev/null
+    pr_git "$S/pw" checkout -q pr
+    mkdir -p "$S/pw/engine/docs"
+    pr_commit engine/docs/a.md d "doc on branch"
+    sha=$(pr_publish 812)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go engine/docs/a.md" "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    fires "only a doc is left in the merge"
 }
 
 case_loop_hold_pr_content_equal() {
     local sha
     hold_sandbox hold_pr_equal
     sha=$(pr_equal_fixture)
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go bin/jsb-x" 2 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go bin/jsb-x" "$sha"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     fires "content equals master"
     h_contains "content equals master: drop logged" "$(both_logs)" \
@@ -1438,7 +1749,7 @@ case_loop_hold_pr_master_moved() {
     sha=$(pr_equal_fixture)
     pr_commit engine/b.go b "later master work"
     pr_git "$S/pw" push -q origin master:master
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" "$sha"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     fires "master moved on"
 }
@@ -1451,7 +1762,7 @@ case_loop_hold_pr_real_diff() {
     pr_commit engine/c.go c "new loop file"
     pr_git "$S/pw" checkout -q master
     sha=$(pr_publish 812)
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/c.go" 1 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/c.go" "$sha"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "real diff" "pr #812:fix-foul engine/"
 }
@@ -1461,7 +1772,7 @@ case_loop_hold_pr_fetch_failed() {
     hold_sandbox hold_pr_fetch
     sha=$(pr_equal_fixture)
     git -C "$S/prrepo" remote set-url origin "$S/missing.git"
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" "$sha"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "fetch failed" "pr #812:fix-foul engine/"
     h_contains "fetch failed: reason" "$(both_logs)" "(git fetch of origin master failed); keeping the hold"
@@ -1478,7 +1789,7 @@ case_loop_hold_pr_conflict() {
     pr_commit engine/a.go a2 "squash of the same fix"
     pr_commit ibl5/x.php p-master "master php"
     sha=$(pr_publish 812)
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go ibl5/x.php" 2 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go ibl5/x.php" "$sha"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "conflict" "pr #812:fix-foul engine/"
     h_contains "conflict: reason" "$(both_logs)" "(git merge-tree failed or conflicted)"
@@ -1487,7 +1798,7 @@ case_loop_hold_pr_conflict() {
 case_loop_hold_pr_sha_absent() {
     hold_sandbox hold_pr_absent
     pr_equal_fixture > /dev/null
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 0123456789abcdef0123456789abcdef01234567
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 0123456789abcdef0123456789abcdef01234567
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "sha absent" "pr #812:fix-foul engine/"
     h_contains "sha absent: reason" "$(both_logs)" "is not the fetched head"
@@ -1497,7 +1808,7 @@ case_loop_hold_pr_sha_short() {
     local sha
     hold_sandbox hold_pr_short
     sha=$(pr_equal_fixture)
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "${sha:0:39}"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" "${sha:0:39}"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "short sha" "pr #812:fix-foul engine/"
     h_contains "short sha: reason" "$(both_logs)" "is shorter than 40"
@@ -1507,7 +1818,7 @@ case_loop_hold_pr_repo_empty() {
     local main
     hold_sandbox hold_pr_repo_empty
     main=$(. "$REPO/bin/lib/launchd-sched.sh"; lsched_main_wt "$REPO")
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     JSB_WATCH_PR_REPO="" run_watch
     held "empty seam" "pr #812:fix-foul engine/"
     h_contains "empty seam: main checkout" "$(both_logs)" \
@@ -1521,8 +1832,8 @@ case_loop_hold_pr_equal_then_real() {
     pr_git "$S/pw" checkout -q -b pr2 master~1
     pr_commit engine/c.go c "new loop file"
     pr_git "$S/pw" checkout -q master
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
-    loop_pr_head fix-pace 813 "Fix pace" "engine/c.go" 1 "$(pr_publish 813 pr2)"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" "$sha"
+    loop_pr_head fix-pace 813 "Fix pace" "engine/c.go" "$(pr_publish 813 pr2)"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch
     held "second PR" "pr #813:fix-pace engine/"
 }
@@ -1533,7 +1844,7 @@ case_loop_hold_pr_dry_run_no_fetch() {
     std_route "$FIRED" 1 "$R_FAILED"
     sha=$(pr_equal_fixture)
     before=$(git -C "$S/prrepo" rev-parse refs/remotes/origin/master)
-    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" "$sha"
     mkdir -p "$S/home/.cache"
     printf '%s\n%s\n' "$BASE" "pr #812:fix-foul" > "$S/home/.cache/jsb-parity-loop-hold"
     JSB_WATCH_PR_REPO="$S/prrepo" run_watch --dry-run
@@ -1545,7 +1856,7 @@ case_loop_hold_pr_dry_run_no_fetch() {
 
 case_loop_hold_pr_released() {
     hold_sandbox hold_released
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch
     held "before release" "pr #812:fix-foul engine/"
     h_exists "before release: hold record" "$S/home/.cache/jsb-parity-loop-hold"
@@ -1570,7 +1881,7 @@ case_loop_hold_run_finished_releases() {
 
 case_loop_hold_own_port_branch() {
     hold_sandbox hold_own_port
-    loop_pr jsb-port-pl-0077 77 "Port pl-0077" "engine/sim/x.go" 1
+    loop_pr jsb-port-pl-0077 77 "Port pl-0077" "engine/sim/x.go"
     run_watch
     fires "own port branch"
 }
@@ -1578,7 +1889,7 @@ case_loop_hold_own_port_branch() {
 case_loop_hold_port_runner_pr_holds() {
     hold_sandbox hold_port_runner
     # Outside work on the port runner has no row id, so it is not the loop's own.
-    loop_pr jsb-port-local-missing-capture-fields 78 "Port runner fix" "bin/jsb-port-local" 1
+    loop_pr jsb-port-local-missing-capture-fields 78 "Port runner fix" "bin/jsb-port-local"
     run_watch
     held "port runner PR" "pr #78:jsb-port-local-missing-capture-fields bin/jsb-"
 }
@@ -1586,7 +1897,7 @@ case_loop_hold_port_runner_pr_holds() {
 case_loop_hold_own_route_branch() {
     hold_sandbox hold_own_route
     # No route record: the loop dropped it while the route PR stayed open.
-    loop_pr jsb-parity-route-pl-0009-202612091602 9 "Route pl-0009" "engine/sim/x.go" 1
+    loop_pr jsb-parity-route-pl-0009-202612091602 9 "Route pl-0009" "engine/sim/x.go"
     run_watch
     fires "own route branch, record gone"
 }
@@ -1597,7 +1908,7 @@ case_loop_hold_route_prefix_outside_holds() {
     for name in jsb-parity-route-pl-0009-hand jsb-parity-route-pl-0009-20261209160 jsb-parity-route-pl-0009-202612091602-r2; do
         n=$((n + 1))
         hold_sandbox "hold_route_prefix-$n"
-        loop_pr "$name" 10 "Hand route" "engine/sim/x.go" 1
+        loop_pr "$name" 10 "Hand route" "engine/sim/x.go"
         run_watch
         held "route prefix $name" "pr #10:$name engine/"
     done
@@ -1605,14 +1916,14 @@ case_loop_hold_route_prefix_outside_holds() {
 
 case_loop_hold_day_pr_own() {
     hold_sandbox hold_own_day
-    loop_pr jsb-parity-integration 7 "Day PR" "engine/sim/x.go" 1
+    loop_pr jsb-parity-integration 7 "Day PR" "engine/sim/x.go"
     run_watch
     fires "own day PR"
 }
 
 case_loop_hold_ibl5_pr_no_hold() {
     hold_sandbox hold_ibl5
-    loop_pr fix-page 55 "Fix page" "ibl5/classes/Foo.php" 1
+    loop_pr fix-page 55 "Fix page" "ibl5/classes/Foo.php"
     run_watch
     fires "IBL5-only PR"
 }
@@ -1637,7 +1948,7 @@ case_loop_hold_24h_dm_once() {
 
 case_loop_hold_holder_change_keeps_clock() {
     hold_sandbox hold_switch
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch
     held "PR first" "pr #812:fix-foul engine/"
     loop_queued
@@ -1663,7 +1974,7 @@ case_loop_hold_holder_change_keeps_clock() {
 case_loop_hold_dry_run_no_gh() {
     hold_sandbox hold_dry
     loop_queued
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch --dry-run
     rc_is "dry-run: exit 0" 0
     h_contains "dry-run: says it would check PRs" "$(out)" "dry-run: would check open PRs for loop paths"
@@ -1678,7 +1989,7 @@ case_loop_hold_dry_run_no_gh() {
 # claim the hold ended.
 case_loop_hold_dry_run_pr_only() {
     hold_sandbox hold_dry_pr
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch
     held "real run" "pr #812:fix-foul engine/"
     reset_logs
@@ -1789,7 +2100,7 @@ case_loop_hold_release_on_no_fire_run() {
 # A failed read fires the run but keeps the hold record and its clock.
 case_loop_hold_read_fail_keeps_record() {
     hold_sandbox hold_read_fail
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch
     held "start" "pr #812:fix-foul engine/"
     touch "$S/fix/gh-fail"
@@ -1818,7 +2129,7 @@ case_loop_hold_read_fail_keeps_record() {
 case_loop_hold_gh_fail_open() {
     hold_sandbox hold_gh_fail
     touch "$S/fix/gh-fail"
-    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go"
     run_watch
     h_contains "gh fails: says so" "$(out)" "gh pr list failed; open PRs count as none this run"
     fires "gh fails"
@@ -1840,24 +2151,26 @@ case_loop_hold_launchctl_fail_open() {
 
 case_loop_hold_pr_file_cap() {
     hold_sandbox hold_cap
-    loop_pr big 900 Refactor ibl5/a.php 100
-    printf 'engine/sim/x.go\n' > "$S/fix/gh-pr-diff"
+    loop_pr big 900 Refactor ibl5/a.php
+    pr_files 900 ibl5/a.php
+    pr_files 900 ibl5/b.php
+    pr_files 900 ibl5/c.php
+    pr_files 900 engine/sim/x.go
     run_watch
-    held "capped PR" "pr #900:big engine/"
-    h_eq "capped PR: one diff read" 1 "$(grep -c '^pr diff 900 ' "$S/log/gh.argv")"
+    held "PR past gh's 100 files, loop path on a later page" "pr #900:big engine/"
+    h_eq "capped PR: one files read" 1 "$(grep -c '^api --paginate repos/a-jay85/IBL5/pulls/900/files' "$S/log/gh.argv")"
     hold_sandbox hold_cap_fail
-    loop_pr big 900 Refactor ibl5/a.php 100
-    touch "$S/fix/gh-pr-diff-fail"
+    loop_pr big 900 Refactor ibl5/a.php
+    touch "$S/fix/gh-pr-files-fail"
     run_watch
-    h_contains "diff fails: says so" "$(slurp "$S/err")" \
-        "gh pr diff failed for #900; its files past gh's first 100 count as none"
-    fires "diff fails"
-    hold_sandbox hold_cap_paged
-    loop_pr big 900 Refactor ibl5/a.php 100
-    touch "$S/fix/gh-pr-diff-fail"
-    printf 'engine/sim/x.go\n' > "$S/fix/gh-pr-files"
+    h_contains "files read fails: says so" "$(slurp "$S/err")" \
+        "gh api pulls/900/files failed; any file or old path of #900 it did not return counts as none"
+    fires "files read fails"
+    hold_sandbox hold_cap_fail_listed
+    loop_pr big 900 Refactor "ibl5/a.php engine/sim/x.go"
+    touch "$S/fix/gh-pr-files-fail"
     run_watch
-    held "diff refused, paged list" "pr #900:big engine/"
+    held "files read fails, listed loop path" "pr #900:big engine/"
 }
 
 case_loop_hold_failed_plan_no_hold() {
@@ -1878,7 +2191,7 @@ case_foreign_pr_holds_port_row() {
     sandbox pr_holds_row
     port_lock dead
     ledger "r-1:captured:" "r-12:captured:"
-    loop_pr fix-r-12-rebound 41 "Rebound fix" "ibl5/classes/Foo.php" 1
+    loop_pr fix-r-12-rebound 41 "Rebound fix" "ibl5/classes/Foo.php"
     run_watch
     h_contains "PR for r-12: says so" "$(out)" "foreign: r-12 pr fix-r-12-rebound"
     h_eq "PR for r-12: one webhook" 1 "$(cnt curl)"
@@ -2800,6 +3113,26 @@ case_route_automouse_skipped_requeues() {
     holds "old skipped report"
 }
 
+case_route_cloud_plan_waits() {
+    local state
+    for state in fired no-pr; do
+        route_sandbox "route_cloud_$state"
+        std_route "$FIRED" 1
+        mkdir -p "$S/automouse/skipped"
+        touch_at "$BASE" "$S/automouse/skipped/$SLUG.md"
+        printf 'state=%s\n' "$state" > "$S/automouse/skipped/$SLUG.md.cloud"
+        run_watch
+        if [ "$state" = fired ]; then
+            holds "plan at the cloud"
+            gh_pr MERGED
+            run_watch
+            h_eq "plan at the cloud, PR merged: landed" "landed - done" "$(verdict_line)"
+        else
+            h_eq "cloud wait ended with no PR: requeue" "retry requeue automouse-skipped" "$(verdict_line)"
+        fi
+    done
+}
+
 case_route_paused_holds() {
     route_sandbox route_paused
     std_route "$FIRED" 1 "$R_PAUSED"
@@ -2877,6 +3210,23 @@ case_route_timeout_waits_while_label_loaded() {
     run_watch
     holds "label still loaded"
     h_contains "label loaded: asked launchd for it" "$(slurp "$S/log/launchctl.argv")" "list $LABEL"
+}
+
+case_route_timeout_waits_while_queued() {
+    route_sandbox route_t_queued
+    std_route $((BASE - 43200)) 1
+    : > "$S/automouse/queue/001-$SLUG.md"
+    run_watch
+    holds "plan still queued"
+}
+
+case_route_timeout_waits_while_automouse_runs() {
+    route_sandbox route_t_running
+    std_route $((BASE - 43200)) 1
+    : > "$S/fix/automouse-running"
+    run_watch
+    holds "automouse run still alive"
+    h_contains "automouse run: asked pgrep for the slug" "$(slurp "$S/log/pgrep.argv")" "-f automouse/run plan $SLUG"
 }
 
 case_route_attempt_cap_exhausted_dms_once() {

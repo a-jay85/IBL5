@@ -125,7 +125,7 @@ A row that is physically impossible before the merge used to have two outcomes. 
 
 The marker `post-merge: <reason>` lives in the Test-file/location cell. That mirrors `no-vr:` and `pre-prod-exception:`, and it leaves the What cell a plain sentence that reads well in the checklist comment. Hover is shootable with the vr: cell's hover=<selector> clause, so a no-vr: reason citing hover fails gate [Q].
 
-The row stays `Truly-manual`. Gate 13 and `bin/lib/plan-model-consistency` keep forcing `impl_model: opus` because a human still performs it, and `/plan` gate 14(a) still sets `auto_merge: false`.
+The row stays `Truly-manual`. Gate 13 and `bin/lib/plan-model-consistency` keep forcing `impl_model: opus` because a human still performs it.
 
 The tag bypasses condition (1) of Phase 6.5, so gate `[PM]` checks the reason for gate-16 vocabulary (scheduling, reachability, credential, live host). A reviewer can falsify a named dependency. A vague reason such as "easier after it ships" gives them nothing to check.
 

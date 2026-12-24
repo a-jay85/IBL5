@@ -20,10 +20,11 @@ final class WaiversFactory implements ModuleFactoryInterface
     {
         $db = $this->services->db();
         $teamIdentityRepo = $this->services->teamIdentity();
+        $leagueContext = $this->services->leagueContext();
 
         $repo = new \Waivers\WaiversRepository($db);
         $validator = new \Waivers\WaiversValidator();
-        $newsService = new \Topics\News\NewsRepository($db);
+        $newsService = new \Topics\News\NewsRepository($db, $leagueContext);
         $processor = new \Waivers\WaiversProcessor(
             $repo,
             $teamIdentityRepo,
@@ -33,7 +34,7 @@ final class WaiversFactory implements ModuleFactoryInterface
             $db
         );
         $view = new \Waivers\WaiversView();
-        $teamQueryRepo = new \Team\TeamQueryRepository($db);
+        $teamQueryRepo = new \Team\TeamQueryRepository($db, $leagueContext);
         $service = new \Waivers\WaiversService($teamIdentityRepo, $processor, $teamQueryRepo, $db);
 
         return new \Waivers\WaiversController(
@@ -46,6 +47,7 @@ final class WaiversFactory implements ModuleFactoryInterface
             $db,
             $this->services->auth(),
             $this->services->request(),
+            $leagueContext,
             teamQueryRepo: $teamQueryRepo
         );
     }

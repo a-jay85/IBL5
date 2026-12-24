@@ -246,6 +246,7 @@ fire_pr() {
         printf 'RUNNING_LABEL=%q\n' "$RUNNING_LABEL"
         printf 'SETTLE_BIN=%q\n' "${PR_REVIEW_NOW_SETTLE:-}"
         printf 'DONE_FAIL_FLAG=%q\n' "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${PR}.done-failed}"
+        printf 'CUT_SHORT_FLAG=%q\n' "${PRF_CUT_SHORT_FLAG:-/tmp/pr-review-now-${PR}.cut-short}"
         printf 'NOTIFY=1\n'
         declare -f ljob_dm_ready ljob_dm_send prior_review_covers_head
         cat <<'RUNNER_EOF'
@@ -257,7 +258,7 @@ cd "$ROOT" || exit 1
 # (SKILL.md Step 1 (d) calls the same function, bin/lib/prior-review.sh). The skip fires
 # only when an own Code review covers `headRefOid`: a review whose commit.oid is the head,
 # or a comment carrying the reviewed-head marker. A moved head, an unmarked legacy comment,
-# or any gh failure runs the session.
+# a newest done marker that says degraded=1, or any gh failure runs the session.
 # Snapshotted BEFORE claude runs. When it matches, the session would only find the review
 # and quit, so the runner skips claude. The post-plan harness no longer posts a Code
 # review of its own (the slim seat replaced it), so the skip now covers only a head that
@@ -265,7 +266,7 @@ cd "$ROOT" || exit 1
 # START_HEAD is the head the review reads. The settle call keys its fallback marker on
 # that head's tree.
 # A flag left by an earlier session (an interactive /pr-review) must not degrade this run.
-rm -f -- "$DONE_FAIL_FLAG"
+rm -f -- "$DONE_FAIL_FLAG" "$CUT_SHORT_FLAG" "$CUT_SHORT_FLAG.scoring"
 START_HEAD="$("$GH_BIN" pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null || true)"
 [[ "$START_HEAD" =~ ^[0-9a-f]{40}$ ]] || START_HEAD=""
 PRIOR_REVIEW=0
@@ -290,8 +291,13 @@ else
     # A signal turns into an exit, so the EXIT trap also covers TERM, HUP and INT.
     trap _label_off EXIT
     trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT
-    CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
-        PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" \
+    # bin/lib/review-time-guard.py reads the two IBL5_REVIEW_* values. Past the cutoff
+    # each reviewer writes up what it has, so the findings still post inside the hour.
+    # The Bash cap bounds a command that is already running at the cutoff.
+    IBL5_REVIEW_START_EPOCH="$(date +%s)" IBL5_REVIEW_CUTOFF_SECS=2100 \
+        BASH_MAX_TIMEOUT_MS=300000 \
+        CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
+        PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" PRF_CUT_SHORT_FLAG="$CUT_SHORT_FLAG" \
         caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
         --dangerously-skip-permissions \
         --model "$MODEL" --effort "$EFFORT" \
@@ -312,6 +318,14 @@ if [ -e "$DONE_FAIL_FLAG" ]; then
     [ "$_settle_rc" = 0 ] && _settle_rc=1
     rm -f -- "$DONE_FAIL_FLAG"
 fi
+# The time limit stopped a reviewer, so part of the PR went unread. The marker the session
+# posted already says degraded=1; this covers a session that posted none.
+if [ -e "$CUT_SHORT_FLAG" ]; then
+    printf '%s\n' "pr-review-now: the time limit stopped a reviewer; settling as degraded." >> "$LOG"
+    [ "$_settle_rc" = 0 ] && _settle_rc=1
+    rm -f -- "$CUT_SHORT_FLAG"
+fi
+rm -f -- "$CUT_SHORT_FLAG.scoring"
 _prior_flag=(); [ "$PRIOR_REVIEW" = 1 ] && _prior_flag=(--review-prior)
 _settle=(python3 runner.py); [ -n "${SETTLE_BIN:-}" ] && _settle=("$SETTLE_BIN")
 ARM_LINE="$(cd "$ROOT/tools/postplan-harness" && "${_settle[@]}" \

@@ -780,7 +780,7 @@ class JsbImportRepositoryTest extends DatabaseTestCase
 
     public function testUpsertAwardUpdatesOnDuplicateKey(): void
     {
-        // ibl_awards unique key is (year, award, name) — re-importing the same triple
+        // ibl_awards is unique by (year, award, name, pid), and a NULL pid counts as 0. Re-importing the same row
         // triggers ON DUPLICATE KEY and must not create a duplicate row.
         $this->repo->upsertAward(2099, 'MVP Award', 'Test Player');
         $this->repo->upsertAward(2099, 'MVP Award', 'Test Player');
@@ -797,6 +797,80 @@ class JsbImportRepositoryTest extends DatabaseTestCase
 
         self::assertNotNull($row);
         self::assertEquals(1, $row['cnt']);
+    }
+
+    public function testUpsertAwardStoresExplicitPid(): void
+    {
+        $this->insertAwardTwins();
+
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin', 200050102);
+
+        self::assertSame(200050102, $this->storedAwardPid(2098));
+    }
+
+    public function testUpsertAwardPrefersPassedPidOverSeasonMatch(): void
+    {
+        $this->insertAwardTwins();
+        $this->insertHistRow(200050101, 'JSB Award Twin', 2098);
+
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin', 200050102);
+
+        self::assertSame(200050102, $this->storedAwardPid(2098));
+    }
+
+    public function testUpsertAwardResolvesSharedNameBySeason(): void
+    {
+        $this->insertAwardTwins();
+        $this->insertHistRow(200050101, 'JSB Award Twin', 2097);
+        $this->insertHistRow(200050102, 'JSB Award Twin', 2098);
+
+        $this->repo->upsertAward(2097, 'Pid Award', 'JSB Award Twin');
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin');
+
+        self::assertSame(200050101, $this->storedAwardPid(2097));
+        self::assertSame(200050102, $this->storedAwardPid(2098));
+    }
+
+    public function testUpsertAwardLeavesPidNullForUnresolvedSharedName(): void
+    {
+        $this->insertAwardTwins();
+
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin');
+
+        self::assertNull($this->storedAwardPid(2098));
+    }
+
+    public function testUpsertAwardKeepsStoredPidWhenRepeatCannotResolve(): void
+    {
+        $this->insertAwardTwins();
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin', 200050101);
+
+        $this->repo->upsertAward(2098, 'Pid Award', 'JSB Award Twin');
+
+        self::assertSame(200050101, $this->storedAwardPid(2098));
+    }
+
+    private function insertAwardTwins(): void
+    {
+        $this->insertTestPlayer(200050101, 'JSB Award Twin');
+        $this->insertTestPlayer(200050102, 'JSB Award Twin');
+    }
+
+    private function storedAwardPid(int $year): ?int
+    {
+        $stmt = $this->db->prepare("SELECT pid FROM ibl_awards WHERE year = ? AND award = 'Pid Award' AND name = 'JSB Award Twin'");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+        self::assertCount(1, $rows);
+        $pid = $rows[0]['pid'];
+        self::assertTrue($pid === null || is_int($pid));
+
+        return $pid;
     }
 
     // ── upsertPlbSnapshot ────────────────────────────────────────
@@ -1256,13 +1330,29 @@ class JsbImportRepositoryTest extends DatabaseTestCase
         self::assertSame($first, $second);
     }
 
+    public function testLeaderSpotIsFilledByAnyStoredName(): void
+    {
+        $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
+
+        self::assertTrue($this->repo->leaderSpotIsFilled(2091, 'Scoring Leader (1st)'));
+    }
+
+    public function testLeaderSpotIsFilledIgnoresOtherSpotsAndYears(): void
+    {
+        $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
+
+        self::assertFalse($this->repo->leaderSpotIsFilled(2091, 'Scoring Leader (2nd)'));
+        self::assertFalse($this->repo->leaderSpotIsFilled(2092, 'Scoring Leader (1st)'));
+        self::assertFalse($this->repo->leaderSpotIsFilled(2091, "Scoring Leader (1st)' OR '1'='1"));
+    }
+
     public function testLeaderSpotHasPlayerMatchesEitherName(): void
     {
         $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
         $this->insertAwardRow('Hanamichi Sakuragi', 'Assists Leader (2nd)', 2091);
 
-        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
-        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Assists Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
+        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura', null));
+        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Assists Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura', null));
     }
 
     public function testLeaderSpotHasPlayerIgnoresOtherSpotsAndPlayers(): void
@@ -1270,9 +1360,9 @@ class JsbImportRepositoryTest extends DatabaseTestCase
         $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
         $injection = 'O"Brien\' OR \'1\'=\'1';
 
-        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
-        self::assertFalse($this->repo->leaderSpotHasPlayer(2092, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
-        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Zebulon Quartermaine', 'Zebulon Quarterm'));
-        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', $injection, $injection));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura', null));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2092, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura', null));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Zebulon Quartermaine', 'Zebulon Quarterm', null));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', $injection, $injection, null));
     }
 }

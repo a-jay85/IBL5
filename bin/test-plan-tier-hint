@@ -406,7 +406,7 @@ for t in 'would a wrong plan be expensive?' '2 times Opus 5.6 per token' \
     'plan-architect-sonnet' 'output format, answer default.' \
     'a design the brief already resolves' \
     'fix the bypasses the task lists' \
-    'so a task that states one is default.' \
+    'so a task whose whole output is UI is default.' \
     'other task is default, however risky it sounds.'; do
     if grep -qF -- "$t" "$BASE_TMP/argv"; then
         h_pass "J13 prompt carries the open question text [$t]"
@@ -526,7 +526,7 @@ expect_eq "J19 a --files path naming plan-architect is filtered from Files" \
     "bin/a,bin/b" "$(fence_files)"
 
 echo
-echo "== J20 human-review signals =="
+echo "== J20 no owner sign-off signal =="
 J20_BRIEF="$BASE_TMP/briefs/j20.md"
 cat > "$J20_BRIEF" <<'J20_EOF'
 /plan Add a thing.
@@ -535,50 +535,33 @@ cat > "$J20_BRIEF" <<'J20_EOF'
 J20_EOF
 reset_recorder
 run_hint "$BASE_TMP/judge-rec" --signals feat-title,auto-merge-false --brief "$J20_BRIEF"
+# An empty dump also reads 0000, so check that the hint ran and the judge got the brief.
+expect_eq "no-owner-signoff-signal: --signals is still accepted" "0" "$RC"
 J20_DUMP="$(fence_dump)"
-expect_eq "J20 Signals header, both remaining signal lines, and no plan-now signal line" "1110" \
+expect_eq "no-owner-signoff-signal: the judge got the brief" "1" \
+    "$(grep -cF 'Add a thing.' <<< "$J20_DUMP")"
+expect_eq "no-owner-signoff-signal: the old flag and a feat: brief print no Signals block" "0000" \
     "$(printf '%s\n' "$J20_DUMP" | awk '
         $0 == "Signals:" { h = 1 }
         $0 == "- title type feat: the PR is held for a human sign-off before merge" { a = 1 }
         $0 == "- auto_merge false: an owner signs off before merge" { b = 1 }
         /^- plan-now / { c = 1 }
         END { printf "%d%d%d%d", h, a, b, c }')"
-J20_NEAR="$BASE_TMP/briefs/j20-near.md"
-cat > "$J20_NEAR" <<'J20N_EOF'
-/plan Add a thing.
-- PR title type `chore:` for this change.
-- Frontmatter sets `auto_merge: true`.
-J20N_EOF
 reset_recorder
-run_hint "$BASE_TMP/judge-rec" --brief "$J20_NEAR"
-expect_eq "J20 near-miss brief raises no Signals header" "0" \
+run_hint "$BASE_TMP/judge-rec" --brief "$J20_BRIEF"
+expect_eq "no-owner-signoff-signal: a brief alone exits 0" "0" "$RC"
+expect_eq "no-owner-signoff-signal: a brief alone raises no Signals header" "0" \
     "$(fence_dump | awk '$0 == "Signals:" { n++ } END { print n + 0 }')"
-J20_NEG="$BASE_TMP/briefs/j20-neg.md"
-cat > "$J20_NEG" <<'J20G_EOF'
-/plan Add a thing.
-- Do NOT set `auto_merge: false` in this plan's frontmatter.
-- Never use title type `feat:` here.
-- Do NOT ever set `auto_merge: false` here.
-- Do not set the frontmatter key `auto_merge: false`.
-- Never pick the PR title type `feat:` for this.
-J20G_EOF
-reset_recorder
-run_hint "$BASE_TMP/judge-rec" --brief "$J20_NEG"
-expect_eq "J20 negated mentions raise no Signals header" "0" \
-    "$(fence_dump | awk '$0 == "Signals:" { n++ } END { print n + 0 }')"
-J20_MIX="$BASE_TMP/briefs/j20-mix.md"
-cat > "$J20_MIX" <<'J20M_EOF'
-/plan Add a thing.
-- Do NOT use title type `feat:` here.
-- Frontmatter sets `auto_merge: false`.
-J20M_EOF
-reset_recorder
-run_hint "$BASE_TMP/judge-rec" --brief "$J20_MIX"
-expect_eq "J20 a plain mention still signals when another line negates" "01" \
-    "$(fence_dump | awk '
-        $0 == "- title type feat: the PR is held for a human sign-off before merge" { a = 1 }
-        $0 == "- auto_merge false: an owner signs off before merge" { b = 1 }
-        END { printf "%d%d", a, b }')"
+J20_PROMPT="$(cat "$HINT")"
+case "$J20_PROMPT" in
+    *"A UI diff waits for the owner's human-approved label (the human-signoff"*"A feat: title gives no"*)
+        h_pass "no-owner-signoff-signal: the prompt holds the human-approved sentence" ;;
+    *) h_fail "no-owner-signoff-signal: the prompt holds the human-approved sentence" ;;
+esac
+case "$J20_PROMPT" in
+    *"An owner sign-off before merge (auto_merge:"*) h_fail "no-owner-signoff-signal: the old sign-off sentence is gone" ;;
+    *) h_pass "no-owner-signoff-signal: the old sign-off sentence is gone" ;;
+esac
 
 echo
 echo "== J21 rejected forms exit 2 =="

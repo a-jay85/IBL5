@@ -63,10 +63,12 @@ thr_slim_held "$work/sticky.md" && { summary "NOARM slim-review-held"; exit 0; }
 
 # One re-arm per sticky record: a re-arm comment posted after the sticky was last written means
 # this job already used the record, so a later manual disarm must stand.
+# Only the owner's comments count, because anyone can comment on this public repo. The job posts
+# with secrets.CI_PAT, the owner's token. A CI_PAT from another account needs a new filter here.
 rearmed=$(jq -r --arg o "$OWNER" --arg m "$THR_STICKY_MARKER" --arg p "Text-hold re-check:" '
     ([.[] | select(.user.login == $o) | select((.body // "") | rtrimstr("\n") | endswith($m))] | last
         | (.updated_at // .created_at // "")) as $s
-    | [.[] | select((.body // "") | startswith($p)) | select(.created_at > $s)] | length' \
+    | [.[] | select(.user.login == $o) | select((.body // "") | startswith($p)) | select(.created_at > $s)] | length' \
     "$work/comments.json" 2>/dev/null) || rearmed=error
 [ "$rearmed" = 0 ] || { summary "NOARM already-rearmed"; exit 0; }
 

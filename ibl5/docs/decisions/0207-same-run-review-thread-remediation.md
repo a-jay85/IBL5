@@ -1,6 +1,6 @@
 ---
 description: Post-plan's Phase 4.5 fixer also dispositions the review threads the same run posted, one round, then a delta re-review.
-last_verified: 2026-10-23
+last_verified: 2026-12-22
 ---
 
 # ADR-0207: Same-run review thread remediation

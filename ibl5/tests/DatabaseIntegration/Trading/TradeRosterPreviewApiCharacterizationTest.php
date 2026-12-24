@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Trading;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 
@@ -30,6 +31,10 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
     private const TEAM_ID = 99;
     private const PID     = 200140101;
     private const PLAYER  = 'Preview Pinner';
+
+    private const OTHER_TEAM_ID = 98;
+    private const INCOMING_PID  = self::PID + 1;
+    private const TEAMMATE_PID  = self::PID + 2;
 
     protected function setUp(): void
     {
@@ -88,6 +93,59 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
             'salary_yr2' => 100,
             'ordinal'    => 1,
         ]);
+
+        $this->insertRow('ibl_team_info', [
+            'teamid'      => self::OTHER_TEAM_ID,
+            'team_city'   => 'Otherville',
+            'team_name'   => 'CharPartner',
+            'color1'      => '102030',
+            'color2'      => 'A0B0C0',
+            'arena'       => 'Partner Arena',
+            'capacity'    => 18000,
+            'owner_name'  => 'Partner Owner',
+            'owner_email' => 'partner@test.local',
+            'gm_username' => 'partner_gm',
+        ]);
+
+        $this->insertRow('ibl_standings', [
+            'teamid'         => self::OTHER_TEAM_ID,
+            'team_name'      => 'CharPartner',
+            'pct'            => 0.400,
+            'league_record'  => '8-12',
+            'wins'           => 8,
+            'losses'         => 12,
+            'conference'     => 'CharTestConf',
+            'conf_record'    => '5-7',
+            'conf_gb'        => 2.0,
+            'division'       => 'CharTestDiv',
+            'div_record'     => '2-4',
+            'div_gb'         => 2.0,
+            'home_record'    => '6-4',
+            'away_record'    => '2-8',
+            'games_unplayed' => 62,
+        ]);
+
+        $this->insertRow('ibl_power', [
+            'teamid'        => self::OTHER_TEAM_ID,
+            'ranking'       => 6,
+            'last_win'      => 1,
+            'last_loss'     => 3,
+            'streak_type'   => 'L',
+            'streak'        => 2,
+            'sos'           => 0.500,
+            'remaining_sos' => 0.510,
+        ]);
+
+        foreach ([self::INCOMING_PID => 'Incoming Pinner', self::TEAMMATE_PID => 'Teammate Pinner'] as $pid => $name) {
+            $this->insertTestPlayer($pid, $name, [
+                'teamid'     => self::OTHER_TEAM_ID,
+                'cy'         => 1,
+                'cyt'        => 3,
+                'salary_yr1' => 100,
+                'salary_yr2' => 100,
+                'ordinal'    => 1,
+            ]);
+        }
 
         $_GET = [];
     }
@@ -250,5 +308,206 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
         $decoded = $this->invoke(['teamid' => '99', 'display' => 'ratings']);
 
         self::assertSame(['html'], array_keys($decoded));
+    }
+
+    // ── Incoming players in the stat views ──────────────────────────
+
+    /**
+     * Insert one game on a date the given view reads: every pinned player plays
+     * at home against team 1. Returns the game date.
+     */
+    private function seedStatGame(string $view): string
+    {
+        $season = new \Season\Season($this->db);
+        $date = match ($view) {
+            'chunk'    => $season->lastSimStartDate,
+            'playoffs' => (string) $season->playoffsStartDate?->format('Y-m-d'),
+            default    => sprintf('%d-01-15', $season->endingYear),
+        };
+        self::assertNotSame('', $date, "No game date for the {$view} view");
+
+        $this->insertPlayerBoxscoreRow($date, self::PID, self::PLAYER, 'PG', 1, self::TEAM_ID, self::TEAM_ID, 30);
+        $this->insertPlayerBoxscoreRow($date, self::INCOMING_PID, 'Incoming Pinner', 'PG', 1, self::OTHER_TEAM_ID, self::OTHER_TEAM_ID, 37);
+        $this->insertPlayerBoxscoreRow($date, self::TEAMMATE_PID, 'Teammate Pinner', 'PG', 1, self::OTHER_TEAM_ID, self::OTHER_TEAM_ID, 22);
+
+        return $date;
+    }
+
+    /**
+     * Render one stat view of team 99, optionally with incoming players.
+     *
+     * @param array<string, string> $view
+     */
+    private function statViewHtml(array $view, ?int $addPid = null): string
+    {
+        $get = ['teamid' => (string) self::TEAM_ID] + $view;
+        if ($addPid !== null) {
+            $get['addPids'] = (string) $addPid;
+        }
+        $html = (string) ($this->invoke($get)['html'] ?? '');
+        self::assertNotSame('', $html);
+
+        return $html;
+    }
+
+    /**
+     * @return list<string> every `<tr>` that links to the given player
+     */
+    private function rowsForPid(string $html, int $pid): array
+    {
+        preg_match_all('#<tr[^>]*>.*?</tr>#s', $html, $matches);
+
+        return array_values(array_filter(
+            $matches[0],
+            static fn (string $row): bool => str_contains($row, 'pid=' . $pid . '"')
+        ));
+    }
+
+    private function footerOf(string $html): string
+    {
+        self::assertSame(1, preg_match('#<tfoot>.*?</tfoot>#s', $html, $matches));
+
+        return $matches[0];
+    }
+
+    /**
+     * @return array<string, array{array<string, string>}>
+     */
+    public static function statViewProvider(): array
+    {
+        return [
+            'last sim'   => [['display' => 'chunk']],
+            'playoffs'   => [['display' => 'playoffs']],
+            'home split' => [['display' => 'split', 'split' => 'home']],
+        ];
+    }
+
+    /**
+     * @param array<string, string> $view
+     */
+    #[DataProvider('statViewProvider')]
+    public function testOwnRosterStatRowIsUnchangedByAnIncomingPlayer(array $view): void
+    {
+        $this->seedStatGame($view['display']);
+
+        $without = $this->rowsForPid($this->statViewHtml($view), self::PID);
+        $with = $this->rowsForPid($this->statViewHtml($view, self::INCOMING_PID), self::PID);
+
+        self::assertCount(1, $without);
+        self::assertSame($without, $with);
+    }
+
+    /**
+     * @param array<string, string> $view
+     */
+    #[DataProvider('statViewProvider')]
+    public function testIncomingPlayerAppearsInStatViews(array $view): void
+    {
+        $this->seedStatGame($view['display']);
+
+        $html = $this->statViewHtml($view, self::INCOMING_PID);
+        $incoming = $this->rowsForPid($html, self::INCOMING_PID);
+        $own = $this->rowsForPid($html, self::PID);
+
+        self::assertCount(1, $incoming);
+        self::assertCount(1, $own);
+        self::assertStringContainsString('37.0', $incoming[0]);
+        self::assertGreaterThan(strpos($html, $own[0]), strpos($html, $incoming[0]));
+    }
+
+    /**
+     * @param array<string, string> $view
+     */
+    #[DataProvider('statViewProvider')]
+    public function testTeammateOfIncomingPlayerStaysOutOfStatViews(array $view): void
+    {
+        $this->seedStatGame($view['display']);
+
+        $html = $this->statViewHtml($view, self::INCOMING_PID);
+
+        self::assertCount(1, $this->rowsForPid($html, self::INCOMING_PID));
+        self::assertSame([], $this->rowsForPid($html, self::TEAMMATE_PID));
+    }
+
+    /**
+     * @param array<string, string> $view
+     */
+    #[DataProvider('statViewProvider')]
+    public function testOwnPlayerInAddPidsIsListedOnce(array $view): void
+    {
+        $this->seedStatGame($view['display']);
+
+        $without = $this->rowsForPid($this->statViewHtml($view), self::PID);
+        $with = $this->rowsForPid($this->statViewHtml($view, self::PID), self::PID);
+
+        self::assertCount(1, $with);
+        self::assertSame($without, $with);
+    }
+
+    public function testIncomingPlayerIsMissingFromASplitHeHasNoGamesIn(): void
+    {
+        $this->seedStatGame('split');
+
+        $html = $this->statViewHtml(['display' => 'split', 'split' => 'road'], self::INCOMING_PID);
+
+        self::assertSame([], $this->rowsForPid($html, self::INCOMING_PID));
+    }
+
+    /**
+     * @return array<string, array{array<string, string>}>
+     */
+    public static function footerViewProvider(): array
+    {
+        return [
+            'last sim' => [['display' => 'chunk']],
+            'playoffs' => [['display' => 'playoffs']],
+        ];
+    }
+
+    /**
+     * @param array<string, string> $view
+     */
+    #[DataProvider('footerViewProvider')]
+    public function testTeamFooterIgnoresIncomingPlayer(array $view): void
+    {
+        $date = $this->seedStatGame($view['display']);
+        $season = new \Season\Season($this->db);
+        $this->insertFranchiseSeasonRow(self::TEAM_ID, $season->endingYear, 'CharTest');
+        $this->insertFranchiseSeasonRow(self::OTHER_TEAM_ID, $season->endingYear, 'CharPartner');
+        // Both teams get team totals, so a footer built from the wrong team would differ.
+        $this->insertTeamBoxscoreRow($date, 'Visitor', 1, 1, self::TEAM_ID);
+        $this->insertTeamBoxscoreRow($date, 'CharTest', 1, 1, self::TEAM_ID);
+        $this->insertTeamBoxscoreRow($date, 'Visitor', 2, 1, self::OTHER_TEAM_ID);
+        $this->insertTeamBoxscoreRow($date, 'CharPartner', 2, 1, self::OTHER_TEAM_ID);
+
+        $without = $this->footerOf($this->statViewHtml($view));
+        $with = $this->footerOf($this->statViewHtml($view, self::INCOMING_PID));
+
+        self::assertStringContainsString('CharTest Offense', $without);
+        self::assertSame($without, $with);
+    }
+
+    public function testIncomingPlayerCountsOnlyGamesInvolvingHisCurrentTeam(): void
+    {
+        $this->seedStatGame('split');
+        $view = ['display' => 'split', 'split' => 'home'];
+        $before = $this->rowsForPid($this->statViewHtml($view, self::INCOMING_PID), self::INCOMING_PID);
+
+        $season = new \Season\Season($this->db);
+        // A game for a former team: team 98 is not on the floor.
+        $this->insertPlayerBoxscoreRow(
+            sprintf('%d-01-16', $season->endingYear),
+            self::INCOMING_PID,
+            'Incoming Pinner',
+            'PG',
+            self::TEAM_ID,
+            1,
+            1,
+            11
+        );
+        $after = $this->rowsForPid($this->statViewHtml($view, self::INCOMING_PID), self::INCOMING_PID);
+
+        self::assertCount(1, $before);
+        self::assertSame($before, $after);
     }
 }

@@ -104,6 +104,30 @@ queue_entry_for_slug() {
     return 1
 }
 
+# True while bin/cloud-build is still parking or sending this plan. Its marker holds
+# the pid only for that time, and the name check rules out a reused pid.
+cloud_send_running() {  # <skipped_dir> <slug>.md
+    local pid
+    pid=$(sed -n 's/^pid=//p' "$1/$2.cloud" 2>/dev/null) || return 1
+    cloud_build_pid "$pid"
+}
+
+cloud_build_pid() {  # <pid>: rc 0 when a live bin/cloud-build has it
+    # The script itself, run by bash. A mere mention, such as a path in a worktree
+    # named cloud-build-script, does not count.
+    local cmd re='^([^ ]*/)?bash ([^ ]*/)?cloud-build( |$)'
+    [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 1
+    cmd=$(ps -p "$1" -o command= 2>/dev/null) || return 1
+    [[ "$cmd" =~ $re ]]
+}
+
+# True while a cloud session has, or may have, this skipped plan. A cut-off park never
+# sent it, and state=no-pr means the wait ended with no PR, so neither counts.
+cloud_has_plan() {  # <skipped_dir> <slug>.md
+    [ -e "$1/$2.cloud" ] || return 1
+    ! grep -qE '^state=(parked|no-pr)$' "$1/$2.cloud" 2>/dev/null || cloud_send_running "$1" "$2"
+}
+
 # queue_entry_started <queue_dir> <name> — exit 0 when the entry has started:
 # a run left .attempts or .failure, a runner holds <name>.lock, or impl left a
 # handoff in the sibling handoff/ dir. A refunded post-plan can leave only the
@@ -112,9 +136,15 @@ queue_entry_for_slug() {
 # counts too. An iced or removed plan has no queue entry, so callers check
 # membership first.
 queue_entry_started() {
+    [ -e "$1/$2.lock" ] || queue_entry_tried "$1" "$2"
+}
+
+# queue_entry_tried <queue_dir> <name> — queue_entry_started without the lock, for a
+# caller that holds the lock itself.
+queue_entry_tried() {
     local dir=$1 name=$2 handoff
     handoff="${dir%/*}/handoff/$name.json"
-    [ -e "$dir/$name.attempts" ] || [ -e "$dir/$name.failure" ] || [ -e "$dir/$name.lock" ] \
+    [ -e "$dir/$name.attempts" ] || [ -e "$dir/$name.failure" ] \
         || [ -e "$dir/$name.cap-refunds" ] || [ -e "$handoff" ] \
         || _queue_worktree_exists "${name%.md}"
 }

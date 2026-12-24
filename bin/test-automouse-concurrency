@@ -266,6 +266,75 @@ if [ "$sr_out" = "rc=0 out=only.md" ] && [ -n "$sr_pid" ] && [ "$sr_pid" != "$DE
 else
     row_fail claim_next_plan_stale_reclaimed "out=[$sr_out] pidfile=[$sr_pid] mutex_left=$([ -e "$LM/sr/queue/only.md.lock.reclaim.lock" ] && echo yes || echo no)"
 fi
+
+# claim_next_plan_plan_left_queue: the list names a plan that bin/cloud-build moved out
+# before the claim. Both lock paths skip it, drop the lock, and take the next plan.
+for lq_mode in fresh stale; do
+    LQ="$LM/lq-$lq_mode"; mkdir -p "$LQ/queue"; : > "$LQ/log"; : > "$LQ/queue/next.md"
+    if [ "$lq_mode" = stale ]; then
+        mkdir "$LQ/queue/gone.md.lock"; printf '%s\n' "$DEAD_PID" > "$LQ/queue/gone.md.lock/pid"
+    fi
+    lq_out=$(
+        set -u
+        export IBL5_USAGE_GATE_STATE_DIR="$LQ/state"; mkdir -p "$LQ/state/markers" "$LQ/state/cleared"
+        # shellcheck disable=SC2034  # read by the claim_next_plan body eval'd below
+        QUEUE_DIR="$LQ/queue"; LOG="$LQ/log"; LOCK_TTL_SECS=60
+        # shellcheck disable=SC2034
+        CAP_DEFERRED=" "; DEPENDS_HELD=" "; SINGLE_PLAN=""; RESUME_PLAN=""; RESUME_SID=""
+        # shellcheck source=/dev/null
+        . "$GATE_LIB"
+        # shellcheck source=bin/automouse/lib-queue-order
+        . "$(dirname "$GATE_LIB")/../automouse/lib-queue-order"
+        eval "$(iso_region _plan_lock_stale)"; eval "$(iso_region claim_next_plan)"
+        queue_entries_ordered() { printf '%s\n' "$QUEUE_DIR/gone.md" "$QUEUE_DIR/next.md"; }
+        out=$(claim_next_plan); rc=$?
+        printf 'rc=%s out=%s\n' "$rc" "$(basename "$out")"
+    )
+    if [ "$lq_out" = "rc=0 out=next.md" ] && [ ! -e "$LQ/queue/gone.md.lock" ]; then
+        row_ok "claim_next_plan_plan_left_queue_$lq_mode"
+    else
+        row_fail "claim_next_plan_plan_left_queue_$lq_mode" "out=[$lq_out]"
+    fi
+done
+
+# claim_next_plan_renamed: renumber renamed every entry after the list was read. The
+# claimer reads the list again and takes the first plan under its new name.
+for rn_mode in fresh stale; do
+    RN="$LM/rn-$rn_mode"; mkdir -p "$RN/queue"; : > "$RN/log"
+    : > "$RN/queue/010-a.md"; : > "$RN/queue/020-b.md"
+    if [ "$rn_mode" = stale ]; then
+        mkdir "$RN/queue/a.md.lock"; printf '%s\n' "$DEAD_PID" > "$RN/queue/a.md.lock/pid"
+    fi
+    rn_out=$(
+        set -u
+        export IBL5_USAGE_GATE_STATE_DIR="$RN/state"; mkdir -p "$RN/state/markers" "$RN/state/cleared"
+        # shellcheck disable=SC2034  # read by the claim_next_plan body eval'd below
+        QUEUE_DIR="$RN/queue"; LOG="$RN/log"; LOCK_TTL_SECS=60
+        # shellcheck disable=SC2034
+        CAP_DEFERRED=" "; DEPENDS_HELD=" "; SINGLE_PLAN=""; RESUME_PLAN=""; RESUME_SID=""
+        # shellcheck source=/dev/null
+        . "$GATE_LIB"
+        # shellcheck source=bin/automouse/lib-queue-order
+        . "$(dirname "$GATE_LIB")/../automouse/lib-queue-order"
+        eval "$(iso_region _plan_lock_stale)"; eval "$(iso_region queue_path_for)"
+        eval "$(iso_region claim_next_plan)"
+        queue_entries_ordered() {
+            if [ -e "$RN/listed" ]; then
+                printf '%s\n' "$QUEUE_DIR/010-a.md" "$QUEUE_DIR/020-b.md"
+            else
+                : > "$RN/listed"
+                printf '%s\n' "$QUEUE_DIR/110-a.md" "$QUEUE_DIR/120-b.md"
+            fi
+        }
+        out=$(claim_next_plan); rc=$?
+        printf 'rc=%s out=%s\n' "$rc" "$(basename "$out")"
+    )
+    if [ "$rn_out" = "rc=0 out=010-a.md" ] && [ -e "$RN/queue/a.md.lock/pid" ]; then
+        row_ok "claim_next_plan_renamed_$rn_mode"
+    else
+        row_fail "claim_next_plan_renamed_$rn_mode" "out=[$rn_out]"
+    fi
+done
 rm -rf "$LM"
 if [ "$H_FAIL" -ne 0 ]; then echo "RESULT: FAILED (lying-mkdir cases)"; exit 1; fi
 

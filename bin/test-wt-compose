@@ -27,6 +27,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TMP="$(cd "$(mktemp -d)" && pwd -P)"
+export IBL5_STACK_RECORD_DIR="$TMP/stack-records"
 trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" 2>/dev/null' EXIT
 
 # Survive `env -i`: nothing below may read the caller's HOME.
@@ -157,7 +158,7 @@ case "${1:-}" in
     inspect)
         case " $* " in
             *" --format "*)
-                if [ "${STUB_INSPECT_FAIL-}" = 1 ]; then exit 1; fi
+                if [ "${STUB_INSPECT_FAIL-}" = 1 ]; then echo; exit 1; fi
                 # Like real docker: a missing container prints an empty line, then fails.
                 if [ "${STUB_INSPECT_MISSING-}" = 1 ] \
                     && ! printf '%s\n' "${STUB_PS_NAMES-}" | grep -qxF -- "${2:-}"; then
@@ -538,6 +539,25 @@ chk_eq ".wt-slug" alpha "$(cat "$BASE/IBL5-worktrees/alpha/.wt-slug" 2>/dev/null
 case_end
 
 new_fx
+mk_wt alpha
+rm -rf "$IBL5_STACK_RECORD_DIR"
+run_up alpha
+case_begin "up: records the checkout"
+chk_eq "exit code" 0 "$RC"
+chk_eq "record" "$ROOT" "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-alpha" 2>/dev/null)"
+case_end
+
+new_fx
+mk_wt alpha
+: > "$TMP/afile"
+IBL5_STACK_RECORD_DIR="$TMP/afile/x" run_up alpha
+case_begin "up: unwritable record warns and continues"
+chk_eq "exit code" 0 "$RC"
+chk_match "stderr" "could not record who started ibl5-alpha" "$ERR"
+chk_up_sequence alpha ""
+case_end
+
+new_fx
 mk_wt feat/x
 run_up feat/x
 case_begin "up: slash name flattens"
@@ -754,6 +774,32 @@ new_unit
 unit_run 'wt_compose ibl5-alpha down -v'
 case_begin "unit: wt_compose without .env"
 chk_log_line "ARGV compose -f $UR/docker/worktree-compose.yml -p ibl5-alpha down -v"
+case_end
+
+new_unit
+unit_run 'wt_stack_record ibl5-alpha /some/root && cat "$(wt_stack_record_file ibl5-alpha)"'
+case_begin "unit: stack record round trip"
+chk_eq "output" "/some/root" "$OUT"
+case_end
+
+new_unit
+unit_run 'wt_stack_record ibl5-alpha /root/a; wt_stack_record ibl5-alpha /root/b; cat "$(wt_stack_record_file ibl5-alpha)"'
+case_begin "unit: stack record last writer wins"
+chk_eq "output" "/root/b" "$OUT"
+case_end
+
+new_unit
+unit_run 'for p in ibl5-../x ibl5- ibl5 other-foo; do out=$(wt_stack_record_file "$p"); printf "%s:%s;" "$?" "$out"; done'
+case_begin "unit: stack record rejects bad project"
+chk_eq "output" "1:;1:;1:;1:;" "$OUT"
+case_end
+
+new_unit
+unit_run 'HOME=/h; unset IBL5_STACK_RECORD_DIR; wt_stack_record_file ibl5-alpha; IBL5_STACK_RECORD_DIR=""; wt_stack_record_file ibl5-alpha; HOME=""; wt_stack_record_file ibl5-alpha; echo "rc=$?"'
+case_begin "unit: stack record dir unset and empty"
+chk_eq "output" "/h/.local/state/ibl5-stacks/ibl5-alpha
+/h/.local/state/ibl5-stacks/ibl5-alpha
+rc=1" "$OUT"
 case_end
 
 new_unit

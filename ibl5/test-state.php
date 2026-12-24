@@ -171,6 +171,7 @@ $knownActions = [
     'set-offseason-step-log',
     'set-player-name',
     'set-stat-leader-files',
+    'set-title-fixture',
     'shadow-log',
 ];
 
@@ -779,6 +780,9 @@ if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action ===
 
 // DELETE ?action=set-leaders-htm&present=1|0 — create or remove Leaders.htm
 // for E2E testing of the GenerateSeasonAwardsStep (Leaders.htm gate).
+// present=1&stat_leader=1&year=N writes a Leaders.htm with two stat leader rows and
+// plants the player they name, plus a rebounding spot held under another name.
+// present=0 removes either fixture and every planted row.
 if ($method === 'DELETE' && $action === 'set-leaders-htm') {
     $present = (int)($_GET['present'] ?? -1);
     if ($present !== 0 && $present !== 1) {
@@ -787,23 +791,72 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         $db->close();
         exit;
     }
-    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
-    $fixture = '<!-- E2E test fixture -->';
-    // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
-    $existing = file_exists($path) ? file_get_contents($path) : null;
-    $ok = true;
-    if ($present === 1 && $existing === null) {
-        $ok = @file_put_contents($path, $fixture) !== false;
-    } elseif ($present === 0 && $existing === $fixture) {
-        $ok = @unlink($path);
-    }
-    if (!$ok) {
-        http_response_code(500);
-        echo json_encode(['error' => 'set-leaders-htm could not write or remove ' . $path]);
+    $statLeader = (int)($_GET['stat_leader'] ?? 0) === 1;
+    $year = (int)($_GET['year'] ?? 0);
+    if ($statLeader && ($year < 1900 || $year > 2200)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-leaders-htm with stat_leader=1 requires a valid year']);
         $db->close();
         exit;
     }
-    echo json_encode(['leaders_htm' => $present === 1 ? 'created' : 'removed']);
+    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
+    $fixture = '<!-- E2E test fixture -->';
+    $pid = 990562;
+    $fullName = "E2E O'Leader";
+    $jsbName = 'E2E OLeader';
+    $priorHolder = 'E2E Prior Holder';
+    $statFixture = $fixture . '<html><body><pre><table>';
+    foreach (['scoring leader', 'rebound leader'] as $header) {
+        $statFixture .= '<tr><th>po</th><th>' . $header . '</th><th>team</th><th>ppg</th></tr>'
+            . '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>' . $jsbName . '</td><td>Team1</td><td>10.0</td></tr>';
+    }
+    $statFixture .= '</table></pre></body></html>';
+
+    try {
+        // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
+        $existing = file_exists($path) ? file_get_contents($path) : null;
+        $planted = $existing === $fixture || $existing === $statFixture;
+        if ($present === 1 && $statLeader && $existing !== null && !$planted) {
+            throw new RuntimeException($path . ' is a real file; move it away first');
+        }
+
+        if ($statLeader || $present === 0) {
+            $stmt = $db->prepare('DELETE FROM ibl_awards WHERE name IN (?, ?, ?)');
+            $stmt->bind_param('sss', $fullName, $jsbName, $priorHolder);
+            $stmt->execute();
+            $stmt->close();
+            $stmt = $db->prepare('DELETE FROM ibl_plr WHERE pid = ? AND name = ?');
+            $stmt->bind_param('is', $pid, $fullName);
+            $stmt->execute();
+            $stmt->close();
+        }
+
+        $ok = true;
+        if ($present === 1 && $statLeader) {
+            $ok = @file_put_contents($path, $statFixture) !== false;
+            // A pid that is already taken fails here on the primary key.
+            $stmt = $db->prepare('INSERT INTO ibl_plr (pid, name, uuid, teamid) VALUES (?, ?, UUID(), 1)');
+            $stmt->bind_param('is', $pid, $fullName);
+            $stmt->execute();
+            $stmt->close();
+            $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'Rebounding Leader (1st)', ?)");
+            $stmt->bind_param('is', $year, $priorHolder);
+            $stmt->execute();
+            $stmt->close();
+        } elseif ($present === 1 && $existing === null) {
+            $ok = @file_put_contents($path, $fixture) !== false;
+        } elseif ($present === 0 && $planted) {
+            $ok = @unlink($path);
+        }
+        if (!$ok) {
+            throw new RuntimeException('set-leaders-htm could not write or remove ' . $path);
+        }
+        $response = ['leaders_htm' => $present === 1 ? 'created' : 'removed'];
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }
@@ -832,6 +885,54 @@ if ($method === 'DELETE' && $action === 'set-champion') {
         $stmt->close();
     }
     echo json_encode(['champion' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-title-fixture&year=N&present=1|0 — plant or remove a finished
+// Finals and a one-player title roster (pid 1) for flows/champion-award-press.spec.ts.
+// present=0 also removes the IBL Champion rows and the step log row the pressed step wrote.
+if ($method === 'DELETE' && $action === 'set-title-fixture') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = (int)($_GET['present'] ?? -1);
+    if ($year < 1900 || $year > 2200 || ($present !== 0 && $present !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-title-fixture requires valid year and present=0|1']);
+        $db->close();
+        exit;
+    }
+    $statements = $present === 1
+        ? [
+            "INSERT INTO ibl_playoff_series_results (year, round, winner_tid, loser_tid, winner, loser, winner_games, loser_games, total_games)
+             VALUES (?, 4, 1, 2, '__e2e_champ', '__e2e_loser', 4, 0, 4)",
+            "INSERT IGNORE INTO ibl_league_config (season_ending_year, team_slot, team_name, conference, division,
+                playoff_qualifiers_per_conf, playoff_round1_format, playoff_round2_format, playoff_round3_format,
+                playoff_round4_format, team_count)
+             VALUES (?, 250, '__e2e_champ', '__e2e', '__e2e', 8, '4 of 7', '4 of 7', '4 of 7', '4 of 7', 28)",
+            "INSERT INTO ibl_plr_snapshots (pid, name, season_year, snapshot_phase, source_archive, teamid, ordinal)
+             VALUES (1, 'Test Player', ?, 'end-of-season', '__e2e_champ', 1, 1)",
+        ]
+        : [
+            "DELETE FROM ibl_playoff_series_results WHERE year = ? AND winner = '__e2e_champ'",
+            "DELETE FROM ibl_league_config WHERE season_ending_year = ? AND team_name = '__e2e_champ'",
+            "DELETE FROM ibl_plr_snapshots WHERE season_year = ? AND source_archive = '__e2e_champ'",
+            "DELETE FROM ibl_awards WHERE year = ? AND award = 'IBL Champion'",
+            "DELETE FROM ibl_offseason_step_log WHERE season_year = ? AND step_key = 'champion_award'",
+        ];
+    foreach ($statements as $sql) {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param('i', $year);
+        $ok = $stmt->execute();
+        $error = $stmt->error;
+        $stmt->close();
+        if (!$ok) {
+            http_response_code(500);
+            echo json_encode(['error' => 'set-title-fixture failed: ' . $error]);
+            $db->close();
+            exit;
+        }
+    }
+    echo json_encode(['title_fixture' => $present === 1 ? 'inserted' : 'removed']);
     $db->close();
     exit;
 }
@@ -1202,7 +1303,8 @@ if ($method === 'GET' && $action === 'get-awards') {
     }
     $out = [];
     foreach (['awards' => 'ibl_awards', 'gm_awards' => 'ibl_gm_awards'] as $key => $table) {
-        $stmt = $db->prepare("SELECT table_id, Award, name FROM {$table} WHERE year = ? ORDER BY table_id");
+        $pidColumn = $table === 'ibl_awards' ? ', pid' : '';
+        $stmt = $db->prepare("SELECT table_id, Award, name{$pidColumn} FROM {$table} WHERE year = ? ORDER BY table_id");
         $stmt->bind_param('i', $year);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -1213,6 +1315,7 @@ if ($method === 'GET' && $action === 'get-awards') {
                     'table_id' => (int)$row['table_id'],
                     'award' => (string)$row['Award'],
                     'name' => (string)$row['name'],
+                    'pid' => isset($row['pid']) ? (int)$row['pid'] : null,
                 ];
             }
             $result->free();

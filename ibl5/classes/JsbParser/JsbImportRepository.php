@@ -71,14 +71,14 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
         return $this->asw->findAllStarConference($pid, $seasonYear);
     }
 
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null, bool $nameIsShared = false): int
     {
-        return $this->asw->insertAwardUnlessFamilyExists($year, $award, $name, $siblingAward);
+        return $this->asw->insertAwardUnlessFamilyExists($year, $award, $name, $siblingAward, $pid, $nameIsShared);
     }
 
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        return $this->awa->upsertAward($year, $award, $name);
+        return $this->awa->upsertAward($year, $award, $name, $pid);
     }
 
     public function resolveTeamIdByName(string $teamName): ?int
@@ -169,10 +169,34 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
     }
 
     /**
+     * @see JsbImportRepositoryInterface::leaderSpotIsFilled()
+     */
+    public function leaderSpotIsFilled(int $year, string $award): bool
+    {
+        return $this->awa->leaderSpotIsFilled($year, $award);
+    }
+
+    /**
      * @see JsbImportRepositoryInterface::leaderSpotHasPlayer()
      */
-    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool
+    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName, ?int $pid): bool
     {
-        return $this->awa->leaderSpotHasPlayer($year, $award, $fullName, $carName);
+        return $this->awa->leaderSpotHasPlayer($year, $award, $fullName, $carName, $pid);
+    }
+
+    /**
+     * @see JsbImportRepositoryInterface::claimLeaderSpot()
+     */
+    public function claimLeaderSpot(int $year, string $award, string $fullName, string $carName, int $pid): bool
+    {
+        return $this->awa->claimLeaderSpot($year, $award, $fullName, $carName, $pid);
+    }
+
+    /**
+     * @see JsbImportRepositoryInterface::hasStatLeaderAwardsWithoutPid()
+     */
+    public function hasStatLeaderAwardsWithoutPid(int $year): bool
+    {
+        return $this->awa->hasStatLeaderAwardsWithoutPid($year);
     }
 }

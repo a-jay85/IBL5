@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.6 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -123,7 +123,7 @@ fences) only in the draft-only case where you do print it.
 3. **Scope** — numbered parts, plus an explicit **out of scope** list.
 
 4. **Hard constraints** — ADR references, invariants and orderings to preserve, PII
-   boundaries, `auto_merge: false` only when a `/plan` Step 4 gate 14 trigger (a) to (g) applies, whether
+   boundaries, and whether
    a resolved GitHub Issue should be closed in this PR (via a `## Backlog issues` section in the
    plan, which post-plan turns into `Closes a-jay85/IBL5-backlog#N` in the PR body).
 
@@ -156,8 +156,7 @@ isn't obvious:
   test from `.claude/rules/agent-tiering-fable.md`: is Opus likely to get this
   plan wrong, and would a wrong plan be expensive? A security surface, a trust
   boundary, a destructive migration, or a change to what a gate rejects is a
-  thing to weigh. So are the mitigations the task carries (`auto_merge: false`,
-  a fail-closed hard constraint, characterization pins, a design the brief already resolves). When both halves hold
+  thing to weigh. So are the mitigations the task carries (a fail-closed hard constraint, characterization pins, a design the brief already resolves). When both halves hold
   → **`plan-architect-xhigh`**.
 - explicit recipe **plus** a named existing pattern to copy →
   **`plan-architect-sonnet`**
@@ -204,8 +203,8 @@ Do not ask conventional or irreducible forks (`/plan` Step 3.5 rule) — asking 
 things with an obvious answer is the failure mode on the other side.
 
 `bin/plan-now` appends a coda telling the run to never ask, and to record any fork
-that survives anyway with `auto_merge: false` (gate 14g). The flag holds no merge.
-Post-plan still arms the PR once the slim review seat and the /pr-review done marker allow it (ADR-0328, ADR-0332). Resolve forks here
+that survives anyway in the plan's Approach section (gate 14g). A recorded fork costs no hold.
+Resolve forks here
 instead: a fork you could have resolved here ships with a guess the owner never saw. And a fork you *did*
 resolve, but with low confidence, means you have not finished this step. Reopen it
 with `AskUserQuestion` now, while the human is still in the room to answer.

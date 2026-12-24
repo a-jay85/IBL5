@@ -474,7 +474,7 @@ Content-Type: application/json
 ```
 **Response `200`:** standard envelope; `data` fields: `accepted` (bool, always `true`), `story` (string — trade story text).
 **Conditional requests:** not supported.
-**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_illegal`: the trade now breaks a salary cap or roster limit; the message lists every reason, one per line, and the offer stays pending. `500 processing_error`: trade processing failed.
+**Errors:** `400 bad_request`: missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden`: caller's Discord ID does not match the receiving team's GM. `404 not_found`: offer not found or already processed. `409 trade_illegal`: the trade now breaks a salary cap or roster limit, or a player or pick in the offer has already moved; the message gives every reason, one per line, and the offer stays pending. `500 processing_error`: trade processing failed.
 **Service key.** A missing or standard-tier key gets `403 forbidden` with the message `Only the IBLbot service key can accept trades.` This check runs before the offer ID or body is read.
 
 ### POST /trades/{offerId}/decline

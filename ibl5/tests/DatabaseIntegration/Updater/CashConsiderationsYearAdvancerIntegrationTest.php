@@ -110,6 +110,52 @@ class CashConsiderationsYearAdvancerIntegrationTest extends DatabaseTestCase
         self::assertSame('2010', $this->readMarker());
     }
 
+    public function testMarkerWriteFailureRollsBackCyAdvance(): void
+    {
+        $this->insertRow('ibl_cash_considerations', [
+            'teamid' => 1,
+            'type' => 'cash',
+            'label' => 'CY-ADVANCE-TEST-A',
+            'cy' => 1,
+            'cyt' => 3,
+            'salary_yr1' => 0,
+            'salary_yr2' => 0,
+            'salary_yr3' => 0,
+            'salary_yr4' => 0,
+            'salary_yr5' => 0,
+            'salary_yr6' => 0,
+        ]);
+        $this->setMarker('2009');
+
+        $failingSettings = new class ($this->db, null) extends LeagueControlPanelRepository {
+            public function updateSetting(string $name, string $value): bool
+            {
+                throw new \RuntimeException('forced marker write failure');
+            }
+        };
+        $advancer = new CashConsiderationsYearAdvancer(
+            new BuyoutLedgerRepository($this->db),
+            $failingSettings,
+        );
+
+        $thrown = null;
+        try {
+            $advancer->advance(2010);
+        } catch (\RuntimeException $e) {
+            $thrown = $e;
+        }
+
+        self::assertSame('forced marker write failure', $thrown?->getMessage());
+        self::assertSame(1, $this->readCy('CY-ADVANCE-TEST-A'), 'cy must roll back with the failed marker write');
+        self::assertSame('2009', $this->readMarker());
+
+        // A retry with a working repository advances the row exactly once.
+        $this->advancer->advance(2010);
+
+        self::assertSame(2, $this->readCy('CY-ADVANCE-TEST-A'));
+        self::assertSame('2010', $this->readMarker());
+    }
+
     public function testMigrationSeedsMarkerAt2009(): void
     {
         $marker = $this->readMarker();

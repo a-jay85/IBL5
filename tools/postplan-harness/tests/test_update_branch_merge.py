@@ -534,6 +534,131 @@ def test_update_branch_merge_with_local_commit_ahead_stays_diverged(tmp_path):
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
 
 
+# backlog#2161: a ciwatch reconcile must read the worktree HEAD. Mutation: watch_or_reuse
+# passes sha as local_sha again, the update-branch arm adopts merge_sha, and
+# sync_to_remote resets the unpushed local commit away.
+def test_watch_or_reuse_keeps_unpushed_local_commit(tmp_path):
+    s = _build_scenario(tmp_path)
+    local = _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)          # a green merge CI must not be adopted
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert outcome.head_sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+
+
+# Mutation: start_background_watch passes sha as local_sha again, so the watch
+# re-keys to merge_sha and the worktree HEAD moves to the merge commit.
+def test_start_background_watch_keeps_unpushed_local_commit(tmp_path):
+    s = _build_scenario(tmp_path)
+    local = _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    bg = ciwatch.start_background_watch(s["wt"], 42, s["old_head"], out, timeout=5,
+                                        settle_tries=1, settle_wait=0,
+                                        verify_head=True, gh_cmd=gh_cmd)
+    try:
+        assert bg is not None
+        assert bg.sha == s["old_head"]      # not re-keyed to the merge commit
+        assert bg.remote_sha == merge_sha
+        assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+    finally:
+        thread = getattr(bg, "thread", None) if bg is not None else None
+        if thread is not None:
+            bg.done.wait(timeout=10)       # the pre-fix RED run starts a watch thread
+
+
+# "" from a git error must fail closed through the real reconcile. Mutation:
+# watch_or_reuse passes sha as local_sha, so the helper's "" is ignored and the
+# update-branch arm adopts merge_sha.
+def test_watch_or_reuse_empty_local_head_stays_diverged(tmp_path, monkeypatch):
+    s = _build_scenario(tmp_path)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    monkeypatch.setattr(ciwatch, "_local_head", lambda wt, run_git=None: "")
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# A commit made and pushed from this worktree during the watch: local and remote agree,
+# but the reviewed head never had it. Mutation: drop carries_expected in
+# reconcile_remote_head, and the watch adopts the unreviewed commit as "tree-equivalent".
+@pytest.mark.parametrize("rebased", [False, True], ids=["same-sha", "rebased-by-peer"])
+def test_watch_or_reuse_commit_pushed_during_watch_stays_diverged(tmp_path, rebased):
+    s = _build_scenario(tmp_path)
+    local = remote = _local_commit_past_old_head(s)
+    _sh("push", "-q", "--force", "origin", "HEAD:refs/heads/feat", cwd=s["wt"])
+    if rebased:
+        _sh("fetch", "-q", "origin", cwd=s["peer"])
+        _sh("checkout", "-q", "-B", "feat", local, cwd=s["peer"])
+        _sh("rebase", "-q", "origin/master", cwd=s["peer"])
+        _sh("push", "-q", "--force", "origin", "HEAD:refs/heads/feat", cwd=s["peer"])
+        remote = _sh("rev-parse", "HEAD", cwd=s["peer"])
+        assert remote != local
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, remote)             # green CI on the unreviewed head must not count
+    gh_cmd = _fake_gh(tmp_path, [remote])
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert outcome.head_sha == remote
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+
+
+# runner.py starts the background watch, then calls watch_or_reuse with the same old sha.
+# The first call already moved the worktree to the update-branch merge. Mutation: the
+# update-branch arm compares local with expected_sha, and a clean master merge ends diverged.
+@pytest.mark.parametrize("second_merge", [False, True], ids=["one-merge", "two-merges"])
+def test_background_then_watch_or_reuse_keeps_update_branch_merge(tmp_path, second_merge):
+    s = _build_scenario(tmp_path)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    bg = ciwatch.start_background_watch(s["wt"], 42, s["old_head"], out, timeout=5,
+                                        settle_tries=1, settle_wait=0,
+                                        verify_head=True, gh_cmd=gh_cmd)
+    assert bg is not None and bg.sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == merge_sha
+    bg.done.wait(timeout=10)
+    if second_merge:                       # another click lands between the two calls
+        _advance_master(s, "m2")
+        merge_sha = _update_branch_merge(s)
+        gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    _seed_outcome(out, merge_sha)
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is False
+    assert outcome.head_sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == merge_sha
+
+
+# The same reviewed work rebased, with local already on the rebased head, still syncs.
+# Mutation: make carries_expected only accept local_sha == expected_sha.
+def test_rebased_reviewed_head_with_local_on_it_still_syncs(tmp_path):
+    s = _build_scenario(tmp_path)
+    _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+    _sh("rebase", "-q", "origin/master", cwd=s["peer"])
+    _force_push_peer_head(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    _sh("reset", "-q", "--hard", "origin/feat", cwd=s["wt"])
+    remote = _sh("rev-parse", "HEAD", cwd=s["wt"])
+    assert remote != s["old_head"]
+    r = gitutil.reconcile_remote_head(42, s["old_head"], remote, "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert r.action == "synced"
+    assert r.remote_sha == remote
+
+
 def test_local_has_nothing_unpushed(tmp_path):
     s = _build_scenario(tmp_path)
     wt, old = s["wt"], s["old_head"]

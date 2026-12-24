@@ -226,6 +226,12 @@ wt_compose "ibl5-$SLUG" down 2>/dev/null || true
 echo "Purging DB volume..."
 docker volume rm "ibl5-${SLUG}_db-data" 2>/dev/null || true
 
+# Record which checkout started this stack. bin/cleanup needs it to tell whose
+# volume and images these are once the containers are gone.
+if ! wt_stack_record "ibl5-$SLUG" "$REPO_ROOT"; then
+    echo "WARN: could not record who started ibl5-$SLUG; bin/cleanup will leave its volume alone if the containers go first." >&2
+fi
+
 wt_compose "ibl5-$SLUG" up -d --build
 
 # Wait for MariaDB to be healthy

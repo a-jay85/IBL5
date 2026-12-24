@@ -22,6 +22,19 @@ hs_pr_cleared() {
     return 1
 }
 
+# hs_parity_loop_pr <head_ref> <head_repo> <base_repo> — 0 iff the PR is the
+# JSB parity loop's day PR: the exact branch jsb-parity-integration, pushed to
+# this repository. The owner wants no sign-off on those (ADR-0062 Update,
+# backlog#2579). The loop opens no other branch (ADR-0300). A fork may pick any
+# branch name, so a different head repo never counts. An empty or missing
+# argument returns 1, and the PR is judged like any other.
+HS_PARITY_HEAD_REF="jsb-parity-integration"
+hs_parity_loop_pr() {
+    local head_ref="${1:-}" head_repo="${2:-}" base_repo="${3:-}"
+    [ -n "$head_repo" ] && [ -n "$base_repo" ] || return 1
+    [ "$head_ref" = "$HS_PARITY_HEAD_REF" ] && [ "$head_repo" = "$base_repo" ]
+}
+
 # hs_eval_pull_request <ui_verdict> <labels_csv> — the entry gate. 0 = cleared,
 # 1 = needs sign-off (emits the GitHub ::error:: that reds the required check).
 hs_eval_pull_request() {

@@ -39,6 +39,11 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # bin/test-human-signoff-classifier so the gate's logic cannot drift from its
 # regression test. Every job loads them from master, never the PR head.
 #
+# One branch never needs sign-off: the JSB parity loop's day branch
+# jsb-parity-integration in this repository (hs_parity_loop_pr, ADR-0062
+# Update, backlog#2579). A fork PR with that branch name is judged as usual.
+# The holds for a missing open PR or a changed trigger stub still apply.
+#
 # Trusted trigger (ADR-0062 Update). GitHub runs master's copy of this file on
 # each run of the PR-side stub .github/workflows/human-signoff-trigger.yml, so a
 # PR cannot rewrite the gate that judges it; an edit to this file or the libs
@@ -403,10 +408,20 @@ jobs:
           cp "$GITHUB_WORKSPACE/.hs-base/.github/ci-memo/e2e.paths" "$RUNNER_TEMP/base-e2e.paths" 2>/dev/null \
             || : > "$RUNNER_TEMP/base-e2e.paths"
           export UI_MEMO_PATHS_FILE="$RUNNER_TEMP/base-e2e.paths"
-          # The approving label run skips the gallery wait so its record lands
-          # before a sync run's bounded HS_AWAIT wait gives up.
-          UI_VERDICT=$(ui_workflow_verdict "$PATHS" "$PR_AUTHOR" ui_fetch_gallery_gh "$ACTION" "$EVENT_LABEL") || true
-          UI_VERDICT="${UI_VERDICT:-ui-unknown}"
+          # Parity loop PRs skip sign-off (ADR-0062 Update, backlog#2579). Only
+          # the loop's own branch in this repository counts. If master's lib
+          # has no such function, the call fails and the PR is judged as usual.
+          PARITY_EXEMPT=0
+          if hs_parity_loop_pr "$HEAD_REF" "$HEAD_REPO" "$GH_REPO"; then
+            PARITY_EXEMPT=1
+            UI_VERDICT=not-ui
+            echo "::notice title=Parity loop PR::$HEAD_REF needs no human sign-off (ADR-0062 Update, backlog#2579)."
+          else
+            # The approving label run skips the gallery wait so its record lands
+            # before a sync run's bounded HS_AWAIT wait gives up.
+            UI_VERDICT=$(ui_workflow_verdict "$PATHS" "$PR_AUTHOR" ui_fetch_gallery_gh "$ACTION" "$EVENT_LABEL") || true
+            UI_VERDICT="${UI_VERDICT:-ui-unknown}"
+          fi
           echo "UI verdict: $UI_VERDICT"
 
           # The gallery wait can run for many minutes, so the payload's LABELS
@@ -427,6 +442,9 @@ jobs:
               UI_VERDICT=ui-unknown
               LABELS="" ;;
           esac
+          # A failed re-read holds other PRs. The parity exemption reads neither
+          # the labels nor the head SHA, so that failure does not remove it.
+          if [ "$PARITY_EXEMPT" = 1 ]; then UI_VERDICT=not-ui; fi
 
           # Every failure below leaves FP or COMMENTS empty/absent, and
           # hs_eval_approval turns that into a drop for a PR holding the label

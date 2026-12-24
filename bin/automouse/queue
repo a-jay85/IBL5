@@ -10,7 +10,7 @@
 # Usage:
 #   bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
 #   bin/automouse/queue                          # show current queue
-#   bin/automouse/queue requeue                  # move all skipped plans back to queue
+#   bin/automouse/queue requeue                  # move all skipped plans back to queue (plans sent to a cloud session stay)
 #   bin/automouse/queue remove <plan-slug>       # remove a plan from the queue
 #   bin/automouse/queue reorder <slug1> ...      # rename the queue into this order
 #   bin/automouse/queue dispose <slug> <done|skipped> [--staleness]
@@ -36,7 +36,7 @@ Usage:
   bin/automouse/queue [add] <plan-slug-or-filename> [--force] [--front]
                                                 queue a plan; runs bin/check-plan --require-must-preserve first
   bin/automouse/queue                           show current queue
-  bin/automouse/queue requeue                   move all skipped plans back to queue
+  bin/automouse/queue requeue                   move all skipped plans back to queue (plans sent to a cloud session stay)
   bin/automouse/queue remove <plan-slug>        remove a plan from the queue
   bin/automouse/queue reorder <slug1> ...       reorder the full queue
   bin/automouse/queue swap <old> <new>          <new> takes <old>'s slot; refuses an <old> that has started
@@ -98,6 +98,7 @@ normalize_queue "$QUEUE_DIR"
 # entry. rm -f is a no-op when nothing is there.
 evict_dispositions() {
     local name=$1
+    rm -f "$SKIPPED_DIR/${name}.cloud" "$SKIPPED_DIR/${name}.cloud-shipped"
     rm -f "$SKIPPED_DIR/$name" "$SKIPPED_DIR/${name}.attempts" "$SKIPPED_DIR/${name}.staleness" "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" "$SKIPPED_DIR/${name}.force-override" \
           "$DONE_DIR/$name" "$DONE_DIR/${name}.attempts" "$DONE_DIR/${name}.staleness" "$DONE_DIR/${name}.failure" "$DONE_DIR/${name}.cap-refunds" "$DONE_DIR/${name}.prefire-refunds" "$DONE_DIR/${name}.force-override"
     local iced
@@ -294,15 +295,16 @@ supersedes_target() {
     [ -z "$t" ] || entry_to_name "$t"
 }
 
-# superseders_of <old-name> <self-name> — print each other queued, iceboxed or
-# done plan that supersedes <old-name>. Skips a plan that already depends on
+# superseders_of <old-name> <self-name> — print each other queued, iceboxed, done
+# or cloud-sent plan that supersedes <old-name>. Skips a plan that already depends on
 # <self-name>, so a re-add never builds a cycle.
 superseders_of() {
     local old=$1 self=$2 dir e name waiting
     waiting=$(slug_dependents "$self") || waiting=""
-    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$DONE_DIR"; do
+    for dir in "$QUEUE_DIR" "$ICEBOX_DIR" "$DONE_DIR" "$SKIPPED_DIR"; do
         while IFS= read -r e; do
             name=$(entry_to_name "$e")
+            if [ "$dir" = "$SKIPPED_DIR" ] && ! cloud_has_plan "$SKIPPED_DIR" "$name"; then continue; fi
             if [ "$name" = "$self" ] || [ ! -r "$dir/$e" ]; then continue; fi
             if grep -qxF -- "$name" <<< "$waiting"; then continue; fi
             if [ "$(supersedes_target "$dir/$e")" = "$old" ]; then echo "$name"; fi
@@ -463,6 +465,24 @@ if [ "$1" = "status" ]; then
         name=$(basename "$f"); slug="${name%.md}"
         if [ ! -e "$f" ]; then
             status_line skipped "$slug" "plan file is gone; bin/automouse/self-heal reaps it"
+        elif grep -qs '^started=1$' "$SKIPPED_DIR/${name}.cloud-shipped"; then
+            status_line skipped "$slug" "nothing; a cloud session built it and post-plan has its PR"
+        elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
+            status_line skipped "$slug" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait $slug"
+        elif cloud_send_running "$SKIPPED_DIR" "$name"; then
+            status_line skipped "$slug" "bin/cloud-build is sending it now; wait a minute, then run bin/automouse/queue status"
+        elif [ -e "$SKIPPED_DIR/${name}.cloud" ]; then
+            # bin/cloud-build writes these states.
+            case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/${name}.cloud")" in
+                parked)  next="nothing was sent to the cloud; run bin/automouse/queue $slug" ;;
+                sending) next="send result unknown; look at https://claude.ai/code, then run bin/cloud-build --wait $slug if the session is there, else bin/automouse/queue $slug" ;;
+                fired)   next="wait for the PR from its cloud session; after a reboot, or if no wait job started, run bin/cloud-build --wait $slug" ;;
+                no-pr)   next="no PR came in time; check its cloud session, then run bin/cloud-build --wait $slug" ;;
+                merged)  next="nothing; its PR merged, and bin/automouse/self-heal moves it to done/" ;;
+                failed)  next="post-plan did not start on its cloud PR; fix the cause, then run bin/cloud-build --wait $slug" ;;
+                *)       next="read skipped/${name}.cloud; its state is unknown" ;;
+            esac
+            status_line skipped "$slug" "$next"
         elif [ -e "$SKIPPED_DIR/${name}.staleness" ]; then
             status_line skipped "$slug" "fix the stale path in the plan, then bin/automouse/self-heal"
         else
@@ -550,6 +570,13 @@ if [ "$1" = "requeue" ]; then
                 echo "  skip: $name (NNN- plan names are reserved for run order; rename the plan)" >&2
                 continue ;;
         esac
+        if [ -e "$f.cloud" ]; then
+            # A leftover parked marker means nothing was sent, so that plan goes back too.
+            if cloud_send_running "$SKIPPED_DIR" "$name" || ! grep -q '^state=parked$' "$f.cloud"; then
+                echo "  skip: $name (sent to a cloud session, see $f.cloud)"
+                continue
+            fi
+        fi
         if queue_entry_for_slug "$QUEUE_DIR" "$name" >/dev/null; then
             echo "  skip: $name (already queued)"
             continue
@@ -773,6 +800,11 @@ case "$FILENAME" in
         exit 1 ;;
 esac
 
+if cloud_send_running "$SKIPPED_DIR" "$FILENAME"; then
+    echo "Error: bin/cloud-build is sending $FILENAME to a cloud session right now. Wait a minute, then run bin/automouse/queue status." >&2
+    exit 1
+fi
+
 if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
     EXISTING=$(readlink "$QUEUE_DIR/$QUEUED_ENTRY" 2>/dev/null || true)
     EXISTING_PHYS=""
@@ -780,6 +812,8 @@ if QUEUED_ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$FILENAME"); then
         EXISTING_PHYS=$( (cd "$(dirname "$EXISTING")" && printf '%s/%s' "$(pwd)" "$(basename "$EXISTING")") 2>/dev/null || true )
     fi
     if [ "$EXISTING" = "$SOURCE" ] || [ "$EXISTING_PHYS" = "$SOURCE" ]; then
+        # A bin/cloud-build killed before it moved the plan leaves a marker that blocks every later send.
+        rm -f "$SKIPPED_DIR/$FILENAME.cloud" "$SKIPPED_DIR/$FILENAME.cloud-shipped"
         if [ "$FRONT" = 1 ]; then
             # Best effort, like append_entry: the plan is queued either way.
             FRONT_RC=1
@@ -913,9 +947,32 @@ fi
 _sq=$(supersedes_target "$SOURCE")
 [ "$_sq" != "$FILENAME" ] || _sq=""
 
+# Queue-time stamp (backlog#2528). The runner's plan_pr_state ignores a PR created
+# before it, so an older plan's PR on the same branch name cannot file this plan as
+# done. Written before the append: a runner must never claim an entry whose stamp is
+# missing or left over from an older plan of the same name. Every add that links a
+# new entry refreshes it. An already-queued plan exits above, and requeue, ice and
+# thaw never come here, so those keep the stamp.
+QUEUED_AT_DIR="$NIGHTLY_DIR/queued-at"
+if ! { mkdir -p "$QUEUED_AT_DIR" && date +%s > "$QUEUED_AT_DIR/$FILENAME"; }; then
+    echo "Error: could not write the queue time $QUEUED_AT_DIR/$FILENAME; not queued." >&2
+    exit 1
+fi
+
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
 append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1
+CLOUD_STATE=$(sed -n 's/^state=//p' "$SKIPPED_DIR/$FILENAME.cloud" 2>/dev/null) || CLOUD_STATE=""
+# The claim outranks the state, which stays at fired once post-plan has the PR.
+[ ! -e "$SKIPPED_DIR/$FILENAME.cloud-shipped" ] || CLOUD_STATE=shipped
+case "$CLOUD_STATE" in
+    shipped)
+        echo "Warning: a cloud session already built ${FILENAME%.md}, and post-plan has its PR. To keep that PR, run bin/automouse/queue remove ${FILENAME%.md}." >&2 ;;
+    fired|sending|no-pr)
+        echo "Warning: a cloud session may still be building ${FILENAME%.md}. Stop it at https://claude.ai/code, or both will build this plan." >&2 ;;
+    failed)
+        echo "Warning: the cloud PR for ${FILENAME%.md} may still be open, and post-plan has not run on it. To keep that PR, run bin/automouse/queue remove ${FILENAME%.md} and run post-plan on the PR: bin/post-plan-now --auto --pr <number>." >&2 ;;
+esac
 evict_dispositions "$FILENAME"
 if [ "$CHECK_RC" -ne 0 ]; then
     FORCED_AT=$(date +%Y-%m-%dT%H:%M:%S%z)
@@ -940,7 +997,7 @@ fi
 # Hand over the superseded plan's slot. A refused swap leaves the new plan in
 # its own slot: the old plan started or has dependents, the queue lock was held,
 # or the old plan left the queue. Both plans cover the same issues and files, so
-# while the old plan is in queue/, icebox/ or done/, the new plan waits for it
+# while the old plan is in queue/, icebox/, done/ or a cloud session, the new plan waits for it
 # through depends_on. If the old plan is in none of those, the new plan waits for
 # each other plan there that supersedes it. A skipped or removed old plan with no
 # such successor gets no depends_on.
@@ -962,7 +1019,8 @@ if [ -n "$_sq" ]; then
         echo "Warning: $FILENAME keeps its own slot; $_sq could not hand over its slot." >&2
         if queue_entry_for_slug "$QUEUE_DIR" "$_sq" >/dev/null \
             || queue_entry_for_slug "$ICEBOX_DIR" "$_sq" >/dev/null \
-            || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null; then
+            || queue_entry_for_slug "$DONE_DIR" "$_sq" >/dev/null \
+            || cloud_has_plan "$SKIPPED_DIR" "$_sq"; then
             _wait_for=$_sq
         else
             _wait_for=$(superseders_of "$_sq" "$FILENAME")

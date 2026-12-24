@@ -1,6 +1,6 @@
 ---
 description: wt-gc-tick gains six kill-switched reap steps (old EMPTY worktrees, merged worktrees with master-identical dirt, aged refs, tmp_pack files, Docker image and build cache) plus a stale-worktree list for the morning digest.
-last_verified: 2026-10-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0212: wt-gc-tick reaps stale junk and surfaces stuck worktrees
@@ -35,6 +35,20 @@ Each class was cleaned by hand once. Nothing prevented it from coming back.
 6. **Stale list.** STALLED and UNPUSHED worktrees older than 7 days go to a file. `bin/automouse/morning-digest` renders it.
 
 `refs/t3/*`, `refs/remotes/origin/*`, protected and checked-out branches, pool worktrees, and Docker volumes are never touched. STALLED and UNPUSHED worktrees are only listed. Every probe that gates a delete keeps on error (`.claude/rules/shell-fail-open-probe.md`). Every destructive command passes through one `_gc_do` choke point, so `--dry-run` only logs. `bin/test-wt-gc-tick` covers each step against a real git fixture.
+
+## Addendum — more reap steps (2026-12-22) <!-- slop-ok -->
+
+The Decision above says `bin/wt-gc-tick` runs six steps. It now makes 15 `run_step` calls. The added steps cover T3 scheduled-run, detached, closed-PR, landed and unborn worktrees, orphan pool branches, stashes, idle worktree stacks, and archive pruning. The script header lists their switches and age limits.
+
+The Decision says Docker volumes are never touched. The image and build-cache prune still leaves volumes alone. Some worktree reaps now call `bin/wt-remove --volumes`, which removes that worktree's volumes.
+
+The Alternatives Considered section gives `bin/cleanup` as 923 lines. The file has grown since.
+
+## Addendum 2026-12-23: what can remove dirty, STALLED and UNPUSHED worktrees
+
+Decision step 2 says a merged-but-dirty worktree is reaped only when every dirty path is byte-identical to `origin/master`. A second path in the same step (`_gc_reap_dirty_one`) also reaps some with differing dirt. It needs a MERGED PR, proof that the local commits reached master, no structural dirt (rename, copy, conflict, type change, symlink, submodule, quoted path), and a merge at least `WT_GC_DIRTY_ARCHIVE_DAYS` (3) old. It saves the full tree under `refs/wt-gc-archive/` first. `WT_GC_REAP_DIRTY_ARCHIVE=0` turns it off.
+
+The Decision says STALLED and UNPUSHED worktrees are only listed. The stale-list step only lists them, but other steps can remove some. The landed step removes a clean UNPUSHED worktree whose content master already has. The closed step can remove a STALLED or UNPUSHED worktree whose closed PR has no remote branch left, after archiving its tree.
 
 ## Alternatives Considered
 

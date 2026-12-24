@@ -12,6 +12,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\DatabaseIntegration\DatabaseTestCase;
+use Trading\Contracts\TradeProcessorInterface;
 use Trading\TradeCashRepository;
 use Trading\TradeExecutionService;
 use Trading\TradeItemType;
@@ -121,6 +122,25 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidB));
     }
 
+    /** The offering team was renamed after it made the offer, so its old name matches no team. */
+    public function testAcceptNamingARenamedTeamMovesNothingAndStaysPending(): void
+    {
+        $pid = 200040050;
+        $this->seedEqualSalaryPlayer($pid, 'Exec A', 1, 'PG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Renamed Away'],
+        ]);
+
+        $result = $this->service->validateAndExecute($offerId, 'Metros');
+
+        self::assertFalse($result['success']);
+        $errors = $result['errors'] ?? [];
+        self::assertCount(1, $errors);
+        self::assertStringContainsString('"Renamed Away"', $errors[0]);
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+        self::assertSame('Metros', (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId)[0]['approval']);
+    }
+
     /**
      * The offer is legal when sent. A later signing fills the receiving team's cap,
      * so the Discord accept must refuse it on the salary basis of the season phase.
@@ -167,6 +187,41 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
 
         self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move on a refused accept');
         self::assertSame(2, $this->getPlayerTeamId($pidB));
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
+        self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
+    }
+
+    public function testMovedPlayerAcceptReturns409AndLeavesOfferPending(): void
+    {
+        $pidA = 200040066;
+        $pidB = 200040067;
+        $this->seedEqualSalaryPlayer($pidA, 'Moved A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Moved B', 2, 'SG');
+
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ], 'Stars');
+
+        // Another deal takes the Metros player after the offer was sent.
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET teamid = ? WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $newTeamId = 3;
+        $stmt->bind_param('ii', $newTeamId, $pidA);
+        $stmt->execute();
+        $stmt->close();
+
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::once())
+            ->method('error')
+            ->with(409, 'trade_illegal', TradeProcessorInterface::ASSET_NOT_OWNED_ERROR);
+        $responder->expects(self::never())->method('success');
+
+        $this->discordAcceptController(false)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        self::assertSame(3, $this->getPlayerTeamId($pidA));
+        self::assertSame(2, $this->getPlayerTeamId($pidB), 'no player may move on a refused accept');
         $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
         self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
     }

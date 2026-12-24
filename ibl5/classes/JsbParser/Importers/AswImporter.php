@@ -122,7 +122,7 @@ class AswImporter
                         continue;
                     }
                     $result->recordUpsert(
-                        $this->repository->insertAwardUnlessFamilyExists($seasonYear, $award, $name, $sibling)
+                        $this->repository->insertAwardUnlessFamilyExists($seasonYear, $award, $name, $sibling, $pid, $this->nameIsShared($name, $pid, $eventType, $rosters, $playerNames))
                     );
                 } catch (\RuntimeException $e) {
                     $result->addError('All-Star award insert failed: ' . $e->getMessage());
@@ -132,6 +132,30 @@ class AswImporter
         if ($unnamed > 0) {
             $result->addMessage(sprintf('ASW awards: %d roster slots skipped (unknown player name)', $unnamed));
         }
+    }
+
+    /**
+     * True when another player of the same name was in this event or its other half.
+     *
+     * @param array<string, list<int>> $rosters
+     * @param array<string, array<int, string|null>> $playerNames
+     */
+    private function nameIsShared(string $name, int $pid, string $eventType, array $rosters, array $playerNames): bool
+    {
+        // Both halves of the All-Star and rookie games give the same pair of awards.
+        $family = rtrim($eventType, '12');
+        foreach ($rosters as $otherEvent => $playerIds) {
+            if (rtrim($otherEvent, '12') !== $family) {
+                continue;
+            }
+            foreach ($playerIds as $slot => $otherPid) {
+                if ($otherPid !== $pid && ($playerNames[$otherEvent][$slot] ?? null) === $name) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

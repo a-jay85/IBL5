@@ -13,6 +13,7 @@ use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Team\Team;
 use Season\Season;
 use Discord\Discord;
+use Trading\TradingService;
 
 /**
  * @see FreeAgencyProcessorInterface
@@ -340,18 +341,18 @@ class FreeAgencyProcessor implements FreeAgencyProcessorInterface
 
         $discord = new Discord($this->commonRepo);
         $playerTeamName = $player->getTeamName() ?? '';
-        $playerTeamDiscordID = $discord->getDiscordIDFromTeamname($playerTeamName);
+        $gmMention = TradingService::spacedMention($discord->getDiscordIDFromTeamname($playerTeamName));
 
         if ($teamName === $player->getTeamName()) {
             $playerName = $player->getName();
             $playerTeam = $player->getTeamName();
             $message = "Free agent **{$playerName}** has been offered a contract to _stay_ with the **{$playerTeam}**.
-_**{$playerTeam}** GM <@!$playerTeamDiscordID> could not be reached for comment._";
+_**{$playerTeam}** GM{$gmMention} could not be reached for comment._";
         } else {
             $playerName = $player->getName();
             $playerTeam = $player->getTeamName();
             $message = "Free agent **{$playerName}** has been offered a contract to _leave_ the **{$playerTeam}**.
-_**{$playerTeam}** GM <@!$playerTeamDiscordID> could not be reached for comment._";
+_**{$playerTeam}** GM{$gmMention} could not be reached for comment._";
         }
 
         Discord::postToChannel('#free-agency', $message);

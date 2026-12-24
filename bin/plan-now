@@ -108,10 +108,10 @@
 #   1. The drafting session pre-resolves user-facing forks and bakes the answers
 #      into the prompt as hard constraints (/plan-prompt Step 4.5).
 #   2. This script appends a headless coda (below) telling the run to never ask,
-#      to record any surviving fork in the plan, and to hold auto-merge for it.
+#      and to record any surviving fork in the plan's Approach section.
 # The discriminator for "did losing the human degrade the plan" is bin/check-plan,
-# which already fails on unresolved decisions (DECIDE / TBD / "subject to …") and
-# on `auto_merge: false` without a hold justification. The job runs it on the
+# which already fails on unresolved decisions (DECIDE / TBD / "subject to …").
+# The job runs it on the
 # produced plan and reports PASS/FAIL in the log — a real machine verdict, rather
 # than bug-pipeline's weaker "a new plan file appeared".
 #
@@ -493,9 +493,7 @@ conflicting default in the skill):**
   hard constraints.
 - If you hit a genuine \`needs-user-input\` fork that the constraints above do not
   settle: pick the safest option, **record the fork and your choice explicitly in
-  the plan's Approach section**, and set \`auto_merge: false\` in the line-1
-  frontmatter. \`auto_merge: false\` requires an \`## Automouse Hold Justification\`
-  section naming the unresolved fork, or \`bin/check-plan\` gate [H] fails.
+  the plan's Approach section**.
 - Before finishing, run \`bin/check-plan ~/claude-plans/<slug>.md\` and then
   \`bin/check-plan-staleness\` on the same file, and fix everything they report.
   This job re-runs both after you exit and logs the verdict; a plan that fails

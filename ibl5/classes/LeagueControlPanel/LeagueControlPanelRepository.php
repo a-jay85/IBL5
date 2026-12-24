@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace LeagueControlPanel;
 
+use JsbParser\PlayerNameNormalizer;
 use JsbParser\Repositories\AwaRepository;
 use League\League;
 use League\LeagueContext;
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
+use Settings\SettingName;
 use Trading\BuyoutLedgerRepository;
 
 /**
@@ -128,6 +130,25 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
 
         \Season\SharedSeason::reset();
         return true;
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::advanceSeason()
+     */
+    public function advanceSeason(int $endingYear, string $phase): void
+    {
+        $this->transactional(function () use ($endingYear, $phase): void {
+            $this->updateSetting(SettingName::CurrentSeasonEndingYear->value, (string) $endingYear);
+            $this->setSeasonPhase($phase);
+        });
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::runInTransaction()
+     */
+    public function runInTransaction(callable $work): mixed
+    {
+        return $this->transactional($work);
     }
 
     /**
@@ -353,9 +374,59 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     /**
      * @see LeagueControlPanelRepositoryInterface::upsertAward()
      */
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        return $this->awaRepository->upsertAward($year, $award, $name);
+        return $this->awaRepository->upsertAward($year, $award, $name, $pid);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findAwardPids()
+     */
+    public function findAwardPids(int $year, string $name, string $team = ''): array
+    {
+        return $this->awaRepository->findAwardPids($year, $name, $team);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::awardHasNoPid()
+     */
+    public function awardHasNoPid(int $year, string $award, string $name): bool
+    {
+        return $this->awaRepository->awardHasNoPid($year, $award, $name);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::leaderSpotIsFilled()
+     */
+    public function leaderSpotIsFilled(int $year, string $award): bool
+    {
+        return $this->awaRepository->leaderSpotIsFilled($year, $award);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findPlayerName()
+     */
+    public function findPlayerName(string $jsbName, ?int $pid = null): ?string
+    {
+        if ($pid !== null) {
+            /** @var array{name: string}|null $player */
+            $player = $this->fetchOne("SELECT name FROM `ibl_plr` WHERE pid = ?", 'i', $pid);
+            if ($player !== null) {
+                return $player['name'];
+            }
+        }
+        $jsbName = PlayerNameNormalizer::normalize($jsbName);
+        /** @var list<array{name: string}> $rows */
+        $rows = $this->fetchAll(
+            "SELECT DISTINCT name FROM `ibl_plr` WHERE " . PlayerNameNormalizer::NAME_KEY_SQL . " = ?",
+            's',
+            PlayerNameNormalizer::matchKey($jsbName),
+        );
+        $names = array_column($rows, 'name');
+        if (in_array($jsbName, $names, true)) {
+            return $jsbName;
+        }
+        return count($names) === 1 ? $names[0] : null;
     }
 
     /**

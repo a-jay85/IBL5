@@ -138,6 +138,7 @@ class SchemaInvariantTest extends DatabaseTestCase
      * @var array<string, string>
      */
     private const KNOWN_COLUMNS_WITHOUT_FK = [
+        'ibl_awards.pid' => 'an FK would add load-order limits to seeds and restores; the backfill only stores pids that exist in the player tables',
         'ibl_box_scores_engine_shadow.home_teamid' => 'engine debug shadow table; transient sim output, not referentially constrained',
         'ibl_box_scores_engine_shadow.pid' => 'engine debug shadow table; transient sim output, not referentially constrained',
         'ibl_box_scores_engine_shadow.teamid' => 'engine debug shadow table; transient sim output, not referentially constrained',

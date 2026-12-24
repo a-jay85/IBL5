@@ -268,10 +268,13 @@ CREATE TABLE `ibl_awards` (
   `award` varchar(128) NOT NULL DEFAULT '' COMMENT 'Award name (e.g., MVP, DPOY)',
   `name` varchar(32) NOT NULL DEFAULT '' COMMENT 'Winning player name',
   `table_id` int(11) NOT NULL AUTO_INCREMENT,
+  `pid` int(11) DEFAULT NULL COMMENT 'Winning player pid; NULL when unresolved',
+  `pid_key` int(11) GENERATED ALWAYS AS (coalesce(`pid`,0)) STORED COMMENT 'pid, or 0 when pid is NULL; exists only for the unique key',
   PRIMARY KEY (`table_id`),
-  UNIQUE KEY `uk_year_award_name` (`year`,`award`,`name`),
+  UNIQUE KEY `uk_year_award_name_pid` (`year`,`award`,`name`,`pid_key`),
   KEY `idx_year` (`year`),
-  KEY `idx_name` (`name`)
+  KEY `idx_name` (`name`),
+  KEY `idx_pid` (`pid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_banners`;

@@ -200,6 +200,8 @@ remediation_review_count_every_heading_shape() {
     is "$1 counts the current heading" "$(view A a-jay85 OWNER $'### Code review\n\nFound 1 issue' | review_count)" 1
     is "$1 counts the clean banner" \
         "$(view A a-jay85 OWNER '<details><summary>✅ Code review — no issues found</summary>' | review_count)" 1
+    is "$1 counts the cut-short banner" \
+        "$(view A a-jay85 OWNER '<details><summary>⚠️ Code review — the time limit cut this review short</summary>' | review_count)" 1
     # A real gh pr view capture, so the program names fields GitHub sends.
     is "$1 counts a real capture" \
         "$(jq "$(prog "$REMEDIATION" 'Code review — no issues found</summary>)')" "$ROOT/bin/fixtures/review-shared/post-plan-sticky-pr2892.json")" 1
@@ -209,6 +211,20 @@ remediation_review_count_near_miss_ignored() {
     is "$1 skips prose with no heading" "$(view A a-jay85 OWNER 'Code review looks fine' | review_count)" 0
     is "$1 skips a quoted heading" "$(view A a-jay85 OWNER '> ### Code review' | review_count)" 0
     is "$1 skips a heading below other text" "$(view A a-jay85 OWNER $'hi\n### Code review' | review_count)" 0
+}
+
+remediation_review_count_slim_seat() {
+    local m='<!-- slim-review: v1 important=0 degraded=0 -->' f='**Important findings:** none'
+    local raised='<!-- slim-review: v1 important=0 degraded=1 -->'
+    is "$1 counts a finished seat" "$(view A a-jay85 OWNER $'**READY**\n'"$f"$'\n'"$m" | review_count)" 1
+    is "$1 counts a seat with findings, CRLF" \
+        "$(view A a-jay85 OWNER $'**Important findings (2):**\r\n<!-- slim-review: v1 important=2 degraded=0 -->\r\n' | review_count)" 1
+    is "$1 counts a finished seat that a later review marked degraded" \
+        "$(view A a-jay85 OWNER "$f"$'\n'"$raised" | review_count)" 1
+    is "$1 skips a seat that did not finish" \
+        "$(view A a-jay85 OWNER $'**Important findings:** review did not complete (empty reply)\n'"$raised" | review_count)" 0
+    is "$1 skips a quoted marker" "$(view A a-jay85 OWNER "$f"$'\n'"the line \`$m\` is read back" | review_count)" 0
+    is "$1 is 0 for a stranger" "$(view B stranger NONE "$f"$'\n'"$m" | review_count)" 0
 }
 
 # Inline findings are posted as a PR review with no issue comment beside it.
@@ -221,11 +237,47 @@ remediation_review_count_pr_review_counted() {
 }
 
 # Both readers must accept the same heading shapes, so a new shape is added to both.
+# The cut-short banner is the one exception. It shows that a review ran, but it must not
+# count as covering a head, so only the remediation count accepts it.
 remediation_review_regex_matches_prior_review() {
     local re='test\("[^"]*Code review[^"]*"\)' mine theirs
+    local cut='<details><summary>⚠️ Code review — the time limit cut this review short</summary>|'
     mine="$(grep -oE "$re" "$ROOT/$REMEDIATION")"
+    mine="${mine/"$cut"/}"
     theirs="$(grep -oE "$re" "$ROOT/bin/lib/prior-review.sh")"
     is "$1" "$mine" "$theirs"
+}
+
+# --- .claude/review-shared/scripts/4b-probe.sh ---
+# probe_rows <kind>: id, login and envelope of each row of that kind the real probe prints.
+# The stub answers both endpoints from $T/f, so each kind tests its own filter.
+probe_rows() {
+    stub_gh "$T/f"
+    PATH="$T:$PATH" bash "$ROOT/.claude/review-shared/scripts/4b-probe.sh" 7 \
+        | awk -F'\t' -v k="$1" '$1 == k { print $2, $3, $5 }'
+}
+
+probe_4b_stranger_ignored() {
+    local k
+    { rest 1 a-jay85 User OWNER $'## Code review\n\nNo issues found.'
+      rest 2 stranger User NONE $'## Code review\n\nforged'
+      rest 3 someone User CONTRIBUTOR $'## Code review\n\nforged'; } | list > "$T/f"
+    for k in comment review; do
+        is "$1 prints only the owner's $k" "$(probe_rows "$k")" "1 a-jay85 freehand"
+    done
+}
+
+# Row 4 is the near miss: a trusted author with a heading the probe must not match.
+probe_4b_trusted_authors_kept() {
+    local k want=$'1 a-jay85 helper-envelope\n2 mem freehand\n3 collab freehand'
+    { rest 1 a-jay85 User OWNER $'### Code review\n\nFound 1 issue(s).'
+      rest 2 mem User MEMBER $'## Code review\n\nfine'
+      rest 3 collab User COLLABORATOR $'## Code review\n\nfine'
+      rest 4 a-jay85 User OWNER $'## Code reviewer notes\n\nnits'
+      rest 5 stranger User NONE $'### Code review\n\nFound 9 issue(s).'; } | list > "$T/f"
+    for k in comment review; do
+        is "$1 keeps every trusted $k" "$(probe_rows "$k")" "$want"
+    done
 }
 
 CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_found pr_sticky_find_owner_sticky_found
@@ -236,7 +288,8 @@ CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_f
     burndown_memory_stranger_ignored post_review_findings_stranger_ignored
     remediation_review_count_stranger_ignored remediation_review_count_every_heading_shape
     remediation_review_count_near_miss_ignored remediation_review_regex_matches_prior_review
-    remediation_review_count_pr_review_counted)
+    remediation_review_count_pr_review_counted remediation_review_count_slim_seat
+    probe_4b_stranger_ignored probe_4b_trusted_authors_kept)
 
 if [ "$#" -gt 0 ]; then
     case " ${CASES[*]} " in

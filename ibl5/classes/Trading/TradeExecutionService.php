@@ -165,8 +165,9 @@ class TradeExecutionService implements TradeExecutionServiceInterface
     }
 
     /**
-     * Build per-party cap + roster deltas from the offer's trade_info rows and
-     * run both N-party validators. Read-only.
+     * Refuse an offer that names an unknown team, then build per-party cap +
+     * roster deltas from its trade_info rows and run both N-party validators.
+     * Read-only.
      *
      * @param list<TradeInfoRow> $rows
      * @return array{valid: bool, errors: list<string>}
@@ -174,6 +175,23 @@ class TradeExecutionService implements TradeExecutionServiceInterface
     private function validateParties(int $offerId, array $rows): array
     {
         $parties = $this->deriveParties($offerId);
+
+        // Offers store team names, so a team renamed while its offer is pending
+        // matches no row. Refuse before the cap math: an unknown name has no
+        // payroll or roster to check, and teamid 0 means free agents.
+        $teamIds = [];
+        $unknownTeamErrors = [];
+        foreach ($parties as $party) {
+            $teamId = $this->teamIdentityRepository->getTidFromTeamname($party);
+            if ($teamId === null) {
+                $unknownTeamErrors[] = 'This trade names a team that does not exist: "' . $party . '". The team may have been renamed after the offer was made. On the website, Reject this offer to clear it. In Discord, press Decline.';
+                continue;
+            }
+            $teamIds[$party] = $teamId;
+        }
+        if ($unknownTeamErrors !== []) {
+            return ['valid' => false, 'errors' => $unknownTeamErrors];
+        }
 
         // Player cap basis: during phases that advance contract years
         // (Playoffs/Draft/Free Agency) the current-season basis is
@@ -226,7 +244,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
                 'capReceived' => $capReceived[$party],
             ];
             $rosterDeltas[] = [
-                'teamId' => $this->teamIdentityRepository->getTidFromTeamname($party) ?? 0,
+                'teamId' => $teamIds[$party],
                 'teamName' => $party,
                 'playersSent' => $playersSent[$party],
                 'playersReceived' => $playersReceived[$party],

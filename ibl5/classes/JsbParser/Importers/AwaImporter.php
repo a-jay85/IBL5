@@ -8,6 +8,7 @@ use JsbParser\AwaFileParser;
 use JsbParser\CarFileParser;
 use JsbParser\Contracts\JsbImportRepositoryInterface;
 use JsbParser\JsbImportResult;
+use JsbParser\Repositories\AwaRepository;
 use PlrParser\PlrFieldSerializer;
 
 class AwaImporter
@@ -22,7 +23,8 @@ class AwaImporter
         $this->repository = $repository;
     }
 
-    public function import(string $awaData, string $carData, ?int $filterYear = null): JsbImportResult
+    /** @param bool $claimOnly Only give stored rows their pid; add no rows */
+    public function import(string $awaData, string $carData, ?int $filterYear = null, bool $claimOnly = false): JsbImportResult
     {
         $result = new JsbImportResult();
 
@@ -71,13 +73,32 @@ class AwaImporter
 
                     try {
                         // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
-                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
-                        if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName)) {
+                        $canonicalName = $this->repository->getPlayerName($leader['pid']);
+                        $playerName = $canonicalName ?? $carName;
+                        $pid = $canonicalName !== null ? $leader['pid'] : null;
+                        // Checked before the claim, so a second row under his other name never takes his pid too.
+                        if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName, $pid)) {
                             $result->addSkipped();
                             continue;
                         }
-                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName);
+                        if ($pid !== null && $this->repository->claimLeaderSpot($season['year'], $awardName, $playerName, $carName, $pid)) {
+                            $result->addUpdated();
+                            continue;
+                        }
+                        if ($this->repository->leaderSpotIsFilled($season['year'], $awardName)) {
+                            $result->addSkipped();
+                            continue;
+                        }
+                        if ($claimOnly) {
+                            $result->addSkipped();
+                            continue;
+                        }
+                        // A player the site does not have gets no pid, not a namesake's.
+                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName, $pid ?? AwaRepository::UNKNOWN_PLAYER);
                         $result->recordUpsert($affected);
+                        if ($pid === null && $affected !== 0) {
+                            $result->addMessage("{$season['year']} {$awardName} for {$playerName} is not linked to a player because no player has ID {$leader['pid']}.");
+                        }
                     } catch (\RuntimeException $e) {
                         $result->addError('Award upsert failed for ' . $playerName . ': ' . $e->getMessage());
                     }

@@ -1,6 +1,6 @@
 ---
 description: Host-side gh calls in the burndown and merge-line scripts retry only transient GitHub failures through one sourced helper, bin/lib/gh-retry.sh, with a fixed backoff and the final exit code passed through. A 2026-10-22 addendum adds a read mode, gh_retry_json, for the All checks settled reads.
-last_verified: 2026-10-22
+last_verified: 2026-12-22
 ---
 
 # ADR-0195: Retry transient gh failures through one sourced helper
@@ -21,6 +21,10 @@ last_verified: 2026-10-22
 4. The final attempt's exit code is returned unchanged. Every attempt's stderr is replayed, and only the final attempt's stdout is printed, so callers parsing JSON never see a partial earlier response.
 5. `bin/burndown-loop` doubles its post-abort sleep per consecutive abort (600s, 1200s, 2400s, ...).
 6. `bin/test-gh-retry` pins the classification, backoff, and pass-through contract and runs in `.github/workflows/tests.yml` under `env -i PATH=/usr/bin:/bin`.
+
+## Addendum — callers of the read mode (2026-12-22) <!-- slop-ok -->
+
+The 2026-10-22 addendum below names two callers of `gh_retry_json`: `bin/settle-pr-status` and `bin/check-pr-checks-green`. `bin/review-late-push-starter` now calls it too.
 
 ## Alternatives Considered
 

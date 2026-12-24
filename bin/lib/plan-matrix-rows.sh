@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Shared Verification Matrix row parser. Sourced by bin/check-plan and
-# bin/lib/prefire-verify. A matrix row is `| N | what | type | timing | location |`.
+# Shared Verification Matrix row parser. Sourced by bin/check-plan,
+# bin/cloud-build and bin/lib/prefire-verify. A matrix row is `| N | what | type | timing | location |`.
 # A pipe inside a cell is written `\|`; it is swapped for a sentinel before the
 # split and restored afterward, so the restored cell is the runnable command.
 

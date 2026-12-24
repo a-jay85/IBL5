@@ -1047,10 +1047,10 @@ else
 fi
 
 # --- /plan SKILL.md gate 15 arm 2 + gate 16 shape (d) prose assertions -------
-if grep -qF 'Arm 2 fires regardless of why the hold exists' "$PLAN_VALIDATE"; then
+if grep -qF 'Second arm.' "$PLAN_VALIDATE"; then
     echo "ok: plan SKILL.md gate 15 arm 2 prose present"
 else
-    echo "FAIL: plan SKILL.md gate 15 arm 2 prose missing (expected 'Arm 2 fires regardless of why the hold exists')"
+    echo "FAIL: plan SKILL.md gate 15 arm 2 prose missing (expected 'Second arm.')"
     FAILED=1
 fi
 
@@ -1061,34 +1061,30 @@ else
     FAILED=1
 fi
 
-# --- /plan SKILL.md gates 13-16 + Step 4.5 hold-trigger pins -----------------
-# Each literal is a hold trigger, a release condition, or an example class from
-# the auto-merge hold criteria. A prose trim that drops one fails here, before
+# --- /plan SKILL.md gates 13-16 + Step 4.5 check-building pins -----------------
+# Each literal is a check a planner must build or an example class from
+# the gate 14 to 16 criteria. A prose trim that drops one fails here, before
 # it reaches a reviewer. Literals are chosen to be stable across rewrites: no
 # em-dash, no leading/trailing markdown that a reflow would change.
 while IFS= read -r needle; do
     [ -n "$needle" ] || continue
     if grep -qF -- "$needle" "$PLAN_VALIDATE" "$PLAN_HOLD"; then
-        echo "ok: plan SKILL.md hold-trigger pin present ($needle)"
+        echo "ok: plan SKILL.md check-building pin present ($needle)"
     else
-        echo "FAIL: plan SKILL.md hold-trigger pin missing ('$needle')"
+        echo "FAIL: plan SKILL.md check-building pin missing ('$needle')"
         FAILED=1
     fi
 done <<'PINS'
 impl_model criterion
-a `Truly-manual` row both strips `impl_model: sonnet` **and** sets `auto_merge: false`
-(or otherwise subjective) row
 touched security surface
 state-free extraction
 pure-function move
 validator that never sees actor identity
 Security-surface mechanization
-stays held
 $loggedInTeamID
 new POST/form endpoint
 new SQL construction site
 new user-facing output rendering
-has no release path under this gate
 DROP / lossy backfill / in-place data mutation
 column-rename sweep
 FK-ordering migration
@@ -1097,14 +1093,9 @@ NOT NULL
 Schema-safety mechanization phase
 guard-abort test
 new or redesigned user-visible UI/UX
-A genuine design fork is **not** a hold trigger
 verification gap
-state concretely why one cannot be built
-fails this gate
 design-data-blocked
-proven by its guard-abort test
 -independent erroring idiom
-Arm 2 fires regardless of why the hold exists
 requires a loud failure signal
 is not a signal
 pre-prod-exercisable
@@ -1123,18 +1114,12 @@ Split the behavior
 pre-prod-exception:
 Pre-prod Exception Justification
 never licenses dropping a forced UI/UX row
-coverage and hold are independent verdicts
-Reducible holds — dissolve or prove infeasible.
-Intrinsic holds — name the category and stand.
-(a) **Dissolve it.**
-(b) **Confirm it, with cause.**
-self-gating / bootstrap hazard
-ambiguity resolves to intrinsic
-A hold justification carries a decision
-Merge if you're OK
 claiming too much
 never a whole-plan escape
 Which slice of this is intrinsic
+golden_change:
+Build the missing check
+Mechanizable gaps.
 PINS
 
 # lacks <name> <haystack> <needle>
@@ -1143,6 +1128,23 @@ lacks() {
         echo "FAIL: $1 — must NOT contain '$3'"; FAILED=1
     else echo "ok: $1"; fi
 }
+
+# --- the planner's docs tell it golden_change:, and never a merge flag or hold section ---
+# PLANNER_DOC_ROOT is a test seam so a mutation proof can point at an edited copy.
+_DOC_ROOT="${PLANNER_DOC_ROOT:-$REPO_ROOT}"
+if grep -qF 'declares `golden_change: <reason>`' "$_DOC_ROOT/.claude/skills/plan/_validate-and-write.md"; then
+    echo "ok: gate 14(f) tells the planner to declare golden_change:"
+else
+    echo "FAIL: _validate-and-write.md gate 14(f) no longer tells the planner to declare golden_change:"
+    FAILED=1
+fi
+for F in "$_DOC_ROOT"/.claude/skills/plan/*.md "$_DOC_ROOT"/.claude/skills/plan-prompt/*.md \
+         "$_DOC_ROOT"/.claude/agents/plan-architect*.md "$_DOC_ROOT"/.claude/review-shared/_plan-verification*.md; do
+    F_TXT="$(cat "$F")" || { echo "FAIL: cannot read planner doc $F"; FAILED=1; continue; }
+    for _word in 'auto_merge' 'hold_trigger' '## Automouse Hold Justification'; do
+        lacks "planner doc ${F#"$_DOC_ROOT"/} has no merge flag or hold section" "$F_TXT" "$_word"
+    done
+done
 
 # §5.9j the shared surfaces condition (14) must never reach. Its evidence is a /tmp flag
 # local to one run — not live-derivable, so a predicate reading it would emit

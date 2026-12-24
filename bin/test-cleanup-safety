@@ -25,6 +25,10 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
+case "${1:-}" in
+    ""|--stacks-only) ;;
+    *) echo "usage: ${0##*/} [--stacks-only]" >&2; exit 2 ;;
+esac
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -40,6 +44,8 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" 2>/dev/null; h_cleanup' EXI
 # keeping every pre-existing case on the deterministic Check 2/3.
 STUBBIN="$TMP/stubbin"
 mkdir -p "$STUBBIN"
+# Keep stack ownership records out of the real home folder.
+export IBL5_STACK_RECORD_DIR="$TMP/stack-records"
 cat > "$STUBBIN/gh" <<'GH'
 #!/usr/bin/env bash
 [ -n "${GH_ARGV_LOG:-}" ] && printf '%s\t%s\n' "$PWD" "$*" >> "$GH_ARGV_LOG"
@@ -90,7 +96,8 @@ cat > "$STUBBIN/docker" << 'DOCKERSTUB'
 # Stub docker for cleanup safety tests.
 # TSV fixture rows (tab-separated):
 #   project  <name>                             — compose project names (pass-1 stream)
-#   workdir  <project>  <path>                 — working_dir for hole-1 check
+#   workdir  <project>  <path>                 — working_dir for hole-1 and ownership checks
+#   workdirfail  <project>                     — the working_dir lookup exits 1
 #   unlabeled  <compose-label>  <id>  <name>  [status]
 #                                              — pass-5 stream row (label may be empty);
 #                                                status defaults to exited; listed only if
@@ -99,11 +106,22 @@ cat > "$STUBBIN/docker" << 'DOCKERSTUB'
 #   inspectfail  <id>                          — docker inspect exits 1 for this id
 #   image    <name>                             — orphaned image name
 #   vol      <name>                             — orphaned volume name
+[ -n "${DOCKER_ARGV_LOG:-}" ] && printf '%s\n' "$*" >> "$DOCKER_ARGV_LOG"
 [ -z "$DOCKER_FIXTURE" ] && exit 0
 args="$*"
 if [[ "$args" == *'com.docker.compose.project.working_dir'* ]]; then
     project=$(printf '%s' "$args" | grep -oE 'project=[^"[:space:]]+' | tail -1 | cut -d= -f2)
-    awk -F'\t' -v k="workdir" -v p="$project" '$1==k && $2==p {print $3}' "$DOCKER_FIXTURE"
+    if awk -F'\t' -v p="$project" '$1=="workdirfail" && $2==p {f=1} END{exit !f}' "$DOCKER_FIXTURE"; then
+        exit 1
+    fi
+    _sfx=""; [[ "$args" == *'working_dir"}}|'* ]] && _sfx="|"
+    awk -F'\t' -v k="workdir" -v p="$project" -v s="$_sfx" '$1==k && $2==p {print $3 s}' "$DOCKER_FIXTURE"
+elif [[ "$args" == *'label=com.docker.compose.project='* ]]; then
+    # A per-project listing answers with that project only, so a real-mode run
+    # removes nothing that belongs to another project.
+    printf '%s\n' "$args" | grep -oE 'com\.docker\.compose\.project=[^"[:space:]]+' | cut -d= -f2
+elif [[ "$args" == *'dangling=true'* ]]; then
+    :   # fixture volumes are named, never anonymous
 elif [[ "$args" == *'com.docker.compose.project'* && "$args" == *'status=created'* ]]; then
     _sf=" $(printf '%s' "$args" | grep -oE 'status=[a-z]+' | cut -d= -f2 | tr '\n' ' ')"
     awk -F'\t' -v sf="$_sf" '$1=="unlabeled" { st = ($5=="" ? "exited" : $5); if (index(sf, " " st " ")) printf "%s\t%s\t%s\n",$2,$3,$4 }' "$DOCKER_FIXTURE"
@@ -247,6 +265,183 @@ run_cleanup_docker() {
     local main="$1" fx="$2"; shift 2
     ( cd "$main" && DOCKER_FIXTURE="$fx" PATH="$STUBBIN:$PATH" "$CLEANUP" --all --dry-run "$@" 2>&1 )
 }
+
+# own_workdir <main> <fixture> <project>: containers started from <main>.
+own_workdir() { printf 'workdir\t%s\t%s/docker\n' "$3" "$(cd "$1" && pwd -P)" >> "$2"; }
+# own_record <main> <project>: the record bin/wt-up run from <main> leaves.
+# shellcheck source=bin/lib/wt-compose.sh
+own_record() { ( . "$SCRIPT_DIR/lib/wt-compose.sh"; wt_stack_record "$2" "$(cd "$1" && pwd -P)" ); }
+# run_cleanup_docker_real <main> <fixture>: --all WITHOUT --dry-run, stub docker
+# only. DOCKER_HOST names a dead socket, so a real docker could reach nothing.
+DOCKER_LOG="$TMP/docker-argv.log"
+run_cleanup_docker_real() {
+    : > "$DOCKER_LOG"
+    if [ "$(PATH="$STUBBIN:$PATH" command -v docker)" != "$STUBBIN/docker" ]; then
+        failcase "docker stub is not first on PATH"; return 1
+    fi
+    ( cd "$1" && DOCKER_HOST="unix://$TMP/no-docker.sock" DOCKER_FIXTURE="$2" \
+        DOCKER_ARGV_LOG="$DOCKER_LOG" PATH="$STUBBIN:$PATH" "$CLEANUP" --all 2>&1 )
+}
+
+
+# ----------------------------------------------------------------------------
+# Stack ownership (IBL5-backlog#2602): a stack, image or volume goes only when
+# this checkout is shown to have started it.
+# ----------------------------------------------------------------------------
+# assert_has / assert_lacks <name> <fixed text> <haystack>
+assert_has() {
+    if grep -qF -- "$2" <<< "$3"; then
+        pass "$1"
+    else
+        failcase "$1 — expected to contain: $2"
+        sed 's/^/    out: /' <<< "$3"
+    fi
+}
+assert_lacks() {
+    if grep -qF -- "$2" <<< "$3"; then
+        failcase "$1 — expected NOT to contain: $2"
+        sed 's/^/    out: /' <<< "$3"
+    else
+        pass "$1"
+    fi
+}
+phys() { ( cd "$1" && pwd -P ); }
+# stack_fx <row>...: write one fixture file from TAB-separated rows; prints its path.
+stack_fx() {
+    local fx
+    fx="$(mktemp "$TMP/stack-fx.XXXXXX")"
+    printf '%b\n' "$@" > "$fx"
+    echo "$fx"
+}
+# stack_left <name> <main> <fixture> <kind> <item> <reason>: dry run from <main>
+# leaves <item> alone and prints why.
+stack_left() {
+    local out verb
+    case "$4" in
+        Docker) verb="tear down Docker" ;;
+        *)      verb="remove orphaned $4" ;;
+    esac
+    out="$(run_cleanup_docker "$2" "$3")"
+    assert_lacks "$1-$4-not-swept" "WOULD $verb: $5" "$out"
+    assert_has "$1-$4-reason" "Left alone $4: $5 ($6" "$out"
+}
+
+# Positive controls: what this checkout started is still swept.
+e="$(new_env)"
+fx="$(stack_fx 'project\tibl5-own1')"
+own_workdir "$e" "$fx" ibl5-own1
+assert_has "stack-owned-containers-swept" "WOULD tear down Docker: ibl5-own1" \
+    "$(run_cleanup_docker "$e" "$fx")"
+
+e="$(new_env)"
+own_record "$e" ibl5-own2
+assert_has "stack-owned-record-image-swept" "WOULD remove orphaned image: ibl5-own2-php" \
+    "$(run_cleanup_docker "$e" "$(stack_fx 'image\tibl5-own2-php')")"
+
+e="$(new_env)"
+own_record "$e" ibl5-own3
+assert_has "stack-owned-record-volume-swept" "WOULD remove orphaned volume: ibl5-own3_db-data" \
+    "$(run_cleanup_docker "$e" "$(stack_fx 'vol\tibl5-own3_db-data')")"
+
+e="$(new_env)"
+ln -s "$e" "$e.link"
+assert_has "stack-symlink-path-still-owned" "WOULD tear down Docker: ibl5-own4" \
+    "$(run_cleanup_docker "$e" "$(stack_fx 'project\tibl5-own4' "workdir\tibl5-own4\t$e.link/docker")")"
+
+# Refusals.
+a="$(new_env)"; b="$(new_env)"
+fx="$(stack_fx 'project\tibl5-far' 'image\tibl5-far-php' 'vol\tibl5-far_db-data')"
+own_workdir "$a" "$fx" ibl5-far
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" Docker ibl5-far "started from $(phys "$a")"
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" image ibl5-far-php "started from $(phys "$a")"
+stack_left "stack-clone-leaves-other-checkout" "$b" "$fx" volume ibl5-far_db-data "started from $(phys "$a")"
+
+e="$(new_env)"
+stack_left "stack-unknown-image-left" "$e" "$(stack_fx 'image\tibl5-lost-php')" \
+    image ibl5-lost-php "no containers, and no record"
+stack_left "stack-unknown-volume-left" "$e" "$(stack_fx 'vol\tibl5-lost_db-data')" \
+    volume ibl5-lost_db-data "no containers, and no record"
+
+a="$(new_env)"; b="$(new_env)"
+own_record "$a" ibl5-reuse
+own_record "$b" ibl5-reuse
+fx="$(stack_fx 'vol\tibl5-reuse_db-data')"
+stack_left "stack-reused-slug-follows-last-wt-up" "$a" "$fx" volume ibl5-reuse_db-data "started from $(phys "$b")"
+assert_has "stack-reused-slug-last-wt-up-sweeps" "WOULD remove orphaned volume: ibl5-reuse_db-data" \
+    "$(run_cleanup_docker "$b" "$fx")"
+
+a="$(new_env)"; b="$(new_env)"
+own_record "$a" ibl5-beat
+fx="$(stack_fx 'project\tibl5-beat' 'vol\tibl5-beat_db-data')"
+own_workdir "$b" "$fx" ibl5-beat
+stack_left "stack-containers-beat-record" "$a" "$fx" Docker ibl5-beat "started from $(phys "$b")"
+stack_left "stack-containers-beat-record" "$a" "$fx" volume ibl5-beat_db-data "started from $(phys "$b")"
+
+a="$(new_env)"; b="$(new_env)"
+fx="$(stack_fx 'project\tibl5-mix')"
+own_workdir "$a" "$fx" ibl5-mix
+own_workdir "$b" "$fx" ibl5-mix
+stack_left "stack-mixed-containers-left" "$a" "$fx" Docker ibl5-mix "its containers do not name one checkout"
+
+e="$(new_env)"
+stack_left "stack-blank-label-left" "$e" "$(stack_fx 'project\tibl5-blank' 'workdir\tibl5-blank\t')" \
+    Docker ibl5-blank "its containers do not name one checkout"
+
+e="$(new_env)"; p="$(phys "$e")"
+fx="$(stack_fx 'project\tibl5-near1' "workdir\tibl5-near1\t$p-old/docker" \
+    'project\tibl5-near2' "workdir\tibl5-near2\t$p/docker-old" \
+    'project\tibl5-near3' "workdir\tibl5-near3\t$p/docker/sub")"
+stack_left "stack-near-miss-path-left-sibling" "$e" "$fx" Docker ibl5-near1 "started from $p-old"
+stack_left "stack-near-miss-path-left-suffix" "$e" "$fx" Docker ibl5-near2 "its containers do not name one checkout"
+stack_left "stack-near-miss-path-left-subdir" "$e" "$fx" Docker ibl5-near3 "its containers do not name one checkout"
+
+e="$(new_env)"
+own_record "$e" ibl5-blind
+fx="$(stack_fx 'workdirfail\tibl5-blind' 'vol\tibl5-blind_db-data')"
+stack_left "stack-lookup-failure-left" "$e" "$fx" volume ibl5-blind_db-data "docker could not list its containers"
+
+# State carried from one run to the next.
+e="$(new_env)"
+git -C "$e" worktree add -q -b legacy "$e/worktrees/legacy" master 2>/dev/null
+echo legacy > "$e/worktrees/legacy/.wt-slug"
+fx="$(stack_fx 'project\tibl5-legacy')"
+own_workdir "$e" "$fx" ibl5-legacy
+run_cleanup_docker_real "$e" "$fx" >/dev/null
+assert_has "stack-legacy-adopted-record" "$(phys "$e")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-legacy" 2>/dev/null)"
+assert_absent "stack-legacy-active-not-removed" '^(rm|rmi|volume rm|network rm) .*ibl5-legacy' \
+    "$(cat "$DOCKER_LOG")"
+rm -f "$e/worktrees/legacy/.wt-slug"
+git -C "$e" worktree remove --force "$e/worktrees/legacy"
+assert_has "stack-legacy-adopted-then-swept" "WOULD remove orphaned volume: ibl5-legacy_db-data" \
+    "$(run_cleanup_docker "$e" "$(stack_fx 'vol\tibl5-legacy_db-data')")"
+
+a="$(new_env)"; b="$(new_env)"
+rm -f "$IBL5_STACK_RECORD_DIR/ibl5-far"
+fx="$(stack_fx 'project\tibl5-far' 'image\tibl5-far-php' 'vol\tibl5-far_db-data' \
+    'project\tibl5-ctl' 'image\tibl5-ctl-php')"
+own_workdir "$a" "$fx" ibl5-far
+own_workdir "$b" "$fx" ibl5-ctl
+run_cleanup_docker_real "$b" "$fx" >/dev/null
+assert_absent "stack-real-run-spares-other-checkout" '^(rm|rmi|volume rm|network rm) .*ibl5-far' \
+    "$(cat "$DOCKER_LOG")"
+assert_match "stack-real-run-control-removed" '^rmi ibl5-ctl-php' "$(cat "$DOCKER_LOG")"
+assert_has "stack-real-run-record-names-owner" "$(phys "$a")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-far" 2>/dev/null)"
+
+e="$(new_env)"
+fx="$(stack_fx 'project\tibl5-dry')"
+own_workdir "$e" "$fx" ibl5-dry
+run_cleanup_docker "$e" "$fx" >/dev/null
+if [ -e "$IBL5_STACK_RECORD_DIR/ibl5-dry" ]; then
+    failcase "stack-dry-run-writes-no-record"
+else
+    pass "stack-dry-run-writes-no-record"
+fi
+
+# --stacks-only skips everything from here to the closing fi above h_done.
+# The body stays unindented to keep its heredocs and history intact.
+if [ "${1:-}" != "--stacks-only" ]; then
 
 # ----------------------------------------------------------------------------
 # Positive (characterization): a genuinely-merged CLEAN worktree is STILL cleaned.
@@ -1957,5 +2152,7 @@ if [ -d "$(dirname "$e")/ibl5-WORKTREES" ]; then
 else
     echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
 fi
+
+fi # end of the cases --stacks-only skips
 
 h_done

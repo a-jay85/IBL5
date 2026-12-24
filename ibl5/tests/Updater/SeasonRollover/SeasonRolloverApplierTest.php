@@ -11,17 +11,14 @@ use Updater\SeasonRollover\SeasonRolloverDecisionResult;
 
 final class SeasonRolloverApplierTest extends TestCase
 {
-    public function testAdvanceWritesYearAndPhaseReturnsTrue(): void
+    public function testAdvanceWritesYearAndPhaseThroughOneAtomicCall(): void
     {
         $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $repo->expects($this->once())
-            ->method('updateSetting')
-            ->with('Current Season Ending Year', '2026')
-            ->willReturn(true);
-        $repo->expects($this->once())
-            ->method('setSeasonPhase')
-            ->with('Preseason')
-            ->willReturn(true);
+            ->method('advanceSeason')
+            ->with(2026, 'Preseason');
+        $repo->expects($this->never())->method('updateSetting');
+        $repo->expects($this->never())->method('setSeasonPhase');
 
         $applier = new SeasonRolloverApplier($repo);
         $result = SeasonRolloverDecisionResult::advance(2026, 'Preseason', 'reason');
@@ -33,13 +30,8 @@ final class SeasonRolloverApplierTest extends TestCase
     {
         $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $repo->expects($this->once())
-            ->method('updateSetting')
-            ->with('Current Season Ending Year', '2026')
-            ->willReturn(true);
-        $repo->expects($this->once())
-            ->method('setSeasonPhase')
-            ->with('Regular Season')
-            ->willReturn(true);
+            ->method('advanceSeason')
+            ->with(2026, 'Regular Season');
 
         $applier = new SeasonRolloverApplier($repo);
         $result = SeasonRolloverDecisionResult::advance(2026, 'Regular Season', 'reason');
@@ -52,6 +44,7 @@ final class SeasonRolloverApplierTest extends TestCase
         $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $repo->expects($this->never())->method('updateSetting');
         $repo->expects($this->never())->method('setSeasonPhase');
+        $repo->expects($this->never())->method('advanceSeason');
 
         $applier = new SeasonRolloverApplier($repo);
         $result = SeasonRolloverDecisionResult::noOp('no change');
@@ -64,6 +57,7 @@ final class SeasonRolloverApplierTest extends TestCase
         $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $repo->expects($this->never())->method('updateSetting');
         $repo->expects($this->never())->method('setSeasonPhase');
+        $repo->expects($this->never())->method('advanceSeason');
 
         $applier = new SeasonRolloverApplier($repo);
         $result = SeasonRolloverDecisionResult::halt('something wrong');
@@ -76,6 +70,7 @@ final class SeasonRolloverApplierTest extends TestCase
         $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
         $repo->expects($this->never())->method('updateSetting');
         $repo->expects($this->never())->method('setSeasonPhase');
+        $repo->expects($this->never())->method('advanceSeason');
 
         $applier = new SeasonRolloverApplier($repo);
         $result = SeasonRolloverDecisionResult::refuse('wrong phase', true);

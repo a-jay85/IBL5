@@ -578,7 +578,8 @@ def start_background_watch(worktree: str, pr: int | None, sha: str | None,
         return None                      # clean tree / no PR: nothing to key on
     remote_sha = ""
     if verify_head:
-        r = gitutil.reconcile_remote_head(pr, sha, sha, None, worktree,
+        bg_local = _local_head(worktree, run_git)
+        r = gitutil.reconcile_remote_head(pr, sha, bg_local, None, worktree,
                                           gh_cmd=gh_cmd, run_git=run_git)
         if r.action == "diverged":
             bg = BackgroundWatch(sha=sha, pr=int(pr), worktree=worktree,
@@ -698,15 +699,17 @@ def regrace_verdict(rows: "list[dict] | None") -> str:
     return "unknown"
 
 
-def _head_is(worktree: str, sha: str, run_git=None) -> bool:
-    """True only when the worktree HEAD is exactly sha. The stacked-child path resets
-    the worktree, so an unpushed local commit or any git error turns it off."""
+def _local_head(worktree: str, run_git=None) -> str:
+    """The worktree's real HEAD sha, or "" on any git error. Every reconcile call in
+    this module passes it as local_sha, so an unpushed local commit blocks the
+    update-branch adopt (backlog#2161). "" makes local_has_nothing_unpushed fail
+    closed. The stacked-child gate compares it to sha."""
     _run = run_git or gitutil._default_run_git
     try:
         r = _run(["rev-parse", "HEAD"], worktree)
     except (subprocess.TimeoutExpired, OSError):
-        return False
-    return r.returncode == 0 and r.stdout.strip() == sha
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
@@ -726,9 +729,10 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
     started = time.time()
 
     if verify_head and sha:
+        local_head = _local_head(worktree, run_git)
         r = gitutil.reconcile_remote_head(
-            pr, sha, sha, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
-            allow_stacked_child=allow_stacked_child and _head_is(worktree, sha, run_git))
+            pr, sha, local_head, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
+            allow_stacked_child=allow_stacked_child and local_head == sha)
         if r.action == "diverged":
             return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, diverged=True)
         if r.action == "stacked-child":  # worktree already reset to the child merge
@@ -759,9 +763,10 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
             break
         else:
             timeout_restarted = True
+        restart_local = _local_head(worktree, run_git)
         r2 = gitutil.reconcile_remote_head(
-            pr, sha, sha, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
-            allow_stacked_child=allow_stacked_child and _head_is(worktree, sha, run_git))
+            pr, sha, restart_local, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
+            allow_stacked_child=allow_stacked_child and restart_local == sha)
         if r2.action == "diverged":
             return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, diverged=True)
         if r2.action == "stacked-child":

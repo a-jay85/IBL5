@@ -218,7 +218,7 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
 
     // ── Pin 1c: Negative — illegal cash amount ───────────────────
 
-    public function testIllegalCashAmountWritesNoItemsButLeavesOfferShell(): void
+    public function testIllegalCashAmountWritesNothing(): void
     {
         $metrosPid = 200140004;
         $this->seedPlayer($metrosPid, 'Char Test D', 1);
@@ -265,8 +265,7 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         $stmt2->close();
         self::assertSame(0, (int) ($row2['cnt'] ?? -1), 'No trade_cash rows expected on failure path');
 
-        // Orphan ibl_trade_offers shell exists — id generated pre-validation, not rolled back
-        // (TradeOffer.php: generateTradeOfferId() on line ~98 precedes validateMinimumCashAmounts on line ~101)
+        // No ibl_trade_offers row either: the offer ID is made only after validation passes
         $stmt3 = $this->db->prepare("SELECT id FROM ibl_trade_offers WHERE id > ?");
         self::assertNotFalse($stmt3);
         $stmt3->bind_param('i', $maxOfferIdBefore);
@@ -274,11 +273,11 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         $orphans = $stmt3->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt3->close();
 
-        self::assertNotSame([], $orphans, 'Expected an orphan ibl_trade_offers shell (pre-validation insert not rolled back)');
-
-        // Register orphan IDs for tearDown cleanup
+        // Register any leftover IDs first so tearDown cleans them up if the assertion fails
         foreach ($orphans as $orphan) {
             $this->createdOfferIds[] = (int) $orphan['id'];
         }
+
+        self::assertSame([], $orphans, 'A refused offer must not leave an ibl_trade_offers row');
     }
 }

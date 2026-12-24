@@ -54,11 +54,13 @@ interface JsbImportRepositoryInterface
     public function findAllStarConference(int $pid, int $seasonYear): ?string;
 
     /**
-     * Insert an award unless that row or its family sibling already exists.
+     * Give a player an award unless he already holds it or its family sibling.
      *
-     * @return int 1 inserted, 0 skipped
+     * @param int|null $pid The winner. Null falls back to matching rows by name.
+     * @param bool $nameIsShared True when another player of the same name was in the same event
+     * @return int 1 inserted, 2 took over a row stored with no pid, 0 skipped
      */
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int;
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null, bool $nameIsShared = false): int;
 
     /**
      * Upsert an award row into `ibl_awards` from bulk import.
@@ -66,9 +68,11 @@ interface JsbImportRepositoryInterface
      * @param int $year Season ending year
      * @param string $award Award name (e.g., "Scoring Leader (1st)")
      * @param string $name Player name
+     * @param int|null $pid The winner's pid, null to look the name up, or 0 when he is not on
+     *     the site (no name lookup)
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
-    public function upsertAward(int $year, string $award, string $name): int;
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;
 
     /**
      * Resolve a team name to a database teamid.
@@ -110,14 +114,39 @@ interface JsbImportRepositoryInterface
     public function getPlayerName(int $pid): ?string;
 
     /**
-     * Check if one stat-leader spot already holds a player under either of two names.
+     * Check if a stat-leader spot already holds a name. One player holds each spot.
+     *
+     * @param int $year Season ending year
+     * @param string $award Spot name, e.g. "Scoring Leader (1st)"
+     */
+    public function leaderSpotIsFilled(int $year, string $award): bool;
+
+    /**
+     * Check if one stat-leader spot already holds a player.
+     *
+     * With a pid, only a row with that pid counts. Without one, a row under either name counts.
      *
      * @param int $year Season ending year
      * @param string $award Spot name, e.g. "Scoring Leader (1st)"
      * @param string $fullName The player's ibl_plr name
      * @param string $carName The player's .car name
+     * @param int|null $pid The player's ibl_plr pid, or null when unknown
      */
-    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool;
+    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName, ?int $pid): bool;
+
+    /**
+     * Give a pid to a stat-leader spot's row that has none, stored under either name.
+     *
+     * The full name is tried first. The stored name stays as it is.
+     *
+     * @param int $year Season ending year
+     * @param string $award Spot name, e.g. "Scoring Leader (1st)"
+     * @param string $fullName The player's ibl_plr name
+     * @param string $carName The player's .car name
+     * @param int $pid The player's ibl_plr pid
+     * @return bool True when a row took the pid
+     */
+    public function claimLeaderSpot(int $year, string $award, string $fullName, string $carName, int $pid): bool;
 
     /**
      * Upsert a depth chart snapshot from .plb data.
@@ -203,4 +232,11 @@ interface JsbImportRepositoryInterface
      * @param int $year Season ending year (e.g. 2025)
      */
     public function hasStatLeaderAwardsForYear(int $year): bool;
+
+    /**
+     * Check if any stored "<Category> Leader (<rank>)" row for a season has no pid.
+     *
+     * @param int $year Season ending year (e.g. 2025)
+     */
+    public function hasStatLeaderAwardsWithoutPid(int $year): bool;
 }

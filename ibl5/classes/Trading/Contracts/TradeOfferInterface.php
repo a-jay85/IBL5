@@ -45,6 +45,7 @@ interface TradeOfferInterface
      *  - Validates minimum cash amounts (100 per year minimum)
      *  - Validates both teams stay under hard cap post-trade
      *  - Validates neither team exceeds the 15-player roster limit post-trade
+     *  - Refuses an offer with no checked item and no cash on either side
      *  - Creates ibl_trade_info records for each item
      *  - Creates ibl_trade_cash records for cash considerations
      *  - Sends Discord DM notification to receiving team

@@ -63,12 +63,15 @@ CODE_REVIEW_RE = re.compile(r"(?m)^#{1,6} +Code review\b")
 def _last_code_review(data) -> dict:
     """{"scanned": True, "comment": {created_at, url, summary} | None} from a comments fetch.
 
-    The last non-sticky comment whose body opens a `Code review` heading wins. Malformed
-    data scans as "found nothing".
+    The last non-sticky OWNER/MEMBER/COLLABORATOR comment whose body opens a `Code review`
+    heading wins, so a stranger's comment is never quoted (backlog#2661). Malformed data
+    scans as "found nothing".
     """
     found = None
     try:
         for c in (data.get("comments") or []):
+            if c.get("authorAssociation") not in review_done.TRUSTED_ASSOCIATIONS:
+                continue
             body = c.get("body") or ""
             if PR_STICKY_MARKER in body:
                 continue
@@ -157,7 +160,7 @@ class RecordingGh:
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit",
-                 "review_done_marker", "dispatch_settle")
+                 "review_done_marker", "incomplete_review", "dispatch_settle")
 
     def __init__(self, out_dir: str, fixture: dict | None = None):
         self.out_dir = out_dir
@@ -375,9 +378,6 @@ class RecordingGh:
             raise HarnessError("gh", "replay: e2e run read failed")
         return list(self.fixture.get("e2e_runs") or [])
 
-    def pr_comments_text(self, pr: int) -> str:
-        return "\n".join(self.fixture.get("pr_comments") or [])
-
     def pr_comments_json(self, pr: int) -> list[dict]:
         if self.fixture.get("pr_comments_json_error"):
             raise HarnessError("gh", "replay: comment read failed")
@@ -403,6 +403,9 @@ class RecordingGh:
 
     def post_review_done_marker(self, pr: int, body: str) -> None:
         self.record("review_done_marker", pr=pr, body=body)
+
+    def post_incomplete_review(self, pr: int, body: str) -> None:
+        self.record("incomplete_review", pr=pr, body=body)
 
     def checks_outcome(self) -> dict:
         """Recorded terminal CI outcome: {"exit": 0|8, "failed": [names]}."""
@@ -1073,10 +1076,6 @@ class LiveGh(RecordingGh):
             "run", "list", "--workflow", "e2e-tests.yml", "--commit", sha,
             "--json", "databaseId,status,conclusion,event,createdAt", "--limit", "20"))
 
-    def pr_comments_text(self, pr: int) -> str:
-        return self._gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/issues/{pr}/comments",
-                        "--jq", ".[].body")
-
     def pr_comments_json(self, pr: int) -> list[dict]:
         pages = json.loads(self._gh("api", "--paginate", "--slurp",
                                     f"repos/{{owner}}/{{repo}}/issues/{pr}/comments"))
@@ -1149,6 +1148,10 @@ class LiveGh(RecordingGh):
     def post_review_done_marker(self, pr: int, body: str) -> None:
         self._gh("pr", "comment", str(pr), "--body", body)
         self.record("review_done_marker", pr=pr, body=body)
+
+    def post_incomplete_review(self, pr: int, body: str) -> None:
+        self._gh("pr", "comment", str(pr), "--body", body)
+        self.record("incomplete_review", pr=pr, body=body)
 
     # -- reads (live) -----------------------------------------------------
     def _fetch_meta(self) -> dict:

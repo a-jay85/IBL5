@@ -92,7 +92,10 @@ fi
 # and without one it equals the flattened name.
 SANITIZED_NAME="$(wt_slug "$WORKTREE_NAME")"
 SLUG=""
-if docker ps --format '{{.Names}}' | grep -q "^ibl5-php-${SANITIZED_NAME}$"; then
+# Capture once, then grep the variable: `docker ps | grep -q` can SIGPIPE
+# under pipefail and read a live container as gone.
+RUNNING_CONTAINERS="$(docker ps --format '{{.Names}}')" || RUNNING_CONTAINERS=""
+if grep -q "^ibl5-php-${SANITIZED_NAME}$" <<< "$RUNNING_CONTAINERS"; then
     SLUG="$SANITIZED_NAME"
 else
     # Check for --pr slug by looking up the PR number for this worktree's branch
@@ -100,7 +103,7 @@ else
     PR_NUMBER="$PR_NUM"
     if [ -n "$PR_NUMBER" ]; then
         PR_SLUG="$(wt_slug "$WORKTREE_NAME" "$PR_NUMBER")"
-        if docker ps --format '{{.Names}}' | grep -q "^ibl5-php-${PR_SLUG}$"; then
+        if grep -q "^ibl5-php-${PR_SLUG}$" <<< "$RUNNING_CONTAINERS"; then
             SLUG="$PR_SLUG"
         fi
     fi
@@ -150,8 +153,15 @@ $hash = password_hash(getenv("E2E_PASS"), PASSWORD_BCRYPT);
 $email = "e2e-test@example.com";
 $time = time();
 
+// auth_users is unique on email only, and bin/wt-up --seed may already hold this
+// username under its own email. Two rows with one username break form login,
+// so drop the others before the upsert.
+$stmt0 = $db->prepare("DELETE FROM auth_users WHERE username = ? AND email <> ?");
+$stmt0->bind_param("ss", $user, $email);
+$stmt0->execute();
+
 // auth_users — ON DUPLICATE KEY UPDATE for idempotency (unique on email)
-$stmt = $db->prepare("INSERT INTO auth_users (email, password, username, status, verified, resettable, roles_mask, registered, force_logout) VALUES (?, ?, ?, 0, 1, 1, 1, ?, 0) ON DUPLICATE KEY UPDATE password = VALUES(password), username = VALUES(username)");
+$stmt = $db->prepare("INSERT INTO auth_users (email, password, username, status, verified, resettable, roles_mask, registered, force_logout) VALUES (?, ?, ?, 0, 1, 1, 1, ?, 0) ON DUPLICATE KEY UPDATE password = VALUES(password), username = VALUES(username), status = 0, verified = 1, roles_mask = 1");
 $stmt->bind_param("sssi", $email, $hash, $user, $time);
 $stmt->execute();
 

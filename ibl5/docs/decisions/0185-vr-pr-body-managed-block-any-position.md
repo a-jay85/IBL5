@@ -1,6 +1,6 @@
 ---
 description: The vr-new-screens managed block is found at any position in the PR body (own-line markers outside code fences); spliceBody replaces the first block in place and strips later stale blocks. Supersedes ADR-0076's offset-0-only clause.
-last_verified: 2026-10-22
+last_verified: 2026-12-22
 ---
 
 # ADR-0185: Find and replace the VR managed block at any position in the PR body

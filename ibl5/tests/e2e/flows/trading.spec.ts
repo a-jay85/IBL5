@@ -1125,6 +1125,39 @@ test.describe('trade preview view dropdown', () => {
     await expect(select).toHaveValue('chunk');
   });
 
+  test('preview dropdown fits a 375px viewport and follows team color', async ({ appState, page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    const mock = await mockPreviewApiWithDropdown(page);
+    await navigateToTradeForm(page);
+
+    const preview = page.locator('#trade-roster-preview');
+    const select = preview.locator('select.ibl-view-select');
+    const dropdown = preview.locator('.ibl-view-dropdown');
+    await selectOnePlayerPerSide(page);
+    await select.selectOption('split:home');
+    await expect.poll(() => requestedView(mock)).toBe('split:home');
+    await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+    await expect(select).toBeVisible();
+
+    const selectBox = await select.boundingBox();
+    const panelBox = await preview.boundingBox();
+    if (selectBox === null || panelBox === null) {
+      throw new Error('dropdown and panel must both have a box');
+    }
+    expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+
+    const secondLogo = preview.locator('.trade-roster-preview__logo').nth(1);
+    const secondTeamId = await secondLogo.getAttribute('data-team-id');
+    const secondColor = `#${String(Number(secondTeamId)).padStart(6, '0')}`;
+    await secondLogo.click();
+    await expect
+      .poll(() =>
+        dropdown.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--team-tab-bg-color')),
+      )
+      .toBe(secondColor);
+  });
+
   test.describe('review page', () => {
     test.beforeEach(async ({ appState, page }) => {
       await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });

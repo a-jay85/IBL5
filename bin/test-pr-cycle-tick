@@ -2266,7 +2266,7 @@ wg checkout -q -b p7
 sub a.txt l10 l10-pr; wg commit -qam p7
 P7="$(wg rev-parse HEAD)"
 wg checkout -q master
-wg push -q origin master p7:refs/pull/7/head
+wg push -q origin master p7:refs/pull/7/head p7:refs/heads/p11
 echo y > "$W/b.txt"; wg commit -qam m2; wg push -q origin master
 wg checkout -q -b p8 master; wg cherry-pick "$P7" >/dev/null; wg push -q origin p8:refs/pull/8/head
 wg checkout -q -b p9 master; sub a.txt l10 l10-other; wg commit -qam p9; wg push -q origin p9:refs/pull/9/head
@@ -2283,6 +2283,11 @@ git clone -q "$BARE" "$C"
     pcw_patch_id "$C" 10 > "$SCRATCH/rg-id10"
     pcw_patch_id "$C" 404 > "$SCRATCH/rg-id404"
     pcw_patch_id "$C" 'x;y' > "$SCRATCH/rg-idxy"
+    # PR 11 has a branch on origin and no refs/pull/11/head: only the head SHA reaches it.
+    pcw_patch_id "$C" 11 > "$SCRATCH/rg-id11-nohead"
+    pcw_patch_id "$C" 11 "$P7" > "$SCRATCH/rg-id11"
+    pcw_drop_pr_ref "$C" 11
+    pcw_patch_id "$C" 11 'not-a-sha' > "$SCRATCH/rg-id11-junk"
 )
 id7="$(cat "$SCRATCH/rg-id7")"; id8="$(cat "$SCRATCH/rg-id8")"
 id9="$(cat "$SCRATCH/rg-id9")"; id10="$(cat "$SCRATCH/rg-id10")"
@@ -2292,6 +2297,9 @@ id9="$(cat "$SCRATCH/rg-id9")"; id10="$(cat "$SCRATCH/rg-id10")"
 [[ "$id10" != "$id7" ]] || fail "patch-id-real-git: an edit inside the hunk's context kept the id (documented limit)"
 [[ "$(wc -c < "$SCRATCH/rg-id404" | tr -d ' ')" == "0" ]] || fail "patch-id-real-git: unknown PR 404 printed something"
 [[ "$(wc -c < "$SCRATCH/rg-idxy" | tr -d ' ')" == "0" ]] || fail "patch-id-real-git: non-numeric PR printed something"
+[[ ! -s "$SCRATCH/rg-id11-nohead" ]] || fail "patch-id-real-git: a missing pull ref with no head SHA printed an id"
+[[ ! -s "$SCRATCH/rg-id11-junk" ]] || fail "patch-id-real-git: a junk head SHA printed an id"
+[[ "$(cat "$SCRATCH/rg-id11")" == "$id7" ]] || fail "patch-id-real-git: a missing pull ref did not fall back to the head SHA"
 [[ "$(git -C "$C" for-each-ref refs/pr-cycle | wc -l | tr -d ' ')" == "4" ]] \
     || fail "patch-id-real-git: want refs 7..10 only, got: $(git -C "$C" for-each-ref refs/pr-cycle)"
 (
@@ -2316,6 +2324,10 @@ run_tick --dry-run
 out_has 'would run:' || fail "patch-id-real-git: dry-run did not qualify PR 7: $OUT"
 out_has 'patch-id unavailable' && fail "patch-id-real-git: the tick fell back despite a reachable origin: $OUT"
 [[ -z "$(pr_refs)" ]] || fail "patch-id-real-git: dry-run left refs/pr-cycle refs: $(pr_refs)"
+set_prs "11|p11|$p7sha|BLOCKED|false"
+run_tick --dry-run
+out_has 'would run:' || fail "patch-id-real-git: dry-run did not qualify PR 11: $OUT"
+out_has 'patch-id unavailable' && fail "patch-id-real-git: the tick did not use the head SHA for a missing pull ref: $OUT"
 no_file "$STATE_DIR/pending" || fail "patch-id-real-git: dry-run wrote pending/"
 git -C "$REPO" remote remove origin
 end_case patch-id-real-git

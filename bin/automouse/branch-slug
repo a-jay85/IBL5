@@ -11,6 +11,7 @@
 # Any other slug is taken when it has a local branch, a worktree dir,
 # a PR in any state, or an origin branch.
 # claim records <plan-id> on the slug's local branch after bin/wt-new.
+# It also records it as automouseclaim.<slug>.plan, which outlives the branch.
 # ---
 # Exit: 0 slug printed or claimed, 1 a probe failed (nothing printed),
 # 2 usage, 3 no free slug among the 9 tried.
@@ -105,6 +106,9 @@ claim() {
         echo "branch-slug: git config failed for $slug (rc $rc)" >&2; return 1
     fi
     git config "branch.$slug.automousePlan" "$plan" || return 1
+    # Same owner under a key `git branch -d` does not delete. The runner's
+    # plan_pr_state reads it after the merged branch is gone (backlog#2528).
+    git config "automouseclaim.$slug.plan" "$plan" || return 1
 }
 
 case "$mode" in

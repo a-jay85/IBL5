@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# bin/test-e2e-wt — the test user bin/e2e-wt creates (backlog#2705).
+#
+# auth_users is unique on email only. bin/wt-up --seed inserts the dev login
+# user under wt-dev@example.com, so when that name equals IBL_TEST_USER a
+# second insert under e2e-test@example.com left two rows with one username and
+# form login failed. After bin/e2e-wt runs, exactly one row may hold the name.
+#
+# Runs the real bin/e2e-wt against a throwaway MariaDB container. A docker stub
+# on PATH sends the script's `docker exec ... php -r` to the host PHP, and a
+# bunx stub replaces Playwright. Needs docker and PHP with mysqli: skips without
+# them, and fails instead when GITHUB_ACTIONS=true.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+REAL_DOCKER="$(command -v docker || true)"
+REAL_PHP="$(command -v php || true)"
+if [ -z "$REAL_DOCKER" ] || [ -z "$REAL_PHP" ] || ! "$REAL_DOCKER" info >/dev/null 2>&1 \
+    || ! "$REAL_PHP" -r 'exit(extension_loaded("mysqli") ? 0 : 1);'; then
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        h_fail "prerequisites" "docker and PHP with mysqli are required in CI"
+    else
+        # shellcheck disable=SC2034  # read by h_done
+        H_SKIP_OK=1
+        h_skip "docker or PHP with mysqli is not available"
+    fi
+else
+    h_tmp TMP
+    CNAME="e2ewt-test-db-$$"
+    cleanup() {
+        "$REAL_DOCKER" rm -f -v "$CNAME" >/dev/null 2>&1 || true
+        h_cleanup
+    }
+    trap cleanup EXIT
+
+    # --- throwaway MariaDB --------------------------------------------------------
+    "$REAL_DOCKER" run -d --name "$CNAME" -p 127.0.0.1::3306 \
+        -e MARIADB_ROOT_PASSWORD=root -e MARIADB_DATABASE=iblhoops_ibl5 \
+        "${IBL5_TEST_MARIADB_IMAGE:-mariadb:10.11}" >/dev/null \
+        || _h_setup_die "cannot start the MariaDB container"
+
+    sql() {
+        "$REAL_DOCKER" exec -i "$CNAME" mariadb --protocol=tcp -h127.0.0.1 -uroot -proot -N -B iblhoops_ibl5 "$@"
+    }
+
+    # Probe over TCP: the init-phase server answers on the socket only.
+    ready=0
+    for _ in $(seq 1 90); do
+        if sql -e "SELECT 1" >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
+        sleep 1
+    done
+    [ "$ready" = 1 ] || _h_setup_die "MariaDB was not ready after 90s"
+    DB_PORT="$("$REAL_DOCKER" port "$CNAME" 3306/tcp | head -n 1)"
+    DB_PORT="${DB_PORT##*:}"
+
+    # The real auth_users definition from the baseline schema.
+    awk '/^CREATE TABLE `auth_users` \(/{p=1} p{print} p && /;$/{exit}' \
+        "$REPO_ROOT/ibl5/migrations/000_baseline_schema.sql" | sql \
+        || _h_setup_die "cannot create auth_users"
+    sql -e "CREATE TABLE ibl_team_info (team_name VARCHAR(32) PRIMARY KEY, gm_username VARCHAR(100));" \
+        || _h_setup_die "cannot create ibl_team_info"
+
+    # --- fixture checkout plus worktree directory ---------------------------------
+    MAIN="$TMP/IBL5"
+    mkdir -p "$MAIN/bin/lib" "$MAIN/ibl5" "$TMP/IBL5-worktrees/demo/ibl5"
+    cp "$REPO_ROOT/bin/e2e-wt" "$MAIN/bin/e2e-wt"
+    cp "$REPO_ROOT"/bin/lib/{git-helpers,db-helpers,gh-pr,wt-compose}.sh "$MAIN/bin/lib/"
+    TEST_USER="dev-gm"
+    TEST_PASS="p@ss w'rd\$=1"
+    printf 'IBL_TEST_USER=%s\nIBL_TEST_PASS=%s\n' "$TEST_USER" "$TEST_PASS" > "$MAIN/ibl5/.env.test"
+    h_git_repo "$MAIN"
+
+    # --- stubs ---------------------------------------------------------------------
+    STUBBIN="$TMP/stubbin"
+    mkdir -p "$STUBBIN"
+    cat > "$STUBBIN/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    ps) echo "ibl5-php-demo" ;;
+    exec)
+        shift
+        while [ "${1:-}" = "-e" ]; do export "${2?}"; shift 2; done
+        [ "$2 $3" = "php -r" ] || { echo "docker stub: unexpected exec: $*" >&2; exit 1; }
+        export E2E_DB_HOST=127.0.0.1
+        exec "$STUB_PHP" -d "mysqli.default_port=$STUB_DB_PORT" -r "$4" ;;
+    *) echo "docker stub: unexpected call: $*" >&2; exit 1 ;;
+esac
+STUB
+    printf '#!/bin/sh\nexit 0\n' > "$STUBBIN/bunx"
+    chmod +x "$STUBBIN/docker" "$STUBBIN/bunx"
+
+    run_e2e_wt() {
+        OUT="$(PATH="$STUBBIN:$PATH" STUB_PHP="$REAL_PHP" STUB_DB_PORT="$DB_PORT" \
+            "$BASH" "$MAIN/bin/e2e-wt" demo 2>&1)"
+        RC=$?
+    }
+
+    # --- cases ----------------------------------------------------------------------
+    insert_row() { # <email> <username>; a stale, unusable row
+        sql -e "INSERT INTO auth_users (email, password, username, status, verified, resettable, roles_mask, registered, force_logout)
+                VALUES ('$1', 'not-a-hash', '$2', 1, 0, 1, 0, 1, 0);"
+    }
+    dev_row()   { insert_row "wt-dev@example.com" "$TEST_USER"; }
+    e2e_row()   { insert_row "e2e-test@example.com" "$TEST_USER"; }
+
+    check_case() { # <label> [seed-function ...]
+        local label="$1" seed rows hash bystander_before
+        shift
+        sql -e "DELETE FROM auth_users; REPLACE INTO ibl_team_info VALUES ('Metros', NULL);"
+        insert_row "other@example.com" "someone-else"
+        bystander_before="$(sql -e "SELECT * FROM auth_users WHERE username = 'someone-else';")"
+        for seed in "$@"; do "$seed"; done
+
+        run_e2e_wt
+        h_eq "$label: bin/e2e-wt exits 0" "0" "$RC"
+        [ "$RC" = 0 ] || printf '%s\n' "$OUT"
+
+        rows="$(sql -e "SELECT email, status, verified, roles_mask FROM auth_users WHERE username = '$TEST_USER';")"
+        h_eq "$label: one usable row for the username" $'e2e-test@example.com\t0\t1\t1' "$rows"
+        hash="$(sql -e "SELECT password FROM auth_users WHERE email = 'e2e-test@example.com';")"
+        if H="$hash" P="$TEST_PASS" "$REAL_PHP" -r 'exit(password_verify(getenv("P"), getenv("H")) ? 0 : 1);'; then
+            h_pass "$label: the stored hash matches IBL_TEST_PASS"
+        else
+            h_fail "$label: the stored hash matches IBL_TEST_PASS" "password_verify failed"
+        fi
+        h_eq "$label: other usernames are untouched" "$bystander_before" \
+            "$(sql -e "SELECT * FROM auth_users WHERE username = 'someone-else';")"
+        h_eq "$label: Metros GM is the test user" "$TEST_USER" \
+            "$(sql -e "SELECT gm_username FROM ibl_team_info WHERE team_name = 'Metros';")"
+    }
+
+    check_case "no row"
+    check_case "wt-dev row only" dev_row
+    check_case "e2e-test row only" e2e_row
+    check_case "both rows" dev_row e2e_row
+fi
+
+h_done

@@ -94,4 +94,19 @@ class VotingResultsService implements VotingResultsServiceInterface
 
         return trim(substr($voteName, 0, $lastComma));
     }
+
+    /**
+     * Extract the team name from a vote entry like "LeBron James, Sting".
+     *
+     * Returns the text after the last comma, or '' when there is no comma.
+     */
+    public static function extractTeamName(string $voteName): string
+    {
+        $lastComma = strrpos($voteName, ',');
+        if ($lastComma === false) {
+            return '';
+        }
+
+        return trim(substr($voteName, $lastComma + 1));
+    }
 }

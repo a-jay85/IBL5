@@ -71,16 +71,19 @@ test.describe('Updater stat leader import', () => {
 
     await pressUpdate(page);
     await expect(
-      page.getByText('AWA: 1 inserted, 1 skipped', { exact: true }),
+      page.getByText('AWA: 1 inserted, 1 updated', { exact: true }),
     ).toBeVisible();
 
     // The empty scoring spot gets the full name. The rebounding spot already holds
-    // the player under the cut-off name, so it gets no second row.
+    // the player under the cut-off name, so that row gets the pid and no second row is added.
     const first = await plantedRows();
     expect(first.map((r) => [r.award, r.name])).toEqual([
       [REBOUNDING, planted.car_name],
       [SCORING, planted.full_name],
     ]);
+    const scoringPid = first.find((r) => r.award === SCORING)?.pid;
+    expect(scoringPid).toEqual(expect.any(Number));
+    expect(first.find((r) => r.award === REBOUNDING)?.pid).toBe(scoringPid);
 
     await pressUpdate(page);
     await expect(

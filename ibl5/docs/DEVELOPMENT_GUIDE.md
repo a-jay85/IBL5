@@ -1,11 +1,11 @@
 ---
 description: Development standards, priorities, and workflow for IBL5.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # Development Guide
 
-**Status:** 31/31 total modules refactored (100% complete) ✅ • ~80% coverage • Goal: 80% ✅ • See `composer test` for current test count.
+**Status:** Module refactoring complete ✅ • ~80% coverage • Goal: 80% ✅ • See `composer test` for current test count.
 
 > 📘 **Progressive Loading:** Detailed workflows are in `.claude/rules/` and `.claude/skills/`. See [SKILLS_GUIDE.md](../../.github/SKILLS_GUIDE.md).
 
@@ -13,9 +13,9 @@ last_verified: 2026-12-22
 
 ## Current Priorities
 
-### 🎯 All Modules Refactored ✅ (31/31 Complete)
+### 🎯 Module Refactoring Complete ✅
 
-**Modules Included:**
+**Modules Included** (`ibl5/modules/` holds the current module list):
 - 22 Core IBL modules (Player, Statistics, Team, Draft, Waivers, Extension, RookieOption, Trading, Negotiation, DepthChart, Voting, Schedule, Season Leaders, Free Agency, PlayerSearch, Compare_Players, Leaderboards, Standings, League_Stats, AwardHistory, Series_Records, One-on-One)
 - 7 Display modules (CapSpace, Draft_Pick_Locator, Franchise_History, Injuries, League_Starters, Next_Sim, Team_Schedule)
 - 1 Admin module (LeagueControlPanel)
@@ -416,7 +416,7 @@ last_verified: 2026-12-22
 
 ---
 
-## Completed Modules (31/31) ✅
+## Completed Modules ✅
 
 **Core Modules (22):** Player • Statistics • Team • Draft • Waivers • Extension • RookieOption • Trading • Negotiation • DepthChart • Voting • Schedule • Season Leaders • Free Agency • PlayerSearch • Compare_Players • Leaderboards • Standings • League_Stats • AwardHistory • Series_Records • One-on-One
 
@@ -436,7 +436,7 @@ Power Rankings is computed by `classes/Updater/PowerRankingsUpdater.php` (not a 
 - `view-rendering.md` → `**/*View.php`
 
 **Task-Discovery** (`.claude/skills/`): Auto-load when task matches
-- `security-audit/` - XSS/SQL injection patterns
+- `security-audit/` - XSS/SQL injection patterns. It does not auto-load (`disable-model-invocation: true`); run it with `/security-audit`.
 
 ---
 

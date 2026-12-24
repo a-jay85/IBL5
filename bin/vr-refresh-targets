@@ -12,7 +12,8 @@
 //       stdout JSON also carries "tidy" (stale-screenshot actions) and, when a
 //       single dispatch skipped the named PR, "error"
 //   --mode=keep
-//       stdout: one 40-hex gallery SHA per line (every SHA any open PR links,
+//       stdout: one 40-hex gallery SHA per line (every SHA an open PR links
+//       from its body or from a comment by a trusted author, see ADR-0365,
 //       plus every open PR head SHA)
 //   --mode=tidy [--pr=N] [--dry-run]
 //       removes stale screenshots: cleans stacked PRs, banners galleries shot
@@ -42,6 +43,7 @@ const {
   computeKeepList,
   selectRefreshTargets,
   renderSelectionTable,
+  isTrustedMarkerComment,
   linkedGalleryDir,
   classifyTidy,
   masterAdvancedInVrPaths,
@@ -55,6 +57,7 @@ const {
 type OpenPr = import('../ibl5/tests/e2e/vr-refresh').OpenPr;
 type TidyPlan = import('../ibl5/tests/e2e/vr-refresh').TidyPlan;
 type GhComment = { id: number; body: string };
+type RestComment = import('../ibl5/tests/e2e/vr-refresh').RestCommentAuthor & { id: number; body: string | null };
 
 const PR_LIST_LIMIT = 500;
 
@@ -97,8 +100,10 @@ function listOpenPrs(): RawPr[] {
 
 function fetchComments(prNumber: number): GhComment[] {
   const out = run(['gh', 'api', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${prNumber}/comments`]);
-  const pages = JSON.parse(out) as { id: number; body: string | null }[][];
-  return pages.flat().map((c) => ({ id: c.id, body: c.body ?? '' }));
+  const pages = JSON.parse(out) as RestComment[][];
+  // ADR-0365: anyone can comment on a public repo, so check the author before any marker.
+  const trusted: RestComment[] = pages.flat().filter((c) => isTrustedMarkerComment(c));
+  return trusted.map((c) => ({ id: c.id, body: c.body ?? '' }));
 }
 
 function gatherPrs(raws: RawPr[], only: number | null): OpenPr[] {

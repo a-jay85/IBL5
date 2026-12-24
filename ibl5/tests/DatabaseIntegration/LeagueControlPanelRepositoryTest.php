@@ -434,7 +434,7 @@ class LeagueControlPanelRepositoryTest extends DatabaseTestCase
     {
         $jsb = new JsbImportRepository($this->db);
 
-        // Direction 1: LCP first, importer second. Same triple must collide on uk_year_award_name.
+        // Direction 1: LCP first, importer second. Same triple must collide on the award unique key.
         $this->repo->upsertAward(2098, 'Parity Award A', 'Parity Player');
         $jsb->upsertAward(2098, 'Parity Award A', 'Parity Player');
         self::assertSame(1, $this->countAwardRows(2098, 'Parity Award A', 'Parity Player'));

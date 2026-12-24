@@ -307,6 +307,60 @@ final class AswImporterTest extends TestCase
         }
     }
 
+    public function testImporterFlagsANameSharedInTheSameEvent(): void
+    {
+        // 101 and 111 share a name across the two All-Star halves. 301 has it too, in another event.
+        $names = [101 => 'Twin', 102 => 'Solo', 111 => 'Twin', 301 => 'Twin'];
+        $repo = self::createMock(JsbImportRepositoryInterface::class);
+        $repo->method('getPlayerName')->willReturnCallback(static fn (int $pid): string => $names[$pid]);
+        $repo->method('findAllStarConference')->willReturn('Eastern');
+        $repo->method('upsertAllStarRoster')->willReturn(1);
+        $repo->method('upsertAllStarScore')->willReturn(1);
+        /** @var array<int, bool> $shared */
+        $shared = [];
+        $repo->expects(self::exactly(4))->method('insertAwardUnlessFamilyExists')->willReturnCallback(
+            static function (int $year, string $award, string $name, string $sibling, ?int $pid, bool $nameIsShared) use (&$shared): int {
+                $shared[$pid ?? 0] = $nameIsShared;
+                return 1;
+            }
+        );
+
+        $result = (new AswImporter($repo))->import(
+            $this->buildAswFile(allstar1: [101, 102], allstar2: [111], threePointPids: [301]),
+            2009
+        );
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame([101 => true, 102 => false, 111 => true, 301 => false], $shared);
+    }
+
+    public function testImporterFlagsANameSharedAcrossTheRookieHalves(): void
+    {
+        // The All-Star rosters come first, so the check must skip past them to reach the rookie halves.
+        $names = [101 => 'Solo', 201 => 'Twin', 211 => 'Twin'];
+        $repo = self::createMock(JsbImportRepositoryInterface::class);
+        $repo->method('getPlayerName')->willReturnCallback(static fn (int $pid): string => $names[$pid]);
+        $repo->method('findAllStarConference')->willReturn('Eastern');
+        $repo->method('upsertAllStarRoster')->willReturn(1);
+        $repo->method('upsertAllStarScore')->willReturn(1);
+        /** @var array<int, bool> $shared */
+        $shared = [];
+        $repo->expects(self::exactly(3))->method('insertAwardUnlessFamilyExists')->willReturnCallback(
+            static function (int $year, string $award, string $name, string $sibling, ?int $pid, bool $nameIsShared) use (&$shared): int {
+                $shared[$pid ?? 0] = $nameIsShared;
+                return 1;
+            }
+        );
+
+        $result = (new AswImporter($repo))->import(
+            $this->buildAswFile(allstar1: [101], rookie1: [201], rookie2: [211]),
+            2009
+        );
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame([101 => false, 201 => true, 211 => true], $shared);
+    }
+
     public function testAllStarWithoutConferenceIsSkippedAndReported(): void
     {
         $repo = self::createMock(JsbImportRepositoryInterface::class);

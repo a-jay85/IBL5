@@ -513,6 +513,110 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         self::assertCount(1, $waiting);
     }
 
+    public function testStoredAwardsWithPidsAreNotReadAgain(): void
+    {
+        $service = $this->serviceMock();
+        $service->expects(self::never())->method('processAwaData');
+
+        $result = $this->buildStep(
+            repo: $this->allImportedRepo(),
+            service: $service,
+            resolver: $this->fileResolver($this->realFiles()),
+        )->execute();
+
+        self::assertTrue($result->skipped);
+    }
+
+    public function testAwardsWithoutPidAreReadAgainToClaimOnly(): void
+    {
+        $claimed = new JsbImportResult();
+        $claimed->addUpdated();
+        $service = self::createMock(JsbImportService::class);
+        $service->expects(self::once())->method('processAwaData')
+            ->with('awa-data', 'car-data', 2008, true)
+            ->willReturn($claimed);
+
+        $result = $this->buildStep(
+            repo: $this->unlinkedAwardsRepo(),
+            service: $service,
+            resolver: $this->fileResolver($this->realFiles()),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('AWA: ' . $claimed->summary(), $result->messages);
+    }
+
+    public function testClaimPassWithNothingToClaimLeavesTheStepSkipped(): void
+    {
+        $service = $this->serviceMock();
+        $service->expects(self::once())->method('processAwaData');
+
+        $result = $this->buildStep(
+            repo: $this->unlinkedAwardsRepo(),
+            service: $service,
+            resolver: $this->fileResolver($this->realFiles()),
+        )->execute();
+
+        self::assertTrue($result->skipped);
+        self::assertSame('Prior-season imports already ran for 2008', $result->detail);
+    }
+
+    public function testClaimPassErrorIsReported(): void
+    {
+        $failed = new JsbImportResult();
+        $failed->addError('claim broke');
+        $service = self::createStub(JsbImportService::class);
+        $service->method('processAwaData')->willReturn($failed);
+
+        $result = $this->buildStep(
+            repo: $this->unlinkedAwardsRepo(),
+            service: $service,
+            resolver: $this->fileResolver($this->realFiles()),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('ERROR: claim broke', $result->messages);
+        self::assertSame(1, $result->messageErrorCount);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function claimSourceProvider(): array
+    {
+        return ['no .awa' => ['awa'], 'no .car' => ['car']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('claimSourceProvider')]
+    public function testClaimPassWithAMissingFileStaysQuiet(string $missing): void
+    {
+        $files = $this->realFiles();
+        $files[$missing] = null;
+        $service = $this->serviceMock();
+        $service->expects(self::never())->method('processAwaData');
+
+        $result = $this->buildStep(
+            repo: $this->unlinkedAwardsRepo(),
+            service: $service,
+            resolver: $this->fileResolver($files),
+        )->execute();
+
+        self::assertTrue($result->skipped);
+        self::assertSame([], array_values(array_filter(
+            $result->messages,
+            static fn (string $message): bool => str_starts_with($message, 'AWA:'),
+        )));
+    }
+
+    private function unlinkedAwardsRepo(): JsbImportRepositoryInterface
+    {
+        $repo = $this->allImportedRepo();
+        self::assertInstanceOf(\PHPUnit\Framework\MockObject\Stub::class, $repo);
+        $repo->method('hasStatLeaderAwardsWithoutPid')->willReturnMap([[2008, true]]);
+
+        return $repo;
+    }
+
     private function buildStep(
         ?JsbImportRepositoryInterface $repo = null,
         ?JsbImportService $service = null,

@@ -71,6 +71,7 @@
 #                            A PR whose live bucket is DIRTY or BLOCKED-CHECK is exempt
 #                            from this skip and from the holdrepeat skip: a new conflict
 #                            or red check is a state change those fingerprints miss.
+#                            An armed OPEN-THREAD PR with red check runs is exempt too.
 #                            Default: 1 (enabled)
 #   PR_CYCLE_REBASE_ONLY_HELD
 #                            0 disables rebase-only mode. When 1, a DIRTY PR whose last
@@ -87,10 +88,13 @@
 #                            sticky **Reviewed diff:** is fired with --red-ci-rescue-prs:
 #                            the harness rebases, waits for CI, and runs ci-fix alone on a
 #                            red check other than human-signoff. Default: 1
+#                            An armed OPEN-THREAD PR with red check runs counts as
+#                            BLOCKED-CHECK here.
 #   PR_CYCLE_THREAD_RESCUE   0 disables the thread rescue. When 1, an armed PR with green
 #                            check runs in the OPEN-THREAD bucket is fired with
 #                            --thread-rescue-prs: the harness runs thread ingestion alone
 #                            and never arms. Default: 1
+#                            0 does not stop the rescue of an armed PR with red checks.
 #   PR_CYCLE_STOP_FILE       Stop file path.                  Default: $HOME/.ibl5-pr-cycle.stop
 #   PR_CYCLE_DRY_LAUNCH      With --go: emit the runner and print the submit argv; launch nothing.
 #   PR_CYCLE_TS              Timestamp token for runner/log paths (tests). Unset = date+PID at launch.
@@ -607,8 +611,9 @@ _ensure_armed_state() {
     fi
 }
 
-# _armed_skip N — return 0 (skip) when PR N is armed for auto-merge, not DIRTY, and not in
-# the BLOCKED-CHECK bucket. Fails open on any error: returns 1 (do not skip).
+# _armed_skip N — return 0 (skip) when PR N is armed for auto-merge, not DIRTY, not in the
+# BLOCKED-CHECK bucket, and not an OPEN-THREAD PR that needs a rescue (red checks, or green
+# checks with the thread rescue on). Fails open on any error: returns 1 (do not skip).
 _armed_skip() {
     _asn="$1"
     _ensure_armed_state
@@ -633,13 +638,19 @@ _armed_skip() {
     [ "$_as_bucket" = "BLOCKED-CHECK" ] && return 1
 
     # OPEN-THREAD: armed, held by open review threads. pr-triage ranks this bucket above
-    # BLOCKED-CHECK, so require green check runs (the tick's own pcw_check_verdict).
-    if [ "$_as_bucket" = "OPEN-THREAD" ] && [ "${PR_CYCLE_THREAD_RESCUE:-1}" != "0" ]; then
+    # BLOCKED-CHECK, so read the check runs (the tick's own pcw_check_verdict). Red takes the
+    # BLOCKED-CHECK route in _stage1_list. Green is a thread rescue, which
+    # PR_CYCLE_THREAD_RESCUE=0 turns off. Pending, none and an unreadable answer stay skipped.
+    if [ "$_as_bucket" = "OPEN-THREAD" ]; then
         _as_sha="$(jq -r --argjson n "$_asn" \
             '.[] | select(.number == $n) | .headRefOid // ""' \
             "$RUNDIR/armed-state.json" 2>/dev/null || true)"
         _as_cv="$("$PR_CYCLE_GH_CMD" api "repos/{owner}/{repo}/commits/$_as_sha/check-runs?per_page=100" 2>/dev/null | pcw_check_verdict || true)"
-        if [ "$_as_cv" = "green" ]; then
+        if [ "$_as_cv" = "red" ]; then
+            echo "$_asn" >> "$RUNDIR/stage1-red-thread.txt"
+            return 1
+        fi
+        if [ "$_as_cv" = "green" ] && [ "${PR_CYCLE_THREAD_RESCUE:-1}" != "0" ]; then
             echo "$_asn" >> "$RUNDIR/stage1-thread-rescue.txt"
             return 1
         fi
@@ -677,8 +688,10 @@ _pr_patch_id() {
     _ppf="$RUNDIR/patchid-$_ppn.txt"
     [ -f "$_ppf" ] && { tr -d '\n' < "$_ppf"; return 0; }
 
-    local _pid=""
-    _pid="$(pcw_patch_id "$ROOT" "$_ppn")" || true
+    local _pid="" _ppoid=""
+    _ppoid="$(jq -r --argjson n "$_ppn" '.[] | select(.number == $n) | .headRefOid // ""' \
+        "$RUNDIR/armed-state.json" 2>/dev/null || true)"
+    _pid="$(pcw_patch_id "$ROOT" "$_ppn" "$_ppoid")" || true
 
     # Validate: must be exactly 40 lowercase hex characters.
     if [[ "${_pid:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -959,6 +972,7 @@ _record_dirty_head() {
 # _stage1_state_change N BUCKET — record a DIRTY/BLOCKED-CHECK PR for --state-changed-prs,
 # for --rebase-only-prs when it is DIRTY and _rebase_only_would_apply passes, and for
 # --red-ci-rescue-prs when it is BLOCKED-CHECK and _red_ci_rescue_would_apply passes.
+# An armed OPEN-THREAD PR with red checks is passed as BLOCKED-CHECK.
 _stage1_state_change() {
     echo "$1" >> "$RUNDIR/stage1-state-changed.txt"
     [ "$2" = DIRTY ] && _record_dirty_head "$1"
@@ -1167,6 +1181,7 @@ _stage1_list() {
     : > "$RUNDIR/stage1-rebase-only.txt"
     : > "$RUNDIR/stage1-red-ci-rescue.txt"
     : > "$RUNDIR/stage1-thread-rescue.txt"
+    : > "$RUNDIR/stage1-red-thread.txt"
     : > "$RUNDIR/stage1-rescue.txt"
     : > "$RUNDIR/stage1-split.txt"
     while IFS=$'\t' read -r _sl_n _sl_needs; do
@@ -1190,6 +1205,14 @@ _stage1_list() {
             echo "$_sl_n" >> "$RUNDIR/stage1-state-changed.txt"
             echo "$_sl_n" >> "$RUNDIR/stage1.txt"
             echo "#$_sl_n — armed with open review threads: thread rescue"
+            continue
+        fi
+        # Armed with red checks and open threads: the bucket says OPEN-THREAD, so the
+        # state-change exemption below would miss it and a held skip could catch the PR.
+        if grep -qxF "$_sl_n" "$RUNDIR/stage1-red-thread.txt" 2>/dev/null; then
+            echo "#$_sl_n — armed with red checks and open review threads: BLOCKED-CHECK route"
+            _stage1_state_change "$_sl_n" BLOCKED-CHECK
+            echo "$_sl_n" >> "$RUNDIR/stage1.txt"
             continue
         fi
 

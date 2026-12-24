@@ -159,6 +159,19 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(['Champ One', 'Champ Three', 'Champ Two'], $this->championAwardNames());
     }
 
+    public function testChampionAwardCarriesSnapshotPid(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Champ One', $champion);
+
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+
+        $result = $this->db->query("SELECT name, pid FROM ibl_awards WHERE award = 'IBL Champion' AND year = " . self::YEAR);
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        self::assertSame([['name' => 'Champ One', 'pid' => 200000001]], $result->fetch_all(MYSQLI_ASSOC));
+        $result->free();
+    }
+
     public function testRosterPlayerWithZeroGamesGetsAward(): void
     {
         $champion = $this->teams[0]['teamid'];

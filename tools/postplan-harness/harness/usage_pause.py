@@ -41,9 +41,16 @@ def _tool_names(tools) -> set:
     return names
 
 
+def _denied_whole(tools) -> set:
+    """Tools a deny list removes completely. A scoped entry such as `Bash(git push:*)`
+    blocks some calls and leaves the tool usable, so it removes nothing."""
+    items = tools.split(",") if isinstance(tools, str) else list(tools or ())
+    return {str(t).strip() for t in items if "(" not in str(t) and ")" not in str(t)} - {""}
+
+
 def tools_can_write(allowed_tools, denied_tools=None) -> bool:
     """False only when the effective tool set is a non-empty subset of READ_ONLY_TOOLS."""
-    effective = _tool_names(allowed_tools) - _tool_names(denied_tools)
+    effective = _tool_names(allowed_tools) - _denied_whole(denied_tools)
     return not (effective and effective <= READ_ONLY_TOOLS)
 
 

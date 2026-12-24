@@ -947,6 +947,18 @@ fi
 _sq=$(supersedes_target "$SOURCE")
 [ "$_sq" != "$FILENAME" ] || _sq=""
 
+# Queue-time stamp (backlog#2528). The runner's plan_pr_state ignores a PR created
+# before it, so an older plan's PR on the same branch name cannot file this plan as
+# done. Written before the append: a runner must never claim an entry whose stamp is
+# missing or left over from an older plan of the same name. Every add that links a
+# new entry refreshes it. An already-queued plan exits above, and requeue, ice and
+# thaw never come here, so those keep the stamp.
+QUEUED_AT_DIR="$NIGHTLY_DIR/queued-at"
+if ! { mkdir -p "$QUEUED_AT_DIR" && date +%s > "$QUEUED_AT_DIR/$FILENAME"; }; then
+    echo "Error: could not write the queue time $QUEUED_AT_DIR/$FILENAME; not queued." >&2
+    exit 1
+fi
+
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
 append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1

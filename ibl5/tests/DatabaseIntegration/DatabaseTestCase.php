@@ -601,13 +601,18 @@ abstract class DatabaseTestCase extends TestCase
     /**
      * Insert an award row into ibl_awards.
      */
-    protected function insertAwardRow(string $playerName, string $award, int $year): int
+    protected function insertAwardRow(string $playerName, string $award, int $year, ?int $pid = null): int
     {
-        return $this->insertRow('ibl_awards', [
+        $row = [
             'name' => $playerName,
             'award' => $award,
             'year' => $year,
-        ]);
+        ];
+        if ($pid !== null) {
+            $row['pid'] = $pid;
+        }
+
+        return $this->insertRow('ibl_awards', $row);
     }
 
     /**

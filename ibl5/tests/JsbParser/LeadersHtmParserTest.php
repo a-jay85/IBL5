@@ -55,7 +55,7 @@ class LeadersHtmParserTest extends TestCase
 
         $result = LeadersHtmParser::parseFile($path);
 
-        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]);
+        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]['name']);
     }
 
     public function testParseFileLeavesUtf8NamesUnchanged(): void
@@ -68,7 +68,7 @@ class LeadersHtmParserTest extends TestCase
 
         $result = LeadersHtmParser::parseFile($path);
 
-        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]);
+        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]['name']);
     }
 
     public function testParseFileThrowsForMissingFile(): void
@@ -94,8 +94,8 @@ class LeadersHtmParserTest extends TestCase
 
         $this->assertArrayHasKey('Most Valuable Player', $result['individual']);
         $this->assertCount(5, $result['individual']['Most Valuable Player']);
-        $this->assertSame('Stephen Curry', $result['individual']['Most Valuable Player'][0]);
-        $this->assertSame('Shaquille ONeal', $result['individual']['Most Valuable Player'][4]);
+        $this->assertSame('Stephen Curry', $result['individual']['Most Valuable Player'][0]['name']);
+        $this->assertSame('Shaquille ONeal', $result['individual']['Most Valuable Player'][4]['name']);
     }
 
     public function testParsesDefensivePlayerOfTheYear(): void
@@ -113,7 +113,7 @@ class LeadersHtmParserTest extends TestCase
         $result = $this->parseHtml($html);
 
         $this->assertArrayHasKey('Defensive Player of the Year', $result['individual']);
-        $this->assertSame('Anthony Davis', $result['individual']['Defensive Player of the Year'][0]);
+        $this->assertSame('Anthony Davis', $result['individual']['Defensive Player of the Year'][0]['name']);
     }
 
     public function testParsesRookieOfTheYear(): void
@@ -128,7 +128,7 @@ class LeadersHtmParserTest extends TestCase
         $result = $this->parseHtml($html);
 
         $this->assertArrayHasKey('Rookie of the Year', $result['individual']);
-        $this->assertSame('Victor Wembanyama', $result['individual']['Rookie of the Year'][0]);
+        $this->assertSame('Victor Wembanyama', $result['individual']['Rookie of the Year'][0]['name']);
     }
 
     public function testParsesSixthManAward(): void
@@ -142,7 +142,7 @@ class LeadersHtmParserTest extends TestCase
         $result = $this->parseHtml($html);
 
         $this->assertArrayHasKey('6th Man Award', $result['individual']);
-        $this->assertSame('Tyler Herro', $result['individual']['6th Man Award'][0]);
+        $this->assertSame('Tyler Herro', $result['individual']['6th Man Award'][0]['name']);
     }
 
     public function testParsesStatLeaders(): void
@@ -167,6 +167,7 @@ class LeadersHtmParserTest extends TestCase
         $this->assertCount(5, $result['stat_leaders']['Scoring Leader']);
         $this->assertSame('Stephen Curry', $result['stat_leaders']['Scoring Leader'][0]['name']);
         $this->assertSame('35.77', $result['stat_leaders']['Scoring Leader'][0]['stat']);
+        $this->assertSame('Clippers', $result['stat_leaders']['Scoring Leader'][0]['team']);
 
         $this->assertArrayHasKey('Rebounding Leader', $result['stat_leaders']);
         $this->assertCount(2, $result['stat_leaders']['Rebounding Leader']);
@@ -188,14 +189,29 @@ class LeadersHtmParserTest extends TestCase
 
         $this->assertArrayHasKey('All-League First Team', $result['teams']);
         $this->assertCount(5, $result['teams']['All-League First Team']);
-        $this->assertSame('Curry', $result['teams']['All-League First Team'][0]);
-        $this->assertSame('Jokic', $result['teams']['All-League First Team'][4]);
+        $this->assertSame('Curry', $result['teams']['All-League First Team'][0]['name']);
+        $this->assertSame('Jokic', $result['teams']['All-League First Team'][4]['name']);
 
         $this->assertArrayHasKey('All-League Second Team', $result['teams']);
-        $this->assertSame('Haliburton', $result['teams']['All-League Second Team'][0]);
+        $this->assertSame('Haliburton', $result['teams']['All-League Second Team'][0]['name']);
 
         $this->assertArrayHasKey('All-League Third Team', $result['teams']);
-        $this->assertSame('Harden', $result['teams']['All-League Third Team'][0]);
+        $this->assertSame('Harden', $result['teams']['All-League Third Team'][0]['name']);
+    }
+
+    public function testTeamRowsReadEachPlayersOwnTeamColumn(): void
+    {
+        $html = $this->buildHtml([
+            $this->makeTeamSection('All League', [
+                ['PG', 'Curry', 'Clippers', 'PG', 'Haliburton', 'Pelicans', 'PG', 'Harden', 'Bulls'],
+            ]),
+        ]);
+
+        $this->assertSame([
+            'All-League First Team' => [$this->player('Curry', 'Clippers')],
+            'All-League Second Team' => [$this->player('Haliburton', 'Pelicans')],
+            'All-League Third Team' => [$this->player('Harden', 'Bulls')],
+        ], $this->parseHtml($html)['teams']);
     }
 
     public function testParsesDefensiveTeams(): void
@@ -215,7 +231,7 @@ class LeadersHtmParserTest extends TestCase
         $this->assertArrayHasKey('All-Defensive Team (1st)', $result['teams']);
         $this->assertArrayHasKey('All-Defensive Team (2nd)', $result['teams']);
         $this->assertArrayHasKey('All-Defensive Team (3rd)', $result['teams']);
-        $this->assertSame('Holiday', $result['teams']['All-Defensive Team (1st)'][0]);
+        $this->assertSame('Holiday', $result['teams']['All-Defensive Team (1st)'][0]['name']);
     }
 
     public function testParsesRookieTeams(): void
@@ -303,7 +319,7 @@ class LeadersHtmParserTest extends TestCase
         ]);
 
         $this->assertSame([
-            'individual' => ['Most Valuable Player' => ['Stephen Curry']],
+            'individual' => ['Most Valuable Player' => [$this->player('Stephen Curry', 'Clippers')]],
             'stat_leaders' => [],
             'teams' => [],
         ], $this->parseHtml($html));
@@ -327,7 +343,7 @@ class LeadersHtmParserTest extends TestCase
 
         // All-short sections keep their key with []; zero-row sections (assists, rookie) are absent.
         $this->assertSame([
-            'individual' => ['Most Valuable Player' => ['LeBron James']],
+            'individual' => ['Most Valuable Player' => [$this->player('LeBron James', '')]],
             'stat_leaders' => ['Scoring Leader' => [], 'Rebounding Leader' => []],
             'teams' => [],
         ], $this->parseHtml($html));
@@ -346,9 +362,9 @@ class LeadersHtmParserTest extends TestCase
             'individual' => [],
             'stat_leaders' => [],
             'teams' => [
-                'All-League First Team' => ['Curry'],
-                'All-League Second Team' => ['Mitchell'],
-                'All-League Third Team' => ['Harden'],
+                'All-League First Team' => [$this->player('Curry', 'Clippers')],
+                'All-League Second Team' => [$this->player('Mitchell', 'Jazz')],
+                'All-League Third Team' => [$this->player('Harden', 'Bulls')],
             ],
         ], $this->parseHtml($html));
     }
@@ -367,10 +383,10 @@ class LeadersHtmParserTest extends TestCase
 
         $this->assertSame([
             'individual' => ['Most Valuable Player' => [
-                'Stephen Curry',
-                'Shaquille O&#039;Neal',
-                '&nbsp;',
-                'Sacramento &amp; Co',
+                $this->player('Stephen Curry', 'Clippers'),
+                $this->player('Shaquille O&#039;Neal', 'Heat'),
+                $this->player('&nbsp;', 'Nets'),
+                $this->player('Sacramento &amp; Co', 'Kings'),
             ]],
             'stat_leaders' => [],
             'teams' => [],
@@ -395,10 +411,10 @@ class LeadersHtmParserTest extends TestCase
         // po/player/team-only sub-header splits the section and the later half wins;
         // a sub-header carrying 'rpg' becomes an unknown header, so its rows are dropped.
         $this->assertSame([
-            'individual' => ['Most Valuable Player' => ['Second Curry']],
+            'individual' => ['Most Valuable Player' => [$this->player('Second Curry', 'Clippers')]],
             'stat_leaders' => [
-                'Scoring Leader' => [['name' => 'Late Scorer', 'stat' => '25.0']],
-                'Rebounding Leader' => [['name' => 'Kept Rebounder', 'stat' => '13.4']],
+                'Scoring Leader' => [['name' => 'Late Scorer', 'team' => 'Suns', 'stat' => '25.0']],
+                'Rebounding Leader' => [['name' => 'Kept Rebounder', 'team' => 'Nuggets', 'stat' => '13.4']],
             ],
             'teams' => [],
         ], $this->parseHtml($html));
@@ -416,8 +432,8 @@ class LeadersHtmParserTest extends TestCase
         $this->assertSame([
             'individual' => [],
             'stat_leaders' => [
-                'Scoring Leader' => [['name' => 'Stephen Curry', 'stat' => '']],
-                'Blocks Leader' => [['name' => 'Victor Wembanyama', 'stat' => '3.9']],
+                'Scoring Leader' => [['name' => 'Stephen Curry', 'team' => 'Clippers', 'stat' => '']],
+                'Blocks Leader' => [['name' => 'Victor Wembanyama', 'team' => 'Spurs', 'stat' => '3.9']],
             ],
             'teams' => [],
         ], $this->parseHtml($html));
@@ -445,19 +461,25 @@ class LeadersHtmParserTest extends TestCase
         // Keys follow file order (Rookie before MVP), never map order.
         $this->assertSame([
             'individual' => [
-                'Rookie of the Year' => ['Rookie A'],
-                'Most Valuable Player' => ['MVP B'],
+                'Rookie of the Year' => [$this->player('Rookie A', 'Spurs')],
+                'Most Valuable Player' => [$this->player('MVP B', 'Nuggets')],
             ],
-            'stat_leaders' => ['Steals Leader' => [['name' => 'Thief', 'stat' => '2.5']]],
+            'stat_leaders' => ['Steals Leader' => [['name' => 'Thief', 'team' => 'Heat', 'stat' => '2.5']]],
             'teams' => [
-                'All-League First Team' => ['Mix1'],
-                'All-Defensive Team (2nd)' => ['Mix2'],
-                'All-Rookie Team (3rd)' => ['Mix3'],
+                'All-League First Team' => [$this->player('Mix1', 'T')],
+                'All-Defensive Team (2nd)' => [$this->player('Mix2', 'T')],
+                'All-Rookie Team (3rd)' => [$this->player('Mix3', 'T')],
                 'All-League Second Team' => [],
                 'All-Defensive Team (3rd)' => [],
                 'All-Rookie Team (1st)' => [],
             ],
         ], $this->parseHtml($html));
+    }
+
+    /** @return array{name: string, team: string} */
+    private function player(string $name, string $team): array
+    {
+        return ['name' => $name, 'team' => $team];
     }
 
     /**
@@ -540,7 +562,7 @@ class LeadersHtmParserTest extends TestCase
     /**
      * Write HTML to a temp file and parse it.
      *
-     * @return array{individual: array<string, list<string>>, stat_leaders: array<string, list<array{name: string, stat: string}>>, teams: array<string, list<string>>}
+     * @return array{individual: array<string, list<array{name: string, team: string}>>, stat_leaders: array<string, list<array{name: string, team: string, stat: string}>>, teams: array<string, list<array{name: string, team: string}>>}
      */
     private function parseHtml(string $html): array
     {

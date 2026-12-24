@@ -6,6 +6,8 @@ namespace Tests\DatabaseIntegration\UpdateAllTheThings;
 
 use BulkImport\Contracts\ArchiveExtractorInterface;
 use BulkImport\Contracts\BackupArchiveLocatorInterface;
+use JsbParser\AwaFileParser;
+use JsbParser\CarFileParser;
 use JsbParser\JsbImportRepository;
 use JsbParser\JsbImportService;
 use JsbParser\PlayerIdResolver;
@@ -214,6 +216,119 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
 
         self::assertSame(0, $this->countRetiredRows(self::JSB_PID, self::PRIOR_YEAR));
         self::assertSame(0, $this->fetchRetiredFlag(self::JSB_PID));
+    }
+
+    public function testStoredStatLeadersGetTheirPidAndNoRowIsAdded(): void
+    {
+        $this->insertTestPlayer(self::JSB_PID, 'Prior Ret');
+        // .awa PID fields are four characters wide, so this pid stays small.
+        $this->insertTestPlayer(901, 'Longname Awardwinner');
+        $this->insertChampion(self::PRIOR_YEAR);
+        $this->storeDraftAndHallOfFame();
+        $this->insertAwardRow('Longname Awardwinner', 'Scoring Leader (1st)', self::PRIOR_YEAR);
+        $this->insertAwardRow('Longname Awardwi', 'Rebounding Leader (1st)', self::PRIOR_YEAR);
+        // The .awa also lists this player as assists leader, a spot with no stored row.
+        $resolver = $this->archiveResolver([
+            'ret' => self::RET_DATA,
+            'dra' => "***** 2094 rookie draft *****\nRound 1 Pick 1\nPrior Team: PG Prior Pick\n",
+            'hof' => str_pad(" C Prior Inductee 327 2094 \r\n", 7000),
+            'awa' => self::awaLeaders(901, 901, 901),
+            'car' => self::carWith(901, 'Longname Awardwi'),
+        ]);
+
+        $first = $this->buildStep($resolver)->execute();
+        $second = $this->buildStep($resolver)->execute();
+
+        self::assertTrue($first->success);
+        self::assertSame([901, 901], $this->fetchAwardPids(self::PRIOR_YEAR));
+        self::assertTrue($second->skipped);
+    }
+
+    public function testRowNobodyCanClaimIsSkippedWithoutErrorOrNewRow(): void
+    {
+        $this->insertTestPlayer(self::JSB_PID, 'Prior Ret');
+        $this->insertTestPlayer(901, 'Longname Awardwinner');
+        $this->insertChampion(self::PRIOR_YEAR);
+        $this->storeDraftAndHallOfFame();
+        $this->insertAwardRow('Nobody Matches', 'Scoring Leader (1st)', self::PRIOR_YEAR);
+        $resolver = $this->archiveResolver([
+            'ret' => self::RET_DATA,
+            'dra' => "***** 2094 rookie draft *****\nRound 1 Pick 1\nPrior Team: PG Prior Pick\n",
+            'hof' => str_pad(" C Prior Inductee 327 2094 \r\n", 7000),
+            'awa' => self::awaLeaders(901, 0, 0),
+            'car' => self::carWith(901, 'Longname Awardwi'),
+        ]);
+
+        $first = $this->buildStep($resolver)->execute();
+        $second = $this->buildStep($resolver)->execute();
+
+        self::assertTrue($first->success);
+        self::assertTrue($second->success);
+        self::assertTrue($second->skipped);
+        self::assertSame([null], $this->fetchAwardPids(self::PRIOR_YEAR));
+    }
+
+    private function storeDraftAndHallOfFame(): void
+    {
+        $this->repo->upsertDraftResult([
+            'draft_year' => 2094,
+            'round' => 1,
+            'pick' => 1,
+            'team_name' => 'Prior Team',
+            'pos' => 'PG',
+            'player_name' => 'Prior Pick',
+            'pid' => null,
+        ]);
+        $this->repo->upsertHofInductee([
+            'jsb_pid' => 200000302,
+            'player_name' => 'Prior Inductee',
+            'pos' => 'C',
+            'induction_year' => 2094,
+            'pid' => null,
+        ]);
+    }
+
+    /**
+     * @return list<?int>
+     */
+    private function fetchAwardPids(int $year): array
+    {
+        $stmt = $this->db->prepare('SELECT pid FROM ibl_awards WHERE year = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+
+        $pids = [];
+        while ($row = $result->fetch_assoc()) {
+            $pids[] = $row['pid'] === null ? null : (int) $row['pid'];
+        }
+        $stmt->close();
+
+        return $pids;
+    }
+
+    /** One .awa season block for the prior year with rank-1 leaders. */
+    private static function awaLeaders(int $scorePid, int $reboundPid, int $assistPid): string
+    {
+        $data = str_repeat(' ', 2 * AwaFileParser::BLOCK_SIZE);
+        $data = substr_replace($data, (string) (self::PRIOR_YEAR - 1), 0, 4);
+        foreach ([32 => $scorePid, 44 => $reboundPid, 56 => $assistPid] as $offset => $pid) {
+            $data = substr_replace($data, sprintf('%4d', $pid), AwaFileParser::BLOCK_SIZE + $offset, 4);
+        }
+
+        return $data;
+    }
+
+    /** A .car file holding one player in the block that matches the pid. */
+    private static function carWith(int $pid, string $name): string
+    {
+        $data = str_repeat(' ', ($pid + 1) * CarFileParser::BLOCK_SIZE);
+        $data = substr_replace($data, sprintf('%4d', 1), 0, CarFileParser::PLAYER_COUNT_WIDTH);
+        $record = sprintf('%3d%5d%-16s', 1, $pid, $name) . str_pad('2000', CarFileParser::SEASON_RECORD_SIZE);
+
+        return substr_replace($data, $record, $pid * CarFileParser::BLOCK_SIZE, strlen($record));
     }
 
     /**

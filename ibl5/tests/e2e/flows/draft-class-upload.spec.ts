@@ -5,7 +5,11 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors, detectPhpError } from '../helpers/php-errors';
 import { fetchToken } from '../helpers/csrf';
-import { setSeasonDraftPick } from '../helpers/test-state';
+import {
+  getDraftClass,
+  setDraftClassSnapshot,
+  setSeasonDraftPick,
+} from '../helpers/test-state';
 
 /**
  * uploadDraftClass.php — CSRF rejection, preview flow, output escaping, and the
@@ -22,9 +26,12 @@ import { setSeasonDraftPick } from '../helpers/test-state';
  * (tests/DatabaseIntegration/DraftClassImport/DraftClassImportIntegrationTest.php),
  * which owns its own transaction.
  *
- * Draft-started tests: the page reads its season through the `_test_overrides`
- * cookie, so each one runs in a season from before the league existed and plants
- * its pick there. The real season's draft slots are never written.
+ * Draft-started check: the page refuses an upload once its season has a pick, and
+ * it reads that season through the `_test_overrides` cookie. Every test that
+ * uploads a valid file runs in a season from before the league existed, so a real
+ * pick cannot change its result. The real season's draft slots are never written.
+ *
+ * Every test copies ibl_draft_class aside first and puts it back afterwards.
  *
  * Session hygiene: the `page` and `request` fixtures share one pinned
  * server-side PHPSESSID (see playwright-tests.md § Shared server session), and a
@@ -95,10 +102,15 @@ async function previewDeleteCount(page: Page): Promise<number> {
 test.describe('uploadDraftClass.php', () => {
   test.describe.configure({ mode: 'serial' });
 
+  test.beforeEach(async ({ request }) => {
+    await setDraftClassSnapshot(request, 'snapshot');
+  });
+
   test.afterEach(async ({ request }) => {
     // Drop any parked preview payload from the shared server session.
     await request.get(`${PAGE}?action=cancel`);
     await setSeasonDraftPick(request, GUARD_YEAR, false);
+    await setDraftClassSnapshot(request, 'restore');
   });
 
   // ── CSRF (matrix rows 21, 22) ─────────────────────────────────────────────
@@ -157,8 +169,10 @@ test.describe('uploadDraftClass.php', () => {
   // ── Preview flow (matrix row 24) ──────────────────────────────────────────
 
   test('admin uploading 98rookies.csv sees a 67-row preview announcing 67 insertions', async ({
+    appState,
     page,
   }) => {
+    await appState({ 'Current Season Ending Year': String(GUARD_YEAR) });
     const fixture = readFileSync(
       resolve(
         test.info().project.testDir,
@@ -229,8 +243,10 @@ test.describe('uploadDraftClass.php', () => {
   });
 
   test('uploads a 36-field CSV and previews the College column', async ({
+    appState,
     page,
   }) => {
+    await appState({ 'Current Season Ending Year': String(GUARD_YEAR) });
     await page.goto(PAGE);
     await page.locator('#draftClassFile').setInputFiles({
       name: 'with-college.csv',
@@ -284,8 +300,10 @@ test.describe('uploadDraftClass.php', () => {
   // ── Escaping (matrix rows 25, 26) ─────────────────────────────────────────
 
   test('an HTML payload in a name renders as literal text in the preview cell', async ({
+    appState,
     page,
   }) => {
+    await appState({ 'Current Season Ending Year': String(GUARD_YEAR) });
     let dialogFired = false;
     page.on('dialog', (dialog) => {
       dialogFired = true;
@@ -348,6 +366,8 @@ test.describe('uploadDraftClass.php', () => {
     request,
   }) => {
     await appState({ 'Current Season Ending Year': String(GUARD_YEAR) });
+    // An open slot does not block the preview. The pick below fills it.
+    await setSeasonDraftPick(request, GUARD_YEAR, 'open');
     await page.goto(PAGE);
     await uploadRows(page, ['Late Pick Prospect']);
     const before = await previewDeleteCount(page);
@@ -406,6 +426,12 @@ test.describe('uploadDraftClass.php', () => {
 
     await expect(page.getByText('Imported 2 players.')).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
+    // The message above comes from the URL, so read the saved rows too.
+    const saved = { pos: 'PG', age: 20, college: 'Duke', drafted: 0 };
+    expect(await getDraftClass(request)).toEqual([
+      { name: 'Next Class One', ...saved },
+      { name: 'Next Class Two', ...saved },
+    ]);
     await assertNoPhpErrors(page, 'after an allowed import');
   });
 
@@ -419,8 +445,10 @@ test.describe('uploadDraftClass.php', () => {
   // ── Import queues blank colleges for lookup (plan matrix row 21) ──────────
 
   test('importing a class queues each blank-college row on the review page', async ({
+    appState,
     page,
   }) => {
+    await appState({ 'Current Season Ending Year': String(GUARD_YEAR) });
     // Fresh names each run, so the delta stays 3 on a re-run against the same DB.
     const suffix = randomBytes(4).toString('hex');
     const blankNames = [`Queue A ${suffix}`, `Queue B ${suffix}`, `Queue C ${suffix}`];

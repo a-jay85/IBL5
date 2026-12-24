@@ -118,14 +118,48 @@ export async function setAward(
 export async function setSeasonDraftPick(
   request: APIRequestContext,
   year: number,
-  present: boolean,
+  present: boolean | 'open',
 ): Promise<void> {
+  const value = present === 'open' ? 'open' : present ? '1' : '0';
   const response = await request.delete(
-    `test-state.php?action=set-season-draft-pick&year=${year}&present=${present ? 1 : 0}`,
+    `test-state.php?action=set-season-draft-pick&year=${year}&present=${value}`,
   );
   if (!response.ok()) {
     throw new Error(
       `test-state.php set-season-draft-pick failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
+export interface DraftClassRow {
+  name: string;
+  pos: string;
+  age: number;
+  college: string;
+  drafted: number;
+}
+
+export async function getDraftClass(
+  request: APIRequestContext,
+): Promise<DraftClassRow[]> {
+  const response = await request.get('test-state.php?action=get-draft-class');
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php get-draft-class failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return ((await response.json()) as { rows: DraftClassRow[] }).rows;
+}
+
+/** Copy ibl_draft_class aside, or put the copy back. An import replaces the whole table. */
+export async function setDraftClassSnapshot(
+  request: APIRequestContext,
+  step: 'snapshot' | 'restore',
+): Promise<void> {
+  const response = await request.delete(`test-state.php?action=${step}-draft-class`);
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php ${step}-draft-class failed: ${response.status()} ${await response.text()}`,
     );
   }
 }

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\DraftClassImport;
 
+use Draft\DraftRepository;
 use DraftClassImport\DraftClassImportRepository;
 use PHPUnit\Framework\Attributes\Group;
+use Repositories\TeamIdentityRepository;
 use Tests\DatabaseIntegration\DatabaseNameResolver;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 
@@ -24,6 +26,12 @@ final class DraftClassImportLockTest extends DatabaseTestCase
     public function testStartCheckBlocksANewPickUntilTheImportEnds(): void
     {
         $importer = $this->openSecondConnection();
+        // Committed, so both connections see the open slot. Removed in `finally`.
+        $importer->query(sprintf(
+            "INSERT INTO ibl_draft (year, round, pick, teamid, team, player, uuid) VALUES (%d, 1, 1, 1, 'Metros', '', '%s')",
+            self::YEAR,
+            'draft-lock-' . bin2hex(random_bytes(4))
+        ));
         $importer->begin_transaction();
 
         try {
@@ -31,15 +39,20 @@ final class DraftClassImportLockTest extends DatabaseTestCase
             $this->db->query('SET SESSION innodb_lock_wait_timeout = 1');
 
             try {
-                $this->insertDraftRow(self::YEAR, 1, 1, 1, 'Late Pick');
+                // The write a real pick makes: an UPDATE of the open slot.
+                (new DraftRepository($this->db, new TeamIdentityRepository($this->db)))->updateDraftTable('Late Pick', '1950-06-01 00:00:00', self::YEAR, 1, 1);
                 self::fail('A pick was written while the import held the season.');
             } catch (\mysqli_sql_exception $e) {
                 self::assertSame(1205, $e->getCode());
             }
         } finally {
             $importer->rollback();
-            $importer->close();
+            // Frees any lock the pick took, so the cleanup delete cannot wait on it.
+            $this->db->rollback();
+            $this->db->begin_transaction();
             $this->db->query('SET SESSION innodb_lock_wait_timeout = DEFAULT');
+            $importer->query(sprintf('DELETE FROM ibl_draft WHERE year = %d', self::YEAR));
+            $importer->close();
         }
     }
 

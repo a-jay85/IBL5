@@ -458,10 +458,13 @@ orphan_cases() {
     assert_has "orphan-foreign-stack-left-alone" "Left alone Docker: ibl5-theirs2" "$out"
 }
 
-if [ "${1:-}" = "--orphans-only" ]; then
+# --stacks-only is the only mode that skips the orphan cases.
+if [ "${1:-}" != "--stacks-only" ]; then
     orphan_cases
-    h_done
 fi
+
+# --orphans-only skips the stack cases, down to the matching closing fi.
+if [ "${1:-}" != "--orphans-only" ]; then
 
 # Positive controls: what this checkout started is still swept.
 e="$(new_env)"
@@ -576,11 +579,11 @@ else
     pass "stack-dry-run-writes-no-record"
 fi
 
-# --stacks-only skips everything from here to the closing fi above h_done.
-# The body stays unindented to keep its heredocs and history intact.
-if [ "${1:-}" != "--stacks-only" ]; then
+fi # end of the cases --orphans-only skips
 
-orphan_cases
+# Both --*-only modes skip everything from here to the closing fi above h_done.
+# The body stays unindented to keep its heredocs and history intact.
+if [ -z "${1:-}" ]; then
 
 # ----------------------------------------------------------------------------
 # Positive (characterization): a genuinely-merged CLEAN worktree is STILL cleaned.
@@ -2292,6 +2295,6 @@ else
     echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
 fi
 
-fi # end of the cases --stacks-only skips
+fi # end of the cases both --*-only modes skip
 
 h_done

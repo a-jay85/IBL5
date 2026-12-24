@@ -42,13 +42,13 @@ interface TradeProcessorInterface
      * ibl_trade_cash row is missing, or a ledger insert wrote no row. Nothing in the
      * trade moves and the offer rows stay, so the GM can reject the offer.
      */
-    public const CASH_NOT_RECORDED_ERROR = 'The cash in this trade could not be recorded, so the trade was not processed. Reject this offer and send a new one.';
+    public const CASH_NOT_RECORDED_ERROR = 'The cash in this trade could not be recorded, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.';
 
     /**
      * Error returned by processTrade() when a leg fails and gives no reason of its
      * own, such as an item type the site does not know. Nothing in the trade moves.
      */
-    public const ITEM_NOT_PROCESSED_ERROR = 'An item in this trade could not be processed, so the trade was not processed. Reject this offer and send a new one.';
+    public const ITEM_NOT_PROCESSED_ERROR = 'An item in this trade could not be processed, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.';
 
     /**
      * Process a complete trade acceptance

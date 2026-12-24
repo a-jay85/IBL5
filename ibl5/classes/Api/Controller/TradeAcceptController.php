@@ -14,10 +14,12 @@ use Trading\TestApproval;
 
 class TradeAcceptController implements ControllerInterface
 {
-    /** A player or pick in the offer already moved. A retry fails the same way until the GM rejects the offer. */
-    private const MOVED_ASSET_ERRORS = [
+    /** The trade was refused, nothing moved and the offer is still pending, so the GM must see why and can decline it. */
+    private const REFUSED_OFFER_ERRORS = [
         \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR,
         \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
+        \Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR,
+        \Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR,
     ];
 
     private TeamIdentityRepositoryInterface $commonRepository;
@@ -108,7 +110,7 @@ class TradeAcceptController implements ControllerInterface
                 return;
             }
             $error = $result['error'] ?? null;
-            if (in_array($error, self::MOVED_ASSET_ERRORS, true)) {
+            if (in_array($error, self::REFUSED_OFFER_ERRORS, true)) {
                 // The bot shows a 409 message to the GM and keeps the Decline button.
                 $responder->error(409, 'trade_illegal', $error);
                 return;

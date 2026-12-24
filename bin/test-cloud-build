@@ -1370,6 +1370,8 @@ case_stack_unexplained() {
         'Then run `php bin/rebuild-standings.php` inside the PHP container, and `bin/db-migrate`.' \
         'Leave the stack up. Submit the form, then run `bin/wt-db-test demo`.' \
         'Leave the stack up. All tests pass, then submit the form.' \
+        'Leave the stack up. Every test passes so go submit the form while the stack is up.' \
+        'With the stack up, nothing automated covers this so submit the trade form.' \
         'The stack must show the new roster.' \
         $'On the worktree stack:\n\n1. Run `bin/wt-db-test demo`.\n2. Submit the form.' \
         'Leave the stack up and run `php bin/rebuild-standings.php`.' \

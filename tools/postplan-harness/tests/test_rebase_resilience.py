@@ -120,7 +120,7 @@ def test_equivalent_content_rebase_syncs(tmp_path):
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_hash + "\n"),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
         ("status", "--porcelain", "--untracked-files=no"): (0, ""),
-        ("reset", "--hard", "origin/feat-x"): (0, ""),
+        ("reset", "--keep", "origin/feat-x"): (0, ""),
         ("rev-parse", "HEAD"): (0, remote_sha + "\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
     })
@@ -242,7 +242,7 @@ def test_watch_timeout_with_head_change_restarts(tmp_path, monkeypatch):
         ("rev-parse", "--verify", f"{sha_bbb}^{{tree}}"): (0, tree_hash + "\n"),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
         ("status", "--porcelain", "--untracked-files=no"): (0, ""),
-        ("reset", "--hard", "origin/feat-x"): (0, ""),
+        ("reset", "--keep", "origin/feat-x"): (0, ""),
         ("rev-parse", "HEAD"): (0, sha_bbb + "\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
     })
@@ -461,7 +461,7 @@ def test_pre_push_equivalent_syncs_without_pushing(tmp_path):
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_hash + "\n"),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
         ("status", "--porcelain", "--untracked-files=no"): (0, ""),
-        ("reset", "--hard", "origin/feat-x"): (0, ""),
+        ("reset", "--keep", "origin/feat-x"): (0, ""),
         ("rev-parse", "HEAD"): (0, remote_sha + "\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
     })
@@ -696,7 +696,7 @@ def _series_map(range_diff=_S_RANGE_DIFF_OK, n_local="3", n_remote="3"):
         ("rev-list", "--count", f"{_S_BR}..{_S_REMOTE}"): (0, n_remote + "\n"),
         ("range-diff", "--no-color", f"{_S_BL}..{_S_LOCAL}", f"{_S_BR}..{_S_REMOTE}"): (0, range_diff),
         ("status", "--porcelain", "--untracked-files=no"): (0, ""),
-        ("reset", "--hard", "origin/feat-x"): (0, ""),
+        ("reset", "--keep", "origin/feat-x"): (0, ""),
         ("rev-parse", "HEAD"): (0, _S_REMOTE + "\n"),
     }
 
@@ -712,7 +712,7 @@ def _reconcile_series(tmp_path, run_git):
 
 
 def _reset_issued(run_git):
-    return any(c[:2] == ["reset", "--hard"] for c in run_git.calls)
+    return any(c[:2] == ["reset", "--keep"] for c in run_git.calls)
 
 
 _TEXT1 = (

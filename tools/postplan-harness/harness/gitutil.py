@@ -305,12 +305,13 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
     _run = run_git or _default_run_git
     try:
         netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
-        reset_r = _run(["reset", "--hard", f"origin/{branch}"], worktree)
+        # --keep, unlike --hard, refuses to overwrite an untracked file.
+        reset_r = _run(["reset", "--keep", f"origin/{branch}"], worktree)
         if reset_r.returncode != 0:
             raise HarnessError("remote-head-diverged",
-                                f"sync failed: reset --hard origin/{branch}: "
+                                f"sync failed: reset --keep origin/{branch}: "
                                 + (reset_r.stderr or "").strip()[:200],
-                                cmd=f"git reset --hard origin/{branch}",
+                                cmd=f"git reset --keep origin/{branch}",
                                 output=(reset_r.stderr or ""))
         head_r = _run(["rev-parse", "HEAD"], worktree)
         return head_r.stdout.strip()
@@ -445,9 +446,9 @@ def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=Non
 
 
 def tracked_tree_is_clean(worktree, *, run_git=None) -> bool:
-    """True iff no tracked file has a staged or unstaged edit, so `reset --hard`
-    discards nothing uncommitted. Untracked files are ignored. Any git error,
-    timeout or OSError returns False (assume edits exist)."""
+    """True iff no tracked file has a staged or unstaged edit. Untracked files are
+    ignored here; sync_to_remote's `reset --keep` refuses to overwrite them. Any
+    git error, timeout or OSError returns False (assume edits exist)."""
     _run = run_git or _default_run_git
     try:
         r = _run(["status", "--porcelain", "--untracked-files=no"], worktree)

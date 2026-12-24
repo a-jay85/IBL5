@@ -724,7 +724,7 @@ def test_pre_push_with_local_commit_ahead_still_refuses_foreign_push(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# backlog#2674: the adopt resets --hard, so uncommitted tracked edits block it.
+# backlog#2674: uncommitted work in the worktree must survive the adopt.
 # ---------------------------------------------------------------------------
 
 # Mutation: drop the tracked_tree_is_clean check in _adopt.
@@ -749,6 +749,19 @@ def test_untracked_file_does_not_block_adopt(tmp_path):
     remote = _update_branch_merge(s)
     (pathlib.Path(s["wt"]) / "scratch.txt").write_text("untracked\n")
     assert _reconcile(s, remote, tmp_path).action == "synced"
+
+
+# Mutation: sync_to_remote uses reset --hard, which overwrites the untracked file.
+def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    local_file = pathlib.Path(s["wt"]) / "m1.txt"     # the remote head tracks m1.txt
+    local_file.write_text("untracked local work\n")
+    with pytest.raises(gitutil.HarnessError) as ei:
+        _reconcile(s, remote, tmp_path)
+    assert ei.value.kind == "remote-head-diverged"
+    assert local_file.read_text() == "untracked local work\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
 
 
 # Mutation: treat a failed `git status` as a clean tree.

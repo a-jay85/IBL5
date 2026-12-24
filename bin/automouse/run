@@ -1723,12 +1723,15 @@ adopt_misnamed_handoff() {
 # branch, or a CLOSED-only match — echoes nothing and returns 1, so the caller falls
 # through to today's behaviour. Never let gh's exit status reach errexit: the
 # assignment lives inside the if-condition on purpose.
+# Optional arg 2 is an epoch second (digits only): a PR created before it is ignored.
+# Without it every PR counts.
 automouse_pr_state() {
-    local branch=$1 hit
+    local branch=$1 since=${2:-0} hit
     [ -n "$branch" ] || return 1
     if hit=$(GH_PROMPT_DISABLED=1 gh pr list --head "$branch" --state all \
-                 --limit 10 --json state,url \
-                 --jq '[.[] | select(.state == "OPEN" or .state == "MERGED")][0]
+                 --limit 10 --json state,url,createdAt \
+                 --jq '[.[] | select((.state == "OPEN" or .state == "MERGED")
+                           and ('"$since"' == 0 or (.createdAt | fromdateiso8601) >= '"$since"'))][0]
                        | if . == null then empty else "\(.state) \(.url)" end' \
                  2>/dev/null); then
         [ -n "$hit" ] || return 1
@@ -1757,6 +1760,37 @@ automouse_branch_for_plan() {
     fi
     [ -n "$branch" ] && [ "$branch" != "null" ] || branch=$slug
     printf '%s\n' "$branch"
+}
+
+# plan_pr_state <plan_name> <slug>: automouse_pr_state for the claim-time check, held
+# to PRs this plan can own (backlog#2528). A handoff names the plan's own branch, so
+# its PR counts as is. Without one the branch is a guess from the plan filename, and
+# an older plan may have used that name. The guess counts only when no other plan
+# claimed the branch (bin/automouse/branch-slug claim) and the PR was created at or
+# after this plan was queued (bin/automouse/queue add writes queued-at/). No usable
+# stamp means no answer: a wrong "done" loses the plan silently, while a wrong "run"
+# meets the already-merged checks in prompt-impl.
+plan_pr_state() {
+    local plan_name=$1 slug=$2 branch owner owner_rc=0 since
+    branch=$(automouse_branch_for_plan "$plan_name" "")
+    if [ -n "$branch" ]; then
+        automouse_pr_state "$branch" || return 1
+        return 0
+    fi
+    owner=$(git -C "$REPO" config --get "automouseclaim.${slug}.plan" 2>/dev/null) || owner_rc=$?
+    # 1 = no record. Anything higher is a failed read, which proves nothing.
+    [ "$owner_rc" -le 1 ] || return 1
+    if [ -n "$owner" ] && [ "$owner" != "${plan_name%.md}" ]; then
+        echo "Claim-time PR check: branch $slug belongs to plan $owner, so its PR does not finish $plan_name." >> "$LOG"
+        return 1
+    fi
+    since=$(cat "$NIGHTLY_DIR/queued-at/$plan_name" 2>/dev/null) || since=""
+    case "$since" in
+        *[!0-9]*|''|0)
+            echo "Claim-time PR check: no usable queue stamp for $plan_name, so a PR on $slug does not finish it." >> "$LOG"
+            return 1 ;;
+    esac
+    automouse_pr_state "$slug" "$since"
 }
 
 # Resolve the worktree root for a plan. Prefers the handoff JSON's "worktree" field
@@ -3211,10 +3245,9 @@ while true; do
     # handoff falls through to resume it. A MERGED PR is terminal even with a handoff:
     # a paused post-plan that resumed and merged under post-plan-now leaves both the
     # handoff and the claim lock behind, and resuming it would rerun post-plan on a
-    # merged PR. Fail-closed: any gh error, no PR, or a CLOSED-only match falls
-    # through to the normal attempt below.
-    CLAIM_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
-    if CLAIM_PR=$(automouse_pr_state "$CLAIM_BRANCH") \
+    # merged PR. Fail-closed: any gh error, no PR, a CLOSED-only match, or a PR this
+    # plan cannot own (plan_pr_state) falls through to the normal attempt below.
+    if CLAIM_PR=$(plan_pr_state "$PLAN_NAME" "$PLAN_SLUG") \
        && claim_pr_terminal "$PLAN_NAME" "${CLAIM_PR%% *}"; then
         dispose_plan_done "$PLAN_NAME" "$PLAN_SLUG" \
             "${CLAIM_PR%% *}" "${CLAIM_PR#* }" claim-time

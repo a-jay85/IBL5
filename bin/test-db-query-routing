@@ -372,7 +372,8 @@ done
 
 # ── Seed imports: bin/wt-up --seed ───────────────────────────────────────────
 # Run wt-up's own lines from the seed step through the ready banner. The lines above
-# them start real containers, so the whole script cannot run here.
+# them start real containers, so the whole script cannot run here. The retry-flag lines
+# run first because the seed step prints them.
 WTUP="$REPO_ROOT/bin/wt-up"
 SLICE="$TMP/wt-up-seed.sh"
 SLICE_FROM='# Optionally seed with CI test data (after migrations so renamed columns exist)'
@@ -381,16 +382,18 @@ assert_eq "W0 slice start line is unique" "1" "$(grep -cxF -- "$SLICE_FROM" "$WT
 assert_eq "W0 slice end line is unique" "1" "$(grep -cxF -- "$SLICE_TO" "$WTUP")"
 {
     printf '%s\n' 'set -euo pipefail' '. "$HELPERS"'
+    awk '$0 == "RETRY_FLAGS=\"\"" {on=1} on && $0 == "" {exit} on {print}' "$WTUP"
     awk -v from="$SLICE_FROM" -v to="$SLICE_TO" '$0 == from {on=1} on {print} $0 == to {exit}' "$WTUP"
 } > "$SLICE"
+assert_eq "W0 slice holds the retry flags once" "1" "$(grep -cxF 'RETRY_FLAGS=""' "$SLICE")"
 assert_match  "W0 slice holds the seed import" 'db_exec_stdin_stream' "$(cat "$SLICE")"
 assert_absent "W0 slice leaves out the volume purge" 'Purging DB volume' "$(cat "$SLICE")"
 
 mkdir -p "$WT/ibl5/tests/e2e/fixtures"
 echo 'SELECT 1 AS ci_seed_marker;' > "$WT/ibl5/tests/e2e/fixtures/ci-seed.sql"
 echo 'DEV_AUTO_LOGIN=devgm' > "$WT/ibl5/.env.test"
-run_wtup_seed() {  # sets OUT / ERR / RC
-    OUT="$(env SEED_DB=true SLUG="$SLUG" WORKTREE_NAME="$SLUG" WORKTREE_PATH="$WT" \
+run_wtup_seed() {  # [VAR=value ...]; sets OUT / ERR / RC
+    OUT="$(env SEED_DB=true FORCE=false USE_PR=false "$@" SLUG="$SLUG" WORKTREE_NAME="$SLUG" WORKTREE_PATH="$WT" \
         DB_CONTAINER="ibl5-db-$SLUG" DB_CMD="mariadb -u root -proot iblhoops_ibl5" \
         HELPERS="$MAIN/bin/lib/db-helpers.sh" bash "$SLICE" 2>"$TMP/w.err")"; RC=$?
     ERR="$(cat "$TMP/w.err")"
@@ -405,6 +408,10 @@ assert_match  "W1 names the failed import" "importing ci-seed.sql into ibl5-db-f
 assert_match  "W1 gives the retry command" "bin/wt-up fixture-wt --seed" "$ERR"
 assert_match  "W1 SQL error stays visible" "ERROR 1064" "$OUT"
 assert_absent "W1 no ready banner" "Worktree environment ready!" "$OUT"
+
+# The retry command repeats the flags the caller gave.
+run_wtup_seed FORCE=true USE_PR=true
+assert_match  "W1 retry command keeps --force and --pr" "bin/wt-up fixture-wt --seed --force --pr" "$ERR"
 
 # W2: the seed loads and the dev login user import fails
 export STUB_DOCKER_IMPORT_FAIL_ON='INSERT IGNORE INTO auth_users'

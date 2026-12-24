@@ -447,6 +447,43 @@ test.describe('Trade submission: validation errors', () => {
     await assertNoPhpErrors(page, 'on trade error page');
   });
 
+  test('empty offer is refused with an error', async ({
+    appState,
+    page,
+    request,
+  }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+    const fd = await findPartner(page, () => true);
+    expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+
+    const token = await getCsrfToken(page);
+    const body = buildFormBody(fd!, [], undefined, undefined, token);
+    const location = await submitOffer(request, body);
+    expect(location).not.toContain('result=offer_sent');
+    expect(decodeURIComponent(location)).toContain('it is empty');
+
+    await page.goto(location.replace('/ibl5/', ''));
+    await expect(page.locator('.ibl-alert--error')).toContainText('it is empty');
+    await assertNoPhpErrors(page, 'on empty trade error page');
+  });
+
+  test('offer without a CSRF token is refused', async ({
+    appState,
+    page,
+    request,
+  }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+    const fd = await findPartner(page, () => true);
+    expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+
+    // Valid cash, so only the missing token can refuse it.
+    const body = buildFormBody(fd!, [], { [fd!.cashStartYear]: 200 });
+    const location = await submitOffer(request, body);
+    expect(decodeURIComponent(location)).toContain('Invalid or expired form submission');
+  });
+
   test('trades disabled shows closed message', async ({
     appState,
     page,

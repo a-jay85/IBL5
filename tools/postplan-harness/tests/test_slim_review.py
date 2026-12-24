@@ -750,3 +750,83 @@ def test_run_threads_harness_section_to_the_prompt(tmp_path):
     slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None,
                     harness_checks="## harness says")
     assert any("## harness says" in str(part) for part in llm.calls[0])
+
+
+_LEFT_OUT = ["M lib/helper.py", "A tests/test_tool.py", "D gone.txt"]
+
+
+def _note(prompt):
+    return prompt.split("## Partial diff", 1)[1].split("\n\n## Changed files", 1)[0]
+
+
+def test_partial_note_lists_every_left_out_file():
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT)
+    assert "```text\n" + "\n".join(_LEFT_OUT) + "\n```" in _note(prompt)
+    assert prompt.index("## Partial diff") < prompt.index("## Diff")
+    assert prompt.replace("## Partial diff" + _note(prompt) + "\n\n", "") == plain
+
+
+def test_partial_note_forbids_missing_reports_for_listed_files():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "Do not report a listed file" in note
+    assert "missing from the diff or the PR" in note
+
+
+def test_partial_note_keeps_unlisted_promises_reportable():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "on neither list is still missing, and you report it as usual" in note
+
+
+def test_partial_note_keeps_real_defects_reportable():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "A real defect you see there is still a finding." in note
+    assert "report the work only when it is not there" in note
+
+
+@pytest.mark.parametrize("empty", [(), [], None])
+def test_partial_note_empty_is_byte_identical(empty):
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    assert slim_review.build_prompt(_small_diff(), **_FIXED, left_out=empty) == plain
+
+
+def test_partial_note_cut_names_the_hidden_count():
+    many = [f"A dir/file_{i:04d}.py" for i in range(400)]
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=many))
+    shown = note.count("A dir/file_")
+    assert 0 < shown < 400
+    assert f"The PR changes {400 - shown} more file(s)" in note
+    assert "you report it as usual" not in note
+
+
+def test_partial_note_backtick_path_stays_fenced():
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=["A we```ird.py"])
+    assert "````text\nA we```ird.py\n````" in prompt
+
+
+def test_cut_note_scopes_the_file_list_to_a_partial_diff():
+    big = _big_diff()
+    assert "names every file. Read" in slim_review.build_prompt(big, **_FIXED)
+    assert "names every file in this diff. Read" in slim_review.build_prompt(
+        big, **_FIXED, left_out=_LEFT_OUT)
+
+
+def test_partial_prompt_with_every_part_full_stays_under_adapter_cap():
+    many = [f"A dir/file_{i:04d}.py" for i in range(400)]
+    prompt = slim_review.build_prompt(
+        _big_diff(), "P" * 50_000, "", "t", "B" * 50_000, "/wt",
+        master_context="M" * 50_000, diff_file="/d/pr.diff", left_out=many)
+    assert len(prompt.encode()) <= slim_review.MAX_PROMPT_BYTES
+
+
+def test_run_threads_left_out_to_the_prompt(tmp_path):
+    prompts = []
+
+    class _PromptLLM:
+        def call_tooled(self, stage, model, prompt, **kw):
+            prompts.append(prompt)
+            return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+
+    slim_review.run(_PromptLLM(), str(tmp_path), _small_diff(), "", 1, "t", "b", "",
+                    lambda _m: None, left_out=_LEFT_OUT)
+    assert "A tests/test_tool.py" in _note(prompts[0])

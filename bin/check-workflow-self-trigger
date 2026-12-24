@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# <!-- no-adr: lint gate that follows the existing bin/check-* pattern; no new architectural boundary -->
+# gate-backtest-argv:
+# gate-backtest-reads: .github/workflows/*
+#
+# bin/check-workflow-self-trigger — CI gate: a push-triggered workflow whose job runs
+# `git push` with a personal access token starts itself again, because GitHub mutes only
+# GITHUB_TOKEN pushes (PR #4705: tests.yml lost its paths filter and update-baselines
+# could loop on its own [auto] commit).
+#
+# In a workflow with an on.push trigger, a job that holds `git push` and any secret other
+# than GITHUB_TOKEN or a *WEBHOOK* passes only when one of these is true:
+#   1. Its job-level if: carries, joined by && at the top level,
+#        !(github.event.head_commit.author.name == 'github-actions[bot]'
+#          && contains(github.event.head_commit.message, '[auto]'))
+#   2. It carries `# self-trigger-commits: <path>...`, each path is named in the job, and
+#      no path overlaps an on.push.paths entry. A paths filter alone is not enough: the
+#      commit can land inside it. Overlap means one is a prefix of the other, with the
+#      entry cut at its first glob character, so the check errs toward failing.
+#   3. It carries `# self-trigger-ok: <reason>` (15+ characters), for example a push to a
+#      branch the trigger does not watch.
+# Markers are whole-line comments inside the job, indented 4 or more spaces.
+#
+# Not seen: a push made inside a called script, action or reusable workflow, and a file
+# the job stages but does not declare.
+#
+# Usage: bin/check-workflow-self-trigger [file ...]
+#   default: .github/workflows/*.yml and *.yaml (relative to the current directory)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    cat <<'EOF'
+Usage: bin/check-workflow-self-trigger [file ...]
+
+CI gate: a push-triggered workflow job that runs git push with a personal access
+token must not be able to start the same workflow again with its own commit.
+
+Arguments:
+  [file ...]   workflow files to check (default: .github/workflows/*.yml, *.yaml)
+
+Exit codes: 0 = clean, 1 = unguarded job found, 2 = bad usage,
+            3 = cannot verify (no files, unreadable file, or a shape it cannot parse)
+EOF
+    exit 0
+fi
+
+die_closed() { echo "check-workflow-self-trigger: $*; cannot verify" >&2; exit 3; }
+
+case "${1:-}" in
+    -*) echo "check-workflow-self-trigger: unknown option: $1" >&2; exit 2 ;;
+esac
+
+if [ "$#" -gt 0 ]; then
+    files=("$@")
+else
+    shopt -s nullglob
+    files=(.github/workflows/*.yml .github/workflows/*.yaml)
+fi
+[ "${#files[@]}" -gt 0 ] || die_closed "no workflow files to scan"
+
+# POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
+read -r -d '' PROG <<'AWK_EOF' || true
+function indent(s) { match(s, /^ */); return RLENGTH }
+function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+function unread(why) { print FILENAME ": " why > "/dev/stderr"; bad = 1; exit 3 }
+
+# First secret that can push: any but GITHUB_TOKEN and webhooks. Names ignore case.
+function pat(s,    tok) {
+  s = toupper(s)
+  while (match(s, /SECRETS(\.[A-Z_][A-Z0-9_]*|\[|\))/)) {
+    tok = substr(s, RSTART + 7, RLENGTH - 7)
+    s = substr(s, RSTART + RLENGTH)
+    if (tok == ".GITHUB_TOKEN" || index(tok, "WEBHOOK")) continue
+    return "secrets" tok
+  }
+  return ""
+}
+
+# Keep the part of an on.push.paths entry before its first glob character. "?" makes the
+# character before it optional, so that one goes too. A "!" entry only narrows: ignored.
+function add_path(p,    c) {
+  p = trim(p)
+  sub(/[[:space:]]#.*/, "", p)
+  gsub(/^["']|["']$/, "", p)
+  if (p == "" || p ~ /^!/) return
+  if (match(p, /[*?+\\[]/)) {
+    c = substr(p, RSTART, 1)
+    p = substr(p, 1, RSTART - 1 - (c == "?"))
+  }
+  paths[++np] = p
+}
+
+function overlaps(a, b) { return a == "" || b == "" || index(a, b) == 1 || index(b, a) == 1 }
+
+# True only when the canonical bot guard is a top-level && operand of the condition.
+function guarded(c,    g, i, k, ch, depth, before, after) {
+  gsub(/[[:space:]]/, "", c)
+  sub(/^[|>][+-]?/, "", c)
+  gsub(/\$\{\{|\}\}/, "", c)
+  g = "!(github.event.head_commit.author.name=='github-actions[bot]'&&contains(github.event.head_commit.message,'[auto]'))"
+  i = index(c, g)
+  if (!i) return 0
+  before = substr(c, 1, i - 1)
+  after = substr(c, i + length(g))
+  if (before != "" && before !~ /&&$/) return 0
+  if (after != "" && after !~ /^&&/) return 0
+  c = before "G" after
+  for (k = 1; k <= length(c); k++) {
+    ch = substr(c, k, 1)
+    if (ch == "(") depth++
+    else if (ch == ")") depth--
+    else if (k == i && depth != 0) return 0
+    else if (depth == 0 && substr(c, k, 2) == "||") return 0
+  }
+  return depth == 0
+}
+
+# Empty when the declared commit paths are safe, else what is wrong with them.
+function decl_fault(j,    n, d, i, k) {
+  n = split(decl[j], d, /[[:space:]]+/)
+  if (!np) return "its self-trigger-commits marker needs a readable on.push.paths list"
+  for (i = 1; i <= n; i++) {
+    if (d[i] ~ /[*?\[]/) return "self-trigger-commits path " d[i] " must be a literal path"
+    if (!index(body[j], d[i])) return "self-trigger-commits path " d[i] " is not named in the job"
+    for (k = 1; k <= np; k++)
+      if (overlaps(d[i], paths[k])) return "committed path " d[i] " can match this workflow's on.push.paths"
+  }
+  return ""
+}
+
+{ sub(/\r$/, "") }
+/^[[:space:]]*$/ { next }
+/^[[:space:]]*#/ {
+  if (sec == "jobs" && nj && /^    /) {
+    v = trim($0)
+    if (v ~ /^# self-trigger-commits: /) decl[nj] = trim(substr(v, 24))
+    if (v ~ /^# self-trigger-ok: /) ok[nj] = trim(substr(v, 19))
+  }
+  next
+}
+
+/^[^[:space:]]/ {
+  v = $0
+  sub(/^[^:]*:/, "", v)
+  v = trim(v)
+  sec = "other"
+  if (/^["']?on["']?[[:space:]]*:/) {
+    sec = "on"; sawon = 1; inpush = 0; flow = (v ~ /^[\[{]/)
+    if (v ~ /^\*/) unread("on: is a YAML alias")
+    if (v ~ /(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/) push = 1
+    next
+  }
+  if (/^["']?jobs["']?[[:space:]]*:/) { sec = "jobs"; next }
+}
+
+sec == "other" { if (filesec == "") filesec = pat($0); next }
+
+sec == "on" {
+  v = trim($0)
+  if (flow) { if (v ~ /(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/) push = 1; next }
+  if (inpush && indent($0) <= pushind) inpush = inpaths = 0
+  if (!inpush && v ~ /^(-[[:space:]]*)?["']?push["']?[[:space:]]*(:|$)/) {
+    push = inpush = 1; pushind = indent($0); next
+  }
+  if (!inpush) next
+  if (v ~ /^["']?paths["']?[[:space:]]*:/) {
+    sub(/^[^:]*:[[:space:]]*/, "", v)
+    sub(/[[:space:]]*#.*/, "", v)
+    inpaths = (v == "")
+    if (v ~ /^\[.*\]$/) {
+      m = split(substr(v, 2, length(v) - 2), item, ",")
+      for (k = 1; k <= m; k++) add_path(item[k])
+    } else if (v != "") unread("on.push.paths is not a list this gate can read")
+    next
+  }
+  if (inpaths && v ~ /^-[[:space:]]/) { add_path(substr(v, 2)); next }
+  inpaths = 0
+  next
+}
+
+sec == "jobs" {
+  if (/^  [^[:space:]]/) {
+    job[++nj] = trim($0); sub(/[[:space:]]*:.*/, "", job[nj]); inif = 0
+  } else if (!nj || indent($0) < 2) unread("jobs: is not indented by 2 spaces")
+  if (/^    if[[:space:]]*:/) {
+    inif = 1; v = $0
+    sub(/^    if[[:space:]]*:/, "", v); sub(/[[:space:]]#.*/, "", v); cond[nj] = v
+    next
+  }
+  if (inif && indent($0) > 4) { v = $0; sub(/[[:space:]]#.*/, "", v); cond[nj] = cond[nj] v; next }
+  inif = 0
+  body[nj] = body[nj] "\n" $0
+  if (jobsec[nj] == "") jobsec[nj] = pat($0)
+  if (!gitpush[nj] && /(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([^A-Za-z0-9_-]|$)/) gitpush[nj] = FNR
+}
+
+END {
+  if (bad) exit 3
+  if (!sawon) unread("no top-level on: key found")
+  if (!push) exit 0
+  if (!nj) unread("no jobs found")
+  for (j = 1; j <= nj; j++) {
+    s = (jobsec[j] != "") ? jobsec[j] : filesec
+    if (!gitpush[j] || s == "") continue
+    if (guarded(cond[j]) || length(ok[j]) >= 15) continue
+    why = "its if: does not skip the bot's own [auto] commit"
+    if (decl[j] != "") { why = decl_fault(j); if (why == "") continue }
+    printf "%s:%d: job \"%s\" runs git push with %s in a push-triggered workflow: %s\n", FILENAME, gitpush[j], job[j], s, why
+    fail = 1
+  }
+  exit fail + 0
+}
+AWK_EOF
+
+rc=0
+for f in "${files[@]}"; do
+    if [ ! -f "$f" ] || [ ! -r "$f" ]; then
+        die_closed "not a readable file: '$f'"
+    fi
+    frc=0
+    awk "$PROG" "$f" || frc=$?
+    case "$frc" in
+        0) ;;
+        1) rc=1 ;;
+        *) die_closed "could not parse '$f'" ;;
+    esac
+done
+
+if [ "$rc" -ne 0 ]; then
+    echo "check-workflow-self-trigger: copy the bot guard from the update-baselines job in .github/workflows/tests.yml, or see the markers in the header of bin/check-workflow-self-trigger." >&2
+fi
+exit "$rc"

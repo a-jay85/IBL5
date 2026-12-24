@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# <!-- no-adr: harness for bin/check-workflow-self-trigger; no new architectural boundary -->
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-self-trigger — regression test for the gate that stops a
+# workflow's bot commit from restarting it. Each case builds a throwaway workflow
+# file and asserts the gate's exit code and what it printed.
+#
+# Run: bin/test-check-workflow-self-trigger  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-self-trigger"
+h_tmp TMP
+
+GUARD="!(github.event.head_commit.author.name == 'github-actions[bot]' && contains(github.event.head_commit.message, '[auto]'))"
+MASTER="github.event_name == 'push' && github.ref == 'refs/heads/master'"
+
+# run_case <name> <want-exit> [check args...]  → sets $out and $err, asserts the exit.
+run_case() {
+  local name="$1" want="$2" rc=0
+  shift 2
+  out="$("$CHECK" "$@" 2>"$TMP/err")" || rc=$?
+  err="$(cat "$TMP/err")"
+  h_eq "$name: exit" "$want" "$rc"
+}
+
+out_lines() { grep -c . <<< "$out"; }
+
+new_file() { mktemp "$TMP/case.XXXXXX"; }
+
+# mk_4705 <path> <update-baselines if>  → the two pushing jobs of tests.yml as PR #4705 had them.
+mk_4705() {
+  cat > "$1" <<EOF
+name: Tests and Analysis
+on:
+  push:
+    branches: [ master, develop ]
+  pull_request:
+    branches: [ master ]
+jobs:
+  update-baselines:
+    if: $2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: \${{ secrets.CI_PAT }}
+      - run: |
+          git commit -m "ci: update baselines [auto]"
+          if git push; then
+            exit 0
+          fi
+  regen-codebase-map:
+    if: $MASTER
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: \${{ secrets.CI_PAT }}
+      - run: |
+          git commit -m "ci: regenerate codebase-map [auto]"
+          if git push; then
+            exit 0
+          fi
+EOF
+}
+
+# mk <path> <on block> <if text> <marker line with newline, or ""> <secret expr> <push command>
+mk() {
+  printf 'name: t\n%s\njobs:\n  first:\n    runs-on: x\n    steps:\n      - run: echo hi\n  bot:\n%s    if: %s\n    steps:\n      - uses: actions/checkout@v7\n        with:\n          token: ${{ %s }}\n      - run: |\n          git add docs/a.sql\n          %s\n' \
+    "$2" "$4" "$3" "$5" "$6" > "$1"
+}
+
+ON=$'on:\n  push:\n    branches: [ master ]'
+PATHS="$ON"$'\n    paths:\n      - \'mig/**.sql\'\n      - \'tool/x\''
+IFX="github.ref == 'm'"
+PAT='secrets.CI_PAT'
+
+# case_mk <name> <want-exit> <on> <if> <marker> <secret> <push>
+case_mk() {
+  local f
+  f="$(new_file)"
+  mk "$f" "$3" "$4" "$5" "$6" "$7"
+  run_case "$1" "$2" "$f"
+}
+# Shorthands that vary one input from the defaults.
+case_if() { case_mk "$1" "$2" "$ON" "$3" "" "$PAT" 'git push'; }
+case_secret() { case_mk "$1" "$2" "$ON" "$IFX" "" "$3" 'git push'; }
+case_push() { case_mk "$1" "$2" "$ON" "$IFX" "" "$PAT" "$3"; }
+case_on() { case_mk "$1" "$2" "$3" "$IFX" "" "$PAT" 'git push'; }
+case_mark() { case_mk "$1" "$2" "$3" "$IFX" "$4" "$PAT" 'git push'; }
+
+# --- occurrences: PR #4705 -------------------------------------------------------
+f="$(new_file)"
+mk_4705 "$f" "$MASTER"
+run_case "PR 4705 thread 1 @371ac27" 1 "$f"
+h_eq "thread 1: two findings" 2 "$(out_lines)"
+h_contains "thread 1 names update-baselines" "$out" 'job "update-baselines"'
+h_contains "thread 1 names regen-codebase-map" "$out" 'job "regen-codebase-map"'
+
+# Threads 2 and 3 were about waiting time on a guarded job. These trees still fail
+# because the sibling job had no guard.
+for thread in "thread 2 @d1de7fe" "thread 3 @3c131eb"; do
+  f="$(new_file)"
+  mk_4705 "$f" "$MASTER && $GUARD"
+  run_case "PR 4705 $thread" 1 "$f"
+  h_eq "$thread: one finding" 1 "$(out_lines)"
+  h_contains "$thread names regen-codebase-map" "$out" 'job "regen-codebase-map"'
+done
+
+f="$(new_file)"
+mk_4705 "$f" "$MASTER && $GUARD"
+awk -v from="    if: $MASTER" -v to="    if: $MASTER && $GUARD" \
+  '$0 == from { print to; next } { print }' "$f" > "$f.guarded"
+# awk -v reads backslash escapes; the guard has none, so the text goes in unchanged.
+run_case "PR 4705 shape, both jobs guarded" 0 "$f.guarded"
+h_eq "both guarded: empty stdout" "" "$out"
+
+# --- guard ----------------------------------------------------------------------
+case_if "guard: none" 1 "$IFX"
+h_contains "no guard message" "$out" "does not skip the bot's own [auto] commit"
+case_if "guard: x && guard" 0 "x && $GUARD"
+FOLDED=$'>-\n      x && !(github.event.head_commit.author.name == \'github-actions[bot]\'\n      && contains(github.event.head_commit.message, \'[auto]\'))'
+case_mk "guard: folded block" 0 "$ON" "$FOLDED" "" "$PAT" 'if git push; then'
+case_if "guard: expression braces" 0 "\${{ $GUARD }}"
+case_if "guard: after a grouped or" 0 "(a || b) && $GUARD"
+
+# --- guard near misses ----------------------------------------------------------
+case_if "guard near miss: or after" 1 "$GUARD || x"
+case_if "guard near miss: or before" 1 "x || a && $GUARD"
+case_if "guard near miss: negated" 1 "!$GUARD"
+case_if "guard near miss: nested" 1 "(a || b && $GUARD) && c"
+case_if "guard near miss: comment only" 1 "x # && $GUARD"
+
+# --- credentials ----------------------------------------------------------------
+case_secret "credential: GITHUB_TOKEN" 0 'secrets.GITHUB_TOKEN'
+case_secret "credential: webhook" 0 'secrets.DISCORD_WEBHOOK_URL'
+case_secret "credential: GITHUB_TOKEN_PAT" 1 'secrets.GITHUB_TOKEN_PAT'
+case_secret "credential: bracket form" 1 "secrets['CI_PAT']"
+case_mk "credential: workflow-level env" 1 "$ON"$'\nenv:\n  T: ${{ secrets.CI_PAT }}' "$IFX" "" 'github.token' 'git push'
+
+# --- push command ---------------------------------------------------------------
+case_push "push command: global options" 1 'git -C d -c a=b push origin'
+case_push "push near miss" 0 'echo git pushes; git stash push-x'
+
+# --- trigger --------------------------------------------------------------------
+case_on "trigger: on: push" 1 'on: push'
+case_on "trigger: list" 1 'on: [push, pull_request]'
+case_on "trigger near miss: dispatch only" 0 $'on:\n  workflow_dispatch:\n    inputs:\n      x:\n        description: git push it'
+
+# --- paths ----------------------------------------------------------------------
+MARK_A=$'    # self-trigger-commits: docs/a.sql\n'
+case_on "paths: filter alone" 1 "$PATHS"
+case_mark "paths: declared outside the filter" 0 "$PATHS" "$MARK_A"
+case_mark "paths: declared inside the filter" 1 "$ON"$'\n    paths: [\'docs/**\', tool/x]' "$MARK_A"
+h_contains "inside message" "$out" "can match this workflow's on.push.paths"
+case_mark "paths: marker without a filter" 1 "$ON" "$MARK_A"
+h_contains "no filter message" "$out" "needs a readable on.push.paths list"
+case_mark "paths: declared path not in job" 1 "$PATHS" $'    # self-trigger-commits: docs/zzz.sql\n'
+h_contains "not named message" "$out" "is not named in the job"
+
+# --- ok marker ------------------------------------------------------------------
+case_mark "ok marker: reason" 0 "$ON" $'    # self-trigger-ok: pushes only to a bot branch\n'
+case_mark "ok marker: short reason" 1 "$ON" $'    # self-trigger-ok: fine\n'
+case_mark "ok marker: indented 2 spaces" 1 "$ON" $'  # self-trigger-ok: pushes only to a bot branch\n'
+
+# --- unreadable shapes ----------------------------------------------------------
+f="$(new_file)"
+printf 'name: t\njobs:\n  bot:\n    steps:\n      - run: git push\n' > "$f"
+run_case "unreadable: no on key" 3 "$f"
+case_on "unreadable: on alias" 3 'on: *a'
+case_on "unreadable: multi-line flow paths" 3 "$ON"$'\n    paths: [\n      \'a\'\n    ]'
+f="$(new_file)"
+printf 'on: push\njobs:\n    bot:\n        steps:\n            - run: git push\n' > "$f"
+run_case "unreadable: jobs indented 4" 3 "$f"
+run_case "unreadable: missing file" 3 "$TMP/no-such.yml"
+
+# --- usage ----------------------------------------------------------------------
+run_case "usage: unknown option" 2 --bogus
+h_contains "unknown option message" "$err" "unknown option"
+
+empty="$(mktemp -d "$TMP/empty.XXXXXX")"
+rc=0
+(cd "$empty" && "$CHECK" >/dev/null 2>&1) || rc=$?
+h_eq "usage: no files: exit" 3 "$rc"
+
+run_case "usage: --help" 0 --help
+h_contains "--help prints usage" "$out" "Usage: bin/check-workflow-self-trigger"
+
+h_done

@@ -695,7 +695,13 @@ jobs:
     # self-healing: whatever squash-merge landed, master converges within one
     # push. `bin/generate-codebase-map` normalizes the date before comparing, so
     # a bot commit only happens when module content actually changed.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    # Skip the bot's own [auto] commits: CI_PAT pushes start this workflow again.
+    # bin/check-workflow-self-trigger requires this guard. The next human merge
+    # regenerates the map if a bot commit ever changes its inputs.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
+      && !(github.event.head_commit.author.name == 'github-actions[bot]'
+      && contains(github.event.head_commit.message, '[auto]'))
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -1127,6 +1133,12 @@ jobs:
         run: |
           bin/test-check-workflow-cron-collision
           bin/check-workflow-cron-collision
+      - name: Test the workflow self-trigger gate
+        if: ${{ !cancelled() }}
+        run: bin/test-check-workflow-self-trigger
+      - name: Check workflows cannot start themselves with a bot push
+        if: ${{ !cancelled() }}
+        run: bin/check-workflow-self-trigger
       - name: Composite behavior contracts
         if: ${{ !cancelled() }}
         run: bin/check-composite-contracts

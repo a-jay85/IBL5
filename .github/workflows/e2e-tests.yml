@@ -231,6 +231,7 @@ jobs:
 
   e2e:
     name: Visual Regression
+    # self-trigger-ok: commits only on a labelled pull_request run, to the PR head branch; on.push watches master
     needs: [changes, ci-memo-check, mirror-ready]
     if: inputs.refresh_pr || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true' || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.outputs.vr_needed != 'false')
     runs-on: ubuntu-26.04

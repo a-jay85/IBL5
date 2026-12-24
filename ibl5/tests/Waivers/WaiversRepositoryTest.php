@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Waivers;
 
+use League\JsbConstants;
 use PHPUnit\Framework\TestCase;
 use Waivers\WaiversRepository;
 use Waivers\WaiverSignOutcome;
@@ -192,7 +193,7 @@ class WaiversRepositoryTest extends TestCase
         foreach ($prepared as $sql) {
             $plain = str_replace('`', '', $sql);
             $this->assertStringContainsString('pid = ?', $plain);
-            $this->assertStringContainsString('(teamid = 0 OR ordinal > 960)', $plain);
+            $this->assertStringContainsString('(teamid = 0 OR ordinal > ' . JsbConstants::WAIVERS_ORDINAL . ')', $plain);
         }
     }
 

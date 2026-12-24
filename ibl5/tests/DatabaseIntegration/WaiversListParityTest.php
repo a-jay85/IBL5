@@ -158,7 +158,7 @@ class WaiversListParityTest extends DatabaseTestCase
                  WHEN 1 THEN salary_yr1 WHEN 2 THEN salary_yr2 WHEN 3 THEN salary_yr3
                  WHEN 4 THEN salary_yr4 WHEN 5 THEN salary_yr5 WHEN 6 THEN salary_yr6
                  ELSE 0 END = 0)
-               OR (ordinal > 960 AND name != '(no starter)'))"
+               OR (ordinal > " . JsbConstants::WAIVERS_ORDINAL . " AND name != '(no starter)'))"
         );
         self::assertInstanceOf(\mysqli_result::class, $result);
 

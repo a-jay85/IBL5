@@ -1,11 +1,38 @@
+import type { APIRequestContext } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
 import { resetWaiverPlayer } from '../helpers/cleanup';
 
 // Waivers submission flow — tests that actually submit waiver moves.
-// Serial: add/waive mutate roster state.
+// Serial: add/waive mutate roster state. Runs in the `mutators` project
+// (playwright.config.ts), because other specs read the players changed here.
 test.describe.configure({ mode: 'serial' });
+
+// Seeded players this file changes, named by pid. Picking "the first option" would
+// change whichever player the add list happens to show first.
+const FREE_AGENT_PID = '11'; // FA Center: no team, no contract
+const WAIVE_TARGET_PID = '200000031'; // Waive Target: on the Metros
+
+const OFFSEASON_STATE = {
+  'Current Season Phase': 'Free Agency',
+  'Allow Waiver Moves': 'Yes',
+  'Current Season Ending Year': '2026',
+};
+
+// Every test starts and ends on the seed rows, also when a test fails.
+async function resetWaiverPlayers(request: APIRequestContext): Promise<void> {
+  await resetWaiverPlayer(request, Number(FREE_AGENT_PID));
+  await resetWaiverPlayer(request, Number(WAIVE_TARGET_PID));
+}
+
+test.beforeAll(async ({ request }) => {
+  await resetWaiverPlayers(request);
+});
+
+test.afterEach(async ({ request }) => {
+  await resetWaiverPlayers(request);
+});
 
 // ============================================================
 // Add player from waivers
@@ -16,7 +43,7 @@ test.describe('Waivers: add player', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     await expect(page.locator('form[name="Waiver_Move"]')).toBeVisible();
@@ -29,7 +56,7 @@ test.describe('Waivers: add player', () => {
   });
 
   test('submit add: sign free agent', async ({ appState, page }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
@@ -38,15 +65,12 @@ test.describe('Waivers: add player', () => {
     const actionInput = form.locator('input[name="Action"]');
     expect(await actionInput.inputValue(), 'Waivers must default to add form').toBe('add');
 
-    // Select the first available player (skip the placeholder option)
     const playerSelect = form.locator('select[name="Player_ID"]');
-    const playerOption = playerSelect.locator('option[value]:not([value=""])').first();
+    const playerOption = playerSelect.locator(`option[value="${FREE_AGENT_PID}"]`);
     await expect(playerOption).toBeAttached({ timeout: 5000 });
-    const optionValue = await playerOption.getAttribute('value');
     const optionLabel = (await playerOption.textContent())?.trim() ?? '';
-    expect(optionValue, 'Expected at least one player option with a value').toBeTruthy();
     expect(optionLabel, 'Expected player option to carry a display label').toBeTruthy();
-    await playerSelect.selectOption(optionValue!);
+    await playerSelect.selectOption(FREE_AGENT_PID);
 
     const responsePromise = page.waitForResponse(
       resp => resp.url().includes('modules.php') && resp.request().method() === 'POST',
@@ -79,22 +103,6 @@ test.describe('Waivers: add player', () => {
         await expect(page.locator('body')).toContainText(playerNameOnly, { timeout: 5000 });
       },
     });
-
-    // Cleanup: waive the signed player back off the Metros active roster. This file
-    // runs serial, so a failure anywhere replays it from the top on retry. Without
-    // this, each replay signs one more free agent, and the IDOR add later in the file
-    // hits "You have a full roster".
-    await page.goto('modules.php?name=Waivers&action=waive');
-    const waiveToken = await page
-      .locator('form[name="Waiver_Move"] input[name="_csrf_token"]')
-      .inputValue();
-    const waiveResponse = await page.request.post('modules.php?name=Waivers', {
-      form: { Action: 'waive', Player_ID: optionValue!, Team_Name: 'Metros', _csrf_token: waiveToken },
-      maxRedirects: 0,
-    });
-    expect(waiveResponse.headers()['location'] ?? '', 'cleanup waive must succeed').toContain(
-      'result=player_dropped',
-    );
   });
 
 });
@@ -103,17 +111,10 @@ test.describe('Waivers: add player', () => {
 // Offseason add (Draft / Free Agency): no rostered players (backlog#2240)
 // ============================================================
 
-const OFFSEASON_STATE = {
-  'Current Season Phase': 'Free Agency',
-  'Allow Waiver Moves': 'Yes',
-  'Current Season Ending Year': '2026',
-};
-const OFFSEASON_PRESS_PID = '200000031';
 const ROSTERED_EXPIRING_PID = '200000033';
 
 test.describe('Waivers: offseason add player', () => {
   test('submit offseason add: claim waived player', async ({ appState, page }) => {
-    await resetWaiverPlayer(page.request, 200000031);
     await appState(OFFSEASON_STATE);
 
     await page.goto('modules.php?name=Waivers&action=waive');
@@ -121,7 +122,7 @@ test.describe('Waivers: offseason add player', () => {
       .locator('form[name="Waiver_Move"] input[name="_csrf_token"]')
       .inputValue();
     const waiveResponse = await page.request.post('modules.php?name=Waivers', {
-      form: { Action: 'waive', Player_ID: OFFSEASON_PRESS_PID, Team_Name: 'Metros', _csrf_token: waiveToken },
+      form: { Action: 'waive', Player_ID: WAIVE_TARGET_PID, Team_Name: 'Metros', _csrf_token: waiveToken },
       maxRedirects: 0,
     });
     expect(waiveResponse.headers()['location'] ?? '', 'setup waive must succeed').toContain(
@@ -131,7 +132,7 @@ test.describe('Waivers: offseason add player', () => {
     await page.goto('modules.php?name=Waivers');
     const form = page.locator('form[name="Waiver_Move"]');
     await expect(form.locator('input[name="Action"]')).toHaveValue('add');
-    await form.locator('select[name="Player_ID"]').selectOption(OFFSEASON_PRESS_PID);
+    await form.locator('select[name="Player_ID"]').selectOption(WAIVE_TARGET_PID);
 
     const responsePromise = page.waitForResponse(
       resp => resp.url().includes('modules.php') && resp.request().method() === 'POST',
@@ -161,12 +162,10 @@ test.describe('Waivers: offseason add player', () => {
         // Back on the active roster, so the waive form lists him again.
         await page.goto('modules.php?name=Waivers&action=waive');
         await expect(
-          page.locator(`select[name="Player_ID"] option[value="${OFFSEASON_PRESS_PID}"]`),
+          page.locator(`select[name="Player_ID"] option[value="${WAIVE_TARGET_PID}"]`),
         ).toHaveCount(1);
       },
     });
-
-    await resetWaiverPlayer(page.request, 200000031);
   });
 
   test('offseason add refuses a rostered player whose contract is ending', async ({
@@ -211,7 +210,7 @@ test.describe('Waivers: waive player', () => {
     await expect(form).toBeVisible();
 
     const playerSelect = form.locator('select[name="Player_ID"]');
-    await playerSelect.selectOption('200000031');
+    await playerSelect.selectOption(WAIVE_TARGET_PID);
 
     const responsePromise = page.waitForResponse(
       resp => resp.url().includes('modules.php') && resp.request().method() === 'POST',
@@ -242,11 +241,11 @@ test.describe('Waivers: waive player', () => {
       },
       readBack: async () => {
         // dropPlayerToWaivers sets ordinal=1000; getHealthyAndInjuredPlayersOrderedByName
-        // filters to ordinal <= WAIVERS_ORDINAL (960), so a waived player disappears
+        // filters to ordinal <= JsbConstants::WAIVERS_ORDINAL, so a waived player disappears
         // from the waive-form select. This proves the drop persisted.
         await page.goto('modules.php?name=Waivers&action=waive');
         await expect(
-          page.locator('select[name="Player_ID"] option[value="200000031"]'),
+          page.locator(`select[name="Player_ID"] option[value="${WAIVE_TARGET_PID}"]`),
         ).toHaveCount(0);
       },
     });
@@ -286,10 +285,6 @@ test.describe('Waivers: waive player', () => {
     await page.goto(location);
     await expect(page.locator('.ibl-alert--error')).toBeVisible();
   });
-
-  test.afterAll(async ({ request }) => {
-    await resetWaiverPlayer(request, 200000031);
-  });
 });
 
 // ============================================================
@@ -310,19 +305,16 @@ test.describe('Waivers: IDOR — add binds to session team', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
     await expect(form).toBeVisible();
 
-    // Pick the first available free agent from the rendered select.
-    const playerOption = form.locator('select[name="Player_ID"] option[value]:not([value=""])').first();
+    const playerOption = form.locator(`select[name="Player_ID"] option[value="${FREE_AGENT_PID}"]`);
     await expect(playerOption).toBeAttached({ timeout: 5000 });
-    const playerID = await playerOption.getAttribute('value');
     const optionLabel = (await playerOption.textContent())?.trim() ?? '';
     const playerNameOnly = optionLabel.replace(/\s+\d.*$/, '').trim();
-    expect(playerID, 'expected at least one free-agent option').toBeTruthy();
     expect(playerNameOnly, 'expected a player display label').toBeTruthy();
 
     // Post the legitimate add payload, then tamper Team_Name. Roster counts are recomputed server-side (backlog#1538).
@@ -332,7 +324,7 @@ test.describe('Waivers: IDOR — add binds to session team', () => {
     const response = await page.request.post('modules.php?name=Waivers', {
       form: {
         Action: 'add',
-        Player_ID: playerID!,
+        Player_ID: FREE_AGENT_PID,
         Team_Name: 'Stars', // tampered — server must ignore and use the session team
         _csrf_token: csrfToken,
       },
@@ -352,15 +344,6 @@ test.describe('Waivers: IDOR — add binds to session team', () => {
     await expect(page.locator('body'), 'victim team (Stars) must be untouched').not.toContainText(
       playerNameOnly,
     );
-
-    // Cleanup: waive the player back off the Metros active roster (legitimate, as Metros).
-    await page.goto('modules.php?name=Waivers&action=waive');
-    const waiveForm = page.locator('form[name="Waiver_Move"]');
-    const waiveToken = await waiveForm.locator('input[name="_csrf_token"]').inputValue();
-    await page.request.post('modules.php?name=Waivers', {
-      form: { Action: 'waive', Player_ID: playerID!, Team_Name: 'Metros', _csrf_token: waiveToken },
-      maxRedirects: 0,
-    });
   });
 });
 
@@ -376,18 +359,16 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
     await expect(form).toBeVisible();
 
-    const playerOption = form.locator('select[name="Player_ID"] option[value]:not([value=""])').first();
+    const playerOption = form.locator(`select[name="Player_ID"] option[value="${FREE_AGENT_PID}"]`);
     await expect(playerOption).toBeAttached({ timeout: 5000 });
-    const playerID = await playerOption.getAttribute('value');
     const optionLabel = (await playerOption.textContent())?.trim() ?? '';
     const playerNameOnly = optionLabel.replace(/\s+\d.*$/, '').trim();
-    expect(playerID, 'expected at least one free-agent option').toBeTruthy();
     expect(playerNameOnly, 'expected a player display label').toBeTruthy();
 
     const csrfToken = await form.locator('input[name="_csrf_token"]').inputValue();
@@ -396,7 +377,7 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     const response = await page.request.post('modules.php?name=Waivers', {
       form: {
         Action: 'add',
-        Player_ID: playerID!,
+        Player_ID: FREE_AGENT_PID,
         Team_Name: 'Metros',
         rosterslots: '0', // tampered: would fail validateAdd (< 1 open) if trusted
         healthyrosterslots: '0', // tampered: would trip the hard-cap branch if trusted
@@ -412,20 +393,10 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
       playerNameOnly,
       { timeout: 5000 },
     );
-
-    // Cleanup: waive the player back off the Metros roster.
-    await page.goto('modules.php?name=Waivers&action=waive');
-    const waiveToken = await page
-      .locator('form[name="Waiver_Move"] input[name="_csrf_token"]')
-      .inputValue();
-    await page.request.post('modules.php?name=Waivers', {
-      form: { Action: 'waive', Player_ID: playerID!, Team_Name: 'Metros', _csrf_token: waiveToken },
-      maxRedirects: 0,
-    });
   });
 
   test('drop succeeds when the client posts rosterslots=14', async ({ appState, page }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers&action=waive');
 
     const csrfToken = await page
@@ -436,7 +407,7 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     const response = await page.request.post('/ibl5/modules.php?name=Waivers', {
       form: {
         Action: 'waive',
-        Player_ID: '200000031',
+        Player_ID: WAIVE_TARGET_PID,
         Team_Name: 'Metros',
         rosterslots: '14', // tampered: validateDrop rejects > 2 open slots if trusted
         healthyrosterslots: '14',
@@ -450,7 +421,7 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     // A waived player (ordinal=1000) disappears from the waive-form select.
     await page.goto('modules.php?name=Waivers&action=waive');
     await expect(
-      page.locator('select[name="Player_ID"] option[value="200000031"]'),
+      page.locator(`select[name="Player_ID"] option[value="${WAIVE_TARGET_PID}"]`),
     ).toHaveCount(0);
   });
 
@@ -458,7 +429,7 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
@@ -475,22 +446,20 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     appState,
     page,
   }) => {
-    await appState({ 'Allow Waiver Moves': 'Yes', 'Current Season Ending Year': '2026' });
+    await appState(OFFSEASON_STATE);
     await page.goto('modules.php?name=Waivers');
 
     const form = page.locator('form[name="Waiver_Move"]');
     await expect(form).toBeVisible();
 
-    const playerOption = form.locator('select[name="Player_ID"] option[value]:not([value=""])').first();
+    const playerOption = form.locator(`select[name="Player_ID"] option[value="${FREE_AGENT_PID}"]`);
     await expect(playerOption).toBeAttached({ timeout: 5000 });
-    const playerID = await playerOption.getAttribute('value');
     const optionLabel = (await playerOption.textContent())?.trim() ?? '';
     const playerNameOnly = optionLabel.replace(/\s+\d.*$/, '').trim();
-    expect(playerID, 'expected at least one free-agent option').toBeTruthy();
     expect(playerNameOnly, 'expected a player display label').toBeTruthy();
 
     const response = await page.request.post('modules.php?name=Waivers', {
-      form: { Action: 'add', Player_ID: playerID!, Team_Name: 'Metros' },
+      form: { Action: 'add', Player_ID: FREE_AGENT_PID, Team_Name: 'Metros' },
       maxRedirects: 0,
     });
     const location = response.headers()['location'] ?? '';
@@ -498,17 +467,13 @@ test.describe('Waivers: server-side roster recount (backlog#1538)', () => {
     expect(location).not.toContain('result=player_added');
 
     // A waived player keeps teamid=1 (ordinal 1000), so the Team page cannot prove absence.
-    // The waive form lists only active Metros players (ordinal <= 960): a landed add would
+    // The waive form lists only active Metros players (ordinal <= JsbConstants::WAIVERS_ORDINAL): a landed add would
     // make the picked player appear there.
     await page.goto('modules.php?name=Waivers&action=waive');
     await expect(
-      page.locator(`form[name="Waiver_Move"] select[name="Player_ID"] option[value="${playerID}"]`),
+      page.locator(`form[name="Waiver_Move"] select[name="Player_ID"] option[value="${FREE_AGENT_PID}"]`),
       'refused add must not put the player on the active Metros roster',
     ).toHaveCount(0);
-  });
-
-  test.afterAll(async ({ request }) => {
-    await resetWaiverPlayer(request, 200000031);
   });
 });
 

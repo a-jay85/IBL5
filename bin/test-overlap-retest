@@ -572,6 +572,11 @@ case_update_script() {
     out="$(env -i PATH="$(dirname "$BASH"):/usr/bin:/bin" "$UPDATE" 2>&1)"; rc=$?
     h_eq "update-script: an empty environment exits 1" 1 "$rc"
     h_not_contains "update-script: with no unbound variable crash" "$out" "unbound variable"
+    for flag in --help -h; do
+        out="$(env -i PATH="$(dirname "$BASH"):/usr/bin:/bin" "$UPDATE" "$flag" 2>&1)"; rc=$?
+        h_eq "update-script: $flag exits 0 with an empty environment" 0 "$rc"
+        h_contains "update-script: $flag prints a usage line" "$out" "Usage:"
+    done
 }
 
 case_workflow_shape() {

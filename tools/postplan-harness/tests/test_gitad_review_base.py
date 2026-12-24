@@ -245,6 +245,30 @@ def test_copy_base_rewritten_parent_uses_recorded_tip(stacked):
     assert git.copy_base() == ReviewBase(shas["P"], "parent")
 
 
+def test_copy_base_amended_parent_tip_uses_recorded_tip(stacked):
+    """The parent amends only its last commit before the child is restacked. The
+    resolver then answers the commit below it, which still lists the parent's E.txt."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _sh(repo, "checkout", "parent")
+    (repo / "E.txt").write_text("e2\n")
+    _sh(repo, "commit", "-a", "--amend", "-m", "add E.txt, amended")
+    _sh(repo, "update-ref", "refs/remotes/origin/parent", "HEAD")
+    _sh(repo, "checkout", "child")
+    assert git.review_base().ref == _sh(repo, "rev-parse", f"{shas['P']}~1")
+    rb = git.copy_base()
+    assert rb == ReviewBase(shas["P"], "parent")
+    assert git.changed_files(rb.ref) == ["B.txt"]
+
+
+def test_copy_base_stale_record_below_resolver_base_keeps_resolver(stacked):
+    """A record older than the resolver's base must not widen the writer's diff."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _sh(repo, "config", "branch.child.iblBaseTip", _sh(repo, "rev-parse", f"{shas['P']}~1"))
+    assert git.copy_base().ref == shas["P"]
+
+
 @pytest.mark.parametrize("parent", [None, "master"])
 def test_copy_base_unstacked_ignores_stale_tip(stacked, monkeypatch, parent):
     git, repo, shas = stacked

@@ -1394,12 +1394,23 @@ class LiveGit:
         parent tip). The writer then describes only this branch's change. When that
         resolver answers master (parent ref gone, PR retargeted to master, GitHub or git
         error), a branch with a recorded parent uses its recorded tip instead
-        (backlog#2537). Unstacked or no usable record: MASTER_REVIEW_BASE."""
+        (backlog#2537). The recorded tip also wins when the resolver's base is its
+        ancestor: a parent that amended its last commit moves the merge-base below
+        commits that are still the parent's. Unstacked or no usable record:
+        the resolver's answer."""
         rb = self._stacked_base(for_copy=True)
-        return rb if rb != MASTER_REVIEW_BASE else self._recorded_parent_base()
+        rec = self._recorded_parent_base()
+        if rb == MASTER_REVIEW_BASE:
+            return rec
+        if rec == MASTER_REVIEW_BASE or rec.ref == rb.ref:
+            return rb
+        try:
+            return rec if self._is_ancestor(rb.ref, rec.ref) else rb
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            return rb
 
     def _recorded_parent_base(self) -> ReviewBase:
-        """copy_base's last resort: the parent tip bin/wt-new recorded (iblBaseTip, read by
+        """copy_base's view from the record: the parent tip bin/wt-new recorded (iblBaseTip, read by
         branch_base_tip_get). Offline. Used only when HEAD holds the tip and the tip is
         strictly newer than the master fork point; once master has been merged in, the
         tip no longer bounds this branch's work. Anything else is MASTER_REVIEW_BASE.

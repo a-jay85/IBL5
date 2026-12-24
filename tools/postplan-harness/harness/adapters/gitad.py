@@ -251,7 +251,8 @@ class LiveGit:
         Aborts any in-progress merge or rebase and hard-resets to the pre-rebase HEAD.
         Acts only when `_pre_rebase_sha` is set AND a rebase directory or MERGE_HEAD is
         present; otherwise it is a no-op to avoid destroying committed work during
-        unrelated phases.
+        unrelated phases. New untracked files are deleted only after `reset --hard`
+        exits 0 and git reports no merge or rebase left; anything else keeps them.
         """
         pre = self._pre_rebase_sha
         if pre is None:
@@ -275,13 +276,24 @@ class LiveGit:
                     pass
             return
         # Each step is best-effort: a hang or failure in one must not skip the next.
-        timed_out = [
-            args[0] for args in (("merge", "--abort"), ("rebase", "--abort"),
-                                 ("reset", "--hard", pre))
-            if self._emergency_git(*args) is None
-        ]
+        results = {
+            args[0]: self._emergency_git(*args)
+            for args in (("merge", "--abort"), ("rebase", "--abort"),
+                         ("reset", "--hard", pre))
+        }
+        timed_out = [step for step, proc in results.items() if proc is None]
+        # A tree still mid-rebase can carry another .gitignore, so a file the branch
+        # ignores lists as new and git has no copy of it. A check that cannot answer
+        # counts as not restored. rc 1 is the only "MERGE_HEAD is absent" answer.
+        reset = results["reset"]
+        restored = False
+        if reset is not None and reset.returncode == 0:
+            head = self._emergency_git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+            restored = head is not None and head.returncode == 1 and all(
+                p and not os.path.exists(p)
+                for p in (_git_path("rebase-merge"), _git_path("rebase-apply")))
         snap = getattr(self, "_untracked0", None)
-        if snap is not None:
+        if restored and snap is not None:
             proc = self._emergency_git("ls-files", "--others", "--exclude-standard", "-z")
             if proc is not None and proc.returncode == 0:
                 for rel in {p for p in (proc.stdout or "").split("\0") if p} - snap:
@@ -291,8 +303,11 @@ class LiveGit:
                         pass
         import sys as _sys
         _sys.stderr.write(
-            f"post-plan harness: SIGTERM — aborted merge/rebase in {self.worktree},"
-            f" restored to {pre[:12]}"
+            "post-plan harness: SIGTERM — "
+            + (f"aborted merge/rebase in {self.worktree}, restored to {pre[:12]}"
+               if restored else
+               f"could not confirm {self.worktree} is restored to {pre[:12]},"
+               " untracked files left in place")
             + (f" (timed out or failed to run: {', '.join(timed_out)})" if timed_out else "")
             + "\n"
         )

@@ -38,6 +38,7 @@ class BulkImportSummaryTest extends TestCase
         $result2 = new JsbImportResult();
         $result2->inserted = 7;
         $result2->updated = 2;
+        $result2->removed = 4;
 
         $summary->addResult($result1);
         $summary->addResult($result2);
@@ -46,6 +47,7 @@ class BulkImportSummaryTest extends TestCase
         $this->assertSame(17, $summary->totalInserted);
         $this->assertSame(7, $summary->totalUpdated);
         $this->assertSame(3, $summary->totalSkipped);
+        $this->assertSame(4, $summary->totalRemoved);
     }
 
     public function testAddResultCollectsErrorMessages(): void
@@ -94,6 +96,7 @@ class BulkImportSummaryTest extends TestCase
         $result->inserted = 100;
         $result->updated = 50;
         $result->skipped = 25;
+        $result->removed = 2;
         $summary->addResult($result);
 
         ob_start();
@@ -106,6 +109,7 @@ class BulkImportSummaryTest extends TestCase
         $this->assertStringContainsString('Records inserted:  100', $output);
         $this->assertStringContainsString('Records updated:   50', $output);
         $this->assertStringContainsString('Records skipped:   25', $output);
+        $this->assertStringContainsString('Records removed:   2', $output);
     }
 
     public function testPrintSummaryWithCustomTitle(): void
@@ -143,5 +147,6 @@ class BulkImportSummaryTest extends TestCase
 
         $this->assertIsString($output);
         $this->assertStringNotContainsString('Errors:', $output);
+        $this->assertStringNotContainsString('Records removed:', $output);
     }
 }

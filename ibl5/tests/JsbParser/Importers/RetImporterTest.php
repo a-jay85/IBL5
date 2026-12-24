@@ -30,6 +30,9 @@ final class RetImporterTest extends TestCase
 
     private ?\RuntimeException $removeThrows = null;
 
+    /** Affected rows markPlayerRetired() reports: 1 = flag flipped, 0 = already retired. */
+    private int $flagFlips = 1;
+
     /**
      * Build a synthetic .ret file from structured data.
      *
@@ -83,7 +86,7 @@ final class RetImporterTest extends TestCase
                 if ($markThrows !== null) {
                     throw $markThrows;
                 }
-                return 1;
+                return $this->flagFlips;
             }
         );
         $repo->method('getRetiredPlayersForYear')->willReturnCallback(fn (): array => $this->stored);
@@ -146,7 +149,7 @@ final class RetImporterTest extends TestCase
         $this->assertSame(1, $result->errors);
         $this->assertSame('ERROR: Retired player upsert failed for Known Retiree: db down', $result->messages[0]);
         $this->assertSame(0, $result->inserted);
-        $this->assertSame(0, $result->updated);
+        $this->assertSame(1, $result->updated, 'the flag was still written');
         $this->assertSame([101], $this->marked);
     }
 
@@ -192,6 +195,33 @@ final class RetImporterTest extends TestCase
 
         $this->assertSame(1, $result->inserted);
         $this->assertSame(1, $result->updated);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('realWriteProvider')]
+    public function testCountsOnlyRealWrites(int $upsertRows, int $flagRows, string $summary): void
+    {
+        $this->flagFlips = $flagRows;
+        $repo = $this->repository([101 => 'Known Retiree'], [$upsertRows]);
+
+        $result = (new RetImporter($repo))->import(
+            $this->buildRetFile([['name' => 'Known Retiree', 'pid' => 101]]),
+            2031,
+        );
+
+        $this->assertSame([101], $this->marked);
+        $this->assertSame($summary, $result->summary());
+    }
+
+    /** @return array<string, array{int, int, string}> */
+    public static function realWriteProvider(): array
+    {
+        return [
+            'new row and flag count one player once' => [1, 1, '1 inserted'],
+            'changed row' => [2, 0, '1 updated'],
+            'flag only' => [0, 1, '1 updated'],
+            'changed row and flag count one player once' => [2, 1, '1 updated'],
+            'nothing written' => [0, 0, 'No changes'],
+        ];
     }
 
     public function testImportFileReturnsErrorForMissingFile(): void

@@ -631,7 +631,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         )->execute();
 
         self::assertFalse($result->skipped);
-        self::assertContains('RET: 1 updated, 1 removed', $result->messages);
+        self::assertContains('RET: 1 removed', $result->messages);
         self::assertContains(
             'Removed retiree Dropped Ret (200000302) at 2008: this save no longer lists him',
             $result->messages,
@@ -674,6 +674,41 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         self::assertSame('Prior-season imports already ran for 2008', $result->detail);
     }
 
+    public function testChangedRetireeRowInCurrentSaveIsReported(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::exactly(2))->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000301 ? 2 : 0,
+        );
+
+        $this->assertCurrentSaveReportsOneUpdate($repo);
+    }
+
+    public function testRetiredFlagWriteAloneIsReported(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('getPlayerName')->willReturn('Known Player');
+        $repo->method('upsertRetiredPlayer')->willReturn(0);
+        $repo->expects(self::exactly(2))->method('markPlayerRetired')->willReturnCallback(
+            static fn (int $pid): int => $pid === 200000301 ? 1 : 0,
+        );
+
+        $this->assertCurrentSaveReportsOneUpdate($repo);
+    }
+
+    private function assertCurrentSaveReportsOneUpdate(JsbImportRepositoryInterface $repo): void
+    {
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "Dropped Ret 200000302\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 updated', $result->messages);
+    }
+
     public function testEqualInsertAndRemovalCountsStillReportTheRun(): void
     {
         $repo = $this->storedRetireesRepo();
@@ -690,7 +725,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         )->execute();
 
         self::assertFalse($result->skipped);
-        self::assertContains('RET: 1 inserted, 1 updated, 1 removed', $result->messages);
+        self::assertContains('RET: 1 inserted, 1 removed', $result->messages);
     }
 
     public function testEqualInsertAndErrorCountsStillReportTheRun(): void

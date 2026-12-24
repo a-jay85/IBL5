@@ -74,6 +74,10 @@ class RetImporter
                 ? $entry['jsb_pid']
                 : null;
 
+            // Count only real writes. recordUpsert() would count an unchanged row as updated.
+            $inserted = false;
+            $changed = false;
+
             try {
                 $affected = $this->repository->upsertRetiredPlayer([
                     'jsb_pid' => $entry['jsb_pid'],
@@ -81,17 +85,24 @@ class RetImporter
                     'player_name' => $entry['player_name'],
                     'pid' => $pid,
                 ]);
-                $result->recordUpsert($affected);
+                $inserted = $affected === JsbImportResult::AFFECTED_ROWS_INSERTED;
+                $changed = $affected > 0;
             } catch (\RuntimeException $e) {
                 $result->addError('Retired player upsert failed for ' . $entry['player_name'] . ': ' . $e->getMessage());
             }
 
             if ($pid !== null) {
                 try {
-                    $this->repository->markPlayerRetired($pid);
+                    $changed = $this->repository->markPlayerRetired($pid) > 0 || $changed;
                 } catch (\RuntimeException $e) {
                     $result->addError('Retired flag update failed for ' . $entry['player_name'] . ': ' . $e->getMessage());
                 }
+            }
+
+            if ($inserted) {
+                $result->addInserted();
+            } elseif ($changed) {
+                $result->addUpdated();
             }
         }
 

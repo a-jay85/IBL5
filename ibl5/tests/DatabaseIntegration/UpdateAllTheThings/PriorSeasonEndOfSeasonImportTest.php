@@ -360,6 +360,33 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
     }
 
     /**
+     * Uses real affected-row counts: a renamed retiree and a flag-only write are
+     * reported, and a rerun that writes nothing is not.
+     */
+    public function testCurrentSaveRereadReportsOnlyRealWrites(): void
+    {
+        $this->insertTestPlayer(self::JSB_PID, 'Prior Ret');
+        $this->insertChampion(self::PRIOR_YEAR);
+        $archive = $this->archiveResolver();
+        $retLines = static fn (array $messages): array => array_values(array_filter(
+            $messages,
+            static fn (mixed $message): bool => is_string($message) && str_starts_with($message, 'RET: '),
+        ));
+
+        $this->buildStep($archive)->execute();
+
+        self::assertSame([], $retLines($this->buildStep($archive, $archive)->execute()->messages));
+
+        $renamed = $this->archiveResolver(['ret' => str_replace('Prior Ret', 'Renamed Ret', self::RET_DATA)]);
+        self::assertSame(['RET: 1 updated'], $retLines($this->buildStep($archive, $renamed)->execute()->messages));
+        self::assertSame([], $retLines($this->buildStep($archive, $renamed)->execute()->messages));
+
+        $this->db->query('UPDATE `ibl_plr` SET `retired` = 0 WHERE `pid` = ' . self::JSB_PID);
+        self::assertSame(['RET: 1 updated'], $retLines($this->buildStep($archive, $renamed)->execute()->messages));
+        self::assertSame(1, $this->fetchRetiredFlag(self::JSB_PID));
+    }
+
+    /**
      * @param list<string> $messages
      * @return list<string>
      */

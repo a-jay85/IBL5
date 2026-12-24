@@ -160,7 +160,7 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
         }
 
         $retResult = $this->jsbService->processRetData($data, $this->priorYear);
-        if ($retResult->inserted + $retResult->removed + $retResult->errors === 0) {
+        if ($retResult->inserted + $retResult->updated + $retResult->removed + $retResult->errors === 0) {
             return true;
         }
 

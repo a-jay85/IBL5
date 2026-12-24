@@ -472,7 +472,8 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
             # A stack step that ends in a colon also covers the list or table under it.
             if ! [[ "$unit" =~ $STACK_WORD_RE ]] && ! [[ "$unit" =~ ^\ *([-*+]|[0-9]+[.\)])\  || "$unit" == \|* ]]; then in_list=0; fi
             if [ "$in_list" = 1 ] || [[ "$unit" =~ $STACK_WORD_RE ]]; then
-                [[ "$unit" =~ :[*\ ]*$ ]] && in_list=1
+                # A code fence after the colon adds " ; ..." to the unit.
+                [[ "$unit" =~ :[*\ ]*($|;) ]] && in_list=1
                 hit=$(other_stack_use "$unit") || hit='could not read the step'
                 [ -z "$hit" ] || { STACK_WHY="may use the stack for more than tests: ${hit:0:80}"; return 1; }
             fi

@@ -294,10 +294,14 @@ STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
 E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
 E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
-E2E_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu]nchanged code|[Bb]aseline'
-E2E_ROW_BEFORE_RE='[Pp]re-impl|[Bb]efore (editing|any edit|(the|any) (edit|change|fix))|[Uu](nchanged|ntouched|nfixed)'
+# The ways a plan says "run it before the change".
+BEFORE_WORDS_RE='[Pp]re-impl|([Bb]efore|BEFORE|[Pp]rior to) (you )?(implement(ing|ation)|editing|chang(e|ing)|fixing|((the|any|this|that|your) )?(implementation|edit|change|fix)|making (the|any|this) (edit|change|fix))|[Oo]n (the )?(master|main)( branch)? first'
+E2E_BEFORE_RE="$BEFORE_WORDS_RE|[Uu]nchanged code|[Bb]aseline"
+E2E_ROW_BEFORE_RE="$BEFORE_WORDS_RE|[Uu](nchanged|ntouched|nfixed)"
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
+# Acting on the site. Read in every paragraph, because a later one need not say "stack".
+SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|ed|ted)? (the|a|an|each|this|that|its) [A-Za-z `_-]{0,30}(form|button|link)|[Ll]og(s|ged)? (in as|into))([^A-Za-z]|$)'
 # "Stacks on `other-branch`" is about branches.
 STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]| o[^n])|[Cc]ontainers?([^A-Za-z]|$))|bin/wt-up|bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)'
 # Commands that start or stop the stack or run a test on it, up to their arguments.
@@ -341,7 +345,7 @@ names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
     # --no-run only prepares the database, and a "do not run" says nothing about what uses it.
     t=$(sed -E "s#bin/(db-test-up|wt-db-test)[^\`;|&]*--no-run##g
         s#(is|are|does) not (up|running|exist)##g
-        s#(^|[^A-Za-z-])([Nn]ot?|[Nn]ever|[Cc]annot|[A-Za-z]+n['’]t|[Ww]ithout|[Ss]kip|[Ii]nstead|[Rr]ather)[^A-Za-z]([^.;]|\.[^ ])*##g" <<<"$1")
+        s#(^|[^A-Za-z-])([Nn]ot?|[Nn]ever|[Cc]annot|[A-Za-z]+n('|’)t|[Ww]ithout|[Ss]kip|[Ii]nstead|[Rr]ather)[^A-Za-z]([^.;]|\.[^ ])*##g" <<<"$1")
     [[ "$t" =~ $DB_TEST_RE ]] || [[ "$t" =~ $E2E_TEST_RE ]]
 }
 
@@ -412,7 +416,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such comma
 }
 
 stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1
-    local text rule reason hit unit sec kind i seen=0 in_list=0
+    local text rule reason hit unit sec kind i seen=0 in_list=0 head=0 level
     local -a secs=() kinds=() units=()
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
@@ -466,9 +470,15 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
                     return 1
                 fi
             fi
+            # A heading that names the stack covers everything under it. Level 1 is the plan's title.
+            if [[ "$unit" =~ ^(#+)\  ]]; then
+                level=${#BASH_REMATCH[1]}
+                [ "$level" -gt "$head" ] || head=0
+                if [ "$head" = 0 ] && [ "$level" -gt 1 ] && [[ "$unit" =~ $STACK_WORD_RE ]]; then head=$level; fi
+            fi
             # A stack step that ends in a colon also covers the list or table under it.
             if ! [[ "$unit" =~ $STACK_WORD_RE ]] && ! [[ "$unit" =~ ^\ *([-*+]|[0-9]+[.\)])\  || "$unit" == \|* ]]; then in_list=0; fi
-            if [ "$in_list" = 1 ] || [[ "$unit" =~ $STACK_WORD_RE ]]; then
+            if [ "$in_list" = 1 ] || [ "$head" -gt 0 ] || [[ "$unit" =~ $STACK_WORD_RE ]]; then
                 # A code fence after the colon adds " ; ..." to the unit.
                 [[ "$unit" =~ :[*\ ]*($|;) ]] && in_list=1
                 hit=$(other_stack_use "$unit") || hit='could not read the step'
@@ -482,6 +492,10 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         # Plans often start the stack in one paragraph and run the test in the next.
         if [ "${secs[i+1]:-}" = "${secs[i]}" ] && names_a_test "${units[i+1]}"; then continue; fi
         STACK_WHY="no database test or E2E spec is named with it"; return 1
+    done
+    for ((i = 0; i < ${#units[@]}; i++)); do
+        [ "${kinds[i]}" = p ] && [[ "${units[i]}" =~ $SITE_ACTION_RE ]] || continue
+        STACK_WHY="acts on the site: ${BASH_REMATCH[2]:0:60}"; return 1
     done
     [ "$seen" = 1 ] || { STACK_WHY="could not find the step that needs it"; return 1; }
 }

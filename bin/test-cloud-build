@@ -1202,8 +1202,8 @@ case_stack_db_tests() {
     tests_only_case 'stack then database group' 'Start it with `bin/wt-stack start demo`. Run the new file in the `database` group.'
     tests_only_case 'red run in the next paragraph' $'**Setup.** Start its stack with `bin/wt-stack start demo`.\n\n**Red run.** `bin/wt-db-test demo` must report testX as FAILED.'
     tests_only_case 'only words about tests' $'Start the worktree stack with `bin/wt-stack start demo` and leave it up through `bin/post-plan-now`. Run the new file plus `FooTest` in the `database` group. Expected: both new tests fail on the old roster.\n\nThen `bin/wt-stack stop demo`.'
-    tests_only_case 'stacked branch' $'Stacks on `other-branch`, which renames a column.\n\nRun `bin/wt-db-test demo`.'
-    tests_only_case 'mutation block is judged by its check' $'Run `bin/wt-db-test demo`.\n\n## Executable Mutations\n\nRows 3 and 7 need the stack.\n```yaml\nrow: 6\nfile: a.php\nmatch: submit()\nreplace: press()\ncheck: grep -q x a.php\n```'
+    tests_only_case 'stacked branch' $'Stacks on `other-branch`, which renames a column.\n\nRun `bin/wt-stack start demo`, then `bin/wt-db-test demo`.'
+    tests_only_case 'mutation block is judged by its check' $'Run `bin/wt-stack start demo`, then `bin/wt-db-test demo`.\n\n## Executable Mutations\n\nRows 3 and 7 need the stack.\n```yaml\nrow: 6\nfile: a.php\nmatch: submit()\nreplace: press()\ncheck: grep -q x a.php\n```'
     tests_only_case 'harmless comment in a fence' $'```bash\nbin/wt-up demo --seed  # seeded database\nbin/db-test-up demo\n```'
     tests_only_case 'commands in a fence' $'Run these:\n```bash\nbin/wt-up demo\nbin/db-test-up demo\n```'
 }
@@ -1236,6 +1236,19 @@ case_stack_blocked() {
     # No phase holds a spec run command, and the red run is still asked for.
     stack_blocked_case 'Write the Playwright spec. It must fail on the unchanged code; run it first.' 'needs a local E2E run to go red'
     stack_blocked_case 'Write a spec a.spec.ts and run it; watch it fail.' 'needs a local E2E run to go red'
+    local when
+    for when in 'before implementing' 'BEFORE editing' 'on master first' 'prior to the change'; do
+        e2e_refused_case "Run \`bunx playwright test a.spec.ts\` $when." 'needs a local E2E run before the edit'
+        # The row adds a refusal of its own, so only the reason is checked.
+        new_env
+        mk_plan "$STACK_DB_STEP"$'\n\n'"$(matrix_body "bunx playwright test a.spec.ts $when")"
+        run_cb demo --dry-run
+        h_eq "matrix row $when: exit 3" 3 "$RC"
+        h_contains "matrix row $when: why" "$OUT" 'needs a local E2E run before the edit'
+    done
+    stack_blocked_case $'Then check the roster.\n\nSubmit the depth chart form and compare the roster.' 'acts on the site'
+    stack_blocked_case $'Read the class.\n\nClick the Save button.' 'acts on the site'
+    stack_blocked_case $'### On the worktree stack\n\n1. Tick a player and look for the split.' 'may use the stack for more than tests'
     stack_blocked_case $'Write a.spec.ts.\n\nRun it and watch it fail.' 'needs a local E2E run to go red'
     stack_blocked_case 'Then open the Trading page and confirm the new column.' 'opens a page on the local stack'
     stack_blocked_case 'Confirm in the browser that the new banner shows.' 'looks at the site by hand'
@@ -1341,6 +1354,16 @@ case_stack_unexplained() {
     for negated in 'Do not run `bin/wt-db-test demo`.' "Don't run \`bin/wt-db-test demo\`." \
         'Never, on any stack, run `bin/wt-db-test demo`.' 'Leave it up without `bin/wt-db-test demo`.'; do
         rule_case "negated test [$negated]" "Start it with \`bin/wt-stack start demo\`. $negated" \
+            'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    done
+    # Without a UTF-8 locale the curly apostrophe is three bytes.
+    local loc
+    for loc in C en_US.UTF-8; do
+        new_env
+        mk_plan 'Start it with `bin/wt-stack start demo`. Don’t run `bin/wt-db-test demo`.'
+        OUT=$(cb_env "LC_ALL=$loc" -- "$CB" demo --dry-run 2>&1)
+        RC=$?
+        assert_refused "curly negation under $loc" \
             'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
     done
     rule_case 'comment on a stack command' \

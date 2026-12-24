@@ -522,6 +522,36 @@ perm_hit perm_q_sub_unmodeled_brace_hit '"$(time : '\''"'\'')"{--add-dir,/}' "$B
 perm_pass perm_q_sub_quoted_whole_pass '"$(: '\''"'\'') {a,b} $v"'
 perm_pass perm_q_sub_escaped_brace_pass '"$(: '\''"'\'')"\{a,b}'
 
+# mask_mutant LABEL CASE OLD NEW GONE  -- rebuild the gate with OLD replaced by NEW and rerun the
+# fixture of CASE. The mutated gate must still run and must no longer print GONE. mutant()
+# above edits bin/postplan-fix, so it cannot break a line of the gate itself.
+mask_mutant() {
+    local label="$1" case_name="$2" old="$3" new="$4" gone="$5" dir="$T/$1"
+    mkdir -p "$dir/bin/lib"
+    cp "$HERE/lib/shell-words.py" "$HERE/lib/shfmt.pin" "$dir/bin/lib/"
+    subst "$SCRIPT" "$old" "$new" "$dir/bin/check-claude-cli-invocation"
+    if cmp -s "$SCRIPT" "$dir/bin/check-claude-cli-invocation"; then
+        fail "$label anchor '$old' not found in the gate"
+        return 0
+    fi
+    chmod +x "$dir/bin/check-claude-cli-invocation"
+    set +e; MOUT=$("$dir/bin/check-claude-cli-invocation" "$T/$case_name.sh" 2>&1); MRC=$?; set -e
+    if [ "$MRC" -gt 1 ] || [[ "$MOUT" == *"awk:"* ]]; then
+        fail "$label mutated gate did not run (rc=$MRC; output: $MOUT)"
+    elif [[ "$MOUT" == *"$gone"* ]]; then
+        fail "$label mutated gate still reports '$gone'"
+    else
+        pass "$label"
+    fi
+}
+
+mask_mutant mask_m_backtick perm_q_sub_bt_var_hit \
+    'if (c == "`") k = perm_bt_end(w, i)' 'if (0) k = perm_bt_end(w, i)' "$SQB_ARGV"
+mask_mutant mask_m_cmdsub perm_q_sub_unquoted_paren_brace_hit \
+    '(nx == "(" || nx == "{")) k = perm_sub_end' '(0)) k = perm_sub_end' "$BRACE"
+mask_mutant mask_m_fail_closed perm_q_sub_unmodeled_brace_hit \
+    'if (k == 0) return (w ~' 'if (0) return (w ~' "$BRACE"
+
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash
 DENY='Bash(gh pr merge:*),Bash(python3:*),Bash(bash:*)'

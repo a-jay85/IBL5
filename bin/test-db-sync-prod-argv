@@ -574,6 +574,21 @@ else
     failcase "S5 only backup kept" "no file at [$S5_FILE]"
 fi
 
+# S6-S7: the printed recovery command runs, and its import reads the kept backup.
+run_hint() {  # <label>: runs the command from the last $ERR
+    local hint rc=0
+    hint=$(sed -n 's/^    \(bash -c .*\)$/\1/p' <<<"$ERR")
+    assert_eq "$1 one recovery command" "1" "$(grep -c . <<<"$hint" || true)"
+    : > "$TMP/hint-body"
+    PATH="$STUBBIN:$PATH" STUB_BODY_LOG="$TMP/hint-body" bash -c "$hint" >/dev/null 2>&1 || rc=$?
+    assert_eq "$1 recovery command exits 0" "0" "$rc"
+    assert_match "$1 recovery command imports the backup" "INSERT INTO ibl_api_keys" "$(cat "$TMP/hint-body")"
+    assert_eq "$1 old hint gone" "0" "$(count_in 'bin/db-query db_import_sql' "$ERR")"
+}
+run_hint S6
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="SELECT 1;"
+run_hint S7
+
 run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub schema dump" STUB_PRE_VERSIONS="$R_PRE"
 prod_case G13 1 0 "schema data generated"
 assert_eq "G13 history restored" "1" "$(count_in "$G_INS" "$LOG")"

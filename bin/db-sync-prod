@@ -351,6 +351,15 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
     return 0
 }
 
+# Print a command that replays the preserved-tables backup. It runs in bash because
+# db_import_sql reads PIPESTATUS, which an interactive zsh does not have.
+print_replay_hint() {  # <backup-file>
+    printf '  Put the rows back before you run the sync again:\n' >&2
+    # shellcheck disable=SC2016  # the operator's bash expands $1 to $3
+    printf '    bash -c '\''. "$1" && db_import_sql "$2" < "$3"'\'' _ %q %q %q\n' \
+        "$REPO_ROOT/bin/lib/db-helpers.sh" "$DB_CONTAINER" "$1" >&2
+}
+
 # Tables holding LOCAL-ONLY state that a prod sync must not destroy.
 #
 # Prod either has no rows here or has different ones, so the prod dump's
@@ -542,7 +551,7 @@ if [ -n "$SNAPSHOT" ]; then
       if [ -n "$PRESERVE_TMP" ] && [ -f "$PRESERVE_TMP" ]; then
           printf 'ERROR: snapshot load failed. Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
           printf '  The surviving state may be partial (--force runs all DROPs before returning).\n' >&2
-          printf '  Re-run the replay with: bin/db-query db_import_sql %s < %s\n' "$DB_CONTAINER" "$PRESERVE_TMP" >&2
+          print_replay_hint "$PRESERVE_TMP"
       fi
       restore_pre_sync_history # snapshot load failed
       exit 1
@@ -553,7 +562,7 @@ if [ -n "$SNAPSHOT" ]; then
       db_import_sql "$DB_CONTAINER" < "$PRESERVE_TMP" || {
           printf 'ERROR: replay of preserved-tables backup failed. The state may be partial.\n' >&2
           printf '  Backup file retained at: %s\n' "$PRESERVE_TMP" >&2
-          printf '  Re-run the replay with: bin/db-query db_import_sql %s < %s\n' "$DB_CONTAINER" "$PRESERVE_TMP" >&2
+          print_replay_hint "$PRESERVE_TMP"
           restore_pre_sync_history # backup replay failed
           exit 1
       }

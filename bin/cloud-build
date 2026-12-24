@@ -332,6 +332,27 @@ names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
     [[ "$t" =~ $DB_TEST_RE ]] || [[ "$t" =~ $E2E_TEST_RE ]]
 }
 
+e2e_commands() {  # one line per spec run on stdin, with all its words
+    # A separator inside quotes or a redirect such as 2>&1 does not end the command.
+    awk '{
+        s = $0
+        while (match(s, /((npx|bunx) playwright test|bin\/e2e-wt|bin\/test e2e)/)) {
+            out = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); quote = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "`") break
+                if (c == "\\") { out = out c substr(s, i + 1, 1); i++; continue }
+                if (quote != "") { if (c == quote) quote = "" }
+                else if (c == "\047" || c == "\042") quote = c
+                else if (c == ";" || c == "|") break
+                else if (c == "&" && substr(s, i - 1, 1) != ">" && substr(s, i + 1, 1) != ">") break
+                out = out c
+            }
+            print out
+        }
+    }'
+}
+
 e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the same result
     local cmd word prev
     local -a words
@@ -357,7 +378,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the
             STACK_WHY="runs Playwright in a way CI does not: $word"
             return 1
         done
-    done < <(grep -oE '((npx|bunx) playwright test|bin/e2e-wt|bin/test e2e)[^`;|&]*' <<<"$1")
+    done < <(e2e_commands <<<"$1")
 }
 
 stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1

@@ -1288,6 +1288,10 @@ case_stack_e2e_refused() {
         'npx playwright test --update-snapshots' \
         'npx playwright test --repeat-each=10 a.spec.ts' \
         "npx playwright test '--headed' a.spec.ts" \
+        'npx playwright test --grep "trade|waiver" --headed' \
+        "npx playwright test -g 'a;b&c' --headed" \
+        'bunx playwright test a.spec.ts 2>&1 --update-snapshots' \
+        'bunx playwright test a.spec.ts &>out.log --headed' \
         'npx playwright test tests/e2e/smoke/visual-regression.spec.ts'; do
         e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
     done

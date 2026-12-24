@@ -2,6 +2,7 @@ import { test, expect } from '../fixtures/auth-isolated';
 import { test as publicTest, expect as publicExpect } from '../fixtures/public';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
+import { submitAndAwaitRedirect } from '../helpers/depth-chart-submit';
 
 // Depth Chart submission flow — these tests mutate shared DB state via form
 // POSTs, so they run serially. They collectively exercise the Post-Redirect-
@@ -87,24 +88,30 @@ test.describe('Depth Chart submission', () => {
     const firstPg = page
       .locator('.depth-chart-table select[name^="pg"]')
       .first();
-    await firstPg.selectOption('3');
+    // Pick a value the DB does not already hold, so the read-back proves a write.
+    const target = (await firstPg.inputValue()) === '3' ? '4' : '3';
+    await firstPg.selectOption(target);
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
-        await page.locator('.depth-chart-buttons .depth-chart-submit-btn').click();
+        await submitAndAwaitRedirect(
+          page,
+          page.locator('.depth-chart-buttons .depth-chart-submit-btn'),
+        );
       },
       expectSameSpot: async () => {
         // PRG landed us back on the module URL (not op=submit) with a fresh form.
         // The success flash is deliberately NOT asserted — see the shared-session
         // note at the top of this file; the durable success proof is the readBack.
-        await expect(page).toHaveURL(/modules\.php\?name=DepthChartEntry(?!.*op=submit)/);
         await expect(page.locator('.depth-chart-form')).toBeVisible();
         await assertNoPhpErrors(page, 'after depth chart submission');
       },
       readBack: async () => {
+        // Fresh GET: the redirected page can echo POSTed values from the flash.
+        await page.reload();
         await expect(
           page.locator('.depth-chart-table select[name^="pg"]').first(),
-        ).toHaveValue('3');
+        ).toHaveValue(target);
       },
     });
   });
@@ -299,15 +306,19 @@ test.describe('Depth Chart submission', () => {
       }
     }
 
-    // Resubmit — must now pass validation with the fresh token.
-    await page.locator('.depth-chart-buttons .depth-chart-submit-btn').click();
+    // Resubmit — must now pass validation with the fresh token. Wait for the new
+    // document: the URL already matches, and the alert must be checked there.
+    await submitAndAwaitRedirect(
+      page,
+      page.locator('.depth-chart-buttons .depth-chart-submit-btn'),
+    );
 
     // Both success and validation-failure take the PRG redirect, so the durable
     // discriminator for "resubmit succeeded" is: we redirected back to the module
     // URL AND no validation-error alert rendered. The success flash is not asserted
     // (shared-session steal — see the note at the top of this file); the error flash
     // key is module-scoped, so its absence here is not racy.
-    await page.waitForURL(/modules\.php\?name=DepthChartEntry(?!.*op=submit)/, { timeout: 15_000 });
+    await expect(page.locator('.depth-chart-form')).toBeVisible();
     await expect(page.locator('.d-alert-error')).not.toBeVisible();
   });
 
@@ -405,7 +416,10 @@ test.describe('Depth Chart submission', () => {
     const firstPg = page
       .locator('.depth-chart-table select[name^="pg"]')
       .first();
-    await firstPg.selectOption('3');
+    // Pick a value the DB does not already hold (earlier tests in this serial
+    // file write this slot), so the read-back proves this submit wrote it.
+    const target = (await firstPg.inputValue()) === '3' ? '4' : '3';
+    await firstPg.selectOption(target);
 
     // Tamper the hidden Team_Name to a real victim team the session doesn't own.
     await page.evaluate(() => {
@@ -417,18 +431,19 @@ test.describe('Depth Chart submission', () => {
       }
     });
 
-    await page.locator('.depth-chart-buttons .depth-chart-submit-btn').click();
+    await submitAndAwaitRedirect(
+      page,
+      page.locator('.depth-chart-buttons .depth-chart-submit-btn'),
+    );
 
     // Treated as a normal Monarchs submission (Team_Name ignored): PRG back to
     // the module, and the change persisted on Monarchs. The success flash is not
     // asserted (shared-session steal — see the note at the top of this file); the
     // durable proof the write landed on Monarchs is the read-back below.
-    await expect(page).toHaveURL(
-      /modules\.php\?name=DepthChartEntry(?!.*op=submit)/,
-    );
+    await page.reload();
     await expect(
       page.locator('.depth-chart-table select[name^="pg"]').first(),
-    ).toHaveValue('3');
+    ).toHaveValue(target);
     await assertNoPhpErrors(page, 'after IDOR-tampered depth chart submission');
   });
 });

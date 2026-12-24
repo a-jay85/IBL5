@@ -50,6 +50,19 @@ class BulkImportSummaryTest extends TestCase
         $this->assertSame(4, $summary->totalRemoved);
     }
 
+    public function testRemovedCountsAddUpAcrossResults(): void
+    {
+        $summary = new BulkImportSummary();
+
+        foreach ([1, 4] as $removed) {
+            $result = new JsbImportResult();
+            $result->removed = $removed;
+            $summary->addResult($result);
+        }
+
+        $this->assertSame(5, $summary->totalRemoved);
+    }
+
     public function testAddResultCollectsErrorMessages(): void
     {
         $summary = new BulkImportSummary();

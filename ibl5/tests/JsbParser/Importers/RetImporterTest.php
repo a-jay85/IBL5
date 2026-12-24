@@ -153,6 +153,19 @@ final class RetImporterTest extends TestCase
         $this->assertSame([101], $this->marked);
     }
 
+    public function testUpsertFailureWithNoFlagWriteCountsNoUpdate(): void
+    {
+        $repo = $this->repository([], [1], new \RuntimeException('db down'));
+        $data = $this->buildRetFile([['name' => 'Unknown Retiree', 'pid' => 202]]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame([], $this->marked);
+        $this->assertSame(1, $result->errors);
+        $this->assertSame(0, $result->inserted);
+        $this->assertSame(0, $result->updated);
+    }
+
     public function testMarkPlayerRetiredFailureAddsError(): void
     {
         $repo = $this->repository([101 => 'Known Retiree'], [1], null, new \RuntimeException('flag boom'));

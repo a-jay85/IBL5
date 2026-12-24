@@ -44,7 +44,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}
-        run: bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --overlap-scan
+          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # This check run lands on master HEAD, where a red one blocks promotion to production.
+        # A failed scan warns and stays green, and the cron runs it again.
+        run: |
+          bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --target-url="$RUN_URL" --overlap-scan \
+            || echo "::warning::OVERLAP: the scan failed (exit $?); the next run retries"
   update:
     if: github.event_name == 'workflow_dispatch' && inputs.pr != ''
     runs-on: ubuntu-26.04
@@ -65,4 +71,5 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.head_sha }}
-        run: bin/overlap-update-branch
+        # Green on failure for the same reason as the scan. The next scan asks for the update again.
+        run: bin/overlap-update-branch || echo "::warning::OVERLAP: the branch update failed (exit $?)"

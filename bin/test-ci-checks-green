@@ -1731,7 +1731,8 @@ sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re
 # A copy that matches titles with startswith($t) counts the " (retry)" title, so these
 # fixtures can tell the exact match from a prefix match.
 sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
-cp "$SCRIPT_DIR/lib/gh-retry.sh" "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$sg12_dir/lib/"
+cp "$SCRIPT_DIR/lib/gh-retry.sh" "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" \
+    "$SCRIPT_DIR/lib/overlap-retest.sh" "$sg12_dir/lib/"
 sg12_src="$(cat "$SETTLE")"
 sg12_exact='select(.title == $t)'
 sg12_prefix='select(.title | startswith($t))'

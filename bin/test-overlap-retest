@@ -592,7 +592,11 @@ case_workflow_shape() {
     else
         h_fail "workflow-shape: CI_PAT is in the update job" "CI_PAT line=$pat_at update line=$update_at"
     fi
-    for f in overlap-retest.yml all-checks-settled.yml; do
+    h_contains "workflow-shape: a failed scan warns instead of reddening master" "$(cat "$wf")" \
+        '|| echo "::warning::OVERLAP: the scan failed'
+    h_contains "workflow-shape: a failed update warns instead of reddening master" "$(cat "$wf")" \
+        'bin/overlap-update-branch || echo "::warning::OVERLAP:'
+    for f in overlap-retest.yml all-checks-settled.yml human-signoff.yml; do
         h_contains "workflow-shape: $f passes OVERLAP_RETEST" "$(cat "$ROOT_DIR/.github/workflows/$f")" \
             'OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}'
     done

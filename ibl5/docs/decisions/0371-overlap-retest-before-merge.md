@@ -1,6 +1,6 @@
 ---
 description: A green PR is held pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs on the real combination.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # ADR-0371: Retest a PR when a merged PR touched the same files
@@ -73,6 +73,7 @@ Re-measured on 2026-12-22 with the shipped rule (`bin/lib/overlap_retest.py back
 - Negative: the settle job's shallow clone treats a branch more than 500 commits behind as unreadable. The scan uses a full clone and still covers it.
 - Negative: an update can land while an agent is pushing to the same branch. That push then needs a rebase.
 - Negative: a fork PR, or an expired `CI_PAT`, is released at 90 minutes without a retest.
+- Negative: both jobs in `.github/workflows/overlap-retest.yml` report success when their script fails, because their check runs land on master's head and a red one would block promotion to production. A failure shows only as a warning on the run.
 - Clashes between PRs that share no file are not covered.
 
 ## Trunk trial

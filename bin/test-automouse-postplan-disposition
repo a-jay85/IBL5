@@ -57,7 +57,7 @@ extract_fn() {
 # shellcheck source=lib/automouse-queue-order.sh
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
 
-for fn in automouse_pr_state automouse_branch_for_plan dispose_plan_done dispose_entry claim_pr_terminal \
+for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_plan_done dispose_entry claim_pr_terminal \
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
           postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \
@@ -88,6 +88,19 @@ case "${STUB_MODE:-none}" in
     closed) : ;;
     none)   : ;;
     error)  exit 1 ;;
+    json)
+        # Run the caller's real --jq filter over $STUB_JSON, kept to the --head branch.
+        head="" filter=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --head) head=$2; shift 2 ;;
+                --jq)   filter=$2; shift 2 ;;
+                *)      shift ;;
+            esac
+        done
+        printf '%s' "$STUB_JSON" \
+            | jq --arg h "$head" '[.[] | select(.headRefName == $h)]' \
+            | jq -r "$filter" ;;
 esac
 STUB
 chmod +x "$STUB_DIR/gh"
@@ -451,12 +464,12 @@ d8_check d8-skip-model-mtime 'declares an unusable impl_model' 0 "bad-model"
 # Group c — claim-time call site (Phase 4), static assertions over $RUNNER
 # ---------------------------------------------------------------------------
 
-# c1: ordering — Terminal-disposition guard comment < automouse_pr_state "$CLAIM_BRANCH" < attempt counter increment
+# c1: ordering — Terminal-disposition guard comment < plan_pr_state call < attempt counter increment
 # Anchor on the unique comment immediately after the depends_on esac (at ~1437), not the first
 # bare esac in the file (~line 615), so the ordering assertion targets the correct insertion point.
 c1_result=$(awk '
     /# Terminal-disposition guard:/ { e=NR }
-    /automouse_pr_state "\$CLAIM_BRANCH"/ { g=NR }
+    /CLAIM_PR=\$\(plan_pr_state / { g=NR }
     /# Increment attempt counter$/ { i=NR }
     END { if (e>0 && g>0 && i>0 && e<g && g<i) print "OK"; else print "ORDER-FAIL e="e" g="g" i="i }
 ' "$RUNNER")
@@ -2000,6 +2013,239 @@ if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl"
     echo "ok: b14-prompt-impl-calls-picker"
 else
     echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
+fi
+
+# ---------------------------------------------------------------------------
+# Group own — claim-time PR ownership (backlog#2528). Keep it last: it sets
+# NIGHTLY_DIR, HANDOFF_DIR, LOG and REPO for its own fixtures.
+# ---------------------------------------------------------------------------
+OWN_DIR=$(mktemp -d)
+trap 'rm -rf "$STUB_DIR" "$H" "$OWN_DIR" "$_USAGE_TMP"' EXIT
+NIGHTLY_DIR="$OWN_DIR/state"; QUEUE_DIR="$NIGHTLY_DIR/queue"
+HANDOFF_DIR="$NIGHTLY_DIR/handoff"; LOG="$OWN_DIR/log"; REPO="$OWN_DIR/repo"
+mkdir -p "$QUEUE_DIR" "$HANDOFF_DIR" "$NIGHTLY_DIR/queued-at" "$REPO"
+git -C "$REPO" init -q
+git -C "$REPO" -c user.name=t -c user.email=t@example.invalid \
+    commit -q --allow-empty -m init
+own_pr() { # own_pr <branch> <state> <createdAt> — one PR object
+    printf '{"headRefName":"%s","state":"%s","url":"https://example.invalid/pr/9","createdAt":"%s"}' "$1" "$2" "$3"
+}
+export STUB_JSON STUB_MODE=json
+export PATH="$STUB_DIR:$PATH"
+own_ok() { echo "ok: $1"; }
+own_fail() { echo "FAIL: $1 — $2"; FAILED=1; }
+
+STUB_JSON="[$(own_pr s MERGED 2020-01-01T00:00:00Z)]"
+own_out=$(automouse_pr_state s); own_rc=$?
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED https://example.invalid/pr/9" ]; then
+    own_ok own0-no-floor-returns-old-pr
+else
+    own_fail own0-no-floor-returns-old-pr "rc=$own_rc out='$own_out'"
+fi
+
+# --- queue add stamps the queue time (real bin/automouse/queue) -------------
+own_qfix() { # fresh NIGHTLY_DIR + PLANS_DIR; sets OQ
+    OQ=$(mktemp -d "$OWN_DIR/q.XXXXXX")
+    mkdir -p "$OQ/night/queue" "$OQ/night/skipped" "$OQ/night/done" "$OQ/plans"
+}
+own_plan() { printf -- '---\nimpl_model: sonnet\n---\n\n# fixture plan %s\n' "$1" > "$OQ/plans/$1.md"; }
+own_q() { NIGHTLY_DIR="$OQ/night" PLANS_DIR="$OQ/plans" AUTOMOUSE_CHECK_PLAN=/usr/bin/true "$SCRIPT_DIR/automouse/queue" "$@"; }
+own_stamp() { cat "$OQ/night/queued-at/$1.md" 2>/dev/null; }
+
+own_qfix; own_plan p
+touch -t 202001010000 "$OQ/plans/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?; own_t1=$(date +%s)
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ] && [ "$own_s" -le "$own_t1" ]; then
+    own_ok own-add-stamps-now
+else
+    own_fail own-add-stamps-now "rc=$own_rc stamp='$own_s' window=$own_t0..$own_t1"
+fi
+
+own_qfix; own_plan a; own_plan b; own_plan c
+touch -t 202001010000 "$OQ/plans/c.md"
+own_q add a >/dev/null 2>&1; own_q add b >/dev/null 2>&1; own_q add c >/dev/null 2>&1
+own_out=$(queue_entries "$OQ/night/queue")
+if [ "$(wc -l <<< "$own_out" | tr -d ' ')" = 3 ] && [[ "$(tail -n 1 <<< "$own_out")" == *-c.md ]]; then
+    own_ok own-add-ancient-mtime-goes-last
+else
+    own_fail own-add-ancient-mtime-goes-last "entries='$own_out'"
+fi
+
+own_qfix; own_plan p
+own_q add p >/dev/null 2>&1
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+own_q add p >/dev/null 2>&1; own_q add p --front >/dev/null 2>&1
+if [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-add-already-queued-keeps-stamp
+else
+    own_fail own-add-already-queued-keeps-stamp "stamp='$(own_stamp p)'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/done/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ]; then
+    own_ok own-readd-refreshes-stamp
+else
+    own_fail own-readd-refreshes-stamp "rc=$own_rc stamp='$own_s'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/skipped/p.md"
+own_out=$(own_q requeue 2>&1); own_rc=$?
+if [ "$own_rc" -eq 0 ] && queue_entry_for_slug "$OQ/night/queue" p.md >/dev/null \
+   && [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-requeue-keeps-stamp
+else
+    own_fail own-requeue-keeps-stamp "rc=$own_rc stamp='$(own_stamp p)' out='$own_out'"
+fi
+
+own_qfix; own_plan p
+: > "$OQ/night/queued-at"
+own_out=$(own_q add p 2>&1); own_rc=$?
+if [ "$own_rc" -eq 1 ] && grep -qF "$OQ/night/queued-at/p.md" <<< "$own_out" \
+   && [ -z "$(queue_entries "$OQ/night/queue")" ]; then
+    own_ok own-add-unwritable-stamp-refuses
+else
+    own_fail own-add-unwritable-stamp-refuses "rc=$own_rc out='$own_out'"
+fi
+
+# --- branch-slug claim keeps a lasting owner record ------------------------
+own_claim() { (cd "$REPO" && "$SCRIPT_DIR/automouse/branch-slug" claim "$@" >/dev/null 2>&1); }
+
+git -C "$REPO" branch old-s
+own_claim old-s plan-a; own_rc=$?
+git -C "$REPO" branch -q -D old-s
+own_out=$(git -C "$REPO" config --get automouseclaim.old-s.plan)
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = plan-a ]; then
+    own_ok own-claim-record-survives-branch-delete
+else
+    own_fail own-claim-record-survives-branch-delete "rc=$own_rc owner='$own_out'"
+fi
+
+cp "$REPO/.git/config" "$OWN_DIR/config.before"
+own_claim no-such-branch plan-a; own_rc=$?
+if [ "$own_rc" -eq 1 ] && cmp -s "$REPO/.git/config" "$OWN_DIR/config.before"; then
+    own_ok own-claim-unknown-branch-writes-nothing
+else
+    own_fail own-claim-unknown-branch-writes-nothing "rc=$own_rc"
+fi
+
+git -C "$REPO" branch held-s
+own_claim held-s plan-a
+cp "$REPO/.git/config" "$OWN_DIR/config.before"
+own_claim held-s plan-b; own_rc=$?
+if [ "$own_rc" -eq 1 ] && cmp -s "$REPO/.git/config" "$OWN_DIR/config.before"; then
+    own_ok own-claim-foreign-branch-writes-nothing
+else
+    own_fail own-claim-foreign-branch-writes-nothing "rc=$own_rc"
+fi
+
+# --- plan_pr_state: which PR may finish a plan ------------------------------
+OWN_URL=https://example.invalid/pr/9
+own_reset() { # own_reset [stamp] — no handoff, no owner record, empty log
+    rm -f "$HANDOFF_DIR/s.md.json" "$NIGHTLY_DIR/queued-at/s.md" "$STUB_CALLS"
+    git -C "$REPO" config --unset automouseclaim.s.plan 2>/dev/null || true
+    : > "$LOG"
+    [ $# -eq 0 ] || printf '%s\n' "$1" > "$NIGHTLY_DIR/queued-at/s.md"
+}
+own_run() { own_out=$(plan_pr_state s.md s); own_rc=$?; }
+
+own_bad=""
+for own_state in MERGED OPEN; do
+    own_reset 1766534400
+    STUB_JSON="[$(own_pr s "$own_state" 2025-12-23T23:59:59Z)]"; own_run
+    [ "$own_rc" -eq 1 ] && [ -z "$own_out" ] || own_bad="$own_bad $own_state:rc=$own_rc,out=$own_out"
+done
+if [ -z "$own_bad" ]; then
+    own_ok own-older-pr-ignored
+else
+    own_fail own-older-pr-ignored "$own_bad"
+fi
+
+own_reset 1766534400
+STUB_JSON="[$(own_pr s MERGED 2025-12-24T00:00:00Z)]"; own_run
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED $OWN_URL" ]; then
+    own_ok own-newer-pr-counts
+else
+    own_fail own-newer-pr-counts "rc=$own_rc out='$own_out'"
+fi
+
+STUB_JSON="[$(own_pr s MERGED 2099-01-01T00:00:00Z)]"
+own_refused() { # own_refused <log text> — rc 1, no gh call, and the log line
+    [ "$own_rc" -eq 1 ] && [ ! -s "$STUB_CALLS" ] && grep -qF "$1" "$LOG"
+}
+own_bad=""
+own_reset; own_run
+own_refused 'no usable queue stamp' || own_bad="$own_bad missing:rc=$own_rc"
+own_reset ""; : > "$NIGHTLY_DIR/queued-at/s.md"; own_run
+own_refused 'no usable queue stamp' || own_bad="$own_bad empty:rc=$own_rc"
+if [ -z "$own_bad" ]; then
+    own_ok own-missing-or-empty-stamp
+else
+    own_fail own-missing-or-empty-stamp "$own_bad"
+fi
+
+own_reset 12x; own_run
+if own_refused 'no usable queue stamp'; then
+    own_ok own-malformed-stamp
+else
+    own_fail own-malformed-stamp "rc=$own_rc out='$own_out'"
+fi
+
+own_reset 1766534400
+git -C "$REPO" config automouseclaim.s.plan plan-a; own_run
+own_a=$own_rc; own_log=$(cat "$LOG")
+git -C "$REPO" config automouseclaim.s.plan s; own_run
+if [ "$own_a" -eq 1 ] && grep -qF 'belongs to plan plan-a' <<< "$own_log" && [ "$own_rc" -eq 0 ]; then
+    own_ok own-foreign-owner-ignored
+else
+    own_fail own-foreign-owner-ignored "foreign rc=$own_a own rc=$own_rc"
+fi
+
+own_reset 1766534400
+own_repo=$REPO; REPO="$OWN_DIR/no-such-repo"; own_run; REPO=$own_repo
+if [ "$own_rc" -eq 1 ] && [ -z "$own_out" ]; then
+    own_ok own-owner-read-failure
+else
+    own_fail own-owner-read-failure "rc=$own_rc out='$own_out'"
+fi
+
+own_reset
+printf '{"branch":"s-2"}\n' > "$HANDOFF_DIR/s.md.json"
+STUB_JSON="[$(own_pr s-2 MERGED 2020-01-01T00:00:00Z)]"; own_run
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED $OWN_URL" ]; then
+    own_ok own-handoff-branch-exempt
+else
+    own_fail own-handoff-branch-exempt "rc=$own_rc out='$own_out'"
+fi
+
+if [ "$(grep -cF 'CLAIM_PR=$(plan_pr_state "$PLAN_NAME" "$PLAN_SLUG")' "$RUNNER")" = 1 ]; then
+    own_ok own-claim-site-wired
+else
+    own_fail own-claim-site-wired "claim-time call site does not use plan_pr_state"
+fi
+
+own_qfix; own_plan s
+own_q add s >/dev/null 2>&1
+own_night=$NIGHTLY_DIR; NIGHTLY_DIR="$OQ/night"; HANDOFF_DIR="$OQ/night/handoff"
+git -C "$REPO" config --unset automouseclaim.s.plan 2>/dev/null || true
+STUB_JSON="[$(own_pr s MERGED 2020-01-01T00:00:00Z)]"; own_run
+own_a=$own_rc
+STUB_JSON="[$(own_pr s MERGED 2099-01-01T00:00:00Z)]"; own_run
+own_term=1
+[ "$own_rc" -ne 0 ] || { claim_pr_terminal s.md "${own_out%% *}" && own_term=0; }
+NIGHTLY_DIR=$own_night; HANDOFF_DIR="$own_night/handoff"
+if [ "$own_a" -eq 1 ] && [ "$own_rc" -eq 0 ] && [ "$own_term" -eq 0 ]; then
+    own_ok own-add-then-claim
+else
+    own_fail own-add-then-claim "old rc=$own_a new rc=$own_rc terminal=$own_term"
 fi
 
 # ---------------------------------------------------------------------------

@@ -1541,3 +1541,27 @@ def test_close_calls_clear_and_bare_forks_yield_no_section():
     assert "## Close calls" not in out
     assert "close-calls-begin" not in out
     assert out == _CC_BODY
+
+
+@pytest.mark.parametrize("false_opener", [
+    "``` x ``` is inline code", "    ```", "\t~~~", "```a`b"])
+def test_close_calls_lands_above_manual_testing_after_a_false_fence_opener(false_opener):
+    body = f"{false_opener}\n\n## Manual Testing\n\n- [ ] row\n"
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("opener,closer", [
+    ("```", "```"), ("   ```text", "```"), ("````", "````"), ("~~~ a`b", "~~~"),
+    ("  ```", "    ```")])
+def test_manual_testing_span_still_skips_a_fenced_heading(opener, closer):
+    body = f"{opener}\n## Manual Testing\n{closer}\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")
+
+
+def test_commented_heading_after_a_false_opener_stays_hidden():
+    body = "    ```\n\n<!--\n## Manual Testing\n-->\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")
+
+
+_CC_FALSE_OPENER_BLOCK = "<!-- test-close-calls -->"

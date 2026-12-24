@@ -1310,13 +1310,35 @@ MANUAL_TESTING_SENTINEL_TICKED = (
     "Phase 6.7; each is covered by an automated check that passed.")
 
 
+# Lines armable.FENCE_RE reads as a fence that CommonMark never opens one on: indented
+# 4+ columns, or a backtick run whose info string holds a backtick (inline code).
+_FALSE_OPENER_RE = re.compile(r"^(?: {4,}| {0,3}\t)\s*(?:`{3}|~{3})|^\s*`{3,}(?!`)[^`]*`")
+
+
+def _defuse_false_openers(body: str) -> str:
+    """`body`, line for line, with no false opener outside a fence left for
+    armable's fence reader to see. Lines inside a fence are untouched, so a closer
+    still closes."""
+    from .armable import _fence_step  # armable imports classify at load time
+
+    out: list[str] = []
+    opener: str | None = None
+    for line in body.splitlines():
+        if opener is None and _FALSE_OPENER_RE.match(line):
+            line = line.replace("`", "x").replace("~", "x")
+        _, opener = _fence_step(line, opener)
+        out.append(line)
+    return "\n".join(out)
+
+
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
     """`(start, end)` of the restore window: the first unfenced
     `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
     Restore-only; strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
 
-    Fence state follows armable._fence_step from the top of the body, the same
-    as tests/md_window._manual_section. A fenced `## rerun` line therefore does not end
+    Fence state follows armable._fence_step from the top of the body, as in
+    tests/md_window._manual_section, except that a false opener (_FALSE_OPENER_RE)
+    opens nothing here. A fenced `## rerun` line therefore does not end
     the span, so the rows after it stay protected from fixer edits. A `## `
     line inside an HTML comment does not end it either (`_uncomment_lines`).
     """
@@ -1325,7 +1347,8 @@ def _manual_testing_span(body: str) -> tuple[int, int] | None:
     start = None
     opener: str | None = None
     pos = 0
-    for line, seen in zip(body.splitlines(keepends=True), _uncomment_lines(body)):
+    visible = _uncomment_lines(_defuse_false_openers(body))
+    for line, seen in zip(body.splitlines(keepends=True), visible):
         is_fence, opener = _fence_step(seen, opener)
         if not is_fence and opener is None:
             if start is None and _MANUAL_HEADING_RE.match(seen):

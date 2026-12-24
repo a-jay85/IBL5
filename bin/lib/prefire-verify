@@ -528,6 +528,7 @@ prefire_drop_landed() {
     local list="$1" live="$1.live" left="$1.left" before after
     prefire_parent_gone || return 0
     before=$(wc -l < "$list" | tr -d ' ')
+    # two-dot-ok: only filters the merge-base list, so master's newer files are never added
     if git -c core.quotePath=false diff --name-only --no-renames origin/master -- > "$live" 2>/dev/null \
         && git -c core.quotePath=false ls-files --others --exclude-standard >> "$live" 2>/dev/null \
         && awk -F'\t' 'FILENAME == ARGV[1] { keep[$0] = 1; next } $NF in keep' "$live" "$list" > "$left"; then

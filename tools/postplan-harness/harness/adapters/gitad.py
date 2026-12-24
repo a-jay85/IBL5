@@ -1391,9 +1391,40 @@ class LiveGit:
         title, summary and body counts. Same resolver as review_base, except that a
         HEAD the parent tip already holds (a dirty stacked worktree with no commit of
         its own) and a parent that landed on master both resolve to merge-base(HEAD,
-        parent tip). The writer then describes only this branch's change. Unstacked,
-        parent ref gone, resolver or git error: MASTER_REVIEW_BASE."""
-        return self._stacked_base(for_copy=True)
+        parent tip). The writer then describes only this branch's change. When that
+        resolver answers master (parent ref gone, PR retargeted to master, GitHub or git
+        error), a branch with a recorded parent uses its recorded tip instead
+        (backlog#2537). Unstacked or no usable record: MASTER_REVIEW_BASE."""
+        rb = self._stacked_base(for_copy=True)
+        return rb if rb != MASTER_REVIEW_BASE else self._recorded_parent_base()
+
+    def _recorded_parent_base(self) -> ReviewBase:
+        """copy_base's last resort: the parent tip bin/wt-new recorded (iblBaseTip, read by
+        branch_base_tip_get). Offline. Used only when HEAD holds the tip and the tip is
+        strictly newer than the master fork point; once master has been merged in, the
+        tip no longer bounds this branch's work. Anything else is MASTER_REVIEW_BASE.
+        Never used for review_base: the review must not cover less than the PR."""
+        try:
+            name = self.branch()
+            if not name or name == "HEAD":
+                return MASTER_REVIEW_BASE
+            parent = self._run("config", "--get", f"branch.{name}.iblBase",
+                               check=False).strip()
+            if parent in ("", "master"):
+                return MASTER_REVIEW_BASE  # unstacked, even with a stale iblBaseTip
+            rc, out = self._branch_base_lib("branch_base_tip_get", name)
+            recorded = out.strip()
+            if rc != 0 or not recorded:
+                return MASTER_REVIEW_BASE  # no valid record
+            if not self._is_ancestor(recorded, "HEAD"):
+                return MASTER_REVIEW_BASE  # record is not in this branch
+            master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
+            if recorded == master_mb or not self._is_ancestor(master_mb, recorded):
+                return MASTER_REVIEW_BASE  # nothing newer than master
+            # a legacy iblBase holds the SHA itself, so there is no name to show
+            return ReviewBase(recorded, "recorded-tip" if parent == recorded else parent)
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            return MASTER_REVIEW_BASE  # fail closed
 
     def _stacked_base(self, *, for_copy: bool) -> ReviewBase:
         """The base for review-facing diffs (Phase 5.5 packet, review cache key,

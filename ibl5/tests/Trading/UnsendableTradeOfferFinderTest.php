@@ -58,6 +58,34 @@ class UnsendableTradeOfferFinderTest extends TestCase
         self::assertSame(['pending' => 0, 'dead' => []], $result);
     }
 
+    public function testCompletedOfferDoesNotHideLaterDeadOffer(): void
+    {
+        $result = $this->find(
+            [$this->row(7, 10, '1', approval: 'completed'), $this->row(8, 10, '1')],
+            players: [10 => $this->player('Moved Guy', 3)],
+        );
+
+        self::assertSame(1, $result['pending']);
+        self::assertSame([8], array_column($result['dead'], 'offerId'));
+    }
+
+    public function testRepeatedReasonIsListedOnce(): void
+    {
+        $result = $this->find(
+            [
+                $this->row(7, 10, '1', from: 'Renamed Away'),
+                $this->row(7, 11, '1', from: 'Renamed Away'),
+                $this->row(7, 12, '1'),
+            ],
+            players: [12 => $this->player('Cut Guy', 0)],
+        );
+
+        self::assertSame([
+            'The league has no team named Renamed Away.',
+            'The Metros no longer have Cut Guy, who is now a free agent.',
+        ], $result['dead'][0]['reasons']);
+    }
+
     public function testReasonNamesAssetAndWhereItWent(): void
     {
         $result = $this->find(
@@ -100,8 +128,12 @@ class UnsendableTradeOfferFinderTest extends TestCase
         $offers = self::createStub(TradeOfferRepositoryInterface::class);
         $offers->method('getAllTradeOffers')->willReturn($rows);
         $assets = self::createStub(TradeAssetRepositoryInterface::class);
-        $assets->method('getPlayersByIds')->willReturn($players);
-        $assets->method('getDraftPicksByIds')->willReturn($picks);
+        $assets->method('getPlayersByIds')->willReturnCallback(
+            static fn (array $ids): array => array_intersect_key($players, array_flip($ids))
+        );
+        $assets->method('getDraftPicksByIds')->willReturnCallback(
+            static fn (array $ids): array => array_intersect_key($picks, array_flip($ids))
+        );
         $teams = self::createStub(TeamIdentityRepositoryInterface::class);
         $teams->method('getTidFromTeamname')->willReturnCallback(
             static function (string $name): ?int {

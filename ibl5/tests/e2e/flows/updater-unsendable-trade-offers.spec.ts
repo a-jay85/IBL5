@@ -13,9 +13,18 @@ import { runUpdater } from '../helpers/updater';
 test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
 test.describe('Updater: unsendable trade offers', () => {
+  let previousSettings: Record<string, string> = {};
+
+  test.beforeEach(async ({ request }) => {
+    // The button only renders in some phases, and the LCP reads the phase from the DB.
+    const result = await setState(request, { 'Current Season Phase': 'Regular Season' });
+    previousSettings = result.previous;
+  });
+
   test.afterEach(async ({ request }) => {
+    // Later specs in this project rely on the phase this one found.
+    await setState(request, previousSettings);
     await setStaleTradeOffer(request, false);
-    await setState(request, { 'Current Season Phase': 'Regular Season' });
   });
 
   test('pressing the updater declines a dead offer', async ({
@@ -24,8 +33,6 @@ test.describe('Updater: unsendable trade offers', () => {
     request,
   }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
-    // The button only renders in some phases, and the LCP reads the phase from the DB.
-    await setState(request, { 'Current Season Phase': 'Regular Season' });
     await setStaleTradeOffer(request, true);
 
     const deadCard = page.locator('.trade-offer-card').filter({

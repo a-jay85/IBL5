@@ -361,7 +361,7 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
             BEGIN { n = split(known, w, " "); for (i = 1; i <= n; i++) ok[w[i]] = 1 }
             {
                 t = tolower($0); gsub(/[*`"]/, "", t)
-                n = split(t, part, /[.,;:!?()]+( |$)|[()]| (and|or|but|then|after|before|once|when|while|until) /)
+                n = split(t, part, /[.,;:!?()]+( |$)|[()]| (and|or|but|so|yet|thus|hence|then|after|before|once|when|while|until) /)
                 for (i = 1; i <= n; i++) {
                     if (part[i] ~ result && part[i] !~ /stack|container/) continue
                     m = split(part[i], w, /[^a-z]+/)

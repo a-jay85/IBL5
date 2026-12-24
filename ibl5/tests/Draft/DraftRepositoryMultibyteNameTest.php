@@ -14,6 +14,17 @@ class DraftRepositoryMultibyteNameTest extends TestCase
     public function testCreatePlayerKeepsA32CharacterNameWithAMultibyteLastCharacter(): void
     {
         $name = str_repeat('a', 31) . 'é';
+        $this->assertSavedName($name, $name);
+    }
+
+    public function testCreatePlayerCutsALongerNameAfterAWholeCharacter(): void
+    {
+        $kept = str_repeat('a', 31) . 'é';
+        $this->assertSavedName($kept . 'é tail', $kept);
+    }
+
+    private function assertSavedName(string $name, string $expected): void
+    {
         $mockDb = new MockDatabase();
         $mockDb->setMockData([[
             'name' => $name, 'pos' => 'SF', 'age' => 21, 'stamina' => 80,
@@ -33,6 +44,6 @@ class DraftRepositoryMultibyteNameTest extends TestCase
             static fn (string $query): bool => stripos($query, 'INSERT INTO ibl_plr') !== false
         ));
         $this->assertCount(1, $inserts);
-        $this->assertStringContainsString("'" . $name . "'", $inserts[0]);
+        $this->assertStringContainsString("'" . $expected . "'", $inserts[0]);
     }
 }

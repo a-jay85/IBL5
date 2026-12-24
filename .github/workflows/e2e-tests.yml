@@ -113,7 +113,8 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.action != 'labeled'
         run: |
           BASE="$(git rev-parse HEAD^1)"
-          CHANGED=$(set -o pipefail; git diff -z --name-only "$BASE"...HEAD | tr '\0' '\n')
+          # --no-renames: list the old name of a moved file too, as human-signoff does.
+          CHANGED=$(set -o pipefail; git diff -z --no-renames --name-only "$BASE"...HEAD | tr '\0' '\n')
           if [ -z "$CHANGED" ]; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           elif printf '%s\n' "$CHANGED" | bin/website-affecting; then

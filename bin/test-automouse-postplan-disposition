@@ -140,6 +140,14 @@ nts_check "rc1: breaker still refunds" "$(nts_line "$NTS_T/breaker" refund)" yes
 nts_check "rc1: plan stays queued" "$(nts_has "$NTS_T/night/queue/p1.md")" yes
 nts_check "rc1: loop stops" "$(nts_has "$NTS_T/continued")" no
 rm -rf "$NTS_T"
+
+# post-plan-now passes the harness's crash rc through, so a harness `sys.exit(13)` would
+# be read as "nothing to ship". grep must say "no match" (1); a read error (2) fails too.
+NTS_HARNESS="${NTS_RUN%/bin/automouse/run}/tools/postplan-harness"
+NTS_GREP_RC=0
+grep -rqE '(exit|return)[ (]*13([^0-9]|$)' --include='*.py' \
+    "$NTS_HARNESS/harness" "$NTS_HARNESS/runner.py" || NTS_GREP_RC=$?
+nts_check "no harness module uses exit code 13" "$NTS_GREP_RC" 1
 [ "$NTS_FAIL" -eq 0 ] || exit 1
 # nothing-to-ship (post-plan-now rc=13, backlog#2594): end
 set -u

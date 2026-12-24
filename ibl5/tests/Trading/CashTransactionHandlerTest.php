@@ -606,6 +606,16 @@ class CashTransactionHandlerTest extends TestCase
         $this->assertTrue($handler->hasCashInTrade([1 => '0', 2 => '5']));
     }
 
+    public function testHasCashInTradeCountsOnlySavedYears(): void
+    {
+        $handler = new CashTransactionHandler($this->mockDb, $this->mockCommonRepo);
+
+        $this->assertFalse($handler->hasCashInTrade([0 => 500]));
+        $this->assertFalse($handler->hasCashInTrade([7 => 500]));
+        $this->assertTrue($handler->hasCashInTrade([0 => 0, 1 => 100]));
+        $this->assertTrue($handler->hasCashInTrade([6 => 100]));
+    }
+
     public function testFormatCashTradeTextListsOnlyYearsOneThroughSix(): void
     {
         $text = CashTransactionHandler::formatCashTradeText([0 => 900, 1 => 101, 2 => 0, 3 => 303, 4 => 404, 5 => 505, 6 => 606, 7 => 700], 'Miami Heat', 'Boston Celtics', 2007);

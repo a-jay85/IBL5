@@ -37,6 +37,9 @@ class TradeOffer implements TradeOfferInterface
     /** What the sender sees when any part of the offer fails to save. */
     public const SAVE_FAILED_ERROR = 'Your trade offer was not sent because it could not be saved. Your selections are still on the form, so please try again.';
 
+    /** What the sender sees when the offer has no player, pick or cash on either side. */
+    public const EMPTY_OFFER_ERROR = 'Your trade offer was not sent because it is empty. Add at least one player, draft pick or cash amount, then try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -164,6 +167,10 @@ class TradeOffer implements TradeOfferInterface
             ];
         }
 
+        if (!$this->hasSomethingToSave($tradeData)) {
+            return ['success' => false, 'error' => self::EMPTY_OFFER_ERROR];
+        }
+
         try {
             $result = $this->saveOffer($tradeData);
         } catch (\Exception $e) {
@@ -181,6 +188,27 @@ class TradeOffer implements TradeOfferInterface
         }
 
         return $result;
+    }
+
+    /**
+     * Whether insertTradeOfferData() would save at least one item or cash row.
+     *
+     * Reads the same rows as its two loops: a checked row counts when it sits below
+     * switchCounter (offering side) or below fieldsCounter (listening side).
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     */
+    private function hasSomethingToSave(array $tradeData): bool
+    {
+        $rowCount = max($tradeData['switchCounter'], $tradeData['fieldsCounter']);
+        foreach ($tradeData['check'] as $row => $state) {
+            if ($state === 'on' && $row >= 0 && $row < $rowCount) {
+                return true;
+            }
+        }
+
+        return $this->cashHandler->hasCashInTrade($tradeData['userSendsCash'])
+            || $this->cashHandler->hasCashInTrade($tradeData['partnerSendsCash']);
     }
 
     /**

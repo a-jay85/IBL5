@@ -92,6 +92,22 @@ class TradeOfferTest extends TestCase
     }
 
     /**
+     * One checked offering-side player, so the offer has something to save.
+     *
+     * @return array{offeringTeam: string, listeningTeam: string, switchCounter: int, fieldsCounter: int, check: array<int, string|null>, index: array<int, string>, type: array<int, string>, contract: array<int, string>, userSendsCash: array<int, int>, partnerSendsCash: array<int, int>}
+     */
+    private function makeOnePlayerTradeData(): array
+    {
+        $tradeData = $this->makeTradeData(1, 1);
+        $tradeData['check'] = [0 => 'on'];
+        $tradeData['type'] = [0 => '1'];
+        $tradeData['index'] = [0 => '100'];
+        $tradeData['contract'] = [0 => '500'];
+
+        return $tradeData;
+    }
+
+    /**
      * @return array{TradeOfferRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject, TradeAssetRepositoryInterface&\PHPUnit\Framework\MockObject\Stub, TradeValidator&\PHPUnit\Framework\MockObject\Stub, CashTransactionHandler&\PHPUnit\Framework\MockObject\Stub, \Repositories\Contracts\TeamIdentityRepositoryInterface&\PHPUnit\Framework\MockObject\Stub, Season&\PHPUnit\Framework\MockObject\Stub}
      */
     private function makeStubs(): array
@@ -318,7 +334,7 @@ class TradeOfferTest extends TestCase
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
-        $result = $offer->createTradeOffer($this->makeTradeData());
+        $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
         $this->assertTrue($result['success']);
         $this->assertSame(42, $result['tradeOfferId']);
@@ -340,7 +356,7 @@ class TradeOfferTest extends TestCase
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
-        $result = $offer->createTradeOffer($this->makeTradeData());
+        $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
         $this->assertTrue($result['success']);
         $this->assertArrayHasKey('tradeText', $result);
@@ -425,7 +441,7 @@ class TradeOfferTest extends TestCase
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
         // Self-trade: same team on both sides
-        $tradeData = $this->makeTradeData();
+        $tradeData = $this->makeOnePlayerTradeData();
         $tradeData['offeringTeam'] = 'Lakers';
         $tradeData['listeningTeam'] = 'Lakers';
 
@@ -493,7 +509,7 @@ class TradeOfferTest extends TestCase
 
         // Null discord — should not throw
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
-        $result = $offer->createTradeOffer($this->makeTradeData());
+        $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
         $this->assertTrue($result['success']);
     }

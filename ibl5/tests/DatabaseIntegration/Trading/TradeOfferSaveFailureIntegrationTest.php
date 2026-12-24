@@ -94,6 +94,35 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
         $this->assertSame(1, $offer->noticeCount);
     }
 
+    public function testEmptyOfferSavesNoRows(): void
+    {
+        $this->assertRefusedAsEmpty([0 => 0, 1 => 0]);
+    }
+
+    public function testOfferWithCashOnlyInAnUnsavedYearSavesNoRows(): void
+    {
+        $this->assertRefusedAsEmpty([0 => 500, 1 => 0]);
+    }
+
+    /** @param array<int, int> $userSendsCash */
+    private function assertRefusedAsEmpty(array $userSendsCash): void
+    {
+        $offer = $this->makeOffer($this->cashRepository('ok'));
+        $lastId = $this->countRows('SELECT COALESCE(MAX(id), 0) FROM ibl_trade_offers WHERE id > ?', 0);
+        $data = self::tradeData();
+        $data['check'] = [0 => null];
+        $data['userSendsCash'] = $userSendsCash;
+
+        $result = $offer->createTradeOffer($data);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(['success' => false, 'error' => TradeOffer::EMPTY_OFFER_ERROR], $result);
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_offers WHERE id > ?', $lastId));
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_info WHERE tradeofferid > ?', $lastId));
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_cash WHERE trade_offer_id > ?', $lastId));
+        $this->assertSame(0, $offer->noticeCount);
+    }
+
     /** @param array<string, mixed> $result */
     private function assertRefusedWithNothingSaved(
         array $result,

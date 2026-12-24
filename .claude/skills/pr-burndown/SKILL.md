@@ -94,6 +94,7 @@ shared folder breaks running jobs.
 
 ```bash
 D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
+echo "$D"
 for n in $(gh pr list --state open --draft=false --limit 100 --json number --jq '.[].number'); do
   gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid,baseRefName > "$D/pr/$n.json" &
 done; wait
@@ -105,7 +106,8 @@ set -o pipefail
 ```
 
 The gather takes minutes. When the Bash call times out and moves to the background, wait
-with Monitor on `until [ -e "$D/held.txt" ] && [ -e "$D/stalled.txt" ] || [ -e "$D/gather.failed" ]; do sleep 5; done`.
+with Monitor on `until [ -e "<D>/held.txt" ] && [ -e "<D>/stalled.txt" ] || [ -e "<D>/gather.failed" ]; do sleep 5; done`.
+Write the path the block printed in place of `<D>`.
 The final files appear only through `mv` after a clean run, so their existence means the
 gather is done. When `$D/gather.failed` exists, stop the skill with an error that names the
 failed gather. Never read a `.tmp` file.
@@ -119,8 +121,8 @@ lists one either, because waiting clears it. Step 2 routes each row.
 `stalled.txt` lists the armed PRs that GitHub won't merge because a review thread
 is still open.
 
-Each Bash call is a fresh shell, so `$D` is gone after this block. Print it
-(`echo "$D"`), note the path, and write that literal path into every later command and
+Each Bash call is a fresh shell, so `$D` is gone after this block. Note the path the
+block printed, and write that literal path into every later command and
 job prompt. Every later step writes into this one `$D`, the Step 3 judgment and page too.
 
 Read what earlier runs already did before you rank anything. An earlier run may have

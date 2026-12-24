@@ -11,6 +11,7 @@
 import { expect } from '../fixtures/base';
 import type { Page, APIRequestContext } from '@playwright/test';
 import { gotoWithRetry } from './navigation';
+import { fetchToken } from './csrf';
 
 export interface FormField {
   index: string;
@@ -124,24 +125,36 @@ export async function collectOfferIdSet(page: Page): Promise<Set<number>> {
 }
 
 /**
- * Reject a trade offer via API POST for cleanup (best-effort).
+ * Reject a trade offer via API POST for cleanup.
+ *
+ * An already-processed offer is a no-op. Every other failure throws, so a
+ * cleanup that left the offer in the database is visible.
  */
 export async function rejectOfferSafe(
   request: APIRequestContext,
   offerId: number,
-  teamRejecting: string,
-  teamReceiving: string,
 ): Promise<void> {
-  try {
-    await request.post('/ibl5/modules/Trading/rejecttradeoffer.php', {
-      form: {
-        offer: String(offerId),
-        teamRejecting,
-        teamReceiving,
-      },
-      maxRedirects: 0,
-    });
-  } catch {
-    // Best-effort cleanup — offer may already be processed
+  const reviewPath = 'modules.php?name=Trading&op=reviewtrade';
+  const review = await (await request.get(reviewPath)).text();
+  // Only a rendered review page proves a missing card means the offer is gone.
+  // With no cards left it also has no reject form to take a token from.
+  if (
+    review.includes('trading-review-wrapper') &&
+    !review.includes(`data-preview-offer="${offerId}"`)
+  ) {
+    return;
+  }
+
+  const token = await fetchToken(request, reviewPath, 'tradereject');
+  const response = await request.post(
+    '/ibl5/modules/Trading/rejecttradeoffer.php',
+    { form: { offer: String(offerId), _csrf_token: token }, maxRedirects: 0 },
+  );
+  const location = response.headers()['location'] ?? '';
+  if (!/[?&]result=(trade_rejected|already_processed)(&|$)/.test(location)) {
+    throw new Error(
+      `cleanup reject of offer ${offerId} failed: ` +
+        `status ${response.status()}, location "${location}"`,
+    );
   }
 }

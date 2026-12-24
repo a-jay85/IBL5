@@ -37,6 +37,10 @@
 #   held                the owner holds the PR. Launch and fire nothing.
 #   launch-with-waiter  start a fix job and its waiter. "covers:" goes at the end of --covers, and
 #                       "end:" is the --end value.
+# A diff over the slim reviewer's cap is one problem, "size:over", and replaces every other problem id
+# (the others are "check:<name>", "conflict:<head>", "thread:<id>", "finding:<id>", "pick:<id>", "look:<id>"
+# and "died-run"). Its job has "end: split" and no waiter. It gets one split round, then "tell". A "label:"
+# line comes with the launch or the tell: run it before the launch or the tell.
 #   launch-no-waiter    start a fix job and no waiter. Run this again when the job lands.
 #   fire                run the "run:" command. It fires, then posts the note that counts this fire. A run
 #                       that bin/post-plan-now refuses to start posts none and uses up no fire. A PR
@@ -151,8 +155,8 @@ decide() {
 has_word() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; } # <word> <list>
 
 # covers <problem id> <round>: was that round sent to fix this problem? <round> is the round's ids. "*" in
-# it covers every problem but a conflict, which is named by its head.
-covers() { has_word "$1" "$2" || { has_word '*' "$2" && [[ "$1" != conflict:* ]]; }; }
+# it covers every problem but a conflict, which is named by its head, and the size, which was never sent to split.
+covers() { has_word "$1" "$2" || { has_word '*' "$2" && [[ "$1" != conflict:* && "$1" != size:* ]]; }; }
 
 # classify <problem ids> <needs-owner ids> <rounds> <blocker id>
 # <rounds>: one line of ids for each earlier round on this unchanged change. A round none of whose problems
@@ -176,7 +180,7 @@ classify() {
   STUCK="$owner$stuck"
   [ -n "$1" ] || return 0
   if [ -n "$fresh" ]; then WORK=workable COVER="$fresh"
-  elif [ -z "$stuck" ] || [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then WORK=blocked
+  elif [ -z "$stuck" ] || [ "$ROUNDS" -ge "$MAX_ROUNDS" ] || has_word size:over "$stuck"; then WORK=blocked
   elif [ -z "$4" ]; then WORK=unnamed
   elif has_word "$4" "$sent"; then WORK=blocked
   else WORK=workable COVER="$stuck $4" STUCK="$owner"
@@ -192,6 +196,27 @@ run_limit() {
   LIMIT=ok
   if [ $((fails + $2)) -ge "$MAX_RUNS" ]; then LIMIT=runs
   elif [ "$3" -ge "$MAX_FIRES" ]; then LIMIT=fires; fi
+}
+
+# size_state <size text from the card> <verdict> <moved>: prints ok, over or unread. A current READY verdict
+# means the reviewer did read this change, so its size is ok.
+size_state() {
+  local n
+  case "$1" in
+    *" bytes, too big to review ("*) n="${1%% bytes, *}" ;;
+    *" bytes") n="${1% bytes}" ;;
+    *) n="" ;;
+  esac
+  case "$n" in
+    ''|*[!0-9]*) echo unread ;; # never read as small
+    *)
+      case "$1" in *" bytes") echo ok; return ;; esac
+      case "$2" in
+        READY*"newer commits"*) ;;
+        READY*) if [ "$3" = 0 ]; then echo ok; return; fi ;;
+      esac
+      echo over ;;
+  esac
 }
 
 # end_for <--decision> <item> <owner> <verdict> <left-out ids>: sets END, the --end value for a fix job.
@@ -614,6 +639,20 @@ main() {
   else case "$signoff" in pending|missing) merge=waiting; [ $((NOW - head_epoch)) -le "$MAX_SIGNOFF" ] || merge=late ;; esac
   fi
 
+  # --- size: a PR over the reviewer's cap can never get a READY verdict, so the split replaces every other problem.
+  local size size_line
+  size_line=$(sed -n 's/^size: //p' <<< "$card")
+  size=$(size_state "$size_line" "$verdict" "$moved")
+  [ "$size" != unread ] || unread "the diff size could not be read"
+  if [ "$size" = over ]; then
+    problems=" size:over" findings=none
+    # A dead run, a pick and a look each add an id of their own, which would launch a second split.
+    lastrun=ok
+    case "$decision" in pick:*|look:*) decision=open ;; esac
+    # Part PRs carry no plan, so an owner's say over this merge would be lost. The owner settles it first.
+    if [ "$owner" = owner ] || [ "$decision" != none ]; then needs="$needs size:over"; fi
+  fi
+
   F=([state]="$state" [hold]="$hold" [owner]="$owner" [merge]="$merge" [yes]="$yes" [blocker]="$blocker"
     [decision]="$decision" [findings]="$findings" [needs]="$needs" [lastrun]="$lastrun"
     [problems]="$problems" [verdict]="$verdict" [degraded]="$degraded" [moved]="$moved" [seen]="$seen" [failed_here]="$failed_here"
@@ -621,8 +660,16 @@ main() {
     [owner_why]="$owner_why")
   resolve
 
+  if [ "$size" = over ]; then
+    WHY="$WHY. The diff is $size_line"
+    case "$STEP" in launch-*) STEP=launch-no-waiter END=split ;; esac
+  fi
   WHY="$WHY${LIVE_WHAT:+ ($LIVE_WHAT)}"
   local -a out=(problems "${PROBLEMS:-none}")
+  case "$size:$STEP" in
+    over:launch-*|over:tell)
+      out+=(label "{ gh label create too-big-to-review -R $PNS_REPO --color D93F0B --description 'Over the reviewer size cap; pr-burndown splits it' 2>/dev/null || true; } && gh pr edit $N -R $PNS_REPO --add-label too-big-to-review") ;;
+  esac
   local post="gh pr comment $N -R $PNS_REPO --body 'pr-burndown step: $STEP key=$KEY head=$HEAD'"
   case "$STEP" in
     ask|tell|launch-*)

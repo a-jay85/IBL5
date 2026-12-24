@@ -15,6 +15,13 @@ use Repositories\Contracts\TeamIdentityRepositoryInterface;
  */
 class DraftRepository extends \Database\BaseMysqliRepository implements DraftRepositoryInterface
 {
+    protected function rewriteTableNames(string $query): string
+    {
+        // backlog#2688: The draft is IBL-only.
+        // Never rewrite these queries to Olympics tables.
+        return $query;
+    }
+
     private TeamIdentityRepositoryInterface $commonRepository;
 
     // Constants for player name matching

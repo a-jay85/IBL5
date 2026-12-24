@@ -5110,6 +5110,19 @@ def _jsb_proof_check(gh, plan, worktree, log):
     return got
 
 
+def _left_out_files(worktree, target, files) -> list[str]:
+    """`<status> <path>` for each file the PR changes that is not in `files`. A rename reads
+    as a D and an A, as it does in a diff limited to one path. Raises on a git failure; the
+    caller degrades the review, which holds."""
+    fields = subprocess.run(
+        ["git", "-C", worktree, "diff", "-z", "--no-renames",
+         "--name-status", f"{target}...HEAD"],
+        capture_output=True, text=True, check=True, timeout=120).stdout.split("\0")
+    shown = set(files)
+    return [f"{status} {path}" for status, path in zip(fields[::2], fields[1::2])
+            if path not in shown]
+
+
 def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
                         master_context="") -> dict:
     """Run the slim seat on only `files` of the PR's diff against master, for paths that
@@ -5129,12 +5142,14 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
             out["skipped"] = "no PR change in these files"
             log(f"phase7 {tag}: the PR changes none of these files; no review")
             return out
+        left_out = _left_out_files(worktree or ".", target, out["files"])
         meta = gh.pr_meta() or {}
         jsb = _jsb_proof_check(gh, plan, worktree, log)
         section = jsb_proof.harness_section(jsb)
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
                               log, master_context=master_context,
+                              **({"left_out": left_out} if left_out else {}),
                               **({"harness_checks": section} if section else {}))
         rec = jsb_proof.apply_hold(rec, jsb)
         out["findings"] = [str(f) for f in rec.get("important") or ()]

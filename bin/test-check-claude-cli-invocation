@@ -820,6 +820,20 @@ timeout 600 claude -p x "--dangerously-skip-
 permissions"
 FIX
 expect_no_class i2061_r5_dq_newline_no_backslash_no_permission "$T/i2061_r5_dq_newline.sh" permission
+expect_class i2209_dq_newline_unknown_flag_hit "$T/i2061_r5_dq_newline.sh" unknown-flag 2
+need i2209_dq_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-\npermissions'
+cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p "- fix this
+more"
+timeout 600 claude -p "--- notes
+--no-such-flag"
+timeout 600 claude -p "-- notes
+more"
+timeout 600 claude -p "--fix this
+more"
+FIX
+expect i2209_multiline_prompt_pass "$T/i2209_multiline_prompt.sh" 0
 cat > "$T/i2061_r5_unquoted_cont.sh" <<'FIX'
 #!/bin/bash
 timeout 600 claude -p x --dangerously-skip-\

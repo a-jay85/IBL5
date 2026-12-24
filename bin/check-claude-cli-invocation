@@ -994,7 +994,7 @@ function flag_word(a,    w) {
 }
 
 # site_finish: run the five call-site checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw) {
+function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -1019,7 +1019,12 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
         if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
-        flag = flag_word(a); if (flag == "") continue
+        flag = flag_word(a)
+        if (flag == "") {
+            w = avv[a]   # a flag name, then a newline bash keeps in the word; a prompt such as "- fix\n..." has no such shape
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*\n/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
+            continue
+        }
         sub(/=.*/, "", flag)
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)

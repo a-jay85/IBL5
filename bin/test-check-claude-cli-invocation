@@ -521,6 +521,18 @@ perm_hit perm_q_sub_procsub_comment_brace_hit $'{<(: # it\'s\n),--add-dir}' "$BR
 perm_hit perm_q_sub_unmodeled_brace_hit '"$(time : '\''"'\'')"{--add-dir,/}' "$BRACE"
 perm_pass perm_q_sub_quoted_whole_pass '"$(: '\''"'\'') {a,b} $v"'
 perm_pass perm_q_sub_escaped_brace_pass '"$(: '\''"'\'')"\{a,b}'
+# A substitution the gate cannot read ($(time ..)) in a word that is one "..." cannot leave a
+# brace unquoted. The argv finding stays, and its narrow marker clears the call.
+perm_pass perm_q_sub_unmodeled_quoted_pass '"$(time x) {a,b}" # claude-perm-ok(argv): fixture'
+perm_pass perm_q_sub_unmodeled_flag_value_pass '--model="$(time x) {a,b}" # claude-perm-ok(argv): fixture'
+perm_pass perm_q_sub_unmodeled_range_pass '"{a,b} $(coproc x) {1..3}" # claude-perm-ok(argv): fixture'
+perm_hit perm_q_sub_unmodeled_quoted_argv_hit '"$(time x) {a,b}"' "$SQB_ARGV"
+# With any other double quote, or a brace ahead of the string, the brace may be unquoted.
+perm_hit perm_q_sub_unmodeled_reopen_hit '"$(time : '\''"'\'')"{--add-dir,/}""' "$BRACE"
+perm_hit perm_q_sub_unmodeled_inner_quote_hit '"$(time "x"){a,b}"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_lead_brace_hit '{--add-dir,/}"$(time x)"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_masked_lead_hit '$(: '\''"'\''){--add-dir,/}"$(time x)"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_unquoted_hit '$(time x){--add-dir,/}' "$BRACE"
 # The second $ of $$ does not open a $'..' string, so what follows the closing quote is unquoted.
 perm_hit perm_q_sub_pid_quote_var_hit '$$'\''\'\''$v' "$SQB_ARGV"
 perm_hit perm_q_sub_pid_quote_brace_hit '$$'\''\'\''{--add-dir,/}' "$BRACE"
@@ -553,7 +565,9 @@ mask_mutant mask_m_backtick perm_q_sub_bt_var_hit \
 mask_mutant mask_m_cmdsub perm_q_sub_unquoted_paren_brace_hit \
     '(nx == "(" || nx == "{")) k = perm_sub_end' '(0)) k = perm_sub_end' "$BRACE"
 mask_mutant mask_m_fail_closed perm_q_sub_unmodeled_brace_hit \
-    'if (k == 0) return (w ~' 'if (0) return (w ~' "$BRACE"
+    'if (k == 0) return (w !~' 'if (0) return (w !~' "$BRACE"
+mask_mutant mask_m_one_string perm_q_sub_unmodeled_reopen_hit \
+    '"[^"]*"$/ && w ~' '".*"$/ && w ~' "$BRACE"
 
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash

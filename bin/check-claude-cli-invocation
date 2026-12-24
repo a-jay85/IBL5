@@ -780,6 +780,8 @@ function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, s, nd, dp, doc
 # becomes "$_", which still reads as an expansion. A quoted one, a backtick pair, and <(...) or
 # >(...) become "_", and $$ becomes "__" so its second $ cannot open a $-quoted string. When perm_sub_end or perm_bt_end returns 0, the result is text that both
 # walkers report if w could hold a brace expansion, or an unquoted "$_" if it could not.
+# It could not when w is plain text and then one "..." that holds no other double quote, escaped
+# ones included: only its last character can close that string, wherever the substitution ends.
 # Callers OR the raw read with the masked read, so the mask can only add findings.
 function perm_mask(w,    sq, n, i, c, nx, q, k, out) {
     sq = sprintf("%c", 39)
@@ -794,7 +796,7 @@ function perm_mask(w,    sq, n, i, c, nx, q, k, out) {
         if (c == "`") k = perm_bt_end(w, i)   # mask: step over a backtick pair
         else if (c == "$" && (nx == "(" || nx == "{")) k = perm_sub_end(w, i + 1, (nx == "{" && q == "\"") ? 3 : 0)   # mask: step over $( and ${
         else if (c ~ /[<>]/ && nx == "(" && q == "") k = perm_sub_end(w, i + 1, 2)   # mask: step over <( and >(
-        if (k == 0) return (w ~ /\{.*(,|\.\.).*\}/) ? "$_{,}" : "$_"   # mask: fail closed on an unmodeled form
+        if (k == 0) return (w !~ /^[A-Za-z0-9_.\/=-]*"[^"]*"$/ && w ~ /\{.*(,|\.\.).*\}/) ? "$_{,}" : "$_"   # mask: fail closed on an unmodeled form
         if (k > 0) { out = out ((q == "" && c == "$") ? "$_" : "_"); i = k; continue }
         if (q == "" && c == "$" && nx == sq) { q = "a"; out = out c nx; i++; continue }
         if (q == "" && (c == sq || c == "\"")) q = c

@@ -14,8 +14,8 @@ from harness.ciwatch import CiOutcome
 
 from test_arm_verdict_gate import _ArmGh, _passing_sticky_with_record
 from test_armable import _c19, inputs
-from test_cifix_ship import (_BLOCK_BODY, _BODY, CiFixGit, MetaLogGh, ScriptedLlm, _has,
-                             _run)
+from test_cifix_ship import (_BLOCK_BODY, _BODY, _WAIVER, CiFixGit, MetaLogGh, ScriptedLlm,
+                             _has, _run)
 
 PLAN_BYTES = (b"# Plan\n\n```mutation\nrow: 1\n"
               b"check: python3 -m pytest -k test_old_name\n```\n")
@@ -85,6 +85,15 @@ def test_other_refusal_reason_allows_attempt_two(monkeypatch, tmp_path):
     assert _has(r.lines, "body proposal refused (")
     assert len(_cifix_calls(llm)) >= 2
     assert not _has(r.lines, "attempt 2 skipped")
+
+
+def test_waiver_refusal_with_a_changed_block_skips_attempt_two(monkeypatch, tmp_path):
+    """The waiver is reported first; the hold must not depend on that order (backlog#2426)."""
+    r, llm = _drive(monkeypatch, tmp_path, _plan(tmp_path),
+                    _propose(_renamed_row() + _WAIVER))
+    assert _has(r.lines, "body proposal refused (waiver change")
+    assert len(_cifix_calls(llm)) == 1
+    assert _has(r.lines, "phase7 ci-fix: attempt 2 skipped - " + plan_guard.REFUSAL_HOLD)
 
 
 def test_standing_hold_skips_cifix(monkeypatch, tmp_path):

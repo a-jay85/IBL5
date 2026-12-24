@@ -2579,7 +2579,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             if verdict.action == "refuse":
                 log(f"phase7 ci-fix: body proposal refused ({verdict.reason})")
                 refused.append((attempt, verdict.reason, proposal or ""))
-                if verdict.reason == cifix_ship.PLAN_CHECKS_REFUSAL:
+                if verdict.plan_checks_changed:
                     plan_guard.note_refusal(llm)
             elif verdict.action == "apply":
                 baseline = cifix_ship.meta_run_id(gh.pr_checks_json(pr))

@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import cifix, classify, gitutil, manual_html, secret_scan
 
@@ -70,6 +70,7 @@ class BodyVerdict:
     action: str      # "apply" | "refuse" | "noop" | "absent"
     reason: str
     body: str = ""
+    plan_checks_changed: bool = False   # refused, and the plan-checks rows differ or are unread
 
 
 def read_proposal(fix_dir: str) -> str | None:
@@ -120,7 +121,19 @@ def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
     adds or alters any waiver or attestation is refused whole: models in the harness
-    never write a gate's bypass (the adr_draft precedent)."""
+    never write a gate's bypass (the adr_draft precedent). `reason` names the first
+    refusal found; `plan_checks_changed` is set whichever refusal that was."""
+    verdict = _judge(current, proposed, signature)
+    if proposed is None:
+        return verdict
+    changed = (proposed == _OVERSIZE
+               or _plan_checks_view(proposed) != _plan_checks_view(current))
+    if changed and verdict.action == "noop":
+        verdict = BodyVerdict("refuse", PLAN_CHECKS_REFUSAL)
+    return replace(verdict, plan_checks_changed=changed and verdict.action == "refuse")
+
+
+def _judge(current: str, proposed: str | None, signature) -> BodyVerdict:
     if proposed is None:
         return BodyVerdict("absent", "no proposal file")
     if proposed == _OVERSIZE or not proposed.strip():

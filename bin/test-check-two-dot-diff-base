@@ -295,5 +295,83 @@ FIX
 run t33
 flag "33 bin_message_string" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
 
+# 34 bin_three_dot_quoted_ref: the closing quote may sit between ref and dots
+bf t34 <<'FIX'
+git diff "origin/$BASE"...HEAD
+git diff 'origin/master'...HEAD
+bash -c "git diff \"origin/$B\"...HEAD"
+FIX
+run t34
+accept "34 bin_three_dot_quoted_ref"
+
+# 35 bin_three_dot_default_expansion
+bf t35 <<'FIX'
+git diff "origin/${GITHUB_BASE_REF:-master}...HEAD"
+git diff "origin/${GITHUB_BASE_REF:-master}"...HEAD
+git diff "origin/${A:-${B}}...HEAD"
+FIX
+run t35
+accept "35 bin_three_dot_default_expansion"
+
+# 36 bin_three_dot_dotted_ref
+bf t36 <<'FIX'
+git diff origin/release-1.2...HEAD
+git diff origin/master~1...HEAD
+FIX
+run t36
+accept "36 bin_three_dot_dotted_ref"
+
+# 37 bin_three_dot_ref_to_ref: the right operand of a three-dot is narrowed too
+bf t37 <<'FIX'
+git diff origin/master...origin/feature
+FIX
+run t37
+accept "37 bin_three_dot_ref_to_ref"
+
+# 38 bin_wide_ref_still_hit: near misses of cases 34-37 that are not three-dot
+bf t38 <<'FIX'
+git diff "origin/$BASE"..HEAD
+git diff "origin/${GITHUB_BASE_REF:-master}" HEAD
+git diff "origin/${GITHUB_BASE_REF:-master}..HEAD"
+git diff origin/release-1.2..HEAD
+git diff origin/release-1.2 HEAD
+git diff "origin/$BASE" ...HEAD
+git diff origin/a...origin/b origin/c
+FIX
+run t38
+flag "38 bin_wide_ref_still_hit" 7 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 39 bin_merge_base_comment_only: a trailing comment does not narrow the diff
+bf t39 <<'FIX'
+git diff origin/master HEAD # see merge-base
+git diff origin/master HEAD;# see merge-base
+FIX
+run t39
+flag "39 bin_merge_base_comment_only" 2 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 40 bin_merge_base_code_kept: a comment after the call, and a quoted #
+bf t40 <<'FIX'
+git diff "$(git merge-base origin/master HEAD)" # base
+git diff "a #b" "$(git merge-base origin/master HEAD)"
+FIX
+run t40
+accept "40 bin_merge_base_code_kept"
+
+# 41 marker_same_line_covers_one_line
+bf t41 <<'FIX'
+git diff origin/a origin/b # two-dot-ok: a deliberate two-tip compare
+git diff origin/master HEAD
+FIX
+run t41
+flag "41 marker_same_line_covers_one_line" 1 "bin/s.sh:3: bin-unnarrowed-origin-diff"
+
+# 42 marker_same_line_covers_one_line in a workflow
+wf t42 <<'FIX'
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"  # two-dot-ok: snapshot checkout, not a diff
+          echo "${{ github.event.pull_request.base.sha }}"
+FIX
+run t42
+flag "42 marker_same_line_covers_one_line wf" 1 "w.yml:2: workflow-event-base-sha"
+
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

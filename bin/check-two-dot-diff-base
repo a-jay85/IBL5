@@ -19,19 +19,25 @@
 # bin-unnarrowed-origin-diff: in regular text files under bin/ (not
 #   */fixtures/*, test-*, *.md, or this gate), a non-comment line holding a
 #   `git diff` call (with -C <dir>, -c <k=v> or --long options allowed between
-#   git and diff), no merge-base, and at least one origin/<ref> operand not
-#   followed directly by `...`. Locally HEAD is the branch tip, so three-dot
-#   and merge-base narrowing are correct there. `git log A..B` is not matched.
+#   git and diff), no merge-base outside a trailing comment, and at least one
+#   origin/<ref> operand that is on neither side of a `...`. One closing quote
+#   may sit between the ref and the dots, and the ref may hold dots or a
+#   ${VAR:-default}. Locally HEAD is the branch tip, so three-dot and
+#   merge-base narrowing are correct there. `git log A..B` is not matched.
 # ---
 # Accepted: lines whose first non-space character is #, and lines carrying
 # the marker `two-dot-ok: <reason>` (reason of 10+ characters) on the same
-# line or on the line directly above.
+# line or on a comment line directly above. A marker that trails code covers
+# its own line only.
 # ---
 # Assumptions and limits: the workflow rule assumes the job checks out the PR
 # merge commit at the workspace root; a job that checks out the PR head branch
 # takes the marker. The bin rule does not see a -C argument holding a space, a
 # ref held in a variable, a command split over two lines, or a Python
-# argument list.
+# argument list. An origin/<ref> named in a trailing comment still counts as an
+# operand. Quotes are read one line at a time and do not nest, so a # inside
+# quotes nested in $(...) can hide a later merge-base. Such a line is a hit and
+# takes the marker.
 # ---
 # Exit codes: 0 clean, 1 hits, 2 usage or internal error.
 #
@@ -76,6 +82,19 @@ function marked(s,   i, r) {
   gsub(/^[ \t]+/, "", r); gsub(/[ \t]+$/, "", r)
   return length(r) >= 10
 }
+# code(s): s without its trailing comment. A # inside quotes is kept.
+function code(s,   i, c, q, p) {
+  q = ""; p = " "
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\" && q != "\047") { i++; p = "x"; continue }
+    if (q != "") { if (c == q) q = "" }
+    else if (c == "\"" || c == "\047") q = c
+    else if (c == "#" && index(" \t;&|()", p) > 0) return substr(s, 1, i - 1)
+    p = c
+  }
+  return s
+}
 function hit(rule, s,   t) {
   if (marked(s) || marked(prev)) return
   t = s; gsub(/^[ \t]+/, "", t)
@@ -87,16 +106,22 @@ function hit(rule, s,   t) {
   if (line ~ /^[ \t]*#/) { prev = line; next }
   if (mode == "wf") {
     if (index(line, "github.event.pull_request.base.sha") > 0) hit("workflow-event-base-sha", line)
-  } else if (line ~ /git([ \t]+(-C[ \t]+[^ \t]+|-c[ \t]+[^ \t]+|--[a-z-]+(=[^ \t]+)?))*[ \t]+diff/ && index(line, "merge-base") == 0) {
+  } else if (line ~ /git([ \t]+(-C[ \t]+[^ \t]+|-c[ \t]+[^ \t]+|--[a-z-]+(=[^ \t]+)?))*[ \t]+diff/ && index(code(line), "merge-base") == 0) {
     rest = line; bad = 0
-    while (match(rest, /origin\/[A-Za-z0-9_${}\/-]+/)) {
+    while (match(rest, /origin\/([A-Za-z0-9_${}.@+~^\/-]|[$][{][^}]*[}])+/)) {
+      ref = substr(rest, RSTART, RLENGTH)
       after = substr(rest, RSTART + RLENGTH)
+      # A git ref never holds "..", so the first ".." ends the ref.
+      dots = index(ref, "..")
+      if (dots > 0) after = substr(ref, dots) after
+      else sub(/^\\?["\047]/, "", after)
       if (substr(after, 1, 3) != "...") bad = 1
+      else sub(/^\.\.\.["\047]?origin\//, "", after)
       rest = after
     }
     if (bad) hit("bin-unnarrowed-origin-diff", line)
   }
-  prev = line
+  prev = ""
 }
 END { exit (n > 0) ? 1 : 0 }
 '

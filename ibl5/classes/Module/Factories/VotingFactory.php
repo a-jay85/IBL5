@@ -30,7 +30,7 @@ final class VotingFactory implements ModuleFactoryInterface
         $repository = new VotingRepository($db);
         $ballotService = new VotingBallotService($db);
         $ballotView = new VotingBallotView();
-        $submissionService = new VotingSubmissionService($repository);
+        $submissionService = new VotingSubmissionService($repository, leagueContext: $this->services->leagueContext());
         $submissionView = new VotingSubmissionView();
         $nukeCompat = $this->services->nukeCompat();
         $teamIdentityRepo = $this->services->teamIdentity();

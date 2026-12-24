@@ -1366,6 +1366,7 @@ case_stack_unexplained() {
         'On the worktree stack, submit the form; no integration test covers it.' \
         'On the worktree stack, submit the form. Do not run `bin/wt-db-test`.' \
         'With the containers up, submit the form.' \
+        'Then run `php bin/rebuild-standings.php` inside the PHP container, and `bin/db-migrate`.' \
         'Leave the stack up. Submit the form, then run `bin/wt-db-test demo`.' \
         'Leave the stack up. All tests pass, then submit the form.' \
         'The stack must show the new roster.' \

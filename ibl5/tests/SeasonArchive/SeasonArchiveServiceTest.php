@@ -428,6 +428,25 @@ class SeasonArchiveServiceTest extends TestCase
         $this->assertSame(['MVP Player' => 1, 'Team Player' => 2, 'Roster Player' => 3], $result['playerIds']);
     }
 
+    public function testPaddedAwardNameStillLinksAndCountsAsAWinner(): void
+    {
+        $this->mockRepository->method('getAwardsByYear')->willReturn([
+            ['year' => 1989, 'award' => 'Slam Dunk Competition - Winner', 'name' => 'Padded Dunker ', 'pid' => 10, 'table_id' => 1],
+            ['year' => 1989, 'award' => 'Most Valuable Player (1st)', 'name' => 'Shared Name', 'pid' => 51, 'table_id' => 2],
+            ['year' => 1989, 'award' => 'All-League First Team', 'name' => 'Shared Name ', 'pid' => 52, 'table_id' => 3],
+        ]);
+        $this->mockRepository->method('getPlayoffResultsByYear')->willReturn([]);
+        $this->mockRepository->method('getTeamAwardsByYear')->willReturn([]);
+        $this->mockRepository->method('getAllGmAwardsWithTeams')->willReturn([]);
+        $this->mockRepository->method('getAllGmTenuresWithTeams')->willReturn([]);
+        $this->mockRepository->method('getHeatWinLossByYear')->willReturn([]);
+        $this->mockRepository->method('getTeamColors')->willReturn([]);
+
+        $result = $this->service->getSeasonDetail(1989);
+        $this->assertNotNull($result);
+        $this->assertSame(['Padded Dunker' => 10], $result['playerIds']);
+    }
+
     public function testPlayerNamesAutoCollectedFromAllExtractAwardCalls(): void
     {
         $this->mockRepository->method('getAwardsByYear')->willReturn([

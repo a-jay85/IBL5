@@ -384,7 +384,7 @@ class SeasonArchiveService implements SeasonArchiveServiceInterface
         /** @var array<string, int|null> $ids null marks a name that gets no link */
         $ids = [];
         foreach ($awards as $award) {
-            $name = $award['name'];
+            $name = trim($award['name']);
             $pid = $award['pid'];
             if (!array_key_exists($name, $names)) {
                 continue;

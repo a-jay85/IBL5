@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\Trading;
 
 use PHPUnit\Framework\TestCase;
-use Psr\Log\NullLogger;
+use Psr\Log\AbstractLogger;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 use Trading\UnsendableTradeOfferFinder;
 use Trading\UnsendableTradeOfferSweeper;
@@ -17,6 +17,9 @@ class UnsendableTradeOfferSweeperTest extends TestCase
 
     /** @var list<string> */
     private array $lines = [];
+
+    /** @var list<array{0: mixed, 1: string, 2: array<mixed>}> level, message and context per log call */
+    private array $logged = [];
 
     public function testEveryPartyOfThreeTeamOfferGetsOneMessage(): void
     {
@@ -34,6 +37,36 @@ class UnsendableTradeOfferSweeperTest extends TestCase
             "Trade offer #7 was declined automatically.\nreason 7\nThe offer was:\nitem 7",
             $messages[0]
         );
+    }
+
+    public function testMessageListsEveryReasonAndItem(): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('deleteTradeOffer')->willReturn(true);
+        $offer = $this->offer(7);
+        $offer['reasons'] = ['reason a', 'reason b'];
+        $offer['items'] = ['item a', 'item b'];
+        $messages = [];
+
+        $this->sweeper([$offer], $offers, static function (string $team, string $message) use (&$messages): void {
+            $messages[] = $message;
+        })->sweep(false, $this->out());
+
+        self::assertSame(
+            "Trade offer #7 was declined automatically.\nreason a\nreason b\nThe offer was:\nitem a\nitem b",
+            $messages[0]
+        );
+    }
+
+    public function testOfferAlreadyGoneDoesNotStopTheNextOne(): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('deleteTradeOffer')->willReturnCallback(static fn (int $offerId): bool => $offerId !== 7);
+
+        $result = $this->sweeper([$this->offer(7), $this->offer(8)], $offers)->sweep(false, $this->out());
+
+        self::assertSame(['pending' => 2, 'dead' => 2, 'declined' => 1, 'failed' => 0], $result);
+        self::assertSame(['Metros', 'Stars'], $this->notified);
     }
 
     public function testNoMessageWhenDeleteReportsOfferGone(): void
@@ -62,6 +95,10 @@ class UnsendableTradeOfferSweeperTest extends TestCase
         self::assertSame(['Metros', 'Stars', 'Cougars'], $this->notified);
         self::assertSame(1, $result['declined']);
         self::assertSame(0, $result['failed']);
+        self::assertSame(
+            ['warning', 'unsendable_trade_offer_notify_failed', ['offer_id' => 7, 'team' => 'Metros', 'error' => 'bot down']],
+            $this->logged[1]
+        );
     }
 
     public function testFailedDeleteCountsAndNextOfferIsStillDeclined(): void
@@ -79,6 +116,11 @@ class UnsendableTradeOfferSweeperTest extends TestCase
 
         self::assertSame(['pending' => 2, 'dead' => 2, 'declined' => 1, 'failed' => 1], $result);
         self::assertSame(['Metros', 'Stars'], $this->notified);
+        self::assertSame([
+            ['info', 'unsendable_trade_offer_declining', $this->decliningContext(7)],
+            ['error', 'unsendable_trade_offer_decline_failed', ['offer_id' => 7, 'error' => 'lock wait timeout']],
+            ['info', 'unsendable_trade_offer_declining', $this->decliningContext(8)],
+        ], $this->logged);
     }
 
     public function testDryRunDeletesAndSendsNothing(): void
@@ -86,11 +128,24 @@ class UnsendableTradeOfferSweeperTest extends TestCase
         $offers = $this->createMock(TradeOfferRepositoryInterface::class);
         $offers->expects(self::never())->method('deleteTradeOffer');
 
-        $result = $this->sweeper([$this->offer(7)], $offers)->sweep(true, $this->out());
+        $result = $this->sweeper([$this->offer(7), $this->offer(8)], $offers)->sweep(true, $this->out());
 
         self::assertSame([], $this->notified);
-        self::assertSame(['pending' => 1, 'dead' => 1, 'declined' => 0, 'failed' => 0], $result);
-        self::assertSame(['offer 7: reason 7', 'pending=1 dead=1 declined=0 failed=0'], $this->lines);
+        self::assertSame(['pending' => 2, 'dead' => 2, 'declined' => 0, 'failed' => 0], $result);
+        self::assertSame(
+            ['offer 7: reason 7', 'offer 8: reason 8', 'pending=2 dead=2 declined=0 failed=0'],
+            $this->lines
+        );
+    }
+
+    /**
+     * @return array{offer_id: int, reasons: list<string>, rows: list<array<string, int|string>>}
+     */
+    private function decliningContext(int $offerId): array
+    {
+        $offer = $this->offer($offerId);
+
+        return ['offer_id' => $offerId, 'reasons' => $offer['reasons'], 'rows' => $offer['rows']];
     }
 
     /**
@@ -120,7 +175,24 @@ class UnsendableTradeOfferSweeperTest extends TestCase
             $this->notified[] = $team;
         };
 
-        return new UnsendableTradeOfferSweeper($finder, $offers, $notify, new NullLogger());
+        $record = function (mixed $level, string $message, array $context): void {
+            $this->logged[] = [$level, $message, $context];
+        };
+        $logger = new class ($record) extends AbstractLogger {
+            public function __construct(private readonly \Closure $record)
+            {
+            }
+
+            /**
+             * @param array<mixed> $context
+             */
+            public function log(mixed $level, string|\Stringable $message, array $context = []): void
+            {
+                ($this->record)($level, (string) $message, $context);
+            }
+        };
+
+        return new UnsendableTradeOfferSweeper($finder, $offers, $notify, $logger);
     }
 
     /**

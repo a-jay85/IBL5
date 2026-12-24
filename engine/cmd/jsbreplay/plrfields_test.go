@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -108,7 +109,7 @@ func TestDiffPLRComparesBlankSlots(t *testing.T) {
 }
 
 // A real .plr ends with one long line that has no ordinal and no pid.
-func TestDiffPLRSkipsTrailerLine(t *testing.T) {
+func TestDiffPLRReportsTrailerLine(t *testing.T) {
 	rec := func(age string) []byte {
 		return plrFile(
 			plrRecord(t, map[string]string{"ordinal": "0", "pid": "0", "age": age}),
@@ -117,6 +118,125 @@ func TestDiffPLRSkipsTrailerLine(t *testing.T) {
 	}
 	checkPlrDiff(t, rec("30"), rec("30"), []plrDiffEntry{})
 	checkPlrDiff(t, rec("30"), rec("31"), []plrDiffEntry{{Field: "age", JSB: "30", Engine: "31"}})
+
+	one := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1"})
+	checkPlrDiff(t,
+		plrFile(one, bytes.Repeat([]byte(" "), 23593)),
+		plrFile(one, bytes.Repeat([]byte(" "), 23746)),
+		[]plrDiffEntry{{
+			Line: 2, Field: "line",
+			JSB:    `23595 bytes, at 23593: "\r\n"`,
+			Engine: `23748 bytes, at 23593: "` + strings.Repeat(" ", 24) + `"`,
+		}})
+}
+
+// The lines after the last row, in the shapes End Season and Camp write.
+func TestDiffPLRReportsSkippedLines(t *testing.T) {
+	seven := strings.Repeat(" 0", 7) + "\r\n"
+	six := strings.Repeat(" 0", 6) + "\r\n"
+	spaces := func(n int) string { return strings.Repeat(" ", n) + "\r\n" }
+	record := string(plrFile(plrRecord(t, map[string]string{"ordinal": "1", "pid": "1"})))
+	file := func(lines ...string) []byte { return []byte(record + strings.Join(lines, "")) }
+	full := []string{seven, six, "\n", "\n", "\r\n", spaces(23746)}
+	absent := func(line int, raw string) plrDiffEntry {
+		return plrDiffEntry{Line: line, Field: "line", JSB: "absent", Engine: strconv.Quote(raw)}
+	}
+	changed := func(jsb, eng string) []plrDiffEntry {
+		return []plrDiffEntry{{Line: 2, Field: "line", JSB: strconv.Quote(jsb), Engine: strconv.Quote(eng)}}
+	}
+	cases := []struct {
+		name     string
+		jsb, eng []byte
+		want     []plrDiffEntry
+	}{
+		{"end season", file(full...), file(full[1:]...), []plrDiffEntry{
+			{Line: 2, Field: "line", JSB: strconv.Quote(seven), Engine: "absent"},
+		}},
+		{"camp", file(spaces(23593)), file(full...), []plrDiffEntry{
+			absent(2, seven), absent(3, six), absent(4, "\n"), absent(5, "\n"), absent(6, "\r\n"),
+			{
+				Line: 2, Field: "line",
+				JSB:    `23595 bytes, at 23593: "\r\n"`,
+				Engine: `23748 bytes, at 23593: "` + strings.Repeat(" ", 24) + `"`,
+			},
+		}},
+		{"CRLF against LF", file("abc\r\n"), file("abc\n"), changed("abc\r\n", "abc\n")},
+		{"other text", file("abc\r\n"), file("xyz\r\n"), changed("abc\r\n", "xyz\r\n")},
+		{"last newline", file("abc\n"), file("abc"), changed("abc\n", "abc")},
+		{"equal", file(full...), file(full...), []plrDiffEntry{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			checkPlrDiff(t, c.jsb, c.eng, c.want)
+		})
+	}
+}
+
+// Lines just outside the length cuts are not rows, so they compare as lines.
+func TestDiffPLRSkippedLineLengths(t *testing.T) {
+	for _, n := range []int{199, 200, 606, 610} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			jsb := bytes.Repeat([]byte("x"), n)
+			eng := slices.Clone(jsb)
+			eng[n-1] = 'y'
+			got, err := diffPLR(plrFile(jsb), plrFile(eng))
+			if err != nil {
+				t.Fatalf("diffPLR: %v", err)
+			}
+			if len(got) != 1 || got[0].Field != "line" || got[0].Line != 1 {
+				t.Errorf("diffPLR = %+v, want one line entry", got)
+			}
+		})
+	}
+	row := func(age string) []byte {
+		return plrRecord(t, map[string]string{"ordinal": "1320", "pid": "0", "age": age})
+	}
+	checkPlrDiff(t, plrFile(row("30")), plrFile(row("31")), []plrDiffEntry{{Slot: 1320, Field: "age", JSB: "30", Engine: "31"}})
+}
+
+// A long line is quoted only near its first different byte.
+func TestDiffPLRValuesStayShort(t *testing.T) {
+	long := func(pid string, last byte) []byte {
+		row := bytes.Repeat([]byte{1}, 23600)
+		if pid != "" {
+			copy(row[38:44], pid)
+		}
+		row[len(row)-1] = last
+		return row
+	}
+	for _, pid := range []string{"", "     7"} {
+		got, err := diffPLR(plrFile(long(pid, 1)), plrFile(long(pid, 2)))
+		if err != nil {
+			t.Fatalf("diffPLR: %v", err)
+		}
+		if len(got) == 0 {
+			t.Fatalf("pid %q: no entry", pid)
+		}
+		for _, d := range got {
+			if len(d.JSB) > 200 || len(d.Engine) > 200 {
+				t.Errorf("pid %q field %s: values are %d and %d characters", pid, d.Field, len(d.JSB), len(d.Engine))
+			}
+			if d.JSB == d.Engine {
+				t.Errorf("pid %q field %s: both values are %q", pid, d.Field, d.JSB)
+			}
+		}
+	}
+}
+
+// Neither side list takes a line entry.
+func TestLineEntriesSurviveSplits(t *testing.T) {
+	line := plrDiffEntry{Line: 2, Field: "line", JSB: "absent", Engine: `"\n"`}
+	counted, left, err := splitLoadRolled(plrFile(longTeamRow("1442", " 0", "  0")), []plrDiffEntry{line})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(counted, []plrDiffEntry{line}) || len(left) != 0 {
+		t.Errorf("splitLoadRolled: counted %v, left out %v", counted, left)
+	}
+	counted, left = splitJunkRatings([]plrDiffEntry{line})
+	if !slices.Equal(counted, []plrDiffEntry{line}) || len(left) != 0 {
+		t.Errorf("splitJunkRatings: counted %v, left out %v", counted, left)
+	}
 }
 
 func TestDiffPLRRefusesRepeatedRows(t *testing.T) {

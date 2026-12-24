@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-23
+last_verified: 2026-12-24
 ---
 
 # /pr-burndown
@@ -106,7 +106,7 @@ set -o pipefail
 ```
 
 The gather takes minutes. When the Bash call times out and moves to the background, wait
-with Monitor on `until [ -e "<D>/held.txt" ] && [ -e "<D>/stalled.txt" ] || [ -e "<D>/gather.failed" ]; do sleep 5; done`.
+with Monitor on `until [ -e "<D>/held.txt" ] && [ -e "<D>/stalled.txt" ] || [ -e "<D>/gather.failed" ]; do sleep 5; done # wake-ok: this run needs its gather files`.
 Write the path the block printed in place of `<D>`.
 The final files appear only through `mv` after a clean run, so their existence means the
 gather is done. When `$D/gather.failed` exists, stop the skill with an error that names the

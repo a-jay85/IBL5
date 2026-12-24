@@ -293,6 +293,37 @@ write_record() { # <stage> <key>
         "$1" "$TREE" "${2:-none}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(record_path "$1" "$2")"
 }
 
+# A command that names a path outside the key can change its result while the key stays the same.
+# One such command turns the cache off for its whole stage (backlog#2517).
+cmd_outside() { # <stage> <row> <cmd>
+    local why
+    why=$(row_reads_outside "$3" "$ROOT") || return 1
+    say "$1 cache off: row $2 reads $why; the pass key covers this worktree only"
+}
+
+matrix_outside() { # <rows>; 0 = a row that runs here reads outside the key
+    local num cmd glob
+    while IFS=$'\t' read -r num cmd; do
+        [ -n "$num" ] || continue
+        row_reads_outside "$cmd" "$ROOT" >/dev/null || continue
+        # The rows stage_matrix skips cannot make its pass stale.
+        is_whole_suite_cmd "$cmd" && continue
+        if glob=$(harness_loop_glob "$cmd") && matrix_loop_covered "$glob"; then continue; fi
+        if row_runs_in_ci "$cmd"; then continue; fi
+        cmd_outside matrix "$num" "$cmd" && return 0
+    done <<< "$1"
+    return 1
+}
+
+records_outside() { # <stage> <records file>; 0 = a mutation check reads outside the key
+    local rrow rfile rcheck rmatch rrepl
+    while IFS= read -r -d '' rrow && IFS= read -r -d '' rfile && IFS= read -r -d '' rcheck \
+        && IFS= read -r -d '' rmatch && IFS= read -r rrepl; do
+        cmd_outside "$1" "$rrow" "$rcheck" && return 0
+    done < "$2"
+    return 1
+}
+
 # Classify a red matrix row (ADR-0347 addendum).
 # 3: the DB or Docker the row needs went down under it (fail closed, like the pre-probe).
 # 5: the row could not run (124 timeout, 126 not executable, 127 command not found).
@@ -338,13 +369,12 @@ matrix_row_env_rc() {
 # A loop row over one bin/test-* family is skipped when CI runs every harness
 # it matches (matrix_loop_covered); otherwise it runs here and says why.
 stage_matrix() {
-    local plan_sha rows rc num cmd log rows_rc glob
+    local plan_sha rows rc num cmd log rows_rc glob outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP matrix: no plan (ad-hoc path); PHPUnit still runs"
         return 0
     fi
     plan_sha=$(git hash-object "$PLAN")
-    cache_hit matrix "$plan_sha" && return 0
 
     rows=$(plan_matrix_rows "$PLAN"); rows_rc=$?
     if [ "$rows_rc" -eq 2 ]; then
@@ -354,6 +384,8 @@ stage_matrix() {
     # row_runs_in_ci reads the whole row set to tell whether another row reads
     # a /tmp file a CI row writes (_tmp_write_scrub in plan-matrix-rows.sh).
     PLAN_ROW_ALL_CMDS="$rows"
+    matrix_outside "$rows" && outside=1
+    [ "$outside" -eq 0 ] && cache_hit matrix "$plan_sha" && return 0
 
     # DB probe, once, before the first DB-touching row. A parse-only row
     # (`bash -n bin/db-test-up`) names a DB script without running it.
@@ -430,7 +462,7 @@ stage_matrix() {
             return $?
         fi
     done <<< "$rows"
-    write_record matrix "$plan_sha"
+    [ "$outside" -eq 1 ] || write_record matrix "$plan_sha"
     say "matrix passed"
     return 0
 }
@@ -1239,13 +1271,12 @@ xm_run_judged() {
 }
 
 stage_exec_mutations() {
-    local xm_key recs rc
+    local xm_key recs rc outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP exec-mutations: no plan (ad-hoc path)"
         return 0
     fi
     xm_key=$(git hash-object "$PLAN")
-    cache_hit exec-mutations "$xm_key" && return 0
 
     recs=$(mktemp "${TMPDIR:-/tmp}/prefire-xm.XXXXXX") || return 3
     "$XM_LIB" parse --root "$ROOT" "$PLAN" > "$recs" 2>&1; rc=$?
@@ -1261,10 +1292,12 @@ stage_exec_mutations() {
         say "SKIP exec-mutations: the plan has no Executable Mutations rows"
         return 0
     fi
+    records_outside exec-mutations "$recs" && outside=1
     rm -f "$recs"
+    [ "$outside" -eq 0 ] && cache_hit exec-mutations "$xm_key" && return 0
     xm_run_judged exec-mutations "$PLAN"; rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
-    write_record exec-mutations "$xm_key"
+    [ "$outside" -eq 1 ] || write_record exec-mutations "$xm_key"
     say "exec-mutations passed"
     return 0
 }
@@ -1277,13 +1310,12 @@ stage_exec_mutations() {
 # stage runs the DB probe first and fails closed (exit 3). A run with no
 # DB-shaped record skips the probe.
 stage_local_mutations() {
-    local lm_key recs rc rrow rfile rcheck rmatch rrepl db_row=""
+    local lm_key recs rc rrow rfile rcheck rmatch rrepl db_row="" outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP local-mutations: no plan (ad-hoc path)"
         return 0
     fi
     lm_key=$(git hash-object "$PLAN")
-    cache_hit local-mutations "$lm_key" && return 0
     recs=$(mktemp "${TMPDIR:-/tmp}/prefire-lm.XXXXXX") || return 3
     "$PCB_LIB" local "$PLAN" > "$recs"; rc=$?
     if [ "$rc" -eq 3 ]; then
@@ -1298,6 +1330,8 @@ stage_local_mutations() {
         say "SKIP local-mutations: every Executable Mutations record runs in the Plan checks CI job"
         return 0
     fi
+    records_outside local-mutations "$recs" && outside=1
+    if [ "$outside" -eq 0 ] && cache_hit local-mutations "$lm_key"; then rm -f "$recs"; return 0; fi
     local t tgt main_row="" wt_row=""
     while IFS= read -r -d '' rrow && IFS= read -r -d '' rfile && IFS= read -r -d '' rcheck \
         && IFS= read -r -d '' rmatch && IFS= read -r rrepl; do
@@ -1318,7 +1352,7 @@ stage_local_mutations() {
     xm_run_judged local-mutations --records "$recs"; rc=$?
     rm -f "$recs"
     [ "$rc" -eq 0 ] || return "$rc"
-    write_record local-mutations "$lm_key"
+    [ "$outside" -eq 1 ] || write_record local-mutations "$lm_key"
     say "local-mutations passed"
     return 0
 }

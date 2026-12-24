@@ -1082,6 +1082,67 @@ ROWS
     [ -z "$bad" ] || note "wrongly flagged: $bad"
 }
 
+outside_dir() { # a directory beside the fixture repo; prints its path
+    local o="${CNT%/*}/outside"
+    mkdir -p "$o"; : > "$o/ok"
+    printf 'echo run >> "$CNT/out"\n' > "$o/x.sh"
+    printf '%s' "$o"
+}
+
+test_outside_row_reruns_matrix() {
+    new_case
+    local o sha t; o=$(outside_dir)
+    write_plan "$(row 1 "cd $o && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix cache off: row 1"
+    # A record left by a version that still cached such a row must be ignored.
+    sha=$(git hash-object "$PLAN"); t=$(tree_hash)
+    printf 'stage=matrix tree=%s key=%s at=old by=prefire-verify\n' "$t" "$sha" \
+        > "$(state_dir)/$t.matrix.$sha.pass"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    refute_out "matrix pass cached"
+    want_cnt out 2
+    printf 'exit 1\n' > "$o/x.sh"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 1
+    refute_out "matrix pass cached"
+}
+
+test_outside_row_writes_no_matrix_record() {
+    new_case
+    local o; o=$(outside_dir)
+    write_plan "$(row 1 "cd $o && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix passed"
+    [ -z "$(pass_files '\.matrix\..*\.pass$')" ] || note "an outside row left a pass record"
+}
+
+# Row 2 holds a quoted /a pattern, which the text check flags, and it runs in CI.
+test_outside_ci_row_keeps_cache() {
+    new_case
+    write_plan "$(row 1 "echo x >> $CNT/row1")" "$(row 2 "grep -c '/a' ibl5/tracked.txt")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix row 2: runs in CI"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix pass cached"
+    want_cnt row1 1
+}
+
+outside_mutations() { # <plan helper> <stage>
+    new_case
+    local o; o=$(outside_dir)
+    "$1" "grep -qx a ibl5/tracked.txt && test -e $o/ok"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 0
+    want_out "$2 cache off: row 1"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 0
+    refute_out "pass cached"
+    want_cnt xm 4
+    [ -z "$(pass_files "\\.$2\\..*\\.pass\$")" ] || note "an outside check left a pass record"
+    rm "$o/ok"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 1
+}
+test_outside_check_reruns_exec_mutations() { outside_mutations xm_plan exec-mutations; }
+test_outside_check_reruns_local_mutations() { outside_mutations lm_plan local-mutations; }
+
 test_jsb_native_broken_git_fails_closed() {
     new_case
     jsb_native_repo 'exit 0'
@@ -3813,6 +3874,11 @@ test_same_second_edit_invalidates_cache
 test_jsb_native_dangling_git_link_fails_closed
 case_row_outside_flagged
 case_row_inside_not_flagged
+test_outside_row_reruns_matrix
+test_outside_row_writes_no_matrix_record
+test_outside_ci_row_keeps_cache
+test_outside_check_reruns_exec_mutations
+test_outside_check_reruns_local_mutations
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only

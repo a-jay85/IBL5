@@ -17,6 +17,8 @@ const LABEL_COE = "${{ contains(github.event.pull_request.labels.*.name, 'update
 
 const UNGATED = [
   'Build VR gallery',
+  'Checkout VR gallery scripts from the workflow ref',
+  'Stage VR gallery in blob-store form',
   'Copy new-screen renders into gallery deploy tree',
   'Crop changed-screen pairs into gallery deploy tree',
   'Stamp VR gallery publish time',
@@ -268,6 +270,14 @@ describe('publishStepViolations', () => {
     const [without] = cutStep(REAL, STAMP);
     expect(publishStepViolations(without)).toEqual([`missing: ${STAMP}`]);
   });
+
+  it.each(['Checkout VR gallery scripts from the workflow ref', 'Stage VR gallery in blob-store form'])(
+    '12m: deleting continue-on-error from %s is reported',
+    (name) => {
+      const mutant = mutateStep(REAL, name, (b) => b.replace(/ {8}continue-on-error: [^\n]*\n/, ''));
+      expect(publishStepViolations(mutant)).toEqual([`no-coe: ${name}`]);
+    },
+  );
 });
 
 // Regen wiring (backlog#1707): the update-baselines label starts update-baselines.yml,

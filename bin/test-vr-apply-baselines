@@ -215,8 +215,9 @@ case_label_removed_before_push() {
 
 # A label run must stage what it deploys. When only Stage skips on the label, all
 # deploy attempts fail on a missing dir while the PR-body splice still links it.
-# step_label_gate <step name>: the label clause in that step's one-line `if:`.
-step_label_gate() {
+# step_if <step name>: that step's whole one-line `if:` expression. Any extra clause can
+# skip the step on a label run, so comparing one fragment is not enough.
+step_if() {
   awk -v want="- name: $1" '
     { line = $0; sub(/^[[:space:]]+/, "", line) }
     line == want { in_step = 1; next }
@@ -224,7 +225,8 @@ step_label_gate() {
     in_step && line ~ /^if:/ {
       if (line ~ /^if:[[:space:]]*[>|]/) exit
       found = 1
-      print match(line, /!?contains\([^)]*update-baselines[^)]*\)/) ? substr(line, RSTART, RLENGTH) : "ungated"
+      sub(/^if:[[:space:]]*/, "", line)
+      print line
       exit
     }
     END { if (!found) print "unreadable" }
@@ -233,11 +235,11 @@ step_label_gate() {
 
 case_stage_and_deploy_label_gates_match() {
   local deploy step gate
-  deploy="$(step_label_gate 'Deploy VR gallery to per-SHA GitHub Pages')"
+  deploy="$(step_if 'Deploy VR gallery to per-SHA GitHub Pages')"
   [ "$deploy" != unreadable ] || bad "no one-line if: on the Deploy VR gallery step in $WORKFLOW" || return 1
   for step in 'Checkout VR gallery scripts from the workflow ref' 'Stage VR gallery in blob-store form'; do
-    gate="$(step_label_gate "$step")"
-    [ "$gate" = "$deploy" ] || bad "label gate of '$step' is $gate, Deploy is $deploy" || return 1
+    gate="$(step_if "$step")"
+    [ "$gate" = "$deploy" ] || bad "if: of '$step' is $gate, Deploy is $deploy" || return 1
   done
 }
 

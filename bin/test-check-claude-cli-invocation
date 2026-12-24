@@ -822,6 +822,23 @@ FIX
 expect_no_class i2061_r5_dq_newline_no_backslash_no_permission "$T/i2061_r5_dq_newline.sh" permission
 expect_class i2209_dq_newline_unknown_flag_hit "$T/i2061_r5_dq_newline.sh" unknown-flag 2
 need i2209_dq_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-\npermissions'
+# A newline straight after the dashes, and a blank after the name, also stay in the word.
+cat > "$T/flagword_dash_newline_hit.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--
+dangerously-skip-permissions"
+timeout 600 claude -p x "-
+p"
+FIX
+expect_class flagword_dash_newline_hit "$T/flagword_dash_newline_hit.sh" unknown-flag 2
+need flagword_dash_newline_text 'unknown-flag: flag word holds a newline: --\ndangerously-skip-permissions'
+need flagword_single_dash_newline_text 'unknown-flag: flag word holds a newline: -\np'
+printf '#!/bin/bash\ntimeout 600 claude -p x "--dangerously-skip-permissions "\n' > "$T/flagword_trailing_space_hit.sh"
+expect_class flagword_trailing_space_hit "$T/flagword_trailing_space_hit.sh" unknown-flag 2
+printf '#!/bin/bash\ntimeout 600 claude -p x "--verbose\t"\n' > "$T/flagword_trailing_tab_hit.sh"
+expect_class flagword_trailing_tab_hit "$T/flagword_trailing_tab_hit.sh" unknown-flag 2
+printf '#!/bin/bash\ntimeout 600 claude -p x $%s\n' "'--verbose\\t'" > "$T/flagword_ansi_tab_hit.sh"
+expect_class flagword_ansi_tab_hit "$T/flagword_ansi_tab_hit.sh" unknown-flag 2
 cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
 #!/bin/bash
 timeout 600 claude -p "- fix this

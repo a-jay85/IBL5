@@ -1359,6 +1359,12 @@ case_stack_unexplained() {
     rule_case 'stack step with no test' "${STACK_DB_STEP}On the worktree stack, tick a player and look for the split." \
         'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
     local step
+    # These commands start the stack without the word "stack", so the words are still checked.
+    for step in 'Run `bin/db-test-up demo`. Then submit the depth chart form in the UI and compare the roster.' \
+        'Then `bin/e2e-wt demo a.spec.ts` passes. Submit the depth chart form in the UI.'; do
+        rule_case "up command, then site use [$step]" "$step" 'runs a local-stack test: '
+        h_contains "up command, then site use [$step]: why" "$OUT" '(may use the stack for more than tests'
+    done
     for step in 'Run `php bin/rebuild-standings.php` against the worktree stack.' \
         'On the worktree stack, submit the depth chart form and compare the roster (row 7).' \
         'On the worktree stack, submit the form and read the flash message; CI cannot see it.' \

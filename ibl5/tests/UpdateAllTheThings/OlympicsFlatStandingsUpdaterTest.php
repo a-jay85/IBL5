@@ -272,6 +272,18 @@ class OlympicsFlatStandingsUpdaterTest extends TestCase
         $this->assertSame([0.0, 0.0], $this->gamesBackFor(2));
     }
 
+    public function testEqualWinPctLeaderDoesNotDependOnTeamOrder(): void
+    {
+        $this->runGroupScenario([
+            self::win(1, 3),
+            self::win(1, 3),
+            self::win(2, 3),
+        ]);
+
+        $this->assertSame([0.0, 0.0], $this->gamesBackFor(1));
+        $this->assertSame([0.5, 0.5], $this->gamesBackFor(2));
+    }
+
     public function testGamesBackIsNegativeWhenTheWinPctLeaderPlayedFewerGames(): void
     {
         $this->runGroupScenario([

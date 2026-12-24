@@ -6,6 +6,7 @@ namespace Tests\Trading;
 
 use Auth\Contracts\AuthServiceInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Season\SharedSeason;
 use Tests\Module\EntryPoints\ModuleEntryPointTestCase;
@@ -156,6 +157,9 @@ class TradingControllerPagesTest extends ModuleEntryPointTestCase
             ->acceptTradeOffer(null, ['offer' => '5']);
     }
 
+    // PHP keeps the first header() it resolves at a call site. A fresh process
+    // makes sure no earlier test ran that line before header-recorder.php loaded.
+    #[RunInSeparateProcess]
     public function testRosterPreviewDeclaresJsonWhenLoggedOut(): void
     {
         $nukeCompat = self::createStub(\Utilities\NukeCompat::class);

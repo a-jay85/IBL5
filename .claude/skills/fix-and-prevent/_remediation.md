@@ -1,6 +1,6 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 ---
 
 # /fix-and-prevent remediation procedure
@@ -129,9 +129,10 @@ corpus case: pending — append after the fix PR merges
     its squash SHA. Set status to confirmed only when all three tests pass:
     (1) the fix corrects a real defect (wrong value, crash, missing guard,
     wrong query or branch, or false prose that the fix removes or rewrites)
-    and is not a refactor or rename; a doc fix that only adds lines fails;
+    and is not a refactor or rename; a fix that only adds lines fails;
     (2) the lines the fix removed or changed were added by the introducing PR
-    and are the defect;
+    and are the defect, and at least one sits inside an expected range (a fix
+    that only removes or changes lines elsewhere, such as in a test, fails);
     (3) the defect is visible in the introducing PR's diff alone.
     Otherwise set status to unconfirmed and name the failed test in
     description. For a confirmed case, also update

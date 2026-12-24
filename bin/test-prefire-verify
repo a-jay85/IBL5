@@ -3644,6 +3644,181 @@ case_harness_loop_stacked_base_runs() {
     want_cnt famRun 2
 }
 
+# deleted_parent <landed|unlanded> <parent-file> <child-file>: call after subset_case, pytest_case
+# or shell_case. Branch parent edits <parent-file>; child is stacked on it and edits <child-file>.
+# landed squash-merges parent into master. Then origin/master is set and parent is deleted.
+deleted_parent() {
+    (
+        cd "$R" || exit 1
+        git checkout -q -b parent master || exit 1
+        [ -e "$2" ] || { printf '#!/usr/bin/env bash\n' > "$2"; chmod +x "$2"; }
+        printf '# parent edit\n' >> "$2"
+        git add -A && git commit -q -m parent && git checkout -q -b child || exit 1
+        printf '# child edit\n' >> "$3"
+        git add -A && git commit -q -m child && git checkout -q master || exit 1
+        if [ "$1" = landed ]; then
+            git merge -q --squash parent >/dev/null 2>&1 && git commit -q -m 'parent, squashed' || exit 1
+        fi
+        git update-ref refs/remotes/origin/master master && git checkout -q child \
+            && git branch -q -D parent && git config branch.child.iblBase parent
+    ) || { echo "HARNESS-SETUP: deleted-parent fixture failed" >&2; exit 2; }
+}
+
+test_deleted_parent_landed_skips_phpunit() { # the backlog#2700 case: the PR changes no PHP
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: skipped"
+    want_out "recorded parent 'parent' is gone; comparing with origin/master, 1 landed file(s) dropped"
+    refute_out "cannot resolve base"
+    want_cnt phpunit 0
+}
+
+test_deleted_parent_drops_only_landed_files() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Foo/BarTest.php
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_deleted_parent_unlanded_keeps_parent_files() {
+    subset_case
+    deleted_parent unlanded ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "0 landed file(s) dropped"
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
+test_deleted_parent_keeps_child_edit_on_landed_file() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Other/UnrelatedTest.php
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
+test_deleted_parent_keeps_dirty_and_untracked_files() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    printf '# dirty\n' >> "$R/ibl5/tests/Foo/BarTest.php"
+    printf '<?php\nclass NewTest {}\n' > "$R/ibl5/tests/Foo/NewTest.php"
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "2:tests/Foo/BarTest.php tests/Foo/NewTest.php"
+}
+
+test_deleted_parent_child_merged_master() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Foo/BarTest.php
+    (
+        cd "$R" && git checkout -q master && printf '// later\n' >> ibl5/classes/Foo/Lonely.php \
+            && git add -A && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child && git merge -q --no-edit origin/master
+    ) || { echo "HARNESS-SETUP: master merge failed" >&2; exit 2; }
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Foo/BarTest.php"
+    refute_out "Lonely.php"
+}
+
+test_deleted_parent_without_origin_master_runs_full() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    git -C "$R" update-ref -d refs/remotes/origin/master
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (cannot resolve base 'parent')"
+    want_args "0:"
+}
+
+test_explicit_base_ignores_gone_parent() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate --stage phpunit # --base master: the diff keeps the landed file, as before
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Other/UnrelatedTest.php"
+    run_gate_nobase --base parent --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (cannot resolve base 'parent')"
+}
+
+test_live_local_parent_stays_the_base() {
+    subset_case
+    stacked_tree
+    git -C "$R" update-ref refs/remotes/origin/master master
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_live_origin_parent_stays_the_base() {
+    subset_case
+    stacked_tree
+    git -C "$R" update-ref refs/remotes/origin/master master
+    git -C "$R" update-ref refs/remotes/origin/parent parent
+    git -C "$R" branch -q -D parent
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_deleted_parent_pytest_selects_child_files() {
+    pytest_case
+    deleted_parent landed tools/postplan-harness/harness/state.py tools/postplan-harness/tests/test_unrelated.py
+    run_gate_nobase --stage pytest
+    want_rc 0
+    refute_out "pytest deferred to CI"
+    want_pytest_has tests/test_unrelated.py
+}
+
+case_deleted_parent_shell_drops_landed() {
+    shell_case
+    deleted_parent landed bin/caller NOTES.md
+    run_gate_nobase --stage shell
+    want_rc 0
+    want_out "no bin/ path changed against origin/master"
+    want_runs
+}
+
+case_deleted_parent_bin_help_drops_landed() {
+    shell_case
+    (
+        cd "$R" && git checkout -q master \
+            && printf '#!/usr/bin/env bash\necho run >> "$CNT/bin_help"\n' > bin/test-bin-help \
+            && chmod +x bin/test-bin-help && git add -A && git commit -q -m bin-help
+    ) || { echo "HARNESS-SETUP: bin-help fixture failed" >&2; exit 2; }
+    deleted_parent landed bin/newtool bin/caller
+    run_gate_nobase --stage shell
+    want_rc 0
+    refute_out "new bin/ script(s)"
+    want_cnt bin_help 0
+}
+
+case_deleted_parent_matrix_loop_drops_landed() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+    (
+        cd "$R" || exit 1
+        printf '# landed\n' >> bin/test-fam-three
+        git add -A && git commit -q -m landed
+        git update-ref refs/remotes/origin/master "$(git commit-tree 'HEAD^{tree}' -p 'HEAD^' -m squash)"
+        printf '# change\n' >> bin/fam-tool
+        git add -A && git commit -q -m stacked
+        git config branch.feat.iblBase par
+    ) || { echo "HARNESS-SETUP: stacked fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+    want_rc 0
+    want_out "harness-select skips bin/test-fam-three for this diff"
+    want_cnt famRun 2
+}
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Could-not-run matrix rows (exit 5) and mid-run DB / Docker loss (exit 3)
@@ -3879,6 +4054,20 @@ test_outside_row_writes_no_matrix_record
 test_outside_ci_row_keeps_cache
 test_outside_check_reruns_exec_mutations
 test_outside_check_reruns_local_mutations
+test_deleted_parent_landed_skips_phpunit
+test_deleted_parent_drops_only_landed_files
+test_deleted_parent_unlanded_keeps_parent_files
+test_deleted_parent_keeps_child_edit_on_landed_file
+test_deleted_parent_keeps_dirty_and_untracked_files
+test_deleted_parent_child_merged_master
+test_deleted_parent_without_origin_master_runs_full
+test_explicit_base_ignores_gone_parent
+test_live_local_parent_stays_the_base
+test_live_origin_parent_stays_the_base
+test_deleted_parent_pytest_selects_child_files
+case_deleted_parent_shell_drops_landed
+case_deleted_parent_bin_help_drops_landed
+case_deleted_parent_matrix_loop_drops_landed
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only

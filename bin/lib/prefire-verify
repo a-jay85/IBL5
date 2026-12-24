@@ -36,7 +36,8 @@
 #                 limits there. bin/post-plan-now passes it; a pass under either limit is the
 #                 same record.
 #   --base        base ref for the phpunit, pytest and shell stages' diff (default: git config
-#                 branch.<name>.iblBase, else origin/master)
+#                 branch.<name>.iblBase, else origin/master; a recorded parent that is gone
+#                 also means origin/master, minus the files already identical there)
 # Exit codes:
 #   0  every requested stage passed (fresh run, or a valid pass record for this tree)
 #      (a phases-stage MISSING-PHASE item prints a WARN phases line and still counts as passed)
@@ -488,14 +489,54 @@ phpunit_say_deferred() {
     done <<< "$PHPUNIT_DEFERRED"
 }
 
-# Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
-prefire_phpunit_base() {
-    local br cfg
-    if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
+# The stack parent recorded for this branch (git config branch.<name>.iblBase), or nothing.
+prefire_recorded_parent() {
+    local br
     br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || br=""
-    cfg=$(git config "branch.$br.iblBase" 2>/dev/null) || cfg=""
-    if [ -n "$cfg" ]; then printf '%s\n' "$cfg"; return 0; fi
+    git config "branch.$br.iblBase" 2>/dev/null || true
+}
+
+# Exits 0 when the recorded parent resolves neither here nor on origin, and origin/master does.
+# An explicit --base never counts as gone: a wrong flag must stay loud (backlog#2700).
+prefire_parent_gone() {
+    local p
+    [ -z "$BASE_OPT" ] || return 1
+    p=$(prefire_recorded_parent)
+    [ -n "$p" ] || return 1
+    if git rev-parse --verify -q "$p^{commit}" >/dev/null 2>&1; then return 1; fi
+    if git rev-parse --verify -q "origin/$p^{commit}" >/dev/null 2>&1; then return 1; fi
+    git rev-parse --verify -q "origin/master^{commit}" >/dev/null 2>&1
+}
+
+# Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
+# A recorded parent that is gone also gives origin/master. Each caller then passes its changed-file
+# list through prefire_drop_landed.
+prefire_phpunit_base() {
+    local cfg
+    if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
+    cfg=$(prefire_recorded_parent)
+    if [ -n "$cfg" ] && ! prefire_parent_gone; then printf '%s\n' "$cfg"; return 0; fi
     printf 'origin/master\n'
+}
+
+# prefire_drop_landed <changed-file> edits the list in place. It acts only when the recorded parent
+# is gone. A squash-merged parent leaves its files in the diff from the merge-base although master
+# already holds them, so a path goes only when the working tree's copy matches origin/master in
+# content and mode. Untracked files always stay. Each line is a path, or "<status><TAB><path>".
+# On any error the list is left whole, so a failure can only select more. Always exits 0.
+prefire_drop_landed() {
+    local list="$1" live="$1.live" left="$1.left" before after
+    prefire_parent_gone || return 0
+    before=$(wc -l < "$list" | tr -d ' ')
+    if git -c core.quotePath=false diff --name-only --no-renames origin/master -- > "$live" 2>/dev/null \
+        && git -c core.quotePath=false ls-files --others --exclude-standard >> "$live" 2>/dev/null \
+        && awk -F'\t' 'FILENAME == ARGV[1] { keep[$0] = 1; next } $NF in keep' "$live" "$list" > "$left"; then
+        mv -f "$left" "$list"
+    fi
+    rm -f "$live" "$left"
+    after=$(wc -l < "$list" | tr -d ' ')
+    say "recorded parent '$(prefire_recorded_parent)' is gone; comparing with origin/master, $((before - after)) landed file(s) dropped" >&2
+    return 0
 }
 
 prefire_phpunit_map_source() { # <repo-relative source path> <list-file>
@@ -574,6 +615,7 @@ prefire_phpunit_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_drop_landed "$changed" # phpunit
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
         case "$path" in
@@ -716,6 +758,7 @@ prefire_pytest_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_drop_landed "$changed" # pytest
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
         case "$path" in
@@ -982,6 +1025,7 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     selout="$changed.sel"
     if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
         && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
+        && prefire_drop_landed "$changed" \
         && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then
         MATRIX_HS_SEL=$(head -n 1 "$selout")
@@ -1035,6 +1079,7 @@ shell_new_bin_help() {
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$added" 2>/dev/null; then
         rm -f "$added"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_drop_landed "$added" # bin-help
     while IFS= read -r path; do
         case "$path" in
             bin/automouse/*/*) continue ;;
@@ -1078,6 +1123,7 @@ prefire_shell_select() { # <list-file>
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null; then
         rm -f "$changed"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_drop_landed "$changed" # shell
     while IFS= read -r path; do
         case "$path" in
             bin/*.md) continue ;;

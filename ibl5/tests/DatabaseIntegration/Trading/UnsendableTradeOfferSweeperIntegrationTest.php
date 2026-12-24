@@ -61,6 +61,9 @@ class UnsendableTradeOfferSweeperIntegrationTest extends DatabaseTestCase
         $olympics = new LeagueContext();
         $olympics->setLeague(LeagueContext::LEAGUE_OLYMPICS);
         BaseMysqliRepository::setSharedLeagueContext($olympics);
+        // A new LeagueContext reads the cookie, so an unpinned one would follow it too.
+        $previousCookie = $_COOKIE[LeagueContext::COOKIE_NAME] ?? null;
+        $_COOKIE[LeagueContext::COOKIE_NAME] = LeagueContext::LEAGUE_OLYMPICS;
         $lines = '';
 
         try {
@@ -70,6 +73,11 @@ class UnsendableTradeOfferSweeperIntegrationTest extends DatabaseTestCase
             });
         } finally {
             BaseMysqliRepository::clearSharedLeagueContext();
+            if ($previousCookie === null) {
+                unset($_COOKIE[LeagueContext::COOKIE_NAME]);
+            } else {
+                $_COOKIE[LeagueContext::COOKIE_NAME] = $previousCookie;
+            }
         }
 
         self::assertStringContainsString("offer {$dead}: ", $lines);

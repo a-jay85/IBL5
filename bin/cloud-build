@@ -359,7 +359,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI would not give the
 }
 
 stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY and returns 1
-    local text rule reason hit unit near sec kind i seen=0
+    local text rule reason hit unit near sec kind i j seen=0
     local -a secs=() kinds=() units=()
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
@@ -402,11 +402,17 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         if [ "${kinds[i]}" = p ]; then
             e2e_runs_in_ci "$unit" || return 1
             if [[ "$unit" =~ $E2E_TEST_RE ]]; then
-                # The next paragraph, or a lead-in ending in a colon, can say how the run must go.
+                # The section heading, the next paragraph, a bold label, or a lead-in ending
+                # in a colon can say how the run must go.
                 near=$unit
-                if (( i > 0 )) && [ "${secs[i-1]}" = "${secs[i]}" ] && [[ "${units[i-1]}" =~ :[*\ ]*$ ]]; then
+                if (( i > 0 )) && [ "${secs[i-1]}" = "${secs[i]}" ] \
+                    && [[ "${units[i-1]}" =~ :[*\ ]*$|^\ *\*\*[^*]+\*\*[.\ ]*$ ]]; then
                     near="${units[i-1]} $near"
                 fi
+                for ((j = i - 1; j >= 0; j--)); do
+                    [ "${secs[j]}" = "${secs[i]}" ] || break
+                    if [[ "${units[j]}" =~ ^#+\  ]]; then near="${units[j]} $near"; break; fi
+                done
                 if [ "${secs[i+1]:-}" = "${secs[i]}" ] && [ "${kinds[i+1]}" = p ] \
                     && ! [[ "${units[i+1]}" =~ $DB_TEST_RE|[Pp][Hh][Pp][Uu]nit ]]; then
                     near+=" ${units[i+1]}"

@@ -1286,6 +1286,10 @@ case_stack_e2e_refused() {
     e2e_refused_case 'First run `bunx playwright test a.spec.ts` and confirm a failure, then fix the view.' 'needs a local E2E run to go red'
     e2e_refused_case $'Confirm a failure first:\n\n```bash\nbunx playwright test a.spec.ts\n```' 'needs a local E2E run to go red'
     e2e_refused_case $'**Before editing.** Run both specs:\n```bash\nbunx playwright test a.spec.ts\n```' 'needs a local E2E run before the edit'
+    e2e_refused_case $'### Red run\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'### Before editing\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run before the edit'
+    e2e_refused_case $'### Red run\n\nUse the spec below.\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'**Red run.**\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
     e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nIt must be green on the unchanged code.' 'needs a local E2E run before the edit'
 }
 

@@ -353,11 +353,13 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
 
 # Print a command that replays the preserved-tables backup. It runs in bash because
 # db_import_sql reads PIPESTATUS, which an interactive zsh does not have.
+# It names the database and user, so a DB_DEFAULT_NAME override survives a paste into a
+# fresh shell. The password is never printed: the empty argument takes DB_ROOT_PASS.
 print_replay_hint() {  # <backup-file>
     printf '  Put the rows back before you run the sync again:\n' >&2
-    # shellcheck disable=SC2016  # the operator's bash expands $1 to $3
-    printf '    bash -c '\''. "$1" && db_import_sql "$2" < "$3"'\'' _ %q %q %q\n' \
-        "$REPO_ROOT/bin/lib/db-helpers.sh" "$DB_CONTAINER" "$1" >&2
+    # shellcheck disable=SC2016  # the operator's bash expands $1 to $5
+    printf '    bash -c '\''. "$1" && db_import_sql "$2" "$3" "" "$4" < "$5"'\'' _ %q %q %q %q %q\n' \
+        "$REPO_ROOT/bin/lib/db-helpers.sh" "$DB_CONTAINER" "$DB_ROOT_USER" "$DB_DEFAULT_NAME" "$1" >&2
 }
 
 # Tables holding LOCAL-ONLY state that a prod sync must not destroy.

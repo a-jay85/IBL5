@@ -589,6 +589,14 @@ run_hint S6
 run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="SELECT 1;"
 run_hint S7
 
+# S8: the command keeps the database and user overrides in a shell that has neither.
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub dump body" DB_ROOT_USER=u1 DB_ROOT_PASS=sekret99 DB_DEFAULT_NAME=altdb
+: > "$STUB_ARGV_LOG.docker"
+run_hint S8
+assert_eq "S8 recovery command targets altdb as u1" "1" \
+    "$(count_in 'exec -i ibl5-mariadb mariadb --force -uu1 -proot altdb' "$(cat "$STUB_ARGV_LOG.docker")")"
+assert_eq "S8 password not printed" "0" "$(grep -c sekret99 <<<"$OUT$ERR" || true)"
+
 run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub schema dump" STUB_PRE_VERSIONS="$R_PRE"
 prod_case G13 1 0 "schema data generated"
 assert_eq "G13 history restored" "1" "$(count_in "$G_INS" "$LOG")"

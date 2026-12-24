@@ -106,7 +106,7 @@ class UnsendableTradeOfferFinderTest extends TestCase
         self::assertSame([
             'The Metros no longer have Moved Guy, who is now on the Cougars.',
             'The Metros no longer have Cut Guy, who is now a free agent.',
-            'The Metros no longer have a player in this offer, who has left the league.',
+            'The record for a player the Metros offered no longer exists.',
             'The Metros no longer have the 2031 Stars round 2 pick, which the Cougars now own.',
             'The Metros no longer have the 2031 Stars round 2 pick, which no team owns now.',
             'The Metros no longer have a draft pick in this offer, because it was used or replaced.',

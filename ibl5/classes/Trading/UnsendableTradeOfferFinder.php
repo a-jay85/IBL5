@@ -115,7 +115,7 @@ class UnsendableTradeOfferFinder
             return "The league has no team named {$from}.";
         }
         if ($player === null) {
-            return "The {$from} no longer have a player in this offer, who has left the league.";
+            return "The record for a player the {$from} offered no longer exists.";
         }
 
         $name = $player['name'];

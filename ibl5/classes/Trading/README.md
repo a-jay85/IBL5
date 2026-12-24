@@ -27,7 +27,7 @@ An offer is dead when any of these is true for a sending team:
 
 - A player in the offer is no longer on that team.
 - A player in the offer is on waivers. Accept refuses a waived player too.
-- A player in the offer has left the league.
+- The record for a player in the offer no longer exists.
 - A draft pick in the offer has a new owner, or no longer exists.
 - The league has no team with the sender's name.
 

@@ -47,11 +47,9 @@ class RetImporter
         // The newest save's list is the whole list for the season, so a stored
         // retiree it lacks was dropped. A file that lacks more than half of them is
         // truncated or from another season: write nothing, so a rerun refuses it too.
-        // A lone stored retiree is exempt unless the file is empty, or it could never be replaced.
         $stored = $this->repository->getRetiredPlayersForYear($retirementYear);
         $dropped = array_diff_key($stored, array_flip(array_column($parsed, 'jsb_pid')));
-        $tooSmallToJudge = count($stored) < self::MIN_STORED_FOR_REFUSAL && $parsed !== [];
-        if (!$tooSmallToJudge && count($dropped) * 2 > count($stored)) {
+        if ($this->looksTruncated($stored, $dropped, $parsed)) {
             $result->addError(sprintf(
                 'RET for %d refused: it lacks %d of the %d stored retirees, so it looks truncated or from another season. Nothing was changed.',
                 $retirementYear,
@@ -126,6 +124,22 @@ class RetImporter
         }
 
         return $result;
+    }
+
+    /**
+     * A lone stored retiree is exempt unless the file is empty, or he could never be replaced.
+     *
+     * @param array<int, string> $stored
+     * @param array<int, string> $dropped
+     * @param list<array{jsb_pid: int, player_name: string}> $parsed
+     */
+    private function looksTruncated(array $stored, array $dropped, array $parsed): bool
+    {
+        if (count($dropped) * 2 > count($stored)) {
+            return $parsed === [] || count($stored) >= self::MIN_STORED_FOR_REFUSAL;
+        }
+
+        return false;
     }
 
     public function importFile(string $filePath, int $retirementYear): JsbImportResult

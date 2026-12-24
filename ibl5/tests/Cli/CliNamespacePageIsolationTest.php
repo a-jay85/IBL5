@@ -65,6 +65,8 @@ final class CliNamespacePageIsolationTest extends TestCase
             'use' => ['use Cli\Foo;'],
             'group use' => ['use Cli\{Foo, Bar};'],
             'namespace alias' => ['use Cli as C;'],
+            'namespace import' => ['use Cli;'],
+            'later in a use list' => ['use Foo\Bar, Cli as C;'],
             'fully qualified' => ['new \Cli\Foo();'],
             'relative' => ['new namespace\Cli\Foo();'],
             'lower case' => ['new \cli\Foo();'],
@@ -72,6 +74,16 @@ final class CliNamespacePageIsolationTest extends TestCase
             'double-quoted class string' => ['$c = "\\\\Cli\\\\Foo";'],
             'include path' => ['require __DIR__ . \'/../Cli/Foo.php\';'],
             'same namespace elsewhere' => ['namespace Cli;'],
+            'function import' => ['use function Cli\foo;'],
+            'const import' => ['use const Cli\FOO;'],
+            'function group use' => ['use function Cli\{foo, bar};'],
+            'root import' => ['use \Cli;'],
+            'comment inside use' => ['use /* a; */ Cli;'],
+            'import after closure use' => ['$f = function () use ($a) {}; use Cli;'],
+            'braced namespace' => ['namespace Cli {}'],
+            'class constant' => ['$c = \Cli\Foo::class;'],
+            'class string beside url' => ['$j = \'{"u":"https://a.test/","c":"Cli\\\\Foo"}\';'],
+            'include path beside url' => ['$h = \'https://a.test/ /../Cli/Foo.php\';'],
         ];
     }
 
@@ -90,6 +102,14 @@ final class CliNamespacePageIsolationTest extends TestCase
             'nested namespace' => ['new \Foo\Cli\Bar();'],
             'comment' => ['// new \Cli\Foo();'],
             'prose string' => ['$m = \'Cli only\';'],
+            'method name' => ['class A { public function cli() {} }'],
+            'enum case' => ['enum A { case Cli; }'],
+            'constant fetch' => ['$x = self::CLI;'],
+            'named argument' => ['f(cli: true);'],
+            'closure use' => ['$f = function () use ($a) { return CLI; };'],
+            'url string' => ['$u = \'https://github.com/cli/cli\';'],
+            'trait alias' => ['class A { use B, C { B::x as cli; } }'],
+            'nested group member' => ['use Foo\{Bar, Cli};'],
         ];
     }
 
@@ -127,12 +147,29 @@ final class CliNamespacePageIsolationTest extends TestCase
     private static function findReferences(string $source): array
     {
         $references = [];
-        foreach (\PhpToken::tokenize($source) as $token) {
-            $isName = $token->is([T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE])
+        $tokens = array_values(array_filter(
+            \PhpToken::tokenize($source),
+            static fn (\PhpToken $token): bool => !$token->isIgnorable(),
+        ));
+        $inUse = false;
+        foreach ($tokens as $i => $token) {
+            if ($token->is(T_USE)) {
+                $inUse = true;
+            } elseif ($token->is([';', '{', '('])) {
+                $inUse = false;
+            }
+            // A bare word is also a method, constant or argument name. It names the namespace only here.
+            $isBareName = $token->is(T_STRING)
+                && strcasecmp($token->text, 'Cli') === 0
+                && ($inUse
+                    || (isset($tokens[$i - 1]) && $tokens[$i - 1]->is(T_NAMESPACE))
+                    || (isset($tokens[$i + 1]) && $tokens[$i + 1]->is(T_NS_SEPARATOR)));
+            $isName = $token->is([T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE])
                 && preg_match('~^(?:namespace\\\\|\\\\)?Cli(?:\\\\|$)~i', $token->text) === 1;
+            // Web addresses are dropped first: a URL can hold /cli/ and loads no class.
             $isString = $token->is([T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE])
-                && preg_match('~(?:^|["\'/\\\\])Cli[/\\\\]~i', $token->text) === 1;
-            if ($isName || $isString) {
+                && preg_match('~(?:^|["\'/\\\\])Cli[/\\\\]~i', (string) preg_replace('~https?://[^\s"\']*~i', '', $token->text)) === 1;
+            if ($isBareName || $isName || $isString) {
                 $references[] = [$token->line, $token->text];
             }
         }

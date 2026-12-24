@@ -13,6 +13,7 @@
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
+# S4-S7 and G13-G14 silent docker failures, B1-B3 failed backfill, R10 replay rerun, I1-I12 import stages,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -72,6 +73,15 @@ case "$1" in
                 if [ -n "${STUB_HIST:-}" ]; then : > "$STUB_HIST"; fi
                 if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
                     echo "$STUB_IMPORT_ERROR"
+                fi
+                if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
+                if [ "${STUB_IMPORT_RC:-0}" -ne 0 ] && [[ "$body" == *"${STUB_IMPORT_RC_IF:-}"* ]]; then
+                    exit "$STUB_IMPORT_RC"
+                fi ;;
+            *'SELECT migration FROM migrations'*)
+                if [ "${STUB_BACKFILL_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 1146 (42S02): stub backfill failure" >&2
+                    exit "$STUB_BACKFILL_RC"
                 fi ;;
             *) : ;;
         esac
@@ -545,6 +555,69 @@ run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_E
 assert_eq "S3 exit 1" "1" "$RC"
 assert_match "S3 backup replay failed" "replay of preserved-tables backup failed" "$ERR"
 assert_eq "S3 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+
+# S4-S5, G13-G14: a docker exec that dies without printing ERROR is a failed load.
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="SELECT 1;" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S4 exit 1" "1" "$RC"
+assert_match "S4 names the load" "ERROR: snapshot load failed" "$ERR"
+assert_eq "S4 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "S4 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub dump body" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S5 exit 1" "1" "$RC"
+assert_match "S5 names the replay" "replay of preserved-tables backup failed" "$ERR"
+assert_eq "S5 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+S5_FILE=$(sed -n 's/.*Backup file retained at: //p' <<<"$ERR")
+if [ -n "$S5_FILE" ] && [ -f "$S5_FILE" ]; then
+    assert_match "S5 only backup kept" "-- stub dump body" "$(cat "$S5_FILE")"
+else
+    failcase "S5 only backup kept" "no file at [$S5_FILE]"
+fi
+
+run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub schema dump" STUB_PRE_VERSIONS="$R_PRE"
+prod_case G13 1 0 "schema data generated"
+assert_eq "G13 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub routines dump" STUB_PRE_VERSIONS="$R_PRE"
+prod_case G14 0 1 "schema data generated routines"
+assert_match "G14 warning" "WARNING: routines dump failed or timed out" "$ERR"
+
+# I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
+I_BIN="$TMP/import-bin"
+i_stub() {  # <tool> <body>: a dir holding one broken tool, put ahead of the docker stub
+    rm -rf "$I_BIN"; mkdir -p "$I_BIN"
+    printf '#!/usr/bin/env bash\n%s\n' "$2" > "$I_BIN/$1"; chmod +x "$I_BIN/$1"
+}
+i_run() {  # <label> <want-rc> [VAR=value ...], SQL on stdin
+    local l="$1" want="$2" rc=0
+    shift 2
+    env "$@" PATH="$I_BIN:$STUBBIN:$PATH" bash -c \
+        'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1 || exit $?' _ "$REPO_ROOT" \
+        >"$TMP/i.out" 2>"$TMP/i.err" || rc=$?
+    printf 'VERDICT %s rc=%s\n' "$l" "$rc"
+    assert_eq "$l exit code" "$want" "$rc"
+}
+I_1906="ERROR 1906 (HY000): The value specified for generated column 'x' has been ignored"
+rm -rf "$I_BIN"
+i_run "I1 healthy"               0 <<<'SELECT 1;'
+i_run "I2 empty input"           0 </dev/null
+i_run "I3 SQL error, client 0"   1 STUB_IMPORT_ERROR="ERROR 1064 (42000): stub" <<<'SELECT 1;'
+i_run "I4 only 1906, client 0"   0 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
+i_run "I5 docker 137, silent"    1 STUB_IMPORT_RC=137 <<<'SELECT 1;'
+assert_match "I5 names the stage" "docker exec 137" "$(cat "$TMP/i.err")"
+i_run "I6 docker 1, only 1906"   1 STUB_IMPORT_RC=1 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
+i_run "I7 docker 125, daemon text" 1 STUB_IMPORT_RC=125 STUB_IMPORT_ERROR="Cannot connect to the Docker daemon" <<<'SELECT 1;'
+i_run "I8 input read fails"      1 <"$TMP"
+i_stub perl 'cat >/dev/null; exit 2'
+i_run "I9 perl fails"            1 <<<'SELECT 1;'
+i_stub grep 'case "$*" in "-i ERROR") cat >/dev/null; exit 2 ;; esac; exec /usr/bin/grep "$@"'
+i_run "I10 error scan fails"     1 <<<'SELECT 1;'
+i_stub mktemp 'exit 1'
+i_run "I11 no temp file"         1 <<<'SELECT 1;'
+rm -rf "$I_BIN"
+# I12: a bare call under errexit survives the no-match status of the error scan.
+I12=$(PATH="$STUBBIN:$PATH" bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1; echo reached' \
+    _ "$REPO_ROOT" <<<'SELECT 1;' || true)
+assert_eq "I12 healthy bare call under errexit returns" "reached" "$I12"
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on

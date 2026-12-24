@@ -232,7 +232,8 @@ db_strip_warnings() {
 # Import SQL into a Docker MariaDB container from stdin.
 # Wraps input in FK_CHECKS=0/1, strips DEFINER clauses, uses --force to
 # continue past non-fatal errors. ERROR 1906 (generated-column values) is
-# treated as a harmless warning; any other ERROR causes a non-zero exit.
+# treated as a harmless warning; any other ERROR causes a non-zero exit, and so
+# does a failed input read, perl, docker exec or error scan.
 #
 # Usage: cat dump.sql | db_import_sql <container> [user] [pass] [dbname]
 db_import_sql() {
@@ -241,19 +242,36 @@ db_import_sql() {
     local pass="${3:-$DB_ROOT_PASS}"
     local dbname="${4:-$DB_DEFAULT_NAME}"
     local error_log
-    error_log=$(mktemp)
+    local -a stages
+    error_log=$(mktemp) || {
+        echo "ERROR: Import not started: could not create a temp file." >&2
+        return 1
+    }
 
-    {
+    # The client exits 0 on a SQL error under --force, so the text scan finds those.
+    # The stage statuses find the rest: a dead container, a lost client, a failed perl
+    # or a cut-off input prints no ERROR line. The last grep exits 1 on a clean import.
+    if {
         echo "SET FOREIGN_KEY_CHECKS=0;"
-        cat
+        cat || exit "$?"
         echo "SET FOREIGN_KEY_CHECKS=1;"
     } \
         | perl -pe 's/ DEFINER=\S+ / /g' \
         | docker exec -i "$container" mariadb --force -u"$user" -p"$pass" "$dbname" 2>&1 \
         | db_strip_warnings \
-        | grep -i 'ERROR' > "$error_log" || true
+        | grep -i 'ERROR' > "$error_log"; then
+        stages=("${PIPESTATUS[@]}")
+    else
+        stages=("${PIPESTATUS[@]}")
+    fi
 
     local rc=0
+    if [ "${stages[0]}" -ne 0 ] || [ "${stages[1]}" -ne 0 ] \
+        || [ "${stages[2]}" -ne 0 ] || [ "${stages[4]}" -gt 1 ]; then
+        printf 'ERROR: Import pipeline failed (exit statuses: input %s, perl %s, docker exec %s, error scan %s).\n' \
+            "${stages[0]}" "${stages[1]}" "${stages[2]}" "${stages[4]}" >&2
+        rc=1
+    fi
     if [ -s "$error_log" ]; then
         if grep -v 'ERROR 1906' "$error_log" | grep -qi 'ERROR'; then
             echo "ERROR: Import had fatal errors:" >&2

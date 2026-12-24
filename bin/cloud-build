@@ -351,6 +351,7 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
     local known=$STACK_WORDS
     if names_a_test "$1"; then known+=' command commands file files'; fi
     sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
+        s%(\`(cd |BASE_URL=|bin/|composer |vendor/bin/|phpunit|npx |bunx )[^\`#]*)[[:space:]]#([^\`]*)\`%\1\` . \3 %g
         s#\`(cd [^\`;|&]* && )?(BASE_URL=[^ \`;|&]* )?$STACK_CMD_RE( [^\`;|&]*)?\`# #g
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
         s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g

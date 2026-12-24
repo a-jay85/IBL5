@@ -199,6 +199,56 @@ def test_own_commit_keeps_standing_hold(tmp_path):
     assert _sync(tmp_path, git, plan, llm) == (plan_guard.REFUSAL_HOLD,)
 
 
+def _sync_kw(tmp_path):
+    return dict(out_dir=str(tmp_path / "out"), live=False, state_dir=str(tmp_path / "state"),
+                slug="my-slug")
+
+
+def test_rebase_with_changed_context_keeps_record(tmp_path):
+    """The patch id moves when a neighbouring line changes; the hold must not."""
+    plan = _plan(tmp_path)
+    _record_refusal(tmp_path, DiffGit(), plan)
+    rebased = _diff().replace("\n context\n", "\n context edited on master\n")
+    assert fidelity.diff_patch_id(rebased) != fidelity.diff_patch_id(_diff())
+    assert _sync(tmp_path, DiffGit(rebased), plan, _fresh_llm(plan)) == (plan_guard.REFUSAL_HOLD,)
+
+
+def test_new_pr_change_releases_record(tmp_path):
+    plan = _plan(tmp_path)
+    _record_refusal(tmp_path, DiffGit(), plan)
+    assert _sync(tmp_path, DiffGit(_diff(extra="+a human fix\n")), plan, _fresh_llm(plan)) == ()
+
+
+def test_kill_after_the_opening_sync_keeps_a_carried_hold(tmp_path):
+    """The run commits, then dies before any other sync: the moved key must not release."""
+    plan, git, kw = _plan(tmp_path), DiffGit(), _sync_kw(tmp_path)
+    _record_refusal(tmp_path, git, plan)
+    obj, log = SimpleNamespace(path=str(plan)), lambda m: None
+    runner._plan_guard_sync(_fresh_llm(plan), git, obj, log, opening=True, **kw)
+    git.diff = _diff(extra="+a harness commit\n")
+    got = _sync(tmp_path, git, plan, _fresh_llm(plan))
+    assert got[0] == plan_guard.REFUSAL_HOLD and "must delete" in got[1]
+
+
+def test_orderly_exit_gives_a_carried_hold_its_key_back(tmp_path):
+    plan, git, kw = _plan(tmp_path), DiffGit(), _sync_kw(tmp_path)
+    _record_refusal(tmp_path, git, plan)
+    obj, log, llm = SimpleNamespace(path=str(plan)), lambda m: None, _fresh_llm(plan)
+    runner._plan_guard_sync(llm, git, obj, log, opening=True, **kw)
+    res = SimpleNamespace(terminal=runner.TerminalState.FAILED, pr_number=7)
+    gh = _ArmGh(armed=True)
+    runner._plan_guard_hold_on_exit(llm, git, gh, res, obj, log, **kw)
+    assert gh.disarms == []
+    plan.write_bytes(PLAN_BYTES + b"\nfixed by a human\n")
+    assert _sync(tmp_path, git, plan, _fresh_llm(plan)) == ()
+
+
+def test_unreadable_diff_still_records_this_runs_hold(tmp_path):
+    plan = _plan(tmp_path)
+    _record_refusal(tmp_path, DiffGit("no diff here"), plan)
+    assert _sync(tmp_path, DiffGit(), plan, _fresh_llm(plan))[0] == plan_guard.REFUSAL_HOLD
+
+
 def _exit_with_hold(tmp_path, terminal):
     plan, git = _plan(tmp_path), DiffGit()
     llm = _fresh_llm(plan)

@@ -20,6 +20,7 @@ from . import plan_reanchor, usage_pause
 CIFIX_PURPOSE = "ci-fix"
 _DEFAULT_DENIED = ("Bash", "Agent")
 _UNREADABLE = object()
+KEY_PREFIX = "v2:"   # a record without it predates change_id and cannot be compared
 REFUSAL_HOLD = ("ci-fix proposed a PR body that changes the plan-checks block; refused. "
                 "A human must fix the stale plan-checks row")
 
@@ -221,6 +222,12 @@ def standing(llm, load) -> tuple:
     return guard.prior
 
 
+def carried(llm) -> bool:
+    """True when a prior run's hold stands on this run."""
+    guard = getattr(llm, "_plan_guard", None)
+    return bool(guard is not None and guard.prior)
+
+
 def guard_arming(gh, blockers) -> None:
     """Register the callable that says why this PR must not be armed."""
     gh._plan_guard_blockers = blockers
@@ -242,6 +249,39 @@ def standing_stop(gh) -> str:
     return "a plan-guard hold already stands on this PR" if arm_blockers(gh) else ""
 
 
+def change_id(diff: str) -> str:
+    """Hash of what a diff changes: per file, its header lines and its added and removed
+    lines. Hunk positions and context lines are left out, so a rebase keeps the id. Line
+    order is left out too: git may slide the same change when nearby lines differ. ""
+    when `diff` holds no file, so the caller keeps a hold."""
+    files, head, lines, blob, in_hunk = [], None, None, "", False
+    for line in (diff or "").split("\n"):
+        if line.startswith("diff --git "):
+            head, lines, blob, in_hunk = [line], [], "", False
+            files.append((head, lines))
+        elif head is None:
+            continue
+        elif line.startswith("@@"):
+            in_hunk, last = True, " "
+        elif in_hunk:
+            if line[:1] in ("+", "-"):
+                lines.append(line)
+            elif line[:1] == "\\" and last in ("+", "-"):
+                lines[-1] += "\n\\"   # "No newline at end of file" belongs to its line
+            last = line[:1]
+        elif line.startswith("index "):
+            blob = line.split()[1].rpartition("..")[2][:7]
+        elif line.startswith("Binary files "):
+            head += [line, blob]   # a binary change shows only in its blob id
+        elif line and not line.startswith(("--- ", "+++ ", "similarity index ",
+                                           "dissimilarity index ")):
+            head.append(line)
+    if not files:
+        return ""
+    doc = sorted([h, sorted(c)] for h, c in files)
+    return hashlib.sha256(json.dumps(doc).encode()).hexdigest()
+
+
 def _record_path(state_dir, slug):
     return os.path.join(state_dir, "plan-guard", f"{slug}.json")
 
@@ -260,8 +300,9 @@ def has_record(state_dir, slug) -> bool:
 
 
 def persist(state_dir, slug, key, reasons) -> bool:
-    """Record the hold against the plan+diff key so a rerun holds too."""
-    if not (state_dir and slug and key and reasons):
+    """Record the hold against the plan+diff key so a rerun holds too. A record with key
+    "" holds until a sync gives it a key or a human deletes it."""
+    if not (state_dir and slug and reasons):
         return False
     path = _record_path(state_dir, slug)
     try:
@@ -276,7 +317,8 @@ def persist(state_dir, slug, key, reasons) -> bool:
 
 def persisted_reasons(state_dir, slug, key) -> tuple:
     """Recorded reasons. () when no record exists or the plan or PR diff changed.
-    An unreadable record holds. An unknown current key ("") keeps the hold."""
+    An unreadable record holds. An unknown current key ("") keeps the hold. A record with
+    no comparable key (a killed run's, or an old format) holds and says how to clear it."""
     if not (state_dir and slug):
         return ()
     path = _record_path(state_dir, slug)
@@ -291,6 +333,10 @@ def persisted_reasons(state_dir, slug, key) -> tuple:
         return unreadable
     if not isinstance(rec, dict) or not isinstance(rec.get("reasons"), list):
         return unreadable
-    if key and rec.get("key") != key:
-        return ()
-    return tuple(str(r) for r in rec["reasons"])
+    reasons = tuple(str(r) for r in rec["reasons"])
+    if not key or rec.get("key") == key:
+        return reasons
+    if not str(rec.get("key") or "").startswith(KEY_PREFIX):
+        return reasons + (f"the run that recorded this hold did not finish, or it predates the "
+                          f"current record format. After the check, a human must delete {path}",)
+    return ()

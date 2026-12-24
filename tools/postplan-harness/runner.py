@@ -448,7 +448,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                        log=log, worktree=worktree)
     guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
     plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
-    _plan_guard_sync(llm, git, plan, log, **guard_kw)  # read a prior hold before any commit
+    # Read a prior hold before any commit.
+    _plan_guard_sync(llm, git, plan, log, opening=True, **guard_kw)
 
     res = RunResult(terminal=TerminalState.FAILED, slug=slug, plan=plan,
                     ledger=ledger, audit=audit)
@@ -2178,8 +2179,9 @@ def _live_review_owed(gh, pr, worktree, master_sha, sticky, current_tree, out_di
 
 
 def _plan_guard_key(git, plan) -> str:
-    """Plan bytes plus the PR's patch id. A harness update leaves it alone. A human
-    plan edit or a new change to the PR moves it. "" when the diff cannot be read."""
+    """Plan bytes plus the PR's changed lines. A harness update or a rebase leaves it alone.
+    A human plan edit or a new change to the PR moves it. "" when the plan or the diff
+    cannot be read."""
     path = getattr(plan, "path", None)
     plan_hash = "no-plan"
     if path:
@@ -2187,17 +2189,19 @@ def _plan_guard_key(git, plan) -> str:
             with open(path, "rb") as fh:
                 plan_hash = hashlib.sha256(fh.read()).hexdigest()
         except OSError:
-            plan_hash = "unreadable"
+            return ""
     try:
-        patch_id = fidelity.diff_patch_id(git.diff_vs_base())
+        changes = plan_guard.change_id(git.diff_vs_base())
     except Exception:  # noqa: BLE001 - an unknown key keeps a recorded hold
         return ""
-    return f"{plan_hash}:{patch_id}" if patch_id else ""
+    return f"{plan_guard.KEY_PREFIX}{plan_hash}:{changes}" if changes else ""
 
 
-def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug) -> tuple:
+def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug,
+                     opening=False) -> tuple:
     """This run's plan-guard reasons plus a prior run's for the same plan and PR diff.
-    Records them so the next run holds too."""
+    Records them so the next run holds too. The opening sync records no key: this run's own
+    commits move the key, so a kill before the next sync would otherwise release the hold."""
     ran = plan_guard.hold_reasons(llm)
     if not (live or state_dir is not None):
         return ran
@@ -2209,7 +2213,8 @@ def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug) -> 
     key = _plan_guard_key(git, plan)
     prior = plan_guard.standing(llm, lambda: plan_guard.persisted_reasons(record_dir, slug, key))
     reasons = ran + tuple(r for r in prior if r not in ran)
-    if reasons and key and not plan_guard.persist(record_dir, slug, key, reasons):
+    if reasons and (key or ran) and not plan_guard.persist(
+            record_dir, slug, "" if opening else key, reasons):
         log("plan-guard: hold record NOT written; the next run may not hold")
     return reasons
 
@@ -2225,12 +2230,14 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
 
 def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
     """A HarnessError or UsagePause can leave the run before any sync or arm check.
-    Record this run's hold, and on a FAILED run disarm and mark the PR. Never raises."""
-    if not plan_guard.hold_reasons(llm):
+    Record this run's hold, and on a FAILED run disarm and mark the PR. A hold carried from
+    a prior run gets its key back here (the opening sync cleared it). Never raises."""
+    held = plan_guard.hold_reasons(llm)
+    if not held and not plan_guard.carried(llm):
         return
     try:
         _plan_guard_sync(llm, git, plan, log, **guard_kw)
-        if res.terminal == TerminalState.FAILED:
+        if held and res.terminal == TerminalState.FAILED:
             pr = res.pr_number or gh.pr_number()
             if pr:
                 _plan_guard_hold_now(gh, pr, log)

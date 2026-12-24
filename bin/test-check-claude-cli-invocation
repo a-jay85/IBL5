@@ -516,7 +516,7 @@ perm_hit perm_q_sub_param_default_brace_hit '"${x:-$(: '\''"'\'')}"{--add-dir,/}
 perm_hit perm_q_sub_dquote_cmdsub_hit '"$(: '\''"'\'')"$(echo --add-dir)' "$SQB_ARGV"
 perm_hit perm_q_sub_flag_value_var_hit '--model="$(: '\''"'\'')"$v' "$SQB_ARGV"
 perm_hit perm_q_sub_unquoted_paren_brace_hit '$(: '\'')'\''){--add-dir,/}' "$BRACE"
-perm_hit perm_q_sub_param_brace_hit '${x+'\''}'\''}{--add-dir,/}' "$BRACE"
+perm_hit perm_q_sub_param_brace_hit "\${x+'}'}{--add-dir,/}" "$BRACE"
 perm_hit perm_q_sub_procsub_comment_brace_hit $'{<(: # it\'s\n),--add-dir}' "$BRACE"
 perm_hit perm_q_sub_unmodeled_brace_hit '"$(time : '\''"'\'')"{--add-dir,/}' "$BRACE"
 perm_pass perm_q_sub_quoted_whole_pass '"$(: '\''"'\'') {a,b} $v"'

@@ -1409,6 +1409,44 @@ def test_render_close_calls_escapes_comment_marker():
     assert "&lt;details>" in block
 
 
+def _outside_code_spans(line):
+    """The line minus its code spans, paired across the whole line as GitHub does."""
+    tokens = re.findall(r"\\.|`+|[^\\`]+|\\", line)
+    out, i = [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith("`"):
+            # a closer is a same-length run; a backslash does not escape it inside a span
+            rest = "".join(tokens[i + 1:])
+            close = re.search(rf"(?<!`){tok}(?!`)", rest)
+            if close:
+                tokens[i + 1:] = re.findall(r"\\.|`+|[^\\`]+|\\", rest[close.end():])
+                i += 1
+                continue
+        out.append(tok)
+        i += 1
+    return "".join(out)
+
+
+@pytest.mark.parametrize("item", [
+    ("strip a ` char", "use a `<table>` layout", "r"),
+    ("`<table> " + "x" * 400 + "`", "use a `<b>` layout", "r"),  # 300-char cut in a span
+    ("x" * 290 + " `<i>` `<table>`", "use a `<b>` layout", "r"),
+    ("a \\` b", "use a `<table>` layout", "r"),
+    ("`` then", "use a `<table>` layout", "\\\\` <details>"),
+    ("use a `<table>` layout", "`<b>`", "a lone ` <details>"),
+])
+def test_render_close_calls_leaves_no_raw_tag_across_fields(item):
+    line = next(ln for ln in render_close_calls([item]).splitlines()
+                if ln.startswith("> "))
+    assert "<" not in _outside_code_spans(line)
+
+
+def test_render_close_calls_does_not_revive_an_escaped_backtick():
+    block = render_close_calls([("a \\` b \\\\` c ` d", "b", "c")])
+    assert "**Chose:** a \\` b \\\\\\` c \\` d **Other" in block
+
+
 def test_render_close_calls_breaks_closing_keyword():
     block = render_close_calls(
         [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
@@ -1450,6 +1488,19 @@ def test_upsert_close_calls_is_idempotent(body):
     once = upsert_close_calls(body, block)
     assert upsert_close_calls(once, block) == once
     assert once.count(CLOSE_CALLS_BEGIN) == 1
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_upsert_close_calls_skips_fenced_manual_testing_heading(fence):
+    example = f"{fence}markdown\n## Manual Testing\n\n- [ ] example\n{fence}\n"
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(f"## Summary\n\n{example}\n## Manual Testing\n\n- [x] a\n", block)
+    assert example in out
+    assert out.index(example) < out.index(block) < out.index("- [x] a")
+    # only a fenced heading: append, never split the example
+    out = upsert_close_calls(f"## Summary\n\n{example}", block)
+    assert example in out
+    assert out.index(example) < out.index(block)
 
 
 def test_upsert_close_calls_moves_block_above_manual_testing():

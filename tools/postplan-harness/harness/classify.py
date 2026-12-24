@@ -788,13 +788,18 @@ def _cc_text(text: str) -> str:
 
     Collapsed to one line, so copied text can never start a heading. `<!--` is broken
     everywhere, so no marker that CI reads from the body can form. Other `<` are escaped
-    outside code spans, so no raw HTML tag can swallow the body below.
+    outside code spans, so no raw HTML tag can swallow the body below. GitHub pairs
+    backticks across the whole rendered line, so a field whose own backticks do not pair
+    up has all of them escaped, along with every `<`.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
     Checkboxes are neutralized the way reviewer-verification bullets are.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
-    unclear = "``" in out or "\\`" in out  # backtick pairing unclear: escape everything
+    # backtick pairing unclear, or one is left over to pair with a neighbor field
+    unclear = "``" in out or "\\`" in out or out.count("`") % 2 == 1
+    if unclear:  # an odd run of backslashes already escapes its backtick: leave it
+        out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
     parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
     parts[::2] = [p.replace("<", "&lt;") for p in parts[::2]]  # even = outside code spans
     out = "".join(parts)
@@ -830,7 +835,8 @@ def upsert_close_calls(body: str, block: str) -> str:
     """Idempotent upsert that always lands ahead of `## Manual Testing`.
 
     Removes every complete BEGIN..END block, then inserts `block` immediately before the
-    first Manual Testing heading, or appends it when none exists. Remove-then-insert
+    first Manual Testing heading outside a fence or HTML comment, or appends it when
+    none exists. Remove-then-insert
     (unlike upsert_manual_confirmation's replace-in-place) also repairs a block that a
     fixer rewrite left below Manual Testing, where it would cut the
     manual_testing_clearance scan window. Empty `block` removes the section. A body with
@@ -843,9 +849,9 @@ def upsert_close_calls(body: str, block: str) -> str:
         body = _cc_join(*parts)
     if not block:
         return body
-    mt = _MANUAL_HEADING_RE.search(body)
-    if mt:
-        return _cc_join(body[:mt.start()], block, body[mt.start():])
+    span = _manual_testing_span(body)
+    if span:
+        return _cc_join(body[:span[0]], block, body[span[0]:])
     return _cc_join(body, block)
 
 

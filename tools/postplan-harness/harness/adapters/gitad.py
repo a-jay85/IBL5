@@ -1583,6 +1583,16 @@ class LiveGit:
                           pre_rebase_sha=pre_rebase_sha, reason=reason,
                           untracked_before=getattr(self, "_untracked0", None))
 
+    def _restore_after_refusal(self, refusal: HarnessError, pre_rebase_sha: str) -> NoReturn:
+        """A refusal escaping resolve_all leaves the rebase stopped. Restore the branch,
+        then keep the refusal's kind so the run exits 1. A failed restore raises instead."""
+        try:
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=refusal.detail)
+        except HarnessError as restored:
+            if "RESTORE-FAILED" in restored.detail:
+                raise
+        raise refusal
+
     def _undo_paused_rebase(self, p: "usage_pause.UsagePause", branch: str,
                             untracked0: frozenset) -> BaseException:
         """Undo a rebase a usage pause stopped mid-way. Returns the exception to raise.
@@ -1872,6 +1882,9 @@ class LiveGit:
                                           reason=ladder_failure_reason(
                                               first_proof,
                                               adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
+                    if outcome.refusal:
+                        self.last_conflict_rung = "exhausted"
+                        raise outcome.refusal  # the outer handler restores and keeps the kind
                     if not outcome.rung:
                         self.last_conflict_rung = "exhausted"
                         # Only entries from a run where the guard reached the proof:
@@ -1911,7 +1924,9 @@ class LiveGit:
                     adapted_lines=adapted,
                     resolved_files=resolved_files,
                 )
-            except HarnessError:
+            except HarnessError as exc:
+                if exc.kind == "llm-refusal":
+                    self._restore_after_refusal(exc, pre_rebase_sha)
                 raise
             except Exception as exc:
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,
@@ -2230,7 +2245,9 @@ class LiveGit:
 
                 auto_resolved_files = resolve_result.resolved_files
                 adaptations = resolve_result.adaptations
-            except HarnessError:
+            except HarnessError as exc:
+                if exc.kind == "llm-refusal":
+                    self._restore_after_refusal(exc, pre_rebase_sha)
                 raise
             except Exception as exc:
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,
@@ -2238,11 +2255,16 @@ class LiveGit:
 
         # Step 8: TREE-EQUIVALENT proof — gate is conjunctive (stdout contains
         # TREE-EQUIVALENT AND rc == 0), because a diverged tree exits 0 with TREE DIVERGED
-        proof_ok, proof_out, adapted = self._prove_with_adaptations(
-            lostwork_path, key,
-            resolved_files=auto_resolved_files, adaptations=adaptations,
-            pre_rebase_sha=pre_rebase_sha, master_sha=master_sha,
-        )
+        try:
+            proof_ok, proof_out, adapted = self._prove_with_adaptations(
+                lostwork_path, key,
+                resolved_files=auto_resolved_files, adaptations=adaptations,
+                pre_rebase_sha=pre_rebase_sha, master_sha=master_sha,
+            )
+        except HarnessError as exc:
+            if exc.kind == "llm-refusal":
+                self._restore_after_refusal(exc, pre_rebase_sha)
+            raise
         if not proof_ok:
             if not auto_resolved_files:
                 return StackedRebaseResult(False, proof_out)
@@ -2263,6 +2285,9 @@ class LiveGit:
                                   reason=ladder_failure_reason(
                                       first_proof,
                                       adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
+            if outcome.refusal:
+                self.last_conflict_rung = "exhausted"
+                self._restore_after_refusal(outcome.refusal, pre_rebase_sha)
             if not outcome.rung:
                 self.last_conflict_rung = "exhausted"
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,

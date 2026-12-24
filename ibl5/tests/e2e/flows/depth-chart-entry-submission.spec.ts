@@ -306,6 +306,14 @@ test.describe('Depth Chart submission', () => {
       }
     }
 
+    // Pick a value the DB does not already hold, so the read-back below proves
+    // the resubmit wrote it. The failed submit saved nothing.
+    const firstPg = page
+      .locator('.depth-chart-table select[name^="pg"]')
+      .first();
+    const target = (await firstPg.inputValue()) === '3' ? '4' : '3';
+    await firstPg.selectOption(target);
+
     // Resubmit — must now pass validation with the fresh token. Wait for the new
     // document: the URL already matches, and the alert must be checked there.
     await submitAndAwaitRedirect(
@@ -320,6 +328,12 @@ test.describe('Depth Chart submission', () => {
     // key is module-scoped, so its absence here is not racy.
     await expect(page.locator('.depth-chart-form')).toBeVisible();
     await expect(page.locator('.d-alert-error')).not.toBeVisible();
+
+    // Fresh GET: the redirected page can echo POSTed values from the flash.
+    await page.reload();
+    await expect(
+      page.locator('.depth-chart-table select[name^="pg"]').first(),
+    ).toHaveValue(target);
   });
 
   test('CSRF failure shows inline error without redirecting', async ({ page }) => {

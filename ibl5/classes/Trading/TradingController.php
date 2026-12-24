@@ -106,9 +106,11 @@ class TradingController implements TradingControllerInterface
         $season = \Season\SharedSeason::get($this->db);
 
         if (!$season->areTradesAllowed()) {
+            // Notes stay readable and dismissable while trades are closed.
+            $notes = $this->autoReject->reviewNotes($this->offerRepository->getAllTradeOffers(), $this->resolveActingTeam())['notes'];
             \PageLayout\PageLayout::header();
             $responder = new \Api\Response\HtmlResponder();
-            $responder->html($this->view->renderTradesClosed($season));
+            $responder->html($this->view->renderTradesClosed($season, $notes, $this->queryString('result'), $this->queryString('error')));
             \PageLayout\PageLayout::footer();
             return;
         }

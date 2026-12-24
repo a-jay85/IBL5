@@ -31,7 +31,8 @@ final class WaiversFactory implements ModuleFactoryInterface
             $this->services->playerLookup(),
             $validator,
             $newsService,
-            $db
+            $db,
+            \Trading\TradeAutoRejectService::fromDb($db, $teamIdentityRepo)
         );
         $view = new \Waivers\WaiversView();
         $teamQueryRepo = new \Team\TeamQueryRepository($db, $leagueContext);

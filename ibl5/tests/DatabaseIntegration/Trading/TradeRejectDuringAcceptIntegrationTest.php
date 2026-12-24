@@ -198,6 +198,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
             $teams,
             new TradeOfferRepository($this->db),
             $keys,
+            self::createStub(TradeAutoRejectServiceInterface::class),
             self::createStub(LoggerInterface::class)
         );
         $controller->handle(

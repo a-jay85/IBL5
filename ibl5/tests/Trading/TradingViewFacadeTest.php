@@ -58,11 +58,11 @@ class TradingViewFacadeTest extends TestCase
         $subView = $this->createMock(TradeClosedView::class);
         $subView->expects($this->once())
             ->method('renderTradesClosed')
-            ->with($season)
+            ->with($season, [7 => 'note'], 'note_dismissed', 'oops')
             ->willReturn('<html>closed</html>');
 
         $facade = new TradingView(closedView: $subView);
-        $result = $facade->renderTradesClosed($season);
+        $result = $facade->renderTradesClosed($season, [7 => 'note'], 'note_dismissed', 'oops');
         $this->assertSame('<html>closed</html>', $result);
     }
 }

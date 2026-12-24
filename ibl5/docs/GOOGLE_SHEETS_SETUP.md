@@ -109,4 +109,4 @@ php ibl5/scripts/declineUnsendableTrades.php --print-cron
 
 The line runs every five minutes and appends to `logs/trade-auto-decline.log`.
 
-`--dry-run` lists the dead offers. It deletes nothing and sends nothing. `--live` runs on the production host only, and it needs `IBL5_CANONICAL_HOST` set in `config.php`.
+`--dry-run` lists the dead offers. It deletes nothing and sends nothing. Run `--live` on the production host only. The script refuses when `IBL5_CANONICAL_HOST` in `config.php` is missing or names another host. A local `config.php` that names iblhoops.net passes that check.

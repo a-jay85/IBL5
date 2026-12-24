@@ -454,8 +454,9 @@ headless from the PR's worktree (Step 6 launches it) or in-session. The Step 6 l
 these in order:
 
 1. Rebase on `origin/master`.
-2. Fix the review findings and CI failures. For a review thread, also fix every site its
-   "other instances" line names.
+2. Fix the review findings and CI failures. From round 1 on, the job searches for every
+   place that shares a finding's cause. Step 3 of
+   `.claude/skills/pr-burndown/fix-job-template.txt` holds that rule.
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
@@ -669,7 +670,7 @@ When the decision needs eyes:
 
 Sub-agents cannot push. Run each fix job, and each owner pick that changes code, as a
 headless session. You write only the chores. `bin/pr-fix-job-prompt` adds every fixed
-rule (the live-run check, the rebase, the checks, the result grammar) from
+rule (the live-run check, the rebase, the same-cause search, the checks, the result grammar) from
 `.claude/skills/pr-burndown/fix-job-template.txt`.
 
 Write the chores to `$D/jobs/pN.chores.txt` with the Write tool, with `$D` and `pN` as
@@ -697,7 +698,8 @@ nothing (a closed PR, bad chores or arguments). Exit 7 means `pN.pid` names a li
 
 Pass `--simple` only when all of these hold:
 
-- The cause is known and each chore names the exact change.
+- The cause is known and each chore names the exact change. The job still runs the same-cause
+  search for each review finding.
 - A check run in the worktree proves each chore. No failure is CI-only.
 - No design choice or owner call is open.
 - No merge conflict is expected beyond a keep-both.

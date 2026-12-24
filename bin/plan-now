@@ -900,20 +900,47 @@ fi
 # the session args. Shared by the first call and the one-shot auto-resume below,
 # so the env prefix and flag list live in one place.
 AUTO_RESUME_MIN_SECS=600
+# Seconds between timeout's TERM and its KILL. timeout owns this timer, so the KILL
+# lands even if the runner is already gone.
+CLAUDE_KILL_GRACE_SECS=5
+# TERM/INT/HUP handler while a model call is live. `launchctl remove` signals only
+# the job's process group, and timeout moves itself and claude into a group of
+# their own, so the runner has to pass the stop on (backlog#2433).
+claude_stop() {
+    local p
+    trap '' TERM INT HUP
+    for p in $(jobs -pr); do kill -TERM "$p" 2>/dev/null || true; done
+    wait
+    usage_token_release "$SESSION_ID" 2>/dev/null || true
+    echo "plan-now: claude exited 143 after $(( $(date +%s) - started ))s"
+    echo "plan-now: RESULT failed — a stop signal ended this run, and claude was stopped with it."
+    echo "plan-now: to continue it, run: bin/plan-now --resume $TS"
+    exit 143  # stopped: skip the verdict chain and its DM
+}
 claude_call() {
-    local secs="$1" prompt="$2"
+    local secs="$1" prompt="$2" call_rc call_start=$SECONDS
     shift 2
+    # bash holds a trap back until a foreground child exits, so claude runs in the
+    # background and the runner waits on it.
+    trap claude_stop TERM INT HUP
     IBL5_USAGE_GATE=1 IBL5_USAGE_GATE_RUNNER=plan-now IBL5_USAGE_GATE_MODEL="$MODEL" \
         IBL5_USAGE_GATE_RESUME_BIN="$RESUME_BIN" \
         CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
         IBL5_FABLE_OK="${FABLE_OK:-}" \
         CLAUDE_HEADLESS=1 caffeinate -s \
-        timeout "$secs" "$CLAUDE_BIN" -p "$prompt" \
+        timeout -k "$CLAUDE_KILL_GRACE_SECS" "$secs" "$CLAUDE_BIN" -p "$prompt" \
         --dangerously-skip-permissions \
         --model "$MODEL" \
         "$@" \
         --effort high \
-        --name "$LABEL" > "$OUT" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed plan runner; "$@" carries only bin/plan-now's own flags
+        --name "$LABEL" > "$OUT" 2>&1 &  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed plan runner; "$@" carries only bin/plan-now's own flags
+    wait "$!"
+    call_rc=$?
+    trap - TERM INT HUP
+    # A claude that ignores TERM at the time limit is killed by -k, and timeout then
+    # reports 137. The verdict below knows the time limit as 124.
+    if [ "$call_rc" -eq 137 ] && [ $(( SECONDS - call_start )) -ge "$secs" ]; then call_rc=124; fi
+    return "$call_rc"
 }
 # Dry-run runner (KICK_DRY_RUN=1): plan-now skipped its usage-gate writes so the dry
 # run left no state (backlog#2278). This runner runs only when a test or a person

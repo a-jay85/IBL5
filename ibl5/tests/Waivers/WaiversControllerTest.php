@@ -33,6 +33,7 @@ class WaiversControllerTest extends TestCase
         ?WaiversServiceInterface $service = null,
         ?WaiversViewInterface $view = null,
         ?\League\LeagueContext $leagueContext = null,
+        bool $waiversAllowed = true,
     ): WaiversController {
         if ($nukeCompat === null) {
             $nukeCompatStub = self::createStub(\Utilities\NukeCompat::class);
@@ -41,7 +42,7 @@ class WaiversControllerTest extends TestCase
         }
 
         $seasonStub = self::createStub(Season::class);
-        $seasonStub->method('areWaiversAllowed')->willReturn(true);
+        $seasonStub->method('areWaiversAllowed')->willReturn($waiversAllowed);
 
         return new WaiversController(
             $service ?? self::createStub(WaiversServiceInterface::class),
@@ -244,7 +245,19 @@ class WaiversControllerTest extends TestCase
         $controller->handleWaiverRequest('gm');
     }
 
-    public function testOlympicsGetRendersRefusalWithoutLoadingFormData(): void
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function waiversAllowedProvider(): array
+    {
+        return [
+            'waivers open'   => [true],
+            'waivers closed' => [false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('waiversAllowedProvider')]
+    public function testOlympicsGetRendersRefusalWithoutLoadingFormData(bool $waiversAllowed): void
     {
         $teamIdentityRepoStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepoStub->method('getUserByUsername')->willReturn($this->userRow('gm'));
@@ -259,6 +272,7 @@ class WaiversControllerTest extends TestCase
         $serviceMock->expects($this->never())->method('getWaiverFormData');
 
         $viewMock = $this->createMock(WaiversViewInterface::class);
+        $viewMock->expects($this->never())->method('renderWaiversClosed');
         $viewMock->expects($this->once())
             ->method('renderOlympicsRefusal')
             ->willThrowException(new \RuntimeException('halt-before-render'));
@@ -270,6 +284,7 @@ class WaiversControllerTest extends TestCase
             service: $serviceMock,
             view: $viewMock,
             leagueContext: $leagueContextStub,
+            waiversAllowed: $waiversAllowed,
         );
 
         $this->expectException(\RuntimeException::class);

@@ -119,7 +119,8 @@ class WaiversController implements WaiversControllerInterface
 
         $season = ($this->season ??= \Season\SharedSeason::get($this->db));
 
-        if (!$season->areWaiversAllowed()) {
+        // Olympics skips the closed page so the Olympics refusal shows in every phase.
+        if (!$this->leagueContext->isOlympics() && !$season->areWaiversAllowed()) {
             \PageLayout\PageLayout::header();
             $responder = new \Api\Response\HtmlResponder();
             $responder->html($this->view->renderWaiversClosed());

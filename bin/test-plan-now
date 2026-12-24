@@ -13,13 +13,19 @@
 # reproducing it.
 #
 # No launchd: PLAN_NOW_DRY_RUN=1 makes plan-now write its runner and stop, and the
-# test executes that runner directly. Synchronous, no background jobs, no cleanup debt.
+# test executes that runner directly. Only the stop-signal cases (ST1 to ST5) run it
+# in the background, and they reap what they start.
 # PLAN_NOW_CLAUDE / PLAN_NOW_PLANS_DIR are the seams plan-now already documents.
 #
 # Run: bin/test-plan-now  (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
+# `stop` runs only the stop-signal cases, and ST1 to ST5 run one of them.
+case "$#:${1:-}" in
+    0:|1:stop|1:ST[1-5]) ONLY="${1:-}" ;;
+    *) echo "usage: bin/test-plan-now [stop|ST1..ST5]" >&2; exit 2 ;;
+esac
 # plan-now withholds FABLE_OK from a headless caller (T-3c sets it back), so an
 # inherited value must not decide the T-3 cases.
 unset CLAUDE_HEADLESS
@@ -543,6 +549,117 @@ run_case_recovery_plan() {
 
 want()    { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1 — expected to see: $3" ;; esac; }
 want_no() { case "$2" in *"$3"*) fail "$1 — should NOT have seen: $3" ;; *) ok "$1" ;; esac; }
+
+# === stop-signal cases (backlog#2433) ===
+# `launchctl remove` sends TERM to the job's process group. `set -m` gives the
+# runner its own group here, so `kill -- -<pgid>` is the same delivery without launchd.
+STOP_DIR="$TMP/stop"; mkdir -p "$STOP_DIR"; export STOP_DIR
+STOP_STUB="$TMP/claude-stop-stub"
+cat > "$STOP_STUB" <<'STOP_EOF'
+#!/usr/bin/env bash
+# STOP_MODE: obey (default signals), ignore (TERM ignored), selfkill (dies of KILL at once).
+if [ "${STOP_MODE:-}" = selfkill ]; then kill -KILL $$; fi
+if [ "${STOP_MODE:-}" = ignore ]; then trap '' TERM; fi
+sleep 120 &
+echo "$!" > "$STOP_DIR/child.pid"
+echo "$$" > "$STOP_DIR/claude.pid"
+while :; do sleep 1; done
+STOP_EOF
+chmod +x "$STOP_STUB"
+
+stop_dead() {
+    local i pid
+    [ "$STOP_HUNG" = 0 ] || return 1
+    pid=$(cat "$STOP_DIR/$1.pid" 2>/dev/null)
+    [ -n "$pid" ] || return 1
+    for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.1; done
+    return 1
+}
+
+# run_case_stop <signal|none> <mode> [runner-sed]: leaves $STOP_RC and $STOP_LOG.
+STOP_LOG="$STOP_DIR/runner.log"
+run_case_stop() {
+    local sig="$1" mode="$2" edit="${3:-}" dry runner rpid i
+    STOP_HUNG=0; rm -f "$STOP_DIR"/*.pid; plans_reset; : > "$DM_LOG"
+    dry=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STOP_STUB" PLAN_NOW_PLANS_DIR="$PLANS" \
+              PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+              "$PLAN_NOW" "$PROMPT" 2>&1)
+    runner=$(printf '%s\n' "$dry" | sed -n 's/^  runner: //p')
+    [ -x "$runner" ] || { fail "stop $mode: no runner: $dry"; return 1; }
+    if [ -n "$edit" ]; then sed "$edit" "$runner" > "$runner.ed" && cat "$runner.ed" > "$runner"; rm -f "$runner.ed"; fi
+    STOP_SID=$(sed -n 's/^SESSION_ID=//p' "$runner" | head -1)
+    if [ -n "${STOP_TOKEN:-}" ]; then
+        ( . "$REPO_ROOT_GATE/lib/usage-gate.sh"; usage_token_acquire "$STOP_SID" $$ )
+    fi
+    set -m
+    # bash cannot trap a signal that was ignored when it started, and a harness run
+    # with `&` starts with INT ignored. Reset it, then exec so the pid stays the same.
+    STOP_MODE="$mode" python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' bash "$runner" > "$STOP_LOG" 2>&1 &
+    rpid=$!
+    set +m
+    if [ "$sig" != none ]; then
+        for i in $(seq 1 100); do [ -s "$STOP_DIR/claude.pid" ] && break; sleep 0.1; done
+        kill -"$sig" -- "-$rpid"
+    fi
+    # A runner still up after 12s has failed the case. Reap it so the suite never hangs.
+    STOP_HUNG=1
+    for i in $(seq 1 120); do kill -0 "$rpid" 2>/dev/null || { STOP_HUNG=0; break; }; sleep 0.1; done
+    if [ "$STOP_HUNG" = 1 ]; then stop_reap; fi
+    wait "$rpid"; STOP_RC=$?
+    rm -f "$runner"
+}
+# Kill whatever a failing case left behind, so a red run leaks no process.
+stop_reap() {
+    local f
+    for f in claude child; do kill -KILL "$(cat "$STOP_DIR/$f.pid" 2>/dev/null)" 2>/dev/null || true; done
+}
+
+stop_on() { case "$ONLY" in ''|stop|"$1") return 0 ;; *) return 1 ;; esac; }
+
+if stop_on ST1; then
+for stop_sig in TERM INT HUP; do
+    run_case_stop "$stop_sig" obey
+    stop_dead claude && ok "ST1 $stop_sig: claude is dead" || fail "ST1 $stop_sig: claude is dead"
+    stop_dead child && ok "ST1 $stop_sig: claude's child is dead" || fail "ST1 $stop_sig: claude's child is dead"
+    [ "$STOP_RC" = 143 ] && ok "ST1 $stop_sig: runner exits 143" || fail "ST1 $stop_sig: runner exits 143 (got $STOP_RC)"
+    stop_reap
+done
+fi
+
+if stop_on ST2; then
+STOP_TOKEN=1 run_case_stop TERM obey
+want "ST2 a stopped run says so in the log" "$(cat "$STOP_LOG")" "plan-now: RESULT failed — a stop signal ended this run, and claude was stopped with it."
+want "ST2 a stopped run prints the exit line fleet-status reads" "$(cat "$STOP_LOG")" "plan-now: claude exited 143 after "
+want "ST2 a stopped run prints its resume command" "$(cat "$STOP_LOG")" "bin/plan-now --resume "
+[ ! -s "$DM_LOG" ] && ok "ST2 a stopped run sends no DM" || fail "ST2 a stopped run sends no DM (got $(cat "$DM_LOG"))"
+stop_holder=$( . "$REPO_ROOT_GATE/lib/usage-gate.sh"; usage_token_holder )
+[ "$stop_holder" != "$STOP_SID" ] && ok "ST2 a stopped run releases its usage token" || fail "ST2 a stopped run releases its usage token"
+stop_reap
+fi
+
+if stop_on ST3; then
+run_case_stop TERM ignore
+stop_dead claude && ok "ST3 TERM-ignoring claude is dead" || fail "ST3 TERM-ignoring claude is dead"
+stop_dead child && ok "ST3 its child is dead" || fail "ST3 its child is dead"
+stop_reap
+fi
+
+if stop_on ST4; then
+run_case_stop none ignore 's/^RUN_TIMEOUT=.*/RUN_TIMEOUT=2/'
+want "ST4 a time-limit KILL is reported as the timeout" "$(cat "$STOP_LOG")" "plan-now: the 2s timeout killed it."
+stop_dead child && ok "ST4 the child is dead after the time limit" || fail "ST4 the child is dead after the time limit"
+stop_reap
+fi
+
+if stop_on ST5; then
+run_case_stop none selfkill
+want "ST5 a KILL before the limit keeps its exit code" "$(cat "$STOP_LOG")" "plan-now: claude exited 137 after "
+want_no "ST5 a KILL before the limit is not called a timeout" "$(cat "$STOP_LOG")" "timeout killed it"
+fi
+# === end stop-signal cases ===
+if [ -n "$ONLY" ]; then h_done; exit; fi
 
 # ── --resume fixtures ────────────────────────────────────────────────────────
 # A fake failed run's artifacts, under a TS no real run can collide with.

@@ -287,6 +287,103 @@ run_cleanup_docker_real() {
 
 
 # ----------------------------------------------------------------------------
+# Deleted worktree directory, remote branch gone, unmerged commit: a real run
+# prunes the record and deletes the branch, so the dry run must say so.
+# ----------------------------------------------------------------------------
+e="$(new_env)"
+e="$(cd "$e" && pwd -P)"
+add_open_wt "$e" gonedir true
+rm -rf "$e/worktrees/gonedir"
+out="$(run_cleanup "$e")"
+assert_match "deleted-dir-dry-run-reports-branch-delete" 'WOULD delete bare branch: gonedir' "$out"
+assert_match "deleted-dir-dry-run-keeps-record" 'worktrees/gonedir' \
+    "$(git -C "$e" worktree list --porcelain)"
+# The real run drops the record, so it must say which one. git reports on stderr.
+out="$(run_cleanup_docker_real "$e" "$(mktemp "$TMP/empty-fx.XXXXXX")")"
+assert_match "deleted-dir-real-run-reports-dropped-record" '^  Removing worktrees/gonedir: ' "$out"
+assert_absent "deleted-dir-real-run-drops-record" 'worktrees/gonedir' \
+    "$(git -C "$e" worktree list --porcelain)"
+
+# ----------------------------------------------------------------------------
+# Orphan directories: a dry run and a real run must decide alike, and a real run
+# must never delete one that may hold unsaved work. A plain `mv` leaves a stale
+# record, which the real run prunes before it looks at the directory.
+# ----------------------------------------------------------------------------
+# orphan_pair <case> <main> <dir-name> <reason>: both runs SKIP with <reason>,
+# and the directory survives the real run.
+orphan_pair() {
+    local mode out
+    for mode in dry real; do
+        if [ "$mode" = dry ]; then
+            out="$(run_cleanup "$2")"
+        else
+            out="$(run_cleanup_docker_real "$2" "$(mktemp "$TMP/empty-fx.XXXXXX")")"
+        fi
+        assert_match "$1-$mode-run-skips" "^  SKIP orphan $3: $4\$" "$out"
+        assert_absent "$1-$mode-run-no-removal" "(WOULD remove|Removing) orphan: $3\$" "$out"
+    done
+    if [ -d "$2/worktrees/$3" ]; then pass "$1-dir-kept"; else failcase "$1-dir-kept"; fi
+}
+orphan_env() { local m; m="$(new_env)"; ( cd "$m" && pwd -P ); }
+MOVED_WHY='moved or copied worktree, may hold uncommitted work'
+
+e="$(orphan_env)"
+add_open_wt "$e" mvedit
+mv "$e/worktrees/mvedit" "$e/worktrees/mvedit-new"
+printf 'unsaved\n' >> "$e/worktrees/mvedit-new/README.md"
+orphan_pair "moved-edited" "$e" mvedit-new "$MOVED_WHY"
+assert_match "moved-edited-edit-survives" '^unsaved$' "$(cat "$e/worktrees/mvedit-new/README.md" 2>&1)"
+# The record is gone now, so a second pair starts from an unreadable directory.
+orphan_pair "moved-edited-second-round" "$e" mvedit-new "$MOVED_WHY"
+
+e="$(orphan_env)"
+add_open_wt "$e" mvclean
+mv "$e/worktrees/mvclean" "$e/worktrees/mvclean-new"
+orphan_pair "moved-clean" "$e" mvclean-new "$MOVED_WHY"
+
+# A locked record is never pruned, and a copy names a live worktree's record.
+e="$(orphan_env)"
+add_open_wt "$e" mvlock
+git -C "$e" worktree lock "$e/worktrees/mvlock"
+mv "$e/worktrees/mvlock" "$e/worktrees/mvlock-new"
+add_open_wt "$e" cporig
+cp -R "$e/worktrees/cporig" "$e/worktrees/cporig-copy"
+orphan_pair "moved-locked" "$e" mvlock-new "$MOVED_WHY"
+orphan_pair "copied-worktree" "$e" cporig-copy "$MOVED_WHY"
+
+# Standalone clones: a dirty one and an unreadable one stay, a clean one goes.
+e="$(orphan_env)"
+mkdir -p "$e/worktrees"
+for c in clonedirty clonebroken cloneclean; do
+    git clone -q "$e/../origin.git" "$e/worktrees/$c" 2>/dev/null
+done
+printf 'new\n' > "$e/worktrees/clonedirty/untracked.txt"
+printf 'unsaved\n' >> "$e/worktrees/clonebroken/README.md"
+rm -f "$e/worktrees/clonebroken/.git/HEAD"
+mkdir -p "$e/worktrees/plaindir"
+out="$(run_cleanup "$e")"
+assert_match "clone-clean-dry-run-removes" 'WOULD remove orphan: cloneclean$' "$out"
+assert_match "plain-dir-dry-run-removes" 'WOULD remove orphan: plaindir$' "$out"
+orphan_pair "clone-dirty" "$e" clonedirty 'has uncommitted or untracked changes'
+orphan_pair "clone-broken" "$e" clonebroken 'git cannot read it, so it may hold uncommitted work'
+for c in cloneclean plaindir; do
+    if [ -d "$e/worktrees/$c" ]; then failcase "$c-real-run-removes"; else pass "$c-real-run-removes"; fi
+done
+
+# Two records for one path: git prunes the second but does not list it as
+# prunable. Its branch is deleted by the real run, so the dry run must say so.
+e="$(orphan_env)"
+add_open_wt "$e" dupa
+add_open_wt "$e" dupb true
+cp "$e/.git/worktrees/dupa/gitdir" "$e/.git/worktrees/dupb/gitdir"
+rm -rf "$e/worktrees/dupb"
+out="$(run_cleanup "$e")"
+assert_match "duplicate-record-dry-run-reports-branch-delete" 'WOULD delete bare branch: dupb ' "$out"
+assert_absent "duplicate-record-dry-run-keeps-live-branch" 'delete bare branch: dupa ' "$out"
+out="$(run_cleanup_docker_real "$e" "$(mktemp "$TMP/empty-fx.XXXXXX")")"
+assert_match "duplicate-record-real-run-deletes-branch" 'Deleted bare branch: dupb ' "$out"
+
+# ----------------------------------------------------------------------------
 # Stack ownership (IBL5-backlog#2602): a stack, image or volume goes only when
 # this checkout is shown to have started it.
 # ----------------------------------------------------------------------------
@@ -2335,6 +2432,10 @@ if [ "$KP_HAVE_NODE" = 1 ]; then
         'SKIP orphan kpo: preview state unknown' "$(cat "$SPLIT_OUT")"
     kp_alive "keep-previews-orphan-docker-failure-helper-survives" "$p" yes
     unset KP_PS_RC
+    # The real run below stops the helper and removes the directory: say so.
+    run_cleanup_split "$e" --all --dry-run
+    kp_alive "orphan-helper-dry-run-kills-nothing" "$p" yes
+    assert_match "orphan-helper-dry-run-previews-removal" 'WOULD remove orphan: kpo' "$(cat "$SPLIT_OUT")"
     run_cleanup_split "$e" --all
     kp_alive "keep-previews-orphan-unset-still-kills-helper" "$p" no
     assert_match "keep-previews-orphan-unset-removes-dir" 'Removing orphan: kpo' "$(cat "$SPLIT_OUT")"

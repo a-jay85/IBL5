@@ -248,21 +248,28 @@ kill_leaked_orphans() {
 
 # Check if any process has its working directory inside the worktree.
 # Returns 0 (active) or 1 (safe to modify).
+# is_worktree_in_use <wt_path> [ignore_pids]: ignore_pids is a whitespace list of
+# processes that do not count. A dry run passes the ones a real run would stop.
 is_worktree_in_use() {
-    local wt_path="${1%/}"
+    local wt_path="${1%/}" ignore="${2:-}"
     if has_live_postplan_run "$wt_path"; then
         return 0
     fi
     # lsof -d cwd lists every process's current working directory.
     # Fast: only checks the cwd file descriptor, not all open files.
-    # -Fn prints one `n<path>` line per cwd (safe for paths with spaces). Match
+    # -Fpn prints `p<pid>` then `n<path>` per cwd (safe for paths with spaces). Match
     # literally: the path itself or anything under it (path + "/"). A bare
     # substring match let sibling `feat-bar` block cleanup of `feat`. The path
     # goes via ENVIRON, not -v, so awk does not interpret backslash escapes.
     # awk reads all input (no early exit) so lsof never takes SIGPIPE under pipefail.
-    lsof -d cwd -Fn 2>/dev/null | WTG_P="$wt_path" awk '
-        BEGIN { p = ENVIRON["WTG_P"]; pl = length(p) }
-        substr($0, 1, 1) == "n" {
+    lsof -d cwd -Fpn 2>/dev/null | WTG_P="$wt_path" WTG_IGNORE="$ignore" awk '
+        BEGIN {
+            p = ENVIRON["WTG_P"]; pl = length(p)
+            c = split(ENVIRON["WTG_IGNORE"], ids, /[ \t\n]+/)
+            for (i = 1; i <= c; i++) if (ids[i] != "") skip[ids[i]] = 1
+        }
+        substr($0, 1, 1) == "p" { pid = substr($0, 2) }
+        substr($0, 1, 1) == "n" && !(pid in skip) {
             n = substr($0, 2)
             if (n == p || substr(n, 1, pl + 1) == p "/") found = 1
         }

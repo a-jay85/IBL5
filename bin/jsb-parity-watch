@@ -1413,6 +1413,7 @@ port_foreign_filter() {
 t3_branch_prune() {
     local b wt n gone=0
     git -C "$JSB_NATIVE" rev-parse --verify -q refs/heads/main >/dev/null 2>&1 || return 0
+    # dry-run-ok: every caller passes dry_guard first, so a dry run never gets here
     git -C "$JSB_NATIVE" worktree prune >/dev/null 2>&1 || true
     while read -r b wt; do
         [ -z "$wt" ] || continue

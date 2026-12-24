@@ -116,6 +116,51 @@ get_branch_for_worktree() {
     '
 }
 
+# `git worktree list --porcelain` as the --all passes should see it. A real run
+# prunes stale records before those passes. A dry run keeps them, so drop the
+# ones git marks prunable here, or the preview keeps a branch the real run deletes.
+# git prunes a second record for one path too but does not mark it prunable, so
+# those are dropped by branch (DUP_RECORD_REFS, set before the --all passes).
+DUP_RECORD_REFS=""
+list_live_worktrees() {
+    if [ "$DRY_RUN" = true ]; then
+        git -C "$REPO_ROOT" worktree list --porcelain \
+            | DUP_REFS="$DUP_RECORD_REFS" awk '
+                BEGIN {
+                    RS = ""; FS = "\n"; ORS = "\n\n"
+                    n = split(ENVIRON["DUP_REFS"], refs, " ")
+                    for (i = 1; i <= n; i++) dup["branch " refs[i]] = 1
+                }
+                /\nprunable/ { next }
+                { for (i = 1; i <= NF; i++) if ($i in dup) next; print }'
+    else
+        git -C "$REPO_ROOT" worktree list --porcelain
+    fi
+}
+
+# orphan_keep_reason <dir>: print why an orphan directory must be kept; print
+# nothing when it holds no work git could tell us about. A linked worktree has a
+# .git FILE that names a record in the main repo. An orphan is not registered at
+# its own path, so that record is stale (the directory was moved) or belongs to
+# another worktree (a copy). A real run may just have pruned it, and then git
+# cannot say what changed here. Always keep such a directory and never ask git,
+# so a dry run and a real run decide alike. Fail closed: a .git directory that
+# git cannot read is a keep reason too.
+orphan_keep_reason() {
+    local dir="$1" dirt
+    if [ -d "$dir/.git" ]; then
+        # --git-dir: with a broken .git, plain `git -C` walks up to the main repo.
+        if ! dirt=$(git --no-optional-locks --git-dir="$dir/.git" --work-tree="$dir" \
+                status --porcelain --untracked-files=all 2>/dev/null); then
+            echo "git cannot read it, so it may hold uncommitted work"
+        elif [ -n "$dirt" ]; then
+            echo "has uncommitted or untracked changes"
+        fi
+    elif [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+        echo "moved or copied worktree, may hold uncommitted work"
+    fi
+}
+
 cleanup_worktree() {
     local wt_name="$1"
     local branch="$2"
@@ -428,7 +473,19 @@ fi
 if [ "$ALL" = true ]; then
     # Drop stale worktree records whose directories were manually deleted.
     # Frees the branch so the bare-branch sweep below can decide its fate.
-    git -C "$REPO_ROOT" worktree prune --verbose 2>/dev/null | sed 's/^/  /' || true
+    # git reports on stderr, so both runs merge it: the real run shows what it
+    # dropped, and the dry run shows what a real run would drop.
+    if [ "$DRY_RUN" = true ]; then
+        prune_report="$(LC_ALL=C git -C "$REPO_ROOT" worktree prune --dry-run --verbose 2>&1)" || true
+        [ -z "$prune_report" ] || sed 's/^/  /' <<< "$prune_report"
+        while IFS= read -r dup_id; do
+            [ -n "$dup_id" ] || continue
+            dup_ref="$(git --git-dir="$REPO_ROOT/.git/worktrees/$dup_id" symbolic-ref -q HEAD 2>/dev/null)" || continue
+            DUP_RECORD_REFS="$DUP_RECORD_REFS $dup_ref"
+        done < <(sed -n 's|^Removing worktrees/\(.*\): duplicate entry$|\1|p' <<< "$prune_report")
+    else
+        git -C "$REPO_ROOT" worktree prune --verbose 2>&1 | sed 's/^/  /' || true
+    fi
 
     # Process all git-registered worktrees (excluding main repo).
     # nocasematch: macOS APFS is case-insensitive, so a worktree registered
@@ -440,7 +497,7 @@ if [ "$ALL" = true ]; then
         # (un-migrated), or .claude/worktrees/ (EnterWorktree-native).
         [[ "$wt_path" == "$WT_PARENT/"* || "$wt_path" == "$REPO_ROOT/worktrees/"* || "$wt_path" == "$REPO_ROOT/.claude/worktrees/"* ]] || continue
         check_worktree "$wt_path"
-    done < <(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
+    done < <(list_live_worktrees | awk '/^worktree / { print substr($0, 10) }')
     shopt -u nocasematch
 
     # Slugs of every checkout inside a kept orphan, at any depth. The Docker
@@ -480,7 +537,7 @@ if [ "$ALL" = true ]; then
                     registered=true
                     break
                 fi
-            done < <(git -C "$REPO_ROOT" worktree list --porcelain \
+            done < <(list_live_worktrees \
                 | awk '/^worktree / { print substr($0, 10) }')
             if [ "$registered" = true ]; then
                 continue  # registered with git, already handled above
@@ -495,6 +552,23 @@ if [ "$ALL" = true ]; then
                 continue
             fi
 
+            # Safety: keep a directory that may hold unsaved work. This runs
+            # first, so no process is stopped in a directory that stays.
+            keep_reason="$(orphan_keep_reason "$dir")"
+            if [ -n "$keep_reason" ]; then
+                echo "  SKIP orphan $dir_name: $keep_reason"
+                echo "           To remove: rm -rf $dir"
+                SKIPPED=$((SKIPPED + 1))
+                # Spare its Docker stacks too, as skip_orphan does.
+                if kept_slugs=$(find "$dir" -name .git -prune -o -name .wt-slug -type f -exec awk 1 {} + 2>/dev/null); then
+                    KEPT_ORPHAN_SLUGS="$KEPT_ORPHAN_SLUGS $kept_slugs"
+                else
+                    KEPT_ORPHAN_SLUGS_UNKNOWN=true
+                fi
+                continue
+            fi
+
+            would_stop=""
             if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
                 # Low-disk sweep with the operator present: keep previews and
                 # kill nothing, as in check_worktree.
@@ -509,33 +583,25 @@ if [ "$ALL" = true ]; then
                 fi
             else
                 # Kill infrastructure processes before checking. A dry run stops
-                # nothing, so the in-use skip below may differ from a real run.
-                kill_infra_processes "$dir" "$DRY_RUN"
+                # nothing, so the in-use check below ignores the pids it names.
+                infra_out="$(kill_infra_processes "$dir" "$DRY_RUN")"
+                if [ -n "$infra_out" ]; then
+                    printf '%s\n' "$infra_out"
+                    would_stop="$(sed -n 's/^  infra-kill: would stop pid=//p' <<< "$infra_out")"
+                fi
             fi
 
             # Safety: skip if processes are using this directory
-            if is_worktree_in_use "$dir"; then
+            if is_worktree_in_use "$dir" "$would_stop"; then
                 skip_orphan "$dir" "in active use (processes detected)"
                 continue
             fi
 
-            # jsb-native/ is ignored by IBL5's git, so the check below never sees
-            # work in there. It applies with or without a .git file.
+            # jsb-native/ is ignored by IBL5's git, so the .git check above never
+            # sees work in there. It applies with or without a .git file.
             orphan_reason="$(nested_jsb_native_keep_reason "$dir")"
             if [ -n "$orphan_reason" ]; then
                 skip_orphan "$dir" "$orphan_reason"
-                continue
-            fi
-
-            # Safety: skip if this is a real git worktree with uncommitted OR
-            # untracked work. Only trust git here if the directory has its own
-            # .git file — without one, git walks up to the main repo and reports
-            # false positives. has_untracked_files is checked too because git
-            # diff never sees untracked files (e.g. an untracked ADR draft).
-            if [ -e "$dir/.git" ] \
-               && { has_uncommitted_changes "$dir" || has_untracked_files "$dir"; }; then
-                skip_orphan "$dir" "has uncommitted or untracked changes"
-                echo "           To remove: rm -rf $dir"
                 continue
             fi
 
@@ -562,7 +628,7 @@ if [ "$ALL" = true ]; then
     #   2. PR is CLOSED — work abandoned
     #   3. Remote tracking ref is [gone] — remote branch deleted
     #   4. Local-only (never tracked), ancestor of master, no unique commits
-    WORKTREE_BRANCHES=$(git -C "$REPO_ROOT" worktree list --porcelain \
+    WORKTREE_BRANCHES=$(list_live_worktrees \
         | awk '/^branch / { sub(/^branch refs\/heads\//, ""); print }')
 
     # Build set of [gone] branches for quick lookup

@@ -370,6 +370,13 @@ printf '%s|%s|%s\n' "$1" "$(cat "$2")" "$3" >> "$VN_DIR/cls.log"
 [ -z "$VN_CLS_OUT" ] || printf '%s\n' "$VN_CLS_OUT"
 exit "$VN_CLS_RC"
 FAKE
+# macOS mktemp with no template ignores TMPDIR, so the step's bare call would outlive $VN_DIR.
+cat > "$VN_DIR/bin/mktemp" <<'FAKE'
+#!/usr/bin/env bash
+[ "$#" -gt 0 ] || set -- "$TMPDIR/tmp.XXXXXX"
+PATH=${PATH#"$VN_DIR/bin:"} exec mktemp "$@"
+FAKE
+chmod +x "$VN_DIR/bin/mktemp"
 # vn_run <script> <gh: ok|fail|partial> <classifier stdout> <classifier rc>:
 # prints the vr_needed value(s) the step wrote, after "step-failed" if it died.
 vn_run() {
@@ -418,6 +425,13 @@ vn_case "classifier prints false then fails, VR runs" ok false 1 true
 vn_case "classifier fails with no output, VR runs" ok '' 1 true
 vn_case "classifier prints an unknown word, VR runs" ok falsey 0 true
 vn_case "classifier prints nothing, VR runs" ok '' 0 true
+# A mktemp that drops TMPDIR stands in for the macOS one on any host.
+mkdir "$VN_DIR/bsd"
+printf '#!/usr/bin/env bash\nexec env -u TMPDIR %q "$@"\n' "$(command -v mktemp)" > "$VN_DIR/bsd/mktemp"
+chmod +x "$VN_DIR/bsd/mktemp"
+# shellcheck disable=SC2016  # the step text expands inside vn_run
+vn_made=$(PATH="$VN_DIR/bsd:$PATH" vn_run 'echo "vr_needed=$(mktemp)" >>"$GITHUB_OUTPUT"' ok '' 0)
+vn_same "vrneed replay: the step's bare mktemp stays under the replay dir" "${vn_made%/*}" "$VN_DIR/tmp"
 
 # Built-in mutants: each breaks the real script and must change the verdict in
 # the scenario above that guards it. A replay that cannot fail proves nothing.

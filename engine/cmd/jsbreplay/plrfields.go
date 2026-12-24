@@ -406,3 +406,55 @@ func splitJunkRatings(entries []plrDiffEntry) (counted, junk []plrDiffEntry) {
 	}
 	return counted, junk
 }
+
+// byteDiff reports the first line whose bytes differ between the two files. It
+// leaves out the columns named in listed, the entries splitLoadRolled and
+// splitJunkRatings took out. diffPLR compares values, so it misses number
+// padding, bytes after a NUL, a record row's line ending and the row order.
+func byteDiff(jsb, eng []byte, listed []plrDiffEntry) (plrDiffEntry, bool) {
+	names := make(map[int][]string)
+	for _, d := range listed {
+		names[d.Slot] = append(names[d.Slot], d.Field)
+	}
+	jl, el := splitPLR(jsb), splitPLR(eng)
+	for i := 0; i < max(len(jl), len(el)); i++ {
+		var j, e []byte
+		if i < len(jl) {
+			j = unlistedBytes(jl[i], names)
+		}
+		if i < len(el) {
+			e = unlistedBytes(el[i], names)
+		}
+		if !bytes.Equal(j, e) {
+			d := plrDiffEntry{Line: i + 1, Field: "bytes"}
+			d.JSB, d.Engine = lineValues(j, e)
+			return d, true
+		}
+	}
+	return plrDiffEntry{}, false
+}
+
+// unlistedBytes returns a line without the columns named for its slot. A player
+// row and a line that holds no slot come back whole.
+func unlistedBytes(l plrLine, names map[int][]string) []byte {
+	row := l.text()
+	ordinal, pid := rowIDs(row)
+	listed := names[ordinal]
+	if len(listed) == 0 || (pid != 0 && ordinal <= plrMaxOrdinal) ||
+		len(row) < plrRecordLen || len(row) > plrMaxSlotLen {
+		return l.raw
+	}
+	shift, ok := shiftOf(row)
+	if !ok {
+		return l.raw
+	}
+	out := make([]byte, 0, len(l.raw))
+	for _, f := range plrCompared() {
+		if slices.Contains(listed, f.Name) {
+			continue
+		}
+		f = shift.place(f)
+		out = append(out, clip(row, f.Off, f.Width)...)
+	}
+	return append(out, l.raw[len(row):]...)
+}

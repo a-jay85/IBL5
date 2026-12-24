@@ -385,3 +385,54 @@ func TestSplitJunkRatings(t *testing.T) {
 		})
 	}
 }
+
+func TestByteDiff(t *testing.T) {
+	player := func(name string) []byte {
+		return plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": name})
+	}
+	slot := plrRecord(t, map[string]string{"ordinal": "1320", "pid": "0"})
+	a := player("Smith")
+	// Team rows are 608 bytes. The long number lets the columns be read.
+	teamRow := func(height, weight string) []byte {
+		return wideRecord(t, map[string]string{"ordinal": "1442", "pid": "0", "heightInches": height, "weight": weight},
+			"seasonPlayoffHighPTS", "110")
+	}
+	team, heavier := teamRow("0", "0"), teamRow("0", "9")
+	// padded also moves the height, 0, to the other side of its padding space.
+	padded := teamRow(" 0", "9")
+
+	values := map[string]string{"ordinal": "841", "pid": "0", "ratingTVR": "99"}
+	plain := plrRecord(t, values)
+	delete(values, "ratingTVR")
+	wide := wideRecord(t, values, "ratingTVR", "-1270")
+
+	weight := []plrDiffEntry{{Slot: 1442, Field: "weight"}}
+	turnover := []plrDiffEntry{{Slot: 841, Field: "ratingTVR"}}
+	cases := []struct {
+		name     string
+		jsb, eng []byte
+		listed   []plrDiffEntry
+		line     int // 0 means no entry
+	}{
+		{"equal", plrFile(a, slot), plrFile(a, slot), nil, 0},
+		{"after a NUL", plrFile(slot, player("Smith\x00one")), plrFile(slot, player("Smith\x00two")), nil, 2},
+		{"LF against CRLF", append(slices.Clone(a), '\n'), plrFile(a), nil, 1},
+		{"swapped rows", plrFile(a, slot), plrFile(slot, a), nil, 1},
+		{"extra last line", plrFile(a), plrFile(a, []byte("x")), nil, 2},
+		{"listed column", plrFile(team), plrFile(heavier), weight, 0},
+		{"listed column beside another", plrFile(team), plrFile(padded), weight, 1},
+		{"listed column of a wide row", plrFile(wide), plrFile(plain), turnover, 0},
+		{"column of another slot", plrFile(team), plrFile(heavier), turnover, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := byteDiff(c.jsb, c.eng, c.listed)
+			if ok != (c.line != 0) || got.Line != c.line {
+				t.Fatalf("byteDiff = %+v, %t, want line %d", got, ok, c.line)
+			}
+			if ok && (got.Field != "bytes" || got.JSB == got.Engine) {
+				t.Errorf("byteDiff = %+v, want a bytes entry with two different values", got)
+			}
+		})
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/a-jay85/IBL5/engine/internal/offseason"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
@@ -96,9 +97,11 @@ type phaseFile struct {
 }
 
 type plrDiff struct {
-	Format     string         `json:"format"`
-	DrawsMatch bool           `json:"draws_match"`
-	Players    []plrDiffEntry `json:"players"`
+	Format     string `json:"format"`
+	DrawsMatch bool   `json:"draws_match"`
+	// Players lists every miss: a field, a missing row, a line outside the rows,
+	// or, when there is none of those, the first line whose bytes differ.
+	Players []plrDiffEntry `json:"players"`
 	// LoadRolled lists the differences that do not count as a miss: the height and
 	// weight JSB rolled before the recording started. See splitLoadRolled.
 	LoadRolled []plrDiffEntry `json:"load_rolled"`
@@ -195,6 +198,13 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		}
 		if phase == "camp" {
 			entries, junk = splitJunkRatings(entries)
+		}
+		// An empty players list must mean the files match, byte for byte, outside the
+		// columns in the other two lists.
+		if len(entries) == 0 {
+			if d, ok := byteDiff(postPLR, res.post.PLR, slices.Concat(loadRolled, junk)); ok {
+				entries = append(entries, d)
+			}
 		}
 	}
 

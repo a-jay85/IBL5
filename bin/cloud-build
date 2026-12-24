@@ -160,6 +160,8 @@ check_rule() {  # <reason> <ERE>
 
 needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and it needs a stack
     local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|playwright test|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    # bin/wt-db-test needs running containers, and PLAN_ROW_DB_RE does not name it.
+    stack_re+='|bin/wt-db-test '
     grep -qE -- "$stack_re" <<<"$1" || return 1
     ! { is_whole_suite_cmd "$1" || is_parse_only_cmd "$1" || row_runs_in_ci "$1"; }
 }

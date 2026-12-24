@@ -292,7 +292,7 @@ case_matrix() {
         'bin/db-test-up && ls' 'bin/db-query "$(cat q.sql)"' 'cd ibl5 && bunx playwright test x' \
         'wget -q http://demo.localhost/ibl5/index.php' 'curl -sf demo.localhost/ibl5/index.php' \
         'curl -sf localhost:8080' 'bin/test db' 'bin/test db --filter X' \
-        'cd ibl5 && composer run test:db' 'composer -d ibl5 test:all'; do
+        'cd ibl5 && composer run test:db' 'composer -d ibl5 test:all' 'bin/wt-db-test demo'; do
         new_env
         mk_plan "$(matrix_body "$cmd")"
         run_cb demo --dry-run
@@ -1255,10 +1255,19 @@ case_stack_blocked() {
     stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
     stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
     # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
-    local start_cmd
-    for start_cmd in 'bin/wt-up demo' 'bin/wt-stack start demo && bin/wt-db-test demo'; do
-        stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
-        stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    local start_cmd='bin/wt-up demo'
+    stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+    stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    # A database test in the row or check adds its own refusal, so there are two.
+    start_cmd='bin/wt-stack start demo && bin/wt-db-test demo'
+    local body
+    for body in "$(matrix_body "$start_cmd")" $'## Executable Mutations\n\n- check: '"$start_cmd"; do
+        new_env
+        mk_plan "$STACK_DB_STEP"$'\n\n'"$body"
+        run_cb demo --dry-run
+        h_eq "blocked start and db test: exit 3" 3 "$RC"
+        h_contains "blocked start and db test: start reason" "$OUT" 'a matrix row or mutation check starts it'
+        h_contains "blocked start and db test: stack reason" "$OUT" 'needs a local stack'
     done
     # The stack refusal is gone here, so the later rule decides by itself.
     rule_case 'later rule: button' "${STACK_DB_STEP}Press it by hand." 'presses a button on real data'

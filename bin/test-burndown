@@ -3565,6 +3565,18 @@ got="$(bd_marker_of "$w99"$'\nmore text')"
 [ -z "$got" ] && ok "N2: writer body with trailing text reads as nothing" || fail "N2: writer body with trailing text reads as nothing (got $got)"
 got="$(bd_marker_of "$(bd_lib bd_blocked_comment_body 78)" "see <!-- burndown-blocked-by: 99 --> above")"
 [ "$got" = "78" ] && ok "N3: quoted marker in a later comment is ignored" || fail "N3: quoted marker in a later comment is ignored (got $got)"
+# ATTR_FOOTER: the stamp the claude_attribution.py hook adds to the end of a gh comment body.
+ATTR_FOOTER=$'\n\n<!-- claude-attribution --><sub>🤖 Written by Claude</sub>'
+got="$(bd_marker_of $'Skipped by /burndown: blocked on a-jay85/IBL5#55. The blocked label clears itself once that PR merges or closes.\n\n<!-- burndown-blocked-by: 55 -->'"$ATTR_FOOTER")"
+[ "$got" = "55" ] && ok "N4: attribution footer after the marker is read" || fail "N4: attribution footer after the marker is read (got $got)"
+got="$(bd_marker_of "$w99$ATTR_FOOTER")"
+[ "$got" = "99" ] && ok "RT2: writer body with footer round-trips" || fail "RT2: writer body with footer round-trips (got $got)"
+got="$(bd_marker_of "$w99$ATTR_FOOTER"$'\nmore text' "$w99$ATTR_FOOTER more text")"
+[ -z "$got" ] && ok "N5: text after the footer reads as nothing" || fail "N5: text after the footer reads as nothing (got $got)"
+got="$(bd_marker_of "Quoted: $w99$ATTR_FOOTER")"
+[ -z "$got" ] && ok "N6: quoted writer body with footer reads as nothing" || fail "N6: quoted writer body with footer reads as nothing (got $got)"
+got="$(bd_marker_of "$w99"$'\nmore text'"$ATTR_FOOTER")"
+[ -z "$got" ] && ok "N7: text between marker and footer reads as nothing" || fail "N7: text between marker and footer reads as nothing (got $got)"
 [ "$(grep -c 'issue comment' "$T/lbl/gh.log")" -eq 1 ] && ok "L11: exactly one comment" || fail "L11: exactly one comment"
 want "L11: stdout says comment posted" "$OUT" "comment posted"
 
@@ -3587,6 +3599,9 @@ printf '%s' '{"comments":[{"authorAssociation":"OWNER","body":"Skipped by /burnd
 l12_case "last marker wins (77)" 0 42 status=skipped reason=blocked blocked_by=77
 want "L12: last marker wins (77): stdout says comment already present" "$L12_OUT" "(comment already present)"
 l12_case "last marker wins (78 re-posts)" 1 42 status=skipped reason=blocked blocked_by=78
+jq -n --arg b "$(bd_lib bd_blocked_comment_body 77)$ATTR_FOOTER" '{comments:[{authorAssociation:"OWNER",body:$b}]}' > "$T/lbl/fx/issue-42-comments.json"
+l12_case "blocked comment with footer posts nothing" 0 42 status=skipped reason=blocked blocked_by=77
+want "L12: blocked comment with footer: stdout says comment already present" "$L12_OUT" "(comment already present)"
 rm -f "$T/lbl/fx/issue-42-comments.json"
 printf '%s' '{"comments":[{"authorAssociation":"OWNER","body":"Skipped by /burndown: the target files live outside the IBL5 repo, so no PR can change them. Remove the out-of-repo label if that changes.\n\n<!-- burndown-out-of-repo -->"}]}' > "$T/lbl/fx/issue-43-comments.json"
 l12_case "out-of-repo marker posts nothing" 0 43 status=skipped reason=out-of-repo
@@ -3596,6 +3611,11 @@ l12_case "quoted out-of-repo marker still posts one" 1 43 status=skipped reason=
 rt_json="$(jq -n --arg b "$(bd_lib bd_out_of_repo_comment_body)" '{comments:[{authorAssociation:"OWNER",body:$b}]}')"
 printf '%s' "$rt_json" > "$T/lbl/fx/issue-43-comments.json"
 l12_case "out-of-repo writer body round-trips" 0 43 status=skipped reason=out-of-repo
+jq -n --arg b "$(bd_lib bd_out_of_repo_comment_body)$ATTR_FOOTER" '{comments:[{authorAssociation:"OWNER",body:$b}]}' > "$T/lbl/fx/issue-43-comments.json"
+l12_case "out-of-repo comment with footer posts nothing" 0 43 status=skipped reason=out-of-repo
+want "L12: out-of-repo comment with footer: stdout says comment already present" "$L12_OUT" "(comment already present)"
+jq -n --arg b "$(bd_lib bd_out_of_repo_comment_body)$ATTR_FOOTER more text" '{comments:[{authorAssociation:"OWNER",body:$b}]}' > "$T/lbl/fx/issue-43-comments.json"
+l12_case "out-of-repo comment with text after the footer still posts one" 1 43 status=skipped reason=out-of-repo
 rm -f "$T/lbl/fx/issue-43-comments.json"
 
 # ── L13: gh failures exit 3 and the ledger keeps its record ───────────────────
@@ -3664,6 +3684,14 @@ for ST in MERGED CLOSED; do
     want "L15: $ST cleared line" "$OUT" "cleared blocked on #40"
     want "L15: $ST #40 PICK" "$OUT" "PICK  #40"
 done
+# A blocked comment with the attribution footer still clears once the PR merges.
+l15_setup; l15_pr_state MERGED
+jq -n --arg b "$(bd_lib bd_blocked_comment_body 900)$ATTR_FOOTER" '{comments:[{authorAssociation:"OWNER",body:$b}]}' > "$T/lbl/fx/issue-40-comments.json"
+OUT="$(bdl_b 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok "L15: footer comment exits 0" || fail "L15: footer comment exits 0 (got $RC: $OUT)"
+want "L15: footer comment --remove-label" "$(cat "$T/lbl/gh.log")" "--remove-label blocked"
+want "L15: footer comment cleared line" "$OUT" "cleared blocked on #40"
+want "L15: footer comment #40 PICK" "$OUT" "PICK  #40"
 
 l15_setup; l15_pr_state OPEN
 OUT="$(bdl_b 2>&1)"; RC=$?

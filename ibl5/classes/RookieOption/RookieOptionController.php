@@ -30,7 +30,7 @@ class RookieOptionController implements RookieOptionControllerInterface
     private const MISSING_PARAMS_MESSAGE = 'Invalid request. Missing required parameters.';
     private const PLAYER_NOT_FOUND_MESSAGE = 'Player not found.';
     private const CSRF_ERROR_MESSAGE = 'Invalid or expired form submission. Please reload and try again.';
-    private const OLYMPICS_REFUSAL_MESSAGE = 'Rookie options are not available in the Olympics.';
+    public const OLYMPICS_REFUSAL_MESSAGE = 'Rookie options are not available in the Olympics.';
 
     private \mysqli $db;
     private RookieOptionValidatorInterface $validator;
@@ -83,7 +83,7 @@ class RookieOptionController implements RookieOptionControllerInterface
 
         // backlog#2688: rookie options are IBL-only. Refuse before any read or write.
         if ($this->leagueContext->isOlympics()) {
-            return 'modules.php?name=Player&error=' . rawurlencode(self::OLYMPICS_REFUSAL_MESSAGE);
+            return 'modules.php?name=Player&pa=rookieoption&error=' . rawurlencode(self::OLYMPICS_REFUSAL_MESSAGE);
         }
 
         $username = $resolveUsername();

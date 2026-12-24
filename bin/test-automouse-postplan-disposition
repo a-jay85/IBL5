@@ -88,6 +88,19 @@ case "${STUB_MODE:-none}" in
     closed) : ;;
     none)   : ;;
     error)  exit 1 ;;
+    json)
+        # Run the caller's real --jq filter over $STUB_JSON, kept to the --head branch.
+        head="" filter=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --head) head=$2; shift 2 ;;
+                --jq)   filter=$2; shift 2 ;;
+                *)      shift ;;
+            esac
+        done
+        printf '%s' "$STUB_JSON" \
+            | jq --arg h "$head" '[.[] | select(.headRefName == $h)]' \
+            | jq -r "$filter" ;;
 esac
 STUB
 chmod +x "$STUB_DIR/gh"
@@ -2000,6 +2013,107 @@ if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl"
     echo "ok: b14-prompt-impl-calls-picker"
 else
     echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
+fi
+
+# ---------------------------------------------------------------------------
+# Group own — claim-time PR ownership (backlog#2528). Keep it last: it sets
+# NIGHTLY_DIR, HANDOFF_DIR, LOG and REPO for its own fixtures.
+# ---------------------------------------------------------------------------
+OWN_DIR=$(mktemp -d)
+trap 'rm -rf "$STUB_DIR" "$H" "$OWN_DIR" "$_USAGE_TMP"' EXIT
+NIGHTLY_DIR="$OWN_DIR/state"; QUEUE_DIR="$NIGHTLY_DIR/queue"
+HANDOFF_DIR="$NIGHTLY_DIR/handoff"; LOG="$OWN_DIR/log"; REPO="$OWN_DIR/repo"
+mkdir -p "$QUEUE_DIR" "$HANDOFF_DIR" "$NIGHTLY_DIR/queued-at" "$REPO"
+git -C "$REPO" init -q
+git -C "$REPO" -c user.name=t -c user.email=t@example.invalid \
+    commit -q --allow-empty -m init
+own_pr() { # own_pr <branch> <state> <createdAt> — one PR object
+    printf '{"headRefName":"%s","state":"%s","url":"https://example.invalid/pr/9","createdAt":"%s"}' "$1" "$2" "$3"
+}
+export STUB_JSON STUB_MODE=json
+export PATH="$STUB_DIR:$PATH"
+own_ok() { echo "ok: $1"; }
+own_fail() { echo "FAIL: $1 — $2"; FAILED=1; }
+
+STUB_JSON="[$(own_pr s MERGED 2020-01-01T00:00:00Z)]"
+own_out=$(automouse_pr_state s); own_rc=$?
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED https://example.invalid/pr/9" ]; then
+    own_ok own0-no-floor-returns-old-pr
+else
+    own_fail own0-no-floor-returns-old-pr "rc=$own_rc out='$own_out'"
+fi
+
+# --- queue add stamps the queue time (real bin/automouse/queue) -------------
+own_qfix() { # fresh NIGHTLY_DIR + PLANS_DIR; sets OQ
+    OQ=$(mktemp -d "$OWN_DIR/q.XXXXXX")
+    mkdir -p "$OQ/night/queue" "$OQ/night/skipped" "$OQ/night/done" "$OQ/plans"
+}
+own_plan() { printf -- '---\nimpl_model: sonnet\n---\n\n# fixture plan %s\n' "$1" > "$OQ/plans/$1.md"; }
+own_q() { NIGHTLY_DIR="$OQ/night" PLANS_DIR="$OQ/plans" AUTOMOUSE_CHECK_PLAN=/usr/bin/true "$SCRIPT_DIR/automouse/queue" "$@"; }
+own_stamp() { cat "$OQ/night/queued-at/$1.md" 2>/dev/null; }
+
+own_qfix; own_plan p
+touch -t 202001010000 "$OQ/plans/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?; own_t1=$(date +%s)
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ] && [ "$own_s" -le "$own_t1" ]; then
+    own_ok own-add-stamps-now
+else
+    own_fail own-add-stamps-now "rc=$own_rc stamp='$own_s' window=$own_t0..$own_t1"
+fi
+
+own_qfix; own_plan a; own_plan b; own_plan c
+touch -t 202001010000 "$OQ/plans/c.md"
+own_q add a >/dev/null 2>&1; own_q add b >/dev/null 2>&1; own_q add c >/dev/null 2>&1
+own_out=$(queue_entries "$OQ/night/queue")
+if [ "$(wc -l <<< "$own_out" | tr -d ' ')" = 3 ] && [[ "$(tail -n 1 <<< "$own_out")" == *-c.md ]]; then
+    own_ok own-add-ancient-mtime-goes-last
+else
+    own_fail own-add-ancient-mtime-goes-last "entries='$own_out'"
+fi
+
+own_qfix; own_plan p
+own_q add p >/dev/null 2>&1
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+own_q add p >/dev/null 2>&1; own_q add p --front >/dev/null 2>&1
+if [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-add-already-queued-keeps-stamp
+else
+    own_fail own-add-already-queued-keeps-stamp "stamp='$(own_stamp p)'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/done/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ]; then
+    own_ok own-readd-refreshes-stamp
+else
+    own_fail own-readd-refreshes-stamp "rc=$own_rc stamp='$own_s'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/skipped/p.md"
+own_out=$(own_q requeue 2>&1); own_rc=$?
+if [ "$own_rc" -eq 0 ] && queue_entry_for_slug "$OQ/night/queue" p.md >/dev/null \
+   && [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-requeue-keeps-stamp
+else
+    own_fail own-requeue-keeps-stamp "rc=$own_rc stamp='$(own_stamp p)' out='$own_out'"
+fi
+
+own_qfix; own_plan p
+: > "$OQ/night/queued-at"
+own_out=$(own_q add p 2>&1); own_rc=$?
+if [ "$own_rc" -eq 1 ] && grep -qF "$OQ/night/queued-at/p.md" <<< "$own_out" \
+   && [ -z "$(queue_entries "$OQ/night/queue")" ]; then
+    own_ok own-add-unwritable-stamp-refuses
+else
+    own_fail own-add-unwritable-stamp-refuses "rc=$own_rc out='$own_out'"
 fi
 
 # ---------------------------------------------------------------------------

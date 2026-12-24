@@ -23,6 +23,9 @@ class RetImporter
         ],
     ];
 
+    /** Below this many stored retirees, "more than half" means the only one, so a non-empty list may replace him. */
+    private const MIN_STORED_FOR_REFUSAL = 2;
+
     private JsbImportRepositoryInterface $repository;
 
     public function __construct(JsbImportRepositoryInterface $repository)
@@ -44,9 +47,11 @@ class RetImporter
         // The newest save's list is the whole list for the season, so a stored
         // retiree it lacks was dropped. A file that lacks more than half of them is
         // truncated or from another season: write nothing, so a rerun refuses it too.
+        // A lone stored retiree is exempt unless the file is empty, or it could never be replaced.
         $stored = $this->repository->getRetiredPlayersForYear($retirementYear);
         $dropped = array_diff_key($stored, array_flip(array_column($parsed, 'jsb_pid')));
-        if (count($dropped) * 2 > count($stored)) {
+        $tooSmallToJudge = count($stored) < self::MIN_STORED_FOR_REFUSAL && $parsed !== [];
+        if (!$tooSmallToJudge && count($dropped) * 2 > count($stored)) {
             $result->addError(sprintf(
                 'RET for %d refused: it lacks %d of the %d stored retirees, so it looks truncated or from another season. Nothing was changed.',
                 $retirementYear,

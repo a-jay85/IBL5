@@ -394,6 +394,32 @@ final class RetImporterTest extends TestCase
         );
     }
 
+    public function testLoneStoredRetireeCanBeReplaced(): void
+    {
+        $this->stored = [101 => 'Old Retiree'];
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([['name' => 'New Retiree', 'pid' => 202]]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame([202], array_column($this->upserts, 'jsb_pid'));
+        $this->assertSame([[101, 2031]], $this->removals);
+    }
+
+    public function testBothOfTwoStoredRetireesDroppedRefusesFile(): void
+    {
+        $this->stored = [101 => 'First Retiree', 202 => 'Second Retiree'];
+        $repo = $this->repository([]);
+        $data = $this->buildRetFile([['name' => 'New Retiree', 'pid' => 404]]);
+
+        $result = (new RetImporter($repo))->import($data, 2031);
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame([], $this->upserts);
+        $this->assertSame([], $this->removals);
+    }
+
     public function testEmptyFileWithStoredRetireesIsRefused(): void
     {
         $this->stored = [101 => 'First Retiree'];

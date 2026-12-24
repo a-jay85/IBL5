@@ -73,6 +73,8 @@ final class CliNamespacePageIsolationTest extends TestCase
             'class string' => ['$c = \'Cli\\\\Foo\';'],
             'double-quoted class string' => ['$c = "\\\\Cli\\\\Foo";'],
             'include path' => ['require __DIR__ . \'/../Cli/Foo.php\';'],
+            'include path split after folder' => ['require __DIR__ . \'/../classes/Cli\' . \'/Foo.php\';'],
+            'folder path in a variable' => ['$d = __DIR__ . \'/../Cli\';'],
             'same namespace elsewhere' => ['namespace Cli;'],
             'function import' => ['use function Cli\foo;'],
             'const import' => ['use const Cli\FOO;'],
@@ -167,8 +169,9 @@ final class CliNamespacePageIsolationTest extends TestCase
             $isName = $token->is([T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE])
                 && preg_match('~^(?:namespace\\\\|\\\\)?Cli(?:\\\\|$)~i', $token->text) === 1;
             // Web addresses are dropped first: a URL can hold /cli/ and loads no class.
+            // A string ending in /Cli is a folder path that a later piece can complete.
             $isString = $token->is([T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE])
-                && preg_match('~(?:^|["\'/\\\\])Cli[/\\\\]~i', (string) preg_replace('~https?://[^\s"\']*~i', '', $token->text)) === 1;
+                && preg_match('~(?:^|["\'/\\\\])Cli[/\\\\]|[/\\\\]Cli["\']?$~i', (string) preg_replace('~https?://[^\s"\']*~i', '', $token->text)) === 1;
             if ($isBareName || $isName || $isString) {
                 $references[] = [$token->line, $token->text];
             }

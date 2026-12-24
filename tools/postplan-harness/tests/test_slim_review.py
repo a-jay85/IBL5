@@ -787,7 +787,10 @@ def test_partial_note_keeps_real_defects_reportable():
 @pytest.mark.parametrize("empty", [(), [], None])
 def test_partial_note_empty_is_byte_identical(empty):
     plain = slim_review.build_prompt(_small_diff(), **_FIXED)
-    assert slim_review.build_prompt(_small_diff(), **_FIXED, left_out=empty) == plain
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=empty)
+    assert prompt == plain
+    # Nothing sits between the checklist and the file list, not even an empty part.
+    assert f"- {slim_review.SECURITY_CHECKLIST[-1]}\n\n## Changed files" in prompt
 
 
 def test_partial_note_cut_names_the_hidden_count():

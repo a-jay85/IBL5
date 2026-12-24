@@ -239,15 +239,11 @@
                  + '&cashStartYear=' + encodeURIComponent(cfg.cashStartYear)
                  + '&cashEndYear=' + encodeURIComponent(cfg.cashEndYear);
 
+            // userCash is what userTeamId sends. The API flips the sides itself
+            // when the viewed team is the other one.
             for (var yr = cfg.cashStartYear; yr <= cfg.cashEndYear; yr++) {
-                // Map cash based on which team is being viewed
-                if (state.currentTeamId === cfg.fromTeamId) {
-                    url += '&userCash' + yr + '=' + (cfg.fromCash[yr] || 0);
-                    url += '&partnerCash' + yr + '=' + (cfg.toCash[yr] || 0);
-                } else {
-                    url += '&userCash' + yr + '=' + (cfg.toCash[yr] || 0);
-                    url += '&partnerCash' + yr + '=' + (cfg.fromCash[yr] || 0);
-                }
+                url += '&userCash' + yr + '=' + (cfg.fromCash[yr] || 0);
+                url += '&partnerCash' + yr + '=' + (cfg.toCash[yr] || 0);
             }
         }
 

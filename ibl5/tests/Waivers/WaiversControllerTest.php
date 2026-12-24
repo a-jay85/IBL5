@@ -31,6 +31,8 @@ class WaiversControllerTest extends TestCase
         ?\Utilities\NukeCompat $nukeCompat = null,
         ?HttpRequest $request = null,
         ?WaiversServiceInterface $service = null,
+        ?WaiversViewInterface $view = null,
+        ?\League\LeagueContext $leagueContext = null,
     ): WaiversController {
         if ($nukeCompat === null) {
             $nukeCompatStub = self::createStub(\Utilities\NukeCompat::class);
@@ -44,14 +46,14 @@ class WaiversControllerTest extends TestCase
         return new WaiversController(
             $service ?? self::createStub(WaiversServiceInterface::class),
             self::createStub(WaiversProcessorInterface::class),
-            self::createStub(WaiversViewInterface::class),
+            $view ?? self::createStub(WaiversViewInterface::class),
             $teamIdentityRepo ?? self::createStub(TeamIdentityRepositoryInterface::class),
             self::createStub(SalaryCapRepositoryInterface::class),
             $nukeCompat,
             self::createStub(\mysqli::class),
             $authService ?? self::createStub(AuthServiceInterface::class),
             $request ?? new HttpRequest(),
-            self::createStub(\League\LeagueContext::class),
+            $leagueContext ?? self::createStub(\League\LeagueContext::class),
             null,
             $seasonStub,
         );
@@ -235,6 +237,72 @@ class WaiversControllerTest extends TestCase
             authService: $authServiceStub,
             request: new HttpRequest(request: ['action' => 'view']),
             service: $serviceMock,
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/halt-before-render/');
+        $controller->handleWaiverRequest('gm');
+    }
+
+public function testOlympicsGetRendersRefusalWithoutLoadingFormData(): void
+    {
+        $teamIdentityRepoStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepoStub->method('getUserByUsername')->willReturn($this->userRow('gm'));
+
+        $authServiceStub = self::createStub(AuthServiceInterface::class);
+        $authServiceStub->method('getUsername')->willReturn('gm');
+
+        $leagueContextStub = self::createStub(\League\LeagueContext::class);
+        $leagueContextStub->method('isOlympics')->willReturn(true);
+
+        $serviceMock = $this->createMock(WaiversServiceInterface::class);
+        $serviceMock->expects($this->never())->method('getWaiverFormData');
+
+        $viewMock = $this->createMock(WaiversViewInterface::class);
+        $viewMock->expects($this->once())
+            ->method('renderOlympicsRefusal')
+            ->willThrowException(new \RuntimeException('halt-before-render'));
+
+        $controller = $this->buildController(
+            teamIdentityRepo: $teamIdentityRepoStub,
+            authService: $authServiceStub,
+            request: new HttpRequest(request: ['action' => 'waive']),
+            service: $serviceMock,
+            view: $viewMock,
+            leagueContext: $leagueContextStub,
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/halt-before-render/');
+        $controller->handleWaiverRequest('gm');
+    }
+
+    public function testIblGetLoadsFormDataAndNeverRendersOlympicsRefusal(): void
+    {
+        $teamIdentityRepoStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepoStub->method('getUserByUsername')->willReturn($this->userRow('gm'));
+
+        $authServiceStub = self::createStub(AuthServiceInterface::class);
+        $authServiceStub->method('getUsername')->willReturn('gm');
+
+        $leagueContextStub = self::createStub(\League\LeagueContext::class);
+        $leagueContextStub->method('isOlympics')->willReturn(false);
+
+        $serviceMock = $this->createMock(WaiversServiceInterface::class);
+        $serviceMock->expects($this->once())
+            ->method('getWaiverFormData')
+            ->with('gm', 'add')
+            ->willThrowException(new \RuntimeException('halt-before-render'));
+
+        $viewMock = $this->createMock(WaiversViewInterface::class);
+        $viewMock->expects($this->never())->method('renderOlympicsRefusal');
+
+        $controller = $this->buildController(
+            teamIdentityRepo: $teamIdentityRepoStub,
+            authService: $authServiceStub,
+            service: $serviceMock,
+            view: $viewMock,
+            leagueContext: $leagueContextStub,
         );
 
         $this->expectException(\RuntimeException::class);

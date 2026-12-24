@@ -584,8 +584,10 @@ class RookieOptionControllerTest extends TestCase
                 ['teamname' => 'Test Team', 'playerID' => '1'],
             );
 
-        self::assertNotNull($result);
-        self::assertStringContainsString(rawurlencode('Rookie options are not available in the Olympics.'), $result);
+        self::assertSame(
+            'modules.php?name=Player&pa=rookieoption&error=' . rawurlencode('Rookie options are not available in the Olympics.'),
+            $result,
+        );
         self::assertCount(0, $this->mockDb->getExecutedQueries());
     }
 

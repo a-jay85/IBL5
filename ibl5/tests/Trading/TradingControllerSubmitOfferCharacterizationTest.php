@@ -239,7 +239,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     {
         $captured = null;
         $controller = $this->buildController($this->buildCapturingTradeOffer($captured));
-        $this->submitUntilHalt($controller, ['fieldsCounter' => '2.5']);
+        $this->submitUntilHalt($controller, ['fieldsCounter' => '2.5', 'listeningTeam' => 'Stars']);
 
         self::assertIsArray($captured);
         self::assertSame(3, $captured['fieldsCounter']);
@@ -265,8 +265,8 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function unusableSwitchCounterProvider(): array
     {
         return [
-            'non-numeric' => [['switchCounter' => 'abc']],
-            'absent' => [[]],
+            'non-numeric' => [['switchCounter' => 'abc', 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
         ];
     }
 

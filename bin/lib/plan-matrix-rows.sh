@@ -152,6 +152,23 @@ is_parse_only_cmd() {
 # local, and row_ci_needs uses this regex to decide the CI job starts the db stack.
 PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-up|run-migrations|mariadb'
 
+# Where a NAME=value word sets a shell variable, so that `echo "NAME=x"` does not count:
+# the start of a command, after a keyword or `-c '`, and after other NAME=value words.
+ROW_SET_AT_RE='(^|[;&|()]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until|export|local|declare|typeset|readonly|env|let|\{)([[:space:]]+-[A-Za-z]+)*[[:space:]]|[[:space:]]-c[[:space:]]+["'"'"'])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'"'"'[^'"'"']*'"'"'|\$\([^()]*\)|[^[:space:];&|"'"'"'])*[[:space:]]+)*'
+# _row_sets_var <cmd> <name> exits 0 when the row gives <name> a value that does not
+# come from <name> itself. `D=${D:-.}` and `D+=x` still read the environment.
+# PATH is the exception: `PATH=dir:$PATH` adds a dir that the path rules read.
+_row_sets_var() {
+    local rest="$1" v="$2" val
+    local set_re="$ROW_SET_AT_RE$v=(.*)\$" self_re='\$\{?[#!]?'"$v"'([^A-Za-z0-9_]|$)'
+    while [[ "$rest" =~ $set_re ]]; do
+        val="${BASH_REMATCH[${#BASH_REMATCH[@]}-1]}"
+        { [ "$v" != PATH ] && [[ "${val%%[;&|]*}" =~ $self_re ]]; } || return 0
+        rest="${BASH_REMATCH[0]%"$v=$val"}"
+    done
+    return 1
+}
+
 # row_reads_outside <cmd> [<worktree root>] exits 0 and prints the reason when the command text
 # names a path the prefire pass key does not cover, else exits 1. The key hashes this worktree and
 # ./jsb-native only, so prefire-verify writes and reads no pass record for such a row
@@ -163,10 +180,14 @@ PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-
 #   - a fixed file under $TMPDIR, or a symlink inside the worktree that points out of it
 #   - state that is no file here: a database, a container, a URL, a moved git ref
 ROW_OUT_ABS_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+[A-Za-z0-9_.$~*]|:[-=+?]?/[A-Za-z0-9_.$]|file:/|[[:space:]]-[A-Za-z]/[A-Za-z]'
-ROW_OUT_REL_RE='(^|[^[:alnum:]_.])\.\.(/|[[:space:]"'"'"'`);&|]|$)'
+# The root directory on its own, as in `find /` or `cd /`.
+ROW_OUT_ROOT_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+($|[[:space:]"'"'"'`;,&|<>)}])'
+ROW_OUT_REL_RE='(^|[^[:alnum:]_.])\.\.(/|[[:space:]"'"'"'`);&|]|$)|(^|[[:space:]])-[A-Za-z]\.\.(/|[[:space:]"'"'"'`);&|]|$)'
 ROW_OUT_TILDE_RE='(^|[[:space:]"'"'"'=:(<])~([/A-Za-z+-]|$)|(^|[[:space:]])~([[:space:]);&|]|$)'
-# Bare `cd` goes to $HOME, and `cd -` goes to an inherited $OLDPWD.
-ROW_OUT_CD_RE='(^|[;&|(])[[:space:]]*cd([[:space:]]+-)?[[:space:]]*($|[;&|)])'
+# Bare `cd`, with or without options, goes to $HOME, and `cd -` goes to an inherited $OLDPWD.
+ROW_OUT_CD_RE='(^|[;&|({!]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until))[[:space:]]*cd([[:space:]]+-[-LPe@]*)*[[:space:]]*($|[;&|)}])'
+# Cutting a tail off $PWD, or taking its dirname, names a parent of the worktree.
+ROW_OUT_PWD_RE='\$\{PWD[%/]|dirname[[:space:]]+(--[[:space:]]+)?"?\$\{?PWD([^A-Za-z0-9_]|$)'
 ROW_OUT_GIT_RE='--git-common-dir|worktree[[:space:]]+list'
 row_reads_outside() {
     local c="$1" root="${2:-}" v re end
@@ -189,14 +210,14 @@ row_reads_outside() {
     while IFS= read -r v; do
         v="${v#\$}"; v="${v#\{}"
         case "$v" in ''|TMPDIR|PWD|PIPESTATUS) continue ;; esac
-        [[ "$c" =~ (^|[^[:alnum:]_\$])$v\+?= ]] && continue
+        _row_sets_var "$c" "$v" && continue
         [[ "$c" =~ (^|[^[:alnum:]_\$-])(for|read)([[:space:]]+[A-Za-z_-]+)*[[:space:]]+$v([^[:alnum:]_]|$) ]] && continue
         printf 'the environment variable $%s\n' "$v"
         return 0
     done < <(grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' <<< "$c")
     # "$d"/x and "$(cmd)"/x continue a word, so their slash starts no path.
     c=$(sed -E -e 's#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"/#V/#g' -e 's#\)"/#)/#g' <<< "$c")
-    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_GIT_RE"; do
+    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_ROOT_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_PWD_RE" "$ROW_OUT_GIT_RE"; do
         [[ "$c" =~ $re ]] || continue
         printf 'a path outside this worktree (matched [%s])\n' "${BASH_REMATCH[0]}"
         return 0

@@ -1043,6 +1043,24 @@ bash -c 'cd /abs/x && ls'
 cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" && ls
 PATH=/usr/bin:/Users/x/bin bash x.sh
 env -i PATH=/usr/bin:/bin bash /abs/x.sh
+find / -name x.sh
+cd / && ls
+ls "/"
+make -C../sibling test
+gcc -I../sib x.c
+if true; then cd; fi
+for t in a; do cd; done
+{ cd; ls; }
+cd -P && ls
+cd -- && ls
+cat ${PWD%/*}/sibling/f
+cat "${PWD%/*}/sibling/f"
+ls "$(dirname "$PWD")"/sibling
+D=${D:-.}; sh "$D/x.sh"
+JSB=${JSB:-jsb-native}; cd "$JSB"
+echo "DIR=$DIR"; ls "$DIR"
+echo "DIR=x"; ls "$DIR"
+D+=x; ls "$D"
 ROWS
 )
     [ -z "$bad" ] || note "not flagged: $bad"
@@ -1077,6 +1095,15 @@ curl -s http://localhost:8080/ibl5/x
 sed -n 's/a/b/p' f
 env -i PATH=/usr/bin:/bin bash x.sh
 PATH="/opt/homebrew/bin:$PATH" bash x.sh
+D=ibl5; ls "$D"
+export D=ibl5 && ls "$D"
+A=1 D=ibl5; ls "$D" "$A"
+n=0; n=$((n+1)); echo "$n"
+if true; then D=ibl5; fi; ls "$D"
+bash -c 'D=ibl5; ls $D'
+D=ibl5; D="$D/x"; ls "$D"
+cd -P ibl5 && ls
+make -Cibl5 test
 ROWS
 )
     [ -z "$bad" ] || note "wrongly flagged: $bad"

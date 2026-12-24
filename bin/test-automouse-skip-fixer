@@ -1153,8 +1153,8 @@ test_session_touches_main_stamp() {
     no_call 'post-plan-now' "touched stamp: no ship"
 }
 
-# Without its stamp the folded-dir check cannot see an edit, so the run must fail.
-test_session_deletes_main_stamp() {
+# Run a session that edits a folded ignored file and then runs $1 on the real stamp "$d/main.stamp".
+fx_stamp_tamper() {
     fx_setup
     echo 'vendor/' >> "$MAINR/.git/info/exclude"
     mkdir -p "$MAINR/vendor/pkg"
@@ -1164,13 +1164,33 @@ test_session_deletes_main_stamp() {
         '[ "$*" != -d ] || echo "$p" >> "$FX_T/mktemp.dirs"' \
         'echo "$p"'
     fx_claude 'add_block; echo new > '"$MAINR"'/vendor/pkg/a.php
-while read -r d; do [ ! -f "$d/main.stamp" ] || { rm "$d/main.stamp"; echo stamp-removed >> "$FX_T/calls"; }; done < "$FX_T/mktemp.dirs"
+while read -r d; do [ ! -f "$d/main.stamp" ] || { '"$1"'; echo stamp-tampered >> "$FX_T/calls"; }; done < "$FX_T/mktemp.dirs"
 fixed'
     fx_go
-    want_call '^stamp-removed$' "deleted stamp: the session removed the real stamp"
-    post_has "main checkout status unreadable" "deleted stamp: post says MAIN cannot be checked"
-    outcome_is failed "deleted stamp: outcome failed"
-    no_call 'post-plan-now' "deleted stamp: no ship"
+}
+
+stamp_refused() { # <label>
+    want_call '^stamp-tampered$' "$1: the session reached the real stamp"
+    post_has "main checkout status unreadable" "$1: post says MAIN cannot be checked"
+    outcome_is failed "$1: outcome failed"
+    no_call 'post-plan-now' "$1: no ship"
+}
+
+# Without its stamp the folded-dir check cannot see an edit, so the run must fail.
+test_session_deletes_main_stamp() {
+    fx_stamp_tamper 'rm "$d/main.stamp"'
+    stamp_refused "deleted stamp"
+}
+
+# A stamp dated after the edit hides it just as well.
+test_session_redates_main_stamp() {
+    fx_stamp_tamper 'touch "$d/main.stamp"'
+    stamp_refused "re-dated stamp"
+}
+
+test_session_recreates_main_stamp() {
+    fx_stamp_tamper 'rm "$d/main.stamp"; : > "$d/main.stamp"'
+    stamp_refused "recreated stamp"
 }
 
 test_fixed_run_ships_unheld() {
@@ -2164,7 +2184,7 @@ EOF
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_plan_mutation test_mutation_round_trip test_mutation_report_rows test_mutation_scope test_env_shapes"
 GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_claimed_branch_ships test_branch_claimed_by_other_plan_refused test_excluded_group_fails_fix test_jsb_native_landed_files_done test_jsb_native_unproven_goes_to_owner test_jsb_native_landed_dry_and_superseded test_group_already_in_base_ships test_group_config_unreadable_fails_fix test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_cut_run_forms test_cut_run_hunks test_cut_run_line_fails_fix test_cut_run_clean_test_ships test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed"
 GROUP_fixer="$GROUP_fixer test_case_count_refused_fails_fix test_case_count_garbage_fails_closed test_case_count_run_main_edit_fails_fix test_case_count_run_ignored_file_fails_fix test_case_count_run_git_hook_fails_fix"
-GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_session_rewrites_plan_record test_session_touches_main_stamp test_session_deletes_main_stamp"
+GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_session_rewrites_plan_record test_session_touches_main_stamp test_session_deletes_main_stamp test_session_redates_main_stamp test_session_recreates_main_stamp"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"

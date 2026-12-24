@@ -134,6 +134,10 @@ main_ignored_snapshot() {
     } | LC_ALL=C sort
 }
 
+# The stamp's inode, mtime and ctime. The session runs as the same user, so it can find the
+# stamp and re-date or remake it, which would hide its earlier edits from find -cnewer.
+stamp_id() { stat -c '%i %y %z' "$1" 2>/dev/null || stat -f '%i %Fm %Fc' "$1" 2>/dev/null; }
+
 # Print the first path inside a folded ignored dir of MAIN (one ignored name for a whole
 # dir, such as vendor/) whose inode changed after the stamp file $1 was made. A session
 # can set a file's mtime back, but it cannot set its ctime back. Prints nothing when no
@@ -570,6 +574,8 @@ check_integrity() {
     [ "$(main_ignored_snapshot)" = "$main_ign_before" ] || fail_fix "main checkout changed" "ignored files changed in $MAIN"
     # Checked here: an exit inside the command substitution below would leave only its subshell.
     [ -f "$stamp_dir/main.stamp" ] || fail_fix "main checkout status unreadable" "the change stamp for $MAIN is gone"
+    [ "$(stamp_id "$stamp_dir/main.stamp")" = "$main_stamp_id" ] \
+        || fail_fix "main checkout status unreadable" "the change stamp for $MAIN was moved"
     folded_hit=$(main_folded_changed "$stamp_dir/main.stamp")
     [ -z "$folded_hit" ] || fail_fix "main checkout changed" "ignored file changed in $MAIN: $folded_hit"
     [ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"
@@ -854,6 +860,7 @@ main_ign_before=$(main_ignored_snapshot)
 stamp_dir=$(mktemp -d) || fail_pre "stamp dir"
 chmod 700 "$stamp_dir"
 : > "$stamp_dir/main.stamp"
+main_stamp_id=$(stamp_id "$stamp_dir/main.stamp") || fail_pre "stamp id"
 ign_before=$(ignored_snapshot)
 
 caff=""

@@ -31,11 +31,20 @@ db_exec_stdin() {
     return $rc
 }
 
-# Streaming stdin variant — pipes stdin to docker exec, suppresses warnings,
-# always returns 0. Use for large file imports where error detection is handled
-# via a separate error-log-grep pipeline.
+# Streaming stdin variant: pipes stdin to docker exec, filters the password
+# warning, and prints everything else as it arrives. Use for large imports.
+# Returns docker exec's own exit code, so a failed import or a container that
+# dies midway is non-zero. grep's status is ignored: it exits 1 whenever the
+# import prints nothing, which is the normal case.
 db_exec_stdin_stream() {
-    docker exec -i "$@" 2>&1 | grep -v '\[Warning\].*password' || true
+    local stream_st
+    # The if keeps `set -e` with pipefail from aborting before the status is read.
+    if docker exec -i "$@" 2>&1 | grep -v '\[Warning\].*password'; then
+        stream_st=("${PIPESTATUS[@]}")
+    else
+        stream_st=("${PIPESTATUS[@]}")
+    fi
+    return "${stream_st[0]}"
 }
 
 # Stream-preserving client wrapper: runs <client> (mariadb or mariadb-dump)

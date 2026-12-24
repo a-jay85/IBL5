@@ -410,8 +410,8 @@ case_laptop_noop() {
     h_eq "an unknown verb exits 2 in the cloud" 2 "$RC"
 }
 
-payload() { # <command>
-    jq -cn --arg c "$1" --arg d "$SB/home" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
+payload() { # <command> [cwd]
+    jq -cn --arg c "$1" --arg d "${2:-$SB/home}" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
 }
 
 # run_guard <mode> <hook> <json>: sets OUT from one hook invocation.
@@ -515,7 +515,7 @@ wired() { jq -r "$1" "$SETTINGS"; }
 # run_wired <mode> <command> <stdin>: runs a settings command the way the harness does.
 run_wired() {
     local mode="$1"
-    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u CLAUDE_ENV_FILE -u CLAUDE_HEADLESS
+    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u CLAUDE_ENV_FILE -u CLAUDE_HEADLESS -u GH_REPO
         "HOME=$SB/home" "PATH=$SB/stubs:$PATH" "CALLS=$SB/calls" "STATE=$SB/state"
         "IBL5_CLOUD_DIR=$SB/cloud" "CLAUDE_PROJECT_DIR=$SB/repo")
     case "$mode" in
@@ -566,6 +566,27 @@ case_settings_commands() {
             h_eq "$f is executable in git" 100755 "$mode_bits"
         fi
     done
+}
+
+case_merged_pr_push_denied() {
+    new_sandbox
+    local r="$SB/repo"
+    mkdir -p "$r/bin/cloud"
+    cp "$REPO_ROOT/bin/cloud/gh" "$r/bin/cloud/"
+    git -C "$r" checkout -q -b feature &&
+        git -C "$r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one &&
+        git -C "$r" remote add origin https://github.com/o/r.git ||
+        { printf 'HARNESS-SETUP: cannot build feature branch\n' >&2; exit 2; }
+    # The real gh: the cloud proxy refuses `gh pr`, and REST calls through `gh api` work.
+    stub gh '[ "$1" = api ] || exit 1
+case "$2" in
+    "repos/o/r/pulls?"*) echo "[{\"number\":7}]" ;;
+    repos/o/r/pulls/7) echo "{\"number\":7,\"title\":\"t\",\"html_url\":\"u\",\"body\":null,\"state\":\"closed\",\"merged_at\":\"2026-01-01T00:00:00Z\"}" ;;
+    *) exit 1 ;;
+esac'
+    run_wired true "$(wired '.hooks.PreToolUse[1].hooks[0].command')" "$(payload 'git push origin HEAD' "$r")"
+    denied "wired bash-guard denies a push to a merged PR's branch in the cloud"
+    h_contains "the refusal names the merged state" "$OUT" "already MERGED"
 }
 
 case_outputs_ignored() {
@@ -633,7 +654,7 @@ case_live() {
 CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history changed_migration_reloads
     migrations_run_in_order side_by_side_jobs failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
     test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
-    settings_commands outputs_ignored rule_points_at_howto)
+    settings_commands merged_pr_push_denied outputs_ignored rule_points_at_howto)
 
 if [ $# -gt 0 ]; then
     if ! declare -F "case_$1" >/dev/null; then

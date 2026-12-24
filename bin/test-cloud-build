@@ -1201,6 +1201,9 @@ case_stack_db_tests() {
     tests_only_case 'composer test db in a phase' 'Then `composer run test:db` passes.'
     tests_only_case 'stack then database group' 'Start it with `bin/wt-stack start demo`. Run the new file in the `database` group.'
     tests_only_case 'red run in the next paragraph' $'**Setup.** Start its stack with `bin/wt-stack start demo`.\n\n**Red run.** `bin/wt-db-test demo` must report testX as FAILED.'
+    tests_only_case 'only words about tests' $'Start the worktree stack with `bin/wt-stack start demo` and leave it up through `bin/post-plan-now`. Run the new file plus `FooTest` in the `database` group. Expected: both new tests fail on the old roster.\n\nThen `bin/wt-stack stop demo`.'
+    tests_only_case 'stacked branch' $'Stacks on `other-branch`, which renames a column.\n\nRun `bin/wt-db-test demo`.'
+    tests_only_case 'mutation block is judged by its check' $'Run `bin/wt-db-test demo`.\n\n## Executable Mutations\n\nRows 3 and 7 need the stack.\n```yaml\nrow: 6\nfile: a.php\nmatch: submit()\nreplace: press()\ncheck: grep -q x a.php\n```'
     tests_only_case 'commands in a fence' $'Run these:\n```bash\nbin/wt-up demo\nbin/db-test-up demo\n```'
 }
 
@@ -1238,7 +1241,7 @@ case_stack_blocked() {
     local step
     for step in 'On that stack, submit the form.' 'On our stack, submit the form.' \
         'On the `demo` stack, submit the form.' "On the site's stack, submit the form."; do
-        stack_blocked_case "$step" 'uses the stack for a step that names no test'
+        stack_blocked_case "$step" 'may use the stack for more than tests'
     done
     stack_blocked_case 'Then navigate to `/ibl5/modules.php?name=Team&teamid=1` and confirm the column.' 'opens a page on the local stack'
     stack_blocked_case 'Then open the `Team` page.' 'opens a page on the local stack'
@@ -1313,10 +1316,23 @@ case_stack_e2e_refused() {
     e2e_refused_case $'### Before editing\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run before the edit'
     e2e_refused_case $'### Red run\n\nUse the spec below.\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
     e2e_refused_case $'**Red run.**\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    # The whole phase, every heading above the run, and any paragraph about a spec can ask for a red run.
+    e2e_refused_case $'Write the new spec and confirm it fails.\n\nThen `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 2: Red run\n\n### Spec\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'# Red run\n\n## Phase 2\n\n### Spec\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 2\n\n### Write\n\nIt must fail.\n\n### Run\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bin/e2e-wt demo a.spec.ts`.\n\nRead the output.\n\nIt fails on the missing column.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 1\n\nWrite the spec and confirm it fails.\n\n## Phase 2\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
     e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nIt must be green on the unchanged code.' 'needs a local E2E run before the edit'
 }
 
 case_stack_unexplained() {
+    local negated
+    for negated in 'Do not run `bin/wt-db-test demo`.' "Don't run \`bin/wt-db-test demo\`." \
+        'Never, on any stack, run `bin/wt-db-test demo`.' 'Leave it up without `bin/wt-db-test demo`.'; do
+        rule_case "negated test [$negated]" "Start it with \`bin/wt-stack start demo\`. $negated" \
+            'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    done
     local start='Start it with `bin/wt-stack start demo`.' run='Run `bin/wt-db-test demo`.'
     local why='starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
     rule_case 'stack alone' "$start" "$why"
@@ -1327,13 +1343,24 @@ case_stack_unexplained() {
     rule_case 'whole suite' 'Run `composer run test:all`.' 'runs a local-stack test: '
     h_contains 'whole suite: why' "$OUT" '(no database test or E2E spec is named with it'
     rule_case 'stack step with no test' "${STACK_DB_STEP}On the worktree stack, tick a player and look for the split." \
-        'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
+        'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
     local step
     for step in 'Run `php bin/rebuild-standings.php` against the worktree stack.' \
         'On the worktree stack, submit the depth chart form and compare the roster (row 7).' \
-        'On the worktree stack, submit the form and read the flash message; CI cannot see it.'; do
+        'On the worktree stack, submit the form and read the flash message; CI cannot see it.' \
+        'On the worktree stack, submit the form; no E2E covers it.' \
+        'Once the stack is up, submit the depth chart form and compare the roster.' \
+        'On the worktree stack, submit the form; no integration test covers it.' \
+        'On the worktree stack, submit the form. Do not run `bin/wt-db-test`.' \
+        'With the containers up, submit the form.' \
+        'Leave the stack up. Submit the form, then run `bin/wt-db-test demo`.' \
+        'Leave the stack up. All tests pass, then submit the form.' \
+        'The stack must show the new roster.' \
+        $'On the worktree stack:\n\n1. Run `bin/wt-db-test demo`.\n2. Submit the form.' \
+        'Leave the stack up and run `php bin/rebuild-standings.php`.' \
+        $'With the stack up:\n```bash\nbin/wt-db-test demo\nphp bin/rebuild-standings.php\n```'; do
         rule_case "stack use [$step]" "$STACK_DB_STEP$step" \
-            'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
+            'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
     done
 }
 

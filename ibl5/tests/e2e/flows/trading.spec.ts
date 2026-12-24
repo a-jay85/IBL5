@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/auth';
 import type { Page } from '../fixtures/base';
+import type { Locator } from '@playwright/test';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { gotoWithRetry } from '../helpers/navigation';
 import { navigateToTradeForm } from '../helpers/trading';
@@ -1123,4 +1124,75 @@ test.describe('trade preview view dropdown', () => {
     await expect(preview.locator('table.ibl-data-table').first()).toBeVisible();
     await expect(select).toHaveValue('chunk');
   });
+
+  test.describe('review page', () => {
+    test.beforeEach(async ({ appState, page }) => {
+      await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+      await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    });
+
+    test('review preview: dropdown requests a split and keeps it across team switch', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+
+      await expect(select).toHaveValue('ratings');
+      await select.selectOption('split:home');
+      await expect.poll(() => requestedView(mock)).toBe('split:home');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(panel.locator('.ibl-tab--active')).toHaveCount(0);
+
+      const beforeSwitch = mock.requests.length;
+      await panel.locator('.trade-roster-preview__logo:not(.trade-roster-preview__logo--active)').click();
+      await expect.poll(() => mock.requests.length).toBeGreaterThan(beforeSwitch);
+      expect(requestedView(mock)).toBe('split:home');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(select).toHaveValue('split:home');
+      await expect(panel.locator('.ibl-view-dropdown')).toHaveCount(1);
+    });
+
+    test('review preview: dropdown survives an error response', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+      await expect(select).toBeVisible();
+
+      mock.mode = 'error';
+      await select.selectOption('chunk');
+      await expect(panel.getByText('Error loading roster preview')).toBeVisible();
+      await expect(select).toBeVisible();
+
+      mock.mode = 'ok';
+      await select.selectOption('avg_s');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(panel.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
+    });
+
+    test('review preview: real API serves Sim Averages', async ({ page }) => {
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+      await expect(select).toBeVisible();
+
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes('name=Trading') && r.url().includes('op=roster-preview-api') && r.url().includes('display=chunk'),
+        ),
+        select.selectOption('chunk'),
+      ]);
+
+      expect(response.status()).toBe(200);
+      expect(((await response.json()) as { html: string }).html).toContain('<table');
+      await expect(panel.locator('table.ibl-data-table').first()).toBeVisible();
+      await expect(select).toHaveValue('chunk');
+    });
+  });
 });
+
+/** Open the preview panel of the first offer card on the review page. */
+async function openFirstReviewPreview(page: Page): Promise<Locator> {
+  const button = page.locator('[data-preview-offer]').first();
+  await expect(button, 'CI seed must provide trade offers').toBeVisible();
+  const offerId = await button.getAttribute('data-preview-offer');
+  await button.click();
+  return page.locator(`#trade-review-preview-${offerId}`);
+}

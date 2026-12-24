@@ -481,6 +481,7 @@ YOU, BOT = "you", "bot"
 LOOK_TEXT = "Look at the page and OK it"
 OK_TEXT = "OK this change. There is nothing to see on a page"
 NO_REVIEW_TEXT = "The bot has not reviewed it yet"
+OLD_REVIEW_TEXT = "The bot has to review the newer code"
 SIGNOFF_REASONS = ("human-signoff check failing", "ui-awaiting-signoff")
 
 SIGNOFF_CANCELLED_TEXT = "The sign-off check was cancelled. It has to run again"
@@ -1045,6 +1046,10 @@ def waiting_lines(row: Row) -> tuple:
         add(BOT, NO_REVIEW_TEXT)
     elif not (isinstance(verdict, str) and READY_RE.match(verdict)):
         add(BOT, "Review: " + verdict_text(verdict))
+    elif row.review_is_old:  # only a conflict card shows such a row
+        add(BOT, OLD_REVIEW_TEXT)
+    if row.no_gallery:  # likewise, and the footer note skips a shown row
+        add(BOT, UI_NO_GALLERY_TEXT)
     wait_text = merge_wait_text(wait, other)
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     if wait_text and not (not_ready and wait_text == REVIEW_HOLD_TEXT):

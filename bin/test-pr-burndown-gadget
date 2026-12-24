@@ -399,7 +399,11 @@ case_conflict_card_shown() {
     lacks 'reviews it again first' "$doc" output || return 1
     lacks 'fixes it first' "$doc" output || return 1
     lacks 'the fix pile holds' "$doc" output || return 1
-    lacks 'Look at the page and OK it' "$doc" output
+    lacks 'Look at the page and OK it' "$doc" output || return 1
+    # The card itself still says what the bot owes: a new review, or the E2E gallery.
+    has '<h4>Waiting on the bot</h4><ul><li>The bot has to review the newer code</li></ul>' \
+        "$(line_of card 91 "$doc")" "91 card" || return 1
+    has '<li>E2E has not posted a gallery yet</li>' "$(line_of card 93 "$doc")" "93 card"
 }
 
 # Any one condition missing keeps the old-review PR hidden and named in the footer.

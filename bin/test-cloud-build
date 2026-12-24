@@ -1295,6 +1295,13 @@ case_stack_unexplained() {
     h_contains 'whole suite: why' "$OUT" '(no database test or E2E spec is named with it'
     rule_case 'stack step with no test' "${STACK_DB_STEP}On the worktree stack, tick a player and look for the split." \
         'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
+    local step
+    for step in 'Run `php bin/rebuild-standings.php` against the worktree stack.' \
+        'On the worktree stack, submit the depth chart form and compare the roster (row 7).' \
+        'On the worktree stack, submit the form and read the flash message; CI cannot see it.'; do
+        rule_case "stack use [$step]" "$STACK_DB_STEP$step" \
+            'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
+    done
 }
 
 case_cloud_notes() {

@@ -1372,7 +1372,8 @@ case_stack_unexplained() {
         'The stack must show the new roster.' \
         $'On the worktree stack:\n\n1. Run `bin/wt-db-test demo`.\n2. Submit the form.' \
         'Leave the stack up and run `php bin/rebuild-standings.php`.' \
-        $'With the stack up:\n```bash\nbin/wt-db-test demo\nphp bin/rebuild-standings.php\n```'; do
+        $'With the stack up:\n```bash\nbin/wt-db-test demo\nphp bin/rebuild-standings.php\n```' \
+        $'Then do these on the stack:\n\n| Step |\n|---|\n| Submit the depth chart form |\n| Run `php bin/rebuild-standings.php` |'; do
         rule_case "stack use [$step]" "$STACK_DB_STEP$step" \
             'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
     done

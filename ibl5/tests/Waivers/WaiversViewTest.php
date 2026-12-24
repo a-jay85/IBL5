@@ -191,6 +191,15 @@ class WaiversViewTest extends TestCase
         $this->assertStringContainsString('waivers', strtolower($output));
     }
 
+    public function testRenderOlympicsRefusalShowsMessageWithoutForm(): void
+    {
+        $output = $this->view->renderOlympicsRefusal();
+
+        $this->assertStringContainsString('ibl-alert--error', $output);
+        $this->assertStringContainsString('Waiver moves are not available in the Olympics.', $output);
+        $this->assertStringNotContainsString('<form', $output);
+    }
+
     public function testPlayerOptionsRenderAsOptionTags(): void
     {
         $output = $this->view->renderWaiverForm(

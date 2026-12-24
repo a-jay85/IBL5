@@ -202,6 +202,8 @@ class FreeAgencyAdminProcessorTest extends TestCase
         $result = $processor->executeSignings(1, $signings, 'FA Day 1', 'Home text', 'Body text');
 
         $this->assertFalse($result['success']);
+        $this->assertSame(0, $result['successCount']);
+        $this->assertSame(0, $result['errorCount']);
         $this->assertSame('Free agency signings are not available in the Olympics.', $result['message']);
     }
 

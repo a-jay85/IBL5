@@ -50,7 +50,7 @@ switch ($pa) {
         // backlog#2688: rookie options are IBL-only. The refusal redirect lands here.
         if (\Module\ModuleServices::current()->leagueContext()->isOlympics()) {
             PageLayout\PageLayout::header();
-            echo '<div class="ibl-alert ibl-alert--error" role="alert">'
+            echo '<div role="alert" class="d-alert d-alert-error mb-4">'
                 . \Security\HtmlSanitizer::e(\RookieOption\RookieOptionController::OLYMPICS_REFUSAL_MESSAGE)
                 . '</div>';
             PageLayout\PageLayout::footer();

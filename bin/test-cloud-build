@@ -1379,6 +1379,8 @@ case_stack_unexplained() {
         'Leave the stack up. Every test passes so go submit the form while the stack is up.' \
         'With the stack up, nothing automated covers this so submit the trade form.' \
         'The stack must show the new roster.' \
+        'Leave the stack up. No integration test covers this — submit the trade form.' \
+        'Leave the stack up. Each run posts the trade form.' \
         $'On the worktree stack:\n\n1. Run `bin/wt-db-test demo`.\n2. Submit the form.' \
         'Leave the stack up and run `php bin/rebuild-standings.php`.' \
         $'With the stack up:\n```bash\nbin/wt-db-test demo\nphp bin/rebuild-standings.php\n```' \

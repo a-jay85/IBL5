@@ -40,6 +40,8 @@
     // Tab elements
     var tabBar = panel.querySelector('.trade-roster-preview__tabs');
     var tabs = panel.querySelectorAll('.trade-roster-preview__tabs .ibl-tab');
+    var viewHelper = window.IBL_tradePreviewView;
+    var viewSlot = panel.querySelector('.trade-roster-preview__view');
 
     // ========================================================================
     // PID COLLECTION (same logic as trade-comparison.js)
@@ -96,6 +98,13 @@
                 tabs[t].classList.remove('ibl-tab--active');
             }
         }
+    }
+
+    /** Single writer for the chosen view: state, tab highlight and dropdown. */
+    function setDisplay(view) {
+        currentDisplay = view;
+        updateActiveTab();
+        viewHelper.sync(viewSlot, view);
     }
 
     // ========================================================================
@@ -255,8 +264,7 @@
 
         // Cash-only trade: auto-switch to contracts view
         if (anyCash && !anyPlayers && currentDisplay !== 'contracts') {
-            currentDisplay = 'contracts';
-            updateActiveTab();
+            setDisplay('contracts');
         }
 
         // Determine addPids and removePids based on which team is being viewed
@@ -282,7 +290,7 @@
             + '&addPids=' + encodeURIComponent(addPids.join(','))
             + '&removePids=' + encodeURIComponent(removePids.join(','));
 
-        url += '&display=' + encodeURIComponent(currentDisplay);
+        url += viewHelper.buildParams(currentDisplay);
 
         // Add cash params for contracts view
         if (currentDisplay === 'contracts') {
@@ -318,6 +326,7 @@
                     }
 
                     container.innerHTML = data.html;
+                    viewHelper.adopt(viewSlot, container);
 
                     // Re-initialize sorting
                     if (typeof sorttable !== 'undefined') {
@@ -505,12 +514,19 @@
         tabs[t].addEventListener('click', function () {
             var display = this.getAttribute('data-display');
             if (display && display !== currentDisplay) {
-                currentDisplay = display;
-                updateActiveTab();
+                setDisplay(display);
                 fetchRosterPreview();
             }
         });
     }
+
+    // Dropdown picks
+    viewHelper.bind(viewSlot, function (view) {
+        if (view !== currentDisplay) {
+            setDisplay(view);
+            fetchRosterPreview();
+        }
+    });
 
     // Details toggle — refresh responsive tables when roster expanded
     var detailsElements = document.querySelectorAll('.trading-roster-details');

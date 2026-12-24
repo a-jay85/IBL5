@@ -568,6 +568,8 @@ check_integrity() {
             || fail_fix "main checkout changed" "HEAD moved in $MAIN outside origin/master"
     fi
     [ "$(main_ignored_snapshot)" = "$main_ign_before" ] || fail_fix "main checkout changed" "ignored files changed in $MAIN"
+    # Checked here: an exit inside the command substitution below would leave only its subshell.
+    [ -f "$stamp_dir/main.stamp" ] || fail_fix "main checkout status unreadable" "the change stamp for $MAIN is gone"
     folded_hit=$(main_folded_changed "$stamp_dir/main.stamp")
     [ -z "$folded_hit" ] || fail_fix "main checkout changed" "ignored file changed in $MAIN: $folded_hit"
     [ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"

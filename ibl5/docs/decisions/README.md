@@ -172,6 +172,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
 | [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
 | [0368](0368-trace-evidence-pins.md) | Trace evidence pins | Accepted | `bin/check-trace-evidence-pins` checks each evidence entry a PR adds or edits against its test and capture, and fails a PR that replaces a pinned capture without a hex-named copy of the old bytes. |
+| [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
 
 ## When an ADR is Required
 

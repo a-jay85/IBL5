@@ -36,8 +36,9 @@ final class PlayerFactory implements ModuleFactoryInterface
         return new \RookieOption\RookieOptionController(
             $db,
             $this->services->teamIdentity(),
-            new \RookieOption\RookieOptionRepository($db),
-            new \Topics\News\NewsRepository($db)
+            new \RookieOption\RookieOptionRepository($db, $this->services->leagueContext()),
+            new \Topics\News\NewsRepository($db, $this->services->leagueContext()),
+            leagueContext: $this->services->leagueContext()
         );
     }
 
@@ -64,6 +65,7 @@ final class PlayerFactory implements ModuleFactoryInterface
         return new \Extension\ExtensionController(
             $this->services->teamIdentity(),
             new \Extension\ExtensionService($this->services->db(), $serverName, negotiationService: $this->negotiationService()),
+            leagueContext: $this->services->leagueContext(),
         );
     }
 

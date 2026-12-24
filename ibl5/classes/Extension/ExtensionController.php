@@ -20,10 +20,16 @@ final class ExtensionController implements ExtensionControllerInterface
     private const HOME_URL = '/ibl5/index.php';
     private const FORBIDDEN_URL = '/ibl5/index.php?result=extension_forbidden';
 
+    private const OLYMPICS_REFUSAL = 'Contract extensions are not available in the Olympics.';
+
+    private readonly \League\LeagueContext $leagueContext;
+
     public function __construct(
         private readonly TeamIdentityRepositoryInterface $teamIdentityRepo,
         private readonly ExtensionProcessorInterface $processor,
+        ?\League\LeagueContext $leagueContext = null,
     ) {
+        $this->leagueContext = $leagueContext ?? new \League\LeagueContext();
     }
 
     /**
@@ -76,7 +82,10 @@ final class ExtensionController implements ExtensionControllerInterface
             'offer' => $offer,
         ];
 
-        $result = $this->processor->processExtension($extensionData);
+        // backlog#2688: extensions are IBL-only. The processor would validate against Olympics rows.
+        $result = $this->leagueContext->isOlympics()
+            ? ['success' => false, 'error' => self::OLYMPICS_REFUSAL]
+            : $this->processor->processExtension($extensionData);
 
         $teamid = $this->teamIdentityRepo->getTidFromTeamname($teamName);
 

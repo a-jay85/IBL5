@@ -76,12 +76,16 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
     /** Dedicated channel for Discord delivery failures, separate from the audit log. */
     private \Psr\Log\LoggerInterface $discordLogger;
 
+    private readonly \League\LeagueContext $leagueContext;
+
     public function __construct(
         FreeAgencyAdminRepositoryInterface $repository,
         \mysqli $db,
         ?\Psr\Log\LoggerInterface $logger = null,
-        ?FreeAgencyDiscordDispatcherInterface $discordDispatcher = null
+        ?FreeAgencyDiscordDispatcherInterface $discordDispatcher = null,
+        ?\League\LeagueContext $leagueContext = null
     ) {
+        $this->leagueContext = $leagueContext ?? new \League\LeagueContext();
         $this->repository = $repository;
         $this->db = $db;
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('audit');
@@ -388,6 +392,12 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
         string $newsHomeText,
         string $newsBodyText
     ): array {
+        // backlog#2688: free agency is IBL-only, and the day marker is scoped by league, so an
+        // Olympics-context run would not see that the IBL day was already executed.
+        if ($this->leagueContext->isOlympics()) {
+            return self::result(false, 0, 0, 'Free agency signings are not available in the Olympics.');
+        }
+
         if ($signings === []) {
             return self::result(false, 0, 0, 'No operations were executed.');
         }
@@ -498,6 +508,14 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
      */
     public function clearOffers(): array
     {
+        // backlog#2688: free agency is IBL-only. Never clear IBL offers from the Olympics.
+        if ($this->leagueContext->isOlympics()) {
+            return [
+                'success' => false,
+                'message' => 'Free agency offers cannot be cleared in the Olympics.',
+            ];
+        }
+
         $this->repository->clearAllOffers();
 
         $this->logger->info('fa_offers_cleared', [

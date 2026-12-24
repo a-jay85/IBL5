@@ -662,7 +662,8 @@ fi
 # full run leaves it out, so the suite never loads a launchd job on its own.
 if [ "$ONLY" = launchd ]; then
 if [ "$(uname)" != Darwin ] || ! command -v launchctl >/dev/null 2>&1; then
-    echo "SKIP: the launchd case needs macOS"
+    H_SKIP_OK=1
+    h_skip "the launchd case needs macOS"
 else
     LD_DIR="$TMP/launchd"; mkdir -p "$LD_DIR/gate"
     LD_LABEL="com.ibl5.plan-now-remove-check-$$"

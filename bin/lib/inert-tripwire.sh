@@ -20,7 +20,7 @@ tw_slot_make() { # <source repo> <slot dir>; builds <slot>/repo and <slot>/watch
     local src="$1" slot="$2" p flat url
     mkdir -p "$slot/inert" || return 1
     git init -q "$slot/repo" || return 1
-    git -C "$slot/repo" -c fetch.unpackLimit=1 fetch -q --depth 1 "file://$src" HEAD || return 1
+    git -C "$slot/repo" -c fetch.unpackLimit=1 fetch -q --depth 1 "file://$src" HEAD || return 1 # shallow-ok: throwaway repo in the slot
     git -C "$slot/repo" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD || return 1
     url="$(git -C "$src" config --get remote.origin.url || true)"
     if [ -n "$url" ]; then git -C "$slot/repo" remote add origin "$url" || return 1; fi
@@ -80,7 +80,7 @@ tw_canary() { # <slot>; proves each wire fires here and an unrelated read stays 
                 stat:*) [ -e "$want/no-such-file" ] ;;
                 list) ls "$want" ;;
                 find) PATH="$slot/shim:$PATH" find "$want" -type f ;;
-                index) git ls-files ;;
+                index) git ls-files ;; # git-names-ok: only the index read matters, output is dropped
                 object) git cat-file -p 'HEAD^{tree}' ;;
                 quiet) cat bin/lib/harness-covers.txt; git rev-parse --show-toplevel ;;
             esac

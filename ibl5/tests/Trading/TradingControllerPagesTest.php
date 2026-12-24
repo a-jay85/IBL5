@@ -153,6 +153,9 @@ class TradingControllerPagesTest extends ModuleEntryPointTestCase
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
         $offerRepo->expects($this->never())->method('getTradesByOfferId');
 
+        // A valid token, so the login gate is the only thing that can stop the request.
+        $_POST['_csrf_token'] = \Security\CsrfGuard::generateRawToken('trade_accept');
+
         $this->makeController(nukeCompat: $nukeCompat, offerRepo: $offerRepo)
             ->acceptTradeOffer(null, ['offer' => '5']);
     }

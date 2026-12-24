@@ -657,7 +657,7 @@ pass_files() { # <glob>
 tree_hash() {
     local idx rc
     idx=$(mktemp "$TMP/idx.XXXXXX")
-    (cd "$R" && cp "$(git rev-parse --git-path index)" "$idx" \
+    (cd "$R" && cp -p "$(git rev-parse --git-path index)" "$idx" \
         && GIT_INDEX_FILE="$idx" git add -A >/dev/null 2>&1 \
         && GIT_INDEX_FILE="$idx" git write-tree)
     rc=$?
@@ -963,6 +963,44 @@ test_jsb_native_changed_by_checks_refuses() {
     want_out "changed the working tree"
     want_out "made.txt"
     [ -z "$(pass_files '\.pass$')" ] || note "a pass record exists"
+}
+
+# git compares whole seconds. The case pins the file and index mtimes to one second by hand and
+# turns off the ctime and inode checks, which touch cannot set (backlog#2517).
+test_same_second_edit_invalidates_cache() {
+    new_case
+    green_plan
+    local f="$R/ibl5/tracked.txt" idx
+    idx=$(git -C "$R" rev-parse --path-format=absolute --git-path index)
+    git -C "$R" config core.trustctime false
+    git -C "$R" config core.checkStat minimal
+    touch -t 202001010000 "$f"
+    git -C "$R" add ibl5/tracked.txt
+    touch -t 202001010000 "$idx"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix pass cached"
+    want_cnt row1 1
+    tr a b < "$f" > "$CNT/same-size"
+    cat "$CNT/same-size" > "$f"
+    touch -t 202001010000 "$f"
+    touch -t 202001010000 "$idx"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    refute_out "matrix pass cached"
+    want_cnt row1 2
+}
+
+test_jsb_native_dangling_git_link_fails_closed() {
+    new_case
+    jsb_native_repo 'exit 0'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    rm -rf "$R/jsb-native/.git"
+    ln -s ../missing "$R/jsb-native/.git"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 3
+    want_out "jsb-native/.git does not open as a git repo"
+    want_out "cannot compute the working-tree hash"
+    refute_out "matrix passed"
 }
 
 test_jsb_native_broken_git_fails_closed() {
@@ -3692,6 +3730,8 @@ test_jsb_native_edit_invalidates_cache
 test_jsb_native_new_file_invalidates_cache
 test_jsb_native_edit_reruns_local_mutations
 test_jsb_native_changed_by_checks_refuses
+test_same_second_edit_invalidates_cache
+test_jsb_native_dangling_git_link_fails_closed
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only

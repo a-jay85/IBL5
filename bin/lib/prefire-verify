@@ -177,7 +177,9 @@ cd "$ROOT" || die 2 "cannot cd to $ROOT"
 worktree_tree_hash() { # <repo dir>; the tree of its working files, uncommitted ones included
     local idx rc
     idx=$(mktemp "${TMPDIR:-/tmp}/prefire-idx.XXXXXX") || return 1
-    cp "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || true
+    # -p keeps the index mtime. git re-reads a file whose mtime is not older than the index, so a
+    # newer copy hides a same-size edit made in the second of the last index write (backlog#2517).
+    cp -p "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || true
     GIT_INDEX_FILE="$idx" git -C "$1" add -A >/dev/null 2>&1 \
         && GIT_INDEX_FILE="$idx" git -C "$1" write-tree
     rc=$?
@@ -191,12 +193,16 @@ worktree_tree_hash() { # <repo dir>; the tree of its working files, uncommitted 
 prefire_tree_hash() {
     local outer nested prefix
     outer=$(worktree_tree_hash .) || return 1
-    if [ ! -e jsb-native/.git ]; then
+    # -L: a dangling jsb-native/.git link fails -e, and must reach the prefix test below.
+    if [ ! -e jsb-native/.git ] && [ ! -L jsb-native/.git ]; then
         printf '%s\n' "$outer"
         return 0
     fi
     # A non-empty prefix means git skipped a broken jsb-native/.git and found the IBL5 repo.
-    prefix=$(git -C jsb-native rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ] || return 1
+    if ! prefix=$(git -C jsb-native rev-parse --show-prefix 2>/dev/null) || [ -n "$prefix" ]; then
+        say "jsb-native/.git does not open as a git repo; repair or remove it" >&2
+        return 1
+    fi
     nested=$(worktree_tree_hash jsb-native) || return 1
     printf '%s %s\n' "$outer" "$nested" | git hash-object --stdin
 }

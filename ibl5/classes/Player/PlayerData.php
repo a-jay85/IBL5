@@ -256,6 +256,6 @@ class PlayerData
      */
     public function isOnWaivers(): bool
     {
-        return ($this->ordinal ?? 0) > \League\JsbConstants::WAIVERS_ORDINAL;
+        return $this->ordinal !== null && $this->ordinal > \League\JsbConstants::WAIVERS_ORDINAL;
     }
 }

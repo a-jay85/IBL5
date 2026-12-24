@@ -72,4 +72,5 @@ jobs:
           PR: ${{ inputs.pr }}
           HEAD_SHA: ${{ inputs.head_sha }}
         # Green on failure for the same reason as the scan. The next scan asks for the update again.
-        run: bin/overlap-update-branch || echo "::warning::OVERLAP: the branch update failed (exit $?)"
+        run: |
+          bin/overlap-update-branch || echo "::warning::OVERLAP: the branch update failed (exit $?)"

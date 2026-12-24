@@ -266,9 +266,17 @@
     z-index: var(--z-raised);
 }
 
-/* Hide per-team dropdowns injected by API responses */
-.trade-roster-preview .team-table-caption .ibl-view-dropdown {
+/* Shared view dropdown. trade-preview-view.js moves it here from the API caption. */
+.trade-roster-preview__view {
+    padding: var(--space-2);
+}
+
+.trade-roster-preview__view:empty {
     display: none;
+}
+
+.trade-roster-preview__view .ibl-view-select {
+    max-width: 100%;
 }
 
 /* On mobile, the 5 roster-preview tabs need tighter padding to fit without scrolling */

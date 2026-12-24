@@ -75,6 +75,7 @@ class TradeReviewView
 </div>
 <?php if ($reviewConfigs !== []): ?>
 <script>window.IBL_TRADE_REVIEW_CONFIGS = <?= json_encode($reviewConfigs, JSON_HEX_TAG | JSON_THROW_ON_ERROR) ?>;</script>
+<script src="jslib/trade-preview-view.js" defer></script>
 <script src="jslib/trade-review-preview.js" defer></script>
 <?php endif; ?>
         <?php
@@ -209,6 +210,7 @@ class TradeReviewView
         <button type="button" class="ibl-tab" data-display="per36mins" role="tab">Per 36</button>
         <button type="button" class="ibl-tab" data-display="contracts" role="tab">Contracts</button>
     </div>
+    <div class="trade-roster-preview__view"></div>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade review roster preview">
             <div class="trade-roster-preview__loading">Loading</div>

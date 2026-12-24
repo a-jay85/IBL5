@@ -5,13 +5,15 @@ import {
   resetDraftPick,
   resetExtension,
   resetRookieOption,
+  resetTradeOffers,
 } from '../helpers/cleanup';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { getVotes, resetVote } from '../helpers/test-state';
+import { collectOfferIdSet, navigateToTradeForm } from '../helpers/trading';
 import { expandVotingCategory } from '../helpers/voting';
 
 /**
- * backlog#2688: every IBL-only write is refused when the league is Olympics.
+ * backlog#2688 and #2713: every IBL-only write is refused when the league is Olympics.
  *
  * Each test opens the form in IBL context, switches the league cookie to
  * Olympics, then presses the real button. That is the stale-tab case, so the
@@ -19,8 +21,9 @@ import { expandVotingCategory } from '../helpers/voting';
  * reads the IBL data back to prove nothing changed.
  *
  * The IBL success press for each button lives in draft, rookie-option-submission,
- * contract-extension-submission and voting-submission specs. The free agency
- * refusals live in free-agency-submission.spec.ts.
+ * contract-extension-submission, voting-submission and trading-submission specs.
+ * The free agency admin and offer refusals live in free-agency-submission.spec.ts,
+ * the only spec allowed to write ibl_fa_offers.
  *
  * Listed in the mutators project: it reads the draft slot, pid=30,
  * pid=200000032 and the Metros vote stamps that other specs write.
@@ -30,6 +33,8 @@ test.describe.configure({ mode: 'serial' });
 
 const EXTENSION_PID = 30;
 const ROOKIE_PID = 200000032;
+// League\IblOnlyActionGuard::REFUSAL_TEXT
+const IBL_ONLY_REFUSAL = 'You are viewing the Olympics, so nothing was changed.';
 
 async function switchToOlympics(page: Page): Promise<void> {
   await page.context().addCookies([
@@ -213,4 +218,75 @@ test.describe('Olympics refusal: votes', () => {
     await expectNoServerError(page, statuses, 'after refused EOY vote');
     expect((await getVotes(request, 'Metros')).eoy_voted).toBe(false);
   });
+});
+
+test.describe('Olympics refusal: Free Agency page', () => {
+  test('admin opens Free Agency in Olympics context and gets a full page', async ({ appState, page }) => {
+    await appState({ 'Current Season Phase': 'Free Agency', 'Current Season Ending Year': '2026' });
+    await page.goto('index.php');
+    await switchToOlympics(page);
+
+    const response = await page.goto('modules.php?name=FreeAgency');
+
+    expect(response?.status()).toBe(200);
+    // The unguarded page also returned 200, but stopped before the closing tag.
+    expect(await response?.text()).toContain('</html>');
+    // <div class="ibl-alert ibl-alert--warning" role="status">
+    await expect(page.locator('.ibl-alert--warning')).toContainText(IBL_ONLY_REFUSAL);
+    await assertNoPhpErrors(page, 'Free Agency in Olympics context');
+  });
+});
+
+test.describe('Olympics refusal: trades', () => {
+  test.beforeEach(async ({ appState, request }) => {
+    // Seeded offers 1-6 give the Metros both an Accept and a Reject button.
+    await resetTradeOffers(request);
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+  });
+
+  test.afterAll(async ({ request }) => {
+    await resetTradeOffers(request);
+  });
+
+  test('trade submit press is refused and adds no offer', async ({ page }) => {
+    const before = await collectOfferIdSet(page);
+    await navigateToTradeForm(page);
+    // .trading-roster.team-table: first is the user's roster, second the partner's.
+    const rosters = page.locator('.trading-roster.team-table');
+    await rosters.first().locator('input[type="checkbox"]').first().check();
+    await rosters.nth(1).locator('input[type="checkbox"]').first().check();
+
+    await switchToOlympics(page);
+    const statuses = watchStatuses(page);
+    await page.locator('form[name="Trade_Offer"] button[type="submit"]').click();
+
+    await expect(page.locator('body')).toContainText(IBL_ONLY_REFUSAL);
+    await expectNoServerError(page, statuses, 'after refused trade submit');
+    await switchToIbl(page);
+    expect(await collectOfferIdSet(page)).toEqual(before);
+  });
+
+  for (const press of [
+    { name: 'accept', offerId: 1, button: '.ibl-btn--success' },
+    { name: 'reject', offerId: 2, button: '.ibl-btn--danger' },
+  ]) {
+    test(`trade ${press.name} press is refused and the offer stays pending`, async ({ page }) => {
+      await page.goto('modules.php?name=Trading&op=reviewtrade');
+      // .trade-offer-card holds one [data-preview-offer] and its accept/reject forms.
+      const card = page.locator('.trade-offer-card').filter({
+        has: page.locator(`[data-preview-offer="${press.offerId}"]`),
+      });
+      await expect(card.locator(press.button)).toBeVisible();
+
+      await switchToOlympics(page);
+      const statuses = watchStatuses(page);
+      await card.locator(press.button).click();
+
+      await expect(page.locator('body')).toContainText(IBL_ONLY_REFUSAL);
+      await expectNoServerError(page, statuses, `after refused trade ${press.name}`);
+      await switchToIbl(page);
+      await page.goto('modules.php?name=Trading&op=reviewtrade');
+      await expect(card.locator(press.button)).toBeVisible();
+    });
+  }
 });

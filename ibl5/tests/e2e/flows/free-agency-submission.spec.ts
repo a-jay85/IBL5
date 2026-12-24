@@ -859,3 +859,54 @@ test.describe('Free Agency -- IDOR: acting team bound to session, not POST', () 
     ).toHaveCount(0);
   });
 });
+
+// backlog#2713: offers live in the IBL-only ibl_fa_offers table. Each test opens
+// the form in IBL, switches to Olympics, presses the real button (a stale tab),
+// then reads the offer back in IBL.
+test.describe('Free Agency -- offer buttons are refused in Olympics context', () => {
+  // League\IblOnlyActionGuard::REFUSAL_TEXT
+  const refusal = 'You are viewing the Olympics, so nothing was changed.';
+  const negotiate = 'modules.php?name=FreeAgency&pa=negotiate&pid=11';
+
+  test.beforeEach(async ({ appState, request }) => {
+    await request.delete('test-state.php?action=clear-fa-offers');
+    await appState({ 'Current Season Phase': 'Free Agency', 'Current Season Ending Year': '2026' });
+  });
+
+  test('offer press is refused and IBL shows no offer', async ({ page }) => {
+    await page.goto(negotiate);
+    await offerForm(page).locator('input[name="offeryear1"]').fill('200');
+
+    await switchToOlympics(page);
+    await page.getByRole('button', { name: /Offer.*Free Agent Contract/i }).click();
+    await expect(page.locator('body')).toContainText(refusal);
+    await assertNoPhpErrors(page, 'after refused offer');
+
+    await switchToIbl(page);
+    await page.goto(negotiate);
+    await expect(offerForm(page)).toBeVisible();
+    // The Delete This Offer button renders only when the team has an offer.
+    await expect(page.getByRole('button', { name: /Delete This Offer/i })).toHaveCount(0);
+  });
+
+  test('delete press is refused and IBL keeps the offer', async ({ page }) => {
+    await page.goto(negotiate);
+    await offerForm(page).locator('input[name="offeryear1"]').fill('200');
+    await page.getByRole('button', { name: /Offer.*Free Agent Contract/i }).click();
+    await page.waitForURL(/result=offer_success/);
+    await page.goto(negotiate);
+    const deleteButton = page.getByRole('button', { name: /Delete This Offer/i });
+    await expect(deleteButton).toBeVisible();
+
+    await switchToOlympics(page);
+    await deleteButton.click();
+    await expect(page.locator('body')).toContainText(refusal);
+    await assertNoPhpErrors(page, 'after refused offer delete');
+
+    await switchToIbl(page);
+    await page.goto(negotiate);
+    await expect(offerForm(page).locator('input[name="offeryear1"]')).toHaveValue('200');
+    await deleteButton.click();
+    await page.waitForURL(/result=deleted/);
+  });
+});

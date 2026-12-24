@@ -98,6 +98,69 @@ class AswRepositoryAllStarAwardsTest extends DatabaseTestCase
         self::assertSame(1, $this->awardCount('Asw Test'));
     }
 
+    public function testInsertAwardStoresParticipantPid(): void
+    {
+        // Two players share the name, so only the passed pid can tell them apart.
+        $this->insertTestPlayer(self::PID, 'Asw Twin');
+        $this->insertTestPlayer(self::PID + 1, 'Asw Twin');
+
+        $this->repo->insertAwardUnlessFamilyExists(
+            2090,
+            'Eastern Conference All-Star',
+            'Asw Twin',
+            'Western Conference All-Star',
+            self::PID + 1
+        );
+
+        $result = $this->db->query("SELECT pid FROM ibl_awards WHERE year = 2090 AND name = 'Asw Twin'");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        self::assertSame([['pid' => self::PID + 1]], $result->fetch_all(MYSQLI_ASSOC));
+        $result->free();
+    }
+
+    public function testInsertAwardPrefersPassedPidOverSeasonMatch(): void
+    {
+        // The name alone resolves to the first twin for 2090. The passed pid must still win.
+        $this->insertTestPlayer(self::PID, 'Asw Twin');
+        $this->insertTestPlayer(self::PID + 1, 'Asw Twin');
+        $this->insertHistRow(self::PID, 'Asw Twin', self::HIST_YEAR);
+
+        $this->repo->insertAwardUnlessFamilyExists(
+            self::HIST_YEAR,
+            'Eastern Conference All-Star',
+            'Asw Twin',
+            'Western Conference All-Star',
+            self::PID + 1
+        );
+
+        $result = $this->db->query("SELECT pid FROM ibl_awards WHERE year = 2090 AND name = 'Asw Twin'");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        self::assertSame([['pid' => self::PID + 1]], $result->fetch_all(MYSQLI_ASSOC));
+        $result->free();
+    }
+
+    public function testInsertAwardTakesOverASiblingRowWithNoPidByDefault(): void
+    {
+        // With no word on a shared name, the no-pid sibling row is this player's own.
+        $this->insertTestPlayer(self::PID, 'Asw Test');
+        $this->insertRow('ibl_awards', [
+            'year' => 2090,
+            'award' => 'Western Conference All-Star',
+            'name' => 'Asw Test',
+        ]);
+
+        $affected = $this->repo->insertAwardUnlessFamilyExists(
+            2090,
+            'Eastern Conference All-Star',
+            'Asw Test',
+            'Western Conference All-Star',
+            self::PID
+        );
+
+        self::assertSame(2, $affected);
+        self::assertSame(1, $this->awardCount('Asw Test'));
+    }
+
     public function testInsertAwardSkipsExactDuplicate(): void
     {
         $this->repo->insertAwardUnlessFamilyExists(2090, 'Eastern Conference All-Star', 'Asw Test', 'Western Conference All-Star');

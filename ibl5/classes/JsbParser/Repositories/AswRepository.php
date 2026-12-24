@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace JsbParser\Repositories;
 
+use JsbParser\PlayerNameNormalizer;
 use League\LeagueContext;
 
 class AswRepository extends \Database\BaseMysqliRepository
 {
+    use ResolvesAwardPid;
+
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null)
     {
         parent::__construct($db, $leagueContext);
@@ -123,26 +126,80 @@ class AswRepository extends \Database\BaseMysqliRepository
         return $row === null ? null : $row['conference'];
     }
 
-    /** Insert (year, award, name) unless that row or its family sibling exists. Returns 1 inserted, 0 skipped. */
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int
+    /**
+     * Give a player an award unless he already holds it or its family sibling.
+     *
+     * With a pid, only that player's own rows count, so two players who share a name each get one.
+     * A row stored under his name with no pid is taken over instead of copied. $nameIsShared means
+     * another player of that name was in the same event: then a no-pid sibling row could be the
+     * other player's, so only a row for this exact award is taken over.
+     *
+     * @return int 1 inserted, 2 took over a row with no pid, 0 skipped
+     */
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null, bool $nameIsShared = false): int
     {
-        $storedName = \JsbParser\PlayerNameNormalizer::normalize($name);
+        $storedName = PlayerNameNormalizer::normalize($name);
+        $nameKey = PlayerNameNormalizer::NAME_KEY_SQL;
 
-        return $this->execute(
-            'INSERT INTO `ibl_awards` (year, award, name)
-             SELECT ?, ?, ? FROM DUAL
-              WHERE NOT EXISTS (
-                  SELECT 1 FROM `ibl_awards`
-                   WHERE year = ? AND name = ? AND award IN (?, ?)
-              )',
-            'ississs',
+        if ($pid === null) {
+            return $this->execute(
+                'INSERT INTO `ibl_awards` (year, award, name, pid)
+                 SELECT ?, ?, ?, ? FROM DUAL
+                  WHERE NOT EXISTS (
+                      SELECT 1 FROM `ibl_awards`
+                       WHERE year = ? AND ' . $nameKey . ' = ? AND award IN (?, ?)
+                  )',
+                'issiisss',
+                $year,
+                $award,
+                $storedName,
+                $this->resolveAwardPid($year, $storedName),
+                $year,
+                PlayerNameNormalizer::matchKey($name),
+                $award,
+                $siblingAward
+            );
+        }
+
+        $held = $this->fetchOne(
+            'SELECT 1 FROM `ibl_awards` WHERE year = ? AND pid = ? AND award IN (?, ?) LIMIT 1',
+            'iiss',
             $year,
-            $award,
-            $storedName,
-            $year,
-            $storedName,
+            $pid,
             $award,
             $siblingAward
+        );
+        if ($held !== null) {
+            return 0;
+        }
+
+        $claimed = $this->execute(
+            'UPDATE `ibl_awards` SET pid = ?
+              WHERE year = ? AND ' . $nameKey . ' = ? AND pid IS NULL AND award IN (?, ?)
+              ORDER BY award = ? DESC, name = ? DESC, table_id
+              LIMIT 1',
+            'iisssss',
+            $pid,
+            $year,
+            PlayerNameNormalizer::matchKey($name),
+            $award,
+            $nameIsShared ? $award : $siblingAward,
+            $award,
+            $storedName
+        );
+        if ($claimed > 0) {
+            return 2;
+        }
+
+        return $this->execute(
+            'INSERT INTO `ibl_awards` (year, award, name, pid)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE table_id = table_id',
+            'issi',
+            $year,
+            $award,
+            $storedName,
+            $pid
         );
     }
 }

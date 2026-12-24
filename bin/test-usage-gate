@@ -829,6 +829,16 @@ test_token_reclaim_unstamped_aged_dropped() {
     done
 }
 
+# A dir with no holder file is unowned: the next acquire takes it, without the 600 s wait.
+test_token_acquire_adopts_orphan_dir() {
+    new_env
+    local rc
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/drain-token.d"
+    gate_run "usage_token_acquire $SID_A 99999"; rc=$?
+    assert_eq token_orphan:acquires 0 "$rc"
+    assert_eq token_orphan:holder "$SID_A" "$(gate_run usage_token_holder)"
+}
+
 # An acquire with no pid writes "sid  at": the empty pid field must not take the stamp.
 test_token_reclaim_no_pid_holder() {
     new_env

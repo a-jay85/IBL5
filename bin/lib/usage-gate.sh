@@ -562,7 +562,9 @@ usage_token_acquire() {
     local sid="${1:-}" pid="${2:-}" dir
     usage_valid_sid "$sid" || return 1
     dir=$(usage_token_dir)
-    if mkdir "$dir" 2>/dev/null && claim_file "$dir/holder" printf '%s %s %s\n' "$sid" "$pid" "$(date +%s)"; then
+    # The holder file is the claim, so a dir left without one is free to take.
+    mkdir "$dir" 2>/dev/null
+    if claim_file "$dir/holder" printf '%s %s %s\n' "$sid" "$pid" "$(date +%s)"; then
         return 0
     fi
     if [ "$(usage_token_holder)" = "$sid" ]; then

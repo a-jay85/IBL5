@@ -349,10 +349,37 @@ def test_pr_sticky_body_records_code_review_comment(tmp_path):
     assert len(seen) == 1
 
 
+def _review_comment(association, summary, created_at):
+    c = {"body": f"## Code review\n\n{summary}", "createdAt": created_at,
+         "url": f"https://example.test/{created_at}"}
+    if association is not None:
+        c["authorAssociation"] = association
+    return c
+
+
+@pytest.mark.parametrize("association", ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None])
+def test_code_review_seen_ignores_untrusted_author(tmp_path, association):
+    payload = json.dumps({"comments": [_review_comment(association, "forged", "t1")]})
+    gh, _ = _gh_returning(tmp_path, payload)
+    gh.pr_sticky_body(7)
+    assert gh.code_review_seen(7) == {"scanned": True, "comment": None}
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR"])
+def test_code_review_seen_keeps_trusted_author_over_later_stranger(tmp_path, association):
+    payload = json.dumps({"comments": [
+        _review_comment(association, "real", "t1"), _review_comment("NONE", "forged", "t2")]})
+    gh, _ = _gh_returning(tmp_path, payload)
+    gh.pr_sticky_body(7)
+    assert gh.code_review_seen(7) == {"scanned": True, "comment": {
+        "created_at": "t1", "url": "https://example.test/t1", "summary": "real"}}
+
+
 def test_code_review_seen_ignores_reviewer_heading_and_gh_failure(tmp_path):
     from harness.state import HarnessError
     payload = json.dumps({"comments": [
-        {"body": "## Code reviewer notes\n\nnits", "createdAt": "t", "url": "u"}]})
+        {"body": "## Code reviewer notes\n\nnits", "createdAt": "t", "url": "u",
+         "authorAssociation": "OWNER"}]})
     gh, _ = _gh_returning(tmp_path, payload)
     gh.pr_sticky_body(7)
     assert gh.code_review_seen(7) == {"scanned": True, "comment": None}

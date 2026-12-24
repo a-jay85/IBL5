@@ -468,6 +468,72 @@ test.describe('Trade submission: validation errors', () => {
     await assertNoPhpErrors(page, 'on empty trade error page');
   });
 
+  test('checked row with no real player or pick is refused with an error', async ({
+    appState,
+    page,
+    request,
+  }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+    const fd = await findPartner(page, () => true);
+    expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+
+    const token = await getCsrfToken(page);
+    // Written by hand: buildFormBody always sends an index and a type.
+    const location = await submitOffer(request, {
+      offeringTeam: fd!.offeringTeam,
+      listeningTeam: fd!.listeningTeam,
+      switchCounter: '1',
+      fieldsCounter: '0',
+      check0: 'on',
+      _csrf_token: token,
+    });
+    expect(location).not.toContain('result=offer_sent');
+    expect(decodeURIComponent(location)).toContain(
+      'one of the checked items is not a real player or draft pick',
+    );
+
+    await page.goto(location.replace('/ibl5/', ''));
+    await expect(page.locator('.ibl-alert--error')).toContainText(
+      'one of the checked items is not a real player or draft pick',
+    );
+    await assertNoPhpErrors(page, 'on missing asset trade error page');
+  });
+
+  test('checked row with an unknown item type is refused with an error', async ({
+    appState,
+    page,
+    request,
+  }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+    const fd = await findPartner(page, () => true);
+    expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+
+    const token = await getCsrfToken(page);
+    // Written by hand: buildFormBody always sends an index and a type.
+    const location = await submitOffer(request, {
+      offeringTeam: fd!.offeringTeam,
+      listeningTeam: fd!.listeningTeam,
+      switchCounter: '1',
+      fieldsCounter: '0',
+      check0: 'on',
+      index0: '1',
+      type0: '2',
+      _csrf_token: token,
+    });
+    expect(location).not.toContain('result=offer_sent');
+    expect(decodeURIComponent(location)).toContain(
+      'one of the checked items is not a real player or draft pick',
+    );
+
+    await page.goto(location.replace('/ibl5/', ''));
+    await expect(page.locator('.ibl-alert--error')).toContainText(
+      'one of the checked items is not a real player or draft pick',
+    );
+    await assertNoPhpErrors(page, 'on missing asset trade error page');
+  });
+
   test('offer without a CSRF token is refused', async ({
     appState,
     page,

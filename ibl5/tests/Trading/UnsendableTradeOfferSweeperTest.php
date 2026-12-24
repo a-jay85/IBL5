@@ -101,6 +101,29 @@ class UnsendableTradeOfferSweeperTest extends TestCase
         );
     }
 
+    public function testBrokenDiscordConfigStillDeclinesAndLogsEachUnsentMessage(): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('deleteTradeOffer')->willReturn(true);
+
+        $notify = UnsendableTradeOfferSweeper::discordNotifier(
+            static function (): never {
+                throw new \RuntimeException('missing webhooks array');
+            },
+            $this->logger(),
+        );
+        $result = $this->sweeper([$this->offer(7)], $offers, $notify)->sweep(false, $this->out());
+
+        self::assertSame(['pending' => 1, 'dead' => 1, 'declined' => 1, 'failed' => 0], $result);
+        $failed = 'unsendable_trade_offer_notify_failed';
+        self::assertSame([
+            ['warning', 'unsendable_trade_offer_discord_unavailable', ['error' => 'missing webhooks array']],
+            ['info', 'unsendable_trade_offer_declining', $this->decliningContext(7)],
+            ['warning', $failed, ['offer_id' => 7, 'team' => 'Metros', 'error' => 'Discord unavailable']],
+            ['warning', $failed, ['offer_id' => 7, 'team' => 'Stars', 'error' => 'Discord unavailable']],
+        ], $this->logged);
+    }
+
     public function testFailedDeleteCountsAndNextOfferIsStillDeclined(): void
     {
         $offers = self::createStub(TradeOfferRepositoryInterface::class);
@@ -175,10 +198,16 @@ class UnsendableTradeOfferSweeperTest extends TestCase
             $this->notified[] = $team;
         };
 
+        return new UnsendableTradeOfferSweeper($finder, $offers, $notify, $this->logger());
+    }
+
+    private function logger(): AbstractLogger
+    {
         $record = function (mixed $level, string $message, array $context): void {
             $this->logged[] = [$level, $message, $context];
         };
-        $logger = new class ($record) extends AbstractLogger {
+
+        return new class ($record) extends AbstractLogger {
             public function __construct(private readonly \Closure $record)
             {
             }
@@ -191,8 +220,6 @@ class UnsendableTradeOfferSweeperTest extends TestCase
                 ($this->record)($level, (string) $message, $context);
             }
         };
-
-        return new UnsendableTradeOfferSweeper($finder, $offers, $notify, $logger);
     }
 
     /**

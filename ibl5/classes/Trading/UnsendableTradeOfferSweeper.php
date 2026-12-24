@@ -29,10 +29,41 @@ class UnsendableTradeOfferSweeper
     public static function fromDb(\mysqli $db, TeamIdentityRepositoryInterface $teamRepository): self
     {
         $offerRepository = new TradeOfferRepository($db);
-        $discord = new \Discord\Discord($teamRepository);
         $logger = \Logging\LoggerFactory::getChannel('trade');
+        $notify = self::discordNotifier(
+            static fn (): \Discord\Discord => new \Discord\Discord($teamRepository),
+            $logger,
+        );
 
-        $notify = static function (string $teamName, string $message) use ($discord, $logger): void {
+        return new self(
+            new UnsendableTradeOfferFinder($offerRepository, new TradeAssetRepository($db), $teamRepository),
+            $offerRepository,
+            $notify,
+            $logger,
+        );
+    }
+
+    /**
+     * Build the DM sender. A broken Discord config must not stop the caller: each
+     * send then throws, which sweep() logs like any other failed send.
+     *
+     * @param \Closure(): \Discord\Discord $connect
+     * @return \Closure(string $teamName, string $message): void
+     */
+    public static function discordNotifier(\Closure $connect, LoggerInterface $logger): \Closure
+    {
+        try {
+            $discord = $connect();
+        } catch (\Throwable $e) {
+            // Throwable: a syntax error in the config file is not an Exception.
+            $logger->warning('unsendable_trade_offer_discord_unavailable', ['error' => $e->getMessage()]);
+            $discord = null;
+        }
+
+        return static function (string $teamName, string $message) use ($discord, $logger): void {
+            if ($discord === null) {
+                throw new \RuntimeException('Discord unavailable');
+            }
             $discordId = $discord->getDiscordIDFromTeamname($teamName);
             if ($discordId === '') {
                 $logger->warning('unsendable_trade_offer_no_discord_id', ['team' => $teamName]);
@@ -41,13 +72,6 @@ class UnsendableTradeOfferSweeper
             }
             \Discord\Discord::sendDM($discordId, $message);
         };
-
-        return new self(
-            new UnsendableTradeOfferFinder($offerRepository, new TradeAssetRepository($db), $teamRepository),
-            $offerRepository,
-            $notify,
-            $logger,
-        );
     }
 
     /**

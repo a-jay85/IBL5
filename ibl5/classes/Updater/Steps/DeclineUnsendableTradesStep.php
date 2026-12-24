@@ -52,10 +52,7 @@ class DeclineUnsendableTradesStep implements PipelineStepInterface
             );
         }
 
-        return StepResult::success(
-            $this->getLabel(),
-            capturedLog: implode("\n", $lines),
-            collapsibleLog: true,
-        );
+        // messages, not capturedLog: the lines hold names from the database, so the page must escape them.
+        return StepResult::success($this->getLabel(), messages: $lines);
     }
 }

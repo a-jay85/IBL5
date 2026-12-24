@@ -110,6 +110,33 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPickOwnerTeamId($pickId));
     }
 
+    public function testPlayerLegToUnknownTeamLeavesPlayerWithSender(): void
+    {
+        $pid = 200040003;
+        $this->seedPlayer($pid, 'Trade Test C', 1, 'SG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Renamed Away'],
+        ]);
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertSame(['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR], $result);
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+    }
+
+    public function testPickLegToUnknownTeamLeavesPickWithOwner(): void
+    {
+        $pickId = $this->seedPick(2, 'Stars', 2, 'Stars', 2028, 1);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pickId, 'type' => TradeItemType::DraftPick->value, 'from' => 'Stars', 'to' => 'Renamed Away'],
+        ]);
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertSame(['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR], $result);
+        self::assertSame(2, $this->getPickOwnerTeamId($pickId));
+    }
+
     // ── Scenario 2b: Offseason phases write immediately (no deferred replay) ──
 
     public function testPlayerTradeDuringFreeAgencyPhaseWritesTeamIdImmediately(): void

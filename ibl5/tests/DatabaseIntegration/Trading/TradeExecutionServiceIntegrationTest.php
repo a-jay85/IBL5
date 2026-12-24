@@ -129,6 +129,25 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidB));
     }
 
+    /** The offering team was renamed after it made the offer, so its old name matches no team. */
+    public function testAcceptNamingARenamedTeamMovesNothingAndStaysPending(): void
+    {
+        $pid = 200040050;
+        $this->seedEqualSalaryPlayer($pid, 'Exec A', 1, 'PG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Renamed Away'],
+        ]);
+
+        $result = $this->service->validateAndExecute($offerId, 'Metros');
+
+        self::assertFalse($result['success']);
+        $errors = $result['errors'] ?? [];
+        self::assertCount(1, $errors);
+        self::assertStringContainsString('"Renamed Away"', $errors[0]);
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+        self::assertSame('Metros', (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId)[0]['approval']);
+    }
+
     /**
      * The offer is legal when sent. A later signing fills the receiving team's cap,
      * so the Discord accept must refuse it on the salary basis of the season phase.

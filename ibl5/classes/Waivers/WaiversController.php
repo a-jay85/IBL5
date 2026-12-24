@@ -50,6 +50,7 @@ class WaiversController implements WaiversControllerInterface
      * When null, getSubmissionService() builds a TeamQueryRepository on $db, mirroring the Season fallback.
      */
     private ?\Team\Contracts\TeamQueryRepositoryInterface $teamQueryRepo = null;
+    private readonly \League\LeagueContext $leagueContext;
 
     public function __construct(
         WaiversServiceInterface $service,
@@ -61,6 +62,7 @@ class WaiversController implements WaiversControllerInterface
         \mysqli $db,
         AuthServiceInterface $authService,
         HttpRequest $request,
+        \League\LeagueContext $leagueContext,
         ?\Psr\Log\LoggerInterface $logger = null,
         ?Season $season = null,
         ?\Waivers\Contracts\WaiversSubmissionServiceInterface $submissionService = null,
@@ -73,6 +75,7 @@ class WaiversController implements WaiversControllerInterface
         $this->db = $db;
         $this->authService = $authService;
         $this->request = $request;
+        $this->leagueContext = $leagueContext;
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('audit');
         $this->season = $season;
         $this->processor = $processor;
@@ -96,7 +99,8 @@ class WaiversController implements WaiversControllerInterface
                     $this->teamQueryRepo ?? new \Team\TeamQueryRepository($this->db)
                 ),
                 $this->teamIdentityRepo,
-                new \Waivers\WaiversTeamLockRepository($this->db)
+                new \Waivers\WaiversTeamLockRepository($this->db),
+                $this->leagueContext
             );
         }
 

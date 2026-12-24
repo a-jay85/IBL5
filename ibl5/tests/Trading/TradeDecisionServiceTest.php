@@ -417,6 +417,29 @@ class TradeDecisionServiceTest extends TestCase
         self::assertTrue($handler->hasWarningThatContains('sendDM skipped: recipient has no Discord ID'));
     }
 
+    public function testRejectStillSucceedsAndLogsWhenTheNoticeFails(): void
+    {
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['trade_from' => 'Stars', 'trade_to' => 'Metros']]);
+        $offerRepo->method('deleteTradeOffer')->willReturn(true);
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+        $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepo->method('getTeamDiscordID')->willThrowException(new \Exception('Discord DM failed with HTTP 500'));
+        $tradeLogger = self::createMock(LoggerInterface::class);
+        $tradeLogger->expects(self::once())->method('error')
+            ->with('Discord rejection notification failed', ['offer_id' => 42, 'error' => 'Discord DM failed with HTTP 500']);
+
+        $verdict = $this->buildService(
+            offerRepo: $offerRepo,
+            executionService: $executionService,
+            tradeLogger: $tradeLogger,
+            teamIdentityRepo: $teamIdentityRepo,
+        )->reject(42, 'Metros');
+
+        self::assertTrue($verdict['success']);
+    }
+
     public function testRejectReadsTheOtherPartyFromPendingRowsOnly(): void
     {
         $lookups = [];

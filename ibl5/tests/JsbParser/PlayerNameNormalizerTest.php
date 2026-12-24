@@ -36,4 +36,22 @@ final class PlayerNameNormalizerTest extends TestCase
         self::assertSame('', PlayerNameNormalizer::normalize(''));
         self::assertSame("a'b'c", PlayerNameNormalizer::normalize('a"b"c'));
     }
+
+    public function testMapsCurlyQuotesAndBacktickToApostrophe(): void
+    {
+        self::assertSame("a'b'c'd", PlayerNameNormalizer::normalize('a’b‘c`d'));
+    }
+
+    public function testTrimsAndCutsAtThirtyTwoCharacters(): void
+    {
+        self::assertSame('Zed', PlayerNameNormalizer::normalize(" Zed \t"));
+        self::assertSame(str_repeat('é', 32), PlayerNameNormalizer::normalize(str_repeat('é', 33)));
+        self::assertSame(str_repeat('a', 31), PlayerNameNormalizer::normalize(str_repeat('a', 31) . ' b'));
+        self::assertSame(str_repeat('a', 32), PlayerNameNormalizer::normalize('  ' . str_repeat('a', 32)));
+    }
+
+    public function testMatchKeyDropsEveryApostrophe(): void
+    {
+        self::assertSame('Jermaine ONeal', PlayerNameNormalizer::matchKey(' Jermaine O"Ne’al '));
+    }
 }

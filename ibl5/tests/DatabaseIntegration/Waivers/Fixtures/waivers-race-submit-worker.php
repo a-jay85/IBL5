@@ -85,7 +85,8 @@ try {
         $season,
         new \Waivers\WaiversRosterSlotCounter(new \Team\TeamQueryRepository($conn)),
         $teamIdentityRepo,
-        new \Waivers\WaiversTeamLockRepository($conn)
+        new \Waivers\WaiversTeamLockRepository($conn),
+        new \League\LeagueContext()
     );
 
     $result = $service->submit(['Action' => 'add', 'Player_ID' => $argv[2]], $argv[1]);

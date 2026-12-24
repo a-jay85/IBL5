@@ -209,6 +209,31 @@ class TradingServicePageDataTest extends TestCase
         );
     }
 
+    public function testDeclineMessageNamesTheTeamWhenTheGmHasNoDiscordId(): void
+    {
+        $this->assertSame(
+            "Sorry, trade proposal declined by Trail Blazers.\n"
+                . '[Click/tap to counter-offer](http://www.iblhoops.net/ibl5/modules.php?name=Trading&op=offertrade&partner=Trail%20Blazers)',
+            TradingService::buildDeclineMessage('', 'Trail Blazers')
+        );
+    }
+
+    public function testWithdrawalMessageNamesTheGmAndHasNoCounterOfferLink(): void
+    {
+        $this->assertSame(
+            'Trade offer withdrawn by <@!12345>.',
+            TradingService::buildWithdrawalMessage('12345', 'Trail Blazers')
+        );
+    }
+
+    public function testWithdrawalMessageNamesTheTeamWhenTheGmHasNoDiscordId(): void
+    {
+        $this->assertSame(
+            'Trade offer withdrawn by Trail Blazers.',
+            TradingService::buildWithdrawalMessage('', 'Trail Blazers')
+        );
+    }
+
     // ── Helpers ──────────────────────────────────────────────────
 
     /**

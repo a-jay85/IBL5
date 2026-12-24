@@ -30,10 +30,13 @@ class PeriodAverages
      * @param string|null|\DateTime $endDate End date for the period (defaults to last sim)
      * @param list<int> $starterPids Starter player IDs
      * @param list<int> $pidFilter When non-empty, only include these player PIDs
+     * @param array<int, non-empty-list<int>> $incomingPidsByTeam Trade-preview players from other teams, keyed by
+     *        their current team ID. Each group is queried against that team, so a row shows the same numbers as
+     *        the player's own team page. Rows are appended after the viewed team's rows.
      * @return string HTML table
      * @throws \Exception If database connection is invalid
      */
-    public static function render(\mysqli $db, \Team\Team $team, \Season\Season $season, string|\DateTime|null $startDate = null, string|\DateTime|null $endDate = null, array $starterPids = [], array $pidFilter = []): string
+    public static function render(\mysqli $db, \Team\Team $team, \Season\Season $season, string|\DateTime|null $startDate = null, string|\DateTime|null $endDate = null, array $starterPids = [], array $pidFilter = [], array $incomingPidsByTeam = []): string
     {
         if ($startDate === null && $endDate === null) {
             // default to last simulated period
@@ -55,7 +58,13 @@ class PeriodAverages
         $teamid = $team->teamid;
 
         $splitStatsRepository = new SplitStatsRepository($db);
-        $resultPlayerSimBoxScores = $splitStatsRepository->getPeriodStats($teamid, is_string($startDate) ? $startDate : null, is_string($endDate) ? $endDate : null, $pidFilter);
+        $startDateString = is_string($startDate) ? $startDate : null;
+        $endDateString = is_string($endDate) ? $endDate : null;
+        $resultPlayerSimBoxScores = $splitStatsRepository->getPeriodStats($teamid, $startDateString, $endDateString, $pidFilter);
+        foreach ($incomingPidsByTeam as $incomingTeamid => $incomingPids) {
+            $incomingRows = $splitStatsRepository->getPeriodStats($incomingTeamid, $startDateString, $endDateString, $incomingPids);
+            $resultPlayerSimBoxScores = array_merge($resultPlayerSimBoxScores, $incomingRows);
+        }
 
         /** @var list<array{name: string, pos: string, pid: int, games: int, min: string|null, fgm: string|null, fga: string|null, fgp: string, ftm: string|null, fta: string|null, ftp: string, tgm: string|null, tga: string|null, tgp: string, orb: string|null, reb: string|null, ast: string|null, stl: string|null, tov: string|null, blk: string|null, pf: string|null, pts: string|null}> $playerRows */
         $playerRows = [];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LeagueControlPanel;
 
 use JsbParser\LeadersHtmParser;
+use JsbParser\PlayerNameNormalizer;
 use LeagueControlPanel\Contracts\LeagueControlPanelAwardGenerationServiceInterface;
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
 use Voting\Contracts\VotingResultsServiceInterface;
@@ -14,6 +15,8 @@ use Voting\VotingResultsService;
  * Orchestrates generation of season awards from votes and JSB Leaders.htm data.
  *
  * @see LeagueControlPanelAwardGenerationServiceInterface
+ *
+ * @phpstan-type AwardWinner array{name: string, pid: ?int, matches: int}
  */
 class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwardGenerationServiceInterface
 {
@@ -75,7 +78,7 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
             $votesByCategory[$category['title']] = $category['rows'];
         }
 
-        /** @var list<array{0: int, 1: int}> $counts */
+        /** @var list<array{0: int, 1: int, 2: list<string>}> $counts */
         $counts = [];
         $counts[] = $this->insertVoteAwards($year, $votesByCategory);
         $counts[] = $this->insertGmOfTheYear($year, $votesByCategory);
@@ -88,9 +91,13 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         $inserted = array_sum(array_column($counts, 0));
         $skipped = array_sum(array_column($counts, 1));
         $total = $inserted + $skipped;
+        $message = "Season awards generated: {$inserted} inserted, {$skipped} already existed. Total: {$total}.";
+        foreach (array_merge(...array_column($counts, 2)) as $note) {
+            $message .= ' ' . $note;
+        }
         return [
             'success' => true,
-            'message' => "Season awards generated: {$inserted} inserted, {$skipped} already existed. Total: {$total}.",
+            'message' => $message,
             'inserted' => $inserted,
             'skipped' => $skipped,
         ];
@@ -100,92 +107,88 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
      * Step 1: individual awards from votes (MVP, 6th Man, ROY, top 5 each).
      *
      * @param array<string, list<array{name: string, votes: int, pid: int}>> $votesByCategory
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertVoteAwards(int $year, array $votesByCategory): array
     {
         $inserted = 0;
         $skipped = 0;
+        $notes = [];
         foreach (self::VOTE_AWARD_MAP as $voteTitle => $dbPrefix) {
             $voters = $votesByCategory[$voteTitle] ?? [];
-            [$i, $s] = $this->insertRankedAwards($year, $dbPrefix, $this->extractNames($voters, 5));
+            [$i, $s, $n] = $this->insertRankedAwards($year, $dbPrefix, $this->voteWinners($year, $voters));
             $inserted += $i;
             $skipped += $s;
+            $notes = array_merge($notes, $n);
         }
-        return [$inserted, $skipped];
+        return [$inserted, $skipped, $notes];
     }
 
     /**
      * Step 2: GM of the Year from votes (top 1 into ibl_gm_awards).
      *
      * @param array<string, list<array{name: string, votes: int, pid: int}>> $votesByCategory
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertGmOfTheYear(int $year, array $votesByCategory): array
     {
         $gmVoters = $votesByCategory['GM of the Year'] ?? [];
         if ($gmVoters === []) {
-            return [0, 0];
+            return [0, 0, []];
         }
         $gmName = VotingResultsService::extractPlayerName($gmVoters[0]['name']);
         $affected = $this->repository->upsertGmAward($year, $gmName);
-        return $affected === 1 ? [1, 0] : [0, 1];
+        return $affected === 1 ? [1, 0, []] : [0, 1, []];
     }
 
     /**
      * Step 3: Defensive Player of the Year from Leaders.htm (5 players).
      *
-     * @param array<string, list<string>> $individual
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string}>> $individual
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertDefensivePlayerOfTheYear(int $year, array $individual): array
     {
-        return $this->insertRankedAwards($year, 'Defensive Player of the Year', $individual['Defensive Player of the Year'] ?? []);
+        return $this->insertRankedAwards(
+            $year,
+            'Defensive Player of the Year',
+            $this->leaderWinners($year, $individual['Defensive Player of the Year'] ?? []),
+        );
     }
 
     /**
      * Step 4: stat leaders from Leaders.htm (5 categories x 5 ranks).
      *
-     * @param array<string, list<array{name: string, stat: string}>> $statLeaders
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string, stat: string}>> $statLeaders
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertStatLeaders(int $year, array $statLeaders): array
     {
         $inserted = 0;
         $skipped = 0;
+        $notes = [];
         foreach ($statLeaders as $category => $leaders) {
-            $maxRanks = min(count($leaders), 5);
-            for ($i = 0; $i < $maxRanks; $i++) {
-                $awardName = $category . ' ' . self::RANK_SUFFIXES[$i];
-                // The .awa importer may have filled this spot under another spelling of the name.
-                if ($this->repository->leaderSpotIsFilled($year, $awardName)) {
-                    $skipped++;
-                    continue;
-                }
-                $name = $this->repository->findPlayerName($leaders[$i]['name']) ?? $leaders[$i]['name'];
-                if ($this->repository->upsertAward($year, $awardName, $name) === 1) {
-                    $inserted++;
-                } else {
-                    $skipped++;
-                }
-            }
+            [$i, $s, $n] = $this->insertRankedAwards($year, $category, $this->leaderWinners($year, $leaders));
+            $inserted += $i;
+            $skipped += $s;
+            $notes = array_merge($notes, $n);
         }
-        return [$inserted, $skipped];
+        return [$inserted, $skipped, $notes];
     }
 
     /**
      * Step 5: All-League Teams (votes + JSB fill).
      *
      * @param array<string, list<array{name: string, votes: int, pid: int}>> $votesByCategory
-     * @param array<string, list<string>> $jsbTeams
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string}>> $jsbTeams
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertAllLeagueTeams(int $year, array $votesByCategory, array $jsbTeams): array
     {
         $mvpVoters = $votesByCategory['Most Valuable Player'] ?? [];
         return $this->insertTeamAwards(
             $year,
-            $this->extractNames($mvpVoters, count($mvpVoters)),
+            $this->voteWinners($year, $mvpVoters),
             self::TEAM_FROM_VOTES['Most Valuable Player'],
             $jsbTeams,
         );
@@ -195,15 +198,15 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
      * Step 6: All-Rookie Teams (votes + JSB fill).
      *
      * @param array<string, list<array{name: string, votes: int, pid: int}>> $votesByCategory
-     * @param array<string, list<string>> $jsbTeams
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string}>> $jsbTeams
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertAllRookieTeams(int $year, array $votesByCategory, array $jsbTeams): array
     {
         $royVoters = $votesByCategory['Rookie of the Year'] ?? [];
         return $this->insertTeamAwards(
             $year,
-            $this->extractNames($royVoters, count($royVoters)),
+            $this->voteWinners($year, $royVoters),
             self::TEAM_FROM_VOTES['Rookie of the Year'],
             $jsbTeams,
         );
@@ -212,62 +215,59 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
     /**
      * Step 7: All-Defensive Teams (entirely from Leaders.htm).
      *
-     * @param array<string, list<string>> $jsbTeams
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string}>> $jsbTeams
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertAllDefensiveTeams(int $year, array $jsbTeams): array
     {
         $inserted = 0;
         $skipped = 0;
+        $notes = [];
         $defTeamNames = [
             'All-Defensive Team (1st)',
             'All-Defensive Team (2nd)',
             'All-Defensive Team (3rd)',
         ];
         foreach ($defTeamNames as $teamName) {
-            $players = $jsbTeams[$teamName] ?? [];
-            foreach ($players as $name) {
-                $affected = $this->repository->upsertAward($year, $teamName, $name);
-                if ($affected === 1) {
-                    $inserted++;
-                } else {
-                    $skipped++;
-                }
+            foreach ($this->leaderWinners($year, $jsbTeams[$teamName] ?? []) as $winner) {
+                [$i, $s, $n] = $this->storeWinner($year, $teamName, $winner);
+                $inserted += $i;
+                $skipped += $s;
+                $notes = array_merge($notes, $n);
             }
         }
-        return [$inserted, $skipped];
+        return [$inserted, $skipped, $notes];
     }
 
     /**
      * Insert ranked individual awards (e.g., "MVP (1st)" through "(5th)").
      *
-     * @param list<string> $names Player names in rank order
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param list<AwardWinner> $winners Winners in rank order
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
-    private function insertRankedAwards(int $year, string $prefix, array $names): array
+    private function insertRankedAwards(int $year, string $prefix, array $winners): array
     {
         $inserted = 0;
         $skipped = 0;
-        $maxRanks = min(count($names), 5);
+        $notes = [];
+        $maxRanks = min(count($winners), 5);
         for ($i = 0; $i < $maxRanks; $i++) {
             $awardName = $prefix . ' ' . self::RANK_SUFFIXES[$i];
-            $affected = $this->repository->upsertAward($year, $awardName, $names[$i]);
-            if ($affected === 1) {
-                $inserted++;
-            } else {
-                $skipped++;
-            }
+            [$in, $s, $n] = $this->storeWinner($year, $awardName, $winners[$i]);
+            $inserted += $in;
+            $skipped += $s;
+            $notes = array_merge($notes, $n);
         }
-        return [$inserted, $skipped];
+        return [$inserted, $skipped, $notes];
     }
 
     /**
      * Insert team awards using vote-getters first, then filling from Leaders.htm.
      *
-     * @param list<string> $voteGetters All vote-getters in ranked order
+     * @param list<AwardWinner> $voteGetters All vote-getters in ranked order
      * @param list<string> $teamNames DB team award names [1st, 2nd, 3rd]
-     * @param array<string, list<string>> $jsbTeams Leaders.htm team data
-     * @return array{0: int, 1: int} [inserted, skipped]
+     * @param array<string, list<array{name: string, team: string}>> $jsbTeams Leaders.htm team data
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
      */
     private function insertTeamAwards(
         int $year,
@@ -277,15 +277,16 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
     ): array {
         $inserted = 0;
         $skipped = 0;
-        /** @var array<string, true> $assigned */
+        $notes = [];
+        /** @var array<string, list<?int>> $assigned */
         $assigned = [];
         $teamSize = 5;
 
         // Build teams from vote-getters
-        /** @var list<list<string>> $teams */
+        /** @var list<list<AwardWinner>> $teams */
         $teams = [[], [], []];
 
-        foreach ($voteGetters as $index => $name) {
+        foreach ($voteGetters as $index => $winner) {
             $teamIndex = intdiv($index, $teamSize);
             if ($teamIndex >= 3) {
                 break;
@@ -293,15 +294,15 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
             if (count($teams[$teamIndex]) >= $teamSize) {
                 continue;
             }
-            $teams[$teamIndex][] = $name;
-            $assigned[$name] = true;
+            $teams[$teamIndex][] = $winner;
+            $assigned[self::nameKey($winner)][] = $winner['pid'];
         }
 
         // Fill remaining spots from Leaders.htm
         $higherJsbPlayers = [];
         for ($t = 0; $t < 3; $t++) {
             // Votes can push a player off a higher JSB team; fill from those last, never from lower teams
-            $ownJsbPlayers = $jsbTeams[$teamNames[$t]] ?? [];
+            $ownJsbPlayers = $this->leaderWinners($year, $jsbTeams[$teamNames[$t]] ?? []);
             $jsbPlayers = array_merge($ownJsbPlayers, $higherJsbPlayers);
             $higherJsbPlayers = array_merge($higherJsbPlayers, $ownJsbPlayers);
 
@@ -309,12 +310,15 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
                 continue;
             }
 
-            foreach ($jsbPlayers as $name) {
-                if (isset($assigned[$name])) {
+            foreach ($jsbPlayers as $index => $winner) {
+                if (self::isAssigned($assigned, $winner)) {
+                    if ($winner['matches'] > 1 && $index < count($ownJsbPlayers)) {
+                        $notes[] = "{$winner['name']} was skipped for {$teamNames[$t]} because two players share that name and one already has a spot.";
+                    }
                     continue;
                 }
-                $teams[$t][] = $name;
-                $assigned[$name] = true;
+                $teams[$t][] = $winner;
+                $assigned[self::nameKey($winner)][] = $winner['pid'];
                 if (count($teams[$t]) >= $teamSize) {
                     break;
                 }
@@ -323,39 +327,127 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
 
         // Insert all team members
         for ($t = 0; $t < 3; $t++) {
-            foreach ($teams[$t] as $name) {
-                $affected = $this->repository->upsertAward($year, $teamNames[$t], $name);
-                if ($affected === 1) {
-                    $inserted++;
-                } else {
-                    $skipped++;
-                }
+            foreach ($teams[$t] as $winner) {
+                [$i, $s, $n] = $this->storeWinner($year, $teamNames[$t], $winner);
+                $inserted += $i;
+                $skipped += $s;
+                $notes = array_merge($notes, $n);
             }
         }
-        return [$inserted, $skipped];
+        return [$inserted, $skipped, $notes];
     }
 
     /**
-     * Extract player names from vote rows, filtering out blank ballots.
+     * Whether a Leaders.htm player already has a spot. Only two different known pids make
+     * two players of one name.
      *
-     * Vote names are stored as "Player Name, Team" — extract just the player name.
+     * @param array<string, list<?int>> $assigned
+     * @param AwardWinner $winner
+     */
+    private static function isAssigned(array $assigned, array $winner): bool
+    {
+        foreach ($assigned[self::nameKey($winner)] ?? [] as $pid) {
+            if ($pid === null || $winner['pid'] === null || $pid === $winner['pid']) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @param AwardWinner $winner */
+    private static function nameKey(array $winner): string
+    {
+        return mb_strtolower(PlayerNameNormalizer::matchKey($winner['name']));
+    }
+
+    /**
+     * Say why a saved award has no player ID.
+     *
+     * @param int $matches How many players the name fits
+     */
+    public static function unlinkedNote(string $award, string $name, int $matches): string
+    {
+        $reason = $matches > 1 ? 'two players share that name' : 'no player has that name';
+
+        return "{$award} for {$name} is not linked to a player because {$reason}.";
+    }
+
+    /**
+     * Save one winner. One player holds each stat-leader spot, so a filled one is skipped,
+     * unless his own row there still lacks a pid.
+     *
+     * @param AwardWinner $winner
+     * @return array{0: int, 1: int, 2: list<string>} [inserted, skipped, notes]
+     */
+    private function storeWinner(int $year, string $award, array $winner): array
+    {
+        // The .awa importer may have filled this spot under another spelling of the name.
+        if (
+            str_contains($award, ' Leader (')
+            && $this->repository->leaderSpotIsFilled($year, $award)
+            && !$this->repository->awardHasNoPid($year, $award, $winner['name'])
+        ) {
+            return [0, 1, []];
+        }
+        $affected = $this->repository->upsertAward($year, $award, $winner['name'], $winner['pid']);
+        $notes = [];
+        if ($winner['matches'] !== 1 && $this->repository->awardHasNoPid($year, $award, $winner['name'])) {
+            $notes[] = self::unlinkedNote($award, $winner['name'], $winner['matches']);
+        }
+        return $affected === 1 ? [1, 0, $notes] : [0, 1, $notes];
+    }
+
+    /**
+     * Turn vote rows into winners, filtering out blank ballots.
+     *
+     * Vote names are stored as "Player Name, Team".
      *
      * @param list<array{name: string, votes: int, pid: int}> $voters
-     * @return list<string>
+     * @return list<AwardWinner>
      */
-    private function extractNames(array $voters, int $limit): array
+    private function voteWinners(int $year, array $voters): array
     {
-        $names = [];
+        $winners = [];
         foreach ($voters as $voter) {
             if ($voter['name'] === VotingRepository::BLANK_BALLOT_LABEL) {
                 continue;
             }
-            $names[] = VotingResultsService::extractPlayerName($voter['name']);
-            if (count($names) >= $limit) {
-                break;
-            }
+            $name = VotingResultsService::extractPlayerName($voter['name']);
+            $winners[] = $voter['pid'] > 0
+                ? ['name' => $name, 'pid' => $voter['pid'], 'matches' => 1]
+                : $this->lookupWinner($year, $name, VotingResultsService::extractTeamName($voter['name']));
         }
-        return $names;
+        return $winners;
     }
 
+    /**
+     * @param list<array{name: string, team: string, stat?: string}> $rows Leaders.htm rows
+     * @return list<AwardWinner>
+     */
+    private function leaderWinners(int $year, array $rows): array
+    {
+        $winners = [];
+        foreach ($rows as $row) {
+            $winners[] = $this->lookupWinner($year, $row['name'], $row['team']);
+        }
+        return $winners;
+    }
+
+    /**
+     * Find the player a name means and give it the spelling ibl_plr has. Every award whose source
+     * has only a name passes through here, because Leaders.htm can drop an apostrophe.
+     *
+     * @return AwardWinner
+     */
+    private function lookupWinner(int $year, string $name, string $team): array
+    {
+        $pids = $this->repository->findAwardPids($year, $name, $team);
+        $pid = count($pids) === 1 ? $pids[0] : null;
+
+        return [
+            'name' => $this->repository->findPlayerName($name, $pid) ?? $name,
+            'pid' => $pid,
+            'matches' => count($pids),
+        ];
+    }
 }

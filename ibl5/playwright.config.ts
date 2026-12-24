@@ -87,6 +87,7 @@ export default defineConfig({
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
         /trading-auto-reject-note\.spec\.ts$/,
+        /champion-award-press\.spec\.ts$/,
       ],
     },
     {
@@ -194,6 +195,7 @@ export default defineConfig({
         /jsb-offseason-export\.spec\.ts$/,
         /updater-stat-leaders\.spec\.ts$/,
         /trading-auto-reject-note\.spec\.ts$/,
+        /champion-award-press\.spec\.ts$/,
       ],
     },
   ],

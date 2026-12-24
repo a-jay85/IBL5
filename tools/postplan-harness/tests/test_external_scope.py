@@ -496,7 +496,7 @@ def test_dm_every_invoked_command_word_is_listed():
         if m is not None:
             defined.add(m.group(1))
     # The parse must find real commands, or the assertion below proves nothing.
-    assert {"jq", "sleep", "mktemp"} <= words
+    assert {"jq", "sleep", "mkdir"} <= words
     # "EOF" and "c" are non-command tokens captured from the 2026-11-21 run: a heredoc
     # terminator and a subshell fragment.
     unlisted = (

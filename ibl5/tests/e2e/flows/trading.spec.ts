@@ -409,6 +409,30 @@ test.describe('Trade offer form: roster preview interactions', () => {
     // Should have fewer requests than checkboxes checked (debounce coalesces)
     expect(requestCount).toBeLessThan(count);
   });
+
+  test('roster preview endpoint lists an incoming player in the split and playoffs views', async ({ page }) => {
+    // page.request skips the page.route mock above, so these calls reach PHP.
+    // The trailing quote keeps pid=4 from matching pid 40.
+    const previewHtml = async (view: string): Promise<string> => {
+      const response = await page.request.get(
+        `modules.php?name=Trading&op=roster-preview-api&teamid=1&addPids=4&removePids=&display=${view}`,
+      );
+      const body = (await response.json()) as { html: string };
+      return body.html;
+    };
+
+    const homeSplit = await previewHtml('split&split=home');
+    expect(homeSplit).toContain('pid=4"');
+    expect(homeSplit).toContain('pid=1"');
+    expect(homeSplit).not.toContain('pid=5"');
+
+    const roadSplit = await previewHtml('split&split=road');
+    expect(roadSplit).not.toContain('pid=4"');
+
+    const playoffs = await previewHtml('playoffs');
+    expect(playoffs).toContain('pid=4"');
+    expect(playoffs).toContain('pid=1"');
+  });
 });
 
 // ===========================================================================

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step: install the 30-second launchd job for bin/disk-guard. Idempotent.
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+GUARD_BIN="$REPO_ROOT/bin/disk-guard"
+DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
+    --pr)
+      [ "$#" -ge 2 ] || { echo 'disk-guard-install: --pr needs a number' >&2; exit 2; }
+      shift 2 ;;
+    *) printf 'disk-guard-install: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$DRY_RUN" = 1 ]; then
+  "$GUARD_BIN" --print-schedule || exit 1
+else
+  "$GUARD_BIN" --install-schedule || { echo 'FAILED to install the disk-guard job' >&2; exit 1; }
+fi

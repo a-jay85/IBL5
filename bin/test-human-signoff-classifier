@@ -2715,6 +2715,20 @@ ui_paths_rc ui_paths_view_holds 0 ibl5/classes/ActivityTracker/ActivityTrackerVi
 ui_paths_rc ui_paths_view_interface_near_miss 1 \
     ibl5/classes/Foo/Contracts/NavigationViewInterface.php ibl5/classes/Foo/Preview.php
 ui_paths_rc ui_paths_md_excluded 1 ibl5/design/CSS_TABLE_MAP.md
+# ibl5/classes/Cli/ holds script-only classes (backlog#2639). Each near miss
+# runs alone, because one UI path in a list is enough to hold.
+ui_paths_rc ui_paths_cli_formatter_excluded 1 ibl5/classes/Cli/LighthouseAuditReportFormatter.php
+ui_paths_rc ui_paths_cli_beside_view_holds 0 \
+    ibl5/classes/Cli/LighthouseAuditReportFormatter.php ibl5/classes/ActivityTracker/ActivityTrackerView.php
+ui_paths_rc ui_paths_cli_subfolder_holds 0 ibl5/classes/Cli/Sub/ReportFormatter.php
+ui_paths_rc ui_paths_cli_prefix_near_miss_holds 0 ibl5/classes/CliTools/ReportFormatter.php
+ui_paths_rc ui_paths_nested_cli_holds 0 ibl5/classes/Foo/Cli/ReportFormatter.php
+# The exclusion is safe only while the PHPUnit guard exists.
+if [ -f "$REPO_ROOT/ibl5/tests/Cli/CliNamespacePageIsolationTest.php" ]; then
+    h_pass ui_paths_cli_guard_test_present
+else
+    h_fail ui_paths_cli_guard_test_present "restore the guard test or drop the Cli entry from UI_EXCLUDE_RE"
+fi
 ui_paths_rc ui_paths_snapshots_hold 0 \
     ibl5/tests/e2e/visual/team.spec.ts-snapshots/team-desktop-chromium-linux.png
 # Snapshot folders outside visual/ (the smoke suite's) hold only through

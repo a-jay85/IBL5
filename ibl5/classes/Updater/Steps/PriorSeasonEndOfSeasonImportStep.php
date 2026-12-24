@@ -26,6 +26,10 @@ use Updater\StepResult;
  * An archived file that parses to no entries counts as imported, because
  * importing it writes no rows and the table check could never pass for it.
  * Every import is an upsert, so a re-run writes no duplicate rows.
+ * A season whose stored stat-leader rows lack a pid reads .awa and .car again
+ * and only gives those rows their pid. That pass adds no rows, because another
+ * writer may have stored a differently spelled holder for a spot. It counts as
+ * done when the files are missing or nothing can be claimed.
  * The .dra, .ret and .hof imports read only a save whose .his ends at the
  * prior season (ClosedSeasonCheck); an earlier save waits for a later run.
  */
@@ -173,12 +177,13 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
 
     /**
      * @param list<string> $messages
-     * @return bool True when the prior season's stat-leader awards are already stored
+     * @return bool True when the prior season's stat-leader awards are stored and no row can take a pid
      */
     private function importAwa(JsbImportResult $result, array &$messages): bool
     {
         if ($this->jsbRepo->hasStatLeaderAwardsForYear($this->priorYear)) {
-            return true;
+            return !$this->jsbRepo->hasStatLeaderAwardsWithoutPid($this->priorYear)
+                || $this->claimAwaRows($result, $messages);
         }
 
         $awaData = $this->fetchArchived('awa', $messages);
@@ -188,6 +193,33 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
         }
 
         $awaResult = $this->jsbService->processAwaData($awaData, $carData, $this->priorYear);
+        $result->merge($awaResult);
+        array_push($messages, 'AWA: ' . $awaResult->summary(), ...$awaResult->messages);
+
+        return false;
+    }
+
+    /**
+     * Give stored stat-leader rows their pid without adding rows.
+     *
+     * @param list<string> $messages
+     * @return bool True when there was nothing to claim
+     */
+    private function claimAwaRows(JsbImportResult $result, array &$messages): bool
+    {
+        // A finished season must not report a missing archive every night.
+        $discarded = [];
+        $awaData = $this->fetchArchived('awa', $discarded);
+        $carData = $this->fetchArchived('car', $discarded);
+        if ($awaData === null || $carData === null) {
+            return true;
+        }
+
+        $awaResult = $this->jsbService->processAwaData($awaData, $carData, $this->priorYear, claimOnly: true);
+        if ($awaResult->updated === 0 && $awaResult->errors === 0) {
+            return true;
+        }
+
         $result->merge($awaResult);
         array_push($messages, 'AWA: ' . $awaResult->summary(), ...$awaResult->messages);
 

@@ -54,6 +54,16 @@ class VotingRepositoryTest extends WideUnitTestCase
         $this->assertSame(0, $result[0]['pid']);
     }
 
+    public function testVoteForAnUnknownPlayerKeepsPidZero(): void
+    {
+        $this->mockDb->setVotingResultsQueue([[['name' => 'Nobody, Sting', 'votes' => 3]]]);
+        $this->mockDb->setMockData([]);
+
+        $result = $this->repository->fetchAllStarTotals(['east_f1']);
+
+        $this->assertSame([['name' => 'Nobody, Sting', 'votes' => 3, 'pid' => 0]], $result);
+    }
+
     public function testFetchEndOfYearTotalsAppliesWeights(): void
     {
         $this->mockDb->setVotingResultsQueue([[['name' => 'MVP Guy, Team', 'votes' => 9]]]);
@@ -261,5 +271,54 @@ class VotingRepositoryTest extends WideUnitTestCase
         $empty = $this->repository->fetchPlayerIdsByNames([]);
         $this->assertSame([], $empty);
         $this->assertQueryNotExecuted('ibl_plr');
+    }
+
+    /**
+     * @return array<string, array{list<array<string, int|string|null>>, string, array<string, int>}>
+     */
+    public static function sharedNameVoteProvider(): array
+    {
+        $twins = [
+            ['pid' => 200000001, 'name' => 'Twin', 'team_name' => 'Sharks'],
+            ['pid' => 200000002, 'name' => 'Twin', 'team_name' => 'Jets'],
+        ];
+        return [
+            'one player needs no team match' => [
+                [['pid' => 200000001, 'name' => 'Twin', 'team_name' => 'Sharks']],
+                'Twin, Jets',
+                ['Twin, Jets' => 200000001],
+            ],
+            'twins on two teams, label picks one' => [$twins, 'Twin, jets', ['Twin, jets' => 200000002]],
+            'twins, neither on the label team' => [$twins, 'Twin, Bulls', []],
+            'twins, both on the label team' => [
+                [
+                    ['pid' => 200000001, 'name' => 'Twin', 'team_name' => 'Jets'],
+                    ['pid' => 200000002, 'name' => 'Twin', 'team_name' => 'Jets'],
+                ],
+                'Twin, Jets',
+                [],
+            ],
+            'no team in the label never matches a teamless twin' => [
+                [
+                    ['pid' => 200000001, 'name' => 'Twin', 'team_name' => null],
+                    ['pid' => 200000002, 'name' => 'Twin', 'team_name' => 'Jets'],
+                ],
+                'Twin',
+                [],
+            ],
+            'unknown name' => [[], 'Twin, Jets', []],
+        ];
+    }
+
+    /**
+     * @param list<array<string, int|string|null>> $rows
+     * @param array<string, int> $expected
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('sharedNameVoteProvider')]
+    public function testFetchPlayerIdsByNamesUsesTheLabelTeamForSharedNames(array $rows, string $vote, array $expected): void
+    {
+        $this->mockDb->setMockData($rows);
+
+        $this->assertSame($expected, $this->repository->fetchPlayerIdsByNames([$vote]));
     }
 }

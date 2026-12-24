@@ -26,11 +26,29 @@ final class CashConsiderationsYearAdvancerTest extends TestCase
         $settings->expects($this->once())
             ->method('updateSetting')
             ->with('Cash Considerations Last Advanced Year', '2009');
+        $settings->expects($this->once())
+            ->method('runInTransaction')
+            ->willReturnCallback(static fn (callable $work): mixed => $work());
 
         $advancer = new CashConsiderationsYearAdvancer($ledger, $settings);
         $result = $advancer->advance(2009);
 
         self::assertSame(7, $result);
+    }
+
+    public function testBothWritesRunInsideOneTransaction(): void
+    {
+        $ledger = self::createMock(BuyoutLedgerRepositoryInterface::class);
+        $ledger->expects($this->never())->method('advanceAllCy');
+
+        $settings = self::createMock(LeagueControlPanelRepositoryInterface::class);
+        $settings->expects($this->once())->method('getSetting')->willReturn('2008');
+        $settings->expects($this->never())->method('updateSetting');
+        $settings->expects($this->once())->method('runInTransaction')->willReturn(0);
+
+        $advancer = new CashConsiderationsYearAdvancer($ledger, $settings);
+
+        self::assertSame(0, $advancer->advance(2009));
     }
 
     public function testSkipsWhenMarkerEqualsTargetYear(): void

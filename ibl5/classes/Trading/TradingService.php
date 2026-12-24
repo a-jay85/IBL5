@@ -166,7 +166,7 @@ class TradingService implements TradingServiceInterface
     /**
      * Build the Discord DM message sent to the proposing GM when a trade is declined.
      *
-     * @param string $decliningGmDiscordId Discord user ID of the GM who declined
+     * @param string $decliningGmDiscordId Discord user ID of the GM who declined, or '' to name the team
      * @param string $decliningTeamName Team name of the GM who declined (used in counter-offer link)
      */
     public static function buildDeclineMessage(string $decliningGmDiscordId, string $decliningTeamName): string
@@ -174,8 +174,33 @@ class TradingService implements TradingServiceInterface
         $counterOfferUrl = 'http://www.iblhoops.net/ibl5/modules.php?name=Trading&op=offertrade&partner='
             . rawurlencode($decliningTeamName);
 
-        return 'Sorry, trade proposal declined by <@!' . $decliningGmDiscordId . '>.'
+        return 'Sorry, trade proposal declined by ' . self::mentionOrTeamName($decliningGmDiscordId, $decliningTeamName) . '.'
             . "\n" . '[Click/tap to counter-offer](' . $counterOfferUrl . ')';
+    }
+
+    /**
+     * Build the Discord DM message sent to the other GM when a team takes back its own offer.
+     *
+     * @param string $withdrawingGmDiscordId Discord user ID of the GM who withdrew, or '' to name the team
+     * @param string $withdrawingTeamName Team name of the GM who withdrew
+     */
+    public static function buildWithdrawalMessage(string $withdrawingGmDiscordId, string $withdrawingTeamName): string
+    {
+        return 'Trade offer withdrawn by ' . self::mentionOrTeamName($withdrawingGmDiscordId, $withdrawingTeamName) . '.';
+    }
+
+    /**
+     * Mention to append to text that already names the team: a leading space plus
+     * the mention, or '' when the GM has no Discord ID.
+     */
+    public static function spacedMention(string $discordId): string
+    {
+        return $discordId !== '' ? ' ' . self::mentionOrTeamName($discordId, '') : '';
+    }
+
+    private static function mentionOrTeamName(string $discordId, string $teamName): string
+    {
+        return $discordId !== '' ? '<@!' . $discordId . '>' : $teamName;
     }
 
     /**

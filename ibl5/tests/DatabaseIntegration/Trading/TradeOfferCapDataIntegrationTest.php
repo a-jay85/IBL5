@@ -37,9 +37,9 @@ use Validation\ValidationResultWithContext;
  *    so `createTradeOffer()` returns at the cap gate BEFORE `insertTradeOfferData()`
  *    or `sendTradeNotification()` — no `ibl_trade_info` / `ibl_trade_cash` write
  *    and no Discord dispatch ever happens.
- *  - `generateNextTradeOfferId()` does INSERT one `ibl_trade_offers` row before
- *    the cap gate, and the seeded `ibl_cash_considerations` rows are written too —
- *    but this test does NOT commit (unlike TradeProcessorIntegrationTest), so
+ *  - No `ibl_trade_offers` row is written, because the offer ID is made after the
+ *    cap gate. The seeded `ibl_cash_considerations` rows are written, but this
+ *    test does NOT commit (unlike TradeProcessorIntegrationTest), so
  *    `DatabaseTestCase::tearDown()`'s `rollback()` discards everything.
  *
  * @see \Trading\TradeCapCalculator::calculateSalaryCapData()

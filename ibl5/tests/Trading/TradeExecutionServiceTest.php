@@ -561,6 +561,69 @@ class TradeExecutionServiceTest extends TestCase
         self::assertFalse($service->assertActingTeamIsParty(1, ''));
     }
 
+    /** A renamed team leaves its old name on the pending offer. */
+    public function testRenamedReceivingTeamRefusesTheTradeBeforeAnyMove(): void
+    {
+        $service = $this->buildServiceKnowingOnlyMetros([$this->playerRow(1, 'Metros', 'Old Stars')]);
+
+        self::assertSame(
+            [
+                'success' => false,
+                'errors' => ['This trade names a team that does not exist: "Old Stars". The team may have been renamed after the offer was made. On the website, Reject this offer to clear it. In Discord, press Decline.'],
+            ],
+            $service->validateAndExecute(1, 'Metros')
+        );
+    }
+
+    public function testEveryUnknownTeamIsNamedInTheRefusal(): void
+    {
+        $service = $this->buildServiceKnowingOnlyMetros([
+            $this->playerRow(1, 'Metros', 'Old Stars'),
+            $this->playerRow(2, 'Old Kings', 'Metros'),
+        ]);
+
+        $result = $service->executeAuthorizedOffer(1);
+
+        self::assertFalse($result['success']);
+        $errors = $result['errors'] ?? [];
+        self::assertCount(2, $errors);
+        self::assertStringContainsString('"Old Stars"', $errors[0]);
+        self::assertStringContainsString('"Old Kings"', $errors[1]);
+    }
+
+    public function testCashOnlyOfferToAnUnknownTeamIsRefused(): void
+    {
+        $service = $this->buildServiceKnowingOnlyMetros([$this->cashRow('Metros', 'Old Stars')]);
+
+        $result = $service->executeAuthorizedOffer(1);
+
+        self::assertFalse($result['success']);
+        self::assertCount(1, $result['errors'] ?? []);
+    }
+
+    /**
+     * Both validators pass and the processor must never run, so only the
+     * unknown-team check can refuse.
+     *
+     * @param list<array<string, mixed>> $rows
+     */
+    private function buildServiceKnowingOnlyMetros(array $rows): TradeExecutionService
+    {
+        $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentity->method('getTidFromTeamname')->willReturnCallback(
+            static fn (string $name): ?int => $name === 'Metros' ? 7 : null
+        );
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($this->never())->method('processTrade');
+
+        return $this->buildService($rows, processor: $processor, validator: $validator, teamIdentity: $teamIdentity);
+    }
+
     public function testEachPartyGetsSummedSalaryCashAndPlayerCounts(): void
     {
         $salaries = [1 => 100, 2 => 200, 3 => 400, 4 => 800, 5 => 1600];
@@ -574,7 +637,7 @@ class TradeExecutionServiceTest extends TestCase
         );
 
         $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
-        $teamIdentity->method('getTidFromTeamname')->willReturnMap([['Metros', 7], ['Stars', null]]);
+        $teamIdentity->method('getTidFromTeamname')->willReturnMap([['Metros', 7], ['Stars', 3]]);
 
         $rows = [
             array_replace($this->playerRow(1, 'Metros', 'Stars'), ['itemid' => '1']),
@@ -626,7 +689,7 @@ class TradeExecutionServiceTest extends TestCase
         self::assertSame(
             [
                 ['teamId' => 7, 'teamName' => 'Metros', 'playersSent' => 2, 'playersReceived' => 3],
-                ['teamId' => 0, 'teamName' => 'Stars', 'playersSent' => 3, 'playersReceived' => 2],
+                ['teamId' => 3, 'teamName' => 'Stars', 'playersSent' => 3, 'playersReceived' => 2],
             ],
             $rosterDeltas
         );

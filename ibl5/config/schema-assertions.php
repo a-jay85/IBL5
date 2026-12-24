@@ -317,9 +317,10 @@ return [
     new SchemaAssertion('ibl_trade_cash', 'trade_offer_id'),
     new SchemaAssertion('ibl_trade_cash', 'sending_team'),
     new SchemaAssertion('ibl_trade_cash', 'receiving_team'),
-    // Awards tables (8 columns across 5 tables).
+    // Awards tables (9 columns across 5 tables).
     new SchemaAssertion('ibl_awards', 'award'),
     new SchemaAssertion('ibl_awards', 'table_id'),
+    new SchemaAssertion('ibl_awards', 'pid'),
     new SchemaAssertion('ibl_gm_awards', 'award'),
     new SchemaAssertion('ibl_gm_awards', 'table_id'),
     new SchemaAssertion('ibl_gm_history', 'award'),

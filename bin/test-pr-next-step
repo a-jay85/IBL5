@@ -852,7 +852,7 @@ eq "the size is the one problem" size:over "$(field problems)"
 check "the label is printed" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
 round "$LATE" "x [for: size:over]" "$H2"
 step "one split round, then tell" tell "too big to review"
-check "tell prints the label too" test -n "$(field label)"
+check "tell prints the label too" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
 comment "$LATE" "$(note_of)"
 step "and tells once" nothing
 
@@ -874,6 +874,30 @@ big size_owner
 printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"
 step "the owner decides the merge first" tell "too big to review"
 eq "no job is offered" "|" "$(field covers)|$(field end)"
+eq "no label before the owner says yes" "" "$(field label)"
+comment "$LATE" "$(note_of)"
+step "the question is asked once" nothing
+round "$LATE" "x [for: size:over]" "$H2"
+step "a landed split is told" tell "too big to review"
+check "and the split PR is labelled" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+comment "$LATE" "$(note_of)"
+step "and told once" nothing
+round "$LATE" "x [for: size:over]" "$H2"
+step "a second split round is told again" tell "too big to review"
+
+big size_cannot_split
+round "$LATE" "x [for: size:over]" "$H2"
+comment "$LATE" "pr-burndown cannot split: one file is over the size (head $H2)"
+step "a PR that cannot be split" tell "too big to review"
+eq "gets no label" "" "$(field label)"
+LABELS='[{"name":"too-big-to-review"}]'
+run
+check "and loses the one it has" grep -q -- '--remove-label too-big-to-review' <<< "$(field label)"
+
+big size_trimmed
+SIZE='1200 bytes' LABELS='[{"name":"too-big-to-review"}]'
+run
+check "a PR trimmed under the cap loses the label" grep -q -- '--remove-label too-big-to-review' <<< "$(field label)"
 for d in open pick:1 look:1; do
   big "size_decision_${d%:*}"
   step "--decision $d asks first" tell "too big to review" --decision "$d"

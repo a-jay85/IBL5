@@ -536,6 +536,8 @@ you worked out yourself. When it prints `unread` and names an argument, find tha
 again. Any other `unread` waits for the next run. Name that PR in the reply.
 
 A PR over the reviewer's size cap has one problem, `size:over`. Run the printed `label:` command first.
+That command adds the `too-big-to-review` label for a split that launches or ran. It removes the label
+from a PR that now fits the cap or cannot be split, so run it with any step that prints it.
 On `end: split`, build the prompt with `--end split` and launch it without a waiter. The job opens
 smaller PRs from the same change and leaves the original alone.
 Run the script again when the job lands. It prints `tell`. Tell the owner the PR is too big to

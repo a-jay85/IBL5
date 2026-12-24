@@ -1055,9 +1055,12 @@ for t in tracked:
 SELF = re.compile(r'\$\(\s*(?:cd\s+(?:--\s+)?"?)?\$?\(?\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|\{?BASH_SOURCE(?:\[0\])?(?::-\$0)?\}?)"?\s*\)"?')
 ASSIGN = re.compile(r'(?:^|[\s;(])(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(?=(\S.*)$)')
 REF = re.compile(r'(?<!\\)\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:/[A-Za-z0-9_.@+-]+)*)(/?)(.?)')
+# "$VAR"/path: drop the quote that closes before the slash, so REF sees the path.
+QUOTED = re.compile(r'(?<!\\)(\$\{\w+\}|\$\w+)"(?=/)')
 DYNAMIC = ("$", "{", "*", "[")
-# Left out of the key on purpose: CI rewrites it on master, and no script reads
-# the live file. A directory read may pass over it. A read that names it fails.
+# Left out of the key on purpose: CI rewrites it on master. The coverage
+# regression step in tests.yml reads it, so a hand edit to it alone can hit the
+# memo. A directory read may pass over it. A script read that names it fails.
 UNREAD = {"ibl5/coverage-baseline.json"}
 
 def norm(p):
@@ -1104,7 +1107,7 @@ def scan(f):
     for i, l in enumerate(text.split("\n"), 1):
         if l.lstrip().startswith("#"):
             continue
-        lines.append((i, SELF.sub("${__SELF__}", l)))
+        lines.append((i, QUOTED.sub(r"\1", SELF.sub("${__SELF__}", l))))
     live = {"__SELF__": {os.path.dirname(f)}}
     for _ in range(6):
         changed = False
@@ -1190,7 +1193,7 @@ fi
 if should_run harness-reads-fixture; then
     HRF="$TMP/hr-fixture"
     mkdir -p "$HRF/bin"
-    for hr_f in hrcom/c hrgap/a hrtmp/b hrcov/d hrdyn/x hrself/e hrsub/s hrnear/n hresc/g; do
+    for hr_f in hrcom/c hrgap/a hrtmp/b hrcov/d hrdyn/x hrself/e hrsub/s hrnear/n hresc/g hrq/q; do
         mkdir -p "$HRF/${hr_f%/*}"
         echo x > "$HRF/$hr_f.txt"
     done
@@ -1205,6 +1208,7 @@ HR_SUB="$HR_LIVE/hrsub"
 # cat "$HR_LIVE/hrcom/c.txt"
 cat "$HR_LIVE/hrgap/a.txt"
 cat "$HR_LIVE/hrcov/d.txt"
+cat "$HR_LIVE"/hrq/q.txt
 cat "$HR_LIVE/hrdyn/$name.txt"
 cat "$(dirname "$0")/../hrself/e.txt"
 ls "$HR_SUB"
@@ -1219,7 +1223,7 @@ HR_FIX
     printf '%s\n' bin/test-hr hrcov/d.txt ibl5/kept.txt > "$TMP/hr-fix-covered"
     hr_got="$(harness_reads "$HRF" "$TMP/hr-fix-covered" | awk -F'\t' '$1 == "GAP" { print $2 }')"
     hr_missing=""
-    for hr_f in hrdyn hrgap/a.txt hrself/e.txt hrsub ibl5/coverage-baseline.json; do
+    for hr_f in hrdyn hrgap/a.txt hrself/e.txt hrsub hrq/q.txt ibl5/coverage-baseline.json; do
         grep -qxF "$hr_f" <<<"$hr_got" || hr_missing="$hr_missing $hr_f"
     done
     if [[ -z "$hr_missing" ]]; then
@@ -1227,7 +1231,7 @@ HR_FIX
     else
         fail "harness-reads-fixture-finds-live-reads: missed$hr_missing"
     fi
-    hr_extra="$(grep -vxE 'hrdyn|hrgap/a\.txt|hrself/e\.txt|hrsub|ibl5/coverage-baseline\.json' <<<"$hr_got" | paste -sd, -)"
+    hr_extra="$(grep -vxE 'hrdyn|hrgap/a\.txt|hrself/e\.txt|hrsub|hrq/q\.txt|ibl5/coverage-baseline\.json' <<<"$hr_got" | paste -sd, -)"
     if [[ -z "$hr_extra" ]]; then
         pass "harness-reads-fixture-ignores-near-misses"
     else

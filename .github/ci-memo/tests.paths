@@ -10,8 +10,9 @@ bin
 .claude
 # Whole app directory: harnesses enter it, copy it and scan its docs.
 ibl5
-# Left out: CI commits this snapshot to master on its own and no script reads it.
-# Keeping it in the key would rerun every memoized job after each such commit.
+# Left out: CI commits this snapshot to master on its own. Keeping it in the key
+# would rerun every memoized job after each such commit. The coverage regression
+# step reads it, so a hand edit to it alone can still hit the memo, as before.
 :(exclude)ibl5/coverage-baseline.json
 # Read by the post-plan, pr-cycle and human-signoff harnesses.
 tools

@@ -85,8 +85,11 @@ var endSeasonLoadRollSlots = map[int]bool{
 // endSeasonDiffGroup names the group one .plr diff entry is counted in. A row
 // with no player is a team row when its slot is above 1440, the last player slot.
 func endSeasonDiffGroup(d plrDiffEntry) string {
-	if d.Field == "line" {
+	switch d.Field {
+	case "line":
 		return "line outside the rows"
+	case "bytes":
+		return "bytes"
 	}
 	switch {
 	case d.PID != 0 && d.Field == "freeAgentSigningFlag":

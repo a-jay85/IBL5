@@ -97,11 +97,17 @@ func lineText(raw []byte, from int) string {
 // lineValues describes two different lines from the first byte where they differ,
 // so the two strings differ too.
 func lineValues(jsb, eng []byte) (string, string) {
-	from := 0
-	for from < min(len(jsb), len(eng)) && jsb[from] == eng[from] {
-		from++
-	}
+	from := commonPrefix(jsb, eng)
 	return lineText(jsb, from), lineText(eng, from)
+}
+
+// commonPrefix counts the bytes two lines share before they first differ.
+func commonPrefix(a, b []byte) int {
+	n := 0
+	for n < min(len(a), len(b)) && a[n] == b[n] {
+		n++
+	}
+	return n
 }
 
 // plrShift says where a row holds bytes past plrRecordLen: in the column at off.
@@ -413,49 +419,91 @@ func splitJunkRatings(entries []plrDiffEntry) (counted, junk []plrDiffEntry) {
 // splitJunkRatings took out. diffPLR compares values, so it misses number
 // padding, bytes after a NUL, a record row's line ending and the row order.
 func byteDiff(jsb, eng []byte, listed []plrDiffEntry) (plrDiffEntry, bool) {
+	return lineByteDiff(splitPLR(jsb), splitPLR(eng), listed)
+}
+
+// lineByteDiff is byteDiff over lines the caller picked, paired in order.
+func lineByteDiff(jl, el []plrLine, listed []plrDiffEntry) (plrDiffEntry, bool) {
 	names := make(map[int][]string)
 	for _, d := range listed {
 		names[d.Slot] = append(names[d.Slot], d.Field)
 	}
-	jl, el := splitPLR(jsb), splitPLR(eng)
 	for i := 0; i < max(len(jl), len(el)); i++ {
+		var jLine, eLine plrLine
 		var j, e []byte
+		var jAt, eAt []int
 		if i < len(jl) {
-			j = unlistedBytes(jl[i], names)
+			jLine = jl[i]
+			j, jAt = unlistedBytes(jLine, names)
 		}
 		if i < len(el) {
-			e = unlistedBytes(el[i], names)
+			eLine = el[i]
+			e, eAt = unlistedBytes(eLine, names)
 		}
 		if !bytes.Equal(j, e) {
-			d := plrDiffEntry{Line: i + 1, Field: "bytes"}
-			d.JSB, d.Engine = lineValues(j, e)
-			return d, true
+			num := jLine.num
+			if i >= len(jl) {
+				num = eLine.num
+			}
+			// The entry quotes the whole line, so its offset must count the listed
+			// columns that the compare cut out.
+			from := commonPrefix(j, e)
+			return plrDiffEntry{Line: num, Field: "bytes",
+				JSB:    lineText(jLine.raw, rawOffset(jAt, from, len(jLine.raw))),
+				Engine: lineText(eLine.raw, rawOffset(eAt, from, len(eLine.raw)))}, true
 		}
 	}
 	return plrDiffEntry{}, false
 }
 
-// unlistedBytes returns a line without the columns named for its slot. A player
-// row and a line that holds no slot come back whole.
-func unlistedBytes(l plrLine, names map[int][]string) []byte {
+// rowLines returns the lines parsePLR reads as rows. diffPLR has parsed both
+// files by the time this runs, so parsePLR cannot fail here.
+func rowLines(data []byte) []plrLine {
+	_, _, skipped, _ := parsePLR(data)
+	return slices.DeleteFunc(splitPLR(data), func(l plrLine) bool {
+		return slices.ContainsFunc(skipped, func(s plrLine) bool { return s.num == l.num })
+	})
+}
+
+// rawOffset maps an offset in the cut bytes of a line back to the line. An offset
+// past the cut bytes is the end of the line.
+func rawOffset(at []int, i, end int) int {
+	if i < len(at) {
+		return at[i]
+	}
+	return end
+}
+
+// unlistedBytes returns a line without the columns named for its slot, and the
+// offset in the line of each byte it kept. A player row and a line that holds no
+// slot come back whole.
+func unlistedBytes(l plrLine, names map[int][]string) (out []byte, at []int) {
+	keep := func(off int, b []byte) {
+		out = append(out, b...)
+		for i := range b {
+			at = append(at, off+i)
+		}
+	}
 	row := l.text()
 	ordinal, pid := rowIDs(row)
 	listed := names[ordinal]
 	if len(listed) == 0 || (pid != 0 && ordinal <= plrMaxOrdinal) ||
 		len(row) < plrRecordLen || len(row) > plrMaxSlotLen {
-		return l.raw
+		keep(0, l.raw)
+		return out, at
 	}
 	shift, ok := shiftOf(row)
 	if !ok {
-		return l.raw
+		keep(0, l.raw)
+		return out, at
 	}
-	out := make([]byte, 0, len(l.raw))
 	for _, f := range plrCompared() {
 		if slices.Contains(listed, f.Name) {
 			continue
 		}
 		f = shift.place(f)
-		out = append(out, clip(row, f.Off, f.Width)...)
+		keep(f.Off, clip(row, f.Off, f.Width))
 	}
-	return append(out, l.raw[len(row):]...)
+	keep(len(row), l.raw[len(row):])
+	return out, at
 }

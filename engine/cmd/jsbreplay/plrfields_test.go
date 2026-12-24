@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -383,6 +384,46 @@ func TestSplitJunkRatings(t *testing.T) {
 				t.Errorf("counted %v, left out %v, want left out %t", counted, left, c.left)
 			}
 		})
+	}
+}
+
+// The offset counts the listed columns that stand before the difference.
+func TestByteDiffOffsetPastListedColumn(t *testing.T) {
+	jsb := wideRecord(t, map[string]string{"ordinal": "1442", "pid": "0", "heightInches": "0", "weight": "0"},
+		"seasonPlayoffHighPTS", "110")
+	eng := slices.Clone(jsb)
+	at := len(eng) - 1
+	eng[at] = 'x'
+	crlf := func(row []byte) []byte { return append(slices.Clone(row), '\r', '\n') }
+
+	got, ok := byteDiff(crlf(jsb), crlf(eng), []plrDiffEntry{{Slot: 1442, Field: "weight"}})
+	want := fmt.Sprintf("%d bytes, at %d: ", len(jsb)+2, at)
+	if !ok || !strings.HasPrefix(got.JSB, want) || !strings.HasPrefix(got.Engine, want) {
+		t.Errorf("byteDiff = %+v, %t, want both values to start %q", got, ok, want)
+	}
+}
+
+// A line outside the rows must not hide a byte difference in a row. An entry
+// that names a row does.
+func TestAddByteDiffBesideLineEntries(t *testing.T) {
+	row := func(name string) []byte {
+		return plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": name})
+	}
+	jsb := plrFile(row("Smith\x00one"), []byte("tail"))
+	eng := plrFile(row("Smith\x00two"), []byte("other"))
+	line := plrDiffEntry{Line: 2, Field: "line"}
+
+	got := addByteDiff([]plrDiffEntry{line}, jsb, eng, nil)
+	if len(got) != 2 || got[1].Field != "bytes" || got[1].Line != 1 {
+		t.Errorf("addByteDiff = %+v, want a bytes entry for line 1", got)
+	}
+	same := plrFile(row("Smith\x00one"), []byte("other"))
+	if got := addByteDiff([]plrDiffEntry{line}, jsb, same, nil); len(got) != 1 {
+		t.Errorf("addByteDiff = %+v, want the line entry alone", got)
+	}
+	named := plrDiffEntry{PID: 1, Field: "name"}
+	if got := addByteDiff([]plrDiffEntry{named}, jsb, eng, nil); len(got) != 1 {
+		t.Errorf("addByteDiff = %+v, want the row entry alone", got)
 	}
 }
 

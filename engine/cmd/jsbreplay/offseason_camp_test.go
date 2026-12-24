@@ -41,8 +41,11 @@ func materializeCampPhase(t *testing.T) string {
 // campDiffGroup names the group one .plr diff entry is counted in: the field for
 // a player, and the kind of row for a row with no player.
 func campDiffGroup(d plrDiffEntry) string {
-	if d.Field == "line" {
+	switch d.Field {
+	case "line":
 		return "line outside the rows"
+	case "bytes":
+		return "bytes"
 	}
 	switch {
 	case d.PID != 0:
@@ -51,6 +54,17 @@ func campDiffGroup(d plrDiffEntry) string {
 		return "team-row"
 	default:
 		return "blank-slot"
+	}
+}
+
+// A byte difference has no PID or slot, so it must not count as a blank slot.
+func TestDiffGroupsNameByteEntries(t *testing.T) {
+	d := plrDiffEntry{Line: 2, Field: "bytes"}
+	if got := campDiffGroup(d); got != "bytes" {
+		t.Errorf("campDiffGroup = %q, want bytes", got)
+	}
+	if got := endSeasonDiffGroup(d); got != "bytes" {
+		t.Errorf("endSeasonDiffGroup = %q, want bytes", got)
 	}
 }
 

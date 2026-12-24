@@ -903,14 +903,20 @@ AUTO_RESUME_MIN_SECS=600
 # Seconds between timeout's TERM and its KILL. timeout owns this timer, so the KILL
 # lands even if the runner is already gone.
 CLAUDE_KILL_GRACE_SECS=5
+# KILL what is left of a stopped call's process group. GNU timeout's -k kills the whole
+# group, but the uutils timeout (Ubuntu 26.04) kills only claude and leaves its children.
+# timeout leads the group, so its pid ($1) is the group id.
+claude_group_kill() { kill -KILL -- "-$1" 2>/dev/null || true; }
 # TERM/INT/HUP handler while a model call is live. `launchctl remove` signals only
 # the job's process group, and timeout moves itself and claude into a group of
 # their own, so the runner has to pass the stop on (backlog#2433).
 claude_stop() {
-    local p
+    local p pids
     trap '' TERM INT HUP
-    for p in $(jobs -pr); do kill -TERM "$p" 2>/dev/null || true; done
+    pids=$(jobs -pr)
+    for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
     wait
+    for p in $pids; do claude_group_kill "$p"; done
     usage_token_release "$SESSION_ID" 2>/dev/null || true
     echo "plan-now: claude exited 143 after $(( $(date +%s) - started ))s"
     echo "plan-now: RESULT failed — a stop signal ended this run, and claude was stopped with it."
@@ -918,7 +924,7 @@ claude_stop() {
     exit 143  # stopped: skip the verdict chain and its DM
 }
 claude_call() {
-    local secs="$1" prompt="$2" call_rc call_start=$SECONDS
+    local secs="$1" prompt="$2" call_rc call_pid call_start=$SECONDS
     shift 2
     # bash holds a trap back until a foreground child exits, so claude runs in the
     # background and the runner waits on it.
@@ -934,12 +940,16 @@ claude_call() {
         "$@" \
         --effort high \
         --name "$LABEL" > "$OUT" 2>&1 &  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed plan runner; "$@" carries only bin/plan-now's own flags
-    wait "$!"
+    call_pid=$!
+    wait "$call_pid"
     call_rc=$?
     trap - TERM INT HUP
     # A claude that ignores TERM at the time limit is killed by -k, and timeout then
     # reports 137. The verdict below knows the time limit as 124.
-    if [ "$call_rc" -eq 137 ] && [ $(( SECONDS - call_start )) -ge "$secs" ]; then call_rc=124; fi
+    if [ "$call_rc" -eq 137 ] && [ $(( SECONDS - call_start )) -ge "$secs" ]; then
+        claude_group_kill "$call_pid"
+        call_rc=124
+    fi
     return "$call_rc"
 }
 # Dry-run runner (KICK_DRY_RUN=1): plan-now skipped its usage-gate writes so the dry

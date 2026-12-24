@@ -685,7 +685,7 @@ LD_EOF
     } > "$LD_DIR/job"
     chmod +x "$LD_DIR/job"; rm -f "$ld_runner"
     ( . "$REPO_ROOT_GATE/lib/launchd-job.sh"; ljob_submit "$LD_LABEL" "$LD_DIR/log" "$LD_DIR/job" )
-    for i in $(seq 1 60); do [ -s "$LD_DIR/claude.pid" ] && break; sleep 0.2; done
+    for _ in $(seq 1 60); do [ -s "$LD_DIR/claude.pid" ] && break; sleep 0.2; done
     if [ -s "$LD_DIR/claude.pid" ]; then
         launchctl remove "$LD_LABEL"
         sleep 8

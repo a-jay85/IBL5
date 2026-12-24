@@ -1591,6 +1591,87 @@ refund_attempt() {
     fi
 }
 
+# nested_jsb_native_state <worktree>: prints "<state> <commits ahead> <branch>".
+# States: none (no nested checkout), clean, ahead, dirty, unknown (git could not
+# say). The .git test comes first: without it git -C walks up into the IBL5 repo.
+nested_jsb_native_state() {
+    local nested="$1/jsb-native" branch ahead dirty
+    [ -e "$nested/.git" ] || { printf 'none - -\n'; return 0; }
+    branch=$(git -C "$nested" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unreadable"
+    ahead=$(git -C "$nested" rev-list --count origin/main..HEAD 2>/dev/null) || ahead=""
+    dirty=$(git -C "$nested" status --porcelain 2>/dev/null) || ahead=""
+    if [ -z "$ahead" ]; then
+        printf 'unknown - %s\n' "$branch"
+    elif [ "$ahead" -gt 0 ]; then
+        printf 'ahead %s %s\n' "$ahead" "$branch"
+    elif [ -n "$dirty" ]; then
+        printf 'dirty 0 %s\n' "$branch"
+    else
+        printf 'clean 0 %s\n' "$branch"
+    fi
+}
+
+# Disposition for a post-plan-now exit 13: the IBL5 worktree had nothing to ship.
+# A retry gives the same answer, so the plan goes to skipped/ and the loop goes on.
+# The usual cause is a plan whose whole diff sits in the nested jsb-native checkout.
+# The worktree is reaped only when that checkout is absent or holds no work.
+# Args: plan_name plan_slug log_before.
+dispose_plan_postplan_nothing_to_ship() {
+    local plan_name="$1" plan_slug="$2" log_before="$3"
+    local state ahead branch nested reports_dir
+    nested="${PP_WORKTREE:-}/jsb-native"
+    read -r state ahead branch < <(nested_jsb_native_state "${PP_WORKTREE:-}")
+    printf '[%s] %s postplan terminal (rc=13, nothing to ship, jsb-native: %s) — moving to skipped/\n' \
+        "$(date +%H:%M:%S)" "$plan_slug" "$state" >> "$LOG"
+    reports_dir="$NIGHTLY_DIR/reports"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
+    dispose_entry "$plan_name" skipped
+    touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "$HANDOFF_DIR/${plan_name}.json"
+    case "$state" in
+        none|clean) reap_empty_worktree "$plan_slug" ;;
+        # Keep the directory: it holds jsb-native work. Stop only its Docker stack.
+        *) (cd "$REPO" && "$REPO/bin/wt-down" --stop "$PP_WORKTREE") >> "$LOG" 2>&1 || true ;;
+    esac
+    {
+        printf 'Plan "%s" was skipped. Its IBL5 worktree had no changes and no commits, so there was nothing to ship. Running it again will not change that.\n\n' \
+            "$plan_slug"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        case "$state" in
+            ahead)
+                printf 'The work is in the nested jsb-native checkout.\n\n'
+                printf 'Nested branch: %s\n' "$branch"
+                printf 'Commits ahead of origin/main: %s\n' "$ahead"
+                printf 'Nested checkout: %s\n\n' "$nested"
+                printf 'The count compares the branch with the local copy of origin/main. jsb-native squash-merges, so a branch that already merged still shows commits here.\n\n'
+                printf 'Fix:\n  1. cd %s\n  2. git status, and commit anything left over\n  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' \
+                    "$nested" "$branch" ;;
+            dirty)
+                printf 'The nested jsb-native checkout has uncommitted changes and no commits ahead of origin/main.\n\n'
+                printf 'Nested branch: %s\nNested checkout: %s\n\n' "$branch" "$nested"
+                printf 'Fix: commit the changes there, push the branch and open a PR into main.\n' ;;
+            unknown)
+                printf 'git could not compare the nested jsb-native checkout with origin/main, so its state is unknown. The worktree was kept.\n\n'
+                printf 'Nested checkout: %s\n\nFix: open it and look for work that never merged.\n' "$nested" ;;
+            clean)
+                printf 'The nested jsb-native checkout (branch %s) has no commits ahead of origin/main and no changes.\n' "$branch" ;;
+            *)
+                printf 'The worktree has no nested jsb-native checkout. The work may already be on master, or the implementation run changed nothing.\n' ;;
+        esac
+        printf '\nWorktree: %s\n\n' "${PP_WORKTREE:-unknown}"
+        printf '## Post-plan log tail\n\n```\n'
+        sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
+        printf '\n```\n'
+    } > "$reports_dir/$(date +%Y-%m-%d)-skipped-${plan_slug}.md"
+    rm -f "${PP_START_MARKER:-}"
+    if [ -n "${CURRENT_LOCK:-}" ]; then
+        rm -rf "${CURRENT_LOCK}" 2>/dev/null || true
+        CURRENT_LOCK=""
+    fi
+}
+
 # Disposition for a post-plan-now exit 3 (a ship block: a rebase
 # conflict the auto-resolver refused, or a local pre-commit/pre-push gate denial;
 # see bin/post-plan-now's exit-code header). Retrying never clears either cause.
@@ -3905,6 +3986,16 @@ while true; do
             dispose_plan_postplan_blocked "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
             note_skip "Shipping $PLAN_SLUG was blocked, so no PR was opened. It was moved to skipped/. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
+        # postplan-rc13-nothing-to-ship: begin
+        # post-plan-now exit 13 = clean tree, no commits ahead of origin/master. It exits
+        # in about a second with the handoff present, which the breaker below would read
+        # as environmental and refund forever (backlog#2594).
+        if [ "$PP_STATUS" -eq 13 ]; then
+            PP_TERMINAL=1 # rc=13 is a verdict on the plan
+            dispose_plan_postplan_nothing_to_ship "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
+            note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native branch that still needs a PR is named in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        # postplan-rc13-nothing-to-ship: end
         # postplan-rc8-declined: begin
         # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
         # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.

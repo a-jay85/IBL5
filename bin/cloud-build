@@ -439,16 +439,19 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     while IFS=$'\t' read -r sec kind unit; do
         secs+=("$sec"); kinds+=("$kind"); units+=("$unit")
     done < <(plan_units)
-    # Phases that run a spec. A red word there, or next to a spec anywhere, may be about that run.
+    # Phases that run or name a spec. A red word there, or next to a spec anywhere, may be about
+    # its run, even when no phase holds the run command.
     local e2e_secs=" "
     for ((i = 0; i < ${#units[@]}; i++)); do
-        [[ "${units[i]}" =~ $E2E_TEST_RE ]] && [ "${kinds[i]}" = p ] && e2e_secs+="${secs[i]} "
+        [ "${kinds[i]}" = p ] || continue
+        [[ "${units[i]}" =~ $E2E_TEST_RE ]] || [[ "${units[i]}" =~ \.spec\.ts|[Pp]laywright ]] || continue
+        e2e_secs+="${secs[i]} "
     done
     for ((i = 0; i < ${#units[@]}; i++)); do
         unit=${units[i]}
         if [ "${kinds[i]}" = p ]; then
             e2e_runs_in_ci "$unit" || return 1
-            if [[ "$e2e_secs" == *" ${secs[i]} "* ]] || { [ "$e2e_secs" != " " ] && [[ "$unit" =~ $SPEC_WORD_RE ]]; }; then
+            if [[ "$e2e_secs" == *" ${secs[i]} "* ]] || [[ "$unit" =~ $SPEC_WORD_RE ]]; then
                 if [[ "$unit" =~ $E2E_RED_RE ]]; then
                     STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[2]}"
                     return 1

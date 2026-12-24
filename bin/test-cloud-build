@@ -1232,6 +1232,10 @@ stack_blocked_case() {  # <added sentence> <reason in brackets>
 case_stack_blocked() {
     stack_blocked_case 'Then fetch `http://demo.localhost/ibl5/modules.php?name=Team`.' 'opens a page on the local stack'
     stack_blocked_case 'Then open the trade page.' 'opens a page on the local stack'
+    # No phase holds a spec run command, and the red run is still asked for.
+    stack_blocked_case 'Write the Playwright spec. It must fail on the unchanged code; run it first.' 'needs a local E2E run to go red'
+    stack_blocked_case 'Write a spec a.spec.ts and run it; watch it fail.' 'needs a local E2E run to go red'
+    stack_blocked_case $'Write a.spec.ts.\n\nRun it and watch it fail.' 'needs a local E2E run to go red'
     stack_blocked_case 'Then open the Trading page and confirm the new column.' 'opens a page on the local stack'
     stack_blocked_case 'Confirm in the browser that the new banner shows.' 'looks at the site by hand'
     stack_blocked_case 'Verify the trade flow in a real browser.' 'looks at the site by hand'

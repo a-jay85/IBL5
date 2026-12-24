@@ -137,16 +137,22 @@ def select(steps, sha):
     return guards, left
 
 
+def clean_env():
+    # An inherited GIT_DIR beats -C and cwd, which would aim git at the caller's repository.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(where, *args, env=None):
-    p = subprocess.run(["git", "-C", where, *args], capture_output=True, text=True, env=env)
+    p = subprocess.run(["git", "-C", where, *args], capture_output=True, text=True,
+                       env=dict(clean_env(), **(env or {})))
     if p.returncode != 0:
         raise Unreadable(f"git {args[0]} failed: {p.stderr.strip()[-300:]}")
     return p.stdout.strip()
 
 
 def run_step(step, clone, sha, timeout):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(step["env"], GITHUB_SHA=sha, GIT_OPTIONAL_LOCKS="0", PYTHONDONTWRITEBYTECODE="1")
+    env = clean_env()
+    env.update(step["env"],GITHUB_SHA=sha, GIT_OPTIONAL_LOCKS="0", PYTHONDONTWRITEBYTECODE="1")
     argv = ["bash", "-e"] + (["-o", "pipefail"] if step.get("shell") == "bash" else []) + ["-c", step["run"]]
     began = time.monotonic()
     cwd = os.path.join(clone, step.get("working-directory", "."))
@@ -200,7 +206,7 @@ def main():
     try:
         base = git(a.root, "rev-parse", "--verify", f"{a.base}^{{commit}}")
         sha = git(a.root, "commit-tree", a.tree, "-p", base, "-m", "prefire static guards",
-                  env=dict(os.environ, **who))
+                  env=who)
         guards, left = select(job_steps(git(a.root, "show", f"{sha}:{WORKFLOW}")), sha)
         if not guards:
             raise Unreadable(f"the {JOB} job has no guard to run")

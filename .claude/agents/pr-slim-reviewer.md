@@ -3,7 +3,7 @@ name: pr-slim-reviewer
 description: Opus 5.6 read-only reviewer that post-plan runs once per PR. It says whether the PR does what the owner asked and whether anything in it would break production. It never edits.
 model: claude-opus-5-6
 effort: high
-last_verified: 2026-12-23
+last_verified: 2026-12-24
 disallowedTools: Agent, Bash, Edit, Write, NotebookEdit, Skill, EnterWorktree, ExitWorktree, EnterPlanMode, ExitPlanMode
 ---
 

@@ -13,7 +13,7 @@ namespace Trading\Contracts;
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  *
  * @phpstan-type TradeValidationRow array{ordinal: ?int, cy: ?int}
- * @phpstan-type DraftPickRow array{pickid: int, ownerofpick: string, teampick: string, year: string, round: string, notes: ?string, created_at: string, updated_at: string}
+ * @phpstan-type DraftPickRow array{pickid: int, ownerofpick: string, owner_teamid: int, teampick: string, year: string, round: string, notes: ?string, created_at: string, updated_at: string}
  */
 interface TradeAssetRepositoryInterface
 {

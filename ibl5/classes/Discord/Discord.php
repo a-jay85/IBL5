@@ -65,9 +65,15 @@ class Discord
      */
     private static function isProduction(): bool
     {
-        $serverName = self::$serverName;
+        return self::isDeliveryHost(self::$serverName);
+    }
 
-        return $serverName === 'iblhoops.net' || $serverName === 'www.iblhoops.net';
+    /**
+     * Whether messages go to real users when init() is given this host.
+     */
+    public static function isDeliveryHost(string $host): bool
+    {
+        return $host === 'iblhoops.net' || $host === 'www.iblhoops.net';
     }
 
     /**

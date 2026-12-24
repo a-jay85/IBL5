@@ -1019,6 +1019,223 @@ if should_run record-atomic; then
 fi
 
 # =========================================================================
+# Case: harness-reads (backlog#2539)
+# Asserts: every tracked path that a script under bin/ or ibl5/bin/ names
+# through a variable holding the live repo root is in the tests manifest.
+# Blind spots: bare relative reads after a cd to the repo root, whole-tree
+# listings such as git ls-files, and paths assembled inside another language.
+# =========================================================================
+
+# harness_reads <root> <covered-file>: prints "GAP <path> <n> <file:line ...>"
+# rows, then one "SUM <files> <reads> <no-root> <root-itself>" row, tab-separated.
+harness_reads() {
+    python3 -I - "$1" "$2" <<'HR_PY'
+import os, re, subprocess, sys
+
+root, covered_file = sys.argv[1], sys.argv[2]
+SPECS = ["bin", "ibl5/bin"]
+with open(covered_file, encoding="utf-8") as fh:
+    covered = set(fh.read().split("\n")) - {""}
+
+def ls(*args):
+    out = subprocess.run(["git", "-C", root, "ls-files", *args],
+                         capture_output=True, text=True, check=True).stdout
+    return {f for f in out.split("\n") if f}
+
+tracked = ls()
+files = sorted(ls("--", *SPECS))
+dirs = set()
+for t in tracked:
+    d = os.path.dirname(t)
+    while d and d not in dirs:
+        dirs.add(d)
+        d = os.path.dirname(d)
+
+# $(dirname "$0") and $(cd "$(dirname "${BASH_SOURCE[0]}")...: the script's own dir.
+SELF = re.compile(r'\$\(\s*(?:cd\s+(?:--\s+)?"?)?\$?\(?\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|\{?BASH_SOURCE(?:\[0\])?(?::-\$0)?\}?)"?\s*\)"?')
+ASSIGN = re.compile(r'(?:^|[\s;(])(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=(?=(\S.*)$)')
+REF = re.compile(r'(?<!\\)\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))((?:/[A-Za-z0-9_.@+-]+)*)(/?)(.?)')
+DYNAMIC = ("$", "{", "*", "[")
+# Left out of the key on purpose: CI rewrites it on master, and no script reads
+# the live file. A directory read may pass over it. A read that names it fails.
+UNREAD = {"ibl5/coverage-baseline.json"}
+
+def norm(p):
+    p = os.path.normpath(p) if p else "."
+    if p.startswith(".."):
+        return None
+    return "" if p == "." else p
+
+def join(base, tail):
+    return norm((base + "/" if base else "") + tail.lstrip("/"))
+
+def value(v, live):
+    """Repo-relative paths a right-hand side resolves to; empty when not live."""
+    v = v.strip()
+    m = re.match(r'"?\$\{\w+:?-(.*)$', v)
+    if m:
+        return value(m.group(1), live)
+    if "show-toplevel" in v[:140]:
+        c = re.search(r'git\s+-C\s+"?\$\{?(\w+)', v)
+        return {""} if (not c or c.group(1) in live) else set()
+    m = re.match(r'"?(?:\$\(\s*(?:cd|dirname|realpath)\s+(?:--\s+)?"?)?', v)
+    up = "dirname" in m.group(0)
+    r = REF.match(v, m.end())
+    if not r:
+        return set()
+    name = r.group(1) or r.group(2)
+    if name not in live or r.group(5) in DYNAMIC:
+        return set()
+    out = set()
+    for b in live[name]:
+        p = join(b, r.group(3))
+        if p is not None:
+            out.add(os.path.dirname(p) if up else p)
+    return out
+
+def scan(f):
+    """Returns (live variables, [(path, line)], count of root-itself uses)."""
+    try:
+        with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except (IsADirectoryError, FileNotFoundError):
+        return None
+    lines = []
+    for i, l in enumerate(text.split("\n"), 1):
+        if l.lstrip().startswith("#"):
+            continue
+        lines.append((i, SELF.sub("${__SELF__}", l)))
+    live = {"__SELF__": {os.path.dirname(f)}}
+    for _ in range(6):
+        changed = False
+        for _i, l in lines:
+            for m in ASSIGN.finditer(l):
+                new = value(m.group(2), live) - live.get(m.group(1), set())
+                if new:
+                    live.setdefault(m.group(1), set()).update(new)
+                    changed = True
+        if not changed:
+            break
+    reads, whole = [], 0
+    for i, l in lines:
+        for r in REF.finditer(l):
+            name = r.group(1) or r.group(2)
+            for b in live.get(name, ()):
+                p = join(b, r.group(3))
+                if p is None:
+                    continue
+                if p == "":
+                    whole += 1
+                    continue
+                while p and p not in tracked and p not in dirs:
+                    # A dynamic tail widens to the nearest tracked parent dir.
+                    p = os.path.dirname(p) if r.group(5) in DYNAMIC else ""
+                if p:
+                    reads.append((p, i))
+    return live, reads, whole
+
+missing = {}
+def uncovered(p):
+    if p not in missing:
+        under = [p] if p in tracked else [t for t in tracked if t.startswith(p + "/")]
+        missing[p] = sum(t not in covered and (t == p or t not in UNREAD) for t in under)
+    return missing[p]
+
+gaps, total, noroot, atroot = {}, 0, 0, 0
+for f in files:
+    got = scan(f)
+    if got is None:
+        continue
+    live, reads, whole = got
+    noroot += len(live) == 1
+    atroot += whole > 0
+    total += len(reads)
+    for p, i in reads:
+        if uncovered(p):
+            gaps.setdefault(p, set()).add(f"{f}:{i}")
+for p, sites in sorted(gaps.items()):
+    print("GAP", p, uncovered(p), " ".join(sorted(sites)[:4]), sep="\t")
+print("SUM", len(files), total, noroot, atroot, sep="\t")
+HR_PY
+}
+
+HR_MIN_READS=1000
+
+if should_run harness-reads; then
+    hr_specs="$(CI_MEMO_REPO="$REPO_ROOT" CI_MEMO_MANIFEST_DIR="$REPO_ROOT/.github/ci-memo" "$MEMO" paths tests)"
+    hr_out="$TMP/hr-out"
+    # An empty pathspec list makes git ls-files print every file, which would
+    # count the whole tree as covered. Refuse it.
+    if [[ -z "$hr_specs" ]]; then
+        fail "harness-reads: bin/ci-memo paths tests printed nothing"
+    elif ! printf '%s\n' "$hr_specs" | (cd "$REPO_ROOT" && xargs git ls-files --) | sort -u > "$TMP/hr-covered" \
+        || ! harness_reads "$REPO_ROOT" "$TMP/hr-covered" > "$hr_out"; then
+        fail "harness-reads: scan failed"
+    else
+        hr_reads="$(awk -F'\t' '$1 == "SUM" { print $3 }' "$hr_out")"
+        awk -F'\t' '$1 == "SUM" { printf "NOTE: harness-reads: %s files, %s traced reads; %s files name no repo root, %s use the root itself (untraced)\n", $2, $3, $4, $5 }' "$hr_out"
+        if [[ "${hr_reads:-0}" -lt "$HR_MIN_READS" ]]; then
+            fail "harness-reads: only ${hr_reads:-0} reads traced, expected at least $HR_MIN_READS; the scanner is broken"
+        elif grep -q '^GAP' "$hr_out"; then
+            while IFS=$'\t' read -r hr_kind hr_path hr_n hr_sites; do
+                [[ "$hr_kind" == GAP ]] || continue
+                fail "harness-reads: '$hr_path' ($hr_n files outside the memo key) is read at $hr_sites; add it to .github/ci-memo/tests.paths"
+            done < "$hr_out"
+        else
+            pass "harness-reads"
+        fi
+    fi
+fi
+
+if should_run harness-reads-fixture; then
+    HRF="$TMP/hr-fixture"
+    mkdir -p "$HRF/bin"
+    for hr_f in hrcom/c hrgap/a hrtmp/b hrcov/d hrdyn/x hrself/e hrsub/s hrnear/n hresc/g; do
+        mkdir -p "$HRF/${hr_f%/*}"
+        echo x > "$HRF/$hr_f.txt"
+    done
+    mkdir -p "$HRF/ibl5"
+    echo x > "$HRF/ibl5/coverage-baseline.json"
+    echo x > "$HRF/ibl5/kept.txt"
+    cat > "$HRF/bin/test-hr" <<'HR_FIX'
+#!/usr/bin/env bash
+HR_LIVE="$(git rev-parse --show-toplevel)"
+HR_TMP="$(mktemp -d)"
+HR_SUB="$HR_LIVE/hrsub"
+# cat "$HR_LIVE/hrcom/c.txt"
+cat "$HR_LIVE/hrgap/a.txt"
+cat "$HR_LIVE/hrcov/d.txt"
+cat "$HR_LIVE/hrdyn/$name.txt"
+cat "$(dirname "$0")/../hrself/e.txt"
+ls "$HR_SUB"
+cat "$HR_TMP/hrtmp/b.txt"
+cat "$HR_LIVEX/hrnear/n.txt"
+cat "$HR_LIVE/hrgap-old/a.txt"
+echo "\$HR_LIVE/hresc/g.txt"
+HR_FIX
+    # Appended by printf so the real-tree scan of this file does not trace them.
+    printf 'ls "$HR_LIVE/%s"\n' ibl5 ibl5/coverage-baseline.json >> "$HRF/bin/test-hr"
+    git init -q "$HRF" && git -C "$HRF" add -A
+    printf '%s\n' bin/test-hr hrcov/d.txt ibl5/kept.txt > "$TMP/hr-fix-covered"
+    hr_got="$(harness_reads "$HRF" "$TMP/hr-fix-covered" | awk -F'\t' '$1 == "GAP" { print $2 }')"
+    hr_missing=""
+    for hr_f in hrdyn hrgap/a.txt hrself/e.txt hrsub ibl5/coverage-baseline.json; do
+        grep -qxF "$hr_f" <<<"$hr_got" || hr_missing="$hr_missing $hr_f"
+    done
+    if [[ -z "$hr_missing" ]]; then
+        pass "harness-reads-fixture-finds-live-reads"
+    else
+        fail "harness-reads-fixture-finds-live-reads: missed$hr_missing"
+    fi
+    hr_extra="$(grep -vxE 'hrdyn|hrgap/a\.txt|hrself/e\.txt|hrsub|ibl5/coverage-baseline\.json' <<<"$hr_got" | paste -sd, -)"
+    if [[ -z "$hr_extra" ]]; then
+        pass "harness-reads-fixture-ignores-near-misses"
+    else
+        fail "harness-reads-fixture-ignores-near-misses: reported $hr_extra"
+    fi
+fi
+
+# =========================================================================
 # Summary
 # =========================================================================
 echo ""

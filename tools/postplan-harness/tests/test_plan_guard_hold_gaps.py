@@ -128,6 +128,8 @@ def test_failed_move_keeps_the_edit(box, monkeypatch):
 
 # ---- gap 2: a killed run
 
+CHILD_WAIT = 120  # seconds; a loaded machine can take over 20 just to start Python
+
 DRIVER = """
 import os, sys, time
 sys.path.insert(0, {harness!r})
@@ -140,7 +142,7 @@ class Seat:
         if {edit!r}:
             open({plan!r}, "wb").write({edited!r})
         open({ready!r}, "w").close()
-        time.sleep(60)
+        time.sleep(600)
 
 seat = Seat()
 plan_guard.install(seat, {plan!r}, slug={slug!r}, state_dir={state!r},
@@ -160,12 +162,12 @@ def _kill_mid_call(box, tmp_path, sig, edit=True):
     env = {k: v for k, v in os.environ.items() if k != "POST_PLAN_RUN_LOG"}
     proc = subprocess.Popen([sys.executable, str(driver)], cwd=str(tmp_path), env=env)
     try:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + CHILD_WAIT
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert ready.exists()
         proc.send_signal(sig)
-        proc.wait(timeout=20)
+        proc.wait(timeout=CHILD_WAIT)
     finally:
         proc.kill()
         proc.wait()

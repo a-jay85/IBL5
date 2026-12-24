@@ -89,7 +89,7 @@ from harness import review_done
 from harness import slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import golden_reason_usable, locate_plan
+from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -108,6 +108,7 @@ _active_git: "LiveGit | None" = None  # set once in run() for the isolated/live 
 _active_audit: "list[str] | None" = None  # the live run's audit list; read by the SIGTERM handler
 # Set while the red-CI rescue's ci-fix runs: os._exit skips its `finally`.
 _active_rescue_cleanup: "Callable[[], None] | None" = None
+_active_llm: object | None = None  # the run's adapter; the SIGTERM handler settles its plan guard
 _RESCUE_CLEANUP_WAIT_SECS = 90
 
 
@@ -182,6 +183,12 @@ def _install_sigterm_handler() -> None:
         # sessions, and emergency_abort's git calls would race a live child's index.lock.
         try:
             reap_live_groups()
+        except Exception:
+            pass
+        # The seat is dead, so nothing else edits the plan. Restore it and record the hold
+        # before the git cleanup, which can take longer than the caller waits to SIGKILL us.
+        try:
+            plan_guard.settle(_active_llm)
         except Exception:
             pass
         git = _active_git
@@ -417,6 +424,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         except OSError:
             pass
 
+    guard_dir = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
+    candidates, recovered = None, ()
     if mode == "replay":
         assert fixture is not None
         git, gh = ReplayGit(fixture), RecordingGh(out_dir, fixture)
@@ -441,11 +450,18 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         verifier = LiveVerify(worktree)
         if probe is None:
             probe = LiveProbe(repo_root=worktree)
+        candidates = lambda: plan_candidates(slug, plans_dir)
+        # A killed run may have left an agent's plan edit in place: undo it before the plan
+        # is chosen, or this run would trust it.
+        recovered = plan_guard.recover(llm, guard_dir, slug, candidates, log)
         plan = locate_plan(slug, plans_dir=plans_dir, explicit_path=explicit_path)
 
     plan_guard.install(llm, getattr(plan, "path", None),
                        audit_dir=os.path.join(out_dir, "plan-guard") if out_dir else None,
-                       log=log, worktree=worktree)
+                       log=log, worktree=worktree, slug=slug, state_dir=guard_dir,
+                       candidates=candidates, recovered=recovered)
+    global _active_llm
+    _active_llm = llm
     guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
     plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
     # Read a prior hold before any commit.

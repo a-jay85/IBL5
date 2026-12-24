@@ -340,7 +340,13 @@ root=$(git rev-parse --show-toplevel)
 if [ -e "$root/bad-$name" ]; then
     echo "bad-$name found"; cat "$root/bad-$name"
     scanned=("$root"/bin/*)
-    echo "check-$name: ${#scanned[@]} files scanned, 1 flagged"
+    n=${#scanned[@]}
+    echo "check-$name: $n files scanned, 1 flagged"
+    # The other count lines the real guards print; only the sizes follow the file count.
+    echo "check-dry-run-inert: $n files scanned, $n name x, 1 hits"
+    echo "check-$name: scanned $n files, $n fed read-loops, 1 hits"
+    echo "check-$name: scanned $n files, $n call sites, $n escaped, 1 hits"
+    echo "stats: files=$n class_attrs=$n literals=$n findings=1"
     exit 1
 fi
 STUB

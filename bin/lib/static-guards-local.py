@@ -185,11 +185,17 @@ def command(step):
 def comparable(out, *shas):
     """Guard output without what differs between the two runs on its own.
 
-    That is the commit ids, and the scanned-file count, which grows with any file the branch adds.
+    That is the commit ids, and the guards' size counts (files and what is in them), which grow
+    with any file the branch adds. Hit and finding counts stay.
     """
     for s in shas:
         out = re.sub(rf"\b{s[:7]}[0-9a-f]*", "<commit>", out)
-    return re.sub(r"\b\d+(?= files? scanned\b)", "<n>", out)
+    out = re.sub(r"\b\d+(?= files? scanned\b)", "<n>", out)
+    out = re.sub(r"(?<= files scanned, )\d+(?= name )", "<n>", out)  # check-dry-run-inert
+    # check-loop-stdin-consumed-by-child and check-claude-cli-invocation under --stats
+    out = re.sub(r"(?m)^(check-[\w-]+: scanned )\d+ files?, .*(?=, \d+ hits$)", r"\1<n>", out)
+    # check-conflicting-utility-classes under --stats
+    return re.sub(r"(?m)^stats: files=\d+ class_attrs=\d+ literals=\d+", "stats: <n>", out)
 
 
 def main():

@@ -383,16 +383,19 @@ case_conflict_card_shown() {
     write_card "$dir" 92 mss=DIRTY verdict='NOT READY — 1 finding (reviewed tree abc1234)'
     write_card "$dir" 93 mss=DIRTY visual="visual: $VIS_PNG" uiv='ui-verdict: vr-missing' \
         ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)'
+    write_card "$dir" 99 mss=DIRTY verdict="$OLD_VERDICT" uiv='ui-verdict: ui-vr' \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)'
     write_judgment "$TMP/clash.json" "$(conflict_entry 91 true false false)" \
         "$(conflict_entry 92 true false false)" \
-        "$(conflict_entry 93 true false false | sed "s|\"does\": \[|\"screenshots\": {\"$VIS_PNG\": \"The panel\"}, &|")"
+        "$(conflict_entry 93 true false false | sed "s|\"does\": \[|\"screenshots\": {\"$VIS_PNG\": \"The panel\"}, &|")" \
+        "$(conflict_entry 99 true false false)"
     log="$(run_gadget "$dir" "$TMP/clash.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
-    for n in 91 92 93; do
+    for n in 91 92 93 99; do
         has "id=\"card-$n\"" "$doc" output || return 1
     done
     has 'Say how to settle the conflict with master' "$doc" output || return 1
-    has 'shown=3 hidden=0 fetch_failed=0' "$log" stdout || return 1
+    has 'shown=4 hidden=0 fetch_failed=0' "$log" stdout || return 1
     lacks 'reviews it again first' "$doc" output || return 1
     lacks 'fixes it first' "$doc" output || return 1
     lacks 'the fix pile holds' "$doc" output || return 1

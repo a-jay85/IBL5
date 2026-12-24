@@ -813,7 +813,9 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
                 bad(f"prs[number={number}].options[{i}].merges",
                     "this conflict card shows before the bot has fixed and reviewed the PR, "
                     "so no option may merge it; drop that option")
-        check_entry_against_card(entry, values, f"prs[number={number}]", ui_diff)
+        # The rebase changes the page, so a conflict card needs no picture of it yet.
+        check_entry_against_card(entry, values, f"prs[number={number}]",
+                                 ui_diff and not conflict_card)
         check_entry_against_memory(entry, values, f"prs[number={number}]", card_memory(extra))
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(

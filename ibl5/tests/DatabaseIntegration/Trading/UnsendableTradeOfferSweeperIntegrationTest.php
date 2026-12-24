@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Trading;
 
+use Database\BaseMysqliRepository;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\NullLogger;
 use Tests\DatabaseIntegration\DatabaseTestCase;
@@ -51,6 +53,28 @@ class UnsendableTradeOfferSweeperIntegrationTest extends DatabaseTestCase
 
         self::assertSame(0, $second['declined']);
         self::assertSame([], $this->sent);
+    }
+
+    public function testFromDbReadsIblTablesUnderAnOlympicsContext(): void
+    {
+        [$dead, $live] = $this->seedThreeOffers();
+        $olympics = new LeagueContext();
+        $olympics->setLeague(LeagueContext::LEAGUE_OLYMPICS);
+        BaseMysqliRepository::setSharedLeagueContext($olympics);
+        $lines = '';
+
+        try {
+            // Dry run: fromDb wires the real Discord sender, which must not fire here.
+            UnsendableTradeOfferSweeper::fromDb($this->db)->sweep(true, static function (string $line) use (&$lines): void {
+                $lines .= $line . "\n";
+            });
+        } finally {
+            BaseMysqliRepository::clearSharedLeagueContext();
+        }
+
+        self::assertStringContainsString("offer {$dead}: ", $lines);
+        self::assertStringContainsString('who is now on the Cougars.', $lines);
+        self::assertStringNotContainsString("offer {$live}: ", $lines);
     }
 
     /**

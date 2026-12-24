@@ -28,9 +28,9 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
      * @param \mysqli $db Active mysqli connection
      * @throws \RuntimeException If connection is invalid (error code 1002)
      */
-    public function __construct(\mysqli $db)
+    public function __construct(\mysqli $db, ?\League\LeagueContext $leagueContext = null)
     {
-        parent::__construct($db);
+        parent::__construct($db, $leagueContext);
     }
 
     /**

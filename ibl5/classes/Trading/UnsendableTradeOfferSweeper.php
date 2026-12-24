@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Trading;
 
 use Psr\Log\LoggerInterface;
-use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use League\LeagueContext;
+use Repositories\TeamIdentityRepository;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 
 /**
@@ -26,8 +27,13 @@ class UnsendableTradeOfferSweeper
     ) {
     }
 
-    public static function fromDb(\mysqli $db, TeamIdentityRepositoryInterface $teamRepository): self
+    public static function fromDb(\mysqli $db): self
     {
+        // Trade offers are IBL-only. The ambient context can follow the league cookie to
+        // the Olympics tables, where every offered player looks gone.
+        $ibl = new LeagueContext();
+        $ibl->setLeague(LeagueContext::LEAGUE_IBL);
+        $teamRepository = new TeamIdentityRepository($db, $ibl);
         $offerRepository = new TradeOfferRepository($db);
         $logger = \Logging\LoggerFactory::getChannel('trade');
         $notify = self::discordNotifier(
@@ -36,7 +42,7 @@ class UnsendableTradeOfferSweeper
         );
 
         return new self(
-            new UnsendableTradeOfferFinder($offerRepository, new TradeAssetRepository($db), $teamRepository),
+            new UnsendableTradeOfferFinder($offerRepository, new TradeAssetRepository($db, $ibl), $teamRepository),
             $offerRepository,
             $notify,
             $logger,

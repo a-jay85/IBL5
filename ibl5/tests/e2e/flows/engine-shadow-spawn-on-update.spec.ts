@@ -31,13 +31,19 @@ const YEAR = 2026;
  * run still holds the lock, and the test presses again.
  *
  * In CI a missing binary, a flag that is off or a read-only backups folder fails
- * the run. A local worktree stack skips instead: it mounts backups read-only and
- * only docker-compose.ci.yml sets ENGINE_SHADOW_ENABLED.
+ * the run. Only a local *.localhost stack may skip: a worktree stack mounts
+ * backups read-only and only docker-compose.ci.yml sets ENGINE_SHADOW_ENABLED.
  *
  * Serial because the updater mutates shared global tables. The describe block
  * snapshots every table first and restores it at the end.
  */
 test.describe.configure({ mode: 'serial', timeout: 240_000 });
+
+// The CI job runs Playwright in a container that does not get the CI variable, so
+// the host is checked too.
+function isLocalStack(baseURL: string | undefined): boolean {
+  return !process.env.CI && new URL(baseURL ?? '').hostname.endsWith('.localhost');
+}
 
 interface ShadowCounts {
   players: number;
@@ -115,15 +121,14 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
     let save: SimSave;
     let planted = false;
 
-    test.beforeAll(async ({ request }) => {
+    test.beforeAll(async ({ request, baseURL }) => {
       // Hooks do not inherit the file timeout, and the table copy is slow.
       test.setTimeout(240_000);
       const writable = await canWriteBackups(request, YEAR);
-      if (process.env.CI) {
-        expect(writable, 'CI must be able to plant a save in backups').toBe(true);
-      }
-      // e2e-hygiene-allow: stack-config skip, a local worktree stack mounts backups read-only and CI asserts writable above
-      test.skip(!writable, 'backups is read-only on this stack, so no save can be planted');
+      const reason = 'backups is read-only on this stack, so no save can be planted';
+      // e2e-hygiene-allow: stack-config skip, a local worktree stack mounts backups read-only and CI fails on the next line
+      test.skip(!writable && isLocalStack(baseURL), reason);
+      expect(writable, reason).toBe(true);
       // A retried run or a killed worker can leave an earlier copy behind.
       await restoreRollover(request, YEAR);
       await snapshotRollover(request);
@@ -245,19 +250,20 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
 
     test('hitting updateAllTheThings spawns the detached run and it reaches a terminal outcome', async ({
       request,
+      baseURL,
     }) => {
       // Skip fast when the engine binary is not installed in this image.
       const readyResp = await request.get('test-state.php?action=engine-binary-ready');
       expect(readyResp.ok()).toBeTruthy();
       const { ready } = (await readyResp.json()) as { ready: boolean };
-      // e2e-hygiene-allow: stack-config skip outside CI only, a local image may predate the engine binary
-      test.skip(!process.env.CI && !ready, 'jsbsim binary not installed in this image');
+      // e2e-hygiene-allow: stack-config skip on a local stack only, a local image may predate the engine binary
+      test.skip(!ready && isLocalStack(baseURL), 'jsbsim binary not installed in this image');
       expect(ready).toBe(true);
 
       const start = await readShadowLog(request, 0);
       // e2e-hygiene-allow: stack-config skip, ENGINE_SHADOW_ENABLED is set only by docker-compose.ci.yml so local worktree stacks never spawn the shadow run
       test.skip(
-        !process.env.CI && !start.enabled,
+        !start.enabled && isLocalStack(baseURL),
         'ENGINE_SHADOW_ENABLED is off on this stack (only docker-compose.ci.yml sets it), so no shadow run is spawned',
       );
       expect(start.enabled).toBe(true);

@@ -1121,7 +1121,8 @@ test.describe('trade preview view dropdown', () => {
 
     expect(response.status()).toBe(200);
     expect(((await response.json()) as { html: string }).html).toContain('<table');
-    await expect(preview.locator('table.ibl-data-table').first()).toBeVisible();
+    // Sim Averages has a points column; the ratings table it replaces does not.
+    await expect(preview.locator('table.ibl-data-table').getByRole('columnheader', { name: 'pts', exact: true })).toBeVisible();
     await expect(select).toHaveValue('chunk');
   });
 
@@ -1215,7 +1216,8 @@ test.describe('trade preview view dropdown', () => {
 
       expect(response.status()).toBe(200);
       expect(((await response.json()) as { html: string }).html).toContain('<table');
-      await expect(panel.locator('table.ibl-data-table').first()).toBeVisible();
+      // Sim Averages has a points column; the ratings table it replaces does not.
+      await expect(panel.locator('table.ibl-data-table').getByRole('columnheader', { name: 'pts', exact: true })).toBeVisible();
       await expect(select).toHaveValue('chunk');
     });
   });

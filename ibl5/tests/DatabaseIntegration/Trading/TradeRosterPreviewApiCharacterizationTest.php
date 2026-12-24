@@ -582,7 +582,7 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
         foreach (['ratings', 'total_s', 'avg_s', 'per36mins', 'chunk', 'contracts'] as $expected) {
             self::assertContains($expected, $values);
         }
-        self::assertNotEmpty(array_filter(
+        self::assertNotSame([], array_filter(
             $values,
             static fn (string $value): bool => str_starts_with($value, 'split:')
         ));
@@ -594,7 +594,7 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
             $this->optionValues($this->captionSelectFor(['display' => 'ratings'])),
             static fn (string $value): bool => str_starts_with($value, 'split:')
         ));
-        self::assertNotEmpty($splits);
+        self::assertNotSame([], $splits);
         $key = substr($splits[0], strlen('split:'));
 
         $select = $this->captionSelectFor(['display' => 'split', 'split' => $key]);

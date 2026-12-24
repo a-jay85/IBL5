@@ -1399,15 +1399,15 @@ class LiveGit:
         commits that are still the parent's. Unstacked or no usable record:
         the resolver's answer."""
         rb = self._stacked_base(for_copy=True)
-        rec = self._recorded_parent_base()
-        if rb == MASTER_REVIEW_BASE:
-            return rec
-        if rec == MASTER_REVIEW_BASE or rec.ref == rb.ref:
-            return rb
-        try:
-            return rec if self._is_ancestor(rb.ref, rec.ref) else rb
-        except (HarnessError, OSError, subprocess.SubprocessError):
-            return rb
+        if rb != MASTER_REVIEW_BASE:
+            rec = self._recorded_parent_base()
+            if rec != MASTER_REVIEW_BASE and rec.ref != rb.ref:
+                try:
+                    if self._is_ancestor(rb.ref, rec.ref):
+                        return rec
+                except (HarnessError, OSError, subprocess.SubprocessError):
+                    return rb
+        return rb if rb != MASTER_REVIEW_BASE else self._recorded_parent_base()
 
     def _recorded_parent_base(self) -> ReviewBase:
         """copy_base's view from the record: the parent tip bin/wt-new recorded (iblBaseTip, read by

@@ -32,6 +32,7 @@ class FreeAgencyController
      * Optional injected Season. When null, methods fall back to SharedSeason::get($db) (one shared instance per web request when armed).
      */
     private ?Season $season = null;
+    private \League\IblOnlyActionGuard $iblOnlyGuard;
 
     public function __construct(
         \mysqli $db,
@@ -43,7 +44,8 @@ class FreeAgencyController
         HttpRequest $request,
         ?\Utilities\NukeCompat $nukeCompat = null,
         ?\Psr\Log\LoggerInterface $logger = null,
-        ?Season $season = null
+        ?Season $season = null,
+        ?\League\IblOnlyActionGuard $iblOnlyGuard = null
     ) {
         $this->db = $db;
         $this->season = $season;
@@ -55,6 +57,7 @@ class FreeAgencyController
         $this->request = $request;
         $this->nukeCompat = $nukeCompat ?? new \Utilities\NukeCompat();
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('audit');
+        $this->iblOnlyGuard = $iblOnlyGuard ?? new \League\IblOnlyActionGuard();
     }
 
     /**
@@ -63,6 +66,13 @@ class FreeAgencyController
     {
         if (!$this->nukeCompat->isUser($user)) {
             $this->nukeCompat->loginBox();
+            return;
+        }
+
+        // Backlog #2713 and #2710: offers live in IBL-only tables, and an IBL
+        // team has no Olympics row, so Team::initialize() would throw.
+        if ($this->iblOnlyGuard->isRefused()) {
+            $this->iblOnlyGuard->renderPage();
             return;
         }
 

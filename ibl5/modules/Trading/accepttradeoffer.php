@@ -22,6 +22,13 @@ try {
     die("Error: Database connection failed");
 }
 
+// Backlog #2713: trades write IBL-only tables, so refuse them in Olympics context.
+$iblOnlyGuard = new \League\IblOnlyActionGuard();
+if ($iblOnlyGuard->isRefused()) {
+    $iblOnlyGuard->renderNotice();
+    return;
+}
+
 $httpRequest = \Http\HttpRequest::fromGlobals();
 $serverNameRaw = $httpRequest->server('SERVER_NAME');
 $serverName = is_string($serverNameRaw) ? $serverNameRaw : '';

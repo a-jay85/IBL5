@@ -243,6 +243,7 @@ def test_evil_merge_stays_diverged(tmp_path):
            _sh("rev-parse", "HEAD", cwd=s["peer"])
     r = _reconcile(s, evil, tmp_path)
     _assert_diverged(s, r)
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
 # Arm 5 (merge-tree rc). Mutation: drop the `mt.returncode != 0` check.
@@ -742,6 +743,8 @@ def test_dirty_tracked_edit_declines_adopt(tmp_path, staged):
     assert "uncommitted" in r.evidence
     assert edited.read_text() == "uncommitted edit\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    # A later push must still lease on the old head, so it cannot overwrite the remote.
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
 def test_untracked_file_does_not_block_adopt(tmp_path):
@@ -762,6 +765,7 @@ def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
     assert ei.value.kind == "remote-head-diverged"
     assert local_file.read_text() == "untracked local work\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
 # Mutation: treat a failed `git status` as a clean tree.

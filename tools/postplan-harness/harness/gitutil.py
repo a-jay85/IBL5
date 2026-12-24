@@ -494,7 +494,23 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         except (subprocess.TimeoutExpired, OSError):
             pass
 
+    # The equivalence checks fetch, which moves the tracking ref to a head we have
+    # not synced. A later push would lease on it and overwrite that head's work.
+    def _keep_lease() -> None:
+        if _branch and not restore_tracking_ref("origin", _branch, expected_sha, worktree,
+                                                run_git=run_git):
+            log.error("reconcile_remote_head: could not restore origin/%s to %s",
+                      _branch, expected_sha[:8])
+
+    def _sync(branch_name: str) -> str:
+        try:
+            return sync_to_remote(branch_name, worktree, run_git=run_git)
+        except HarnessError:
+            _keep_lease()
+            raise
+
     def _decline() -> Reconcile:
+        _keep_lease()
         why = (f"remote head moved {expected_sha[:8]} -> {remote[:8]}; not synced: tracked "
                "files have uncommitted edits, or git status failed")
         log.error("reconcile_remote_head: %s", why)
@@ -504,7 +520,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         if not tracked_tree_is_clean(worktree, run_git=run_git):
             return _decline()
         _b = _branch or _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree).stdout.strip()
-        new_sha = sync_to_remote(_b, worktree, run_git=run_git)
+        new_sha = _sync(_b)
         return Reconcile(
             "synced", new_sha,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
@@ -538,7 +554,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         if child_prs:
             if not tracked_tree_is_clean(worktree, run_git=run_git):
                 return _decline()
-            child_sha = sync_to_remote(_branch, worktree, run_git=run_git)
+            child_sha = _sync(_branch)
             if child_sha == remote:
                 names = ", ".join(f"#{n}" for n in child_prs)
                 log.info("reconcile_remote_head: remote %s adds merged stacked child PR(s) %s "
@@ -547,6 +563,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                     "stacked-child", child_sha,
                     f"remote head moved {expected_sha[:8]} -> {remote[:8]}; merged stacked "
                     f"child PR(s) {names}; synced", child_prs=child_prs)
+    _keep_lease()
     log.error(
         "reconcile_remote_head: remote head %s diverged from %s with different content",
         remote[:8] if remote else "?", expected_sha[:8] if expected_sha else "?"

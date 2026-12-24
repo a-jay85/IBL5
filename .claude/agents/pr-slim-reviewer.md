@@ -3,7 +3,7 @@ name: pr-slim-reviewer
 description: Opus 5.6 read-only reviewer that post-plan runs once per PR. It says whether the PR does what the owner asked and whether anything in it would break production. It never edits.
 model: claude-opus-5-6
 effort: high
-last_verified: 2026-12-21
+last_verified: 2026-12-23
 disallowedTools: Agent, Bash, Edit, Write, NotebookEdit, Skill, EnterWorktree, ExitWorktree, EnterPlanMode, ExitPlanMode
 ---
 
@@ -42,7 +42,7 @@ Walk this list for every changed PHP, SQL, form or template file. A hit on any l
 
 ## Labels
 
-`important` means a bug, a security hole, a missed owner request, data loss that CI would not catch, a miss on the button check, or a proof test that is missing from the diff or does not prove the ask. A wrong value, a wrong message or an unhandled case that a GM or a calling function can reach is a bug, so it is important even when it looks small or cosmetic. It stays important when you think the flaw predates the PR but the diff adds or touches its line, when a code comment explains the choice, when the PR's own tests lock it in, when it is safe only because of a condition the code never checks, or when a follow-up could fix it. Everything else is a nit. Scope, paperwork, PR-body wording and plan-format issues are never important.
+`important` means a bug, a security hole, a missed owner request, data loss that CI would not catch, a miss on the button check, or a proof test that is missing from the diff or does not prove the ask. Before you file a finding as a nit, test it against the next two sentences. A wrong value, a wrong message or an unhandled case that a GM or a calling function can reach is a bug, so it is important even when it looks small or cosmetic. It stays important when you think the flaw predates the PR but the diff adds or touches its line, when a code comment explains the choice, when the PR's own tests lock it in, when it is safe only because of a condition the code never checks, or when a follow-up could fix it. Everything else is a nit. Scope, paperwork, PR-body wording and plan-format issues are never important.
 
 ## Output
 

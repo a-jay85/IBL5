@@ -74,7 +74,7 @@ describe('trade-review-preview.js reduced motion', () => {
         this.handler = h;
       },
     };
-    load('trade-review-preview.js', {
+    const sandbox: Record<string, unknown> = {
       window: {
         IBL_TRADE_REVIEW_CONFIGS: { 1: { userTeamId: 1, fromTeamId: 1, toTeamId: 2, rosterPreviewApiBaseUrl: '' } },
         innerWidth: 500,
@@ -88,7 +88,9 @@ describe('trade-review-preview.js reduced motion', () => {
       },
       fetch: () => new Promise(() => {}),
       AbortController,
-    });
+    };
+    load('trade-preview-view.js', sandbox);
+    load('trade-review-preview.js', sandbox);
     return {
       calls,
       toggle: () => {

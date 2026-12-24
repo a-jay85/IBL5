@@ -29,12 +29,16 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 {
     public const HALT = 'halt-before-redirect';
 
+    /** URL passed to HtmxHelper::redirect(), recorded by the redirect trap. */
+    public static mixed $redirectUrl = null;
+
     private MockDatabase $mockDb;
     private string $csrfToken = '';
 
     protected function setUp(): void
     {
         $this->mockDb = new MockDatabase();
+        self::$redirectUrl = null;
         $_SESSION = [];
         $_POST = [];
         $this->csrfToken = CsrfGuard::generateRawToken('trade_offer');
@@ -45,6 +49,24 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     {
         $_SESSION = [];
         $_POST = [];
+    }
+
+    /**
+     * Mimics the utf8mb4_unicode_ci lookup: case and trailing spaces are ignored,
+     * and the row carries the stored spelling.
+     *
+     * @return array{teamid: int, team_name: string}|null
+     */
+    private static function findTeamRow(string $teamName): ?array
+    {
+        $rows = [
+            'free agents' => ['teamid' => 0, 'team_name' => 'Free Agents'],
+            'metros' => ['teamid' => 1, 'team_name' => 'Metros'],
+            'stars' => ['teamid' => 2, 'team_name' => 'Stars'],
+            'rookies' => ['teamid' => 40, 'team_name' => 'Rookies'],
+        ];
+
+        return $rows[strtolower(rtrim($teamName))] ?? null;
     }
 
     private function buildController(
@@ -58,6 +80,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 
         $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepo->method('getTeamnameFromUsername')->willReturnMap([['metrosgm', $sessionTeam]]);
+        $teamIdentityRepo->method('getTeamByName')->willReturnCallback(self::findTeamRow(...));
 
         $authService = self::createStub(AuthServiceInterface::class);
         $authService->method('getUsername')->willReturn('metrosgm');
@@ -148,10 +171,10 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function postedOfferingTeamWithoutMismatchProvider(): array
     {
         return [
-            'matches session' => [['offeringTeam' => 'Metros']],
-            'empty string' => [['offeringTeam' => '']],
-            'non-string' => [['offeringTeam' => 5]],
-            'absent' => [[]],
+            'matches session' => [['offeringTeam' => 'Metros', 'listeningTeam' => 'Stars']],
+            'empty string' => [['offeringTeam' => '', 'listeningTeam' => 'Stars']],
+            'non-string' => [['offeringTeam' => 5, 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
         ];
     }
 
@@ -253,8 +276,8 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
     public static function fieldsCounterBoundaryProvider(): array
     {
         return [
-            'non-numeric' => [['fieldsCounter' => 'abc']],
-            'absent' => [[]],
+            'non-numeric' => [['fieldsCounter' => 'abc', 'listeningTeam' => 'Stars']],
+            'absent' => [['listeningTeam' => 'Stars']],
         ];
     }
 
@@ -291,6 +314,128 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
 
         $controller = $this->buildController($tradeOffer, $auditLogger);
         $this->submitUntilHalt($controller, ['listeningTeam' => 'Stars']);
+    }
+
+    /** @param array<string, mixed> $post */
+    private function assertPartnerRefused(array $post, string $loggedName): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        $auditLogger = self::createMock(LoggerInterface::class);
+        $auditLogger->expects(self::once())
+            ->method('warning')
+            ->with('trade_offer_unknown_partner', ['post' => $loggedName, 'session' => 'Metros'])
+            ->willReturnCallback(static function (): void {
+                throw new \Error(self::HALT);
+            });
+
+        $this->submitUntilHalt($this->buildController($tradeOffer, $auditLogger), $post);
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     */
+    #[DataProvider('unknownPartnerProvider')]
+    public function testUnknownPartnerIsRefusedBeforeCreatingOffer(array $post, string $loggedName): void
+    {
+        $this->assertPartnerRefused($post, $loggedName);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, string}>
+     */
+    public static function unknownPartnerProvider(): array
+    {
+        return [
+            'made up' => [['listeningTeam' => 'Nope FC'], 'Nope FC'],
+            'empty' => [['listeningTeam' => ''], ''],
+            'absent' => [[], ''],
+            'non-string' => [['listeningTeam' => ['Stars']], ''],
+        ];
+    }
+
+    #[DataProvider('partnerNameVariantProvider')]
+    public function testPartnerNameVariantIsRefusedBeforeCreatingOffer(string $name): void
+    {
+        $this->assertPartnerRefused(['listeningTeam' => $name], $name);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function partnerNameVariantProvider(): array
+    {
+        return [
+            'lower case' => ['stars'],
+            'upper case' => ['STARS'],
+            'trailing space' => ['Stars '],
+        ];
+    }
+
+    #[DataProvider('nonFranchisePartnerProvider')]
+    public function testNonFranchisePartnerIsRefusedBeforeCreatingOffer(string $name): void
+    {
+        $this->assertPartnerRefused(['listeningTeam' => $name], $name);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function nonFranchisePartnerProvider(): array
+    {
+        return [
+            'free agents' => ['Free Agents'],
+            'rookies' => ['Rookies'],
+        ];
+    }
+
+    public function testRefusedPartnerRedirectsBeforeCreatingOffer(): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        $originalServer = $_SERVER;
+        $_SERVER = self::buildRedirectTrap($originalServer);
+
+        try {
+            $this->buildController($tradeOffer)->submitTradeOffer(null, ['listeningTeam' => 'Nope FC']);
+            self::fail('submitTradeOffer returned despite an unknown partner');
+        } catch (\Error $e) {
+            self::assertSame(self::HALT, $e->getMessage());
+        } finally {
+            $_SERVER = $originalServer;
+        }
+
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&error=That%20trade%20partner%20does%20not%20exist.%20Pick%20a%20team%20from%20the%20list.',
+            self::$redirectUrl,
+        );
+    }
+
+    /**
+     * HtmxHelper::redirect() checks HTTP_HX_REQUEST right before exit; this records
+     * the redirect URL from the call stack and halts there.
+     *
+     * @param array<string, mixed> $server
+     * @return \ArrayObject<string, mixed>
+     */
+    private static function buildRedirectTrap(array $server): \ArrayObject
+    {
+        return new class ($server) extends \ArrayObject {
+            public function offsetExists(mixed $key): bool
+            {
+                if ($key === 'HTTP_HX_REQUEST') {
+                    foreach (debug_backtrace(0) as $frame) {
+                        if (($frame['class'] ?? '') === \Utilities\HtmxHelper::class && $frame['function'] === 'redirect') {
+                            TradingControllerSubmitOfferCharacterizationTest::$redirectUrl = $frame['args'][0] ?? null;
+                        }
+                    }
+                    throw new \Error(TradingControllerSubmitOfferCharacterizationTest::HALT);
+                }
+                return parent::offsetExists($key);
+            }
+        };
     }
 
     public function testInvalidCsrfTokenRedirectsBeforeCreatingOffer(): void

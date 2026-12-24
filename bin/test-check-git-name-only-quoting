@@ -641,7 +641,7 @@ case_all_mode_flags_wt_up_without_z() {
     d="$(casedir all_mode_flags_wt_up_without_z)"
     mkrepo "$d"
     mkdir -p "$d/bin"
-    sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
+    sed 's/diff -z --no-renames --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
         "$ROOT/bin/wt-up" >"$d/bin/wt-up"
     line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/wt-up" | cut -d: -f1)"
     [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/wt-up, got lines '$line'"

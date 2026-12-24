@@ -2,14 +2,15 @@
 # bin/website-affecting — classify a list of changed files as website-affecting or not.
 #
 # Reads a newline-separated list of repo-relative changed file paths from stdin
-# (as emitted by `git diff --name-only`). Exits 0 = "affects website (RUN/BUILD)",
+# (as emitted by `git diff --no-renames --name-only`; without --no-renames a
+# moved file hides its old name). Exits 0 = "affects website (RUN/BUILD)",
 # exits 1 = "does NOT affect website (SKIP)".
 #
 # Fail-safe: empty stdin, unexpected input, or any internal error → exit 0 (BUILD).
 # Caller is responsible for computing the file list; this script only classifies it.
 #
 # Usage:
-#   git diff --name-only master...HEAD | bin/website-affecting
+#   git diff --no-renames --name-only master...HEAD | bin/website-affecting
 #   printf 'README.md\ndocs/foo.md\n' | bin/website-affecting  # docs/foo.md (example)
 #   bin/website-affecting --help
 #
@@ -155,9 +156,9 @@ if [ "${1:-}" = "--help" ]; then
     cat <<'HELP'
 bin/website-affecting — classify changed files as website-affecting or not.
 
-Usage: git diff --name-only master...HEAD | bin/website-affecting
+Usage: git diff --no-renames --name-only master...HEAD | bin/website-affecting
 
-Reads newline-separated repo-relative paths from stdin (git diff --name-only).
+Reads newline-separated repo-relative paths from stdin (git diff --no-renames --name-only).
 Exit 0 = affects website (RUN/BUILD). Exit 1 = does not affect website (SKIP).
 Fail-safe: empty or unexpected input → exit 0 (BUILD).
 

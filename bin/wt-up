@@ -110,7 +110,7 @@ fi
 # affects the actual website. Fails toward building: an unknown path, an empty
 # diff, or any predicate error -> build. Override with --force.
 if [ "$FORCE" = false ]; then
-    CHANGED=$(git -C "$WORKTREE_PATH" diff -z --name-only master...HEAD 2>/dev/null | tr '\0' '\n' || true)
+    CHANGED=$(git -C "$WORKTREE_PATH" diff -z --no-renames --name-only master...HEAD 2>/dev/null | tr '\0' '\n' || true)
     if [ -n "$CHANGED" ]; then
         if ! printf '%s\n' "$CHANGED" | "$REPO_ROOT/bin/website-affecting" >/dev/null 2>&1; then
             echo "No website-affecting changes vs master — skipping preview." >&2

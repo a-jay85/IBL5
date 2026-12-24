@@ -6,7 +6,7 @@
 # The caller provides api_get, api_get_paged, master_red_read, pdf_ensure_commit
 # (bin/lib/pr-diff-fingerprint.sh), REPO, CONTEXT, GH_API_CMD and DRY_RUN.
 # Callers run these under `if`, which turns off `set -e`, so every step carries its own
-# `|| return 1`. A return of 1 means "state unreadable", never "hold".
+# `|| return 1`, and the caller sets pipefail. A return of 1 means "state unreadable", never "hold".
 
 OVERLAP_PY="$(dirname "${BASH_SOURCE[0]}")/overlap_retest.py"
 OVERLAP_WORKFLOW="overlap-retest.yml"
@@ -26,28 +26,41 @@ _overlap_decide() {
 }
 
 # overlap_files PR SHA BASE HOTFIX: git-only first pass. Sets OVERLAP_FILES, OVERLAP_LOG and the verdict.
+# A dry run never fetches. It asks origin for master's tip, and a commit missing from this
+# clone makes the state unreadable, so a stale clone cannot report a false "clear".
 overlap_files() {
     local pr="$1" sha="$2" base="$3" cmp ahead mb tip
     if [ "$base" != master ]; then
         echo "OVERLAP: PR $pr targets $base; only master PRs are retested" >&2
         OVERLAP_VERDICT=clear; OVERLAP_REASON=base; return 0
     fi
-    pdf_ensure_commit "$sha" || return 1
-    if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-        cmp="$(api_get "repos/$REPO/compare/$sha...master?per_page=1")" || return 1
-        ahead="$(jq -r '.ahead_by' <<<"$cmp")" || return 1
-        [[ "$ahead" =~ ^[0-9]+$ ]] && [ "$ahead" -le 500 ] || return 1
-        git fetch --quiet --depth="$((ahead + 20))" origin master || return 1  # shallow-ok: already shallow
-        tip="$(git rev-parse FETCH_HEAD)" || return 1
-        mb="$(jq -r '.merge_base_commit.sha' <<<"$cmp")" || return 1
-    else
-        git fetch --quiet origin master || return 1
-        tip="$(git rev-parse FETCH_HEAD)" || return 1
+    if [ "$DRY_RUN" -eq 1 ]; then
+        tip="$(git ls-remote --exit-code origin refs/heads/master)" || return 1
+        tip="${tip%%$'\t'*}"
+        if ! git cat-file -e "$sha^{commit}" 2>/dev/null || ! git cat-file -e "$tip^{commit}" 2>/dev/null; then
+            echo "OVERLAP: dry run does not fetch; run 'git fetch origin' first" >&2
+            return 1
+        fi
         mb="$(git merge-base "$sha" "$tip")" || return 1
+    else
+        pdf_ensure_commit "$sha" || return 1
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            cmp="$(api_get "repos/$REPO/compare/$sha...master?per_page=1")" || return 1
+            ahead="$(jq -r '.ahead_by' <<<"$cmp")" || return 1
+            [[ "$ahead" =~ ^[0-9]+$ ]] && [ "$ahead" -le 500 ] || return 1
+            git fetch --quiet --depth="$((ahead + 20))" origin master || return 1  # shallow-ok: already shallow
+            tip="$(git rev-parse FETCH_HEAD)" || return 1
+            mb="$(jq -r '.merge_base_commit.sha' <<<"$cmp")" || return 1
+        else
+            git fetch --quiet origin master || return 1
+            tip="$(git rev-parse FETCH_HEAD)" || return 1
+            mb="$(git merge-base "$sha" "$tip")" || return 1
+        fi
     fi
     git merge-base --is-ancestor "$mb" "$tip" || return 1
-    OVERLAP_FILES="$(git diff --no-renames --name-only "$mb" "$sha")" || return 1
-    OVERLAP_LOG="$(git log --no-renames --name-only --format='%x01%H%x09%ct' "$mb..$tip")" || return 1
+    # -z keeps git from quoting names. A shell variable cannot hold NUL, so each becomes a newline.
+    OVERLAP_FILES="$(git diff --no-renames --name-only -z "$mb" "$sha" | tr '\0' '\n')" || return 1
+    OVERLAP_LOG="$(git log --no-renames --name-only -z --format='%x01%H%x09%ct' "$mb..$tip" | tr '\0' '\n')" || return 1
     _overlap_decide "$4"
 }
 

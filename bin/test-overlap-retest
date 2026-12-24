@@ -21,7 +21,7 @@ REPLAY="$SCRIPT_DIR/fixtures/overlap-retest/replay-5021-5023.json"
 
 CASES="replay core-base core-margin core-cap core-expiry core-exempt core-parse
 gate-hold gate-update gate-fingerprint gate-unreadable gate-env gate-repeat gate-shallow
-gate-base gate-red gate-cap gate-rename scan-flip scan-redispatch scan-failure scan-flags
+gate-base gate-red gate-cap gate-rename gate-names scan-flip scan-redispatch scan-failure scan-flags scan-dry-fetch
 update-script workflow-shape"
 
 ONLY=""
@@ -451,6 +451,23 @@ case_gate_rename() {
     want_state "gate-rename: master renaming a file the PR edits holds" pending
 }
 
+case_gate_names() {
+    local name=$'caf\u00e9 "q".txt'
+    fixture gate-names
+    g checkout -q feature
+    echo mine > "$WORK/$name"
+    PR_SHA="$(commit_at $PR_AT pr-name)"
+    g checkout -q master
+    g reset -q --hard "$BASE_SHA"
+    echo theirs > "$WORK/$name"
+    commit_at $MASTER_AT sibling-name >/dev/null
+    g push -qf origin master feature
+    set_head "$PR_SHA"
+    gate
+    want_state "gate-names: a shared non-ASCII, quoted name holds" pending
+    h_contains "gate-names: the hold names the real path" "$(last_desc)" "changed $name;"
+}
+
 # pr_json <n> <sha>
 pr_json() { printf '{"number":%s,"head":{"sha":"%s"},"base":{"ref":"%s"},"labels":[],"auto_merge":null}' "$1" "$2" "${3:-master}"; }
 open_prs() { local IFS=,; printf '[[%s]]' "$*" > "$FX/open.json"; }
@@ -540,6 +557,26 @@ case_scan_flags() {
     OVERLAP_RETEST=0 scan
     h_eq "scan-flags: off exits 0" 0 "$RC"
     h_eq "scan-flags: off makes no API call" 0 "$(lines "$FX/calls.log")"
+}
+
+# A dry run must not fetch, and must not call a stale clone clear.
+case_scan_dry_fetch() {
+    local tip refs
+    fixture scan-dry-fetch
+    git clone -q "$ORIGIN" "$FX/other"
+    tip="$(git -C "$FX/other" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m newer \
+        && git -C "$FX/other" push -q origin HEAD:master && git -C "$FX/other" rev-parse HEAD)"
+    open_prs "$(pr_json 7 "$PR_SHA")"
+    set_status "$PR_SHA" success
+    refs="$(g for-each-ref)"
+    scan --dry-run
+    h_eq "scan-dry-fetch: a stale clone exits 2" 2 "$RC"
+    h_contains "scan-dry-fetch: says why" "$(cat "$FX/err")" "dry run does not fetch"
+    h_eq "scan-dry-fetch: refs are unchanged" "$refs" "$(g for-each-ref)"
+    h_eq "scan-dry-fetch: the new commit was not fetched" no \
+        "$(if g cat-file -e "$tip^{commit}" 2>/dev/null; then echo yes; else echo no; fi)"
+    scan
+    h_eq "scan-dry-fetch: a real scan fetches and holds" "0 1" "$RC $(posted)"
 }
 
 # --- update script and workflow ----------------------------------------------

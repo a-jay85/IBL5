@@ -65,8 +65,11 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
                 $declineMessage = TradingService::buildDeclineMessage($rejectingUserDiscordID, $actingTeam);
                 \Discord\Discord::sendDM($receivingUserDiscordID, $declineMessage);
             } catch (\Exception $e) {
-                // Silently fail if Discord notification fails
-                // The trade rejection itself has already succeeded
+                // The rejection has already succeeded, so a failed notice is logged, not rethrown.
+                $this->tradeLogger->error('Discord decline notification failed', [
+                    'offer_id' => $offerId,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 

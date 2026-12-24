@@ -30,6 +30,8 @@ final class LocalClassLoaderPrependTest extends TestCase
 
         self::assertContains('ibl5/scripts/bulkJsbImport.php', $checked);
         self::assertContains('ibl5/scripts/bug-pipeline/_bootstrap.php', $checked);
+        self::assertContains('ibl5/bin/delete-account', $checked);
+        self::assertContains('bin/test-sim-recap-tick', $checked);
         self::assertSame(
             [],
             $offenders,
@@ -38,29 +40,22 @@ final class LocalClassLoaderPrependTest extends TestCase
     }
 
     /**
-     * Every PHP file under ibl5/scripts, plus the files in ibl5/bin and bin that
-     * resolve a classes/ directory relative to their own location.
+     * Every file under the script directories. Only files that call
+     * spl_autoload_register contribute, whatever path they build for classes/.
      *
      * @return iterable<string, string> repo-relative path => source
      */
     private function candidateFiles(string $repoRoot): iterable
     {
-        foreach (['ibl5/scripts', 'ibl5/bin', 'bin'] as $directory) {
+        foreach (['ibl5/scripts', 'ibl5/bin', 'ibl5/migrations', 'bin'] as $directory) {
             $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(
                 $repoRoot . '/' . $directory,
                 \FilesystemIterator::SKIP_DOTS,
             ));
             foreach ($files as $file) {
                 self::assertInstanceOf(\SplFileInfo::class, $file);
-                $source = (string) file_get_contents($file->getPathname());
-                if (
-                    $directory !== 'ibl5/scripts'
-                    && preg_match('#realpath\(__DIR__ \. \'[^\']*/classes\'\)#', $source) !== 1
-                ) {
-                    continue;
-                }
 
-                yield substr($file->getPathname(), strlen($repoRoot) + 1) => $source;
+                yield substr($file->getPathname(), strlen($repoRoot) + 1) => (string) file_get_contents($file->getPathname());
             }
         }
     }

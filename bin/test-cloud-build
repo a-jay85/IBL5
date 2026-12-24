@@ -1204,6 +1204,7 @@ case_stack_db_tests() {
     tests_only_case 'only words about tests' $'Start the worktree stack with `bin/wt-stack start demo` and leave it up through `bin/post-plan-now`. Run the new file plus `FooTest` in the `database` group. Expected: both new tests fail on the old roster.\n\nThen `bin/wt-stack stop demo`.'
     tests_only_case 'stacked branch' $'Stacks on `other-branch`, which renames a column.\n\nRun `bin/wt-db-test demo`.'
     tests_only_case 'mutation block is judged by its check' $'Run `bin/wt-db-test demo`.\n\n## Executable Mutations\n\nRows 3 and 7 need the stack.\n```yaml\nrow: 6\nfile: a.php\nmatch: submit()\nreplace: press()\ncheck: grep -q x a.php\n```'
+    tests_only_case 'harmless comment in a fence' $'```bash\nbin/wt-up demo --seed  # seeded database\nbin/db-test-up demo\n```'
     tests_only_case 'commands in a fence' $'Run these:\n```bash\nbin/wt-up demo\nbin/db-test-up demo\n```'
 }
 
@@ -1342,6 +1343,9 @@ case_stack_unexplained() {
         rule_case "negated test [$negated]" "Start it with \`bin/wt-stack start demo\`. $negated" \
             'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
     done
+    rule_case 'comment on a stack command' \
+        $'```bash\nbin/wt-up demo --seed  # afterwards submit the form\nbin/wt-db-test demo\n```' \
+        'starts a local stack: bin/wt-up d (may use the stack for more than tests'
     local start='Start it with `bin/wt-stack start demo`.' run='Run `bin/wt-db-test demo`.'
     local why='starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
     rule_case 'stack alone' "$start" "$why"

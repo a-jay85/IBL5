@@ -20,10 +20,12 @@
 #   */fixtures/*, test-*, *.md, or this gate), a non-comment line holding a
 #   `git diff` call (with -C <dir>, -c <k=v> or --long options allowed between
 #   git and diff), no merge-base outside a trailing comment, and at least one
-#   origin/<ref> operand that is on neither side of a `...`. One closing quote
-#   may sit between the ref and the dots, and the ref may hold dots or a
-#   ${VAR:-default}. Locally HEAD is the branch tip, so three-dot and
-#   merge-base narrowing are correct there. `git log A..B` is not matched.
+#   origin/<ref> operand that is not followed by `...` and is not the right
+#   side of an `origin/<ref>...` pair. So `HEAD...origin/<ref>` is still a hit.
+#   One closing quote may sit between the ref and the dots, and the ref may
+#   hold dots or a ${VAR:-default}. Locally HEAD is the branch tip, so
+#   three-dot and merge-base narrowing are correct there. `git log A..B` is not
+#   matched.
 # ---
 # Accepted: lines whose first non-space character is #, and lines carrying
 # the marker `two-dot-ok: <reason>` (reason of 10+ characters) on the same

@@ -192,3 +192,4 @@
 2 bin/test-cloud-session
 2 bin/test-cloud-gh
 2 bin/test-cloud-build
+1 bin/test-disk-guard

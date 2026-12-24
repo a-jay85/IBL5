@@ -11,7 +11,7 @@
 #   bin/sim-recap-cron-setup, bin/pr-cycle-tick-cron-setup,
 #   bin/automouse/*-digest-cron-setup, bin/backups-sync-setup,
 #   bin/bug-pipeline-cron-setup, bin/docfix-poll, bin/db-backups-pull,
-#   bin/launchd-health-cron-setup, bin/usage-gate-cron-setup,
+#   bin/launchd-health-cron-setup, bin/usage-gate-cron-setup, bin/disk-guard,
 #   bin/post-merge-steps/launchd-rewrap-installed
 #
 # Every emitter writes with printf, tab indentation and one trailing newline

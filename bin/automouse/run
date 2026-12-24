@@ -1219,6 +1219,9 @@ append_cost_row() {
     local logged_cost sid pricer_json provenance cost tier peak_raw peak_k
     local inp out cr w5 w1 peak_ctx_raw compactions_main compactions_sub
     local surcharge_low surcharge_high price_asof surcharge_cell report sidecar hrc hdir hcost hin hout hcr
+    # One day per row: report name, sidecar name, row date and header must agree
+    # even when this call crosses midnight. COST_TODAY lets the test pin it.
+    local today=${COST_TODAY:-$(date +%F)}
     # Sibling-relative, never $REPO: a worktree copy of `run` must price with its
     # own checkout's pricer, not the main checkout's.
     local root="${SELF_DIR:-}/.."
@@ -1290,13 +1293,13 @@ append_cost_row() {
         surcharge_cell=$(printf '%.2f\xe2\x80\x93%.2f' "$surcharge_low" "$surcharge_high") \
             || surcharge_cell="—"
     fi
-    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-costs.md"
+    report="$NIGHTLY_DIR/reports/$today-costs.md"
     mkdir -p "$(dirname "$report")"
     # Write sidecar: one JSON line per phase, all 20 keys unconditionally (null for missing).
-    sidecar="$NIGHTLY_DIR/logs/$(date +%Y-%m-%d).costs.jsonl"
+    sidecar="$NIGHTLY_DIR/logs/$today.costs.jsonl"
     mkdir -p "$(dirname "$sidecar")"
     jq -n -c \
-        --arg  date             "$(date +%Y-%m-%d)" \
+        --arg  date             "$today" \
         --arg  plan             "$plan" \
         --arg  phase            "$phase" \
         --arg  model            "$model" \
@@ -1330,7 +1333,7 @@ append_cost_row() {
     # Create report with new 13-column header; or strip-then-migrate the old 6-column form.
     if [ ! -f "$report" ]; then
         printf '# Automouse cost roll-up — %s\n\n| Plan | Phase | Model | Tier | Cost ($) | Surcharge est ($) | Peak Ctx (K) | In | Out | Cache-read | CW-5m | CW-1h | Prov |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n' \
-            "$(date +%Y-%m-%d)" > "$report"
+            "$today" > "$report"
     fi
     # Strip the weekly section BEFORE migrating (weekly-section pipe rows must not be
     # padded) and BEFORE appending — the bug that ate every row but the day's first.
@@ -1381,10 +1384,10 @@ strip_weekly_section() {
     ' "$report" > "$tmp" && mv "$tmp" "$report"
 }
 
-# Return the date N days ago in YYYY-MM-DD format. Works on both BSD (macOS,
-# date -v) and GNU (Linux/CI, date -d) date implementations.
+# Return the date N days before day $2 in YYYY-MM-DD format. Works on both BSD
+# (macOS, date -v) and GNU (Linux/CI, date -d) date implementations.
 _date_ago() {
-    date -v-"$1"d +%F 2>/dev/null || date -d "$1 days ago" +%F
+    date -j -v-"$1"d -f %F "$2" +%F 2>/dev/null || date -d "$2 $1 days ago" +%F
 }
 
 # Rebuild the trailing-7-days weekly aggregate at the bottom of today's costs
@@ -1417,13 +1420,15 @@ day_exit_lines() {
 regenerate_weekly_section() {
     local report=$1 reports_dir logs_dir d f i lf
     local all_sidecar cost_rows tok_rows tok_stream split_miss unpriced dedup_sidecar
-    local floor_raw low_raw high_raw floor_total low_total high_total
+    local floor_raw low_raw high_raw floor_total low_total high_total today
+    # The window ends on the report's own day, never a fresh clock read.
+    today=${report##*/}; today=${today%-costs.md}
     reports_dir=$(dirname "$report")
     logs_dir="$NIGHTLY_DIR/logs"
     strip_weekly_section "$report"
     all_sidecar=$(mktemp)
     for i in 0 1 2 3 4 5 6; do
-        d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"
+        d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"
         if [ -f "$f" ]; then cat "$f" >> "$all_sidecar"; fi
     done
     # weekly-stub-dedup:begin
@@ -1458,7 +1463,7 @@ regenerate_weekly_section() {
         ' "$all_sidecar")" || true
     fi
     for i in 0 1 2 3 4 5 6; do
-        d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"; lf=$(day_logs "$logs_dir" "$d")
+        d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"; lf=$(day_logs "$logs_dir" "$d")
         if [ ! -f "$f" ] && [ -n "$lf" ]; then
             fb=$(day_exit_lines "$logs_dir" "$d" | wc -l | tr -d ' ') || fb=0
             unpriced=$(( unpriced + ${fb:-0} ))
@@ -1490,7 +1495,7 @@ regenerate_weekly_section() {
             # those logs carry only the truncated stream peak that the split-miss comment
             # below calls out as unreliable, so a legacy day never trips the flag.
             for i in 0 1 2 3 4 5 6; do
-                d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"
+                d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"
                 if [ ! -f "$f" ]; then
                     lf=$(day_logs "$logs_dir" "$d")
                     if [ -n "$lf" ]; then

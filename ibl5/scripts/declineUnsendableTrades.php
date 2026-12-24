@@ -110,7 +110,10 @@ try {
         \Discord\Discord::init($host);
     }
 
-    $result = \Trading\UnsendableTradeOfferSweeper::fromDb($db)->sweep(
+    $result = \Trading\UnsendableTradeOfferSweeper::fromDb(
+        $db,
+        new \Repositories\TeamIdentityRepository($db),
+    )->sweep(
         $dryRun,
         static function (string $line): void {
             fwrite(STDOUT, $line . "\n");

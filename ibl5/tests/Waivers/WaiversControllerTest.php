@@ -244,7 +244,7 @@ class WaiversControllerTest extends TestCase
         $controller->handleWaiverRequest('gm');
     }
 
-public function testOlympicsGetRendersRefusalWithoutLoadingFormData(): void
+    public function testOlympicsGetRendersRefusalWithoutLoadingFormData(): void
     {
         $teamIdentityRepoStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepoStub->method('getUserByUsername')->willReturn($this->userRow('gm'));

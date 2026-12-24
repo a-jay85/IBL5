@@ -195,9 +195,14 @@ class WaiversViewTest extends TestCase
     {
         $output = $this->view->renderOlympicsRefusal();
 
-        $this->assertStringContainsString('ibl-alert--error', $output);
-        $this->assertStringContainsString('Waiver moves are not available in the Olympics.', $output);
-        $this->assertStringNotContainsString('<form', $output);
+        // Exact match: pins the wrapper, the title and the banner order, and proves there is no form.
+        $this->assertSame(
+            '<div class="waivers-page">'
+            . '<h1 class="ibl-title">Waivers</h1>'
+            . '<div class="ibl-alert ibl-alert--error">Waiver moves are not available in the Olympics.</div>'
+            . '</div>',
+            $output,
+        );
     }
 
     public function testPlayerOptionsRenderAsOptionTags(): void

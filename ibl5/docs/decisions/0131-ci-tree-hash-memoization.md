@@ -1,6 +1,6 @@
 ---
 description: Heavy jobs in the two required CI contexts, plus the Visual Regression and Lighthouse PR jobs, skip when the HEAD tree over a declared input path set already passed, keyed by `bin/ci-memo` and stored in `actions/cache`.
-last_verified: 2026-12-14
+last_verified: 2026-12-24
 ---
 
 # ADR-0131: CI tree-hash memoization of heavy jobs
@@ -88,3 +88,13 @@ A memo hit skips Visual Regression, so its head has no gallery. Human-signoff th
 The step and human-signoff share `_ui_memo_reuse_source`, so both sides apply one acceptance test. Human-signoff keeps rejecting diverged compares.
 
 Every error runs Visual Regression. Non-website diffs keep the skip. The other E2E jobs keep the memo skip.
+
+## Addendum 2026-12-24: the tests key covers what the shell harnesses read
+
+`bin/test-*` harnesses read tracked files outside the tests key, so a change to one of those files could hit the memo and skip the harness ([backlog#2539](https://github.com/a-jay85/IBL5-backlog/issues/2539)). `bin/test-postplan-arm-conditions` imports `tools/postplan-harness`, and one file of that harness package was in the key.
+
+`.github/ci-memo/tests.paths` now lists `ibl5`, `tools`, `engine` and `docker` whole, plus the root files the scripts read. `ibl5/coverage-baseline.json` stays out, because CI commits it to master on its own. The coverage regression step in the `test` job reads it, so a PR that hand-edits only that file still gets a memo hit, as it did before. The wider key also costs hits. Of 903 master commits in 30 days, 166 touched only files outside the old key and 99 touch only files outside the new one.
+
+`bin/test-ci-memo` case `harness-reads` fails when a script under `bin/` or `ibl5/bin/` names an uncovered tracked path through a variable that holds the live repo root. A new read needs an edit under one of those directories, which are in the key, so the guard always runs on the change that adds it.
+
+The guard cannot trace a bare relative read after a `cd` to the repo root, a whole-tree listing such as `git ls-files`, or a path built inside Python or awk. It also cannot see a file that first appears at a path a script already names, because adding that file alone leaves the key unchanged. After this widening those reads can miss only `.archive/`, the coverage snapshot and the few root files that `tests.paths` leaves out.

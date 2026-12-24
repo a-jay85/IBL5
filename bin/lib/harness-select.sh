@@ -247,7 +247,7 @@ hs_nonreader() { # <harness>; true only when the generated list holds exactly th
 
 hs_nonreader_eligible() { # <harness>; true when a leg runs it and the isolated job does not
     awk -v h="$1" '$1 ~ /^[0-9]+$/ { for (i = 2; i <= NF; i++) if ($i !~ /^[A-Za-z_][A-Za-z0-9_]*=/) { if ($i == h) f = 1; break } } END { exit !f }' "$HS_LEGS" || return 1
-    [ ! -f .github/workflows/tests.yml ] || ! grep -qF -- "' $1 '" .github/workflows/tests.yml
+    [ ! -f .github/workflows/tests.yml ] || ! grep -qF -- "' $1 '" .github/workflows/tests.yml  # wiring-match-ok: matches the whole name between the quotes and spaces of HARNESS_SELECTED
 }
 
 hs_check_nonreaders() { # fails on a stale entry or a leg step without the tripwire flag

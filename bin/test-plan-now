@@ -23,8 +23,8 @@
 set -u
 # `stop` runs only the stop-signal cases, and ST1 to ST5 run one of them.
 case "$#:${1:-}" in
-    0:|1:stop|1:ST[1-5]) ONLY="${1:-}" ;;
-    *) echo "usage: bin/test-plan-now [stop|ST1..ST5]" >&2; exit 2 ;;
+    0:|1:stop|1:ST[1-5]|1:launchd) ONLY="${1:-}" ;;
+    *) echo "usage: bin/test-plan-now [stop|ST1..ST5|launchd]" >&2; exit 2 ;;
 esac
 # plan-now withholds FABLE_OK from a headless caller (T-3c sets it back), so an
 # inherited value must not decide the T-3 cases.
@@ -657,6 +657,49 @@ if stop_on ST5; then
 run_case_stop none selfkill
 want "ST5 a KILL before the limit keeps its exit code" "$(cat "$STOP_LOG")" "plan-now: claude exited 137 after "
 want_no "ST5 a KILL before the limit is not called a timeout" "$(cat "$STOP_LOG")" "timeout killed it"
+fi
+# Opt-in and macOS only: the same stop, delivered by a real `launchctl remove`. The
+# full run leaves it out, so the suite never loads a launchd job on its own.
+if [ "$ONLY" = launchd ]; then
+if [ "$(uname)" != Darwin ] || ! command -v launchctl >/dev/null 2>&1; then
+    echo "SKIP: the launchd case needs macOS"
+else
+    LD_DIR="$TMP/launchd"; mkdir -p "$LD_DIR/gate"
+    LD_LABEL="com.ibl5.plan-now-remove-check-$$"
+    cat > "$LD_DIR/claude" <<'LD_EOF'
+#!/usr/bin/env bash
+d=$(dirname "$0")
+trap '' TERM
+sleep 120 & echo "$!" > "$d/child.pid"
+echo "$$" > "$d/claude.pid"
+while :; do sleep 1; done
+LD_EOF
+    chmod +x "$LD_DIR/claude"
+    plans_reset
+    ld_runner=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$LD_DIR/claude" PLAN_NOW_PLANS_DIR="$PLANS" \
+        "$PLAN_NOW" --no-dm "$PROMPT" 2>&1 | sed -n 's/^  runner: //p')
+    # The fake is not a logged-in claude, so both pre-call gates are stubbed to pass.
+    # The harness fakes HOME, so the job's login shell finds only /bin/bash. Name this bash.
+    { printf '#!%s\nexport IBL5_USAGE_GATE_STATE_DIR=%q\n' "$BASH" "$LD_DIR/gate"
+      sed 's/^\. "\$LOGIN_PREFLIGHT_LIB"$/login_preflight() { return 0; }; usage_prestart_gate() { return 0; }/' "$ld_runner"
+    } > "$LD_DIR/job"
+    chmod +x "$LD_DIR/job"; rm -f "$ld_runner"
+    ( . "$REPO_ROOT_GATE/lib/launchd-job.sh"; ljob_submit "$LD_LABEL" "$LD_DIR/log" "$LD_DIR/job" )
+    for i in $(seq 1 60); do [ -s "$LD_DIR/claude.pid" ] && break; sleep 0.2; done
+    if [ -s "$LD_DIR/claude.pid" ]; then
+        launchctl remove "$LD_LABEL"
+        sleep 8
+        for f in claude child; do
+            p=$(cat "$LD_DIR/$f.pid")
+            if kill -0 "$p" 2>/dev/null; then fail "launchd: $f is dead after launchctl remove"; kill -KILL "$p"
+            else ok "launchd: $f is dead after launchctl remove"; fi
+        done
+        want "launchd: the runner logged the stop" "$(cat "$LD_DIR/log")" "plan-now: RESULT failed — a stop signal"
+    else
+        fail "launchd: the fake claude never started: $(cat "$LD_DIR/log" 2>/dev/null)"
+        launchctl remove "$LD_LABEL" 2>/dev/null || true
+    fi
+fi
 fi
 # === end stop-signal cases ===
 if [ -n "$ONLY" ]; then h_done; exit; fi

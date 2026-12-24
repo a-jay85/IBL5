@@ -241,6 +241,7 @@ class LiveGit:
         # HEAD before the current rebase; None outside one. The public rebase methods
         # clear it in `finally`. The SIGTERM handler reads it to abort and restore.
         self._pre_rebase_sha: Optional[str] = None
+        self.killed_children: list = []    # reap_live_groups()'s return, set by that handler
         self._squashed_from: Optional[str] = None   # pre-squash HEAD while a squash is live
         self._last_squash_note: str = ""
         self._decline_retries_used: int = 0   # Opus decline retries spent this run
@@ -253,6 +254,9 @@ class LiveGit:
         present; otherwise it is a no-op to avoid destroying committed work during
         unrelated phases. New untracked files are deleted only after `reset --hard`
         exits 0 and git reports no merge or rebase left; anything else keeps them.
+
+        An index.lock left behind by a git child in `killed_children` is removed first,
+        or every restore step below would refuse to run.
         """
         pre = self._pre_rebase_sha
         if pre is None:
@@ -264,6 +268,17 @@ class LiveGit:
             proc = self._emergency_git("rev-parse", "--git-path", name)
             out = proc.stdout.strip() if proc else ""
             return os.path.join(self.worktree, out) if out else ""
+        # A lock older than the child's start belongs to some other process.
+        starts = [started for argv, started in self.killed_children
+                  if argv[:3] == ["git", "-C", self.worktree]
+                  and _git_step(tuple(argv[3:])).split()[-1] not in _NET_SUBCOMMANDS]
+        if starts:
+            try:
+                lock = _git_path("index.lock")
+                if lock and os.path.getmtime(lock) >= min(starts):
+                    os.remove(lock)
+            except OSError:  # no lock, or cannot remove it; signal handler: never raise
+                pass
         merge_proc = self._emergency_git("rev-parse", "-q", "--verify", "MERGE_HEAD")
         merging = merge_proc.stdout.strip() if merge_proc else ""
         if not merging and not any(

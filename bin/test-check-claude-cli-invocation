@@ -521,6 +521,9 @@ perm_hit perm_q_sub_procsub_comment_brace_hit $'{<(: # it\'s\n),--add-dir}' "$BR
 perm_hit perm_q_sub_unmodeled_brace_hit '"$(time : '\''"'\'')"{--add-dir,/}' "$BRACE"
 perm_pass perm_q_sub_quoted_whole_pass '"$(: '\''"'\'') {a,b} $v"'
 perm_pass perm_q_sub_escaped_brace_pass '"$(: '\''"'\'')"\{a,b}'
+# The second $ of $$ does not open a $'..' string, so what follows the closing quote is unquoted.
+perm_hit perm_q_sub_pid_quote_var_hit '$$'\''\'\''$v' "$SQB_ARGV"
+perm_hit perm_q_sub_pid_quote_brace_hit '$$'\''\'\''{--add-dir,/}' "$BRACE"
 
 # mask_mutant LABEL CASE OLD NEW GONE  -- rebuild the gate with OLD replaced by NEW and rerun the
 # fixture of CASE. The mutated gate must still run and must no longer print GONE. mutant()

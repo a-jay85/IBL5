@@ -778,7 +778,7 @@ function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, s, nd, dp, doc
 # perm_mask: word w with each substitution replaced by a plain stand-in, so a walker that only
 # tracks quotes cannot trip on a quote, paren or brace inside one. An unquoted $(...) or ${...}
 # becomes "$_", which still reads as an expansion. A quoted one, a backtick pair, and <(...) or
-# >(...) become "_". When perm_sub_end or perm_bt_end returns 0, the result is text that both
+# >(...) become "_", and $$ becomes "__" so its second $ cannot open a $-quoted string. When perm_sub_end or perm_bt_end returns 0, the result is text that both
 # walkers report if w could hold a brace expansion, or an unquoted "$_" if it could not.
 # Callers OR the raw read with the masked read, so the mask can only add findings.
 function perm_mask(w,    sq, n, i, c, nx, q, k, out) {
@@ -789,7 +789,7 @@ function perm_mask(w,    sq, n, i, c, nx, q, k, out) {
         if (q == sq) { if (c == sq) q = ""; out = out c; continue }
         if (c == "\\") { out = out c nx; i++; continue }
         if (q == "a") { if (c == sq) q = ""; out = out c; continue }
-        if (c == "$" && nx ~ /[?*#@!$-]/) { out = out c nx; i++; continue }   # mask: $$ and $? are parameters
+        if (c == "$" && nx ~ /[?*#@!$-]/) { out = out ((nx == "$") ? "__" : c nx); i++; continue }   # mask: $$ and $? are parameters
         k = -1
         if (c == "`") k = perm_bt_end(w, i)   # mask: step over a backtick pair
         else if (c == "$" && (nx == "(" || nx == "{")) k = perm_sub_end(w, i + 1, (nx == "{" && q == "\"") ? 3 : 0)   # mask: step over $( and ${

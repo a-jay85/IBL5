@@ -152,6 +152,58 @@ is_parse_only_cmd() {
 # local, and row_ci_needs uses this regex to decide the CI job starts the db stack.
 PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-up|run-migrations|mariadb'
 
+# row_reads_outside <cmd> [<worktree root>] exits 0 and prints the reason when the command text
+# names a path the prefire pass key does not cover, else exits 1. The key hashes this worktree and
+# ./jsb-native only, so prefire-verify writes and reads no pass record for such a row
+# (backlog#2517). It reads text and leans toward 0: a wrong 0 costs one re-run, and a wrong 1 can
+# print a cached pass for a check that would now fail. A quoted pattern such as '/foo/' counts.
+# It cannot see:
+#   - a path inside a script the row runs, or the default path a tool picks for itself
+#   - a path a command prints, such as W=$(some-tool) && cd "$W" (the two git forms below are seen)
+#   - a fixed file under $TMPDIR, or a symlink inside the worktree that points out of it
+#   - state that is no file here: a database, a container, a URL, a moved git ref
+ROW_OUT_ABS_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+[A-Za-z0-9_.$~*]|:[-=+?]?/[A-Za-z0-9_.$]|file:/|[[:space:]]-[A-Za-z]/[A-Za-z]'
+ROW_OUT_REL_RE='(^|[^[:alnum:]_.])\.\.(/|[[:space:]"'"'"'`);&|]|$)'
+ROW_OUT_TILDE_RE='(^|[[:space:]"'"'"'=:(<])~([/A-Za-z+-]|$)|(^|[[:space:]])~([[:space:]);&|]|$)'
+# Bare `cd` goes to $HOME, and `cd -` goes to an inherited $OLDPWD.
+ROW_OUT_CD_RE='(^|[;&|(])[[:space:]]*cd([[:space:]]+-)?[[:space:]]*($|[;&|)])'
+ROW_OUT_GIT_RE='--git-common-dir|worktree[[:space:]]+list'
+row_reads_outside() {
+    local c="$1" root="${2:-}" v re end
+    # The row's own worktree, spelled as an absolute path, is inside the key.
+    if [ -n "$root" ]; then
+        c="${c//"$root/"/./}"
+        for end in ' ' '"' "'" ';' ')'; do c="${c//"$root$end"/.$end}"; done
+        case "$c" in *"$root") c="${c%"$root"}." ;; esac
+    fi
+    # Drop what is only written or is no real file: a mktemp template, a `>` target, /dev/null.
+    # A PATH= setting that lists system dirs is dropped too: nobody edits those between runs.
+    c=$(sed -E \
+        -e 's#\$\{TMPDIR:?[-=]/tmp/?\}#$TMPDIR#g' \
+        -e 's#PATH=["'"'"']?/(usr/local/s?bin|usr/s?bin|s?bin|opt/homebrew/s?bin)(:/(usr/local/s?bin|usr/s?bin|s?bin|opt/homebrew/s?bin))*([:"'"'"'[:space:];&|)]|$)#PATH=\4#g' \
+        -e 's#(mktemp([[:space:]]+-[A-Za-z]+)*[[:space:]]+["'"'"']?)[^[:space:];&|()"'"'"']*XXX#\1T#g' \
+        -e 's#(^|[^<])(&>>?|>>?\|?)[[:space:]]*["'"'"']?[^[:space:];&|()<>"'"'"']+["'"'"']?#\1 #g' \
+        -e 's#/dev/(null|stdin|stdout|stderr|tty)([^[:alnum:]_./-]|$)# \2#g' <<< "$c") \
+        || { printf 'text this check cannot read\n'; return 0; }
+    # A variable the row never sets comes from the environment, which the key does not cover.
+    while IFS= read -r v; do
+        v="${v#\$}"; v="${v#\{}"
+        case "$v" in ''|TMPDIR|PWD|PIPESTATUS) continue ;; esac
+        [[ "$c" =~ (^|[^[:alnum:]_\$])$v\+?= ]] && continue
+        [[ "$c" =~ (^|[^[:alnum:]_\$-])(for|read)([[:space:]]+[A-Za-z_-]+)*[[:space:]]+$v([^[:alnum:]_]|$) ]] && continue
+        printf 'the environment variable $%s\n' "$v"
+        return 0
+    done < <(grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' <<< "$c")
+    # "$d"/x and "$(cmd)"/x continue a word, so their slash starts no path.
+    c=$(sed -E -e 's#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"/#V/#g' -e 's#\)"/#)/#g' <<< "$c")
+    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_GIT_RE"; do
+        [[ "$c" =~ $re ]] || continue
+        printf 'a path outside this worktree (matched [%s])\n' "${BASH_REMATCH[0]}"
+        return 0
+    done
+    return 1
+}
+
 # A row runs in CI only when it matches no Mac-only marker, uses docker only
 # in the PLAN_ROW_COMPOSE_PHP form, AND its first word is on the allowlist.
 # Anything else stays local (fail toward local). DB, web and compose rows run

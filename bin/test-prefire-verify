@@ -1003,6 +1003,85 @@ test_jsb_native_dangling_git_link_fails_closed() {
     refute_out "matrix passed"
 }
 
+outside_verdicts() { # <want rc>; stdin: one row per line, @ROOT@ = the worktree; prints each wrong one
+    (
+        . "${GATE%/*}/plan-matrix-rows.sh"
+        root=/w/ibl5-tree
+        while IFS= read -r c; do
+            c="${c//@ROOT@/$root}"; rc=0
+            row_reads_outside "$c" "$root" >/dev/null || rc=$?
+            [ "$rc" -eq "$1" ] || printf '[%s] ' "$c"
+        done
+    )
+}
+
+case_row_outside_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+cd /Users/x/GitHub/IBL5/jsb-native && sh x.sh
+cd "/Users/x/GitHub/jsb-native-worktrees/s" && ls
+cd ~/x && ls
+cd ~ && ls
+cd "$HOME/x" && ls
+cd ${HOME}/x && ls
+cd "$JSB_DIR" && ls
+cd && ls
+cd - && ls
+cd ../other && ls
+cd ibl5/../../x && ls
+cd @ROOT@/../x && ls
+cd @ROOT@-other && ls
+git -C /abs/x status
+bash /abs/x.sh
+tar -C/abs/x -cf - .
+bin/tool --dir=/abs/x
+X=${X:-/abs/x}; ls "$X"
+cat < /abs/x
+cat /tmp/out.txt
+grep x f > /abs/out && cat /abs/out
+bash -c 'cd /abs/x && ls'
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" && ls
+PATH=/usr/bin:/Users/x/bin bash x.sh
+env -i PATH=/usr/bin:/bin bash /abs/x.sh
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_inside_not_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+cd ibl5 && php -v
+cd jsb-native && sh x.sh
+cd "$(git rev-parse --show-toplevel)" && sh x.sh
+cd "$(git rev-parse --show-toplevel)"/ibl5 && ls
+cd "$(git rev-parse --show-toplevel)/ibl5" && ls
+cd @ROOT@/ibl5 && ls
+cd @ROOT@ && ls
+cd "@ROOT@" && ls
+bash x.sh >/dev/null 2>&1
+bash x.sh < /dev/null
+grep -c x f > /tmp/out.txt
+echo x >> "$CNT/row1"
+d=$(mktemp -d) && cp f "$d"/f && sh "$d/f"
+d=$(mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX") && ls "$d"
+d=$(mktemp -d /tmp/x.XXXXXX) && ls "$d"
+ls "$TMPDIR/x"
+for t in a b; do sh "$t"; done
+git log master..HEAD
+git diff master...HEAD -- ibl5
+git diff HEAD~1
+git show origin/master:bin/x
+cd engine && go test ./...
+curl -s http://localhost:8080/ibl5/x
+sed -n 's/a/b/p' f
+env -i PATH=/usr/bin:/bin bash x.sh
+PATH="/opt/homebrew/bin:$PATH" bash x.sh
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
 test_jsb_native_broken_git_fails_closed() {
     new_case
     jsb_native_repo 'exit 0'
@@ -3732,6 +3811,8 @@ test_jsb_native_edit_reruns_local_mutations
 test_jsb_native_changed_by_checks_refuses
 test_same_second_edit_invalidates_cache
 test_jsb_native_dangling_git_link_fails_closed
+case_row_outside_flagged
+case_row_inside_not_flagged
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only

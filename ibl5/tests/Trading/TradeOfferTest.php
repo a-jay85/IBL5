@@ -333,6 +333,7 @@ class TradeOfferTest extends TestCase
         $commonRepo->method('getTidFromTeamname')->willReturn(1);
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
@@ -355,6 +356,7 @@ class TradeOfferTest extends TestCase
         $commonRepo->method('getTidFromTeamname')->willReturn(1);
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 
@@ -445,6 +447,7 @@ class TradeOfferTest extends TestCase
         $tradeData['offeringTeam'] = 'Lakers';
         $tradeData['listeningTeam'] = 'Lakers';
 
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($tradeData);
 
@@ -508,6 +511,7 @@ class TradeOfferTest extends TestCase
         $cashHandler->method('hasCashInTrade')->willReturn(false);
 
         // Null discord — should not throw
+        $assetRepository->method('getPlayerById')->willReturn(['name' => 'Player', 'pos' => 'PG']);
         $offer = $this->makeTradeOffer($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, null);
         $result = $offer->createTradeOffer($this->makeOnePlayerTradeData());
 

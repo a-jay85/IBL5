@@ -1,7 +1,12 @@
 # Shared posting helper for code-review & security-audit findings — converts a
 # JSON findings array into resolvable inline GitHub review threads (important
 # findings on a diff line) and one plain issue comment for every other finding.
-# Sourced by /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
+# Sourced by /pr-review Step 7 and /security-audit Step 7 to post findings.
+# The post-plan harness (tools/postplan-harness/harness/adapters/ghad.py) sources
+# it only for review threads: prf_review_threads, list_trusted_open_threads,
+# resolve_review_finding and reply_review_thread. Post-plan writes its own findings
+# into its sticky verdict comment from Python (harness/fidelity.py compose_sticky),
+# so routing changes here do not affect them.
 #
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #

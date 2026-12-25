@@ -839,6 +839,18 @@ printf '#!/bin/bash\ntimeout 600 claude -p x "--verbose\t"\n' > "$T/flagword_tra
 expect_class flagword_trailing_tab_hit "$T/flagword_trailing_tab_hit.sh" unknown-flag 2
 printf '#!/bin/bash\ntimeout 600 claude -p x $%s\n' "'--verbose\\t'" > "$T/flagword_ansi_tab_hit.sh"
 expect_class flagword_ansi_tab_hit "$T/flagword_ansi_tab_hit.sh" unknown-flag 2
+# Blanks may sit on either side of the newline, before or after the name, or between the dashes.
+flagword_ws_n=0
+for fw in '--dangerously-skip-permissions \n' '--dangerously-skip-permissions\t\n' '-\n-dangerously-skip-permissions' \
+    '--\n  dangerously-skip-permissions' '-- \ndangerously-skip-permissions' '-\n - \nverbose=1'; do
+    flagword_ws_n=$((flagword_ws_n + 1))
+    printf "#!/bin/bash\ntimeout 600 claude -p x \"$fw\"\n" > "$T/flagword_ws_newline_$flagword_ws_n.sh"
+    expect_class "flagword_ws_newline_$flagword_ws_n" "$T/flagword_ws_newline_$flagword_ws_n.sh" unknown-flag 2
+done
+expect_class flagword_ws_newline_text_run "$T/flagword_ws_newline_1.sh" unknown-flag 2
+need flagword_ws_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-permissions \n'
+printf '#!/bin/bash\ntimeout 600 claude -p "- \nfix this too"\ntimeout 600 claude -p "--fix this \ntoo"\n' > "$T/flagword_ws_newline_prompt.sh"
+expect flagword_ws_newline_prompt "$T/flagword_ws_newline_prompt.sh" 0
 cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
 #!/bin/bash
 timeout 600 claude -p "- fix this

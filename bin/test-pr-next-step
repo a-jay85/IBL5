@@ -885,6 +885,24 @@ step "and told once" nothing
 round "$LATE" "x [for: size:over]" "$H2"
 step "a second split round is told again" tell "too big to review"
 
+big size_split_then_pushed
+round "$LATE" "x [for: size:over]" "$H1"
+comment "$LATE" "pr-burndown split: 3 parts (head $H1)"
+HD=$H3 BRANCH=pr3; step "a push after a split starts no second one" tell "too big to review"
+eq "no job is offered" "|" "$(field covers)|$(field end)"
+check "and the split PR keeps the label" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+
+big size_split_same_change
+round "$LATE" "x [for: size:over]" "$H2"
+step "the round alone is told" tell "too big to review"
+comment "$LATE" "$(note_of)"
+comment "$LATE" "pr-burndown split: 3 parts (head $H2)"
+step "the split comment is no second round" nothing
+
+big size_split_stranger
+comment "$LATE" "pr-burndown split: 3 parts (head $H2)" NONE
+step "a stranger's split comment counts for nothing" launch-no-waiter "too big to review"
+
 big size_cannot_split
 round "$LATE" "x [for: size:over]" "$H2"
 comment "$LATE" "pr-burndown cannot split: one file is over the size (head $H2)"

@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-24
+last_verified: 2026-12-25
 ---
 
 # /pr-burndown
@@ -541,7 +541,8 @@ from a PR that now fits the cap or cannot be split, so run it with any step that
 On `end: split`, build the prompt with `--end split` and launch it without a waiter. The job opens
 smaller PRs from the same change and leaves the original alone.
 Run the script again when the job lands. It prints `tell`. Tell the owner the PR is too big to
-review, link the part PRs from the `pr-burndown split:` comment, and say the original can be closed
+review, and link the PR of each part branch that the `pr-burndown split:` comment lists. Pass on any
+`Closes` line that comment says is missing, and say the original can be closed
 when they merge. A result that starts with `blocked:` goes in that message too. Never launch a
 second split for the same PR.
 When the owner decides the merge, the script prints `tell` first. Ask whether to split. On a yes,

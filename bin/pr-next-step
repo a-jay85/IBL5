@@ -311,7 +311,7 @@ pid_age() { # <pid>: seconds since it started
 }
 
 # events: comments JSON pages on stdin -> one line per comment that counts, oldest first:
-#   <kind> <created_at> <head or -> <rest>     kinds: round fail crash pause incomplete note nosplit
+#   <kind> <created_at> <head or -> <rest>     kinds: round fail crash pause incomplete note nosplit split
 # The repo is public, so only an OWNER comment counts. <rest> is the round's covered ids, or the
 # note's "<step> <key>". The launcher ends a round comment with "[for: <ids>] (head <sha>)", so the last
 # match counts. A round with a head and no list covers "*". One with no head covers only what it lists.
@@ -330,6 +330,8 @@ events() {
         "incomplete \($t) \(cap("head=(?<v>[0-9a-f]{40}) ") // "-")"
       elif ($b | startswith("pr-burndown cannot split:")) then
         "nosplit \($t) \(cap("\\(head (?<v>[0-9a-f]{7,40})\\)") // "-")"
+      elif ($b | startswith("pr-burndown split:")) then
+        "split \($t) \(cap("\\(head (?<v>[0-9a-f]{7,40})\\)") // "-")"
       elif ($b | startswith("pr-burndown step: ")) then
         ($b | capture("^pr-burndown step: (?<s>[a-z]+) key=(?<k>[0-9]+) head=(?<h>[0-9a-f]{40})") // null) as $n
         | if $n == null then empty else "note \($t) \($n.h) \($n.s) \($n.k)" end
@@ -571,10 +573,12 @@ main() {
   fi
 
   # --- counts on this change
-  local rounds="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0 nosplit=0
+  local rounds="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0 nosplit=0 split=0
   while read -r kind at sha rest; do
     [ -n "$kind" ] || continue
     case "$kind" in round|fail|crash|pause|incomplete) seen=1 ;; esac
+    # A PR is split once. Its parts exist whatever is pushed here later, so this counts on any change.
+    if [ "$kind" = split ]; then split=1; continue; fi
     # A good run ended whatever came before it. A round stays: READY does not say its problem is gone.
     # A fire stays too, because the next one is due only when that verdict does not cover the live head.
     case "$kind $rest" in
@@ -595,6 +599,8 @@ main() {
       note) notes="$notes ${rest/ /:}"; case "$rest" in "fire "*) fires=$((fires + 1)) ;; esac ;;
     esac
   done <<< "$ev"
+  # A push resets the round that asked for the split, so the split itself stands in for it.
+  if [ "$split" = 1 ] && [[ " ${rounds//$'\n'/ } " != *" size:over "* ]]; then rounds="${rounds}size:over"$'\n'; fi
 
   # --- checks, threads and the verdict
   local card verdict="" problems="" ci name

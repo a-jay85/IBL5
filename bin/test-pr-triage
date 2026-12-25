@@ -2364,6 +2364,7 @@ PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 602
 assert_status "SZ8 exit 0" 0 "$ST"
 assert_match  "SZ8 unknown size" '^size: unknown \(diff not readable\)$' "$OUT"
 assert_status "SZ8 every other line unchanged" "$SZ_SMALL_OUT" "$(grep -v '^size: ' <<< "$OUT")"
+sz_card 602 "$SZ_B" "$(sz_base "$SZ_A")" # a readable compare, so only the git dir can fail
 PR_TRIAGE_GIT_DIR="" run_triage "$FIX" --card 602
 assert_status "SZ8 empty git dir exit 0" 0 "$ST"
 assert_match  "SZ8 empty git dir unknown size" '^size: unknown \(diff not readable\)$' "$OUT"

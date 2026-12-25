@@ -443,6 +443,22 @@ if [ "$ALL" = true ]; then
     done < <(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
     shopt -u nocasematch
 
+    # Slugs of every checkout inside a kept orphan, at any depth. The Docker
+    # sweep below must spare their stacks along with their files.
+    KEPT_ORPHAN_SLUGS=""
+    KEPT_ORPHAN_SLUGS_UNKNOWN=false
+    # skip_orphan <dir> <reason>: record one kept orphan directory.
+    skip_orphan() {
+        local slugs
+        echo "  SKIP orphan $(basename "$1"): $2"
+        SKIPPED=$((SKIPPED + 1))
+        if slugs=$(find "$1" -name .git -prune -o -name .wt-slug -type f -exec awk 1 {} + 2>/dev/null); then
+            KEPT_ORPHAN_SLUGS="$KEPT_ORPHAN_SLUGS $slugs"
+        else
+            KEPT_ORPHAN_SLUGS_UNKNOWN=true
+        fi
+    }
+
     # Clean up orphaned directories (exist on disk but not registered with git)
     for wt_root in "$WT_PARENT" "$REPO_ROOT/worktrees" "$REPO_ROOT/.claude/worktrees"; do
         [ -d "$wt_root" ] || continue
@@ -475,8 +491,7 @@ if [ "$ALL" = true ]; then
             # kill below, so another clone's preview is never stopped.
             orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT")"
             if [ -n "$orphan_reason" ]; then
-                echo "  SKIP orphan $dir_name: $orphan_reason"
-                SKIPPED=$((SKIPPED + 1))
+                skip_orphan "$dir" "$orphan_reason"
                 continue
             fi
 
@@ -486,12 +501,10 @@ if [ "$ALL" = true ]; then
                 preview_rc=0
                 has_live_preview "$dir" || preview_rc=$?
                 if [ "$preview_rc" -eq 0 ]; then
-                    echo "  SKIP orphan $dir_name: preview is running"
-                    SKIPPED=$((SKIPPED + 1))
+                    skip_orphan "$dir" "preview is running"
                     continue
                 elif [ "$preview_rc" -ne 1 ]; then
-                    echo "  SKIP orphan $dir_name: preview state unknown"
-                    SKIPPED=$((SKIPPED + 1))
+                    skip_orphan "$dir" "preview state unknown"
                     continue
                 fi
             else
@@ -502,8 +515,7 @@ if [ "$ALL" = true ]; then
 
             # Safety: skip if processes are using this directory
             if is_worktree_in_use "$dir"; then
-                echo "  SKIP orphan $dir_name: in active use (processes detected)"
-                SKIPPED=$((SKIPPED + 1))
+                skip_orphan "$dir" "in active use (processes detected)"
                 continue
             fi
 
@@ -511,8 +523,7 @@ if [ "$ALL" = true ]; then
             # work in there. It applies with or without a .git file.
             orphan_reason="$(nested_jsb_native_keep_reason "$dir")"
             if [ -n "$orphan_reason" ]; then
-                echo "  SKIP orphan $dir_name: $orphan_reason"
-                SKIPPED=$((SKIPPED + 1))
+                skip_orphan "$dir" "$orphan_reason"
                 continue
             fi
 
@@ -523,9 +534,8 @@ if [ "$ALL" = true ]; then
             # diff never sees untracked files (e.g. an untracked ADR draft).
             if [ -e "$dir/.git" ] \
                && { has_uncommitted_changes "$dir" || has_untracked_files "$dir"; }; then
-                echo "  SKIP orphan $dir_name: has uncommitted or untracked changes"
+                skip_orphan "$dir" "has uncommitted or untracked changes"
                 echo "           To remove: rm -rf $dir"
-                SKIPPED=$((SKIPPED + 1))
                 continue
             fi
 
@@ -727,7 +737,7 @@ if [ "$ALL" = true ]; then
     # the owner can remove a leftover by hand with `docker volume rm <name>`.
     if command -v docker &>/dev/null; then
         # Collect slugs from all remaining worktrees' .wt-slug files
-        active_slugs=""
+        active_slugs="$KEPT_ORPHAN_SLUGS"
         for wt_root in "$WT_PARENT" "$REPO_ROOT/worktrees" "$REPO_ROOT/.claude/worktrees"; do
             [ -d "$wt_root" ] || continue
             for wt_dir in "$wt_root"/*/; do
@@ -745,6 +755,16 @@ if [ "$ALL" = true ]; then
             fi
         done < <(git -C "$REPO_ROOT" worktree list --porcelain \
             | awk '/^worktree / { print substr($0, 10) }')
+
+        # slug_in_use <slug>: 0 when a remaining checkout uses it. When a kept
+        # folder could not be read, every slug might be in use.
+        slug_in_use() {
+            [ "$KEPT_ORPHAN_SLUGS_UNKNOWN" = true ] && return 0
+            grep -qxF -- "$1" <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"
+        }
+        if [ "$KEPT_ORPHAN_SLUGS_UNKNOWN" = true ]; then
+            echo "  Left alone all ibl5-* Docker stacks: a kept folder could not be read in full"
+        fi
 
         # Scan all Docker containers for worktree compose projects
         while IFS= read -r project; do
@@ -767,7 +787,7 @@ if [ "$ALL" = true ]; then
                         || echo "  WARN: could not record who started $project" >&2
                 fi
                 # Skip if slug belongs to an active worktree
-                if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
+                if slug_in_use "$slug"; then
                     continue
                 fi
                 if [ "$_owned" != true ]; then
@@ -838,7 +858,7 @@ if [ "$ALL" = true ]; then
             slug=$(echo "$img" | sed -E 's/^ibl5-(.+)-(php|browsersync|tailwind)$/\1/')
             [ "$slug" = "$img" ] && continue
             # Skip if slug belongs to an active worktree
-            if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
+            if slug_in_use "$slug"; then
                 continue
             fi
             if ! wt_stack_owned "${img%-*}"; then
@@ -864,7 +884,7 @@ if [ "$ALL" = true ]; then
             slug=$(echo "$vol" | sed -E 's/^ibl5-(.+)_[^_]+$/\1/')
             [ "$slug" = "$vol" ] && continue
             # Skip if slug belongs to an active worktree
-            if grep -qx "$slug" 2>/dev/null <<< "$(printf '%s\n' "$active_slugs" | tr ' ' '\n')"; then
+            if slug_in_use "$slug"; then
                 continue
             fi
             if ! wt_stack_owned "${vol%_*}"; then

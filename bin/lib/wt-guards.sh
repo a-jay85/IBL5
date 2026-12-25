@@ -388,6 +388,44 @@ nested_jsb_native_keep_reason() {
     return 0
 }
 
+# nested_checkout_keep_reason <dir>: print why a directory must be kept for what
+# sits below its top level; print nothing when no other checkout and no loose
+# jsb-native work is in there. Always returns 0. Any nested checkout is a keep
+# reason, ours or not: a caller only removes the folder as a whole.
+# <dir>/jsb-native is left to nested_jsb_native_keep_reason <dir>.
+nested_checkout_keep_reason() {
+    local dir="${1%/}" hits hit reason
+    # HEAD finds a bare repository, which has no .git entry.
+    if ! hits=$(find "$dir" -mindepth 1 \( -name .git -print -prune \) \
+            -o \( \( -name HEAD -o -name jsb-native \) -print \) 2>/dev/null); then
+        echo "cannot tell what is inside it (part of it is unreadable)"
+        return 0
+    fi
+    while IFS= read -r hit; do
+        case "$hit" in
+            "$dir/.git" | "$dir/jsb-native" | "$dir/jsb-native/.git") ;;
+            */.git)
+                echo "another checkout lives inside it (${hit%/.git})"
+                return 0
+                ;;
+            */HEAD)
+                if [ -d "${hit%/HEAD}/objects" ] && [ -d "${hit%/HEAD}/refs" ]; then
+                    echo "a bare repository lives inside it (${hit%/HEAD})"
+                    return 0
+                fi
+                ;;
+            */jsb-native)
+                reason="$(nested_jsb_native_keep_reason "${hit%/jsb-native}")"
+                if [ -n "$reason" ]; then
+                    echo "$reason (${hit%/jsb-native})"
+                    return 0
+                fi
+                ;;
+        esac
+    done <<< "$hits"
+    return 0
+}
+
 # orphan_dir_keep_reason <dir> <repo_root>: print why bin/cleanup must keep a
 # directory that git does not list as a worktree of <repo_root>; print nothing
 # when it is this checkout's leftover. Always returns 0. A second clone beside
@@ -444,7 +482,9 @@ orphan_dir_keep_reason() {
         # The has_* guards read a broken gitdir as "clean", so ask git first.
         if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
             echo "git can no longer read it, so unsaved work cannot be ruled out"
+            return 0
         fi
+        nested_checkout_keep_reason "$dir"
         return 0
     fi
     # No .git: only the location can prove ownership. Another clone that shares
@@ -458,6 +498,8 @@ orphan_dir_keep_reason() {
         echo "it has no .git file, and $sib uses the same worktrees folder"
         return 0
     done
+    # Proof for the top folder says nothing about a checkout further down.
+    nested_checkout_keep_reason "$dir"
     return 0
 }
 

@@ -397,6 +397,91 @@ orphan_cases() {
     assert_has "orphan-relcopy-kept" \
         "SKIP orphan relcopy: has uncommitted or untracked changes" "$out"
 
+    # E1b: the same shapes one or more folders down. The top folder proves
+    # nothing about them.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts/gpruned/x" "$wts/gdeep/a/b" "$wts/gbare" "$wts/gjsb/x/jsb-native" \
+        "$wts/gplain/a/b/jsb-native" "$wts/glocked/x"
+    other="$base/other"
+    h_git_repo "$other"
+    h_git_repo "$wts/gclone/x"
+    git -C "$other" worktree add -q -b gforeign "$wts/gforeign/x" >/dev/null 2>&1
+    printf 'gitdir: %s/.git/worktrees/gone\n' "$e" > "$wts/gpruned/x/.git"
+    printf 'new\n' > "$wts/gpruned/x/new.txt"
+    h_git_repo "$wts/gdeep/a/b/x"
+    git init -q --bare "$wts/gbare/x.git"
+    git init -q --bare "$wts/topbare"
+    printf 'x\n' > "$wts/gjsb/x/jsb-native/notes.txt"
+    # Good input: plain leftovers, with an empty jsb-native and a stray HEAD file.
+    printf 'x\n' > "$wts/gplain/a/b/file.txt"
+    printf 'x\n' > "$wts/gplain/a/HEAD"
+    # A readable copy of our own worktree with an ignored clone inside.
+    git -C "$e" worktree add -q -b live2 "$wts/live2" master >/dev/null 2>&1
+    git clone -q "$base/origin.git" "$wts/owncopy" >/dev/null 2>&1
+    rm -rf "$wts/owncopy/.git"
+    cp "$wts/live2/.git" "$wts/owncopy/.git"
+    printf 'scratch/\n' >> "$e/.git/info/exclude"
+    cp -R "$wts/owncopy" "$wts/cleancopy"
+    h_git_repo "$wts/owncopy/scratch/x"
+    chmod 000 "$wts/glocked/x"
+    out="$(run_cleanup "$e")"
+    chmod 755 "$wts/glocked/x"
+    for name in gclone gforeign gpruned; do
+        assert_has "orphan-nested-$name-kept" \
+            "SKIP orphan $name: another checkout lives inside it ($(phys "$wts")/$name/x)" "$out"
+    done
+    assert_has "orphan-nested-gdeep-kept" \
+        "SKIP orphan gdeep: another checkout lives inside it" "$out"
+    assert_has "orphan-nested-owncopy-kept" \
+        "SKIP orphan owncopy: another checkout lives inside it" "$out"
+    assert_has "orphan-nested-gbare-kept" \
+        "SKIP orphan gbare: a bare repository lives inside it" "$out"
+    assert_has "orphan-topbare-kept" \
+        "SKIP orphan topbare: a bare repository lives inside it" "$out"
+    assert_has "orphan-nested-gjsb-kept" \
+        "SKIP orphan gjsb: jsb-native holds files but is not a git checkout" "$out"
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "SKIP: orphan-nested-glocked-kept (root reads every folder)"
+    else
+        assert_has "orphan-nested-glocked-kept" \
+            "SKIP orphan glocked: cannot tell what is inside it (part of it is unreadable)" "$out"
+    fi
+    for name in gplain cleancopy; do
+        assert_has "orphan-nested-$name-removed" "WOULD remove orphan: $name" "$out"
+    done
+
+    # E1c: real run. A kept group folder keeps its files and its nested stack;
+    # an unrelated leftover stack of ours still goes.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts/grp/x"
+    printf 'gitdir: %s/.git/worktrees/gone\n' "$e" > "$wts/grp/x/.git"
+    printf 'new\n' > "$wts/grp/x/new.txt"
+    printf 'nestslug\n' > "$wts/grp/x/.wt-slug"
+    fx="$(stack_fx 'project\tibl5-nestslug' 'project\tibl5-stale' \
+        'image\tibl5-nestslug-php' 'vol\tibl5-nestslug_db')"
+    own_workdir "$e" "$fx" ibl5-nestslug
+    own_workdir "$e" "$fx" ibl5-stale
+    out="$(run_cleanup_docker_real "$e" "$fx")"
+    kept_dir "orphan-nested-file-kept" "$wts/grp/x/new.txt"
+    assert_lacks "orphan-nested-stack-kept" "Tearing down Docker: ibl5-nestslug" "$out"
+    assert_lacks "orphan-nested-image-kept" "Removing orphaned image: ibl5-nestslug-php" "$out"
+    assert_lacks "orphan-nested-volume-kept" "Removing orphaned volume: ibl5-nestslug_db" "$out"
+    assert_has "orphan-nested-stale-stack-removed" "Tearing down Docker: ibl5-stale" "$out"
+    # A kept folder that cannot be read in full may hide a slug: sweep no stack.
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "SKIP: orphan-nested-unreadable-spares-stacks (root reads every folder)"
+    else
+        chmod 000 "$wts/grp/x"
+        out="$(run_cleanup_docker_real "$e" "$fx")"
+        chmod 755 "$wts/grp/x"
+        assert_lacks "orphan-nested-unreadable-spares-stacks" "Tearing down Docker:" "$out"
+        assert_has "orphan-nested-unreadable-says-why" "Left alone all ibl5-* Docker stacks" "$out"
+    fi
+
     # E2: one real run beside a second clone that shares the worktrees folder.
     e="$(new_env)"
     base="$(dirname "$e")"

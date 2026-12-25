@@ -247,10 +247,27 @@ def _removed_guards(reason: str) -> str:
 
 _UI_HOLD_PREFIX = "UI-touching PR awaiting human-signoff"
 _UI_FILES_SHOWN = 5
+# The page-building block at the top of UI_PATH_RE in bin/lib/ui-change-classifier.sh.
+# Every other path the classifier holds is screenshot-review tooling.
+# tests/test_hold_text.py fails when the two differ.
+_UI_APP_PATH_RE = (
+    r"^ibl5/(design|themes|jslib|images|error-pages|blocks|includes|language|modules)/"
+    r"|^ibl5/classes/(UI|PageLayout|Navigation)/"
+    r"|^ibl5/classes/.+(View|Renderer|Formatter)\.php$"
+    r"|^ibl5/(index|modules|block|demo-login)\.php$|^ibl5/favicon\.ico$"
+    r"|-snapshots/"
+)
+
+
+def _shown(files) -> str:
+    shown = ", ".join(files[:_UI_FILES_SHOWN])
+    if len(files) > _UI_FILES_SHOWN:
+        shown += f" and {len(files) - _UI_FILES_SHOWN} more"
+    return shown
 
 
 def _ui_review_floor(r: str) -> str:
-    """Condition (8): say which changed files matched the UI path list."""
+    """Condition (8): say which held files build pages and which are screenshot tooling."""
     ask = "Add the `human-approved` label after you check it."
     if r.startswith("ui classifier"):
         return ("Post-plan could not run the check that finds files behind pages league GMs "
@@ -259,10 +276,15 @@ def _ui_review_floor(r: str) -> str:
     ui_files = [f for f in rest.split(", ") if f] if sep and r.startswith(_UI_HOLD_PREFIX) else []
     if not ui_files:
         return "This PR changes files that build pages league GMs see, so it needs your OK. " + ask
-    ui_shown = ", ".join(ui_files[:_UI_FILES_SHOWN])
-    if len(ui_files) > _UI_FILES_SHOWN:
-        ui_shown += f" and {len(ui_files) - _UI_FILES_SHOWN} more"
-    return f"This PR changes files that build pages league GMs see ({ui_shown}), so it needs your OK. " + ask
+    app = [f for f in ui_files if re.search(_UI_APP_PATH_RE, f)]
+    tooling = [f for f in ui_files if f not in app]
+    parts = []
+    if app:
+        parts.append(f"files that build pages league GMs see ({_shown(app)})")
+    if tooling:
+        parts.append(f"the screenshot-review tooling ({_shown(tooling)}), "
+                     "which could hide a screen change")
+    return "This PR changes " + ", and ".join(parts) + ", so it needs your OK. " + ask
 
 
 _GOLDEN_TEXT = ("The game simulation output changed (golden.json), and no person was "

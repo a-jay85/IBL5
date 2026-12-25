@@ -244,6 +244,43 @@ def test_ui_review_floor_caps_file_list():
         + ", ".join(files[:5]) + " and 2 more), so it needs your OK. " + UI_ASK)
 
 
+UI_TOOL = "bin/vr-build-gallery"
+
+
+def test_ui_review_floor_tooling_only():
+    c = ConditionResult(8, "ui-review-floor", True,
+                        f"{UI_PREFIX}: {UI_TOOL}, .github/workflows/e2e-tests.yml")
+    assert hold_text.plain_hold(c) == (
+        "This PR changes the screenshot-review tooling "
+        f"({UI_TOOL}, .github/workflows/e2e-tests.yml), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
+
+
+def test_ui_review_floor_mixed_list_caps_each_group():
+    app = [f"ibl5/classes/M{i}/M{i}View.php" for i in range(7)]
+    tool = [f"ibl5/tests/e2e/helpers/h{i}.ts" for i in range(6)]
+    mixed = [f for pair in zip(app, tool) for f in pair] + app[6:]
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: " + ", ".join(mixed))
+    assert hold_text.plain_hold(c) == (
+        "This PR changes files that build pages league GMs see ("
+        + ", ".join(app[:5]) + " and 2 more), and the screenshot-review tooling ("
+        + ", ".join(tool[:5]) + " and 1 more), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
+
+
+def test_ui_app_path_list_matches_classifier():
+    """hold_text's page-building list is the first UI_PATH_RE block of the classifier."""
+    src = (REPO / "bin/lib/ui-change-classifier.sh").read_text(encoding="utf-8")
+    block = re.search(r"^UI_PATH_RE='[^\n]*'\n(?:UI_PATH_RE\+='[^\n]*'\n)*", src, re.M)
+    assert "".join(re.findall(r"'([^\n]*)'", block.group(0))) == hold_text._UI_APP_PATH_RE
+    for path in ("ibl5/design/input.css", "ibl5/classes/UI/Table.php", UI_VIEW, UI_RENDERER,
+                 "ibl5/classes/Player/PlayerFormatter.php", "ibl5/index.php",
+                 "ibl5/favicon.ico", "ibl5/tests/e2e/visual/a.spec.ts-snapshots/a.png"):
+        text = hold_text.plain_hold(
+            ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {path}"))
+        assert "pages league GMs see" in text and "tooling" not in text, path
+
+
 @pytest.mark.parametrize("reason", ["ui classifier error", "ui classifier unavailable"])
 def test_ui_review_floor_classifier_error_wording(reason):
     c = ConditionResult(8, "ui-review-floor", True, reason)

@@ -227,6 +227,32 @@ GUARDED "comment: [auto] only in a comment" 1 'git commit -m x # [auto]'
 GUARDED "comment: apostrophe in a plain word" 1 "git commit -m don't # [auto] isn't here"
 GUARDED "comment: unclosed quote" 1 "git commit -m x 'tis # [auto]"
 
+# --- one command per tag ---------------------------------------------------------
+GUARDED "tag: in a later echo" 1 'git commit -m "ci: x" && echo "[auto] done"'
+GUARDED "tag: in an earlier echo" 1 'echo "[auto]"; git commit -m "ci: x"'
+GUARDED "tag: second commit on the line lacks it" 1 'git commit -m "a [auto]" || git commit -m "b"'
+GUARDED "tag: both commits on the line" 0 'git commit -m "a [auto]" || git commit -m "b [auto]"'
+GUARDED "tag: separator inside the message" 0 'git commit -m "ci: a; b & c | d [auto]" && echo ok'
+GUARDED "tag: redirect before the message" 0 'git commit 2>&1 -m "ci: x [auto]"'
+GUARDED "tag: expression with ||" 0 'git commit -m "${{ a || b }} [auto]"'
+
+# --- the secret the message names -------------------------------------------------
+f="$(new_file)"
+cat > "$f" <<'EOF'
+on: push
+jobs:
+  bot:
+    env:
+      A: ${{ secrets.OTHER_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.CI_PAT }}
+      - run: git push
+EOF
+run_case "secret: checkout token wins" 1 "$f"
+h_contains "names the checkout token" "$out" "with secrets.CI_PAT in"
+
 # --- ok marker ------------------------------------------------------------------
 case_mark "ok marker: reason" 0 "$ON" $'    # self-trigger-ok: pushes only to a bot branch\n'
 case_mark "ok marker: short reason" 1 "$ON" $'    # self-trigger-ok: fine\n'

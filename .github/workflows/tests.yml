@@ -713,42 +713,30 @@ jobs:
       with:
         token: ${{ secrets.CI_PAT }}
 
-    - name: Regenerate codebase map
-      run: bin/generate-codebase-map
-
-    - name: Commit regenerated map if changed
+    - name: Regenerate and commit codebase map
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
-        git add .claude/rules/codebase-map.md .claude/rules/codebase-map-detail.md
-        if git diff --cached --quiet; then
-          echo "No codebase-map changes"
-        else
+        # Two merges close together run this job twice. The guard above skips
+        # the first job's bot commit, so no later run repairs a stale map.
+        # Every attempt therefore rebuilds the map from the newest master.
+        for attempt in 1 2 3; do
+          git fetch origin master
+          git reset --hard FETCH_HEAD
+          bin/generate-codebase-map
+          git add .claude/rules/codebase-map.md .claude/rules/codebase-map-detail.md
+          if git diff --cached --quiet; then
+            echo "No codebase-map changes"
+            exit 0
+          fi
           git commit -m "ci: regenerate codebase-map [auto]"
-          # Same race as `Commit updated baselines`: on a rebase conflict
-          # another master run already rewrote the map, so exit 0; retry a
-          # push rejected because master moved.
-          for attempt in 1 2 3; do
-            if ! git pull --rebase origin master; then
-              # Only a stopped rebase means another run won the race. A
-              # network, auth or dirty-tree failure starts no rebase and
-              # stays red.
-              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
-                git rebase --abort
-                echo "Another master run already rewrote the codebase map; skipping this run's commit."
-                exit 0
-              fi
-              echo "::error::git pull --rebase failed before any rebase started."
-              exit 1
-            fi
-            if git push; then
-              exit 0
-            fi
-            echo "Codebase-map push rejected (attempt ${attempt}/3); rebasing onto the new master."
-          done
-          echo "::error::Codebase-map push failed after 3 attempts."
-          exit 1
-        fi
+          if git push; then
+            exit 0
+          fi
+          echo "Codebase-map push rejected (attempt ${attempt}/3); regenerating on the new master."
+        done
+        echo "::error::Codebase-map push failed after 3 attempts."
+        exit 1
 
   static-guards:
     name: Static guards

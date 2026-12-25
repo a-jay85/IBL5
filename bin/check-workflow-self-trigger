@@ -24,8 +24,8 @@
 # Markers are whole-line comments inside the job, indented 4 or more spaces.
 #
 # Not seen: a git push split over lines without a backslash, a push made inside
-# a called script, action or reusable workflow, a file the job stages but does not
-# declare, and a second git commit on the same line as one that holds [auto].
+# a called script, action or reusable workflow, and a file the job stages but does not
+# declare.
 #
 # Usage: bin/check-workflow-self-trigger [file ...]
 #   default: .github/workflows/*.yml and *.yaml (relative to the current directory)
@@ -167,6 +167,28 @@ function runs(s, re) {
   return s ~ re
 }
 
+# True when a git commit on the line has no [auto] in its own command. An unquoted ; & or |
+# ends a command, so [auto] in a later echo does not count.
+function untagged_commit(s,    i, ch, prev, from, cmd, seen) {
+  gsub(/\$\{\{[^}]*\}\}/, "Q", s)
+  s = s ";"
+  from = 1
+  for (i = 1; i <= length(s); i++) {
+    ch = substr(s, i, 1)
+    prev = (i == 1) ? " " : substr(s, i - 1, 1)
+    if (ch == "\\") i++
+    else if ((ch == "\"" || ch == "'") && prev !~ /[A-Za-z0-9_]/) i = closing(s, i, ch)
+    else if (ch ~ /[;|&]/ && prev != ">") {
+      cmd = substr(s, from, i - from)
+      from = i + 1
+      if (!runs(cmd, GITCOMMIT)) continue
+      if (!index(cmd, "[auto]")) return 1
+      seen = 1
+    }
+  }
+  return !seen
+}
+
 # Count the author names a line sets: named[j] for the bot, misnamed[j] for any other.
 function authors(j, s, key) {
   while (match(s, key)) {
@@ -268,7 +290,9 @@ sec == "jobs" {
   if (inif && indent($0) > 4) { v = $0; if (!block) v = uncomment(v); cond[nj] = cond[nj] v; next }
   inif = 0
   body[nj] = body[nj] "\n" $0
-  if (jobsec[nj] == "") jobsec[nj] = pat($0)
+  # Name the checkout token when there is one: that is the secret git push uses.
+  v = pat($0)
+  if (v != "" && (jobsec[nj] == "" || (/^ +token:/ && !named_token[nj]++))) jobsec[nj] = v
   start = (held == "") ? FNR : start
   line = held $0
   held = ""
@@ -278,7 +302,7 @@ sec == "jobs" {
   if (runs(line, GITCOMMIT)) {
     commits[nj]++
     authors(nj, line, "--author")
-    if (!index(uncomment(line), "[auto]")) untagged[nj]++
+    if (untagged_commit(uncomment(line))) untagged[nj]++
   }
 }
 

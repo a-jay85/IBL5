@@ -37,6 +37,11 @@
 #   held                the owner holds the PR. Launch and fire nothing.
 #   launch-with-waiter  start a fix job and its waiter. "covers:" goes at the end of --covers, and
 #                       "end:" is the --end value.
+# A diff over the slim reviewer's cap is one problem, "size:over", and replaces every other problem id
+# (the others are "check:<name>", "conflict:<head>", "thread:<id>", "finding:<id>", "pick:<id>", "look:<id>"
+# and "died-run"). Its job has "end: split" and no waiter. It gets one split round, then "tell". A "label:"
+# line comes with the launch, or with the tell after a split round: run it first. With any step it may
+# instead remove the label, from a PR that now fits or that a "pr-burndown cannot split:" comment names.
 #   launch-no-waiter    start a fix job and no waiter. Run this again when the job lands.
 #   fire                run the "run:" command. It fires, then posts the note that counts this fire. A run
 #                       that bin/post-plan-now refuses to start posts none and uses up no fire. A PR
@@ -151,8 +156,8 @@ decide() {
 has_word() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; } # <word> <list>
 
 # covers <problem id> <round>: was that round sent to fix this problem? <round> is the round's ids. "*" in
-# it covers every problem but a conflict, which is named by its head.
-covers() { has_word "$1" "$2" || { has_word '*' "$2" && [[ "$1" != conflict:* ]]; }; }
+# it covers every problem but a conflict, which is named by its head, and the size, which was never sent to split.
+covers() { has_word "$1" "$2" || { has_word '*' "$2" && [[ "$1" != conflict:* && "$1" != size:* ]]; }; }
 
 # classify <problem ids> <needs-owner ids> <rounds> <blocker id>
 # <rounds>: one line of ids for each earlier round on this unchanged change. A round none of whose problems
@@ -176,7 +181,7 @@ classify() {
   STUCK="$owner$stuck"
   [ -n "$1" ] || return 0
   if [ -n "$fresh" ]; then WORK=workable COVER="$fresh"
-  elif [ -z "$stuck" ] || [ "$ROUNDS" -ge "$MAX_ROUNDS" ]; then WORK=blocked
+  elif [ -z "$stuck" ] || [ "$ROUNDS" -ge "$MAX_ROUNDS" ] || has_word size:over "$stuck"; then WORK=blocked
   elif [ -z "$4" ]; then WORK=unnamed
   elif has_word "$4" "$sent"; then WORK=blocked
   else WORK=workable COVER="$stuck $4" STUCK="$owner"
@@ -192,6 +197,27 @@ run_limit() {
   LIMIT=ok
   if [ $((fails + $2)) -ge "$MAX_RUNS" ]; then LIMIT=runs
   elif [ "$3" -ge "$MAX_FIRES" ]; then LIMIT=fires; fi
+}
+
+# size_state <size text from the card> <verdict> <moved>: prints ok, over or unread. A current READY verdict
+# means the reviewer did read this change, so its size is ok.
+size_state() {
+  local n
+  case "$1" in
+    *" bytes, too big to review ("*) n="${1%% bytes, *}" ;;
+    *" bytes") n="${1% bytes}" ;;
+    *) n="" ;;
+  esac
+  case "$n" in
+    ''|*[!0-9]*) echo unread ;; # never read as small
+    *)
+      case "$1" in *" bytes") echo ok; return ;; esac
+      case "$2" in
+        READY*"newer commits"*) ;;
+        READY*) if [ "$3" = 0 ]; then echo ok; return; fi ;;
+      esac
+      echo over ;;
+  esac
 }
 
 # end_for <--decision> <item> <owner> <verdict> <left-out ids>: sets END, the --end value for a fix job.
@@ -265,7 +291,10 @@ resolve() {
     fi
   fi
   case "$STEP" in ask|tell|stopped|fire) ;; *) return 0 ;; esac
-  read -r KEY _ < <(printf '%s|%s|%s|%s|%s|%s|%s' "$STEP" "$WHY" "$PROBLEMS" "$needs" "${F[blocker]}" "${F[owner_why]}" "$DEC" | cksum)
+  # A split round changes nothing else here, so it is named, or its result is never told.
+  local split=""
+  if has_word size:over "$PROBLEMS" && [ "$ROUNDS" -gt 0 ]; then split="|split:$ROUNDS"; fi
+  read -r KEY _ < <(printf '%s|%s|%s|%s|%s|%s|%s%s' "$STEP" "$WHY" "$PROBLEMS" "$needs" "${F[blocker]}" "${F[owner_why]}" "$DEC" "$split" | cksum)
   if has_word "$STEP:$KEY" "${F[notes]}"; then told=yes; fi
   decide "${row[@]}" "$told"
 }
@@ -282,7 +311,7 @@ pid_age() { # <pid>: seconds since it started
 }
 
 # events: comments JSON pages on stdin -> one line per comment that counts, oldest first:
-#   <kind> <created_at> <head or -> <rest>     kinds: round fail crash pause incomplete note
+#   <kind> <created_at> <head or -> <rest>     kinds: round fail crash pause incomplete note nosplit split
 # The repo is public, so only an OWNER comment counts. <rest> is the round's covered ids, or the
 # note's "<step> <key>". The launcher ends a round comment with "[for: <ids>] (head <sha>)", so the last
 # match counts. A round with a head and no list covers "*". One with no head covers only what it lists.
@@ -299,6 +328,10 @@ events() {
         "\(if ($b | startswith("<!-- postplan-failure -->\n**post-plan paused for usage limit")) then "pause" elif ($b | startswith("<!-- postplan-failure -->\n**A previous post-plan run ended without cleaning up")) then "crash" else "fail" end) \($t) \(cap("(?m)^Head: `(?<v>[0-9a-f]{7,40})`") // "-")"
       elif ($b | startswith("<!-- slim-review-incomplete: v1 head=")) then
         "incomplete \($t) \(cap("head=(?<v>[0-9a-f]{40}) ") // "-")"
+      elif ($b | startswith("pr-burndown cannot split:")) then
+        "nosplit \($t) \(cap("\\(head (?<v>[0-9a-f]{7,40})\\)") // "-")"
+      elif ($b | startswith("pr-burndown split:")) then
+        "split \($t) \(cap("\\(head (?<v>[0-9a-f]{7,40})\\)") // "-")"
       elif ($b | startswith("pr-burndown step: ")) then
         ($b | capture("^pr-burndown step: (?<s>[a-z]+) key=(?<k>[0-9]+) head=(?<h>[0-9a-f]{40})") // null) as $n
         | if $n == null then empty else "note \($t) \($n.h) \($n.s) \($n.k)" end
@@ -475,10 +508,10 @@ main() {
   # --- the PR
   local info state=ok draft prstate armed pages
   info=$(gh pr view "$N" -R "$PNS_REPO" --json state,isDraft,headRefOid,headRefName,autoMergeRequest,mergeable,mergeStateStatus,labels \
-    --jq '[.state, .isDraft, .headRefOid, .headRefName, (.autoMergeRequest != null), .mergeable, .mergeStateStatus, ([.labels[].name] | index("post-plan-running") != null)] | map(tostring) | join(" ")' 2>/dev/null) \
+    --jq '[.state, .isDraft, .headRefOid, .headRefName, (.autoMergeRequest != null), .mergeable, .mergeStateStatus, ([.labels[].name] | index("post-plan-running") != null), ([.labels[].name] | index("too-big-to-review") != null)] | map(tostring) | join(" ")' 2>/dev/null) \
     || unread "the PR could not be read"
-  local mergeable mss running
-  read -r prstate draft HEAD PRF_BRANCH armed mergeable mss running <<< "$info"
+  local mergeable mss running labelled
+  read -r prstate draft HEAD PRF_BRANCH armed mergeable mss running labelled <<< "$info"
   [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] && [ -n "$running" ] || unread "the PR head could not be read"
   ARMED="$armed"
   [ "$prstate" = OPEN ] || ARMED=false # a merged or closed PR has nothing left to turn off
@@ -540,10 +573,12 @@ main() {
   fi
 
   # --- counts on this change
-  local rounds="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0
+  local rounds="" fails=0 incompletes=0 fires=0 notes="" seen=0 failed_here=0 nosplit=0 split=0
   while read -r kind at sha rest; do
     [ -n "$kind" ] || continue
     case "$kind" in round|fail|crash|pause|incomplete) seen=1 ;; esac
+    # A PR is split once. Its parts exist whatever is pushed here later, so this counts on any change.
+    if [ "$kind" = split ]; then split=1; continue; fi
     # A good run ended whatever came before it. A round stays: READY does not say its problem is gone.
     # A fire stays too, because the next one is due only when that verdict does not cover the live head.
     case "$kind $rest" in
@@ -560,9 +595,12 @@ main() {
         rounds="$rounds$rest"$'\n' ;;
       fail) fails=$((fails + 1)) ;;
       incomplete) incompletes=$((incompletes + 1)) ;;
+      nosplit) nosplit=1 ;;
       note) notes="$notes ${rest/ /:}"; case "$rest" in "fire "*) fires=$((fires + 1)) ;; esac ;;
     esac
   done <<< "$ev"
+  # A push resets the round that asked for the split, so the split itself stands in for it.
+  if [ "$split" = 1 ] && [[ " ${rounds//$'\n'/ } " != *" size:over "* ]]; then rounds="${rounds}size:over"$'\n'; fi
 
   # --- checks, threads and the verdict
   local card verdict="" problems="" ci name
@@ -614,6 +652,20 @@ main() {
   else case "$signoff" in pending|missing) merge=waiting; [ $((NOW - head_epoch)) -le "$MAX_SIGNOFF" ] || merge=late ;; esac
   fi
 
+  # --- size: a PR over the reviewer's cap can never get a READY verdict, so the split replaces every other problem.
+  local size size_line
+  size_line=$(sed -n 's/^size: //p' <<< "$card")
+  size=$(size_state "$size_line" "$verdict" "$moved")
+  [ "$size" != unread ] || unread "the diff size could not be read"
+  if [ "$size" = over ]; then
+    problems=" size:over" findings=none
+    # A dead run, a pick and a look each add an id of their own, which would launch a second split.
+    lastrun=ok
+    case "$decision" in pick:*|look:*) decision=open ;; esac
+    # Part PRs carry no plan, so an owner's say over this merge would be lost. The owner settles it first.
+    if [ "$owner" = owner ] || [ "$decision" != none ]; then needs="$needs size:over"; fi
+  fi
+
   F=([state]="$state" [hold]="$hold" [owner]="$owner" [merge]="$merge" [yes]="$yes" [blocker]="$blocker"
     [decision]="$decision" [findings]="$findings" [needs]="$needs" [lastrun]="$lastrun"
     [problems]="$problems" [verdict]="$verdict" [degraded]="$degraded" [moved]="$moved" [seen]="$seen" [failed_here]="$failed_here"
@@ -621,8 +673,19 @@ main() {
     [owner_why]="$owner_why")
   resolve
 
+  if [ "$size" = over ]; then
+    WHY="$WHY. The diff is $size_line"
+    case "$STEP" in launch-*) STEP=launch-no-waiter END=split ;; esac
+  fi
   WHY="$WHY${LIVE_WHAT:+ ($LIVE_WHAT)}"
   local -a out=(problems "${PROBLEMS:-none}")
+  # The label stops the automatic runs, so it goes on only for a split that is launched or ran, and comes
+  # off a PR that no split will take or that now fits. A tell with no round is still the owner's question.
+  if [ "$labelled" = true ] && { [ "$size" = ok ] || [ "$nosplit" = 1 ]; }; then
+    out+=(label "gh pr edit $N -R $PNS_REPO --remove-label too-big-to-review")
+  elif [ "$size" = over ] && [ "$nosplit" = 0 ] && { [[ "$STEP" == launch-* ]] || { [ "$STEP" = tell ] && [ "$ROUNDS" -gt 0 ]; }; }; then
+    out+=(label "{ gh label create too-big-to-review -R $PNS_REPO --color D93F0B --description 'Over the reviewer size cap; pr-burndown splits it' 2>/dev/null || true; } && gh pr edit $N -R $PNS_REPO --add-label too-big-to-review")
+  fi
   local post="gh pr comment $N -R $PNS_REPO --body 'pr-burndown step: $STEP key=$KEY head=$HEAD'"
   case "$STEP" in
     ask|tell|launch-*)

@@ -810,6 +810,7 @@ case_settle_wait_shown_once() {
         "410~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~merge conflict (DIRTY)~$ok<li>Fix the conflict with master</li><li>A bot review holds the merge</li></ul>"
         "411~$one~none~slim:held; post-plan held: thread-rescue fix review found 1 important finding(s): bad loop~$ok<li>Checks still running</li><li>Thread-rescue fix review found 1 important finding(s): bad loop</li></ul>"
         "412~$red~none~red checks: Lint (failure)~$ok<li>Failing checks: Lint</li><li>❌ Lint: bad quote</li></ul>"
+        "414~$one~OVERLAP: master abc1234 changed bin/x unreadable~pending checks: All checks settled~$ok<li>Master changed a file this PR also changes. The branch gets updated and the checks run again</li></ul>"
         "413~$agg~none~$off~$ok<li>Failing checks: All checks settled</li><li>❌ All checks settled: no job log (status check)</li></ul>"
     )
     mkdir -p "$dir"

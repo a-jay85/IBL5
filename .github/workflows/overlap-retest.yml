@@ -15,12 +15,15 @@ on:
         required: false
         default: ''
       head_sha:
-        description: Head commit the update expects.
+        description: Head commit the update expects. Required when pr is set.
         required: false
         default: ''
 permissions: {}
 jobs:
   scan:
+    # Both job names are in the promote ignore lists (bin/check-composite-contracts P10):
+    # their check runs land on master HEAD and must not hold a promotion.
+    name: Hold overlapping PRs
     if: github.event_name != 'workflow_dispatch' || inputs.pr == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -52,6 +55,7 @@ jobs:
           bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --target-url="$RUN_URL" --overlap-scan \
             || echo "::warning::OVERLAP: the scan failed (exit $?); the next run retries"
   update:
+    name: Update overlapping PR
     if: github.event_name == 'workflow_dispatch' && inputs.pr != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 5

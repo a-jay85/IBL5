@@ -32,7 +32,7 @@ While `strict` is off, `bin/merge-line-select` finds no BEHIND PR and the merge-
 
 ## An `OVERLAP:` pending status
 
-`All checks settled` pending with `OVERLAP: master <sha> changed <file>` means a merged PR touched a file this PR also changes, after this PR's CI base. Leave it alone. A workflow merges master into the branch and CI runs again. Pull before your next push to that branch.
+`All checks settled` pending with `OVERLAP: master <sha> changed <file>` means a merged PR touched a file this PR also changes, after this PR's CI base. Leave it alone. A workflow merges master into the branch and CI runs again. Pull before your next push to that branch. If the merge conflicts, the update cannot run, so merge master in by hand.
 
 `OVERLAP-RELEASED:` on a green status means the hold gave up, after 90 minutes or 3 updates in 24 hours. The PR was not retested against that commit.
 

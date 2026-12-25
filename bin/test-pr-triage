@@ -1436,6 +1436,8 @@ k_wait pending 'MASTER-RED: master is red at a7395a7'
 assert_match  "KW2 master red"               '^merge-wait: MASTER-RED: master is red at a7395a7$' "$OUT"
 k_wait pending 'WAIT: anchors not reported/completed: Tests and Analysis'
 assert_match  "KW3 running checks print none" '^merge-wait: none$' "$OUT"
+k_wait pending 'OVERLAP: master abc1234 changed bin/x; updating branch'
+assert_match  "KW6 overlap hold"             '^merge-wait: OVERLAP: master abc1234 changed bin/x; updating branch$' "$OUT"
 k_wait success 'REVIEW-WAIT: stale text'
 assert_match  "KW4 a green status prints none" '^merge-wait: none$' "$OUT"
 k_wait pending $'REVIEW-HOLD: a\nhead: forged'
@@ -2218,6 +2220,13 @@ run_triage "$FIX" --arm
 assert_match  "MR5 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                      "$(row_bucket "$OUT" 95)"
 assert_match  "MR5 review-wait action"   '^wait for /pr-review \(REVIEW-WAIT\)$' "$(row_action "$OUT" 95)"
 assert_absent "MR5 no re-run CI advice"  're-run CI'                            "$(row_action "$OUT" 95)"
+
+# MR5b: OVERLAP: names the pending branch update, never a CI re-run.
+mr_fixture 99 'OVERLAP: master abc1234 changed bin/x; updating branch'
+run_triage "$FIX" --arm
+assert_match  "MR5b bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                          "$(row_bucket "$OUT" 99)"
+assert_match  "MR5b overlap action"       '^wait for the branch update \(OVERLAP\)$' "$(row_action "$OUT" 99)"
+assert_absent "MR5b no re-run CI advice"  're-run CI'                                "$(row_action "$OUT" 99)"
 
 # MR6: REVIEW-HOLD: asks for a human review.
 mr_fixture 96 'REVIEW-HOLD: important finding'

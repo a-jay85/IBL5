@@ -112,8 +112,11 @@ jobs:
           # `deploy` (pages-deploy.yml) is the same case: e2e-tests.yml and
           # vr-refresh.yml dispatch it with --ref master, so its check-run
           # lands on master HEAD, and it publishes reports and tests no code.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
+          # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml) are the same
+          # case: the cron and the dispatched updates run on master HEAD, test no
+          # code, and only the push run can start a promotion.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

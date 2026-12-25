@@ -10,13 +10,14 @@ Usage: static-guards-local.py --root <repo> --tree <tree sha> --base <commit>
 The guards run in a throwaway clone whose HEAD holds <tree> with <base> as its parent, the
 shape CI checks out for a pull request. The caller's working tree is never touched.
 
-Left to CI, each with its reason in the output: harness lines (bin/test-*, --self-test),
-tool installs, and steps that read a GitHub value this script does not have.
+Left to CI: harness lines (bin/test-*, --self-test), tool installs, steps that read a GitHub
+value this script does not have, and steps with their own if:. The output names each step
+skipped whole and says why, except a step that only runs harnesses.
 
 A guard that times out runs once more, alone.
 
 A red guard runs again on <base>, if the job on <base> has the same step. When it fails there
-with the same exit code and the same output (commit ids and scanned-file counts aside), the
+with the same exit code and the same output (commit ids and some size counts aside), the
 branch did not cause it, so it prints a WARN and does not fail the run.
 
 Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;

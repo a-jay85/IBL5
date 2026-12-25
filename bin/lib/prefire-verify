@@ -1145,7 +1145,8 @@ stage_shell() {
 
 # --- static-guards stage ----------------------------------------------------
 # Runs CI's Static guards on the tree CI would see (ADR-0369). The runner prints one RED line
-# per failing guard. A guard that is red on the base commit too prints WARN and does not count.
+# per failing guard. A guard that fails on the base commit with the same exit code and output
+# prints WARN and does not count.
 stage_static_guards() {
     local base mb tree log rc br pr
     local -a runner

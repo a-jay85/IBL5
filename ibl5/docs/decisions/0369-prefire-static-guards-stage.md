@@ -1,6 +1,6 @@
 ---
 description: bin/lib/prefire-verify gains a static-guards stage that runs the guards of CI's Static guards job on the Mac before a PR opens, reading the list from tests.yml and running in a throwaway clone.
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 ---
 
 # ADR-0369: Run CI's static guards in prefire-verify before a PR opens
@@ -20,10 +20,10 @@ From 2026-12-15 to 2026-12-22, 55 `Tests and Analysis` runs on pull requests fai
 
 - It reads the `static-guards` job from the `.github/workflows/tests.yml` of the tree under test. A step shape it does not know exits 3.
 - It writes the working tree as one commit on the merge-base, clones the repository to a temp directory and runs the guards there, six at a time. The user's tree and index stay as they were.
-- It leaves harness runs, tool installs, steps that read a GitHub value and steps with their own `if:` to CI, and names each step it skips whole.
-- It reruns a red guard on the merge-base. The same exit code there prints `WARN` and does not count, so a red master or a tool missing from the Mac blocks nobody.
+- It leaves harness runs, tool installs, steps that read a GitHub value and steps with their own `if:` to CI, and names each step it skips whole, except a step that only runs harnesses.
+- It reruns a red guard on the merge-base when the job there has the same step. The same exit code and the same output there, commit ids and some size counts aside, prints `WARN` and does not count, so a failure the branch did not touch blocks nobody. A second violation on top of an old one changes the output, so it counts.
 
-At the fire point, when `origin/<branch>` already exists, a red guard warns and the stage passes with no pass record. The red-CI rescue re-fires a pushed branch through this gate, and a refusal would stop the round that fixes it.
+At the fire point, when `gh pr list --head <branch> --state open` returns a PR, a red guard (exit 1) warns and the stage passes with no pass record. The red-CI rescue re-fires a branch with an open PR through this gate, and a refusal would stop the round that fixes it. A pushed branch with no open PR, a detached HEAD or a failed `gh` call is refused, because a checkpoint push can happen before any PR or CI run exists.
 
 ## Alternatives Considered
 

@@ -163,7 +163,8 @@ SSH_CMD="ssh"
 [ -n "$SSH_PORT" ] && SSH_CMD="$SSH_CMD -p $SSH_PORT"
 [ -n "$SSH_KEY" ] && SSH_CMD="$SSH_CMD -i $SSH_KEY"
 
-NOW="${DB_BACKUPS_PULL_NOW_EPOCH:-$(date +%s)}"
+NOW="${DB_BACKUPS_PULL_NOW_EPOCH:-}"
+case "$NOW" in ''|*[!0-9]*) NOW="$(date +%s)" ;; *) NOW=$((10#$NOW)) ;; esac
 
 send_dm() {
   if printf '%s\n' "$1" | DM_CMD="$DISCORD_DM" dm_error - --chunk; then

@@ -201,5 +201,13 @@ if [ "$RC" -eq 1 ] && grep -qF '(limit 36h)' "$CASE/dm.log" 2>/dev/null; then
   ok "j max age non-number -> default 36h"
 else fail j3 "rc=$RC out=$OUT"; fi
 
+setup_case j4
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-13.sql.gz"   # 52.5h before NOW
+export DB_BACKUPS_PULL_NOW_EPOCH="0$NOW_EPOCH"
+run
+if [ "$RC" -eq 1 ] && grep -qF '(limit 36h)' "$CASE/dm.log" 2>/dev/null; then
+  ok "j now epoch with a leading zero -> stale DM"
+else fail j4 "rc=$RC out=$OUT"; fi
+
 echo "---"
 h_done

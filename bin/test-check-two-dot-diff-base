@@ -373,5 +373,42 @@ FIX
 run t42
 flag "42 marker_same_line_covers_one_line wf" 1 "w.yml:2: workflow-event-base-sha"
 
+# 43 bin_three_dot_right_escaped_quote: an escaped quote may open the right side
+bf t43 <<'FIX'
+bash -c "git diff \"origin/a\"...\"origin/b\""
+bash -c "git diff origin/a...\"origin/b\""
+FIX
+run t43
+accept "43 bin_three_dot_right_escaped_quote"
+
+# 44 bin_three_dot_right_long_ref: the right side may use the long remote names
+bf t44 <<'FIX'
+git diff origin/a...refs/remotes/origin/b
+git diff "origin/a...refs/remotes/origin/b"
+git diff "origin/a"..."refs/remotes/origin/b"
+git diff 'origin/a'...'refs/remotes/origin/b'
+bash -c "git diff \"origin/a\"...\"refs/remotes/origin/b\""
+git diff origin/a...remotes/origin/b
+FIX
+run t44
+accept "44 bin_three_dot_right_long_ref"
+
+# 45 bin_two_dot_right_forms_still_hit: cases 43-44 with two dots, plus a third
+# operand after an accepted pair
+bf t45 <<'FIX'
+bash -c "git diff \"origin/a\"..\"origin/b\""
+bash -c "git diff origin/a..\"origin/b\""
+git diff origin/a..refs/remotes/origin/b
+git diff "origin/a..refs/remotes/origin/b"
+git diff "origin/a".."refs/remotes/origin/b"
+git diff 'origin/a'..'refs/remotes/origin/b'
+bash -c "git diff \"origin/a\"..\"refs/remotes/origin/b\""
+git diff origin/a..remotes/origin/b
+git diff origin/a...refs/remotes/origin/b origin/c
+bash -c "git diff \"origin/a\"...\"origin/b\" origin/c"
+FIX
+run t45
+flag "45 bin_two_dot_right_forms_still_hit" 10 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

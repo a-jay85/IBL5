@@ -22,8 +22,10 @@
 #   git and diff), no merge-base outside a trailing comment, and at least one
 #   origin/<ref> operand that is not followed by `...` and is not the right
 #   side of an `origin/<ref>...` pair. So `HEAD...origin/<ref>` is still a hit.
-#   One closing quote may sit between the ref and the dots, and the ref may
-#   hold dots or a ${VAR:-default}. Locally HEAD is the branch tip, so
+#   One closing quote may sit between the ref and the dots, one opening quote
+#   may sit after them, and either quote may be backslash-escaped. The right
+#   side may also be spelled remotes/origin/<ref> or refs/remotes/origin/<ref>.
+#   The ref may hold dots or a ${VAR:-default}. Locally HEAD is the branch tip, so
 #   three-dot and merge-base narrowing are correct there. `git log A..B` is not
 #   matched.
 # ---
@@ -118,7 +120,7 @@ function hit(rule, s,   t) {
       if (dots > 0) after = substr(ref, dots) after
       else sub(/^\\?["\047]/, "", after)
       if (substr(after, 1, 3) != "...") bad = 1
-      else sub(/^\.\.\.["\047]?origin\//, "", after)
+      else sub(/^\.\.\.(\\?["\047])?((refs\/)?remotes\/)?origin\//, "", after)
       rest = after
     }
     if (bad) hit("bin-unnarrowed-origin-diff", line)

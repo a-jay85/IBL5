@@ -1121,8 +1121,9 @@ def _kill_git_child_holding_lock(d, tmp_path):
     ready = tmp_path / "ready"
     fake = tmp_path / "bin" / "git"
     fake.parent.mkdir()
+    # exec leaves one process to kill: a SIGKILL during a fork can miss the new child.
     # The sleep keeps the lock's mtime clear of the coarse filesystem clock at start.
-    fake.write_text(f"#!/bin/sh\nsleep 0.2\n[ -e {lock} ] || : > {lock}\n: > {ready}\nsleep 300\n")
+    fake.write_text(f"#!/bin/sh\nsleep 0.2\n[ -e {lock} ] || : > {lock}\n: > {ready}\nexec sleep 300\n")
     fake.chmod(0o755)
     argv = ["git", "-C", d, "rebase", "--continue"]
     env = {**os.environ, "PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}
@@ -1173,7 +1174,8 @@ def test_emergency_abort_keeps_a_lock_older_than_the_killed_child(tmp_path):
         shutil.rmtree(d, ignore_errors=True)
 
 
-@pytest.mark.parametrize("sub", [["rev-parse", "HEAD"], ["show", "HEAD"], ["fetch", "origin"]])
+@pytest.mark.parametrize("sub", [["rev-parse", "HEAD"], ["show", "HEAD"], ["fetch", "origin"],
+                                 ["grep", "-l", "x"], ["ls-tree", "-z", "HEAD"], ["config", "--get", "x.y"]])
 def test_emergency_abort_keeps_a_lock_a_killed_reader_cannot_have_taken(sub):
     d, _branch, pre = _stopped_rebase_repo()
     try:

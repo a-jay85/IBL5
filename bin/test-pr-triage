@@ -8,6 +8,12 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+BODY_HOLD_ONLY=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--body-hold-only) BODY_HOLD_ONLY=1 ;;
+    *) echo "Usage: bin/test-pr-triage [--body-hold-only]" >&2; exit 2 ;;
+esac
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
@@ -213,6 +219,66 @@ status_json() {
                    created_at: "2026-10-25T02:02:43Z", updated_at: "2026-10-25T02:02:43Z"}]}'
 }
 STATUS_EMPTY_JSON='{"state":"pending","statuses":[],"total_count":0}'
+
+# --- BH: body holds. DNM counts only as a whole word outside the plan-checks block (backlog#2581) ---
+# bh_run <pr-number> <text>  — an otherwise armable PR whose body opens with this text, run
+# under --arm.
+bh_run() {
+    FIX="$(mktemp -d -p "$TMP")"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' "$1").json"
+    local body="$2"$'\n\n'"$BODY_CLEAR" key
+    pr_json "$1" BLOCKED "$body" | jq -s . > "$FIX/prs.json"
+    # Manual-testing clearance reads GitHub's HTML by body hash. Text above the section does
+    # not change its verdict, so one short page stands in for a recorded render. The reader
+    # opens the body in text mode, which turns CRLF into LF before hashing.
+    key="$(printf '%s' "${body//$'\r'/}" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+    printf '%s\n' '<h2>Manual Testing</h2><p>No manual testing needed (covered by automated tests).</p>' > "$FIX/$key.html"
+    IBL5_MANUAL_HTML_FIXTURES="$FIX" run_triage "$FIX" --arm
+}
+# bh_held <name> <pr-number> <text> / bh_arms <name> <pr-number> <text>
+bh_held() {
+    bh_run "$2" "$3"
+    assert_match  "$1 bucket=HELD" '^HELD$'    "$(row_bucket "$OUT" "$2")"
+    assert_match  "$1 body-hold"   'body-hold' "$OUT"
+    assert_absent "$1 never arms"  'pr merge'  "$(cat "$FIX/calls.log")"
+}
+bh_arms() {
+    bh_run "$2" "$3"
+    assert_match  "$1 bucket=ARMABLE" '^ARMABLE$'               "$(row_bucket "$OUT" "$2")"
+    assert_absent "$1 no body-hold"   'body-hold'               "$OUT"
+    assert_match  "$1 arms"           "^pr merge $2 --squash --auto" "$(cat "$FIX/calls.log")"
+}
+BH_BEGIN='<!-- plan-checks:begin -->'
+BH_END='<!-- plan-checks:end -->'
+BH_B64='eJzFdnM64QmFzZQ+dnM/Zm9v=='
+BH_BLOCK="$BH_BEGIN"$'\n'"$BH_B64"$'\n'"$BH_END"
+
+bh_arms "BH1 base64 dnM in the block"           101 "$BH_BLOCK"
+bh_arms "BH2 base64 dnM in a CRLF block"        102 "$BH_BEGIN"$'\r\n'"$BH_B64"$'\r\n'"$BH_END"$'\r\n'
+bh_arms "BH3 letters around dnM, no block"      103 $'blob eJzFdnM64Qm end'
+bh_held "BH4 DNM on its own line"               104 $'DNM'
+bh_held "BH5 lowercase dnm: with punctuation"   105 $'**dnm:** wait for the sim'
+bh_held "BH6 DNM before a closed block"         106 $'DNM\n\n'"$BH_BLOCK"
+bh_held "BH7 DNM after a closed block"          107 "$BH_BLOCK"$'\n\nDNM'
+bh_held "BH8 DNM after an unclosed begin"       108 "$BH_BEGIN"$'\nDNM'
+bh_held "BH9 DNM after a begin named in prose"  109 $'The `'"$BH_BEGIN"$'` marker opens it.\nDNM\n'"$BH_END"
+bh_held "BH10 DNM between two begin lines"      110 "$BH_BEGIN"$'\nDNM\n'"$BH_BLOCK"
+bh_held "BH11 human reviewer beside a block"    111 $'Needs a human reviewer.\n\n'"$BH_BLOCK"
+
+# BH12: when the strip itself fails, the whole body is still searched.
+BH_AWK="$(command -v awk)"
+cat > "$TMP/stubs/awk" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *plan-checks:begin*) exit 1 ;; esac
+exec "$BH_AWK" "\$@"
+STUB
+chmod +x "$TMP/stubs/awk"
+bh_held "BH12 DNM when the strip fails"         112 $'DNM'
+rm -f "$TMP/stubs/awk"
+
+if [ "$BODY_HOLD_ONLY" = 1 ]; then
+    h_done
+fi
 
 # --- C1: DRAFT + cleared + green under --arm is NOT-MERGEABLE ---
 FIX="$(mktemp -d -p "$TMP")"

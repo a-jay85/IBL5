@@ -52,8 +52,8 @@ mr_fold() {
     fi
     mr_set --argjson red "$MR_RED" 'reduce $red[] as $r (.; .reds[$r.file] = ($r + {green_sha: (.reds[$r.file].green_sha // $r.green_sha)}))' || return 1
     if jq -e --argjson s "$MR_STATE" '($s.workflows | map({key: .file, value: .}) | from_entries) as $w
-        | [.reds[] | . as $r | $w[$r.file]
-           | . == null or (.state == "green" and .green_run_id >= $r.run_id)] | all' <<< "$MR_PERIOD" > /dev/null; then
+        | [.reds[] | . as $r | $w[$r.file] | values
+           | .state == "green" and .green_run_id >= $r.run_id] | all' <<< "$MR_PERIOD" > /dev/null; then
         MR_CLOSED=1
     fi
     return 0

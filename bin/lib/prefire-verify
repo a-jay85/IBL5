@@ -579,7 +579,7 @@ prefire_ci_diff() {
     head=$(git -c user.name=prefire -c user.email=prefire@localhost \
         commit-tree "$tree" -p HEAD -m prefire 2>/dev/null) || return 1
     merged=$(git merge-tree --write-tree --no-messages origin/master "$head" 2>/dev/null) || return 1
-    git -c core.quotePath=false diff --name-only --no-renames origin/master "$merged" -- > "$1" 2>/dev/null  # two-dot-ok: $merged is the merge of origin/master and this tree, so this lists only the PR's change
+    git -c core.quotePath=false diff --name-only --no-renames origin/master "$merged" -- > "$1" 2>/dev/null || return 1  # two-dot-ok: $merged is the merge of origin/master and this tree, so this lists only the PR's change
 }
 
 prefire_phpunit_map_source() { # <repo-relative source path> <list-file>

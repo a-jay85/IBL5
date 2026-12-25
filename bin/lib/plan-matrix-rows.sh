@@ -239,6 +239,7 @@ function newcmd() {
     clr(); PX[F] = 0; PE[F] = ""; bare[F] = 0; CW[F] = ""; PV[F] = ""; nargs[F] = 0; redir[F] = 0
     plain[F] = " "; decl[F] = ""; late[F] = ""; cmdenv[F] = " "; sh[F] = 0; tst[F] = 0
     envw[F] = 0; penv[F] = 0; brack[F] = 0; optarg[F] = 0; dx[F] = 0; names[F] = 0
+    sc[F] = 0; scarg[F] = 0
 }
 function push(t, tr) {
     F++; ft[F] = t; trans[F] = tr; base[F] = n; op[F] = ";"; lstart[F] = n; cstart[F] = n
@@ -256,7 +257,16 @@ function closed(t) { # a closing word: the top frame must be t
     if (F < 1 || ft[F] != t) { die("?"); return 0 }
     pop(); return 1
 }
-function iscode() { return (sh[F] && PV[F] ~ /^-[A-Za-z]*c$/) || CW[F] == "eval" || CW[F] == "trap" }
+# sc: 1 = this shell has had -c, so its first word that is no option is code; 2 = `--` ended the options.
+function iscode() { return sc[F] || CW[F] == "eval" || CW[F] == "trap" }
+function codeopt(w) { return sc[F] == 1 && (scarg[F] || w ~ /^[-+]/) } # between -c and the code
+function shellopt(w) { # one word after a shell name: tracks -c, and the word that -o takes
+    if (scarg[F]) { scarg[F] = 0; return }
+    if (sc[F] == 1 && w ~ /^--?$/) { sc[F] = 2; return }
+    if (sc[F] && (sc[F] == 2 || w !~ /^[-+]/)) { sc[F] = 0; return }
+    if (w ~ /^-[A-Za-z]*c$/ || (bare[F] && w ~ /^-[A-Za-z]*c[A-Za-z]*$/)) sc[F] = 1
+    if (sc[F] && w ~ /^[-+][A-Za-z]*[oO]/) scarg[F] = 1
+}
 function queue(w, all,    i, s, x) {
     s = " "; x = " "
     for (i = 1; i <= n; i++) if (nm[i] != "") { if (ex[i]) x = x nm[i] " "; else if (all) s = s nm[i] " " }
@@ -343,8 +353,9 @@ function endword(    w, q, v, x, e) {
         if (brack[F] && arithop(PV[F])) arith(w, x, e)
         if (brack[F] && arithop(w)) arith(PV[F], PX[F], PE[F])
         # Code that is all expansion cannot be read here, and zsh and ksh are not bash.
-        if (iscode() && (w ~ /^V+$/ || sh[F] == 2)) die("?")
-        if (iscode()) queue(w, CW[F] == "eval" || CW[F] == "trap")
+        if (codeopt(w)) { }
+        else if (iscode() && (w ~ /^V+$/ || sh[F] == 2)) die("?")
+        if (iscode() && !codeopt(w)) queue(w, CW[F] == "eval" || CW[F] == "trap")
         else if (CW[F] ~ /^(export|declare|typeset|local|readonly)$/) {
             if (w ~ /^[-+]/) {
                 if (w ~ /^-.*p/) die("*")
@@ -368,11 +379,12 @@ function endword(    w, q, v, x, e) {
         if (envw[F]) envword(w)
         if (penv[F] && w !~ /^-/) { penv[F] = 2; if (ident(w)) rdx(w) }
     }
+    if (sh[F]) shellopt(w)
     # bare: a shell with no script and no -c takes its code from stdin, which is not read here.
     if (bare[F] && (w ~ /^-[A-Za-z]*c$/ || (w !~ /^[-+]/ && PV[F] !~ /^[-+][A-Za-z]*[oO]$/))) bare[F] = 0
     if (!q) {
         if (w ~ /(^|\/)(ba|z|da|k)?sh$/) {
-            sh[F] = (w ~ /[zk]sh$/) ? 2 : 1
+            sh[F] = (w ~ /[zk]sh$/) ? 2 : 1; sc[F] = 0; scarg[F] = 0
             if (!nargs[F] || (CW[F] ~ /(^|\/)(env|command|exec|sudo|nice|nohup|timeout|xargs)$/ && PV[F] !~ /^-[vV]$/)) bare[F] = 2
         }
         if (w ~ /^(test|\[|\[\[)$/ && (!nargs[F] || CW[F] ~ /(^|\/)(env|command|builtin|exec)$/)) tst[F] = 1
@@ -646,6 +658,7 @@ row_reads_outside() {
         return 0
     fi
     # Drop what is only written or is no real file: a mktemp template, a `>` target, /dev/null.
+    # The `>` of `=>` or `->` in PHP or JavaScript code is no redirect.
     # A PATH= setting that lists system dirs is dropped too: nobody edits those between runs.
     c=$(sed -E \
         -e 's#\$\{TMPDIR:?[-=]/tmp/?\}#$TMPDIR#g' \
@@ -654,7 +667,7 @@ row_reads_outside() {
         -e 's#(^|[[:space:];&|()])[0-9]*>&([0-9]+|-)([[:space:];&|()<>]|$)#\1 \3#g' \
         -e 's#(^|[[:space:];&|()])[0-9]+>#\1>#g' \
         -e 's#>&#>#g' \
-        -e 's#(^|[^<])(&>>?|>>?\|?)[[:space:]]*["'"'"']?[^[:space:];&|()<>"'"'"']+["'"'"']?#\1 #g' \
+        -e 's#(^|[^<=-])(&>>?|>>?\|?)[[:space:]]*["'"'"']?[^[:space:];&|()<>"'"'"']+["'"'"']?#\1 #g' \
         -e 's#/dev/(null|stdin|stdout|stderr|tty)([^[:alnum:]_./-]|$)# \2#g' <<< "$c") \
         || { printf 'text this check cannot read\n'; return 0; }
     # "$d"/x and "$(cmd)"/x continue a word, so their slash starts no path.

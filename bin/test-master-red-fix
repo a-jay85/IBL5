@@ -210,6 +210,18 @@ git stash # portability-ok: later
 await page.waitForTimeout(9); // e2e-hygiene-allow: the page has no other signal
 // phpunit-hygiene-allow: the suite needs this for now
 // phpunit-hygiene-allow-no-db-group: the suite needs this for now
+test.fail(true, "known bug");
+it.fails("vote", run);
+test.fails("vote", run);
+test.skipIf(isCI)("vote", run);
+test.runIf(isLocal)("vote", run);
+    self.skipTest("later")
+    pytest.skip("later")
+    pytest.xfail("later")
+np = pytest.importorskip("numpy")
+    raise unittest.SkipTest("later")
+    raise SkipTest
+//go:build ignore
 LINES
 }
 
@@ -222,7 +234,9 @@ judge_gate_path() {
         .e2e-hygiene-skip-allowlist .phpunit-source-read-allowlist bin/lib/model-pins-allowlist bin/lib/outcome-exempt.txt \
         bin/lib/shfmt.pin bin/lib/harness-select.sh bin/lib/harness-covers.txt bin/lib/hold-check-patterns.txt \
         bin/vr-apply-baselines bin/mutation-diff ibl5/bin/validate-schema ibl5/infection-shards.json ibl5/bin/infection-shards \
-        ibl5/.lighthouserc.json ibl5/vitest.unit.config.ts engine/gremlins-equivalents.txt; do
+        ibl5/.lighthouserc.json ibl5/vitest.unit.config.ts engine/gremlins-equivalents.txt \
+        ibl5/playwright.config.ts ibl5/playwright.visual.config.ts ibl5/playwright.manual-rows.config.ts \
+        ibl5/playwright.vr-motion.config.ts bin/refactor-flag bin/reviewer-eval ibl5/bin/run-migrations-ci; do
         git -C "$REPO" checkout -q "$BASE"
         put "$path" 'exit 0\n'
         judge "$(snap "gate $path")"
@@ -418,6 +432,10 @@ judge_near_miss() {
     put classes/Cors.php '<?php\n$h = "access-control-allow-origin: x";\n$b = "allow: yes";\n'
     put bin/lib/burndown.sh 'true\n'
     put bin/validate-schemas 'true\n'
+    put classes/Fail.php '<?php\n$this->fail("no vote");\nself::fail("x");\n$test->failed();\n'
+    put scripts/near.txt 'self.fail("x")\nsubmit.fails\nit.failsafe()\nlatest.fail()\nrows.skipIfEmpty(x)\npytest.raises(ValueError)\nraise SkipTestError\n//go:build !ignore\n//go:build ignored\n'
+    put bin/refactor-flags 'true\n'
+    put ibl5/docs/playwright/a.config.md 'x\n'
     judge "$(snap near)"
     h_eq "judge_near_miss: look-alike text passes" "0 pass" "$RC $OUT"
 }
@@ -558,6 +576,31 @@ older_green_keeps_period() {
     later 180; tick
     h_exists "older_green_keeps_period: the period stays" "$STATE/master-red/period.json"
     h_eq "older_green_keeps_period: nothing closed" 0 "$(closed_n)"
+}
+
+# gone_red: the period holds a red run of a workflow that the watch no longer lists.
+gone_red() {
+    jq -c '.reds["gone.yml"] = (.reds["tests.yml"] + {file: "gone.yml", run_id: 99})' "$STATE/master-red/period.json" > "$ROOT/p.json" \
+        && mv "$ROOT/p.json" "$STATE/master-red/period.json"
+}
+
+removed_workflow_closes() {
+    red
+    tick; session ALREADY_HANDLED
+    gone_red
+    runs tests.yml "$(run 101 success 1 "$RED2_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    later 180; tick
+    h_absent "removed_workflow_closes: the period is gone" "$STATE/master-red/period.json"
+    h_eq "removed_workflow_closes: it is kept in closed/" 1 "$(closed_n)"
+}
+
+removed_workflow_keeps_red() {
+    red
+    tick; session NOT_FIXED
+    gone_red
+    later 180; tick
+    h_exists "removed_workflow_keeps_red: the period stays" "$STATE/master-red/period.json"
+    h_eq "removed_workflow_keeps_red: nothing closed" 0 "$(closed_n)"
 }
 
 cap_gives_up() {
@@ -940,7 +983,7 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     judge_added_exit judge_guarded_return judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
-    older_green_keeps_period cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
+    older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period

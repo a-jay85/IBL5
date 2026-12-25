@@ -7,7 +7,7 @@
 # master-red/period.json, written only under the tick lock:
 #   {id, opened_at, reds: {<file>: <row from --state>}, posts, notified, gave_up,
 #    tries: [{n, sid, branch, queued_at, started_at, handler_pid, ended_at, verdict, summary,
-#             next, judged_sha, judged_at, rejected_sha}]}
+#             next, judged_sha, judged_at, rejected_sha, closing_sha}]}
 # errexit is off inside mr_tick, so every call that can fail carries its own `|| return 1`.
 # Decision: ibl5/docs/decisions/0370-master-red-auto-fix.md.
 
@@ -42,7 +42,7 @@ mr_read_state() {
 }
 
 # mr_fold: open a period on red, add new red runs, and set MR_CLOSED when every workflow
-# that went red has a success at or after its red run.
+# that went red has a success at or after its red run. A workflow that is gone blocks nothing.
 mr_fold() {
     MR_CLOSED=""
     MR_RED=$(jq -c '[.workflows[] | select(.state == "red")]' <<< "$MR_STATE") || return 1
@@ -53,7 +53,7 @@ mr_fold() {
     mr_set --argjson red "$MR_RED" 'reduce $red[] as $r (.; .reds[$r.file] = ($r + {green_sha: (.reds[$r.file].green_sha // $r.green_sha)}))' || return 1
     if jq -e --argjson s "$MR_STATE" '($s.workflows | map({key: .file, value: .}) | from_entries) as $w
         | [.reds[] | . as $r | $w[$r.file]
-           | .state == "green" and .green_run_id >= $r.run_id] | all' <<< "$MR_PERIOD" > /dev/null; then
+           | . == null or (.state == "green" and .green_run_id >= $r.run_id)] | all' <<< "$MR_PERIOD" > /dev/null; then
         MR_CLOSED=1
     fi
     return 0

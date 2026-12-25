@@ -29,12 +29,12 @@ GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
     r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
-    r"|playwright\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$"
+    r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$"
     # What the checks run, or what decides whether they run.
-    r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting)$"
+    r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
     r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
-    r"|parse-playwright-flakes|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
+    r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
     # What the checks accept, and which files they skip.
     r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|vitest[^/]*\.config")
 # A library is part of a check when a check or a workflow names it. `git grep` reads the base.
@@ -45,6 +45,8 @@ TEST_PATH_RE = re.compile(
 SKIP_RE = re.compile(
     r"markTest(?:Skipped|Incomplete)\b|\b(?:it|test|describe)\.(?:skip|only|fixme|todo)\b|->skip\(|\bt\.Skip"
     r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
+    r"|\btest\.fail\(|\b(?:it|test)\.fails\b|\.(?:skipIf|runIf)\(|\bself\.skipTest\(|\bpytest\.(?:skip|xfail|importorskip)\("
+    r"|\braise\s+(?:unittest\.)?SkipTest\b|^\s*//go:build\s+ignore\b"
     r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
     r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->)"

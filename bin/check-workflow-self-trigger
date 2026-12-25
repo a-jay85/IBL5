@@ -14,7 +14,9 @@
 #        !(github.event.head_commit.author.name == 'github-actions[bot]'
 #          && contains(github.event.head_commit.message, '[auto]'))
 #      and the job makes commits that condition matches: every git commit line holds
-#      [auto], and every author name the job sets is github-actions[bot].
+#      [auto], every author name the job sets is github-actions[bot], and no other git
+#      command makes a commit without the tag: merge, revert, cherry-pick, am, or a pull
+#      with no --rebase or --ff-only.
 #   2. It carries `# self-trigger-commits: <path>...`, each path is named in the job, and
 #      no path overlaps an on.push.paths entry. A paths filter alone is not enough: the
 #      commit can land inside it. Overlap means one is a prefix of the other, with the
@@ -167,8 +169,22 @@ function runs(s, re) {
   return s ~ re
 }
 
-# True when a git commit on the line has no [auto] in its own command. An unquoted ; & or |
-# ends a command, so [auto] in a later echo does not count.
+# True when the command makes a commit of its own that carries no [auto]. Only merge takes
+# a message. A form that stops before the commit, or keeps the job's own commit on top, is
+# fine: the later git commit is checked on its own.
+function other_commit(cmd,    bare) {
+  if (!runs(cmd, GITOTHER)) return 0
+  bare = cmd " "
+  gsub(/"[^"]*"|'[^']*'/, "Q", bare)
+  # The whole git command sits inside quotes: read its options there.
+  if (bare !~ GITOTHER) { bare = cmd " "; gsub(/["']/, " ", bare) }
+  if (bare ~ /[[:space:]]--(abort|quit|no-commit|ff-only|squash)[[:space:]]/) return 0
+  if (runs(cmd, GITPULL) && bare ~ /[[:space:]](-r|--rebase(=(true|merges|interactive))?)[[:space:]]/) return 0
+  return !(runs(cmd, GITMERGE) && index(cmd, "[auto]"))
+}
+
+# True when a command on the line makes a commit with no [auto] in that same command. An
+# unquoted ; & or | ends a command, so [auto] in a later echo does not count.
 function untagged_commit(s,    i, ch, prev, from, cmd, seen) {
   gsub(/\$\{\{[^}]*\}\}/, "Q", s)
   s = s ";"
@@ -181,12 +197,13 @@ function untagged_commit(s,    i, ch, prev, from, cmd, seen) {
     else if (ch ~ /[;|&]/ && prev != ">") {
       cmd = substr(s, from, i - from)
       from = i + 1
+      if (other_commit(cmd)) return 1
       if (!runs(cmd, GITCOMMIT)) continue
       if (!index(cmd, "[auto]")) return 1
       seen = 1
     }
   }
-  return !seen
+  return !seen && runs(s, GITCOMMIT)
 }
 
 # Count the author names a line sets: named[j] for the bot, misnamed[j] for any other.
@@ -201,7 +218,7 @@ function authors(j, s, key) {
 # Empty when the job's own commits are ones the bot guard skips, else what is wrong.
 function commit_fault(j) {
   if (!commits[j]) return "its if: skips [auto] commits, but the job shows no git commit"
-  if (untagged[j]) return "its if: skips [auto] commits, but a git commit line has no [auto]"
+  if (untagged[j]) return "its if: skips [auto] commits, but a git command makes a commit with no [auto]"
   if (misnamed[j] || !named[j]) return "its if: skips github-actions[bot] commits, but the job does not set that author name"
   return ""
 }
@@ -223,6 +240,9 @@ BEGIN {
   opts = "([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
   GITPUSH = "(^|[^A-Za-z0-9_-])git" opts "([[:space:]]+subtree" opts ")?[[:space:]]+push([^A-Za-z0-9_-]|$)"
   GITCOMMIT = "(^|[^A-Za-z0-9_-])git" opts "[[:space:]]+commit([^A-Za-z0-9_-]|$)"
+  GITMERGE = "(^|[^A-Za-z0-9_-])git" opts "[[:space:]]+merge([^A-Za-z0-9_-]|$)"
+  GITPULL = "(^|[^A-Za-z0-9_-])git" opts "[[:space:]]+pull([^A-Za-z0-9_-]|$)"
+  GITOTHER = "(^|[^A-Za-z0-9_-])git" opts "[[:space:]]+(merge|revert|cherry-pick|am|pull)([^A-Za-z0-9_-]|$)"
 }
 { sub(/\r$/, "") }
 /^[[:space:]]*$/ { next }
@@ -292,7 +312,8 @@ sec == "jobs" {
   body[nj] = body[nj] "\n" $0
   # Name the checkout token when there is one: that is the secret git push uses.
   v = pat($0)
-  if (v != "" && (jobsec[nj] == "" || (/^ +token:/ && !named_token[nj]++))) jobsec[nj] = v
+  if (v != "" && /^ +token:/ && !named_token[nj]++) jobsec[nj] = v
+  else if (v != "" && jobsec[nj] == "") jobsec[nj] = v
   start = (held == "") ? FNR : start
   line = held $0
   held = ""
@@ -302,8 +323,8 @@ sec == "jobs" {
   if (runs(line, GITCOMMIT)) {
     commits[nj]++
     authors(nj, line, "--author")
-    if (untagged_commit(uncomment(line))) untagged[nj]++
   }
+  if (untagged_commit(uncomment(line))) untagged[nj]++
 }
 
 END {

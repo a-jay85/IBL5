@@ -150,7 +150,7 @@ case_commit() { case_mk "$1" "$2" "$ON" "$GUARD" "" "$PAT" "$3${NL}git push"; }
 BOT='git config user.name "github-actions[bot]"'
 case_commit "commit: other author, no tag" 1 "git config user.name \"ci-bot\"${NL}git commit -m \"ci: x\""
 case_commit "commit: no tag" 1 "$BOT${NL}git commit -m \"ci: x\""
-h_contains "no tag message" "$out" "a git commit line has no [auto]"
+h_contains "no tag message" "$out" "a git command makes a commit with no [auto]"
 case_commit "commit: tag only in a comment" 1 "$BOT${NL}git commit -m \"ci: x\" # [auto]"
 case_commit "commit: second one has no tag" 1 "$BOT${NL}git commit -m \"a [auto]\"${NL}git commit -m \"b\""
 case_commit "commit: other author" 1 "git config user.name \"ci-bot\"${NL}git commit -m \"ci: x [auto]\""
@@ -236,6 +236,23 @@ GUARDED "tag: separator inside the message" 0 'git commit -m "ci: a; b & c | d [
 GUARDED "tag: redirect before the message" 0 'git commit 2>&1 -m "ci: x [auto]"'
 GUARDED "tag: expression with ||" 0 'git commit -m "${{ a || b }} [auto]"'
 
+# --- other commands that make a commit ---------------------------------------------
+T='git commit -m "ci: x [auto]"'
+for c in 'git merge --no-ff other' 'git merge other' 'git revert --no-edit HEAD~1' 'git cherry-pick abc' \
+         'git am x.patch' 'git pull --no-rebase' 'git pull --rebase=false' 'git pull origin master' \
+         'git -C . merge other' 'git merge other -m "ci: x"' 'git merge other && echo "[auto]"' \
+         'git revert HEAD # [auto]' 'git merge -m "not --ff-only" other' 'if ! git pull; then' 'bash -c "git merge other"'; do
+  GUARDED "other commit: $c" 1 "$T$NL$c"
+done
+h_contains "other commit message" "$out" "a git command makes a commit with no [auto]"
+GUARDED "other commit: same line as a tagged commit" 1 "$T && git merge other"
+for c in 'git merge -m "ci: x [auto]" other' 'git merge --ff-only other' 'git merge --abort' \
+         'git merge --squash other' 'git revert --no-commit HEAD' 'git pull --rebase origin master' \
+         'git pull -r' 'git pull --ff-only' 'git merge-base a b' 'git push origin merge' 'echo merge' \
+         'echo "git pull --rebase failed before it began."' 'bash -c "git pull --rebase"'; do
+  GUARDED "other commit near miss: $c" 0 "$T$NL$c"
+done
+
 # --- the secret the message names -------------------------------------------------
 f="$(new_file)"
 cat > "$f" <<'EOF'
@@ -252,6 +269,22 @@ jobs:
 EOF
 run_case "secret: checkout token wins" 1 "$f"
 h_contains "names the checkout token" "$out" "with secrets.CI_PAT in"
+f="$(new_file)"
+cat > "$f" <<'EOF'
+on: push
+jobs:
+  bot:
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.CI_PAT }}
+      - uses: some/action@v1
+        with:
+          token: ${{ secrets.OTHER_KEY }}
+      - run: git push
+EOF
+run_case "secret: first token line wins" 1 "$f"
+h_contains "names the first token line" "$out" "with secrets.CI_PAT in"
 
 # --- ok marker ------------------------------------------------------------------
 case_mark "ok marker: reason" 0 "$ON" $'    # self-trigger-ok: pushes only to a bot branch\n'

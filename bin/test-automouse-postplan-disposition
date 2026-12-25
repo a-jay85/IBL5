@@ -57,20 +57,32 @@ nts_case() {
         none) ;;  # a jsb-native directory with no .git: git -C would walk up to p1
         unknown) printf 'gitdir: /nonexistent-nts\n' > "$n/.git" ;;
         *)
-            nts_git init -q -b main "$n"
-            nts_git -C "$n" commit -q --allow-empty -m base
-            nts_git -C "$n" update-ref refs/remotes/origin/main HEAD
-            nts_git -C "$n" checkout -q -b p1-native ;;
+            # A linked worktree with an allowlist .gitignore, the shape bin/jsb-native-wt makes.
+            nts_git init -q -b main "$NTS_T/native"
+            printf '*\n!.gitignore\n!*.txt\n' > "$NTS_T/native/.gitignore"
+            nts_git -C "$NTS_T/native" add .gitignore
+            nts_git -C "$NTS_T/native" commit -q -m base
+            nts_git -C "$NTS_T/native" update-ref refs/remotes/origin/main HEAD
+            nts_git -C "$NTS_T/native" worktree add -q -b p1-native "$n" ;;
     esac
     case "$kind" in
         ahead) nts_git -C "$n" commit -q --allow-empty -m work ;;
         dirty) : > "$n/new.txt" ;;
+        ignored) mkdir "$n/tools"; : > "$n/tools/new_work.py" ;;
+        ahead-ignored)
+            nts_git -C "$n" commit -q --allow-empty -m work
+            : > "$n/new_work.py" ;;
+        cache) mkdir "$n/__pycache__"; : > "$n/__pycache__/x.pyc" ;;
+        files) rm -f "$n/.git" "$n/.gitignore"; : > "$n/new_work.py" ;;
+        clone) rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n" ;;
     esac
     {
         cat <<'EOS'
 set -euo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 EOS
+        printf 'SELF_DIR=%q\n' "$(dirname "$NTS_RUN")"
+        nts_fn nested_jsb_native_reason
         nts_fn nested_jsb_native_state
         nts_fn dispose_plan_postplan_nothing_to_ship
         cat <<'EOS'
@@ -118,6 +130,33 @@ rm -rf "$NTS_T"
 nts_case dirty 13
 nts_check "dirty: worktree kept" "$(nts_has "$NTS_T/reaped")" no
 nts_check "dirty: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+rm -rf "$NTS_T"
+
+# jsb-native ignores every file outside its allowlist, so plain git status hides these.
+nts_case ignored 13
+nts_check "ignored: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "ignored: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "ignored: report says uncommitted files" "$(nts_line "$NTS_REPORT" 'Work check: uncommitted files in jsb-native')" yes
+rm -rf "$NTS_T"
+
+nts_case ahead-ignored 13
+nts_check "ahead-ignored: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+nts_check "ahead-ignored: report says uncommitted files" "$(nts_line "$NTS_REPORT" 'Work check: uncommitted files in jsb-native')" yes
+rm -rf "$NTS_T"
+
+nts_case files 13
+nts_check "files: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "files: report says the folder holds files" "$(nts_line "$NTS_REPORT" 'Work check: jsb-native holds files but is not a git checkout')" yes
+rm -rf "$NTS_T"
+
+nts_case clone 13
+nts_check "clone: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "clone: report says why" "$(nts_line "$NTS_REPORT" 'Work check: jsb-native is a standalone clone')" yes
+rm -rf "$NTS_T"
+
+# Only a Python cache is ignored here, so nothing would be lost.
+nts_case cache 13
+nts_check "cache: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
 rm -rf "$NTS_T"
 
 nts_case unknown 13

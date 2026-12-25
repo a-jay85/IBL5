@@ -1591,15 +1591,37 @@ refund_attempt() {
     fi
 }
 
+# nested_jsb_native_reason <worktree>: prints why the nested checkout holds work,
+# or nothing. This is the check bin/wt-remove uses, so the report and the reaper
+# agree. It counts ignored files: jsb-native's .gitignore is an allowlist, and
+# plain git status hides new files outside it. The subshell keeps the lib's
+# functions out of the runner.
+nested_jsb_native_reason() {
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" && nested_jsb_native_keep_reason "$1" ) 2>/dev/null \
+        || echo "cannot verify emptiness (the wt-guards.sh check failed)"
+}
+
 # nested_jsb_native_state <worktree>: prints "<state> <commits ahead> <branch>".
-# States: none (no nested checkout), clean, ahead, dirty, unknown (git could not
-# say). The .git test comes first: without it git -C walks up into the IBL5 repo.
+# States: none (no nested checkout), files (files but no git checkout), clean,
+# ahead, dirty, unknown (cannot show it is empty). The .git tests come first:
+# without them git -C walks up into the IBL5 repo.
 nested_jsb_native_state() {
-    local nested="$1/jsb-native" branch ahead dirty
+    local nested="$1/jsb-native" branch ahead dirty reason
+    reason=$(nested_jsb_native_reason "$1")
+    if [ -d "$nested" ] && [ ! -e "$nested/.git" ] && [ -n "$reason" ]; then
+        printf 'files - -\n'
+        return 0
+    fi
     [ -e "$nested/.git" ] || { printf 'none - -\n'; return 0; }
     branch=$(git -C "$nested" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unreadable"
     ahead=$(git -C "$nested" rev-list --count origin/main..HEAD 2>/dev/null) || ahead=""
     dirty=$(git -C "$nested" status --porcelain 2>/dev/null) || ahead=""
+    if [ "$reason" = "uncommitted files in jsb-native" ]; then
+        dirty="$reason"
+    elif [ -n "$reason" ] && [ -z "$dirty" ] && [ "$ahead" = 0 ]; then
+        ahead=""
+    fi
     if [ -z "$ahead" ]; then
         printf 'unknown - %s\n' "$branch"
     elif [ "$ahead" -gt 0 ]; then
@@ -1618,8 +1640,9 @@ nested_jsb_native_state() {
 # Args: plan_name plan_slug log_before.
 dispose_plan_postplan_nothing_to_ship() {
     local plan_name="$1" plan_slug="$2" log_before="$3"
-    local state ahead branch nested reports_dir
+    local state ahead branch nested reports_dir reason
     nested="${PP_WORKTREE:-}/jsb-native"
+    reason=$(nested_jsb_native_reason "${PP_WORKTREE:-}")
     read -r state ahead branch < <(nested_jsb_native_state "${PP_WORKTREE:-}")
     printf '[%s] %s postplan terminal (rc=13, nothing to ship, jsb-native: %s) — moving to skipped/\n' \
         "$(date +%H:%M:%S)" "$plan_slug" "$state" >> "$LOG"
@@ -1646,20 +1669,25 @@ dispose_plan_postplan_nothing_to_ship() {
                 printf 'Commits ahead of origin/main: %s\n' "$ahead"
                 printf 'Nested checkout: %s\n\n' "$nested"
                 printf 'The count compares the branch with the local copy of origin/main. jsb-native squash-merges, so a branch that already merged still shows commits here.\n\n'
-                printf 'Fix:\n  1. cd %s\n  2. git status, and commit anything left over\n  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' \
-                    "$nested" "$branch" ;;
+                printf 'Fix:\n  1. cd %s\n  2. git status --ignored, and commit anything left over (git add -f for an ignored file)\n  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' \
+                    "$nested" "$branch"
+                printf '\nCleanup can remove the checkout folder later. The branch stays in the main jsb-native repo.\n' ;;
             dirty)
                 printf 'The nested jsb-native checkout has uncommitted changes and no commits ahead of origin/main.\n\n'
                 printf 'Nested branch: %s\nNested checkout: %s\n\n' "$branch" "$nested"
-                printf 'Fix: commit the changes there, push the branch and open a PR into main.\n' ;;
+                printf 'Fix: run git status --ignored there, commit the changes (git add -f for an ignored file), push the branch and open a PR into main.\n' ;;
+            files)
+                printf 'The jsb-native folder is not a git checkout, but it may hold files. The worktree was kept.\n\n'
+                printf 'Folder: %s\n\nFix: open it and save any work you need.\n' "$nested" ;;
             unknown)
-                printf 'git could not compare the nested jsb-native checkout with origin/main, so its state is unknown. The worktree was kept.\n\n'
+                printf 'automouse could not show that the nested jsb-native checkout is empty. The worktree was kept.\n\n'
                 printf 'Nested checkout: %s\n\nFix: open it and look for work that never merged.\n' "$nested" ;;
             clean)
                 printf 'The nested jsb-native checkout (branch %s) has no commits ahead of origin/main and no changes.\n' "$branch" ;;
             *)
                 printf 'The worktree has no nested jsb-native checkout. The work may already be on master, or the implementation run changed nothing.\n' ;;
         esac
+        if [ -n "$reason" ]; then printf '\nWork check: %s\n' "$reason"; fi
         printf '\nWorktree: %s\n\n' "${PP_WORKTREE:-unknown}"
         printf '## Post-plan log tail\n\n```\n'
         sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30

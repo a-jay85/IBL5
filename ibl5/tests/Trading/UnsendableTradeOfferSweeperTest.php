@@ -78,6 +78,27 @@ class UnsendableTradeOfferSweeperTest extends TestCase
 
         self::assertSame([], $this->notified);
         self::assertSame(['pending' => 1, 'dead' => 1, 'declined' => 0, 'failed' => 0], $result);
+        self::assertSame('offer 7: not declined, it is no longer pending.', $this->lines[1]);
+    }
+
+    public function testLongMessageIsSplitToFitDiscord(): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('deleteTradeOffer')->willReturn(true);
+        $offer = $this->offer(7);
+        $offer['items'] = array_fill(0, 60, str_repeat('x', 50));
+        $sent = [];
+
+        $this->sweeper([$offer], $offers, static function (string $team, string $message) use (&$sent): void {
+            $sent[$team][] = $message;
+        })->sweep(false, $this->out());
+
+        self::assertCount(2, $sent['Metros']);
+        self::assertSame($sent['Metros'], $sent['Stars']);
+        foreach ($sent['Metros'] as $message) {
+            self::assertLessThanOrEqual(2000, mb_strlen($message));
+        }
+        self::assertSame(60, substr_count(implode("\n", $sent['Metros']), str_repeat('x', 50)));
     }
 
     public function testFailedSendDoesNotStopOtherParties(): void

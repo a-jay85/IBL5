@@ -95,13 +95,14 @@ if ($localClassesDir !== false) {
     }, true, true);
 }
 
-require_once __DIR__ . '/../config.php';
-require_once __DIR__ . '/../db/db.php';
-
-/** @var \mysqli $mysqli_db */
-$db = $mysqli_db;
-
 try {
+    // Inside the try: a failed connect throws, and must exit 1 without a trace.
+    require_once __DIR__ . '/../config.php';
+    require_once __DIR__ . '/../db/db.php';
+
+    /** @var \mysqli $mysqli_db */
+    $db = $mysqli_db;
+
     \Logging\LoggerFactory::fromConfig();
 
     if (!$dryRun) {
@@ -127,6 +128,19 @@ try {
 } catch (\Throwable $e) {
     // The exception class only, never a message that could carry a DSN.
     fwrite(STDERR, 'declineUnsendableTrades: ' . get_class($e) . "\n");
+
+    try {
+        // A memory CLI stream keeps the record, and its message, off the console.
+        \Logging\LoggerFactory::fromConfig('php://memory');
+        $context = ['exception' => get_class($e), 'file' => $e->getFile(), 'line' => $e->getLine()];
+        // A connect failure message names the database user and host.
+        if (!$e instanceof \mysqli_sql_exception) {
+            $context['error'] = $e->getMessage();
+        }
+        \Logging\LoggerFactory::getChannel('trade')->error('unsendable_trade_offer_sweep_failed', $context);
+    } catch (\Throwable $logFailure) {
+        fwrite(STDERR, 'declineUnsendableTrades: cannot log: ' . get_class($logFailure) . "\n");
+    }
     exit(1);
 }
 

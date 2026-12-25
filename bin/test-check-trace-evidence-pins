@@ -145,7 +145,7 @@ helper_load() {                                             # <entry capture num
 helper_called() { helper_load 0045; }
 helper_uncalled() { helper_load 0046; }
 
-# One file: a const, a grouped var and a helper reach captures. Three tests use them differently.
+# One file: a const, a grouped var and a helper reach captures. The tests use them differently.
 const_load() {                                              # <Test> <entry capture name>
   capture pl-0007-8567f51.jsonl 1
   capture pl-0031.jsonl 2
@@ -179,6 +179,10 @@ func TestHelperOnly(t *testing.T) {
 	load(t)
 }
 
+func TestHelperByName(t *testing.T) {
+	t.Run("by name", load)
+}
+
 func TestLoadsNothing(t *testing.T) {
 	t.Log("groupPins", unusedCount)
 }
@@ -188,6 +192,7 @@ EOF
   commit change
 }
 const_in_helper() { const_load TestConst pl-0007-8567f51.jsonl; }
+helper_by_name() { const_load TestHelperByName pl-0007-8567f51.jsonl; }
 grouped_var() { const_load TestGroup pl-0032.jsonl; }
 sibling_capture() { const_load TestHelperOnly pl-0031.jsonl; }
 loads_nothing() { const_load TestLoadsNothing pl-0032.jsonl; }
@@ -328,6 +333,7 @@ run_case check2-variable-load                      variable_load            0 'O
 run_case check2-helper-load                        helper_called            0 'OK'
 run_case check2-uncalled-helper                    helper_uncalled          1 'check 2'
 run_case check2-const-in-helper                    const_in_helper          0 'OK'
+run_case check2-helper-passed-by-name              helper_by_name           0 'OK'
 run_case check2-grouped-var                        grouped_var              0 'OK'
 run_case check2-sibling-test-capture               sibling_capture          1 'check 2'
 run_case check2-loads-nothing                      loads_nothing            1 'check 2'

@@ -26,7 +26,6 @@ HEX_NAME = re.compile(r"^(?P<stem>.+)-[0-9a-f]{7,40}\.jsonl$")
 GO_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
 JSONL_LITERAL = re.compile(r'["`]([^"`\s]+\.jsonl)["`]')
 GO_FUNC = re.compile(r"^func (?:\([^)\n]*\) )?(\w+)(?:[^\n]*\{[^\n]*\}$|.*?^\})", re.M | re.S)
-CALL = re.compile(r"\b(\w+)\(")
 GO_DECL = re.compile(r"^(?:const|var) (\w+(?:, \w+)*)\b.*?(?=^[A-Za-z]|\Z)", re.M | re.S)
 GO_DECL_GROUP = re.compile(r"^(?:const|var) \(\n(.*?)^\)", re.M | re.S)
 GO_GROUP_ITEM = re.compile(r"^\t(\w+(?:, \w+)*)\b.*?(?=^\t\w|\Z)", re.M | re.S)
@@ -121,7 +120,7 @@ def loaded_names(source, test):
         text = todo.pop()
         names |= literals(text)
         bare = GO_TOKEN.sub(" ", text)  # a name inside a string is not a reference
-        reached = [("func", name, funcs) for name in CALL.findall(bare)]
+        reached = [("func", name, funcs) for name in re.findall(r"\w+", bare)]  # called or passed by name
         reached += [("decl", name, decls) for name in re.findall(r"\w+", bare)]
         for kind, name, table in reached:
             if name in table and (kind, name) not in seen:

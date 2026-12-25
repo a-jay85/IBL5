@@ -17,6 +17,7 @@ from collections import Counter
 
 # -I keeps the script's own folder off the path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import master_red_rows as rows  # noqa: E402
 import master_red_shape as shape  # noqa: E402
 
 REPO = "a-jay85/IBL5"
@@ -33,14 +34,14 @@ GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
     r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
-    r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$"
+    r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
     r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
     # What the checks accept, and which files they skip.
-    r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|vitest[^/]*\.config")
+    r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config")
 # A library is part of a check when a check or a workflow names it. `git grep` reads the base.
 LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
 LIB_USERS = ("bin/check-*", "bin/run-shell-harnesses", "bin/ci-memo", "bin/settle-pr-status", "ibl5/bin/check-*", ".github/")
@@ -158,7 +159,8 @@ def judge_file(status, path, old, new):
         # A lost assertion also changes the blocks. One finding says it.
         if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
             helper = re.compile(shell_helpers(old, new)) if sh else None
-            found += [f"{reason}: {path}" for reason in shape.compare(path, *raw, helper)]
+            reasons = shape.compare(path, *raw, helper) or rows.compare(path, *raw, helper)
+            found += [f"{reason}: {path}" for reason in reasons]
     # A new file loses no assertion of its own, but it can switch off the tests beside it.
     if stops and not found:
         found.append(f"can stop other tests: {path}")

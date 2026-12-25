@@ -1071,6 +1071,15 @@ def test_run_sentinel_already_present_is_noop(monkeypatch):
     assert gh.edits == []
 
 
+def test_run_sentinel_reports_a_section_it_cannot_place(monkeypatch):
+    # `2.` under text may or may not open an item, so the fence's owner is unknown.
+    remote = "text\n2. b\n\n   ```\n   code\n   ```\n\n" + SENT_POST_BODY
+    gh = RecordingGh(remote)
+    res = _sentinel_run(monkeypatch, gh)
+    assert res.sentinel == "skipped:section-not-found"
+    assert gh.edits == []
+
+
 def test_run_replay_mode_never_edits_body(monkeypatch):
     gh = RecordingGh(SENT_POST_BODY)
     res = _sentinel_run(monkeypatch, gh, live=False)

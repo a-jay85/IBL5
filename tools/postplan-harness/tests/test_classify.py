@@ -29,9 +29,10 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
                                SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
-                               render_close_calls, upsert_close_calls,
+                               render_close_calls, upsert_after_merge, upsert_close_calls,
                                CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
 from tests.arming_scenarios import php_review_fixture
+from harness.manual_testing import upsert_ticked_sentinel
 from harness.planfile import (parse_close_calls, parse_hold_justification,
                               split_hold_justification)
 
@@ -1614,3 +1615,71 @@ def test_commented_heading_after_a_false_opener_stays_hidden():
 
 
 _CC_FALSE_OPENER_BLOCK = "<!-- test-close-calls -->"
+
+
+@pytest.mark.parametrize("before", [
+    "- item\n-     x\nTitle\n  ```\n",  # indented code opens the second item
+    "text\n-      code\nmore\n  ```",
+    "- item\n-\tx\n\nTitle\n  ~~~",
+    "<div>\n- a\n\n  ```",  # a marker in raw HTML opens no item
+    "- a\n  - b\n\ntext\n   ````\n   ```",  # a shorter run closes nothing
+    "- a\n\n<!--\n",  # the open comment hides the rest
+    "<pre>\n",
+    # GitHub passes raw HTML on, so an open comment or tag hides the rest of the page
+    "- <!--\n\ntext\n",
+    "> <!--\n-->\n",
+    "<!-- a --> <!-- b\n",
+    "<!--\n--> <!-- b\n",
+    "<div title='\n",
+    "- item\n  <div title='\n<!-- c -->\n",
+    "- <div a\n- <!--\n > q\n",
+    "<pre>\n<!--\n</pre>\n",
+    "- a\n</details>",  # the tag line runs on to the next blank line
+])
+def test_manual_testing_span_is_none_when_the_heading_is_hidden(before):
+    # Checked against cmark-gfm, GitHub's parser: none of these renders the heading.
+    body = f"{before}\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body) is None
+    block = _CC_FALSE_OPENER_BLOCK
+    assert upsert_close_calls(body, block) == f"{body.strip()}\n\n{block}\n"
+    assert upsert_after_merge(body, block) == f"{body.rstrip()}\n\n{block}\n"
+    assert upsert_ticked_sentinel(body.replace("[ ]", "[x]"))[1] is False
+    assert restore_manual_testing_section(body + "more\n", body) == (body + "more\n", False)
+
+
+@pytest.mark.parametrize("before", [
+    "text\n2. b\n\n   ```\n   code\n   ```",  # `2.` may or may not open an item
+    "- a\n*b*\n  ```\n  code\n  ```",  # `*b*` may or may not stay in the item
+])
+def test_manual_testing_span_gives_up_when_a_fence_owner_is_unsure(before):
+    assert _manual_testing_span(f"{before}\n\n## Manual Testing\n\n- [ ] row\n") is None
+
+
+@pytest.mark.parametrize("before", [
+    "-\titem\n\n\t```\n\tcode\n\t```",  # tabs
+    "- a\n  - b\n    - c\n\n      ~~~\n      ## Manual Testing\n      ~~~",
+    "- item\nlazy one\nlazy two\n\n  ```\n  code\n  ```",
+    "text\n\n    ```\n    ## Manual Testing",  # indented code after a blank line
+    "~~~~md\n~~~\n## Manual Testing\n~~~~",
+    "`````\n```\n## Manual Testing\n````\n`````",
+    "<!--\n\n## Manual Testing\n\n-->",
+    "<!-->\n\ntext",  # GitHub closes this comment at once
+    "- <!-- a -->\n\ntext",
+    "- <img\n  src='a'>\n\n`<!--` in code",
+    "<details>\n<summary>s</summary>\n\n```\ncode\n```\n\n</details>\n<!-- end -->",
+    "<pre>\n\n## Manual Testing\n</pre>",
+    "> ```\n> code",  # a quoted fence ends with its quote
+    "10. a\n\n    ```\n    code\n    ```\n2. b",
+    "```\x0cx\n## Manual Testing\n```",
+    "```\n```\u2028\n## Manual Testing\n```",  # U+2028 ends no line on GitHub
+])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_manual_testing_span_finds_the_rendered_heading_in_odd_bodies(before, eol):
+    body = f"{before}\n\n## Manual Testing\n\n- [ ] row\n\n## Files\n".replace("\n", eol)
+    assert _manual_testing_span(body) == (
+        body.rindex("## Manual Testing"), body.rindex("## Files"))
+
+
+def test_manual_testing_span_gives_up_when_the_section_end_is_unsure():
+    body = "## Manual Testing\n\ntext\n2. b\n\n   ```\n\n## Files\n"
+    assert _manual_testing_span(body) is None

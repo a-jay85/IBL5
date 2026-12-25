@@ -9,6 +9,7 @@ import dataclasses
 import os
 import re
 import subprocess
+from collections.abc import Iterator
 
 from .sql_comments import migration_sections
 from .state import Classification
@@ -834,11 +835,11 @@ def _cc_join(*parts: str) -> str:
 
 
 def upsert_close_calls(body: str, block: str) -> str:
-    """Idempotent upsert that always lands ahead of `## Manual Testing`.
+    """Idempotent upsert that lands ahead of `## Manual Testing`.
 
     Removes every complete BEGIN..END block, then inserts `block` immediately before the
-    first Manual Testing heading outside a fence or HTML comment, or appends it when
-    none exists. Remove-then-insert
+    first Manual Testing heading outside a fence or HTML block. Appends it when there is
+    none, or when `_manual_testing_span` cannot tell. Remove-then-insert
     (unlike upsert_manual_confirmation's replace-in-place) also repairs a block that a
     fixer rewrite left below Manual Testing, where it would cut the
     manual_testing_clearance scan window. Empty `block` removes the section. A body with
@@ -1315,110 +1316,173 @@ MANUAL_TESTING_SENTINEL_TICKED = (
 # A backtick run whose info string holds a backtick is inline code, not a fence.
 _FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 _FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,}) *$")
-_LIST_MARKER_RE = re.compile(r"( *)(?:[-*+]|(\d{1,9})[.)])(?=( +)\S| *$)")
-_THEMATIC_BREAK_RE = re.compile(r" *([-*_])(?: *\1){2,} *$")
-_SETEXT_RE = re.compile(r" {0,3}(?:-+|=+) *$")
+_LIST_MARKER_RE = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])(?=( +)[^ ]| *$)")
+_THEMATIC_BREAK_RE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
 _ATX_HEADING_RE = re.compile(r" {0,3}#{1,6}(?: |$)")
+# HTML blocks that run to their own end text, through blank lines: (opener, end).
+_HTML_TO_END = tuple((re.compile(" {0,3}" + o, re.I), re.compile(e, re.I)) for o, e in (
+    (r"<!--", r"-->"), (r"<\?", r"\?>"), (r"<!\[(?-i:CDATA)\[", r"\]\]>"),
+    (r"<!(?-i:[A-Z])", r">"),
+    (r"<(?:script|pre|style|textarea)(?=[ >]|$)", r"</(?:script|pre|style|textarea)>")))
+_HTML_LIKE_RE = re.compile(r" {0,3}<[A-Za-z/]")
+# Raw HTML inside list, quote and footnote markers, and complete comments and tags.
+_NESTED_HTML_RE = re.compile(r"(?:[ >]|[-*+] |\d{1,9}[.)] |\[\^[^\]]*\]:)*<[A-Za-z/!?]")
+_HTML_START_RE = re.compile(r"<[A-Za-z/!?]")
+_CLOSED_HTML_RE = re.compile(
+    r"""<!--(?:-?>|.*?-->)|<(?!!--)[A-Za-z/!?](?:"[^"]*"|'[^']*'|[^'">])*>""", re.S)
+# Lines as GitHub splits them. str.splitlines also breaks on form feeds and U+2028.
+_MD_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
-def _enter_list_items(line: str, items: list[int], in_para: bool) -> int:
-    """Update `items`, the content columns of the open list items, for one non-blank,
-    tab-expanded line. Returns the column the line's own content counts from.
-
-    `in_para`: the line above is paragraph text. Plain text dedented right under it
-    continues that paragraph, so it closes no list item."""
-    indent = len(line) - len(line.lstrip(" "))
-    dedented = bool(items) and indent < items[-1]
-    if dedented and in_para and not (
-            _LIST_MARKER_RE.match(line) or _THEMATIC_BREAK_RE.match(line)
-            or _ATX_HEADING_RE.match(line) or _FENCE_OPEN_RE.match(line)
-            or line.lstrip(" ").startswith((">", "<!--"))):
-        return indent
-    while items and indent < items[-1]:
-        items.pop()
-    pos = items[-1] if items else 0
-    if _THEMATIC_BREAK_RE.match(line):
-        return pos
-    while (m := _LIST_MARKER_RE.match(line, pos)) and len(m.group(1)) < 4:
-        if in_para and not dedented and (m.group(3) is None or int(m.group(2) or 1) != 1):
-            break  # an empty item, or a number other than 1, cannot interrupt a paragraph
-        in_para = False
-        gap = len(m.group(3) or " ")
-        # 5+ spaces after the marker: the item opens with indented code, one column in
-        pos = m.end() + (gap if gap < 5 else 1)
-        items.append(pos)
-    return pos
+def _html_left_open(raw: str) -> str:
+    """`raw` from its first comment or tag that does not end, or "". GitHub passes raw HTML
+    on as written, so an open one swallows what follows, even past the end of its block."""
+    pos = 0
+    while start := _HTML_START_RE.search(raw, pos):
+        closed = _CLOSED_HTML_RE.match(raw, start.start())
+        if not closed:
+            return raw[start.start():]
+        pos = closed.end()
+    return ""
 
 
-def _visible_lines(body: str) -> list[str]:
-    """The body's lines, one for one, with fenced and HTML-comment lines blanked.
+def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
+    """Each line of `body`, with whether a column-0 heading there renders as one:
+    True, False (inside a fence or HTML block), or None (this reader cannot tell).
+    It stops after the first None.
 
-    armable._fence_step reads each line alone. This reader also follows list items, as
-    GitHub does: a fence can open on the list-marker line, it ends with its list item,
-    and a run indented 4+ columns past its item opens and closes nothing. Comment
-    blocks follow armable._uncomment_lines."""
-    from .armable import _COMMENT_OPEN_RE  # armable imports classify at load time
-
-    out: list[str] = []
-    fence = ""  # the open fence's run
-    fence_col = 0  # content column of the list item that holds it
-    items: list[int] = []
-    in_comment = in_para = empty_item = False
-    for line in body.splitlines():
-        cols = line.expandtabs(4)
-        if in_comment:
-            in_comment = "-->" not in line
-            out.append("")
-            continue
-        if fence and (not cols.strip() or len(cols) - len(cols.lstrip(" ")) >= fence_col):
-            closer = _FENCE_CLOSE_RE.match(cols, fence_col)
+    A column-0 heading closes every list item, so only a TOP-LEVEL fence or HTML block
+    can hide it. A fence run indented 0-1 columns is always top level, and one indented
+    4+ never is. One indented 2-3 is either top level or inside a list item, so the
+    reader tracks the outermost item only while it is certain about it.
+    """
+    fence = ""  # the open top-level fence's run
+    html_end = None  # the open HTML block's end pattern
+    maybe_html = False  # a tag line: may be an HTML block, which ends at a blank line
+    item: int | None = 0  # open top-level item's content column; 0 no item; None unknown
+    empty_item = False  # the line above is a bare list marker
+    raw_html = False  # a line since the last blank one may hold raw HTML
+    raw = ""  # what that HTML has left open so far
+    para: bool | None = False  # the line above is paragraph text; None unknown
+    for line in _MD_LINE_RE.findall(body):
+        text = line.rstrip("\r\n").expandtabs(4)
+        indent = len(text) - len(text.lstrip(" "))
+        if fence:
+            closer = _FENCE_CLOSE_RE.match(text)
             if closer and closer.group(1).startswith(fence):
                 fence = ""
-            out.append("")
+            yield line, False
             continue
-        fence = ""  # a dedented line ended the list item, and its fence with it
-        if not cols.strip():
+        if html_end:
+            raw += text + "\n"
+            if html_end.search(text):
+                html_end = None
+                if _html_left_open(raw):
+                    yield line, None
+                    return
+                raw_html, raw = False, ""
+            yield line, False
+            continue
+        if indent == len(text) or text.startswith(("#", "`", "~")):
+            if raw:
+                yield line, None
+                return
+            raw_html = False
+        if indent == len(text):  # blank
             if empty_item:  # a blank line right under a bare marker ends its item
-                items.pop()
-            in_para = empty_item = False
-            out.append(line)
+                item = None
+            para = maybe_html = empty_item = False
+            yield line, True
             continue
-        content = cols[_enter_list_items(cols, items, in_para):]
-        empty_item = not content.strip() and bool(items)
-        if start := _COMMENT_OPEN_RE.match(line):
-            in_comment = "-->" not in line[start.end():]
-            in_para = False
-            out.append("")
+        empty_item = False
+        if raw_html or _NESTED_HTML_RE.match(text):
+            raw_html, raw = True, _html_left_open(raw + text + "\n")
+        # A nested block's comment or quoted value must end on its line: the `-->` or quote
+        # on a later line may be plain text. A tag this long is not worth following.
+        cut_off = ("<!--" in raw or raw.count('"') % 2 or raw.count("'") % 2
+                   or len(raw) > 2000)
+        if item and indent >= item:  # inside the item, so never top level
+            if cut_off:
+                yield line, None
+                return
+            para = None
+            yield line, True
             continue
-        if opener := _FENCE_OPEN_RE.match(content):
-            fence, fence_col = opener.group(1), items[-1] if items else 0
-            in_para = False
-            out.append("")
+
+        opener = _FENCE_OPEN_RE.match(text)
+        html = next((end for start, end in _HTML_TO_END if start.match(text)), None)
+        if maybe_html and html and html.search(text):
+            html = None  # a one-line comment under a tag line: the tag line's rules hold
+        if (opener or html) and item is None and indent >= 2:
+            yield line, None
+            return
+        if maybe_html and (opener or html or text.startswith("#")):
+            yield line, None
+            return
+        if opener:
+            fence, item, para = opener.group(1), 0, False
+            yield line, False
             continue
-        in_para = bool(content.strip()) and not (
-            _THEMATIC_BREAK_RE.match(cols) or _ATX_HEADING_RE.match(content)
-            or content.lstrip(" ").startswith(">")
-            or (in_para and _SETEXT_RE.match(content))
-            or (content.startswith("    ") and not in_para))
-        out.append(line)
-    return out
+        if html:
+            if not html.search(text):
+                html_end = html
+            elif raw:
+                yield line, None
+                return
+            item, para = 0, False
+            yield line, False
+            continue
+        yield line, None if cut_off else True
+        if cut_off:
+            return
+
+        closes_item = item is not None or indent < 2
+        if maybe_html:  # a marker here may be raw HTML
+            item = 0 if item == 0 and not _LIST_MARKER_RE.match(text) else None
+            para = None
+        elif _THEMATIC_BREAK_RE.match(text) or _ATX_HEADING_RE.match(text):
+            item, para = 0 if closes_item else None, False
+        elif marker := _LIST_MARKER_RE.match(text):
+            number, gap = marker.group(1), len(marker.group(2) or "")
+            # An empty item, or a number other than 1, cannot interrupt a paragraph.
+            # Under an open item the paragraph is the item's, so a sibling always starts.
+            interrupts = gap and int(number or 1) == 1
+            if closes_item and (item or para is False or interrupts):
+                # 5+ spaces after the marker: indented code, one column in
+                item = marker.end() + (gap if 1 <= gap < 5 else 1)
+                empty_item = not gap
+                para = True if gap < 5 and text[item:item + 1].isalpha() else None
+            else:
+                item = para = None
+        elif re.match(r" {0,3}>", text):
+            item, para = 0 if closes_item else None, None
+        else:  # text: under a paragraph it may continue the item, else it ends the item
+            maybe_html = bool(_HTML_LIKE_RE.match(text))
+            if item and para and text[:1].isalpha():
+                continue
+            if item != 0:
+                item = 0 if para is False and closes_item else None
+            para = None
 
 
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
-    """`(start, end)` of the section's edit window: the first unfenced
-    `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
+    """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
+    outside a fence or HTML block, to the next such `^## ` line or EOF.
     strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
 
-    Fenced and commented lines come back blank from `_visible_lines`. A fenced
-    `## rerun` line therefore does not end the span, so the rows after it stay
-    protected from fixer edits.
+    A fenced `## rerun` line does not end the span, so the rows after it stay protected
+    from fixer edits. None when there is no such heading, and also when
+    `_top_level_lines` cannot tell what is fenced: callers then append at the end or
+    leave the body alone, so no edit lands inside a code block.
     """
     start = None
     pos = 0
-    for line, seen in zip(body.splitlines(keepends=True), _visible_lines(body)):
-        if start is None and _MANUAL_HEADING_RE.match(seen):
+    for line, visible in _top_level_lines(body):
+        if visible is None:
+            return None
+        if visible and start is None and _MANUAL_HEADING_RE.match(line):
             start = pos
-        elif start is not None and _NEXT_SECTION_RE.match(seen):
+        elif visible and start is not None and _NEXT_SECTION_RE.match(line):
             return start, pos
         pos += len(line)
     return None if start is None else (start, len(body))

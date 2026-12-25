@@ -68,6 +68,29 @@ function indent(s) { match(s, /^ */); return RLENGTH }
 function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
 function unread(why) { print FILENAME ": " why > "/dev/stderr"; bad = 1; exit 3 }
 
+# Index of the quote that closes the one at i, or i when none does (then it is plain text).
+function closing(s, i, q,    k, c) {
+  for (k = i + 1; k <= length(s); k++) {
+    c = substr(s, k, 1)
+    if (q == "\"" && c == "\\") k++
+    else if (c == q) return k
+  }
+  return i
+}
+
+# Drop a comment: a # at the start or after a space, outside quotes. A quote right after a
+# letter or digit is an apostrophe or the like (don't), so it opens nothing.
+function uncomment(s,    i, ch, prev) {
+  for (i = 1; i <= length(s); i++) {
+    ch = substr(s, i, 1)
+    prev = (i == 1) ? " " : substr(s, i - 1, 1)
+    if (ch == "#" && prev ~ /[[:space:]]/) return substr(s, 1, i - 1)
+    if (ch == "\\") i++
+    else if ((ch == "\"" || ch == "'") && prev !~ /[A-Za-z0-9_]/) i = closing(s, i, ch)
+  }
+  return s
+}
+
 # First secret that can push: any but GITHUB_TOKEN and webhooks. Names ignore case.
 function pat(s,    tok) {
   s = toupper(s)
@@ -83,8 +106,7 @@ function pat(s,    tok) {
 # Keep the part of an on.push.paths entry before its first glob character. "?" makes the
 # character before it optional, so that one goes too. A "!" entry only narrows: ignored.
 function add_path(p,    c) {
-  p = trim(p)
-  sub(/[[:space:]]#.*/, "", p)
+  p = trim(uncomment(trim(p)))
   gsub(/^["']|["']$/, "", p)
   if (p == "" || p ~ /^!/) return
   if (match(p, /[*?+\\[]/)) {
@@ -195,11 +217,10 @@ BEGIN {
 /^[^[:space:]]/ && !(sec == "on" && /^-/) {
   v = $0
   sub(/^[^:]*:/, "", v)
-  sub(/(^|[[:space:]])#.*/, "", v)
-  v = trim(v)
+  v = trim(uncomment(v))
   sec = "other"
   if (/^["']?on["']?[[:space:]]*:/) {
-    sec = "on"; sawon = 1; inpush = 0; flow = (v ~ /^[\[{]/)
+    sec = "on"; sawon = 1; inpush = 0; kid = -1; flow = (v ~ /^[\[{]/)
     if (v ~ /^\*/) unread("on: is a YAML alias")
     if (v ~ /(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/) push = 1
     next
@@ -210,19 +231,17 @@ BEGIN {
 sec == "other" { if (filesec == "") filesec = pat($0); next }
 
 sec == "on" {
-  v = $0
-  sub(/[[:space:]]#.*/, "", v)
-  v = trim(v)
-  if (!inpush && v ~ /^[\[{]/) flow = 1
+  v = trim(uncomment($0))
+  # Only the first child line sets the depth of the trigger names, or opens a flow value.
+  if (kid < 0) { kid = indent($0); if (v ~ /^[\[{]/) flow = 1 }
   if (flow) { if (v ~ /(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/) push = 1; next }
   if (inpush && indent($0) <= pushind) inpush = inpaths = 0
-  if (!inpush && v ~ /^(-[[:space:]]*)?["']?push["']?[[:space:]]*(:|$)/) {
+  if (!inpush && indent($0) == kid && v ~ /^(-[[:space:]]*)?["']?push["']?[[:space:]]*(:|$)/) {
     push = inpush = 1; pushind = indent($0); next
   }
   if (!inpush) next
   if (v ~ /^["']?paths["']?[[:space:]]*:/) {
     sub(/^[^:]*:[[:space:]]*/, "", v)
-    sub(/[[:space:]]*#.*/, "", v)
     inpaths = (v == "")
     if (v ~ /^\[.*\]$/) {
       m = split(substr(v, 2, length(v) - 2), item, ",")
@@ -241,12 +260,12 @@ sec == "jobs" {
   } else if (!nj || indent($0) < 2) unread("jobs: is not indented by 2 spaces")
   if (/^    if[[:space:]]*:/) {
     inif = 1; v = $0
-    sub(/^    if[[:space:]]*:/, "", v); sub(/[[:space:]]#.*/, "", v); cond[nj] = v
+    sub(/^    if[[:space:]]*:/, "", v); v = uncomment(v); cond[nj] = v
     block = (v ~ /^[[:space:]]*[|>]/)
     next
   }
   # Inside a | or > block, # is text and not a comment.
-  if (inif && indent($0) > 4) { v = $0; if (!block) sub(/[[:space:]]#.*/, "", v); cond[nj] = cond[nj] v; next }
+  if (inif && indent($0) > 4) { v = $0; if (!block) v = uncomment(v); cond[nj] = cond[nj] v; next }
   inif = 0
   body[nj] = body[nj] "\n" $0
   if (jobsec[nj] == "") jobsec[nj] = pat($0)
@@ -259,8 +278,7 @@ sec == "jobs" {
   if (runs(line, GITCOMMIT)) {
     commits[nj]++
     authors(nj, line, "--author")
-    sub(/[[:space:]]#.*/, "", line)
-    if (!index(line, "[auto]")) untagged[nj]++
+    if (!index(uncomment(line), "[auto]")) untagged[nj]++
   }
 }
 

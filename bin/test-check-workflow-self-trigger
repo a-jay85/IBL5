@@ -193,6 +193,9 @@ case_on "trigger: map on the next line" 1 $'on:\n  {push: {branches: [m]}}'
 case_on "trigger: list item with a comment" 1 $'on:\n  - push # c'
 case_on "trigger near miss: push in a comment" 0 $'on: # not push\n- pull_request # not push'
 case_on "trigger near miss: dispatch only" 0 $'on:\n  workflow_dispatch:\n    inputs:\n      x:\n        description: git push it'
+case_on "trigger near miss: nested push input" 0 $'on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean'
+case_on "trigger near miss: nested flow value" 0 $'on:\n  workflow_dispatch:\n    inputs:\n      x:\n        options:\n          [push, pull]'
+case_on "trigger: push after a nested map" 1 $'on:\n    workflow_dispatch:\n        inputs:\n            x:\n    push:'
 
 # --- paths ----------------------------------------------------------------------
 MARK_A=$'    # self-trigger-commits: docs/a.sql\n'
@@ -213,6 +216,16 @@ for p in ./mig/a.sql .//mig/a.sql mig/./a.sql . '"mig/a.sql"' ../r/mig/a.sql '$D
   case_on_add "paths: declared as $p" 1 $'    # self-trigger-commits: '"$p"$'\n' "git add $p; git push"
 done
 case_on_add "paths: ./ outside the filter" 0 $'    # self-trigger-commits: ./docs/b.sql\n' 'git add ./docs/b.sql; git push'
+
+# --- comments and quotes --------------------------------------------------------
+case_mark "comment: quoted # in a path value" 0 "$ON"$'\n    paths:\n      - \'docs/ #x/**\' # c' "$MARK_A"
+case_mark "comment: quoted # in a flow path list" 0 "$ON"$'\n    paths: [\'docs/ #x/**\'] # c' "$MARK_A"
+case_if "comment: quoted # before the guard" 0 "github.ref != ' #x' && $GUARD"
+GUARDED() { case_mk "$1" "$2" "$ON" "$GUARD" "" "$PAT" "git config user.name \"github-actions[bot]\"${NL}$3${NL}git push"; }
+GUARDED "comment: quoted # in a commit message" 0 'git commit -m "ci: #1 [auto]"'
+GUARDED "comment: [auto] only in a comment" 1 'git commit -m x # [auto]'
+GUARDED "comment: apostrophe in a plain word" 1 "git commit -m don't # [auto] isn't here"
+GUARDED "comment: unclosed quote" 1 "git commit -m x 'tis # [auto]"
 
 # --- ok marker ------------------------------------------------------------------
 case_mark "ok marker: reason" 0 "$ON" $'    # self-trigger-ok: pushes only to a bot branch\n'

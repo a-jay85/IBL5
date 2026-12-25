@@ -104,26 +104,32 @@ test.describe('Draft selection: submission', () => {
   withPhases(['Draft'], () => {
   test.afterAll(async ({ request }) => {
     await resetDraftPick(request, 1, 1, 2026);
+    await request.delete('test-state.php?action=draft-prospect-remove');
   });
 
   test('successful draft selection', async ({ page, request }) => {
+    // A 32-character name ending in a two-byte letter: the longest the column holds.
+    const planted = await request.delete(
+      'test-state.php?action=draft-prospect-plant',
+    );
+    expect(planted.ok(), await planted.text()).toBe(true);
+    const playerName = ((await planted.json()) as { name: string }).name;
+
     await page.goto('modules.php?name=Draft');
 
-    // Select the first undrafted player — CI seed: Metros own pick 1
-    const firstRadio = page
-      .locator('input[type="radio"][name="player"]')
-      .first();
-    await expect(firstRadio).toBeVisible();
-    const playerName = await firstRadio.getAttribute('value');
-    expect(playerName, 'Radio must carry the player name as its value').toBeTruthy();
-    await firstRadio.check();
+    // CI seed: Metros own pick 1
+    const radio = page.locator(
+      `input[type="radio"][name="player"][value="${playerName}"]`,
+    );
+    await expect(radio).toBeVisible();
+    await radio.check();
 
     // Before: the pick is empty and nobody by that name is on a roster.
     const pickParams = { year: 2026, round: 1, pick: 1 };
     const pickBefore = await getSavedRows(request, 'draft-pick', pickParams);
     expect(pickBefore).toHaveLength(1);
     expect(pickBefore[0].player ?? '').toBe('');
-    expect(await getSavedRows(request, 'player-by-name', { name: playerName! })).toEqual([]);
+    expect(await getSavedRows(request, 'player-by-name', { name: playerName })).toEqual([]);
 
     // Submit the form — HTMX hx-boost intercepts the POST so waitForNavigation
     // doesn't reliably capture the op=select navigation. Just click and wait
@@ -133,22 +139,29 @@ test.describe('Draft selection: submission', () => {
     });
     await submitBtn.first().click();
 
-    const escapedName = playerName!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedName = playerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     await expect(page.locator('body')).toContainText(
       new RegExp(`select\\s*\\*\\*${escapedName}!\\*\\*`),
       { timeout: 10000 },
     );
     await expect(page.locator('.draft-error')).toHaveCount(0);
 
+    // The announcement only echoes the form, so read the saved player row.
+    const saved = await request.get('test-state.php?action=draft-prospect-read');
+    expect(saved.ok(), await saved.text()).toBe(true);
+    expect(((await saved.json()) as { names: string[] }).names).toEqual([
+      playerName,
+    ]);
+
     // Read-back: the pick, the draft class and the new player row were all saved.
     expect(await getSavedRows(request, 'draft-pick', pickParams)).toEqual([
       { player: playerName, teamid: 1 },
     ]);
-    const classRows = await getSavedRows(request, 'draft-class-row', { name: playerName! });
+    const classRows = await getSavedRows(request, 'draft-class-row', { name: playerName });
     expect(classRows).toHaveLength(1);
     expect(Number(classRows[0].drafted)).toBe(1);
     expect(classRows[0].team).toBe('Metros');
-    const playerRows = await getSavedRows(request, 'player-by-name', { name: playerName! });
+    const playerRows = await getSavedRows(request, 'player-by-name', { name: playerName });
     expect(playerRows).toHaveLength(1);
     expect(Number(playerRows[0].teamid)).toBe(1);
   });

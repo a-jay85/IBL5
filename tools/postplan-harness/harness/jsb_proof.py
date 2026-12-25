@@ -254,7 +254,9 @@ def _unchanged_entry(note: str) -> bool:
 
 def needs_commit_line(plan_text: str) -> bool:
     """True when the plan shows jsb-native work and its Outcome has no jsb-native commit line.
-    `check` answers `no-marker` for the same plan. `bin/check-plan` gate JCL calls this."""
+    `check` answers `no-marker` for such a plan. `bin/check-plan` gate JCL calls this.
+    It reads the plan text only, so `check` can still hold a plan this passes, when the proof
+    test is one IBL5 does not define."""
     text = _outcome_text(plan_text, "")
     if MARKER_PREFIX_RE.search(text):
         return False

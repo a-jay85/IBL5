@@ -2496,8 +2496,9 @@ fi
 # ---------------------------------------------------------------------------
 # Gate JCL: a plan with jsb-native work and no jsb-native commit line under ## Outcome.
 # The post-plan harness holds such a PR as no-marker, so this gate names the gap at plan
-# time. jsb_proof.needs_commit_line decides both, so the two cannot disagree. A read-only
-# entry never fires. Skipped when the harness is not beside this script.
+# time. It asks jsb_proof.needs_commit_line, which reads the plan text with the harness's own
+# predicate. The harness can still hold more, after searching for the proof test.
+# Skipped when the harness is not beside this script.
 # fence-blind-ok: the grep only decides whether to ask; needs_commit_line reads the plan.
 # ---------------------------------------------------------------------------
 _jcl_pkg="$(dirname "${_mu_helper:-}")/../../tools/postplan-harness"
@@ -2511,7 +2512,7 @@ plan = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 print("missing" if needs_commit_line(plan) else "ok")
 ' "$PLAN_FILE" 2>/dev/null)" || _jcl_out=error
     if [ "$_jcl_out" = missing ]; then
-        viol "[JCL] the plan shows jsb-native work (a Proof line or a Critical Files entry) but has no jsb-native commit line, and the post-plan harness would hold the PR as no-marker. Add \`**jsb-native commit:** pending\` under ## Outcome, below the Proof line, and replace pending with the 40-hex main commit once the jsb-native PR merges. When the plan only reads the file, mark its Critical Files entry (read-only reference) instead."
+        viol "[JCL] the plan shows jsb-native work (a Proof line or a Critical Files entry) but has no jsb-native commit line, and the post-plan harness would hold the PR as no-marker. Add \`**jsb-native commit:** pending\` under ## Outcome, below the Proof line, and replace pending with the 40-hex main commit once the jsb-native PR merges. When the plan only reads the file, mark its Critical Files entry (read-only reference) instead, and keep \"modified in jsb-native\" and similar words out of that note, even after \"not\"."
     elif [ "$_jcl_out" != ok ]; then
         viol "[JCL] could not run harness.jsb_proof.needs_commit_line on this plan, so the jsb-native commit line was not checked. Run python3 -c 'import harness.jsb_proof' from tools/postplan-harness to see the error."
     fi

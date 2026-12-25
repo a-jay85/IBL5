@@ -302,6 +302,22 @@ printf 'on: push\njobs:\n    bot:\n        steps:\n            - run: git push\n
 run_case "unreadable: jobs indented 4" 3 "$f"
 run_case "unreadable: missing file" 3 "$TMP/no-such.yml"
 
+# macOS awk aborts on non-ASCII text in a UTF-8 locale, so the gate must run awk under LC_ALL=C.
+# The stand-in awk fails the same way, which lets this case fail on Linux too.
+stub="$(mktemp -d "$TMP/awk.XXXXXX")"
+cat > "$stub/awk" <<EOF
+#!/usr/bin/env bash
+if [ "\${LC_ALL:-}" != C ]; then
+  echo "awk: towc: multibyte conversion failure" >&2
+  exit 2
+fi
+exec "$(command -v awk)" "\$@"
+EOF
+chmod +x "$stub/awk"
+f="$(new_file)"
+printf 'name: Audit \342\200\224 weekly\non: push\njobs:\n  bot:\n    steps:\n      - run: echo hi\n' > "$f"
+PATH="$stub:$PATH" LC_ALL=C.UTF-8 run_case "locale: non-ASCII name under UTF-8" 0 "$f"
+
 # --- usage ----------------------------------------------------------------------
 run_case "usage: unknown option" 2 --bogus
 h_contains "unknown option message" "$err" "unknown option"

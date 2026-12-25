@@ -1177,8 +1177,12 @@ case_launchd_real() {
 
 # bin/cloud-build lets a plan skip a local chromium or mutators run because CI runs
 # both on every PR. This fails when that stops being true.
+wf_live() {  # <workflow file>: its text with no comments, whole-line or trailing
+    sed -E 's/(^|[[:space:]])#.*$/\1/' "$1"
+}
+
 wf_runs_project() {  # <workflow file> <project>: rc 0 when a live line names it
-    grep -v '^[[:space:]]*#' "$1" | grep -F -- "--project=$2 " >/dev/null
+    wf_live "$1" | grep -F -- "--project=$2 " >/dev/null
 }
 
 case_ci_projects() {
@@ -1193,7 +1197,11 @@ case_ci_projects() {
     rc=0
     wf_runs_project "$T/wf.yml" mutators || rc=$?
     h_eq "ci-projects: a commented-out command does not count" 1 "$rc"
-    pr=$(awk '/^  pull_request:/ { on = 1; next } /^  [a-z]/ { on = 0 } on && !/^ *#/' "$wf")
+    sed 's/^ *--project=mutators /  --workers=1 # &/' "$wf" > "$T/wf.yml"
+    rc=0
+    wf_runs_project "$T/wf.yml" mutators || rc=$?
+    h_eq "ci-projects: a trailing comment does not count" 1 "$rc"
+    pr=$(wf_live "$wf" | awk '/^  pull_request:/ { on = 1; next } /^  [a-z]/ { on = 0 } on')
     h_contains "ci-projects: runs on new pushes" "$pr" "synchronize"
     h_not_contains "ci-projects: no branch filter" "$pr" "branches"
     h_not_contains "ci-projects: no path filter" "$pr" "paths"
@@ -1241,6 +1249,31 @@ STACK_DB_STEP=$'Start it with `bin/wt-stack start demo`, then run `bin/wt-db-tes
 
 stack_blocked_case() {  # <added sentence> <reason in brackets>
     rule_case "blocked [$1]" "$STACK_DB_STEP$1" "starts a local stack: bin/wt-stack start ($2"
+}
+
+# The same steps in other spellings: a wrapper, a path, a safe command first, another verb.
+stack_gate_shapes() {
+    local step
+    for step in 'Run `mysql ibl5 -e '"'select * from ibl_plr'"'`.' 'Run `mariadb ibl5_test -e '"'delete from x'"'`.' \
+        'Run `sudo bin/db-migrate`.' 'Run `timeout 60 bin/db-migrate`.' 'Run `env A1=1 bin/db-migrate`.' \
+        'Run `scripts/load.sh`.' 'Start `bin/db-migrate`.' 'Kick off `bin/db-migrate`.' 'First, `bin/db-migrate`.' \
+        'Do `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/db-migrate`.' 'Run bin/check-docs and bin/db-migrate.' \
+        'Run `bin/check-docs` and `python3 scripts/load.py`.' 'Run `mysql ibl5`.' 'Run `mysql my-db -e "select 1"`.' \
+        'Run `/usr/bin/mysql ibl5 -e "select 1"`.' 'Run `cat a.sql | mysql ibl5`.' 'Pipe the dump into `mysql ibl5`.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    for step in 'Login as admin and check the roster.' 'Authenticate as a GM.' 'Hit Save and compare the roster.' \
+        'Select a player, then hit the save button.' 'Double-click the row.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    stack_blocked_case 'Run `npx playwright codegen`.' 'opens a page on the local stack'
+    for step in 'Edit `bin/check-docs` and `bin/db-migrate`.' 'Run `bin/check-docs`. Edit `bin/db-migrate`.' \
+        'Run `bin/check-docs` and edit `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/check-prose`.' \
+        'Do the same for `bin/db-migrate`.' 'Start the change in `bin/db-migrate`.' 'Run `time bin/test-cloud-build`.' \
+        'The `mysql` client and the `mariadb` service stay.' 'Edit `ibl5/scripts/load.sh`.' \
+        'Hit counts stay in `ibl5/a.php`.' 'Login and registration produce the same bytes.' 'Keep the double-click handler.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
 }
 
 case_stack_blocked() {
@@ -1336,6 +1369,7 @@ case_stack_blocked() {
         'The GM sees a click handler.'; do
         tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
     done
+    stack_gate_shapes
     # nit B: a row can use the app too, but a row that CI runs does not.
     local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
     stack_blocked_case $'\n\n'"$head"'| 1 | request /ibl5/api/v1/players on the worktree stack | API | post-impl | manual |' \
@@ -1389,6 +1423,17 @@ case_stack_e2e_refused() {
         'pnpm exec playwright test --headed' 'npm exec playwright test --headed' 'bun run test:e2e:serial' \
         'bun run test:e2e:headed' 'bun run test:e2e:isolated' 'npm run test:e2e:visual'; do
         e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'npx playwright@latest test --headed' 'npx @playwright/test test --headed' \
+        'ibl5/node_modules/.bin/playwright test --update-snapshots' 'playwright test --headed' \
+        'cd ibl5 && playwright test --ui'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+        e2e_refused_case $'Next:\n```bash\n'"$cmd"$'\n```' 'runs Playwright in a way CI does not'
+    done
+    e2e_refused_case 'Then `bun run test:e2e:visual:update` refreshes the baselines.' 'runs Playwright in a way CI does not'
+    e2e_refused_case 'bunx --bun playwright test --update-snapshots' 'runs Playwright in a way CI does not'
+    for cmd in 'npx playwright@latest test a.spec.ts' 'node_modules/.bin/playwright test a.spec.ts' 'playwright test a.spec.ts'; do
+        tests_only_case "playwright spelling [$cmd]" "Run \`$cmd\`."
     done
     for cmd in 'bun run test:e2e' 'bunx --bun playwright test a.spec.ts' 'bun run playwright test a.spec.ts' \
         'npm run test:e2e:a11y' 'yarn playwright test a.spec.ts'; do

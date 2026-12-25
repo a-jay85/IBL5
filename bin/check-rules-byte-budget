@@ -6,13 +6,13 @@
 # the always-loaded budget, but carry their own per-file regrowth cap.
 #
 # Usage:
-#   bin/check-rules-byte-budget                 gate mode — the four checks below,
+#   bin/check-rules-byte-budget                 gate mode — the five checks below,
 #                                               exit 1 on any violation (CI default)
 #   bin/check-rules-byte-budget --report-mode   report mode — repo-wide dead-glob
 #                                               sweep only, JSON array on stdout,
 #                                               always exit 0, no gate semantics
 #
-# Four checks (T2 + T13 — token-spend label on a-jay85/IBL5-backlog):
+# Five checks (1-4: T2 + T13 — token-spend label on a-jay85/IBL5-backlog):
 #   1. Per-file caps, by residency tier (a `paths:` key is the only test):
 #      resident (no paths:) <= RULES_RESIDENT_BUDGET (default 5200);
 #      lazy (has paths:)    <= RULES_LAZY_BUDGET (default 16000)
@@ -23,6 +23,7 @@
 #      nightly, not per-PR. See Check 3 below.
 #   4. Resident stub references: every path-scoped rule must be named by some
 #      always-on file, so its payload is reachable without a prior Read
+#   5. Capped non-rule files: each file in CAPPED_FILES stays within its own cap
 #
 # Extend-before-add (meta-tooling-bar.md): distinct trigger (size budget) vs
 # bin/check-docs (freshness / dead-refs). Owns the ALLOWLIST — the single
@@ -37,7 +38,7 @@ Usage: bin/check-rules-byte-budget [--report-mode | --print-caps [--ref=<rev>]]
 CI gate: cap the byte size of always-loaded .claude/rules/*.md files.
 
 Modes:
-  (no args)      Gate mode — four checks, exits 1 on any violation (CI default).
+  (no args)      Gate mode — five checks, exits 1 on any violation (CI default).
   --report-mode  Report mode — repo-wide dead-glob sweep only, JSON on stdout,
                  always exits 0; no gate semantics.
   --print-caps   Read-only: TAB rows path/class/cap/bytes/headroom at --ref (default HEAD).
@@ -48,6 +49,7 @@ Checks:
   2. Aggregate cap: total path-unscoped bytes <= RULES_TOTAL_BUDGET (default 15500 B).
   3. Glob reachability: every paths: glob in a touched rules file matches a tracked file.
   4. Resident stub references: every path-scoped rule is named by an always-on file.
+  5. Capped non-rule files: .claude/skills/reset-ready/SKILL.md <= 28000 B (skipped when absent).
 
 Env vars:
   RULES_RESIDENT_BUDGET  per-file cap for always-loaded rules (default 5200)
@@ -328,6 +330,22 @@ while IFS='|' read -r scoped referrer; do
 done <<< "$STUB_REFS"
 (( stub_fail )) && fail=1 || true
 
+# ─── Check 5: capped non-rule files ────────────────────────────────────────────
+# Files outside .claude/rules/ with their own byte cap, one path|cap row each.
+# An absent file is skipped (test fixtures).
+CAPPED_FILES="\
+.claude/skills/reset-ready/SKILL.md|28000"
+
+while IFS='|' read -r capped cap; do
+  [ -f "$ROOT/$capped" ] || continue
+  bytes="$(wc -c < "$ROOT/$capped")"
+  if (( bytes > cap )); then
+    printf 'FAIL  %s  %d bytes  capped file  cap %d  over by %d  -- cut old or duplicated wording; do not raise the cap\n' \
+      "$capped" "$bytes" "$cap" $(( bytes - cap )) >&2
+    fail=1
+  fi
+done <<< "$CAPPED_FILES"
+
 if (( fail )); then
   cat >&2 <<MSG
 
@@ -342,6 +360,7 @@ One or more checks failed:
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
        unreachable). Restore the stub pointer in the always-on file.
+  5.   A capped non-rule file is over its cap. Cut old or duplicated wording.
 MSG
   exit 1
 fi

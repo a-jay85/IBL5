@@ -1,14 +1,12 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-12-21
+last_verified: 2026-12-25
 ---
 
 # /reset-ready
 
 Find work, plan it, queue it, and make sure the runners keep going across usage resets.
-Use it when the weekly limit is about to reset with budget left, or when the automouse
-queue is empty.
 
 <user_request>
 $ARGUMENTS
@@ -49,7 +47,7 @@ launchctl list | grep -E 'automouse|usage-gate-coordinator'
 
 Read plan usage from the UserPromptSubmit hook line (weekly percent and reset
 time). When weekly use is at 95% or more and the reset is over 6 hours away, plan fewer
-items. Each plan-now run plus its automouse implementation costs real budget.
+items.
 
 ## Step 2: Build the dedupe context
 
@@ -239,7 +237,6 @@ security plan goes to the report for the user instead.
   `NOT LOADED` means `launchctl print` found no job. The owner most likely unloaded it by
   hand, and a hand unload stays off until the owner turns it back on. Do not reload or
   re-enable it. Skip the one-shots below, and put `automouse not loaded` in the report.
-  `STALE` and 3 apply only to a loaded job that runs the wrong bash.
   When it prints 3 or `STALE`, reload the job with `launchctl bootout gui/$(id -u)/com.ibl5.automouse`
   then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ibl5.automouse.plist`,
   and check again. If it still prints `STALE` or 3 after the reload, the installed plist's

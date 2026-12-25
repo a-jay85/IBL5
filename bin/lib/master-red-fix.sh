@@ -231,6 +231,16 @@ mr_reject() {
     mr_give_up "my diff check refused $(jq -r .url <<< "$MR_PR"). $draft. Reasons:"$'\n'"$why"
 }
 
+# mr_tell_pr <text>: tell the owner about a PR the last try opened, with what its session said.
+# Good news goes to #notices. Any other verdict needs the eye of the owner.
+mr_tell_pr() {
+    local note
+    local -a to=(--notice)
+    case "$(mr_p '.tries[-1].verdict')" in FIXED | ALREADY_HANDLED) ;; *) to=() ;; esac
+    note=$(mr_p '.tries[-1] | "Session said: \(.verdict): \(.summary)\nNext: \(.next)"')
+    ew_send "" ${to[@]+"${to[@]}"} "errors-watch: $1"$'\n'"$note"
+}
+
 # mr_judge <pr> <head sha> [closing]: label the PR only after the judge passes that exact
 # head. With master green again ("closing"), a pass adds no label, so it is stored apart:
 # if master turns red again, the head is judged once more and gets the label.
@@ -247,6 +257,8 @@ mr_judge() {
     base=$(git -C "$main" merge-base refs/master-red/master "$head") || return 1
     mapfile -t ranges < <(mr_p '.reds[] | select(.green_sha != null) | "--range=\(.green_sha)..\(.sha)"')
     out=$(python3 -I "$SELF_DIR/lib/master_red_fix.py" judge --repo "$main" --base "$base" --head "$head" ${ranges[@]+"${ranges[@]}"}) || rc=$?
+    # Python also exits 1 when it crashes. Only a listed reason is a refusal.
+    if [[ "$rc" == 1 && "$out" != "reject "* ]]; then rc=2; fi
     case "$rc" in
         0) ;;
         1) mr_reject "$pr" "$out"; return ;;
@@ -263,7 +275,7 @@ mr_judge() {
     mr_save || return 1
     if [[ "$first" == null ]]; then
         mr_own "pr-$pr" "$(mr_p '.tries[-1].sid')"
-        ew_send "" --notice "errors-watch: the master fix PR passed my diff check, so I gave it the hotfix label: $(jq -r .url <<< "$MR_PR")"
+        mr_tell_pr "the master fix PR passed my diff check, so I gave it the hotfix label: $(jq -r .url <<< "$MR_PR")"
     fi
     return 0
 }
@@ -312,7 +324,14 @@ mr_close() {
     mapfile -t ids < <(mr_p '.posts[]')
     ew_mark "done" ${ids[@]+"${ids[@]}"}
     mv "$MR_FILE" "$MR_DIR/closed/$id.json" || return 1
-    if (( n > 0 )); then ew_send "" --notice "errors-watch: master is green again after $n fix session(s)."; fi
+    if (( n > 0 )); then
+        # The label message or the give-up already carried the session's report.
+        if [[ "$(mr_p '.gave_up or .tries[-1].judged_at != null')" == true ]]; then
+            ew_send "" --notice "errors-watch: master is green again after $n fix session(s)."
+        else
+            mr_tell_pr "master is green again after $n fix session(s)."
+        fi
+    fi
     MR_PERIOD="" MR_SEEN=none
     return 0
 }

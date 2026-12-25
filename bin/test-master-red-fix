@@ -305,7 +305,38 @@ chk "d" 0
     || fail "no session id"
 [ -f "$f" ] && ok "kept" || bad "removed"
 if true; then assert_contains "$o" y; fi
+true && want "e" "$out" "f"
+if ! check "g" 0; then exit 1; fi
 LINES
+}
+
+# A harness may name its own helper, and one line may hold two checks.
+judge_own_helper() {
+    judge_repo
+    put bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nvote_is 1\nx=2\n'
+    put bin/test-two 'check a 1; check b 2\n'
+    put tests/two.spec.ts 'expect(a).toBe(1); expect(b).toBe(2);\n'
+    BASE=$(snap "own helpers")
+    put bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nx=2\n'
+    judge "$(snap "call gone")"
+    h_eq "judge_own_helper: a lost call is refused" "1 reject has fewer assertions than before: bin/test-own" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put bin/test-own 'x=2\n'
+    judge "$(snap "helper gone")"
+    h_eq "judge_own_helper: losing the helper with its call is refused" "1 reject has fewer assertions than before: bin/test-own" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put bin/test-two 'check a 1\n'
+    judge "$(snap "one of two")"
+    h_eq "judge_own_helper: one of two checks on a line" "1 reject has fewer assertions than before: bin/test-two" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put tests/two.spec.ts 'expect(a).toBe(1);\n'
+    judge "$(snap "one of two in a spec")"
+    h_eq "judge_own_helper: one of two expects on a line" "1 reject has fewer assertions than before: tests/two.spec.ts" "$RC $OUT"
+    git -C "$REPO" checkout -q "$BASE"
+    put bin/test-two 'check a 1\ncheck b 2\n'
+    put bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nvote_is 2\nx=2\n'
+    judge "$(snap "split and changed")"
+    h_eq "judge_own_helper: a split line and a changed call pass" "0 pass" "$RC $OUT"
 }
 
 judge_playwright_forms() {
@@ -779,6 +810,47 @@ judge_error_no_label() {
     h_eq "judge_error_no_label: the old label comes off" "" "$(labels)"
 }
 
+# Python exits 1 on a crash too. That is no verdict, so the PR must not be refused.
+judge_crash_is_no_refusal() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    printf '#!/usr/bin/env bash\necho "Traceback (most recent call last):" >&2\nexit 1\n' > "$ROOT/stub/python3"
+    chmod +x "$ROOT/stub/python3"
+    tick
+    rm "$ROOT/stub/python3"
+    h_eq "judge_crash_is_no_refusal: no label" "" "$(labels)"
+    h_eq "judge_crash_is_no_refusal: counted as an error" 1 "$(text_of "$STATE/master-red/unread")"
+    h_eq "judge_crash_is_no_refusal: not given up" false "$(period .gave_up)"
+    h_eq "judge_crash_is_no_refusal: not a draft" false "$(jq -r '.[0].isDraft // false' "$ROOT/gh/prs.json")"
+    later 180; tick
+    h_eq "judge_crash_is_no_refusal: the next tick labels it" hotfix "$(labels)"
+}
+
+# The report of a session that opened a PR reaches the owner once.
+session_report_with_pr() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    jq -c '.tries[-1].verdict = "NOT_FIXED" | .tries[-1].next = "merge the other PR"' "$STATE/master-red/period.json" > "$ROOT/p.json" && mv "$ROOT/p.json" "$STATE/master-red/period.json"
+    tick
+    h_contains "session_report_with_pr: the next step is sent" "$(dms)" "Next: merge the other PR"
+    h_contains "session_report_with_pr: with the verdict" "$(dms)" "Session said: NOT_FIXED"
+    h_not_contains "session_report_with_pr: an unfixed one is no quiet notice" "$(dms)" "--notice errors-watch: the master fix PR passed"
+    turn_green
+    later 180; tick
+    h_eq "session_report_with_pr: closed" 1 "$(closed_n)"
+    h_eq "session_report_with_pr: sent once" 1 "$(count 'Next: merge the other PR' "$ROOT/calls.dm")"
+}
+
+# Green before any label: the closing message is the only one left to carry the report.
+session_report_on_close() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    turn_green
+    tick
+    h_eq "session_report_on_close: closed" 1 "$(closed_n)"
+    h_contains "session_report_on_close: the next step is sent" "$(dms)" "Next: look at it"
+}
+
 judge_error_alerts() {
     judge_breaks
     tick; later 180; tick
@@ -979,13 +1051,13 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_shell_assertions judge_playwright_forms
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_shell_assertions judge_own_helper judge_playwright_forms
     judge_added_exit judge_guarded_return judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
-    label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_error_alerts close_drops_label
+    label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)

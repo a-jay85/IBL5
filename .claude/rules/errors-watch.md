@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -94,7 +94,7 @@ Every tick first runs `bin/master-red-watch --state`. When a gating workflow is 
 - A red period gets 2 sessions at most, 600 s apart. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
 - Nothing starts while our fix PR is open or shipping, a ready PR already carries `hotfix`, the newest master commit is under 10 minutes old with no result, or Claude is blocked. The owner hears once per period about a `hotfix` hold or a blocked Claude.
 - The tick judges the pushed head of our fix PR with `bin/lib/master_red_fix.py`, then adds `hotfix`. It judges each new head again. A refused PR loses the label, becomes a draft and goes to the owner.
-- The owner hears about each start, a give-up, a PR open 90 minutes after its check, the third failed step in a row, and the return to green.
+- The owner hears about each start, a give-up, a PR open 90 minutes after its check, the third failed step in a row, and the return to green after a session ran. What the session said comes with the label message.
 - A red post gets an emoji and starts nothing. The 4 h post goes to the owner.
 - While the Mac sleeps or is offline nothing starts. The next tick reads the live state.
 - `bin/errors-watch --master-red-dry-run` prints the decision and the brief. Add `=<run id>` for a finished run. Harness: `bin/test-master-red-fix`.

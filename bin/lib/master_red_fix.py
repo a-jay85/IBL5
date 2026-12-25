@@ -61,9 +61,8 @@ ASSERT_RE = re.compile(
     r"|^\s*(?:await\s+)?expect\s*$")
 # Shell checks are commands, so a helper name counts where a command can start.
 SH_START = r"(?:[;&|{(]|\b(?:then|else|do)\b)"
-SH_ASSERT_RE = re.compile(
-    ASSERT_RE.pattern
-    + rf"|(?:^|{SH_START})\s*(?:(?:assert|expect|check|chk)(?:_\w+)?|h_\w+|t_ok|t_bad|ok|bad|fail|eq)(?=\s|;|$)")
+SH_HELPERS = r"(?:assert|expect|check|chk|want)(?:_\w+)?|h_\w+|t_ok|t_bad|ok|bad|fail|eq"
+SH_FUNC_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)")
 # EARLY_RETURN_RE sees an `exit 0` on its own line; this one sees it after another command.
 SH_EXIT_RE = re.compile(rf"{SH_START}\s*exit\s+0\b")
 # Comments are dropped before tests and assertions are counted. Strings are matched first, so a
@@ -116,6 +115,15 @@ def code_lines(path, lines):
     return rx.sub(lambda m: m["keep"] or "\n" * m[0].count("\n"), "\n".join(lines)).split("\n")
 
 
+def shell_assert_re(*sides):
+    """Counts a call of a known helper or of any function the file defines. A name defined on
+    either side counts on both, so dropping the function with its calls hides nothing."""
+    names = {m[1] for side in sides for line in side if (m := SH_FUNC_RE.search(line))}
+    helpers = "|".join([SH_HELPERS, *sorted(names)])
+    return re.compile(
+        ASSERT_RE.pattern + rf"|(?:^|{SH_START}|\b(?:if|elif|while|until)\b|(?<!\S)!)\s*(?:!\s+)?(?:{helpers})(?=[\s;)&|]|$)")
+
+
 def judge_file(status, path, old, new):
     """old and new are lists of lines; an absent side is []."""
     found = []
@@ -134,8 +142,9 @@ def judge_file(status, path, old, new):
         early = [Counter(l.strip() for l in side if any(rx.search(l) for rx in exits)) for side in (old, new)]
         if early[1] - early[0]:
             found.append(f"adds an early return or exit: {path}")
-        for what, rx in (("test", DECL_RE), ("assertion", SH_ASSERT_RE if sh else ASSERT_RE)):
-            if sum(bool(rx.search(l)) for l in new) < sum(bool(rx.search(l)) for l in old):
+        for what, rx in (("test", DECL_RE), ("assertion", shell_assert_re(old, new) if sh else ASSERT_RE)):
+            # Every match counts, so a line that held two assertions cannot lose one unseen.
+            if sum(len(rx.findall(l)) for l in new) < sum(len(rx.findall(l)) for l in old):
                 found.append(f"has fewer {what}s than before: {path}")
     return found
 

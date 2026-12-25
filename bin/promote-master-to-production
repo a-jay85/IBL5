@@ -57,11 +57,11 @@ Environment:
   SKIP_CHECKS           Passed to bin/check-master-ci-green (default:
                         "Promote master to production,Auto-promotion paused").
   IGNORE_PENDING_CHECKS Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy"). The settle workflow leaves
+                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). The settle workflow leaves
                         this check-run on master HEAD; pending says nothing
                         about master's health.
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy"). Same reason, for a
+                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). Same reason, for a
                         cancelled or failed run.
   GH_API_CMD            Override the API command (testing only).
 
@@ -172,8 +172,8 @@ GATE_RC=0
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
-IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy}" \
-IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy}" \
+IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
+IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
 GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \
 GATING_RANGE_BASE="$PROD_SHA" \
 GATING_TIP_WORKFLOWS="PR meta checks" \

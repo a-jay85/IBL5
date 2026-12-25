@@ -358,6 +358,26 @@ func TestOffseasonMatchingPhase(t *testing.T) {
 	}
 }
 
+// A difference the value compare cannot see still shows in players.
+func TestOffseasonReportsByteOnlyDifference(t *testing.T) {
+	useStubPhase(t)
+	dir := matchingPhaseDir(t)
+	path := filepath.Join(dir, "post", "IBL5.plr")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := bytes.CutSuffix(data, []byte("\r\n"))
+	if !ok {
+		t.Fatal("post file does not end in CRLF")
+	}
+	writeFile(t, path, append(body, '\n'))
+	res := runOffseasonDir(t, dir)
+	if len(res.diff.Players) != 1 || res.diff.Players[0].Field != "bytes" {
+		t.Errorf("players = %+v, want one bytes entry", res.diff.Players)
+	}
+}
+
 func TestOffseasonReportsChangedField(t *testing.T) {
 	useStubPhase(t)
 	dir := writePhaseDir(t, "end-season", twoPlayers(t, "25", "30"), twoPlayers(t, "26", "32"),

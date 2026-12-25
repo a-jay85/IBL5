@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Answered before any environment value is read, so it has no side effect.
+if [ "${1-}" = "--help" ] || [ "${1-}" = "-h" ]; then
+    cat <<'EOT'
+Usage: PR=<n> HEAD_SHA=<40-hex> REPO=<owner/repo> GH_TOKEN=<token> bin/overlap-update-branch
+
+Merges master into one PR branch after an overlap hold.
+Exit 0 = updated, or HTTP 422 (the head moved or the merge conflicts). Exit 1 = anything else.
+EOT
+    exit 0
+fi
+
+# Merge master into one PR branch after an overlap hold (.github/workflows/overlap-retest.yml).
+# Environment: PR, HEAD_SHA, REPO, GH_TOKEN. GH_TOKEN must be CI_PAT in CI, because a commit
+# pushed with GITHUB_TOKEN starts no workflows. GH_API_CMD overrides "gh api" for tests.
+# Exit 0 = updated, or HTTP 422 (the head moved or the merge conflicts). Exit 1 = anything else.
+
+PR="${PR-}"
+HEAD_SHA="${HEAD_SHA-}"
+REPO="${REPO-}"
+GH_TOKEN="${GH_TOKEN-}"
+GH_API_CMD="${GH_API_CMD:-gh api}"
+
+die() { echo "overlap-update-branch: $1" >&2; exit 1; }
+
+[[ "$PR" =~ ^[1-9][0-9]*$ ]] || die "invalid PR: '$PR'"
+[[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "invalid HEAD_SHA: '$HEAD_SHA' (want 40 lowercase hex)"
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "invalid REPO: '$REPO' (want owner/repo)"
+[ -n "$GH_TOKEN" ] || die "GH_TOKEN is empty"
+export GH_TOKEN
+
+if out="$(bash -c "$GH_API_CMD -X PUT \"repos/$REPO/pulls/$PR/update-branch\" -f \"expected_head_sha=$HEAD_SHA\"" 2>&1)"; then
+    echo "OVERLAP: merged master into PR $PR (expected head $HEAD_SHA)"
+    exit 0
+fi
+reason="$(tr '\n' ' ' <<< "$out")"
+case "$reason" in
+    *"HTTP 422"*) echo "::warning::OVERLAP: PR $PR not updated: $reason"; exit 0 ;;
+esac
+die "update-branch failed for PR $PR: $reason"

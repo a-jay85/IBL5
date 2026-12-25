@@ -897,13 +897,57 @@ for s in wt-down wt-remove; do
         "$s" "$RB" "$(tr 'a-z-' 'A-Z_' <<< "$s")" > "$RB/repo/bin/$s"
     chmod +x "$RB/repo/bin/$s"
 done
-( set -e; REPO="$RB/repo"; WORKTREES_ROOT="$RB/wts"; LOG="$RB/log"; eval "$REAP_FN"; reap_empty_worktree demo-slug; echo ok > "$RB/rc" )
-assert_eq "$(cat "$RB/order")" "$(printf 'wt-down --stop %s\nwt-remove %s --if-empty' "$RB/wts/demo-slug" "$RB/wts/demo-slug")" "row 20c: stop runs first, then the empty-worktree reap"
+git init -q "$RB/repo"; cp "$RB/repo/.git/config" "$RB/config.clean"
+# reap_run <plan>: one call of the real helper under set -e.
+reap_run() {
+    : > "$RB/order"; : > "$RB/log"; rm -f "$RB/rc"
+    ( set -e; REPO="$RB/repo"; WORKTREES_ROOT="$RB/wts"; LOG="$RB/log"; eval "$REAP_FN"; reap_empty_worktree "$1"; echo ok > "$RB/rc" )
+}
+# reap_case <plan> [<config-key>=<value>...]: fresh claim records, then reap_run.
+reap_case() {
+    local plan=$1 rec; shift
+    cp "$RB/config.clean" "$RB/repo/.git/config"
+    for rec in "$@"; do git -C "$RB/repo" config "${rec%%=*}" "${rec#*=}"; done
+    reap_run "$plan"
+}
+# reap_pair <slug>: the two order lines for one reaped worktree.
+reap_pair() { printf 'wt-down --stop %s\nwt-remove %s --if-empty' "$RB/wts/$1" "$RB/wts/$1"; }
+
+reap_case demo-slug branch.demo-slug-2.automousePlan=demo-slug
+assert_eq "$(cat "$RB/order")" "$(reap_pair demo-slug-2)" "row 20c: stop runs first, then the empty-worktree reap"
 # --- Row 21: a failing stop never fails the run and the reap still runs ---
-: > "$RB/order"; rm -f "$RB/rc"
-( set -e; export STUB_WT_DOWN_RC=1; REPO="$RB/repo"; WORKTREES_ROOT="$RB/wts"; LOG="$RB/log"; eval "$REAP_FN"; reap_empty_worktree demo-slug; echo ok > "$RB/rc" )
+export STUB_WT_DOWN_RC=1
+reap_case demo-slug branch.demo-slug-2.automousePlan=demo-slug
+unset STUB_WT_DOWN_RC
 assert_eq "$(cat "$RB/rc" 2>/dev/null)" "ok" "row 21a: wt-down failure is swallowed"
-assert_eq "$(tail -n 1 "$RB/order")" "wt-remove $RB/wts/demo-slug --if-empty" "row 21b: wt-remove still runs"
+assert_eq "$(tail -n 1 "$RB/order")" "wt-remove $RB/wts/demo-slug-2 --if-empty" "row 21b: wt-remove still runs"
+# --- Row 23: no claim record, nothing touched ---
+reap_case demo-slug
+assert_eq "$(cat "$RB/order")" "" "row 23a: no record, no reap"
+assert_eq "$(cat "$RB/rc" 2>/dev/null)" "ok" "row 23b: no record returns 0"
+assert_contains "$(cat "$RB/log")" "no branch is claimed for plan demo-slug" "row 23c: no record logs one line"
+# --- Row 24: near misses do not match ---
+reap_case demo-slug branch.a.automousePlan=demo-slug-2578 branch.b.automousePlan=demo \
+    branch.c.automousePlan=xdemo-slug branch.demo-slug.automousePlan=other-plan
+assert_eq "$(cat "$RB/order")" "" "row 24a: prefix, suffix and foreign records do not match"
+reap_case demo.slug branch.d.automousePlan=demo-slug
+assert_eq "$(cat "$RB/order")" "" "row 24b: a dot is not a wildcard"
+# --- Row 25: a blank plan id matches nothing ---
+reap_case "" branch.e.automousePlan=
+assert_eq "$(cat "$RB/order")" "" "row 25: blank plan id does not match a blank record"
+# --- Row 26: the lasting record alone reaps nothing ---
+reap_case demo-slug automouseclaim.demo-slug.plan=demo-slug
+assert_eq "$(cat "$RB/order")" "" "row 26: automouseclaim record is not read"
+# --- Row 27: two records, both reaped, case kept ---
+reap_case demo-slug branch.demo-slug-2.automousePlan=demo-slug branch.demo-Other.automousePlan=demo-slug
+assert_eq "$(cat "$RB/order")" "$(reap_pair demo-slug-2; printf '\n'; reap_pair demo-Other)" "row 27: every claimed worktree is reaped"
+# --- Row 28: unreadable records never fail the run ---
+cp "$RB/config.clean" "$RB/repo/.git/config"
+mv "$RB/repo/.git" "$RB/git.away"
+reap_run demo-slug
+mv "$RB/git.away" "$RB/repo/.git"
+assert_eq "$(cat "$RB/order")" "" "row 28a: unreadable records, no reap"
+assert_eq "$(cat "$RB/rc" 2>/dev/null)" "ok" "row 28b: unreadable records return 0"
 # --- Row 22: the 3-failed-attempts skip reaches the helper ---
 assert_eq "$(grep -c 'Plan \$PLAN_NAME failed \$ATTEMPTS times' "$RUN_FILE")" "1" "row 22a: attempt-cap anchor is unique"
 CAP_SPAN=$(awk '/Plan \$PLAN_NAME failed \$ATTEMPTS times/,/note_skip "Plan \$SLUG failed/' "$RUN_FILE")

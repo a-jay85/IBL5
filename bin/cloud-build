@@ -197,7 +197,8 @@ check_rule() {  # <reason> <ERE>
 # A NUL byte is dropped by bash and ends a line for BSD awk.
 plan_is_text() {
     local all kept
-    iconv -f UTF-8 -t UTF-8 "$PLAN" >/dev/null 2>&1 || return 1
+    # The pipe matters: macOS iconv exits 1 on some good files when it writes to /dev/null itself.
+    iconv -f UTF-8 -t UTF-8 "$PLAN" 2>/dev/null | cat >/dev/null || return 1
     all=$(wc -c < "$PLAN") && kept=$(LC_ALL=C tr -d '\000' < "$PLAN" | wc -c) || return 1
     [ "$all" -eq "$kept" ] && [ "$all" -gt 0 ]
 }
@@ -397,17 +398,19 @@ SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|e
 SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|([Dd]ouble-|[Rr]ight-)?[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
 # "Have the GM click Save": a person word opens the order instead of a clause.
 PERSON_ORDER_RE='(^|[^A-Za-z])(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*(([Ss]ubmit|([Dd]ouble-|[Rr]ight-)?[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
-NOT_SITE_RE='([Ss]ubmit(ting)?|[Cc]lick(ing)?|[Pp]ress(ing)?|[Tt]ap(ping)?) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
+# "The GM clicks Save": what a person does, in the present or the past.
+PERSON_DOES_RE='(^|[^A-Za-z])(GM|[Uu]ser|[Oo]wner|[Aa]dmin|[Cc]ommissioner|[Tt]ester)s? ([a-z]+ly |then )?([Ss]ubmit(s|ted)|((double|right)-)?click(s|ed)|press(es|ed)|tap(s|ped)) (on )?[*_`"'\''<[]*[A-Za-z0-9]'
+NOT_SITE_RE='(submit(s|ted)) ((the|a|an|this|that|its|their) )?([A-Za-z-]+ )?(PRs?|pull request|patch|commit|diff|review|issue|plan|job|workflow)([^A-Za-z]|$)|([Ss]ubmit(ting)?|[Cc]lick(ing)?|[Pp]ress(ing)?|[Tt]ap(ping)?) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
 # Where an order can start.
 LEAD_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|([Tt]hen|[Nn]ow|[Aa]nd|[Aa]lso|[Pp]lease|[Mm]anually|must|should) |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)'
 # "log on" needs more after it, because "log on every failure" is about code.
 LOGIN_RE="($LEAD_RE|(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*)([Ll]og|[Ss]ign) (in(to)?([^A-Za-z-]|\$)|on( (as|to|with|and|then)([^A-Za-z]|\$)|[.,;:]|\$))"
 ING_RE="($LEAD_RE|(^|[^A-Za-z])([Aa]fter|[Bb]efore|[Bb]y|[Ww]hen|[Oo]nce|[Tt]hat|[Ww]hile|[Uu]pon|[Oo]n|[Oo]f) )(([Ss]ubmitting|[Cc]licking|[Pp]ressing|[Tt]apping|[Ff]illing (in|out)) +[*_\`\"'<[]*[A-Za-z0-9]|([Ll]ogging|[Ss]igning)[- ](in|on)([^A-Za-z]|\$))"
 PAGE_VERB_RE='([Cc]heck|[Cc]onfirm|[Vv]erify|[Oo]pen|[Vv]isit|[Vv]iew|[Ll]ook at|[Tt]est|[Tt]ry|[Ii]nspect|[Bb]rowse|[Rr]eload|[Rr]efresh|[Ww]alk( through)?|[Cc]lick through|[Ee]xercise|[Ss]moke[- ]?(test|check))'
-PAGE_WORD_RE='[*_`]*([Pp]age|[Ss]creen|[Ff]low)s?([^A-Za-z]|$)'
+PAGE_WORD_RE='[*_`]*([Pp]age|[Ss]creen|[Ff]low|[Tt]ab|[Mm]enu|[Mm]odal|[Dd]ialog|[Pp]anel)s?([^A-Za-z]|$)'
 PAGE_CHECK_RE="$LEAD_RE$PAGE_VERB_RE( (that|whether|how|on|in))?( (the|a|an|each|this|that|its|every|both))?( [*_\`]*[A-Za-z][A-Za-z'_-]*[*_\`]*){0,4} $PAGE_WORD_RE|$LEAD_RE${PAGE_VERB_RE}[^.;|]{0,60} on the ([A-Z][A-Za-z]* ){1,3}$PAGE_WORD_RE"
 # Words that make "page" or "flow" mean code or a count.
-NOT_PAGE_RE='([Cc]ontrol|[Dd]ata|[Cc]ode)[- ]flows?|in the (local )?database (group|tests?)|[Pp]er[- ]page|[Ss]creen[- ]?readers?|[Pp]ages?('\''s)?[- ](class|code|template|file|controller|view|handler|object|component|renderer|service|module|number|size|count|param|limit|builder|layout|markup|source)(es|s)?'
+NOT_PAGE_RE='([Cc]ontrol|[Dd]ata|[Cc]ode)[- ]flows?|in the (local )?database (group|tests?)|[Pp]er[- ]page|[Ss]creen[- ]?readers?|([Pp]age|[Tt]ab|[Mm]enu|[Mm]odal|[Dd]ialog|[Pp]anel)s?('\''s)?[- ](class|code|template|file|controller|view|handler|object|component|renderer|service|module|number|size|count|param|limit|builder|layout|markup|source)(es|s)?'
 BY_HAND_RE="([Mm]anually|[Bb]y[- ]hand),? +(re-)?([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)([^A-Za-z]|\$)|$LEAD_RE([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)[^.;|]{0,60} (manually|by[- ]hand)([^A-Za-z]|\$)"
 # A sentence that opens with a test or spec says what that test does.
 TEST_SUBJECT_RE='^[|*_ 0-9.)+-]*(([Ii]n|[Ii]nside) )?(`?[A-Za-z0-9_/.-]+(Test(\.php)?|\.spec\.ts)`?|([Tt]he|[Aa]) ([A-Za-z-]+ )?([Ss]pec|[Tt]est)s?)([^A-Za-z]|$)'
@@ -497,7 +500,7 @@ plan_units() {
         /^ *(```|~~~)/ { fence = !fence; u = u " ; "; blank = 0; next }
         x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
         fence {  # one code span per command; a trailing \ continues it
-            gsub(/`/, ""); more = sub(/\\ *$/, "")
+            gsub(/`/, ""); sub(/^ *([$] +)?/, ""); more = sub(/\\ *$/, "")
             u = u (cont ? " " : " `") $0 (more ? "" : "` ;"); cont = more; next
         }
         /^ *$/ { blank = 1; next }
@@ -543,6 +546,8 @@ order_use() {  # <unit>: prints a login, -ing action, page check or database use
         plain=$(sed -E "s~$NOT_LOOK_RE~ ~g" <<<"$plain") || { echo "$UNREADABLE"; return; }
         hit=$(first_hit "$plain" "$BY_HAND_RE" "$LOOK_RE" "$UI_PLACE_RE")
         [ -z "$hit" ] || { echo "checks the site by hand: ${hit:0:60}"; return; }
+        hit=$(first_hit "$plain" "$PERSON_DOES_RE")
+        [ -z "$hit" ] || { echo "acts on the site: ${hit:0:60}"; return; }
         pages=$(all_hits "$PAGE_CHECK_RE" "$plain") || { echo "$UNREADABLE"; return; }
         while IFS= read -r page; do
             [ -n "$page" ] || continue

@@ -1267,6 +1267,12 @@ stack_gate_shapes() {
         stack_blocked_case "$step" 'acts on the site'
     done
     stack_blocked_case 'Run `npx playwright codegen`.' 'opens a page on the local stack'
+    # A fence inside a list item is indented, and a pasted session keeps its prompt.
+    for step in $'1. Next:\n   ```bash\n   bin/db-migrate\n   ```' $'Next:\n```\n$ bin/db-migrate\n```' \
+        $'1. Next:\n   ```bash\n   $ php scripts/rebuild.php\n   ```'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    tests_only_case 'tests in an indented fence' $'1. Next:\n   ```bash\n   $ bin/wt-up demo\n   bin/db-test-up demo\n   ```'
     for step in 'Edit `bin/check-docs` and `bin/db-migrate`.' 'Run `bin/check-docs`. Edit `bin/db-migrate`.' \
         'Run `bin/check-docs` and edit `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/check-prose`.' \
         'Do the same for `bin/db-migrate`.' 'Start the change in `bin/db-migrate`.' 'Run `time bin/test-cloud-build`.' \
@@ -1514,6 +1520,18 @@ case_stack_wordings() {
         'The tests pass, then check the Team page.'; do
         stack_blocked_case "$step" 'checks the site by hand'
     done
+    for step in 'Open the Standings tab and check that the new column is there.' 'Check the League menu.' \
+        'Verify the trade dialog.' 'Open the owner panel.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'The GM clicks Save and sees the flash.' 'The user submits the trade and the offer appears.' \
+        'The admin then presses Reject.' 'The GM clicked `Save`.' 'Users submit the form.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Check the menu class for the new link.' 'The spec `a.spec.ts` checks that the GM clicks Save.' \
+        'The user submits the PR.' 'Edit the tab template.'; do
+        tests_only_case "no site check [$step]" "$STACK_DB_STEP$step"
+    done
     # "Open ... page" with an article has its own older reason.
     stack_blocked_case 'Then visit Depth Chart page.' 'checks the site by hand'
     for step in '`TeamPageTest` checks the Team page.' 'The spec `a.spec.ts` verifies the trade flow.' \
@@ -1689,6 +1707,15 @@ case_unreadable() {
         h_contains "readable [$loc]: passes" "$OUT" 'text checks: pass'
         h_not_contains "readable [$loc]: no refusal" "$OUT" 'refuse:'
     done
+    # macOS iconv fails on a good file when its output is /dev/null. This stub does the same.
+    new_env
+    mk_plan 'A plain step.'
+    write_stub "$B/iconv" <<'EOF'
+if [ /dev/stdout -ef /dev/null ]; then exit 1; fi
+PATH=/usr/bin:/bin exec iconv "$@"
+EOF
+    run_cb demo --dry-run
+    h_contains 'iconv that dislikes /dev/null: passes' "$OUT" 'text checks: pass'
     # A tool that fails half way, on a plan that only the stack rules would stop.
     for tool in sed grep awk tr; do
         new_env

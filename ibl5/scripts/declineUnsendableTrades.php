@@ -66,7 +66,12 @@ if ($modes === ['--print-cron']) {
 
 // Overlap guard: a second run exits quietly while one holds the lock.
 $lockHandle = fopen(sys_get_temp_dir() . '/ibl5-trade-auto-decline.lock', 'c');
-if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+if ($lockHandle === false) {
+    // Not an overlap: every run would skip the sweep, so report it.
+    fwrite(STDERR, "declineUnsendableTrades: cannot open the lock file\n");
+    exit(1);
+}
+if (!flock($lockHandle, LOCK_EX | LOCK_NB)) {
     fwrite(STDOUT, "already running\n");
     exit(0);
 }

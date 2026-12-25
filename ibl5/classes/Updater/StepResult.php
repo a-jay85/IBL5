@@ -80,8 +80,10 @@ final class StepResult
 
     /**
      * Create a skipped step result (treated as success with a reason).
+     *
+     * @param list<string> $messages
      */
-    public static function skipped(string $label, string $reason): self
+    public static function skipped(string $label, string $reason, array $messages = []): self
     {
         return new self(
             label: $label,
@@ -91,7 +93,7 @@ final class StepResult
             collapsibleLog: false,
             inlineHtml: '',
             errorMessage: '',
-            messages: [],
+            messages: $messages,
             messageErrorCount: 0,
             skipped: true,
         );

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\BulkImport;
 
 use BulkImport\JsbFileType;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -129,21 +130,32 @@ class JsbFileTypeTest extends TestCase
         }
     }
 
-    public function testBackedStringValuesMatchExpected(): void
+    #[DataProvider('backedStringValueProvider')]
+    public function testBackedStringValueMatchesExpected(string $expected, JsbFileType $type): void
     {
-        $this->assertSame('trn', JsbFileType::Trn->value);
-        $this->assertSame('car', JsbFileType::Car->value);
-        $this->assertSame('his', JsbFileType::His->value);
-        $this->assertSame('asw', JsbFileType::Asw->value);
-        $this->assertSame('awa', JsbFileType::Awa->value);
-        $this->assertSame('rcb', JsbFileType::Rcb->value);
-        $this->assertSame('sco', JsbFileType::Sco->value);
-        $this->assertSame('dra', JsbFileType::Dra->value);
-        $this->assertSame('ret', JsbFileType::Ret->value);
-        $this->assertSame('hof', JsbFileType::Hof->value);
-        $this->assertSame('lge', JsbFileType::Lge->value);
-        $this->assertSame('plr', JsbFileType::Plr->value);
-        $this->assertSame('plb', JsbFileType::Plb->value);
+        $this->assertSame($expected, $type->value);
+    }
+
+    /**
+     * @return array<string, array{string, JsbFileType}>
+     */
+    public static function backedStringValueProvider(): array
+    {
+        return [
+            'trn' => ['trn', JsbFileType::Trn],
+            'car' => ['car', JsbFileType::Car],
+            'his' => ['his', JsbFileType::His],
+            'asw' => ['asw', JsbFileType::Asw],
+            'awa' => ['awa', JsbFileType::Awa],
+            'rcb' => ['rcb', JsbFileType::Rcb],
+            'sco' => ['sco', JsbFileType::Sco],
+            'dra' => ['dra', JsbFileType::Dra],
+            'ret' => ['ret', JsbFileType::Ret],
+            'hof' => ['hof', JsbFileType::Hof],
+            'lge' => ['lge', JsbFileType::Lge],
+            'plr' => ['plr', JsbFileType::Plr],
+            'plb' => ['plb', JsbFileType::Plb],
+        ];
     }
 
     public function testTryFromReturnsNullForInvalidValue(): void

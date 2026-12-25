@@ -42,7 +42,8 @@
 #                             cancelled/absent, or body declares an expected-red
 #                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
 #                             review seat in the action; a REVIEW-HOLD: read
-#                             failure asks for a settle re-run instead)
+#                             failure asks for a settle re-run instead; an
+#                             OVERLAP: one says to wait for the branch update)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -460,7 +461,7 @@ card_ui_verdict() {
 }
 
 # card_merge_wait <combined-status-json>: print "merge-wait: <description>" when All checks
-# settled is pending on a review or on master (bin/settle-pr-status writes the three
+# settled is pending on a review or on master (bin/settle-pr-status writes the four
 # prefixes), else "merge-wait: none". No check is running for that status.
 card_merge_wait() {
     local desc
@@ -468,7 +469,7 @@ card_merge_wait() {
         '[.statuses[]? | select(.context == $c and .state == "pending") | .description // ""][0] // ""
          | gsub("\\s+"; " ")' <<< "$1" 2>/dev/null)" || desc=""
     case "$desc" in
-        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*) echo "merge-wait: $desc" ;;
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*|"OVERLAP: "*) echo "merge-wait: $desc" ;;
         *) echo "merge-wait: none" ;;
     esac
 }
@@ -1190,7 +1191,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
     # A pending All checks settled whose description names its cause: the merge
     # brake (MASTER-RED:, master is red) or the review seat (REVIEW-WAIT: /
-    # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
+    # REVIEW-HOLD:) or an overlap hold (OVERLAP:). Read only when it is the sole non-green CI context and the
     # body declares no expected red. A hotfix PR is exempt from the brake; a stale
     # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
     # review_gate() in bin/settle-pr-status also uses REVIEW-HOLD: for its own
@@ -1212,6 +1213,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                 | "REVIEW-HOLD: review verdict unreadable")
                 review_note="re-run settle (REVIEW-HOLD read failed)" ;;
             "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
+            # A workflow merges master in and CI runs again; a re-run here does nothing.
+            "OVERLAP: "*) review_note="wait for the branch update (OVERLAP)" ;;
         esac
     fi
 

@@ -251,6 +251,7 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   no fix job and no card for this reason, and route any other reason on the row as usual.
   A `BLOCKED-CHECK` row in plain `bin/pr-triage` output names the review seat in its
   action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`.
+  An `OVERLAP:` status asks you to wait for the branch update.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
   Dependabot's own rebase command. Dependabot refuses it once anyone else has pushed to
   the branch.

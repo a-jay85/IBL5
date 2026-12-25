@@ -487,10 +487,11 @@ SIGNOFF_REASONS = ("human-signoff check failing", "ui-awaiting-signoff")
 SIGNOFF_CANCELLED_TEXT = "The sign-off check was cancelled. It has to run again"
 
 MASTER_RED_TEXT = "Master is red. This can merge when master is green again"
+OVERLAP_TEXT = "Master changed a file this PR also changes. The branch gets updated and the checks run again"
 REVIEW_WAIT_TEXT = "The second review has not finished"
 REVIEW_HOLD_TEXT = "A bot review holds the merge"
 # bin/settle-pr-status starts a pending All checks settled with one of these.
-MERGE_WAIT_PREFIXES = ("REVIEW-WAIT: ", "REVIEW-HOLD: ", "MASTER-RED: ")
+MERGE_WAIT_PREFIXES = ("REVIEW-WAIT: ", "REVIEW-HOLD: ", "MASTER-RED: ", "OVERLAP: ")
 
 # Hold reasons pr-triage prints as a bare tag or a fixed phrase: who acts next, and plain words.
 PLAIN_REASONS = {
@@ -956,6 +957,8 @@ def merge_wait_text(wait: str, reasons: List[str]) -> str:
     """Plain words for the card's merge-wait line, or "" when a hold reason already says it."""
     if wait.startswith("MASTER-RED: "):
         return MASTER_RED_TEXT
+    if wait.startswith("OVERLAP: "):
+        return OVERLAP_TEXT
     if wait.startswith("REVIEW-WAIT: "):
         return REVIEW_WAIT_TEXT
     if not wait:

@@ -246,6 +246,10 @@ def is_update: .event == "committed" and ((.parents // []) | length) == 2 and ((
 def bot_removals($s; $e): [.[] | select(.event == "unlabeled" and .label.name == "human-approved" and .actor.type == "Bot" and .created_at >= $s and .created_at < $e)];'
 
 ARM_ROWS=""
+# A branch update whose old head carried an "OVERLAP: " status was an overlap retest (ADR-0371).
+# It stays in the update totals. These two counts itemize it.
+retests=0
+retest_prs=0
 while IFS=$'\t' read -r num merged_at; do
   [ -n "$num" ] || continue
   load_timeline "$num"
@@ -256,7 +260,20 @@ while IFS=$'\t' read -r num merged_at; do
         after: (if $arm == null then 0 else ([$u[] | select(. > $arm)] | length) end),
         any: ($u | length) }' <<<"${TL[$num]}")" || fail_loud "timeline of PR #$num parse failed"
   ARM_ROWS+="$row"$'\n'
+  parents="$(jq -r --arg upd "$UPDATE_RE" "$TL_DEFS"' .[] | select(is_update) | .parents[0].sha // empty' <<<"${TL[$num]}")" \
+    || fail_loud "timeline of PR #$num parse failed"
+  in_pr=0
+  while read -r parent; do
+    [ -n "$parent" ] || continue
+    gh_json STATUSES "status history of ${parent:0:7}" api --paginate "repos/$REPO/commits/$parent/statuses?per_page=100"
+    hit="$(jq -s '[.[][] | select((.description // "") | startswith("OVERLAP: "))] | length > 0' <<<"$STATUSES")" \
+      || fail_loud "status history of ${parent:0:7} parse failed"
+    [ "$hit" != true ] || in_pr=$((in_pr + 1))
+  done <<<"$parents"
+  retests=$((retests + in_pr))
+  [ "$in_pr" -eq 0 ] || retest_prs=$((retest_prs + 1))
 done <<<"$merged_rows"
+OVERLAP_LINE="Overlap retests: $retests of the branch updates above, on $retest_prs merged PRs"
 
 removals=0
 removal_prs=0
@@ -380,7 +397,7 @@ Any-colour lag: $(printf '%.2f' "$any_h") h (master had a commit production lack
 if [ "$by_hand" = "true" ]; then
   REPORT+=$'\n'"Any-colour lag is over $LAG_LIMIT_H h: check by hand whether a red master held production back"
 fi
-REPORT+=$'\n'"$LABEL_LINE"$'\n'"$ARM_LINES"$'\n'"$BASELINE"
+REPORT+=$'\n'"$LABEL_LINE"$'\n'"$ARM_LINES"$'\n'"$OVERLAP_LINE"$'\n'"$BASELINE"
 
 if [ "$DRY_RUN" -eq 1 ]; then printf '%s\n' "$REPORT"; exit 0; fi
 printf '%s\n' "$REPORT"

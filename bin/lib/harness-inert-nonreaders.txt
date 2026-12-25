@@ -76,7 +76,6 @@ bin/test-pr-fix-job-prompt
 bin/test-pr-overlap
 bin/test-pr-refire-after-job
 bin/test-pr-review-now
-bin/test-pr-triage
 bin/test-predeploy-db-snapshot
 bin/test-prune-eligibility
 bin/test-refactor-flag

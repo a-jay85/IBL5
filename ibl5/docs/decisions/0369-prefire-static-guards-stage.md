@@ -21,9 +21,10 @@ From 2026-12-15 to 2026-12-22, 55 `Tests and Analysis` runs on pull requests fai
 - It reads the `static-guards` job from the `.github/workflows/tests.yml` of the tree under test. A step shape it does not know exits 3.
 - It writes the working tree as one commit on the merge-base, clones the repository to a temp directory and runs the guards there, six at a time. The user's tree and index stay as they were.
 - It leaves harness runs, tool installs, steps that read a GitHub value and steps with their own `if:` to CI, and names each step it skips whole, except a step that only runs harnesses.
-- It reruns a red guard on the merge-base when the job there has the same step. The same exit code and the same output there, commit ids and some size counts aside, prints `WARN` and does not count, so a failure the branch did not touch blocks nobody. A second violation on top of an old one changes the output, so it counts.
+- It reruns a red guard on the merge-base when the job there has the same step. The same exit code and the same findings there print `WARN` and do not count, so a failure the branch did not touch blocks nobody. Commit ids, temp paths, line numbers, times, size counts and lines about passing items may differ. A second violation on top of an old one changes the output, so it counts.
+- It exits 5 and names the guard when there is no verdict: the guard timed out twice, it checked nothing on both commits (exit 2 or higher, a crash or a missing tool), or it is red and its base run timed out twice or could not run. A guard that runs on the merge-base and breaks on the branch is red.
 
-At the fire point, when `gh pr list --head <branch> --state open` returns a PR, a red guard (exit 1) warns and the stage passes with no pass record. The red-CI rescue re-fires a branch with an open PR through this gate, and a refusal would stop the round that fixes it. A pushed branch with no open PR, a detached HEAD or a failed `gh` call is refused, because a checkpoint push can happen before any PR or CI run exists.
+At the fire point, when `gh pr list --head <branch> --state open` returns a PR, a red guard (exit 1) warns, unless another guard gave no verdict, and the stage passes with no pass record. The red-CI rescue re-fires a branch with an open PR through this gate, and a refusal would stop the round that fixes it. A pushed branch with no open PR, a detached HEAD or a failed `gh` call is refused, because a checkpoint push can happen before any PR or CI run exists.
 
 ## Alternatives Considered
 

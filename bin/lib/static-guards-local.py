@@ -14,15 +14,20 @@ Left to CI: harness lines (bin/test-*, --self-test), tool installs, steps that r
 value this script does not have, and steps with their own if:. The output names each step
 skipped whole and says why, except a step that only runs harnesses.
 
-A guard that times out runs once more, alone.
+A guard that times out runs once more, alone, on either commit.
 
-A red guard runs again on <base>, if the job on <base> has the same step. When it fails there
-with the same exit code and the same output (commit ids and some size counts aside), the
-branch did not cause it, so it prints a WARN and does not fail the run.
+A red guard runs again on <base>, if the job on <base> has the same step. When it finds the
+same things there (comparable() lists what may differ), the branch did not cause it, so it
+prints a WARN and does not fail the run.
+
+The guards exit 1 for a finding. could_not_run() says which other results mean the guard
+checked nothing. When that happens on both commits, or on <base> alone, there is no verdict on
+the branch: the guard prints COULD NOT RUN or COULD NOT COMPARE and the run fails. When <base>
+ran and the branch did not, the branch broke the guard, so it is red.
 
 Exit codes: 0 no guard is red because of the branch; 1 at least one is; 2 usage;
 3 the job cannot be read, the clone cannot be made or the runner hit an unexpected error;
-5 a guard timed out and none is red.
+5 a guard timed out, could not run or could not be compared, and none is red.
 """
 import argparse
 import os
@@ -157,9 +162,8 @@ def run_step(step, clone, sha, timeout):
     argv = ["bash", "-e"] + (["-o", "pipefail"] if step.get("shell") == "bash" else []) + ["-c", step["run"]]
     began = time.monotonic()
     cwd = os.path.join(clone, step.get("working-directory", "."))
-    # A red guard, not a crash: the base commit may lack a directory the branch adds.
     if not os.path.isdir(cwd):
-        return 1, f"no such working-directory: {step['working-directory']}", 0.0
+        return 127, f"no such working-directory: {step['working-directory']}", 0.0
     # Its own process group, so a timeout also stops what the guard started.
     p = subprocess.Popen(argv, cwd=cwd, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -176,27 +180,104 @@ def run_step(step, clone, sha, timeout):
 
 def run_all(guards, clone, sha, jobs, timeout):
     with ThreadPoolExecutor(jobs) as pool:
-        return list(pool.map(lambda g: run_step(g, clone, sha, timeout), guards))
+        results = list(pool.map(lambda g: run_step(g, clone, sha, timeout), guards))
+    # A busy machine can push a healthy guard past the limit, so each late one
+    # gets a second run on its own, without the other guards competing with it.
+    return [run_step(g, clone, sha, timeout) if r[0] == TIMED_OUT else r
+            for g, r in zip(guards, results)]
 
 
 def command(step):
     return (step["run"], step["env"], step.get("shell"), step.get("working-directory"))
 
 
+def base_twins(text, sha, base):
+    """Pair each guard of the base job, as it reads with the branch commit, with its base form."""
+    try:
+        return list(zip(select(job_steps(text), sha)[0], select(job_steps(text), base)[0]))
+    except Unreadable:
+        return []
+
+
+# A guard that exits 1 without having checked anything: a crash, or a tool it did not find.
+NOT_CHECKED = re.compile(
+    r"(?m)^Traceback \(most recent call last\):"
+    r"|^FAIL: (?:actionlint|shellcheck) not found"  # bin/lint-workflows
+    r"|^\W*php not on PATH"  # ibl5/bin/check-config-example
+    r"|^\S+: line \d+: .*: command not found$")
+
+
+def could_not_run(result):
+    """The guards exit 1 for a finding. 2 and up is a usage error, a missing tool or a crash."""
+    rc, out = result[0], result[1]
+    return rc not in (0, 1) or rc == 1 and bool(NOT_CHECKED.search(out))
+
+
+# Lines a guard prints about things that are fine. A branch can add one with no new finding.
+PASS_LINES = re.compile("|".join((
+    r"\S+: (?:workflow|job \S+) concurrency: (?:pass|allowlisted)$",  # check-workflow-concurrency-key
+    # check-orphan-css: a candidate missing from the baseline also prints a NEW line
+    r"  \S+ -- candidate \(", r"=== Candidates for review: \d+ ===$",
+    r"ok   \S+ \(allowlisted: ",  # check-gitignore-negated-data-files
+    r"SKIP  \S+  out-of-repo glob: ",  # check-rules-byte-budget
+    r"NOTE: skipped ",  # check-fence-aware-matrix
+    r"composite-contracts: (?:WARN |K1 OK |D1 n/a )",
+    r"(?:check-docs-symbol-refs: )?note: ")))
+
+# What moves with files the branch adds or edits, or from run to run. Hit counts are not here.
+VARYING = [(re.compile(pattern), new) for pattern, new in (
+    (r"\b\d+(?= files? scanned\b)", "<n>"),
+    (r"(?<= files scanned, )\d+(?= name )", "<n>"),  # check-dry-run-inert
+    # check-loop-stdin-consumed-by-child and check-claude-cli-invocation under --stats
+    (r"(?m)^(check-[\w-]+: scanned )\d+ files?, .*(?=, \d+ hits$)", r"\1<n>"),
+    # check-conflicting-utility-classes under --stats
+    (r"(?m)^stats: files=\d+ class_attrs=\d+ literals=\d+", "stats: <n>"),
+    (r"(?m)^(check-git-name-only-quoting: )files=\d+ statements=\d+", r"\1<n>"),
+    (r"\(\d+ invocation\(s\) scanned in \d+ shell file\(s\)\)", "(<n>)"),  # check-lsof-usage
+    (r"(?m)^(check-workflow-concurrency-key: scanned )\d+ files, \d+ in-scope blocks$", r"\1<n>"),
+    # check-orphan-css
+    (r"(?m)^  Found \d+(?= unique class selectors$)", "  Found <n>"),
+    (r"(?m)^  \d+(?= classes found in source corpus | remain after source filter$)", "  <n>"),
+    (r"(?m)(?<= \()\d+(?= file\(s\)\) \(U1\)$)", "<n>"),  # check-composite-contracts
+    # An edit above an old finding moves its line number.
+    (r"(?<=[\w)]):\d+(?=[:)\s]|$)", ":<line>"),
+    (r"\bline \d+\b", "line <line>"),
+    (r"\b\d+(?:\.\d+)?(?= ?(?:ms|s|sec|secs|seconds)\b)", "<time>"),
+)]
+# A mktemp name. The clone's own path is the same in both runs, so it stays readable.
+TEMP_PATH = re.compile(
+    r"(?:/private)?(?:%s|/var/folders/[^/\s]+/[^/\s]+/T|/tmp)/+(?!prefire-guards\.)[^/\s'\":,)]+"
+    % re.escape(tempfile.gettempdir()))
+
+
 def comparable(out, *shas):
     """Guard output without what differs between the two runs on its own.
 
-    That is the commit ids, and the guards' size counts (files and what is in them), which grow
-    with any file the branch adds. Hit and finding counts stay.
+    That is commit ids, temp paths, line numbers, times, lines about things that pass, and the
+    guards' size counts (files and what is in them). Findings and their counts stay.
     """
     for s in shas:
         out = re.sub(rf"\b{s[:7]}[0-9a-f]*", "<commit>", out)
-    out = re.sub(r"\b\d+(?= files? scanned\b)", "<n>", out)
-    out = re.sub(r"(?<= files scanned, )\d+(?= name )", "<n>", out)  # check-dry-run-inert
-    # check-loop-stdin-consumed-by-child and check-claude-cli-invocation under --stats
-    out = re.sub(r"(?m)^(check-[\w-]+: scanned )\d+ files?, .*(?=, \d+ hits$)", r"\1<n>", out)
-    # check-conflicting-utility-classes under --stats
-    return re.sub(r"(?m)^stats: files=\d+ class_attrs=\d+ literals=\d+", "stats: <n>", out)
+    out = "\n".join(line for line in out.splitlines() if not PASS_LINES.match(line))
+    out = TEMP_PATH.sub("<tmp>", out)
+    for pattern, new in VARYING:
+        out = pattern.sub(new, out)
+    return out
+
+
+def verdict(result, before, *shas):
+    """Judge one failed guard. before is its result on the base commit, None if it has no step there.
+
+    Returns red, base-red, not-run or not-compared.
+    """
+    if before is None:
+        return "red"
+    if could_not_run(before):
+        return "not-run" if could_not_run(result) else "not-compared"
+    if not could_not_run(result) and before[0] == result[0] \
+            and comparable(before[1], *shas) == comparable(result[1], *shas):
+        return "base-red"
+    return "red"
 
 
 def main():
@@ -229,26 +310,23 @@ def main():
             git(clone, "checkout", "-q", "--detach", sha)
             began = time.monotonic()
             results = run_all(guards, clone, sha, a.jobs, a.timeout)
-            # A busy machine can push a healthy guard past the limit, so each late one
-            # gets a second run on its own, without the other guards competing with it.
-            results = [run_step(g, clone, sha, a.timeout) if r[0] == TIMED_OUT else r
-                       for g, r in zip(guards, results)]
             wall = time.monotonic() - began
             red = [(g, r) for g, r in zip(guards, results) if r[0] not in (0, TIMED_OUT)]
             late = [g for g, r in zip(guards, results) if r[0] == TIMED_OUT]
             on_base = [None] * len(red)
             if red:
-                # A step the base job does not have cannot already be red there.
-                try:
-                    known = [command(g) for g in
-                             select(job_steps(git(a.root, "show", f"{base}:{WORKFLOW}")), sha)[0]]
-                except Unreadable:
-                    known = []
-                old = [g for g, _ in red if command(g) in known]
+                # A step the base job does not have, or whose directory is not there, cannot
+                # already be red there.
                 git(clone, "checkout", "-q", "--force", "--detach", base)
-                git(clone, "clean", "-fdq")
-                ran = iter(run_all(old, clone, base, a.jobs, a.timeout))
-                on_base = [next(ran) if command(g) in known else None for g, _ in red]
+                git(clone, "clean", "-ffdxq")
+                try:
+                    twins = base_twins(git(a.root, "show", f"{base}:{WORKFLOW}"), sha, base)
+                except Unreadable:
+                    twins = []
+                old = [next((b for h, b in twins if command(h) == command(g) and os.path.isdir(
+                    os.path.join(clone, b.get("working-directory", ".")))), None) for g, _ in red]
+                ran = iter(run_all([b for b in old if b], clone, base, a.jobs, a.timeout))
+                on_base = [next(ran) if b else None for b in old]
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     except Unreadable as e:
@@ -258,18 +336,32 @@ def main():
         # Python exits 1 on an uncaught error, which the caller reads as a red guard.
         print(f"cannot run: {type(e).__name__}: {e}")
         return 3
-    mine = 0
-    for (g, (rc, out, _)), before in zip(red, on_base):
-        if before and before[0] == rc and comparable(before[1], sha, base) == comparable(out, sha, base):
+    mine = unknown = 0
+    for (g, r), before in zip(red, on_base):
+        rc, out = r[0], r[1]
+        kind = verdict(r, before, sha, base)
+        if kind == "base-red":
             print(f"WARN {g['name']} (exit {rc}) is red on the base commit too, so this branch did not cause it")
             continue
-        mine += 1
-        print(f"RED {g['name']} (exit {rc}): {g['run'].strip()}")
+        if kind == "red":
+            mine += 1
+            print(f"RED {g['name']} (exit {rc}): {g['run'].strip()}")
+        elif kind == "not-run":
+            unknown += 1
+            print(f"COULD NOT RUN {g['name']} (exit {rc}) here or on the base commit, so it checked nothing: "
+                  f"{g['run'].strip()}")
+        else:
+            unknown += 1
+            how = f"timed out twice, {a.timeout:g} s each" if before[0] == TIMED_OUT else f"could not run (exit {before[0]})"
+            print(f"COULD NOT COMPARE {g['name']} (exit {rc}): on the base commit it {how}, so nothing shows "
+                  f"whether this branch caused it: {g['run'].strip()}")
+            if before[0] != TIMED_OUT:
+                print("\n".join("    base: " + line for line in before[1].strip().splitlines()[-10:]))
         print("\n".join("    " + line for line in out.strip().splitlines()[-25:]))
     for g in late:
         print(f"TIMED OUT {g['name']} after {a.timeout:g} s: {g['run'].strip()}")
-    print(f"{len(guards)} guards run in {wall:.0f} s, {mine} red, {len(late)} timed out")
-    return 1 if mine else 5 if late else 0
+    print(f"{len(guards)} guards run in {wall:.0f} s, {mine} red, {len(late)} timed out, {unknown} without a verdict")
+    return 1 if mine else 5 if late or unknown else 0
 
 
 if __name__ == "__main__":

@@ -1145,8 +1145,8 @@ stage_shell() {
 
 # --- static-guards stage ----------------------------------------------------
 # Runs CI's Static guards on the tree CI would see (ADR-0369). The runner prints one RED line
-# per failing guard. A guard that fails on the base commit with the same exit code and output
-# prints WARN and does not count.
+# per failing guard. A guard that fails on the base commit with the same findings prints WARN and
+# does not count. A guard that could not run or be compared exits 5, or keeps a red run a refusal.
 stage_static_guards() {
     local base mb tree log rc br pr
     local -a runner
@@ -1168,7 +1168,9 @@ stage_static_guards() {
             say "static-guards passed"
             return 0 ;;
         1)  # A pushed ref is not enough: checkpoint pushes happen before any PR or CI run.
-            if [ "$FIRE_POINT" -eq 1 ] && br=$(git symbolic-ref -q --short HEAD) \
+            # A guard with no verdict still refuses, as it does alone (exit 5).
+            if [ "$FIRE_POINT" -eq 1 ] && ! grep -qE '^(TIMED OUT|COULD NOT) ' "$log" \
+                && br=$(git symbolic-ref -q --short HEAD) \
                 && pr=$(gh pr list --head "$br" --state open --json number --jq '.[0].number // empty') \
                 && [ -n "$pr" ]; then
                 say "WARN static-guards red, but PR #$pr is open for $br, so CI and its fix rounds own it; log: $log" >&2
@@ -1176,7 +1178,7 @@ stage_static_guards() {
             fi
             say "FAIL static-guards: a check in CI's Static guards job is red (each RED line above names one); log: $log" >&2
             return 1 ;;
-        5)  say "FAIL static-guards: a guard timed out; log: $log" >&2
+        5)  say "FAIL static-guards: a guard timed out, could not run or could not be compared (see the TIMED OUT and COULD NOT lines above); log: $log" >&2
             return 5 ;;
         *)  say "FAIL static-guards could not run (exit $rc); log: $log" >&2
             return 3 ;;

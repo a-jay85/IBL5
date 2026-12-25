@@ -683,7 +683,9 @@ Act on each exit code:
   guard, its baseline or `.github/workflows/tests.yml` to clear it. One exception: when the
   guard reports a baseline entry as stale, delete or lower that entry, even if the baseline
   sits inside the guard script. Change nothing else there, and never add or raise an entry.
-  A `WARN` line there means the base commit fails the same check with the same output. Leave it.
+  A `WARN` line there means the base commit fails the same check with the same findings. Leave it.
+  A `COULD NOT RUN` or `COULD NOT COMPARE` line (exit 5) means the guard gave no verdict; its
+  output names the missing tool or the failed base run.
 - Exit `5` (prefire-verify exit 5, a check could not run): handle it exactly like exit `1` from the stage it names. Fix what the tree can fix, such as a test file missing `chmod +x` or a row command missing from PATH under automouse. An UNDECIDED exec-mutations or local-mutations row follows the exit `1` UNDECIDED rerun-then-`prefire_deferred` text. Never edit a row's check command or delete a row to get green.
 - `3`: a prerequisite is missing (docker, the DB container, vendor). Apply the
   fix the message names once and rerun that stage. If it is still `3`, go to Step 7 and

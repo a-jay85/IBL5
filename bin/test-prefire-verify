@@ -1003,6 +1003,19 @@ test_jsb_native_dangling_git_link_fails_closed() {
     refute_out "matrix passed"
 }
 
+test_jsb_native_dangling_git_link_still_bypasses() {
+    new_case
+    jsb_native_repo 'exit 0'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    rm -rf "$R/jsb-native/.git"
+    ln -s ../missing "$R/jsb-native/.git"
+    run_gate --plan "$PLAN" --bypass "fixture bypass reason ok"; want_rc 0
+    want_out "BYPASSED"
+    grep -qF -- "fixture bypass reason ok" "$R/.git/prefire-verify-bypass.log" || note "the bypass was not logged"
+    run_gate --plan "$PLAN" --bypass "short"; want_rc 2
+    refute_out "BYPASSED"
+}
+
 outside_verdicts() { # <want rc>; stdin: one row per line, @ROOT@ = the worktree; prints each wrong one
     (
         . "${GATE%/*}/plan-matrix-rows.sh"
@@ -1382,6 +1395,11 @@ d=$(cd bin && pwd); ls "${d%/*/*}"
 printf '%s-x' "$PWD"
 d=$PWD; ls "$d"*
 pushd "$PWD"-x
+true && cd $PWD-other && sh x.sh && cd $PWD
+cd $PWD-other; sh x.sh; cd $PWD
+cd $(pwd)-other && sh x.sh && cd $(pwd)
+cd @ROOT@-other && sh x.sh && cd @ROOT@
+cd $PWD && cd $PWD-other && ls && cd $PWD
 ROWS
 )
     [ -z "$bad" ] || note "not flagged: $bad"
@@ -1431,10 +1449,122 @@ R=$(git rev-parse --show-toplevel); bash "$R/bin/x"
 B=$(git merge-base HEAD origin/master); git diff "$B"..HEAD | grep -q x
 cd "$(git rev-parse --show-toplevel)"; f=a.sh; echo "${f%.sh}"
 cd "$PWD/ibl5"; f=a/b; echo "$(dirname "$f")"
+cd $PWD/ibl5; f=a/b; echo "$(dirname "$f")"; cd $PWD
+cd $PWD; f=a.sh; echo "${f%.sh}" && cd $PWD && ls
 D=1; test -v D && ls
 x=1; echo $(( x + 1 ))
 D=1; case x in x) ls "$D";; esac
 D=1; eval 'ls $D'
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
+# Bash reads a bare name as a variable wherever it does arithmetic, not only in (( )) and $(( )).
+case_row_arith_names_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+[[ JSB_N -gt 0 ]] && echo y
+[[ 0 -lt JSB_N ]] && echo y
+[[ "JSB_N" -eq 1 ]]
+[[ JSB_N+1 -ge 1 ]]
+[[ -n x && ( 1 -ne JSB_N ) ]]
+if ! [[ 1 -le JSB_N ]]; then ls; fi
+[[ V -gt 0 ]]
+bash -c '[[ JSB_N -gt 0 ]]'
+v=abc; echo "${v:JSB_OFF:1}"
+v=abc; echo ${v:0:JSB_LEN}
+v=abc; echo "${v: JSB_OFF}"
+v=abc; p=x; echo "${v:${#p}:JSB_LEN}"
+echo "${@:JSB_OFF}"
+echo "${1:JSB_OFF:2}"
+a=(x y); echo "${a[@]:JSB_OFF:1}"
+a=(x y); echo "${a[1+JSB_N]}"
+a=(x y); echo "${#a[JSB_N]}"
+declare -i n; n=JSB_N
+declare -i n=JSB_N; echo "$n"
+declare -ri n=JSB_N
+f() { local -i n; n=JSB_N; echo "$n"; }; f
+typeset -i n; n=JSB_N; echo "$n"
+a[JSB_N]=1
+a[1 + JSB_N]=1
+a[JSB_N]+=1
+a=([JSB_N]=1)
+declare a[JSB_N]=1
+a=(x y); unset 'a[JSB_N]'
+printf -v 'a[JSB_N]' x
+read -r 'a[JSB_N]' < f
+a=(x); [[ -v a[JSB_N] ]]
+command let n=JSB_N
+n=JSB_N; echo $((n))
+n=JSB_N; (( n > 1 )) && ls
+n=JSB_N; [[ $n -gt 0 ]]
+n=JSB_N; [[ n -gt 0 ]]
+n=JSB_N; echo $(( $n + 1 ))
+n=V; echo $((n))
+n=JSB_N; m=$n; echo $((m))
+v=abc; n=JSB_N; echo "${v:n:1}"
+v=abc; n=JSB_N; echo "${v:$n:1}"
+a=(JSB_N); echo $(( a[0] ))
+for n in 1 JSB_N; do echo $((n)); done
+declare n=JSB_N; echo $((n))
+export n=JSB_N; bash -c 'echo $((n))'
+n=1; while [[ $n -gt 0 ]]; do n=JSB_N; done
+f() { (( $1 > 0 )); }; f JSB_N
+f() { [[ $1 -gt 0 ]]; }; f JSB_N
+f() { local n=$1; echo $((n)); }; f JSB_N
+set -- JSB_N; echo "${!1}"
+echo '(( JSB_N > 0 ))' | bash
+echo '[[ JSB_N -gt 0 ]]' | bash -s
+bash -o pipefail <<< '(( JSB_N ))'
+echo '((JSB_N))' | env bash
+x='(( JSB_N ))'; eval "$x"
+x='(( JSB_N ))'; bash -c "$x"
+zsh -c '[ JSB_N -gt 0 ]'
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_arith_own_values_keep_cache() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+[[ 1 -gt 0 ]] && echo y
+n=3; [[ $n -gt 0 ]] && echo y
+n=3; [[ n -gt 0x1F ]] && echo y
+n=$(wc -l < f); [[ "$n" -gt 0 ]]
+n=$(wc -l < f); [ "$n" -gt 0 ]
+n=$(wc -l < f); echo $((n + 1))
+s=foo; n=1; [[ $s = foo && $n -gt 0 ]]
+[[ $(wc -l < f) -eq 2 ]]
+[[ $? -eq 0 ]]
+v=abc; echo "${v:0:1}" "${v: -1}"
+v=abc; n=1; echo "${v:n:1}" "${v:$n}" "${v:$((n+1)):1}"
+v=abc; echo "${v:-JSB}" "${v:+JSB}" "${v#JSB}" "${v/a/JSB}"
+v=abc; echo $(( ${#v} + 1 ))
+v=abc; [[ ${#v} -gt 1 ]]
+a=(x y); echo "${a[0]}" "${a[@]:0:1}" "${#a[@]}"
+a=(x y); i=1; echo "${a[i]}" "${a[$i]}"
+a[0]=1; a[1]+=2; ls
+a=([0]=x [1]=y); echo "${a[1]}"
+for n in 1 2 3; do (( n > 1 )) && echo "$n"; done
+for n in $(seq 3); do echo $((n * 2)); done
+D=foo; ls "$D"
+[ "$#" -eq 0 ]
+f() { [ "$1" -gt 0 ]; }; f 1
+f() { echo "${1:-x}" "$@"; }; f 1
+unset v; ls
+printf -v x '%s' a; ls
+command -v bash
+grep -c bash f
+bash x.sh
+bash -o pipefail x.sh
+bash -c 'n=1; echo $((n))'
+D=ibl5; bash -c "ls $D"
+echo x | bash x.sh
+timeout 5 bash x.sh
+grep -c -- '-gt JSB_N' f
+sh -n bin/x
 ROWS
 )
     [ -z "$bad" ] || note "wrongly flagged: $bad"
@@ -4653,12 +4783,15 @@ test_jsb_native_edit_reruns_local_mutations
 test_jsb_native_changed_by_checks_refuses
 test_same_second_edit_invalidates_cache
 test_jsb_native_dangling_git_link_fails_closed
+test_jsb_native_dangling_git_link_still_bypasses
 case_row_outside_flagged
 case_row_inside_not_flagged
 case_row_env_scope_flagged
 case_row_env_multiline_flagged
 case_row_parent_path_flagged
 case_row_own_values_keep_cache
+case_row_arith_names_flagged
+case_row_arith_own_values_keep_cache
 test_outside_row_reruns_matrix
 test_outside_row_writes_no_matrix_record
 test_outside_ci_row_keeps_cache

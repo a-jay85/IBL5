@@ -163,7 +163,8 @@ PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-
 #   ( ) $( ) ` ` loop, branch, function and case bodies   count inside that body only
 # { } and `if true` run in place, so they pass their assignments on. A single-quoted $D and
 # printenv D reach another process, so they need an exported D. A word after `sh -c`, eval or trap
-# is read as a script of its own.
+# is read as a script of its own. Arithmetic also reads a bare name: in (( )), $(( )), [[ a -gt b ]],
+# ${v:a:b}, an array index and `declare -i`.
 ROW_ENV_AWK=$(cat <<'AWK'
 function die(what) { if (!found) { found = 1; print what } }
 function ident(w) { return w ~ /^[A-Za-z_][A-Za-z0-9_]*$/ }
@@ -180,6 +181,47 @@ function rd(v) {
     if (index(plain[F], " " v " ")) late[F] = late[F] v " "
     else die(v)
 }
+# Arithmetic runs the text it is given: a bare name is a variable, and so is a name found in the value
+# of a variable. rda(v) is a read of v there. It stops when the row gives v a value with a name in it,
+# in whichever order the two come (lit[] and arn[] hold for the whole row).
+function rda(v) { rd(v); arn[v] = 1; if (lit[v]) die("?") }
+function setval(v, w, x, e,    k, i, c) {
+    c = split(e, k, " "); for (i = 1; i <= c; i++) if (lit[k[i]]) lit[v] = 1
+    if (names_in(w, x) != "") lit[v] = 1
+    if (lit[v] && arn[v]) die("?")
+}
+# The names in w. x is how many V in w stand for an expansion with a value of its own; -1 is raw text.
+# A V beyond x is a positional parameter or a real letter, and comes back as `?`.
+function names_in(w, x,    o, t) {
+    o = ""
+    while (match(w, /[A-Za-z0-9_]+/)) {
+        t = substr(w, RSTART, RLENGTH); w = substr(w, RSTART + RLENGTH)
+        if (t ~ /^[0-9]/) { sub(/^#[A-Za-z0-9@_]+/, "", w); continue }
+        if (x >= 0 && t ~ /^V+$/) { if (length(t) <= x) { x -= length(t); continue } t = "?" }
+        o = o t " "
+    }
+    return o
+}
+function arith(w, x, e,    k, i, c) {
+    if (x < 0 && w ~ /\$\{?[!#]?[0-9@*]/) die("?")
+    c = split(names_in(w, x) e, k, " ")
+    for (i = 1; i <= c; i++) if (k[i] == "?") die("?"); else rda(k[i])
+}
+# The text of t up to the o/c pair that closes it. spanok is 0 when nothing closes it.
+function span(t, o, c,    i, d, h) {
+    d = 0
+    for (i = 1; i <= length(t); i++) {
+        h = substr(t, i, 1)
+        if (h == o) d++
+        else if (h == c && d-- == 0) { spanok = 1; return substr(t, 1, i - 1) }
+    }
+    spanok = 0; return t
+}
+function subscript(w, x, e,    t) { # the index in name[index] is arithmetic
+    if (!match(w, /^[A-Za-z_][A-Za-z0-9_]*\[/)) return
+    t = span(substr(w, RLENGTH + 1), "[", "]"); if (!spanok) die("?")
+    arith(t, x, t ~ /V/ ? e : "")
+}
 function rdx(v) {
     if (v ~ /^(TMPDIR|PWD)$/ || redir[F] == 1) return
     if (!visible(v, 1) && !index(cmdenv[F], " " v " ")) die(v)
@@ -190,8 +232,11 @@ function rdtext(t,    v) { # each $NAME in text that another process will read
         sub(/^\$\{?[#!]?/, "", v); rdx(v)
     }
 }
+# vx counts the expansions in the word (each is a V in W), and ev names their variables.
+function clr() { W[F] = ""; has[F] = 0; qat[F] = 0; vx[F] = 0; ev[F] = "" }
+function mark() { W[F] = W[F] "V"; has[F] = 1; vx[F]++ }
 function newcmd() {
-    W[F] = ""; has[F] = 0; qat[F] = 0; CW[F] = ""; PV[F] = ""; nargs[F] = 0; redir[F] = 0
+    clr(); PX[F] = 0; PE[F] = ""; bare[F] = 0; CW[F] = ""; PV[F] = ""; nargs[F] = 0; redir[F] = 0
     plain[F] = " "; decl[F] = ""; late[F] = ""; cmdenv[F] = " "; sh[F] = 0; tst[F] = 0
     envw[F] = 0; penv[F] = 0; brack[F] = 0; optarg[F] = 0; dx[F] = 0; names[F] = 0
 }
@@ -217,10 +262,10 @@ function queue(w, all,    i, s, x) {
     for (i = 1; i <= n; i++) if (nm[i] != "") { if (ex[i]) x = x nm[i] " "; else if (all) s = s nm[i] " " }
     qn++; qtext[qn] = w; qset[qn] = s; qexp[qn] = x substr(cmdenv[F], 2)
 }
-function setter(w,    k) { # one word after read, mapfile or readarray
+function setter(w, x, e) { # one word after read, mapfile or readarray
     if (optarg[F]) { optarg[F] = 0; return }
     if (w ~ /^-/) { if (CW[F] == "read" ? w ~ /^-[A-Za-z]*[dinNptu]$/ : w ~ /^-[A-Za-z]*[dnOsuCc]$/) optarg[F] = 1; return }
-    if (ident(w)) decl[F] = decl[F] w " "
+    if (ident(w)) decl[F] = decl[F] w " "; else subscript(w, x, e)
 }
 function envword(w) { # one word after env: options, NAME=value, then the command
     if (optarg[F]) optarg[F] = 0
@@ -263,38 +308,50 @@ function keyword(w,    t) { # handles a reserved word in command position; 0 = n
     if (w == "function" || w == "coproc") { die("?"); return 1 }
     return 0
 }
-function endword(    w, q, v) {
+function setcw(w) { CW[F] = w; if (w == "let" || w == "compgen") die(w == "let" ? "?" : "*") }
+function arithop(w) { return w ~ /^-(eq|ne|lt|le|gt|ge)$/ }
+function endword(    w, q, v, x, e) {
     if (!has[F]) return
-    w = W[F]; q = qat[F]
-    if (redir[F]) { redir[F] = 0; W[F] = ""; has[F] = 0; qat[F] = 0; return }
-    if (ft[F] == "a") { W[F] = ""; has[F] = 0; qat[F] = 0; return }
+    w = W[F]; q = qat[F]; x = vx[F]; e = ev[F]
+    if (redir[F]) { redir[F] = 0; clr(); return }
+    if (ft[F] == "a") {
+        if (w ~ /^\[/ && (w ~ /\]\+?=/ || w !~ /\]/)) subscript("a" w, x, e)
+        setval(an[F], w, x, e); clr(); return
+    }
     if (brack[F] && w == "]]" && !q) brack[F] = 0
     match(w, /^[A-Za-z_][A-Za-z0-9_]*=/)
     v = (RSTART && (!q || q > RLENGTH)) ? substr(w, 1, RLENGTH - 1) : ""
     if (CW[F] == "") {
-        W[F] = ""; has[F] = 0; qat[F] = 0
+        clr()
         if (!q && keyword(w)) return
-        if (v != "") { plain[F] = plain[F] v " "; return }
-        if (w ~ /^[A-Za-z_][A-Za-z0-9_]*(\+=|\[)/) return
+        if (v != "") { plain[F] = plain[F] v " "; setval(v, substr(w, length(v) + 2), x, e); return }
+        if (match(w, /^[A-Za-z_][A-Za-z0-9_]*(\+=|\[)/)) {
+            subscript(w, x, e); v = w; sub(/(\+=|\[).*/, "", v)
+            q = w; sub(/^[^=]*=/, "", q); setval(v, q, x, e); return
+        }
         # The names before a command go to that command. The shell itself does not see them.
         if (late[F] != "") { sub(/ .*/, "", late[F]); die(late[F]) }
-        cmdenv[F] = plain[F]; plain[F] = " "; CW[F] = w
-        if (w == "let" || w == "compgen") die(w == "let" ? "?" : "*")
+        cmdenv[F] = plain[F]; plain[F] = " "; setcw(w)
         if (w == "[[" && !q) brack[F] = 1
     } else if (CW[F] ~ /^(command|builtin)$/ && !nargs[F] && w ~ /^(-p|--)$/) {
         # an option of the prefix: the command is still to come
-    } else if (CW[F] ~ /^(command|builtin)$/ && !nargs[F] && w ~ /^(command|builtin|cd|pushd|export|declare|typeset|local|readonly|set|eval|trap|read|mapfile|readarray)$/) {
-        CW[F] = w
+    } else if (CW[F] ~ /^(command|builtin)$/ && !nargs[F] && w ~ /^(command|builtin|cd|pushd|export|declare|typeset|local|readonly|set|eval|trap|read|mapfile|readarray|let|compgen|printf|unset)$/) {
+        setcw(w)
     } else {
         nargs[F]++
+        if (v != "") setval(v, substr(w, length(v) + 2), x, e)
+        if (brack[F] && arithop(PV[F])) arith(w, x, e)
+        if (brack[F] && arithop(w)) arith(PV[F], PX[F], PE[F])
+        # Code that is all expansion cannot be read here, and zsh and ksh are not bash.
+        if (iscode() && (w ~ /^V+$/ || sh[F] == 2)) die("?")
         if (iscode()) queue(w, CW[F] == "eval" || CW[F] == "trap")
         else if (CW[F] ~ /^(export|declare|typeset|local|readonly)$/) {
             if (w ~ /^[-+]/) {
                 if (w ~ /^-.*p/) die("*")
-                if (w ~ /^-.*n/) die("?")
+                if (w ~ /^-.*[in]/) die("?") # -i makes every later value arithmetic
                 if (w ~ /^-.*x/) dx[F] = 1
             } else {
-                names[F]++
+                names[F]++; subscript(w, x, e)
                 if (CW[F] == "export") dx[F] = 1
                 if (v != "") decl[F] = decl[F] v " "
                 else if (CW[F] == "export" && ident(w) && visible(w, 0)) decl[F] = decl[F] w " "
@@ -302,20 +359,27 @@ function endword(    w, q, v) {
         }
         # The directory cd goes to. `cd -` goes to the one the caller was in last.
         else if (CW[F] == "cd" || CW[F] == "pushd") { if (w == "-") die("OLDPWD"); else if (w !~ /^-/) names[F]++ }
-        else if (CW[F] == "read" || CW[F] == "mapfile" || CW[F] == "readarray") setter(w)
+        else if (CW[F] == "read" || CW[F] == "mapfile" || CW[F] == "readarray") setter(w, x, e)
+        else if (CW[F] == "unset" || (CW[F] == "printf" && PV[F] == "-v")) subscript(w, x, e)
         else if (CW[F] == "for" && nargs[F] == 1) { if (ident(w)) loopv[F] = w; else die("?") }
+        else if (CW[F] == "for" && nargs[F] > 2) setval(loopv[F], w, x, e)
         else if (CW[F] == "case" && ft[F] == "c" && w == "in" && !q && nargs[F] == 2) pm[F] = 1
-        if (tst[F] && PV[F] == "-v") { v = w; sub(/\[.*/, "", v); if (ident(v)) rd(v); else die("?") }
+        if (tst[F] && PV[F] == "-v") { subscript(w, x, e); v = w; sub(/\[.*/, "", v); if (ident(v)) rd(v); else die("?") }
         if (envw[F]) envword(w)
         if (penv[F] && w !~ /^-/) { penv[F] = 2; if (ident(w)) rdx(w) }
     }
+    # bare: a shell with no script and no -c takes its code from stdin, which is not read here.
+    if (bare[F] && (w ~ /^-[A-Za-z]*c$/ || (w !~ /^[-+]/ && PV[F] !~ /^[-+][A-Za-z]*[oO]$/))) bare[F] = 0
     if (!q) {
-        if (w ~ /(^|\/)(ba|z|da|k)?sh$/) sh[F] = 1
+        if (w ~ /(^|\/)(ba|z|da|k)?sh$/) {
+            sh[F] = (w ~ /[zk]sh$/) ? 2 : 1
+            if (!nargs[F] || (CW[F] ~ /(^|\/)(env|command|exec|sudo|nice|nohup|timeout|xargs)$/ && PV[F] !~ /^-[vV]$/)) bare[F] = 2
+        }
         if (w ~ /^(test|\[|\[\[)$/ && (!nargs[F] || CW[F] ~ /(^|\/)(env|command|builtin|exec)$/)) tst[F] = 1
         if (w ~ /(^|\/)env$/ && !envw[F]) { envw[F] = 1; optarg[F] = 0 }
         if (w ~ /(^|\/)printenv$/) penv[F] = 1
     }
-    PV[F] = w; W[F] = ""; has[F] = 0; qat[F] = 0
+    PV[F] = w; PX[F] = x; PE[F] = e; clr()
 }
 function commit(names, x,    k, i, c, onlist) {
     if (op[F] != ";" && op[F] != "&&") return
@@ -327,6 +391,7 @@ function endcmd(sep,    any) {
     any = (CW[F] != "" || plain[F] != " ")
     if (!any && sep == "\n" && op[F] != ";") return
     if (envw[F] || penv[F] == 1) die("*")
+    if (bare[F]) die("?")
     if (CW[F] == "set" && nargs[F] == 0) die("*")
     # With options and no name these list every variable, and a bare cd goes to $HOME.
     if (CW[F] ~ /^(export|declare|typeset|local|readonly)$/ && !names[F]) die("*")
@@ -348,24 +413,36 @@ function endcmd(sep,    any) {
 # Reads what follows a `$` at position i of s; returns the last position it used.
 function dollar(s, i,    c, t, v) {
     t = substr(s, i + 1); c = substr(t, 1, 1)
-    if (substr(t, 1, 2) == "((") { W[F] = W[F] "V"; has[F] = 1; push("m", 0); return i + 2 }
-    if (c == "(") { W[F] = W[F] "V"; has[F] = 1; push("$", 0); return i + 1 }
+    if (substr(t, 1, 2) == "((") { mark(); push("m", 0); return i + 2 }
+    if (c == "(") { mark(); push("$", 0); return i + 1 }
     if (c == "[") { die("?"); return i }
     if (match(t, /^[A-Za-z_][A-Za-z0-9_]*/)) {
-        v = substr(t, 1, RLENGTH); i += RLENGTH; rd(v); W[F] = W[F] "V"; has[F] = 1; return i
+        v = substr(t, 1, RLENGTH); i += RLENGTH; if (ft[F] == "m") rda(v); else rd(v); mark(); ev[F] = ev[F] v " "; return i
     }
     if (c == "{") {
-        pd[F]++; W[F] = W[F] "V"; has[F] = 1; i++
+        pd[F]++; mark(); i++
+        if (t ~ /^\{![0-9#@*]/) die("?") # the variable a positional parameter names
         if (match(t, /^\{[#!]?[A-Za-z_][A-Za-z0-9_]*/)) {
             v = substr(t, 2, RLENGTH - 1); i += RLENGTH - 1; t = substr(t, RLENGTH + 1)
             # ${!D} reads whatever variable D names.
             if (v ~ /^!/ && t !~ /^\[[@*]\]/) die("?")
-            sub(/^[#!]/, "", v); rd(v)
-            if (match(t, /^\[[A-Za-z_][A-Za-z0-9_]*/)) rd(substr(t, 2, RLENGTH - 1))
+            # ${#D} is a number, whatever D holds.
+            if (sub(/^[#!]/, "", v)) rd(v)
+            else { if (ft[F] == "m") rda(v); else rd(v); ev[F] = ev[F] v " " }
+        } else if (match(t, /^\{#?([0-9]+|[@*#?$!-])/)) {
+            v = substr(t, 2, RLENGTH - 1); t = substr(t, RLENGTH + 1)
+            if (v ~ /^[0-9@*]/) { vx[F]--; if (ft[F] == "m") die("?") }
+        } else return i
+        if (t ~ /^\[/) {
+            v = span(substr(t, 2), "[", "]"); if (!spanok) die("?")
+            arith(v, -1, ""); t = substr(t, length(v) + 3)
         }
+        if (t ~ /^:[^-=+?]/) arith(span(substr(t, 2), "{", "}"), -1, "")
         return i
     }
-    W[F] = W[F] "V"; has[F] = 1
+    mark()
+    # A positional parameter can hold a name, so its V is not counted.
+    if (c ~ /[0-9@*]/) { vx[F]--; if (ft[F] == "m") die("?") }
     if (c ~ /[0-9@*#?$!-]/) return i + 1
     return i
 }
@@ -383,7 +460,7 @@ function scan(s,    i, c, d, L, j, t, code) {
             else if (c == "$") i = dollar(s, i)
             else if (c == "}" && pd[F]) pd[F]--
             else if (c == "`") die("?")
-            else if (match(substr(s, i), /^[A-Za-z_][A-Za-z0-9_]*/)) { t = substr(s, i, RLENGTH); i += RLENGTH - 1; rd(t) }
+            else if (match(substr(s, i), /^[A-Za-z_][A-Za-z0-9_]*/)) { t = substr(s, i, RLENGTH); i += RLENGTH - 1; rda(t) }
             else if (match(substr(s, i), /^[0-9][0-9A-Za-z_#]*/)) i += RLENGTH - 1
             continue
         }
@@ -398,7 +475,7 @@ function scan(s,    i, c, d, L, j, t, code) {
         }
         if (c == "`") {
             if (ft[F] == "`" && !dq[F]) { endcmd(";"); pop() }
-            else { W[F] = W[F] "V"; has[F] = 1; push("`", 0) }
+            else { mark(); push("`", 0) }
             continue
         }
         if (c == "\"") { if (!qat[F]) qat[F] = length(W[F]) + 1; has[F] = 1; dq[F] = !dq[F]; continue }
@@ -435,7 +512,7 @@ function scan(s,    i, c, d, L, j, t, code) {
         if (c == "<" || c == ">" || (c == "&" && d == ">")) {
             if (W[F] ~ /^[0-9]+$/ && !qat[F]) { W[F] = ""; has[F] = 0 }
             endword()
-            if (d == "(" && c != "&") { W[F] = "V"; has[F] = 1; push("$", 0); i++; continue }
+            if (d == "(" && c != "&") { mark(); push("$", 0); i++; continue }
             if (c == "<" && d == "<" && substr(s, i + 2, 1) != "<") { die("?"); continue }
             redir[F] = (c == "<") ? 2 : 1
             while (substr(s, i + 1, 1) ~ /[<>|&]/) i++
@@ -454,7 +531,7 @@ function scan(s,    i, c, d, L, j, t, code) {
         }
         if (c == "(") {
             if (has[F]) {
-                if (W[F] ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=$/ && !qat[F]) { push("a", 0); continue }
+                if (W[F] ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=$/ && !qat[F]) { t = W[F]; sub(/\+?=$/, "", t); push("a", 0); an[F] = t; continue }
                 if (d == ")" && CW[F] == "") { newcmd(); fnp[F] = 1; i++; continue } # name()
                 die("?"); continue
             }
@@ -507,6 +584,7 @@ ROW_OUT_ENVLIB_RE='(^|[^A-Za-z0-9_])(ENVIRON|getenvb?|putenv|environb?|process\.
 # It cannot see:
 #   - a path inside a script the row runs, or the default path a tool picks for itself
 #   - a path a command prints, such as W=$(some-tool) && cd "$W" (the two git forms below are seen)
+#   - a variable name that a command prints or `read` takes in, when arithmetic then reads it
 #   - a fixed file under $TMPDIR, or a symlink inside the worktree that points out of it
 #   - state that is no file here: a database, a container, a URL, a moved git ref
 ROW_OUT_ABS_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+[A-Za-z0-9_.$~*{]|:[-=+?]?/[A-Za-z0-9_.$]|file:/|[[:space:]]-[A-Za-z]+/[A-Za-z]'
@@ -534,8 +612,10 @@ ROW_OUT_SELF_PIPE_RE='(pwd|--show-toplevel|realpath|readlink|echo|printf)([^;&|]
 _row_names_parent() {
     local t="$1" m
     [ -z "$2" ] || t="${t//"$2"/\$PWD}"
-    while [[ "$t" =~ $ROW_OUT_SELF_CD ]]; do
-        m="${BASH_REMATCH[0]}"; t="${t/"$m"/"${BASH_REMATCH[1]}cd .${BASH_REMATCH[8]}"}"
+    # The match runs to the end of the row, so the edit lands where the regex matched. The same text can
+    # also sit earlier as the start of `cd $PWD-other`.
+    while [[ "$t" =~ $ROW_OUT_SELF_CD(.*)$ ]]; do
+        m="${BASH_REMATCH[0]}"; t="${t:0:${#t}-${#m}}${BASH_REMATCH[1]}cd .${BASH_REMATCH[8]}${BASH_REMATCH[9]}"
     done
     while [[ "$t" =~ $ROW_OUT_SELF_NAME ]]; do t="${t//"${BASH_REMATCH[0]}"/tree}"; done
     [[ "$t" =~ $ROW_OUT_SELF_RE ]] || return 1

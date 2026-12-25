@@ -244,7 +244,11 @@ if [ "$STAGE" = review ]; then
     esac
 fi
 
-TREE=$(prefire_tree_hash) || die 3 "cannot compute the working-tree hash"
+if ! TREE=$(prefire_tree_hash); then
+    # A bypass reads and writes no pass record, so it does not need the hash.
+    [ "$BYPASS_SET" -eq 1 ] || die 3 "cannot compute the working-tree hash"
+    TREE=nohash
+fi
 TREE7="${TREE:0:7}"
 STATE_DIR="$(git rev-parse --git-path prefire-verify)"
 mkdir -p "$STATE_DIR" || die 3 "cannot create $STATE_DIR"

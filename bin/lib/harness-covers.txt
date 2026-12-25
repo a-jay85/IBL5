@@ -1,6 +1,7 @@
-# Widen-only overrides for the shell harness selection in bin/lib/harness-select.sh.
+# Overrides for the shell harness selection in bin/lib/harness-select.sh.
 # The scan derives each harness's coverage from the paths its scripts name, so most
-# harnesses need no line here. Every line can only make CI run more harnesses.
+# harnesses need no line here. A bin/test-NAME line makes CI run more harnesses. An inert
+# line makes CI run fewer.
 # Line format, one entry per line; `#` comments and blank lines are ignored:
 #   inert <path> [<path> ...]
 #       Directories no harness reads unless its derived coverage names them. A changed path
@@ -10,7 +11,8 @@
 #       Extra paths this harness reads that the scan cannot see. The line also runs a
 #       harness on bin/lib/harness-inert-nonreaders.txt when one of these paths changes.
 # Each <path> is a plain repo-relative file or directory that exists; a directory means
-# its whole subtree. An inert path must be a directory. bin/run-shell-harnesses
-# --check-coverage fails a missing path, an inert file, a missing harness, a second line
-# for one harness, and any glob or $ character.
+# its whole subtree. Write it as git prints it: no trailing slash, no ./, ../ or //, not
+# absolute, and not through a symlink. An inert path must be a directory.
+# bin/run-shell-harnesses --check-coverage fails any other spelling, a missing path, an
+# inert file, a missing harness, a second line for one harness, and any glob or $ character.
 inert ibl5/classes ibl5/modules ibl5/tests ibl5/migrations

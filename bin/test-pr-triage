@@ -276,9 +276,7 @@ chmod +x "$TMP/stubs/awk"
 bh_held "BH12 DNM when the strip fails"         112 $'DNM'
 rm -f "$TMP/stubs/awk"
 
-if [ "$BODY_HOLD_ONLY" = 1 ]; then
-    h_done
-fi
+[ "$BODY_HOLD_ONLY" = 0 ] || h_done
 
 # --- C1: DRAFT + cleared + green under --arm is NOT-MERGEABLE ---
 FIX="$(mktemp -d -p "$TMP")"

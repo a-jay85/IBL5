@@ -319,7 +319,7 @@ class LiveGit:
         if restored and snap is not None:
             proc = self._emergency_git("ls-files", "--others", "--exclude-standard", "-z")
             if proc is None:
-                timed_out.append("ls-files")
+                timed_out.append("ls-files")  # git-names-ok: a step label, not a git call
             if proc is None or proc.returncode != 0:
                 leftover = ", but new untracked files could not be listed and may remain"
             else:

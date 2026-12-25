@@ -4041,6 +4041,31 @@ test_deleted_parent_matrix_loop_ignores_master_only_files() {
     want_cnt famRun 2
 }
 
+# harness_select reads an empty list as "run every harness", but it only means that nothing is left
+# to compare, so CI may run none of them and the row must run here.
+test_deleted_parent_matrix_loop_empty_list_runs() {
+    local kind
+    for kind in undone landed; do
+        new_case
+        mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+        (
+            cd "$R" && git branch -M child && git update-ref refs/remotes/origin/master HEAD \
+                && printf '# parent\n' >> bin/fam-tool && git commit -q -am parent \
+                && git config branch.child.iblBase par \
+                && git config branch.child.iblBaseTip "$(git rev-parse HEAD)" \
+                && git update-ref refs/remotes/origin/master \
+                    "$(git commit-tree 'HEAD^{tree}' -p origin/master -m 'parent (#1)')" \
+                && if [ "$kind" = undone ]; then git revert --no-edit HEAD; else git commit -q --allow-empty -m child; fi
+        ) >/dev/null 2>&1 || { echo "HARNESS-SETUP: empty-list $kind fixture failed" >&2; exit 2; }
+        write_plan "$(row 1 "$LOOP_FAM_ESC")"
+        OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+        want_rc 0
+        refute_out "CI covers"
+        want_out "harness loop runs locally (no changed file is left to compare with origin/master)"
+        want_cnt famRun 2
+    done
+}
+
 test_deleted_parent_tip_runs_reverted_test() {
     subset_case
     deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
@@ -4512,6 +4537,7 @@ case_deleted_parent_tip_selects_undone_paths
 case_deleted_parent_unusable_tip_changes_nothing
 case_deleted_parent_tip_reaches_every_caller
 test_deleted_parent_matrix_loop_ignores_master_only_files
+test_deleted_parent_matrix_loop_empty_list_runs
 test_deleted_parent_tip_runs_reverted_test
 case_matrix_row_127_could_not_run
 case_matrix_row_126_could_not_run

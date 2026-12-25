@@ -1052,11 +1052,14 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
         && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
         && prefire_drop_landed "$changed" \
+        && { [ -s "$changed" ] || MATRIX_HS_ERR="no changed file is left to compare with $base"; } \
+        && [ -s "$changed" ] \
         && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then
         MATRIX_HS_SEL=$(head -n 1 "$selout")
     else
-        MATRIX_HS_ERR="cannot run harness-select on the diff against $base"
+        # harness_select reads an empty list as ALL, which says nothing about what CI runs.
+        MATRIX_HS_ERR="${MATRIX_HS_ERR:-cannot run harness-select on the diff against $base}"
     fi
     rm -f "$changed" "$selout"
 }

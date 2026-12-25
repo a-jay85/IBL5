@@ -4823,7 +4823,7 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         b = res.slug or "<branch>"
         steps = ["git fetch origin", f"git log --oneline HEAD..origin/{b}  (shows what was pushed)",
                  f"git rebase origin/{b}  (keeps their commits; to take GitHub's copy as is "
-                 f"instead, run: git reset --hard origin/{b})"]
+                 f"instead, run: git reset --hard origin/{b}, which deletes your uncommitted edits)"]
     elif key == gitutil.UNCOMMITTED_KIND:
         why = ("This branch moved on GitHub, and this folder was not updated to match, to "
                "protect uncommitted work here (or git status could not be read).")

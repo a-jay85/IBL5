@@ -306,8 +306,9 @@ SYNC_FAILED_KIND = "sync-failed"                # git could not update the folde
 REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND)
 
 # How `reset --keep` words a refusal that protects work in the folder. An unstaged
-# edit is reported as "not uptodate", not "would be overwritten".
-_LOCAL_WORK_REFUSALS = ("would be overwritten", "not uptodate")
+# edit is reported as "not uptodate", not "would be overwritten". An untracked folder
+# where the remote tracks a file is "would lose untracked files in them".
+_LOCAL_WORK_REFUSALS = ("would be overwritten", "not uptodate", "would lose untracked files")
 
 
 def sync_to_remote(branch, worktree, *, run_git=None) -> str:
@@ -315,7 +316,8 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
     _run = run_git or _default_run_git
     try:
         netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
-        # --keep, unlike --hard, refuses to overwrite an untracked file.
+        # --keep, unlike --hard, refuses to overwrite an untracked file. It still
+        # overwrites a file that .gitignore lists.
         reset_r = _run(["reset", "--keep", f"origin/{branch}"], worktree)
         if reset_r.returncode != 0:
             # No cmd: the failed command is a reset, which must not reach the owner.
@@ -495,11 +497,17 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     # the branch still points at expected_sha, treat it as a match.
     _run = run_git or _default_run_git
     _branch = branch
+    detached = False
     if not _branch:
         try:
             br = _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree)
             _branch = br.stdout.strip() if br.returncode == 0 else ""
         except (subprocess.TimeoutExpired, OSError):
+            _branch = ""
+        # git prints "HEAD" when no branch is checked out. origin/HEAD is a symref to
+        # origin/master, so using it as a branch would move origin/master.
+        detached = _branch == "HEAD"
+        if detached:
             _branch = ""
     if _branch:
         try:
@@ -521,6 +529,9 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                       _branch, expected_sha[:8])
 
     def _sync(branch_name: str) -> str:
+        if detached:
+            raise HarnessError(SYNC_FAILED_KIND, "could not update this folder: no branch is "
+                               "checked out, so its remote branch is unknown")
         try:
             return sync_to_remote(branch_name, worktree, run_git=run_git)
         except HarnessError:

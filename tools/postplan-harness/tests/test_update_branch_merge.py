@@ -784,6 +784,48 @@ def test_sync_refused_by_modified_tracked_file_is_uncommitted_edits(tmp_path):
     assert ei.value.kind == "uncommitted-edits"
 
 
+# Mutation: drop "would lose untracked files" from _LOCAL_WORK_REFUSALS.
+def test_untracked_folder_where_remote_tracks_a_file_is_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    local_file = pathlib.Path(s["wt"]) / "m1.txt" / "notes.txt"   # the remote tracks a file m1.txt
+    local_file.parent.mkdir()
+    local_file.write_text("untracked local work\n")
+    with pytest.raises(gitutil.HarnessError) as ei:
+        _reconcile(s, remote, tmp_path)
+    assert ei.value.kind == "uncommitted-edits"
+    assert local_file.read_text() == "untracked local work\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# With no branch checked out, git names the branch "HEAD", and origin/HEAD is origin/master.
+@pytest.mark.parametrize("foreign", [False, True])
+def test_detached_head_leaves_origin_master_and_the_folder_alone(tmp_path, foreign):
+    s = _build_scenario(tmp_path)
+    if foreign:
+        _sh("fetch", "-q", "origin", cwd=s["peer"])
+        _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+        _commit_file(s["peer"], "foreign.txt", "foreign\n", "someone else's commit")
+        remote = _force_push_peer_head(s)
+    else:
+        remote = _update_branch_merge(s)
+    _sh("remote", "set-head", "origin", "master", cwd=s["wt"])
+    _sh("checkout", "-q", "--detach", cwd=s["wt"])
+
+    def reconcile():
+        return gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], None, s["wt"],
+                                             gh_cmd=_fake_gh(tmp_path, [remote]))
+
+    if foreign:
+        assert reconcile().action == "diverged"
+    else:
+        with pytest.raises(gitutil.HarnessError) as ei:
+            reconcile()
+        assert ei.value.kind == "sync-failed"
+    assert _sh("rev-parse", "origin/master", cwd=s["wt"]) == s["m1"]
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
 # A clean tree whose reset fails must not be reported as uncommitted edits.
 def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
     s = _build_scenario(tmp_path)

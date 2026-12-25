@@ -253,6 +253,24 @@ for c in 'git merge -m "ci: x [auto]" other' 'git merge --ff-only other' 'git me
   GUARDED "other commit near miss: $c" 0 "$T$NL$c"
 done
 
+# --- text that echo or printf only prints ---------------------------------------------
+for c in 'echo "::notice::after the git merge of the PR"' "printf '%s\n' 'the git merge is next'" \
+         'echo "no git commit needed"' 'if x; then echo "git pull failed"; fi' 'x || { echo "git am failed" >&2; }' \
+         'echo "a; git merge b" >> "$GITHUB_STEP_SUMMARY"' "echo 'say \"git revert x\"'" \
+         '- run: echo "after the git merge"'; do
+  GUARDED "printed text: $c" 0 "$T$NL$c"
+done
+for c in 'echo "git merge other" | bash' 'echo "$(git merge other)"' 'echo "`git merge other`"' \
+         'echo done; git merge other' 'echo done && git merge other' 'echo done & git merge other' \
+         'echo a"b "; git merge other "c"' 'echo "a \" b"; git merge other' 'echo "open; git merge other' \
+         'echoes git merge other' 'echo <(git merge other)' "run: 'echo x && git merge other'"; do
+  GUARDED "printed text near miss: $c" 1 "$T$NL$c"
+done
+case_commit "printed text: a commit only in an echo" 1 "$BOT${NL}echo \"git commit [auto]\""
+h_contains "printed commit message" "$out" "shows no git commit"
+case_push "printed text: git push" 0 'echo "run git push by hand"'
+case_push "printed text near miss: git push after it" 1 'echo "pushing"; git push'
+
 # --- the secret the message names -------------------------------------------------
 f="$(new_file)"
 cat > "$f" <<'EOF'

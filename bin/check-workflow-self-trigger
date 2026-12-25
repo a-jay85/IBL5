@@ -27,7 +27,7 @@
 #
 # Not seen: a git push split over lines without a backslash, a push made inside
 # a called script, action or reusable workflow, and a file the job stages but does not
-# declare.
+# declare. The text of an echo or printf is not read as a command, unless it is piped on.
 #
 # Usage: bin/check-workflow-self-trigger [file ...]
 #   default: .github/workflows/*.yml and *.yaml (relative to the current directory)
@@ -168,6 +168,35 @@ function runs(s, re) {
   if (s ~ re) return 1
   gsub(/'[^']*'/, "Q", s)
   return s ~ re
+}
+
+# True when a command only prints its words. One that holds a substitution runs that too.
+function prints(cmd) {
+  sub(/^[[:space:]]*(-[[:space:]]+)?(run:[[:space:]]*)?/, "", cmd)
+  while (sub(/^[[:space:]]*(if|then|else|elif|do|while|until|!|\{|\()[[:space:]]+/, "", cmd)) ;
+  return cmd ~ /^[[:space:]]*(echo|printf)[[:space:]]/ && cmd !~ /\$\(|`|[<>]\(/
+}
+
+# Drop each echo and printf command from a line, since the git commands it names are text.
+# Kept as they are: one piped into another command, which may run the text, and every
+# command on a line with an unclosed quote.
+function drop_prints(s,    i, ch, q, from, cmd, out) {
+  out = ""; q = ""; from = 1
+  for (i = 1; i <= length(s) + 1; i++) {
+    ch = substr(s, i, 1)
+    if (ch == "\\" && q != "'") i++
+    else if (q != "") { if (ch == q) q = "" }
+    else if (ch == "\"" || ch == "'") q = ch
+    else if (i > length(s) || (ch ~ /[;|&]/ && (i == 1 || substr(s, i - 1, 1) != ">"))) {
+      cmd = substr(s, from, i - from)
+      from = i + 1
+      if (!prints(cmd) || (ch == "|" && substr(s, i + 1, 1) != "|")) out = out cmd
+      out = out ch
+      # Keep both characters of && and ||, so the second is not read as a pipe.
+      if (ch != "" && substr(s, i + 1, 1) == ch) { out = out ch; from++; i++ }
+    }
+  }
+  return (q == "" && from > length(s)) ? out : s
 }
 
 # True when the command makes a commit of its own that carries no [auto]. Only merge takes
@@ -319,13 +348,14 @@ sec == "jobs" {
   line = held $0
   held = ""
   if (line ~ /\\$/) { held = substr(line, 1, length(line) - 1); next }
-  if (!gitpush[nj] && runs(line, GITPUSH)) gitpush[nj] = start
+  said = drop_prints(line)
+  if (!gitpush[nj] && runs(said, GITPUSH)) gitpush[nj] = start
   authors(nj, line, "user\\.name|GIT_AUTHOR_NAME")
-  if (runs(line, GITCOMMIT)) {
+  if (runs(said, GITCOMMIT)) {
     commits[nj]++
     authors(nj, line, "--author")
   }
-  if (untagged_commit(uncomment(line))) untagged[nj]++
+  if (untagged_commit(drop_prints(uncomment(line)))) untagged[nj]++
 }
 
 END {

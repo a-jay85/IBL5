@@ -61,6 +61,15 @@ if [ -z "${HS_ONLY:-}" ] || [ "${HS_ONLY:-}" = simrecap ]; then
     # Near miss: the word must end the class name.
     sr_eq sr_formatter_prefix_not_held "" "$(printf '%s\n' ibl5/classes/SimRecap/FormatterHelper.php | sr_held)"
 
+    # SimSummariesView is the one SimRecap class that renders a page, so it is
+    # the only held path here. When this fails: rename a class that builds
+    # message text. A class that renders a page joins the expected list.
+    sr_sim=$(git -C "$REPO_ROOT" ls-files -- ibl5/classes/SimRecap)
+    sr_eq sr_simrecap_lists_the_builder ibl5/classes/SimRecap/InjuryLineBuilder.php \
+        "$(printf '%s\n' "$sr_sim" | grep -x 'ibl5/classes/SimRecap/InjuryLineBuilder.php' || true)"
+    sr_eq sr_simrecap_only_view_held ibl5/classes/SimRecap/SimSummariesView.php \
+        "$(printf '%s\n' "$sr_sim" | sr_held)"
+
     if [ "${HS_ONLY:-}" = simrecap ]; then exit "$SR_FAIL"; fi
 fi
 

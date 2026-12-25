@@ -366,7 +366,7 @@ class LastSimRecapService implements LastSimRecapServiceInterface
         }
         $first = $parts[0];
         $last = (string) end($parts);
-        return strtoupper(substr($first, 0, 1)) . '. ' . $last;
+        return mb_strtoupper(mb_substr($first, 0, 1)) . '. ' . $last;
     }
 
     private function formatMarginLabel(RecapGame $g): string

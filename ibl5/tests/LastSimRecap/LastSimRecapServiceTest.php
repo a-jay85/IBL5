@@ -649,6 +649,29 @@ class LastSimRecapServiceTest extends TestCase
         self::assertSame(20, $game->oppInjuries[0]->pid);
     }
 
+    #[DataProvider('accentedInitialProvider')]
+    public function testInjuryNameKeepsAccentedFirstInitial(string $fullName): void
+    {
+        $d = '2030-09-13';
+        $game = $this->onlyGame($this->buildRepo(
+            games: [$this->makeGameRow(schedId: 843, date: $d, visitor: 1, vScore: 100, home: 2, hScore: 90)],
+            quarterLines: [843 => $this->makeLines()],
+            rosterByTid: [1 => [10]],
+            injuriesByPidAndDate: ['10|' . $d => [['name' => $fullName] + $this->makeInjury(10, $d, true)]],
+        ));
+
+        self::assertSame('Á. Smith', $game->yourInjuries[0]->name);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function accentedInitialProvider(): array
+    {
+        return [
+            'uppercase' => ['Álex Smith'],
+            'lowercase' => ['álex Smith'],
+        ];
+    }
+
     public function testOpponentStarterFieldsComeFromOpponentLine(): void
     {
         $game = $this->onlyGame($this->buildRepo(

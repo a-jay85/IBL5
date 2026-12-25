@@ -1175,7 +1175,8 @@ def test_emergency_abort_keeps_a_lock_older_than_the_killed_child(tmp_path):
 
 
 @pytest.mark.parametrize("sub", [["rev-parse", "HEAD"], ["show", "HEAD"], ["fetch", "origin"],
-                                 ["grep", "-l", "x"], ["ls-tree", "-z", "HEAD"], ["config", "--get", "x.y"]])
+                                 ["grep", "-l", "x"], ["ls-tree", "-z", "HEAD"], ["config", "--get", "x.y"],
+                                 ["update-ref", "HEAD", "HEAD"]])
 def test_emergency_abort_keeps_a_lock_a_killed_reader_cannot_have_taken(sub):
     d, _branch, pre = _stopped_rebase_repo()
     try:

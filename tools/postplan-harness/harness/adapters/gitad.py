@@ -28,9 +28,10 @@ EMERGENCY_GIT_TIMEOUT = 30   # seconds per git call in emergency_abort (SIGTERM 
 # unbounded `git add -A` / `git diff --cached` calls at the top of commit_all.
 _NET_SUBCOMMANDS = frozenset({"fetch", "push", "ls-remote", "pull"})
 # Never take index.lock, so a killed one says nothing about who holds it.
-_READ_ONLY_SUBCOMMANDS = frozenset({
+_LOCKLESS_SUBCOMMANDS = frozenset({
     "rev-parse", "rev-list", "show", "log", "merge-base", "merge-tree", "ls-files",
-    "cat-file", "for-each-ref", "symbolic-ref", "grep", "ls-tree", "config"})  # git-names-ok: a set of subcommand names, not a git call
+    "cat-file", "for-each-ref", "symbolic-ref", "grep", "ls-tree", "config",
+    "update-ref"})  # git-names-ok: a set of subcommand names, not a git call
 
 
 def _git_timeout(args: tuple[str, ...]) -> int:
@@ -276,7 +277,7 @@ class LiveGit:
         starts = [started for argv, started in self.killed_children
                   if argv[:3] == ["git", "-C", self.worktree]
                   and _git_step(tuple(argv[3:])).split()[-1]
-                  not in _NET_SUBCOMMANDS | _READ_ONLY_SUBCOMMANDS]
+                  not in _NET_SUBCOMMANDS | _LOCKLESS_SUBCOMMANDS]
         if starts:
             try:
                 lock = _git_path("index.lock")

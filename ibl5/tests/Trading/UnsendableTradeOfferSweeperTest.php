@@ -138,6 +138,12 @@ class UnsendableTradeOfferSweeperTest extends TestCase
         $result = $this->sweeper([$this->offer(7), $this->offer(8)], $offers)->sweep(false, $this->out());
 
         self::assertSame(['pending' => 2, 'dead' => 2, 'declined' => 1, 'failed' => 1], $result);
+        self::assertSame([
+            'offer 7: reason 7',
+            'ERROR: offer 7 could not be declined.',
+            'offer 8: reason 8',
+            'pending=2 dead=2 declined=1 failed=1',
+        ], $this->lines);
         self::assertSame(['Metros', 'Stars'], $this->notified);
         self::assertSame([
             ['info', 'unsendable_trade_offer_declining', $this->decliningContext(7)],

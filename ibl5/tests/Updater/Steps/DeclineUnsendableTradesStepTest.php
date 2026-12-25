@@ -49,6 +49,35 @@ class DeclineUnsendableTradesStepTest extends TestCase
         self::assertStringContainsString('<p>offer 7: gone</p><p>offer 8: gone</p>', $html);
     }
 
+    public function testUpdaterPageStillShowsSweepLinesWhenAnOfferFails(): void
+    {
+        $html = $this->renderOnUpdaterPage(
+            ['offer 7: gone <b>', 'offer 8: gone', 'ERROR: offer 8 could not be declined.'],
+            failed: 1
+        );
+
+        self::assertStringContainsString('Trade offer sweep failed on 1 offer(s)', $html);
+        self::assertStringContainsString('<p>offer 7: gone &lt;b&gt;</p>', $html);
+        self::assertStringContainsString('<p class="text-error">ERROR: offer 8 could not be declined.</p>', $html);
+    }
+
+    public function testStepKeepsLinesFromASweepThatThrows(): void
+    {
+        $sweeper = self::createStub(UnsendableTradeOfferSweeper::class);
+        $sweeper->method('sweep')->willReturnCallback(
+            static function (bool $dryRun, \Closure $out): never {
+                $out('offer 7: gone');
+
+                throw new \RuntimeException('db gone');
+            }
+        );
+
+        $result = (new DeclineUnsendableTradesStep($sweeper))->execute();
+
+        self::assertTrue($result->skipped);
+        self::assertSame(['offer 7: gone'], $result->messages);
+    }
+
     public function testStepReportsFailedSweep(): void
     {
         $partly = self::createStub(UnsendableTradeOfferSweeper::class);
@@ -71,16 +100,16 @@ class DeclineUnsendableTradesStepTest extends TestCase
      *
      * @param list<string> $lines
      */
-    private function renderOnUpdaterPage(array $lines): string
+    private function renderOnUpdaterPage(array $lines, int $failed = 0): string
     {
         $sweeper = self::createStub(UnsendableTradeOfferSweeper::class);
         $sweeper->method('sweep')->willReturnCallback(
-            static function (bool $dryRun, \Closure $out) use ($lines): array {
+            static function (bool $dryRun, \Closure $out) use ($lines, $failed): array {
                 foreach ($lines as $line) {
                     $out($line);
                 }
 
-                return ['pending' => 2, 'dead' => 2, 'declined' => 2, 'failed' => 0];
+                return ['pending' => 2, 'dead' => 2, 'declined' => 2 - $failed, 'failed' => $failed];
             }
         );
         $result = (new DeclineUnsendableTradesStep($sweeper))->execute();

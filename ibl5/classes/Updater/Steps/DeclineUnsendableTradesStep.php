@@ -42,17 +42,19 @@ class DeclineUnsendableTradesStep implements PipelineStepInterface
                 $lines[] = $line;
             });
         } catch (\Throwable $e) {
-            return StepResult::skipped($this->getLabel(), 'Trade offer sweep unavailable: ' . get_class($e));
-        }
-
-        if ($result['failed'] > 0) {
-            return StepResult::skipped(
-                $this->getLabel(),
-                "Trade offer sweep failed on {$result['failed']} offer(s); the cron worker retries them."
-            );
+            return StepResult::skipped($this->getLabel(), 'Trade offer sweep unavailable: ' . get_class($e), $lines);
         }
 
         // messages, not capturedLog: the lines hold names from the database, so the page must escape them.
+        // A partly failed sweep still shows them, because the offers it did decline are gone for good.
+        if ($result['failed'] > 0) {
+            return StepResult::skipped(
+                $this->getLabel(),
+                "Trade offer sweep failed on {$result['failed']} offer(s); the cron worker retries them.",
+                $lines
+            );
+        }
+
         return StepResult::success($this->getLabel(), messages: $lines);
     }
 }

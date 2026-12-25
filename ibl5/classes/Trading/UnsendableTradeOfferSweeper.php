@@ -127,6 +127,7 @@ class UnsendableTradeOfferSweeper
                     'offer_id' => $offer['offerId'],
                     'error' => $e->getMessage(),
                 ]);
+                $out("ERROR: offer {$offer['offerId']} could not be declined.");
             }
         }
 

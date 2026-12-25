@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Updater\Steps;
 
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use Trading\UnsendableTradeOfferSweeper;
 use Updater\Steps\DeclineUnsendableTradesStep;
 use Updater\UpdaterController;
@@ -77,6 +78,22 @@ class DeclineUnsendableTradesStepTest extends TestCase
 
         self::assertTrue($result->skipped);
         self::assertSame(['offer 7: gone'], $result->messages);
+    }
+
+    public function testStepLogsASweepThatThrows(): void
+    {
+        $exception = new \RuntimeException('finder broke');
+        $sweeper = self::createStub(UnsendableTradeOfferSweeper::class);
+        $sweeper->method('sweep')->willThrowException($exception);
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())->method('error')->with('unsendable_trade_offer_sweep_failed', [
+            'exception' => 'RuntimeException',
+            'error' => 'finder broke',
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
+
+        (new DeclineUnsendableTradesStep($sweeper, $logger))->execute();
     }
 
     public function testStepReportsFailedSweep(): void

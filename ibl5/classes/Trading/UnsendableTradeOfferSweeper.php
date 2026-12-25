@@ -7,6 +7,7 @@ namespace Trading;
 use Psr\Log\LoggerInterface;
 use League\LeagueContext;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use SimRecap\PublishScriptBuilder;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 
 /**
@@ -107,7 +108,8 @@ class UnsendableTradeOfferSweeper
                     continue;
                 }
 
-                // The full rows let an admin re-enter an offer declined because of bad data.
+                // The offer rows help an admin re-enter an offer declined because of bad data.
+                // They leave out the cash amounts in ibl_trade_cash.
                 $this->logger->info('unsendable_trade_offer_declining', [
                     'offer_id' => $offer['offerId'],
                     'reasons' => $offer['reasons'],
@@ -116,6 +118,7 @@ class UnsendableTradeOfferSweeper
 
                 // False means an accept or a GM's reject got there first.
                 if (!$this->offerRepository->deleteTradeOffer($offer['offerId'])) {
+                    $out("offer {$offer['offerId']}: not declined, it is no longer pending.");
                     continue;
                 }
                 $declined++;
@@ -163,9 +166,12 @@ class UnsendableTradeOfferSweeper
             }
         }
 
+        $chunks = PublishScriptBuilder::splitForDiscord($message);
         foreach ($parties as $team) {
             try {
-                ($this->notify)($team, $message);
+                foreach ($chunks as $chunk) {
+                    ($this->notify)($team, $chunk);
+                }
             } catch (\Throwable $e) {
                 $this->logger->warning('unsendable_trade_offer_notify_failed', [
                     'offer_id' => $offer['offerId'],

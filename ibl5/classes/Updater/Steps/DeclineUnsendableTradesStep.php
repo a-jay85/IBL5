@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Updater\Steps;
 
+use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Trading\UnsendableTradeOfferSweeper;
 use Updater\Contracts\PipelineStepInterface;
@@ -18,9 +19,16 @@ use Updater\StepResult;
  */
 class DeclineUnsendableTradesStep implements PipelineStepInterface
 {
+    /**
+     * Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('trade').
+     */
+    private readonly LoggerInterface $logger;
+
     public function __construct(
         private readonly UnsendableTradeOfferSweeper $sweeper,
+        ?LoggerInterface $logger = null,
     ) {
+        $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('trade');
     }
 
     public static function fromDb(\mysqli $db, TeamIdentityRepositoryInterface $teamRepository): self
@@ -42,6 +50,13 @@ class DeclineUnsendableTradesStep implements PipelineStepInterface
                 $lines[] = $line;
             });
         } catch (\Throwable $e) {
+            $this->logger->error('unsendable_trade_offer_sweep_failed', [
+                'exception' => get_class($e),
+                'error' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+
             return StepResult::skipped($this->getLabel(), 'Trade offer sweep unavailable: ' . get_class($e), $lines);
         }
 

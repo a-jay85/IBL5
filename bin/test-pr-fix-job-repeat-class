@@ -123,5 +123,199 @@ pin_is arm
 pin_is simple --simple
 pin_is split --end split
 
+# ---- review data ----
+# Comment bodies come from the real writer, so a change to its format breaks these cases.
+WRITER="$REPO/bin/lib/post-review-findings.sh"
+# shellcheck source=bin/lib/post-review-findings.sh
+LABEL_JQ=$(GH_CMD=false; . "$WRITER"; printf '%s' "$PRF_JQ_LABEL")
+TAB=$'\t'
+HELPER_FILE="$REPO/bin/lib/repeat-bug-classes.py"
+
+# header <slug> [label]: the finding header the writer renders, then the body "x".
+header() {
+  jq -rn --arg c "$1" --arg l "${2:-important}" "$LABEL_JQ"'{label: $l, score: 90, bug_class: $c, body: "x"} | prf_header + .body'
+}
+# marker_body: a prose line, a blank line and the writer's done marker.
+marker_body() {
+  # shellcheck source=bin/lib/post-review-findings.sh
+  (GH_CMD=false; . "$WRITER"; printf '/pr-review finished.\n\n'; prf_review_done_line "$(printf '%040d' 1)" 1 0 0)
+}
+# add_row <file> <login> <created_at> <body file> [reply id]
+add_row() {
+  local f="$1"
+  [ -e "$f" ] || echo '[]' > "$f"
+  jq --arg u "$2" --arg at "$3" --rawfile b "$4" --arg r "${5:-}" \
+    '. + [{user: {login: $u}, in_reply_to_id: (if $r == "" then null else ($r | tonumber) end), created_at: $at, body: $b}]' \
+    "$f" > "$f.new" && mv "$f.new" "$f"
+}
+# add_inline <login> <created_at> <slug> [label]
+add_inline() {
+  header "$3" "${4:-important}" > "$FX/body"
+  add_row "$FX/inline.json" "$1" "$2" "$FX/body"
+}
+# add_issue <login> <created_at> <body file>
+add_issue() { add_row "$FX/issue.json" "$1" "$2" "$3"; }
+# add_marker <login> <created_at>
+add_marker() {
+  marker_body > "$FX/marker"
+  add_issue "$1" "$2" "$FX/marker"
+}
+# at <n>: a timestamp n seconds into one hour, 0..3599.
+at() { printf '2026-12-01T10:%02d:%02dZ' $(($1 / 60)) $(($1 % 60)); }
+review_case() {
+  setup_case "$1"
+  echo owner-bot > "$FX/login"
+}
+helper() {
+  python3 -I "$HELPER_FILE" "$@" >"$FX/out" 2>"$FX/err"
+  RC=$?
+}
+row() { printf '%s\t%s\t%s\t%s\t%s' "$@"; }
+out_is() { [ "$(cat "$FX/out")" = "$1" ]; }
+out_has_line() { grep -qxF -- "$1" "$FX/out"; }
+out_empty() { [ ! -s "$FX/out" ]; }
+err_empty() { [ ! -s "$FX/err" ]; }
+err_lines() { [ "$(wc -l < "$FX/err" | tr -d ' ')" = "$1" ]; }
+
+# ---- the helper ----
+review_case class_in_three_rounds
+add_inline owner-bot "$(at 60)" gate-bypass; add_marker owner-bot "$(at 120)"
+add_inline owner-bot "$(at 180)" gate-bypass; add_marker owner-bot "$(at 240)"
+add_inline owner-bot "$(at 300)" gate-bypass; add_marker owner-bot "$(at 360)"
+helper 101
+check "exits 0" is_rc 0
+check "3 rounds, 3 findings, stop" out_is "$(row gate-bypass 3 3 3 stop)"
+
+review_case twice_in_one_round
+add_inline owner-bot "$(at 60)" gate-bypass
+add_inline owner-bot "$(at 61)" gate-bypass
+add_marker owner-bot "$(at 120)"
+helper 101
+check "1 round, 2 findings, ok" out_is "$(row gate-bypass 1 2 1 ok)"
+
+burst_data() {
+  add_inline owner-bot "$(at 60)" gate-bypass
+  add_inline owner-bot "$(at 61)" gate-bypass
+  add_inline owner-bot "$(at 62)" gate-bypass
+  add_marker owner-bot "$(at 120)"
+  add_inline owner-bot "$(at 180)" phrase-gap-once; add_marker owner-bot "$(at 240)"
+}
+review_case burst_on_long_pr
+burst_data
+add_inline owner-bot "$(at 300)" doc-drift-once; add_marker owner-bot "$(at 360)"
+helper 101
+check "the burst stops" out_has_line "$(row gate-bypass 1 3 3 stop)"
+check "one finding stays ok" out_has_line "$(row phrase-gap-once 1 1 3 ok)"
+check "the other stays ok" out_has_line "$(row doc-drift-once 1 1 3 ok)"
+
+review_case burst_on_short_pr
+burst_data
+helper 101
+check "2 rounds stay ok" out_has_line "$(row gate-bypass 1 3 2 ok)"
+
+review_case marker_same_second
+add_inline owner-bot "$(at 60)" gate-bypass
+add_marker owner-bot "$(at 60)"
+add_inline owner-bot "$(at 61)" gate-bypass
+helper 101
+check "the same-second marker closes the round after the finding" out_is "$(row gate-bypass 2 2 2 ok)"
+
+review_case three_classes_same_second
+add_inline owner-bot "$(at 59)" gate-bypass
+add_inline owner-bot "$(at 60)" gate-bypass
+add_marker owner-bot "$(at 60)"
+helper 101
+check "both findings sit before the marker" out_is "$(row gate-bypass 1 2 1 ok)"
+
+review_case forged_inline
+for t in 60 180 300; do add_inline someone-else "$(at "$t")" gate-bypass; add_marker owner-bot "$(at $((t + 60)))"; done
+helper 101
+check "exits 0" is_rc 0
+check "another login counts for nothing" out_empty
+
+review_case forged_marker
+add_inline owner-bot "$(at 60)" gate-bypass
+add_marker someone-else "$(at 120)"
+add_inline owner-bot "$(at 180)" gate-bypass
+helper 101
+check "another login opens no round" out_is "$(row gate-bypass 1 2 1 ok)"
+
+review_case quoted_marker
+add_inline owner-bot "$(at 60)" gate-bypass
+{ echo 'The last run wrote this:'; marker_body; echo 'and then it stopped.'; } > "$FX/quote"
+add_issue owner-bot "$(at 120)" "$FX/quote"
+add_inline owner-bot "$(at 180)" gate-bypass
+helper 101
+check "a quoted marker opens no round" out_is "$(row gate-bypass 1 2 1 ok)"
+
+review_case quoted_header
+{ echo 'You wrote this earlier:'; header gate-bypass; } > "$FX/quote"
+add_row "$FX/inline.json" owner-bot "$(at 60)" "$FX/quote"
+helper 101
+check "exits 0" is_rc 0
+check "a quoted header is no finding" out_empty
+
+review_case low_labels_and_replies
+add_inline owner-bot "$(at 60)" gate-bypass nit
+add_inline owner-bot "$(at 61)" gate-bypass pre-existing
+header gate-bypass > "$FX/reply"
+add_row "$FX/inline.json" owner-bot "$(at 62)" "$FX/reply" 7
+add_inline owner-bot "$(at 63)" ""
+helper 101
+check "exits 0" is_rc 0
+check "nothing is counted" out_empty
+check "nothing on stderr" err_empty
+
+review_case bad_slugs
+L64=$(printf 'a%.0s' {1..64}); L65=$(printf 'b%.0s' {1..65})
+add_inline owner-bot "$(at 60)" 'Bad Slug'
+add_inline owner-bot "$(at 61)" '../x'
+add_inline owner-bot "$(at 62)" "$L65"
+add_inline owner-bot "$(at 63)" 'tick`slug'
+add_inline owner-bot "$(at 64)" "$L64"
+helper 101
+check "only the 64-character slug is printed" out_is "$(row "$L64" 1 1 1 ok)"
+check "one stderr line" err_lines 1
+check "it counts the dropped tags" has_f 'dropped 4 unreadable' "$FX/err"
+check "no spaced slug on stderr" lacks_f 'Bad Slug' "$FX/err"
+check "no path slug on stderr" lacks_f '../x' "$FX/err"
+check "no long slug on stderr" lacks_f "$L65" "$FX/err"
+check "no tick slug on stderr" lacks_f 'tick' "$FX/err"
+
+review_case summary_comment
+{
+  printf '### Code review\n\nFound 3 issue(s) not posted as inline threads:\n\n'
+  printf '**Findings on lines not present in the diff**\n\n'
+  printf '1. `bin/a:3` \xe2\x80\x94 '; header gate-bypass; printf '\n'
+  printf '2. `bin/b:4` \xe2\x80\x94 '; header gate-bypass; printf '\n'
+  printf '**Nits and pre-existing findings**\n\n'
+  printf '1. `bin/c:5` \xe2\x80\x94 '; header gate-bypass nit; printf '\n'
+} > "$FX/summary"
+add_issue owner-bot "$(at 60)" "$FX/summary"
+helper 101
+check "2 off-diff findings count" out_is "$(row gate-bypass 1 2 1 ok)"
+
+review_case gh_failures
+add_inline owner-bot "$(at 60)" gate-bypass
+failed_quietly() {
+  helper 101
+  check "$1: exits 0" is_rc 0
+  check "$1: empty stdout" out_empty
+  check "$1: one stderr line" err_lines 1
+}
+rm "$FX/login"; failed_quietly "no login"
+echo owner-bot > "$FX/login"
+touch "$FX/inline-fail"; failed_quietly "inline fails"; rm "$FX/inline-fail"
+touch "$FX/issue-fail"; failed_quietly "issue fails"; rm "$FX/issue-fail"
+echo 'not json' > "$FX/raw"; failed_quietly "no JSON"
+
+review_case usage_errors
+for args in "" "abc" "101 102"; do
+  # shellcheck disable=SC2086 # the words are separate arguments
+  helper $args
+  check "'$args' exits 2" is_rc 2
+  check "'$args' prints nothing on stdout" out_empty
+done
+
 echo "== $PASS passed, $FAIL failed =="
 exit $(( FAIL > 0 ? 1 : 0 ))

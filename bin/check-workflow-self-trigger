@@ -13,6 +13,8 @@
 #   1. Its job-level if: carries, joined by && at the top level,
 #        !(github.event.head_commit.author.name == 'github-actions[bot]'
 #          && contains(github.event.head_commit.message, '[auto]'))
+#      and the job makes commits that condition matches: every git commit line holds
+#      [auto], and every author name the job sets is github-actions[bot].
 #   2. It carries `# self-trigger-commits: <path>...`, each path is named in the job, and
 #      no path overlaps an on.push.paths entry. A paths filter alone is not enough: the
 #      commit can land inside it. Overlap means one is a prefix of the other, with the
@@ -22,8 +24,8 @@
 # Markers are whole-line comments inside the job, indented 4 or more spaces.
 #
 # Not seen: a git push split over lines without a backslash, a push made inside
-# a called script, action or reusable workflow, and a file the job stages but does not
-# declare.
+# a called script, action or reusable workflow, a file the job stages but does not
+# declare, and a second git commit on the same line as one that holds [auto].
 #
 # Usage: bin/check-workflow-self-trigger [file ...]
 #   default: .github/workflows/*.yml and *.yaml (relative to the current directory)
@@ -128,17 +130,36 @@ function norm(p) {
   return p == "." ? "" : p
 }
 
-# True when the text runs git push. Quoted values collapse to one word first, so an option
-# such as -c user.name="CI Bot" does not hide the push. The raw text is tried too, which
-# keeps a push inside quotes visible.
-function pushes(s) {
-  if (s ~ GITPUSH) return 1
+# True when the text runs the git command that re matches. Quoted values and ${{ }}
+# expressions collapse to one word first, so an option such as -c user.name="CI Bot" does
+# not hide it. The raw text is tried too, which keeps a command inside quotes visible.
+function runs(s, re) {
+  if (s ~ re) return 1
+  gsub(/\$\{\{[^}]*\}\}/, "Q", s)
+  if (s ~ re) return 1
   gsub(/\\"[^"\\]*\\"/, "Q", s)
-  if (s ~ GITPUSH) return 1
+  if (s ~ re) return 1
   gsub(/"[^"]*"/, "Q", s)
-  if (s ~ GITPUSH) return 1
+  if (s ~ re) return 1
   gsub(/'[^']*'/, "Q", s)
-  return s ~ GITPUSH
+  return s ~ re
+}
+
+# Count the author names a line sets: named[j] for the bot, misnamed[j] for any other.
+function authors(j, s, key) {
+  while (match(s, key)) {
+    s = substr(s, RSTART + RLENGTH)
+    if (s ~ /^[[:space:]]*[=:]?[[:space:]]*["']?github-actions\[bot\]([^A-Za-z0-9_@-]|$)/) named[j]++
+    else misnamed[j]++
+  }
+}
+
+# Empty when the job's own commits are ones the bot guard skips, else what is wrong.
+function commit_fault(j) {
+  if (!commits[j]) return "its if: skips [auto] commits, but the job shows no git commit"
+  if (untagged[j]) return "its if: skips [auto] commits, but a git commit line has no [auto]"
+  if (misnamed[j] || !named[j]) return "its if: skips github-actions[bot] commits, but the job does not set that author name"
+  return ""
 }
 
 # Empty when the declared commit paths are safe, else what is wrong with them.
@@ -155,7 +176,9 @@ function decl_fault(j,    n, d, i, k) {
 }
 
 BEGIN {
-  GITPUSH = "(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([^A-Za-z0-9_-]|$)"
+  opts = "([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*"
+  GITPUSH = "(^|[^A-Za-z0-9_-])git" opts "([[:space:]]+subtree" opts ")?[[:space:]]+push([^A-Za-z0-9_-]|$)"
+  GITCOMMIT = "(^|[^A-Za-z0-9_-])git" opts "[[:space:]]+commit([^A-Za-z0-9_-]|$)"
 }
 { sub(/\r$/, "") }
 /^[[:space:]]*$/ { next }
@@ -219,9 +242,11 @@ sec == "jobs" {
   if (/^    if[[:space:]]*:/) {
     inif = 1; v = $0
     sub(/^    if[[:space:]]*:/, "", v); sub(/[[:space:]]#.*/, "", v); cond[nj] = v
+    block = (v ~ /^[[:space:]]*[|>]/)
     next
   }
-  if (inif && indent($0) > 4) { v = $0; sub(/[[:space:]]#.*/, "", v); cond[nj] = cond[nj] v; next }
+  # Inside a | or > block, # is text and not a comment.
+  if (inif && indent($0) > 4) { v = $0; if (!block) sub(/[[:space:]]#.*/, "", v); cond[nj] = cond[nj] v; next }
   inif = 0
   body[nj] = body[nj] "\n" $0
   if (jobsec[nj] == "") jobsec[nj] = pat($0)
@@ -229,7 +254,14 @@ sec == "jobs" {
   line = held $0
   held = ""
   if (line ~ /\\$/) { held = substr(line, 1, length(line) - 1); next }
-  if (!gitpush[nj] && pushes(line)) gitpush[nj] = start
+  if (!gitpush[nj] && runs(line, GITPUSH)) gitpush[nj] = start
+  authors(nj, line, "user\\.name|GIT_AUTHOR_NAME")
+  if (runs(line, GITCOMMIT)) {
+    commits[nj]++
+    authors(nj, line, "--author")
+    sub(/[[:space:]]#.*/, "", line)
+    if (!index(line, "[auto]")) untagged[nj]++
+  }
 }
 
 END {
@@ -240,8 +272,10 @@ END {
   for (j = 1; j <= nj; j++) {
     s = (jobsec[j] != "") ? jobsec[j] : filesec
     if (!gitpush[j] || s == "") continue
-    if (guarded(cond[j]) || length(ok[j]) >= 15) continue
     why = "its if: does not skip the bot's own [auto] commit"
+    fault = commit_fault(j)
+    if (guarded(cond[j]) && fault != "" && length(ok[j]) < 15) why = fault
+    else if (guarded(cond[j]) || length(ok[j]) >= 15) continue
     if (decl[j] != "") { why = decl_fault(j); if (why == "") continue }
     printf "%s:%d: job \"%s\" runs git push with %s in a push-triggered workflow: %s\n", FILENAME, gitpush[j], job[j], s, why
     fail = 1

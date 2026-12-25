@@ -228,9 +228,6 @@ if [ ! -d "$WORKTREE_PATH" ]; then
             echo "Found orphaned containers for slug: $slug"
             # Get project name from container label
             project=$(wt_project_name "$slug")
-            # Without a php container, docker inspect prints an empty line before it
-            # fails, so the fallback arrives as "\nibl5-<slug>".
-            project="${project##*$'\n'}"
             # "ibl5" is the main stack: its DB volume, network and ibl5-proxy carry that label.
             [ "$project" != ibl5 ] || project="ibl5-$slug"
             # Stop containers (no compose file, so use docker rm directly)

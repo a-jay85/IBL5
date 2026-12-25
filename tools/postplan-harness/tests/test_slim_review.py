@@ -750,3 +750,114 @@ def test_run_threads_harness_section_to_the_prompt(tmp_path):
     slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None,
                     harness_checks="## harness says")
     assert any("## harness says" in str(part) for part in llm.calls[0])
+
+
+_LEFT_OUT = ["M lib/helper.py", "A tests/test_tool.py", "D gone.txt"]
+
+
+def _note(prompt):
+    return prompt.split("## Partial diff", 1)[1].split("\n\n## Changed files", 1)[0]
+
+
+def test_partial_note_lists_every_left_out_file():
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT)
+    assert "```text\n" + "\n".join(_LEFT_OUT) + "\n```" in _note(prompt)
+    assert prompt.index("## Partial diff") < prompt.index("## Diff")
+    assert prompt.replace("## Partial diff" + _note(prompt) + "\n\n", "") == plain
+
+
+def test_partial_note_forbids_missing_reports_for_listed_files():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "Do not report a listed file" in note
+    assert "missing from the diff or the PR" in note
+
+
+def test_partial_note_keeps_unlisted_promises_reportable():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "on neither list is still missing, and you report it as usual" in note
+
+
+def test_partial_note_keeps_real_defects_reportable():
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=_LEFT_OUT))
+    assert "A real defect you see there is still a finding." in note
+    assert "report the work only when it is not there" in note
+
+
+@pytest.mark.parametrize("empty", [(), [], None])
+def test_partial_note_empty_is_byte_identical(empty):
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=empty)
+    assert prompt == plain
+    # Nothing sits between the checklist and the file list, not even an empty part.
+    assert f"- {slim_review.SECURITY_CHECKLIST[-1]}\n\n## Changed files" in prompt
+
+
+def test_partial_note_cut_names_the_hidden_count():
+    many = [f"A dir/file_{i:04d}.py" for i in range(400)]
+    note = _note(slim_review.build_prompt(_small_diff(), **_FIXED, left_out=many))
+    shown = note.count("A dir/file_")
+    assert 0 < shown < 400
+    assert f"The PR changes {400 - shown} more file(s)" in note
+    assert "you report it as usual" not in note
+
+
+def test_partial_note_backtick_path_stays_fenced():
+    prompt = slim_review.build_prompt(_small_diff(), **_FIXED, left_out=["A we```ird.py"])
+    assert "````text\nA we```ird.py\n````" in prompt
+
+
+def test_cut_note_scopes_the_file_list_to_a_partial_diff():
+    big = _big_diff()
+    assert "names every file. Read" in slim_review.build_prompt(big, **_FIXED)
+    assert "names every file in this diff. Read" in slim_review.build_prompt(
+        big, **_FIXED, left_out=_LEFT_OUT)
+
+
+def test_partial_prompt_with_every_part_full_stays_under_adapter_cap():
+    many = [f"A dir/file_{i:04d}.py" for i in range(400)]
+    prompt = slim_review.build_prompt(
+        _big_diff(), "P" * 50_000, "", "t", "B" * 50_000, "/wt",
+        master_context="M" * 50_000, diff_file="/d/pr.diff", left_out=many)
+    assert len(prompt.encode()) <= slim_review.MAX_PROMPT_BYTES
+
+
+def test_run_threads_left_out_to_the_prompt(tmp_path):
+    prompts = []
+
+    class _PromptLLM:
+        def call_tooled(self, stage, model, prompt, **kw):
+            prompts.append(prompt)
+            return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+
+    slim_review.run(_PromptLLM(), str(tmp_path), _small_diff(), "", 1, "t", "b", "",
+                    lambda _m: None, left_out=_LEFT_OUT)
+    assert "A tests/test_tool.py" in _note(prompts[0])
+
+
+@pytest.mark.skipif(os.environ.get("SLIM_REVIEW_LIVE") != "1",
+                    reason="live Opus seat run; set SLIM_REVIEW_LIVE=1")
+def test_live_seat_does_not_report_left_out_file_as_missing(tmp_path):
+    from harness.adapters.llm import ClaudeCli
+    from harness.state import UsageLedger
+
+    # The seat runs in tmp_path, and the CLI finds the reviewer agent under its cwd.
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "pr-slim-reviewer.md").write_text(Path(AGENT_DEF).read_text())
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "bin/tool.py").write_text("def double(n):\n    return n * 2\n")
+    (tmp_path / "tests/test_tool.py").write_text(
+        "from bin.tool import double\n\n\ndef test_double():\n    assert double(2) == 4\n")
+    diff = ("diff --git a/bin/tool.py b/bin/tool.py\n--- a/bin/tool.py\n+++ b/bin/tool.py\n"
+            "@@ -1,2 +1,2 @@\n def double(n):\n-    return n + n\n+    return n * 2\n")
+    plan = "Change `double` in bin/tool.py and prove it with a new test, tests/test_tool.py."
+    llm = ClaudeCli(UsageLedger(), out_dir=str(tmp_path))
+    try:
+        rec = slim_review.run(llm, str(tmp_path), diff, plan, 1, "fix: double", plan, "",
+                              lambda _m: None, left_out=["A tests/test_tool.py"])
+    finally:
+        llm.close()
+    assert not rec["degraded"], rec
+    assert not [f for f in rec["important"] if "test_tool" in f], rec

@@ -43,6 +43,9 @@ class TradeDiscordMessagesTest extends TestCase
 
     private const ALL_IDS = ['Metros' => 111, 'Stars' => 222, 'Kings' => 333];
 
+    private const DECLINED_BY_METROS_GM = "Sorry, trade proposal declined by <@!111>.\n"
+        . '[Click/tap to counter-offer](http://www.iblhoops.net/ibl5/modules.php?name=Trading&op=offertrade&partner=Metros)';
+
     protected function setUp(): void
     {
         // Fail before any send if the real class got there first.
@@ -147,36 +150,76 @@ class TradeDiscordMessagesTest extends TestCase
     public static function offerDirections(): array
     {
         return [
-            'the declining team made the offer' => ['Metros', 'Stars'],
-            'the declining team received the offer' => ['Stars', 'Metros'],
+            'the first item leaves the acting team' => ['Metros', 'Stars'],
+            'the first item goes to the acting team' => ['Stars', 'Metros'],
         ];
     }
 
     #[DataProvider('offerDirections')]
     public function testDeclineIsSentToTheOtherGm(string $from, string $to): void
     {
-        $offers = self::createStub(TradeOfferRepositoryInterface::class);
-        $offers->method('getTradesByOfferId')->willReturn([
-            ['tradeofferid' => 42, 'trade_from' => $from, 'trade_to' => $to],
-        ]);
-        $offers->method('deleteTradeOffer')->willReturn(true);
-        $execution = self::createStub(TradeExecutionServiceInterface::class);
-        $execution->method('assertActingTeamIsParty')->willReturn(true);
-        $service = new TradeDecisionService(
-            $offers,
-            $execution,
-            $this->teamsWithIds(self::ALL_IDS),
-            self::createStub(LoggerInterface::class),
-            self::createStub(LoggerInterface::class),
+        $this->rejectAsMetros(
+            [['tradeofferid' => 42, 'trade_from' => $from, 'trade_to' => $to, 'approval' => 'Metros']],
+            self::ALL_IDS
         );
 
-        $service->reject(42, 'Metros');
+        $this->assertSame([['222', self::DECLINED_BY_METROS_GM]], DiscordRecorder::$dms);
+    }
 
-        $this->assertSame([[
-            '222',
-            "Sorry, trade proposal declined by <@!111>.\n"
-                . '[Click/tap to counter-offer](http://www.iblhoops.net/ibl5/modules.php?name=Trading&op=offertrade&partner=Metros)',
-        ]], DiscordRecorder::$dms);
+    #[DataProvider('offerDirections')]
+    public function testWithdrawalTellsTheOtherGmWithoutACounterOffer(string $from, string $to): void
+    {
+        $this->rejectAsMetros(
+            [['tradeofferid' => 42, 'trade_from' => $from, 'trade_to' => $to, 'approval' => 'Stars']],
+            self::ALL_IDS
+        );
+
+        $this->assertSame([['222', 'Trade offer withdrawn by <@!111>.']], DiscordRecorder::$dms);
+    }
+
+    public function testDeclineNamesTheTeamWhenTheDeclinerHasNoDiscordId(): void
+    {
+        $this->rejectAsMetros(
+            [['tradeofferid' => 42, 'trade_from' => 'Stars', 'trade_to' => 'Metros', 'approval' => 'Metros']],
+            ['Stars' => 222]
+        );
+
+        $this->assertSame(
+            [['222', str_replace('<@!111>', 'Metros', self::DECLINED_BY_METROS_GM)]],
+            DiscordRecorder::$dms
+        );
+    }
+
+    public function testWithdrawalNamesTheTeamWhenTheProposerHasNoDiscordId(): void
+    {
+        $this->rejectAsMetros(
+            [['tradeofferid' => 42, 'trade_from' => 'Metros', 'trade_to' => 'Stars', 'approval' => 'Stars']],
+            ['Stars' => 222]
+        );
+
+        $this->assertSame([['222', 'Trade offer withdrawn by Metros.']], DiscordRecorder::$dms);
+    }
+
+    /** @return array<string, array{array<string, string>}> */
+    public static function approvalsThatNameNoTeam(): array
+    {
+        return [
+            'no approval key' => [[]],
+            'empty approval' => [['approval' => '']],
+            'test approval' => [['approval' => 'test']],
+        ];
+    }
+
+    /** @param array<string, string> $approval */
+    #[DataProvider('approvalsThatNameNoTeam')]
+    public function testOfferThatNamesNoApproverKeepsTheDeclineMessage(array $approval): void
+    {
+        $this->rejectAsMetros(
+            [['tradeofferid' => 42, 'trade_from' => 'Metros', 'trade_to' => 'Stars'] + $approval],
+            self::ALL_IDS
+        );
+
+        $this->assertSame([['222', self::DECLINED_BY_METROS_GM]], DiscordRecorder::$dms);
     }
 
     // ── New offer ────────────────────────────────────────────────
@@ -209,6 +252,30 @@ class TradeDiscordMessagesTest extends TestCase
     }
 
     // ── Helpers ──────────────────────────────────────────────────
+
+    /**
+     * Metros press Reject on offer 42.
+     *
+     * @param list<array<string, int|string>> $rows
+     * @param array<string, int> $ids
+     */
+    private function rejectAsMetros(array $rows, array $ids): void
+    {
+        $offers = self::createStub(TradeOfferRepositoryInterface::class);
+        $offers->method('getTradesByOfferId')->willReturn($rows);
+        $offers->method('deleteTradeOffer')->willReturn(true);
+        $execution = self::createStub(TradeExecutionServiceInterface::class);
+        $execution->method('assertActingTeamIsParty')->willReturn(true);
+        $service = new TradeDecisionService(
+            $offers,
+            $execution,
+            $this->teamsWithIds($ids),
+            self::createStub(LoggerInterface::class),
+            self::createStub(LoggerInterface::class),
+        );
+
+        $service->reject(42, 'Metros');
+    }
 
     /** @param array<string, int> $ids */
     private function teamsWithIds(array $ids): TeamIdentityRepositoryInterface

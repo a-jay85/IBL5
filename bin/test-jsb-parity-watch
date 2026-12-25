@@ -3212,6 +3212,23 @@ case_route_timeout_waits_while_label_loaded() {
     h_contains "label loaded: asked launchd for it" "$(slurp "$S/log/launchctl.argv")" "list $LABEL"
 }
 
+case_route_timeout_waits_while_queued() {
+    route_sandbox route_t_queued
+    std_route $((BASE - 43200)) 1
+    : > "$S/automouse/queue/001-$SLUG.md"
+    run_watch
+    holds "plan still queued"
+}
+
+case_route_timeout_waits_while_automouse_runs() {
+    route_sandbox route_t_running
+    std_route $((BASE - 43200)) 1
+    : > "$S/fix/automouse-running"
+    run_watch
+    holds "automouse run still alive"
+    h_contains "automouse run: asked pgrep for the slug" "$(slurp "$S/log/pgrep.argv")" "-f automouse/run plan $SLUG"
+}
+
 case_route_attempt_cap_exhausted_dms_once() {
     route_sandbox route_cap
     std_route "$FIRED" 2 "$R_FAILED"

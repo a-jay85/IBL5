@@ -374,9 +374,25 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     /**
      * @see LeagueControlPanelRepositoryInterface::upsertAward()
      */
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        return $this->awaRepository->upsertAward($year, $award, $name);
+        return $this->awaRepository->upsertAward($year, $award, $name, $pid);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findAwardPids()
+     */
+    public function findAwardPids(int $year, string $name, string $team = ''): array
+    {
+        return $this->awaRepository->findAwardPids($year, $name, $team);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::awardHasNoPid()
+     */
+    public function awardHasNoPid(int $year, string $award, string $name): bool
+    {
+        return $this->awaRepository->awardHasNoPid($year, $award, $name);
     }
 
     /**
@@ -390,14 +406,21 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     /**
      * @see LeagueControlPanelRepositoryInterface::findPlayerName()
      */
-    public function findPlayerName(string $jsbName): ?string
+    public function findPlayerName(string $jsbName, ?int $pid = null): ?string
     {
+        if ($pid !== null) {
+            /** @var array{name: string}|null $player */
+            $player = $this->fetchOne("SELECT name FROM `ibl_plr` WHERE pid = ?", 'i', $pid);
+            if ($player !== null) {
+                return $player['name'];
+            }
+        }
         $jsbName = PlayerNameNormalizer::normalize($jsbName);
         /** @var list<array{name: string}> $rows */
         $rows = $this->fetchAll(
-            "SELECT DISTINCT name FROM `ibl_plr` WHERE REPLACE(name, '''', '') = ?",
+            "SELECT DISTINCT name FROM `ibl_plr` WHERE " . PlayerNameNormalizer::NAME_KEY_SQL . " = ?",
             's',
-            str_replace("'", '', $jsbName),
+            PlayerNameNormalizer::matchKey($jsbName),
         );
         $names = array_column($rows, 'name');
         if (in_array($jsbName, $names, true)) {

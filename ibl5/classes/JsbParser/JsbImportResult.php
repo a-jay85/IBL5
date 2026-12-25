@@ -53,7 +53,10 @@ class JsbImportResult
 
     public function recordUpsert(int $affectedRows): void
     {
-        if ($affectedRows === self::AFFECTED_ROWS_INSERTED) {
+        // MariaDB reports 0 affected rows when nothing changed.
+        if ($affectedRows === 0) {
+            $this->addSkipped();
+        } elseif ($affectedRows === self::AFFECTED_ROWS_INSERTED) {
             $this->addInserted();
         } else {
             $this->addUpdated();

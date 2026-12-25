@@ -15,6 +15,7 @@ import {
   extractGalleryShas,
   extractGalleryDirs,
   linkedGalleryDir,
+  isTrustedMarkerComment,
   computeKeepList,
   selectRefreshTargets,
   renderSelectionTable,
@@ -500,6 +501,34 @@ describe('parseRefreshArgs tidy', () => {
     expect(parseRefreshArgs(['--mode=select', '--pages-dir=/x', '--dry-run'])).toHaveProperty('error');
     expect(parseRefreshArgs(['--mode=keep', '--dry-run'])).toHaveProperty('error');
     expect(parseRefreshArgs(['--mode=tidy', '--all', '--dry-run'])).toHaveProperty('error');
+  });
+});
+
+describe('isTrustedMarkerComment', () => {
+  const human = { login: 'someone', type: 'User' };
+  const bot = { login: 'github-actions[bot]', type: 'Bot' };
+
+  it('trusts repo associations and the Actions bot', () => {
+    for (const a of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
+      expect(isTrustedMarkerComment({ author_association: a, user: human }), a).toBe(true);
+    }
+    expect(isTrustedMarkerComment({ author_association: 'CONTRIBUTOR', user: bot })).toBe(true);
+  });
+
+  it('rejects strangers and near-miss authors', () => {
+    for (const a of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'owner', '']) {
+      expect(isTrustedMarkerComment({ author_association: a, user: human }), a).toBe(false);
+    }
+    // Right login on a user account, right type on another bot, and the `gh pr view` login.
+    expect(isTrustedMarkerComment({ author_association: 'NONE', user: { ...bot, type: 'User' } })).toBe(false);
+    expect(isTrustedMarkerComment({ author_association: 'NONE', user: { ...bot, login: 'other[bot]' } })).toBe(false);
+    expect(isTrustedMarkerComment({ author_association: 'NONE', user: { ...bot, login: 'github-actions' } })).toBe(false);
+  });
+
+  it('rejects a missing author without throwing', () => {
+    expect(isTrustedMarkerComment({ author_association: 'NONE', user: null })).toBe(false);
+    expect(isTrustedMarkerComment({ author_association: null, user: null })).toBe(false);
+    expect(isTrustedMarkerComment({})).toBe(false);
   });
 });
 

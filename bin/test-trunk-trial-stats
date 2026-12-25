@@ -30,6 +30,7 @@ case "\$*" in
   */attempts/1*) name="attempts-\$(pick "\$*" '.*/runs/([0-9]+)/attempts/1.*').json" ;;
   *"/jobs?"*) name="jobs-\$(pick "\$*" '.*/runs/([0-9]+)/jobs.*').json" ;;
   */pulls*) name="pulls-\$(pick "\$*" '.*/commits/([^/]+)/pulls.*').json" ;;
+  */statuses*) name="statuses-\$(pick "\$*" '.*/commits/([^/]+)/statuses.*').json" ;;
   */check-runs*) name="checks-\$(pick "\$*" '.*/commits/([^/]+)/check-runs.*').json" ;;
   "api repos/a-jay85/IBL5/commits/"*) name="commit-\$(pick "\$*" '.*/commits/([^/]+)\$').json" ;;
   "pr list"*"--state merged"*) name=merged.json ;;
@@ -355,11 +356,50 @@ Any-colour lag is over 12 h: check by hand whether a red master held production 
 human-approved removals by a bot: 2 across 2 PRs
 Arm to merge after first arm, median minutes: no update 25 (n=2), one update 100 (n=1), two+ n/a (n=0). Branch updates after arming: 1. Not armed: 1.
 Like-for-like with baseline (updates at any time): no update 20 (n=1), one update 65 (n=2), two+ n/a (n=0). Branch updates at any time: 2.
+Overlap retests: 0 of the branch updates above, on 0 merged PRs
 Baseline 2026-12-04..2026-12-11: 0 clash reds in 91 branch updates (91 matches updates after arming; the any-time count was 151), 11 red master runs, 7 human-approved removals across 6 PRs, arm-to-merge median 25 min with no update and 145 min with one, no lag figure.
 GOLDEN
 )"
   h_eq "$CUR: golden report" "$golden" "$OUT"
   h_absent "$CUR: no DM" "$T/dm.out"
+}
+
+# retest_overlay <description> — PR 13's update has old head p9, whose status history holds <description>.
+retest_overlay() {
+  mkdir -p "$T/ovl-retest"
+  sed 's/"p0"/"p9"/' "$FIX/base/timeline-13.json" > "$T/ovl-retest/timeline-13.json"
+  jq -n --arg d "$1" '[{context: "All checks settled", state: "pending", description: $d}]' > "$T/ovl-retest/statuses-p9.json"
+  OVL="$T/ovl-retest"
+  FAIL=""
+  run_stats --dry-run
+  rc_is 0
+}
+
+# One overlap retest (PR 13) and one plain update (PR 12). The update totals do not change.
+case_overlap_retest_itemized() {
+  retest_overlay "OVERLAP: master abcdef0 changed a.php; updating branch"
+  has "Overlap retests: 1 of the branch updates above, on 1 merged PRs"
+  has "one update 65 (n=2), two+ n/a (n=0). Branch updates at any time: 2."
+  has "one update 100 (n=1), two+ n/a (n=0). Branch updates after arming: 1."
+}
+
+case_overlap_released_not_counted() {
+  retest_overlay "OVERLAP-RELEASED: cap; abcdef0 changed a.php"
+  has "Overlap retests: 0 of the branch updates above, on 0 merged PRs"
+}
+
+case_overlap_no_updates_prints_zeros() {
+  mkdir -p "$T/ovl-none"
+  local n
+  for n in 11 12 13; do
+    sed "s/Merge branch 'master' into/Plain commit on/" "$FIX/base/timeline-$n.json" > "$T/ovl-none/timeline-$n.json"
+  done
+  OVL="$T/ovl-none"
+  FAIL=""
+  run_stats --dry-run
+  rc_is 0
+  has "Branch updates at any time: 0."
+  has "Overlap retests: 0 of the branch updates above, on 0 merged PRs"
 }
 
 # Fails if the BASELINE line opens with `Week:` instead of `Baseline ...`.

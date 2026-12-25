@@ -7,6 +7,7 @@ namespace Tests\Trading;
 use Discord\Discord;
 use Logging\LoggerFactory;
 use Monolog\Handler\TestHandler;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -199,6 +200,74 @@ class TradeOfferEffectsTest extends TestCase
         $this->assertFalse($result['success']);
         $this->assertSame(0, $this->offerIdsMade);
         $this->assertSame([], $this->transactionMarkers());
+    }
+
+    // ── Empty offer ──────────────────────────────────────────────
+
+    /** @param array<string, mixed> $overrides */
+    #[DataProvider('offerContents')]
+    public function testOfferIsRefusedOnlyWhenItWouldSaveNothing(array $overrides, bool $accepted): void
+    {
+        $offer = $this->makeOffer();
+        $data = self::tradeData();
+        $data['switchCounter'] = 1;
+        $data['fieldsCounter'] = 2;
+        $data['type'] = [0 => '1', 1 => '1', 2 => '1'];
+        $data['index'] = [0 => '501', 1 => '502', 2 => '503'];
+        /** @var array{offeringTeam: string, listeningTeam: string, switchCounter: int, fieldsCounter: int, check: array<int, string|null>, index: array<int, string>, type: array<int, string>, contract: array<int, string>, userSendsCash: array<int, int>, partnerSendsCash: array<int, int>} $data */
+        $data = array_replace($data, $overrides);
+
+        $result = $offer->createTradeOffer($data);
+
+        $this->assertSame($accepted, $result['success']);
+        if ($accepted) {
+            $this->assertCount(1, $this->items);
+            $this->assertCount(1, $offer->notices);
+            return;
+        }
+        $this->assertSame(['success' => false, 'error' => TradeOffer::EMPTY_OFFER_ERROR], $result);
+        $this->assertSame(0, $this->offerIdsMade);
+        $this->assertSame([], $this->items);
+        $this->assertSame([], $this->cashRows);
+        $this->assertSame([], $offer->notices);
+    }
+
+    /** @return array<string, array{array<string, mixed>, bool}> */
+    public static function offerContents(): array
+    {
+        $cash = static fn (int $year, int $amount): array => array_replace(array_fill(0, 7, 0), [$year => $amount]);
+
+        return [
+            'nothing selected' => [[], false],
+            'rows present but unchecked' => [['check' => [0 => null, 1 => null]], false],
+            'check value other than on' => [['check' => [0 => 'yes', 1 => 'ON']], false],
+            'only a row past the form range checked' => [['check' => [2 => 'on']], false],
+            'offering cash only in unsaved year 0' => [['userSendsCash' => $cash(0, 500)], false],
+            'listening cash only in unsaved year 0' => [['partnerSendsCash' => $cash(0, 500)], false],
+            'one offering item' => [['check' => [0 => 'on']], true],
+            'one listening item' => [['check' => [1 => 'on']], true],
+            'checked row counted by switchCounter alone' => [['switchCounter' => 2, 'fieldsCounter' => 1, 'check' => [1 => 'on']], true],
+            'offering cash in year 1' => [['userSendsCash' => $cash(1, 100)], true],
+            'offering cash in year 6' => [['userSendsCash' => $cash(6, 100)], true],
+            'listening cash in year 1' => [['partnerSendsCash' => $cash(1, 100)], true],
+        ];
+    }
+
+    public function testCashInAnUnsavedYearAddsNoCashItemToARealOffer(): void
+    {
+        $data = self::tradeData();
+        $data['switchCounter'] = 1;
+        $data['fieldsCounter'] = 1;
+        $data['check'] = [0 => 'on'];
+        $data['type'] = [0 => '1'];
+        $data['index'] = [0 => '501'];
+        $data['userSendsCash'] = [0 => 500, 1 => 0];
+
+        $result = $this->makeOffer()->createTradeOffer($data);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame([501], array_column($this->items, 1));
+        $this->assertSame([], $this->cashRows);
     }
 
     // ── Roster count ─────────────────────────────────────────────

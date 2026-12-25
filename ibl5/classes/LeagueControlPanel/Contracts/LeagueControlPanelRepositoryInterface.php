@@ -180,14 +180,40 @@ interface LeagueControlPanelRepositoryInterface
     /**
      * Upsert an award row into `ibl_awards`.
      *
-     * Uses INSERT ... ON DUPLICATE KEY UPDATE on (year, award, name).
+     * A repeat adds nothing. Two winners who share a name each keep a row when their pids are
+     * passed. Without a pid the writer looks the name up, and stores no pid when it cannot tell.
      *
      * @param int $year Season ending year
      * @param string $award Award name (e.g., "Most Valuable Player (1st)")
      * @param string $name Player name
+     * @param int|null $pid The winner's pid, null when unknown, or 0 when he is not on the site
+     *     (no name lookup)
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
-    public function upsertAward(int $year, string $award, string $name): int;
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;
+
+    /**
+     * Find every pid a winner's name can mean for a season.
+     *
+     * Reads ibl_hist and ibl_plr_snapshots for the year, and ibl_plr only when neither has the
+     * name. When several players
+     * share the name and exactly one of them is on the team, only his pid is returned.
+     *
+     * @param int $year Season ending year
+     * @param string $name Player name
+     * @param string $team Team name, or '' when unknown
+     * @return list<int> Empty when unknown, one entry when clear, several when shared
+     */
+    public function findAwardPids(int $year, string $name, string $team = ''): array;
+
+    /**
+     * Check if a row for this season, award and name has no pid.
+     *
+     * @param int $year Season ending year
+     * @param string $award Award name
+     * @param string $name Player name
+     */
+    public function awardHasNoPid(int $year, string $award, string $name): bool;
 
     /**
      * Check if a stat-leader spot already holds a name. One player holds each spot.
@@ -198,9 +224,10 @@ interface LeagueControlPanelRepositoryInterface
      * Find the ibl_plr spelling of a name that JSB may have written without its apostrophe.
      *
      * @param string $jsbName Name as Leaders.htm spells it, e.g. "Jermaine ONeal"
+     * @param int|null $pid The player the name was resolved to; his ibl_plr name wins
      * @return string|null The ibl_plr name, or null when no name or several different names match
      */
-    public function findPlayerName(string $jsbName): ?string;
+    public function findPlayerName(string $jsbName, ?int $pid = null): ?string;
 
     /**
      * Upsert a GM award row into `ibl_gm_awards`.

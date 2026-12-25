@@ -58,7 +58,10 @@ UI_PATH_RE+='|^ibl5/tests/e2e/vr-recorder/'
 UI_PATH_RE+='|^ibl5/package\.json$|^ibl5/bun\.lockb?$|^ibl5/bunfig\.toml$|^ibl5/\.npmrc$'
 UI_PATH_RE+='|^ibl5/composer\.(json|lock)$|^ibl5/tsconfig\.json$'
 UI_PATH_RE+='|^docker-compose\.ci\.yml$|^Dockerfile$|^docker/'
-UI_EXCLUDE_RE='\.md$'
+# Classes directly in ibl5/classes/Cli/ serve command-line scripts, so a
+# Formatter there builds no page. ibl5/tests/Cli/CliNamespacePageIsolationTest.php
+# fails when page code loads that namespace. Drop this entry if that test goes.
+UI_EXCLUDE_RE='\.md$|^ibl5/classes/Cli/[^/]+\.php$'
 UI_GALLERY_JQ='[(.changedCells // [])[] | select(.strict != true)] + (.newCells // []) | length'
 # _UI_COMPOSER_LOCK_JQ: $b and $h are the slurped base and head composer.lock,
 # $jc is 1 when composer.json is in the diff. true only when every changed

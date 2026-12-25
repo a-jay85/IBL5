@@ -219,36 +219,37 @@ class LeadersHtmParser implements LeadersHtmParserInterface
      * Parse individual award rows (3-column: position, name, team).
      *
      * @param list<string> $rows Raw HTML row contents
-     * @return list<string> Player names in order
+     * @return list<array{name: string, team: string}> Players in order
      */
     private static function parseIndividualRows(array $rows): array
     {
-        $names = [];
+        $players = [];
         foreach ($rows as $row) {
             $cells = self::extractCellValues($row);
-            // Column 1 (index 1) is the player name
+            // Column 1 = name, Column 2 = team
             if (count($cells) >= 2 && $cells[1] !== '') {
-                $names[] = $cells[1];
+                $players[] = ['name' => $cells[1], 'team' => $cells[2] ?? ''];
             }
         }
-        return $names;
+        return $players;
     }
 
     /**
      * Parse stat leader rows (4-column: position, name, team, stat).
      *
      * @param list<string> $rows Raw HTML row contents
-     * @return list<array{name: string, stat: string}>
+     * @return list<array{name: string, team: string, stat: string}>
      */
     private static function parseStatLeaderRows(array $rows): array
     {
         $leaders = [];
         foreach ($rows as $row) {
             $cells = self::extractCellValues($row);
-            // Column 1 = name, Column 3 = stat value
+            // Column 1 = name, Column 2 = team, Column 3 = stat value
             if (count($cells) >= 4 && $cells[1] !== '') {
                 $leaders[] = [
                     'name' => $cells[1],
+                    'team' => $cells[2],
                     'stat' => $cells[3],
                 ];
             }
@@ -260,7 +261,7 @@ class LeadersHtmParser implements LeadersHtmParserInterface
      * Parse team section rows (9-column: 3 teams side-by-side).
      *
      * @param list<string> $rows Raw HTML row contents
-     * @param array{individual: array<string, list<string>>, stat_leaders: array<string, list<array{name: string, stat: string}>>, teams: array<string, list<string>>} $result
+     * @param array{individual: array<string, list<array{name: string, team: string}>>, stat_leaders: array<string, list<array{name: string, team: string, stat: string}>>, teams: array<string, list<array{name: string, team: string}>>} $result
      */
     private static function parseTeamSection(string $headerText, array $rows, array &$result): void
     {
@@ -288,13 +289,13 @@ class LeadersHtmParser implements LeadersHtmParserInterface
             // 9 columns: pos1, name1, team1, pos2, name2, team2, pos3, name3, team3
             if (count($cells) >= 9) {
                 if ($cells[1] !== '') {
-                    $team1[] = $cells[1];
+                    $team1[] = ['name' => $cells[1], 'team' => $cells[2]];
                 }
                 if ($cells[4] !== '') {
-                    $team2[] = $cells[4];
+                    $team2[] = ['name' => $cells[4], 'team' => $cells[5]];
                 }
                 if ($cells[7] !== '') {
-                    $team3[] = $cells[7];
+                    $team3[] = ['name' => $cells[7], 'team' => $cells[8]];
                 }
             }
         }

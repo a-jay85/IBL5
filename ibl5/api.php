@@ -108,7 +108,8 @@ $app->getContainer()->set('api.controllerFactory', static function (): \Closure 
             return new \Api\Controller\TradeDeclineController(
                 $commonRepo,
                 new \Trading\TradeOfferRepository($db),
-                new \Api\Repository\ApiKeyRepository($db)
+                new \Api\Repository\ApiKeyRepository($db),
+                \Trading\TradeAutoRejectService::fromDb($db, $commonRepo)
             );
         }
 

@@ -5,20 +5,20 @@ declare(strict_types=1);
 namespace Tests\Unit\SimRecap;
 
 use PHPUnit\Framework\TestCase;
-use SimRecap\InjuryLineFormatter;
+use SimRecap\InjuryLineBuilder;
 
-final class InjuryLineFormatterTest extends TestCase
+final class InjuryLineBuilderTest extends TestCase
 {
     public function testMatchesSampleLineByteForByte(): void
     {
-        $line = InjuryLineFormatter::formatLine(
+        $line = InjuryLineBuilder::formatLine(
             ['name' => 'Bobby Portis', 'teamAbbrev' => 'MIN', 'injuryDescription' => 'left shoulder strain', 'injuryGamesMissed' => 4],
             '123456789012345678',
         );
 
         self::assertSame('-B.Portis, MIN - left shoulder strain (4) <@123456789012345678>', $line);
 
-        $second = InjuryLineFormatter::formatLine(
+        $second = InjuryLineBuilder::formatLine(
             ['name' => 'Bobby Portis', 'teamAbbrev' => 'MIN', 'injuryDescription' => 'blateral patella tendinitis', 'injuryGamesMissed' => 13],
             '123456789012345678',
         );
@@ -31,13 +31,13 @@ final class InjuryLineFormatterTest extends TestCase
      */
     public function testHeaderDateHasNoZeroPadding(): void
     {
-        self::assertSame('**1/4/09**', InjuryLineFormatter::formatHeader('2009-01-04'));
-        self::assertSame('**12/25/08**', InjuryLineFormatter::formatHeader('2008-12-25'));
+        self::assertSame('**1/4/09**', InjuryLineBuilder::formatHeader('2009-01-04'));
+        self::assertSame('**12/25/08**', InjuryLineBuilder::formatHeader('2008-12-25'));
     }
 
     public function testOmitsMentionWhenTeamHasNoGm(): void
     {
-        $line = InjuryLineFormatter::formatLine(
+        $line = InjuryLineBuilder::formatLine(
             ['name' => 'Bobby Portis', 'teamAbbrev' => 'MIN', 'injuryDescription' => 'left shoulder strain', 'injuryGamesMissed' => 4],
             null,
         );
@@ -48,7 +48,7 @@ final class InjuryLineFormatterTest extends TestCase
 
     public function testSingleTokenNameUsedWhole(): void
     {
-        $line = InjuryLineFormatter::formatLine(
+        $line = InjuryLineBuilder::formatLine(
             ['name' => 'Nene', 'teamAbbrev' => 'DEN', 'injuryDescription' => 'sprained ankle', 'injuryGamesMissed' => 2],
             null,
         );
@@ -58,7 +58,7 @@ final class InjuryLineFormatterTest extends TestCase
 
     public function testTrimsPaddedNameBeforeShortening(): void
     {
-        $line = InjuryLineFormatter::formatLine(
+        $line = InjuryLineBuilder::formatLine(
             ['name' => '  Bobby Portis ', 'teamAbbrev' => 'Timberwolves', 'injuryDescription' => 'left shoulder strain', 'injuryGamesMissed' => 4],
             null,
         );
@@ -71,7 +71,7 @@ final class InjuryLineFormatterTest extends TestCase
      */
     public function testMultibyteInitialKeptWhole(): void
     {
-        $line = InjuryLineFormatter::formatLine(
+        $line = InjuryLineBuilder::formatLine(
             ['name' => 'Ömer Aşık', 'teamAbbrev' => 'Bulls', 'injuryDescription' => 'sore knee', 'injuryGamesMissed' => 1],
             null,
         );

@@ -204,9 +204,9 @@ final class PublishScriptBuilder
 
             $dayInjuries = $injuriesByDay[$day] ?? [];
             if ($dayInjuries !== []) {
-                $lines = [InjuryLineFormatter::formatHeader($day)];
+                $lines = [InjuryLineBuilder::formatHeader($day)];
                 foreach ($dayInjuries as $injury) {
-                    $lines[] = InjuryLineFormatter::formatLine([
+                    $lines[] = InjuryLineBuilder::formatLine([
                         'name' => $injury['name'],
                         'teamAbbrev' => $injury['teamAbbrev'],
                         'injuryDescription' => $injury['injuryDescription'],

@@ -67,19 +67,19 @@ run_ppn() {
 
 # Case 1 — clean tree: refused.
 run_ppn
-if [ "$RC" -eq 1 ] && grep -qF "nothing to do" <<< "$ERR"; then
+if [ "$RC" -eq 13 ] && grep -qF "nothing to do" <<< "$ERR"; then
     pass "clean tree: refused as nothing to do"
 else
-    fail "clean tree: expected rc=1 + 'nothing to do', got rc=$RC: $ERR"
+    fail "clean tree: expected rc=13 + 'nothing to do', got rc=$RC: $ERR"
 fi
 
 # Case 2 — ignored file only: still refused.
 printf 'x\n' > "$WT/ignored.log"
 run_ppn
-if [ "$RC" -eq 1 ] && grep -qF "nothing to do" <<< "$ERR"; then
+if [ "$RC" -eq 13 ] && grep -qF "nothing to do" <<< "$ERR"; then
     pass "ignored-only tree: refused as nothing to do"
 else
-    fail "ignored-only tree: expected rc=1 + 'nothing to do', got rc=$RC: $ERR"
+    fail "ignored-only tree: expected rc=13 + 'nothing to do', got rc=$RC: $ERR"
 fi
 
 # Case 3 — untracked new file only: not refused.

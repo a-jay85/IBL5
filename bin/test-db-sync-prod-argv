@@ -13,6 +13,8 @@
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
+# S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
+# backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -72,6 +74,15 @@ case "$1" in
                 if [ -n "${STUB_HIST:-}" ]; then : > "$STUB_HIST"; fi
                 if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
                     echo "$STUB_IMPORT_ERROR"
+                fi
+                if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
+                if [ "${STUB_IMPORT_RC:-0}" -ne 0 ] && [[ "$body" == *"${STUB_IMPORT_RC_IF:-}"* ]]; then
+                    exit "$STUB_IMPORT_RC"
+                fi ;;
+            *'SELECT migration FROM migrations'*)
+                if [ "${STUB_BACKFILL_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 1146 (42S02): stub backfill failure" >&2
+                    exit "$STUB_BACKFILL_RC"
                 fi ;;
             *) : ;;
         esac
@@ -149,6 +160,11 @@ run_prod() {   # usage: run_prod [VAR=value ...], the prod path with host client
     LOG=$(cat "$STUB_ARGV_LOG.docker")
     DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
 }
+# A failed sync leaves an old or empty migration list next to new data, so it must say to
+# sync again before bin/db-migrate. A good sync, or an abort before any load, must not.
+sync_first() {  # <label> <want-count>
+    assert_eq "$1 sync-before-db-migrate lines" "$2" "$(count_in 'run the sync again before any bin/db-migrate' "$ERR")"
+}
 prod_case() {  # <label> <want-rc> <want-complete 0|1> <want-dump-passes>
     printf 'VERDICT %s rc=%s complete=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")"
     assert_eq "$1 exit code" "$2" "$RC"
@@ -185,6 +201,7 @@ assert_default_argv() {  # <label>
 # D1: default argv.
 run_sync
 assert_default_argv "D1"
+sync_first D1 0
 
 # O1: env override changes every argv. Distinctive values make a leak greppable.
 run_sync DB_ROOT_USER=u1 DB_ROOT_PASS=sekret99 DB_DEFAULT_NAME=altdb
@@ -216,6 +233,7 @@ assert_match "F1 abort message" "ERROR: preserve-tables probe failed for table i
 assert_match "F1 cause on stderr" "ERROR 2002" "$ERR"
 assert_eq "F1 cause not on stdout" "0" "$(grep -c 'ERROR 2002' <<<"$OUT" || true)"
 assert_eq "F1 stopped at first probe (after the pre-sync read)" "2" "$(grep -c '^exec ' <<<"$LOG" || true)"
+sync_first F1 0
 assert_eq "F1 nothing dumped" "0" "$(count_in 'mariadb-dump' "$LOG")"
 
 # S1: the dump file gets stdout only; a failed load keeps the backup.
@@ -402,7 +420,7 @@ done
 cat > "$TMP/db-migrate.stub" <<'STUB'
 #!/bin/bash
 { printf 'CALL %s %s\n' "$1" "${3:-}"; printf 'FILES %s\n' "$(ls "$2" | tr '\n' ' ')"; } >> "$STUB_ARGV_LOG.migrate"
-exit 0
+exit "${STUB_MIGRATE_RC:-0}"
 STUB
 R_198="198_bug_pipeline_dormant_and_operator_context.sql"
 R_PRE=$'153_create_bug_pipeline_tables.sql\n178_add_roster_error_class_to_bug_reports.sql'
@@ -436,7 +454,7 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
 MLOG="$(cat "$STUB_ARGV_LOG.migrate")"
 if [ "$RC" -ne 0 ]; then pass "R6 exits non-zero"; else failcase "R6 exits non-zero" "rc=$RC"; fi
 assert_match "R6 names the refusal" "is not marked re-runnable" "$ERR"
-assert_eq "R6 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
+assert_eq "R6 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
 assert_eq "R6 no db-migrate call" "0" "$(count_in 'CALL' "$MLOG")"
 
 # R7 boundary: an empty pre-sync history skips the replay.
@@ -459,7 +477,7 @@ r_fixture "$R_OK_BODY" "199_Bad Name.sql" $'ALTER TABLE ibl_bug_reports ADD COLU
 run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"$'\n199_Bad Name.sql'
 if [ "$RC" -ne 0 ]; then pass "R9 exits non-zero"; else failcase "R9 exits non-zero" "rc=$RC"; fi
 assert_match "R9 names the bad name" "unexpected migration name 199_Bad Name.sql" "$ERR"
-assert_eq "R9 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
+assert_eq "R9 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
 r_teardown
 
 # G1-G7: the exit status of every prod dump pass reaches the script's exit code.
@@ -476,6 +494,7 @@ assert_eq "G2 no backfill" "0" "$(count_in 'Backfilling schema_migrations' "$OUT
 run_prod STUB_FAIL_PASS=data                                # a later pass succeeds
 prod_case G3 1 0 "schema data"
 assert_match "G3 names the pass" "the table data dump pass failed (exit 3)" "$ERR"
+sync_first G3 1
 assert_eq "G3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
 
 run_prod STUB_FAIL_PASS=data STUB_GEN_TABLES=               # trailing if returns 0
@@ -488,6 +507,7 @@ assert_match "G5 names the pass" "the generated-column table data dump pass fail
 run_prod STUB_FAIL_PASS=routines STUB_PRE_VERSIONS="$R_PRE" # non-fatal by design
 prod_case G6 0 1 "schema data generated routines"
 assert_match "G6 warning" "WARNING: routines dump failed or timed out" "$ERR"
+sync_first G6 0
 assert_eq "G6 history untouched" "0" "$(count_in "$G_RESTORE" "$LOG")"
 
 run_prod STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub schema dump"
@@ -500,6 +520,7 @@ G_DEL="DELETE FROM schema_migrations WHERE version NOT IN ($G_A,$G_B);"
 G_INS="INSERT IGNORE INTO schema_migrations (version) VALUES ($G_A),($G_B);"
 run_prod STUB_FAIL_PASS=data STUB_PRE_VERSIONS="$R_PRE"
 assert_eq "G8 exit 1" "1" "$RC"
+sync_first G8 1
 assert_eq "G8 rows the load added are removed" "1" "$(count_in "$G_DEL" "$LOG")"
 assert_eq "G8 pre-sync rows are put back" "1" "$(count_in "$G_INS" "$LOG")"
 
@@ -517,6 +538,7 @@ assert_match "G10 counts the skipped names" "2 migration name(s) left out of the
 # G11: a failed restore keeps exit 1 and saves the list.
 run_prod STUB_FAIL_PASS=data STUB_PRE_VERSIONS="$R_PRE" STUB_RESTORE_RC=1
 assert_eq "G11 exit 1" "1" "$RC"
+sync_first G11 1
 assert_match "G11 says so" "could not restore the pre-sync migration history" "$ERR"
 G_SAVED=$(sed -n 's/.*version list is saved at: //p' <<<"$ERR")
 if [ -n "$G_SAVED" ] && [ -f "$G_SAVED" ]; then
@@ -540,11 +562,142 @@ r_teardown
 # S2: the snapshot load fails. S3: the load passes and the backup replay after it fails.
 run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_PRE_VERSIONS="$R_PRE"
 assert_eq "S2 exit 1" "1" "$RC"
+sync_first S2 1
 assert_eq "S2 history restored" "1" "$(count_in "$G_INS" "$LOG")"
 run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub dump body" STUB_PRE_VERSIONS="$R_PRE"
 assert_eq "S3 exit 1" "1" "$RC"
+sync_first S3 1
 assert_match "S3 backup replay failed" "replay of preserved-tables backup failed" "$ERR"
 assert_eq "S3 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+
+# S4-S5, G13-G14: a docker exec that dies without printing ERROR is a failed load.
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="SELECT 1;" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S4 exit 1" "1" "$RC"
+assert_match "S4 names the load" "ERROR: snapshot load failed" "$ERR"
+assert_eq "S4 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "S4 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub dump body" STUB_PRE_VERSIONS="$R_PRE"
+assert_eq "S5 exit 1" "1" "$RC"
+assert_match "S5 names the replay" "replay of preserved-tables backup failed" "$ERR"
+assert_eq "S5 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+S5_FILE=$(sed -n 's/.*Backup file retained at: //p' <<<"$ERR")
+if [ -n "$S5_FILE" ] && [ -f "$S5_FILE" ]; then
+    assert_match "S5 only backup kept" "-- stub dump body" "$(cat "$S5_FILE")"
+else
+    failcase "S5 only backup kept" "no file at [$S5_FILE]"
+fi
+
+# S6-S7: the printed recovery command runs, and its import reads the kept backup.
+run_hint() {  # <label>: runs the command from the last $ERR
+    local hint rc=0
+    hint=$(sed -n 's/^    \(bash -c .*\)$/\1/p' <<<"$ERR")
+    assert_eq "$1 one recovery command" "1" "$(grep -c . <<<"$hint" || true)"
+    : > "$TMP/hint-body"
+    PATH="$STUBBIN:$PATH" STUB_BODY_LOG="$TMP/hint-body" bash -c "$hint" >/dev/null 2>&1 || rc=$?
+    assert_eq "$1 recovery command exits 0" "0" "$rc"
+    assert_match "$1 recovery command imports the backup" "INSERT INTO ibl_api_keys" "$(cat "$TMP/hint-body")"
+    assert_eq "$1 old hint gone" "0" "$(count_in 'bin/db-query db_import_sql' "$ERR")"
+}
+run_hint S6
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="SELECT 1;"
+run_hint S7
+assert_eq "S7 default password needs no export line" "0" "$(count_in 'Export DB_ROOT_PASS first' "$ERR")"
+
+# S8: the command keeps the database and user overrides in a shell that has neither.
+run_sync STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub dump body" DB_ROOT_USER=u1 DB_ROOT_PASS=sekret99 DB_DEFAULT_NAME=altdb
+: > "$STUB_ARGV_LOG.docker"
+run_hint S8
+assert_eq "S8 recovery command targets altdb as u1" "1" \
+    "$(count_in 'exec -i ibl5-mariadb mariadb --force -uu1 -proot altdb' "$(cat "$STUB_ARGV_LOG.docker")")"
+assert_eq "S8 says to export the password" "1" "$(count_in 'Export DB_ROOT_PASS first' "$ERR")"
+assert_eq "S8 password not printed" "0" "$(grep -c sekret99 <<<"$OUT$ERR" || true)"
+
+run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub schema dump" STUB_PRE_VERSIONS="$R_PRE"
+prod_case G13 1 0 "schema data generated"
+assert_eq "G13 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+run_prod STUB_IMPORT_RC=137 STUB_IMPORT_RC_IF="stub routines dump" STUB_PRE_VERSIONS="$R_PRE"
+prod_case G14 0 1 "schema data generated routines"
+assert_match "G14 warning" "WARNING: routines dump failed or timed out" "$ERR"
+
+# B1-B3: a failed schema_migrations backfill stops the sync and puts the history back.
+run_prod STUB_BACKFILL_RC=1 STUB_PRE_VERSIONS="$R_PRE"
+prod_case B1 1 0 "schema data generated routines"
+assert_match "B1 names the backfill" "ERROR: the schema_migrations backfill failed" "$ERR"
+sync_first B1 1
+assert_match "B1 cause on stderr" "ERROR 1146" "$ERR"
+assert_eq "B1 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "B1 no replay" "0" "$(count_in 'Replaying migrations' "$OUT")"
+run_sync STUB_BACKFILL_RC=137 STUB_PRE_VERSIONS="$R_PRE" STUB_RESTORE_RC=1
+assert_eq "B2 exit 1" "1" "$RC"
+assert_match "B2 failed restore saves the list" "The version list is saved at: " "$ERR"
+assert_eq "B2 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+run_prod STUB_BACKFILL_RC=1
+assert_eq "B3 first load, exit 1" "1" "$RC"
+sync_first B3 1
+assert_eq "B3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+# R10: two real runs share $TMP/hist. Run 1 refuses an unmarked 198. Once 198 is fixed, run 2
+# must still see it as new to this database and replay it.
+r_fixture $'ALTER TABLE ibl_bug_reports ADD COLUMN z INT;\n'
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "R10 run 1 exits 1" "1" "$RC"
+sync_first "R10 run 1" 1
+assert_eq "R10 run 1 restores the history" "$R_PRE" "$(cat "$TMP/hist")"
+assert_match "R10 run 1 says to record the hand apply" "add its name to the local schema_migrations table" "$ERR"
+r_fixture "$R_OK_BODY"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "R10 rerun exits 0" "0" "$RC"
+assert_match "R10 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+sync_first "R10 rerun" 0
+
+# R11: db-migrate fails during the replay. The run must not claim success.
+run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST" STUB_MIGRATE_RC=1
+assert_eq "R11 exit 1" "1" "$RC"
+assert_eq "R11 no Replayed line" "0" "$(count_in 'Replayed 1 preserved-table' "$OUT")"
+assert_match "R11 names the failed replay" "bin/db-migrate failed (exit 1) while replaying 1 preserved-table migration(s): $R_198" "$ERR"
+assert_eq "R11 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+sync_first R11 1
+r_teardown
+
+# I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
+I_BIN="$TMP/import-bin"
+i_stub() {  # <tool> <body>: a dir holding one broken tool, put ahead of the docker stub
+    rm -rf "$I_BIN"; mkdir -p "$I_BIN"
+    printf '#!/usr/bin/env bash\n%s\n' "$2" > "$I_BIN/$1"; chmod +x "$I_BIN/$1"
+}
+i_run() {  # <label> <want-rc> [VAR=value ...], SQL on stdin
+    local l="$1" want="$2" rc=0
+    shift 2
+    env "$@" PATH="$I_BIN:$STUBBIN:$PATH" bash -c \
+        'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1 || exit $?' _ "$REPO_ROOT" \
+        >"$TMP/i.out" 2>"$TMP/i.err" || rc=$?
+    printf 'VERDICT %s rc=%s\n' "$l" "$rc"
+    assert_eq "$l exit code" "$want" "$rc"
+}
+I_1906="ERROR 1906 (HY000): The value specified for generated column 'x' has been ignored"
+rm -rf "$I_BIN"
+i_run "I1 healthy"               0 <<<'SELECT 1;'
+i_run "I2 empty input"           0 </dev/null
+i_run "I3 SQL error, client 0"   1 STUB_IMPORT_ERROR="ERROR 1064 (42000): stub" <<<'SELECT 1;'
+i_run "I4 only 1906, client 0"   0 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
+i_run "I5 docker 137, silent"    1 STUB_IMPORT_RC=137 <<<'SELECT 1;'
+assert_match "I5 names the stage" "docker exec 137" "$(cat "$TMP/i.err")"
+i_run "I6 docker 1, only 1906"   1 STUB_IMPORT_RC=1 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
+i_run "I7 docker 125, daemon text" 1 STUB_IMPORT_RC=125 STUB_IMPORT_ERROR="Cannot connect to the Docker daemon" <<<'SELECT 1;'
+i_run "I8 input read fails"      1 <"$TMP"
+i_stub perl 'cat >/dev/null; exit 2'
+i_run "I9 perl fails"            1 <<<'SELECT 1;'
+i_stub grep 'case "$*" in "-i ERROR") cat >/dev/null; exit 2 ;; esac; exec /usr/bin/grep "$@"'
+i_run "I10 error scan fails"     1 <<<'SELECT 1;'
+i_stub mktemp 'exit 1'
+i_run "I11 no temp file"         1 <<<'SELECT 1;'
+rm -rf "$I_BIN"
+# I12: a bare call under errexit survives the no-match status of the error scan.
+I12=$(PATH="$STUBBIN:$PATH" bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1; echo reached' \
+    _ "$REPO_ROOT" <<<'SELECT 1;' || true)
+assert_eq "I12 healthy bare call under errexit returns" "reached" "$I12"
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on

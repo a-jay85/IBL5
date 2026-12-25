@@ -251,13 +251,17 @@ check_count_no_retry() {
 #   load-after-click         .click(...); then waitForLoadState('load')
 #   load-raced-with-click    Promise.all([waitForLoadState('load'), x.click()])
 #   unscoped-op-api-wait     waitForResponse matcher tests op=api and no module
+# CR is stripped from each CRLF pair first; line numbers do not move. $eol lets
+# a trailing // or one-line /* */ comment follow the click's `;`.
 read -r -d '' WAIT_SCAN_PL <<'PERL' || true
 sub line_at { return 1 + (substr($_[0], 0, $_[1]) =~ tr/\n//); }
 my $src = $_;
-while ($src =~ /\.click\([^;()]*\)\s*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s[^;]*?(\.waitFor\(\s*\{\s*state:\s*['"]visible['"]\s*\}\s*\))/g) {
+$src =~ s/\r\n/\n/g;
+my $eol = qr{[ \t]*(?:/\*(?:[^*\n]|\*(?!/))*\*/[ \t]*)*(?://[^\n]*)?\n};
+while ($src =~ /\.click\([^;()]*\)\s*;$eol(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s[^;]*?(\.waitFor\(\s*\{\s*state:\s*['"]visible['"]\s*\}\s*\))/g) {
   print "click-then-visible-wait\t", line_at($src, $-[1]), "\n";
 }
-while ($src =~ /\.click\([^;]*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s+page\.(waitForLoadState\(\s*(?:['"]load['"]\s*)?\))/g) {
+while ($src =~ /\.click\([^;]*;$eol(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s+page\.(waitForLoadState\(\s*(?:['"]load['"]\s*)?\))/g) {
   print "load-after-click\t", line_at($src, $-[1]), "\n";
 }
 while ($src =~ /Promise\.all\(\s*\[((?:(?!\]\s*\)).)*?)\]\s*\)/gs) {
@@ -285,6 +289,7 @@ check_multiline_waits() {
     [ -n "$hits" ] || continue
     while IFS=$'\t' read -r label line_num; do
       matched_line=$(sed -n "${line_num}p" "$f")
+      matched_line="${matched_line%$'\r'}"
       if has_inline_allow "$matched_line" "$f" "$line_num"; then
         continue
       fi

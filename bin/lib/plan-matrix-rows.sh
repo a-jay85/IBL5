@@ -158,8 +158,9 @@ ROW_SET_AT_RE='(^|[;&|()]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until|e
 # _row_mask_quotes <cmd> — sets _RMQ to cmd with each space and ; & | ( ) inside quoted text turned
 # into `_`, so quoted words are never read as commands. A shell's -c argument is code, so only the
 # quotes inside it are masked. An unclosed quote masks the rest of the row.
-# The stack in st, top last: " or ' quoted text, ) a ( ) inside quoted text, C or K a -c argument
-# held in " or '.
+# The stack in st, top last: " or ' quoted text, ) a ( ) inside quoted text, K a -c argument held
+# in '. That argument runs in a child shell, so its quotes are printed as ( and ). A -c argument in
+# " is masked like other text, because the outer shell expands its $NAME first.
 _row_mask_quotes() {
     local s="$1" i=0 n=${#1} ch top st="" out=""
     local code_re='(^|[^[:alnum:]_-])(ba|z|da)?sh([[:space:]]+-[A-Za-z]+)*[[:space:]]+-c[[:space:]]+$'
@@ -170,12 +171,13 @@ _row_mask_quotes() {
             out="$out$ch${s:$i:1}"; i=$((i + 1)); continue
         fi
         case "$top$ch" in
-            '""'|"''"|'))'|'C"'|"K'") st="${st%?}" ;;
+            '""'|"''"|'))') st="${st%?}" ;;
+            "K'") st="${st%?}"; ch=')' ;;
             '"$') if [ "${s:$i:1}" = '(' ]; then st="$st)"; out="$out\$_"; i=$((i + 1)); continue; fi ;;
             '"'?|"'"?) : ;;
             ')(') st="$st)" ;;
-            *'"') if [[ "$out" =~ $code_re ]]; then st="${st}C"; else st="$st\""; fi ;;
-            *"'") if [[ "$out" =~ $code_re ]]; then st="${st}K"; else st="$st'"; fi ;;
+            *'"') st="$st\"" ;;
+            *"'") if [[ "$out" =~ $code_re ]]; then st="${st}K"; ch='('; else st="$st'"; fi ;;
         esac
         case "$st" in
             *[\"\']*) case "$ch" in [[:space:]]|';'|'&'|'|'|'('|')') ch=_ ;; esac ;;
@@ -187,7 +189,8 @@ _row_mask_quotes() {
 
 # What can sit between an operator and the NAME= it governs: ( or {, export and the like, and
 # other NAME=value words.
-ROW_SET_LEAD_RE='[[:space:]]*([({][[:space:]]*)*((export|local|declare|typeset|readonly|env|let)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*[[:space:]]+)*$'
+ROW_SET_WORDS_RE='((export|local|declare|typeset|readonly|env|let)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*[[:space:]]+)*$'
+ROW_SET_LEAD_RE='[[:space:]]*([({][[:space:]]*)*'"$ROW_SET_WORDS_RE"
 # _row_in_branch <text> exits 0 when <text> ends inside a then, elif or else branch.
 # `if true` and `if :` always take their first branch, so that branch does not count.
 _row_in_branch() {
@@ -213,20 +216,93 @@ _row_in_branch() {
     return 1
 }
 
-# _row_set_counts <text before NAME=> <text after it> <name> exits 0 when that assignment surely
-# runs before the row reads <name>. It does not when the row already read <name>, when `||` or a
-# branch guards it, or when an `&&` list holds it and ends before a later read.
+# _row_scope_rest <text after a NAME= value or a read/for name> puts in _RSR the text that runs
+# after the shell or block holding it has ended: from the first ), }, done, esac or ;; that closes
+# something opened before this text, or from a lone & that puts it in the background.
+_row_scope_rest() {
+    local s="$1" i=0 n=${#1} ch two prev="" word="" cmd=1 depth=0
+    _RSR=""
+    while [ "$i" -le "$n" ]; do
+        ch="${s:$i:1}"; two="${s:$i:2}"
+        case "$ch" in
+            ''|[[:space:]]|';'|'&'|'|'|'('|')')
+                case "$word" in
+                    '{'|do|case) [ "$cmd" -eq 0 ] || depth=$((depth + 1)) ;;
+                    '}'|'done'|'esac') depth=$((depth - 1)) ;;
+                esac
+                case "$word" in
+                    '') : ;;
+                    '{'|do|then|else|elif|if|while|until|'!') cmd=1 ;;
+                    *) cmd=0 ;;
+                esac
+                word=""
+                case "$ch" in
+                    '(') depth=$((depth + 1)); cmd=1 ;;
+                    ')') depth=$((depth - 1)) ;;
+                    ';'|'|'|'&'|$'\n') cmd=1 ;;
+                esac
+                [ "$depth" -ge 0 ] || { _RSR="${s:$i}"; return 0; }
+                if [ "$depth" -eq 0 ]; then
+                    [ "$two" != ';;' ] || { _RSR="${s:$i}"; return 0; }
+                    case "$prev$two" in
+                        [\<\>]'&'*|*'&>') : ;;
+                        *'&&') i=$((i + 1)) ;;
+                        "$prev&"*) _RSR="${s:$i}"; return 0 ;;
+                    esac
+                fi ;;
+            *) word="$word$ch" ;;
+        esac
+        prev="$ch"; i=$((i + 1))
+    done
+}
+
+# _row_set_persists <text after NAME=> exits 0 when nothing but more NAME=value words follows the
+# value in its command. `D=1 cmd` sets D for cmd alone, and `D=1 | cmd` or `D=1 &` in a child shell.
+_row_set_persists() {
+    local s="$1" i=0 n=${#1} ch depth=0 tick=0 rest
+    while [ "$i" -lt "$n" ]; do
+        ch="${s:$i:1}"
+        case "$ch" in
+            '`') tick=$((1 - tick)) ;;
+            '(') depth=$((depth + 1)) ;;
+            ')') [ "$depth" -gt 0 ] || break; depth=$((depth - 1)) ;;
+            [[:space:]]|';'|'&'|'|') [ "$depth" -gt 0 ] || [ "$tick" -eq 1 ] || break ;;
+        esac
+        i=$((i + 1))
+    done
+    rest="${s:$i}"
+    while :; do case "$rest" in ' '*|$'\t'*) rest="${rest#?}" ;; *) break ;; esac; done
+    case "$rest" in
+        ''|';'*|$'\n'*|'&&'*|'||'*|')'*) return 0 ;;
+    esac
+    [[ "$rest" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || return 1
+    _row_set_persists "${rest#*=}"
+}
+
+# _row_set_counts <text before NAME> <text after it> <name> [loop] exits 0 when that assignment, read or
+# for surely gives <name> its value before every place the row reads it. It does not when the row
+# already read <name>, when `||` or a branch guards it, when an `&&` list holds it and ends before
+# a later read, or when a later read runs after the block, loop, pipe or child shell holding it.
+# `loop` marks a for or a while read, whose command ends at its first done, not its first `;`.
 _row_set_counts() {
-    local pre="$1" after="$2" v="$3" list op_re
-    local read_re='(\$\{?[#!]?|printenv[[:space:]]+)'"$v"'([^A-Za-z0-9_]|$)'
+    local pre="$1" after="$2" v="$3" list op_re pipe_re
+    local read_re='(\$\{?[#!]?|printenv[[:space:]]+|[[:space:]]-v[[:space:]]+)'"$v"'([^A-Za-z0-9_]|$)'
     [[ "$pre" =~ $read_re ]] && return 1
     op_re='(\|\||&&)'"$ROW_SET_LEAD_RE"
+    pipe_re='\|[[:space:]]*'"$ROW_SET_WORDS_RE"
     if [[ "$pre" =~ $op_re ]]; then
         [ "${BASH_REMATCH[1]}" = '&&' ] || return 1
         list="${after%%;*}"; list="${list%%||*}"; list="${list%%$'\n'*}"
+        [ "${4:-}" != loop ] || list="${after%%done*}"
+        [[ "${after#"$list"}" =~ $read_re ]] && return 1
+    elif [[ "$pre" =~ $pipe_re ]]; then
+        list="${after%%[;&|$'\n']*}"
+        [ "${4:-}" != loop ] || list="${after%%done*}"
         [[ "${after#"$list"}" =~ $read_re ]] && return 1
     fi
     _row_in_branch "$pre" && return 1
+    _row_scope_rest "$after"
+    [[ "$_RSR" =~ $read_re ]] && return 1
     return 0
 }
 
@@ -235,13 +311,14 @@ _row_set_counts() {
 # _row_mask_quotes. `D=${D:-.}` and `D+=x` still read the environment.
 # PATH is the exception: `PATH=dir:$PATH` adds a dir that the path rules read.
 _row_sets_var() {
-    local tail="$1" v="$2" pre="" val
+    local tail="$1" v="$2" pre="" val env_re='(^|[^[:alnum:]_.-])env[[:space:]][^;&|]*$'
     local set_re="$ROW_SET_AT_RE\$" self_re='\$\{?[#!]?'"$v"'([^A-Za-z0-9_]|$)'
     while [[ "$tail" == *"$v="* ]]; do
         pre="$pre${tail%%"$v="*}"; val="${tail#*"$v="}"
         if [[ "$pre" =~ $set_re ]]; then
             [ "$v" != PATH ] || return 0
-            if ! [[ "${val%%[;&|]*}" =~ $self_re ]] && _row_set_counts "$pre" "$val" "$v"; then return 0; fi
+            if ! [[ "${val%%[;&|]*}" =~ $self_re ]] && ! [[ "$pre" =~ $env_re ]] \
+                && _row_set_persists "$val" && _row_set_counts "$pre" "$val" "$v"; then return 0; fi
         fi
         pre="$pre$v="; tail="$val"
     done
@@ -256,6 +333,7 @@ _row_sets_var() {
 # It cannot see:
 #   - a path inside a script the row runs, or the default path a tool picks for itself
 #   - a path a command prints, such as W=$(some-tool) && cd "$W" (the two git forms below are seen)
+#   - the worktree's parent when another tool cuts it out of a path, as in `pwd | sed ...`
 #   - a fixed file under $TMPDIR, or a symlink inside the worktree that points out of it
 #   - state that is no file here: a database, a container, a URL, a moved git ref
 #   - a bare name in arithmetic, as in `(( N > 1 ))`, which reads $N from the environment
@@ -266,19 +344,28 @@ ROW_OUT_REL_RE='(^|[^[:alnum:]_.])\.\.(/|[[:space:]"'"'"'`);&|]|$)|(^|[[:space:]
 ROW_OUT_TILDE_RE='(^|[[:space:]"'"'"'=:(<])~([/A-Za-z+-]|$)|(^|[[:space:]])~([[:space:]);&|]|$)'
 # Bare `cd`, with or without options, goes to $HOME, and `cd -` goes to an inherited $OLDPWD.
 ROW_OUT_CD_RE='(^|[;&|({!]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until))[[:space:]]*cd([[:space:]]+-[-LPe@]*)*[[:space:]]*($|[;&|)}])'
-# Cutting a tail off $PWD, or taking its dirname, names a parent of the worktree.
-ROW_OUT_PWD_RE='\$\{PWD[%/]|dirname[[:space:]]+(--[[:space:]]+)?"?(\$\{?PWD([^A-Za-z0-9_]|$)|(\$\(|`)[[:space:]]*pwd([[:space:]]+-[LP]+)?[[:space:]]*[)`])'
+# A row that names the worktree root and also cuts the tail off a path can name its parent. The cut
+# may sit in another statement, as in `d=$(pwd); cat "${d%/*}/x"`, so the two are looked for apart.
+ROW_OUT_TOP_RE='\$\{?PWD([^A-Za-z0-9_]|$)|(^|[^[:alnum:]_.-])(pwd|realpath|readlink)([^[:alnum:]_.-]|$)|--show-toplevel'
+ROW_OUT_CUT_RE='(^|[^[:alnum:]_.-])dirname[[:space:]]|\$\{[A-Za-z_][A-Za-z0-9_]*%'
+# A listing of the whole environment, and a test for a set name, read it with no $.
+ROW_OUT_ENV_RE='(^|[;&|(]|(^|[[:space:]])(if|then|do|else|while|until|!|\{)[[:space:]])[[:space:]]*((env|printenv)([[:space:]]+-0)?|(export|declare)([[:space:]]+-[px]+)|set)[[:space:]]*($|[;&|)<>])'
 ROW_OUT_GIT_RE='--git-common-dir|worktree[[:space:]]+list'
 row_reads_outside() {
-    local c="$1" root="${2:-}" v re end rep
+    local c="$1" root="${2:-}" v re end rep k
+    if [[ "$c" =~ $ROW_OUT_CUT_RE ]] && { [[ "$c" =~ $ROW_OUT_TOP_RE ]] || { [ -n "$root" ] && [[ "$c" == *"$root"* ]]; }; }; then
+        printf "a path cut out of the worktree's own path\n"; return 0
+    fi
     # The row's own worktree, spelled as an absolute path, is inside the key.
     if [ -n "$root" ]; then
-        c="${c//"$root/"/./}"
+        # The text to find sits in $k: bash 3.2 misreads a nested "$root/" as the end of the string.
+        k="$root/"; c="${c//"$k"/./}"
         # A quoted replacement in an unquoted expansion: a bare & there means "the match" to bash 5.2.
-        for end in ' ' '"' "'" ';' ')' '|' '&' '>' '<'; do rep=".$end"; c=${c//"$root$end"/"$rep"}; done
+        for end in ' ' '"' "'" ';' ')' '|' '&' '>' '<'; do rep=".$end"; k="$root$end"; c=${c//"$k"/"$rep"}; done
         case "$c" in *"$root") c="${c%"$root"}." ;; esac
     fi
     _row_mask_quotes "$c"
+    [[ "$_RMQ" =~ $ROW_OUT_ENV_RE ]] && { printf 'the whole environment\n'; return 0; }
     # Drop what is only written or is no real file: a mktemp template, a `>` target, /dev/null.
     # A PATH= setting that lists system dirs is dropped too: nobody edits those between runs.
     c=$(sed -E \
@@ -294,22 +381,35 @@ row_reads_outside() {
     # A variable the row never sets comes from the environment, which the key does not cover.
     # printenv NAME and ${#NAME} read it from there too.
     local loop_re='(^|[;&|()]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until|!|\{))[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|()]*[[:space:]]+)*(for|read)([[:space:]]+[A-Za-z_-]+)*[[:space:]]+'
+    local pre kind lead_word='^(.*[^[:alnum:]_])?(for|read)[[:space:]]' while_re='^(.*[^[:alnum:]_])?(while|until)[[:space:]]+$'
     while IFS= read -r v; do
         v="${v#\$}"; v="${v#\{}"; v="${v#[#!]}"
         case "$v" in ''|TMPDIR|PWD|PIPESTATUS) continue ;; esac
         _row_sets_var "$_RMQ" "$v" && continue
         re="$loop_re$v([^[:alnum:]_]|\$)"
-        [[ "$_RMQ" =~ $re ]] && continue
+        if [[ "$_RMQ" =~ $re ]]; then
+            pre="${_RMQ%%"${BASH_REMATCH[0]}"*}"
+            rep="${_RMQ#"$pre${BASH_REMATCH[0]}"}"
+            end="${BASH_REMATCH[0]##*"$v"}$rep"; pre="$pre${BASH_REMATCH[0]%"$v"*}"; kind=""
+            # Leave only what stands before the for, read or while word.
+            if [[ "$pre" =~ $lead_word ]]; then
+                pre="${BASH_REMATCH[1]}"; [ "${BASH_REMATCH[2]}" != for ] || kind=loop
+                if [[ "$pre" =~ $while_re ]]; then pre="${BASH_REMATCH[1]}"; kind=loop; fi
+            fi
+            _row_set_counts "$pre" "$end" "$v" "$kind" && continue
+        fi
         printf 'the environment variable $%s\n' "$v"
         return 0
     done < <(
         grep -oE '\$(\{[#!]?)?[A-Za-z_][A-Za-z0-9_]*' <<< "$c"
+        grep -oE '(^|[[:space:];&|(])((test|\[)([[:space:]][^;&|]*)?|\[\[([[:space:]][^]]*)?)[[:space:]]-v[[:space:]]+["'"'"']?[A-Za-z_][A-Za-z0-9_]*' <<< "$c" \
+            | sed -E "s/.*[^A-Za-z0-9_]/\$/"
         grep -oE '(^|[^[:alnum:]_.-])printenv([[:space:]]+-[-A-Za-z0-9]+)*([[:space:]]+["'"'"']?[A-Za-z_][A-Za-z0-9_]*["'"'"']?)+' <<< "$c" \
             | tr -d "\"'" | awk '{ for (i = 2; i <= NF; i++) if ($i !~ /^-/) print "$" $i }'
     )
     # "$d"/x and "$(cmd)"/x continue a word, so their slash starts no path.
     c=$(sed -E -e 's#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"/#V/#g' -e 's#\)"/#)/#g' <<< "$c")
-    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_ROOT_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_PWD_RE" "$ROW_OUT_GIT_RE"; do
+    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_ROOT_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_GIT_RE"; do
         [[ "$c" =~ $re ]] || continue
         printf 'a path outside this worktree (matched [%s])\n' "${BASH_REMATCH[0]}"
         return 0

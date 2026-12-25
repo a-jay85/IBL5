@@ -510,7 +510,7 @@ prefire_parent_gone() {
 
 # Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
 # A recorded parent that is gone also gives origin/master. Each caller then passes its changed-file
-# list through prefire_add_tip_paths and prefire_drop_landed.
+# list through prefire_drop_landed, and all but matrix_hs_select first through prefire_add_tip_paths.
 prefire_phpunit_base() {
     local cfg
     if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
@@ -1047,9 +1047,10 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
     selout="$changed.sel"
+    # No prefire_add_tip_paths here: it can list a file only master changed, and a longer list could
+    # skip a harness that CI will not run. A shorter list only keeps the row local.
     if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
         && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
-        && prefire_add_tip_paths "$changed" --name-only \
         && prefire_drop_landed "$changed" \
         && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then

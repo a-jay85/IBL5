@@ -1098,6 +1098,36 @@ printenv JSB_DIR
 printenv -0 A "B"
 echo ${#JSB_DIR}
 printenv D; D=ibl5
+D=1 true; ls "$D"
+env D=1; ls "$D"
+(D=ibl5); ls "$D"
+(cd ibl5; D=x); ls "$D"
+true | D=ibl5; ls "$D"
+D=ibl5 | true; ls "$D"
+D=ibl5 & ls "$D"
+D=ibl5 && true & ls "$D"
+while false; do D=ibl5; done; ls "$D"
+for t in; do D=ibl5; done; ls "$D"
+case x in y) D=ibl5;; esac; ls "$D"
+case x in y) D=ibl5; esac; ls "$D"
+test -d x || { echo y; D=ibl5; }; ls "$D"
+f() { D=ibl5; }; ls "$D"
+bash -c 'D=ibl5'; ls "$D"
+bash -c "D=ibl5; ls $D"
+echo a | read -r D; ls "$D"
+echo a | while read -r D; do :; done; ls "$D"
+ls "$D"; read -r D
+test -v JSB_DIR
+[ -v JSB_DIR ] && ls
+[[ -n x && -v JSB_DIR ]]
+env | grep JSB_DIR
+cd ibl5 && printenv | grep JSB_DIR
+export -p | grep JSB_DIR
+diff -q bin/x "$(dirname "$(git rev-parse --show-toplevel)")/other/bin/x"
+d=$(pwd); cat "${d%/*}/other/f"
+d=$(git rev-parse --show-toplevel); cat "${d%/*}/other/f"
+d=$PWD; ls "$(dirname "$d")/other"
+ls "$(dirname @ROOT@)/other"
 ROWS
 )
     [ -z "$bad" ] || note "not flagged: $bad"
@@ -1159,6 +1189,21 @@ ls @ROOT@|wc -l
 ls @ROOT@&
 ls @ROOT@>/dev/null
 wc -l @ROOT@<f
+cd ibl5 && for t in a b; do php "$t"; done
+cd ibl5 && for t in a b; do php "$t" || exit 1; done; echo ok
+d=$(mktemp -d) && (cd ibl5 && ls) && ls "$d"
+d=$(mktemp -d); (cd "$d" && ls); for t in a; do ls "$d/$t"; done; ls "$d"
+(D=ibl5; ls "$D")
+D=ibl5; { ls "$D"; } 2>&1; ls "$D"
+D=ibl5 E=x; ls "$D" "$E"
+D=`git rev-parse HEAD`; echo "$D"
+case x in y) D=ibl5; ls "$D";; esac
+bash -c 'for t in a b; do sh "$t"; done'
+D=1; test -v D
+env FOO=1 bash x.sh
+ls "$(dirname bin/x)"
+f=ibl5/x.php; ls "${f%.php}"
+cd "$(pwd)" && ls
 ROWS
 )
     [ -z "$bad" ] || note "wrongly flagged: $bad"
@@ -3965,7 +4010,35 @@ case_deleted_parent_tip_reaches_every_caller() { # phpunit, pytest, shell and bi
     local n
     n=$(grep -cE 'prefire_add_tip_paths "\$(changed|added)" --name-(only|status)' "$GATE")
     OUT="$n"
-    [ "$n" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+    # matrix_hs_select drops landed paths but adds none: there a longer list can skip a local row.
+    [ "$((n + 1))" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+}
+
+# The child merged master, then master changed the harness family again. The child itself touches
+# only a doc, so CI runs none of those harnesses and the row must run here.
+test_deleted_parent_matrix_loop_ignores_master_only_files() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+    (
+        cd "$R" && git branch -M child && printf 'inert docs\n' > bin/lib/harness-covers.txt \
+            && git commit -q -am inert && git update-ref refs/remotes/origin/master HEAD \
+            && mkdir -p docs && printf 'p\n' > docs/p.txt && git add -A && git commit -q -m parent \
+            && git config branch.child.iblBase par \
+            && git config branch.child.iblBaseTip "$(git rev-parse HEAD)" \
+            && git checkout -q -b side origin/master \
+            && printf '# m1\n' >> bin/fam-tool && printf '# m1\n' >> bin/test-fam-three \
+            && git commit -q -am m1 && git update-ref refs/remotes/origin/master side \
+            && git checkout -q child && git merge -q --no-edit side \
+            && git checkout -q side && printf '# m2\n' >> bin/fam-tool && printf '# m2\n' >> bin/test-fam-three \
+            && git commit -q -am m2 && git update-ref refs/remotes/origin/master side \
+            && git checkout -q child && git branch -q -D side \
+            && printf 'c\n' > docs/c.txt && git add -A && git commit -q -m child
+    ) >/dev/null 2>&1 || { echo "HARNESS-SETUP: master-only fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+    want_rc 0
+    refute_out "CI covers"
+    want_cnt famRun 2
 }
 
 test_deleted_parent_tip_runs_reverted_test() {
@@ -4438,6 +4511,7 @@ case_harness_loop_stacked_base_runs
 case_deleted_parent_tip_selects_undone_paths
 case_deleted_parent_unusable_tip_changes_nothing
 case_deleted_parent_tip_reaches_every_caller
+test_deleted_parent_matrix_loop_ignores_master_only_files
 test_deleted_parent_tip_runs_reverted_test
 case_matrix_row_127_could_not_run
 case_matrix_row_126_could_not_run

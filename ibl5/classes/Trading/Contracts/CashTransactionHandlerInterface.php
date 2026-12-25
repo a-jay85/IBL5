@@ -65,7 +65,7 @@ interface CashTransactionHandlerInterface
      * Check if any cash is being sent in the trade.
      *
      * @param array<int, int> $cashAmounts Cash amounts indexed by year (1-6)
-     * @return bool True if any year has a non-zero amount
+     * @return bool True if any year from 1 to 6 has a non-zero amount. Other keys are never saved, so they do not count.
      */
     public function hasCashInTrade(array $cashAmounts): bool;
 }

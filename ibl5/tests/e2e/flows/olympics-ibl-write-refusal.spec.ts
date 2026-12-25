@@ -114,12 +114,11 @@ test.describe('Olympics refusal: contract extension', () => {
     await page.waitForURL(/[?&]result=extension_/);
 
     const url = new URL(page.url());
+    expect(url.searchParams.get('pa')).toBe('negotiate');
     expect(url.searchParams.get('result')).toBe('extension_error');
     expect(url.searchParams.get('msg')).toBe('Contract extensions are not available in the Olympics.');
     await expectNoServerError(page, statuses, 'after refused extension');
-    await expect(page.locator('body')).toContainText(
-      'Contract extensions are not available in the Olympics.',
-    );
+    await expect(page.getByRole('alert')).toHaveText('Contract extensions are not available in the Olympics.');
     expect(await getContractState(request, EXTENSION_PID)).toEqual(before);
   });
 });

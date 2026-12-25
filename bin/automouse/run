@@ -546,13 +546,13 @@ export CLAUDE_HEADLESS=1
 
 # First stop the plan's Docker stack with bin/wt-down --stop (keeps volumes,
 # images and .wt-slug), so a kept worktree's stack does not sit up for days.
-# A plan with no worktree prints "nothing to stop". wt-remove --if-empty then
+# A claimed worktree that is already gone prints "nothing to stop". wt-remove --if-empty then
 # tears an empty worktree's stopped stack down in full via bin/wt-down.
 # Hand a parked plan's worktree to bin/wt-remove --if-empty, which removes it
 # (and its never-pushed branch) only when it holds no work: 0 commits ahead of
 # origin/master, clean tree, no untracked non-ignored file. A worktree with any
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
-# plan skipped before Step 5 has no worktree; that prints "nothing to remove".
+# plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
 # including a plan the impl agent moved to skipped/ itself. Two skips are marked
 # reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
@@ -561,10 +561,33 @@ export CLAUDE_HEADLESS=1
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
+#
+# The argument is the plan id. The run names its worktree after the plan title, with a
+# -2 to -9 suffix when the name is taken, so the plan id is not the directory name. The
+# owner is branch.<slug>.automousePlan, written by bin/automouse/branch-slug claim, and
+# every slug whose record equals the plan id is reaped. With no record nothing is
+# touched: a worktree named after the plan may belong to someone else (backlog#2543).
+# automouseclaim.<slug>.plan is not read here. It outlives the branch, so a later
+# worktree of the same name could match it.
 reap_empty_worktree() {
-    local wt="$WORKTREES_ROOT/$1"
-    (cd "$REPO" && "$REPO/bin/wt-down" --stop "$wt") >> "$LOG" 2>&1 || true
-    (cd "$REPO" && "$REPO/bin/wt-remove" "$wt" --if-empty) >> "$LOG" 2>&1 || true
+    local plan=$1 key owner slug wt
+    local -a slugs=()
+    # Read every record before the first removal: bin/wt-remove can delete a branch
+    # together with its record, and a child process must not read this loop's input.
+    while read -r key owner; do
+        [ -n "$owner" ] && [ "$owner" = "$plan" ] || continue
+        slug=${key#branch.}
+        slugs+=("${slug%.automouseplan}")
+    done < <(git -C "$REPO" config --get-regexp '^branch\..+\.automouseplan$' 2>/dev/null)
+    if [ "${#slugs[@]}" -eq 0 ]; then
+        echo "Reap: no branch is claimed for plan $plan, so no worktree is removed." >> "$LOG" || true
+        return 0
+    fi
+    for slug in "${slugs[@]}"; do
+        wt="$WORKTREES_ROOT/$slug"
+        (cd "$REPO" && "$REPO/bin/wt-down" --stop "$wt") >> "$LOG" 2>&1 || true
+        (cd "$REPO" && "$REPO/bin/wt-remove" "$wt" --if-empty) >> "$LOG" 2>&1 || true
+    done
 }
 REPO="/Users/ajaynicolas/GitHub/IBL5"
 # This script's OWN tree, used to resolve the two prompt files it feeds to
@@ -1219,6 +1242,9 @@ append_cost_row() {
     local logged_cost sid pricer_json provenance cost tier peak_raw peak_k
     local inp out cr w5 w1 peak_ctx_raw compactions_main compactions_sub
     local surcharge_low surcharge_high price_asof surcharge_cell report sidecar hrc hdir hcost hin hout hcr
+    # One day per row: report name, sidecar name, row date and header must agree
+    # even when this call crosses midnight. COST_TODAY lets the test pin it.
+    local today=${COST_TODAY:-$(date +%F)}
     # Sibling-relative, never $REPO: a worktree copy of `run` must price with its
     # own checkout's pricer, not the main checkout's.
     local root="${SELF_DIR:-}/.."
@@ -1290,13 +1316,13 @@ append_cost_row() {
         surcharge_cell=$(printf '%.2f\xe2\x80\x93%.2f' "$surcharge_low" "$surcharge_high") \
             || surcharge_cell="—"
     fi
-    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-costs.md"
+    report="$NIGHTLY_DIR/reports/$today-costs.md"
     mkdir -p "$(dirname "$report")"
     # Write sidecar: one JSON line per phase, all 20 keys unconditionally (null for missing).
-    sidecar="$NIGHTLY_DIR/logs/$(date +%Y-%m-%d).costs.jsonl"
+    sidecar="$NIGHTLY_DIR/logs/$today.costs.jsonl"
     mkdir -p "$(dirname "$sidecar")"
     jq -n -c \
-        --arg  date             "$(date +%Y-%m-%d)" \
+        --arg  date             "$today" \
         --arg  plan             "$plan" \
         --arg  phase            "$phase" \
         --arg  model            "$model" \
@@ -1330,7 +1356,7 @@ append_cost_row() {
     # Create report with new 13-column header; or strip-then-migrate the old 6-column form.
     if [ ! -f "$report" ]; then
         printf '# Automouse cost roll-up — %s\n\n| Plan | Phase | Model | Tier | Cost ($) | Surcharge est ($) | Peak Ctx (K) | In | Out | Cache-read | CW-5m | CW-1h | Prov |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n' \
-            "$(date +%Y-%m-%d)" > "$report"
+            "$today" > "$report"
     fi
     # Strip the weekly section BEFORE migrating (weekly-section pipe rows must not be
     # padded) and BEFORE appending — the bug that ate every row but the day's first.
@@ -1381,10 +1407,10 @@ strip_weekly_section() {
     ' "$report" > "$tmp" && mv "$tmp" "$report"
 }
 
-# Return the date N days ago in YYYY-MM-DD format. Works on both BSD (macOS,
-# date -v) and GNU (Linux/CI, date -d) date implementations.
+# Return the date N days before day $2 in YYYY-MM-DD format. Works on both BSD
+# (macOS, date -v) and GNU (Linux/CI, date -d) date implementations.
 _date_ago() {
-    date -v-"$1"d +%F 2>/dev/null || date -d "$1 days ago" +%F
+    date -j -v-"$1"d -f %F "$2" +%F 2>/dev/null || date -d "$2 $1 days ago" +%F
 }
 
 # Rebuild the trailing-7-days weekly aggregate at the bottom of today's costs
@@ -1417,13 +1443,15 @@ day_exit_lines() {
 regenerate_weekly_section() {
     local report=$1 reports_dir logs_dir d f i lf
     local all_sidecar cost_rows tok_rows tok_stream split_miss unpriced dedup_sidecar
-    local floor_raw low_raw high_raw floor_total low_total high_total
+    local floor_raw low_raw high_raw floor_total low_total high_total today
+    # The window ends on the report's own day, never a fresh clock read.
+    today=${report##*/}; today=${today%-costs.md}
     reports_dir=$(dirname "$report")
     logs_dir="$NIGHTLY_DIR/logs"
     strip_weekly_section "$report"
     all_sidecar=$(mktemp)
     for i in 0 1 2 3 4 5 6; do
-        d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"
+        d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"
         if [ -f "$f" ]; then cat "$f" >> "$all_sidecar"; fi
     done
     # weekly-stub-dedup:begin
@@ -1458,7 +1486,7 @@ regenerate_weekly_section() {
         ' "$all_sidecar")" || true
     fi
     for i in 0 1 2 3 4 5 6; do
-        d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"; lf=$(day_logs "$logs_dir" "$d")
+        d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"; lf=$(day_logs "$logs_dir" "$d")
         if [ ! -f "$f" ] && [ -n "$lf" ]; then
             fb=$(day_exit_lines "$logs_dir" "$d" | wc -l | tr -d ' ') || fb=0
             unpriced=$(( unpriced + ${fb:-0} ))
@@ -1490,7 +1518,7 @@ regenerate_weekly_section() {
             # those logs carry only the truncated stream peak that the split-miss comment
             # below calls out as unreliable, so a legacy day never trips the flag.
             for i in 0 1 2 3 4 5 6; do
-                d=$(_date_ago "$i"); f="$logs_dir/$d.costs.jsonl"
+                d=$(_date_ago "$i" "$today"); f="$logs_dir/$d.costs.jsonl"
                 if [ ! -f "$f" ]; then
                     lf=$(day_logs "$logs_dir" "$d")
                     if [ -n "$lf" ]; then
@@ -1718,12 +1746,15 @@ adopt_misnamed_handoff() {
 # branch, or a CLOSED-only match — echoes nothing and returns 1, so the caller falls
 # through to today's behaviour. Never let gh's exit status reach errexit: the
 # assignment lives inside the if-condition on purpose.
+# Optional arg 2 is an epoch second (digits only): a PR created before it is ignored.
+# Without it every PR counts.
 automouse_pr_state() {
-    local branch=$1 hit
+    local branch=$1 since=${2:-0} hit
     [ -n "$branch" ] || return 1
     if hit=$(GH_PROMPT_DISABLED=1 gh pr list --head "$branch" --state all \
-                 --limit 10 --json state,url \
-                 --jq '[.[] | select(.state == "OPEN" or .state == "MERGED")][0]
+                 --limit 10 --json state,url,createdAt \
+                 --jq '[.[] | select((.state == "OPEN" or .state == "MERGED")
+                           and ('"$since"' == 0 or (.createdAt | fromdateiso8601) >= '"$since"'))][0]
                        | if . == null then empty else "\(.state) \(.url)" end' \
                  2>/dev/null); then
         [ -n "$hit" ] || return 1
@@ -1752,6 +1783,37 @@ automouse_branch_for_plan() {
     fi
     [ -n "$branch" ] && [ "$branch" != "null" ] || branch=$slug
     printf '%s\n' "$branch"
+}
+
+# plan_pr_state <plan_name> <slug>: automouse_pr_state for the claim-time check, held
+# to PRs this plan can own (backlog#2528). A handoff names the plan's own branch, so
+# its PR counts as is. Without one the branch is a guess from the plan filename, and
+# an older plan may have used that name. The guess counts only when no other plan
+# claimed the branch (bin/automouse/branch-slug claim) and the PR was created at or
+# after this plan was queued (bin/automouse/queue add writes queued-at/). No usable
+# stamp means no answer: a wrong "done" loses the plan silently, while a wrong "run"
+# meets the already-merged checks in prompt-impl.
+plan_pr_state() {
+    local plan_name=$1 slug=$2 branch owner owner_rc=0 since
+    branch=$(automouse_branch_for_plan "$plan_name" "")
+    if [ -n "$branch" ]; then
+        automouse_pr_state "$branch" || return 1
+        return 0
+    fi
+    owner=$(git -C "$REPO" config --get "automouseclaim.${slug}.plan" 2>/dev/null) || owner_rc=$?
+    # 1 = no record. Anything higher is a failed read, which proves nothing.
+    [ "$owner_rc" -le 1 ] || return 1
+    if [ -n "$owner" ] && [ "$owner" != "${plan_name%.md}" ]; then
+        echo "Claim-time PR check: branch $slug belongs to plan $owner, so its PR does not finish $plan_name." >> "$LOG"
+        return 1
+    fi
+    since=$(cat "$NIGHTLY_DIR/queued-at/$plan_name" 2>/dev/null) || since=""
+    case "$since" in
+        *[!0-9]*|''|0)
+            echo "Claim-time PR check: no usable queue stamp for $plan_name, so a PR on $slug does not finish it." >> "$LOG"
+            return 1 ;;
+    esac
+    automouse_pr_state "$slug" "$since"
 }
 
 # Resolve the worktree root for a plan. Prefers the handoff JSON's "worktree" field
@@ -3206,10 +3268,9 @@ while true; do
     # handoff falls through to resume it. A MERGED PR is terminal even with a handoff:
     # a paused post-plan that resumed and merged under post-plan-now leaves both the
     # handoff and the claim lock behind, and resuming it would rerun post-plan on a
-    # merged PR. Fail-closed: any gh error, no PR, or a CLOSED-only match falls
-    # through to the normal attempt below.
-    CLAIM_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
-    if CLAIM_PR=$(automouse_pr_state "$CLAIM_BRANCH") \
+    # merged PR. Fail-closed: any gh error, no PR, a CLOSED-only match, or a PR this
+    # plan cannot own (plan_pr_state) falls through to the normal attempt below.
+    if CLAIM_PR=$(plan_pr_state "$PLAN_NAME" "$PLAN_SLUG") \
        && claim_pr_terminal "$PLAN_NAME" "${CLAIM_PR%% *}"; then
         dispose_plan_done "$PLAN_NAME" "$PLAN_SLUG" \
             "${CLAIM_PR%% *}" "${CLAIM_PR#* }" claim-time

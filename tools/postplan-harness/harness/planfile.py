@@ -1381,6 +1381,16 @@ def split_hold_justification(text: str) -> tuple[str, list[str]]:
     return decision_block, candidate_lines
 
 
+def _variant_re(slug: str) -> "re.Pattern[str]":
+    """`{slug}-N.md`: digits and nothing else before `.md`."""
+    return re.compile(rf"^{re.escape(slug)}-(\d+)\.md$")
+
+
+def _drift_re(slug: str) -> "re.Pattern[str]":
+    """`<prefix>-{slug}.md`."""
+    return re.compile(rf"^.+-{re.escape(slug)}\.md$", re.DOTALL)
+
+
 def _resolve_drift(slug: str, base_dir: str, entries: list[str], bare: str,
                    info: PlanInfo) -> str:
     """Prefix-drift fallback: `<prefix>-{slug}.md` when no `{slug}.md` exists.
@@ -1398,7 +1408,7 @@ def _resolve_drift(slug: str, base_dir: str, entries: list[str], bare: str,
     """
     if os.path.isfile(bare):
         return bare
-    pattern = re.compile(rf"^.+-{re.escape(slug)}\.md$")
+    pattern = _drift_re(slug)
     cands = sorted(n for n in entries
                    if pattern.match(n) and os.path.isfile(os.path.join(base_dir, n)))
     if len(cands) != 1:
@@ -1427,7 +1437,7 @@ def _resolve_variant(slug: str, base_dir: str, info: PlanInfo) -> str:
     the bare path, byte-identical to pre-variant behaviour (no stderr, no fields).
     """
     bare = os.path.join(base_dir, f"{slug}.md")
-    pattern = re.compile(rf"^{re.escape(slug)}-(\d+)\.md$")
+    pattern = _variant_re(slug)
     try:
         entries = os.listdir(base_dir)
     except OSError:
@@ -1458,6 +1468,21 @@ def _plans_base(plans_dir: str | None = None) -> str:
             or os.path.expanduser("~/claude-plans"))
 
 
+def plan_candidates(slug: str, plans_dir: str | None = None) -> tuple[list[str], list[str]]:
+    """Every path `locate_plan` could pick for `slug`: (own names, prefix-drift names).
+    Own names always include the bare path, present or not. A missing plans dir has no
+    other names; any other listing error propagates."""
+    base = _plans_base(plans_dir)
+    try:
+        entries = sorted(os.listdir(base))
+    except FileNotFoundError:
+        entries = []
+    bare, variant, drift = f"{slug}.md", _variant_re(slug), _drift_re(slug)
+    own = [bare] + [e for e in entries if variant.match(e)]
+    drifted = [e for e in entries if e not in own and drift.match(e)]
+    return [os.path.join(base, e) for e in own], [os.path.join(base, e) for e in drifted]
+
+
 def blind_is_clean(slug: str, plans_dir: str | None = None,
                    explicit_path: str | None = None) -> bool:
     """True only when no plan file could belong to `slug`: the plans dir is readable and
@@ -1471,10 +1496,8 @@ def blind_is_clean(slug: str, plans_dir: str | None = None,
         entries = os.listdir(base)
     except OSError:
         return False
-    own = re.compile(rf"^{re.escape(slug)}(-\d+)?\.md$")
-    drift = f"-{slug}.md"
-    return not any(own.match(e) or (e.endswith(drift) and len(e) > len(drift))
-                   for e in entries)
+    variant, drift = _variant_re(slug), _drift_re(slug)
+    return not any(e == f"{slug}.md" or variant.match(e) or drift.match(e) for e in entries)
 
 
 def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | None = None,

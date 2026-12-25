@@ -89,7 +89,7 @@ from harness import review_done
 from harness import slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import golden_reason_usable, locate_plan
+from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -108,6 +108,7 @@ _active_git: "LiveGit | None" = None  # set once in run() for the isolated/live 
 _active_audit: "list[str] | None" = None  # the live run's audit list; read by the SIGTERM handler
 # Set while the red-CI rescue's ci-fix runs: os._exit skips its `finally`.
 _active_rescue_cleanup: "Callable[[], None] | None" = None
+_active_llm: object | None = None  # the run's adapter; the SIGTERM handler settles its plan guard
 _RESCUE_CLEANUP_WAIT_SECS = 90
 
 
@@ -182,6 +183,12 @@ def _install_sigterm_handler() -> None:
         # sessions, and emergency_abort's git calls would race a live child's index.lock.
         try:
             reap_live_groups()
+        except Exception:
+            pass
+        # The seat is dead, so nothing else edits the plan. Restore it and record the hold
+        # before the git cleanup, which can take longer than the caller waits to SIGKILL us.
+        try:
+            plan_guard.settle(_active_llm)
         except Exception:
             pass
         git = _active_git
@@ -417,6 +424,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         except OSError:
             pass
 
+    guard_dir = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
+    candidates, recovered = None, ()
     if mode == "replay":
         assert fixture is not None
         git, gh = ReplayGit(fixture), RecordingGh(out_dir, fixture)
@@ -441,14 +450,22 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         verifier = LiveVerify(worktree)
         if probe is None:
             probe = LiveProbe(repo_root=worktree)
+        candidates = lambda: plan_candidates(slug, plans_dir)
+        # A killed run may have left an agent's plan edit in place: undo it before the plan
+        # is chosen, or this run would trust it.
+        recovered = plan_guard.recover(llm, guard_dir, slug, candidates, log)
         plan = locate_plan(slug, plans_dir=plans_dir, explicit_path=explicit_path)
 
     plan_guard.install(llm, getattr(plan, "path", None),
                        audit_dir=os.path.join(out_dir, "plan-guard") if out_dir else None,
-                       log=log, worktree=worktree)
+                       log=log, worktree=worktree, slug=slug, state_dir=guard_dir,
+                       candidates=candidates, recovered=recovered)
+    global _active_llm
+    _active_llm = llm
     guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
     plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
-    _plan_guard_sync(llm, git, plan, log, **guard_kw)  # read a prior hold before any commit
+    # Read a prior hold before any commit.
+    _plan_guard_sync(llm, git, plan, log, opening=True, **guard_kw)
 
     res = RunResult(terminal=TerminalState.FAILED, slug=slug, plan=plan,
                     ledger=ledger, audit=audit)
@@ -2178,8 +2195,9 @@ def _live_review_owed(gh, pr, worktree, master_sha, sticky, current_tree, out_di
 
 
 def _plan_guard_key(git, plan) -> str:
-    """Plan bytes plus the PR's patch id. A harness update leaves it alone. A human
-    plan edit or a new change to the PR moves it. "" when the diff cannot be read."""
+    """Plan bytes plus the PR's changed lines. A harness update or a rebase leaves it alone.
+    A human plan edit or a new change to the PR moves it. "" when the plan or the diff
+    cannot be read."""
     path = getattr(plan, "path", None)
     plan_hash = "no-plan"
     if path:
@@ -2187,17 +2205,19 @@ def _plan_guard_key(git, plan) -> str:
             with open(path, "rb") as fh:
                 plan_hash = hashlib.sha256(fh.read()).hexdigest()
         except OSError:
-            plan_hash = "unreadable"
+            return ""
     try:
-        patch_id = fidelity.diff_patch_id(git.diff_vs_base())
+        changes = plan_guard.change_id(git.diff_vs_base())
     except Exception:  # noqa: BLE001 - an unknown key keeps a recorded hold
         return ""
-    return f"{plan_hash}:{patch_id}" if patch_id else ""
+    return f"{plan_guard.KEY_PREFIX}{plan_hash}:{changes}" if changes else ""
 
 
-def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug) -> tuple:
+def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug,
+                     opening=False) -> tuple:
     """This run's plan-guard reasons plus a prior run's for the same plan and PR diff.
-    Records them so the next run holds too."""
+    Records them so the next run holds too. The opening sync records no key: this run's own
+    commits move the key, so a kill before the next sync would otherwise release the hold."""
     ran = plan_guard.hold_reasons(llm)
     if not (live or state_dir is not None):
         return ran
@@ -2209,7 +2229,8 @@ def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug) -> 
     key = _plan_guard_key(git, plan)
     prior = plan_guard.standing(llm, lambda: plan_guard.persisted_reasons(record_dir, slug, key))
     reasons = ran + tuple(r for r in prior if r not in ran)
-    if reasons and key and not plan_guard.persist(record_dir, slug, key, reasons):
+    if reasons and (key or ran) and not plan_guard.persist(
+            record_dir, slug, "" if opening else key, reasons):
         log("plan-guard: hold record NOT written; the next run may not hold")
     return reasons
 
@@ -2225,12 +2246,14 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
 
 def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
     """A HarnessError or UsagePause can leave the run before any sync or arm check.
-    Record this run's hold, and on a FAILED run disarm and mark the PR. Never raises."""
-    if not plan_guard.hold_reasons(llm):
+    Record this run's hold, and on a FAILED run disarm and mark the PR. A hold carried from
+    a prior run gets its key back here (the opening sync cleared it). Never raises."""
+    held = plan_guard.hold_reasons(llm)
+    if not held and not plan_guard.carried(llm):
         return
     try:
         _plan_guard_sync(llm, git, plan, log, **guard_kw)
-        if res.terminal == TerminalState.FAILED:
+        if held and res.terminal == TerminalState.FAILED:
             pr = res.pr_number or gh.pr_number()
             if pr:
                 _plan_guard_hold_now(gh, pr, log)
@@ -2579,7 +2602,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             if verdict.action == "refuse":
                 log(f"phase7 ci-fix: body proposal refused ({verdict.reason})")
                 refused.append((attempt, verdict.reason, proposal or ""))
-                if verdict.reason == cifix_ship.PLAN_CHECKS_REFUSAL:
+                if verdict.plan_checks_changed:
                     plan_guard.note_refusal(llm)
             elif verdict.action == "apply":
                 baseline = cifix_ship.meta_run_id(gh.pr_checks_json(pr))
@@ -5087,6 +5110,19 @@ def _jsb_proof_check(gh, plan, worktree, log):
     return got
 
 
+def _left_out_files(worktree, target, files) -> list[str]:
+    """`<status> <path>` for each file the PR changes that is not in `files`. A rename reads
+    as a D and an A, as it does in a diff limited to one path. Raises on a git failure; the
+    caller degrades the review, which holds."""
+    fields = subprocess.run(
+        ["git", "-C", worktree, "diff", "-z", "--no-renames",
+         "--name-status", f"{target}...HEAD"],
+        capture_output=True, text=True, check=True, timeout=120).stdout.split("\0")
+    shown = set(files)
+    return [f"{status} {path}" for status, path in zip(fields[::2], fields[1::2])
+            if path not in shown]
+
+
 def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
                         master_context="") -> dict:
     """Run the slim seat on only `files` of the PR's diff against master, for paths that
@@ -5106,12 +5142,14 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
             out["skipped"] = "no PR change in these files"
             log(f"phase7 {tag}: the PR changes none of these files; no review")
             return out
+        left_out = _left_out_files(worktree or ".", target, out["files"])
         meta = gh.pr_meta() or {}
         jsb = _jsb_proof_check(gh, plan, worktree, log)
         section = jsb_proof.harness_section(jsb)
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
                               log, master_context=master_context,
+                              **({"left_out": left_out} if left_out else {}),
                               **({"harness_checks": section} if section else {}))
         rec = jsb_proof.apply_hold(rec, jsb)
         out["findings"] = [str(f) for f in rec.get("important") or ()]

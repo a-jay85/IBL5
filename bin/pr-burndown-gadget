@@ -215,6 +215,7 @@ class Row:
     left_to_bot: bool = False  # the bot fixes it first: NOT READY, old review, or no E2E gallery
     no_gallery: bool = False  # human-signoff says vr-missing: E2E has not posted a gallery yet
     review_is_old: bool = False  # the PR has commits the bot review never saw
+    conflict_card: bool = False  # shown although left to the bot: see owner_must_settle_conflict
     ask_again_why: str = ""
     held_failed: bool = False  # the held list did not load, so a hold may be missing
 
@@ -480,6 +481,7 @@ YOU, BOT = "you", "bot"
 LOOK_TEXT = "Look at the page and OK it"
 OK_TEXT = "OK this change. There is nothing to see on a page"
 NO_REVIEW_TEXT = "The bot has not reviewed it yet"
+OLD_REVIEW_TEXT = "The bot has to review the newer code"
 SIGNOFF_REASONS = ("human-signoff check failing", "ui-awaiting-signoff")
 
 SIGNOFF_CANCELLED_TEXT = "The sign-off check was cancelled. It has to run again"
@@ -689,7 +691,7 @@ def is_hidden(row) -> bool:
     # in the footer instead, so the owner never decides on a guess.
     if row.any_unknown:
         return True
-    if row.left_to_bot:
+    if row.left_to_bot and not row.conflict_card:
         return True
     if row.held_only:
         return False
@@ -705,6 +707,14 @@ def needs_bot_fix(row) -> bool:
     verdict = row.values.get("verdict")
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     return (not_ready or row.review_is_old)
+
+
+def owner_must_settle_conflict(entry: dict, mss: str) -> bool:
+    """True when the bot cannot rebase without the owner's answer, so the card shows even on
+    a PR the bot would otherwise fix first. A recommended option that merges keeps it hidden."""
+    if not (entry.get("owner_call") and entry.get("conflict_needs_you") and mss == "DIRTY"):
+        return False
+    return not entry["options"][entry["recommend"]["option"] - 1]["merges"]
 
 
 def check_entry_against_memory(entry: dict, card: dict, where: str,
@@ -793,19 +803,30 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     verdict = values.get("verdict")
     review_is_old = isinstance(verdict, str) and bool(NEWER_COMMITS_RE.search(verdict))
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
+    mss = head.group("mss") if head else ""
+    left_to_bot = not_ready or review_is_old or no_gallery
+    conflict_card = left_to_bot and owner_must_settle_conflict(entry, mss)
     # A card that is unread or left to the bot never shows, so there is nothing to refuse.
-    if not any_unknown and not (not_ready or review_is_old or no_gallery):
-        check_entry_against_card(entry, values, f"prs[number={number}]", ui_diff)
+    if not any_unknown and (conflict_card or not left_to_bot):
+        # The bot fixes this PR first, so no answer on this card may merge it.
+        for i, option in enumerate(entry["options"] if conflict_card else []):
+            if option["merges"]:
+                bad(f"prs[number={number}].options[{i}].merges",
+                    "this conflict card shows before the bot has fixed and reviewed the PR, "
+                    "so no option may merge it; drop that option")
+        # The rebase changes the page, so a conflict card needs no picture of it yet.
+        check_entry_against_card(entry, values, f"prs[number={number}]",
+                                 ui_diff and not conflict_card)
         check_entry_against_memory(entry, values, f"prs[number={number}]", card_memory(extra))
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(
         number=number, entry=entry, held_only=held_only,
         held_reasons=held.reasons if held else [], values=values, extra=extra, head=head,
-        title=title, mss=head.group("mss") if head else "",
+        title=title, mss=mss,
         owner_call=entry.get("owner_call", False),
         conflict_needs_you=entry.get("conflict_needs_you", False),
         live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
-        ask_again_why=ask_why,
+        ask_again_why=ask_why, conflict_card=conflict_card,
     )
     row.review_is_old = review_is_old
     row.no_gallery = no_gallery
@@ -987,7 +1008,7 @@ def waiting_lines(row: Row) -> tuple:
         elif not reason.startswith(ARM_STATE_PREFIXES + (OPENED_BY_PREFIX,)):
             other.append(reason)
 
-    if signoff:
+    if signoff and not row.conflict_card:  # the rebase changes the page, so no OK yet
         add(YOU, OK_TEXT if row.entry.get("no_picture") else LOOK_TEXT)
     if signoff_cancelled:
         add(BOT, SIGNOFF_CANCELLED_TEXT)
@@ -1025,6 +1046,10 @@ def waiting_lines(row: Row) -> tuple:
         add(BOT, NO_REVIEW_TEXT)
     elif not (isinstance(verdict, str) and READY_RE.match(verdict)):
         add(BOT, "Review: " + verdict_text(verdict))
+    elif row.review_is_old:  # only a conflict card shows such a row
+        add(BOT, OLD_REVIEW_TEXT)
+    if row.no_gallery:  # likewise, and the footer note skips a shown row
+        add(BOT, UI_NO_GALLERY_TEXT)
     wait_text = merge_wait_text(wait, other)
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     if wait_text and not (not_ready and wait_text == REVIEW_HOLD_TEXT):
@@ -1097,7 +1122,7 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
     if hidden_count:
         noun = "PR" if hidden_count == 1 else "PRs"
         lines.append(("hidden-count", f"The bot is handling {hidden_count} more {noun}."))
-    left = [r for r in rows if r.left_to_bot and not r.any_unknown]
+    left = [r for r in rows if r.left_to_bot and r.hidden and not r.any_unknown]
     left = [r for r in left if not r.no_gallery]  # the no-gallery line below covers those
     old_review = [f"#{r.number}" for r in left if r.review_is_old]
     not_ready = [f"#{r.number}" for r in left if not r.review_is_old]
@@ -1107,7 +1132,8 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
     if not_ready:
         lines.append(("note", f"The bot review said NOT READY on {', '.join(not_ready)}, "
                               "so the bot fixes it first."))
-    no_gallery_prs = [str(r.number) for r in rows if r.no_gallery and not r.any_unknown]
+    no_gallery_prs = [str(r.number) for r in rows
+                      if r.no_gallery and r.hidden and not r.any_unknown]
     if no_gallery_prs:
         lines.append(("no-gallery", f"{UI_NO_GALLERY_TEXT} for {'PR' if len(no_gallery_prs) == 1 else 'PRs'} "
                                     f"{', '.join(no_gallery_prs)}, so the fix pile holds "

@@ -496,6 +496,24 @@ def test_validate_blame_ignores_also_accept(tmp_path):
     assert len(errs) == 1 and "does not corroborate" in errs[0], errs
 
 
+def test_validate_add_only_source_fix_fails_blame(tmp_path):
+    """A guard inserted above the defect removes none of it, even if the fix edits a test line."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    test_path = "ibl5/tests/FooTest.php"
+    _commit(repo, "chore: base (#1)", NOW - 100 * DAY,
+            {FOO_PATH: "a\nb\n", test_path: "old assert\n"})
+    intro = _commit(repo, "feat: add call (#10)", NOW - 60 * DAY,
+                    {FOO_PATH: "a\nuse($x);\nb\n"})
+    fix = _commit(repo, "fix: guard (#11)", NOW - 50 * DAY,
+                  {FOO_PATH: "a\nif (!$x) return;\nuse($x);\nb\n", test_path: "new assert\n"})
+    r = {"root": repo, "intro": intro, "fix": fix}
+    c = _bug(r, expected=[{"path": FOO_PATH, "start": 2, "end": 2}])
+    errs = _vg(r, _vcorpus([c]))
+    assert len(errs) == 1 and "does not corroborate" in errs[0], errs
+
+
 def test_validate_fix_not_touching_range(tmp_path):
     r = _mk_repo(tmp_path)
     c = _bug(r, fix_commit=r["fix2"], fix_pr=13)

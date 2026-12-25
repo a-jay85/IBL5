@@ -744,6 +744,45 @@ def test_tools_can_write_allowlist():
     assert usage_pause.tools_can_write(("Read", "Grep"), ("Bash", "Agent")) is False
 
 
+@pytest.mark.parametrize("allowed,denied,writes", [
+    (("Read", "Bash(curl:*)"), ("Bash(git push:*)",), True),
+    ("Read,Bash", "Bash(git push:*),Agent", True),
+    ("Read,Bash", "Bash(git push:*, x),Agent", True),
+    (("Read", "Edit"), ("Edit(docs/**)",), True),
+    (("Read", "Bash(curl:*)"), ("Bash",), False),
+    ("Read, Bash", "Agent, Bash", False),
+])
+def test_scoped_deny_leaves_the_tool_usable(allowed, denied, writes):
+    assert usage_pause.tools_can_write(allowed, denied) is writes
+
+
+def real_tool_sets():
+    """(site, allowed, denied, can write) for every call_tooled site in the harness."""
+    from harness import (adr_draft, cifix, conflict_fix, conflict_ladder, gatefix, prosefix,
+                         slim_review, thread_ingestion)
+    read_seat = (("Read",), ("Bash", "Agent", "Write", "Edit"), False)
+    return [
+        ("adaptations", *read_seat),
+        ("conflict-judge", *read_seat),
+        ("conflict-resolve", ("Read", "Write", "Edit"), ("Bash", "Agent"), True),
+        ("adr-draft", adr_draft.ADR_DRAFT_ALLOWED_TOOLS, adr_draft.ADR_DRAFT_DENIED_TOOLS, True),
+        ("conflict-fix", conflict_fix.FIX_ALLOWED, conflict_fix.FIX_DENIED, True),
+        ("conflict-ladder", conflict_ladder.SESSION_ALLOWED, conflict_ladder.SESSION_DENIED, True),
+        ("gatefix, conformance", gatefix.GATEFIX_ALLOWED, gatefix.GATEFIX_DENIED, True),
+        ("prosefix, metafix", prosefix.PROSE_FIX_ALLOWED_TOOLS, prosefix.PROSE_FIX_DENIED_TOOLS,
+         True),
+        ("slim-review", slim_review.ALLOWED_TOOLS, slim_review.DENIED_TOOLS, False),
+        ("thread-fix", thread_ingestion.REMEDIATION_ALLOWED_TOOLS,
+         thread_ingestion.THREAD_FIX_DENIED_TOOLS, True),
+        ("ci-fix", cifix.CI_FIX_ALLOWED_TOOLS, cifix.CI_FIX_DENIED_TOOLS, True),
+    ]
+
+
+def test_real_tool_set_verdicts():
+    for site, allowed, denied, writes in real_tool_sets():
+        assert usage_pause.tools_can_write(allowed, denied) is writes, site
+
+
 def test_capture_prespawn_none_outside_repo(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()

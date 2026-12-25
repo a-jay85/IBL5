@@ -55,7 +55,19 @@ if [ "$1" = "api" ] && [[ "$2" == repos/*/commits/* ]] && [ -n "${GH_TREE:-}" ];
     exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
-    [ -n "${GH_DIFF_FAIL:-}" ] && exit 1
+    printf '%s\n' "$*" >> "${GH_DIFF_LOG:-/dev/null}"
+    [ -n "${GH_DIFF_FAIL:-}" ] && { printf 'HTTP 406: diff too large\nsecond stderr line\n' >&2; exit 1; }
+    flagged=0
+    [[ " $* " == *" --allow-escape-sequences "* ]] && flagged=1
+    # refuse: gh 2.107 on a diff with escape sequences. old: gh without the flag.
+    if [ "${GH_DIFF_MODE:-}" = refuse ] && [ "$flagged" = 0 ]; then
+        echo 'the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2
+        exit 1
+    fi
+    if [ "${GH_DIFF_MODE:-}" = old ] && [ "$flagged" = 1 ]; then
+        printf 'unknown flag: --allow-escape-sequences\n\nUsage:  gh pr diff\n' >&2
+        exit 1
+    fi
     cat "$GH_DIFF_FIXTURE"
     exit 0
 fi
@@ -965,11 +977,32 @@ assert_not_contains "case39: old could-not-be-anchored wording gone" "$COMMENT_O
 reset_outputs
 f40="$BASE_TMP/f40.json"
 printf '[{"path":"classes/Foo.php","line":12,"body":"Old bug","score":85,"label":"pre-existing"}]' > "$f40"
-GH_DIFF_FAIL=1 post_review_findings 42 deadbeefcafe "Code review" "$f40"
+GH_DIFF_FAIL=1 post_review_findings 42 deadbeefcafe "Code review" "$f40" 2> "$BASE_TMP/case40.err"
+assert_contains "case40: warning carries gh's first stderr line" "$BASE_TMP/case40.err" "could not fetch diff for PR 42 (HTTP 406: diff too large)"
+assert_not_contains "case40: warning drops gh's later stderr lines" "$BASE_TMP/case40.err" "second stderr line"
 assert_contains "case40: finding still posted" "$COMMENT_OUT" "classes/Foo.php:12"
 assert_contains "case40: relabeled important" "$COMMENT_OUT" "<!-- label: important -->"
 assert_not_contains "case40: no pre-existing marker" "$COMMENT_OUT" "<!-- label: pre-existing -->"
 assert_absent   "case40: no review POST" "$REVIEW_OUT"
+
+# case 40b: both `gh pr diff` call sites get the diff from a gh that refuses it
+# without --allow-escape-sequences, and from a gh that predates the flag.
+for mode in refuse old; do
+    reset_outputs
+    : > "$BASE_TMP/diff-calls.txt"
+    GH_DIFF_MODE=$mode GH_DIFF_LOG="$BASE_TMP/diff-calls.txt" \
+        post_review_findings 42 deadbeefcafe "Code review" "$f39" 2> "$BASE_TMP/case40b.err"
+    assert_jq "case40b $mode: important finding gets an inline thread" '.comments | length == 1' "$REVIEW_OUT"
+    assert_contains "case40b $mode: off-diff pre-existing keeps its label" "$COMMENT_OUT" "<!-- label: pre-existing -->"
+    assert_not_contains "case40b $mode: no fetch warning" "$BASE_TMP/case40b.err" "could not fetch diff"
+    assert_contains "case40b $mode: flag passed" "$BASE_TMP/diff-calls.txt" "pr diff 42 --allow-escape-sequences"
+
+    : > "$BASE_TMP/diff-calls.txt"
+    GH_DIFF_MODE=$mode GH_DIFF_LOG="$BASE_TMP/diff-calls.txt" \
+        prf_diff_right_lines 42 added > "$BASE_TMP/case40b.lines" 2> "$BASE_TMP/case40b.err"
+    assert_contains "case40b $mode: no-file call reads the diff" "$BASE_TMP/case40b.lines" $'classes/Foo.php\t12'
+    assert_contains "case40b $mode: no-file call passes the flag" "$BASE_TMP/diff-calls.txt" "pr diff 42 --allow-escape-sequences"
+done
 
 # case 39b: PRF_NIT_CAP env seam
 reset_outputs

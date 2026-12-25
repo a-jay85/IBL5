@@ -634,6 +634,7 @@ jobs:
           PR: ${{ needs.human-signoff.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
+          OVERLAP_RETEST: ${{ vars.OVERLAP_RETEST }}
         run: |
           set -euo pipefail
           # A Dependabot-triggered run has a read-only token, so this write can

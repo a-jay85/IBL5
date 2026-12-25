@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-24
+last_verified: 2026-12-25
 ---
 
 # /pr-burndown
@@ -79,6 +79,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - Do not arm a PR this run did not fix.
 - The fix job never fires post-plan, never waits on a post-plan verdict and never opens an
   interactive repair run.
+  A split job (`--end split`) is the one exception. It runs `bin/post-plan-now` in each part worktree it made, and never on the original PR.
 - Never touch a PR's worktree while a post-plan run is live in it. Check `launchctl list`
   first (Step 6 has the command). A run started from a terminal has no launchctl label,
   so also treat a `post-plan-running` label or a `pgrep -f <abs worktree path>` hit as
@@ -210,6 +211,8 @@ Then put each PR in one pile:
   A NOT READY PR gets no card, except the owner conflict card. Fix what the verdict names, then re-fire post-plan for a
   new verdict. An out-of-date verdict needs only the re-fire
   (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
+  When the card's `size:` line says `too big to review`, the PR gets a split job and no fix job.
+  No fix round can clear its verdict. `bin/pr-next-step` prints `end: split` for it.
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close.
 
@@ -248,6 +251,7 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   no fix job and no card for this reason, and route any other reason on the row as usual.
   A `BLOCKED-CHECK` row in plain `bin/pr-triage` output names the review seat in its
   action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`.
+  An `OVERLAP:` status asks you to wait for the branch update.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
   Dependabot's own rebase command. Dependabot refuses it once anyone else has pushed to
   the branch.
@@ -532,6 +536,19 @@ It reads the PR live, prints one `step:` with its reason, and changes nothing. D
 you worked out yourself. When it prints `unread` and names an argument, find that fact and run it
 again. Any other `unread` waits for the next run. Name that PR in the reply.
 
+A PR over the reviewer's size cap has one problem, `size:over`. Run the printed `label:` command first.
+That command adds the `too-big-to-review` label for a split that launches or ran. It removes the label
+from a PR that now fits the cap or cannot be split, so run it with any step that prints it.
+On `end: split`, build the prompt with `--end split` and launch it without a waiter. The job opens
+smaller PRs from the same change and leaves the original alone.
+Run the script again when the job lands. It prints `tell`. Tell the owner the PR is too big to
+review, and link the PR of each part branch that the `pr-burndown split:` comment lists. Pass on any
+`Closes` line that comment says is missing, and say the original can be closed
+when they merge. A result that starts with `blocked:` goes in that message too. Never launch a
+second split for the same PR.
+When the owner decides the merge, the script prints `tell` first. Ask whether to split. On a yes,
+launch the split job by hand with `[for: size:over]` in `--covers`.
+
 Judge the arguments from the PR itself:
 
 - **`--findings`.** Each important finding in the newest review that no later commit fixed. A nit does
@@ -688,14 +705,14 @@ defined below):
 
 ```bash
 <main checkout>/bin/pr-fix-job-prompt N --dir <D>/jobs --covers "<plain words>" \
-  --chores <D>/jobs/pN.chores.txt --end arm|not-ready|look \
+  --chores <D>/jobs/pN.chores.txt --end arm|not-ready|look|split \
   [--conflicts "<file>: <how to resolve it>; ..."] [--tests "<extra tests>"] [--plan <file>] [--simple]
 ```
 
 `--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from
 "Unarmed PRs". `not-ready` resolves them and does not arm. `bin/pr-next-step` prints which one to use. It prints
 `not-ready` for a NOT READY PR, for an "Owner decides" PR (Step 4 § Hold and ask-first rules) and when a problem stays out of the job. It prints `look` for a "Come back" pick. `look` saves before and after
-screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. The script reads the
+screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. `split` writes the split job instead. It needs no chores, takes no `--simple`, and never gets a waiter. The script reads the
 branch, worktree and plan itself. Pass `--plan` when the plan's name differs from the
 branch. It writes `$D/jobs/pN.txt` and prints its size. Exit 2 means it refused and wrote
 nothing (a closed PR, bad chores or arguments). Exit 7 means `pN.pid` names a live job.

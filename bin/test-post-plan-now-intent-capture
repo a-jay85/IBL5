@@ -201,4 +201,52 @@ else
     h_fail "--pr: got rc=$RC calls='$(cat "$STUB_LOG")': $ERR"
 fi
 
+# Case 7: a diff over the reviewer's cap warns and still launches.
+BIG="too big to review"
+UNMEASURED="could not measure the diff size"
+unset GH_PR_JSON
+big_file() { head -c 260000 /dev/zero | tr '\0' 'x' > "$1"; }
+git -C "$MAIN" config branch.feat-capture.iblBase master
+big_file "$WT/Big.txt"
+for mode in --foreground ""; do
+    fire "$WT" 0 ${mode:+"$mode"}
+    if says "$BIG" && launched; then
+        h_pass "over-cap tree warns and still launches (${mode:-detach})"
+    else
+        h_fail "over-cap tree (${mode:-detach}): want the warning and a launch; got rc=$RC: $ERR"
+    fi
+done
+rm "$WT/Big.txt"
+fire "$WT" 0 --foreground
+if ! says "$BIG" && ! says "$UNMEASURED" && launched; then
+    h_pass "a small change gets no size warning"
+else
+    h_fail "small change: want no size warning and a launch; got rc=$RC: $ERR"
+fi
+
+# A stacked branch is measured against its parent, so the parent's size does not count.
+git -C "$MAIN" worktree add --quiet -b feat-parent "$TMP/feat-parent" master
+big_file "$TMP/feat-parent/Big.txt"
+git -C "$TMP/feat-parent" add Big.txt
+git -C "$TMP/feat-parent" commit --quiet -m "parent"
+git -C "$TMP/feat-parent" push --quiet origin feat-parent
+git -C "$MAIN" fetch --quiet origin
+git -C "$MAIN" worktree add --quiet -b feat-child "$TMP/feat-child" feat-parent
+printf 'one\n' > "$TMP/feat-child/One.txt"
+git -C "$MAIN" config branch.feat-child.iblBase feat-parent
+fire "$TMP/feat-child" 0 --foreground
+if ! says "$BIG" && ! says "$UNMEASURED" && launched; then
+    h_pass "a stacked branch is measured against its parent"
+else
+    h_fail "stacked branch: want no size warning and a launch; got rc=$RC: $ERR"
+fi
+
+git -C "$MAIN" config branch.feat-capture.iblBase no-such-branch
+fire "$WT" 0 --foreground
+if says "$UNMEASURED" && launched; then
+    h_pass "a base that does not exist: says it cannot measure, and launches"
+else
+    h_fail "missing base: want the cannot-measure warning and a launch; got rc=$RC: $ERR"
+fi
+
 h_done

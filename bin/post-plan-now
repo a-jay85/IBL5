@@ -805,6 +805,20 @@ if [ ! -f "$PLAN_FILE" ]; then   # owner-request capture
     fi
 fi
 
+# The slim reviewer refuses a diff over its cap and then holds the PR. Say so before a run is spent.
+# A warning only: neither a big diff nor a failed measure stops the launch.
+_size=$(exec 2>/dev/null
+    . "$PPN_SELF_DIR/lib/branch-base.sh" && . "$PPN_SELF_DIR/lib/review-size.sh" \
+        && _b=$(branch_base_merge_target "$ROOT" "$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)") \
+        && _n=$(review_size_tree "$ROOT" "$_b") && _c=$(review_size_cap) \
+        && review_size_line "$_n" "$_c") || _size=""
+case "$_size" in
+    *"too big to review"*)
+        echo "post-plan-now: warn: this diff is $_size. The review will hold the PR, and no fix round can clear that. Split it into smaller PRs." >&2 ;;
+    [0-9]*) ;;
+    *) echo "post-plan-now: warn: could not measure the diff size, so this run may be over the reviewer's cap." >&2 ;;
+esac
+
 [ -f "$PLAN_FILE" ] \
     || echo "post-plan-now: warn — no plan at $PLAN_FILE; the harness will try a slug-drift match (<prefix>-$SLUG.md) and otherwise run plan-blind. Pass --plan <abs-path> to name one explicitly." >&2
 

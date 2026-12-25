@@ -76,6 +76,7 @@ case "$1 $2" in
                  if [ -n "${THREADS_FIXTURE:-}" ]; then cat "$THREADS_FIXTURE"; else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; fi ;;
   api*)
     case "$*" in
+      */compare/*)     if [ -f "$FIX/compare.json" ]; then cat "$FIX/compare.json"; else echo 'gh: HTTP 502' >&2; exit 1; fi ;;
       *update-branch*) rc=0; [ -f "$FIX/update-branch-rc" ] && rc="$(cat "$FIX/update-branch-rc")"
                        [ "$rc" = 0 ] && echo '{"message":"Updating pull request branch."}'; exit "$rc" ;;
       *protection*)    if [ -f "$FIX/protection.json" ]; then cat "$FIX/protection.json"; else echo '{"required_status_checks":{"contexts":["Tests and Analysis","E2E Tests","human-signoff"]}}'; fi ;;
@@ -1436,6 +1437,8 @@ k_wait pending 'MASTER-RED: master is red at a7395a7'
 assert_match  "KW2 master red"               '^merge-wait: MASTER-RED: master is red at a7395a7$' "$OUT"
 k_wait pending 'WAIT: anchors not reported/completed: Tests and Analysis'
 assert_match  "KW3 running checks print none" '^merge-wait: none$' "$OUT"
+k_wait pending 'OVERLAP: master abc1234 changed bin/x; updating branch'
+assert_match  "KW6 overlap hold"             '^merge-wait: OVERLAP: master abc1234 changed bin/x; updating branch$' "$OUT"
 k_wait success 'REVIEW-WAIT: stale text'
 assert_match  "KW4 a green status prints none" '^merge-wait: none$' "$OUT"
 k_wait pending $'REVIEW-HOLD: a\nhead: forged'
@@ -2219,6 +2222,13 @@ assert_match  "MR5 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                      
 assert_match  "MR5 review-wait action"   '^wait for /pr-review \(REVIEW-WAIT\)$' "$(row_action "$OUT" 95)"
 assert_absent "MR5 no re-run CI advice"  're-run CI'                            "$(row_action "$OUT" 95)"
 
+# MR5b: OVERLAP: names the pending branch update, never a CI re-run.
+mr_fixture 99 'OVERLAP: master abc1234 changed bin/x; updating branch'
+run_triage "$FIX" --arm
+assert_match  "MR5b bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                          "$(row_bucket "$OUT" 99)"
+assert_match  "MR5b overlap action"       '^wait for the branch update \(OVERLAP\)$' "$(row_action "$OUT" 99)"
+assert_absent "MR5b no re-run CI advice"  're-run CI'                                "$(row_action "$OUT" 99)"
+
 # MR6: REVIEW-HOLD: asks for a human review.
 mr_fixture 96 'REVIEW-HOLD: important finding'
 run_triage "$FIX" --arm
@@ -2263,5 +2273,142 @@ echo '[]' > "$FIX/comments-97.json"
 run_triage "$FIX" --held
 assert_match  "MR8 --held names the brake" '^#97  .*merge brake: master is red \(lifts when master goes green\)' "$OUT"
 assert_status "MR8 exit 0"                 0                                                                  "$ST"
+
+# --- SZ1..SZ11: the card's size line against the slim reviewer's cap ---------------
+SZ_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# SZ1: the helper reads the cap from slim_review.py, so a changed or removed constant shows.
+SZ_COPY="$(mktemp -d -p "$TMP")"
+mkdir -p "$SZ_COPY/bin/lib" "$SZ_COPY/tools/postplan-harness"
+cp "$SCRIPT_DIR/lib/review-size.sh" "$SZ_COPY/bin/lib/review-size.sh"
+cp -R "$SZ_ROOT/tools/postplan-harness/harness" "$SZ_COPY/tools/postplan-harness/harness"
+SZ_SEAT="$SZ_COPY/tools/postplan-harness/harness/slim_review.py"
+sed -E 's/^DIFF_FILE_CAP = .*/DIFF_FILE_CAP = 123/' "$SZ_SEAT" > "$SZ_SEAT.tmp" && mv "$SZ_SEAT.tmp" "$SZ_SEAT"
+OUT="$(. "$SZ_COPY/bin/lib/review-size.sh"; review_size_cap)"
+assert_match  "SZ1 cap is read from slim_review.py" '^123$' "$OUT"
+grep -v '^DIFF_FILE_CAP = ' "$SZ_SEAT" > "$SZ_SEAT.tmp" && mv "$SZ_SEAT.tmp" "$SZ_SEAT"
+ST=0; OUT="$(. "$SZ_COPY/bin/lib/review-size.sh"; review_size_cap)" || ST=$?
+assert_status "SZ1 missing constant returns 1" 1 "$ST"
+assert_status "SZ1 missing constant prints nothing" "" "$OUT"
+
+# shellcheck source=bin/lib/review-size.sh
+. "$SCRIPT_DIR/lib/review-size.sh"
+
+# SZ2: boundary.
+assert_status "SZ2 at the cap"   "250000 bytes" "$(review_size_line 250000 250000)"
+assert_status "SZ2 over the cap" "250001 bytes, too big to review (the reviewer stops at 250000)" "$(review_size_line 250001 250000)"
+
+# SZ3: unreadable input is never printed as a size.
+for sz_pair in ':250000' '100:' '12x:250000' '-5:250000'; do
+    assert_status "SZ3 unreadable $sz_pair" "unknown (diff not readable)" \
+        "$(review_size_line "${sz_pair%%:*}" "${sz_pair#*:}")"
+done
+
+# SZ4: the worktree measure counts uncommitted and untracked files and leaves the index alone.
+SZ_REPO="$(mktemp -d -p "$TMP")"
+git init -q "$SZ_REPO"
+git -C "$SZ_REPO" config user.name t
+git -C "$SZ_REPO" config user.email t@example.com
+echo 'ignored.bin' > "$SZ_REPO/.gitignore"
+echo a > "$SZ_REPO/a"
+git -C "$SZ_REPO" add .gitignore a
+git -C "$SZ_REPO" commit -qm base
+SZ_A="$(git -C "$SZ_REPO" rev-parse HEAD)"
+assert_status "SZ4 clean tree is 0" 0 "$(review_size_tree "$SZ_REPO" HEAD)"
+printf '%02000d\n' 0 > "$SZ_REPO/ignored.bin"
+assert_status "SZ4 ignored file does not count" 0 "$(review_size_tree "$SZ_REPO" HEAD)"
+printf '%01000d\n' 0 >> "$SZ_REPO/a"
+SZ_EDIT="$(review_size_tree "$SZ_REPO" HEAD)"
+[ "$SZ_EDIT" -gt 1000 ] && pass "SZ4 uncommitted edit counts" || failcase "SZ4 uncommitted edit counts - got $SZ_EDIT"
+printf '%01000d\n' 0 > "$SZ_REPO/new"
+SZ_BEFORE="$(git -C "$SZ_REPO" status --porcelain)"
+SZ_BOTH="$(review_size_tree "$SZ_REPO" HEAD)"
+[ "$SZ_BOTH" -gt "$((SZ_EDIT + 1000))" ] && pass "SZ4 untracked file counts" || failcase "SZ4 untracked file counts - got $SZ_BOTH after $SZ_EDIT"
+assert_status "SZ4 status unchanged" "$SZ_BEFORE" "$(git -C "$SZ_REPO" status --porcelain)"
+
+# SZ5: the commit measure equals git's own diff, and an absent commit returns 1.
+git -C "$SZ_REPO" add a new
+git -C "$SZ_REPO" commit -qm small
+SZ_B="$(git -C "$SZ_REPO" rev-parse HEAD)"
+assert_status "SZ5 matches git diff" "$(($(git -C "$SZ_REPO" diff "$SZ_A" "$SZ_B" | wc -c)))" \
+    "$(review_size_commits "$SZ_REPO" "$SZ_A" "$SZ_B")"
+ST=0; OUT="$(review_size_commits "$SZ_REPO" "$SZ_A" "$(printf '%040d' 9)")" || ST=$?
+assert_status "SZ5 absent commit returns 1" 1 "$ST"
+printf '%0260000d\n' 0 > "$SZ_REPO/big"
+git -C "$SZ_REPO" add big
+git -C "$SZ_REPO" commit -qm big
+SZ_BIG="$(git -C "$SZ_REPO" rev-parse HEAD)"
+
+# sz_card <pr> <head sha> <compare json|none> — one card whose head is a scratch commit.
+sz_card() {
+    local n="$1" sha="$2" compare="$3"
+    k_fixture "$n"
+    jq --arg sha "$sha" '.headRefOid = $sha | .baseRefName = "master"' "$FIX/view-$n.json" > "$FIX/view.tmp"
+    mv "$FIX/view.tmp" "$FIX/view-$n.json"
+    printf '{"tree":{"sha":"%s"}}\n' "$KTREE_HEAD" > "$FIX/gitcommit-$sha.json"
+    [ "$compare" = none ] || printf '%s\n' "$compare" > "$FIX/compare.json"
+}
+sz_base() { printf '{"merge_base_commit":{"sha":"%s"}}' "$1"; }
+sz_lines() { grep -c '^size: ' <<< "$OUT"; }
+
+# SZ6: over the cap.
+sz_card 601 "$SZ_BIG" "$(sz_base "$SZ_B")"
+PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 601
+assert_status "SZ6 exit 0" 0 "$ST"
+assert_status "SZ6 one size line" 1 "$(sz_lines)"
+assert_match  "SZ6 too big" '^size: [0-9]+ bytes, too big to review \(the reviewer stops at 250000\)$' "$OUT"
+assert_match  "SZ6 asks GitHub for the merge base" 'compare/master\.\.\.' "$(cat "$FIX/calls.log")"
+assert_absent "SZ6 never asks GitHub for the diff" '^pr diff 601' "$(cat "$FIX/calls.log")"
+
+# SZ7: small change.
+sz_card 602 "$SZ_B" "$(sz_base "$SZ_A")"
+PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 602
+assert_status "SZ7 exit 0" 0 "$ST"
+assert_match  "SZ7 plain byte count" '^size: [0-9]+ bytes$' "$OUT"
+SZ_SMALL_OUT="$(grep -v '^size: ' <<< "$OUT")"
+
+# SZ8: no compare reply prints unknown and changes nothing else.
+sz_card 602 "$SZ_B" none
+PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 602
+assert_status "SZ8 exit 0" 0 "$ST"
+assert_match  "SZ8 unknown size" '^size: unknown \(diff not readable\)$' "$OUT"
+assert_status "SZ8 every other line unchanged" "$SZ_SMALL_OUT" "$(grep -v '^size: ' <<< "$OUT")"
+sz_card 602 "$SZ_B" "$(sz_base "$SZ_A")" # a readable compare, so only the git dir can fail
+PR_TRIAGE_GIT_DIR="" run_triage "$FIX" --card 602
+assert_status "SZ8 empty git dir exit 0" 0 "$ST"
+assert_match  "SZ8 empty git dir unknown size" '^size: unknown \(diff not readable\)$' "$OUT"
+
+# SZ9: a failed pr view is a fetch failure, like its sibling fields.
+sz_card 603 "$SZ_B" "$(sz_base "$SZ_A")"
+echo 1 > "$FIX/view-rc-603"
+PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 603
+assert_status "SZ9 exit 1" 1 "$ST"
+assert_match  "SZ9 size fetch failed" '^size: unknown \(fetch failed\)$' "$OUT"
+
+# SZ10: a compare reply with no merge base is unreadable.
+sz_card 604 "$SZ_B" '{}'
+PR_TRIAGE_GIT_DIR="$SZ_REPO" run_triage "$FIX" --card 604
+assert_status "SZ10 exit 0" 0 "$ST"
+assert_match  "SZ10 unknown size" '^size: unknown \(diff not readable\)$' "$OUT"
+
+# SZ11: the gadget parses a card the same with or without the size line.
+ST=0; OUT="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$SCRIPT_DIR/pr-burndown-gadget" <<'PY' 2>&1
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("pbg", sys.argv[1])
+spec = importlib.util.spec_from_loader("pbg", loader)
+mod = importlib.util.module_from_spec(spec)
+sys.modules["pbg"] = mod
+loader.exec_module(mod)
+base = 'head: 0000000 mss=BLOCKED mergeable=MERGEABLE auto-merge=off labels=none title="t" files=1 +1 -0 branch=b\nci: pass=1 fail=0 pending=0\n'
+head, rest = base.split("\n", 1)
+with_line = lambda line: head + "\n" + line + "\n" + rest
+plain = mod.parse_card(base)
+big = mod.parse_card(with_line("size: 260000 bytes, too big to review (the reviewer stops at 250000)"))
+unknown = mod.parse_card(with_line("size: unknown (diff not readable)"))
+assert plain == big == unknown, (plain, big, unknown)
+print("same")
+PY
+)" || ST=$?
+assert_status "SZ11 gadget ignores the size line" "0 same" "$ST $OUT"
 
 h_done

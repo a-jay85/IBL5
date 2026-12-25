@@ -510,13 +510,34 @@ prefire_parent_gone() {
 
 # Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
 # A recorded parent that is gone also gives origin/master. Each caller then passes its changed-file
-# list through prefire_drop_landed.
+# list through prefire_add_tip_paths and prefire_drop_landed.
 prefire_phpunit_base() {
     local cfg
     if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
     cfg=$(prefire_recorded_parent)
     if [ -n "$cfg" ] && ! prefire_parent_gone; then printf '%s\n' "$cfg"; return 0; fi
     printf 'origin/master\n'
+}
+
+# prefire_add_tip_paths <changed-file> <diff args...> — call before prefire_drop_landed, with the
+# caller's own diff args. When the recorded parent is gone, a child that reverts or deletes the
+# parent's work leaves no trace in the merge-base diff. The diff from the recorded parent tip
+# (branch.<name>.iblBaseTip, an ancestor of HEAD) still shows it, so its paths not yet listed are
+# appended. Without a usable tip, or on any error, the list stays as it was. Always exits 0.
+prefire_add_tip_paths() {
+    local list="$1" br tip more="$1.tip" new="$1.new"
+    shift
+    prefire_parent_gone || return 0
+    br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || return 0
+    tip=$(git config "branch.$br.iblBaseTip" 2>/dev/null) || return 0
+    tip=$(git rev-parse --verify -q "$tip^{commit}" 2>/dev/null) || return 0
+    git merge-base --is-ancestor "$tip" HEAD 2>/dev/null || return 0
+    if git -c core.quotePath=false diff "$@" --no-renames "$tip" -- > "$more" 2>/dev/null \
+        && awk -F'\t' 'FILENAME == ARGV[1] { seen[$NF] = 1; next } !($NF in seen)' "$list" "$more" > "$new"; then
+        cat "$new" >> "$list"
+    fi
+    rm -f "$more" "$new"
+    return 0
 }
 
 # prefire_drop_landed <changed-file> edits the list in place. It acts only when the recorded parent
@@ -616,6 +637,7 @@ prefire_phpunit_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_add_tip_paths "$changed" --name-status
     prefire_drop_landed "$changed" # phpunit
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
@@ -759,6 +781,7 @@ prefire_pytest_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_add_tip_paths "$changed" --name-status
     prefire_drop_landed "$changed" # pytest
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
@@ -1026,6 +1049,7 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     selout="$changed.sel"
     if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
         && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
+        && prefire_add_tip_paths "$changed" --name-only \
         && prefire_drop_landed "$changed" \
         && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then
@@ -1080,6 +1104,7 @@ shell_new_bin_help() {
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$added" 2>/dev/null; then
         rm -f "$added"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_add_tip_paths "$added" --name-only --diff-filter=A
     prefire_drop_landed "$added" # bin-help
     while IFS= read -r path; do
         case "$path" in
@@ -1124,6 +1149,7 @@ prefire_shell_select() { # <list-file>
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null; then
         rm -f "$changed"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_add_tip_paths "$changed" --name-only
     prefire_drop_landed "$changed" # shell
     while IFS= read -r path; do
         case "$path" in

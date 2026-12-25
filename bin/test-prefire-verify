@@ -1061,6 +1061,43 @@ JSB=${JSB:-jsb-native}; cd "$JSB"
 echo "DIR=$DIR"; ls "$DIR"
 echo "DIR=x"; ls "$DIR"
 D+=x; ls "$D"
+echo "looking for JSB_DIR"; cd "$JSB_DIR" && ls
+echo "a; for JSB_DIR"; cd "$JSB_DIR"
+echo "x; JSB_DIR=1"; cd "$JSB_DIR"
+echo 'a | read JSB_DIR'; cd "$JSB_DIR"
+echo "$(echo "a; JSB_DIR=1")"; cd "$JSB_DIR"
+echo "a > b" "q; JSB_DIR=1"; cd "$JSB_DIR"
+bash -c 'echo "x; D=1"; cd "$D"'
+grep -c 'x; D=1' f; cd "$D"
+echo read D; cd "$D"
+[ -n "$JSB_DIR" ] || JSB_DIR=jsb-native; cd "$JSB_DIR" && sh x.sh
+test -d x || D=ibl5; ls "$D"
+test -d x || { D=ibl5; }; ls "$D"
+test -d x || export D=ibl5; ls "$D"
+test -d x && D=ibl5; ls "$D"
+test -d x && A=1 D=ibl5 || true; ls "$D"
+if test -d x; then D=ibl5; fi; ls "$D"
+if test -d x; then echo y; D=ibl5; fi; ls "$D"
+if test -d x; then :; else D=ibl5; fi; ls "$D"
+if true; then :; else D=ibl5; fi; ls "$D"
+ls "$D"; D=ibl5
+cat "$(dirname "$(pwd)")/sibling/f"
+ls "$(dirname "$(pwd -P)")"
+ls $(dirname $(pwd -L))
+ls $(dirname `pwd`)
+ls "$(dirname `pwd`)"
+cd 2>/dev/null; ls
+cd >/dev/null 2>&1; ls
+cd 2>&1; ls
+cd >&/dev/null; ls
+grep -rf/abs/pat x
+tar -xzf/abs/a.tar
+gcc -xI../sib x.c
+ls /{Users,opt}
+printenv JSB_DIR
+printenv -0 A "B"
+echo ${#JSB_DIR}
+printenv D; D=ibl5
 ROWS
 )
     [ -z "$bad" ] || note "not flagged: $bad"
@@ -1104,6 +1141,24 @@ bash -c 'D=ibl5; ls $D'
 D=ibl5; D="$D/x"; ls "$D"
 cd -P ibl5 && ls
 make -Cibl5 test
+cd ibl5 && D=x && ls "$D"
+D=x; cd "$D"
+true || exit 1; D=ibl5; ls "$D"
+if test -d x; then :; fi; D=ibl5; ls "$D"
+test -d x || D=a; D=ibl5; ls "$D"
+export D=ibl5; printenv D
+D=ibl5; echo ${#D}
+echo "a b" | while read -r v; do echo "$v"; done
+printf x | { IFS= read -r v; echo "$v"; }
+while IFS=" " read -r v w; do echo "$v$w"; done < f
+if read v; then echo "$v"; fi
+x="a; b"; echo "$x"
+ls foo2>x
+echo y 2>/dev/null
+ls @ROOT@|wc -l
+ls @ROOT@&
+ls @ROOT@>/dev/null
+wc -l @ROOT@<f
 ROWS
 )
     [ -z "$bad" ] || note "wrongly flagged: $bad"
@@ -3846,6 +3901,85 @@ case_deleted_parent_matrix_loop_drops_landed() {
     want_cnt famRun 2
 }
 
+# The child undoes the parent's work, so those paths leave the merge-base diff. The recorded
+# parent tip brings them back.
+undo_parent_case() { # after shell_case; <tip value: parent|none|bogus|stray>
+    local tip
+    (
+        cd "$R" && git checkout -q master && printf 'one\n' > a.txt \
+            && git add -A && git commit -q -m a && git checkout -q -b parent \
+            && printf 'two\n' >> a.txt && printf 'added\n' > added.txt \
+            && git add -A && git commit -q -m parent && git checkout -q -b child \
+            && printf 'one\n' > a.txt && rm added.txt && printf 'c\n' > child.txt \
+            && git add -A && git commit -q -m child && git checkout -q master \
+            && git merge -q --squash parent >/dev/null 2>&1 && git commit -q -m 'parent, squashed' \
+            && git update-ref refs/remotes/origin/master master && git checkout -q child \
+            && git config branch.child.iblBase parent
+    ) || { echo "HARNESS-SETUP: undo-parent fixture failed" >&2; exit 2; }
+    case "$1" in
+        parent) tip=$(git -C "$R" rev-parse parent) ;;
+        bogus) tip=0123456789012345678901234567890123456789 ;;
+        stray) tip=$(git -C "$R" commit-tree 'parent^{tree}' -p parent -m stray) ;;
+        none) tip="" ;;
+    esac
+    [ -z "$tip" ] || git -C "$R" config branch.child.iblBaseTip "$tip"
+    git -C "$R" branch -q -D parent
+}
+
+# selected_paths <diff args...> — runs the two list helpers as a caller does, prints the sorted list.
+selected_paths() {
+    (
+        cd "$R" || exit 1
+        BASE_OPT=""
+        say() { :; }
+        eval "$(sed -n -e '/^prefire_recorded_parent() {/,/^}/p' -e '/^prefire_parent_gone() {/,/^}/p' \
+            -e '/^prefire_add_tip_paths() {/,/^}/p' -e '/^prefire_drop_landed() {/,/^}/p' "$GATE")"
+        list="$D/selected"
+        git diff "$@" --no-renames "$(git merge-base origin/master HEAD)" -- > "$list" || exit 1
+        ! declare -F prefire_add_tip_paths >/dev/null || prefire_add_tip_paths "$list" "$@"
+        prefire_drop_landed "$list" 2>/dev/null
+        LC_ALL=C sort "$list" | tr '\t\n' ': '
+    )
+}
+
+case_deleted_parent_tip_selects_undone_paths() {
+    shell_case
+    undo_parent_case parent
+    OUT=$(selected_paths --name-only)
+    [ "$OUT" = "a.txt added.txt child.txt " ] || note "name-only list: $OUT"
+    OUT=$(selected_paths --name-status)
+    [ "$OUT" = "A:child.txt D:added.txt M:a.txt " ] || note "name-status list: $OUT"
+}
+
+case_deleted_parent_unusable_tip_changes_nothing() {
+    local kind
+    for kind in none bogus stray; do
+        shell_case
+        undo_parent_case "$kind"
+        OUT=$(selected_paths --name-only)
+        [ "$OUT" = "child.txt " ] || note "tip $kind list: $OUT"
+    done
+}
+
+case_deleted_parent_tip_reaches_every_caller() { # phpunit, pytest, shell and bin-help select
+    local n
+    n=$(grep -cE 'prefire_add_tip_paths "\$(changed|added)" --name-(only|status)' "$GATE")
+    OUT="$n"
+    [ "$n" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+}
+
+test_deleted_parent_tip_runs_reverted_test() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    local tip; tip=$(git -C "$R" log --format=%H -1 --grep='^parent$' child)
+    git -C "$R" config branch.child.iblBaseTip "$tip"
+    git -C "$R" show "$tip^:ibl5/tests/Other/UnrelatedTest.php" > "$R/ibl5/tests/Other/UnrelatedTest.php" \
+        || { echo "HARNESS-SETUP: revert failed" >&2; exit 2; }
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Could-not-run matrix rows (exit 5) and mid-run DB / Docker loss (exit 3)
@@ -4301,6 +4435,10 @@ case_harness_loop_no_match_runs
 case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe
 case_harness_loop_stacked_base_runs
+case_deleted_parent_tip_selects_undone_paths
+case_deleted_parent_unusable_tip_changes_nothing
+case_deleted_parent_tip_reaches_every_caller
+test_deleted_parent_tip_runs_reverted_test
 case_matrix_row_127_could_not_run
 case_matrix_row_126_could_not_run
 case_matrix_row_124_could_not_run

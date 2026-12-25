@@ -315,7 +315,7 @@ check_gh_pr() {
 # Every way a plan spells a Playwright run, with the package.json test:e2e scripts.
 # Flags, each with an optional value: `--cwd ibl5`, `--cwd=ibl5`, `-C ibl5`. No {n}, for awk.
 PM_FLAGS_RE='( +--?[A-Za-z][A-Za-z-]*(=[^ `;|&]*| +[^- `;|&][^ `;|&]*)?)*'
-PW_RE="((npx|bunx)$PM_FLAGS_RE|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?) playwright test|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( run)?$PM_FLAGS_RE test:e2e(:[a-z0-9:-]+)?"
+PW_RE="((npx|bunx)$PM_FLAGS_RE|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?) (playwright|@playwright/test)(@[^ \`;|&]*)? test|[^ \`;|&]*\.bin/playwright test|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( run)?$PM_FLAGS_RE test:e2e(:[a-z0-9:-]+)?"
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|'"$PW_RE"
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
@@ -337,9 +337,9 @@ MUTATE_BY_HAND_RE='[Mm]utations? by hand'
 SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|ed|ted)? (the|a|an|each|this|that|its) [A-Za-z `_-]{0,30}(form|button|link)|[Ll]og(s|ged)? (into|(in|on) (as|to|and|then))|[Ll]og(s|ged)? in,|[Ss]ign(s|ed)? (in|on) (as|to|and|then)|[Ss]ign(s|ed)? in(to|,))([^A-Za-z]|$)'
 # "Click Save" and "Submit the depth chart": the verb opens a clause, and any object counts
 # but the NOT_SITE_RE ones, which are about code or a PR, or have their own refusal.
-SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
+SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|([Dd]ouble-|[Rr]ight-)?[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
 # "Have the GM click Save": a person word opens the order instead of a clause.
-PERSON_ORDER_RE='(^|[^A-Za-z])(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
+PERSON_ORDER_RE='(^|[^A-Za-z])(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*(([Ss]ubmit|([Dd]ouble-|[Rr]ight-)?[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
 NOT_SITE_RE='([Ss]ubmit(ting)?|[Cc]lick(ing)?|[Pp]ress(ing)?|[Tt]ap(ping)?) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
 # Where an order can start.
 LEAD_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|([Tt]hen|[Nn]ow|[Aa]nd|[Aa]lso|[Pp]lease|[Mm]anually|must|should) |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)'
@@ -359,15 +359,21 @@ DB_READ_RE="$LEAD_RE([Qq]uery|[Ss]elect|[Cc]ount)[^.;|]{0,60}\`ibl_[A-Za-z0-9_]+
 CODE_SUBJECT_RE='(Repository|Service|[Cc]lass|[Mm]ethod|[Ff]unction|[Mm]igration|\.php|\.sql).*([Qq]uery|[Ss]elect|[Cc]ount|[Cc]heck|[Cc]onfirm|[Vv]erify|[Rr]ead)'
 # Running the app or its database outside a test. Read in every paragraph too.
 # A name after "run", "with" and so on is a command. Elsewhere it may only be a file to edit.
-CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*'
+# What may stand between "run" and the command: a cd, a wrapper such as sudo, a variable.
+CMD_PRE_RE='(cd [^`;|&]* && )?((sudo|time|nohup|nice|exec|command|env|timeout [0-9]+[smh]?|[A-Z_][A-Z0-9_]*=[^ `;|&]*) +)*'
+CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?'"$CMD_PRE_RE"
 # An interpreter counts only with a script file, and not with -n (syntax check) or -m.
 SCRIPT_RUN_RE="(bash|sh|zsh|python3?|node|perl|ruby|bun) (-[a-lo-zA-Z]+ )*[^ \`;|&-]([^ \`;|&]*/[^ \`;|&]*|[^ \`;|&]*\.(sh|bash|py|js|mjs|cjs|ts|pl|rb|php))"
-BIN_OR_SCRIPT_RE="((\./|ibl5/)?bin/[a-z0-9-]+|$SCRIPT_RUN_RE)"
-APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|(mysql|mariadb) ([-<][^ \`]*|[A-Za-z0-9_\$\"{}]+ +(-[A-Za-z-][^ \`]*|<))|wget [^ \`]+)|${CMD_LEAD_RE}${BIN_OR_SCRIPT_RE}"
+BIN_OR_SCRIPT_RE="((\./|ibl5/)?bin/[a-z0-9-]+|$SCRIPT_RUN_RE|[^ \`;|&]*/[^ \`;|&]*\.(sh|bash|py|pl|rb))"
+# In a code span an interpreter with a script, or a database client with any argument, is a command.
+SPAN_RUN_RE="\`${CMD_PRE_RE}$SCRIPT_RUN_RE|\`([^\`]*[|;&] *)?${CMD_PRE_RE}([^ \`;|&]*/)?(mysql|mariadb) +[A-Za-z_\$\"{]"
+# "Run A and B", where app_use has already put " ; " in place of the safe A.
+RUN_LIST_RE="[Rr]un(s|ning)?:? ?([ ,\`]|and|then|or|plus)*;([^A-Za-z.\`]*\`?([ ,;]|and|then|or|plus)*)+\`?${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}"
+APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|([^ \`;|&]*/)?(mysql|mariadb) ([-<][^ \`]*|[A-Za-z0-9_\$\"{}-]+ +(-[A-Za-z-][^ \`]*|<))|wget [^ \`]+)|${CMD_LEAD_RE}${BIN_OR_SCRIPT_RE}"
 # "Run the backfill script", then a quoted command: a few plain words may follow the verb.
-NAMED_RUN_RE="(^|[^A-Za-z])([Rr](e-?)?un(s|ning)?|[Aa]pply|[Ee]xecute|[Ii]nvoke|[Cc]all|[Ll]aunch|[Tt]rigger)[*_]*( +[A-Za-z0-9_-]+){0,4}:?[*_]* +[*_]*\`(cd [^\`;|&]* && )?([A-Z_]+=[^ \`;|&]* )*${BIN_OR_SCRIPT_RE}"
+NAMED_RUN_RE="(([Ff]irst|[Nn]ext|[Ff]inally|[Ll]ast),|(^|[^A-Za-z])[Dd]o:?) +[*_]*\`${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}|(^|[^A-Za-z])([Rr](e-?)?un(s|ning)?|[Aa]pply|[Ee]xecute|[Ii]nvoke|[Cc]all|[Ll]aunch|[Tt]rigger|[Ss]tart|[Kk]ick off)[*_]*( +[A-Za-z0-9_-]+){0,4}:?[*_]* +[*_]*\`${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}"
 # A list item that is only a command. Its intro says whether the list is run or edited.
-BARE_CMD_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*(\./|ibl5/)?bin/[a-z0-9-]+( [^`]*)?`[*_.;, ]*$'
+BARE_CMD_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'"$CMD_PRE_RE"'(\./|ibl5/)?bin/[a-z0-9-]+( [^`]*)?`[*_.;, ]*$'
 ORDERED_ITEM_RE='^ *[0-9]+[.)] '
 PATH_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'
 RUN_INTRO_RE='(^|[^A-Za-z])([Rr]un(s|ning)?|[Ee]xecute|[Ii]nvoke|[Aa]pply|[Cc]ommands?|[Ss]teps?)([^A-Za-z]|$)'
@@ -375,6 +381,8 @@ FILE_INTRO_RE='(^|[^A-Za-z])([Ff]iles?|[Ee]dit(s|ed)?|[Cc]hange[sd]?|[Mm]odif[a-
 # A matrix row CI runs says so in a cell or names a test.
 CI_ROW_RE='\| *[*_`]*CI[*_`]* *\||\.spec\.ts|tests/[A-Za-z0-9_]|[A-Za-z]Tests?(\.php)?([^A-Za-z]|$)'
 APP_URL_RE='(([Cc]heck|[Cc]onfirm|[Vv]erify|[Cc]all|[Rr]equest|[Hh]it|[Qq]uery|[Pp]ing|[Rr]ead|[Cc]ompare|[Ss]end|[Pp]ost|GET|POST)( (that|to|the|a|each|request))*|GET|POST) [`"]*((GET|POST) )?/ibl5/[^ `"]*|/ibl5/[^ `"]*[`"]* (still |now )?(return|respond|show|give|answer|load|render)s?([^A-Za-z]|$)'
+# "Login" and "Hit" are often nouns, so each needs what an order puts after it.
+SITE_VERB_RE="$LEAD_RE([Ll]ogin( (as|to|with) | and $PAGE_VERB_RE )|[Aa]uthenticate as |[Hh]it (the )?([*_\`\"'<[]*[A-Z][a-z]+[*_\`\"'>]*( (button|link|and|then)|[],.;]|\$)|[^ .;|]+ (button|link)))"
 # Commands that cannot use the app: syntax checks, repo checks, test runners and the stack tools.
 SAFE_RUN_RE='php (-v|-m|--version)|php -l( +[^ `;|&-][^ `;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan|wt)-[a-z0-9-]+|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
 # "Stacks on `other-branch`" is about branches.
@@ -388,12 +396,17 @@ CHECK_VERB_RE='(^|[^a-z])(check(s|ed)?|confirm(s|ed)?|expect(s|ed)?|exercise[sd]
 CHECK_OBJECT_RE='(^|[^a-z])(tests?|suites?|specs?|phpunit|matrix|gates?|groups?|ci|pass(es|ed|ing)?|green|exits?|fail(s|ed|ing|ures?)?)([^a-z]|$)|(stack|containers?|database|db|mariadb|service)( [a-z]+)? (up|running|started|starts)([^a-z]|$)'
 # "<reason>=<ERE>". Most have no refusal of their own, so only the stack rules stop them.
 STACK_BLOCKERS=(
-    'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)'
+    'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)|playwright(@[^ ]*)? (codegen|open)([ `]|$)'
     'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Cc]onfirm|[Vv]erify|[Vv]erifies|[Ll]og in)[^.|]{0,60} (in|with) ((a|the|your) (real )?browser|Chrome|Firefox|Safari)|[Ss]creenshot|by hand on (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
     'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups'
     'dumps or compares data=mysqldump|mariadb-dump|[Bb]efore[- ](and[- ]after )?(dump|capture)|[Aa]fter (dump|capture)|[Dd]ump `?SELECT|php /tmp/'
     'reads the local database=bin/(db-query|wt-db-query)|docker (exec|compose exec|ps)'
 )
+
+plan_text() {  # the plan, with a bare `playwright test` command spelled the way PW_RE reads it
+    sed -E 's#^( *([$] )?)playwright test( (-|[^ ]*(/|\.spec))|$)#\1npx playwright test\3#
+        s#(`|[Rr]un:? +`?|&& *|[;|] *|[A-Z]=[^ ]* )playwright test#\1npx playwright test#g' "$PLAN"
+}
 
 # "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading.
 # A section is a whole "## " phase. The "# " heading above it is repeated inside it.
@@ -415,7 +428,7 @@ plan_units() {
         /^\|/ { flush(); print (s + 0) "\t" (m ? "m" : "p") "\t" $0; blank = 0; next }
         /^ *([-*+]|[0-9]+[.)]) / || (blank && !/^ /) { flush() }
         { blank = 0; u = u " " $0 }
-        END { flush() }' "$PLAN" | tr -s ' '
+        END { flush() }' <<<"$(plan_text)" | tr -s ' '
 }
 
 names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
@@ -434,7 +447,7 @@ drop_worktree_host() {  # stdin: the usual way to spell the worktree's own slug 
 order_use() {  # <unit>: prints a login, -ing action, page check or database read, with its reason
     local s hit
     while IFS= read -r s; do
-        hit=$(grep -oE -- "$LOGIN_RE|$ING_RE" <<<"$s" | sed -n 1p) || true
+        hit=$(grep -oE -- "$LOGIN_RE|$ING_RE|$SITE_VERB_RE" <<<"$s" | sed -n 1p) || true
         [ -z "$hit" ] || { echo "acts on the site: ${hit:0:60}"; return; }
         if ! [[ "$s" =~ $CODE_SUBJECT_RE ]]; then
             hit=$(sed -E "s~$NOT_PAGE_RE~ ~g" <<<"$s" | grep -oE -- "$DB_READ_RE" | sed -n 1p) || true
@@ -461,7 +474,7 @@ app_use() {  # <unit> [list intro]: prints the first step that acts on the site 
     fi
     # The match can take the ";" before the next command, so put one back.
     rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1")
-    hit=$(grep -oE -- "$APP_RUN_RE|$APP_URL_RE" <<<"$rest" | sed -n 1p) || true
+    hit=$(grep -oE -- "$APP_RUN_RE|$SPAN_RUN_RE|$RUN_LIST_RE|$APP_URL_RE" <<<"$rest" | sed -n 1p) || true
     if [ -z "$hit" ]; then
         # "the change to" and then a quoted command names a file.
         named=$(sed -E 's~(^|[^A-Za-z])(to|in|into|inside|of|from|[Ee]dit) +`~\1 ~g' <<<"$rest")
@@ -644,12 +657,12 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
 check_text() {
     local hits verb model whole i
     # Phrases wrap across lines in real plans, so the rules read one long line.
-    FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
+    FLAT=$(plan_text | tr -s '[:space:]' ' ')
 
     check_rule 'starts a local stack' "$STACK_START_RE"
     # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
     whole=$FLAT
-    FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' "$PLAN" | tr -s '[:space:]' ' ')
+    FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' <<<"$(plan_text)" | tr -s '[:space:]' ' ')
     check_rule 'runs a local-stack test' "$STACK_TEST_RE"
     FLAT=$whole
     # Only the two stack rules have run so far, so REFUSALS holds nothing else.

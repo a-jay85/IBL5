@@ -1209,6 +1209,179 @@ ROWS
     [ -z "$bad" ] || note "wrongly flagged: $bad"
 }
 
+# A variable counts as the row's own only when its assignment surely ran, in the shell that reads it.
+case_row_env_scope_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+D=1 true; ls "$D"
+(D=ibl5); ls "$D"
+true | D=ibl5; ls "$D"
+while false; do D=ibl5; done; ls "$D"
+case x in y) D=ibl5;; esac; ls "$D"
+test -v JSB_DIR
+env | grep JSB_DIR
+D=x & ls "$D"
+f() { D=1; }; ls "$D"
+x=$(D=1); ls "$D"
+D=1; bash -c 'ls $D'
+export -p
+printenv
+printenv | grep J
+[ -v D ]
+[[ -v D ]]
+[ ! -v D ]
+python3 -c 'import os; print(os.environ["D"])'
+awk 'BEGIN{print ENVIRON["D"]}'
+echo $(( D + 1 ))
+(( D > 1 )) && ls
+false && D=1; ls "$D"
+true || D=1; ls "$D"
+if false; then D=1; fi; ls "$D"
+if true; then ls; else D=1; fi; ls "$D"
+for D in; do :; done; ls "$D"
+D=1 ls "$D"
+D=1 E=$D ls
+! D=1 true; ls "$D"
+until true; do D=1; done; ls "$D"
+echo "${!D}"
+set | grep D
+declare -p D
+export
+D=$D; ls "$D"
+D=${D:-x}; ls "$D"
+unset D; ls "$D"
+eval 'ls $D'
+sh -c "ls \$D"
+bash <<< 'ls $D'
+echo 'ls $D' | bash
+xargs env
+env -u X
+sudo env
+command env
+D=1; env -i bash -c 'ls $D'
+bash -xc 'ls $D'
+ls ~+/x
+ls "$HOME"
+$(echo env)
+perl -e 'print $ENV{D}'
+php -r 'echo getenv("D");'
+let D+=1
+ls "$OLDPWD"
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_env_multiline_flagged() {
+    OUT=""
+    local bad
+    bad=$(
+        . "${GATE%/*}/plan-matrix-rows.sh"
+        r=/w/ibl5-tree
+        row_reads_outside $'cat <<EOF\n$JSB_DIR\nEOF' "$r" >/dev/null || printf '[a heredoc row kept its cache] '
+        row_reads_outside $'false &&\nD=1\nls "$D"' "$r" >/dev/null || printf '[a list split over lines kept its cache] '
+        ! row_reads_outside $'D=ibl5\nls "$D"' "$r" >/dev/null || printf '[a plain two-line row lost its cache] '
+    )
+    [ -z "$bad" ] || note "$bad"
+}
+
+# A row that holds the worktree's full path can cut or extend it into a sibling's path.
+case_row_parent_path_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+diff -q bin/x "$(dirname "$(git rev-parse --show-toplevel)")"/other/bin/x
+d=$(pwd); cat "${d%/*}/other/f"
+d=$PWD; cat "${d%/*}/f"
+d=$(realpath .); cat "${d%/*}/f"
+d=$(readlink -f .); cat "$(dirname "$d")/f"
+pwd | sed 's,/[^/]*$,,' | xargs ls
+d=$(pwd); echo "$d" | cut -d/ -f1-4 | xargs ls
+ls "$PWD-other"
+ls "$(pwd)-other"
+ls $(git rev-parse --show-toplevel)-other
+d=$PWD; ls "$d"-other
+d=$PWD; ls "${d}-other"
+d=$PWD; e=-o; ls "$d$e"
+d=$PWD; ls "${d:0:10}"
+d=$PWD; ls "${d/tree/x}"
+python3 -c 'import os; print(os.path.dirname(os.getcwd()))'
+ls "$(dirname @ROOT@)/other"
+d=@ROOT@; ls "${d%/*}"
+d=$(pwd -P); set -- "$d"; ls "${1%/*}"
+IFS=/ read -ra p <<< "$PWD"; ls "/${p[1]}"
+d=$PWD; d+=-x; ls "$d"
+d=$PWD; printf -v e '%s-x' "$d"; ls "$e"
+d=$PWD-x; ls "$d"
+ls `pwd`-x
+cat "$(git rev-parse --git-dir)/config"
+cat "$(git rev-parse --absolute-git-dir)/HEAD"
+d=`pwd`; ls "${d%/*}"
+d=$(command pwd); ls "${d%/*}"
+cd "$PWD-other" && ls
+cd "$(pwd)-other" && ls
+cd "$(git rev-parse --show-toplevel)/../other" && ls
+d=$(cd bin && pwd); ls "${d%/*/*}"
+printf '%s-x' "$PWD"
+d=$PWD; ls "$d"*
+pushd "$PWD"-x
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_own_values_keep_cache() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+(G=bin/x; for c in a b; do git checkout -q "$c" && "$G" || exit 1; done)
+(for c in a b; do ls || exit 1; done)
+(true && for c in a b; do ls; done)
+true && for c in a b; do ls; done
+git sparse-checkout set engine && for c in 1; do ls; done
+for n in a b; do ls | grep "$n"; done
+go test ./x -v -timeout 6s
+curl "http://$(basename "$(git rev-parse --show-toplevel)").localhost/"
+{ D=1; ls "$D"; }
+D=1; { ls; }; ls "$D"
+x=$(if true; then echo a; fi); echo "$x"
+f() { local a=1; echo "$a"; }; f
+f() { echo "$1"; }; D=2; f "$D"
+if true; then D=1; fi; ls "$D"
+D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; ls "$D"
+export D=1; bash -c 'ls $D'
+D=1 bash -c 'ls $D'
+for ((i=0;i<3;i++)); do echo "$i"; done
+i=0; while [ "$i" -lt 3 ]; do i=$((i+1)); done
+env -u X ls
+env -i PATH=/usr/bin:/bin bash -c 'f=1; ls "$f"'
+printf 'a\nb\n' | while read -r l; do echo "$l"; done
+while IFS=: read -r a b; do echo "$a$b"; done < bin/x
+case x in y) D=1; ls "$D";; esac
+a=(1 2); echo "${a[@]}" "${#a[@]}"
+D=ibl5 && ls "$D" && ls "$D"
+D=ibl5 && ls "$D" || ls "$D"
+awk '{print $1}' bin/x
+[[ -n $(ls) && 1 -eq 1 ]] && echo hi
+grep -q foo <<< "$(cat bin/x)"
+diff <(ls bin) <(ls ibl5)
+(cd ibl5 && ls); D=1; ls "$D"
+D=1; (ls "$D"); echo "$(ls "$D")"
+out=$(ls 2>&1); rc=$?; test "$rc" -eq 0
+dirname bin/x
+bash "$PWD/bin/x"
+d=$PWD; ls "$d/bin"
+R=$(git rev-parse --show-toplevel); bash "$R/bin/x"
+B=$(git merge-base HEAD origin/master); git diff "$B"..HEAD | grep -q x
+cd "$(git rev-parse --show-toplevel)"; f=a.sh; echo "${f%.sh}"
+cd "$PWD/ibl5"; f=a/b; echo "$(dirname "$f")"
+D=1; test -v D && ls
+x=1; echo $(( x + 1 ))
+D=1; case x in x) ls "$D";; esac
+D=1; eval 'ls $D'
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
 outside_dir() { # a directory beside the fixture repo; prints its path
     local o="${CNT%/*}/outside"
     mkdir -p "$o"; : > "$o/ok"
@@ -3946,6 +4119,107 @@ case_deleted_parent_matrix_loop_drops_landed() {
     want_cnt famRun 2
 }
 
+# gone_parent_loop <landed path> <PR path> <master path>...: the parent squash-merged and its branch is
+# gone. The child recorded iblBaseTip and merged origin/master after master changed each <master path>.
+# GONE_NO_MERGE=1 leaves that merge out. GONE_LATER_TOP=1 puts master's
+# edit at the top of the file. GONE_AFTER=1 has master change the same files once more after the merge.
+gone_parent_loop() {
+    local landed="$1" own="$2" p; shift 2
+    mkdir -p "$R/docs"
+    # Git drops docs/ when a checkout empties it, so each branch starts from a tracked file there.
+    printf 'keep\n' > "$R/docs/keep.txt"
+    # A tool with its own harness outside the loop glob: harness-select then picks that one alone.
+    mkdir -p "$R/bin"
+    printf '#!/usr/bin/env bash\n' > "$R/bin/fam-solo"
+    printf '#!/usr/bin/env bash\nbin/fam-solo\n' > "$R/bin/test-solo-user"
+    chmod +x "$R/bin/fam-solo" "$R/bin/test-solo-user"
+    mk_loop_fixture docs/base.txt fam-one fam-three
+    (
+        set -e; cd "$R"
+        git checkout -q master && git checkout -q -b par
+        printf '# landed\n' >> "$landed"
+        git add -A && git commit -q -m parent
+        git checkout -q -B feat
+        printf '# own\n' >> "$own"
+        git add -A && git commit -q -m child
+        git config branch.feat.iblBase par
+        git config branch.feat.iblBaseTip "$(git rev-parse par)"
+        git checkout -q master && git merge -q --squash par >/dev/null 2>&1; git commit -q -m squash
+        for p in "$@"; do
+            if [ -n "${GONE_LATER_TOP:-}" ]; then { printf '# later\n'; cat "$p"; } > "$D/later" && cat "$D/later" > "$p"
+            else printf '# later\n' >> "$p"; fi
+        done
+        git add -A && git commit -q -m later
+        git update-ref refs/remotes/origin/master master
+        git checkout -q feat
+        [ -n "${GONE_NO_MERGE:-}" ] || git merge -q --no-edit origin/master >/dev/null
+        if [ -n "${GONE_AFTER:-}" ]; then # master changes the same files again, after the merge
+            git checkout -q master
+            for p in "$@"; do printf '# after\n' >> "$p"; done
+            git add -A && git commit -q -m after
+            git update-ref refs/remotes/origin/master master
+            git checkout -q feat
+        fi
+        git branch -q -D par
+    ) || { echo "HARNESS-SETUP: gone-parent loop fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+}
+
+# CI sees only bin/fam-solo here, which no loop harness names. So it runs neither harness and the row
+# must run both.
+case_gone_parent_loop_ignores_master_files() {
+    new_case
+    GONE_AFTER=1 gone_parent_loop docs/landed.txt bin/fam-solo bin/test-fam-one bin/fam-tool bin/test-fam-three
+    want_rc 0
+    refute_out "skipped, CI covers"
+    want_out "harness-select skips bin/test-fam-one"
+    want_cnt famRun 2
+}
+
+# The landed file differs from master's copy only through master's own later edit.
+case_gone_parent_loop_ignores_landed_file_master_changed() {
+    new_case
+    GONE_NO_MERGE=1 GONE_LATER_TOP=1 gone_parent_loop bin/lib/fam.sh bin/fam-solo bin/lib/fam.sh
+    want_rc 0
+    refute_out "skipped, CI covers"
+    want_out "harness-select skips bin/test-fam-one"
+    want_cnt famRun 2
+}
+
+case_gone_parent_loop_covered_still_skips() {
+    new_case
+    gone_parent_loop docs/landed.txt bin/lib/fam.sh docs/base.txt
+    want_rc 0
+    want_out "skipped, CI covers bin/test-fam-one bin/test-fam-three"
+    want_cnt famRun 0
+}
+
+case_gone_parent_loop_merge_conflict_runs_locally() {
+    new_case
+    GONE_NO_MERGE=1 gone_parent_loop docs/landed.txt bin/lib/fam.sh bin/lib/fam.sh
+    want_rc 0
+    want_out "cannot merge this tree with origin/master to get CI's file list"
+    want_cnt famRun 2
+}
+
+# The child also merged master, and master then changed its file again. That file stays out and the undone parent paths stay in.
+case_deleted_parent_tip_leaves_out_master_paths() {
+    shell_case
+    undo_parent_case parent
+    (
+        cd "$R" && git checkout -q master && printf 'm\n' > master-only.txt && git add -A \
+            && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child && git merge -q -s ours --no-edit origin/master \
+            && git checkout -q master -- master-only.txt && git commit -q --amend --no-edit \
+            && git checkout -q master && printf 'm2\n' >> master-only.txt && git add -A \
+            && git commit -q -m again && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child
+    ) || { echo "HARNESS-SETUP: master merge failed" >&2; exit 2; }
+    OUT=$(selected_paths --name-only)
+    [ "$OUT" = "a.txt added.txt child.txt " ] || note "name-only list: $OUT"
+}
+
 # The child undoes the parent's work, so those paths leave the merge-base diff. The recorded
 # parent tip brings them back.
 undo_parent_case() { # after shell_case; <tip value: parent|none|bogus|stray>
@@ -4010,8 +4284,8 @@ case_deleted_parent_tip_reaches_every_caller() { # phpunit, pytest, shell and bi
     local n
     n=$(grep -cE 'prefire_add_tip_paths "\$(changed|added)" --name-(only|status)' "$GATE")
     OUT="$n"
-    # matrix_hs_select drops landed paths but adds none: there a longer list can skip a local row.
-    [ "$((n + 1))" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+    [ "$n" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+    grep -qF 'if ! prefire_ci_diff "$changed"' "$GATE" || note "the harness-loop skip does not use CI's own diff"
 }
 
 # The child merged master, then master changed the harness family again. The child itself touches
@@ -4061,7 +4335,8 @@ test_deleted_parent_matrix_loop_empty_list_runs() {
         OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
         want_rc 0
         refute_out "CI covers"
-        want_out "harness loop runs locally (no changed file is left to compare with origin/master)"
+        # An undone parent edit is a change to CI, which then runs only some of the loop.
+        if [ "$kind" = landed ]; then want_out "harness loop runs locally (no changed file is left to compare with origin/master)"; fi
         want_cnt famRun 2
     done
 }
@@ -4308,6 +4583,10 @@ test_same_second_edit_invalidates_cache
 test_jsb_native_dangling_git_link_fails_closed
 case_row_outside_flagged
 case_row_inside_not_flagged
+case_row_env_scope_flagged
+case_row_env_multiline_flagged
+case_row_parent_path_flagged
+case_row_own_values_keep_cache
 test_outside_row_reruns_matrix
 test_outside_row_writes_no_matrix_record
 test_outside_ci_row_keeps_cache
@@ -4327,6 +4606,10 @@ test_deleted_parent_pytest_selects_child_files
 case_deleted_parent_shell_drops_landed
 case_deleted_parent_bin_help_drops_landed
 case_deleted_parent_matrix_loop_drops_landed
+case_gone_parent_loop_ignores_master_files
+case_gone_parent_loop_ignores_landed_file_master_changed
+case_gone_parent_loop_covered_still_skips
+case_gone_parent_loop_merge_conflict_runs_locally
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only
@@ -4534,6 +4817,7 @@ case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe
 case_harness_loop_stacked_base_runs
 case_deleted_parent_tip_selects_undone_paths
+case_deleted_parent_tip_leaves_out_master_paths
 case_deleted_parent_unusable_tip_changes_nothing
 case_deleted_parent_tip_reaches_every_caller
 test_deleted_parent_matrix_loop_ignores_master_only_files

@@ -509,8 +509,9 @@ prefire_parent_gone() {
 }
 
 # Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
-# A recorded parent that is gone also gives origin/master. Each caller then passes its changed-file
-# list through prefire_drop_landed, and all but matrix_hs_select first through prefire_add_tip_paths.
+# A recorded parent that is gone also gives origin/master. The callers that pick tests to run here
+# then pass their changed-file list through prefire_add_tip_paths and prefire_drop_landed, where an
+# extra path only runs more. matrix_hs_select uses the list to skip rows, so it takes prefire_ci_diff.
 prefire_phpunit_base() {
     local cfg
     if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
@@ -523,20 +524,27 @@ prefire_phpunit_base() {
 # caller's own diff args. When the recorded parent is gone, a child that reverts or deletes the
 # parent's work leaves no trace in the merge-base diff. The diff from the recorded parent tip
 # (branch.<name>.iblBaseTip, an ancestor of HEAD) still shows it, so its paths not yet listed are
-# appended. Without a usable tip, or on any error, the list stays as it was. Always exits 0.
+# appended. After the child merges origin/master that diff also shows what master changed since the
+# parent forked. Those paths are not this PR's work, so they are left out.
+# Without a usable tip, or on any error, the list stays as it was. Always exits 0.
 prefire_add_tip_paths() {
-    local list="$1" br tip more="$1.tip" new="$1.new"
+    local list="$1" br tip old mb more="$1.tip" new="$1.new" theirs="$1.theirs"
     shift
     prefire_parent_gone || return 0
     br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || return 0
     tip=$(git config "branch.$br.iblBaseTip" 2>/dev/null) || return 0
     tip=$(git rev-parse --verify -q "$tip^{commit}" 2>/dev/null) || return 0
     git merge-base --is-ancestor "$tip" HEAD 2>/dev/null || return 0
+    old=$(git merge-base "$tip" origin/master 2>/dev/null) || return 0
+    mb=$(git merge-base HEAD origin/master 2>/dev/null) || return 0
+    # A path missing from the list matches $mb here. When master changed it between $old and $mb,
+    # the copy here is master's. Otherwise this branch undid the parent's edit.
     if git -c core.quotePath=false diff "$@" --no-renames "$tip" -- > "$more" 2>/dev/null \
-        && awk -F'\t' 'FILENAME == ARGV[1] { seen[$NF] = 1; next } !($NF in seen)' "$list" "$more" > "$new"; then
+        && git -c core.quotePath=false diff --name-only --no-renames "$old" "$mb" -- > "$theirs" 2>/dev/null \
+        && awk -F'\t' 'FILENAME != ARGV[3] { seen[$NF] = 1; next } !($NF in seen)' "$list" "$theirs" "$more" > "$new"; then
         cat "$new" >> "$list"
     fi
-    rm -f "$more" "$new"
+    rm -f "$more" "$new" "$theirs"
     return 0
 }
 
@@ -559,6 +567,19 @@ prefire_drop_landed() {
     after=$(wc -l < "$list" | tr -d ' ')
     say "recorded parent '$(prefire_recorded_parent)' is gone; comparing with origin/master, $((before - after)) landed file(s) dropped" >&2
     return 0
+}
+
+# prefire_ci_diff <changed-file> writes the paths CI's harness-select job will see once this tree is
+# pushed: origin/master against its merge with this tree. A skipped harness row relies on CI, so one
+# path too many here (a landed parent file that master changed again, a file only master changed) can
+# skip a harness that CI skips too. Exits 1 on a merge conflict or any error.
+prefire_ci_diff() {
+    local tree head merged
+    tree=$(worktree_tree_hash .) || return 1
+    head=$(git -c user.name=prefire -c user.email=prefire@localhost \
+        commit-tree "$tree" -p HEAD -m prefire 2>/dev/null) || return 1
+    merged=$(git merge-tree --write-tree --no-messages origin/master "$head" 2>/dev/null) || return 1
+    git -c core.quotePath=false diff --name-only --no-renames origin/master "$merged" -- > "$1" 2>/dev/null  # two-dot-ok: $merged is the merge of origin/master and this tree, so this lists only the PR's change
 }
 
 prefire_phpunit_map_source() { # <repo-relative source path> <list-file>
@@ -1047,19 +1068,26 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
     selout="$changed.sel"
-    # No prefire_add_tip_paths here: it can list a file only master changed, and a longer list could
-    # skip a harness that CI will not run. A shorter list only keeps the row local.
-    if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
-        && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
-        && prefire_drop_landed "$changed" \
-        && { [ -s "$changed" ] || MATRIX_HS_ERR="no changed file is left to compare with $base"; } \
-        && [ -s "$changed" ] \
-        && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
+    if prefire_parent_gone; then
+        # Only the exact CI list may skip a row (see prefire_ci_diff).
+        if ! prefire_ci_diff "$changed"; then
+            rm -f "$changed"
+            MATRIX_HS_ERR="cannot merge this tree with origin/master to get CI's file list"; return 0
+        fi
+        say "recorded parent '$(prefire_recorded_parent)' is gone; harness loops use the diff CI will see against origin/master"
+    elif ! git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
+        || ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null; then
+        rm -f "$changed"
+        MATRIX_HS_ERR="cannot run harness-select on the diff against $base"; return 0
+    fi
+    if [ ! -s "$changed" ]; then
+        # harness_select reads an empty list as ALL, which says nothing about what CI runs.
+        MATRIX_HS_ERR="no changed file is left to compare with $base"
+    elif ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then
         MATRIX_HS_SEL=$(head -n 1 "$selout")
     else
-        # harness_select reads an empty list as ALL, which says nothing about what CI runs.
-        MATRIX_HS_ERR="${MATRIX_HS_ERR:-cannot run harness-select on the diff against $base}"
+        MATRIX_HS_ERR="cannot run harness-select on the diff against $base"
     fi
     rm -f "$changed" "$selout"
 }

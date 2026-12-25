@@ -782,6 +782,8 @@ _CC_CLOSING_KW_RE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
     r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
+# an @name or #12 that GitHub would link; a whole URL matches first and is left alone
+_CC_LIVE_REF_RE = re.compile(r"https?://[^\s`]+|@(?=\w)|#(?=\d)", re.I)
 
 
 def _cc_text(text: str) -> str:
@@ -792,18 +794,25 @@ def _cc_text(text: str) -> str:
     escaped too, even in a code span, so no raw HTML tag can swallow the body below. A
     URL, a link title or a neighbor field can take a backtick, so this function cannot
     tell which spans GitHub will keep. A field with a `<`, or whose own backticks do not
-    pair up, has its backticks escaped and shows them as plain characters.
+    pair up, has its backticks escaped and shows them as plain characters. Text from a
+    code span is then live, so `@name` and `#12` get a zero-width space and link nothing.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
     Checkboxes are neutralized the way reviewer-verification bullets are.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
     # `&lt;` shows as written inside a code span, so a field with `<` keeps no spans
-    if "<" in out or "``" in out or "\\`" in out or out.count("`") % 2:
+    escape_spans = "<" in out or "``" in out or "\\`" in out or out.count("`") % 2 == 1
+    if escape_spans:
         # an odd run of backslashes already escapes its backtick: leave it
         out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
+        # a lone backslash would escape the `&` of `&lt;` and show the entity as text
+        out = re.sub(r"(\\+)<", r"\1\1<", out)
     out = out.replace("<", "&lt;")
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
+    if escape_spans:  # after the keyword pass, which needs the plain `#12`
+        out = _CC_LIVE_REF_RE.sub(
+            lambda m: m[0] + "\u200b" if m[0] in "@#" else m[0], out)
     out = _neutralize_checkboxes(out)
     return out
 

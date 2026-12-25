@@ -1462,6 +1462,29 @@ def test_render_close_calls_does_not_revive_an_escaped_backtick():
     assert "**Chose:** a \\` b \\\\\\` c \\` d **Other" in block
 
 
+def test_render_close_calls_shows_an_escaped_tag_opener_as_written():
+    block = render_close_calls([("match `\\<id` as a word", "`\\\\<b`", "c")])
+    # an even backslash run leaves `&lt;` a live entity, so the reader sees `\<id`
+    assert "match \\`\\\\&lt;id\\` as" in block
+    assert "\\`\\\\\\\\&lt;b\\`" in block
+
+
+def test_render_close_calls_links_nothing_from_an_escaped_code_span():
+    block = render_close_calls([
+        ("add `/** @var list<int> */` and keep `#12`", "a lone ` by @who, closes #7",
+         "`<b>` at https://x.co/@me/a#12")])
+    assert not re.search(r"@var|@who|#12`|#12\\|#7", block)
+    assert "@\u200bvar list&lt;int>" in block
+    assert "keep \\`#\u200b12\\`" in block
+    assert "closes ref #\u200b7" in block
+    assert "https://x.co/@me/a#12" in block  # a URL still works
+
+
+def test_render_close_calls_keeps_refs_when_spans_are_kept():
+    block = render_close_calls([("run `@var` after #12", "b", "c")])
+    assert "run `@var` after #12 **Other" in block
+
+
 def test_render_close_calls_breaks_closing_keyword():
     block = render_close_calls(
         [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])

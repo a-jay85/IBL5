@@ -1405,7 +1405,7 @@ def test_render_close_calls_escapes_comment_marker():
     assert block.count("<!--") == 2  # the two block markers
     block = render_close_calls([("a", "b", "<details> keeps `list<int>`")])
     assert "&lt;details>" in block
-    assert "`list<int>`" in block
+    assert "keeps \\`list&lt;int>\\`" in block
     block = render_close_calls([("a", "b", "`` then <details>")])
     assert "&lt;details>" in block
 
@@ -1436,11 +1436,25 @@ def _outside_code_spans(line):
     ("a \\` b", "use a `<table>` layout", "r"),
     ("`` then", "use a `<table>` layout", "\\\\` <details>"),
     ("use a `<table>` layout", "`<b>`", "a lone ` <details>"),
+    # GitHub reads a URL, a link target or a link title before any code span
+    ("see http://x.co/` <details> `", "b", "r"),
+    ("see www.x.co/` <details> `", "b", "r"),
+    ("see ftp://x.co/` <details> `", "b", "r"),
+    ('[a](u ")`") <details> `', "b", "r"),
+    ("see http://x.co/` and `", "use a ` <details> `", "r"),  # taken in another field
+    ('[a](u "', '`x") <details> `', "r"),
 ])
 def test_render_close_calls_leaves_no_raw_tag_across_fields(item):
     line = next(ln for ln in render_close_calls([item]).splitlines()
                 if ln.startswith("> "))
     assert "<" not in _outside_code_spans(line)
+    assert "<" not in line  # holds whichever backticks GitHub pairs
+
+
+def test_render_close_calls_keeps_code_spans_without_a_tag():
+    block = render_close_calls([("run `bin/x` at http://x.co/a", "`b > c`", "`<b>` d")])
+    assert "**Chose:** run `bin/x` at http://x.co/a **Other option:** `b > c` **" in block
+    assert "**Reason:** \\`&lt;b>\\` d" in block  # readable, with no literal `&lt;`
 
 
 def test_render_close_calls_does_not_revive_an_escaped_backtick():
@@ -1635,6 +1649,7 @@ _CC_FALSE_OPENER_BLOCK = "<!-- test-close-calls -->"
     "- <div a\n- <!--\n > q\n",
     "<pre>\n<!--\n</pre>\n",
     "- a\n</details>",  # the tag line runs on to the next blank line
+    "<details><summary>Log</summary>\n`<!-- a` is the marker\n",  # raw HTML, not code
 ])
 def test_manual_testing_span_is_none_when_the_heading_is_hidden(before):
     # Checked against cmark-gfm, GitHub's parser: none of these renders the heading.
@@ -1666,6 +1681,8 @@ def test_manual_testing_span_gives_up_when_a_fence_owner_is_unsure(before):
     "<!-->\n\ntext",  # GitHub closes this comment at once
     "- <!-- a -->\n\ntext",
     "- <img\n  src='a'>\n\n`<!--` in code",
+    "<details><summary>s</summary>\n`<!-- a -->` ends here\n\n</details>",
+    "- <b>a</b>\n\ntext\n`<!-- a` is code",
     "<details>\n<summary>s</summary>\n\n```\ncode\n```\n\n</details>\n<!-- end -->",
     "<pre>\n\n## Manual Testing\n</pre>",
     "> ```\n> code",  # a quoted fence ends with its quote

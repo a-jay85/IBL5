@@ -788,24 +788,21 @@ def _cc_text(text: str) -> str:
     """One plan-copied field, made safe for the PR body.
 
     Collapsed to one line, so copied text can never start a heading. `<!--` is broken
-    everywhere, so no marker that CI reads from the body can form. Other `<` are escaped
-    outside code spans, so no raw HTML tag can swallow the body below. GitHub pairs
-    backticks across the whole rendered line, so a field whose own backticks do not pair
-    up has all of them escaped, along with every `<`.
+    everywhere, so no marker that CI reads from the body can form. Every other `<` is
+    escaped too, even in a code span, so no raw HTML tag can swallow the body below. A
+    URL, a link title or a neighbor field can take a backtick, so this function cannot
+    tell which spans GitHub will keep. A field with a `<`, or whose own backticks do not
+    pair up, has its backticks escaped and shows them as plain characters.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
     Checkboxes are neutralized the way reviewer-verification bullets are.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
-    # backtick pairing unclear, or one is left over to pair with a neighbor field
-    # or a link destination could take one, which GitHub reads before any code span
-    unclear = ("``" in out or "\\`" in out or out.count("`") % 2 == 1
-               or re.search(r"\]\((?:\S*|[^)]*)`", out))
-    if unclear:  # an odd run of backslashes already escapes its backtick: leave it
+    # `&lt;` shows as written inside a code span, so a field with `<` keeps no spans
+    if "<" in out or "``" in out or "\\`" in out or out.count("`") % 2:
+        # an odd run of backslashes already escapes its backtick: leave it
         out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
-    parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
-    parts[::2] = [p.replace("<", "&lt;") for p in parts[::2]]  # even = outside code spans
-    out = "".join(parts)
+    out = out.replace("<", "&lt;")
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     out = _neutralize_checkboxes(out)
     return out
@@ -1014,7 +1011,8 @@ def upsert_after_merge(body: str, block: str) -> str:
     Heading plus a following AFTER_MERGE_END: replace heading-line-start..END
     inclusive (empty `block` removes the section and one surrounding blank line).
     Otherwise a non-empty block goes at `_manual_testing_span(body)[1]`, or at
-    EOF when the body has no `## Manual Testing`. Empty body: return `block`.
+    EOF when that span is None (no visible `## Manual Testing`, or the reader cannot
+    tell). Empty body: return `block`.
     """
     body = body or ""
     if not body.strip():
@@ -1387,7 +1385,8 @@ def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
             if raw:
                 yield line, None
                 return
-            raw_html = False
+            if indent == len(text) or not maybe_html:  # code in an HTML block is raw HTML
+                raw_html = False
         if indent == len(text):  # blank
             if empty_item:  # a blank line right under a bare marker ends its item
                 item = None
@@ -1473,7 +1472,8 @@ def _manual_testing_span(body: str) -> tuple[int, int] | None:
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
     from fixer edits. None when there is no such heading, and also when
     `_top_level_lines` cannot tell what is fenced: callers then append at the end or
-    leave the body alone, so no edit lands inside a code block.
+    leave the body alone, so no edit splits a code block. An append after a fence that
+    never closes still lands inside that fence.
     """
     start = None
     pos = 0

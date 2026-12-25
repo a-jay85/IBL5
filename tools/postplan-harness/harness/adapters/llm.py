@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import threading
 from typing import Mapping
 
@@ -100,17 +101,52 @@ def _extractor_for(purpose: str):
 # so a SIGTERM aimed at the harness's group never reaches it. runner's SIGTERM handler
 # calls reap_live_groups() before os._exit, which skips the finally below.
 _LIVE_PGIDS: set[int] = set()
+_LIVE_CHILDREN: dict = {}    # pgid -> (Popen, argv, wall-clock start)
+REAP_CONFIRM_TIMEOUT = 5.0   # seconds, shared by all groups
 
 
-def reap_live_groups() -> None:
-    """SIGKILL every in-flight bounded child group. Safe in a signal handler: no lock,
-    and set.copy() runs as one C call under the GIL, so a worker thread adding or
-    discarding a pgid cannot break the iteration."""
-    for pgid in _LIVE_PGIDS.copy():
+def reap_live_groups() -> list[tuple[list[str], float]]:
+    """SIGKILL every in-flight bounded child group. Safe in a signal handler: no lock
+    of ours, and set.copy() runs as one C call under the GIL, so a worker thread adding
+    or discarding a pgid cannot break the iteration.
+
+    Returns (argv, start time) for each child this call saw die by that SIGKILL with
+    its whole group gone, so a caller may treat files it was holding as abandoned."""
+    live = _LIVE_PGIDS.copy()
+    children = {pgid: _LIVE_CHILDREN.get(pgid) for pgid in live}
+    for pgid in live:
         try:
             os.killpg(pgid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+    deadline = time.monotonic() + REAP_CONFIRM_TIMEOUT
+    dead = []
+    for pgid, child in children.items():
+        if child is None:
+            continue
+        proc, argv, started = child
+        try:
+            if proc.wait(timeout=max(0.0, deadline - time.monotonic())) != -signal.SIGKILL:
+                continue    # it finished by itself
+        except subprocess.TimeoutExpired:
+            continue
+        if _group_gone(pgid, deadline):
+            dead.append((argv, started))
+    return dead
+
+
+def _group_gone(pgid: int, deadline: float) -> bool:
+    """True once no process is left in the group (grandchildren included)."""
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass    # macOS raises this while killed members wait to be reaped: keep polling
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
 
 
 def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
@@ -121,10 +157,12 @@ def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     re-raised so callers keep today's exception contract.
     text=False returns bytes unchanged, for callers that write output back verbatim.
     """
+    started = time.time()
     proc = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
     )
+    _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
     _LIVE_PGIDS.add(proc.pid)
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout)
@@ -137,6 +175,7 @@ def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
         except (ProcessLookupError, PermissionError):
             pass
         _LIVE_PGIDS.discard(proc.pid)
+        _LIVE_CHILDREN.pop(proc.pid, None)
 
 
 def run_bounded(argv, *, step, timeout, cwd=None, stdin_text=None, env=None, errors=None,

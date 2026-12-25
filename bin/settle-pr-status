@@ -39,6 +39,10 @@ Usage: bin/settle-pr-status --repo=<owner/repo> (--head-sha=<40-hex> | --pr=<n>)
                             non-draft master-base PR whose human-signoff status is missing or pending past
                             120 min, or failure with a newer vr-gallery-json-<head> artifact; at most 2 per
                             head, and none while one of the newest 100 human-signoff runs is unfinished.
+  --overlap-scan            Scan mode (no --head-sha/--pr): for every open master PR whose <context> is
+                            success (or already an OVERLAP hold) and whose files changed on master since
+                            its CI base, POST pending and dispatch overlap-retest.yml. Never posts
+                            success. Exit 2 if any PR could not be read or posted.
   --line-dispatch=<file>    After a success/failure verdict that changes <context> on a PR the
                             merge line holds on, POST a workflow_dispatch of <file> (ref master,
                             inputs settle=true). Never changes the posted status or the exit code.
@@ -57,6 +61,7 @@ Environment:
   IBL5_GH_RETRY_DELAYS  Sleeps between retries of an API read (default "2 5": 3 attempts). Unset and empty both select the default.
   CCG_NOW_EPOCH    Test seam: epoch seconds used as "now" for the staleness age (unset or empty = wall clock).
   MASTER_RED_BRAKE Exactly 1 holds a would-be success while master is red (hotfix label exempt). Any other value is off.
+  OVERLAP_RETEST   Exactly 0 turns the overlap hold off. Unset, empty or any other value is on.
 EOF_USAGE
 }
 
@@ -74,6 +79,7 @@ IGNORE_WF=""
 DRY_RUN=0
 SWEEP_MIN=""
 SWEEP_SET=0
+SCAN_SET=0
 PR_HOTFIX=false
 LINE_WORKFLOW=""
 LINE_SET=0
@@ -94,6 +100,7 @@ for arg in "$@"; do
         --anchor=*)           ANCHOR="${arg#--anchor=}" ;;
         --ignore-workflows=*) IGNORE_WF="${arg#--ignore-workflows=}" ;;
         --sweep-stale-minutes=*) SWEEP_MIN="${arg#--sweep-stale-minutes=}"; SWEEP_SET=1 ;;
+        --overlap-scan)       SCAN_SET=1 ;;
         --line-dispatch=*)    LINE_WORKFLOW="${arg#--line-dispatch=}"; LINE_SET=1 ;;
         --line-dispatch-force) LINE_FORCE=1 ;;
         --dry-run)            DRY_RUN=1 ;;
@@ -115,8 +122,8 @@ if ! [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "$REPO" == *..* ]]
     usage >&2
     exit 2
 fi
-if [ "$((HEAD_SHA_SET + PR_SET + SWEEP_SET))" -ne 1 ]; then
-    echo "usage error: give exactly one of --head-sha, --pr or --sweep-stale-minutes" >&2
+if [ "$((HEAD_SHA_SET + PR_SET + SWEEP_SET + SCAN_SET))" -ne 1 ]; then
+    echo "usage error: give exactly one of --head-sha, --pr, --sweep-stale-minutes or --overlap-scan" >&2
     usage >&2
     exit 2
 fi
@@ -146,6 +153,8 @@ export GH_API_CMD
 . "$(dirname "$0")/lib/gh-retry.sh"
 # shellcheck source=bin/lib/pr-diff-fingerprint.sh
 . "$(dirname "$0")/lib/pr-diff-fingerprint.sh"
+# shellcheck source=bin/lib/overlap-retest.sh
+. "$(dirname "$0")/lib/overlap-retest.sh"
 # Read budget for the settle job: 3 attempts, 2s then 5s (ADR-0149 addendum 2026-10-22).
 # Exported so bin/check-pr-checks-green, run below, inherits the same budget.
 : "${IBL5_GH_RETRY_DELAYS:=2 5}"
@@ -196,6 +205,7 @@ if [ "$LINE_SET" -eq 1 ]; then
         exit 2
     fi
     [ "$SWEEP_SET" -eq 0 ] || { echo "--line-dispatch and --sweep-stale-minutes are mutually exclusive" >&2; exit 2; }
+    [ "$SCAN_SET" -eq 0 ] || { echo "--line-dispatch and --overlap-scan are mutually exclusive" >&2; exit 2; }
 fi
 # Human-signoff re-run pass (backlog#1962, ADR-0293), sweep mode only. Re-dispatches master's
 # human-signoff.yml for an open PR head whose status went stale. Fail closed: an unreadable
@@ -429,6 +439,61 @@ if [ "$SWEEP_SET" -eq 1 ]; then
     exit 0
 fi
 
+# Overlap scan (push to master, and a cron backstop). A PR that already settled green gets no
+# further event when a sibling merges, so this pass re-reads it. It only ever posts pending;
+# the sweep above re-dispatches the settle job, which is what releases an expired hold.
+if [ "$SCAN_SET" -eq 1 ]; then
+    if ! overlap_on; then echo "OVERLAP: off (OVERLAP_RETEST=0)"; exit 0; fi
+    pulls="$(api_get_paged "repos/$REPO/pulls?state=open&base=master&per_page=100")"
+    if ! prs="$(jq -ec '[.[][]] | sort_by(if .auto_merge != null then 0 else 1 end)
+            | map({number, sha: .head.sha, base: (.base.ref // ""), hotfix: ([.labels[]?.name] | index("hotfix") != null)})' <<< "$pulls" 2>/dev/null)"; then
+        echo "API read error: repos/$REPO/pulls: unparseable page list" >&2; exit 2
+    fi
+    open=0; held=0; failed=0
+    scan_failed() { failed=$((failed + 1)); echo "::warning::SCAN: PR $N head $SHA: $1" >&2; }
+    while IFS=$'\t' read -r -u 3 N SHA base hotfix; do
+        [ -n "$N" ] || continue
+        open=$((open + 1))
+        if ! [[ "$N" =~ ^[0-9]{1,7}$ ]] || ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "SCAN: PR ${N:-?}: skip: head.sha or number malformed"; continue
+        fi
+        # Git only. Most PRs end here with no API call (GITHUB_TOKEN gets 1,000 an hour).
+        if ! overlap_files "$N" "$SHA" "$base" "$hotfix"; then scan_failed "overlap state unreadable"; continue; fi
+        [ "$OVERLAP_VERDICT" = hold ] || continue
+        if ! combined="$(api_get "repos/$REPO/commits/$SHA/status")" \
+            || ! cur="$(jq -er --arg ctx "$CONTEXT" '([.statuses[]? | select(.context == $ctx)] | first) as $s
+                    | if $s == null then "none" else "\($s.state)\t\($s.description // "")" end' <<< "$combined")"; then
+            scan_failed "status read failed"; continue
+        fi
+        case "$cur" in
+            success$'\t'*) ;;
+            pending$'\t'"OVERLAP: "*) ;;
+            *) echo "SCAN: PR $N head $SHA: skip: $CONTEXT is ${cur%%$'\t'*}; the settle job judges it"; continue ;;
+        esac
+        if ! overlap_read "$N" "$SHA" "$base" "$hotfix"; then scan_failed "overlap state unreadable"; continue; fi
+        [ "$OVERLAP_VERDICT" = hold ] || continue
+        overlap_hold_text
+        DESC="${DESC:0:140}"
+        held=$((held + 1))
+        if [ "$cur" != "pending"$'\t'"$DESC" ]; then
+            payload="$(jq -n --arg context "$CONTEXT" --arg description "$DESC" --arg target_url "$TARGET_URL" \
+                '{state: "pending", context: $context, description: $description, target_url: $target_url}')"
+            if [ "$DRY_RUN" -eq 1 ]; then
+                printf '%s\n' "$payload"
+                echo "would POST repos/$REPO/statuses/$SHA (PR $N)"
+            elif printf '%s' "$payload" | bash -c "$GH_API_CMD -X POST \"repos/$REPO/statuses/$SHA\" --input -" >/dev/null; then
+                echo "posted pending to $CONTEXT on $SHA (PR $N): $DESC"
+            else
+                scan_failed "status POST failed"; continue
+            fi
+        fi
+        if [ "$OVERLAP_UPDATE" -eq 1 ]; then overlap_dispatch "$N" "$SHA"; fi
+    done 3< <(jq -r '.[] | [.number, .sha, .base, .hotfix] | @tsv' <<< "$prs")
+    echo "SCAN: $open open PR(s), $held held, $failed failed"
+    [ "$failed" -eq 0 ] || exit 2
+    exit 0
+fi
+
 if [ "$HEAD_SHA_SET" -eq 1 ]; then
     SHA="$HEAD_SHA"
     assoc="$(api_get "repos/$REPO/commits/$SHA/pulls")"
@@ -554,6 +619,19 @@ if [ "$STATE" = success ] && [ "${MASTER_RED_BRAKE-}" = 1 ]; then
         STATE=pending; DESC="MASTER-RED: master is red at ${MASTER_RED_SHA:0:7}"
     fi
 fi
+# Overlap retest: hold a would-be success whose files changed on master since its CI base.
+OVERLAP_UPDATE=0
+if [ "$STATE" = success ] && overlap_on; then
+    if ! overlap_read "$N" "$SHA" "$BASE" "$PR_HOTFIX"; then
+        echo "::warning::OVERLAP: state unreadable for PR $N; not holding" >&2
+    elif [ "$OVERLAP_VERDICT" = hold ]; then
+        STATE=pending; overlap_hold_text
+    elif [ "$OVERLAP_VERDICT" = released ]; then
+        DESC="OVERLAP-RELEASED: $OVERLAP_REASON; ${OVERLAP_SHA:0:7} changed $OVERLAP_FILE"
+    elif [ "$OVERLAP_REASON" = hotfix ]; then
+        echo "OVERLAP: PR $N carries the hotfix label; not held" >&2
+    fi
+fi
 DESC="${DESC:0:140}"
 
 PAYLOAD="$(jq -n --arg state "$STATE" --arg context "$CONTEXT" --arg description "$DESC" \
@@ -563,6 +641,7 @@ PAYLOAD="$(jq -n --arg state "$STATE" --arg context "$CONTEXT" --arg description
 if [ "$DRY_RUN" -eq 1 ]; then
     printf '%s\n' "$PAYLOAD"
     echo "would POST repos/$REPO/statuses/$SHA"
+    if [ "$OVERLAP_UPDATE" -eq 1 ]; then overlap_dispatch "$N" "$SHA"; fi
     exit 0
 fi
 
@@ -611,16 +690,18 @@ if [ "$LINE_SET" -eq 1 ]; then line_dispatch || true; fi
 # Repeat guard for a review wait. The 15-minute sweep re-dispatches every stale pending
 # status, and a draft or held PR can wait on review for weeks. GitHub caps one SHA and
 # context at 1,000 statuses, and past the cap the success POST fails. So an identical
-# REVIEW-WAIT, REVIEW-HOLD or MASTER-RED status is not posted again. A failed read posts as before.
+# REVIEW-WAIT, REVIEW-HOLD, MASTER-RED or OVERLAP status is not posted again. A failed read posts
+# as before. An overlap hold still asks for the update again, after the status is in place.
 if [ "$STATE" = pending ]; then
     case "$DESC" in
-        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*)
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*|"OVERLAP: "*)
             if same_json="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$SHA/status\"" 2>/dev/null)" \
                     && jq -e --arg ctx "$CONTEXT" --arg d "$DESC" \
                         '([.statuses[]? | select(.context == $ctx)] | first) as $s
                          | $s != null and $s.state == "pending" and ($s.description // "") == $d' \
                         <<< "$same_json" >/dev/null 2>&1; then
                 echo "unchanged: $CONTEXT already pending on $SHA (PR $N): $DESC; not posting"
+                if [ "$OVERLAP_UPDATE" -eq 1 ]; then overlap_dispatch "$N" "$SHA"; fi
                 exit 0
             fi ;;
     esac
@@ -631,3 +712,4 @@ if ! printf '%s' "$PAYLOAD" | bash -c "$GH_API_CMD -X POST \"repos/$REPO/statuse
     exit 2
 fi
 echo "posted $STATE to $CONTEXT on $SHA (PR $N): $DESC"
+if [ "$OVERLAP_UPDATE" -eq 1 ]; then overlap_dispatch "$N" "$SHA"; fi

@@ -12,6 +12,7 @@ use FreeAgency\FreeAgencyDiscordDispatcher;
 use FreeAgency\OfferType;
 use Player\Player;
 use Team\Team;
+use Trading\TradingService;
 
 /**
  * Processes admin free agency operations
@@ -261,7 +262,7 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
         $playerTeam = Team::initialize($this->db, $player->getTeamName() ?? '');
 
         // Buffer Discord header
-        $state['pendingHeader'] = "**" . strtoupper("{$playerName}, {$playerTeam->city} {$player->getTeamName()}") . "** <@!{$playerTeam->discord_id}>\n";
+        $state['pendingHeader'] = "**" . strtoupper("{$playerName}, {$playerTeam->city} {$player->getTeamName()}") . "**" . TradingService::spacedMention((string) ($playerTeam->discord_id ?? '')) . "\n";
 
         $offeringTeamDiscordId = (string) ($offeringTeam->discord_id ?? '');
         $state['pendingOfferLines'][] = [
@@ -285,7 +286,7 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
 
             $outcomeText = "{$playerName} accepts the {$offeringTeamName} offer of a {$offerYears}-year deal worth a total of {$offerTotal} million dollars.";
             $state['newsHomeText'] .= $outcomeText . "\n";
-            $state['pendingAcceptanceLine'] = $outcomeText . " <@!{$offeringTeamDiscordId}>\n\n";
+            $state['pendingAcceptanceLine'] = $outcomeText . TradingService::spacedMention($offeringTeamDiscordId) . "\n\n";
         } else {
             // Offer rejected
             $state['rejections'][] = [
@@ -636,7 +637,7 @@ class FreeAgencyAdminProcessor implements FreeAgencyAdminProcessorInterface
         if ($offer6 !== 0) {
             $line .= "/{$offer6}";
         }
-        $line .= " <@!{$discordId}>\n";
+        $line .= TradingService::spacedMention($discordId) . "\n";
         return $line;
     }
 }

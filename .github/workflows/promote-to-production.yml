@@ -12,7 +12,7 @@ name: Auto-promote to production
 on:
   workflow_run:
     # ALL master-push workflows, path-filtered or not. The branches filter below keeps PR runs out.
-    # The unfiltered two guarantee an event exists at all; the filtered thirteen
+    # The unfiltered three guarantee an event exists at all; the filtered thirteen
     # guarantee a LATE event, after the slow gates have finished.
     workflows:
       - gitleaks
@@ -30,6 +30,7 @@ on:
       - Doc Freshness Audit
       - Mirror CI images
       - Reviewer eval corpus growth
+      - overlap-retest
     types: [completed]
     # Head-branch filter: every listed workflow also runs on pull_request, and each PR
     # completion was starting a promote run that only cancelled or skipped (50 starts in
@@ -111,8 +112,11 @@ jobs:
           # `deploy` (pages-deploy.yml) is the same case: e2e-tests.yml and
           # vr-refresh.yml dispatch it with --ref master, so its check-run
           # lands on master HEAD, and it publishes reports and tests no code.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
+          # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml) are the same
+          # case: the cron and the dispatched updates run on master HEAD, test no
+          # code, and only the push run can start a promotion.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

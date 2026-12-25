@@ -25,6 +25,10 @@ inputs:
     description: 'Non-admin E2E test password (optional; enables role-gating tests)'
     required: false
     default: ''
+  writable-web-root:
+    description: 'Let the web server write into the web root so test fixtures can plant files. Always on when with-playwright is true.'
+    required: false
+    default: 'false'
   php-image:
     description: 'How to obtain the PHP image: "pull" the pinned GHCR :latest tag (default) or "build" from PR source against the gha layer cache (used when a PR touches runtime-affecting files so E2E tests the PR''s own runtime).'
     required: false
@@ -129,7 +133,7 @@ runs:
       run: docker compose -f docker-compose.ci.yml up -d --wait
 
     - name: Grant web-root write access for test fixtures
-      if: inputs.with-playwright == 'true'
+      if: inputs.with-playwright == 'true' || inputs.writable-web-root == 'true'
       shell: bash
       run: |
         docker compose -f docker-compose.ci.yml exec -T php \

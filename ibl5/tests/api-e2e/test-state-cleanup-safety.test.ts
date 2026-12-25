@@ -84,6 +84,8 @@ describe('test-state.php cleanup safety gates', () => {
     const writableRes = await fetch(`${stateUrl}?action=rollover-backups-writable&year=2025`);
     const { writable } = (await writableRes.json()) as { writable: boolean };
     // A worktree stack mounts backups read-only, so nothing can be planted there.
+    // CI grants the write access, so there an unwritable folder is a failure.
+    if (process.env.CI) expect(writable, 'CI must be able to write backups').toBe(true);
     if (!writable) ctx.skip();
 
     try {

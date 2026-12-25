@@ -149,6 +149,7 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
     }) => {
       const date = save.playedDate;
       expect(await getSavedRows(request, 'box-score-teams-date', { date })).toHaveLength(0);
+      expect(await getSavedRows(request, 'box-score-players-date', { date })).toHaveLength(0);
 
       await triggerUpdater(request);
 
@@ -172,6 +173,15 @@ test.describe('Engine shadow: out-of-band spawn on admin update', () => {
         home_q3_points: 28,
         home_q4_points: 30,
       });
+      // The planted player lines of each team add up to that team's score.
+      const lines = await getSavedRows(request, 'box-score-players-date', { date });
+      const pointsOf = (teamid: number): number =>
+        lines
+          .filter((line) => Number(line.teamid) === teamid)
+          .reduce((sum, line) => sum + Number(line.calc_points), 0);
+      expect(pointsOf(2)).toBe(103);
+      expect(pointsOf(1)).toBe(117);
+      expect(new Set(lines.map((line) => Number(line.game_min)))).toEqual(new Set([48]));
 
       await page.goto(`modules.php?name=GameBoxscore&date=${date}&game=1`);
       const scoreboard = page.locator('.game-boxscore__scoreboard');

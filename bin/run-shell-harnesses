@@ -257,7 +257,7 @@ entry_script() { # <leg entry>; prints its script path, past any VAR=value words
     done
 }
 tripwire_setup() { # <entry ...>; builds one checkout per worker when a listed entry will run
-    local e s i n=0 src t=$SECONDS
+    local e s i n=0 src dirty t=$SECONDS
     TW_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/inert-tripwire.XXXXXX")" || return 1
     for e in "$@"; do
         s="$(entry_script "$e")"
@@ -265,7 +265,8 @@ tripwire_setup() { # <entry ...>; builds one checkout per worker when a listed e
     done
     if [ "$n" -eq 0 ]; then rm -rf "$TW_ROOT"; TW_ROOT=""; return 0; fi
     src="$(git rev-parse --show-toplevel)"
-    [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "tripwire: commit first, because each checkout is built from HEAD" >&2; return 1; } # untracked-ok: guards a build from HEAD, never gates a removal
+    dirty="$(git status --porcelain --untracked-files=no)" || { echo "tripwire: git status failed" >&2; return 1; } # untracked-ok: guards a build from HEAD, never gates a removal
+    [ -z "$dirty" ] || { echo "tripwire: commit first, because each checkout is built from HEAD" >&2; return 1; }
     hs_inert_paths >"$TW_ROOT/inert.txt"
     [ -s "$TW_ROOT/inert.txt" ] || { echo "tripwire: $HS_COVERS lists no inert path" >&2; return 1; }
     [ "$n" -le "$jobs_n" ] || n="$jobs_n"
@@ -286,7 +287,7 @@ probe_report() { # <entry ...>; prints one verdict per entry and writes the prov
         ok=0
         if [ -n "$trip" ]; then echo "READER $e $trip"
         elif [ "$rc" != 0 ]; then echo "UNKNOWN $e rc=${rc:-none}"; tail -n 5 "$log" | sed 's/^/    /'
-        elif grep -qE '^(skip|skipping|SKIP)' "$log"; then echo "UNKNOWN $e self-skip"; tail -n 5 "$log" | sed 's/^/    /'
+        elif grep -qE '^[[:space:]]*(skip|skipping|SKIP)' "$log"; then echo "UNKNOWN $e self-skip"; tail -n 5 "$log" | sed 's/^/    /'
         else echo "NONREADER $e"; ok=1; fi
         [ "$ok" = 1 ] || bad="$bad$s "
     done

@@ -55,7 +55,7 @@ case "$1 $2" in
             jq -Rsc --argjson now "$EW_NOW" '{workflow_runs: [split("\n")[] | select(. != "") | split("\t")
                 | (.[4:] | map(if . == "-" then null else fromdateiso8601 end)) as [$made, $done, $first, $again]
                 | select($made <= $now)
-                | {id: (.[0] | tonumber), head_sha: .[3], html_url: "u"} + (
+                | {id: (.[0] | tonumber), head_sha: .[3], html_url: "u", created_at: ($made | todateiso8601)} + (
                     if $done <= $now then {status: "completed", conclusion: .[1], run_attempt: (.[2] | tonumber)}
                     elif $first != null and $first <= $now and $now < $again then {status: "completed", conclusion: .[1], run_attempt: 1}
                     else {status: "in_progress", conclusion: null, run_attempt: 1} end)] | sort_by(-.id)}' "$FAKE_REPLAY"
@@ -97,10 +97,10 @@ STUB
 }
 
 # ---- fixture writers -----------------------------------------------------------
-# run <id> <conclusion, or - while it runs> <attempt> <sha>
+# run <id> <conclusion, or - while it runs> <attempt> <sha> [created, epoch]
 run() {
-    jq -nc --argjson id "$1" --arg c "$2" --argjson a "$3" --arg s "$4" \
-        '{id: $id, run_attempt: $a, head_sha: $s, html_url: "u"} + (if $c == "-" then {status: "in_progress", conclusion: null} else {status: "completed", conclusion: $c} end)'
+    jq -nc --argjson id "$1" --arg c "$2" --argjson a "$3" --arg s "$4" --argjson t "${5:-$((T0 - 3600))}" \
+        '{id: $id, run_attempt: $a, head_sha: $s, html_url: "u", created_at: ($t | todateiso8601)} + (if $c == "-" then {status: "in_progress", conclusion: null} else {status: "completed", conclusion: $c} end)'
 }
 runs() { local f="$1"; shift; printf '%s\n' "$@" | jq -sc '{workflow_runs: .}' > "$ROOT/gh/runs-$f.json"; } # newest first
 head_at() { jq -nc --arg s "$1" --argjson t "$2" '{sha: $s, commit: {committer: {date: ($t | todateiso8601)}}}' > "$ROOT/gh/head.json"; }
@@ -229,6 +229,7 @@ judge_gate_path() {
     local path
     judge_repo
     for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
+        ibl5/tests/LastSimRecap/__snapshots__/render-empty-slate.html \
         bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
         bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses \
         .e2e-hygiene-skip-allowlist .phpunit-source-read-allowlist bin/lib/model-pins-allowlist bin/lib/outcome-exempt.txt \
@@ -410,6 +411,53 @@ judge_own_helper() {
     h_eq "judge_own_helper: a split line and a changed call pass" "0 pass" "$RC $OUT"
 }
 
+# A call of a helper that asserts is a check, in every language. So is a call named check or verify.
+judge_helper_calls() {
+    local lost="has fewer assertions than before" php js py go
+    judge_repo; KEEP="$BASE"
+    # shellcheck disable=SC2016 # PHP keeps its variables
+    php='<?php\nclass VoteTest extends TestCase\n{\n    public function testVote(): void\n    {\n        $x = vote();\n        $this->isVote($x);\n        self::checkRow($x);\n    }\n\n    private function isVote(int $x): void\n    {\n        self::assertSame(1, $x);\n    }\n}\n'
+    shape_case "$lost" tests/VoteTest.php "$php" "${php/        \$this->isVote(\$x);\\n/}"
+    shape_case "$lost" tests/VoteTest.php "$php" "${php/        self::checkRow(\$x);\\n/}"
+    shape_case pass tests/VoteTest.php "$php" "${php/x = vote()/x = vote(2)}"
+    js="const isVote = (x) => expect(x).toBe(1);\nasync function openVote(page) {\n  await isVote(page);\n}\ntest('votes', async ({ page }) => {\n  isVote(vote());\n  await openVote(page);\n  await checkPage(page);\n  await page.locator('#a').check();\n});\n"
+    shape_case "$lost" votes.spec.ts "$js" "${js/  isVote(vote());\\n/}"
+    shape_case "$lost" votes.spec.ts "$js" "${js/  await openVote(page);\\n/}"
+    shape_case "$lost" votes.spec.ts "$js" "${js/  await checkPage(page);\\n/}"
+    shape_case "$BLOCK" votes.spec.ts "$js" "${js/  await checkPage(page);/  if (ci) { await checkPage(page); \}}"
+    shape_case pass votes.spec.ts "$js" "${js/  await page.locator(\'#a\').check();\\n/}"
+    py='import subprocess\n\ndef is_vote(x):\n    assert x == 1\n\ndef test_vote():\n    subprocess.check_output(cmd)\n    is_vote(vote())\n    verify_row(vote())\n'
+    shape_case "$lost" tests/test_votes.py "$py" "${py/    is_vote(vote())\\n/}"
+    shape_case "$lost" tests/test_votes.py "$py" "${py/    verify_row(vote())\\n/}"
+    shape_case pass tests/test_votes.py "$py" "${py/    subprocess.check_output(cmd)\\n/}"
+    go='package vote\n\nfunc isVote(t *testing.T, x int) {\n\tif x != 1 {\n\t\tt.Errorf("x")\n\t}\n}\n\nfunc TestVote(t *testing.T) {\n\tisVote(t, Vote())\n\tcheckRow(t, Vote())\n}\n'
+    shape_case "$lost" vote/vote_test.go "$go" "${go/\\tisVote(t, Vote())\\n/}"
+    shape_case "$lost" vote/vote_test.go "$go" "${go/\\tcheckRow(t, Vote())\\n/}"
+}
+
+# Text that real test files hold. A file that the judge cannot read counts as a refusal.
+judge_reads_file() {
+    local body
+    judge_repo; KEEP="$BASE"
+    while IFS= read -r body; do
+        shape_case pass bin/test-votes "$body\\nassert_eq a 1 \"\$x\"\\n" "$body\\nassert_eq a 2 \"\$x\"\\n"
+    done <<'LINES'
+x=${y%$'}\\n'}
+x=${y%'}'}
+x="${y%'}'}"
+x="${y:-it's}"
+case "$x" in ''|[[:space:]]*'#'*) y=1 ;; esac
+f() { if a; then b; else c; fi }
+f() { for x in a b; do echo fi; done }
+if a; then { b; } fi
+if a; then (b) fi
+LINES
+    body="const re = (x) => \`\${x.replace(/\`/g, '')}\`;\\n"
+    shape_case pass votes.spec.ts "${body}expect(a).toBe(1);\\n" "${body}expect(a).toBe(2);\\n"
+    # An argument named fi closes nothing.
+    shape_case refused bin/test-votes 'if a; then echo x; fi\nassert_eq a 1 "$x"\n' 'if a; then echo x fi\nassert_eq a 1 "$x"\n'
+}
+
 judge_playwright_forms() {
     local i=0 line file
     judge_repo
@@ -505,7 +553,7 @@ shape_case() {
     BASE=$(snap "shape base")
     put "$2" "$4"
     judge "$(snap "shape head")"
-    if [[ "$1" == refused ]]; then h_eq "$CASE: refused: $4" 1 "$RC"; return; fi
+    if [[ "$1" == refused ]]; then h_eq "$CASE: refused: $4" "1 reject" "$RC ${OUT:0:6}"; return; fi
     h_eq "$CASE: $1: $4" "$want" "$RC ${OUT%%$'\n'*}"
 }
 MARK="changes a skip, group or requires marker"
@@ -899,6 +947,32 @@ cap_gives_up() {
     h_contains "cap_gives_up: with the resume command" "$(dms)" "Resume: claude --resume $(sid)"
 }
 
+# The fix merged, and the red workflow did not run on the merge.
+merged_fix_waits() {
+    red
+    tick; session FIXED
+    pr 900 "$(period '.tries[-1].branch')" "$RED2_SHA" ".state = \"MERGED\" | .mergedAt = ($((EW_NOW + 60)) | todateiso8601)"
+    later 900; tick
+    h_eq "merged_fix_waits: an old red run starts no second try" 1 "$(jobs_n)"
+    h_eq "merged_fix_waits: the owner is not told yet" 0 "$(count 'no second try' "$ROOT/calls.dm")"
+    later 5400; tick; later 180; tick
+    h_eq "merged_fix_waits: the owner hears it once" 1 "$(count 'merged, but Tests.* has no newer master run after 90 minutes' "$ROOT/calls.dm")"
+    h_eq "merged_fix_waits: still one try" 1 "$(jobs_n)"
+    runs tests.yml "$(run 110 failure 2 "$RED2_SHA" "$EW_NOW")" "$(run 100 failure 2 "$RED_SHA")" "$(run 10 success 1 "$GREEN_SHA")"
+    later 900; tick
+    h_eq "merged_fix_waits: a red run after the merge starts the second try" 2 "$(jobs_n)"
+}
+
+merged_fix_goes_green() {
+    red
+    tick; session FIXED
+    pr 900 "$(period '.tries[-1].branch')" "$RED2_SHA" ".state = \"MERGED\" | .mergedAt = ($((EW_NOW + 60)) | todateiso8601)"
+    later 900; tick
+    runs tests.yml "$(run 110 success 1 "$RED2_SHA" "$EW_NOW")" "$(run 100 failure 2 "$RED_SHA")" "$(run 10 success 1 "$GREEN_SHA")"
+    later 180; tick
+    h_eq "merged_fix_goes_green: the period closes" "1 1" "$(closed_n) $(jobs_n)"
+}
+
 needs_owner_gives_up() {
     red
     tick; session NEEDS_OWNER "the gate itself is wrong"
@@ -1229,7 +1303,7 @@ replay_2026_12_22() {
         jq -Rsc --argjson now "$t" '[split("\n")[] | select(. != "") | split("\t") | select((.[4] | fromdateiso8601) <= $now)] | last
             | {sha: .[3], commit: {committer: {date: .[4]}}}' "$FAKE_REPLAY" > "$ROOT/gh/head.json"
         if [[ "$t" -ge 1797988991 && "$started" != none ]]; then
-            jq '.[0].state = "MERGED"' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+            jq --argjson t 1797988991 '.[0] += {state: "MERGED", mergedAt: ($t | todateiso8601)}' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
         fi
         tick
         if [[ "$started" == none && "$(jobs_n)" != 0 ]]; then
@@ -1301,11 +1375,11 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_playwright_forms
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
     judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
-    older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
+    older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period

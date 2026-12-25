@@ -48,12 +48,12 @@ def elements(text):
 
 
 # ---- PHP, TypeScript and Go ----------------------------------------------------
-def asserts_c(path, text, lang):
+def asserts_c(path, text, lang, helper):
     """([(kind, values read)], mask without the assertions)."""
     found = []
     _, mask = shape.mask_c(text, lang)
     bare = list(mask)
-    for _, _, at, _ in shape.shape_of(path, text, None).asserts:
+    for _, _, at, _ in shape.shape_of(path, text, helper).asserts:
         first = mask.index("(", at)
         end = closing(mask, first)
         kind = re.sub(r"\s", "", mask[at:first])
@@ -93,7 +93,7 @@ def rows_c(mask, lang):
 
 
 # ---- Python --------------------------------------------------------------------
-def asserts_py(text):
+def asserts_py(text, helper):
     """([(kind, values read)], rows)."""
     found, rows, inside = [], 0, set()
     tree = ast.parse(text)
@@ -102,7 +102,7 @@ def asserts_py(text):
             kind = "assert " + " ".join(sorted(type(op).__name__ for part in ast.walk(node.test)
                                                if isinstance(part, ast.Compare) for op in part.ops))
             value = [node.test]
-        elif isinstance(node, ast.Call) and shape.PY_CHECK.search(ast.unparse(node.func)):
+        elif isinstance(node, ast.Call) and shape.is_check(node.func, helper):
             kind, value = ast.unparse(node.func), node.args
         else:
             continue
@@ -141,11 +141,11 @@ def asserts_sh(text, helper):
 
 def measure(path, text, helper):
     if path.endswith(".py"):
-        return asserts_py(text)
+        return asserts_py(text, helper)
     lang = "php" if path.endswith(".php") else "go" if path.endswith(".go") else "js" if path.endswith(shape.JS_EXT) else ""
     if not lang:
         return asserts_sh(text, helper)
-    found, bare = asserts_c(path, text, lang)
+    found, bare = asserts_c(path, text, lang, helper)
     return found, rows_c(bare, lang)
 
 

@@ -80,6 +80,9 @@ def template_end(text, i):
                 if text[i] == "`":
                     i = template_end(text, i)
                     continue
+                if text[i] == "/" and text[:i].rstrip()[-1:] in tuple("(,=:[!&|?{};>+") and (m := REGEX_JS.match(text, i)):
+                    i = m.end()
+                    continue
                 depth += {"{": 1, "}": -1}.get(text[i], 0)
                 i += 1
         else:
@@ -165,7 +168,7 @@ def go_condition(header):
     return header
 
 
-def shape_c(text, lang):
+def shape_c(text, lang, helper=None):
     shape = Shape()
     code, mask = mask_c(text, lang)
     if lang == "php":
@@ -175,7 +178,7 @@ def shape_c(text, lang):
             mask = mask[:start] + " " * (end - start) + mask[end:]
         code, mask = (re.sub(r"<\?php\b", "    ;", part) for part in (code, mask))
     shape.code = code
-    word = re.compile(rf"(?P<hard>{C_HARD[lang]})|(?P<soft>{C_SOFT})|(?P<check>{C_ASSERT})|(?P<mark>[{{}}();\[\]\n])")
+    word = re.compile(rf"(?P<hard>{C_HARD[lang]})|(?P<soft>{C_SOFT})|(?P<check>{C_ASSERT}{'|' + helper.pattern if helper else ''})|(?P<mark>[{{}}();\[\]\n])")
     frames, saved, start, parens = [], [], 0, 0
     for m in word.finditer(mask):
         at, mark = m.start(), m["mark"]
@@ -230,7 +233,13 @@ PY_HARD = re.compile(r"^(?:sys\.exit|os\._exit|os\.exec\w+|os\.kill|os\.abort|ex
 PY_CHECK = re.compile(r"(?:^|\.)(?:_?assert\w*|fail|expect\w*|raises)$")
 
 
-def shape_py(text):
+def is_check(func, helper):
+    """Does this Python call check something?"""
+    name = ast.unparse(func)
+    return bool(PY_CHECK.search(name) or helper and helper.match(name + "("))
+
+
+def shape_py(text, helper=None):
     shape = Shape()
     try:
         tree = ast.parse(text)
@@ -249,7 +258,7 @@ def shape_py(text):
                 name = ast.unparse(part.func)
                 if PY_HARD.search(name):
                     shape.exits.append((name, squash(ast.unparse(part)), frames, place(), True))
-                elif PY_CHECK.search(name):
+                elif is_check(part.func, helper):
                     at = place()
                     shape.asserts.append((frames, "" if part is direct else "nested in " + type(node).__name__, at, at))
 
@@ -296,6 +305,7 @@ SH_TOKEN = re.compile(r"\n|;;&|;;|;&|;|&&|\|\||\|&|\||&|[()]|[^\s;&|()]+")
 SH_OPS = ("&&", "||", "|", "|&", "&")
 SH_HARD = {"exit", "exec", "trap", "set", "shopt", "alias", "unalias", "unset", "eval", "source", ".", "kill", "enable", "builtin", "logout"}
 SH_SOFT = {"return", "break", "continue"}
+SH_AFTER_BLOCK = {"}", "fi", "done", "esac", "then", "do", "else", "elif"}
 SH_CLOSING = ("h_done", "h_cleanup")
 
 
@@ -330,12 +340,12 @@ class ShellMask:
             elif t[i] == '"':
                 return i + 1
             elif t[i] in "$`":
-                i = self.dollar(i)
+                i = self.dollar(i, True)
             else:
                 i += 1
         raise ShapeError("open string")
 
-    def dollar(self, i):
+    def dollar(self, i, quoted=False):
         t = self.t
         if t[i] == "`":
             i += 1
@@ -354,14 +364,20 @@ class ShellMask:
         if t.startswith("$(", i):
             return self.run(i + 2, ")")
         if t.startswith("${", i):
+            # In double quotes, a single quote still quotes in a pattern: `"${x%'}'}"`.
+            quotes = not quoted or re.match(r"\$\{!?(?:\w+|[@*])(?:\[[^\]]*\])?[%#/^,]", t[i:i + 200])
             i += 2
             while i < len(t) and t[i] != "}":
                 if t[i] == "\\":
                     i += 2
                 elif t[i] == '"':
                     i = self.double(i + 1)
+                elif quotes and t.startswith("$'", i):
+                    i = quote_end(t, i + 1)
+                elif quotes and t[i] == "'":
+                    i = self.need("'", i + 1)
                 elif t[i] in "$`":
-                    i = self.dollar(i)
+                    i = self.dollar(i, quoted)
                 else:
                     i += 1
             return self.need("}", i)
@@ -430,7 +446,7 @@ class ShellMask:
             elif re.match(r"[<>]&|&>|>\|", t[i:i + 2]):
                 self.hide(i, i + 2)
                 i += 2
-            elif not brackets and t.startswith("[[", i) and before in " \t\n;&|(!":
+            elif not brackets and re.match(r"\[\[\s", t[i:i + 3]) and before in " \t\n;&|(!":
                 brackets, i = True, i + 2
             elif brackets and t.startswith("]]", i) and before in " \t\n":
                 brackets, i = False, i + 2
@@ -475,7 +491,7 @@ def shape_sh(text, helper):
     shape.code = code
     frames, stmts, kinds = [], [Stmt()], []
     # kinds: [kind, where it opened, frames below it, phase]
-    ready, last = True, "\n"
+    ready, last, shut = True, "\n", False
 
     def finish(end):
         stmt = stmts[-1]
@@ -540,10 +556,13 @@ def shape_sh(text, helper):
         if at < skip_to:
             continue
         top = kinds[-1] if kinds else None
+        # `fi }` needs no `;`, because a reserved word may follow the end of a block.
+        ready = ready or (shut and tok in SH_AFTER_BLOCK)
+        shut = False
         if top and top[0] == "case" and top[3] == "pattern":
             if tok == "esac":
                 closed(("case",), at, end)
-                ready = False
+                ready, shut = False, True
             elif tok == ")":
                 section(squash(code[top[1]:at]))
                 top[3], ready = "body", True
@@ -568,7 +587,7 @@ def shape_sh(text, helper):
         last = tok
         if tok == ")":
             closed(("(",), at, end)
-            ready = False
+            ready, shut = False, True
             continue
         if tok == "(":
             if not ready:
@@ -600,20 +619,20 @@ def shape_sh(text, helper):
             section(header)
         elif tok == "fi":
             closed(("if",), at, end)
-            ready = False
+            ready, shut = False, True
         elif tok == "done":
             closed(("while", "until", "for", "select"), at, end)
-            ready = False
+            ready, shut = False, True
         elif tok == "esac":
             closed(("case",), at, end)
-            ready = False
+            ready, shut = False, True
         elif tok == "{":
             begun = at if stmts[-1].start is None else stmts[-1].start
             opened("{", at, bool(re.search(r"\(\s*\)\s*$|^function\s", code[begun:at])))
             section("")
         elif tok == "}":
             closed(("{",), at, end)
-            ready = False
+            ready, shut = False, True
         else:
             if stmts[-1].start is None:
                 stmts[-1].start = at
@@ -770,14 +789,62 @@ def marks_changed(path, old, new):
 # ---- compare -----------------------------------------------------------------
 def shape_of(path, text, helper):
     if path.endswith(".php"):
-        return shape_c(text, "php")
+        return shape_c(text, "php", helper)
     if path.endswith(".go"):
-        return shape_c(text, "go")
+        return shape_c(text, "go", helper)
     if path.endswith(JS_EXT):
-        return shape_c(text, "js")
+        return shape_c(text, "js", helper)
     if path.endswith(".py"):
-        return shape_py(text)
+        return shape_py(text, helper)
     return shape_sh(text, helper)
+
+
+# ---- checks behind a helper ----------------------------------------------------
+# `checkPage(page)` and `$this->verifyRow($row)` check something wherever they are defined.
+NAMED_CHECK = r"_?(?:check|verify)(?:_|[A-Z])\w*"
+# `box.check()` and `subprocess.check_output()` belong to something else, so a receiver must be the test itself.
+OWN_CALL = r"(?:(?<=\$this->)|(?<=self::)|(?<=static::)|(?<=\bthis\.)|(?<=\bself\.)|(?<=\bcls\.)|(?<!->)(?<!::)(?<![\w$.]))"
+C_NAME = re.compile(r"\bfunction\s+&?(\w+)|\bfunc\s+(?:\([^)]*\)\s*)?(\w+)|\b(?:const|let|var)\s+([\w$]+)\b[^=]*=|([\w$]+)\s*:?=(?!>)")
+JS_METHOD = re.compile(r"(?:(?:async|static|public|private|protected)\s+)*(?!(?:if|for|while|switch|catch|with|test|it|describe)\b)(\w+)\s*\([^'\"]*\)(?:\s*:.*)?")
+
+
+def call_re(names):
+    """Matches a call of one of these names, up to the bracket."""
+    own = "|".join([NAMED_CHECK, *map(re.escape, sorted(names))])
+    return re.compile(rf"{OWN_CALL}(?<!\bfunction )(?<!\bfunc )(?<!\bdef )(?:{own})\s*\(")
+
+
+def checkers(path, text, helper):
+    """The functions of this file with an assertion in their body."""
+    names = set()
+    if path.endswith(".py"):
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                    isinstance(part, ast.Assert) or isinstance(part, ast.Call) and is_check(part.func, helper) for part in ast.walk(node)):
+                names.add(node.name)
+    else:
+        for frames, prefix, _, _ in shape_of(path, text, helper).asserts:
+            # `const isVote = (x) => expect(x).toBe(1)` has no block.
+            headers = [frame.header for frame in frames if frame.func] + [prefix] * ("=>" in prefix)
+            names |= {next(filter(None, m.groups())) for header in headers if (m := C_NAME.search(header))}
+            if path.endswith(JS_EXT):
+                names |= {m[1] for frame in frames if (m := JS_METHOD.fullmatch(frame.header))}
+    return {name for name in names if not re.match(r"[Tt]est", name)}
+
+
+def helper_calls(path, *sides):
+    """Matches a call that checks something through a helper. A helper of either side counts on
+    both, so dropping it with its calls hides nothing. compare() reports a side it cannot read."""
+    names = set()
+    while True:
+        helper, size = call_re(names), len(names)
+        for text in sides:
+            try:
+                names |= checkers(path, text, helper)
+            except (ShapeError, SyntaxError, ValueError, RecursionError, IndexError):
+                pass
+        if len(names) == size:
+            return helper
 
 
 def contexts(shape):
@@ -859,7 +926,8 @@ def status_changed(old, new):
 
 
 def compare(path, old, new, helper=None):
-    """Reasons to refuse the change of one test file. `helper` matches the names of shell checks."""
+    """Reasons to refuse the change of one test file. `helper` matches the names of shell
+    checks, or the calls that helper_calls() found."""
     if old == new:
         return []
     try:
@@ -869,7 +937,7 @@ def compare(path, old, new, helper=None):
             reasons.append(EXIT_REASON)
         if contexts(before) - contexts(after):
             reasons.append(BLOCK_REASON)
-        if helper and not reasons and status_changed(before, after):
+        if not path.endswith((".php", ".py", ".go", *JS_EXT)) and not reasons and status_changed(before, after):
             reasons.append(STATUS_REASON)
     except (ShapeError, RecursionError, IndexError):
         return [UNREADABLE]

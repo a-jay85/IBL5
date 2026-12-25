@@ -7,6 +7,9 @@ paths:
   - "bin/lib/errors_intake.py"
   - "bin/lib/master-red-fix.sh"
   - "bin/lib/master_red_fix.py"
+  - "bin/lib/master_red_rows.py"
+  - "bin/lib/master_red_shape.py"
+  - "bin/lib/master-red-fix-prompt.txt"
 ---
 
 # Errors-watch

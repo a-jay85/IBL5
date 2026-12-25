@@ -34,7 +34,7 @@ GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
     r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
-    r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden(?:\.|$)|\.sha256$"
+    r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
     r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$"
@@ -150,15 +150,15 @@ def judge_file(status, path, old, new):
         raw = ["\n".join(side) for side in (old, new)]
         old, new = code_lines(path, old), code_lines(path, new)
         sh = is_shell(path)
+        helper = re.compile(shell_helpers(old, new)) if sh else shape.helper_calls(path, *raw)
         lost = False
-        for what, rx in (("test", DECL_RE), ("assertion", shell_assert_re(old, new) if sh else ASSERT_RE)):
+        for what, rx in (("test", DECL_RE), ("assertion", shell_assert_re(old, new) if sh else re.compile(f"{ASSERT_RE.pattern}|{helper.pattern}"))):
             # Every match counts, so a line that held two assertions cannot lose one unseen.
             if sum(len(rx.findall(l)) for l in new) < sum(len(rx.findall(l)) for l in old):
                 found.append(f"has fewer {what}s than before: {path}")
                 lost = True
         # A lost assertion also changes the blocks. One finding says it.
         if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
-            helper = re.compile(shell_helpers(old, new)) if sh else None
             reasons = shape.compare(path, *raw, helper) or rows.compare(path, *raw, helper)
             found += [f"{reason}: {path}" for reason in reasons]
     # A new file loses no assertion of its own, but it can switch off the tests beside it.

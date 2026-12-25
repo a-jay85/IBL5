@@ -64,13 +64,13 @@ mr_fold() {
 mr_pr_of() {
     local out
     out=$(mr_gh pr list --repo "$MR_REPO" --state all --base master --head "$1" --limit 10 \
-        --json number,state,headRefOid,isCrossRepository,labels,url 2>/dev/null) || return 1
+        --json number,state,headRefOid,isCrossRepository,labels,url,mergedAt 2>/dev/null) || return 1
     MR_PR=$(jq -c '[.[] | select(.isCrossRepository == false)] | (map(select(.state == "OPEN")) + .) | .[0] // empty' <<< "$out") || return 1
 }
 
 # mr_next: set MR_ACT and MR_WHY. It only reads, so the dry run can call it too.
 mr_next() {
-    local n branch ended verdict out head at
+    local n branch ended verdict out head at merged
     MR_ACT=none MR_WHY="master is not red" MR_PR=""
     [[ -n "$MR_PERIOD" ]] || return 0
     MR_ACT="wait"
@@ -85,6 +85,15 @@ mr_next() {
                 MR_WHY="fix PR $(jq -r .url <<< "$MR_PR") is open"; MR_ACT="pr"
                 [[ "$(jq -r .headRefOid <<< "$MR_PR")" == "$(mr_p '.tries[-1].judged_sha')" ]] || MR_ACT=judge
                 return 0 ;;
+            MERGED)
+                # A workflow with a path filter may not run on the merge, so its old red run
+                # says nothing about the fix. Only a red run made after the merge starts a try.
+                merged=$(jq -r '.mergedAt | fromdateiso8601' <<< "$MR_PR" 2>/dev/null) || { MR_WHY="cannot read when the fix PR merged"; return 1; }
+                if [[ "$MR_RED" != "[]" ]] && ! jq -e --argjson m "$merged" 'any(.[]; (.created_at // empty | fromdateiso8601) >= $m)' <<< "$MR_RED" > /dev/null; then
+                    MR_ACT=merged
+                    MR_WHY="fix PR $(jq -r .url <<< "$MR_PR") merged, but $(jq -r '[.[].name] | join(", ")' <<< "$MR_RED") has no newer master run"
+                    return 0
+                fi ;;
             "")
                 if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then MR_WHY="post-plan is shipping $branch"; return 0; fi
                 if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then MR_WHY="waiting for the PR of $branch"; return 0; fi
@@ -374,6 +383,10 @@ mr_step() {
         pr)
             if (( EW_NOW - $(mr_p '.tries[-1].judged_at // 0') >= MR_STALL_S )); then
                 mr_once stalled "master is still red, and the $MR_WHY after $((MR_STALL_S / 60)) minutes." || return 1
+            fi ;;
+        merged)
+            if (( EW_NOW - $(jq -r '.mergedAt | fromdateiso8601' <<< "$MR_PR") >= MR_STALL_S )); then
+                mr_once unproven "master still counts as red. The $MR_WHY after $((MR_STALL_S / 60)) minutes. I start no second try. The next push that runs it settles this." || return 1
             fi ;;
     esac
     mr_mark_posts

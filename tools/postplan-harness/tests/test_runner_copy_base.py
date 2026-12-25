@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import armable, llm_calls, merge_danger
+from harness import armable, conformance, llm_calls, merge_danger
 from harness.adapters.gitad import MASTER_REVIEW_BASE, ReviewBase
 from harness.adapters.llm import FixtureLlm
 from harness.classify import classify
@@ -312,3 +312,24 @@ def test_stacked_run_how_to_revert_ignores_parent_migration(monkeypatch):
     stacked, unstacked = _migration_runs(monkeypatch)
     assert "add a new migration" in _revert_line(unstacked), "control: master diff has it"
     assert "add a new migration" not in _revert_line(stacked)
+
+
+PHASED_PLAN = ("# Synthetic plan\n\n"
+               f"## Phase 1: Edit the class\n\nChange `{PARENT_PATH}`.\n\n"
+               f"## Phase 2: Add the tool\n\nAdd `{CHILD_PATH}`.\n")
+
+
+def test_stacked_run_residual_phases_ignore_parent_files(monkeypatch):
+    """A phase whose only cited file the parent changed is residual on the child PR
+    (backlog#2748); the phase the child delivered is not."""
+    bodies = []
+    for fx in (_fixture(plan_content=PHASED_PLAN), _stacked_fixture(plan_content=PHASED_PLAN)):
+        # _run ends with monkeypatch.undo(), so pin git ls-files again for each run.
+        monkeypatch.setattr(conformance, "_tracked_files",
+                            lambda *a, **k: (PARENT_PATH, CHILD_PATH))
+        _res, _prompts, _commits, actions = _run(fx, monkeypatch)
+        bodies.append(_section(_created(actions)["body"], "## Residual Phases"))
+    unstacked, stacked = bodies
+    assert unstacked is None, "control: the master diff touches both cited files"
+    assert stacked is not None and PARENT_PATH in stacked
+    assert CHILD_PATH not in stacked

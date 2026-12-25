@@ -43,6 +43,7 @@ _CLASSES = {
     "gate-unknown": ("local-gate", "One or more checks failed:", {}),
     "rebase-conflict": ("rebase-conflict", "predicted by merge-tree probe vs origin/master: a.php, b.php", {}),
     "remote-head-diverged": ("remote-head-diverged", "phase4: head moved", {}),
+    "uncommitted-edits": ("uncommitted-edits", "phase4: head moved; not synced", {}),
     "llm-usage-limit": ("llm-usage-limit", "Claude usage limit reached", {}),
     "llm-auth-expired": ("llm-auth-expired", "manual-classify: auth-expired: Failed to authenticate", {}),
     "unknown": (None, "", {}),
@@ -135,6 +136,29 @@ def test_rebase_conflict_block_names_paths_both_forms():
     block = runner.human_block(_res("rebase-conflict", live), 3, WT, LOG)
     assert "  c.php" in block
     assert "auto-resolve" not in block
+
+
+# Both sources of the kind: the dirty-tree decline and git's own refusal to overwrite.
+@pytest.mark.parametrize("error,tail", [
+    ("uncommitted-edits: phase7: remote head moved aaaa -> bbbb; not synced: tracked "
+     "files have uncommitted edits, or git status failed", ""),
+    ("uncommitted-edits: sync refused: could not update to origin/feat/thing: x",
+     "error: Untracked working tree file 'x' would be overwritten by merge."),
+])
+def test_uncommitted_edits_block_and_result_never_suggest_reset_or_rebase(error, tail):
+    res = _res("uncommitted-edits", error, error_output_tail=tail)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    assert runner.exit_code_for(res) == 3
+    assert "git status" in block and "git stash" in block
+    assert block.index("git status") < block.index("bin/post-plan-now")
+    assert "uncommitted-edits: " not in block
+    assert "kind=uncommitted-edits" in line and "commit or stash" in line
+    assert "git stash --include-untracked" in line
+    for text in (block, line):
+        assert "git reset" not in text and "reset to it" not in text
+        assert "rebase" not in text
+        assert "Someone pushed" not in text
 
 
 def test_remote_diverged_block_gives_inspect_and_reset():
@@ -253,3 +277,17 @@ def test_extractors_return_empty_on_no_match(fn):
     assert extractor("") == []
     assert extractor(None) == []
     assert extractor("nothing useful here, just prose.") == []
+
+
+def test_sync_failed_block_and_result_quote_git_and_claim_no_edits():
+    cause = "fatal: Unable to create '/w/.git/index.lock': File exists."
+    res = _res("sync-failed", "sync-failed: could not update to origin/feat/thing: " + cause,
+               error_output_tail=cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    assert runner.exit_code_for(res) == 3
+    assert "kind=sync-failed" in line
+    for text in (block, line):
+        assert "index.lock': File exists." in text
+        assert "uncommitted" not in text and "stash" not in text
+        assert "git reset" not in text and "rebase" not in text

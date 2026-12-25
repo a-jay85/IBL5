@@ -1,6 +1,6 @@
 ---
 description: The errors-watch tick starts one capped headless session when master is confirmed red, and a script judges its diff before the shell adds the hotfix label.
-last_verified: 2026-12-24
+last_verified: 2026-12-25
 ---
 
 # ADR-0370: Start one automatic fix session when master is confirmed red
@@ -18,6 +18,7 @@ On 2026-12-22 `Tests and Analysis` went red on master at 22:38Z and stayed red u
 - **What red means.** `bin/master-red-watch --state` owns the definition: the newest run of a gating workflow failed on attempt 2 or later. The first failure still gets its automatic rerun.
 - **Cap.** One red period gets at most 2 sessions, one at a time. A new red commit joins the running session through a file the runner updates. After the second try the owner gets a message and nothing more starts.
 - **Label.** The session never labels its PR. `bin/lib/master_red_fix.py` compares the PR with master and refuses a deleted test, a skip marker, a lost assertion and any change to a check, workflow or baseline. A `bin/lib/` file counts as part of a check when a check or a workflow names it. An exact revert of a commit from the red range is exempt. The shell adds `hotfix` only after that check passes, and it checks every new head again. When master turns green first, the same check runs before the period closes, and the period stays open while post-plan is still shipping.
+- **Test structure.** For a changed test file, `bin/lib/master_red_shape.py` compares what surrounds each assertion before and after. It refuses a new enclosing block or condition, a new exit above an assertion, a changed skip, group, requires or build marker, a change to the lines that set a shell harness's exit status, and a line that can stop other test files. A file it cannot read is refused too. The check lists what may change, so a shape nobody thought of goes to the owner.
 - **Refusal.** A refused PR loses the label and becomes a draft, so it cannot merge once master is green. The owner decides from there.
 - **Untrusted text.** CI logs and commit messages reach the prompt between markers with a random nonce. No message to Discord carries log text.
 
@@ -34,5 +35,6 @@ The diff check is a floor under the review seat. It catches the cheap ways to tu
 - Positive: a session starts within one tick of the second failure. A replay of 2026-12-22 starts it at 23:12:00Z, 63 minutes before the first fix PR of that night.
 - Positive: the generic handler no longer starts a second session for the same red master.
 - Negative: a gate or workflow bug that makes master red cannot be fixed this way. The check refuses the PR and the owner gets it.
+- Negative: a fix that renames a test, wraps an assertion or rebuilds a harness's ending goes to the owner, even when it is right.
 - Negative: nothing starts while the Mac sleeps or is offline.
 - Negative: a push after the label keeps it until the next tick reads the new head, at most about 3 minutes.

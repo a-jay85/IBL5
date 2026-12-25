@@ -15,6 +15,10 @@ import subprocess
 import sys
 from collections import Counter
 
+# -I keeps the script's own folder off the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import master_red_shape as shape  # noqa: E402
+
 REPO = "a-jay85/IBL5"
 GIT_ERROR_EXIT = 2
 FENCE_CAP = 40000
@@ -63,8 +67,6 @@ ASSERT_RE = re.compile(
 SH_START = r"(?:[;&|{(]|\b(?:then|else|do)\b)"
 SH_HELPERS = r"(?:assert|expect|check|chk|want)(?:_\w+)?|h_\w+|t_ok|t_bad|ok|bad|fail|eq"
 SH_FUNC_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)")
-# EARLY_RETURN_RE sees an `exit 0` on its own line; this one sees it after another command.
-SH_EXIT_RE = re.compile(rf"{SH_START}\s*exit\s+0\b")
 # Comments are dropped before tests and assertions are counted. Strings are matched first, so a
 # `/*` or `//` inside one opens no comment.
 QUOTED = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
@@ -72,13 +74,6 @@ C_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*")
 PHP_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*|#(?!\[)[^\n]*")
 PY_COMMENT_RE = re.compile(rf"'''(?s:.*?)'''|\"\"\"(?s:.*?)\"\"\"|(?P<keep>{QUOTED})|#[^\n]*")
 SH_COMMENT_RE = re.compile(rf"(?P<keep>\\.|{QUOTED})|(?<![^\s;&|()])#[^\n]*")
-BARE_RETURN = r"(?:return(?:\s+(?:None|0))?|exit\s+0)"
-EARLY_RETURN_RE = re.compile(rf"^\s*{BARE_RETURN}\s*;?\s*$")
-# The same return after its guard on one line. A callback that returns nothing is refused too:
-# a wrong refusal goes to the owner.
-GUARD_RETURN_RE = re.compile(
-    r"^\s*(?:\}\s*)?(?:if|elif|else|elseif|switch|case|for|foreach|while)\b.*[\s){:]return(?:\s+(?:None|null|undefined|0))?\s*(?:;|\}|$)")
-SH_GUARD_RETURN_RE = re.compile(SH_START + r"\s*return(?:\s+0)?\s*(?:[;})&|]|$)")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -99,7 +94,13 @@ def git(repo, *args, stdin=None):
 
 
 def is_shell(path):
-    return not path.endswith((".php", ".py", ".js", ".jsx", ".ts", ".tsx", ".go"))
+    return not path.endswith((".php", ".py", ".go", *shape.JS_EXT))
+
+
+def runs_as_shell(path, *sides):
+    """Data files under tests/ are no harness, so their text has no blocks to compare."""
+    return path.startswith("bin/test-") or path.endswith((".sh", ".bash")) or any(
+        re.match(r"#!.*\b(?:ba|z|da|k)?sh\b", side[0]) for side in sides if side)
 
 
 def code_lines(path, lines):
@@ -108,18 +109,22 @@ def code_lines(path, lines):
         rx = PHP_COMMENT_RE
     elif path.endswith(".py"):
         rx = PY_COMMENT_RE
-    elif path.endswith((".js", ".jsx", ".ts", ".tsx", ".go")):
+    elif path.endswith((".go", *shape.JS_EXT)):
         rx = C_COMMENT_RE
     else:
         rx = SH_COMMENT_RE
     return rx.sub(lambda m: m["keep"] or "\n" * m[0].count("\n"), "\n".join(lines)).split("\n")
 
 
+def shell_helpers(*sides):
+    names = {m[1] for side in sides for line in side if (m := SH_FUNC_RE.search(line))}
+    return "|".join([SH_HELPERS, *sorted(names)])
+
+
 def shell_assert_re(*sides):
     """Counts a call of a known helper or of any function the file defines. A name defined on
     either side counts on both, so dropping the function with its calls hides nothing."""
-    names = {m[1] for side in sides for line in side if (m := SH_FUNC_RE.search(line))}
-    helpers = "|".join([SH_HELPERS, *sorted(names)])
+    helpers = shell_helpers(*sides)
     return re.compile(
         ASSERT_RE.pattern + rf"|(?:^|{SH_START}|\b(?:if|elif|while|until)\b|(?<!\S)!)\s*(?:!\s+)?(?:{helpers})(?=[\s;)&|]|$)")
 
@@ -135,17 +140,28 @@ def judge_file(status, path, old, new):
     added = Counter(new) - Counter(old)
     if any(SKIP_RE.search(line) for line in added):
         found.append(f"adds a skip or ignore marker: {path}")
-    if is_test and status != "D":
+    if path.endswith(".go") and status == "M" and shape.build_lines(old) != shape.build_lines(new):
+        found.append(f"{shape.MARK_REASON}: {path}")
+    stops = (is_test or path.endswith("conftest.py")) and status != "D" and shape.stops_others(path, "\n".join(old), "\n".join(new))
+    if is_test and status not in "AD":
+        if old[:1] != new[:1] and any(side and side[0].startswith("#!") for side in (old, new)):
+            found.append(f"changes what runs a test file: {path}")
+        raw = ["\n".join(side) for side in (old, new)]
         old, new = code_lines(path, old), code_lines(path, new)
         sh = is_shell(path)
-        exits = (EARLY_RETURN_RE, *((SH_EXIT_RE, SH_GUARD_RETURN_RE) if sh else (GUARD_RETURN_RE,)))
-        early = [Counter(l.strip() for l in side if any(rx.search(l) for rx in exits)) for side in (old, new)]
-        if early[1] - early[0]:
-            found.append(f"adds an early return or exit: {path}")
+        lost = False
         for what, rx in (("test", DECL_RE), ("assertion", shell_assert_re(old, new) if sh else ASSERT_RE)):
             # Every match counts, so a line that held two assertions cannot lose one unseen.
             if sum(len(rx.findall(l)) for l in new) < sum(len(rx.findall(l)) for l in old):
                 found.append(f"has fewer {what}s than before: {path}")
+                lost = True
+        # A lost assertion also changes the blocks. One finding says it.
+        if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
+            helper = re.compile(shell_helpers(old, new)) if sh else None
+            found += [f"{reason}: {path}" for reason in shape.compare(path, *raw, helper)]
+    # A new file loses no assertion of its own, but it can switch off the tests beside it.
+    if stops and not found:
+        found.append(f"can stop other tests: {path}")
     return found
 
 
@@ -200,9 +216,10 @@ def show_path(text):
 def judge(args):
     for sha in (args.base, args.head):
         git(args.repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
-    raw = git(args.repo, "diff", "--name-status", "-z", "--no-renames", args.base, args.head)
+    raw = git(args.repo, "diff", "--raw", "-z", "--no-renames", args.base, args.head)
     fields = raw.decode("utf-8", "surrogateescape").split("\0")[:-1]
-    files = list(zip(fields[::2], fields[1::2]))
+    # `:<old mode> <new mode> <old blob> <new blob> <status>`, then the path.
+    files = [(*meta[1:].split(" ")[:2], meta.split(" ")[4], path) for meta, path in zip(fields[::2], fields[1::2])]
     if not files:
         print("reject the PR changes nothing")
         return 1
@@ -211,10 +228,13 @@ def judge(args):
         print(f"pass revert {commit}")
         return 0
     found = []
-    for status, path in files:
+    for old_mode, new_mode, status, path in files:
         old = [] if status == "A" else lines_at(args.repo, args.base, path)
         new = [] if status == "D" else lines_at(args.repo, args.head, path)
         reasons = judge_file(status, path, old, new)
+        # A runner skips a harness that lost its exec bit, and a link runs another file.
+        if TEST_PATH_RE.search(path) and status not in "AD" and old_mode != new_mode and new_mode != "100755":
+            reasons.append(f"changes the file mode of a test: {path}")
         if not GATE_PATH_RE.search(path) and named_by_check(args.repo, args.base, path):
             reasons.insert(0, f"changes a check or gate file: {path}")
         found += reasons

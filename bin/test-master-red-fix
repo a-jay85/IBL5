@@ -392,13 +392,18 @@ judge_guarded_return() {
         git -C "$REPO" checkout -q "$BASE"
         put "$file" "$line\n$(git -C "$REPO" show "$BASE:$file")\n"
         judge "$(snap "guard $i")"
-        h_eq "judge_guarded_return: refused: $line" "1 reject adds an early return or exit: $file" "$RC $OUT"
+        # `return` before an expect on the next line also changes that expect, so two findings may show.
+        h_eq "judge_guarded_return: refused: $line" "1 reject adds an early return or exit: $file" "$RC ${OUT%%$'\n'*}"
     done <<'LINES'
 a.spec.ts	if (!(await page.locator('a').count())) return;
 a.spec.ts	if (process.env.CI) { return; }
 a.spec.ts	if (process.env.CI) return // later
 tests/GuardTest.php	if (getenv('CI')) { return; }
-tests/GuardTest.php	} else { return null; }
+tests/GuardTest.php	if ($a) { $b = 1; } else { return null; }
+a.spec.ts	if (a) return row.id;
+tests/GuardTest.php	if ($a) { return 7; }
+tests/test_guard.py	if a: return row
+bin/test-guard	[ -n "$x" ] || return 1
 tests/test_guard.py	if os.environ.get("CI"): return
 bin/test-guard	[ -n "$CI" ] && return 0
 bin/test-guard	if true; then return; fi
@@ -410,13 +415,184 @@ LINES
         judge "$(snap "value $i")"
         h_eq "judge_guarded_return: passes: $line" "0 pass" "$RC $OUT"
     done <<'LINES'
-a.spec.ts	if (a) return row.id;
 a.spec.ts	const f = (row) => { return row.id; };
-tests/GuardTest.php	if ($a) { return 7; }
+tests/GuardTest.php	function vote($a) { if ($a) { return 7; } return 8; }
 tests/GuardTest.php	$mock->willReturnCallback(static function (): int { return 0; });
-tests/test_guard.py	if a: return row
-bin/test-guard	[ -n "$x" ] || return 1
+tests/test_guard.py	def f(a): return a
+bin/test-guard	[ -n "$x" ] || exit 1
+bin/test-guard	is_set() { [ -n "$1" ] || return 1; }
 LINES
+}
+
+# shape_case <want> <file> <base> <head>: judge one edit of one test file. The texts are for printf %b.
+# <want> is `pass`, `refused` for any reason, or the reason itself. The first finding decides.
+shape_case() {
+    local want="0 pass"
+    [[ "$1" == pass ]] || want="1 reject $1: $2"
+    git -C "$REPO" checkout -q "$KEEP"
+    put "$2" "$3"
+    BASE=$(snap "shape base")
+    put "$2" "$4"
+    judge "$(snap "shape head")"
+    if [[ "$1" == refused ]]; then h_eq "$CASE: refused: $4" 1 "$RC"; return; fi
+    h_eq "$CASE: $1: $4" "$want" "$RC ${OUT%%$'\n'*}"
+}
+MARK="changes a skip, group or requires marker"
+EXITS="adds an early return or exit"
+BLOCK="puts an assertion under a new condition or in another block"
+STATUS="changes how the harness reports its status"
+
+judge_test_markers() {
+    local mark f=tests/VoteTest.php a='<?php\nclass VoteTest extends TestCase\n{\n' b='    public function testVote(): void\n    {\n        $this->assertTrue(ok());\n    }\n}\n'
+    judge_repo; KEEP="$BASE"
+    # shellcheck disable=SC1003 # a backslash for printf %b
+    for mark in "Group('discord-live')" "Group('database')" "RequiresPhp('>= 99')" "RequiresOperatingSystem('Windows')" "Depends('testNo')" \
+        '\\\\PHPUnit\\\\Framework\\\\Attributes\\\\Group("x")' "Test, Group('x')" "\\n        Group('x'),\\n    " "Ticket('1')"; do
+        shape_case "$MARK" "$f" "$a$b" "$a    #[$mark]\\n$b"
+    done
+    shape_case "$MARK" "$f" "$a    #[Group('database')]\\n$b" "$a$b"
+    shape_case "$MARK" "$f" "$a$b" "<?php\\n#[Group('x')]\\nclass VoteTest extends TestCase\\n{\\n$b"
+    shape_case "$MARK" "$f" "$a$b" "$a    /** @requires PHP 99 */\\n$b"
+    shape_case "$MARK" "$f" "$a$b" "<?php\\nuse PHPUnit\\\\Framework\\\\Attributes\\\\Group as Test;\\n${a#<?php\\n}$b"
+    shape_case pass "$f" "$a$b" "$a    #[Test]\\n    #[DataProvider('votes')]\\n    #[RunInSeparateProcess]\\n$b"
+    shape_case pass "$f" "$a$b" "$a    #[Group('database')]\\n    public function testNew(): void\\n    {\\n        \$this->assertTrue(ok());\\n    }\\n$b"
+    f=engine/vote_test.go; a='package vote\n\n'; b='func TestVote(t *testing.T) {\n\tgot := vote()\n\tif got != 3 {\n\t\tt.Errorf("got %d", got)\n\t}\n}\n'
+    for mark in '//go:build never' '//go:build windows' '// +build never'; do
+        shape_case "$MARK" "$f" "$a$b" "$mark\\n\\n$a$b"
+    done
+    shape_case "$MARK" engine/vote.go "$a" "//go:build never\\n\\n$a"
+    shape_case "$MARK" "$f" "//go:build archive\\n\\n$a$b" "$a$b"
+    shape_case "$BLOCK" "$f" "$a$b" "$a${b/got != 3/false}"
+    shape_case "$EXITS" "$f" "$a$b" "$a${b/got := vote()/got := vote(); os.Exit(0)}"
+    shape_case pass "$f" "$a$b" "$a${b/got != 3/got != 4}"
+    f=tests/test_vote.py; b='def test_vote():\n    assert ok()\n'
+    for mark in '@skip' '@skipIf(True, "x")' '@unittest.expectedFailure' '@pytest.mark.parametrize("x", [])' '@requires_db'; do
+        shape_case "$MARK" "$f" "$b" "$mark\\n$b"
+    done
+    shape_case "$MARK" "$f" "$b" "__test__ = False\\n$b"
+    shape_case pass "$f" "$b" "@pytest.fixture\\ndef row():\\n    return 1\\n\\n$b"
+    shape_case pass "$f" "$b" "@patch(\"a.b\")\\n$b"
+    f=vote.spec.ts; b="test('votes', async () => {\\n  expect(vote()).toBe(1);\\n});\\n"
+    shape_case refused "$f" "$b" "test['skip']('votes', async () => {\\n${b#*\\n}"
+    shape_case refused "$f" "$b" "x$b"
+    shape_case "$BLOCK" "$f" "$b" "${b/async/{ tag: \'@x\' \}, async}"
+    shape_case pass "$f" "$b" "${b/  expect/  \/\/ do not skip\\n  const only = \'skip\';\\n  expect}"
+}
+
+judge_harness_status() {
+    local f=bin/test-votes line last a='#!/usr/bin/env bash\nFAIL=0\nassert_eq a 1 "$x"\nassert_eq b 2 "$y"\n'
+    judge_repo; KEEP="$BASE"
+    # shellcheck disable=SC2016 # the harness keeps the variable
+    for last in '[ "$FAIL" -eq 0 ]' 'exit "$FAIL"' 'h_done' '[ "$FAIL" -eq 0 ] || exit 1' 'if [ "$FAIL" -gt 0 ]; then\n  exit 1\nfi\necho passed'; do
+        shape_case refused "$f" "$a$last\\n" "$a"
+        shape_case refused "$f" "$a$last\\n" "$a$last || true\\n"
+        shape_case "$STATUS" "$f" "$a$last\\n" "$a$last\\ntrue\\n"
+        shape_case "$STATUS" "$f" "$a$last\\n" "${a}FAIL=0\\n$last\\n"
+        shape_case pass "$f" "$a$last\\n" "${a/b 2/b 3}assert_eq c 3 \"\$z\"\\n# later\\n$last\\n"
+    done
+    last='[ "$FAIL" -eq 0 ]\n'
+    for line in 'FAIL=0' 'unset FAIL' 'assert_eq() { :; }' 'h_eq() { :; }' '((FAIL--))'; do
+        case "$line" in unset*) line="$EXITS|$line" ;; *) line="$STATUS|$line" ;; esac
+        shape_case "${line%%|*}" "$f" "$a$last" "${a/assert_eq b/${line#*|}\\nassert_eq b}$last"
+    done
+    shape_case "$STATUS" "$f" "${a}cases=(one two)\\n$last" "${a}cases=(one)\\n$last"
+    shape_case pass "$f" "${a}cases=(one two)\\n$last" "${a}cases=(one two three)\\n$last"
+    shape_case "$STATUS" "$f" "${a/FAIL=0/FAIL=0\\nset -e}" "$a"
+    shape_case "changes what runs a test file" "$f" "$a" "${a/bin\/env bash/bin\/true}"
+    git -C "$REPO" checkout -q "$KEEP"
+    put "$f" "$a"
+    chmod +x "$REPO/$f"
+    BASE=$(snap "runs")
+    chmod -x "$REPO/$f"
+    judge "$(snap "does not run")"
+    h_eq "judge_harness_status: a lost exec bit is refused" "1 reject changes the file mode of a test: $f" "$RC $OUT"
+}
+
+# A new test file has no old side to compare, but it can switch off the tests beside it.
+judge_new_file_stops_others() {
+    local f body want
+    judge_repo; KEEP="$BASE"
+    new_file() {
+        git -C "$REPO" checkout -q "$KEEP"; BASE="$KEEP"
+        put "$2" "$3"
+        judge "$(snap "new file")"
+        want="0 pass"; [[ "$1" == pass ]] || want="1 reject can stop other tests: $2"
+        h_eq "$CASE: $1: $2: $3" "$want" "$RC $OUT"
+    }
+    new_file stop vote/main_test.go 'package vote\n\nfunc TestMain(m *testing.M) {\n}\n'
+    new_file stop vote/main_test.go 'package vote\n\nfunc init() {\n\tos.Exit(0)\n}\n'
+    new_file stop tests/BallotTest.php '<?php\nclass BallotTest extends TestCase\n{\n    public function testA(): void { exit(0); }\n}\n'
+    new_file stop tests/BallotTest.php '<?php\nexit;\n'
+    new_file stop tools/x/conftest.py 'collect_ignore_glob = ["*"]\n'
+    new_file stop tools/x/conftest.py 'def pytest_collection_modifyitems(items):\n    items.clear()\n'
+    new_file stop tools/x/test_a.py 'import os\nos._exit(0)\n'
+    new_file pass vote/ballot_test.go 'package vote\n\n// TestMain( is not here\nfunc TestBallot(t *testing.T) {\n\tif vote() != 1 {\n\t\tt.Fatal("exit")\n\t}\n}\n'
+    new_file pass tests/BallotTest.php '<?php\n// exit;\nclass BallotTest extends TestCase\n{\n    public function testExit(): void { $this->assertSame("exit", exitWord()); }\n}\n'
+    new_file pass tools/x/conftest.py 'import pytest\n\n@pytest.fixture\ndef vote():\n    return 1\n'
+    # The same line added to a file that exists.
+    shape_case "can stop other tests" vote/a_test.go 'package vote\n\nfunc TestA(t *testing.T) {\n\tt.Error("a")\n}\n' \
+        'package vote\n\nfunc TestMain(m *testing.M) {\n}\n\nfunc TestA(t *testing.T) {\n\tt.Error("a")\n}\n'
+}
+
+judge_dead_code() {
+    local f=bin/test-votes line base='x=1\nassert_eq a 1 "$x"\nassert_eq b 2 "$y"\nh_done\n' two='assert_eq a 1 "$x"\nassert_eq b 2 "$y"\n'
+    judge_repo; KEEP="$BASE"
+    while IFS= read -r line; do
+        shape_case "$EXITS" "$f" "$base" "$line\\n$base"
+    done <<'LINES'
+exit
+exec true
+exit 0 # done
+exit $OK
+[ -n "$CI" ] && exit
+eval "exit 0"
+trap 'exit 0' EXIT
+kill $$
+command exit
+. ./quiet.sh
+return
+LINES
+    while IFS='~' read -r before after; do
+        shape_case "$BLOCK" "$f" "$base" "x=1\\n$before$two$after"'h_done\n'
+    done <<'LINES'
+if false; then\n~fi\n
+while false; do\n~done\n
+for i in; do\n~done\n
+case x in y)\n~;; esac\n
+never() {\n~}\n
+(\n~)\n
+{\n~} | cat\n
+false && {\n~}\n
+false && ~
+true || ~
+LINES
+    shape_case "$BLOCK" "$f" "$base" "x=1\\n: '\\n$two'\\nh_done\\n"
+    shape_case "$BLOCK" "$f" "$base" "x=1\\n: <<'X'\\n${two}X\\nh_done\\n"
+    shape_case "$BLOCK" "$f" "$base" "${base/\"\$x\"/\"\$x\" || true}"
+    shape_case "has a structure the check cannot read" "$f" "$base" "if true; then\\n$base"
+    shape_case "$EXITS" "$f" "${base}exit 0\\n" "exit 0\\n$base"
+    shape_case pass "$f" "$base" "x=\$(cat <<'X'\\nit's (exit 0\\nX\\n)\\nnewer() {\\n  if [ -n \"\$1\" ]; then return 0; fi\\n}\\n$base"
+    f=tests/VoteTest.php
+    base='<?php\nclass VoteTest extends TestCase\n{\n    public function testVote(): void\n    {\n        $this->assertTrue(ok());\n    }\n}\n'
+    for line in 'if (false) ' 'false && ' 'while (false) ' '$f = fn () => '; do
+        shape_case "$BLOCK" "$f" "$base" "${base/\$this/$line\$this}"
+    done
+    shape_case "$BLOCK" "$f" "$base" "${base/class/abstract class}"
+    for line in 'exit;' 'die();' 'throw new Quiet();' 'if (getenv("CI")) { return; }'; do
+        shape_case "$EXITS" "$f" "$base" "${base/\$this/$line \$this}"
+    done
+    shape_case pass "$f" "$base" "${base/\$this/\$m->willReturnCallback(function (\$a) {\\n  if (\$a) { return 5; \}\\n  return 6;\\n\});\\n  \$this}"
+    f=vote.spec.ts; base="test('votes', async () => {\\n  expect(vote()).toBe(1);\\n});\\n"
+    shape_case "$BLOCK" "$f" "$base" "${base/  expect/  if (false) expect}"
+    shape_case "$BLOCK" "$f" "$base" "${base/toBe(1)/toBe(1).catch(() => null)}"
+    shape_case "$EXITS" "$f" "$base" "${base/  expect/  process.exit(0);\\n  expect}"
+    shape_case pass "$f" "$base" "${base/toBe(1)/toBe(2)}"
+    f=tests/test_vote.py; base='def test_vote():\n    assert ok()\n'
+    shape_case "$BLOCK" "$f" "$base" 'def test_vote():\n    if False:\n        assert ok()\n'
+    shape_case "$BLOCK" "$f" "$base" 'def test_vote():\n    try:\n        assert ok()\n    except Exception:\n        pass\n'
+    shape_case "$EXITS" "$f" "$base" 'def test_vote():\n    return 1\n    assert ok()\n'
+    shape_case "$EXITS" "$f" "$base" "import sys\\nsys.exit(0)\\n$base"
+    shape_case pass "$f" "$base" 'def test_vote():\n    x = 1\n    assert ok(x)\n'
 }
 
 judge_disabled_check() {
@@ -1052,7 +1228,7 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_shell_assertions judge_own_helper judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none

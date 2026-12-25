@@ -1177,12 +1177,22 @@ case_launchd_real() {
 
 # bin/cloud-build lets a plan skip a local chromium or mutators run because CI runs
 # both on every PR. This fails when that stops being true.
+wf_runs_project() {  # <workflow file> <project>: rc 0 when a live line names it
+    grep -v '^[[:space:]]*#' "$1" | grep -F -- "--project=$2 " >/dev/null
+}
+
 case_ci_projects() {
-    local wf="$REPO/.github/workflows/e2e-tests.yml" text pr p rc
-    text=$(cat "$wf")
+    local wf="$REPO/.github/workflows/e2e-tests.yml" pr p rc
+    h_tmp T
+    sed '/^ *--project=mutators /s/^/#/' "$wf" > "$T/wf.yml"
     for p in chromium mutators; do
-        h_contains "ci-projects: CI runs $p" "$text" "--project=$p "
+        rc=0
+        wf_runs_project "$wf" "$p" || rc=$?
+        h_eq "ci-projects: CI runs $p" 0 "$rc"
     done
+    rc=0
+    wf_runs_project "$T/wf.yml" mutators || rc=$?
+    h_eq "ci-projects: a commented-out command does not count" 1 "$rc"
     pr=$(awk '/^  pull_request:/ { on = 1; next } /^  [a-z]/ { on = 0 } on && !/^ *#/' "$wf")
     h_contains "ci-projects: runs on new pushes" "$pr" "synchronize"
     h_not_contains "ci-projects: no branch filter" "$pr" "branches"
@@ -1301,6 +1311,38 @@ case_stack_blocked() {
         'The test calls the route `/ibl5/api/v1/players` in `RouteTest`.'; do
         tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
     done
+    # A command named after a few words, behind an interpreter, or alone in a list.
+    for step in 'Apply the migration: `bin/db-migrate`.' 'Run the backfill script `bin/db-migrate`.' \
+        'Run `bash bin/db-migrate`.' 'Run `python3 scripts/load.py`.' 'Then run bash -x ibl5/scripts/a.sh.' \
+        'Run the loader `node scripts/load.js`.' $'Next:\n```bash\nbash bin/db-migrate\n```' \
+        '- `bin/db-migrate`' $'## Phase 2\n\n- `bin/db-migrate`' $'Run these commands:\n\n- `bin/db-migrate`' \
+        $'## Steps\n\n- `bin/db-migrate`' $'## Critical files\n\n1. `bin/db-migrate`' \
+        $'Files to edit, then run:\n\n- `bin/db-migrate`' \
+        'Run `mysql ibl5 -e "select 1"`.' 'Run `mariadb ibl5_test -e "select 1"`.' 'Load it with `mysql ibl5 < dump.sql`.' \
+        'Lint with php -l ibl5/a.php and then run bin/db-migrate to apply it.' \
+        'Check php -v, then run bin/db-migrate.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    for step in 'Log in and check the roster.' 'Log in to the site and check the roster.' 'Sign in as a GM.' \
+        'Have the GM click Save and compare.' 'Ask the user to press Reject.' 'You must submit the depth chart.' \
+        'The commissioner should then tap Waive.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Edit `bin/db-migrate`.' '- `bin/db-migrate`: add a flag' \
+        $'## Critical files\n\n- `bin/db-migrate`\n- `ibl5/classes/Team.php`\n- `bin/regen-schema-dump`' \
+        $'Files to change:\n\n- `bin/db-migrate`' 'Apply the same change to `bin/db-migrate`.' \
+        'Run `bash -n bin/db-migrate`.' 'Run `python3 -m pytest tests/test_a.py`.' 'Run `bash bin/test-cloud-build`.' \
+        'MariaDB 10 - see the note.' 'The mariadb 10 - see the note.' 'Check the log in the terminal.' \
+        'The GM sees a click handler.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
+    # nit B: a row can use the app too, but a row that CI runs does not.
+    local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    stack_blocked_case $'\n\n'"$head"'| 1 | request /ibl5/api/v1/players on the worktree stack | API | post-impl | manual |' \
+        'uses the app outside a test'
+    tests_only_case 'rows CI runs' "$STACK_DB_STEP$head"'| 1 | GET /ibl5/api/v1/players returns 200 | API | CI | `tests/e2e/api/a.spec.ts` |
+| 2 | click Save stores the row | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |
+| 3 | submit the form stores it | PHPUnit | CI | `FooTest` |'
     # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
     local start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
@@ -1341,6 +1383,25 @@ case_stack_e2e_refused() {
         'bunx playwright test a.spec.ts &>out.log --headed' \
         'npx playwright test tests/e2e/smoke/visual-regression.spec.ts'; do
         e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'bun run test:e2e:visual:update' 'bunx --bun playwright test --update-snapshots' \
+        'bun run playwright test --headed' 'npm run test:e2e -- --headed' 'yarn test:e2e:ui' \
+        'pnpm exec playwright test --headed' 'npm exec playwright test --headed' 'bun run test:e2e:serial' \
+        'bun run test:e2e:headed' 'bun run test:e2e:isolated' 'npm run test:e2e:visual'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'bun run test:e2e' 'bunx --bun playwright test a.spec.ts' 'bun run playwright test a.spec.ts' \
+        'npm run test:e2e:a11y' 'yarn playwright test a.spec.ts'; do
+        tests_only_case "playwright spelling [$cmd]" "Run \`$cmd\`."
+        e2e_refused_case "On the old code \`$cmd\` must fail." 'needs a local E2E run to go red'
+        e2e_refused_case "Run \`$cmd\` before implementing." 'needs a local E2E run before the edit'
+    done
+    new_env
+    mk_plan "$STACK_DB_STEP$(matrix_body 'bun run test:e2e:visual:update')"
+    run_cb demo --dry-run
+    h_eq "matrix row script spelling: exit 3" 3 "$RC"
+    for cmd in 'before the code change' 'with the change stashed' 'with your edits stashed'; do
+        e2e_refused_case "Run \`bunx playwright test a.spec.ts\`. Run it $cmd." 'needs a local E2E run before the edit'
     done
     e2e_refused_case $'Run these:\n```bash\nbunx playwright test a.spec.ts \\\n  --config=playwright.visual.config.ts\n```' 'runs Playwright in a way CI does not'
     e2e_refused_case $'Run these:\n```bash\nbin/e2e-wt demo \\\n  --update-snapshots\n```' 'runs Playwright in a way CI does not'

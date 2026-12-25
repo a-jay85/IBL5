@@ -159,10 +159,12 @@ check_rule() {  # <reason> <ERE>
 }
 
 needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and it needs a stack
-    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|playwright test|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|playwright test|$PW_RE|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
     # bin/wt-db-test needs running containers, and PLAN_ROW_DB_RE does not name it.
     stack_re+='|bin/wt-db-test '
     grep -qE -- "$stack_re" <<<"$1" || return 1
+    # A test:e2e script is a Playwright run, whatever its first word routes to.
+    ! grep -qE -- "$PW_RE" <<<"$1" || return 0
     ! { is_whole_suite_cmd "$1" || is_parse_only_cmd "$1" || row_runs_in_ci "$1"; }
 }
 
@@ -289,34 +291,51 @@ check_gh_pr() {
 # named next to each stack step, only known words in each paragraph that names the stack,
 # and no paragraph that acts on the site or runs the app. Any doubt keeps the refusal.
 
+# Every way a plan spells a Playwright run, with the package.json test:e2e scripts.
+PW_RE='((npx|bunx)( -[A-Za-z-]+)*|(bun|npm|yarn|pnpm)( (run|x|exec|dlx))?( --)?) playwright test|(bun|npm|yarn|pnpm)( run)? test:e2e(:[a-z0-9:-]+)?'
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
-STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
+STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|'"$PW_RE"
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
-E2E_TEST_RE='(npx|bunx) playwright test|bin/e2e-wt|bin/test e2e'
+E2E_TEST_RE="$PW_RE|bin/e2e-wt|bin/test e2e"
 E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
 # The ways a plan says "run it before the change".
-BEFORE_WORDS_RE='[Pp]re-impl|([Bb]efore|BEFORE|[Pp]rior to) (you )?(implement(ing|ation)|editing|chang(e|ing)|fixing|((the|any|this|that|your) )?(implementation|edit|change|fix)|making (the|any|this) (edit|change|fix))|[Oo]n (the )?(master|main)( branch)? first'
+BEFORE_WORDS_RE='[Pp]re-impl|[Ww]ith (the |your )?([a-z-]+ )?(change|edit|fix|diff|implementation)s? (stashed|removed|backed out)|[Ss]tash(ing)? (the|your) ([a-z-]+ )?(change|edit|fix)|([Bb]efore|BEFORE|[Pp]rior to) (you )?(implement(ing|ation)|editing|chang(e|ing)|fixing|((the|any|this|that|your) ([a-z-]+ )?)?(implementation|edit|change|fix)|making (the|any|this) (edit|change|fix))|[Oo]n (the )?(master|main)( branch)? first'
 E2E_BEFORE_RE="$BEFORE_WORDS_RE|[Uu]nchanged code|[Bb]aseline"
 E2E_ROW_BEFORE_RE="$BEFORE_WORDS_RE|[Uu](nchanged|ntouched|nfixed)"
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
 # Acting on the site. Read in every paragraph, because a later one need not say "stack".
-SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|ed|ted)? (the|a|an|each|this|that|its) [A-Za-z `_-]{0,30}(form|button|link)|[Ll]og(s|ged)? (in as|into))([^A-Za-z]|$)'
+SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|ed|ted)? (the|a|an|each|this|that|its) [A-Za-z `_-]{0,30}(form|button|link)|[Ll]og(s|ged)? (into|(in|on) (as|to|and|then))|[Ll]og(s|ged)? in,|[Ss]ign(s|ed)? (in|on) (as|to|and|then)|[Ss]ign(s|ed)? in(to|,))([^A-Za-z]|$)'
 # "Click Save" and "Submit the depth chart": the verb opens a clause, and any object counts
 # but the NOT_SITE_RE ones, which are about code or a PR, or have their own refusal.
 SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
+# "Have the GM click Save": a person word opens the order instead of a clause.
+PERSON_ORDER_RE='(^|[^A-Za-z])(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
 NOT_SITE_RE='([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
 # Running the app or its database outside a test. Read in every paragraph too.
 # A name after "run", "with" and so on is a command. Elsewhere it may only be a file to edit.
 CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*'
-APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|(mysql|mariadb) [-<][^ \`]*|wget [^ \`]+)|${CMD_LEAD_RE}(\./|ibl5/)?bin/[a-z0-9-]+"
+# An interpreter counts only with a script file, and not with -n (syntax check) or -m.
+SCRIPT_RUN_RE="(bash|sh|zsh|python3?|node|perl|ruby|bun) (-[a-lo-zA-Z]+ )*[^ \`;|&-]([^ \`;|&]*/[^ \`;|&]*|[^ \`;|&]*\.(sh|bash|py|js|mjs|cjs|ts|pl|rb|php))"
+BIN_OR_SCRIPT_RE="((\./|ibl5/)?bin/[a-z0-9-]+|$SCRIPT_RUN_RE)"
+APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|(mysql|mariadb) ([-<][^ \`]*|[A-Za-z0-9_\$\"{}]+ +(-[A-Za-z-][^ \`]*|<))|wget [^ \`]+)|${CMD_LEAD_RE}${BIN_OR_SCRIPT_RE}"
+# "Run the backfill script `bin/x`": a few plain words between the verb and a quoted command.
+NAMED_RUN_RE="(^|[^A-Za-z])([Rr](e-?)?un(s|ning)?|[Aa]pply|[Ee]xecute|[Ii]nvoke|[Cc]all|[Ll]aunch|[Tt]rigger)[*_]*( +[A-Za-z0-9_-]+){0,4}:?[*_]* +[*_]*\`(cd [^\`;|&]* && )?([A-Z_]+=[^ \`;|&]* )*${BIN_OR_SCRIPT_RE}"
+# A list item that is only a command. Its intro says whether the list is run or edited.
+BARE_CMD_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*(\./|ibl5/)?bin/[a-z0-9-]+( [^`]*)?`[*_.;, ]*$'
+ORDERED_ITEM_RE='^ *[0-9]+[.)] '
+PATH_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'
+RUN_INTRO_RE='(^|[^A-Za-z])([Rr]un(s|ning)?|[Ee]xecute|[Ii]nvoke|[Aa]pply|[Cc]ommands?|[Ss]teps?)([^A-Za-z]|$)'
+FILE_INTRO_RE='(^|[^A-Za-z])([Ff]iles?|[Ee]dit(s|ed)?|[Cc]hange[sd]?|[Mm]odif[a-z]*|[Tt]ouch(es|ed)?)([^A-Za-z]|$)'
+# A matrix row CI runs says so in a cell or names a test.
+CI_ROW_RE='\| *[*_`]*CI[*_`]* *\||\.spec\.ts|tests/[A-Za-z0-9_]|[A-Za-z]Tests?(\.php)?([^A-Za-z]|$)'
 APP_URL_RE='(([Cc]heck|[Cc]onfirm|[Vv]erify|[Cc]all|[Rr]equest|[Hh]it|[Qq]uery|[Pp]ing|[Rr]ead|[Cc]ompare|[Ss]end|[Pp]ost|GET|POST)( (that|to|the|a|each|request))*|GET|POST) [`"]*((GET|POST) )?/ibl5/[^ `"]*|/ibl5/[^ `"]*[`"]* (still |now )?(return|respond|show|give|answer|load|render)s?([^A-Za-z]|$)'
 # Commands that cannot use the app: syntax checks, repo checks, test runners and the stack tools.
-SAFE_RUN_RE='php (-l|-v|-m|--version)( [^`;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan|wt)-[a-z0-9-]+|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
+SAFE_RUN_RE='php (-v|-m|--version)|php -l( +[^ `;|&-][^ `;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan|wt)-[a-z0-9-]+|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
 # "Stacks on `other-branch`" is about branches.
 STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]| o[^n])|[Cc]ontainers?([^A-Za-z]|$))|bin/wt-up|bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)'
 # Commands that start or stop the stack or run a test on it, up to their arguments.
-STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|(npx|bunx) playwright test)'
+STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|'"$PW_RE"')'
 # The only other words a clause about the stack may use. Never add a verb that acts on the site.
 STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason recorded red registered repo reported reports rerun resets root roster rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
 # "<reason>=<ERE>". Most have no refusal of their own, so only the stack rules stop them.
@@ -364,17 +383,29 @@ drop_worktree_host() {  # stdin: the usual way to spell the worktree's own slug 
     sed -E 's#\$\(basename "?\$\(git rev-parse --show-toplevel\)"?\)#worktree#g'
 }
 
-app_use() {  # <unit>: prints the first step that acts on the site or runs the app, with its reason
-    local hit rest
+app_use() {  # <unit> [list intro]: prints the first step that acts on the site or runs the app, with its reason
+    local hit rest named
     if [[ "$1" =~ $SITE_ACTION_RE ]]; then echo "acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
     # A heading names a piece of work ("## Phase 2: Submit handler"), so it orders nothing.
     if ! [[ "$1" =~ ^#+\  ]]; then
         rest=$(sed -E "s~$NOT_SITE_RE~ ~g" <<<"$1")
         if [[ "$rest" =~ $SITE_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[3]:0:60}"; return; fi
+        if [[ "$rest" =~ $PERSON_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[5]:0:60}"; return; fi
     fi
     # The match can take the ";" before the next command, so put one back.
     rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1")
     hit=$(grep -oE -- "$APP_RUN_RE|$APP_URL_RE" <<<"$rest" | sed -n 1p) || true
+    if [ -z "$hit" ]; then
+        # "the change to `bin/x`" names a file.
+        named=$(sed -E 's~(^|[^A-Za-z])(to|in|into|inside|of|from|[Ee]dit) +`~\1 ~g' <<<"$rest")
+        hit=$(grep -oE -- "$NAMED_RUN_RE" <<<"$named" | sed -n 1p) || true
+    fi
+    # In doubt a bare command item is a step: only a list introduced as files passes.
+    if [ -z "$hit" ] && [[ "$rest" =~ $BARE_CMD_ITEM_RE ]]; then
+        if [[ "$1" =~ $ORDERED_ITEM_RE ]] || [[ "${2:-}" =~ $RUN_INTRO_RE ]] || ! [[ "${2:-}" =~ $FILE_INTRO_RE ]]; then
+            hit=$rest
+        fi
+    fi
     [ -z "$hit" ] || echo "uses the app outside a test: ${hit:0:60}"
 }
 
@@ -382,7 +413,7 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
     local known=$STACK_WORDS
     if names_a_test "$1"; then known+=' command commands file files'; fi
     sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ead the output|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
-        s%(\`(cd |BASE_URL=|bin/|composer |vendor/bin/|phpunit|npx |bunx )[^\`#]*)[[:space:]]#([^\`]*)\`%\1\` . \3 %g
+        s%(\`(cd |BASE_URL=|bin/|composer |vendor/bin/|phpunit|npx |bunx |bun |npm |yarn |pnpm )[^\`#]*)[[:space:]]#([^\`]*)\`%\1\` . \3 %g
         s#\`(cd [^\`;|&]* && )?(BASE_URL=[^ \`;|&]* )?$STACK_CMD_RE( [^\`;|&]*)?\`# #g
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
         s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g
@@ -400,12 +431,12 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
             }'
 }
 
-e2e_commands() {  # one line per spec run on stdin, with all its words
+e2e_commands() {  # one line per spec run on stdin: the command, a tab, its arguments
     # A separator inside quotes or a redirect such as 2>&1 does not end the command.
-    awk '{
+    awk -v run="$E2E_TEST_RE" '{
         s = $0
-        while (match(s, /((npx|bunx) playwright test|bin\/e2e-wt|bin\/test e2e)/)) {
-            out = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); quote = ""
+        while (match(s, run)) {
+            out = substr(s, RSTART, RLENGTH) "\t"; s = substr(s, RSTART + RLENGTH); quote = ""
             for (i = 1; i <= length(s); i++) {
                 c = substr(s, i, 1)
                 if (c == "`") break
@@ -422,9 +453,14 @@ e2e_commands() {  # one line per spec run on stdin, with all its words
 }
 
 e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such command
-    local cmd word prev
+    local head cmd word prev
     local -a words
-    while IFS= read -r cmd; do
+    while IFS=$'\t' read -r head cmd; do
+        case "$head" in
+            *test:e2e:a11y) ;;
+            # Each other test:e2e script adds a flag, a local runner or visual baselines.
+            *test:e2e:*) STACK_WHY="runs Playwright in a way CI does not: $head"; return 1 ;;
+        esac
         prev=""
         read -ra words <<<"$cmd"
         for word in "${words[@]}"; do
@@ -523,10 +559,15 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         if [ "${secs[i+1]:-}" = "${secs[i]}" ] && names_a_test "${units[i+1]}"; then continue; fi
         STACK_WHY="no database test or E2E spec is named with it"; return 1
     done
+    local intro=""
     for ((i = 0; i < ${#units[@]}; i++)); do
-        [ "${kinds[i]}" = p ] || continue
-        hit=$(app_use "${units[i]}") || hit='could not read the step'
+        unit=${units[i]}
+        if [ "${kinds[i]}" = m ]; then
+            [[ "$unit" =~ $CI_ROW_RE ]] && ! [[ "$unit" =~ $STACK_WORD_RE ]] && continue
+        fi
+        hit=$(app_use "$unit" "$intro") || hit='could not read the step'
         [ -z "$hit" ] || { STACK_WHY=$hit; return 1; }
+        [[ "$unit" =~ $PATH_ITEM_RE ]] || intro=$unit
     done
     [ "$seen" = 1 ] || { STACK_WHY="could not find the step that needs it"; return 1; }
 }

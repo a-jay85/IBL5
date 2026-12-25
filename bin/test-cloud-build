@@ -1213,6 +1213,9 @@ case_stack_e2e() {
     tests_only_case 'test e2e in a phase' 'Then `bin/test e2e` passes.'
     tests_only_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts'
     tests_only_case 'mutators project is no mutation' 'Start it with `bin/wt-stack start demo`, then run `bunx playwright test --project=mutators --workers=1 tests/e2e/flows/x.spec.ts`.'
+    tests_only_case 'arrow after a bare command' 'Run bin/e2e-wt demo a.spec.ts -> green.'
+    # shellcheck disable=SC2016  # the plan holds the substitution as text
+    tests_only_case 'host from the worktree name' 'Run `BASE_URL="http://$(basename "$(git rev-parse --show-toplevel)").localhost/ibl5/" npx playwright test a.spec.ts`.'
     tests_only_case 'redirect is not red' 'Run `BASE_URL=http://demo.localhost/ibl5/ npx playwright test a.spec.ts` and check the redirect.'
     rule_case 'BASE_URL not local' 'Run `BASE_URL=https://iblhoops.net/ibl5/ npx playwright test a.spec.ts` after deploy.' \
         'runs a local-stack test: npx playwright test (points a run at a host that is not local'
@@ -1275,6 +1278,29 @@ case_stack_blocked() {
     stack_blocked_case 'Run `php /tmp/rows.php`.' 'dumps or compares data'
     stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
     stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
+    # A later step need not say "stack" to use the app.
+    for step in 'Click Save and compare the roster.' 'Click the **Save** button.' \
+        'Press `Reject` on the offer and compare the roster.' 'Submit the depth chart and compare the roster.' \
+        'Sort the table, then click Save.' '1. **Tap** `Waive`.' '- [ ] Press the second Reject.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in $'## Phase 2\n\nRun `php bin/rebuild-standings.php` and compare the counts.' \
+        'Apply it with `bin/db-migrate`, then count the rows.' 'Then run `bin/regen-schema-dump`.' \
+        'Check `/ibl5/api/v1/players` returns 200.' 'The route `/ibl5/api/v1/players` still returns 200.' \
+        'Send a POST to `/ibl5/api/v1/offers`.' 'Run `php -r "echo 1;"` for the count.' \
+        'Rebuild the rows with `php ibl5/scripts/rebuild.php`.' 'Load it with `mariadb -u root ibl5`.' \
+        $'Next:\n```bash\ncd ibl5 && php scripts/rebuild.php\n```' $'Next:\n```bash\nbin/db-migrate\n```' \
+        'Run `php -l ibl5/a.php && php ibl5/a.php`.' 'Run `bin/check-docs; bin/db-migrate`.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    # Naming a file or a PR, or running a check, is no use of the app.
+    for step in 'Edit `bin/db-migrate` and `php/a.php`.' 'Submit the PR.' '## Phase 2: Submit handler' \
+        'Click handler: move it to `ibl5/jslib/a.js`.' 'Run `php -l ibl5/a.php`, then `bin/check-docs`.' \
+        'Run `cd ibl5 && vendor/bin/phpunit --filter Foo` with `bin/test-cloud-build`.' \
+        $'Next:\n```bash\nbin/check-prose --files a.md\nphp -l ibl5/a.php\nbin/wt-db-test demo\n```' \
+        'The test calls the route `/ibl5/api/v1/players` in `RouteTest`.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
     # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
     local start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'

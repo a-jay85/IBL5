@@ -285,9 +285,9 @@ check_gh_pr() {
 # --- a stack used only for tests ---------------------------------------------
 # The cloud has a test database, and CI runs the chromium and mutators specs on the PR.
 # So a plan may start a stack when a database test or a spec is all it uses it for.
-# Four things must hold: no phrase from STACK_BLOCKERS, no spec run that must go red, a
-# test named next to each stack step, and only known words in each paragraph that names
-# the stack. Any doubt keeps the refusal.
+# These must hold: no phrase from STACK_BLOCKERS, no spec run that must go red, a test
+# named next to each stack step, only known words in each paragraph that names the stack,
+# and no paragraph that acts on the site or runs the app. Any doubt keeps the refusal.
 
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|(npx|bunx) playwright test'
@@ -302,13 +302,24 @@ SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
 # Acting on the site. Read in every paragraph, because a later one need not say "stack".
 SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|ed|ted)? (the|a|an|each|this|that|its) [A-Za-z `_-]{0,30}(form|button|link)|[Ll]og(s|ged)? (in as|into))([^A-Za-z]|$)'
+# "Click Save" and "Submit the depth chart": the verb opens a clause, and any object counts
+# but the NOT_SITE_RE ones, which are about code or a PR, or have their own refusal.
+SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
+NOT_SITE_RE='([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
+# Running the app or its database outside a test. Read in every paragraph too.
+# A name after "run", "with" and so on is a command. Elsewhere it may only be a file to edit.
+CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*'
+APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|(mysql|mariadb) [-<][^ \`]*|wget [^ \`]+)|${CMD_LEAD_RE}(\./|ibl5/)?bin/[a-z0-9-]+"
+APP_URL_RE='(([Cc]heck|[Cc]onfirm|[Vv]erify|[Cc]all|[Rr]equest|[Hh]it|[Qq]uery|[Pp]ing|[Rr]ead|[Cc]ompare|[Ss]end|[Pp]ost|GET|POST)( (that|to|the|a|each|request))*|GET|POST) [`"]*((GET|POST) )?/ibl5/[^ `"]*|/ibl5/[^ `"]*[`"]* (still |now )?(return|respond|show|give|answer|load|render)s?([^A-Za-z]|$)'
+# Commands that cannot use the app: syntax checks, repo checks, test runners and the stack tools.
+SAFE_RUN_RE='php (-l|-v|-m|--version)( [^`;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan|wt)-[a-z0-9-]+|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
 # "Stacks on `other-branch`" is about branches.
 STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]| o[^n])|[Cc]ontainers?([^A-Za-z]|$))|bin/wt-up|bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)'
 # Commands that start or stop the stack or run a test on it, up to their arguments.
 STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|(npx|bunx) playwright test)'
 # The only other words a clause about the stack may use. Never add a verb that acts on the site.
 STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason recorded red registered repo reported reports rerun resets root roster rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
-# "<reason>=<ERE>". These have no refusal of their own: today only the stack rules stop them.
+# "<reason>=<ERE>". Most have no refusal of their own, so only the stack rules stop them.
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)'
     'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Cc]onfirm|[Vv]erify|[Vv]erifies|[Ll]og in)[^.|]{0,60} (in|with) ((a|the|your) (real )?browser|Chrome|Firefox|Safari)|[Ss]creenshot|by hand on (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
@@ -349,6 +360,24 @@ names_a_test() {  # <unit>: rc 0 when it runs a database test or a spec
     [[ "$t" =~ $DB_TEST_RE ]] || [[ "$t" =~ $E2E_TEST_RE ]]
 }
 
+drop_worktree_host() {  # stdin: the usual way to spell the worktree's own slug becomes a plain word
+    sed -E 's#\$\(basename "?\$\(git rev-parse --show-toplevel\)"?\)#worktree#g'
+}
+
+app_use() {  # <unit>: prints the first step that acts on the site or runs the app, with its reason
+    local hit rest
+    if [[ "$1" =~ $SITE_ACTION_RE ]]; then echo "acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
+    # A heading names a piece of work ("## Phase 2: Submit handler"), so it orders nothing.
+    if ! [[ "$1" =~ ^#+\  ]]; then
+        rest=$(sed -E "s~$NOT_SITE_RE~ ~g" <<<"$1")
+        if [[ "$rest" =~ $SITE_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[3]:0:60}"; return; fi
+    fi
+    # The match can take the ";" before the next command, so put one back.
+    rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1")
+    hit=$(grep -oE -- "$APP_RUN_RE|$APP_URL_RE" <<<"$rest" | sed -n 1p) || true
+    [ -z "$hit" ] || echo "uses the app outside a test: ${hit:0:60}"
+}
+
 other_stack_use() {  # <unit>: prints the first clause that does more than start, stop or test the stack
     local known=$STACK_WORDS
     if names_a_test "$1"; then known+=' command commands file files'; fi
@@ -358,7 +387,7 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
         s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g
         s#(tests|\.claude/rules)/[A-Za-z0-9_/.*-]*[A-Za-z0-9*]# #g
-        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# \3#g" <<<"$1" \
+        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# \3#g" <<<"$(drop_worktree_host <<<"$1")" \
         | awk -v known="$known" '
             BEGIN { n = split(known, w, " "); for (i = 1; i <= n; i++) ok[w[i]] = 1 }
             {
@@ -405,7 +434,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such comma
             prev=$word
             case "$word" in
                 *visual*|*vr-*|*manual-rows*) ;;
-                --project=chromium|--project=mutators|--project|--workers|--workers=*|--reporter=*|--grep|--grep=*|-g|--|-) continue ;;
+                --project=chromium|--project=mutators|--project|--workers|--workers=*|--reporter=*|--grep|--grep=*|-g|--|-|-\>*) continue ;;
                 -*) ;;
                 *) continue ;;
             esac
@@ -421,7 +450,8 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
     # Only a local host is dropped. CI cannot stand in for a run against any other one.
-    text=$(sed -E 's#BASE_URL="?https?://(([^ "`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "`;]*)?("|([ `;])|$)#\6#g' <<<"$FLAT")
+    text=$(sed -E 's#BASE_URL="?https?://(([^ "`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "`;]*)?("|([ `;])|$)#\6#g' \
+        <<<"$(drop_worktree_host <<<"$FLAT")")
     if [[ "$text" =~ BASE_URL=[^\ \`\;]* ]]; then
         STACK_WHY="points a run at a host that is not local: ${BASH_REMATCH[0]:0:60}"
         return 1
@@ -494,8 +524,9 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         STACK_WHY="no database test or E2E spec is named with it"; return 1
     done
     for ((i = 0; i < ${#units[@]}; i++)); do
-        [ "${kinds[i]}" = p ] && [[ "${units[i]}" =~ $SITE_ACTION_RE ]] || continue
-        STACK_WHY="acts on the site: ${BASH_REMATCH[2]:0:60}"; return 1
+        [ "${kinds[i]}" = p ] || continue
+        hit=$(app_use "${units[i]}") || hit='could not read the step'
+        [ -z "$hit" ] || { STACK_WHY=$hit; return 1; }
     done
     [ "$seen" = 1 ] || { STACK_WHY="could not find the step that needs it"; return 1; }
 }

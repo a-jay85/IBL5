@@ -1,6 +1,6 @@
 ---
 description: Rationale for removing the 9998/9999 preseason sentinel year and using real season years instead, with a cleanup pipeline step for the Preseason→Regular Season transition.
-last_verified: 2026-10-25
+last_verified: 2026-12-25
 ---
 
 # ADR-0011: Remove Preseason Sentinel Year (9998/9999)
@@ -30,6 +30,12 @@ The update pipeline (`updateAllTheThings.php`) shares a single `Season` object a
 4. **Add `'sch'` to `ExtractFromBackupStep::EXTENSIONS`** so the schedule file is extracted from backup archives.
 
 5. **One-time migration** (`122_remove_preseason_sentinel_data.sql`) purges any existing year-9999 data.
+
+## Addendum — preseason rows and sim dates (2026-12-25) <!-- slop-ok -->
+
+- **Game type.** The Consequences section says preseason boxscores share `game_type` (1) with Regular Season games. Migration `188_retag_preseason_box_score_game_type.sql` now gives September rows `game_type` 4 (`Season::IBL_PRESEASON_GAME_TYPE`).
+- **Sim dates.** The Consequences section says `BoxscoreProcessor::updateSimDates()` skips writes during Preseason. That method now has no Preseason check. `CleanupPreseasonDataStep` deletes the September rows from `ibl_sim_dates` when it runs.
+- **Cleanup trigger.** Decision item 2 also requires that no sim dates exist for the current season. The step now checks only that the phase is `'HEAT'` and that September team box scores exist.
 
 ## Consequences
 

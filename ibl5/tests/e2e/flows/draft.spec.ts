@@ -108,6 +108,7 @@ test.describe('Draft selection: submission', () => {
     if (pickedClassId !== null) {
       await resetDraftPick(request, 1, 1, 2026, pickedClassId);
     }
+    await request.delete('test-state.php?action=draft-prospect-remove');
   });
 
   test('stale prospect id is rejected without a pick', async ({ page }) => {
@@ -140,22 +141,25 @@ test.describe('Draft selection: submission', () => {
     await expect(page.locator('tr.drafted').filter({ hasText: playerName })).toHaveCount(0);
   });
 
-  test('successful draft selection', async ({ page }) => {
+  test('successful draft selection', async ({ page, request }) => {
+    // A 32-character name ending in a two-byte letter: the longest the column holds.
+    const planted = await request.delete(
+      'test-state.php?action=draft-prospect-plant',
+    );
+    expect(planted.ok(), await planted.text()).toBe(true);
+    const playerName = ((await planted.json()) as { name: string }).name;
+
     await page.goto('modules.php?name=Draft');
 
-    // Select the first undrafted player — CI seed: Metros own pick 1
-    const firstRadio = page
+    // CI seed: Metros own pick 1
+    const radio = page
       .locator('input[type="radio"][name="player"]')
-      .first();
-    await expect(firstRadio).toBeVisible();
-    const prospectId = await firstRadio.getAttribute('value');
+      .and(page.getByLabel(playerName, { exact: true }));
+    await expect(radio).toBeVisible();
+    const prospectId = await radio.getAttribute('value');
     expect(prospectId, 'Radio must carry the draft class row id').toMatch(/^[1-9]\d*$/);
-    const playerName = (
-      await firstRadio.locator('xpath=ancestor::tr[1]').locator('td.sticky-col-2').innerText()
-    ).trim();
-    expect(playerName).not.toBe('');
     pickedClassId = prospectId;
-    await firstRadio.check();
+    await radio.check();
 
     // Submit the form — HTMX hx-boost intercepts the POST so waitForNavigation
     // doesn't reliably capture the op=select navigation. Just click and wait
@@ -171,6 +175,13 @@ test.describe('Draft selection: submission', () => {
       { timeout: 10000 },
     );
     await expect(page.locator('.draft-error')).toHaveCount(0);
+
+    // The announcement only echoes the form, so read the saved player row.
+    const saved = await request.get('test-state.php?action=draft-prospect-read');
+    expect(saved.ok(), await saved.text()).toBe(true);
+    expect(((await saved.json()) as { names: string[] }).names).toEqual([
+      playerName,
+    ]);
 
     // The saved class row must show as drafted on a fresh load.
     await page.goto('modules.php?name=Draft');

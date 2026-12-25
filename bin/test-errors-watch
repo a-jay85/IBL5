@@ -1727,11 +1727,22 @@ red_post_kept_while_unsettled() {
     h_contains "red_post_kept_while_unsettled: says why" "$(text_of "$ROOT/calls.dm")" "no master run has settled since"
 }
 
+# The rerun step broke, so nothing reruns the failed run. A handler has to, and no red period may hide the post.
+rerun_failure_gets_handler() {
+    export FAKE_RED_STATE
+    FAKE_RED_STATE=$(red_state unsettled)
+    posts "$(plain "$T0" "IBL5 master red: the automatic rerun step failed for run 77. Rerun by hand: gh run rerun 77 --failed")"
+    export EW_NOW=$((T0 + 600)); tick
+    h_eq "rerun_failure_gets_handler: one session" 1 "$(handles)"
+    h_eq "rerun_failure_gets_handler: no message to the owner" 0 "$(dm_calls)"
+}
+
 red_key_near_miss() {
     local out
     out=$(parse "$(plain "$T0" "IBL5 master redirect check failed for PR #12")" "$(plain "$((T0 + 20))" "IBL5 master red: x")" \
-        "$(plain "$((T0 + 40))" "IBL5 master red 4h: x")" "$(plain "$((T0 + 60))" "note: IBL5 master red: PR #13")")
-    h_eq "red_key_near_miss: only the two opening phrases" $'pr-12\nci-master-red\nci-master-red\npr-13' "$(jq -r .key <<< "$out")"
+        "$(plain "$((T0 + 40))" "IBL5 master red 4h: x")" "$(plain "$((T0 + 60))" "note: IBL5 master red: PR #13")" \
+        "$(plain "$((T0 + 80))" "IBL5 master red: the automatic rerun step failed for run 77. Rerun by hand: gh run rerun 77")")
+    h_eq "red_key_near_miss: only the two opening phrases" $'pr-12\nci-master-red\nci-master-red\npr-13\nci-master-rerun' "$(jq -r .key <<< "$out")"
 }
 
 cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges ci_sha_key_stable opening_words_set_key split_post_join owner_text_capped
@@ -1751,7 +1762,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env
     started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped
-    red_post_no_generic_session red_4h_post_reaches_owner red_post_kept_while_unread red_post_kept_while_unsettled red_key_near_miss live_claude_roundtrip)
+    red_post_no_generic_session red_4h_post_reaches_owner red_post_kept_while_unread red_post_kept_while_unsettled rerun_failure_gets_handler red_key_near_miss live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")
 REAL_HOME="$HOME"

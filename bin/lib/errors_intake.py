@@ -129,6 +129,9 @@ def raw_key(shape, text, channel):
     match = re.search(r"\AProduction deploy FAILED at step: (.+)", text)
     if match:
         return "ci-deploy-" + re.sub(r"[^a-z0-9]+", "-", match.group(1).strip().lower())
+    # The rerun step broke. No red period covers that, so it gets a handler.
+    if text.startswith("IBL5 master red: the automatic rerun step failed"):
+        return "ci-master-rerun"
     if re.search(r"\AIBL5 master red(?: 4h)?: ", text):
         return "ci-master-red"
     if text.startswith("IBL5 smoke "):

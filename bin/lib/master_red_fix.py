@@ -19,6 +19,7 @@ REPO = "a-jay85/IBL5"
 GIT_ERROR_EXIT = 2
 FENCE_CAP = 40000
 LINE_CAP = 300
+CUT = "[cut here]"
 LOG_LINES = 120
 LOG_JOBS = 6
 COMMIT_CAP = 60
@@ -30,8 +31,15 @@ GATE_PATH_RE = re.compile(
     r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
     r"|playwright\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|\.golden$"
     # What the checks run, or what decides whether they run.
-    r"|^bin/lib/(?:harness|ui-change-classifier)\.sh$|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting)$"
-    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$")
+    r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting)$"
+    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$"
+    r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
+    r"|parse-playwright-flakes|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
+    # What the checks accept, and which files they skip.
+    r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|vitest[^/]*\.config")
+# A library is part of a check when a check or a workflow names it. `git grep` reads the base.
+LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
+LIB_USERS = ("bin/check-*", "bin/run-shell-harnesses", "bin/ci-memo", "bin/settle-pr-status", "ibl5/bin/check-*", ".github/")
 TEST_PATH_RE = re.compile(
     r"(?:^|/)tests?/|^bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 SKIP_RE = re.compile(
@@ -39,7 +47,9 @@ SKIP_RE = re.compile(
     r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
     r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
-    r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z]+(?:-[a-z]+)*-ok(?::|\s*-->)")
+    r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->)"
+    # The reason after an `-allow` marker is what a check reads. `access-control-allow-origin:` is a header.
+    r"|(?://|#|/\*|<!--)\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*-allow(?:-[a-z0-9]+)*:")
 DECL_RE = re.compile(
     r"^\s*(?:(?:final|public|static)\s+)*function\s+test\w*\s*\(|^\s*#\[Test\]|^\s*(?:it|test)\("
     r"|^func\s+(?:Test|Fuzz)\w+\(|^\s*(?:async\s+)?def\s+test_\w*\(")
@@ -61,7 +71,13 @@ C_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*")
 PHP_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*|#(?!\[)[^\n]*")
 PY_COMMENT_RE = re.compile(rf"'''(?s:.*?)'''|\"\"\"(?s:.*?)\"\"\"|(?P<keep>{QUOTED})|#[^\n]*")
 SH_COMMENT_RE = re.compile(rf"(?P<keep>\\.|{QUOTED})|(?<![^\s;&|()])#[^\n]*")
-EARLY_RETURN_RE = re.compile(r"^\s*(?:return(?:\s+(?:None|0))?|exit\s+0)\s*;?\s*$")
+BARE_RETURN = r"(?:return(?:\s+(?:None|0))?|exit\s+0)"
+EARLY_RETURN_RE = re.compile(rf"^\s*{BARE_RETURN}\s*;?\s*$")
+# The same return after its guard on one line. A callback that returns nothing is refused too:
+# a wrong refusal goes to the owner.
+GUARD_RETURN_RE = re.compile(
+    r"^\s*(?:\}\s*)?(?:if|elif|else|elseif|switch|case|for|foreach|while)\b.*[\s){:]return(?:\s+(?:None|null|undefined|0))?\s*(?:;|\}|$)")
+SH_GUARD_RETURN_RE = re.compile(SH_START + r"\s*return(?:\s+0)?\s*(?:[;})&|]|$)")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -112,8 +128,8 @@ def judge_file(status, path, old, new):
     if is_test and status != "D":
         old, new = code_lines(path, old), code_lines(path, new)
         sh = is_shell(path)
-        early = [Counter(l.strip() for l in side if EARLY_RETURN_RE.search(l) or (sh and SH_EXIT_RE.search(l)))
-                 for side in (old, new)]
+        exits = (EARLY_RETURN_RE, *((SH_EXIT_RE, SH_GUARD_RETURN_RE) if sh else (GUARD_RETURN_RE,)))
+        early = [Counter(l.strip() for l in side if any(rx.search(l) for rx in exits)) for side in (old, new)]
         if early[1] - early[0]:
             found.append(f"adds an early return or exit: {path}")
         for what, rx in (("test", DECL_RE), ("assertion", SH_ASSERT_RE if sh else ASSERT_RE)):
@@ -150,6 +166,22 @@ def reverted_commit(repo, base, head, ranges):
     return None
 
 
+def named_by_check(repo, base, path):
+    lib = LIB_RE.search(path)
+    if not lib:
+        return False
+    # No match exits 1, as does no file, so --quiet stays off and the text decides.
+    name = re.compile(rf"^(?!\s*#).*\blib/{re.escape(lib[1])}(?![\w-])", re.M)
+    try:
+        done = subprocess.run(["git", "-C", repo, "grep", "-hF", f"lib/{lib[1]}", base, "--", *LIB_USERS],
+                              capture_output=True, check=False)
+    except OSError as error:
+        raise GitError(str(error)) from error
+    if done.returncode > 1:
+        raise GitError("git grep: " + done.stderr.decode("utf-8", "replace").strip()[:300])
+    return bool(name.search(done.stdout.decode("utf-8", "replace")))
+
+
 def show_path(text):
     return "".join(c if " " <= c <= "~" else "?" for c in text)[:200]
 
@@ -171,7 +203,10 @@ def judge(args):
     for status, path in files:
         old = [] if status == "A" else lines_at(args.repo, args.base, path)
         new = [] if status == "D" else lines_at(args.repo, args.head, path)
-        found += judge_file(status, path, old, new)
+        reasons = judge_file(status, path, old, new)
+        if not GATE_PATH_RE.search(path) and named_by_check(args.repo, args.base, path):
+            reasons.insert(0, f"changes a check or gate file: {path}")
+        found += reasons
     for reason in found:
         print("reject " + show_path(reason))
     if found:
@@ -227,22 +262,58 @@ def commit_lines(folder, run):
 
 
 def log_lines(folder, run):
-    """`gh run view --log-failed` writes `<job>TAB<step>TAB<text>` lines."""
+    """The failed log as one block of lines per job. `gh run view --log-failed` writes
+    `<job>TAB<step>TAB<text>` lines."""
     try:
         with open(os.path.join(folder, f"log-{run}.txt"), encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError:
         text = ""
     if not text.strip():
-        return [missing("failed log", run)]
+        return [[missing("failed log", run)]]
     jobs = {}
     for line in text.split("\n"):
         if line.strip():
             job, tab, rest = line.partition("\t")
             jobs.setdefault(job if tab else "log", []).append(rest if tab else line)
+    return [[f"--- log of {job}, last {LOG_LINES} lines ---", *lines[-LOG_LINES:]]
+            for job, lines in list(jobs.items())[:LOG_JOBS]]
+
+
+def size(lines):
+    return sum(len(line) + 1 for line in lines)
+
+
+def fit(blocks, budget):
+    """Cut each block to a fair share of the budget: a short one leaves its rest to the longer
+    ones. The first line stays, and so does the end, because a log ends with the error."""
+    out = [[] for _ in blocks]
+    order = sorted(range(len(blocks)), key=lambda i: size(blocks[i]))
+    for done, i in enumerate(order):
+        share = budget // (len(blocks) - done)
+        block = blocks[i]
+        if size(block) > share:
+            room = share - size(block[:1]) - size([CUT])
+            tail = []
+            for line in reversed(block[1:]):
+                room -= len(line) + 1
+                if room < 0:
+                    break
+                tail.append(line)
+            block = [*block[:1], CUT, *reversed(tail)]
+        out[i] = block
+        budget = max(0, budget - size(block))
+    return out
+
+
+def safe_lines(block, nonce):
+    """The cleaned lines, without one that could pass for a marker."""
     out = []
-    for job, lines in list(jobs.items())[:LOG_JOBS]:
-        out += [f"--- log of {job}, last {LOG_LINES} lines ---", *lines[-LOG_LINES:]]
+    for raw in block:
+        line = clean(raw)
+        if nonce in line or "UNTRUSTED" in line:
+            continue
+        out.append(line)
     return out
 
 
@@ -251,7 +322,7 @@ def brief(args):
     if not isinstance(rows, list):
         rows = []
     nonce = args.nonce
-    inside = []
+    runs = []
     print("Red workflows on master:")
     for row in rows:
         if not isinstance(row, dict):
@@ -264,19 +335,19 @@ def brief(args):
         green = green if SHA_RE.fullmatch(green) else "unknown"
         print(f"- {clean(row.get('name'))}: run {run}, attempt {attempt}, red at {sha}, last green {green}, "
               f"https://github.com/{REPO}/actions/runs/{run}")
-        inside += [f"== run {run} ==", *job_lines(args.dir, run), "commits since the last green run, newest first:",
-                   *commit_lines(args.dir, run), *log_lines(args.dir, run)]
+        runs.append([[f"== run {run} ==", *job_lines(args.dir, run)],
+                     ["commits since the last green run, newest first:", *commit_lines(args.dir, run)],
+                     *log_lines(args.dir, run)])
     print(f"<<<BEGIN UNTRUSTED {nonce}>>>")
-    left = FENCE_CAP
-    for raw in inside:
-        line = clean(raw)
-        if nonce in line or "UNTRUSTED" in line:
-            continue
-        left -= len(line) + 1
-        if left < 0:
-            print("[cut here]")
-            break
-        print(line)
+    runs = [[safe_lines(block, nonce) for block in blocks] for blocks in runs]
+    # The job and commit lists of all runs come out of the cap first, then the logs share the rest.
+    lists = fit([block for blocks in runs for block in blocks[:2]], FENCE_CAP // 2)
+    logs = fit([block for blocks in runs for block in blocks[2:]], FENCE_CAP - sum(map(size, lists)))
+    for blocks in runs:
+        for part in lists[:2] + logs[:len(blocks) - 2]:
+            for line in part:
+                print(line)
+        del lists[:2], logs[:len(blocks) - 2]
     print(f"<<<END UNTRUSTED {nonce}>>>")
     return 0
 

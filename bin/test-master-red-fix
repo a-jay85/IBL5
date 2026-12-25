@@ -207,6 +207,9 @@ t.Skip("later")
 // eslint-disable-next-line
 x=1 # shellcheck disable=SC2086
 git stash # portability-ok: later
+await page.waitForTimeout(9); // e2e-hygiene-allow: the page has no other signal
+// phpunit-hygiene-allow: the suite needs this for now
+// phpunit-hygiene-allow-no-db-group: the suite needs this for now
 LINES
 }
 
@@ -215,12 +218,39 @@ judge_gate_path() {
     judge_repo
     for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
         bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
-        bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses; do
+        bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses \
+        .e2e-hygiene-skip-allowlist .phpunit-source-read-allowlist bin/lib/model-pins-allowlist bin/lib/outcome-exempt.txt \
+        bin/lib/shfmt.pin bin/lib/harness-select.sh bin/lib/harness-covers.txt bin/lib/hold-check-patterns.txt \
+        bin/vr-apply-baselines bin/mutation-diff ibl5/bin/validate-schema ibl5/infection-shards.json ibl5/bin/infection-shards \
+        ibl5/.lighthouserc.json ibl5/vitest.unit.config.ts engine/gremlins-equivalents.txt; do
         git -C "$REPO" checkout -q "$BASE"
         put "$path" 'exit 0\n'
         judge "$(snap "gate $path")"
         h_eq "judge_gate_path: refused: $path" 1 "$RC"
         h_contains "judge_gate_path: names $path" "$OUT" "reject changes a check or gate file: $path"
+    done
+}
+
+# A library that a check or a workflow names decides what the check accepts.
+judge_check_library() {
+    local path
+    judge_repo
+    # shellcheck disable=SC2016 # the check keeps the variable
+    put bin/check-hygiene '. "$HERE/lib/scan-scope.sh"\n# see bin/lib/gh-pr.sh\n'
+    put .github/workflows/lint.yml '          source bin/lib/shell-lint-opts.sh\n'
+    put bin/wt-new '. bin/lib/wt-pool.sh\n'
+    BASE=$(snap "checks with libraries")
+    for path in scan-scope.sh shell-lint-opts.sh; do
+        git -C "$REPO" checkout -q "$BASE"
+        put "bin/lib/$path" 'exit 0\n'
+        judge "$(snap "library $path")"
+        h_eq "judge_check_library: refused: $path" "1 reject changes a check or gate file: bin/lib/$path" "$RC $OUT"
+    done
+    for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh; do
+        git -C "$REPO" checkout -q "$BASE"
+        put "bin/lib/$path" 'true\n'
+        judge "$(snap "library $path")"
+        h_eq "judge_check_library: passes: $path" "0 pass" "$RC $OUT"
     done
 }
 
@@ -303,6 +333,47 @@ judge_added_exit() {
     done
 }
 
+# A guard and its bare return on one line end a test as early as a return on its own line.
+judge_guarded_return() {
+    local i=0 file line
+    judge_repo
+    put a.spec.ts 'expect(x).toBe(1);\n'
+    put tests/GuardTest.php '$this->assertTrue(ok());\n'
+    put tests/test_guard.py 'assert ok\n'
+    put bin/test-guard 'ok "kept"\n'
+    BASE=$(snap "guard tests")
+    while IFS=$'\t' read -r file line; do
+        i=$((i + 1))
+        git -C "$REPO" checkout -q "$BASE"
+        put "$file" "$line\n$(git -C "$REPO" show "$BASE:$file")\n"
+        judge "$(snap "guard $i")"
+        h_eq "judge_guarded_return: refused: $line" "1 reject adds an early return or exit: $file" "$RC $OUT"
+    done <<'LINES'
+a.spec.ts	if (!(await page.locator('a').count())) return;
+a.spec.ts	if (process.env.CI) { return; }
+a.spec.ts	if (process.env.CI) return // later
+tests/GuardTest.php	if (getenv('CI')) { return; }
+tests/GuardTest.php	} else { return null; }
+tests/test_guard.py	if os.environ.get("CI"): return
+bin/test-guard	[ -n "$CI" ] && return 0
+bin/test-guard	if true; then return; fi
+LINES
+    while IFS=$'\t' read -r file line; do
+        i=$((i + 1))
+        git -C "$REPO" checkout -q "$BASE"
+        put "$file" "$line\n$(git -C "$REPO" show "$BASE:$file")\n"
+        judge "$(snap "value $i")"
+        h_eq "judge_guarded_return: passes: $line" "0 pass" "$RC $OUT"
+    done <<'LINES'
+a.spec.ts	if (a) return row.id;
+a.spec.ts	const f = (row) => { return row.id; };
+tests/GuardTest.php	if ($a) { return 7; }
+tests/GuardTest.php	$mock->willReturnCallback(static function (): int { return 0; });
+tests/test_guard.py	if a: return row
+bin/test-guard	[ -n "$x" ] || return 1
+LINES
+}
+
 judge_disabled_check() {
     local head='<?php\npublic function testVote()\n{\n' both='    $this->assertSame(1, vote());\n    $this->assertTrue(ok());\n'
     judge_repo
@@ -344,6 +415,9 @@ judge_near_miss() {
     judge_repo
     put classes/Vote.php '<?php\n$row->skipped();\n$total = $list->skippedCount();\n$latest = todo();\n// this is ok: fine\n'
     put docs/checklist.md 'the bin/checker page\n'
+    put classes/Cors.php '<?php\n$h = "access-control-allow-origin: x";\n$b = "allow: yes";\n'
+    put bin/lib/burndown.sh 'true\n'
+    put bin/validate-schemas 'true\n'
     judge "$(snap near)"
     h_eq "judge_near_miss: look-alike text passes" "0 pass" "$RC $OUT"
 }
@@ -385,6 +459,37 @@ brief_missing_log() {
     brief
     h_eq "brief_missing_log: exits 0" 0 "$RC"
     h_contains "brief_missing_log: prints the command" "$OUT" "failed log unavailable; read it with: gh run view 100 --repo a-jay85/IBL5 --log-failed"
+}
+
+# Two red runs with long logs: each run keeps its job list and commits, and each job log its end.
+brief_shares_the_cap() {
+    local run job wide n
+    brief_files
+    jq -c --arg r "$RED2_SHA" '. + [.[0] + {name: "E2E", file: "e2e.yml", run_id: 200, sha: $r}]' "$ROOT/b/red.json" > "$ROOT/b/two.json"
+    mv "$ROOT/b/two.json" "$ROOT/b/red.json"
+    cp "$ROOT/gh/jobs.json" "$ROOT/b/jobs-200.json"
+    cp "$ROOT/gh/compare.json" "$ROOT/b/compare-200.json"
+    wide=$(printf 'x%.0s' {1..280})
+    for run in 100 200; do
+        for job in one two three; do
+            for ((n = 1; n <= 120; n++)); do printf '%s\tRun\t%s-%s line %s %s\n' "$job" "$run" "$job" "$n" "$wide"; done
+        done > "$ROOT/b/log-$run.txt"
+        printf 'short\tRun\t%s-short line\n' "$run" >> "$ROOT/b/log-$run.txt"
+    done
+    brief
+    h_eq "brief_shares_the_cap: exits 0" 0 "$RC"
+    h_eq "brief_shares_the_cap: both runs list their failed job" 2 "$(grep -c '^failed job: PHPUnit' <<< "$OUT")"
+    h_eq "brief_shares_the_cap: both runs list their commits" 2 "$(grep -c '^bbbbbbb break voting' <<< "$OUT")"
+    for run in 100 200; do
+        for job in one two three; do
+            h_eq "brief_shares_the_cap: $run-$job keeps its last line" 1 "$(grep -c "$run-$job line 120 " <<< "$OUT")"
+            h_eq "brief_shares_the_cap: $run-$job loses its first line" 0 "$(grep -c "$run-$job line 1 " <<< "$OUT")"
+        done
+        h_eq "brief_shares_the_cap: the short log of $run is whole" 1 "$(grep -c "$run-short line" <<< "$OUT")"
+    done
+    h_eq "brief_shares_the_cap: says where it cut" 6 "$(grep -cF '[cut here]' <<< "$OUT")"
+    n=$(sed '1,/BEGIN UNTRUSTED/d;/END UNTRUSTED/d' <<< "$OUT" | wc -c)
+    h_eq "brief_shares_the_cap: stays under the cap and uses most of it" yes "$( ((n <= 40000 && n > 36000)) && echo yes || echo "$n")"
 }
 
 # ---- period cases ----------------------------------------------------------------
@@ -691,6 +796,21 @@ close_passes_good_head_unlabeled() {
     h_eq "close_passes_good_head_unlabeled: closed" 1 "$(closed_n)"
 }
 
+# The check on a green master adds no label. When master turns red again, the PR needs one.
+red_again_labels_checked_head() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261223-010101-42\n' "$BRANCH" > "$ROOT/launchctl.list"
+    turn_green
+    tick
+    h_eq "red_again_labels_checked_head: green adds no label" "" "$(labels)"
+    h_eq "red_again_labels_checked_head: the period waits for post-plan" 0 "$(closed_n)"
+    runs tests.yml "$(run 140 failure 2 "$RED")" "$(run 120 success 1 "$RED2_SHA")" "$(run 100 failure 2 "$RED")"
+    later 180; tick
+    h_eq "red_again_labels_checked_head: the PR carries hotfix" hotfix "$(labels)"
+    h_not_contains "red_again_labels_checked_head: nothing is stalled yet" "$(dms)" "after 90 minutes"
+}
+
 close_judge_error_keeps_period() {
     judge_breaks
     turn_green
@@ -795,6 +915,17 @@ dry_run_writes_nothing() {
     h_eq "dry_run_writes_nothing: a failed read exits 1" 1 "$RC"
 }
 
+dry_run_sees_green() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    turn_green
+    dry --master-red-dry-run
+    h_eq "dry_run_sees_green: exits 0" 0 "$RC"
+    h_contains "dry_run_sees_green: action line" "$OUT" "action: finish"
+    h_contains "dry_run_sees_green: branch line" "$OUT" "branch: none"
+    h_eq "dry_run_sees_green: closes nothing" 0 "$(closed_n)"
+}
+
 dry_run_usage() {
     local bad
     for bad in 12x "" ../1; do
@@ -805,16 +936,16 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_fewer_assertions judge_shell_assertions judge_playwright_forms
-    judge_added_exit judge_disabled_check judge_revert judge_near_miss judge_git_error
-    brief_fence brief_missing_log
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_shell_assertions judge_playwright_forms
+    judge_added_exit judge_guarded_return judge_disabled_check judge_revert judge_near_miss judge_git_error
+    brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period cap_gives_up needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_error_alerts close_drops_label
-    reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled close_judge_error_keeps_period
+    reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship job_prefix_registered
-    replay_2026_12_22 dry_run_writes_nothing dry_run_usage)
+    replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)
 
 [[ $# -gt 0 ]] && cases=("$@")
 for CASE in "${cases[@]}"; do

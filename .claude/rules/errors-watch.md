@@ -50,6 +50,7 @@ The first match wins. A post that opens with a known phrase keeps that key even 
 | `skip-fixer <slug>:`, `<slug> did not ship.` or `post-plan-now: run FAILED on branch <slug> (exit`, each also after a `Nobody re-ran it within N min, ...` prefix | `slug-<slug>` |
 | `Automouse run N skipped plans` | `automouse-run-N` |
 | `Production deploy FAILED at step: S` | `ci-deploy-S` |
+| `IBL5 master red: the automatic rerun step failed` | `ci-master-rerun` |
 | `IBL5 master red: ` or `IBL5 master red 4h: ` | `ci-master-red` |
 | `IBL5 smoke ` | `ci-smoke` |
 | `Weekly mutation testing` | `ci-mutation-weekly` |

@@ -232,7 +232,8 @@ mr_reject() {
 }
 
 # mr_judge <pr> <head sha> [closing]: label the PR only after the judge passes that exact
-# head. With master green again ("closing"), a pass needs no label.
+# head. With master green again ("closing"), a pass adds no label, so it is stored apart:
+# if master turns red again, the head is judged once more and gets the label.
 mr_judge() {
     local pr="$1" head="$2" closing="${3:-}" main base out first rc=0
     local -a ranges=()
@@ -252,7 +253,7 @@ mr_judge() {
         *) return 1 ;;
     esac
     if [[ -n "$closing" ]]; then
-        mr_set --arg h "$head" '.tries[-1].judged_sha = $h' || return 1
+        mr_set --arg h "$head" '.tries[-1].closing_sha = $h' || return 1
         mr_save
         return
     fi
@@ -280,13 +281,13 @@ mr_finish() {
         OPEN)
             pr=$(jq -r .number <<< "$MR_PR")
             head=$(jq -r .headRefOid <<< "$MR_PR")
-            if [[ "$head" != "$(mr_p '.tries[-1].judged_sha')" && "$(mr_p '.tries[-1].rejected_sha // ""')" == "" ]]; then
+            if [[ "$head" != "$(mr_p '.tries[-1].judged_sha')" && "$head" != "$(mr_p '.tries[-1].closing_sha')" && "$(mr_p '.tries[-1].rejected_sha // ""')" == "" ]]; then
                 if ! mr_judge "$pr" "$head" closing; then
                     mr_unlabel "$pr" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
                     return 1
                 fi
                 # A push since the listing leaves the head unread: the next tick reads it.
-                [[ "$(mr_p '.tries[-1] | .rejected_sha // .judged_sha')" == "$head" ]] || return 0
+                [[ "$(mr_p '.tries[-1] | .rejected_sha // .closing_sha')" == "$head" ]] || return 0
             fi ;;
         "") if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then return 0; fi ;;
     esac
@@ -496,10 +497,14 @@ mr_dry_run() {
         mr_load || mr_dry_die "$MR_FILE does not parse"
         mr_read_state || mr_dry_die "cannot read the master runs from GitHub"
         mr_fold || mr_dry_die "cannot build the red period"
-        mr_next || mr_dry_die "$MR_WHY"
+        if [[ -n "$MR_CLOSED" && -z "$(mr_live_sid)" ]]; then
+            MR_ACT=finish; MR_WHY="master is green again, so the period closes when no fix PR can still change"
+        else
+            mr_next || mr_dry_die "$MR_WHY"
+        fi
         rows="$MR_RED"
         printf 'state: %s\naction: %s\nwhy: %s\n' "$(jq -r .state <<< "$MR_STATE")" "$MR_ACT" "$MR_WHY"
-        if [[ -n "$MR_PERIOD" ]]; then echo "branch: $(mr_branch $(( $(mr_p '.tries | length') + 1 )))"; else echo "branch: none"; fi
+        if [[ -n "$MR_PERIOD" && "$MR_ACT" != finish ]]; then echo "branch: $(mr_branch $(( $(mr_p '.tries | length') + 1 )))"; else echo "branch: none"; fi
         [[ "$rows" != "[]" ]] || return 0
     fi
     MR_TMP=$(mktemp -d) || mr_dry_die "no temp folder"

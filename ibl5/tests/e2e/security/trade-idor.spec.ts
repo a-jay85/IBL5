@@ -270,6 +270,70 @@ authTest.describe('Trade reject IDOR: a non-party cannot delete an offer (D-05)'
 });
 
 // ---------------------------------------------------------------------------
+// Unknown partner: listeningTeam must be the exact name of a real franchise
+// ---------------------------------------------------------------------------
+
+authTest.describe('Trade submit checks the partner team name', () => {
+  authTest.afterAll(async ({ request }) => {
+    await resetTradeOffers(request);
+  });
+
+  for (const [label, badName] of [
+    ['a made-up name', (real: string) => `${real} FC 2702`],
+    ['a real name in the wrong case', (real: string) => real.toLowerCase()],
+  ] as const) {
+    authTest(`${label} is refused and no offer is saved`, async ({ appState, page }) => {
+      await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+      const existingIds = await collectAllOfferIds(page);
+
+      const onForm = await findTradeFormWithBothRosters(page);
+      expect(onForm, 'CI seed must provide a partner with checkable players on both sides').toBe(true);
+
+      const partnerInput = page.locator('form[name="Trade_Offer"] input[name="listeningTeam"]');
+      const posted = badName(await partnerInput.inputValue());
+      await page.locator('.trading-roster.team-table').first().locator('input[type="checkbox"]').first().check();
+      await page.locator('.trading-roster.team-table').nth(1).locator('input[type="checkbox"]').first().check();
+      await partnerInput.evaluate((el, value) => {
+        (el as HTMLInputElement).value = value;
+      }, posted);
+
+      const submitBtn = page.locator('form[name="Trade_Offer"] button[type="submit"]');
+      await Promise.all([page.waitForURL(/op=reviewtrade/), submitBtn.click()]);
+
+      const url = new URL(page.url());
+      expect(url.searchParams.get('error')).toBe('That trade partner does not exist. Pick a team from the list.');
+      await expect(page.locator('.ibl-alert--error')).toContainText('That trade partner does not exist.');
+      expect(url.searchParams.get('partner'), 'the refused name must not come back in the URL').toBeNull();
+      expect([...(await collectAllOfferIds(page))].sort()).toEqual([...existingIds].sort());
+    });
+  }
+
+  authTest('an offer to a real partner is saved under that partner name', async ({ appState, page, context }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    const existingIds = await collectAllOfferIds(page);
+
+    const onForm = await findTradeFormWithBothRosters(page);
+    expect(onForm, 'CI seed must provide a partner with checkable players on both sides').toBe(true);
+    const partner = await page.locator('form[name="Trade_Offer"] input[name="listeningTeam"]').inputValue();
+
+    await page.locator('.trading-roster.team-table').first().locator('input[type="checkbox"]').first().check();
+    await page.locator('.trading-roster.team-table').nth(1).locator('input[type="checkbox"]').first().check();
+    const submitBtn = page.locator('form[name="Trade_Offer"] button[type="submit"]');
+    await Promise.all([page.waitForURL(/result=offer_sent/), submitBtn.click()]);
+
+    const newIds = await collectNewOfferIds(page, existingIds);
+    expect(newIds.length, 'the offer must be saved').toBeGreaterThan(0);
+
+    // The review page lists only offers the acting team is a party to, so the offer
+    // showing up for the partner proves the partner name was saved correctly.
+    await context.addCookies([
+      { name: '_test_team', value: partner, domain: new URL(page.url()).hostname, path: '/' },
+    ]);
+    expect([...(await collectAllOfferIds(page))]).toContain(newIds[0]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // CSRF: a logged-in submit with an invalid token is refused before any write
 // ---------------------------------------------------------------------------
 

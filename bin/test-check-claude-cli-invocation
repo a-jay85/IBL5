@@ -505,6 +505,70 @@ perm_hit perm_q_brace_unknown_hit '{--dangerously-skip-permissions,}' \
     'unknown-flag: brace expansion hides the flag name'
 perm_pass perm_q_brace_quoted_prompt_pass '"{a,b} -- fix"'
 
+# a-jay85/IBL5-backlog#2615: a quote inside a substitution must not hide what follows it.
+# Each expected result is what bash gives for the word.
+SQB_ARGV='can carry permission flags [perm-key: argv]'
+perm_hit perm_q_sub_dquote_brace_hit '"$(: '\''"'\'')"{--add-dir,/}' "$BRACE"
+perm_hit perm_q_sub_dquote_var_hit '"$(: '\''"'\'')"$v' "$SQB_ARGV"
+perm_hit perm_q_sub_bt_brace_hit '"`: '\''"'\''`"{--add-dir,/}' "$BRACE"
+perm_hit perm_q_sub_bt_var_hit '"`: '\''"'\''`"$v' "$SQB_ARGV"
+perm_hit perm_q_sub_param_default_brace_hit '"${x:-$(: '\''"'\'')}"{--add-dir,/}' "$BRACE"
+perm_hit perm_q_sub_dquote_cmdsub_hit '"$(: '\''"'\'')"$(echo --add-dir)' "$SQB_ARGV"
+perm_hit perm_q_sub_flag_value_var_hit '--model="$(: '\''"'\'')"$v' "$SQB_ARGV"
+perm_hit perm_q_sub_unquoted_paren_brace_hit '$(: '\'')'\''){--add-dir,/}' "$BRACE"
+perm_hit perm_q_sub_param_brace_hit "\${x+'}'}{--add-dir,/}" "$BRACE"
+perm_hit perm_q_sub_procsub_comment_brace_hit $'{<(: # it\'s\n),--add-dir}' "$BRACE"
+perm_hit perm_q_sub_unmodeled_brace_hit '"$(time : '\''"'\'')"{--add-dir,/}' "$BRACE"
+perm_pass perm_q_sub_quoted_whole_pass '"$(: '\''"'\'') {a,b} $v"'
+perm_pass perm_q_sub_escaped_brace_pass '"$(: '\''"'\'')"\{a,b}'
+# A substitution the gate cannot read ($(time ..)) in a word that is one "..." cannot leave a
+# brace unquoted. The argv finding stays, and its narrow marker clears the call.
+perm_pass perm_q_sub_unmodeled_quoted_pass '"$(time x) {a,b}" # claude-perm-ok(argv): fixture'
+perm_pass perm_q_sub_unmodeled_flag_value_pass '--model="$(time x) {a,b}" # claude-perm-ok(argv): fixture'
+perm_pass perm_q_sub_unmodeled_range_pass '"{a,b} $(coproc x) {1..3}" # claude-perm-ok(argv): fixture'
+perm_hit perm_q_sub_unmodeled_quoted_argv_hit '"$(time x) {a,b}"' "$SQB_ARGV"
+# With any other double quote, or a brace ahead of the string, the brace may be unquoted.
+perm_hit perm_q_sub_unmodeled_reopen_hit '"$(time : '\''"'\'')"{--add-dir,/}""' "$BRACE"
+perm_hit perm_q_sub_unmodeled_inner_quote_hit '"$(time "x"){a,b}"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_lead_brace_hit '{--add-dir,/}"$(time x)"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_masked_lead_hit '$(: '\''"'\''){--add-dir,/}"$(time x)"' "$BRACE"
+perm_hit perm_q_sub_unmodeled_unquoted_hit '$(time x){--add-dir,/}' "$BRACE"
+# The second $ of $$ does not open a $'..' string, so what follows the closing quote is unquoted.
+perm_hit perm_q_sub_pid_quote_var_hit '$$'\''\'\''$v' "$SQB_ARGV"
+perm_hit perm_q_sub_pid_quote_brace_hit '$$'\''\'\''{--add-dir,/}' "$BRACE"
+
+# mask_mutant LABEL CASE OLD NEW GONE  -- rebuild the gate with OLD replaced by NEW and rerun the
+# fixture of CASE. The mutated gate must still run and must no longer print GONE. mutant()
+# above edits bin/postplan-fix, so it cannot break a line of the gate itself.
+mask_mutant() {
+    local label="$1" case_name="$2" old="$3" new="$4" gone="$5" dir="$T/$1"
+    mkdir -p "$dir/bin/lib"
+    cp "$HERE/lib/shell-words.py" "$HERE/lib/shfmt.pin" "$dir/bin/lib/"
+    subst "$SCRIPT" "$old" "$new" "$dir/bin/check-claude-cli-invocation"
+    if cmp -s "$SCRIPT" "$dir/bin/check-claude-cli-invocation"; then
+        fail "$label anchor '$old' not found in the gate"
+        return 0
+    fi
+    chmod +x "$dir/bin/check-claude-cli-invocation"
+    set +e; MOUT=$("$dir/bin/check-claude-cli-invocation" "$T/$case_name.sh" 2>&1); MRC=$?; set -e
+    if [ "$MRC" -gt 1 ] || [[ "$MOUT" == *"awk:"* ]]; then
+        fail "$label mutated gate did not run (rc=$MRC; output: $MOUT)"
+    elif [[ "$MOUT" == *"$gone"* ]]; then
+        fail "$label mutated gate still reports '$gone'"
+    else
+        pass "$label"
+    fi
+}
+
+mask_mutant mask_m_backtick perm_q_sub_bt_var_hit \
+    'if (c == "`") k = perm_bt_end(w, i)' 'if (0) k = perm_bt_end(w, i)' "$SQB_ARGV"
+mask_mutant mask_m_cmdsub perm_q_sub_unquoted_paren_brace_hit \
+    '(nx == "(" || nx == "{")) k = perm_sub_end' '(0)) k = perm_sub_end' "$BRACE"
+mask_mutant mask_m_fail_closed perm_q_sub_unmodeled_brace_hit \
+    'if (k == 0) return (w !~' 'if (0) return (w !~' "$BRACE"
+mask_mutant mask_m_one_string perm_q_sub_unmodeled_reopen_hit \
+    '"[^"]*"$/ && w ~' '".*"$/ && w ~' "$BRACE"
+
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash
 DENY='Bash(gh pr merge:*),Bash(python3:*),Bash(bash:*)'

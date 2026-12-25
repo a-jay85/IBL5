@@ -169,6 +169,7 @@ class TradingController implements TradingControllerInterface
         }
 
         $tradeData = $this->buildTradeData($post, $sessionTeam);
+        $this->requireKnownPartner($tradeData['listeningTeam'], $sessionTeam);
 
         try {
             $result = $this->tradeOffer->createTradeOffer($tradeData);
@@ -280,6 +281,26 @@ class TradingController implements TradingControllerInterface
             'index' => $index,
             'type' => $type,
         ];
+    }
+
+    /**
+     * Redirects (never returns) unless the posted partner is the exact stored name of a real franchise.
+     */
+    private function requireKnownPartner(string $listeningTeam, string $sessionTeam): void
+    {
+        // The posted text is saved on the offer as typed. The lookup ignores case and
+        // trailing spaces, so finding a row is not enough: the spelling must match too.
+        $partner = $this->teamIdentityRepo->getTeamByName($listeningTeam);
+        if ($partner === null
+            || $partner['team_name'] !== $listeningTeam
+            || !\League\League::isRealFranchise($partner['teamid'])
+        ) {
+            $this->auditLogger->warning('trade_offer_unknown_partner', [
+                'post' => $listeningTeam,
+                'session' => $sessionTeam,
+            ]);
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&error=' . rawurlencode('That trade partner does not exist. Pick a team from the list.'));
+        }
     }
 
     /**

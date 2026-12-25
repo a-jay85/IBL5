@@ -342,7 +342,7 @@ gone_dir() {
 }
 
 orphan_cases() {
-    local e base wts other out fx admin clone2 wtdown_log name
+    local e base wts other out fx admin clone2 wtdown_log name theirs_pid old_pid
 
     # E1: one dry run over every directory shape.
     e="$(new_env)"
@@ -409,7 +409,21 @@ orphan_cases() {
     printf '#!/usr/bin/env bash\n' > "$clone2/bin/wt-new"
     git -C "$clone2" worktree add -q -b theirs "$wts/theirs" >/dev/null 2>&1
     kept_dir "orphan-theirs-fixture" "$wts/theirs/README.md"
+    # The other clone's preview runs. The ownership check must skip the directory
+    # before kill_infra_processes reads this pid file.
+    sleep 300 >/dev/null 2>&1 & theirs_pid=$!
+    printf '%s\n' "$theirs_pid" > "$wts/theirs/.bs-sync.pid"
     out="$(run_cleanup_docker_real "$e" "$(stack_fx '')")"
+    assert_has "orphan-theirs-skipped" \
+        "SKIP orphan theirs: it belongs to another repository" "$out"
+    kept_dir "orphan-theirs-pid-file-kept" "$wts/theirs/.bs-sync.pid"
+    if kill -0 "$theirs_pid" 2>/dev/null; then
+        pass "orphan-theirs-preview-not-killed"
+    else
+        failcase "orphan-theirs-preview-not-killed"
+    fi
+    kill -9 "$theirs_pid" 2>/dev/null || true
+    wait "$theirs_pid" 2>/dev/null || true
     assert_has "orphan-theirs-intact" "init" "$(cat "$wts/theirs/README.md" 2>/dev/null)"
     kept_dir "orphan-remnant-kept" "$wts/remnant/file.txt"
     assert_has "orphan-remnant-reason" \
@@ -438,7 +452,17 @@ orphan_cases() {
     own_workdir "$e" "$fx" ibl5-other-folder
     own_workdir "$e" "$fx" ibl5-t3wt
     printf 'workdir\tibl5-theirs2\t%s/elsewhere/docker\n' "$base" >> "$fx"
+    # Control for orphan-theirs-preview-not-killed: our own leftover's preview stops.
+    sleep 300 >/dev/null 2>&1 & old_pid=$!
+    printf '%s\n' "$old_pid" > "$e/.claude/worktrees/old/.bs-sync.pid"
     out="$(run_cleanup_docker_real "$e" "$fx")"
+    if kill -0 "$old_pid" 2>/dev/null; then
+        failcase "orphan-own-preview-killed"
+    else
+        pass "orphan-own-preview-killed"
+    fi
+    kill -9 "$old_pid" 2>/dev/null || true
+    wait "$old_pid" 2>/dev/null || true
 
     if [ -s "$wtdown_log" ]; then
         failcase "orphan-wt-down-not-called — wt-down ran with: $(cat "$wtdown_log")"

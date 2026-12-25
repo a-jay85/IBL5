@@ -1587,6 +1587,22 @@ grep -qF "$(printf '2950\tneeds-a-human')" "$SCRATCH/pr-cycle-skip-notes-copy" 2
 end_case needs-a-human-skipped
 fi
 
+# A too-big-to-review PR waits on its split: no rescue, DIRTY or red. An unlabelled one still qualifies.
+if should_run "too-big-skipped"; then
+reset; begin_case
+set_prs '2950|feat-a|aaa1111|DIRTY|false' '2951|feat-c|ccc3333|DIRTY|false' '2952|feat-d|ddd4444|BLOCKED|false'
+set_checks ddd4444 red
+jq -c 'map(if .number == 2951 then . else .labels = [{name:"too-big-to-review"}] end)' \
+    "$SCRATCH/prs.json" > "$SCRATCH/prs.tmp"
+mv "$SCRATCH/prs.tmp" "$SCRATCH/prs.json"
+run_tick
+out_has "skip PR 2950: too-big-to-review" || fail "too-big-skipped: no DIRTY skip line: $OUT"
+out_has "skip PR 2952: too-big-to-review" || fail "too-big-skipped: no red skip line: $OUT"
+[[ "$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)" == "--go --only 2951 --max-ready 1" ]] \
+    || fail "too-big-skipped: pr-cycle argv was '$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)'"
+end_case too-big-skipped
+fi
+
 if should_run "all-qualifying-stacked-idle"; then
 reset; begin_case
 set_prs '2950|feat-a|aaa1111|CLEAN|false' '2989|feat-b|bbb2222|DIRTY|false|feat-a'

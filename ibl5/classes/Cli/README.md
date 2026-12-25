@@ -1,11 +1,13 @@
 ---
 description: Utility classes for command-line scripts, covering unknown-flag rejection and Lighthouse audit URLs, thresholds, reports and baseline commits.
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # Cli
 
 Provides utility classes for command-line scripts. These classes have no module entry point.
+
+Page code must not load a class from this folder. The `human-signoff` check skips these files, and `ibl5/tests/Cli/CliNamespacePageIsolationTest.php` fails when a page uses one. Move a class out of `Cli/` before a page needs it.
 
 ## Flag guard
 

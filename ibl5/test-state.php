@@ -127,6 +127,9 @@ $knownActions = [
     'delete-google-sheet-connection',
     'delete-planted-player',
     'delete-test-user',
+    'draft-prospect-plant',
+    'draft-prospect-read',
+    'draft-prospect-remove',
     'engine-binary-ready',
     'get-allstar-ids',
     'get-allstar-name',
@@ -1949,6 +1952,37 @@ if ($method === 'DELETE' && $action === 'reset-draft-pick') {
         'players_deleted' => $playersDeleted,
         'player' => $draftedName,
     ]);
+    $db->close();
+    exit;
+}
+
+// A draft-class prospect for flows/draft.spec.ts whose name is 32 characters and ends
+// in a two-byte letter, so a byte-wise cut of the saved name would break it.
+//   DELETE ?action=draft-prospect-plant    add him to the draft class
+//   GET    ?action=draft-prospect-read     the ibl_plr names saved for him
+//   DELETE ?action=draft-prospect-remove   take him out of the draft class
+if (($method === 'DELETE' && ($action === 'draft-prospect-plant' || $action === 'draft-prospect-remove'))
+    || ($method === 'GET' && $action === 'draft-prospect-read')
+) {
+    $prefix = 'E2E Accented Prospect Thirty Re';
+    $name = $prefix . "\u{00E9}";
+    if ($action === 'draft-prospect-read') {
+        $stmt = $db->prepare("SELECT name FROM ibl_plr WHERE name LIKE CONCAT(?, '%') AND teamid BETWEEN 1 AND 30");
+        $stmt->bind_param('s', $prefix);
+        $stmt->execute();
+        $response = ['names' => array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'name')];
+    } else {
+        $stmt = $db->prepare('DELETE FROM ibl_draft_class WHERE name = ?');
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        if ($action === 'draft-prospect-plant') {
+            $stmt = $db->prepare("INSERT INTO ibl_draft_class (name, pos, age, team, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, drafted, stamina) VALUES (?, 'SF', 20, '', 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 0, 70)");
+            $stmt->bind_param('s', $name);
+            $stmt->execute();
+        }
+        $response = ['name' => $name];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }

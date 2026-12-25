@@ -1,0 +1,51 @@
+{
+  "commits": [
+    {
+      "sha": "4d40c68116e0d0740756a00763a32e2b572c2c27",
+      "at": "2026-12-22T21:21:26Z",
+      "pr": 5021,
+      "files": [
+        "ibl5/IBLbot/src/interactions/trade-buttons.test.ts",
+        "ibl5/IBLbot/src/interactions/trade-buttons.ts",
+        "ibl5/api.php",
+        "ibl5/classes/Api/Controller/TradeAcceptController.php",
+        "ibl5/classes/Trading/Contracts/TradeExecutionServiceInterface.php",
+        "ibl5/classes/Trading/TradeExecutionService.php",
+        "ibl5/docs/API_GUIDE.md",
+        "ibl5/tests/Api/Controller/TradeAcceptControllerTest.php",
+        "ibl5/tests/DatabaseIntegration/Trading/TradeExecutionServiceIntegrationTest.php",
+        "ibl5/tests/Trading/TradeExecutionServiceTest.php"
+      ]
+    }
+  ],
+  "prs": [
+    {
+      "number": 5021,
+      "tested_at": "2026-12-22T20:10:53Z",
+      "merged_at": "2026-12-22T21:21:26Z",
+      "hotfix": false,
+      "files": [
+        "ibl5/IBLbot/src/interactions/trade-buttons.test.ts",
+        "ibl5/IBLbot/src/interactions/trade-buttons.ts",
+        "ibl5/api.php",
+        "ibl5/classes/Api/Controller/TradeAcceptController.php",
+        "ibl5/classes/Trading/Contracts/TradeExecutionServiceInterface.php",
+        "ibl5/classes/Trading/TradeExecutionService.php",
+        "ibl5/docs/API_GUIDE.md",
+        "ibl5/tests/Api/Controller/TradeAcceptControllerTest.php",
+        "ibl5/tests/DatabaseIntegration/Trading/TradeExecutionServiceIntegrationTest.php",
+        "ibl5/tests/Trading/TradeExecutionServiceTest.php"
+      ]
+    },
+    {
+      "number": 5023,
+      "tested_at": "2026-12-22T20:37:55Z",
+      "merged_at": "2026-12-22T22:02:32Z",
+      "hotfix": false,
+      "files": [
+        "ibl5/classes/Api/Controller/TradeAcceptController.php",
+        "ibl5/tests/Api/Controller/TradeAcceptControllerTest.php"
+      ]
+    }
+  ]
+}

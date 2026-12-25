@@ -167,8 +167,8 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
      */
     public function hasCashInTrade(array $cashAmounts): bool
     {
-        foreach ($cashAmounts as $amount) {
-            if ((int)$amount !== 0) {
+        for ($savedYear = 1; $savedYear <= 6; $savedYear++) {
+            if ((int) ($cashAmounts[$savedYear] ?? 0) !== 0) {
                 return true;
             }
         }

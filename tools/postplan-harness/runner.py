@@ -589,7 +589,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       diff=None if copy_rb == MASTER_REVIEW_BASE else copy_diff)
         if copy["summary_md"] and check.get("corrected_body"):
             copy["summary_md"] = check["corrected_body"]
-        _inject_residual_phases(copy, plan, conf_files, log)
+        # Stacked: a file only the parent changed must not mark a child phase delivered
+        # (backlog#2748). Body section only; conformance.check keeps the master list.
+        # Not copy_files: it drops the old path of a rename.
+        residual_files = (conf_files if copy_rb == MASTER_REVIEW_BASE
+                          else git.conformance_files(copy_rb.ref))
+        _inject_residual_phases(copy, plan, residual_files, log)
         log("phase2: starting scope check")
         _inject_scope_notes(copy, plan, copy_files, copy_diff, copy["summary_md"], log)
         _md_sd = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None

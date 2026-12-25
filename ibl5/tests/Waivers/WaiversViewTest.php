@@ -191,6 +191,20 @@ class WaiversViewTest extends TestCase
         $this->assertStringContainsString('waivers', strtolower($output));
     }
 
+    public function testRenderOlympicsRefusalShowsMessageWithoutForm(): void
+    {
+        $output = $this->view->renderOlympicsRefusal();
+
+        // Exact match: pins the wrapper, the title and the banner order, and proves there is no form.
+        $this->assertSame(
+            '<div class="waivers-page">'
+            . '<h1 class="ibl-title">Waivers</h1>'
+            . '<div class="ibl-alert ibl-alert--error">Waiver moves are not available in the Olympics.</div>'
+            . '</div>',
+            $output,
+        );
+    }
+
     public function testPlayerOptionsRenderAsOptionTags(): void
     {
         $output = $this->view->renderWaiverForm(

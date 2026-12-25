@@ -1147,6 +1147,17 @@ def test_render_residual_phases_empty_and_nonempty():
     assert "MISSING-PHASE:" not in out
 
 
+def test_render_residual_phases_says_it_does_not_hold_the_merge():
+    """Arming reads only the slim review verdict, so the block must not claim a hold.
+
+    Mutation caught: restoring the "Auto-merge is held (arming condition 3)" sentence.
+    """
+    out = render_residual_phases(["MISSING-PHASE: 2 — Phase 2: B (phase cites harness/b.py)"])
+    assert "This list is information only and does not hold the merge." in out
+    assert "Auto-merge is held" not in out
+    assert "arming condition" not in out
+
+
 def test_upsert_residual_phases_append_replace_remove():
     """Append, replace, and remove the marker block.
 

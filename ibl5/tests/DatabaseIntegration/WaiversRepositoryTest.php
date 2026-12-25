@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 
 use Waivers\WaiversRepository;
@@ -22,6 +23,105 @@ class WaiversRepositoryTest extends DatabaseTestCase
     {
         parent::setUp();
         $this->repo = new WaiversRepository($this->db);
+    }
+
+    protected function tearDown(): void
+    {
+        \Database\BaseMysqliRepository::clearSharedLeagueContext();
+        parent::tearDown();
+    }
+
+    private function useOlympicsContext(): void
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+        \Database\BaseMysqliRepository::setSharedLeagueContext($context);
+    }
+
+    public function testDropPlayerToWaiversTargetsIblTableInOlympicsContext(): void
+    {
+        $twin = $this->seedOlympicsTwin(1);
+        $this->useOlympicsContext();
+
+        $result = $this->repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), 1700000000);
+
+        self::assertTrue($result);
+        $row = $this->fetchGuardedRow(1);
+        self::assertSame(1000, $row['ordinal']);
+        self::assertSame(1700000000, $row['droptime']);
+        self::assertSame($twin, $this->fetchOlympicsTwin(1));
+    }
+
+    public function testSignPlayerFromWaiversTargetsIblTableInOlympicsContext(): void
+    {
+        $twin = $this->seedOlympicsTwin(2);
+        $this->useOlympicsContext();
+
+        $result = $this->repo->signPlayerFromWaivers(
+            2,
+            ['team_name' => 'Sharks', 'teamid' => 2],
+            ['hasExistingContract' => false, 'salary' => 500],
+            $this->seasonStub()
+        );
+
+        self::assertSame(WaiverSignOutcome::Signed, $result);
+        self::assertSame(2, $this->fetchGuardedRow(2)['teamid']);
+        self::assertSame($twin, $this->fetchOlympicsTwin(2));
+    }
+
+    public function testIsPlayerDroppableByTeamReadsIblTableInOlympicsContext(): void
+    {
+        self::assertTrue($this->repo->isPlayerDroppableByTeam(1, 1, $this->seasonStub()));
+        $this->db->query("DELETE FROM ibl_olympics_plr WHERE pid = 1");
+        $this->useOlympicsContext();
+
+        self::assertTrue($this->repo->isPlayerDroppableByTeam(1, 1, $this->seasonStub()));
+    }
+
+    public function testIsPlayerSignableReadsIblTableInOlympicsContext(): void
+    {
+        self::assertTrue($this->repo->isPlayerSignable(2, $this->seasonStub()));
+        $this->db->query("DELETE FROM ibl_olympics_plr WHERE pid = 2");
+        $this->useOlympicsContext();
+
+        self::assertTrue($this->repo->isPlayerSignable(2, $this->seasonStub()));
+    }
+
+    /**
+     * Same pid as the IBL player, different name. A write that lands here
+     * instead of in ibl_plr shows up as a changed snapshot.
+     *
+     * @return array<string, mixed>
+     */
+    private function seedOlympicsTwin(int $pid): array
+    {
+        $this->db->query("DELETE FROM ibl_olympics_plr WHERE pid = " . $pid);
+        $stmt = $this->db->prepare("INSERT IGNORE INTO ibl_olympics_plr (pid, name) VALUES (?, ?)");
+        self::assertNotFalse($stmt);
+        $name = 'DB Test Oly Twin ' . $pid;
+        $stmt->bind_param('is', $pid, $name);
+        $stmt->execute();
+        $stmt->close();
+
+        return $this->fetchOlympicsTwin($pid);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchOlympicsTwin(int $pid): array
+    {
+        $stmt = $this->db->prepare("SELECT * FROM ibl_olympics_plr WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return $row;
     }
 
     public function testDropPlayerToWaiversUpdatesRow(): void

@@ -2,15 +2,21 @@ Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
 @@PLAN_LINE@@
 1. @@WORKTREE@@
    First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)', the post-plan-running label on the PR@@PGREP@@.
-   If one is live, do not touch the worktree. Write "blocked: post-plan run live" to @@RESULT@@ and stop.
-   Otherwise comment "pr-burndown fix round: @@DATE@@ @@COVERS@@" on the PR now, before any other step, so the round counts even when a later step stops the job.
+   Then read <PR head sha>, all 40 characters: gh pr view @@N@@ --json headRefOid --jq .headRefOid.
+   If a run is live, do not touch the worktree. Write "blocked: post-plan run live, head <PR head sha>" to @@RESULT@@ and stop.
+   The launch already posted this job's "pr-burndown fix round" comment on the PR. Do not post another one.
 2. Rebase onto origin/master: git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)".
    bin/pre-push-adr-hook refuses to push a branch that lacks origin/master, and ~/.claude/hooks/bash-guard.sh denies a local merge of master.
    @@CONFLICTS@@
-   If the rebase conflicts beyond a trivial keep-both, run git rebase --abort, write "blocked: rebase conflict with master" to @@RESULT@@, and stop.
+   If the rebase conflicts, follow the conflict notes above first. A trivial keep-both needs no note. On any conflict the notes do not cover or do not settle, run git rebase --abort, write "blocked: rebase conflict with master, head <PR head sha>" to @@RESULT@@, name each conflicted file on the next line, and stop.
 3. Chores:
 @@CHORES@@
-   For each review thread you fix, also fix every site its "other instances" line names.
+   Do all of this for each review finding, in every round:
+   a. Before you edit, name the cause behind the finding in one sentence.
+   b. Search the code for every place the same cause can bite: other readers, writers, callers, input shapes and end states. The finding's "other instances" line is a starting point and may be incomplete.
+   c. Fix every place that this PR causes, makes reachable or makes worse, in this same round. Where the file can be tested, add a test for each distinct case and see it fail without the fix.
+   d. Keep an older bug out of the PR when the PR neither causes it nor makes it worse. Run bin/backlog search for it, and file it with bin/backlog new if it is not there. Filing it does not settle a review thread about it.
+   e. After the 5 lines of the .result, add one short line for the finding: the cause, the places checked, and what happened to each.
    Resolve a thread only after a commit changes the code it points at (or you verified an existing commit on this branch already does, and you reply naming that commit), or after the owner defers it: then reply "Deferred to a-jay85/IBL5-backlog#M" and resolve it.
    If a chore needs a judgment the plan does not settle, do not guess an owner answer: comment on the PR saying what is open, write it as "blocked:" in the result and stop.
 4. Run the checks for the touched files, in the worktree. Run composer run analyse in the worktree's Docker when PHP changed@@TESTS@@. If Docker or the DB is down, run bin/wt-stack start @@WTSLUG@@ and retry. Leave it up for step 5. Fix what broke.
@@ -21,6 +27,6 @@ Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
 @@SIMPLE_RULE@@7. @@ENDING@@
 Never write production secrets, .env contents or production row data into a commit, PR text or comment: the repo is public. Never touch the production database. Never edit the main checkout /Users/ajaynicolas/GitHub/IBL5.
 Write a 5-line outcome to @@RESULT@@. Line 1 must start with one status word:
-"pass:" when every step above is done and pushed, "blocked:" when something stops you, "fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on "pass:". Then give the head SHA and CI, what changed, what blocks, live URLs.
+"pass:" when every step above is done and pushed, "blocked:" when something stops you, "fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on "pass:". Then give the head SHA and CI, what changed, what blocks, live URLs. The lines from step 3e go after these.
 Then stop.
 @@TIER_LINE@@

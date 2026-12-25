@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# tick-guards.sh: shared guards for the launchd ticks bin/wt-gc-tick and
-# bin/wt-sync-tick. Sourced, never executed. Sets no shell option, installs no
+# tick-guards.sh: shared guards for the launchd ticks bin/wt-gc-tick,
+# bin/wt-sync-tick and bin/disk-guard. Sourced, never executed. Sets no shell option, installs no
 # trap, never calls exit, reads no env var. Safe under `set -euo pipefail`
 # when the caller uses the documented `|| rc=$?` / `if !` call forms.
 # Holds: tick_lock_acquire, tick_lock_release, hid_idle_secs, free_disk_gb.

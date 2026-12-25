@@ -10,6 +10,7 @@ use Voting\VotingResultsService;
 
 /**
  * @covers \Voting\VotingResultsService::extractPlayerName
+ * @covers \Voting\VotingResultsService::extractTeamName
  */
 final class VotingResultsServiceExtractPlayerNameTest extends TestCase
 {
@@ -31,6 +32,27 @@ final class VotingResultsServiceExtractPlayerNameTest extends TestCase
             'no comma is a trimmed GM name' => ['  Phil Jackson  ', 'Phil Jackson'],
             'trailing comma with empty team' => ['Name,', 'Name'],
             'empty player segment' => [', Sting', ''],
+            'empty string' => ['', ''],
+        ];
+    }
+
+    #[DataProvider('teamNameProvider')]
+    public function testExtractTeamNameReturnsTheTrailingSegment(string $input, string $expected): void
+    {
+        $this->assertSame($expected, VotingResultsService::extractTeamName($input));
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function teamNameProvider(): array
+    {
+        return [
+            'normal ballot' => ['LeBron James, Sting', 'Sting'],
+            'only the last comma splits' => ['Smith, Jr., Sting', 'Sting'],
+            'no space after the comma' => ['LeBron James,Sting', 'Sting'],
+            'no comma has no team' => ['Phil Jackson', ''],
+            'trailing comma' => ['Name,', ''],
             'empty string' => ['', ''],
         ];
     }

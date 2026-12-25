@@ -1052,7 +1052,9 @@ case_verify_schedule() {
 }
 
 case_ci_wiring() {
-    if grep -qF 'bin/test-finding-class-scan' "$REPO_ROOT/.github/workflows/harness-legs.txt"; then ok "row 41: harness wired into harness-legs.txt"  # wiring-match-ok: reads the harness-legs list, one path per line
+    # Compare the script field: the first one after the leg number and any VAR=value fields.
+    if awk -v want='bin/test-finding-class-scan' '$1 ~ /^[0-9]+$/ { i = 2; while ($i ~ /^[A-Za-z_][A-Za-z0-9_]*=/) i++; if ($i == want) found = 1 } END { exit !found }' \
+        "$REPO_ROOT/.github/workflows/harness-legs.txt"; then ok "row 41: harness wired into harness-legs.txt"
     else fail "row 41: harness not wired into harness-legs.txt"; fi
 }
 

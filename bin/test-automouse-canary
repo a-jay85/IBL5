@@ -22,9 +22,10 @@
 # Since the post-merge jobs `deploy` and `Promote master to production` are
 # pending at every boundary, the canary passes
 # IGNORE_PENDING_CHECKS="deploy,Promote master to production" to the script.
-# Those two names are dropped ONLY while status != completed; a completed red
-# run of either is still "checks failed:" and parks. Cases 12-15 pin the exact
-# list the canary passes and drive the real script through the extracted
+# That list drops a name ONLY while status != completed. A completed red
+# `deploy` run is still "checks failed:" and parks. A completed red promoter
+# run is dropped by the failed list (promoter cases P1-P4). Cases 12-15 pin the
+# exact list the canary passes and drive the real script through the extracted
 # function for green / red / non-listed-pending.
 # The canary also passes IGNORE_FAILED_CHECKS="Keep the merge-line head
 # current": a COMPLETED red run of that helper workflow (it tests no code) no
@@ -38,6 +39,10 @@
 # the same name. Case 12 pins it in both lists; cases 19-21 drive the real
 # script for Aggregate-cancelled (green), Aggregate-cancelled plus real-red
 # (parks on the real one), and Aggregate-pending (green, not 4).
+# The failed list also carries `Promote master to production`. The promoter
+# exits 1 on a GitHub API error and tests no code. Promoter cases P1-P4 cover
+# promoter-red (green), beside a real red (parks), beside a red `deploy`
+# (parks), and a near-miss name (parks).
 # Both lists also carry `recheck`, the only job of
 # .github/workflows/text-hold-recheck-run.yml. Superseded PR body edits
 # cancel it on master HEAD, and it tests no code. Case 12 pins it; cases
@@ -416,8 +421,8 @@ fi
 setup_case "PASS: 3 check-run(s) all green" 0 0
 RC=0; run_between_plans_canary || RC=$?
 expect "ignore-list-stub-rc"         0 "$RC"
-same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow" "$(cat "$SANDBOX/ci-env")"
-same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow" "$(cat "$SANDBOX/ci-env-failed")"
+same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env")"
+same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env-failed")"
 
 # --- Cases 13-15: real script THROUGH the extracted canary function ----------
 # setup_case's stub is replaced by a wrapper that execs the real script against
@@ -479,6 +484,39 @@ real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclus
 RC=0; run_between_plans_canary || RC=$?
 expect "real-helper-pending-proceeds"       4 "$RC"
 want   "real-helper-pending-detail"         "$CANARY_DETAIL" "checks still running: Keep the merge-line head current"
+
+# --- Promoter cases P1-P4: a completed red `Promote master to production` -----
+# bin/promote-master-to-production exits 1 on a GitHub API error, so one 502
+# turns this check red on a healthy master (backlog#2419). It tests no code.
+
+# P1. promoter failure, real tests green, deploy pending -> green (rc 0)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Promote master to production","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:03:00Z","started_at":"2026-09-06T10:02:00Z"},{"name":"deploy","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-09-06T10:01:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-promoter-red-is-green"          0 "$RC"
+want   "real-promoter-red-logs-ignore"       "$(cat "$LOG")" "IGNORE_FAILED_CHECKS active — ignoring failed: Promote master to production (failure)"
+want   "real-promoter-red-logs-pass"         "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
+
+# P2. promoter failure AND a real test failure -> the real one still parks (rc 1)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Promote master to production","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:03:00Z","started_at":"2026-09-06T10:02:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-promoter-plus-real-red-parks"   1 "$RC"
+want   "real-promoter-plus-real-red-detail"  "$CANARY_DETAIL" "checks failed: phpunit (failure)"
+
+# P3. promoter failure AND a deploy failure -> deploy still parks (rc 1)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Promote master to production","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:03:00Z","started_at":"2026-09-06T10:02:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-promoter-plus-deploy-red-parks" 1 "$RC"
+want   "real-promoter-plus-deploy-red-detail" "$CANARY_DETAIL" "checks failed: deploy (failure)"
+
+# P4. a near-miss name is not ignored -> parks (exact-name match only)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Promote master to production dry run","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:03:00Z","started_at":"2026-09-06T10:02:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-promoter-near-miss-parks"       1 "$RC"
+want   "real-promoter-near-miss-detail"      "$CANARY_DETAIL" "checks failed: Promote master to production dry run (failure)"
 
 # --- Cases 19-21: `Aggregate check status` (settle job) in both lists --------
 # The settle workflow's concurrency group cancels a superseded run, so master

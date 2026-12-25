@@ -26,7 +26,7 @@
 # sweep (bin/post-merge-run runs the auto:mac rows of merged PRs; agent-row rows spend
 # Claude, so they wait for the normal zone), usage zone, a live pr-cycle worker, then per PR:
 # a needs-a-human label (the PR waits on a human's review, so no rescue touches its
-# branch), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
+# branch; a too-big-to-review PR is skipped too), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
 # stacked on another open PR's branch, and a one-rescue-per-patch-id retry cap. At most
 # 3 PRs go to one run. Every skipped open PR is written to a results/<id>.skip-notes TSV
 # that the launch hands to bin/pr-cycle as PR_CYCLE_SKIP_NOTES for its your-turn DM.
@@ -731,7 +731,7 @@ green_stale_hold() {
     # pcw_patch_id runs here only for its fetch. It brings in the PR head with its history, so the
     # fingerprint never falls back to a depth-1 fetch, which would cut that history in a shallow clone.
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
-    pcw_patch_id "$ROOT" "$pr" > /dev/null
+    pcw_patch_id "$ROOT" "$pr" "$sha" > /dev/null
     # cur_pid is the patch-id the marker's fp= carries (--binary --no-renames). The id pcw_patch_id
     # prints hashes a plain git diff, so the two never match on a rename or binary PR.
     # dry-run-ok: reads the merge base and fetches a commit only when it is missing; no ref, branch or worktree changes
@@ -813,6 +813,7 @@ GREEN=()        # PRs skipped as checks green, logged as one summary line
 ARM_CAND=()     # "<pr>|<sha>": green, unarmed PRs the arm-ready pass may arm
 while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     [[ -n "$pr" ]] || continue
+    if [[ "$human" == "2" ]]; then skip "$pr" "too-big-to-review (pr-burndown splits it)"; continue; fi
     # human-signoff is red, so a human still has to review this PR by hand. A rescue
     # would push a conflict merge or fix commits under that review.
     if [[ "$human" == "1" ]]; then
@@ -879,7 +880,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     # rebase-and-push does not reset the cap. Captured here, before launch. Falls back to
     # the head SHA (today's keying, which never strands a PR) and says so once per head.
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
-    key="$(pcw_patch_id "$ROOT" "$pr")"
+    key="$(pcw_patch_id "$ROOT" "$pr" "$sha")"
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
     pcw_drop_pr_ref "$ROOT" "$pr"
     if [[ -z "$key" ]]; then
@@ -989,7 +990,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     QUALIFY_WHY[$pr]="$why"
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not)
                 | [.number, .headRefName, .headRefOid, .mergeStateStatus, .baseRefName,
-                   (if any(.labels[]?; .name == "needs-a-human") then "1" else "0" end), (if .autoMergeRequest != null then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
+                   (if any(.labels[]?; .name == "too-big-to-review") then "2" elif any(.labels[]?; .name == "needs-a-human") then "1" else "0" end), (if .autoMergeRequest != null then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
 if [[ ${#GREEN[@]} -gt 0 ]]; then
     log "skip ${#GREEN[@]} PR(s): checks green (${GREEN[*]})"
 fi

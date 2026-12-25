@@ -63,6 +63,9 @@ case "${1:-} ${2:-}" in
     else
       cat "$FX/gh-head" 2>/dev/null
     fi ;;
+  "pr comment")
+    [ ! -e "$FX/gh-comment-fail" ] && has -R && has a-jay85/IBL5 || exit 1
+    printf '%s|%s|submits=%s\n' "$3" "${@: -1}" "$(cat "$FX/submits.log" 2>/dev/null | wc -l | tr -d ' ')" >> "$FX/comments.log" ;;
   "api repos/a-jay85/IBL5/commits/"*)
     # One state per line of $FX/gh-signoff, one line per call; the last line repeats.
     [ ! -e "$FX/gh-signoff-fail" ] || exit 1
@@ -124,11 +127,13 @@ fires_once() { # runs the waiter on a dead pid; post-plan fires once and no DM g
 held_plan() { printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"; }
 one_way_body() { md_line 'Door: one-way · Blast radius: localized · Why: a test fixture line for this case' > "$FX/gh-body"; }
 
+LINE1='Fix job on PR #101 (branch b), 2026-12-23. about it [for: check:a]'   # what bin/pr-fix-job-prompt writes
 setup_case() {
   CASE="$1"
   FX="$TMP/$1"; export FX
   mkdir -p "$FX/home/Library/Caches/com.ibl5.pr-refire"
-  echo x > "$FX/p.txt"
+  echo "$LINE1" > "$FX/p.txt"
+  printf '%040d\n' 7 > "$FX/gh-head"
   export HOME="$FX/home" LAUNCHCTL_CMD="$TMP/shims/launchctl" PRRA_POLL=0.1
   unset PRRA_COOLDOWN PRRA_SIGNOFF_WAIT
   echo "== $CASE"
@@ -156,6 +161,34 @@ check "refusal names the cooldown" has_text cooldown "$FX/err"
 check "refusal submits nothing" nsub_is 1
 check "refusal keeps the prior .rc" test -e "$FX/p.rc"
 
+check "one round comment for two calls" test "$(wc -l < "$FX/comments.log" | tr -d ' ')" = 1
+
+# launch_leaves_the_record: the launch posts the round before the job starts, so a dead job counts.
+setup_case launch_leaves_the_record
+touch "$FX/norun"
+launch 101
+check "a job that never starts exits 2" is_rc 2
+check "its round is on the PR, posted before the submit" test "$(cat "$FX/comments.log")" = "101|pr-burndown fix round: 2026-12-23 about it [for: check:a] (head $(printf '%040d' 7))|submits=0"
+
+# no_record_no_job: when the launch cannot leave the record, nothing starts and nothing is deleted.
+for t in bad_line other_pr no_head short_head no_post; do
+  setup_case "no_record_no_job_$t"
+  echo 'pass: old' > "$FX/p.result"
+  case "$t" in
+    bad_line) echo 'Fix the job.' > "$FX/p.txt" ;;
+    other_pr) echo "${LINE1/101/102}" > "$FX/p.txt" ;;
+    no_head) rm "$FX/gh-head" ;;
+    short_head) echo bbbbbbb > "$FX/gh-head" ;;
+    no_post) touch "$FX/gh-comment-fail" ;;
+  esac
+  launch 101
+  check "$t exits 2" is_rc 2
+  check "$t says nothing started" has_text 'Nothing started' "$FX/err"
+  check "$t submits nothing" nsub_is 0
+  check "$t posts nothing" test ! -e "$FX/comments.log"
+  check "$t keeps the old result" has_text 'pass: old' "$FX/p.result"
+done
+
 # aged_stamp_relaunches: a stamp older than the window does not block.
 setup_case aged_stamp_relaunches
 touch -t "$(ago 360)" "$(stamp 101)"
@@ -172,6 +205,7 @@ printf '123\t0\tcom.ibl5.prburndown-job-101-1700000000\n' > "$FX/live"
 launch 101
 check "live job exits 7" is_rc 7
 check "live job submits nothing" nsub_is 0
+check "live job gets no round comment" test ! -e "$FX/comments.log"
 
 # cooldown_zero_disables
 setup_case cooldown_zero_disables
@@ -221,7 +255,7 @@ check "stamp fresh after the job exits" younger_than "$(stamp 101)" 10
 # stamp_is_pr_keyed: a fresh stamp for PR 101 does not block PR 102. Renaming the stamp from
 # prburndown-$N.stamp to prburndown.stamp shares it across PRs, so this case fails.
 setup_case stamp_is_pr_keyed
-fresh_stamp 101
+fresh_stamp 101; echo "${LINE1/101/102}" > "$FX/p.txt"
 launch 102
 check "other PR exits 0" is_rc 0
 check "other PR submits once" nsub_is 1
@@ -270,6 +304,12 @@ check "logs the old blocked line" has_text 'skip: job reported blocked' "$FX/w.o
 setup_case waiter_no_status_word_skips
 mkwt
 done_job 'abc1234 pushed; 2 tests still red'
+skips_with 'no pass:, blocked: or fail: on line 1'
+
+# waiter_split_result_skips: a split job's result must never fire post-plan on the original PR.
+setup_case waiter_split_result_skips
+mkwt
+done_job 'split: 3 parts pushed'
 skips_with 'no pass:, blocked: or fail: on line 1'
 
 # waiter_no_result_skips: a moved head with no result does not fire.
@@ -652,7 +692,7 @@ OPUS_RETRY='claude-opus-5-6|high|unset'
 outlog() { echo "$HOME/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv"; }
 models_are() { [ "$(paste -sd, "$FX/models.log" 2>/dev/null)" = "$1" ]; }
 outcome_is() { [ "$(cut -f3 "$(outlog)" 2>/dev/null)" = "$1" ]; }
-simple_prompt() { printf '%s\n' x 'fix-job-tier: simple' > "$FX/p.txt"; }
+simple_prompt() { printf '%s\n' "$LINE1" 'fix-job-tier: simple' > "$FX/p.txt"; }
 
 # plain_prompt_is_one_opus_call: no tier line means today's behaviour.
 setup_case plain_prompt_is_one_opus_call
@@ -665,7 +705,7 @@ check "no retry file" test ! -e "$FX/p.retry.txt"
 # tier_line_must_be_exact: near-misses stay plain.
 for t in 'fix-job-tier: simple ' 'Fix-job-tier: simple' 'x fix-job-tier: simple' 'fix-job-tier: simple.'; do
   setup_case "tier_near_miss_${t//[^a-zA-Z]/_}"
-  printf '%s\n' x "$t" > "$FX/p.txt"
+  printf '%s\n' "$LINE1" "$t" > "$FX/p.txt"
   launch 101; wait_for "$FX/p.rc"
   check "near miss is one Opus call" models_are 'claude-opus-5-6|-|unset'
 done
@@ -690,7 +730,7 @@ check "Sonnet result kept aside" has_text 'fail: phpunit' "$FX/p.sonnet.result"
 check "Sonnet log kept aside" test -e "$FX/p.sonnet.log"
 check "Opus prompt opens with the retry preamble" has_text '^RETRY on Opus' "$FX/prompt.2"
 check "Opus repeats the live post-plan check" has_text '^Repeat the live post-plan check' "$FX/prompt.2"
-check "retry preamble bars a second fix-round comment" has_text 'do not post a second one' "$FX/prompt.2"
+check "retry preamble bars a second fix-round comment" has_text 'Do not post a second one' "$FX/prompt.2"
 check "Opus prompt carries the original prompt" has_text '^fix-job-tier: simple$' "$FX/prompt.2"
 check "Sonnet got the bare prompt" not_has_text 'RETRY on Opus' "$FX/prompt.1"
 check "retry prompt file removed" test ! -e "$FX/p.retry.txt"
@@ -721,7 +761,9 @@ for r in none 'blocked: cherry-pick conflict on abc1234' 'blocked: rebase confli
 done
 
 # no_retry_on_*: the two walls Opus would hit too.
-for r in 'blocked: post-plan run live' 'blocked: rebase conflict with master'; do
+# The fix-job template puts the head SHA after the words, so both forms must match.
+for r in 'blocked: post-plan run live' 'blocked: rebase conflict with master' \
+  'blocked: post-plan run live, head abc1234' 'blocked: rebase conflict with master, head abc1234'; do
   setup_case "no_retry_on_${r//[^a-zA-Z]/_}"
   simple_prompt
   echo "$r" > "$FX/result.1"

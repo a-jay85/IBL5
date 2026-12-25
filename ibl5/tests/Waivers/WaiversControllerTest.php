@@ -51,6 +51,7 @@ class WaiversControllerTest extends TestCase
             self::createStub(\mysqli::class),
             $authService ?? self::createStub(AuthServiceInterface::class),
             $request ?? new HttpRequest(),
+            self::createStub(\League\LeagueContext::class),
             null,
             $seasonStub,
         );
@@ -122,6 +123,7 @@ class WaiversControllerTest extends TestCase
             self::createStub(\mysqli::class),
             $authServiceStub,
             new HttpRequest(),
+            self::createStub(\League\LeagueContext::class),
             null,
             $seasonStub,
             $submissionServiceMock,

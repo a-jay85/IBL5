@@ -22,9 +22,11 @@ FAIL_TEXT = re.compile(r"\bfail(ing|ed)?\b", re.I)
 PASS_TEXT = re.compile(r"\ball checks (have )?pass|successful\b", re.I)
 
 # Checks that are red by design and say nothing about the code. `human-signoff`
-# (ADR-0062) fails every feat: PR until a human applies the `human-approved`
-# label; armable.py already reports that as a hold. Counting it here made every
-# feat: run report "CI failed" before any real check had settled. GitHub's
+# (ADR-0062) fails a PR whose diff changes a UI path or a visual-regression
+# gallery (bin/lib/ui-change-classifier.sh) until a human applies the
+# `human-approved` label. It never reads the title. armable.py already reports
+# that as a hold. Counting it here made every such run report "CI failed"
+# before any real check had settled. GitHub's
 # required-check rule still blocks the merge; this only stops the CI verdict
 # from claiming a code failure.
 IGNORED_CHECKS = frozenset({"human-signoff"})

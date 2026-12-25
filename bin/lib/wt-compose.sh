@@ -44,7 +44,8 @@ wt_compose_export() {
 # back to ibl5-<slug> when the container is missing or the label is empty.
 wt_project_name() {
     local slug="$1" project
-    project=$(docker inspect "ibl5-php-$slug" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || echo "ibl5-$slug")
+    # A missing container prints an empty line before it fails: discard that output.
+    project=$(docker inspect "ibl5-php-$slug" --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null) || project=""
     if [ -z "$project" ]; then
         project="ibl5-$slug"
     fi

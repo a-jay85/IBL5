@@ -51,12 +51,13 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         ?TradeOfferInterface $tradeOffer = null,
         ?LoggerInterface $auditLogger = null,
         ?LoggerInterface $tradeLogger = null,
+        string $sessionTeam = 'Metros',
     ): TradingController {
         $nukeCompat = self::createStub(\Utilities\NukeCompat::class);
         $nukeCompat->method('isUser')->willReturn(true);
 
         $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
-        $teamIdentityRepo->method('getTeamnameFromUsername')->willReturn('Metros');
+        $teamIdentityRepo->method('getTeamnameFromUsername')->willReturnMap([['metrosgm', $sessionTeam]]);
 
         $authService = self::createStub(AuthServiceInterface::class);
         $authService->method('getUsername')->willReturn('metrosgm');
@@ -165,6 +166,7 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
             'userSendsCash0' => '150',
             'userSendsCash1' => 'abc',
             'partnerSendsCash3' => '75',
+            'partnerSendsCash5' => 'abc',
             'partnerSendsCash6' => '20',
             'check0' => 'on',
             'check2' => 'on',
@@ -173,8 +175,9 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
             'contract2' => ['x'],
             'index0' => '11',
             'index1' => 22,
+            'index2' => ['x'],
             'type0' => '1',
-            'type1' => '2',
+            'type1' => 2,
             'type2' => ['bad'],
         ]);
 
@@ -207,6 +210,41 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         self::assertSame(1, $captured['fieldsCounter']);
         self::assertIsArray($captured['check']);
         self::assertSame([0], array_keys($captured['check']));
+    }
+
+    public function testDecimalFieldsCounterIsTruncatedToAWholeRowCount(): void
+    {
+        $captured = null;
+        $controller = $this->buildController($this->buildCapturingTradeOffer($captured));
+        $this->submitUntilHalt($controller, ['fieldsCounter' => '2.5']);
+
+        self::assertIsArray($captured);
+        self::assertSame(3, $captured['fieldsCounter']);
+    }
+
+    /**
+     * @param array<string, mixed> $post
+     */
+    #[DataProvider('unusableSwitchCounterProvider')]
+    public function testUnusableSwitchCounterParsesAsZero(array $post): void
+    {
+        $captured = null;
+        $controller = $this->buildController($this->buildCapturingTradeOffer($captured));
+        $this->submitUntilHalt($controller, $post);
+
+        self::assertIsArray($captured);
+        self::assertSame(0, $captured['switchCounter']);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function unusableSwitchCounterProvider(): array
+    {
+        return [
+            'non-numeric' => [['switchCounter' => 'abc']],
+            'absent' => [[]],
+        ];
     }
 
     /**
@@ -262,26 +300,70 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         $tradeOffer = self::createStub(TradeOfferInterface::class);
         $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
 
-        // HtmxHelper::redirect() checks HTTP_HX_REQUEST right before exit; halt there.
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&error=Invalid%20or%20expired%20form%20submission.%20Please%20try%20again.',
+            $this->captureRedirect($this->buildController($tradeOffer))
+        );
+    }
+
+    #[DataProvider('teamlessSessionProvider')]
+    public function testTeamlessSessionRedirectsBeforeCreatingOffer(string $sessionTeam): void
+    {
+        $tradeOffer = self::createStub(TradeOfferInterface::class);
+        $tradeOffer->method('createTradeOffer')->willThrowException(new \Error('createTradeOffer reached'));
+
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&error=Could%20not%20resolve%20your%20team.',
+            $this->captureRedirect($this->buildController($tradeOffer, sessionTeam: $sessionTeam))
+        );
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function teamlessSessionProvider(): array
+    {
+        return [
+            'empty team name' => [''],
+            'Free Agents' => [\League\League::FREE_AGENTS_TEAM_NAME],
+        ];
+    }
+
+    /**
+     * Submits an offer and returns the URL it redirects to.
+     *
+     * HtmxHelper::redirect() checks HTTP_HX_REQUEST right before exit, so the run halts
+     * there and the URL is read from the redirect() call on the stack.
+     */
+    private function captureRedirect(TradingController $controller): string
+    {
         $originalServer = $_SERVER;
-        $_SERVER = new class ($originalServer) extends \ArrayObject {
+        $trap = new class ($originalServer) extends \ArrayObject {
+            public string $url = '';
+
             public function offsetExists(mixed $key): bool
             {
                 if ($key === 'HTTP_HX_REQUEST') {
+                    foreach (debug_backtrace() as $frame) {
+                        $url = $frame['args'][0] ?? null;
+                        if ($frame['function'] === 'redirect' && is_string($url)) {
+                            $this->url = $url;
+                        }
+                    }
                     throw new \Error(TradingControllerSubmitOfferCharacterizationTest::HALT);
                 }
                 return parent::offsetExists($key);
             }
         };
+        $_SERVER = $trap;
 
         try {
-            $this->buildController($tradeOffer)->submitTradeOffer(null, ['listeningTeam' => 'Stars']);
-            self::fail('submitTradeOffer returned despite an invalid CSRF token');
-        } catch (\Error $e) {
-            self::assertSame(self::HALT, $e->getMessage());
+            $this->submitUntilHalt($controller, ['listeningTeam' => 'Stars']);
         } finally {
             $_SERVER = $originalServer;
         }
+
+        return $trap->url;
     }
 
     public function testFailedOfferStoresCheckedItemsAndCashInSession(): void

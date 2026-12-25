@@ -957,7 +957,8 @@ class WaiversSubmissionServiceTest extends TestCase
             $season,
             $this->counterReporting(5, 5),
             $teamIdentityRepo,
-            $teamLock ?? $this->eventRecordingLock($events)
+            $teamLock ?? $this->eventRecordingLock($events),
+            self::createStub(\League\LeagueContext::class)
         );
     }
 
@@ -1052,7 +1053,7 @@ class WaiversSubmissionServiceTest extends TestCase
             );
         }
 
-        $service = new WaiversSubmissionService($processor, $salaryCapRepo, $season, $slotCounter, $teamIdentityRepo, $teamLock);
+        $service = new WaiversSubmissionService($processor, $salaryCapRepo, $season, $slotCounter, $teamIdentityRepo, $teamLock, self::createStub(\League\LeagueContext::class));
 
         return [$service, $processor, $salaryCapRepo, $season, $slotCounter, $teamIdentityRepo, $teamLock];
     }

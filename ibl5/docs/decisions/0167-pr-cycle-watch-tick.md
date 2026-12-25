@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-12-15
+last_verified: 2026-12-24
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -209,3 +209,12 @@ A held PR used to wait for a human after its author pushed a fix and `/pr-review
 - A failed comments, tree or fingerprint read launches nothing and writes no state. The next tick tries again.
 - The tick never arms the PR. The re-run post-plan makes its own arm decision.
 - `PR_CYCLE_STALE_HOLD_RESCUE=0` turns the kind off. `--dry-run` prints the would-run line and writes nothing.
+
+## Addendum 2026-12-24: an armed PR with red checks and open threads gets a rescue
+
+`bin/pr-triage` ranks OPEN-THREAD above BLOCKED-CHECK, so an armed PR with a red check and an open thread shows as OPEN-THREAD. The tick launched `bin/pr-cycle` for it as red, and stage 1 skipped it as already armed. Each launch cost the PR a strike.
+
+- Stage 1 now reads the check runs of every armed OPEN-THREAD PR. A red one takes the BLOCKED-CHECK route, with `--state-changed-prs=` and, when the last hold allows it, `--red-ci-rescue-prs=`.
+- A green one still gets the thread rescue. A red PR gets it on a later tick, once its checks are green.
+- Pending checks, no checks and a failed read still skip the PR.
+- `PR_CYCLE_THREAD_RESCUE=0` turns off the thread rescue only. The red route stays on.

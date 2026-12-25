@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-21
+last_verified: 2026-12-24
 ---
 
 # IBL5 Architecture Decision Records
@@ -168,6 +168,8 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0357](0357-jsb-native-tests-before-merge.md) | jsb-native tests before merge | Accepted | The jsb-native repo runs its parity loop tests as a CI job. Post-plan holds an IBL5 PR with jsb-native work until the commit its plan names passed that job with the proof test run. |
 | [0359](0359-production-deploy-environment.md) | Production deploy key behind a `production-deploy` environment | Accepted | Only `master` and `production` can read the full deploy key, and the rehearsal logs in with its own key that prod ties to one forced command. |
 | [0367](0367-nested-jsb-native-worktrees-skip-recordings.md) | Nested jsb-native worktrees skip recordings | Accepted | New nested jsb-native worktrees leave `parity/recordings` off disk through a sparse checkout; `bin/jsb-native-wt` makes them with the pattern file T3 also reads, and `--with-recordings` gives a full copy. |
+| [0371](0371-overlap-retest-before-merge.md) | Retest a PR when a merged PR touched the same files | Accepted | A green PR goes pending when a later master commit changed a file it also changes; a workflow merges master into its branch so CI runs again. `OVERLAP_RETEST=0` turns it off. |
+| [0372](0372-award-key-counts-player-id.md) | The award key counts the player ID | Accepted | `ibl_awards` is unique by year, award, name and `pid_key` (a missing `pid` counts as 0); `trg_awards_name_only_insert` keeps a name-only write from adding a second copy. |
 
 ## When an ADR is Required
 

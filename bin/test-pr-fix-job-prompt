@@ -21,7 +21,8 @@ cat > "$TMP/shims/gh" <<'SHIM'
 #!/usr/bin/env bash
 [ ! -e "$FX/gh-fail" ] || exit 1
 case "${1:-} ${2:-}" in
-  "pr view") cat "$FX/gh-pr" ;;
+  "pr view") case "$*" in *headRefOid*) printf '%040d\n' 7 ;; *) cat "$FX/gh-pr" ;; esac ;;
+  "pr comment") printf '%s\n' "${@: -1}" >> "$FX/comments.log" ;;
   *) exit 1 ;;
 esac
 SHIM
@@ -168,16 +169,61 @@ check "plain has no no-wait rule" lacks_f 'Do not wait for CI' "$P"
 check "plain has no tier line" lacks_f 'fix-job-tier' "$P"
 check "plain still ends with 'Then stop.'" test "$(tail -n 1 "$P")" = 'Then stop.'
 
+# ---- the launcher reads --covers from line 1 ----
+setup_case covers_is_one_line
+gen_raw 101 --dir "$FX/jobs" --covers $'one\ntwo [for: check:a]' --chores "$FX/chores.txt" --end arm
+check "a second line exits 2" is_rc 2
+check "a second line writes nothing" nothing_written
+
+# ---- the same-cause search: every job gets it, in both tiers ----
+setup_case same_cause_search
+# Each part must sit in step 3, so a job reads it before it edits.
+step3_has() { grep -qF -- "$1" <<< "$(awk '/^3\. Chores:/{on=1} /^4\. /{on=0} on' "$P")"; }
+for tier in plain simple; do
+  if [ "$tier" = simple ]; then gen 101 --simple; else gen 101; fi
+  P=$(prompt 101)
+  check "$tier: applies to each finding in every round" step3_has 'for each review finding, in every round'
+  check "$tier: names the cause before editing" step3_has 'Before you edit, name the cause behind the finding in one sentence.'
+  check "$tier: searches every place" step3_has 'every place the same cause can bite: other readers, writers, callers, input shapes and end states.'
+  check "$tier: the reviewer's list may be incomplete" step3_has '"other instances" line is a starting point and may be incomplete.'
+  check "$tier: fixes all of them in this round" step3_has 'Fix every place that this PR causes, makes reachable or makes worse, in this same round.'
+  check "$tier: tests each case and sees it fail" step3_has 'add a test for each distinct case and see it fail without the fix.'
+  check "$tier: an older bug goes to the backlog" step3_has 'Run bin/backlog search for it, and file it with bin/backlog new if it is not there.'
+  check "$tier: the result lists the places" step3_has 'the cause, the places checked, and what happened to each.'
+  check "$tier: the status word stays on line 1" has_f 'Line 1 must start with one status word:' "$P"
+  check "$tier: the list goes after the 5 lines" has_f 'The lines from step 3e go after these.' "$P"
+done
+
 # ---- shape of the prompt ----
 setup_case prompt_shape
-gen 101 --conflicts "ibl5/a.php, ibl5/b.php" --tests "bin/test-foo"
+gen 101 --conflicts "ibl5/a.php: take the rename from master; ibl5/b.php" --tests "bin/test-foo"
 P=$(prompt 101)
 check "first line starts as required" test "$(head -n 1 "$P" | cut -c1-44)" = 'Fix job on PR #101 (branch plain-branch), 20'
 check "date is today" has_f "$(date +%F)" "$P"
-check "covers appears in the fix-round comment" has_f 'pr-burndown fix round: ' "$P"
-check "conflicts line" has_f 'Expected conflicts: ibl5/a.php, ibl5/b.php. Keep both sides'"'"' intent.' "$P"
+check "the job posts no round comment of its own" lacks_f 'comment "pr-burndown fix round' "$P"
+check "it says the launch posted it" has_f 'The launch already posted this job' "$P"
+check "conflicts line" has_f 'Conflict notes: ibl5/a.php: take the rename from master; ibl5/b.php. Where a note does not say how, keep both sides'"'"' intent.' "$P"
+# Step 2 runs before the job reads any chore, so the stop line itself must send the job to the notes.
+# Without that, a relaunch with --conflicts stops at the same conflict again.
+stop_line=$(grep -F 'git rebase --abort' "$P")
+check "one rebase stop line" test "$(grep -cF 'git rebase --abort' "$P")" = 1
+check "stop line follows the conflict notes first" grep -qF 'follow the conflict notes above first' <<< "$stop_line"
+check "stop line stops only past the notes" grep -qF 'On any conflict the notes do not cover or do not settle, run git rebase --abort' <<< "$stop_line"
+check "stop line names the conflicted files" grep -qF 'name each conflicted file' <<< "$stop_line"
 check "extra tests" has_f 'when PHP changed, plus bin/test-foo.' "$P"
 check "result path" has_f "$FX/jobs/p101.result" "$P"
+# bin/pr-refire-after-job matches the words before the comma; /pr-burndown reads the SHA after it.
+check "live-run stop names the head" has_f '"blocked: post-plan run live, head <PR head sha>"' "$P"
+check "rebase stop names the head" has_f '"blocked: rebase conflict with master, head <PR head sha>"' "$P"
+# bin/pr-next-step must diff against the branch the job rebases onto, or a rebase of a stacked PR
+# looks like a change to the PR. bin/test-pr-next-step runs that code.
+NEXT="$REPO/bin/pr-next-step"
+check "job rebases onto origin/master" has_f 'git rebase --onto origin/master ' "$P"
+check "stuck test diffs against origin/master" has_f 'diff -U0 --full-index "origin/master...$FULL"' "$NEXT"
+check "stuck test fetches master" has_f 'fetch -q origin master' "$NEXT"
+# git fetch refuses a short SHA, so the script expands each one first.
+check "stuck test expands a short SHA" has_f 'gh api "repos/$PNS_REPO/commits/$1" --jq .sha' "$NEXT"
+# bin/pr-next-step reads the pre-job head from this comment when /tmp was cleared.
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"
@@ -293,7 +339,43 @@ JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/
 check "launcher wrote a job script for the plain prompt" test -n "$JS"
 check "plain prompt stays on Opus alone" lacks_f 'claude-sonnet-5-6' "$JS"
 check "plain prompt has no cache env" lacks_f 'FORCE_PROMPT_CACHING_5M' "$JS"
+check "the launcher posts line 1 of this prompt as the round" test "$(tail -n 1 "$FX/comments.log")" = "pr-burndown fix round: $(date +%F) fixes the red check (head $(printf '%040d' 7))"
 unset LAUNCHCTL_CMD PRRA_POLL PRRA_COOLDOWN
+
+# ---- the split job: a PR over the reviewer's size cap ----
+setup_case split_job
+gen 101 --end split
+check "split exits 0" is_rc 0
+line1=$(head -n 1 "$(prompt 101)")
+check "line 1 keeps the shape the launcher checks" grep -qE '^Fix job on PR #101 \(branch plain-branch\), [0-9]{4}-[0-9]{2}-[0-9]{2}\. fixes the red check$' <<< "$line1"
+check "it says it is a split job" has_f 'This is a split job' "$(prompt 101)"
+check "it forbids post-plan on the original" has_f 'never run post-plan on it' "$(prompt 101)"
+check "it reads only the owner's comments" has_f 'select(.author_association == "OWNER")' "$(prompt 101)"
+check "it never merges" lacks_f 'gh pr merge' "$(prompt 101)"
+check "it never rebases" lacks_f 'git rebase' "$(prompt 101)"
+check "no token is left" lacks_f '@@' "$(prompt 101)"
+check "chores become notes" has_f '   1. fix the thing in bin/foo' "$(prompt 101)"
+
+setup_case split_without_chores
+gen_raw 101 --dir "$FX/jobs" --covers "too big" --end split
+check "split without --chores exits 0" is_rc 0
+check "the notes say none" grep -qx '   none' "$(prompt 101)"
+gen_raw 102 --dir "$FX/jobs" --covers "x" --end arm
+check "arm without --chores still exits 2" is_rc 2
+
+for flag in "--simple" "--tests x" "--conflicts x"; do
+  setup_case "split_refuses_${flag%% *}"
+  # shellcheck disable=SC2086 # the flag and its value are two words
+  gen 101 --end split $flag
+  check "$flag with split exits 2" is_rc 2
+  check "$flag writes nothing" nothing_written
+done
+
+setup_case split_typo
+gen 101 --end splits
+check "an unknown end exits 2" is_rc 2
+check "it names the four values" has_f 'arm, not-ready, look or split' "$FX/err"
+check "it writes nothing" nothing_written
 
 echo "== $PASS passed, $FAIL failed =="
 exit $(( FAIL > 0 ? 1 : 0 ))

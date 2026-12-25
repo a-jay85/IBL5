@@ -465,3 +465,76 @@ test.describe('Waivers: waive form and result banner', () => {
     await expect(actionInput).toHaveValue('waive');
   });
 });
+
+// ============================================================
+// backlog#2671: waiver moves are refused in Olympics context
+// ============================================================
+//
+// The E2E user is an admin, so modules.php lets the POST through even though Waivers
+// is off for the Olympics. The service refuses it before any lock, read or write.
+test.describe('Waivers: Olympics context refusal', () => {
+  test('olympics context: waive and add are refused and the IBL roster is unchanged', async ({
+    appState,
+    page,
+  }) => {
+    await appState({
+      'Current Season Phase': 'Free Agency',
+      'Allow Waiver Moves': 'Yes',
+      'Current Season Ending Year': '2026',
+    });
+    const refusal = 'Waiver moves are not available in the Olympics.';
+    let rosterPlayerID = '';
+
+    for (const action of ['waive', 'add']) {
+      // CSRF tokens are single-use, so each POST takes its own from a page loaded in IBL context.
+      await page.goto(`modules.php?name=Waivers&action=${action}`);
+      const form = page.locator('form[name="Waiver_Move"]');
+      const playerOption = form.locator('select[name="Player_ID"] option[value]:not([value=""])').first();
+      await expect(playerOption).toBeAttached();
+      const playerID = (await playerOption.getAttribute('value')) ?? '';
+      expect(playerID, `expected a player option on the ${action} form`).toBeTruthy();
+      if (action === 'waive') {
+        rosterPlayerID = playerID;
+      }
+      const csrfToken = await form.locator('input[name="_csrf_token"]').inputValue();
+
+      await page.context().addCookies([{ name: 'ibl_league', value: 'olympics', url: page.url() }]);
+      const response = await page.request.post('modules.php?name=Waivers', {
+        form: { Action: action, Player_ID: playerID, _csrf_token: csrfToken },
+        maxRedirects: 0,
+      });
+      await page.context().clearCookies({ name: 'ibl_league' });
+
+      const location = decodeURIComponent(response.headers()['location'] ?? '');
+      expect(location, `${action} must be refused in Olympics context`).toContain(refusal);
+    }
+
+    await page.goto('modules.php?name=Waivers&action=waive');
+    await expect(
+      page.locator(`select[name="Player_ID"] option[value="${rosterPlayerID}"]`),
+    ).toHaveCount(1);
+  });
+
+  test('waive POST without a CSRF token is rejected', async ({ appState, page }) => {
+    await appState({
+      'Current Season Phase': 'Free Agency',
+      'Allow Waiver Moves': 'Yes',
+      'Current Season Ending Year': '2026',
+    });
+    await page.goto('modules.php?name=Waivers&action=waive');
+    const playerOption = page
+      .locator('form[name="Waiver_Move"] select[name="Player_ID"] option[value]:not([value=""])')
+      .first();
+    await expect(playerOption).toBeAttached();
+    const playerID = (await playerOption.getAttribute('value')) ?? '';
+    expect(playerID, 'expected a player option on the waive form').toBeTruthy();
+
+    const response = await page.request.post('modules.php?name=Waivers', {
+      form: { Action: 'waive', Player_ID: playerID },
+      maxRedirects: 0,
+    });
+
+    const location = decodeURIComponent(response.headers()['location'] ?? '');
+    expect(location).toContain('Invalid or expired form submission.');
+  });
+});

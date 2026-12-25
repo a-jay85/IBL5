@@ -305,25 +305,22 @@ send_one() { # message
     return 1
 }
 
-WH_PAYLOAD=""
-trap 'rm -f "$WH_PAYLOAD"' EXIT
-
 # Deliver ONE message to the owner webhook (#errors or #dev). Same contract as send_one (0 = delivered,
 # 1 = not; `http` and LAST_ATTEMPTS stay global for the spool line). Differences:
 # any 2xx is success (a bare webhook POST answers 204), and 429 retries after the
 # server's retry_after instead of being treated as a permanent 4xx.
 send_webhook_one() { # message
-    local msg="$1" content am out curl_rc n=1 ra
+    local msg="$1" content am payload out curl_rc n=1 ra
     content="$msg"
     am='{"parse":[]}'
-    [ -n "$WH_PAYLOAD" ] || WH_PAYLOAD=$(mktemp "${TMPDIR:-/tmp}/discord-dm-wh.XXXXXX")
-    jq -n --arg c "$content" --argjson am "$am" \
-        '{content: $c, flags: 4, allowed_mentions: $am}' > "$WH_PAYLOAD" || exit 2
+    payload=$(jq -n --arg c "$content" --argjson am "$am" \
+        '{content: $c, flags: 4, allowed_mentions: $am}') || exit 2
     while [ "$n" -le "$ATTEMPTS" ]; do
         LAST_ATTEMPTS="$n"
         # The URL goes in on stdin as a curl config line so it never enters argv.
+        # The body goes through a pipe: bin/disk-guard sends on a full disk, where a temp file fails.
         out=$(printf 'url = "%s?wait=true"\n' "$WEBHOOK_URL" | "$CURL_BIN" -s -m 20 -K - \
-            -X POST -H 'Content-Type: application/json' --data-binary "@$WH_PAYLOAD" \
+            -X POST -H 'Content-Type: application/json' --data-binary @<(printf '%s' "$payload") \
             -w '\nHTTP=%{http_code}' 2>&1)
         curl_rc=$?
         http=$(printf '%s' "$out" | sed -n 's/.*HTTP=\([0-9][0-9]*\).*/\1/p' | tail -1)

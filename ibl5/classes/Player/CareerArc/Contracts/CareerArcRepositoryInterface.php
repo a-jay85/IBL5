@@ -7,8 +7,8 @@ namespace Player\CareerArc\Contracts;
 /**
  * Read-only queries behind the player career arc timeline.
  *
- * Every method is keyed on pid, or guarded by name uniqueness where the
- * source table (ibl_awards) carries no pid.
+ * Every method is keyed on pid, except the awards query: it still reads ibl_awards
+ * by name, guarded by name uniqueness, although the table now has a pid.
  */
 interface CareerArcRepositoryInterface
 {

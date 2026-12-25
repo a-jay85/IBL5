@@ -168,8 +168,11 @@ replay_preserved_migrations() {
     while IFS= read -r v; do cp "$dir/$v" "$tmpdir/$v"; done <<<"$candidates"
     "$_bin_dir/db-migrate" "$container" "$tmpdir" "$db" || rc=$?
     rm -rf "$tmpdir"
+    if [ "$rc" -ne 0 ]; then
+        echo "ERROR: bin/db-migrate failed (exit $rc) while replaying $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')" >&2
+        return "$rc"
+    fi
     echo "Replayed $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')"
-    return $rc
 }
 
 # Resolve which database a checkout should talk to, from the checkout root alone.
@@ -250,7 +253,7 @@ db_import_sql() {
 
     # The client exits 0 on a SQL error under --force, so the text scan finds those.
     # The stage statuses find the rest: a dead container, a lost client, a failed perl
-    # or a cut-off input prints no ERROR line. The last grep exits 1 on a clean import.
+    # or a failed input read prints no ERROR line. The last grep exits 1 on a clean import.
     if {
         echo "SET FOREIGN_KEY_CHECKS=0;"
         cat || exit "$?"

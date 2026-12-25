@@ -318,9 +318,14 @@ dump_failed() {  # <pass-label> <exit-status>
 # then mark those migrations applied. Put the pre-sync list back. An empty list
 # means a first load or an unreadable history, so there is nothing to put back.
 # A failed backfill or preserved-table replay leaves the same trap, so both call this too.
+# On each of these paths the database may already hold the synced schema and data, while
+# the list is older or empty. bin/db-migrate would then apply finished migrations again, so
+# the warning prints here, for every caller, before the empty-list return.
 # Always returns 0: the caller exits 1 for the failure.
 restore_pre_sync_history() {
     local v list="" values="" skipped=0 saved
+    printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
+    printf '  The migration list may be older than the loaded data, so bin/db-migrate could apply finished migrations twice.\n' >&2
     while IFS= read -r v; do
         case "$v" in
             '') continue ;;
@@ -354,9 +359,13 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
 # Print a command that replays the preserved-tables backup. It runs in bash because
 # db_import_sql reads PIPESTATUS, which an interactive zsh does not have.
 # It names the database and user, so a DB_DEFAULT_NAME override survives a paste into a
-# fresh shell. The password is never printed: the empty argument takes DB_ROOT_PASS.
+# fresh shell. The password is never printed: the empty argument takes DB_ROOT_PASS, and
+# a non-default password gets a line that says to set it.
 print_replay_hint() {  # <backup-file>
     printf '  Put the rows back before you run the sync again:\n' >&2
+    if [ "$DB_ROOT_PASS" != root ]; then
+        printf '  Export DB_ROOT_PASS first: this run used a password other than the default.\n' >&2
+    fi
     # shellcheck disable=SC2016  # the operator's bash expands $1 to $5
     printf '    bash -c '\''. "$1" && db_import_sql "$2" "$3" "" "$4" < "$5"'\'' _ %q %q %q %q %q\n' \
         "$REPO_ROOT/bin/lib/db-helpers.sh" "$DB_CONTAINER" "$DB_ROOT_USER" "$DB_DEFAULT_NAME" "$1" >&2
@@ -592,7 +601,7 @@ else
               "$REMOTE_DATABASE" $GENERATED_TABLES || dump_failed "generated-column table data" "$?"
       fi
   } | db_import_sql "$DB_CONTAINER" || {
-      printf 'ERROR: prod sync failed. %s holds a partial copy; fix the cause and run the sync again.\n' \
+      printf 'ERROR: prod sync failed. %s holds a partial copy.\n' \
           "$DB_CONTAINER" >&2
       restore_pre_sync_history # prod load failed
       exit 1
@@ -622,7 +631,6 @@ if ! db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "
 " 2> >(db_strip_warnings >&2); then
     printf 'ERROR: the schema_migrations backfill failed. %s holds the synced data without an up-to-date migration list.\n' \
         "$DB_CONTAINER" >&2
-    printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
     restore_pre_sync_history # backfill failed
     exit 1
 fi

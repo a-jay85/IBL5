@@ -410,5 +410,95 @@ FIX
 run t45
 flag "45 bin_two_dot_right_forms_still_hit" 10 "bin/s.sh:2: bin-unnarrowed-origin-diff"
 
+# 46-53: a ref built by a substitution is read whole. Each three-dot case has a
+# two-dot twin with the same ref shapes.
+# 46 bin_three_dot_cmd_sub
+bf t46 <<'FIX'
+git diff "origin/$(default_branch)...HEAD"
+git diff "origin/$(default_branch)"...HEAD
+git diff origin/$(default_branch)...HEAD
+bash -c "git diff \"origin/$(default_branch)\"...HEAD"
+git diff "origin/release-$(cat VERSION)-rc...HEAD"
+git diff origin/a..."origin/$(default_branch)"
+git diff "origin/$(basename $(git symbolic-ref HEAD))...HEAD"
+git diff "origin/$((N + 1))"...HEAD
+git diff "origin/${A:-$(default_branch)}...HEAD"
+FIX
+run t46
+accept "46 bin_three_dot_cmd_sub"
+
+# 47 bin_two_dot_cmd_sub_still_hit
+bf t47 <<'FIX'
+git diff "origin/$(default_branch)..HEAD"
+git diff "origin/$(default_branch)"..HEAD
+git diff origin/$(default_branch) HEAD
+bash -c "git diff \"origin/$(default_branch)\"..HEAD"
+git diff "origin/release-$(cat VERSION)-rc..HEAD"
+git diff origin/a.."origin/$(default_branch)"
+git diff "origin/$(basename $(git symbolic-ref HEAD))..HEAD"
+git diff "origin/$((N + 1))"..HEAD
+git diff "origin/${A:-$(default_branch)}..HEAD"
+git diff "origin/a...origin/$(default_branch)" origin/c
+FIX
+run t47
+flag "47 bin_two_dot_cmd_sub_still_hit" 10 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 48 bin_three_dot_backtick_ref
+bf t48 <<'FIX'
+git diff origin/`default_branch`...HEAD
+git diff "origin/`default_branch`"...HEAD
+git diff "origin/`default_branch`-rc...HEAD"
+FIX
+run t48
+accept "48 bin_three_dot_backtick_ref"
+
+# 49 bin_two_dot_backtick_ref_still_hit: the last line's backticks close a code
+# span in a message. They must not be read as part of the ref.
+bf t49 <<'FIX'
+git diff origin/`default_branch`..HEAD
+git diff "origin/`default_branch`" HEAD
+git diff "origin/`default_branch`-rc..HEAD"
+MSG="run `git diff origin/master` not `...`"
+FIX
+run t49
+flag "49 bin_two_dot_backtick_ref_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 50 bin_three_dot_dots_inside_sub: ".." inside a substitution does not end the ref
+bf t50 <<'FIX'
+git diff "origin/$(cat ../base)...HEAD"
+git diff "origin/${REF%..*}"...HEAD
+git diff origin/`cat ../base`...HEAD
+FIX
+run t50
+accept "50 bin_three_dot_dots_inside_sub"
+
+# 51 bin_two_dot_dots_inside_sub_still_hit
+bf t51 <<'FIX'
+git diff "origin/$(cat ../base)..HEAD"
+git diff "origin/${REF%..*}"..HEAD
+git diff origin/`cat ../base`..HEAD
+FIX
+run t51
+flag "51 bin_two_dot_dots_inside_sub_still_hit" 3 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 52 bin_three_dot_origin_inside_sub_and_reflog
+bf t52 <<'FIX'
+git diff "origin/$(git rev-parse --abbrev-ref origin/HEAD)...HEAD"
+git diff origin/a..."origin/$(git rev-parse --abbrev-ref origin/HEAD)"
+git diff "origin/master@{1 week ago}...HEAD"
+FIX
+run t52
+accept "52 bin_three_dot_origin_inside_sub_and_reflog"
+
+# 53 bin_two_dot_origin_inside_sub_and_reflog_still_hit
+bf t53 <<'FIX'
+git diff "origin/$(git rev-parse --abbrev-ref origin/HEAD)..HEAD"
+git diff origin/a.."origin/$(git rev-parse --abbrev-ref origin/HEAD)"
+git diff "origin/master@{1 week ago}..HEAD"
+x="$(git diff origin/master)"...
+FIX
+run t53
+flag "53 bin_two_dot_origin_inside_sub_and_reflog_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

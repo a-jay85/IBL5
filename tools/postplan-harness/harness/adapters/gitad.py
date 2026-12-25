@@ -30,7 +30,7 @@ _NET_SUBCOMMANDS = frozenset({"fetch", "push", "ls-remote", "pull"})
 # Never take index.lock, so a killed one says nothing about who holds it.
 _READ_ONLY_SUBCOMMANDS = frozenset({
     "rev-parse", "rev-list", "show", "log", "merge-base", "merge-tree", "ls-files",
-    "cat-file", "for-each-ref", "symbolic-ref"})
+    "cat-file", "for-each-ref", "symbolic-ref"})  # git-names-ok: a set of subcommand names, not a git call
 
 
 def _git_timeout(args: tuple[str, ...]) -> int:

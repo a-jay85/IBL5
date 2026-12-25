@@ -1605,18 +1605,29 @@ nested_jsb_native_reason() {
 # nested_jsb_native_state <worktree>: prints "<state> <commits ahead> <branch>".
 # States: none (no nested checkout), files (files but no git checkout), clean,
 # ahead, dirty, unknown (cannot show it is empty). The .git tests come first:
-# without them git -C walks up into the IBL5 repo.
+# without them git -C walks up into the IBL5 repo. It does the same for a broken
+# .git, so the prefix must be empty too. A symlink leads to a shared checkout whose
+# files are not this plan's, so it is "none" with "link" in the branch field.
+# A detached checkout has the branch "HEAD", a name git refuses for a real branch.
 nested_jsb_native_state() {
-    local nested="$1/jsb-native" branch ahead dirty reason
+    local nested="$1/jsb-native" branch ahead dirty reason prefix
+    if [ -L "$nested" ]; then
+        printf 'none - link\n'
+        return 0
+    fi
     reason=$(nested_jsb_native_reason "$1")
-    if [ -d "$nested" ] && [ ! -e "$nested/.git" ] && [ -n "$reason" ]; then
+    if [ -e "$nested" ] && [ ! -e "$nested/.git" ] && [ -n "$reason" ]; then
         printf 'files - -\n'
         return 0
     fi
     [ -e "$nested/.git" ] || { printf 'none - -\n'; return 0; }
-    branch=$(git -C "$nested" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unreadable"
+    # symbolic-ref gives the plain name even when a tag has the same name.
+    branch=$(git -C "$nested" symbolic-ref -q HEAD 2>/dev/null) || branch=HEAD
+    branch="${branch#refs/heads/}"
     ahead=$(git -C "$nested" rev-list --count origin/main..HEAD 2>/dev/null) || ahead=""
     dirty=$(git -C "$nested" status --porcelain 2>/dev/null) || ahead=""
+    prefix=$(git -C "$nested" rev-parse --show-prefix 2>/dev/null) || ahead=""
+    [ -z "$prefix" ] || ahead=""
     if [ "$reason" = "uncommitted files in jsb-native" ]; then
         dirty="$reason"
     elif [ -n "$reason" ] && [ -z "$dirty" ] && [ "$ahead" = 0 ]; then
@@ -1633,6 +1644,23 @@ nested_jsb_native_state() {
     fi
 }
 
+# nested_jsb_native_branch_survives <worktree> <branch>: 0 only when git shows that
+# <branch> is stored in another repo, so it outlives the nested folder. That takes a
+# linked worktree (its git dir is not the common dir) whose common dir sits outside
+# the IBL5 worktree. A clone, a detached HEAD or any git failure returns 1.
+nested_jsb_native_branch_survives() {
+    local nested="$1/jsb-native" branch="$2" own common outer
+    [ ! -L "$nested" ] && [ -f "$nested/.git" ] && [ "$branch" != HEAD ] || return 1
+    git -C "$nested" show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null || return 1
+    own=$(git -C "$nested" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    common=$(cd "$nested" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
+    own=$(cd "$own" 2>/dev/null && pwd -P) || return 1
+    outer=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+    [ "$own" != "$common" ] || return 1
+    case "$common/" in "$outer"/*) return 1 ;; esac
+    return 0
+}
+
 # Disposition for a post-plan-now exit 13: the IBL5 worktree had nothing to ship.
 # A retry gives the same answer, so the plan goes to skipped/ and the loop goes on.
 # The usual cause is a plan whose whole diff sits in the nested jsb-native checkout.
@@ -1640,10 +1668,16 @@ nested_jsb_native_state() {
 # Args: plan_name plan_slug log_before.
 dispose_plan_postplan_nothing_to_ship() {
     local plan_name="$1" plan_slug="$2" log_before="$3"
-    local state ahead branch nested reports_dir reason
+    local state ahead branch nested reports_dir reason survives=0 own_branch=1
     nested="${PP_WORKTREE:-}/jsb-native"
     reason=$(nested_jsb_native_reason "${PP_WORKTREE:-}")
     read -r state ahead branch < <(nested_jsb_native_state "${PP_WORKTREE:-}")
+    if nested_jsb_native_branch_survives "${PP_WORKTREE:-}" "$branch"; then survives=1; fi
+    # A detached HEAD has no branch to push, and main must not be pushed directly.
+    case "$branch" in
+        HEAD) own_branch=0; branch="none (detached HEAD)" ;;
+        main) own_branch=0 ;;
+    esac
     printf '[%s] %s postplan terminal (rc=13, nothing to ship, jsb-native: %s) — moving to skipped/\n' \
         "$(date +%H:%M:%S)" "$plan_slug" "$state" >> "$LOG"
     reports_dir="$NIGHTLY_DIR/reports"
@@ -1668,14 +1702,19 @@ dispose_plan_postplan_nothing_to_ship() {
                 printf 'Nested branch: %s\n' "$branch"
                 printf 'Commits ahead of origin/main: %s\n' "$ahead"
                 printf 'Nested checkout: %s\n\n' "$nested"
-                printf 'The count compares the branch with the local copy of origin/main. jsb-native squash-merges, so a branch that already merged still shows commits here.\n\n'
-                printf 'Fix:\n  1. cd %s\n  2. git status --ignored, and commit anything left over (git add -f for an ignored file)\n  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' \
-                    "$nested" "$branch"
-                printf '\nCleanup can remove the checkout folder later. The branch stays in the main jsb-native repo.\n' ;;
+                printf 'The count compares the checkout with the local copy of origin/main. jsb-native squash-merges, so a branch that already merged still shows commits here.\n\n'
+                printf 'Fix:\n  1. cd %s\n  2. git status --ignored, and commit anything left over (git add -f for an ignored file)\n' "$nested"
+                if [ "$own_branch" -eq 1 ]; then
+                    printf '  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' "$branch"
+                else
+                    printf '  3. git log origin/main..HEAD, and look for a merged PR with the same commits\n  4. If none has merged, run git switch -c <new-branch>, push that branch and open a PR into main\n'
+                fi ;;
             dirty)
                 printf 'The nested jsb-native checkout has uncommitted changes and no commits ahead of origin/main.\n\n'
                 printf 'Nested branch: %s\nNested checkout: %s\n\n' "$branch" "$nested"
-                printf 'Fix: run git status --ignored there, commit the changes (git add -f for an ignored file), push the branch and open a PR into main.\n' ;;
+                printf 'Fix: run git status --ignored there, and then:\n'
+                if [ "$own_branch" -eq 0 ]; then printf '  - git switch -c <new-branch>\n'; fi
+                printf '  - commit the changes (git add -f for an ignored file), push the branch and open a PR into main\n' ;;
             files)
                 printf 'The jsb-native folder is not a git checkout, but it may hold files. The worktree was kept.\n\n'
                 printf 'Folder: %s\n\nFix: open it and save any work you need.\n' "$nested" ;;
@@ -1683,9 +1722,20 @@ dispose_plan_postplan_nothing_to_ship() {
                 printf 'automouse could not show that the nested jsb-native checkout is empty. The worktree was kept.\n\n'
                 printf 'Nested checkout: %s\n\nFix: open it and look for work that never merged.\n' "$nested" ;;
             clean)
-                printf 'The nested jsb-native checkout (branch %s) has no commits ahead of origin/main and no changes.\n' "$branch" ;;
+                printf 'The nested jsb-native checkout (branch: %s) has no commits ahead of origin/main and no changes.\n' "$branch" ;;
             *)
-                printf 'The worktree has no nested jsb-native checkout. The work may already be on master, or the implementation run changed nothing.\n' ;;
+                if [ "$branch" = link ]; then
+                    printf 'jsb-native in this worktree is a link to a shared checkout. automouse did not look inside it, so this report says nothing about work there.\n'
+                else
+                    printf 'The worktree has no nested jsb-native checkout. The work may already be on master, or the implementation run changed nothing.\n'
+                fi ;;
+        esac
+        # Say that commits outlive the folder only when git showed it.
+        case "$state:$survives" in
+            ahead:1)
+                printf '\nThe branch is stored in the main jsb-native repo, so its commits outlive this folder. Uncommitted files do not.\n' ;;
+            ahead:0|dirty:0|unknown:0)
+                printf '\nWARNING: automouse could not show that the commits here are on a branch stored outside this folder. Do not delete the folder until they are pushed.\n' ;;
         esac
         if [ -n "$reason" ]; then printf '\nWork check: %s\n' "$reason"; fi
         printf '\nWorktree: %s\n\n' "${PP_WORKTREE:-unknown}"
@@ -4021,7 +4071,7 @@ while true; do
         if [ "$PP_STATUS" -eq 13 ]; then
             PP_TERMINAL=1 # rc=13 is a verdict on the plan
             dispose_plan_postplan_nothing_to_ship "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
-            note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native branch that still needs a PR is named in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+            note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native work left in the worktree is described in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
         # postplan-rc13-nothing-to-ship: end
         # postplan-rc8-declined: begin

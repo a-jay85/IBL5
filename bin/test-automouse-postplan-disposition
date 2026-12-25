@@ -33,6 +33,9 @@ nts_check() { # <label> <got> <want>
 nts_has() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
 nts_line() { if grep -qxF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
 nts_fn() { awk -v n="$1() {" '$0 == n {p=1} p {print} p && $0 == "}" {exit}' "$NTS_RUN"; }
+nts_text() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
+NTS_SAFE='its commits outlive this folder'
+NTS_WARN='WARNING: automouse could not show that the commits here'
 nts_block() { sed -n "/# $1: begin/,/# $1: end/p" "$NTS_RUN"; }
 nts_git() {
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t \
@@ -75,6 +78,34 @@ nts_case() {
         cache) mkdir "$n/__pycache__"; : > "$n/__pycache__/x.pyc" ;;
         files) rm -f "$n/.git" "$n/.gitignore"; : > "$n/new_work.py" ;;
         clone) rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n" ;;
+        clone-ahead)
+            rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n"
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        clone-dirty) rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n"; : > "$n/new.txt" ;;
+        detached-ahead)
+            nts_git -C "$n" checkout -q --detach
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        detached-dirty) nts_git -C "$n" checkout -q --detach; : > "$n/new.txt" ;;
+        # A linked worktree whose main repo sits in the folder that would go too.
+        inner-ahead)
+            nts_git clone -q "$NTS_T/native" "$NTS_T/wts/p1/inner"
+            rm -rf "$n"
+            nts_git -C "$NTS_T/wts/p1/inner" worktree add -q -b p1-native "$n"
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        tag-ahead)
+            nts_git -C "$n" commit -q --allow-empty -m work
+            nts_git -C "$n" tag p1-native ;;
+        # git skips an empty .git directory and answers for the IBL5 worktree.
+        broken)
+            rm -rf "$n"; mkdir -p "$n/.git"
+            nts_git -C "$NTS_T/wts/p1" update-ref refs/remotes/origin/main HEAD
+            nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m outer ;;
+        # jsb-native links to a shared checkout with someone else's work in it.
+        link)
+            rm -rf "$n"; : > "$NTS_T/native/shared.txt"
+            nts_git -C "$NTS_T/native" commit -q --allow-empty -m shared
+            ln -s "$NTS_T/native" "$n" ;;
+        dead-link) rm -rf "$n"; ln -s "$NTS_T/gone" "$n" ;;
     esac
     {
         cat <<'EOS'
@@ -84,6 +115,7 @@ EOS
         printf 'SELF_DIR=%q\n' "$(dirname "$NTS_RUN")"
         nts_fn nested_jsb_native_reason
         nts_fn nested_jsb_native_state
+        nts_fn nested_jsb_native_branch_survives
         nts_fn dispose_plan_postplan_nothing_to_ship
         cat <<'EOS'
 dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
@@ -117,6 +149,9 @@ nts_check "ahead: breaker stays off" "$(nts_has "$NTS_T/breaker")" no
 nts_check "ahead: loop goes on to the next plan" "$(nts_has "$NTS_T/continued")" yes
 nts_check "ahead: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
 nts_check "ahead: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+nts_check "ahead: report says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" yes
+nts_check "ahead: no warning" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" no
+nts_check "ahead: report gives the PR lookup" "$(nts_text "$NTS_REPORT" 'gh pr list --head p1-native --state all')" yes
 nts_check "ahead: worktree kept" "$(nts_has "$NTS_T/reaped")" no
 nts_check "ahead: stack stopped" "$(nts_line "$NTS_T/wt-down.log" "--stop $NTS_T/wts/p1")" yes
 nts_check "ahead: one skip note" "$(grep -c . "$NTS_T/notes" 2>/dev/null || true)" 1
@@ -129,6 +164,7 @@ rm -rf "$NTS_T"
 
 nts_case dirty 13
 nts_check "dirty: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "dirty: no warning on a linked worktree" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" no
 nts_check "dirty: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
 rm -rf "$NTS_T"
 
@@ -154,6 +190,47 @@ nts_check "clone: worktree kept" "$(nts_has "$NTS_T/reaped")" no
 nts_check "clone: report says why" "$(nts_line "$NTS_REPORT" 'Work check: jsb-native is a standalone clone')" yes
 rm -rf "$NTS_T"
 
+# Commits that git did not show on a branch in another repo: warn, never reassure.
+for _kind in clone-ahead detached-ahead inner-ahead; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+    nts_check "$_kind: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+    nts_check "$_kind: report never says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" no
+    nts_check "$_kind: report warns" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" yes
+    if [ "$_kind" != inner-ahead ]; then # HEAD and main are not branches to push
+        nts_check "$_kind: no PR lookup by HEAD or main" "$(nts_text "$NTS_REPORT" 'gh pr list --head')" no
+        nts_check "$_kind: report says to make a branch" "$(nts_text "$NTS_REPORT" 'git switch -c <new-branch>')" yes
+    fi
+    rm -rf "$NTS_T"
+done
+for _kind in clone-dirty detached-dirty; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+    nts_check "$_kind: report warns" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" yes
+    nts_check "$_kind: report says to make a branch" "$(nts_text "$NTS_REPORT" 'git switch -c <new-branch>')" yes
+    rm -rf "$NTS_T"
+done
+
+nts_case tag-ahead 13
+nts_check "tag-ahead: a tag of the same name leaves the branch name plain" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "tag-ahead: report says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" yes
+rm -rf "$NTS_T"
+
+nts_case broken 13
+nts_check "broken: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "broken: IBL5 commits are not reported as jsb-native work" "$(nts_text "$NTS_REPORT" 'Commits ahead')" no
+rm -rf "$NTS_T"
+
+# A link is not this worktree's checkout. Its dirt, branch and commits stay out.
+for _kind in link dead-link; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+    nts_check "$_kind: report says it is a link" "$(nts_text "$NTS_REPORT" 'is a link to a shared checkout')" yes
+    nts_check "$_kind: no shared work in the report" "$(nts_text "$NTS_REPORT" 'Nested ')" no
+    nts_check "$_kind: no advice to commit" "$(nts_text "$NTS_REPORT" 'commit the changes')" no
+    rm -rf "$NTS_T"
+done
+
 # Only a Python cache is ignored here, so nothing would be lost.
 nts_case cache 13
 nts_check "cache: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
@@ -170,6 +247,7 @@ rm -rf "$NTS_T"
 
 nts_case none 13
 nts_check "none: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+nts_check "none: report does not call it a link" "$(nts_text "$NTS_REPORT" 'is a link to')" no
 nts_check "none: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
 rm -rf "$NTS_T"
 

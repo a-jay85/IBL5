@@ -158,13 +158,34 @@ check_rule() {  # <reason> <ERE>
     [ -z "$hit" ] || REFUSALS+=("$1: ${hit:0:80}")
 }
 
+# Drops quoted text. It stays where a shell runs it: after -c or eval, or with a substitution.
+run_text() {  # <command>
+    awk '{
+        out = ""
+        for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (c == "\\") { out = out c substr($0, i + 1, 1); i++; continue }
+            if (c != "\047" && c != "\042") { out = out c; continue }
+            n = index(substr($0, i + 1), c)
+            if (!n) { out = out substr($0, i); break }
+            q = substr($0, i + 1, n - 1); i += n
+            if (out ~ /(^|[^A-Za-z])((ba|z)?sh( +-[A-Za-z]+( +[a-z]+)?)* +-[A-Za-z]*c|eval|(python3?|node) +-[ce]) +$/) out = out "; " q
+            else if (c == "\042" && (index(q, "$(") || index(q, "`"))) out = out q
+            else out = out "Q"
+        }
+        print out
+    }' <<<"$1"
+}
+
 needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and it needs a stack
-    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|playwright test|$PW_RE|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
+    local stack_re="$PLAN_ROW_DB_RE|bin/e2e-wt |bin/test (db|e2e)( |\$)|composer [^;&|]*test:(db|all)( |\$)|(^|[^A-Za-z0-9-])(localhost|127\.0\.0\.1)([:/]|\$)|://([^ /]*\.)?(localhost|127\.0\.0\.1)"
     # bin/wt-db-test needs running containers, and PLAN_ROW_DB_RE does not name it.
     stack_re+='|bin/wt-db-test '
-    grep -qE -- "$stack_re" <<<"$1" || return 1
+    local run
+    run=$(run_text "$1")
+    grep -qE -- "$stack_re" <<<"$1" || grep -qE -- "playwright test|$PW_RE" <<<"$run" || return 1
     # A test:e2e script is a Playwright run, whatever its first word routes to.
-    ! grep -qE -- "$PW_RE" <<<"$1" || return 0
+    ! grep -qE -- "$PW_RE" <<<"$run" || return 0
     ! { is_whole_suite_cmd "$1" || is_parse_only_cmd "$1" || row_runs_in_ci "$1"; }
 }
 
@@ -292,16 +313,24 @@ check_gh_pr() {
 # and no paragraph that acts on the site or runs the app. Any doubt keeps the refusal.
 
 # Every way a plan spells a Playwright run, with the package.json test:e2e scripts.
-PW_RE='((npx|bunx)( -[A-Za-z-]+)*|(bun|npm|yarn|pnpm)( (run|x|exec|dlx))?( --)?) playwright test|(bun|npm|yarn|pnpm)( run)? test:e2e(:[a-z0-9:-]+)?'
+# Flags, each with an optional value: `--cwd ibl5`, `--cwd=ibl5`, `-C ibl5`. No {n}, for awk.
+PM_FLAGS_RE='( +--?[A-Za-z][A-Za-z-]*(=[^ `;|&]*| +[^- `;|&][^ `;|&]*)?)*'
+PW_RE="((npx|bunx)$PM_FLAGS_RE|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?) playwright test|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( run)?$PM_FLAGS_RE test:e2e(:[a-z0-9:-]+)?"
 STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|'"$PW_RE"
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
 E2E_TEST_RE="$PW_RE|bin/e2e-wt|bin/test e2e"
-E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
+E2E_RED_RE='(^|[^A-Za-z])([Ff]ail(s|ed|ing|ures?)?|[Bb]reaks?|BREAKS?|[Bb]roken|FAIL(S|ED|URE)?|RED|[Rr]ed|[Rr]evert(s|ed)?|[Mm]utat(e|ed|ion|ions)|[Nn]egative[- ](path )?(confidence )?check|[Tt]emporar(y|ily))([^A-Za-z]|$)'
 # The ways a plan says "run it before the change".
 BEFORE_WORDS_RE='[Pp]re-impl|[Ww]ith (the |your )?([a-z-]+ )?(change|edit|fix|diff|implementation)s? (stashed|removed|backed out)|[Ss]tash(ing)? (the|your) ([a-z-]+ )?(change|edit|fix)|([Bb]efore|BEFORE|[Pp]rior to) (you )?(implement(ing|ation)|editing|chang(e|ing)|fixing|((the|any|this|that|your) ([a-z-]+ )?)?(implementation|edit|change|fix)|making (the|any|this) (edit|change|fix))|[Oo]n (the )?(master|main)( branch)? first'
-E2E_BEFORE_RE="$BEFORE_WORDS_RE|[Uu]nchanged code|[Bb]aseline"
-E2E_ROW_BEFORE_RE="$BEFORE_WORDS_RE|[Uu](nchanged|ntouched|nfixed)"
+# "before writing the view code", "on the old view", "first run it, then implement".
+BEFORE_WRITE_RE='([Bb]efore|BEFORE|[Pp]rior to) (you )?(writ|add|build|updat|creat|modify|touch|refactor|rewrit)(e|ing)( [A-Za-z`'\''_-]+){0,3} [`*_]*(code|view|page|template|class|component|handler|controller|column|feature|logic|markup|CSS|it([^A-Za-z]|$)|anything|[A-Za-z0-9_/.-]+\.(php|js|ts|css))'
+OLD_CODE_RE='([Oo]n|[Aa]gainst|[Ww]ith) (the )?([Oo]ld|[Cc]urrent|[Ee]xisting|[Oo]riginal)( [A-Za-z`_-]+)? (code|view|page|behaviou?r)'
+THEN_EDIT_RE='[Tt]hen (implement|fix|edit|change|write|add)([^A-Za-z]|$)'
+FIRST_RUN_RE="([Ff]irst,? +([Rr]un|[Ee]xecute)([^A-Za-z]).*|([Rr]un|[Ee]xecute) .* first[^A-Za-z].*)$THEN_EDIT_RE"
+BEFORE_WORDS_RE+="|$BEFORE_WRITE_RE"
+E2E_BEFORE_RE="$FIRST_RUN_RE|$OLD_CODE_RE|$BEFORE_WORDS_RE|[Uu]nchanged code|[Bb]aseline"
+E2E_ROW_BEFORE_RE="$BEFORE_WORDS_RE|([Oo]n|[Aa]gainst) (the )?([Oo]ld|[Oo]riginal) (code|view|page)|[Uu](nchanged|ntouched|nfixed)"
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
 MUTATE_BY_HAND_RE='[Mm]utations? by hand'
 # Acting on the site. Read in every paragraph, because a later one need not say "stack".
@@ -311,7 +340,23 @@ SITE_ACTION_RE='(^|[^A-Za-z])(([Ss]ubmit|[Cc]lick|[Pp]ress|[Ff]ill (in|out))(s|e
 SITE_ORDER_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|[Tt]hen |[Nn]ow |[Aa]nd |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
 # "Have the GM click Save": a person word opens the order instead of a clause.
 PERSON_ORDER_RE='(^|[^A-Za-z])(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*(([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap)[*_]* (on )?[*_`"'\''<[]*[A-Za-z0-9][^.;|]{0,30})'
-NOT_SITE_RE='([Ss]ubmit|[Cc]lick|[Pp]ress|[Tt]ap) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
+NOT_SITE_RE='([Ss]ubmit(ting)?|[Cc]lick(ing)?|[Pp]ress(ing)?|[Tt]ap(ping)?) (((the|a|an|this|that|its|your) )?([A-Za-z-]+ )?(PRs?|pull request|branch|patch|commit|diff|review|issue|plan|job|workflow)|(handler|event|listener|target|area|state|path|callback|tracking|count|test|spec|case|row)s?|and|or|is|are|was|does|must|should|still|now)([^A-Za-z]|$)|[Pp]ress[^.|]{0,60}(on real data|by hand)'
+# Where an order can start.
+LEAD_RE='(^ *[*_]*|[.;:,(!?>|] *[*_]*|([Tt]hen|[Nn]ow|[Aa]nd|[Aa]lso|[Pp]lease|[Mm]anually|must|should) |[-*+] (\[ \] )?[*_]*|[0-9][.)] [*_]*)'
+# "log on" needs more after it, because "log on every failure" is about code.
+LOGIN_RE="($LEAD_RE|(GMs?|[Uu]sers?|[Oo]wners?|[Aa]dmins?|[Cc]ommissioners?|[Yy]ou|[Tt]hey) ((to|must|should|can|then) )*)([Ll]og|[Ss]ign) (in(to)?([^A-Za-z-]|\$)|on( (as|to|with|and|then)([^A-Za-z]|\$)|[.,;:]|\$))"
+ING_RE="($LEAD_RE|(^|[^A-Za-z])([Aa]fter|[Bb]efore|[Bb]y|[Ww]hen|[Oo]nce|[Tt]hat|[Ww]hile|[Uu]pon|[Oo]n|[Oo]f) )(([Ss]ubmitting|[Cc]licking|[Pp]ressing|[Tt]apping|[Ff]illing (in|out)) +[*_\`\"'<[]*[A-Za-z0-9]|([Ll]ogging|[Ss]igning)[- ](in|on)([^A-Za-z]|\$))"
+PAGE_VERB_RE='([Cc]heck|[Cc]onfirm|[Vv]erify|[Oo]pen|[Vv]isit|[Vv]iew|[Ll]ook at)'
+PAGE_WORD_RE='[*_`]*([Pp]age|[Ss]creen|[Ff]low)s?([^A-Za-z]|$)'
+PAGE_CHECK_RE="$LEAD_RE$PAGE_VERB_RE( (that|whether|how|on|in))?( (the|a|an|each|this|that|its|every|both))?( [*_\`]*[A-Za-z][A-Za-z'_-]*[*_\`]*){0,4} $PAGE_WORD_RE|$LEAD_RE${PAGE_VERB_RE}[^.;|]{0,60} on the ([A-Z][A-Za-z]* ){1,3}$PAGE_WORD_RE"
+# Words that make "page" or "flow" mean code or a count.
+NOT_PAGE_RE='([Cc]ontrol|[Dd]ata|[Cc]ode)[- ]flows?|in the (local )?database (group|tests?)|[Pp]er[- ]page|[Ss]creen[- ]?readers?|[Pp]ages?('\''s)?[- ](class|code|template|file|controller|view|handler|object|component|renderer|service|module|number|size|count|param|limit|builder|layout|markup|source)(es|s)?'
+BY_HAND_RE="([Mm]anually|[Bb]y[- ]hand),? +(re-)?([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)([^A-Za-z]|\$)|$LEAD_RE([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)[^.;|]{0,60} (manually|by[- ]hand)([^A-Za-z]|\$)"
+# A sentence that opens with a test or spec says what that test does.
+TEST_SUBJECT_RE='^[|*_ 0-9.)+-]*(([Ii]n|[Ii]nside) )?(`?[A-Za-z0-9_/.-]*(Test(\.php)?|\.spec\.ts)`?|([Tt]he|[Aa]) ([A-Za-z-]+ )?([Ss]pec|[Tt]est)s?)([^A-Za-z]|$)'
+DB_READ_RE="$LEAD_RE([Qq]uery|[Ss]elect|[Cc]ount)[^.;|]{0,60}\`ibl_[A-Za-z0-9_]+|$LEAD_RE([Qq]uery|[Ss]elect|[Cc]ount|[Cc]heck|[Cc]onfirm|[Vv]erify|[Ii]nspect|[Rr]ead|[Ll]ook)[^.;|]{0,60} in the (local )?([Dd]atabase|DB)([^A-Za-z\`-]|\$)"
+# A sentence about code or a migration orders no read.
+CODE_SUBJECT_RE='(Repository|Service|[Cc]lass|[Mm]ethod|[Ff]unction|[Mm]igration|\.php|\.sql).*([Qq]uery|[Ss]elect|[Cc]ount|[Cc]heck|[Cc]onfirm|[Vv]erify|[Rr]ead)'
 # Running the app or its database outside a test. Read in every paragraph too.
 # A name after "run", "with" and so on is a command. Elsewhere it may only be a file to edit.
 CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?(cd [^`;|&]* && )?([A-Z_]+=[^ `;|&]* )*'
@@ -338,6 +383,9 @@ STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]|
 STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|'"$PW_RE"')'
 # The only other words a clause about the stack may use. Never add a verb that acts on the site.
 STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason recorded red registered repo reported reports rerun resets root roster rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
+# In a stack clause these verbs need a test, a result or the stack itself as their object.
+CHECK_VERB_RE='(^|[^a-z])(check(s|ed)?|confirm(s|ed)?|expect(s|ed)?|exercise[sd]?)([^a-z]|$)'
+CHECK_OBJECT_RE='(^|[^a-z])(tests?|suites?|specs?|phpunit|matrix|gates?|groups?|ci|pass(es|ed|ing)?|green|exits?|fail(s|ed|ing|ures?)?)([^a-z]|$)|(stack|containers?|database|db|mariadb|service)( [a-z]+)? (up|running|started|starts)([^a-z]|$)'
 # "<reason>=<ERE>". Most have no refusal of their own, so only the stack rules stop them.
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)'
@@ -383,6 +431,23 @@ drop_worktree_host() {  # stdin: the usual way to spell the worktree's own slug 
     sed -E 's#\$\(basename "?\$\(git rev-parse --show-toplevel\)"?\)#worktree#g'
 }
 
+order_use() {  # <unit>: prints a login, -ing action, page check or database read, with its reason
+    local s hit
+    while IFS= read -r s; do
+        hit=$(grep -oE -- "$LOGIN_RE|$ING_RE" <<<"$s" | sed -n 1p) || true
+        [ -z "$hit" ] || { echo "acts on the site: ${hit:0:60}"; return; }
+        if ! [[ "$s" =~ $CODE_SUBJECT_RE ]]; then
+            hit=$(sed -E "s~$NOT_PAGE_RE~ ~g" <<<"$s" | grep -oE -- "$DB_READ_RE" | sed -n 1p) || true
+            [ -z "$hit" ] || { echo "reads the local database: ${hit:0:60}"; return; }
+        fi
+        if [[ "$s" =~ $TEST_SUBJECT_RE ]] && ! [[ "$s" =~ [Tt]hen\ |[Mm]anually|by[-\ ]hand ]]; then continue; fi
+        hit=$({ grep -oE -- "$BY_HAND_RE" <<<"$s"
+            sed -E "s~$NOT_PAGE_RE~ ~g" <<<"$s" | grep -oE -- "$PAGE_CHECK_RE" \
+                | grep -vE -- ' ([Tt]ests?|[Ss]pecs?|of|for|from|[A-Za-z]+Test) '; } | sed -n 1p) || true
+        [ -z "$hit" ] || { echo "checks the site by hand: ${hit:0:60}"; return; }
+    done < <(awk '{ gsub(/[.;!?] +/, "&\n"); print }' <<<"$1")
+}
+
 app_use() {  # <unit> [list intro]: prints the first step that acts on the site or runs the app, with its reason
     local hit rest named
     if [[ "$1" =~ $SITE_ACTION_RE ]]; then echo "acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
@@ -391,6 +456,8 @@ app_use() {  # <unit> [list intro]: prints the first step that acts on the site 
         rest=$(sed -E "s~$NOT_SITE_RE~ ~g" <<<"$1")
         if [[ "$rest" =~ $SITE_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[3]:0:60}"; return; fi
         if [[ "$rest" =~ $PERSON_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[5]:0:60}"; return; fi
+        hit=$(order_use "$rest")
+        [ -z "$hit" ] || { echo "$hit"; return; }
     fi
     # The match can take the ";" before the next command, so put one back.
     rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1")
@@ -418,8 +485,8 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
         s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g
         s#(tests|\.claude/rules)/[A-Za-z0-9_/.*-]*[A-Za-z0-9*]# #g
-        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# \3#g" <<<"$(drop_worktree_host <<<"$1")" \
-        | awk -v known="$known" '
+        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# test \3#g" <<<"$(drop_worktree_host <<<"$1")" \
+        | awk -v known="$known" -v verb="$CHECK_VERB_RE" -v object="$CHECK_OBJECT_RE" '
             BEGIN { n = split(known, w, " "); for (i = 1; i <= n; i++) ok[w[i]] = 1 }
             {
                 t = tolower($0); gsub(/[*`"]/, "", t)
@@ -427,6 +494,8 @@ other_stack_use() {  # <unit>: prints the first clause that does more than start
                 for (i = 1; i <= n; i++) {
                     m = split(part[i], w, /[^a-z]+/)
                     for (j = 1; j <= m; j++) if (w[j] != "" && !(w[j] in ok)) { print w[j] ":" part[i]; exit }
+                    # "Expected:" alone is a label.
+                    if (part[i] ~ verb && part[i] !~ object && part[i] !~ /^ *expected *$/) { print "check:" part[i]; exit }
                 }
             }'
 }
@@ -470,7 +539,7 @@ e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such comma
             prev=$word
             case "$word" in
                 *visual*|*vr-*|*manual-rows*) ;;
-                --project=chromium|--project=mutators|--project|--workers|--workers=*|--reporter=*|--grep|--grep=*|-g|--|-|-\>*) continue ;;
+                --project=chromium|--project=mutators|--project|--workers|--workers=*|--reporter|--reporter=*|--grep|--grep=*|-g|--|-|-\>*) continue ;;
                 -*) ;;
                 *) continue ;;
             esac

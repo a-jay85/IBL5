@@ -1436,6 +1436,124 @@ case_stack_e2e_refused() {
     tests_only_case 'post-impl row that says what breaks it' "$row"'| 1 | baseline rows stay; fails if the block is deleted | E2E | post-impl | `tests/e2e/a.spec.ts` |'
 }
 
+# A step that uses the stack or the site by another wording, and its near misses.
+case_stack_wordings() {
+    local step
+    for step in 'Then confirm the roster on the stack.' 'Check the standings on the stack.' \
+        'Expect the new roster on the stack.' 'Exercise the roster on the stack.'; do
+        stack_blocked_case "$step" 'may use the stack for more than tests'
+    done
+    for step in 'Confirm the stack is up.' 'Check that the tests pass on the stack.' \
+        'Confirm `FooTest` passes on the stack.' 'Check the containers are running.' \
+        'On the stack, expect both new tests to fail.'; do
+        tests_only_case "stack check [$step]" "$STACK_DB_STEP$step"
+    done
+    for step in 'Log in with the admin account and confirm the new menu entry shows.' \
+        'Log in. Confirm the new menu entry shows.' 'Confirm that clicking the Save button shows the banner.' \
+        'After submitting the trade form, confirm the players moved.' 'Sign in using a GM account.' \
+        'Log on as the commissioner.' 'After logging in, read the menu.' 'By pressing Reject, the offer goes away.' \
+        'When tapping Waive, read the flash.' 'After filling out the form, compare the roster.' \
+        'The GM must log in first.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Do this after submitting the PR.' 'Move the click handler into `ibl5/jslib/a.js`.' \
+        'Edit the login form template.' 'Add logging in `ibl5/classes/Team.php`.' \
+        'Log on every failure in the handler class.' 'Update the sign-in template.' \
+        'Stop before submitting the pull request.'; do
+        tests_only_case "no site action [$step]" "$STACK_DB_STEP$step"
+    done
+    for step in 'Check the Team page shows the new column.' 'Manually verify the trade flow end to end.' \
+        'Open Trade Block page and confirm.' 'Confirm the Standings screen lists it.' \
+        'Look at Free Agency page.' 'Verify trade flow.' 'Test the trade by hand.' \
+        'By hand, confirm the column.' 'Check that the column shows on the Team page.' \
+        'The tests pass, then check the Team page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    # "Open ... page" with an article has its own older reason.
+    stack_blocked_case 'Then visit Depth Chart page.' 'checks the site by hand'
+    for step in '`TeamPageTest` checks the Team page.' 'The spec `a.spec.ts` verifies the trade flow.' \
+        'In `a.spec.ts`, check Team page.' 'Update the Team page view in `ibl5/classes/Team.php`.' \
+        'Check the page class for the new column.' 'Check the control flow in the class.' \
+        'Confirm the number of rows per page stays 25.' 'Confirm the new test covers the Team page.'; do
+        tests_only_case "no page check [$step]" "$STACK_DB_STEP$step"
+    done
+    local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    stack_blocked_case $'\n\n'"$head"'| 1 | check the Team page | Manual | post-impl | page |' 'checks the site by hand'
+    for step in 'Query `ibl_team_info` and confirm 28 rows.' 'Then count the rows in `ibl_plr`.' \
+        'Select the new row from `ibl_trade_offers`.' 'Count the rows in the local database.' \
+        'Confirm the value in the database.' 'Check the row in the database to be sure.'; do
+        stack_blocked_case "$step" 'reads the local database'
+    done
+    for step in 'Change `TeamRepository` to query `ibl_team_info`.' 'The migration adds a column to `ibl_plr`.' \
+        'In the migration, count the rows of `ibl_plr`.' 'The method selects from `ibl_plr`.' \
+        'The value is stored in the database.' 'Count the tests in the `database` group.' 'Check the new case in the database tests.'; do
+        tests_only_case "no database read [$step]" "$STACK_DB_STEP$step"
+    done
+}
+
+case_stack_e2e_order() {
+    local body run='`bunx playwright test a.spec.ts`'
+    for body in "First run $run, then implement the view change." "Run $run first, then fix the view." \
+        "First, run $run, then write the view."; do
+        e2e_refused_case "$body" 'needs a local E2E run before the edit'
+    done
+    for body in "Run $run before writing the view code." "Run $run on the old view and see it break." \
+        "Run $run on the old code first, then fix the view." "Run $run before adding the column." \
+        "Run $run before updating \`TeamView.php\`." "Run $run against the current behaviour." \
+        "Run $run on the existing page." "Run $run on the original code."; do
+        e2e_refused_case "$body" 'needs a local E2E run '
+    done
+    for body in "Run $run and see it is broken." "Run $run; it breaks without the column."; do
+        e2e_refused_case "$body" 'needs a local E2E run to go red'
+    done
+    for body in "Run $run before writing the PR body." "Run $run, then open the PR." \
+        "Implement the view first, then run $run." "Run $run. Its breakpoint widths stay." \
+        "Run $run to cover the existing page."; do
+        tests_only_case "e2e order near miss [$body]" "$body"
+    done
+    local row=$'Run `bunx playwright test a.spec.ts`.\n\n## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    e2e_refused_case "$row"'| 1 | spec is red on the old view | E2E | CI | `tests/e2e/a.spec.ts` |' 'needs a local E2E run before the edit'
+    tests_only_case 'row about the existing page' "$row"'| 1 | the badge shows on the existing page | E2E | CI | `tests/e2e/a.spec.ts` |'
+}
+
+case_stack_pw_flags() {
+    local cmd
+    for cmd in 'bun --cwd ibl5 run test:e2e:visual:update' 'bun --cwd=ibl5 run test:e2e:headed' \
+        'npm --prefix ibl5 run test:e2e:ui' 'pnpm -C ibl5 test:e2e:serial' 'bun run --silent test:e2e:visual' \
+        'yarn --cwd ibl5 playwright test --headed'; do
+        e2e_refused_case "Run \`$cmd\` and also \`bunx playwright test a.spec.ts\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'bun --cwd ibl5 run test:e2e' 'npm --prefix ibl5 run test:e2e:a11y' 'bun run --silent test:e2e'; do
+        tests_only_case "pm flags [$cmd]" "Run \`$cmd\`."
+    done
+    for cmd in 'npx playwright test --reporter list a.spec.ts' 'npx playwright test --reporter=list a.spec.ts' \
+        'bunx playwright test a.spec.ts --reporter dot'; do
+        tests_only_case "reporter [$cmd]" "Run \`$cmd\`."
+    done
+    # A row that only names a script runs nothing.
+    for cmd in 'grep -q "bun run test:e2e" ibl5/README.md' "grep -c 'bunx playwright test' ibl5/README.md" \
+        '! grep -q "npm run test:e2e:ui" ibl5/package.json'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix mention [$cmd]: passes" 0 "$RC"
+        new_env
+        mk_plan "$STACK_DB_STEP$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix mention with stack [$cmd]: passes" 0 "$RC"
+    done
+    for cmd in 'bun run test:e2e' 'bash -c "bun run test:e2e"' "sh -c 'cd ibl5 && bunx playwright test'" \
+        'eval "bun run test:e2e"' '! grep -q "x" a.md \|\| bun run test:e2e' 'CI=1 bun --cwd ibl5 run test:e2e' \
+        'test -n "$(bunx playwright test --list)"' 'timeout 600 npx playwright test a.spec.ts' \
+        'BASE_URL="http://x" bunx playwright test'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix run [$cmd]: exit 3" 3 "$RC"
+        h_contains "matrix run [$cmd]: reason" "$OUT" 'refuse: matrix row 1 needs a local stack'
+    done
+}
+
 case_stack_unexplained() {
     local negated
     for negated in 'Do not run `bin/wt-db-test demo`.' "Don't run \`bin/wt-db-test demo\`." \
@@ -1528,7 +1646,7 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-unexplained cloud-notes
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

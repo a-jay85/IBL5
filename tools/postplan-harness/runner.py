@@ -181,8 +181,9 @@ def _install_sigterm_handler() -> None:
     def _sigterm_handler(signum: int, frame: object) -> None:  # type: ignore[type-arg]
         # Kill bounded children (git, hooks, claude -p) first: they run in their own
         # sessions, and emergency_abort's git calls would race a live child's index.lock.
+        killed = []
         try:
-            reap_live_groups()
+            killed = reap_live_groups()
         except Exception:
             pass
         # The seat is dead, so nothing else edits the plan. Restore it and record the hold
@@ -194,6 +195,7 @@ def _install_sigterm_handler() -> None:
         git = _active_git
         if git is not None:
             try:
+                git.killed_children = killed or []
                 git.emergency_abort()
             except Exception:
                 pass

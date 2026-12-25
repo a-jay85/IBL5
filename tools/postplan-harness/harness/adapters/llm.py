@@ -143,7 +143,7 @@ def _group_gone(pgid: int, deadline: float) -> bool:
         except ProcessLookupError:
             return True
         except PermissionError:
-            return False
+            pass    # macOS raises this while killed members wait to be reaped: keep polling
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)

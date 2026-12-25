@@ -1114,7 +1114,7 @@ def test_emergency_abort_restores_stopped_rebase():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def _kill_git_child_holding_lock(d, monkeypatch, tmp_path):
+def _kill_git_child_holding_lock(d, tmp_path):
     """Run a stand-in `git -C d rebase` that takes index.lock and hangs, then reap it
     the way the SIGTERM handler does. Returns reap_live_groups()'s result."""
     lock = os.path.join(d, ".git", "index.lock")
@@ -1139,10 +1139,10 @@ def _kill_git_child_holding_lock(d, monkeypatch, tmp_path):
     return killed
 
 
-def test_emergency_abort_clears_the_killed_childs_index_lock(monkeypatch, tmp_path):
+def test_emergency_abort_clears_the_killed_childs_index_lock(tmp_path):
     d, branch, pre = _stopped_rebase_repo()
     try:
-        killed = _kill_git_child_holding_lock(d, monkeypatch, tmp_path)
+        killed = _kill_git_child_holding_lock(d, tmp_path)
         lock = os.path.join(d, ".git", "index.lock")
         assert os.path.exists(lock)
         g = LiveGit(d)
@@ -1156,19 +1156,34 @@ def test_emergency_abort_clears_the_killed_childs_index_lock(monkeypatch, tmp_pa
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_emergency_abort_keeps_a_lock_older_than_the_killed_child(monkeypatch, tmp_path):
+def test_emergency_abort_keeps_a_lock_older_than_the_killed_child(tmp_path):
     d, _branch, pre = _stopped_rebase_repo()
     try:
         lock = os.path.join(d, ".git", "index.lock")
         open(lock, "w").close()
         os.utime(lock, (time.time() - 60,) * 2)
-        killed = _kill_git_child_holding_lock(d, monkeypatch, tmp_path)
+        killed = _kill_git_child_holding_lock(d, tmp_path)
         g = LiveGit(d)
         g._pre_rebase_sha = pre
         g.killed_children = killed
         g.emergency_abort()
         assert os.path.exists(lock)
         assert _rebase_in_progress(d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.mark.parametrize("sub", [["rev-parse", "HEAD"], ["show", "HEAD"], ["fetch", "origin"]])
+def test_emergency_abort_keeps_a_lock_a_killed_reader_cannot_have_taken(sub):
+    d, _branch, pre = _stopped_rebase_repo()
+    try:
+        lock = os.path.join(d, ".git", "index.lock")
+        open(lock, "w").close()
+        g = LiveGit(d)
+        g._pre_rebase_sha = pre
+        g.killed_children = [(["git", "-C", d, *sub], time.time() - 60)]
+        g.emergency_abort()
+        assert os.path.exists(lock)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

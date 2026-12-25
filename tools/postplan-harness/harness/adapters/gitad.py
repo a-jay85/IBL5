@@ -27,6 +27,10 @@ EMERGENCY_GIT_TIMEOUT = 30   # seconds per git call in emergency_abort (SIGTERM 
 # hook)" with no FAILED line: the bounded commit leg was ruled out, which left the then
 # unbounded `git add -A` / `git diff --cached` calls at the top of commit_all.
 _NET_SUBCOMMANDS = frozenset({"fetch", "push", "ls-remote", "pull"})
+# Never take index.lock, so a killed one says nothing about who holds it.
+_READ_ONLY_SUBCOMMANDS = frozenset({
+    "rev-parse", "rev-list", "show", "log", "merge-base", "merge-tree", "ls-files",
+    "cat-file", "for-each-ref", "symbolic-ref"})
 
 
 def _git_timeout(args: tuple[str, ...]) -> int:
@@ -271,7 +275,8 @@ class LiveGit:
         # A lock older than the child's start belongs to some other process.
         starts = [started for argv, started in self.killed_children
                   if argv[:3] == ["git", "-C", self.worktree]
-                  and _git_step(tuple(argv[3:])).split()[-1] not in _NET_SUBCOMMANDS]
+                  and _git_step(tuple(argv[3:])).split()[-1]
+                  not in _NET_SUBCOMMANDS | _READ_ONLY_SUBCOMMANDS]
         if starts:
             try:
                 lock = _git_path("index.lock")

@@ -21,8 +21,9 @@
 #      branch the trigger does not watch.
 # Markers are whole-line comments inside the job, indented 4 or more spaces.
 #
-# Not seen: a push made inside a called script, action or reusable workflow, and a file
-# the job stages but does not declare.
+# Not seen: a git push split over lines without a backslash, a push made inside
+# a called script, action or reusable workflow, and a file the job stages but does not
+# declare.
 #
 # Usage: bin/check-workflow-self-trigger [file ...]
 #   default: .github/workflows/*.yml and *.yaml (relative to the current directory)
@@ -96,6 +97,9 @@ function overlaps(a, b) { return a == "" || b == "" || index(a, b) == 1 || index
 # True only when the canonical bot guard is a top-level && operand of the condition.
 function guarded(c,    g, i, k, ch, depth, before, after) {
   gsub(/[[:space:]]/, "", c)
+  # A YAML scalar that opens with a quote is quoted as a whole: drop the outer pair.
+  if (c ~ /^".*"$/) c = substr(c, 2, length(c) - 2)
+  else if (c ~ /^'.*'$/) { c = substr(c, 2, length(c) - 2); gsub(/''/, "'", c) }
   sub(/^[|>][+-]?/, "", c)
   gsub(/\$\{\{|\}\}/, "", c)
   g = "!(github.event.head_commit.author.name=='github-actions[bot]'&&contains(github.event.head_commit.message,'[auto]'))"
@@ -116,33 +120,59 @@ function guarded(c,    g, i, k, ch, depth, before, after) {
   return depth == 0
 }
 
+# One spelling per path, so "./mig//a.sql" and "mig/a.sql" compare equal.
+function norm(p) {
+  gsub(/\/+/, "/", p)
+  while (sub(/^\.\//, "", p)) ;
+  while (sub(/\/\.\//, "/", p)) ;
+  return p == "." ? "" : p
+}
+
+# True when the text runs git push. Quoted values collapse to one word first, so an option
+# such as -c user.name="CI Bot" does not hide the push. The raw text is tried too, which
+# keeps a push inside quotes visible.
+function pushes(s) {
+  if (s ~ GITPUSH) return 1
+  gsub(/\\"[^"\\]*\\"/, "Q", s)
+  if (s ~ GITPUSH) return 1
+  gsub(/"[^"]*"/, "Q", s)
+  if (s ~ GITPUSH) return 1
+  gsub(/'[^']*'/, "Q", s)
+  return s ~ GITPUSH
+}
+
 # Empty when the declared commit paths are safe, else what is wrong with them.
 function decl_fault(j,    n, d, i, k) {
   n = split(decl[j], d, /[[:space:]]+/)
   if (!np) return "its self-trigger-commits marker needs a readable on.push.paths list"
   for (i = 1; i <= n; i++) {
-    if (d[i] ~ /[*?\[]/) return "self-trigger-commits path " d[i] " must be a literal path"
+    if (d[i] ~ /[*?\["'$]|^[\/~]|(^|\/)\.\.(\/|$)/) return "self-trigger-commits path " d[i] " must be a literal path from the repo root"
     if (!index(body[j], d[i])) return "self-trigger-commits path " d[i] " is not named in the job"
     for (k = 1; k <= np; k++)
-      if (overlaps(d[i], paths[k])) return "committed path " d[i] " can match this workflow's on.push.paths"
+      if (overlaps(norm(d[i]), paths[k])) return "committed path " d[i] " can match this workflow's on.push.paths"
   }
   return ""
 }
 
+BEGIN {
+  GITPUSH = "(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([^A-Za-z0-9_-]|$)"
+}
 { sub(/\r$/, "") }
 /^[[:space:]]*$/ { next }
 /^[[:space:]]*#/ {
   if (sec == "jobs" && nj && /^    /) {
     v = trim($0)
-    if (v ~ /^# self-trigger-commits: /) decl[nj] = trim(substr(v, 24))
+    if (v ~ /^# self-trigger-commits: /) decl[nj] = trim(decl[nj] " " substr(v, 24))
     if (v ~ /^# self-trigger-ok: /) ok[nj] = trim(substr(v, 19))
   }
   next
 }
 
-/^[^[:space:]]/ {
+# A list may sit at column 0 under on:, so "- push" there is not a new top-level key.
+/^[^[:space:]]/ && !(sec == "on" && /^-/) {
   v = $0
   sub(/^[^:]*:/, "", v)
+  sub(/(^|[[:space:]])#.*/, "", v)
   v = trim(v)
   sec = "other"
   if (/^["']?on["']?[[:space:]]*:/) {
@@ -157,7 +187,10 @@ function decl_fault(j,    n, d, i, k) {
 sec == "other" { if (filesec == "") filesec = pat($0); next }
 
 sec == "on" {
-  v = trim($0)
+  v = $0
+  sub(/[[:space:]]#.*/, "", v)
+  v = trim(v)
+  if (!inpush && v ~ /^[\[{]/) flow = 1
   if (flow) { if (v ~ /(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/) push = 1; next }
   if (inpush && indent($0) <= pushind) inpush = inpaths = 0
   if (!inpush && v ~ /^(-[[:space:]]*)?["']?push["']?[[:space:]]*(:|$)/) {
@@ -181,7 +214,7 @@ sec == "on" {
 
 sec == "jobs" {
   if (/^  [^[:space:]]/) {
-    job[++nj] = trim($0); sub(/[[:space:]]*:.*/, "", job[nj]); inif = 0
+    job[++nj] = trim($0); sub(/[[:space:]]*:.*/, "", job[nj]); inif = 0; held = ""
   } else if (!nj || indent($0) < 2) unread("jobs: is not indented by 2 spaces")
   if (/^    if[[:space:]]*:/) {
     inif = 1; v = $0
@@ -192,7 +225,11 @@ sec == "jobs" {
   inif = 0
   body[nj] = body[nj] "\n" $0
   if (jobsec[nj] == "") jobsec[nj] = pat($0)
-  if (!gitpush[nj] && /(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push([^A-Za-z0-9_-]|$)/) gitpush[nj] = FNR
+  start = (held == "") ? FNR : start
+  line = held $0
+  held = ""
+  if (line ~ /\\$/) { held = substr(line, 1, length(line) - 1); next }
+  if (!gitpush[nj] && pushes(line)) gitpush[nj] = start
 }
 
 END {

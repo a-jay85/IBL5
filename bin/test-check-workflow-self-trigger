@@ -126,6 +126,9 @@ FOLDED=$'>-\n      x && !(github.event.head_commit.author.name == \'github-actio
 case_mk "guard: folded block" 0 "$ON" "$FOLDED" "" "$PAT" 'if git push; then'
 case_if "guard: expression braces" 0 "\${{ $GUARD }}"
 case_if "guard: after a grouped or" 0 "(a || b) && $GUARD"
+case_if "guard: double-quoted if" 0 "\"$GUARD\""
+case_if "guard: single-quoted if" 0 "'${GUARD//\'/\'\'}'"
+case_if "guard near miss: quoted or" 1 "\"$GUARD || x\""
 
 # --- guard near misses ----------------------------------------------------------
 case_if "guard near miss: or after" 1 "$GUARD || x"
@@ -143,11 +146,21 @@ case_mk "credential: workflow-level env" 1 "$ON"$'\nenv:\n  T: ${{ secrets.CI_PA
 
 # --- push command ---------------------------------------------------------------
 case_push "push command: global options" 1 'git -C d -c a=b push origin'
+case_push "push command: quoted option value" 1 'git -c user.name="CI Bot" -c user.email='"'a b'"' push'
+case_push "push command: escaped quotes" 1 'bash -c "git -c user.name=\"CI Bot\" push"'
+case_push "push command: inside quotes" 1 "bash -c 'git push'"
+case_push "push command: continued line" 1 $'git \\\n            -C d \\\n            push'
+case_push "push near miss: continued line" 0 $'git \\\n            stash; echo push'
 case_push "push near miss" 0 'echo git pushes; git stash push-x'
 
 # --- trigger --------------------------------------------------------------------
 case_on "trigger: on: push" 1 'on: push'
 case_on "trigger: list" 1 'on: [push, pull_request]'
+case_on "trigger: list at column 0" 1 $'on:\n- pull_request\n- push'
+case_on "trigger: list on the next line" 1 $'on:\n  [push, pull_request]'
+case_on "trigger: map on the next line" 1 $'on:\n  {push: {branches: [m]}}'
+case_on "trigger: list item with a comment" 1 $'on:\n  - push # c'
+case_on "trigger near miss: push in a comment" 0 $'on: # not push\n- pull_request # not push'
 case_on "trigger near miss: dispatch only" 0 $'on:\n  workflow_dispatch:\n    inputs:\n      x:\n        description: git push it'
 
 # --- paths ----------------------------------------------------------------------
@@ -160,6 +173,15 @@ case_mark "paths: marker without a filter" 1 "$ON" "$MARK_A"
 h_contains "no filter message" "$out" "needs a readable on.push.paths list"
 case_mark "paths: declared path not in job" 1 "$PATHS" $'    # self-trigger-commits: docs/zzz.sql\n'
 h_contains "not named message" "$out" "is not named in the job"
+MARK_X=$'    # self-trigger-commits: mig/a.sql\n'
+case_on_add() { case_mk "$1" "$2" "$PATHS" "$IFX" "$3" "$PAT" "$4"; }
+case_on_add "paths: first of two markers overlaps" 1 "$MARK_X$MARK_A" 'git add mig/a.sql; git push'
+h_contains "two markers message" "$out" "committed path mig/a.sql can match"
+case_on_add "paths: two safe markers" 0 "$MARK_A"$'    # self-trigger-commits: docs/b.sql\n' 'git add docs/b.sql; git push'
+for p in ./mig/a.sql .//mig/a.sql mig/./a.sql . '"mig/a.sql"' ../r/mig/a.sql '$D/a.sql' /w/mig/a.sql; do
+  case_on_add "paths: declared as $p" 1 $'    # self-trigger-commits: '"$p"$'\n' "git add $p; git push"
+done
+case_on_add "paths: ./ outside the filter" 0 $'    # self-trigger-commits: ./docs/b.sql\n' 'git add ./docs/b.sql; git push'
 
 # --- ok marker ------------------------------------------------------------------
 case_mark "ok marker: reason" 0 "$ON" $'    # self-trigger-ok: pushes only to a bot branch\n'

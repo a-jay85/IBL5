@@ -626,3 +626,36 @@ def test_marker_lines_says_changed_for_an_edited_there_note():
     assert jsb_proof.marker_lines(_note_plan(CHANGED_NOTES[0])) == "**jsb-native files:** changed"
     assert jsb_proof.marker_lines(_note_plan(READ_ONLY_NOTES[1])) == \
         "**jsb-native files:** reference only"
+
+
+IBL5_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _check_plan(tmp_path, plan_text, env=None):
+    plan = tmp_path / "jcl-fixture.md"
+    plan.write_text(plan_text, encoding="utf-8")
+    out = subprocess.run([str(IBL5_ROOT / "bin/check-plan"), str(plan)], cwd=IBL5_ROOT,
+                         env=env, capture_output=True, text=True, timeout=120)
+    return out.returncode, out.stdout + out.stderr
+
+
+def test_check_plan_wants_the_commit_line(tmp_path):
+    rc, out = _check_plan(tmp_path, _note_plan(CHANGED_NOTES[0]))
+    assert rc != 0
+    assert "[JCL] the plan shows jsb-native work" in out
+
+
+def test_check_plan_takes_pending_and_read_only_plans(tmp_path):
+    pending = _note_plan(CHANGED_NOTES[0], "**jsb-native commit:** pending")
+    assert "[JCL]" not in _check_plan(tmp_path, pending)[1]
+    assert "[JCL]" not in _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[3]))[1]
+
+
+def test_check_plan_reports_a_predicate_that_cannot_run(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "python3").write_text("#!/bin/sh\nexit 1\n")
+    (stub / "python3").chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}
+    _, out = _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[0]), env)
+    assert "[JCL] could not run" in out

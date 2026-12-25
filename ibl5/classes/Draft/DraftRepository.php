@@ -128,7 +128,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
         }
 
         $pid = $this->getNextAvailablePid();
-        $name = substr($playerName, 0, self::IBL_PLR_NAME_MAX_LENGTH);
+        $name = mb_substr($playerName, 0, self::IBL_PLR_NAME_MAX_LENGTH);
         $pos = $draftClassPlayer['pos'];
         $oo = $draftClassPlayer['oo'];
         $od = $draftClassPlayer['od'];

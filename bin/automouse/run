@@ -2362,7 +2362,7 @@ run_between_plans_canary() {
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2395,8 +2395,8 @@ run_between_plans_canary() {
     # it red on a healthy master and could park the queue (backlog#2419). The
     # workflow failure alert still reports that red. A red `deploy` or any real
     # test job still parks. Exact names.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production" \
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"

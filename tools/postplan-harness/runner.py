@@ -565,8 +565,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                   live=live, state_dir=state_dir, plan=plan)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
-        # Writer-only inputs (backlog#2386). res.classification, scope notes, merge-danger
-        # and how-to-revert below keep the master cls / files / diff.
+        # Writer inputs (backlog#2386, #2537): the pr-copy prompt, scope notes and
+        # how-to-revert describe this branch only. res.classification and merge-danger
+        # below keep the master cls / diff, because condition (18) floors on that diff.
         copy_rb, copy_cls, copy_files, copy_diff = _copy_inputs(git, cls, files, diff, log)
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
                                        files=copy_files, diff_body=copy_diff)
@@ -588,11 +589,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             copy["summary_md"] = check["corrected_body"]
         _inject_residual_phases(copy, plan, conf_files, log)
         log("phase2: starting scope check")
-        _inject_scope_notes(copy, plan, files, diff, copy["summary_md"], log)
+        _inject_scope_notes(copy, plan, copy_files, copy_diff, copy["summary_md"], log)
         _md_sd = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
         _inject_merge_danger(copy, worktree, diff, log, state_dir=_md_sd, slug=slug)
         phase2_merge_danger = _phase2_merge_danger_of(copy["summary_md"])
-        _inject_how_to_revert(copy, diff, log)
+        _inject_how_to_revert(copy, copy_diff, log)
         log("phase2: starting commit ADR gate")
         _commit_with_adr_draft(git, log, "phase2", llm=llm, worktree=worktree,
                                out_dir=out_dir, res=res)
@@ -3823,7 +3824,9 @@ def _inject_merge_danger(copy: dict, worktree: str, diff_body: str, log, *,
     and may raise Door / Blast radius. Always runs, fixture or live, degraded or not.
 
     Returns the merge-danger findings for the final body ([] when it carries one well-formed
-    line); a non-empty result marks the run degraded under `merge-danger`, which holds arming.
+    line). Each finding is logged here and Phase 2 drops the return value: a finding neither
+    degrades the run nor holds arming. The hold is condition (18) in harness/armable.py,
+    which reads the live PR body at arm time against the master-diff floor.
 
     An empty summary_md is the clean-tree rerun: the live body is left as is, and condition
     (18) reads that body at arm time."""
@@ -4014,12 +4017,12 @@ def _review_base(git, log=None, label="slim-review"):
 
 
 def _copy_inputs(git, cls, files, diff, log):
-    """Writer-only Phase 2 inputs (backlog#2386): (base, cls, files, diff) for the PR
-    copy, the commit message and the body-count pass. A stacked branch gets the diff
-    against its declared parent (LiveGit.copy_base). An unstacked branch, a double
-    without copy_base, an empty parent-scoped diff or a git error gets the master
-    objects back unchanged. res.classification, scope notes, merge-danger,
-    how-to-revert and every arming input keep the master diff."""
+    """Phase 2 writer inputs (backlog#2386, #2537): (base, cls, files, diff) for the PR
+    copy, the commit message, the body-count pass, scope notes and how-to-revert. A
+    stacked branch gets the diff against its declared parent (LiveGit.copy_base). An
+    unstacked branch, a double without copy_base, an empty parent-scoped diff or a git
+    error gets the master objects back unchanged. res.classification, merge-danger and
+    every arming input keep the master diff."""
     try:
         fn = getattr(git, "copy_base", None)
         rb = fn() if callable(fn) else MASTER_REVIEW_BASE

@@ -797,7 +797,9 @@ def _cc_text(text: str) -> str:
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
     # backtick pairing unclear, or one is left over to pair with a neighbor field
-    unclear = "``" in out or "\\`" in out or out.count("`") % 2 == 1
+    # or a link destination could take one, which GitHub reads before any code span
+    unclear = ("``" in out or "\\`" in out or out.count("`") % 2 == 1
+               or re.search(r"\]\((?:\S*|[^)]*)`", out))
     if unclear:  # an odd run of backslashes already escapes its backtick: leave it
         out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
     parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
@@ -1311,60 +1313,95 @@ MANUAL_TESTING_SENTINEL_TICKED = (
 
 
 # A backtick run whose info string holds a backtick is inline code, not a fence.
-_INLINE_CODE_RUN_RE = re.compile(r"\s*`{3,}(?!`)[^`]*`")
-_FENCE_RUN_RE = re.compile(r"\s*(?:`{3}|~{3})")
-_LIST_MARKER_RE = re.compile(r"( *)(?:[-*+]|\d{1,9}[.)])(?=( +)\S| *$)")
-_THEMATIC_BREAK_RE = re.compile(r" *([-*])(?: *\1){2,} *$")
+_FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,}) *$")
+_LIST_MARKER_RE = re.compile(r"( *)(?:[-*+]|(\d{1,9})[.)])(?=( +)\S| *$)")
+_THEMATIC_BREAK_RE = re.compile(r" *([-*_])(?: *\1){2,} *$")
+_SETEXT_RE = re.compile(r" {0,3}(?:-+|=+) *$")
+_ATX_HEADING_RE = re.compile(r" {0,3}#{1,6}(?: |$)")
 
 
-def _enter_list_items(line: str, items: list[int]) -> int:
+def _enter_list_items(line: str, items: list[int], in_para: bool) -> int:
     """Update `items`, the content columns of the open list items, for one non-blank,
-    tab-expanded line. Returns the column the line's own block indent counts from."""
+    tab-expanded line. Returns the column the line's own content counts from.
+
+    `in_para`: the line above is paragraph text. Plain text dedented right under it
+    continues that paragraph, so it closes no list item."""
     indent = len(line) - len(line.lstrip(" "))
+    dedented = bool(items) and indent < items[-1]
+    if dedented and in_para and not (
+            _LIST_MARKER_RE.match(line) or _THEMATIC_BREAK_RE.match(line)
+            or _ATX_HEADING_RE.match(line) or _FENCE_OPEN_RE.match(line)
+            or line.lstrip(" ").startswith((">", "<!--"))):
+        return indent
     while items and indent < items[-1]:
         items.pop()
-    base = items[-1] if items else 0
+    pos = items[-1] if items else 0
     if _THEMATIC_BREAK_RE.match(line):
-        return base
-    pos = base
+        return pos
     while (m := _LIST_MARKER_RE.match(line, pos)) and len(m.group(1)) < 4:
-        gap = len(m.group(2) or " ")
+        if in_para and not dedented and (m.group(3) is None or int(m.group(2) or 1) != 1):
+            break  # an empty item, or a number other than 1, cannot interrupt a paragraph
+        in_para = False
+        gap = len(m.group(3) or " ")
         # 5+ spaces after the marker: the item opens with indented code, one column in
         pos = m.end() + (gap if gap < 5 else 1)
         items.append(pos)
-    return base
+    return pos
 
 
-def _defuse_false_openers(body: str) -> str:
-    """`body`, line for line, with no false opener outside a fence left for
-    armable's fence reader to see.
+def _visible_lines(body: str) -> list[str]:
+    """The body's lines, one for one, with fenced and HTML-comment lines blanked.
 
-    A false opener is a line armable.FENCE_RE reads as a fence that CommonMark never
-    opens one on: indented 4+ columns past its list item, or inline code. Lines inside
-    a fence are untouched, so a closer still closes. Lines inside an HTML comment
-    change no state, as in armable._uncomment_lines."""
-    from .armable import _COMMENT_OPEN_RE, _fence_step  # armable imports classify at load time
+    armable._fence_step reads each line alone. This reader also follows list items, as
+    GitHub does: a fence can open on the list-marker line, it ends with its list item,
+    and a run indented 4+ columns past its item opens and closes nothing. Comment
+    blocks follow armable._uncomment_lines."""
+    from .armable import _COMMENT_OPEN_RE  # armable imports classify at load time
 
     out: list[str] = []
-    opener: str | None = None
+    fence = ""  # the open fence's run
+    fence_col = 0  # content column of the list item that holds it
     items: list[int] = []
-    in_comment = False
+    in_comment = in_para = empty_item = False
     for line in body.splitlines():
+        cols = line.expandtabs(4)
         if in_comment:
             in_comment = "-->" not in line
-        elif opener is None and (start := _COMMENT_OPEN_RE.match(line)):
+            out.append("")
+            continue
+        if fence and (not cols.strip() or len(cols) - len(cols.lstrip(" ")) >= fence_col):
+            closer = _FENCE_CLOSE_RE.match(cols, fence_col)
+            if closer and closer.group(1).startswith(fence):
+                fence = ""
+            out.append("")
+            continue
+        fence = ""  # a dedented line ended the list item, and its fence with it
+        if not cols.strip():
+            if empty_item:  # a blank line right under a bare marker ends its item
+                items.pop()
+            in_para = empty_item = False
+            out.append(line)
+            continue
+        content = cols[_enter_list_items(cols, items, in_para):]
+        empty_item = not content.strip() and bool(items)
+        if start := _COMMENT_OPEN_RE.match(line):
             in_comment = "-->" not in line[start.end():]
-        else:
-            if opener is None and line.strip():
-                cols = line.expandtabs(4)
-                base = _enter_list_items(cols, items)
-                indented = len(cols) - len(cols.lstrip(" ")) - base >= 4
-                if (_INLINE_CODE_RUN_RE.match(line)
-                        or (indented and _FENCE_RUN_RE.match(line))):
-                    line = line.replace("`", "x").replace("~", "x")
-            _, opener = _fence_step(line, opener)
+            in_para = False
+            out.append("")
+            continue
+        if opener := _FENCE_OPEN_RE.match(content):
+            fence, fence_col = opener.group(1), items[-1] if items else 0
+            in_para = False
+            out.append("")
+            continue
+        in_para = bool(content.strip()) and not (
+            _THEMATIC_BREAK_RE.match(cols) or _ATX_HEADING_RE.match(content)
+            or content.lstrip(" ").startswith(">")
+            or (in_para and _SETEXT_RE.match(content))
+            or (content.startswith("    ") and not in_para))
         out.append(line)
-    return "\n".join(out)
+    return out
 
 
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
@@ -1372,25 +1409,17 @@ def _manual_testing_span(body: str) -> tuple[int, int] | None:
     `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
     strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
 
-    Fence state follows armable._fence_step from the top of the body, as in
-    tests/md_window._manual_section, except that a false opener (_defuse_false_openers)
-    opens nothing here. A fenced `## rerun` line therefore does not end
-    the span, so the rows after it stay protected from fixer edits. A `## `
-    line inside an HTML comment does not end it either (`_uncomment_lines`).
+    Fenced and commented lines come back blank from `_visible_lines`. A fenced
+    `## rerun` line therefore does not end the span, so the rows after it stay
+    protected from fixer edits.
     """
-    from .armable import _fence_step, _uncomment_lines  # armable imports classify at load time
-
     start = None
-    opener: str | None = None
     pos = 0
-    visible = _uncomment_lines(_defuse_false_openers(body))
-    for line, seen in zip(body.splitlines(keepends=True), visible):
-        is_fence, opener = _fence_step(seen, opener)
-        if not is_fence and opener is None:
-            if start is None and _MANUAL_HEADING_RE.match(seen):
-                start = pos
-            elif start is not None and _NEXT_SECTION_RE.match(seen):
-                return start, pos
+    for line, seen in zip(body.splitlines(keepends=True), _visible_lines(body)):
+        if start is None and _MANUAL_HEADING_RE.match(seen):
+            start = pos
+        elif start is not None and _NEXT_SECTION_RE.match(seen):
+            return start, pos
         pos += len(line)
     return None if start is None else (start, len(body))
 

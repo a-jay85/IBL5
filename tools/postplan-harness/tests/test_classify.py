@@ -1551,9 +1551,39 @@ def test_close_calls_lands_above_manual_testing_after_a_false_fence_opener(false
     assert out.index(_CC_FALSE_OPENER_BLOCK) < out.index("## Manual Testing")
 
 
+@pytest.mark.parametrize("before", [
+    "- ```\n  code\n  ```",
+    "1. ```bash\n   code\n   ```",
+    "- a\n  - ~~~\n    code\n    ~~~",
+    "- item\n\n  ```\n  never closed",
+    "- ```\n  never closed",
+    "- item\nlazy text\n\n    ```\n    code\n  ```",
+])
+def test_close_calls_lands_above_manual_testing_after_a_list_fence(before):
+    body = f"{before}\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.index("## Manual Testing")
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("before", [
+    "- ```\n  code\n```",  # the dedented run ends the item and opens a new fence
+    "text\n2. ```\n```",  # a 2. line cannot interrupt a paragraph
+    "```\n    ```",  # a run indented 4+ columns closes nothing
+    "-\n\n  ```",  # a blank line ends an empty item
+])
+def test_manual_testing_span_skips_a_heading_a_later_fence_hides(before):
+    assert _manual_testing_span(f"{before}\n\n## Manual Testing\n\n- [ ] row\n") is None
+
+
+def test_render_close_calls_escapes_a_tag_after_a_backtick_link_destination():
+    block = render_close_calls([("[a](`) <details> `", "b", "c")])
+    assert "<details>" not in block
+
+
 @pytest.mark.parametrize("opener,closer", [
     ("```", "```"), ("   ```text", "```"), ("````", "````"), ("~~~ a`b", "~~~"),
-    ("  ```", "    ```")])
+    ("  ```", "   ```")])
 def test_manual_testing_span_still_skips_a_fenced_heading(opener, closer):
     body = f"{opener}\n## Manual Testing\n{closer}\n\n## Manual Testing\n\n- [ ] row\n"
     assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")

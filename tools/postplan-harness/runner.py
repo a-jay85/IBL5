@@ -1756,7 +1756,7 @@ def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
     else:
         log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
             f"pushed {sha[:8]} with different content; failing closed")
-    raise HarnessError(bg_ci.error_kind, bg_ci.evidence)
+    raise HarnessError(bg_ci.error_kind, f"phase2: {bg_ci.evidence}")
 
 
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
@@ -1782,7 +1782,10 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
                               gh_cmd=gh_cmd, run_git=run_git)  # pre-arm site
     if r.action == "diverged":
         ciwatch.reap_background_watch(bg_ci)
-        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence, disarm=False,
+        # A refused or failed sync can hide a merged stacked child on an armed PR.
+        # Adopting that child disarms (_restart_for_stacked_child), so this does too.
+        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence,
+                                   disarm=r.error_kind != gitutil.REMOTE_DIVERGED_KIND,
                                    kind=r.error_kind)
     if r.action == "synced":
         log(f"phase6.5: {r.evidence}; CI watch restarted on {r.remote_sha[:8]}")
@@ -4664,7 +4667,7 @@ _REDACT_RULES = (
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
 )
-_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?)\b")
+_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
 def _redact(text: str) -> str:

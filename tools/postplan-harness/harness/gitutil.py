@@ -529,9 +529,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                       _branch, expected_sha[:8])
 
     def _sync(branch_name: str) -> str:
-        if detached:
-            raise HarnessError(SYNC_FAILED_KIND, "could not update this folder: no branch is "
-                               "checked out, so its remote branch is unknown")
+        if not branch_name:
+            why = ("no branch is checked out" if detached
+                   else "git could not name the checked-out branch")
+            raise HarnessError(SYNC_FAILED_KIND, f"could not update this folder: {why}, "
+                               "so its remote branch is unknown")
         try:
             return sync_to_remote(branch_name, worktree, run_git=run_git)
         except HarnessError:
@@ -552,7 +554,10 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
 
     def _adopt(kind: str) -> Reconcile:
         if not tracked_tree_is_clean(worktree, run_git=run_git):
-            head = _run(["rev-parse", "HEAD"], worktree)
+            try:
+                head = _run(["rev-parse", "HEAD"], worktree)
+            except (subprocess.TimeoutExpired, OSError):
+                return _decline()
             if head.returncode != 0 or head.stdout.strip() != remote:
                 return _decline()
             # Already at the remote head: nothing to sync, so the edits are not at risk.
@@ -560,9 +565,8 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                 "synced", remote,
                 f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; "
                 "folder already there")
-        _b = _branch or _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree).stdout.strip()
         try:
-            new_sha = _sync(_b)
+            new_sha = _sync(_branch)
         except HarnessError as e:
             return _refused(e)
         return Reconcile(

@@ -13,6 +13,7 @@
 # HS_ONLY=trigger runs only the API trigger-event block (backlog#2028).
 # HS_ONLY=drophold stops after the drop-hold block (backlog#2157).
 # HS_ONLY=parity runs only the parity loop exemption block (backlog#2579).
+# HS_ONLY=simrecap runs only the class-name path rule block (backlog#2679).
 # HS_ONLY=vrneed stops after the vrneed replay block near the top.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -33,6 +34,35 @@ expect() { # name expected_rc actual_rc
 }
 # want <name> <haystack> <needle> — substring assertion.
 want() { if [[ "$2" == *"$3"* ]]; then h_pass "$1"; else h_fail "$1" "missing [$3] in: $2"; fi; }
+
+# ---- class-name path rule on the real tree (backlog#2679) ----
+# HS_ONLY=simrecap runs only this block.
+if [ -z "${HS_ONLY:-}" ] || [ "${HS_ONLY:-}" = simrecap ]; then
+    SR_UCC="$REPO_ROOT/bin/lib/ui-change-classifier.sh"
+    SR_FAIL=0
+    # sr_held: paths on stdin, prints the ones the UI path rule holds.
+    # shellcheck disable=SC2016  # $1 expands inside the child bash
+    sr_held() { bash -c 'set -euo pipefail; source "$1"; ui_paths_touch_ui || true' _ "$SR_UCC"; }
+    # sr_eq <name> <expected> <actual>: h_eq that also records a failure for the early exit.
+    sr_eq() { [ "$2" = "$3" ] || SR_FAIL=1; h_eq "$1" "$2" "$3"; }
+
+    # Every tracked page-output class outside the Cli exemption stays held.
+    for sr_s in View Renderer Formatter; do
+        sr_paths=$(git -C "$REPO_ROOT" ls-files -- ibl5/classes \
+            | grep -E "${sr_s}[.]php\$" | grep -vE '^ibl5/classes/Cli/[^/]+[.]php$' || true)
+        sr_any=no; [ -z "$sr_paths" ] || sr_any=yes
+        sr_eq "sr_${sr_s}_classes_found" yes "$sr_any"
+        sr_eq "sr_every_${sr_s}_class_held" "$sr_paths" "$(printf '%s\n' "$sr_paths" | sr_held)"
+    done
+    # The rule itself is unchanged: a Formatter name is held in any folder.
+    for sr_p in ibl5/classes/SimRecap/InjuryLineFormatter.php ibl5/classes/Example/SampleFormatter.php; do
+        sr_eq "sr_formatter_name_held ${sr_p##*/}" "$sr_p" "$(printf '%s\n' "$sr_p" | sr_held)"
+    done
+    # Near miss: the word must end the class name.
+    sr_eq sr_formatter_prefix_not_held "" "$(printf '%s\n' ibl5/classes/SimRecap/FormatterHelper.php | sr_held)"
+
+    if [ "${HS_ONLY:-}" = simrecap ]; then exit "$SR_FAIL"; fi
+fi
 
 # ---- parity loop PR exemption (ADR-0062 Update, backlog#2579) ----
 # HS_ONLY=parity runs only this block.

@@ -193,7 +193,7 @@ function rdtext(t,    v) { # each $NAME in text that another process will read
 function newcmd() {
     W[F] = ""; has[F] = 0; qat[F] = 0; CW[F] = ""; PV[F] = ""; nargs[F] = 0; redir[F] = 0
     plain[F] = " "; decl[F] = ""; late[F] = ""; cmdenv[F] = " "; sh[F] = 0; tst[F] = 0
-    envw[F] = 0; penv[F] = 0; brack[F] = 0; optarg[F] = 0; dx[F] = 0
+    envw[F] = 0; penv[F] = 0; brack[F] = 0; optarg[F] = 0; dx[F] = 0; names[F] = 0
 }
 function push(t, tr) {
     F++; ft[F] = t; trans[F] = tr; base[F] = n; op[F] = ";"; lstart[F] = n; cstart[F] = n
@@ -230,7 +230,7 @@ function envword(w) { # one word after env: options, NAME=value, then the comman
     else envw[F] = 0
 }
 function keyword(w,    t) { # handles a reserved word in command position; 0 = not one
-    if (w == "time") return 1
+    if (w == "time" || w == "-p") return 1 # -p is the one option of time
     if (w == "!") { ncmd[F] = 9; return 1 }
     if (w == "if") { push("i", op[F] == ";" && !fnp[F]); return 1 }
     if (w == "while" || w == "until") { push("w", op[F] == ";" && !fnp[F]); return 1 }
@@ -281,6 +281,10 @@ function endword(    w, q, v) {
         cmdenv[F] = plain[F]; plain[F] = " "; CW[F] = w
         if (w == "let" || w == "compgen") die(w == "let" ? "?" : "*")
         if (w == "[[" && !q) brack[F] = 1
+    } else if (CW[F] ~ /^(command|builtin)$/ && !nargs[F] && w ~ /^(-p|--)$/) {
+        # an option of the prefix: the command is still to come
+    } else if (CW[F] ~ /^(command|builtin)$/ && !nargs[F] && w ~ /^(command|builtin|cd|pushd|export|declare|typeset|local|readonly|set|eval|trap|read|mapfile|readarray)$/) {
+        CW[F] = w
     } else {
         nargs[F]++
         if (iscode()) queue(w, CW[F] == "eval" || CW[F] == "trap")
@@ -290,11 +294,14 @@ function endword(    w, q, v) {
                 if (w ~ /^-.*n/) die("?")
                 if (w ~ /^-.*x/) dx[F] = 1
             } else {
+                names[F]++
                 if (CW[F] == "export") dx[F] = 1
                 if (v != "") decl[F] = decl[F] v " "
                 else if (CW[F] == "export" && ident(w) && visible(w, 0)) decl[F] = decl[F] w " "
             }
         }
+        # The directory cd goes to. `cd -` goes to the one the caller was in last.
+        else if (CW[F] == "cd" || CW[F] == "pushd") { if (w == "-") die("OLDPWD"); else if (w !~ /^-/) names[F]++ }
         else if (CW[F] == "read" || CW[F] == "mapfile" || CW[F] == "readarray") setter(w)
         else if (CW[F] == "for" && nargs[F] == 1) { if (ident(w)) loopv[F] = w; else die("?") }
         else if (CW[F] == "case" && ft[F] == "c" && w == "in" && !q && nargs[F] == 2) pm[F] = 1
@@ -320,7 +327,10 @@ function endcmd(sep,    any) {
     any = (CW[F] != "" || plain[F] != " ")
     if (!any && sep == "\n" && op[F] != ";") return
     if (envw[F] || penv[F] == 1) die("*")
-    if (CW[F] ~ /^(export|declare|typeset|local|readonly|set)$/ && nargs[F] == 0) die("*")
+    if (CW[F] == "set" && nargs[F] == 0) die("*")
+    # With options and no name these list every variable, and a bare cd goes to $HOME.
+    if (CW[F] ~ /^(export|declare|typeset|local|readonly)$/ && !names[F]) die("*")
+    if ((CW[F] == "cd" || CW[F] == "pushd") && !names[F]) die("HOME")
     if (any) { ncmd[F]++; istrue[F] = (ncmd[F] == 1 && nargs[F] == 0 && (CW[F] == "true" || CW[F] == ":")) }
     if (sep != "|" && sep != "&") {
         if (CW[F] == "") commit(plain[F], 0)
@@ -486,8 +496,8 @@ END {
 }
 AWK
 )
-# A program that reads the environment by name with no `$` in the row.
-ROW_OUT_ENVLIB_RE='(^|[^A-Za-z0-9_])(ENVIRON|getenv|putenv|os\.environ|process\.env|_ENV)([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_.])(ENV[[{]|env\.[A-Za-z_])'
+# A program that reads the environment, or asks for the home directory, with no `$` in the row.
+ROW_OUT_ENVLIB_RE='(^|[^A-Za-z0-9_])(ENVIRON|getenvb?|putenv|environb?|process\.env|_ENV)([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9_.])(ENV[[{.]|env\.[A-Za-z_])|%ENV|homedir|expanduser|expandvars|expand_path|getpw(uid|nam|ent)|userInfo|\.home([^A-Za-z0-9_]|$)'
 
 # row_reads_outside <cmd> [<worktree root>] exits 0 and prints the reason when the command text
 # names a path the prefire pass key does not cover, else exits 1. The key hashes this worktree and
@@ -504,8 +514,6 @@ ROW_OUT_ABS_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+[A-Za-z0-9_.$~*{]|:[-=+?]?/[A-
 ROW_OUT_ROOT_RE='(^|[[:space:]"'"'"'=({;,&|<>`@])/+($|[[:space:]"'"'"'`;,&|<>)}])'
 ROW_OUT_REL_RE='(^|[^[:alnum:]_.])\.\.(/|[[:space:]"'"'"'`);&|]|$)|(^|[[:space:]])-[A-Za-z]+\.\.(/|[[:space:]"'"'"'`);&|]|$)'
 ROW_OUT_TILDE_RE='(^|[[:space:]"'"'"'=:(<])~([/A-Za-z+-]|$)|(^|[[:space:]])~([[:space:]);&|]|$)'
-# Bare `cd`, with or without options, goes to $HOME, and `cd -` goes to an inherited $OLDPWD.
-ROW_OUT_CD_RE='(^|[;&|({!]|(^|[[:space:];&|(])(then|do|else|elif|if|while|until))[[:space:]]*cd([[:space:]]+-[-LPe@]*)*[[:space:]]*($|[;&|)}])'
 # The shared git dir and this worktree's own git dir both sit in the main checkout.
 ROW_OUT_GIT_RE='--git-common-dir|--(absolute-)?git-dir|--git-path|worktree[[:space:]]+list'
 # A row that holds the worktree's absolute path can also name its parent or a sibling: cut the last
@@ -571,7 +579,7 @@ row_reads_outside() {
         || { printf 'text this check cannot read\n'; return 0; }
     # "$d"/x and "$(cmd)"/x continue a word, so their slash starts no path.
     c=$(sed -E -e 's#"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"/#V/#g' -e 's#\)"/#)/#g' <<< "$c")
-    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_ROOT_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_CD_RE" "$ROW_OUT_GIT_RE"; do
+    for re in "$ROW_OUT_ABS_RE" "$ROW_OUT_REL_RE" "$ROW_OUT_ROOT_RE" "$ROW_OUT_TILDE_RE" "$ROW_OUT_GIT_RE"; do
         [[ "$c" =~ $re ]] || continue
         printf 'a path outside this worktree (matched [%s])\n' "${BASH_REMATCH[0]}"
         return 0

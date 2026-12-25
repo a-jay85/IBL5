@@ -1090,6 +1090,25 @@ cd 2>/dev/null; ls
 cd >/dev/null 2>&1; ls
 cd 2>&1; ls
 cd >&/dev/null; ls
+command cd && ls
+command -p cd -P && ls
+builtin cd && ls
+command builtin cd - && ls
+"cd" && ls
+\cd && ls
+time cd && ls
+time -p cd && ls
+FOO=1 cd && ls
+FOO=1 cd -- && ls
+bash -c 'cd && grep -q x .claude/settings.json'
+bash -c cd
+eval 'cd; ls'
+case a in a) cd;; esac; sh x.sh
+case a in a) cd -;; esac; sh x.sh
+x=$(cd; ls)
+pushd && sh x.sh
+pushd - && sh x.sh
+command pushd && sh x.sh
 grep -rf/abs/pat x
 tar -xzf/abs/a.tar
 gcc -xI../sib x.c
@@ -1123,6 +1142,29 @@ test -v JSB_DIR
 env | grep JSB_DIR
 cd ibl5 && printenv | grep JSB_DIR
 export -p | grep JSB_DIR
+declare -x | grep -q JSB_DIR
+declare | grep JSB_DIR
+typeset -x | grep JSB_DIR
+typeset +x | grep JSB_DIR
+export -- | grep JSB_DIR
+readonly -a
+command export | grep JSB_DIR
+command declare -x | grep JSB_DIR
+builtin declare -p | grep JSB_DIR
+command set | grep JSB_DIR
+python3 -c 'from pathlib import Path; assert (Path.home()/"claude-plans/x.md").exists()'
+python3 -c 'import os; print(os.path.expanduser("~"))'
+python3 -c 'import os; print(os.path.expandvars("%JSB_DIR%"))'
+python3 -c 'from os import environ; print(environ)'
+python3 -c 'import os; print(os.environb)'
+python3 -c 'import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)'
+node -e 'console.log(require("os").homedir())'
+node -e 'console.log(os.userInfo())'
+ruby -e 'puts Dir.home'
+ruby -e 'puts File.expand_path("~")'
+ruby -e 'puts ENV.fetch("D")'
+perl -e 'print keys %ENV'
+php -r 'print_r(posix_getpwuid(1));'
 diff -q bin/x "$(dirname "$(git rev-parse --show-toplevel)")/other/bin/x"
 d=$(pwd); cat "${d%/*}/other/f"
 d=$(git rev-parse --show-toplevel); cat "${d%/*}/other/f"
@@ -1204,6 +1246,22 @@ env FOO=1 bash x.sh
 ls "$(dirname bin/x)"
 f=ibl5/x.php; ls "${f%.php}"
 cd "$(pwd)" && ls
+command cd ibl5 && ls
+builtin cd -P ibl5 && ls
+FOO=1 cd ibl5 && ls
+pushd ibl5 && ls && popd
+bash -c 'cd ibl5 && ls'
+case a in a) cd ibl5;; esac; ls
+command -v cd
+command -v export
+echo cd; ls
+grep -c cd f
+grep -c pushd f
+declare -a A=(x); ls
+declare -r D=1; ls "$D"
+command export D=ibl5; printenv D
+grep -c home f
+sh bin/environment-check
 ROWS
 )
     [ -z "$bad" ] || note "wrongly flagged: $bad"
@@ -4135,35 +4193,49 @@ gone_parent_loop() {
     chmod +x "$R/bin/fam-solo" "$R/bin/test-solo-user"
     mk_loop_fixture docs/base.txt fam-one fam-three
     (
-        set -e; cd "$R"
-        git checkout -q master && git checkout -q -b par
-        printf '# landed\n' >> "$landed"
-        git add -A && git commit -q -m parent
-        git checkout -q -B feat
-        printf '# own\n' >> "$own"
-        git add -A && git commit -q -m child
-        git config branch.feat.iblBase par
-        git config branch.feat.iblBaseTip "$(git rev-parse par)"
-        git checkout -q master && git merge -q --squash par >/dev/null 2>&1; git commit -q -m squash
+        # `set -e` does nothing in a subshell that `||` follows, so each step is chained by hand.
+        cd "$R" && git checkout -q master && git checkout -q -b par \
+            && printf '# landed\n' >> "$landed" && git add -A && git commit -q -m parent \
+            && git checkout -q -B feat \
+            && printf '# own\n' >> "$own" && git add -A && git commit -q -m child \
+            && git config branch.feat.iblBase par \
+            && git config branch.feat.iblBaseTip "$(git rev-parse par)" \
+            && git checkout -q master && git merge -q --squash par >/dev/null 2>&1 \
+            && git commit -q -m squash || exit 1
         for p in "$@"; do
-            if [ -n "${GONE_LATER_TOP:-}" ]; then { printf '# later\n'; cat "$p"; } > "$D/later" && cat "$D/later" > "$p"
-            else printf '# later\n' >> "$p"; fi
+            if [ -n "${GONE_LATER_TOP:-}" ]; then
+                { printf '# later\n' && cat "$p"; } > "$D/later" && cat "$D/later" > "$p" || exit 1
+            else
+                printf '# later\n' >> "$p" || exit 1
+            fi
         done
-        git add -A && git commit -q -m later
-        git update-ref refs/remotes/origin/master master
-        git checkout -q feat
-        [ -n "${GONE_NO_MERGE:-}" ] || git merge -q --no-edit origin/master >/dev/null
+        git add -A && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q feat || exit 1
+        [ -n "${GONE_NO_MERGE:-}" ] || git merge -q --no-edit origin/master >/dev/null || exit 1
         if [ -n "${GONE_AFTER:-}" ]; then # master changes the same files again, after the merge
-            git checkout -q master
-            for p in "$@"; do printf '# after\n' >> "$p"; done
-            git add -A && git commit -q -m after
-            git update-ref refs/remotes/origin/master master
-            git checkout -q feat
+            git checkout -q master || exit 1
+            for p in "$@"; do printf '# after\n' >> "$p" || exit 1; done
+            git add -A && git commit -q -m after && git update-ref refs/remotes/origin/master master \
+                && git checkout -q feat || exit 1
         fi
         git branch -q -D par
     ) || { echo "HARNESS-SETUP: gone-parent loop fixture failed" >&2; exit 2; }
     write_plan "$(row 1 "$LOOP_FAM_ESC")"
     OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+}
+
+# A setup step that fails must stop the harness, not leave a half-built fixture to test.
+case_gone_parent_loop_setup_failure_stops() {
+    local bad
+    for bad in "no-dir/x docs/own.txt docs/base.txt" "docs/landed.txt no-dir/x docs/base.txt" \
+        "docs/landed.txt docs/own.txt no-dir/x"; do
+        new_case
+        # shellcheck disable=SC2086 # three paths, no spaces in any of them
+        OUT=$(gone_parent_loop $bad 2>&1; echo "went on"); RC=$?
+        want_rc 2
+        want_out "HARNESS-SETUP: gone-parent loop fixture failed"
+        refute_out "went on"
+    done
 }
 
 # CI sees only bin/fam-solo here, which no loop harness names. So it runs neither harness and the row
@@ -4606,6 +4678,7 @@ test_deleted_parent_pytest_selects_child_files
 case_deleted_parent_shell_drops_landed
 case_deleted_parent_bin_help_drops_landed
 case_deleted_parent_matrix_loop_drops_landed
+case_gone_parent_loop_setup_failure_stops
 case_gone_parent_loop_ignores_master_files
 case_gone_parent_loop_ignores_landed_file_master_changed
 case_gone_parent_loop_covered_still_skips

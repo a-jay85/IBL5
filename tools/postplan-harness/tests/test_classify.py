@@ -1559,6 +1559,25 @@ def test_manual_testing_span_still_skips_a_fenced_heading(opener, closer):
     assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")
 
 
+@pytest.mark.parametrize("prefix", [
+    "- item\n\n    ```\n    code\n  ```\n",
+    "- item\n    ~~~\n    code\n  ~~~\n",
+    "1. item\n\n\t```\n\tcode\n   ```\n",
+    "- a\n  - b\n\n      ```\n      ## Manual Testing\n    ```\n",
+    "- - a\n\n       ```\n       code\n    ```\n",
+    "- item\n\n        ```\n",  # 6 columns past the item: indented code
+    "- item\n\ntext\n\n    ```\n",  # the item ended, so this is indented code
+    "* * *\n\n    ```\n",  # a rule opens no item
+    "<!--\n```\n-->\n\n``` x ``` is inline code\n",
+    "<!-- ``` -->\n\n    ```\n",
+])
+def test_close_calls_land_above_manual_testing_after_a_list_or_comment_fence(prefix):
+    body = f"{prefix}\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body) == (body.rindex("## Manual Testing"), len(body))
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.rindex("## Manual Testing")
+
+
 def test_commented_heading_after_a_false_opener_stays_hidden():
     body = "    ```\n\n<!--\n## Manual Testing\n-->\n\n## Manual Testing\n\n- [ ] row\n"
     assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")

@@ -1169,9 +1169,9 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
 _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
-# Restore-only span. The arming gate reads GitHub's rendered HTML
-# (harness/manual_html.py), so this Markdown span is used only by the restore
-# below. It ends the `## Manual Testing` window at the next `^## ` line only; a
+# Section span for the body edits, never for the arming gate, which reads GitHub's
+# rendered HTML (harness/manual_html.py). Its users are the restore below, the
+# upserts that place a block by it, and the tick sentinel. It ends the `## Manual Testing` window at the next `^## ` line only; a
 # `###` line is inside the window (backlog#1188), so its end regex is this one,
 # never _NEXT_HEADING_RE. Every restored body that is posted goes through
 # manual_html.guard_section, which compares the rendered section before and
@@ -1310,34 +1310,70 @@ MANUAL_TESTING_SENTINEL_TICKED = (
     "Phase 6.7; each is covered by an automated check that passed.")
 
 
-# Lines armable.FENCE_RE reads as a fence that CommonMark never opens one on: indented
-# 4+ columns, or a backtick run whose info string holds a backtick (inline code).
-_FALSE_OPENER_RE = re.compile(r"^(?: {4,}| {0,3}\t)\s*(?:`{3}|~{3})|^\s*`{3,}(?!`)[^`]*`")
+# A backtick run whose info string holds a backtick is inline code, not a fence.
+_INLINE_CODE_RUN_RE = re.compile(r"\s*`{3,}(?!`)[^`]*`")
+_FENCE_RUN_RE = re.compile(r"\s*(?:`{3}|~{3})")
+_LIST_MARKER_RE = re.compile(r"( *)(?:[-*+]|\d{1,9}[.)])(?=( +)\S| *$)")
+_THEMATIC_BREAK_RE = re.compile(r" *([-*])(?: *\1){2,} *$")
+
+
+def _enter_list_items(line: str, items: list[int]) -> int:
+    """Update `items`, the content columns of the open list items, for one non-blank,
+    tab-expanded line. Returns the column the line's own block indent counts from."""
+    indent = len(line) - len(line.lstrip(" "))
+    while items and indent < items[-1]:
+        items.pop()
+    base = items[-1] if items else 0
+    if _THEMATIC_BREAK_RE.match(line):
+        return base
+    pos = base
+    while (m := _LIST_MARKER_RE.match(line, pos)) and len(m.group(1)) < 4:
+        gap = len(m.group(2) or " ")
+        # 5+ spaces after the marker: the item opens with indented code, one column in
+        pos = m.end() + (gap if gap < 5 else 1)
+        items.append(pos)
+    return base
 
 
 def _defuse_false_openers(body: str) -> str:
     """`body`, line for line, with no false opener outside a fence left for
-    armable's fence reader to see. Lines inside a fence are untouched, so a closer
-    still closes."""
-    from .armable import _fence_step  # armable imports classify at load time
+    armable's fence reader to see.
+
+    A false opener is a line armable.FENCE_RE reads as a fence that CommonMark never
+    opens one on: indented 4+ columns past its list item, or inline code. Lines inside
+    a fence are untouched, so a closer still closes. Lines inside an HTML comment
+    change no state, as in armable._uncomment_lines."""
+    from .armable import _COMMENT_OPEN_RE, _fence_step  # armable imports classify at load time
 
     out: list[str] = []
     opener: str | None = None
+    items: list[int] = []
+    in_comment = False
     for line in body.splitlines():
-        if opener is None and _FALSE_OPENER_RE.match(line):
-            line = line.replace("`", "x").replace("~", "x")
-        _, opener = _fence_step(line, opener)
+        if in_comment:
+            in_comment = "-->" not in line
+        elif opener is None and (start := _COMMENT_OPEN_RE.match(line)):
+            in_comment = "-->" not in line[start.end():]
+        else:
+            if opener is None and line.strip():
+                cols = line.expandtabs(4)
+                base = _enter_list_items(cols, items)
+                indented = len(cols) - len(cols.lstrip(" ")) - base >= 4
+                if (_INLINE_CODE_RUN_RE.match(line)
+                        or (indented and _FENCE_RUN_RE.match(line))):
+                    line = line.replace("`", "x").replace("~", "x")
+            _, opener = _fence_step(line, opener)
         out.append(line)
     return "\n".join(out)
 
 
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
-    """`(start, end)` of the restore window: the first unfenced
+    """`(start, end)` of the section's edit window: the first unfenced
     `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
-    Restore-only; strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+    strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
 
     Fence state follows armable._fence_step from the top of the body, as in
-    tests/md_window._manual_section, except that a false opener (_FALSE_OPENER_RE)
+    tests/md_window._manual_section, except that a false opener (_defuse_false_openers)
     opens nothing here. A fenced `## rerun` line therefore does not end
     the span, so the rows after it stay protected from fixer edits. A `## `
     line inside an HTML comment does not end it either (`_uncomment_lines`).

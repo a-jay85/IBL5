@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/a-jay85/IBL5/engine/internal/offseason"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
@@ -96,9 +97,11 @@ type phaseFile struct {
 }
 
 type plrDiff struct {
-	Format     string         `json:"format"`
-	DrawsMatch bool           `json:"draws_match"`
-	Players    []plrDiffEntry `json:"players"`
+	Format     string `json:"format"`
+	DrawsMatch bool   `json:"draws_match"`
+	// Players lists every miss: a field, a missing row, a line outside the rows,
+	// or, when there is none of those, the first line whose bytes differ.
+	Players []plrDiffEntry `json:"players"`
 	// LoadRolled lists the differences that do not count as a miss: the height and
 	// weight JSB rolled before the recording started. See splitLoadRolled.
 	LoadRolled []plrDiffEntry `json:"load_rolled"`
@@ -196,6 +199,10 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		if phase == "camp" {
 			entries, junk = splitJunkRatings(entries)
 		}
+		// An empty players list must mean the files match, byte for byte, outside the
+		// columns in the other two lists. A list of "line" entries alone must mean the
+		// same of the rows.
+		entries = addByteDiff(entries, postPLR, res.post.PLR, slices.Concat(loadRolled, junk))
 	}
 
 	// Write only after every check passed, so a refused run leaves no files.
@@ -210,6 +217,27 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(rep)
+}
+
+// addByteDiff appends the first byte difference when no entry names a row. A
+// "line" entry already reports a line outside the rows, so beside one only the
+// rows are compared.
+func addByteDiff(entries []plrDiffEntry, jsb, eng []byte, listed []plrDiffEntry) []plrDiffEntry {
+	if len(entries) == 0 {
+		if d, ok := byteDiff(jsb, eng, listed); ok {
+			entries = append(entries, d)
+		}
+	} else if onlyLineEntries(entries) {
+		if d, ok := lineByteDiff(rowLines(jsb), rowLines(eng), listed); ok {
+			entries = append(entries, d)
+		}
+	}
+	return entries
+}
+
+// onlyLineEntries reports whether there are entries and every one is a "line" entry.
+func onlyLineEntries(entries []plrDiffEntry) bool {
+	return len(entries) > 0 && !slices.ContainsFunc(entries, func(d plrDiffEntry) bool { return d.Field != "line" })
 }
 
 // loadPhaseFiles reads the files a phase starts from. A phase dir must have the

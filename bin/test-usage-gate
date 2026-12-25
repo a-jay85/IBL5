@@ -796,6 +796,61 @@ test_token_reclaim_dead_pid() {
     wait "$live" 2>/dev/null
 }
 
+# A token whose taker has run mkdir but not yet written the holder line gets 600 s,
+# counted from the dir mtime.
+test_token_reclaim_unstamped_fresh_kept() {
+    local name d
+    for name in missing empty junk_at; do
+        new_env
+        d="$IBL5_USAGE_GATE_STATE_DIR/drain-token.d"
+        mkdir -p "$d"
+        case "$name" in
+            empty)   : > "$d/holder" ;;
+            junk_at) printf '%s\n' "$SID_A" > "$d/holder" ;;
+        esac
+        gate_run usage_token_reclaim_dead
+        assert_file "token_unstamped_fresh:$name-kept" "$d"
+    done
+}
+
+test_token_reclaim_unstamped_aged_dropped() {
+    local name d
+    for name in missing empty junk_at; do
+        new_env
+        d="$IBL5_USAGE_GATE_STATE_DIR/drain-token.d"
+        mkdir -p "$d"
+        case "$name" in
+            empty)   : > "$d/holder" ;;
+            junk_at) printf '%s\n' "$SID_A" > "$d/holder" ;;
+        esac
+        touch -t 202001010000 "$d"
+        gate_run usage_token_reclaim_dead
+        assert_no_file "token_unstamped_aged:$name-dropped" "$d"
+    done
+}
+
+# A dir with no holder file is unowned: the next acquire takes it, without the 600 s wait.
+test_token_acquire_adopts_orphan_dir() {
+    new_env
+    local rc
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/drain-token.d"
+    gate_run "usage_token_acquire $SID_A 99999"; rc=$?
+    assert_eq token_orphan:acquires 0 "$rc"
+    assert_eq token_orphan:holder "$SID_A" "$(gate_run usage_token_holder)"
+}
+
+# An acquire with no pid writes "sid  at": the empty pid field must not take the stamp.
+test_token_reclaim_no_pid_holder() {
+    new_env
+    local d="$IBL5_USAGE_GATE_STATE_DIR/drain-token.d"
+    gate_run "usage_token_acquire $SID_A"
+    gate_run usage_token_reclaim_dead
+    assert_file token_no_pid:fresh-kept "$d"
+    printf '%s  %s\n' "$SID_A" 1577836800 > "$d/holder"
+    gate_run usage_token_reclaim_dead
+    assert_no_file token_no_pid:aged-dropped "$d"
+}
+
 test_delta_log_throttle() {
     new_env
     local log="$IBL5_USAGE_GATE_STATE_DIR/deltas.jsonl"

@@ -1,6 +1,6 @@
 ---
 description: Rationale for snake-casing PascalCase/camelCase columns across the schema (Tiers 3-5 of the sql-column-naming audit), enforced by a PHPStan rule. Covers the multi-PR roadmap from player ratings through awards/voting/legacy-nuke cleanup.
-last_verified: 2026-10-24
+last_verified: 2026-12-24
 ---
 
 # ADR-0010: Cosmetic Case-Consistency Renames (Tier 3)
@@ -42,6 +42,12 @@ Tier 3 proceeds as a four-PR sequence, each following the Tier 1/2 playbook: foc
 - New PHPStan rule `BanNonSnakeCaseColumnsRule` (identifier `ibl.bannedNonSnakeCaseColumn`) flags any backtick-quoted reference to the PR-1 old names in SQL string literals under `classes/` (and `html/` if it exists). PRs 2–4 extend this same rule's `BANNED_TOKENS` list with their scope.
 - `BanReservedWordColumnsRule` is extended with `` `key` `` (same identifier `ibl.bannedReservedWordColumn`, consistent with Tier 1's precedent).
 - `SchemaValidator` asserts every renamed destination column at boot via `ibl5/config/schema-assertions.php`.
+
+## Addendum — State after the rename sequence (2026-12-24) <!-- slop-ok -->
+
+- **Tier 6 shipped.** The Tier 5 notes below defer box-score and schedule tables to a future PR. `ibl5/migrations/121_snake_case_boxscore_and_schedule_columns.sql` has since renamed them, and `BanNonSnakeCaseColumnsRule` bans the old names.
+- **Old names still appear in `classes/`.** The PR 1 consequence expected zero grep hits for `playingTime` or `PGDepth`. A grep today finds both, for example as PHP array keys in `ibl5/classes/PlrParser/PlrLineParser.php`.
+- **Cache call sites moved.** The PR 1 consequence says four production call sites and names `RecordHoldersRepository` among them. That class has no `cache_key` query today. `ibl5/classes/RecordHolders/RecordAnnouncementRepository.php` does.
 
 ## Alternatives Considered
 

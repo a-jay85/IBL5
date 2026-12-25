@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Voting;
 
+use Repositories\PlayerTeamJoinQuery;
 use Voting\Contracts\VotingRepositoryInterface;
 use Voting\Contracts\VotingResultsServiceInterface;
 
@@ -16,6 +17,8 @@ use Voting\Contracts\VotingResultsServiceInterface;
  */
 class VotingRepository extends \Database\BaseMysqliRepository implements VotingRepositoryInterface
 {
+    use PlayerTeamJoinQuery;
+
     public const BLANK_BALLOT_LABEL = '(No Selection Recorded)';
 
     /** @var list<string> Allowlisted ASG ballot columns (ibl_votes_ASG) */
@@ -193,18 +196,44 @@ class VotingRepository extends \Database\BaseMysqliRepository implements VotingR
      */
     public function fetchPlayerIdsByNames(array $names): array
     {
+        $playerNames = [];
+        foreach ($names as $name) {
+            $playerNames[] = VotingResultsService::extractPlayerName($name);
+        }
+
         $rows = $this->fetchAllInList(
-            "SELECT pid, name FROM `ibl_plr` WHERE name IN ({IN})",
+            "SELECT p.pid, p.name, t.team_name FROM `ibl_plr` p
+             " . $this->playerTeamLeftJoin() . "
+             WHERE p.name IN ({IN})",
             's',
-            $names
+            $playerNames
         );
+
+        /** @var array<string, list<array{pid: int, team: string}>> $players */
+        $players = [];
+        foreach ($rows as $row) {
+            $playerName = is_string($row['name']) ? $row['name'] : '';
+            $team = $row['team_name'] ?? null;
+            $players[$playerName][] = [
+                'pid' => self::scalarToInt($row['pid']),
+                'team' => is_string($team) ? $team : '',
+            ];
+        }
 
         /** @var array<string, int> $pidMap */
         $pidMap = [];
-        foreach ($rows as $row) {
-            $name = is_string($row['name']) ? $row['name'] : '';
-            $pid = is_int($row['pid']) ? $row['pid'] : 0;
-            $pidMap[$name] = $pid;
+        foreach ($names as $name) {
+            $matches = $players[VotingResultsService::extractPlayerName($name)] ?? [];
+            if (count($matches) > 1) {
+                $team = VotingResultsService::extractTeamName($name);
+                $matches = array_values(array_filter(
+                    $matches,
+                    static fn (array $player): bool => $team !== '' && strcasecmp($player['team'], $team) === 0
+                ));
+            }
+            if (count($matches) === 1) {
+                $pidMap[$name] = $matches[0]['pid'];
+            }
         }
 
         return $pidMap;
@@ -274,35 +303,29 @@ class VotingRepository extends \Database\BaseMysqliRepository implements VotingR
     /**
      * Batch-resolve player IDs from vote row names
      *
-     * Vote names are stored as "Player Name, Team" — extracts the player name
-     * for lookup, then assigns the pid back to each row.
+     * A row whose name resolves to no single player keeps pid 0.
      *
      * @param list<VoteRow> $rows
      * @return list<VoteRow>
      */
     private function resolvePlayerIds(array $rows): array
     {
-        /** @var array<string, string> $voteToPlayer */
-        $voteToPlayer = [];
-        /** @var array<string, true> $playerNames */
-        $playerNames = [];
+        /** @var list<string> $voteNames */
+        $voteNames = [];
         foreach ($rows as $row) {
             if ($row['name'] !== self::BLANK_BALLOT_LABEL) {
-                $playerName = VotingResultsService::extractPlayerName($row['name']);
-                $voteToPlayer[$row['name']] = $playerName;
-                $playerNames[$playerName] = true;
+                $voteNames[] = $row['name'];
             }
         }
 
-        if ($playerNames === []) {
+        if ($voteNames === []) {
             return $rows;
         }
 
-        $pidMap = $this->fetchPlayerIdsByNames(array_keys($playerNames));
+        $pidMap = $this->fetchPlayerIdsByNames($voteNames);
 
         foreach ($rows as &$row) {
-            $playerName = $voteToPlayer[$row['name']] ?? '';
-            $row['pid'] = $pidMap[$playerName] ?? 0;
+            $row['pid'] = $pidMap[$row['name']] ?? 0;
         }
 
         return $rows;

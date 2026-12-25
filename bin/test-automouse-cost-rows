@@ -27,6 +27,12 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RUN_SRC="${AUTOMOUSE_RUN_SRC:-$REPO_ROOT/bin/automouse/run}"
 PPN_SRC="$REPO_ROOT/bin/post-plan-now"
 
+# Read the clock once: a run that crosses midnight must not split a fixture's log,
+# report and sidecar over two days. COST_TODAY pins append_cost_row to the same day.
+TODAY=$(date +%F)
+# shellcheck disable=SC2034  # read by append_cost_row, sourced below
+COST_TODAY=$TODAY
+
 # assert_eq <actual> <expected> <label>
 assert_eq() { h_eq "$3" "$2" "$1"; }
 
@@ -71,7 +77,7 @@ mkdir -p "$TMPROOT/reports" "$TMPROOT/logs"
 
 # shellcheck disable=SC2034  # read by the append_cost_row/regenerate_* funcs sourced below
 NIGHTLY_DIR="$TMPROOT"
-LOG="$TMPROOT/logs/$(date +%F).log"
+LOG="$TMPROOT/logs/$TODAY.log"
 : > "$LOG"
 
 # Source only the functions under test — automouse-run is a long-running
@@ -88,7 +94,7 @@ eval "$(awk '/^day_logs\(\)/,/^}/'               "$RUN_SRC")"
 eval "$(awk '/^day_exit_lines\(\)/,/^}/'         "$RUN_SRC")"
 eval "$(awk '/^regenerate_weekly_section\(\)/,/^}/' "$RUN_SRC")"
 
-REPORT="$TMPROOT/reports/$(date +%F)-costs.md"
+REPORT="$TMPROOT/reports/$TODAY-costs.md"
 
 # Three phases, each with its own exit: line — mirrors a real multi-plan night.
 for n in 1 2 3; do
@@ -458,10 +464,10 @@ chmod +x "$S2/bin/lib/automouse-pricer"
 
 NIGHTLY_DIR="$S2"
 SELF_DIR="$S2/bin/automouse"
-LOG="$S2/logs/$(date +%F).log"
+LOG="$S2/logs/$TODAY.log"
 : > "$LOG"
-S2_REPORT="$S2/reports/$(date +%F)-costs.md"
-S2_SIDECAR="$S2/logs/$(date +%F).costs.jsonl"
+S2_REPORT="$S2/reports/$TODAY-costs.md"
+S2_SIDECAR="$S2/logs/$TODAY.costs.jsonl"
 
 for n in 1 2; do
     before=$(wc -l < "$LOG")
@@ -552,11 +558,11 @@ S3=$(mktemp -d)
 mkdir -p "$S3/reports" "$S3/logs"
 NIGHTLY_DIR="$S3"
 SELF_DIR="$S3/nonexistent"
-LOG="$S3/logs/$(date +%F).log"
+LOG="$S3/logs/$TODAY.log"
 : > "$LOG"
-S3_REPORT="$S3/reports/$(date +%F)-costs.md"
+S3_REPORT="$S3/reports/$TODAY-costs.md"
 cat > "$S3_REPORT" <<OLDEOF
-# Automouse cost roll-up — $(date +%F)
+# Automouse cost roll-up — $TODAY
 
 | Plan | Phase | Model | Tier | Cost (\$) | Peak Ctx (K) |
 |---|---|---|---|---|---|
@@ -586,7 +592,7 @@ echo "-- append_cost_row: harness-ledger path (rows 13-15) --"
 NIGHTLY_DIR="$S2"
 # shellcheck disable=SC2034
 SELF_DIR="$S2/bin/automouse"
-LOG="$S2/logs/$(date +%F).log"
+LOG="$S2/logs/$TODAY.log"
 
 # Create a HARNESS_RUN_DIR with a result.json containing two calls summing to
 # 3.25 (1.5 + 1.75) — a distinctive float that cannot be confused with the
@@ -649,11 +655,11 @@ S4=$(mktemp -d)
 mkdir -p "$S4/reports" "$S4/logs"
 # shellcheck disable=SC2034
 NIGHTLY_DIR="$S4"
-S4_REPORT="$S4/reports/$(date +%F)-costs.md"
-printf '# Automouse cost roll-up — %s\n\n' "$(date +%F)" > "$S4_REPORT"
+S4_REPORT="$S4/reports/$TODAY-costs.md"
+printf '# Automouse cost roll-up — %s\n\n' "$TODAY" > "$S4_REPORT"
 
 # Yesterday: a log, deliberately NO matching .costs.jsonl.
-YDAY=$(_date_ago 1)
+YDAY=$(_date_ago 1 "$TODAY")
 cat > "$S4/logs/$YDAY.log" <<LEGACYEOF
 [00:01:00] legacy-plan.md/impl exit: stop_reason=end_turn turns=40 tools=52 duration=900000ms cost=\$3.2100 in=140 out=9182 cache=1337900 cache_write=78708 peak_ctx=101000 session_id=abc
 [00:02:00] legacy-plan.md/postplan exit: stop_reason=end_turn turns=60 tools=71 duration=800000ms cost=\$2.1000 in=60 out=24052 cache=3170828 cache_write=144679 peak_ctx=99000 session_id=def
@@ -738,10 +744,10 @@ h_tmp STUBROOT
 mkdir -p "$STUBROOT/reports" "$STUBROOT/logs"
 NIGHTLY_DIR="$STUBROOT"
 SELF_DIR="$STUBROOT/nonexistent"   # no pricer: rows fall back to the logged cost
-LOG="$STUBROOT/logs/$(date +%F).log"
+LOG="$STUBROOT/logs/$TODAY.log"
 : > "$LOG"
-STUB_SIDECAR="$STUBROOT/logs/$(date +%F).costs.jsonl"
-STUB_REPORT="$STUBROOT/reports/$(date +%F)-costs.md"
+STUB_SIDECAR="$STUBROOT/logs/$TODAY.costs.jsonl"
+STUB_REPORT="$STUBROOT/reports/$TODAY-costs.md"
 stub_rows() {  # $1 plan, $2 phase -> sidecar row count (0 when no sidecar yet)
     [ -f "$STUB_SIDECAR" ] || { echo 0; return; }
     jq -s --arg p "$1" --arg ph "$2" \
@@ -817,8 +823,7 @@ assert_near "$(stub_field stub-e.md impl cost)" 0.42 0.0001 "marker plus cost=: 
 # (date, plan, phase). Asserted on the unpriced note, the one figure it moves.
 # ---------------------------------------------------------------------------
 printf '\n-- weekly aggregate: stub rows with a priced sibling are dropped --\n'
-TODAY=$(date +%F)
-YDAY=$(_date_ago 1)
+YDAY=$(_date_ago 1 "$TODAY")
 wk_row() {  # $1 date, $2 plan, $3 phase, $4 cost (number or null), $5 provenance
     jq -n -c --arg d "$1" --arg p "$2" --arg ph "$3" --argjson c "$4" --arg pv "$5" \
         '{date:$d,plan:$p,phase:$ph,model:"claude-sonnet-5-5",tier:"sonnet",

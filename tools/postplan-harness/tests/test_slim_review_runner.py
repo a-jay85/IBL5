@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -770,3 +771,82 @@ def test_jsb_hold_reaches_the_partial_review(monkeypatch, tmp_path):
                                      tag="t", pr=1)
     assert out["important"] == 1 and "failed on cccccccccccc" in out["findings"][0]
     assert "State: failed" in seen["harness_checks"]
+
+
+def _partial_git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                   check=True, capture_output=True, text=True)
+
+
+def _partial_repo(tmp_path):
+    """A PR that edits two files, adds, deletes and renames one each, on a base that moved."""
+    repo = tmp_path / "repo"
+    (repo / "bin").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    _partial_git(repo, "init", "-q", "-b", "main")
+    (repo / "bin/check-plan").write_text("one\n")
+    (repo / "lib.py").write_text("one\n")
+    (repo / "gone.txt").write_text("bye\n")
+    (repo / "old_name.py").write_text("".join(f"line {i}\n" for i in range(20)))
+    _partial_git(repo, "add", "-A")
+    _partial_git(repo, "commit", "-q", "-m", "base")
+    _partial_git(repo, "checkout", "-q", "-b", "pr")
+    (repo / "bin/check-plan").write_text("two\n")
+    (repo / "lib.py").write_text("two\n")
+    (repo / "gone.txt").unlink()
+    (repo / "old_name.py").rename(repo / "new_name.py")
+    (repo / "tests/test_a.py").write_text("def test_a():\n    assert True\n")
+    _partial_git(repo, "add", "-A")
+    _partial_git(repo, "commit", "-q", "-m", "pr")
+    _partial_git(repo, "checkout", "-q", "main")
+    (repo / "master_only.txt").write_text("later\n")
+    _partial_git(repo, "add", "-A")
+    _partial_git(repo, "commit", "-q", "-m", "master moved")
+    _partial_git(repo, "checkout", "-q", "pr")
+    return repo
+
+
+def _partial_review(monkeypatch, repo, files):
+    prompts = []
+
+    class _PromptLLM:
+        def call_tooled(self, stage, model, prompt, **kw):
+            prompts.append(prompt)
+            return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+
+    monkeypatch.setattr(runner, "_jsb_proof_check", lambda *a, **k: None)
+    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda _r: "")
+    monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, _r: rec)
+    git = SimpleNamespace(merge_target=lambda: "main", branch=lambda: "")
+    gh = SimpleNamespace(pr_meta=lambda: {"title": "t"}, pr_body=lambda: "adds tests/test_a.py")
+    out = runner._delta_files_review(git, gh, _PromptLLM(), str(repo), None, files,
+                                     lambda _m: None, tag="post-review", pr=1)
+    return out, prompts
+
+
+def test_delta_review_prompt_names_the_left_out_pr_files(monkeypatch, tmp_path):
+    out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
+    assert out["degraded"] is False
+    note = prompts[0].split("## Partial diff", 1)[1]
+    listed = note.split("```text\n", 1)[1].split("\n```", 1)[0].splitlines()
+    assert listed == ["D gone.txt", "M lib.py", "A new_name.py", "D old_name.py",
+                      "A tests/test_a.py"]
+
+
+def test_delta_review_of_every_pr_file_has_no_partial_note(monkeypatch, tmp_path):
+    every = ["bin/check-plan", "gone.txt", "lib.py", "new_name.py", "old_name.py",
+             "tests/test_a.py"]
+    out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), every)
+    assert out["degraded"] is False
+    assert "## Partial diff" not in prompts[0]
+
+
+def test_delta_review_holds_when_the_file_list_fails(monkeypatch, tmp_path):
+    def boom(*_a, **_k):
+        raise subprocess.CalledProcessError(128, "git")
+
+    monkeypatch.setattr(runner, "_left_out_files", boom)
+    out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
+    assert out["degraded"] is True
+    assert prompts == []

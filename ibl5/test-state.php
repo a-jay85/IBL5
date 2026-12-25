@@ -172,6 +172,7 @@ $knownActions = [
     'set-offseason-step-log',
     'set-player-name',
     'set-stat-leader-files',
+    'set-title-fixture',
     'shadow-log',
 ];
 
@@ -889,6 +890,54 @@ if ($method === 'DELETE' && $action === 'set-champion') {
     exit;
 }
 
+// DELETE ?action=set-title-fixture&year=N&present=1|0 — plant or remove a finished
+// Finals and a one-player title roster (pid 1) for flows/champion-award-press.spec.ts.
+// present=0 also removes the IBL Champion rows and the step log row the pressed step wrote.
+if ($method === 'DELETE' && $action === 'set-title-fixture') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = (int)($_GET['present'] ?? -1);
+    if ($year < 1900 || $year > 2200 || ($present !== 0 && $present !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-title-fixture requires valid year and present=0|1']);
+        $db->close();
+        exit;
+    }
+    $statements = $present === 1
+        ? [
+            "INSERT INTO ibl_playoff_series_results (year, round, winner_tid, loser_tid, winner, loser, winner_games, loser_games, total_games)
+             VALUES (?, 4, 1, 2, '__e2e_champ', '__e2e_loser', 4, 0, 4)",
+            "INSERT IGNORE INTO ibl_league_config (season_ending_year, team_slot, team_name, conference, division,
+                playoff_qualifiers_per_conf, playoff_round1_format, playoff_round2_format, playoff_round3_format,
+                playoff_round4_format, team_count)
+             VALUES (?, 250, '__e2e_champ', '__e2e', '__e2e', 8, '4 of 7', '4 of 7', '4 of 7', '4 of 7', 28)",
+            "INSERT INTO ibl_plr_snapshots (pid, name, season_year, snapshot_phase, source_archive, teamid, ordinal)
+             VALUES (1, 'Test Player', ?, 'end-of-season', '__e2e_champ', 1, 1)",
+        ]
+        : [
+            "DELETE FROM ibl_playoff_series_results WHERE year = ? AND winner = '__e2e_champ'",
+            "DELETE FROM ibl_league_config WHERE season_ending_year = ? AND team_name = '__e2e_champ'",
+            "DELETE FROM ibl_plr_snapshots WHERE season_year = ? AND source_archive = '__e2e_champ'",
+            "DELETE FROM ibl_awards WHERE year = ? AND award = 'IBL Champion'",
+            "DELETE FROM ibl_offseason_step_log WHERE season_year = ? AND step_key = 'champion_award'",
+        ];
+    foreach ($statements as $sql) {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param('i', $year);
+        $ok = $stmt->execute();
+        $error = $stmt->error;
+        $stmt->close();
+        if (!$ok) {
+            http_response_code(500);
+            echo json_encode(['error' => 'set-title-fixture failed: ' . $error]);
+            $db->close();
+            exit;
+        }
+    }
+    echo json_encode(['title_fixture' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
 // Retired-player import fixtures for flows/updater-retired-players.spec.ts.
 //   DELETE ?action=plant-retiree-save&year=N&his_year=M&present=1
 //          write a made-up save (loose IBL5.his and IBL5.ret) whose .his ends at season M
@@ -1255,7 +1304,8 @@ if ($method === 'GET' && $action === 'get-awards') {
     }
     $out = [];
     foreach (['awards' => 'ibl_awards', 'gm_awards' => 'ibl_gm_awards'] as $key => $table) {
-        $stmt = $db->prepare("SELECT table_id, Award, name FROM {$table} WHERE year = ? ORDER BY table_id");
+        $pidColumn = $table === 'ibl_awards' ? ', pid' : '';
+        $stmt = $db->prepare("SELECT table_id, Award, name{$pidColumn} FROM {$table} WHERE year = ? ORDER BY table_id");
         $stmt->bind_param('i', $year);
         $stmt->execute();
         $result = $stmt->get_result();
@@ -1266,6 +1316,7 @@ if ($method === 'GET' && $action === 'get-awards') {
                     'table_id' => (int)$row['table_id'],
                     'award' => (string)$row['Award'],
                     'name' => (string)$row['name'],
+                    'pid' => isset($row['pid']) ? (int)$row['pid'] : null,
                 ];
             }
             $result->free();

@@ -27,6 +27,9 @@ GO_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|//[^\
 JSONL_LITERAL = re.compile(r'["`]([^"`\s]+\.jsonl)["`]')
 GO_FUNC = re.compile(r"^func (?:\([^)\n]*\) )?(\w+)(?:[^\n]*\{[^\n]*\}$|.*?^\})", re.M | re.S)
 CALL = re.compile(r"\b(\w+)\(")
+GO_DECL = re.compile(r"^(?:const|var) (\w+(?:, \w+)*)\b.*?(?=^[A-Za-z]|\Z)", re.M | re.S)
+GO_DECL_GROUP = re.compile(r"^(?:const|var) \(\n(.*?)^\)", re.M | re.S)
+GO_GROUP_ITEM = re.compile(r"^\t(\w+(?:, \w+)*)\b.*?(?=^\t\w|\Z)", re.M | re.S)
 KEYS = ("capture", "capture_sha256", "file", "test", "test_blob")
 
 
@@ -97,28 +100,34 @@ def literals(code):
     return {PurePosixPath(name).name for name in JSONL_LITERAL.findall(code)}
 
 
-def helper_literals(code, body):
-    """Names in the same-file functions the body calls, directly or through another helper."""
-    funcs = {m[1]: m[0] for m in GO_FUNC.finditer(code)}
-    seen, names, todo = set(), set(), [body]
-    while todo:
-        for called in CALL.findall(todo.pop()):
-            if called in funcs and called not in seen:
-                seen.add(called)
-                names |= literals(funcs[called])
-                todo.append(funcs[called])
-    return names
+def declared(code):
+    """File-level const and var declarations, by name."""
+    items = list(GO_DECL.finditer(code))
+    for group in GO_DECL_GROUP.finditer(code):
+        items += GO_GROUP_ITEM.finditer(group[1])
+    return {name: item[0] for item in items for name in item[1].split(", ")}
 
 
 def loaded_names(source, test):
-    """Names the test can load: its body and the helpers it calls, or the whole file when the body has none."""
+    """Names the test can load: quoted in its body, or in the same-file functions, consts and vars it reaches."""
     code = strip_comments(source)
     body = re.search(r"^func " + re.escape(test) + r"\(.*?^\}", code, re.M | re.S)
     if body is None:
         return None
-    if literals(body[0]):
-        return literals(body[0]) | helper_literals(code, body[0])
-    return literals(body[0]) or literals(code)
+    funcs = {m[1]: m[0] for m in GO_FUNC.finditer(code)}
+    decls = declared(code)
+    seen, names, todo = set(), set(), [body[0]]
+    while todo:
+        text = todo.pop()
+        names |= literals(text)
+        bare = GO_TOKEN.sub(" ", text)  # a name inside a string is not a reference
+        reached = [("func", name, funcs) for name in CALL.findall(bare)]
+        reached += [("decl", name, decls) for name in re.findall(r"\w+", bare)]
+        for kind, name, table in reached:
+            if name in table and (kind, name) not in seen:
+                seen.add((kind, name))
+                todo.append(table[name])
+    return names
 
 
 def capture_findings(tree, path, test):
@@ -176,10 +185,13 @@ def overwrite_findings(root, base):
         if sha in pins.get(path, {}) and sha not in kept:
             name = PurePosixPath(path).name
             hexed = HEX_NAME.match(name)
-            stem = hexed["stem"] if hexed else name.removesuffix(".jsonl")
+            if hexed:  # the entry names this file for good, so a copy under a new name cannot clear it
+                fix = f"Restore it: git checkout {base} -- {path}. Save the new capture under another name"
+            else:
+                fix = f"Keep the old bytes: git show {base}:{path} > {CAPTURES}/{name.removesuffix('.jsonl')}-{sha[:7]}.jsonl"
             found.append(
                 f"{pins[path][sha]}: check 4 (overwritten capture): this change replaces or deletes {path}, which the "
-                f"entry pins. Keep the old bytes: git show {base}:{path} > {CAPTURES}/{stem}-{sha[:7]}.jsonl")
+                f"entry pins. {fix}")
     return found
 
 

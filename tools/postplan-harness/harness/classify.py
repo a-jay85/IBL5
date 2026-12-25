@@ -358,15 +358,14 @@ def render_residual_phases(items: list[str]) -> str:
     """The `## Residual Phases` block for a PR body, or "" when there are no items.
 
     `items` are conformance `MISSING-PHASE: N — heading (...)` strings. The block tells
-    the reader which plan phases the diff shows no evidence of and that arming condition
-    (3) holds auto-merge until they ship or the plan's `## Out of Scope` names them.
+    the reader which plan phases the diff shows no evidence of. It is information only:
+    arming reads the slim review verdict, so the list does not hold the merge (ADR-0328).
     """
     if not items:
         return ""
     parts = [RESIDUAL_PHASES_BEGIN, "## Residual Phases",
-             "The diff carries no evidence for these plan phases. Auto-merge is held "
-             "(arming condition 3) until they ship or the plan's `## Out of Scope` "
-             "section names them as deferred."]
+             "The diff carries no evidence for these plan phases. This list is "
+             "information only and does not hold the merge."]
     for it in items:
         parts.append(f"- {it.removeprefix('MISSING-PHASE: ').strip()}")
     parts.append(RESIDUAL_PHASES_END)

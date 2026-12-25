@@ -330,7 +330,7 @@ def build_work_list(verdict_path: str,
     # declared, and a fixer that "adds" such evidence is the fabrication conformance
     # exists to catch.
     # MISSING-PHASE is excluded for the same reason: the fix is a whole plan phase, which
-    # is human work, and the item still holds arming through condition (3).
+    # is human work. The item is still recorded under advisory condition (3).
     for entry in (unresolved_conformance or []):
         text = str(entry)
         if text.startswith("MISSING") and not text.startswith("MISSING-PHASE"):

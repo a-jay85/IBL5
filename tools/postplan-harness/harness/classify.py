@@ -1450,9 +1450,10 @@ def _closing_ref_re(n: int) -> re.Pattern:
 
 def normalize_backlog_closes(body: str, closes_issues: list[int],
                              refs_issues: list[int]) -> str:
-    """Make the PR body close exactly the plan's closes-kind backlog issues.
+    """Make the PR body close the backlog issues in `closes_issues`: the plan's
+    closes-kind bullets plus any `bin/post-plan-now --closes` numbers.
 
-    Both lists empty (plan-blind run, or plan without `## Backlog issues`) =>
+    Both lists empty (no `--closes`, and no plan or no `## Backlog issues`) =>
     body returned unchanged. Otherwise: rebuild the marker block with a
     `Closes a-jay85/IBL5-backlog#N` line for each closes-kind issue the body
     does not already close, and strip any closing keyword in front of a
@@ -1476,7 +1477,7 @@ def normalize_backlog_closes(body: str, closes_issues: list[int],
 
 def backlog_closes_mismatch(expected: list[int], base: str,
                             refs: list[tuple[str, int]]) -> str:
-    """One log line comparing plan closes-kind issues with GitHub's
+    """One log line comparing the expected closes (plan and `--closes`) with GitHub's
     closingIssuesReferences. GitHub links closing keywords only for PRs whose
     base is the default branch; a stacked PR is linked when GitHub retargets
     it to master after its parent merges, so a non-master base is a SKIP."""

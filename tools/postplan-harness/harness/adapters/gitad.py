@@ -259,6 +259,7 @@ class LiveGit:
         present; otherwise it is a no-op to avoid destroying committed work during
         unrelated phases. New untracked files are deleted only after `reset --hard`
         exits 0 and git reports no merge or rebase left; anything else keeps them.
+        New files that may survive that cleanup are reported on stderr.
 
         An index.lock left behind by a git child in `killed_children` is removed first,
         or every restore step below would refuse to run.
@@ -314,18 +315,31 @@ class LiveGit:
                 p and not os.path.exists(p)
                 for p in (_git_path("rebase-merge"), _git_path("rebase-apply")))
         snap = getattr(self, "_untracked0", None)
+        leftover = ""  # why new files may still be there after a confirmed restore
         if restored and snap is not None:
             proc = self._emergency_git("ls-files", "--others", "--exclude-standard", "-z")
-            if proc is not None and proc.returncode == 0:
-                for rel in {p for p in (proc.stdout or "").split("\0") if p} - snap:
+            if proc is None:
+                timed_out.append("ls-files")
+            if proc is None or proc.returncode != 0:
+                leftover = ", but new untracked files could not be listed and may remain"
+            else:
+                stuck = []
+                new = {p for p in (proc.stdout or "").split("\0") if p} - snap
+                for rel in sorted(new):
                     try:
                         os.remove(os.path.join(self.worktree, rel))
-                    except OSError:  # signal handler: never raise
+                    except FileNotFoundError:  # already gone
                         pass
+                    except OSError:  # signal handler: never raise
+                        stuck.append(rel)
+                if stuck:
+                    more = f" (+{len(stuck) - 10} more)" if len(stuck) > 10 else ""
+                    leftover = (", but new untracked files could not be removed: "
+                                f"{', '.join(stuck[:10])}{more}")
         import sys as _sys
         _sys.stderr.write(
             "post-plan harness: SIGTERM — "
-            + (f"aborted merge/rebase in {self.worktree}, restored to {pre[:12]}"
+            + (f"aborted merge/rebase in {self.worktree}, restored to {pre[:12]}{leftover}"
                if restored else
                f"could not confirm {self.worktree} is restored to {pre[:12]},"
                " untracked files left in place")

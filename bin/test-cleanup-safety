@@ -22,12 +22,14 @@
 # Check 1 (PR-state) to no-op, making the merged-detection deterministic.
 #
 # Run: bin/test-cleanup-safety  (exit 0 = all pass, 1 = a case failed)
+#   --stacks-only   run only the stack-ownership cases
+#   --orphans-only  run only the orphan-directory cases (orphan_cases)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 case "${1:-}" in
-    ""|--stacks-only) ;;
-    *) echo "usage: ${0##*/} [--stacks-only]" >&2; exit 2 ;;
+    ""|--stacks-only|--orphans-only) ;;
+    *) echo "usage: ${0##*/} [--stacks-only | --orphans-only]" >&2; exit 2 ;;
 esac
 
 # shellcheck source=bin/lib/harness.sh
@@ -326,6 +328,253 @@ stack_left() {
     assert_has "$1-$4-reason" "Left alone $4: $5 ($6" "$out"
 }
 
+# ----------------------------------------------------------------------------
+# Orphan pass ownership (IBL5-backlog#2530): a directory git does not list is
+# removed only when it is this checkout's leftover, and its stack goes through
+# the ownership-checked sweep, never through a bare-name wt-down.
+# ----------------------------------------------------------------------------
+# kept_dir / gone_dir <name> <path>
+kept_dir() {
+    if [ -e "$2" ]; then pass "$1"; else failcase "$1 — expected to exist: $2"; fi
+}
+gone_dir() {
+    if [ -e "$2" ]; then failcase "$1 — expected to be removed: $2"; else pass "$1"; fi
+}
+
+orphan_cases() {
+    local e base wts other out fx admin clone2 wtdown_log name theirs_pid old_pid
+
+    # E1: one dry run over every directory shape.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts"
+    other="$base/other"
+    h_git_repo "$other"
+    git -C "$e" worktree add -q -b live "$wts/live" master >/dev/null 2>&1
+    mkdir -p "$wts/plain" "$e/.claude/worktrees/inrepo" "$wts/jsbempty/jsb-native" \
+        "$wts/jsbwork/jsb-native" "$wts/deadclone" "$wts/malformed" "$wts/nearmiss" \
+        "$wts/pruned" "$wts/dirtycopy" "$wts/relcopy"
+    printf 'x\n' > "$wts/plain/file.txt"
+    printf 'x\n' > "$e/.claude/worktrees/inrepo/file.txt"
+    printf 'x\n' > "$wts/jsbwork/jsb-native/notes.txt"
+    git -C "$other" worktree add -q -b foreign "$wts/foreign" >/dev/null 2>&1
+    printf 'gitdir: /nonexistent-2530/.git/worktrees/x\n' > "$wts/deadclone/.git"
+    h_git_repo "$wts/standalone"
+    printf 'gitdir /no/colon/here\n' > "$wts/malformed/.git"
+    printf 'gitdir: %s/.git/worktrees-old/x\n' "$e" > "$wts/nearmiss/.git"
+    printf 'gitdir: %s/.git/worktrees/gone\n' "$e" > "$wts/pruned/.git"
+    cp "$wts/live/.git" "$wts/dirtycopy/.git"
+    printf 'new\n' > "$wts/dirtycopy/new.txt"
+    admin="$(sed -n '1s/^gitdir: //p' "$wts/live/.git")"
+    printf 'gitdir: ../../%s/.git/worktrees/%s\n' "${e##*/}" "${admin##*/}" > "$wts/relcopy/.git"
+    printf 'new\n' > "$wts/relcopy/new.txt"
+    # A slashed branch name nests the worktree under a folder git does not list.
+    git -C "$e" worktree add -q -b feat/nested "$wts/feat/nested" master >/dev/null 2>&1
+
+    out="$(run_cleanup "$e")"
+    assert_has "orphan-group-folder-kept" \
+        "SKIP orphan feat: a registered worktree lives inside it" "$out"
+    for name in plain inrepo jsbempty; do
+        assert_has "orphan-$name-removed" "WOULD remove orphan: $name" "$out"
+    done
+    assert_has "orphan-jsbwork-kept" \
+        "SKIP orphan jsbwork: jsb-native holds files but is not a git checkout" "$out"
+    assert_has "orphan-foreign-kept" \
+        "SKIP orphan foreign: it belongs to another repository" "$out"
+    assert_has "orphan-deadclone-kept" \
+        "SKIP orphan deadclone: it belongs to another repository" "$out"
+    assert_has "orphan-standalone-kept" \
+        "SKIP orphan standalone: it is a standalone clone" "$out"
+    assert_has "orphan-malformed-kept" \
+        "SKIP orphan malformed: cannot tell which repository owns it (its .git file names no gitdir)" "$out"
+    assert_has "orphan-nearmiss-kept" \
+        "SKIP orphan nearmiss: cannot tell which repository owns it (its .git file points at" "$out"
+    assert_has "orphan-pruned-kept" \
+        "SKIP orphan pruned: git can no longer read it" "$out"
+    assert_has "orphan-dirtycopy-kept" \
+        "SKIP orphan dirtycopy: has uncommitted or untracked changes" "$out"
+    assert_has "orphan-relcopy-kept" \
+        "SKIP orphan relcopy: has uncommitted or untracked changes" "$out"
+
+    # E1b: the same shapes one or more folders down. The top folder proves
+    # nothing about them.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts/gpruned/x" "$wts/gdeep/a/b" "$wts/gbare" "$wts/gjsb/x/jsb-native" \
+        "$wts/gplain/a/b/jsb-native" "$wts/glocked/x"
+    other="$base/other"
+    h_git_repo "$other"
+    h_git_repo "$wts/gclone/x"
+    git -C "$other" worktree add -q -b gforeign "$wts/gforeign/x" >/dev/null 2>&1
+    printf 'gitdir: %s/.git/worktrees/gone\n' "$e" > "$wts/gpruned/x/.git"
+    printf 'new\n' > "$wts/gpruned/x/new.txt"
+    h_git_repo "$wts/gdeep/a/b/x"
+    git init -q --bare "$wts/gbare/x.git"
+    git init -q --bare "$wts/topbare"
+    printf 'x\n' > "$wts/gjsb/x/jsb-native/notes.txt"
+    # Good input: plain leftovers, with an empty jsb-native and a stray HEAD file.
+    printf 'x\n' > "$wts/gplain/a/b/file.txt"
+    printf 'x\n' > "$wts/gplain/a/HEAD"
+    # A readable copy of our own worktree with an ignored clone inside.
+    git -C "$e" worktree add -q -b live2 "$wts/live2" master >/dev/null 2>&1
+    git clone -q "$base/origin.git" "$wts/owncopy" >/dev/null 2>&1
+    rm -rf "$wts/owncopy/.git"
+    cp "$wts/live2/.git" "$wts/owncopy/.git"
+    printf 'scratch/\n' >> "$e/.git/info/exclude"
+    cp -R "$wts/owncopy" "$wts/cleancopy"
+    h_git_repo "$wts/owncopy/scratch/x"
+    chmod 000 "$wts/glocked/x"
+    out="$(run_cleanup "$e")"
+    chmod 755 "$wts/glocked/x"
+    for name in gclone gforeign gpruned; do
+        assert_has "orphan-nested-$name-kept" \
+            "SKIP orphan $name: another checkout lives inside it ($(phys "$wts")/$name/x)" "$out"
+    done
+    assert_has "orphan-nested-gdeep-kept" \
+        "SKIP orphan gdeep: another checkout lives inside it" "$out"
+    assert_has "orphan-nested-owncopy-kept" \
+        "SKIP orphan owncopy: another checkout lives inside it" "$out"
+    assert_has "orphan-nested-gbare-kept" \
+        "SKIP orphan gbare: a bare repository lives inside it" "$out"
+    assert_has "orphan-topbare-kept" \
+        "SKIP orphan topbare: a bare repository lives inside it" "$out"
+    assert_has "orphan-nested-gjsb-kept" \
+        "SKIP orphan gjsb: jsb-native holds files but is not a git checkout" "$out"
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "SKIP: orphan-nested-glocked-kept (root reads every folder)"
+    else
+        assert_has "orphan-nested-glocked-kept" \
+            "SKIP orphan glocked: cannot tell what is inside it (part of it is unreadable)" "$out"
+    fi
+    for name in gplain cleancopy; do
+        assert_has "orphan-nested-$name-removed" "WOULD remove orphan: $name" "$out"
+    done
+
+    # E1c: real run. A kept group folder keeps its files and its nested stack;
+    # an unrelated leftover stack of ours still goes.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts/grp/x"
+    printf 'gitdir: %s/.git/worktrees/gone\n' "$e" > "$wts/grp/x/.git"
+    printf 'new\n' > "$wts/grp/x/new.txt"
+    printf 'nestslug\n' > "$wts/grp/x/.wt-slug"
+    fx="$(stack_fx 'project\tibl5-nestslug' 'project\tibl5-stale' \
+        'image\tibl5-nestslug-php' 'vol\tibl5-nestslug_db')"
+    own_workdir "$e" "$fx" ibl5-nestslug
+    own_workdir "$e" "$fx" ibl5-stale
+    out="$(run_cleanup_docker_real "$e" "$fx")"
+    kept_dir "orphan-nested-file-kept" "$wts/grp/x/new.txt"
+    assert_lacks "orphan-nested-stack-kept" "Tearing down Docker: ibl5-nestslug" "$out"
+    assert_lacks "orphan-nested-image-kept" "Removing orphaned image: ibl5-nestslug-php" "$out"
+    assert_lacks "orphan-nested-volume-kept" "Removing orphaned volume: ibl5-nestslug_db" "$out"
+    assert_has "orphan-nested-stale-stack-removed" "Tearing down Docker: ibl5-stale" "$out"
+    # A kept folder that cannot be read in full may hide a slug: sweep no stack.
+    if [ "$(id -u)" -eq 0 ]; then
+        echo "SKIP: orphan-nested-unreadable-spares-stacks (root reads every folder)"
+    else
+        chmod 000 "$wts/grp/x"
+        out="$(run_cleanup_docker_real "$e" "$fx")"
+        chmod 755 "$wts/grp/x"
+        assert_lacks "orphan-nested-unreadable-spares-stacks" "Tearing down Docker:" "$out"
+        assert_has "orphan-nested-unreadable-says-why" "Left alone all ibl5-* Docker stacks" "$out"
+    fi
+
+    # E2: one real run beside a second clone that shares the worktrees folder.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts/remnant"
+    printf 'x\n' > "$wts/remnant/file.txt"
+    clone2="$base/clone2"
+    git clone -q "$base/origin.git" "$clone2" >/dev/null 2>&1
+    mkdir -p "$clone2/bin"
+    printf '#!/usr/bin/env bash\n' > "$clone2/bin/wt-new"
+    git -C "$clone2" worktree add -q -b theirs "$wts/theirs" >/dev/null 2>&1
+    kept_dir "orphan-theirs-fixture" "$wts/theirs/README.md"
+    # The other clone's preview runs. The ownership check must skip the directory
+    # before kill_infra_processes reads this pid file.
+    sleep 300 >/dev/null 2>&1 & theirs_pid=$!
+    printf '%s\n' "$theirs_pid" > "$wts/theirs/.bs-sync.pid"
+    out="$(run_cleanup_docker_real "$e" "$(stack_fx '')")"
+    assert_has "orphan-theirs-skipped" \
+        "SKIP orphan theirs: it belongs to another repository" "$out"
+    kept_dir "orphan-theirs-pid-file-kept" "$wts/theirs/.bs-sync.pid"
+    if kill -0 "$theirs_pid" 2>/dev/null; then
+        pass "orphan-theirs-preview-not-killed"
+    else
+        failcase "orphan-theirs-preview-not-killed"
+    fi
+    kill -9 "$theirs_pid" 2>/dev/null || true
+    wait "$theirs_pid" 2>/dev/null || true
+    assert_has "orphan-theirs-intact" "init" "$(cat "$wts/theirs/README.md" 2>/dev/null)"
+    kept_dir "orphan-remnant-kept" "$wts/remnant/file.txt"
+    assert_has "orphan-remnant-reason" \
+        "SKIP orphan remnant: it has no .git file, and $(phys "$clone2") uses the same worktrees folder" "$out"
+
+    # E3: one real run, docker stub, logging wt-down stub at the fixture's bin/.
+    e="$(new_env)"
+    base="$(dirname "$e")"
+    wts="$base/IBL5-worktrees"
+    mkdir -p "$wts" "$base/outside" "$e/bin" "$e/.claude/worktrees/foo" \
+        "$e/.claude/worktrees/old" "$e/.claude/worktrees/th"
+    wtdown_log="$base/wt-down.log"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$wtdown_log" > "$e/bin/wt-down"
+    chmod +x "$e/bin/wt-down"
+    printf 'foo\n' > "$e/.claude/worktrees/foo/.wt-slug"
+    printf 'other-folder\n' > "$e/.claude/worktrees/old/.wt-slug"
+    printf 'theirs2\n' > "$e/.claude/worktrees/th/.wt-slug"
+    git -C "$e" worktree add -q -b foo "$wts/other-folder" master >/dev/null 2>&1
+    printf 'other-folder\n' > "$wts/other-folder/.wt-slug"
+    printf 'keep\n' > "$wts/other-folder/keep-me.txt"
+    git -C "$e" worktree add -q -b t3wt "$base/outside/t3wt" master >/dev/null 2>&1
+    printf 't3wt\n' > "$base/outside/t3wt/.wt-slug"
+    fx="$(stack_fx 'project\tibl5-foo' 'project\tibl5-theirs2' \
+        'project\tibl5-other-folder' 'project\tibl5-t3wt')"
+    own_workdir "$e" "$fx" ibl5-foo
+    own_workdir "$e" "$fx" ibl5-other-folder
+    own_workdir "$e" "$fx" ibl5-t3wt
+    printf 'workdir\tibl5-theirs2\t%s/elsewhere/docker\n' "$base" >> "$fx"
+    # Control for orphan-theirs-preview-not-killed: our own leftover's preview stops.
+    sleep 300 >/dev/null 2>&1 & old_pid=$!
+    printf '%s\n' "$old_pid" > "$e/.claude/worktrees/old/.bs-sync.pid"
+    out="$(run_cleanup_docker_real "$e" "$fx")"
+    if kill -0 "$old_pid" 2>/dev/null; then
+        failcase "orphan-own-preview-killed"
+    else
+        pass "orphan-own-preview-killed"
+    fi
+    kill -9 "$old_pid" 2>/dev/null || true
+    wait "$old_pid" 2>/dev/null || true
+
+    if [ -s "$wtdown_log" ]; then
+        failcase "orphan-wt-down-not-called — wt-down ran with: $(cat "$wtdown_log")"
+    else
+        pass "orphan-wt-down-not-called"
+    fi
+    for name in foo old th; do
+        gone_dir "orphan-$name-dir-removed" "$e/.claude/worktrees/$name"
+    done
+    assert_has "orphan-foo-stack-torn-down" "Tearing down Docker: ibl5-foo" "$out"
+    assert_match "orphan-foo-container-removed" '^rm -f ibl5-foo$' "$(cat "$DOCKER_LOG")"
+    assert_lacks "orphan-stale-slug-spares-live-stack" \
+        "Tearing down Docker: ibl5-other-folder" "$out"
+    kept_dir "orphan-live-file-kept" "$wts/other-folder/keep-me.txt"
+    kept_dir "orphan-live-slug-kept" "$wts/other-folder/.wt-slug"
+    assert_lacks "orphan-outside-worktree-stack-kept" "Tearing down Docker: ibl5-t3wt" "$out"
+    assert_has "orphan-foreign-stack-left-alone" "Left alone Docker: ibl5-theirs2" "$out"
+}
+
+# --stacks-only is the only mode that skips the orphan cases.
+if [ "${1:-}" != "--stacks-only" ]; then
+    orphan_cases
+fi
+
+# --orphans-only skips the stack cases, down to the matching closing fi.
+if [ "${1:-}" != "--orphans-only" ]; then
+
 # Positive controls: what this checkout started is still swept.
 e="$(new_env)"
 fx="$(stack_fx 'project\tibl5-own1')"
@@ -439,9 +688,11 @@ else
     pass "stack-dry-run-writes-no-record"
 fi
 
-# --stacks-only skips everything from here to the closing fi above h_done.
+fi # end of the cases --orphans-only skips
+
+# Both --*-only modes skip everything from here to the closing fi above h_done.
 # The body stays unindented to keep its heredocs and history intact.
-if [ "${1:-}" != "--stacks-only" ]; then
+if [ -z "${1:-}" ]; then
 
 # ----------------------------------------------------------------------------
 # Positive (characterization): a genuinely-merged CLEAN worktree is STILL cleaned.
@@ -2153,6 +2404,6 @@ else
     echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
 fi
 
-fi # end of the cases --stacks-only skips
+fi # end of the cases both --*-only modes skip
 
 h_done

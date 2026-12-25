@@ -715,6 +715,24 @@ run_case wait-shape-a-crlf 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec
     $'await tab.click();\r\n\r\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });\r'
 run_case wait-shape-b-crlf 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
     $'await btn.click();\r\n\r\nawait page.waitForLoadState(\'load\');\r'
+# A /* */ comment between the click and the wait must not hide them either.
+run_case wait-shape-a-block-comment-line 1 '\[click-then-visible-wait\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await tab.click();\n/* open the tab */\nawait page.locator(\'#x\').waitFor({ state: \'visible\' });'
+run_case wait-shape-b-block-comment-line 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await btn.click();\n/* submit */\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-b-block-comment-multiline 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:5:' "$SPEC" \
+    $'await btn.click();\n/*\n * submit\n */\nawait page.waitForLoadState(\'load\');'
+run_case wait-shape-b-block-comment-before-await 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
+    $'await btn.click();\n/* submit */ await page.waitForLoadState(\'load\');'
+run_case wait-near-miss-code-between-block-comments 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await btn.click();\n/* a */\nawait expect(x).toBeVisible();\n/* b */\nawait page.waitForLoadState(\'load\');'
+# The CR of a CRLF line does not count toward the 20-character allow reason.
+run_case crlf-allow-19-char-previous-line 1 '\[load-after-click\] ibl5/tests/e2e/x\.spec\.ts:3:' "$SPEC" \
+    $'await btn.click();\r\n// e2e-hygiene-allow: 1234567890123456789\r\nawait page.waitForLoadState(\'load\');\r'
+run_case crlf-allow-20-char-previous-line 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await btn.click();\r\n// e2e-hygiene-allow: 12345678901234567890\r\nawait page.waitForLoadState(\'load\');\r'
+run_case crlf-allow-19-char-same-line 1 '\[test-only\] ibl5/tests/e2e/x\.spec\.ts:1:' "$SPEC" \
+    $'test.only(\'x\', async () => {}); // e2e-hygiene-allow: 1234567890123456789\r'
 run_case wait-near-miss-code-after-block-comment 0 'PASS: 0 blocking hits' "$SPEC" \
     $'await btn.click(); /* a */ await expect(x).toBeVisible(); /* b */\nawait page.waitForLoadState(\'load\');'
 

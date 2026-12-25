@@ -301,6 +301,7 @@ export type SavedRowsKey =
   | 'standings'
   | 'schedule-date'
   | 'box-score-teams-date'
+  | 'box-score-players-date'
   | 'player-hist';
 
 export type SavedRow = Record<string, string | number | null>;

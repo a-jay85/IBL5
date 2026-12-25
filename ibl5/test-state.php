@@ -1503,8 +1503,6 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
     exit;
 }
 
-// POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
-// with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
 // The date windows that hold the planted 2024 and 2025 seasons (Metros is team 1, Stars is team 2).
 $traditionWindows = "(game_date BETWEEN '2023-11-01' AND '2024-01-31' OR game_date BETWEEN '2024-11-01' AND '2025-01-31')";
 $traditionDeleteSql = "DELETE FROM ibl_box_scores_teams
@@ -1615,6 +1613,8 @@ if ($method === 'DELETE' && $action === 'tradition-restore') {
     exit;
 }
 
+// POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
+// with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
 if ($method === 'POST' && $action === 'trade-readback-plant') {
     $offerId = 9102;
     $pid = 6;
@@ -2371,6 +2371,7 @@ if ($method === 'GET' && $action === 'saved-rows') {
                          FROM ibl_standings ORDER BY teamid', '', []],
         'schedule-date' => ['SELECT * FROM ibl_schedule WHERE game_date = ? ORDER BY id', 's', ['date']],
         'box-score-teams-date' => ['SELECT * FROM ibl_box_scores_teams WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'box-score-players-date' => ['SELECT * FROM ibl_box_scores WHERE game_date = ? ORDER BY id', 's', ['date']],
         'player-hist' => ['SELECT * FROM ibl_hist WHERE pid = ? ORDER BY year DESC LIMIT 1', 'i', ['pid']],
     ];
     $of = $_GET['of'] ?? '';

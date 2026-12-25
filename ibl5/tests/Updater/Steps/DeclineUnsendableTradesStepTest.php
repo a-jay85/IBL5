@@ -29,6 +29,7 @@ class DeclineUnsendableTradesStepTest extends TestCase
         $result = (new DeclineUnsendableTradesStep($sweeper))->execute();
 
         self::assertTrue($result->success);
+        self::assertFalse($result->skipped);
         self::assertSame(['offer 7: gone', 'pending=1 dead=1 declined=1 failed=0'], $result->messages);
         // capturedLog is printed as raw HTML, and these lines hold names from the database.
         self::assertSame('', $result->capturedLog);

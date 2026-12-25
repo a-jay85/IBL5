@@ -157,6 +157,108 @@ class JsbImportAwaIntegrationTest extends DatabaseTestCase
         $this->assertGreaterThanOrEqual(1, count($rows8888));
     }
 
+    public function testImportGivesStoredRowsTheirPidUnderEitherName(): void
+    {
+        // .awa PID fields are four characters wide, so these pids stay small.
+        $this->insertTestPlayer(901, 'Longname Awardwinner');
+        $this->insertAwardRow('Longname Awardwinner', 'Scoring Leader (1st)', 8888);
+        $this->insertAwardRow('Longname Awardwi', 'Rebounding Leader (1st)', 8888);
+
+        $result = $this->service->processAwaFile(
+            $this->buildAwaFile(8887, [1 => $this->buildBlockWithFullChain(901, 901, 901, 0, 0)]),
+            $this->buildCarFile([901 => 'Longname Awardwi']),
+            8888,
+        );
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame(
+            [
+                ['Assists Leader (1st)', 'Longname Awardwinner', 901],
+                ['Rebounding Leader (1st)', 'Longname Awardwi', 901],
+                ['Scoring Leader (1st)', 'Longname Awardwinner', 901],
+            ],
+            $this->queryAwardRowsWithPid(8888),
+        );
+        $this->assertSame(2, $result->updated);
+        $this->assertSame(1, $result->inserted);
+    }
+
+    public function testImportLeavesASpotHeldByAnotherPlayerOfTheSameName(): void
+    {
+        $this->insertTestPlayer(901, 'Longname Awardwinner');
+        $this->insertTestPlayer(902, 'Longname Awardwinner');
+        $this->insertAwardRow('Longname Awardwinner', 'Assists Leader (1st)', 8888, 902);
+
+        $result = $this->service->processAwaFile(
+            $this->buildAwaFile(8887, [1 => $this->buildBlockWithFullChain(901, 901, 901, 0, 0)]),
+            $this->buildCarFile([901 => 'Longname Awardwi']),
+            8888,
+        );
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame(
+            [
+                ['Assists Leader (1st)', 'Longname Awardwinner', 902],
+                ['Rebounding Leader (1st)', 'Longname Awardwinner', 901],
+                ['Scoring Leader (1st)', 'Longname Awardwinner', 901],
+            ],
+            $this->queryAwardRowsWithPid(8888),
+        );
+    }
+
+    public function testImportNeverGivesOnePlayerTwoRowsForASpot(): void
+    {
+        $this->insertTestPlayer(901, 'Longname Awardwinner');
+        $this->insertAwardRow('Longname Awardwinner', 'Scoring Leader (1st)', 8888, 901);
+        $this->insertAwardRow('Longname Awardwi', 'Scoring Leader (1st)', 8888);
+
+        $this->service->processAwaFile(
+            $this->buildAwaFile(8887, [1 => $this->buildBlockWithScoringLeader(901)]),
+            $this->buildCarFile([901 => 'Longname Awardwi']),
+            8888,
+        );
+
+        $this->assertSame(
+            [
+                ['Scoring Leader (1st)', 'Longname Awardwi', null],
+                ['Scoring Leader (1st)', 'Longname Awardwinner', 901],
+            ],
+            $this->queryAwardRowsWithPid(8888),
+        );
+    }
+
+    public function testProcessAwaDataAddsMissingRowsByDefault(): void
+    {
+        $awa = file_get_contents($this->buildAwaFile(8887, [1 => $this->buildBlockWithScoringLeader(1)]));
+        $car = file_get_contents($this->buildCarFile([1 => 'Awa Scorer']));
+        self::assertIsString($awa);
+        self::assertIsString($car);
+
+        self::assertSame(0, $this->service->processAwaData($awa, $car, 8888, true)->inserted);
+        self::assertSame(1, $this->service->processAwaData($awa, $car, 8888)->inserted);
+    }
+
+    /**
+     * @return list<array{string, string, ?int}>
+     */
+    private function queryAwardRowsWithPid(int $year): array
+    {
+        $stmt = $this->db->prepare('SELECT award, name, pid FROM ibl_awards WHERE year = ? ORDER BY award, pid');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+
+        $rows = [];
+        while ($row = $result->fetch_assoc()) {
+            $rows[] = [(string) $row['award'], (string) $row['name'], $row['pid'] === null ? null : (int) $row['pid']];
+        }
+        $stmt->close();
+
+        return $rows;
+    }
+
     // --- Fixture helpers ---
 
     /**

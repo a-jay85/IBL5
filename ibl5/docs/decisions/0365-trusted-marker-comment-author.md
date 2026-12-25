@@ -1,6 +1,6 @@
 ---
 description: A CI gate rejects a jq program that reads an HTML marker from comments without first checking who wrote the comment.
-last_verified: 2026-12-21
+last_verified: 2026-12-23
 ---
 
 # ADR-0365: Check the comment author before trusting a marker
@@ -51,3 +51,9 @@ The gate has no escape marker. `pr_sticky_body` in `tools/postplan-harness/harne
 - `bin/test-trusted-marker-readers`: runs each reader's real code against owner, bot and stranger comments.
 - `.github/workflows/tests.yml`: the `static-guards` step.
 - `ibl5/docs/decisions/0318-anchored-marker-regex-gate.md`: the sibling rule for where a marker may sit in a body.
+
+## Addendum: the TypeScript reader checks the author (2026-12-23)
+
+The Consequences section names `bin/vr-refresh-targets` as an open gap. Its `fetchComments` now drops every comment that fails `isTrustedMarkerComment` in `ibl5/tests/e2e/vr-refresh.ts`, which is the REST predicate for a marker the bot may write. The keep, select and tidy modes all read comments through that function.
+
+`ibl5/tests/ts-unit/vr-refresh-targets-authors.test.ts` runs the real script against owner, bot, stranger and deleted-account comments. The gate still reads jq only, so a new TypeScript or Python reader needs its own test.

@@ -674,7 +674,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         );
     }
 
-    public function testOnlyPublicMethodIsGenerateSeasonAwards(): void
+    public function testPublicMethodsAreGenerationAndTheSharedNote(): void
     {
         $names = array_map(
             static fn (\ReflectionMethod $method): string => $method->getName(),
@@ -683,7 +683,7 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         );
         sort($names);
 
-        $this->assertSame(['__construct', 'generateSeasonAwards'], $names);
+        $this->assertSame(['__construct', 'generateSeasonAwards', 'unlinkedNote'], $names);
     }
 
     public function testServiceCallsOnlyAwardRepositoryMethods(): void
@@ -695,6 +695,8 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
                 self::equalTo('upsertGmAward'),
                 self::equalTo('leaderSpotIsFilled'),
                 self::equalTo('findPlayerName'),
+                self::equalTo('findAwardPids'),
+                self::equalTo('awardHasNoPid'),
             ))
         );
         $mockRepository->method('upsertAward')->willReturn(1);
@@ -798,18 +800,16 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertNotContains(['S6'], $written);
     }
 
-    public function testDpoyAndTeamAwardsIgnoreSpotCheckAndNameLookup(): void
+    public function testDpoyAndTeamAwardsIgnoreSpotCheckAndUseThePlayerTableName(): void
     {
         $this->stubRepository->method('leaderSpotIsFilled')->willReturn(true);
         $this->stubRepository->method('findPlayerName')->willReturn('Changed');
         $written = [];
         $this->generateRecordingAwards($written);
 
-        $this->assertSame(['DPOY1'], $written['Defensive Player of the Year (1st)']);
-        $this->assertSame(
-            ['All Defense0P1', 'All Defense0P2', 'All Defense0P3', 'All Defense0P4', 'All Defense0P5'],
-            $written['All-Defensive Team (1st)']
-        );
+        // Only the spot check is for stat leaders; every name-only award takes the ibl_plr spelling.
+        $this->assertSame(['Changed'], $written['Defensive Player of the Year (1st)']);
+        $this->assertSame(array_fill(0, 5, 'Changed'), $written['All-Defensive Team (1st)']);
         $this->assertSame([], preg_grep('/ Leader \(/', array_keys($written)));
     }
 
@@ -829,6 +829,322 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
             });
 
         return $this->service->generateSeasonAwards(2025, $this->writeLeadersHtmWithTeams($statLeaderCount));
+    }
+
+    public function testVotePidIsPassedOnForRankedAndTeamAwards(): void
+    {
+        $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->expects($this->never())->method('findAwardPids');
+        // A vote that carries a pid is never unclear, so there is nothing to check afterwards.
+        $repository->expects($this->never())->method('awardHasNoPid');
+        $calls = [];
+        $repository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name, ?int $pid = null) use (&$calls): int {
+                $calls[] = [$award, $name, $pid];
+                return 1;
+            });
+
+        $service = new LeagueControlPanelAwardGenerationService($repository, $this->mvpVotes([['Twin, Sharks', 1]]));
+        $service->generateSeasonAwards(2025, $this->writeLeaders());
+
+        $this->assertSame(
+            [['Most Valuable Player (1st)', 'Twin', 1], ['All-League First Team', 'Twin', 1]],
+            $calls
+        );
+    }
+
+    public function testVoteWithoutPidLooksUpByNameAndTheTeamInItsLabel(): void
+    {
+        $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->expects($this->exactly(2))
+            ->method('findAwardPids')
+            ->with(2025, 'Twin', 'Sharks')
+            ->willReturn([200000002]);
+        $pids = [];
+        $repository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name, ?int $pid = null) use (&$pids): int {
+                $pids[] = $pid;
+                return 1;
+            });
+
+        $service = new LeagueControlPanelAwardGenerationService($repository, $this->mvpVotes([['Twin, Sharks', 0]]));
+        $service->generateSeasonAwards(2025, $this->writeLeaders());
+
+        $this->assertSame([200000002, 200000002], $pids);
+    }
+
+    public function testTwoVoteGettersOfOneNameWithTwoPidsAreBothStored(): void
+    {
+        $stored = $this->captureAllLeague([]);
+        $service = new LeagueControlPanelAwardGenerationService(
+            $this->stubRepository,
+            $this->mvpVotes([['Twin, Sharks', 200000001], ['Twin, Jets', 200000002]]),
+        );
+        $service->generateSeasonAwards(2025, $this->writeLeaders());
+
+        $this->assertSame(
+            [['All-League First Team', 'Twin', 200000001], ['All-League First Team', 'Twin', 200000002]],
+            $stored->getArrayCopy()
+        );
+    }
+
+    /**
+     * @return array<string, array{int, list<int>, list<?int>}>
+     */
+    public static function leadersTwinProvider(): array
+    {
+        return [
+            'another pid gets a spot' => [200000001, [200000002], [200000001, 200000002]],
+            'same pid is the same man' => [200000001, [200000001], [200000001]],
+            'unknown Leaders.htm pid is the same man' => [200000001, [], [200000001]],
+        ];
+    }
+
+    /**
+     * @param list<int> $leadersPids
+     * @param list<?int> $expectedPids
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('leadersTwinProvider')]
+    public function testLeadersTwinTakesASpotOnlyWithADifferentKnownPid(int $votePid, array $leadersPids, array $expectedPids): void
+    {
+        $stored = $this->captureAllLeague(['Jets' => $leadersPids]);
+        $service = new LeagueControlPanelAwardGenerationService(
+            $this->stubRepository,
+            $this->mvpVotes([['Twin, Sharks', $votePid]]),
+        );
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['Twin', 'Jets']]));
+
+        $this->assertSame($expectedPids, array_column($stored->getArrayCopy(), 2));
+    }
+
+    public function testUnclearVoteGetterBlocksAKnownLeadersTwin(): void
+    {
+        $stored = $this->captureAllLeague(['Sharks' => [200000001, 200000002], 'Jets' => [200000002]]);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Twin, Sharks', 0]]));
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['Twin', 'Jets']]));
+
+        $this->assertSame([null], array_column($stored->getArrayCopy(), 2));
+    }
+
+    public function testEveryAwardStepReportsItsUnclearWinners(): void
+    {
+        $shared = ['Voter', 'DPOY1', 'Stat1', 'All LeagueP1', 'All DefenseP1'];
+        $this->stubRepository->method('findAwardPids')->willReturnCallback(
+            static fn (int $year, string $name): array => in_array($name, $shared, true) ? [200000001, 200000002] : [200000003]
+        );
+        $this->stubRepository->method('awardHasNoPid')->willReturn(true);
+        $this->stubRepository->method('upsertAward')->willReturn(1);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Voter, Sharks', 0]]));
+
+        $result = $service->generateSeasonAwards(2025, $this->writeMinimalLeadersHtm());
+
+        preg_match_all('/(?<=\\. )[^.]+(?= is not linked to a player)/', $result['message'], $notes);
+        $this->assertSame(
+            [
+                'Most Valuable Player (1st) for Voter',
+                'Defensive Player of the Year (1st) for DPOY1',
+                'Scoring Leader (1st) for Stat1',
+                'Rebounding Leader (1st) for Stat1',
+                'Assists Leader (1st) for Stat1',
+                'Steals Leader (1st) for Stat1',
+                'Blocks Leader (1st) for Stat1',
+                'All-League First Team for Voter',
+                'All-League First Team for All LeagueP1',
+                'All-Defensive Team (1st) for All DefenseP1',
+            ],
+            $notes[0]
+        );
+    }
+
+    /** @return array<string, array{list<int>, bool, ?int, string}> pids, row has no pid, pid written, reason */
+    public static function matchCounts(): array
+    {
+        return [
+            'nobody, no pid stored' => [[], true, null, 'no player has that name'],
+            'nobody, row has a pid' => [[], false, null, ''],
+            'one player' => [[7], true, 7, ''],
+            'two players, no pid stored' => [[7, 8], true, null, 'two players share that name'],
+            'two players, row has a pid' => [[7, 8], false, null, ''],
+        ];
+    }
+
+    /** @param list<int> $pids */
+    #[\PHPUnit\Framework\Attributes\DataProvider('matchCounts')]
+    public function testNoteAndPidFollowTheNumberOfMatches(array $pids, bool $noPid, ?int $pid, string $reason): void
+    {
+        $repository = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('findAwardPids')->willReturn($pids);
+        $repository->method('awardHasNoPid')->willReturn($noPid);
+        $repository->expects($this->once())->method('findPlayerName')->with('Twin', $pid)->willReturn("Tw'in");
+        $repository->expects($this->once())->method('upsertAward')
+            ->with(2025, 'Defensive Player of the Year (1st)', "Tw'in", $pid)->willReturn(1);
+        $this->stubNoVotes();
+        $service = new LeagueControlPanelAwardGenerationService($repository, $this->stubVotingService);
+
+        $result = $service->generateSeasonAwards(2025, $this->writeLeaders(dpoy: [['Twin', 'Sharks']]));
+
+        $note = $reason === '' ? ''
+            : " Defensive Player of the Year (1st) for Tw'in is not linked to a player because {$reason}.";
+        $this->assertSame('Season awards generated: 1 inserted, 0 already existed. Total: 1.' . $note, $result['message']);
+    }
+
+    /** @return array<string, array{bool, int}> the spot has a row without a pid, writes expected */
+    public static function filledSpots(): array
+    {
+        return ['his row lacks a pid' => [true, 1], 'spot is done' => [false, 0]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('filledSpots')]
+    public function testFilledSpotIsWrittenOnlyToGiveARowItsPid(bool $noPid, int $writes): void
+    {
+        $repository = self::createStub(LeagueControlPanelRepositoryInterface::class);
+        $repository->method('leaderSpotIsFilled')->willReturn(true);
+        $repository->method('awardHasNoPid')->willReturn($noPid);
+        $repository->method('findAwardPids')->willReturn([7]);
+        $written = [];
+        $repository->method('upsertAward')->willReturnCallback(function (int $year, string $award) use (&$written): int {
+            $written[] = $award;
+            return 2;
+        });
+        $this->stubNoVotes();
+        $service = new LeagueControlPanelAwardGenerationService($repository, $this->stubVotingService);
+
+        $result = $service->generateSeasonAwards(2025, $this->writeLeadersHtmWithTeams(1));
+
+        $this->assertSame(0, $result['inserted']);
+        $this->assertCount($writes, array_keys($written, 'Scoring Leader (1st)', true));
+    }
+
+    public function testOneManUnderTwoSpellingsTakesOneTeamSpot(): void
+    {
+        $stored = $this->captureAllLeague([]);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([["Twin O'Neal, Sharks", 7]]));
+
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['twin ONeal', 'Jets']]));
+
+        $this->assertSame([['All-League First Team', "Twin O'Neal", 7]], $stored->getArrayCopy());
+    }
+
+    public function testAccentedLetterInAnotherCaseIsTheSameMan(): void
+    {
+        $stored = $this->captureAllLeague([]);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Émile Twin, Sharks', 7]]));
+
+        $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['émile Twin', 'Jets']]));
+
+        $this->assertSame([['All-League First Team', 'Émile Twin', 7]], $stored->getArrayCopy());
+    }
+
+    public function testNoteBlamesASharedNameOnlyFromTwoMatchesUp(): void
+    {
+        $reasons = array_map(
+            static fn (int $matches): string => LeagueControlPanelAwardGenerationService::unlinkedNote('MVP', 'Twin', $matches),
+            [1, 2]
+        );
+
+        $this->assertSame(
+            [
+                'MVP for Twin is not linked to a player because no player has that name.',
+                'MVP for Twin is not linked to a player because two players share that name.',
+            ],
+            $reasons
+        );
+    }
+
+    public function testSkippedSharedNameIsReportedForItsOwnLeadersListOnly(): void
+    {
+        $this->stubRepository->method('findAwardPids')->willReturn([200000001, 200000002]);
+        $this->stubRepository->method('awardHasNoPid')->willReturn(false);
+        $this->stubRepository->method('upsertAward')->willReturn(1);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Twin, Sharks', 0]]));
+
+        $result = $service->generateSeasonAwards(
+            2025,
+            $this->writeLeaders(allLeagueFirst: [['Twin', 'Jets']], allLeagueSecond: [['Other', 'Jets']]),
+        );
+
+        // The Second and Third Teams also look at the higher list and say nothing about it.
+        $this->assertStringEndsWith(
+            ' Total: 3. Twin was skipped for All-League First Team because two players share that name and one already has a spot.',
+            $result['message']
+        );
+        $this->assertSame(1, substr_count($result['message'], 'was skipped'));
+    }
+
+    public function testSkippedPlayerWithAUniqueNameIsNotReported(): void
+    {
+        $this->stubRepository->method('findAwardPids')->willReturn([200000001]);
+        $this->stubRepository->method('upsertAward')->willReturn(1);
+        $service = new LeagueControlPanelAwardGenerationService($this->stubRepository, $this->mvpVotes([['Solo, Sharks', 200000001]]));
+
+        $result = $service->generateSeasonAwards(2025, $this->writeLeaders(allLeagueFirst: [['Solo', 'Sharks']]));
+
+        $this->assertStringEndsWith(' Total: 2.', $result['message']);
+    }
+
+    private function stubNoVotes(): void
+    {
+        $this->stubVotingService->method('getEndOfYearResults')->willReturn([]);
+    }
+
+    /**
+     * @param list<array{string, int}> $votes [vote label, pid]
+     * @return VotingResultsServiceInterface&\PHPUnit\Framework\MockObject\Stub
+     */
+    private function mvpVotes(array $votes): VotingResultsServiceInterface
+    {
+        $rows = [];
+        foreach ($votes as [$label, $pid]) {
+            $rows[] = ['name' => $label, 'votes' => 10, 'pid' => $pid];
+        }
+        $stub = self::createStub(VotingResultsServiceInterface::class);
+        $stub->method('getEndOfYearResults')->willReturn([['title' => 'Most Valuable Player', 'rows' => $rows]]);
+        return $stub;
+    }
+
+    /**
+     * @param array<string, list<int>> $pidsByTeam
+     * @return \ArrayObject<int, array{string, string, ?int}> Every All-League write
+     */
+    private function captureAllLeague(array $pidsByTeam): \ArrayObject
+    {
+        /** @var \ArrayObject<int, array{string, string, ?int}> $stored */
+        $stored = new \ArrayObject();
+        $this->stubRepository->method('findAwardPids')
+            ->willReturnCallback(static fn (int $year, string $name, string $team = ''): array => $pidsByTeam[$team] ?? []);
+        $this->stubRepository->method('upsertAward')
+            ->willReturnCallback(static function (int $year, string $award, string $name, ?int $pid = null) use ($stored): int {
+                if (str_starts_with($award, 'All-League')) {
+                    $stored[] = [$award, $name, $pid];
+                }
+                return 1;
+            });
+        return $stored;
+    }
+
+    /**
+     * Write a Leaders.htm holding only the given players.
+     *
+     * @param list<array{string, string}> $dpoy [name, team]
+     * @param list<array{string, string}> $allLeagueFirst [name, team]
+     * @param list<array{string, string}> $allLeagueSecond [name, team]
+     */
+    private function writeLeaders(array $dpoy = [], array $allLeagueFirst = [], array $allLeagueSecond = []): string
+    {
+        $html = '<table><tr><th>po</th><th>defensive player</th><th>team</th></tr>';
+        foreach ($dpoy as [$name, $team]) {
+            $html .= '<tr><td>PG</td><td>' . $name . '</td><td>' . $team . '</td></tr>';
+        }
+        $html .= '<tr><th></th><th>All League 1st</th><th></th><th></th><th>All League 2nd</th><th></th><th></th><th>All League 3rd</th><th></th></tr>';
+        for ($i = 0; $i < max(count($allLeagueFirst), count($allLeagueSecond)); $i++) {
+            [$first, $firstTeam] = $allLeagueFirst[$i] ?? ['', ''];
+            [$second, $secondTeam] = $allLeagueSecond[$i] ?? ['', ''];
+            $html .= '<tr><td>PG</td><td>' . $first . '</td><td>' . $firstTeam . '</td><td>PG</td><td>' . $second
+                . '</td><td>' . $secondTeam . '</td><td>PG</td><td></td><td></td></tr>';
+        }
+        $path = $this->tempDir . '/Leaders.htm';
+        file_put_contents($path, $html . '</table>');
+        return $path;
     }
 
     /**

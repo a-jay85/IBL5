@@ -69,6 +69,8 @@ class AswImportCycleTest extends DatabaseTestCase
         $second = $this->importer->import($bytes, 2090);
 
         self::assertSame(0, $second->errors);
+        self::assertSame([0, 0], [$second->inserted, $second->updated]);
+        self::assertGreaterThan(0, $second->skipped);
         self::assertSame($awardsAfterFirst, $this->countRows('ibl_awards', 'year = 2090'));
     }
 

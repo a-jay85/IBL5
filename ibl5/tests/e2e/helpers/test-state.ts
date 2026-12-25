@@ -157,6 +157,7 @@ export interface AwardRow {
   table_id: number;
   award: string;
   name: string;
+  pid?: number | null;
 }
 
 export interface SeasonAwards {

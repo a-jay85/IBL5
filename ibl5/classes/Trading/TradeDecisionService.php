@@ -62,11 +62,16 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
                 $discord = new \Discord\Discord($this->teamIdentityRepo);
                 $rejectingUserDiscordID = $discord->getDiscordIDFromTeamname($actingTeam);
                 $receivingUserDiscordID = $discord->getDiscordIDFromTeamname($receivingTeam);
-                $declineMessage = TradingService::buildDeclineMessage($rejectingUserDiscordID, $actingTeam);
-                \Discord\Discord::sendDM($receivingUserDiscordID, $declineMessage);
+                $message = $this->isWithdrawal($pendingRows, $actingTeam)
+                    ? TradingService::buildWithdrawalMessage($rejectingUserDiscordID, $actingTeam)
+                    : TradingService::buildDeclineMessage($rejectingUserDiscordID, $actingTeam);
+                \Discord\Discord::sendDM($receivingUserDiscordID, $message);
             } catch (\Exception $e) {
-                // Silently fail if Discord notification fails
-                // The trade rejection itself has already succeeded
+                // The rejection has already succeeded, so a failed notice is logged, not rethrown.
+                $this->tradeLogger->error('Discord rejection notification failed', [
+                    'offer_id' => $offerId,
+                    'error' => $e->getMessage(),
+                ]);
             }
         }
 
@@ -89,5 +94,19 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
         }
 
         return '';
+    }
+
+    /**
+     * Whether $actingTeam is taking back its own offer. `approval` names the team that
+     * must answer, so the other party is the one that proposed it. An offer that names
+     * no real approver counts as a decline.
+     *
+     * @param array<int, TradeInfoRow> $pendingRows
+     */
+    private function isWithdrawal(array $pendingRows, string $actingTeam): bool
+    {
+        $approvers = array_diff(array_column($pendingRows, 'approval'), ['', TestApproval::VALUE]);
+
+        return $approvers !== [] && !in_array($actingTeam, $approvers, true);
     }
 }

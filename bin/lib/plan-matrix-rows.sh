@@ -158,7 +158,8 @@ PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-
 # in CI: the Plan checks job starts the stacks row_ci_needs names for them.
 # A /tmp path the row only writes is not a marker (see _tmp_write_scrub).
 # PLAN_ROW_IBLBOT_VITEST_RE is the one npx exemption (an IBLbot vitest run).
-PLAN_ROW_LOCAL_RE='(^|[^[:alnum:]_/-])gh[[:space:]]|playwright|npx|npm|wget|bin/wt-|bin/automouse|bin/post-plan|bin/plan-now|bin/check-plan|bin/db-query|bin/db-test-up|launchctl|osascript|ssh|scp|rsync|~/|\$HOME|/Users/|/tmp/|claude-plans|PLAN|\.\./'
+# `bin/test-<name> launchd` names a test's real-launchd case, which only a Mac can run.
+PLAN_ROW_LOCAL_RE='(^|[^[:alnum:]_/-])gh[[:space:]]|playwright|npx|npm|wget|bin/wt-|bin/automouse|bin/post-plan|bin/plan-now|bin/check-plan|bin/db-query|bin/db-test-up|launchctl|bin/test-[[:alnum:]_-]+[[:space:]]+launchd([^[:alnum:]_-]|$)|osascript|ssh|scp|rsync|~/|\$HOME|/Users/|/tmp/|claude-plans|PLAN|\.\./'
 # A path into jsb-native/, the private repo nested in IBL5 and gitignored here.
 # The CI checkout never has it, so a row that names it stays local
 # (backlog#2453). Letters, digits, _ . and - on either side make another name,

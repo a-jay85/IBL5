@@ -213,6 +213,20 @@ remediation_review_count_near_miss_ignored() {
     is "$1 skips a heading below other text" "$(view A a-jay85 OWNER $'hi\n### Code review' | review_count)" 0
 }
 
+remediation_review_count_slim_seat() {
+    local m='<!-- slim-review: v1 important=0 degraded=0 -->' f='**Important findings:** none'
+    local raised='<!-- slim-review: v1 important=0 degraded=1 -->'
+    is "$1 counts a finished seat" "$(view A a-jay85 OWNER $'**READY**\n'"$f"$'\n'"$m" | review_count)" 1
+    is "$1 counts a seat with findings, CRLF" \
+        "$(view A a-jay85 OWNER $'**Important findings (2):**\r\n<!-- slim-review: v1 important=2 degraded=0 -->\r\n' | review_count)" 1
+    is "$1 counts a finished seat that a later review marked degraded" \
+        "$(view A a-jay85 OWNER "$f"$'\n'"$raised" | review_count)" 1
+    is "$1 skips a seat that did not finish" \
+        "$(view A a-jay85 OWNER $'**Important findings:** review did not complete (empty reply)\n'"$raised" | review_count)" 0
+    is "$1 skips a quoted marker" "$(view A a-jay85 OWNER "$f"$'\n'"the line \`$m\` is read back" | review_count)" 0
+    is "$1 is 0 for a stranger" "$(view B stranger NONE "$f"$'\n'"$m" | review_count)" 0
+}
+
 # Inline findings are posted as a PR review with no issue comment beside it.
 remediation_review_count_pr_review_counted() {
     local body=$'### Code review\n\nFound 1 issue(s).'
@@ -274,7 +288,7 @@ CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_f
     burndown_memory_stranger_ignored post_review_findings_stranger_ignored
     remediation_review_count_stranger_ignored remediation_review_count_every_heading_shape
     remediation_review_count_near_miss_ignored remediation_review_regex_matches_prior_review
-    remediation_review_count_pr_review_counted
+    remediation_review_count_pr_review_counted remediation_review_count_slim_seat
     probe_4b_stranger_ignored probe_4b_trusted_authors_kept)
 
 if [ "$#" -gt 0 ]; then

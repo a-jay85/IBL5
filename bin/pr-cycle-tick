@@ -26,7 +26,7 @@
 # sweep (bin/post-merge-run runs the auto:mac rows of merged PRs; agent-row rows spend
 # Claude, so they wait for the normal zone), usage zone, a live pr-cycle worker, then per PR:
 # a needs-a-human label (the PR waits on a human's review, so no rescue touches its
-# branch), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
+# branch; a too-big-to-review PR is skipped too), post-plan in flight, post-plan finished under 30 minutes ago, checks pending or green,
 # stacked on another open PR's branch, and a one-rescue-per-patch-id retry cap. At most
 # 3 PRs go to one run. Every skipped open PR is written to a results/<id>.skip-notes TSV
 # that the launch hands to bin/pr-cycle as PR_CYCLE_SKIP_NOTES for its your-turn DM.
@@ -813,6 +813,7 @@ GREEN=()        # PRs skipped as checks green, logged as one summary line
 ARM_CAND=()     # "<pr>|<sha>": green, unarmed PRs the arm-ready pass may arm
 while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     [[ -n "$pr" ]] || continue
+    if [[ "$human" == "2" ]]; then skip "$pr" "too-big-to-review (pr-burndown splits it)"; continue; fi
     # human-signoff is red, so a human still has to review this PR by hand. A rescue
     # would push a conflict merge or fix commits under that review.
     if [[ "$human" == "1" ]]; then
@@ -989,7 +990,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     QUALIFY_WHY[$pr]="$why"
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not)
                 | [.number, .headRefName, .headRefOid, .mergeStateStatus, .baseRefName,
-                   (if any(.labels[]?; .name == "needs-a-human") then "1" else "0" end), (if .autoMergeRequest != null then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
+                   (if any(.labels[]?; .name == "too-big-to-review") then "2" elif any(.labels[]?; .name == "needs-a-human") then "1" else "0" end), (if .autoMergeRequest != null then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
 if [[ ${#GREEN[@]} -gt 0 ]]; then
     log "skip ${#GREEN[@]} PR(s): checks green (${GREEN[*]})"
 fi

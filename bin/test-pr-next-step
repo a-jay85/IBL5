@@ -103,7 +103,7 @@ setup() {
   CASE="$1"; FX="$TMP/fx-$1"; export FX
   mkdir -p "$FX/home"; export HOME="$FX/home" PLAN_OVERRIDE="$FX/plan.md" PNS_NOW
   PNS_NOW=$(epoch 2026-01-10T00:00:00Z)
-  HD=$H2 VERDICT='READY (reviewed tree x)' CI=none ARMED=null MSS=BLOCKED LABELS='[]' BRANCH=pr2 MERGEABLE=MERGEABLE PSTATE=OPEN WTREE=/w/pr2
+  HD=$H2 VERDICT='READY (reviewed tree x)' CI=none ARMED=null MSS=BLOCKED LABELS='[]' BRANCH=pr2 MERGEABLE=MERGEABLE PSTATE=OPEN WTREE=/w/pr2 SIZE='1200 bytes'
   echo '[]' > "$FX/comments.json"; echo '[]' > "$FX/events.json"
   signoff success; threads
   printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
@@ -143,8 +143,9 @@ run() { # runs the command; OUT holds stdout, STEP and WHY the first two lines
   local card_verdict="${VERDICT/tree x)/tree $(tree_of "$HD" | cut -c1-7))}" # "tree x" is the live head's own tree
   jq -n --arg h "$HD" --arg b "$BRANCH" --argjson a "$ARMED" --arg m "$MERGEABLE" --arg s "$MSS" --argjson l "$LABELS" --arg p "$PSTATE" \
     '{state: $p, isDraft: false, headRefOid: $h, headRefName: $b, autoMergeRequest: $a, mergeable: $m, mergeStateStatus: $s, labels: $l}' > "$FX/pr.json"
-  printf 'head: %s mss=%s\nci: pass=9 fail=0 pending=0 real-failures: %s | owner-gates: none\nthreads: 0\nverdict: %s\nlive-run: none\nworktree: %s\n' \
-    "${HD:0:7}" "$MSS" "$CI" "$card_verdict" "$WTREE" > "$FX/card"
+  local sizeline=""; [ -z "$SIZE" ] || sizeline="size: $SIZE"$'\n' # an empty SIZE is a card with no size line
+  printf 'head: %s mss=%s\n%sci: pass=9 fail=0 pending=0 real-failures: %s | owner-gates: none\nthreads: 0\nverdict: %s\nlive-run: none\nworktree: %s\n' \
+    "${HD:0:7}" "$MSS" "$sizeline" "$CI" "$card_verdict" "$WTREE" > "$FX/card"
   local -a base=(); local i # an argument the case passes replaces the one from ARGS
   for ((i = 0; i < ${#ARGS[@]}; i += 2)); do has_word "${ARGS[$i]}" "$*" || base+=("${ARGS[@]:$i:2}"); done
   OUT=$("$CO/bin/pr-next-step" 101 ${base[@]+"${base[@]}"} "$@" 2>"$FX/err"); RC=$?
@@ -823,9 +824,132 @@ HD=$H3 BRANCH=pr3; step "nine rounds that changed the PR set no limit" launch-wi
 
 }
 
+part_size() {
+CASE=size_state
+echo "== $CASE"
+over='346333 bytes, too big to review (the reviewer stops at 250000)'
+sz() { eq "$1" "$2" "$(size_state "$3" "$4" "$5")"; } # <label> <want> <size text> <verdict> <moved>
+sz "a small diff" ok "1200 bytes" "NOT READY (x)" 0
+sz "an over-cap diff" over "$over" "NOT READY (x)" 0
+sz "no comma after bytes" unread "12 bytes too big to review" "NOT READY" 0
+sz "no number" unread "None of these bytes" "NOT READY" 0
+sz "a number with a letter" unread "4x bytes" "NOT READY" 0
+sz "a failed read" unread "unknown (diff not readable)" "NOT READY" 0
+sz "no size line" unread "" "NOT READY" 0
+sz "a current READY verdict read it" ok "$over" "READY (x)" 0
+sz "a READY verdict on an old tree did not" over "$over" "READY (x)" 1
+sz "nor one with newer commits" over "$over" "READY (x; 2 newer commits)" 0
+
+note_of() { sed -n "s/^note: gh pr comment 101 -R a-jay85\/IBL5 --body '\(.*\)'$/\1/p" <<< "$OUT"; }
+big() { setup "$1"; SIZE="$over" VERDICT='NOT READY (reviewed tree x)'; }
+
+big size_split
+CI=PHPUnit; threads T1; incomplete "$LATE" "$H2"
+step "an over-cap PR gets a split job" launch-no-waiter "too big to review"
+eq "it ends in a split" split "$(field end)"
+eq "it covers the size alone" "[for: size:over]" "$(field covers)"
+eq "the size is the one problem" size:over "$(field problems)"
+check "the label is printed" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+round "$LATE" "x [for: size:over]" "$H2"
+step "one split round, then tell" tell "too big to review"
+check "tell prints the label too" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+comment "$LATE" "$(note_of)"
+step "and tells once" nothing
+
+big size_after_any_round
+round "$LATE" "x" "$H2"
+step "a round with no list sent no split" launch-no-waiter
+
+big size_old_verdict
+stale
+step "an old verdict launches the split and fires nothing" launch-no-waiter
+eq "it ends in a split" split "$(field end)"
+
+big size_died_run
+failed "$LATE" "${H2:0:7}" 1
+step "a dead run adds no second id" launch-no-waiter "" --last-run in-pr
+eq "it covers the size alone" "[for: size:over]" "$(field covers)"
+
+big size_owner
+printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"
+step "the owner decides the merge first" tell "too big to review"
+eq "no job is offered" "|" "$(field covers)|$(field end)"
+eq "no label before the owner says yes" "" "$(field label)"
+comment "$LATE" "$(note_of)"
+step "the question is asked once" nothing
+round "$LATE" "x [for: size:over]" "$H2"
+step "a landed split is told" tell "too big to review"
+check "and the split PR is labelled" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+comment "$LATE" "$(note_of)"
+step "and told once" nothing
+round "$LATE" "x [for: size:over]" "$H2"
+step "a second split round is told again" tell "too big to review"
+
+big size_split_then_pushed
+round "$LATE" "x [for: size:over]" "$H1"
+comment "$LATE" "pr-burndown split: 3 parts (head $H1)"
+HD=$H3 BRANCH=pr3; step "a push after a split starts no second one" tell "too big to review"
+eq "no job is offered" "|" "$(field covers)|$(field end)"
+check "and the split PR keeps the label" grep -q -- '--add-label too-big-to-review' <<< "$(field label)"
+
+big size_split_same_change
+round "$LATE" "x [for: size:over]" "$H2"
+step "the round alone is told" tell "too big to review"
+comment "$LATE" "$(note_of)"
+comment "$LATE" "pr-burndown split: 3 parts (head $H2)"
+step "the split comment is no second round" nothing
+
+big size_split_stranger
+comment "$LATE" "pr-burndown split: 3 parts (head $H2)" NONE
+step "a stranger's split comment counts for nothing" launch-no-waiter "too big to review"
+
+big size_cannot_split
+round "$LATE" "x [for: size:over]" "$H2"
+comment "$LATE" "pr-burndown cannot split: one file is over the size (head $H2)"
+step "a PR that cannot be split" tell "too big to review"
+eq "gets no label" "" "$(field label)"
+LABELS='[{"name":"too-big-to-review"}]'
+run
+check "and loses the one it has" grep -q -- '--remove-label too-big-to-review' <<< "$(field label)"
+
+big size_trimmed
+SIZE='1200 bytes' LABELS='[{"name":"too-big-to-review"}]'
+run
+check "a PR trimmed under the cap loses the label" grep -q -- '--remove-label too-big-to-review' <<< "$(field label)"
+for d in open pick:1 look:1; do
+  big "size_decision_${d%:*}"
+  step "--decision $d asks first" tell "too big to review" --decision "$d"
+  eq "no job is offered" "|" "$(field covers)|$(field end)"
+done
+
+big size_hold
+step "a hold beats the split" held "" --hold yes
+
+big size_live
+printf '12\t0\tcom.ibl5.prburndown-job-101-%s\n' "$PNS_NOW" > "$FX/live"
+step "a live run is waited for" wait
+
+big size_ready
+VERDICT='READY (reviewed tree x)'
+run
+eq "a current READY verdict has no size problem" none "$(field problems)"
+
+big size_small
+SIZE='1200 bytes' CI=PHPUnit
+run
+eq "a small PR keeps its own problems" check:phpunit "$(field problems)"
+eq "and no label" "" "$(field label)"
+
+big size_unreadable
+SIZE='unknown (diff not readable)'
+step "an unreadable size" unread "diff size"
+SIZE=''
+step "a card with no size line" unread "diff size"
+}
+
 # The parts share nothing, so they run at once, each on its own checkout. A part that dies early
 # leaves no "part done" line and fails the harness.
-PARTS="${PNS_PARTS:-walk_none walk_open table pure command_a command_b loops_a loops_b loops_c sequences}"   # PNS_PARTS="pure" runs one part
+PARTS="${PNS_PARTS:-walk_none walk_open table pure command_a command_b loops_a loops_b loops_c sequences size}"   # PNS_PARTS="pure" runs one part
 pids=()
 for part in $PARTS; do
   cp -R "$CO" "$TMP/co-$part"
@@ -842,7 +966,7 @@ done
 # ---------------------------------------------------------------- the writers this script reads
 CASE=contracts
 echo "== $CASE"
-check "it holds no arming, firing or launching call" test -z "$(grep -vE '^ *(#|true1\) emit disarm |out\+=\(run |local post=)' "$REPO/bin/pr-next-step" | grep -E 'gh pr (merge|comment|edit|ready)|--add-label|owner-approve|THEN_FINISH|post-plan-now --|launchctl submit|--launch|ljob_submit')"
+check "it holds no arming, firing or launching call" test -z "$(grep -vE '^ *(#|true1\) emit disarm |out\+=\(run |out\+=\(label |local post=)' "$REPO/bin/pr-next-step" | grep -E 'gh pr (merge|comment|edit|ready)|--add-label|owner-approve|THEN_FINISH|post-plan-now --|launchctl submit|--launch|ljob_submit')"
 check "no run in this harness made a call that writes" test -z "$(cat "$TMP"/fx-*/wrote 2>/dev/null)"
 check "bin/pr-triage prints the ci line this reads" grep -qF 'echo "ci: pass=$np fail=$nf pending=$npend real-failures: ${real:-none} | owner-gates: ${gates:-none}"' "$REPO/bin/pr-triage"
 check "bin/pr-triage prints the newer commits this reads" grep -qF 'echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)"' "$REPO/bin/pr-triage"
@@ -854,7 +978,7 @@ check "and the missing worktree" grep -qF 'echo "worktree: ${line:-none}"' "$REP
 check "bin/post-plan-now names the head this reads" grep -qF "printf 'Head: \`%s\`\\n'" "$REPO/bin/post-plan-now"
 check "bin/post-plan-now names the pause this reads" grep -qF "printf '**post-plan paused for usage limit; auto-resumes after reset**" "$REPO/bin/post-plan-now"
 check "bin/post-plan-now names the crash this reads" grep -qF "printf '**A previous post-plan run ended without cleaning up**" "$REPO/bin/post-plan-now"
-check "bin/pr-fix-job-prompt takes every end this prints" grep -qF 'case "$END" in arm|not-ready|look)' "$REPO/bin/pr-fix-job-prompt"
+check "bin/pr-fix-job-prompt takes every end this prints" grep -qF 'case "$END" in arm|not-ready|look|split)' "$REPO/bin/pr-fix-job-prompt"
 check "the launcher posts the round this reads" grep -qF 'line1="pr-burndown fix round: ' "$REPO/bin/pr-refire-after-job"
 check "with the head this reads" grep -qF -- '--body "$line1 (head $head)"' "$REPO/bin/pr-refire-after-job"
 check "the job posts none of its own" test -z "$(grep -F 'comment "pr-burndown fix round' "$REPO/.claude/skills/pr-burndown/fix-job-template.txt")"

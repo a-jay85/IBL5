@@ -1,72 +1,34 @@
 # Input path set for the tests.yml memo (bin/ci-memo, ADR-0131).
 # One git pathspec per line. Superset of every dorny filter that gates a
-# memoized job, widened to whole directories so a new file inside one is
-# covered without a manifest edit. .github is in wholesale because the
-# harness tests read workflow files and .github/scripts.
-# It also lists the tracked paths PHPUnit tests read. CiMemoTestReadsCoverageTest
-# fails on a read it can trace that is missing here. Its docblock names the
-# path shapes it cannot trace, so add those reads by hand.
+# memoized job, and of every tracked path a memoized test or harness reads.
+# Whole directories, so a new file inside one is covered without an edit here.
+# Two guards fail on a traced read that is missing: CiMemoTestReadsCoverageTest
+# for PHPUnit, and bin/test-ci-memo case harness-reads for shell scripts. Each
+# names the read shapes it cannot trace, so add those by hand.
 .github
 bin
-ibl5/bin
 .claude
-ibl5/tests
-:(glob)**/*.php
-:(glob)**/*.sql
-:(glob)ibl5/**/*.ts
-ibl5/composer.json
-ibl5/composer.lock
-# Read by LighthouseThresholdsTest.
-ibl5/.lighthouserc.json
-ibl5/package.json
-ibl5/bun.lock
-ibl5/phpunit.xml
-ibl5/phpstan.neon
-ibl5/phpstan-tests.neon
-ibl5/phpstan-baseline.neon
-ibl5/phpstan-tests-baseline.neon
-ibl5/phpstan-rules
-ibl5/migrations
-ibl5/IBLbot
-ibl5/classes/SimRecap
-.github/workflows/sim-recap.yml
-# Read by View, PageLayout and Bootstrap tests. Whole dirs: low churn.
-ibl5/design
-ibl5/images
-ibl5/jslib
-# Read by PageLayoutTest (preloaded fonts) and InlineScriptGateTest.
-ibl5/themes
-# Read by InlineScriptGateTest (.php, .js, .html and .htm files).
-ibl5/includes
-ibl5/language
-# Linked into the sandbox by ValidateSchemaScriptTest.
-ibl5/config
-# Read by BlocksRenderCharacterizationTest.
-ibl5/blocks
-# Read by BugPipelineCliTest, CliScriptsBehaviorPinTest and the SimRecap guard tests.
-ibl5/scripts
-# Read by CheckBaselineDriftScriptTest.
-ibl5/phpstan-baseline-counts.json
-# Read by DaisyUiContractViewsTest, the Security tests and bootstrap.
-ibl5/classes
-# Read by DatabaseNameResolverTest.
-ibl5/infection.json5
-# Read by FaDemandsPageGuardTest.
-ibl5/docs/OPERATIONS_RUNBOOK.md
+# Whole app directory: harnesses enter it, copy it and scan its docs.
+ibl5
+# Left out: CI commits this snapshot to master on its own. Keeping it in the key
+# would rerun every memoized job after each such commit. The coverage regression
+# step reads it, so a hand edit to it alone can still hit the memo, as before.
+:(exclude)ibl5/coverage-baseline.json
+# Read by the post-plan, pr-cycle and human-signoff harnesses.
+tools
+# Scanned by bin/test-jsb-parity-watch for doc reads.
+engine
+# Read by the image, stack and cleanup checks.
+docker
+Dockerfile
+docker-compose.yml
+docker-compose.ci.yml
+# Root dotfiles read by harnesses and by the checks they run.
+.e2e-hygiene-skip-allowlist
+.gitattributes
+.gitignore
+.phpunit-source-read-allowlist
 # Read by the Htaccess guard tests and SimSummariesGuardTest.
 .htaccess
-ibl5/.htaccess
-# Read by ModuleRegistryTest.
-ibl5/modules
-# Read by NextAdrGuardCliTest.
-ibl5/docs/decisions/0000-template.md
-# Read by PrArmableLibCliTest and PrTriageCliTest.
-tools/postplan-harness/tests/fixtures/manual_html
-tools/postplan-harness/harness/manual_html.py
-# Read by SchFileParserTest.
-ibl5/IBL5.sch
-# Read by the LeagueConfig tests and JsbOffseasonExportScriptTest.
-ibl5/IBL5.lge
-# Read by bin/test-jsb-parity-watch, which scans engine Go code for doc reads.
-:(glob)engine/**/*.go
-engine/docs
+:(glob)**/*.php
+:(glob)**/*.sql

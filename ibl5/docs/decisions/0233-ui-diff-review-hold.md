@@ -1,6 +1,6 @@
 ---
 description: The human-signoff hold keys on the diff and the VR gallery instead of the PR title. Amends ADR-0062.
-last_verified: 2026-12-13
+last_verified: 2026-12-23
 ---
 
 # ADR-0233: Diff-based UI review hold
@@ -60,3 +60,11 @@ The residual-risk paragraph above says a Dependabot bump of `composer.json` or `
 ## Addendum (2026-12-13): auto-mergeable label <!-- slop-ok -->
 
 The `auto-mergeable` label now means only that auto-merge is armed. Its workflow no longer reads `human-approved` or skips any event, and the human-signoff write job no longer removes the label after a revoke. See the 2026-12-13 addendum in [ADR-0147](0147-auto-mergeable-label.md).
+
+## Update 2026-12-23: script-only classes in `ibl5/classes/Cli/` leave the path list
+
+The path rule held `ibl5/classes/Cli/LighthouseAuditReportFormatter.php` because its name ends in `Formatter`. That class writes a Markdown report for CI. No page renders it, so the gallery could never clear the hold and every edit needed the owner.
+
+`UI_EXCLUDE_RE` in `bin/lib/ui-change-classifier.sh` now skips PHP files directly inside `ibl5/classes/Cli/`. Subfolders still hold. `ibl5/tests/Cli/CliNamespacePageIsolationTest.php` fails when page code names the `Cli` namespace or includes a file from that folder. Files under `ibl5/scripts/` may use `CliFlagGuard` and no other class. The test runs on every PR that changes a PHP file. It cannot see a class name built at run time from separate strings.
+
+The memo-reuse check still reads `UI_PATH_RE` alone, so an edit to this formatter still stops reuse of an older gallery. Backlog#2639.

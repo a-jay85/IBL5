@@ -361,6 +361,16 @@ for c in 'grep -q x /tmp/foo.txt' 'grep -q x ~/foo.txt' 'grep -q x "$HOME/foo.tx
 done
 end_case
 
+# A test's `launchd` case needs a real launchd, so a Linux runner can only fail it.
+start_case case_launchd_test_case_stays_local
+chk "stays LOCAL: launchd case" routes_local 'bin/test-plan-now launchd'
+chk "stays LOCAL: launchd case, chained" routes_local 'bin/test-plan-now launchd; test $? -eq 0'
+for c in 'bin/test-plan-now ST4' 'bin/test-plan-now' 'bin/test-launchd-job' 'bin/test-plan-now launchd-stub' \
+    'grep -q launchd bin/test-plan-now'; do
+    chk "routes CI: $c" routes_ci "$c"
+done
+end_case
+
 # jsb-native/ is a private, gitignored repo nested in IBL5, so the CI checkout
 # never has it (backlog#2453). The first four shapes come from PR #4851's plan.
 start_case case_jsb_native_rows_stay_local

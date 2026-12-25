@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/auth';
 import { test as isolatedTest } from '../fixtures/auth-isolated';
+import type { Locator, Page } from '@playwright/test';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { assertNoHorizontalOverflow } from '../helpers/mobile';
 import { resetSavedDcNames } from '../helpers/cleanup';
@@ -379,6 +380,20 @@ test.describe('DCE mobile: saved depth chart loading', () => {
   });
 });
 
+// Submit and wait for the whole PRG round trip: POST, redirect, new document.
+// waitForURL / toHaveURL alone cannot do this — the form's own URL already
+// matches, so they pass against the pre-submit document and the late redirect
+// then lands on top of whatever the test does next. The pre-submit `load` has
+// already fired, so the next one can only come from where the submit leads.
+async function submitAndAwaitRedirect(page: Page, submitBtn: Locator): Promise<void> {
+  await Promise.all([
+    page.waitForEvent('load', { timeout: 15_000 }),
+    submitBtn.click(),
+  ]);
+  // A non-redirecting failure (CSRF) stays on op=submit.
+  await expect(page).toHaveURL(/modules\.php\?name=DepthChartEntry(?!.*op=submit)/);
+}
+
 // Isolated to the Monarchs (tid=8) roster via the auth-isolated fixture so a
 // real submit cannot corrupt the shared logged-in team's live state — mirroring
 // depth-chart-entry-submission.spec.ts. Submits the seeded *live* config (which
@@ -432,17 +447,13 @@ isolatedTest.describe('DCE mobile: form submission', () => {
       '.dc-mobile-cards__footer .depth-chart-submit-btn',
     );
     await expect(submitBtn).toBeVisible();
-    await submitBtn.click();
-
     // PRG back to the module base URL (op=submit is absent after a clean redirect).
+    await submitAndAwaitRedirect(page, submitBtn);
+
     // The global flash_success is deliberately NOT asserted — all authenticated
     // workers share one PHPSESSID and any parallel render consumes it, exactly as
     // documented in depth-chart-entry-submission.spec.ts. Instead we assert the
     // durable signals: mobile form reloads + no module-scoped validation error.
-    await page.waitForURL(
-      /modules\.php\?name=DepthChartEntry(?!.*op=submit)/,
-      { timeout: 15_000 },
-    );
     // Mobile cards re-appearing proves the DC form reloaded (not an error page).
     await expect(page.locator('.dc-mobile-cards')).toBeVisible({ timeout: 10000 });
     // Module-scoped error flash (_ibl_depth_chart_flash) is safe from the
@@ -453,10 +464,9 @@ isolatedTest.describe('DCE mobile: form submission', () => {
     // Read-back: navigate away and back to prove the mutated depth chart was
     // persisted to the DB, not merely that the form reloaded without an error.
     // The away-hop is about:blank, not another module — routing through Standings
-    // coupled this test to an unrelated heavy page and aborted the round trip with
-    // net::ERR_ABORTED. That hop was also accidentally load-bearing as a delay, so
-    // do not "restore" it: about:blank discards the document without a server
-    // request, and the goto below is still a genuine fresh GET of the entry URL.
+    // coupled this test to an unrelated heavy page. about:blank discards the
+    // document without a server request, and the goto below is still a genuine
+    // fresh GET of the entry URL.
     await page.goto('about:blank');
     await page.goto(entryUrl);
     await expect(page.locator('.dc-mobile-cards')).toBeVisible({ timeout: 10000 });
@@ -473,17 +483,13 @@ isolatedTest.describe('DCE mobile: form submission', () => {
     // further down (1 → 2 → 3 → 4 → 5), and the run that started at 5 wrapped the
     // stepper to 0. Validation then rejected that submit, the DB kept its old
     // value, and the read-back above failed. That accumulation — NOT a
-    // cross-worker race — was the flake. The up-arrow is the exact inverse of the
+    // cross-worker race — was that flake. The up-arrow is the exact inverse of the
     // down-arrow in jslib/depth-chart-mobile.js, so one click returns the seed
     // value, and re-submitting writes it back.
     await firstField.locator('.dc-card__stepper-arrow--up').click();
     await expect(firstSelect).toHaveValue(valueBeforeMutation);
     await expect(submitBtn).toBeVisible();
-    await submitBtn.click();
-    await page.waitForURL(
-      /modules\.php\?name=DepthChartEntry(?!.*op=submit)/,
-      { timeout: 15_000 },
-    );
+    await submitAndAwaitRedirect(page, submitBtn);
     await expect(page.locator('.dc-mobile-cards')).toBeVisible({ timeout: 10000 });
     // A rejected restore would leave the roster drifted and re-arm the flake for
     // the next run, so it has to be asserted just as hard as the mutation submit.

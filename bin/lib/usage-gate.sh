@@ -562,7 +562,9 @@ usage_token_acquire() {
     local sid="${1:-}" pid="${2:-}" dir
     usage_valid_sid "$sid" || return 1
     dir=$(usage_token_dir)
-    if mkdir "$dir" 2>/dev/null && claim_file "$dir/holder" printf '%s %s %s\n' "$sid" "$pid" "$(date +%s)"; then
+    # The holder file is the claim, so a dir left without one is free to take.
+    mkdir "$dir" 2>/dev/null
+    if claim_file "$dir/holder" printf '%s %s %s\n' "$sid" "$pid" "$(date +%s)"; then
         return 0
     fi
     if [ "$(usage_token_holder)" = "$sid" ]; then
@@ -587,13 +589,15 @@ usage_token_release() {
 # usage_token_reclaim_dead: drop the token when its holder pid is dead, or when the
 # holder line has no pid and is older than 600 s (crash between mkdir and pid write).
 usage_token_reclaim_dead() {
-    local dir h sid pid at now
+    local dir h sid pid at now line
     dir=$(usage_token_dir)
     h="$dir/holder"
     [ -d "$dir" ] || return 0
     now=$(date +%s)
     if [ -s "$h" ]; then
-        read -r sid pid at < "$h"
+        IFS= read -r line < "$h"
+        # Split on each space: a plain read collapses "sid  at" and takes at for the pid.
+        IFS='|' read -r sid pid at <<< "${line// /|}"
     else
         sid=""; pid=""; at=""
     fi
@@ -605,7 +609,13 @@ usage_token_reclaim_dead() {
         return 0
     fi
     case "$at" in ''|*[!0-9]*) at=0 ;; esac
-    if [ "$at" -eq 0 ] || [ $(( now - at )) -gt 600 ]; then
+    if [ "$at" -eq 0 ]; then
+        # No stamp yet (the taker may be about to write it): age the dir by its mtime.
+        # An unreadable or non-numeric mtime counts as new.
+        at=$(stat -c %Y "$dir" 2>/dev/null || stat -f %m "$dir" 2>/dev/null) || at=""
+        case "$at" in ''|*[!0-9]*) return 0 ;; esac
+    fi
+    if [ $(( now - at )) -gt 600 ]; then
         rm -rf "$dir"
         usage_log "token-reclaimed sid=$sid"
     fi

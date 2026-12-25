@@ -46,6 +46,77 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
         $this->assertRefusedWithNothingSaved($result, $cash, $offer);
     }
 
+    public function testMissingAssetLeavesNoTradeItemRow(): void
+    {
+        $noCash = array_fill(0, 7, 0);
+        $unknownPid = (string) ($this->selectIds('SELECT MAX(pid) AS id FROM ibl_plr')[0] + 1);
+
+        foreach ([['0', '0'], ['1', '0'], ['1', $unknownPid]] as [$type, $id]) {
+            $offer = $this->makeOffer($this->cashRepository('ok'));
+            $before = count($this->selectIds('SELECT tradeofferid AS id FROM ibl_trade_info'));
+
+            $result = $offer->createTradeOffer(array_replace(self::tradeData(), [
+                'switchCounter' => 1,
+                'fieldsCounter' => 1,
+                'check' => [0 => 'on'],
+                'index' => [0 => $id],
+                'type' => [0 => $type],
+                'contract' => [0 => '0'],
+                'userSendsCash' => $noCash,
+                'partnerSendsCash' => $noCash,
+            ]));
+
+            $this->assertSame(['success' => false, 'error' => TradeOffer::MISSING_ASSET_ERROR], $result, "type $type id $id");
+            $this->assertCount($before, $this->selectIds('SELECT tradeofferid AS id FROM ibl_trade_info'));
+            $this->assertSame(0, $offer->noticeCount);
+        }
+    }
+
+    /**
+     * Every id the trade form can print comes from ibl_plr.pid or ibl_draft_picks.pickid,
+     * so a rejected one here would block a legitimate offer.
+     */
+    public function testEveryRealAndSavedItemPassesTheAssetCheck(): void
+    {
+        $offer = $this->makeOffer($this->cashRepository('ok'));
+        $isRealAsset = new \ReflectionMethod(TradeOffer::class, 'isRealAsset');
+        $pids = $this->selectIds('SELECT pid AS id FROM ibl_plr');
+        $pickIds = $this->selectIds('SELECT pickid AS id FROM ibl_draft_picks');
+        $this->assertNotSame([], $pids);
+        $this->assertNotSame([], $pickIds);
+
+        $rejected = [];
+        foreach (['1' => $pids, '0' => $pickIds] as $type => $ids) {
+            foreach ($ids as $id) {
+                if ($isRealAsset->invoke($offer, (string) $type, $id) !== true) {
+                    $rejected[] = "type $type id $id";
+                }
+            }
+        }
+        $this->assertSame([], $rejected);
+
+        $result = $this->db->query(
+            "SELECT i.itemtype, i.itemid, (p.pid IS NOT NULL OR d.pickid IS NOT NULL) AS found
+             FROM ibl_trade_info i
+             LEFT JOIN ibl_plr p ON i.itemtype = '1' AND p.pid = i.itemid
+             LEFT JOIN ibl_draft_picks d ON i.itemtype = '0' AND d.pickid = i.itemid
+             WHERE i.itemtype IN ('0', '1')"
+        );
+        $this->assertInstanceOf(\mysqli_result::class, $result);
+        foreach ($result->fetch_all(MYSQLI_ASSOC) as $row) {
+            $this->assertSame(
+                (int) $row['found'] === 1,
+                $isRealAsset->invoke($offer, (string) $row['itemtype'], (int) $row['itemid']),
+                "saved item type {$row['itemtype']} id {$row['itemid']}"
+            );
+        }
+
+        $this->assertFalse($isRealAsset->invoke($offer, '1', max($pids) + 1));
+        $this->assertFalse($isRealAsset->invoke($offer, '0', max($pickIds) + 1));
+        $this->assertFalse($isRealAsset->invoke($offer, '1', 0));
+        $this->assertFalse($isRealAsset->invoke($offer, '0', 0));
+    }
+
     public function testCashInsertThatSavesNothingLeavesNoRows(): void
     {
         $cash = $this->cashRepository('none');
@@ -92,6 +163,35 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
         $this->assertTrue($result['success']);
         $this->assertSame([1, 2, 1], $this->savedRowCounts($cash->offerId));
         $this->assertSame(1, $offer->noticeCount);
+    }
+
+    public function testEmptyOfferSavesNoRows(): void
+    {
+        $this->assertRefusedAsEmpty([0 => 0, 1 => 0]);
+    }
+
+    public function testOfferWithCashOnlyInAnUnsavedYearSavesNoRows(): void
+    {
+        $this->assertRefusedAsEmpty([0 => 500, 1 => 0]);
+    }
+
+    /** @param array<int, int> $userSendsCash */
+    private function assertRefusedAsEmpty(array $userSendsCash): void
+    {
+        $offer = $this->makeOffer($this->cashRepository('ok'));
+        $lastId = $this->countRows('SELECT COALESCE(MAX(id), 0) FROM ibl_trade_offers WHERE id > ?', 0);
+        $data = self::tradeData();
+        $data['check'] = [0 => null];
+        $data['userSendsCash'] = $userSendsCash;
+
+        $result = $offer->createTradeOffer($data);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(['success' => false, 'error' => TradeOffer::EMPTY_OFFER_ERROR], $result);
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_offers WHERE id > ?', $lastId));
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_info WHERE tradeofferid > ?', $lastId));
+        $this->assertSame(0, $this->countRows('SELECT COUNT(*) FROM ibl_trade_cash WHERE trade_offer_id > ?', $lastId));
+        $this->assertSame(0, $offer->noticeCount);
     }
 
     /** @param array<string, mixed> $result */
@@ -150,6 +250,15 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
             $this->countRows('SELECT COUNT(*) FROM ibl_trade_info WHERE tradeofferid = ?', $offerId),
             $this->countRows('SELECT COUNT(*) FROM ibl_trade_cash WHERE trade_offer_id = ?', $offerId),
         ];
+    }
+
+    /** @return list<int> */
+    private function selectIds(string $query): array
+    {
+        $result = $this->db->query($query);
+        self::assertInstanceOf(\mysqli_result::class, $result);
+
+        return array_map(static fn (array $row): int => (int) $row['id'], $result->fetch_all(MYSQLI_ASSOC));
     }
 
     private function countRows(string $query, int $offerId): int

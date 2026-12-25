@@ -3461,13 +3461,135 @@ grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_open_thread_kn
 end_case "armed_open_thread_knob_off_and_ready_skip"
 fi
 
+# Armed, OPEN-THREAD, red checks: pr-triage ranks OPEN-THREAD above BLOCKED-CHECK, so the
+# bucket hides the red check. The PR takes the BLOCKED-CHECK route (backlog#2439).
+rt_setup() {  # armed OPEN-THREAD PR with red checks, plus ro_setup's hold record and sticky
+    ro_setup 101 first-slug OPEN-THREAD
+    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+    jq 'map(. + {autoMergeRequest: {mergeMethod: "SQUASH"}, mergeStateStatus: "BLOCKED"})' \
+        "$SCRATCH/armed-state.json" > "$SCRATCH/armed-state.tmp" \
+        && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
+    tr_checks failure
+}
+
 if should_run "armed_red_open_thread_not_thread_rescued"; then
 begin_case
 tr_setup OPEN-THREAD failure
-run --worker
-[[ "$(calls ready)" == "0" ]] || fail "armed_red_open_thread_not_thread_rescued: red PR fired: $(ro_argv)"
+run --worker --only 101
+[[ $RC -eq 0 ]] || fail "armed_red_open_thread_not_thread_rescued: exit $RC, want 0 (out: $OUT)"
+[[ "$(calls ready)" == "1" ]] || fail "armed_red_open_thread_not_thread_rescued: ready calls $(calls ready), want 1 (out: $OUT)"
+grep -qF -- '--pr-list 101 ' <<< "$(ro_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --pr-list 101: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_not_thread_rescued: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_not_thread_rescued: argv carries --thread-rescue-prs: $(ro_argv)"
 grep -qF 'thread rescue' <<< "$OUT" && fail "armed_red_open_thread_not_thread_rescued: stdout claims a thread rescue (out: $OUT)"
+grep -qF '#101 — armed with red checks and open review threads: BLOCKED-CHECK route' <<< "$OUT" \
+    || fail "armed_red_open_thread_not_thread_rescued: stdout lacks the route line (out: $OUT)"
 end_case "armed_red_open_thread_not_thread_rescued"
+fi
+
+if should_run "armed_red_open_thread_red_ci_rescue"; then
+begin_case
+rt_setup
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: argv lacks --red-ci-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_red_ci_rescue: argv carries --thread-rescue-prs: $(ro_argv)"
+rt_setup
+HO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--red-ci-rescue-prs' <<< "$(ro_argv)" && fail "armed_red_open_thread_red_ci_rescue: ineligible hold carries --red-ci-rescue-prs: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_red_ci_rescue: ineligible hold lost --state-changed-prs=101: $(ro_argv)"
+end_case "armed_red_open_thread_red_ci_rescue"
+fi
+
+# PR_CYCLE_THREAD_RESCUE=0 turns off the thread rescue only. Empty means enabled.
+if should_run "armed_red_open_thread_ignores_thread_knob"; then
+begin_case
+for _rt_knob in 0 ""; do
+    tr_setup OPEN-THREAD failure
+    PR_CYCLE_THREAD_RESCUE="$_rt_knob" run --worker --only 101
+    [[ "$(calls ready)" == "1" ]] || fail "armed_red_open_thread_ignores_thread_knob: knob '$_rt_knob' ready calls $(calls ready), want 1 (out: $OUT)"
+    grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_red_open_thread_ignores_thread_knob: knob '$_rt_knob' argv lacks --state-changed-prs=101: $(ro_argv)"
+done
+end_case "armed_red_open_thread_ignores_thread_knob"
+fi
+
+# Pending, no check runs, and an unreadable answer are not red. The PR stays skipped.
+if should_run "armed_open_thread_unsettled_checks_still_skip"; then
+begin_case
+for _uc_json in \
+    '{"total_count":1,"check_runs":[{"name":"ci","status":"in_progress","conclusion":null,"completed_at":null}]}' \
+    '{"total_count":0,"check_runs":[]}' \
+    'not json'; do
+    tr_setup OPEN-THREAD success
+    printf '%s' "$_uc_json" > "$SCRATCH/check-runs.json"
+    run --worker --only 101
+    [[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_unsettled_checks_still_skip: fired on $_uc_json: $(ro_argv)"
+    grep -qF '#101 — auto-merge already armed' <<< "$OUT" \
+        || fail "armed_open_thread_unsettled_checks_still_skip: no armed skip line on $_uc_json (out: $OUT)"
+done
+end_case "armed_open_thread_unsettled_checks_still_skip"
+fi
+
+# Near miss: the only red check is human-signoff, which pcw_check_verdict drops. That is green.
+if should_run "armed_open_thread_signoff_red_is_thread_rescue"; then
+begin_case
+tr_setup OPEN-THREAD success
+printf '%s' '{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","completed_at":"2026-10-03T00:00:00Z"},{"name":"human-signoff","status":"completed","conclusion":"failure","completed_at":"2026-10-03T00:00:00Z"}]}' \
+    > "$SCRATCH/check-runs.json"
+run --worker --only 101
+grep -qF -- '--thread-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_signoff_red_is_thread_rescue: argv lacks --thread-rescue-prs=101: $(ro_argv)"
+grep -qF 'BLOCKED-CHECK route' <<< "$OUT" && fail "armed_open_thread_signoff_red_is_thread_rescue: took the red route (out: $OUT)"
+end_case "armed_open_thread_signoff_red_is_thread_rescue"
+fi
+
+# Decision grid for _armed_skip (backlog#2439): 7 buckets, 4 verdicts, 3 knob states, 2 armed
+# states, 2 merge states. The expected list below is the base decision table plus the 3 red
+# OPEN-THREAD cells. PR_CYCLE_GRID_SRC points the case at another copy of bin/pr-cycle.
+if should_run "armed_skip_decision_grid"; then
+begin_case
+_gr_src="${PR_CYCLE_GRID_SRC:-$SCRIPT_DIR/pr-cycle}"
+_gr_dir="$SCRATCH/grid"
+rm -rf "$_gr_dir"; mkdir -p "$_gr_dir"
+(
+    eval "$(awk '/^_armed_skip\(\) \{/ { on = 1 } on { print } on && /^\}/ { exit }' "$_gr_src")"
+    RUNDIR="$_gr_dir"
+    _ensure_armed_state() { :; }
+    _precheck_bucket() { printf '%s' "$b"; }
+    pcw_check_verdict() { cat; }
+    _gr_gh() { printf '%s' "$v"; }
+    PR_CYCLE_GH_CMD=_gr_gh
+    for a in yes no; do for m in BLOCKED DIRTY; do
+        amr=null; [[ "$a" == yes ]] && amr='{"mergeMethod":"SQUASH"}'
+        printf '[{"number":101,"autoMergeRequest":%s,"mergeStateStatus":"%s","headRefOid":"aaa1111"}]' \
+            "$amr" "$m" > "$RUNDIR/armed-state.json"
+        for b in "" ARMABLE BLOCKED-CHECK OPEN-THREAD HELD MASTER-RED-HOLD DIRTY; do
+        for v in green red pending none; do for k in unset 1 0; do
+            if [[ "$k" == unset ]]; then unset PR_CYCLE_THREAD_RESCUE; else PR_CYCLE_THREAD_RESCUE="$k"; fi
+            rm -f "$RUNDIR"/stage1-*.txt
+            if _armed_skip 101; then d=skip; else d=fire; fi
+            r=none
+            [[ -s "$RUNDIR/stage1-thread-rescue.txt" ]] && r=thread-rescue
+            [[ -s "$RUNDIR/stage1-red-thread.txt" ]] && r=red-route
+            echo "bucket=${b:-empty} verdict=$v knob=$k armed=$a mss=$m $d $r"
+        done; done; done
+    done; done
+) > "$_gr_dir/got.txt"
+{
+    for b in empty BLOCKED-CHECK; do for v in green red pending none; do for k in unset 1 0; do
+        echo "bucket=$b verdict=$v knob=$k armed=yes mss=BLOCKED fire none"
+    done; done; done
+    for k in unset 1; do echo "bucket=OPEN-THREAD verdict=green knob=$k armed=yes mss=BLOCKED fire thread-rescue"; done
+    for k in unset 1 0; do echo "bucket=OPEN-THREAD verdict=red knob=$k armed=yes mss=BLOCKED fire red-route"; done
+} | sort > "$_gr_dir/want.txt"
+_gr_n="$(wc -l < "$_gr_dir/got.txt" | tr -d ' ')"
+[[ "$_gr_n" == "336" ]] || fail "armed_skip_decision_grid: $_gr_n cells, want 336"
+# Unarmed and DIRTY cells never skip and never mark a rescue.
+_gr_other="$(grep -v 'armed=yes mss=BLOCKED' "$_gr_dir/got.txt" | grep -vc ' fire none$' || true)"
+[[ "$_gr_other" == "0" ]] || fail "armed_skip_decision_grid: $_gr_other unarmed or DIRTY cell(s) changed"
+grep 'armed=yes mss=BLOCKED fire ' "$_gr_dir/got.txt" | sort > "$_gr_dir/fired.txt" || true
+_gr_diff="$(diff "$_gr_dir/want.txt" "$_gr_dir/fired.txt" || true)"
+[[ -z "$_gr_diff" ]] || fail "armed_skip_decision_grid: armed cells differ (< wanted, > got): $_gr_diff"
+end_case "armed_skip_decision_grid"
 fi
 
 if should_run "red-ci-rescue-selected"; then

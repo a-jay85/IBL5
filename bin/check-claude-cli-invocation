@@ -1021,12 +1021,12 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
         if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
         flag = flag_word(a)
         if (flag == "") {
-            # A flag name with a newline or trailing blank that bash keeps in the word, or a newline
+            # A flag name that bash keeps with a newline or blank after it (or a blank before =), or a newline
             # among the dashes and blanks before a lone name. A prompt such as "- fix\n..." has none
             # of these shapes.
             w = avv[a]
-            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n[ \t\r\n]*$/ || w ~ /^--?[A-Za-z][A-Za-z0-9-]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
-            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+$/) report(f, ln, "unknown-flag", "flag word ends in whitespace: [" w "]" sfx)
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
+            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx) }
             continue
         }
         sub(/=.*/, "", flag)

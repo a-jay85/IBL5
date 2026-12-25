@@ -763,9 +763,8 @@ def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
     remote = _update_branch_merge(s)
     local_file = pathlib.Path(s["wt"]) / "m1.txt"     # the remote head tracks m1.txt
     local_file.write_text("untracked local work\n")
-    with pytest.raises(gitutil.HarnessError) as ei:
-        _reconcile(s, remote, tmp_path)
-    assert ei.value.kind == "uncommitted-edits"
+    r = _reconcile(s, remote, tmp_path)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
     assert local_file.read_text() == "untracked local work\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
@@ -791,9 +790,8 @@ def test_untracked_folder_where_remote_tracks_a_file_is_uncommitted_edits(tmp_pa
     local_file = pathlib.Path(s["wt"]) / "m1.txt" / "notes.txt"   # the remote tracks a file m1.txt
     local_file.parent.mkdir()
     local_file.write_text("untracked local work\n")
-    with pytest.raises(gitutil.HarnessError) as ei:
-        _reconcile(s, remote, tmp_path)
-    assert ei.value.kind == "uncommitted-edits"
+    r = _reconcile(s, remote, tmp_path)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
     assert local_file.read_text() == "untracked local work\n"
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
 
@@ -816,14 +814,41 @@ def test_detached_head_leaves_origin_master_and_the_folder_alone(tmp_path, forei
         return gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], None, s["wt"],
                                              gh_cmd=_fake_gh(tmp_path, [remote]))
 
-    if foreign:
-        assert reconcile().action == "diverged"
-    else:
-        with pytest.raises(gitutil.HarnessError) as ei:
-            reconcile()
-        assert ei.value.kind == "sync-failed"
+    r = reconcile()
+    assert r.action == "diverged"
+    assert r.error_kind == ("remote-head-diverged" if foreign else "sync-failed")
     assert _sh("rev-parse", "origin/master", cwd=s["wt"]) == s["m1"]
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# Callers pass git.branch(), which is the literal "HEAD" on a detached checkout.
+def test_detached_head_passed_as_branch_leaves_origin_master_alone(tmp_path):
+    s = _build_scenario(tmp_path)
+    _sh("fetch", "-q", "origin", cwd=s["peer"])
+    _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+    _commit_file(s["peer"], "foreign.txt", "foreign\n", "someone else's commit")
+    remote = _force_push_peer_head(s)
+    _sh("remote", "set-head", "origin", "master", cwd=s["wt"])
+    _sh("checkout", "-q", "--detach", cwd=s["wt"])
+    r = gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "HEAD", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert r.action == "diverged"
+    assert _sh("rev-parse", "origin/master", cwd=s["wt"]) == s["m1"]
+    assert _sh("rev-parse", "origin/HEAD", cwd=s["wt"]) == s["m1"]
+
+
+# Nothing to sync, so uncommitted edits are not a reason to refuse.
+def test_dirty_tree_already_at_remote_head_is_synced(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    _sh("reset", "-q", "--hard", "origin/feat", cwd=s["wt"])
+    edited = pathlib.Path(s["wt"]) / "a.txt"
+    edited.write_text("uncommitted edit\n")
+    r = gitutil.reconcile_remote_head(42, s["old_head"], remote, "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert (r.action, r.remote_sha) == ("synced", remote)
+    assert edited.read_text() == "uncommitted edit\n"
 
 
 # A clean tree whose reset fails must not be reported as uncommitted edits.
@@ -837,10 +862,9 @@ def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
             return subprocess.CompletedProcess(args, 0, "", "")
         return gitutil._default_run_git(args, cwd)
 
-    with pytest.raises(gitutil.HarnessError) as ei:
-        _reconcile(s, remote, tmp_path, run_git=run_git)
-    assert ei.value.kind == "sync-failed"
-    assert "index.lock" in str(ei.value) and "File exists" in str(ei.value)
+    r = _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "sync-failed")
+    assert "index.lock" in r.evidence and "File exists" in r.evidence
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 

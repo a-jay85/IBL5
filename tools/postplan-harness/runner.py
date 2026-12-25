@@ -5830,8 +5830,8 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
             return (f"RESULT: post-plan BLOCKED — uncommitted edits stopped the branch sync "
                     f"at {_stage_of(res)}; ERROR terminal=failed "
                     f"kind={res.error_kind}{pr}. {evidence} "
-                    "Run `git status` in the worktree, commit or stash the edits, "
-                    "then re-run bin/post-plan-now.")
+                    "Run `git status` in the worktree, commit or stash the edits "
+                    "(git stash --include-untracked), then re-run bin/post-plan-now.")
         if res.error_kind == gitutil.SYNC_FAILED_KIND:
             ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
             evidence = " ".join(_error_tail(ev)) or "no evidence recorded"

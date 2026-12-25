@@ -485,7 +485,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     match   — remote head equals expected_sha; no mutation.
     synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content, or an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND); caller must fail closed with r.error_kind.
+    diverged — remote head has different content, an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), or git refused or failed the sync (error_kind from sync_to_remote); caller must fail closed with r.error_kind.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
@@ -497,18 +497,18 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     # the branch still points at expected_sha, treat it as a match.
     _run = run_git or _default_run_git
     _branch = branch
-    detached = False
     if not _branch:
         try:
             br = _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree)
             _branch = br.stdout.strip() if br.returncode == 0 else ""
         except (subprocess.TimeoutExpired, OSError):
             _branch = ""
-        # git prints "HEAD" when no branch is checked out. origin/HEAD is a symref to
-        # origin/master, so using it as a branch would move origin/master.
-        detached = _branch == "HEAD"
-        if detached:
-            _branch = ""
+    # git prints "HEAD" when no branch is checked out, and callers pass that through.
+    # origin/HEAD is a symref to origin/master, so using it as a branch would move
+    # origin/master.
+    detached = _branch == "HEAD"
+    if detached:
+        _branch = ""
     if _branch:
         try:
             ls = netretry.call_rc(lambda: _run(["ls-remote", "origin", f"refs/heads/{_branch}"], worktree),
@@ -538,6 +538,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             _keep_lease()
             raise
 
+    def _refused(e: HarnessError) -> Reconcile:
+        # Returned, not raised, so callers disarm auto-merge and record the outcome.
+        log.error("reconcile_remote_head: %s", e.detail)
+        return Reconcile("diverged", remote, e.detail, error_kind=e.kind)
+
     def _decline() -> Reconcile:
         _keep_lease()
         why = (f"remote head moved {expected_sha[:8]} -> {remote[:8]}; not synced: tracked "
@@ -547,9 +552,19 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
 
     def _adopt(kind: str) -> Reconcile:
         if not tracked_tree_is_clean(worktree, run_git=run_git):
-            return _decline()
+            head = _run(["rev-parse", "HEAD"], worktree)
+            if head.returncode != 0 or head.stdout.strip() != remote:
+                return _decline()
+            # Already at the remote head: nothing to sync, so the edits are not at risk.
+            return Reconcile(
+                "synced", remote,
+                f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; "
+                "folder already there")
         _b = _branch or _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree).stdout.strip()
-        new_sha = _sync(_b)
+        try:
+            new_sha = _sync(_b)
+        except HarnessError as e:
+            return _refused(e)
         return Reconcile(
             "synced", new_sha,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
@@ -583,7 +598,10 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         if child_prs:
             if not tracked_tree_is_clean(worktree, run_git=run_git):
                 return _decline()
-            child_sha = _sync(_branch)
+            try:
+                child_sha = _sync(_branch)
+            except HarnessError as e:
+                return _refused(e)
             if child_sha == remote:
                 names = ", ".join(f"#{n}" for n in child_prs)
                 log.info("reconcile_remote_head: remote %s adds merged stacked child PR(s) %s "

@@ -154,6 +154,7 @@ def test_uncommitted_edits_block_and_result_never_suggest_reset_or_rebase(error,
     assert block.index("git status") < block.index("bin/post-plan-now")
     assert "uncommitted-edits: " not in block
     assert "kind=uncommitted-edits" in line and "commit or stash" in line
+    assert "git stash --include-untracked" in line
     for text in (block, line):
         assert "git reset" not in text and "reset to it" not in text
         assert "rebase" not in text

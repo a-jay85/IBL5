@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import runner
-from harness import owner_intent
+from harness import classify, owner_intent
 
 from tests.test_capture_intent import SCRIPT, SID, _user, _write_session
 
@@ -301,6 +301,33 @@ def test_section_without_quote_keeps_closing_line(home, old, tail):
     out = owner_intent.upsert_owner_request(body, section)
     assert out == "## Summary\n\nx\n\n" + tail.rstrip("\n") + "\n\n" + section + "\n"
     assert owner_intent.upsert_owner_request(out, section) == out
+
+
+_FIX_REC = {"status": "fixed", "retry": "passed", "failed_cmd": "git push", "gate_excerpt": "x"}
+
+
+@pytest.mark.parametrize("old", ["", "## Owner request\n\n" + owner_intent.PR_MARKER + "\n\nold text\n\n"])
+def test_section_stays_outside_gate_fix_block(home, old):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    block = classify.render_gate_fix(_FIX_REC)
+    body = classify.upsert_gate_fix("## Summary\n\nx\n\n" + old, block)
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out == "## Summary\n\nx\n\n" + section + "\n" + block + "\n"
+    assert owner_intent.upsert_owner_request(out, section) == out
+    assert section in classify.upsert_gate_fix(out, block)
+    assert section in classify.upsert_gate_fix(out, "")
+    assert owner_intent.upsert_owner_request(out, "") == "## Summary\n\nx\n\n" + block + "\n"
+
+
+def test_later_blockquote_is_kept(home):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    tail = "> [!WARNING]\n> Read this first.\n"
+    body = "## Summary\n\nx\n\n" + section + "\n" + tail
+    assert owner_intent.upsert_owner_request(body, "") == "## Summary\n\nx\n\n" + tail
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out.count(tail.rstrip("\n")) == 1 and out.count(owner_intent.PR_MARKER) == 1
 
 
 RUNNER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runner.py")

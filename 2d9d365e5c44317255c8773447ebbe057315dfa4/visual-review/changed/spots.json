@@ -1,0 +1,15 @@
+[
+  {
+    "module": "block-fa-admin",
+    "viewport": "desktop",
+    "title": "block-fa-admin",
+    "index": 1,
+    "count": 1,
+    "kind": "spot",
+    "region": "middle, y 844-1400 px",
+    "beforeFile": "changed/block-fa-admin.1.before.png",
+    "afterFile": "changed/block-fa-admin.1.after.png",
+    "sideFile": "changed/block-fa-admin.1.side.png",
+    "stackFile": "changed/block-fa-admin.1.stack.png"
+  }
+]

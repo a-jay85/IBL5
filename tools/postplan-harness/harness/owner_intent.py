@@ -29,6 +29,13 @@ HEADING = "## Owner request"
 _HEADING_RE = re.compile(r"^## Owner request[ \t]*$", re.M)
 _SUMMARY_RE = re.compile(r"^## Summary[ \t]*$", re.M)
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
+# The shape `pr_section` writes: heading, marker, one provenance line, then `>` lines.
+_WRITTEN_RE = re.compile(
+    r"## Owner request[ \t]*\n\n" + re.escape(PR_MARKER) + r"\n\n[^\n]+\n(?:\n*>[^\n]*)+\n?")
+# Closing lines that other harness steps append to the end of the body. They end a
+# section of any other shape.
+_CLOSING_RE = re.compile(
+    r"^(?:<!-- backlog-closes:start -->|(?:Closes|Refs) (?:[\w.-]+/[\w.-]+)?#[0-9]+[ \t]*$)", re.M)
 
 
 def intent_path(branch: str) -> str:
@@ -177,6 +184,8 @@ def upsert_owner_request(body: str, section: str) -> str:
 
     With an empty `section`, a marked (harness-written) section is removed and an unmarked
     one is kept as it is. A second call with the same arguments returns the same body.
+    Removal takes only what `pr_section` wrote. A section of any other shape runs to the
+    next heading or the first closing line.
     """
     m = _HEADING_RE.search(body)
     if m:
@@ -184,10 +193,15 @@ def upsert_owner_request(body: str, section: str) -> str:
         end = nxt.start() if nxt else len(body)
         existing = body[m.start():end]
         if section or PR_MARKER in existing:
-            if nxt:
-                body = body[:m.start()] + body[end:]
+            own = _WRITTEN_RE.match(body, m.start()) or _CLOSING_RE.search(body, m.end(), end)
+            if own:
+                end = own.end() if own.re is _WRITTEN_RE else own.start()
+            rest = body[end:].lstrip("\n")
+            head = body[:m.start()].rstrip("\n")
+            if rest:
+                body = head + "\n\n" + rest if head else rest
             else:
-                body = body[:m.start()].rstrip("\n") + "\n"
+                body = head + "\n"
     if not section:
         return body
     s = _SUMMARY_RE.search(body)

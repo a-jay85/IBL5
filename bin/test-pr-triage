@@ -9,10 +9,12 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 BODY_HOLD_ONLY=0
+UI_SIGNOFF_ONLY=0
 case "$#:${1:-}" in
     0:) ;;
     1:--body-hold-only) BODY_HOLD_ONLY=1 ;;
-    *) echo "Usage: bin/test-pr-triage [--body-hold-only]" >&2; exit 2 ;;
+    1:--ui-signoff) UI_SIGNOFF_ONLY=1 ;;
+    *) echo "Usage: bin/test-pr-triage [--body-hold-only | --ui-signoff]" >&2; exit 2 ;;
 esac
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -89,6 +91,9 @@ case "$1 $2" in
       *actions/runs/*/jobs*) id="$(printf '%s' "$*" | sed -E 's#.*/actions/runs/([0-9]+)/jobs.*#\1#')"
                        if [ -f "$FIX/jobs-$id.rc" ]; then exit "$(cat "$FIX/jobs-$id.rc")"; fi
                        if [ -f "$FIX/jobs-$id.json" ]; then cat "$FIX/jobs-$id.json"; else echo '{"jobs":[]}'; fi ;;
+      *actions/runs/*) id="$(printf '%s' "$*" | sed -E 's#.*/actions/runs/([0-9]+).*#\1#')"
+                       if [ -f "$FIX/run-$id.json" ]; then cat "$FIX/run-$id.json"; else echo '{}'; fi
+                       if [ -f "$FIX/run-$id.rc" ]; then exit "$(cat "$FIX/run-$id.rc")"; fi ;;
       *check-runs/*/annotations*) id="$(printf '%s' "$*" | sed -E 's#.*/check-runs/([0-9]+)/annotations.*#\1#')"
                        if [ -f "$FIX/annotations-$id.rc" ]; then exit "$(cat "$FIX/annotations-$id.rc")"; fi
                        if [ -f "$FIX/annotations-$id.json" ]; then cat "$FIX/annotations-$id.json"; else echo '[]'; fi ;;
@@ -219,6 +224,100 @@ status_json() {
                    created_at: "2026-10-25T02:02:43Z", updated_at: "2026-10-25T02:02:43Z"}]}'
 }
 STATUS_EMPTY_JSON='{"state":"pending","statuses":[],"total_count":0}'
+
+# --- UG: a green human-signoff status from the gate's own run clears the UI path hold
+# (backlog#2708, live case PR #4715). Every other status shape keeps the hold. ---
+UG_RUNS="https://github.com/a-jay85/IBL5-test/actions/runs"
+
+# ug_pr <num> <status-state> <target-url> [context]: fixtures for one unlabeled UI-path PR
+# whose head has green Tests/E2E check runs and human-signoff only as a commit status.
+# Prints the PR object.
+ug_pr() {
+    local sha; sha="$(printf '%040d' "$1")"
+    checks_json success success success \
+        | jq -c 'del(.check_runs[] | select(.name == "human-signoff"))' > "$FIX/checks-$sha.json"
+    status_json "$2" "${4:-human-signoff}" 1 "verdict: pass" \
+        | jq --arg u "$3" '.statuses[0].target_url = $u' > "$FIX/status-$sha.json"
+    echo '[[{"filename":"ibl5/classes/Standings/StandingsView.php","status":"modified"}]]' \
+        > "$FIX/rest-files-$1.json"
+    pr_json "$1" BLOCKED "$BODY_CLEAR"
+}
+
+# ug_run <run-id> <path> <head-branch> <event>: one runs-API payload (fields from run 49476956501).
+ug_run() {
+    jq -n --argjson id "$1" --arg p "$2" --arg b "$3" --arg e "$4" \
+        '{id: $id, path: $p, head_branch: $b, event: $e}' > "$FIX/run-$1.json"
+}
+
+ui_signoff_cases() {
+    local gate=".github/workflows/human-signoff.yml" n
+    FIX="$(mktemp -d -p "$TMP")"
+    ug_run 9001 "$gate" master workflow_run
+    ug_run 9005 ".github/workflows/other.yml" master workflow_run
+    ug_run 9006 "$gate" feature-x workflow_run
+    ug_run 9007 "$gate" master pull_request
+    ug_run 9008 "$gate" master workflow_run
+    echo 1 > "$FIX/run-9008.rc"
+    ug_run 9017 "$gate" master workflow_dispatch
+    {
+        ug_pr 301 success "$UG_RUNS/9001"
+        ug_pr 302 pending "$UG_RUNS/9001"
+        ug_pr 303 failure "$UG_RUNS/9001"
+        ug_pr 304 error   "$UG_RUNS/9001"
+        ug_pr 305 success "$UG_RUNS/9005"
+        ug_pr 306 success "$UG_RUNS/9006"
+        ug_pr 307 success "$UG_RUNS/9007"
+        ug_pr 308 success "$UG_RUNS/9008"
+        ug_pr 309 success "$UG_RUNS/9001/attempts/1"
+        ug_pr 310 success "https://github.com/someone-else/IBL5-test/actions/runs/9001"
+        ug_pr 311 success "$UG_RUNS/9001" "human-signoff pending"
+        ug_pr 312 success "$UG_RUNS/9001"
+        ug_pr 313 success "$UG_RUNS/9001"
+        ug_pr 314 success "$UG_RUNS/9001"
+        ug_pr 315 success "$UG_RUNS/9001"
+        ug_pr 316 success "$UG_RUNS/9001"
+        ug_pr 317 success "$UG_RUNS/9017"
+    } | jq -s . > "$FIX/prs.json"
+    # 311, 312, 316: a green human-signoff CHECK RUN, so only the status rule can hold them.
+    for n in 311 312 316; do
+        checks_json success success success > "$FIX/checks-$(printf '%040d' "$n").json"
+    done
+    rm -f "$FIX/status-$(printf '%040d' 312).json"
+    echo 1 > "$FIX/rest-files-rc-313"
+    checks_json success success failure > "$FIX/checks-$(printf '%040d' 314).json"
+    for n in 315 316; do
+        local f; f="$FIX/status-$(printf '%040d' "$n").json"
+        if [ "$n" = 315 ]; then jq '.statuses += .statuses | .total_count = 2' "$f" > "$f.new"
+        else jq '.total_count = 2' "$f" > "$f.new"; fi
+        mv "$f.new" "$f"
+    done
+
+    run_triage "$FIX" --arm
+    assert_match  "UG1 green gate status is ARMABLE"      '^ARMABLE$'                    "$(row_bucket "$OUT" 301)"
+    assert_absent "UG1 no UI hold token"                  '^#301  .*ui-awaiting-signoff' "$OUT"
+    assert_match  "UG2 dispatched gate run is ARMABLE"    '^ARMABLE$'                    "$(row_bucket "$OUT" 317)"
+    for n in 302 303 304 305 306 307 308 309 310 311 312 314 315 316; do
+        assert_match "UG3 #$n keeps the UI hold" "^#$n  .*ui-awaiting-signoff" "$OUT"
+    done
+    assert_match  "UG4 classifier error is never cleared" '^#313  .*ui-classifier-error' "$OUT"
+    assert_match  "UG5 only 301 and 317 are armed"        '^301,317$' \
+        "$(awk '$1 == "pr" && $2 == "merge" { print $3 }' "$FIX/calls.log" | sort -n | paste -sd, -)"
+    assert_status "UG exit 0" 0 "$ST"
+
+    # The status read fails: a green check run alone never clears the hold.
+    FIX="$(mktemp -d -p "$TMP")"
+    ug_run 9001 "$gate" master workflow_run
+    ug_pr 318 success "$UG_RUNS/9001" | jq -s . > "$FIX/prs.json"
+    checks_json success success success > "$FIX/checks-$(printf '%040d' 318).json"
+    echo 1 > "$FIX/status-rc"
+    run_triage "$FIX" --arm
+    assert_match  "UG6 unreadable status keeps the UI hold" '^#318  .*ui-awaiting-signoff' "$OUT"
+    assert_absent "UG6 never arms" '^pr merge' "$(cat "$FIX/calls.log")"
+}
+
+[ "$BODY_HOLD_ONLY" = 1 ] || ui_signoff_cases
+# --ui-signoff stops after the UG cases, so a mutation check finishes inside its time limit.
+[ "$UI_SIGNOFF_ONLY" = 0 ] || h_done
 
 # --- BH: body holds. DNM counts only as a whole word outside the plan-checks block (backlog#2581) ---
 # bh_run <pr-number> <text>  — an otherwise armable PR whose body opens with this text, run

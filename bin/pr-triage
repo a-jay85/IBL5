@@ -16,6 +16,7 @@
 # bin/lib/pr-armable.sh, so the arming
 # judgment has one executable home and cannot drift. The live CI-check reading
 # (DIRTY / BLOCKED-CHECK) is pr-triage's own — Phase 6.5 delegates it to `--auto`.
+# So is ui_signoff_passed, which clears the UI hold on a green human-signoff status.
 #
 # Bucket precedence (first match wins):
 #   1. DIRTY                  merge conflict (mergeStateStatus == DIRTY)
@@ -56,7 +57,8 @@
 #   8. PIPELINE-HELD          bug-pipeline PR (pipeline-authored label OR a
 #                             `bug-<id>` branch name); UNCONDITIONAL — no label
 #                             clears it, so it is never armed
-#   9. FEAT-AWAITING-SIGNOFF  feat: title without the human-approved label
+#   9. FEAT-AWAITING-SIGNOFF  UI diff without the human-approved label, unless the
+#                             human-signoff gate's own run already passed this head
 #  10. PAUSED                 post-plan paused by the usage gate (ADR-0143) in this PR's
 #                             worktree; the coordinator resumes it, so nothing to do and
 #                             --arm skips it
@@ -458,6 +460,27 @@ card_ui_verdict() {
         ui-paths|ui-vr|vr-missing|ui-unknown) echo "ui-verdict: $v" ;;
         *) echo "ui-verdict: unreadable" ;;
     esac
+}
+
+# ui_signoff_passed <latest-json> <status-list-json>: exit 0 only when the human-signoff gate
+# itself passed this head, so the path-only UI hold is out of date (backlog#2708). The gate
+# also reads the VR gallery and the diff, which pr_ui_hold never sees.
+# state_of on the merged view owns the state: worst wins, so a pending or red status, or a
+# red check run of the same name, is never green. The status list supplies the link, and
+# exactly one status must carry the context. The linked run must be the gate workflow on
+# master, which a status posted from a PR's own run is not. Anything unreadable exits 1 and
+# keeps the hold.
+ui_signoff_passed() {
+    local url run meta
+    [ "$(state_of "$1" human-signoff)" = "green" ] || return 1
+    url="$(jq -r '[.[] | select(.context == "human-signoff")]
+        | if length == 1 then (.[0].target_url // "") else "" end' <<< "$2" 2>/dev/null)" || return 1
+    run="${url#"https://github.com/$SLUG/actions/runs/"}"
+    case "$run" in ''|*[!0-9]*) return 1 ;; esac
+    meta="$($GH_API_CMD "repos/$SLUG/actions/runs/$run" 2>/dev/null)" || return 1
+    jq -e '(.path == ".github/workflows/human-signoff.yml")
+        and (.head_branch == "master")
+        and (.event == "workflow_run" or .event == "workflow_dispatch")' <<< "$meta" >/dev/null 2>&1
 }
 
 # card_merge_wait <combined-status-json>: print "merge-wait: <description>" when All checks
@@ -1149,6 +1172,11 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         | jq -c 'add // []' 2>/dev/null)" || ui_files=""
     golden="$(pr_golden_hold "$ui_files")"
     feat="$(pr_ui_hold "$ui_files" "$labels")"
+    # Only the path hold can be cleared. ui-classifier-error means the file list could not be
+    # judged, and it stays.
+    if [ "$feat" = "ui-awaiting-signoff" ] && ui_signoff_passed "$LATEST" "$STATUS_LIST"; then
+        feat=""
+    fi
     # `| tr` like deps/unresolved below: both axes can fire, and the predicate
     # emits one reason per LINE — an untranslated newline splits the report row.
     pipeline="$(pr_pipeline_authored_hold "$labels" "$head_ref" | tr '\n' ' ')"

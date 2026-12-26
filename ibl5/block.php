@@ -53,8 +53,9 @@ if ($day < 1 || $day > 12) {
     $day = 1;
 }
 
-$repository = new FreeAgencyAdminRepository($mysqli_db, new LeagueContext());
-$processor = new FreeAgencyAdminProcessor($repository, $mysqli_db);
+$leagueContext = new LeagueContext();
+$repository = new FreeAgencyAdminRepository($mysqli_db, $leagueContext);
+$processor = new FreeAgencyAdminProcessor($repository, $mysqli_db, leagueContext: $leagueContext);
 $actionMessage = '';
 $actionCompleted = false;
 
@@ -111,8 +112,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
 }
 
-// Process the day to get offer data
-$dayData = $processor->processDay($day);
+// Process the day to get offer data. backlog#2688: the repository reads IBL offers in any
+// context, but Team lookups follow the league, so processing them in the Olympics would throw.
+$dayData = $leagueContext->isOlympics()
+    ? ['signings' => [], 'rejections' => [], 'autoRejections' => [], 'allOffers' => [], 'newsHomeText' => '', 'newsBodyText' => '', 'discordText' => '', 'processed_at' => null]
+    : $processor->processDay($day);
 
 $signings = $dayData['signings'];
 $allOffers = $dayData['allOffers'];

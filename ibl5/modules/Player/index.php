@@ -27,6 +27,15 @@ $pagetitle = "- Player Archives";
 switch ($pa) {
 
     case "negotiate":
+        // backlog#2688: extensions are IBL-only. The refusal redirect lands here.
+        if (\Module\ModuleServices::current()->leagueContext()->isOlympics()) {
+            PageLayout\PageLayout::header();
+            echo '<div role="alert" class="d-alert d-alert-error mb-4">'
+                . \Security\HtmlSanitizer::e(\Extension\ExtensionController::OLYMPICS_REFUSAL_MESSAGE)
+                . '</div>';
+            PageLayout\PageLayout::footer();
+            break;
+        }
         $actionController = $factory->actionController();
         $username = $authService->getUsername() ?? '';
         $serverName = $_SERVER['SERVER_NAME'] ?? null;
@@ -47,6 +56,15 @@ switch ($pa) {
         break;
 
     case "rookieoption":
+        // backlog#2688: rookie options are IBL-only. The refusal redirect lands here.
+        if (\Module\ModuleServices::current()->leagueContext()->isOlympics()) {
+            PageLayout\PageLayout::header();
+            echo '<div role="alert" class="d-alert d-alert-error mb-4">'
+                . \Security\HtmlSanitizer::e(\RookieOption\RookieOptionController::OLYMPICS_REFUSAL_MESSAGE)
+                . '</div>';
+            PageLayout\PageLayout::footer();
+            break;
+        }
         $actionController = $factory->actionController();
         $username = $authService->getUsername() ?? '';
         PageLayout\PageLayout::header();

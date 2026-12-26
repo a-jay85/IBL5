@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Voting;
 
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\AuditLogAssertions;
@@ -27,6 +28,52 @@ final class VotingSubmissionServiceTest extends TestCase
     protected function tearDown(): void
     {
         $this->tearDownAuditLogCapture();
+    }
+
+    // ==================== Olympics refusal (backlog#2688) ====================
+
+    public function testSubmitEoyVoteRefusedInOlympicsContext(): void
+    {
+        $repository = $this->createMock(VotingRepositoryInterface::class);
+        $repository->expects($this->never())->method('saveEoyVote');
+        $repository->expects($this->never())->method('markEoyVoteCast');
+
+        $service = new VotingSubmissionService($repository, leagueContext: $this->leagueContextStub(true));
+        $result = $service->submitEoyVote('My Team', self::validEoyBallot());
+
+        $this->assertSame(['Voting is not available in the Olympics.'], $result->errors);
+    }
+
+    public function testSubmitAsgVoteRefusedInOlympicsContext(): void
+    {
+        $repository = $this->createMock(VotingRepositoryInterface::class);
+        $repository->expects($this->never())->method('saveAsgVote');
+        $repository->expects($this->never())->method('markAsgVoteCast');
+
+        $service = new VotingSubmissionService($repository, leagueContext: $this->leagueContextStub(true));
+        $result = $service->submitAsgVote('My Team', self::validAsgBallot(), self::validAsgRawPost());
+
+        $this->assertSame(['Voting is not available in the Olympics.'], $result->errors);
+    }
+
+    public function testSubmitEoyVoteSavesInIblContext(): void
+    {
+        $repository = $this->createMock(VotingRepositoryInterface::class);
+        $repository->expects($this->once())->method('saveEoyVote');
+        $repository->expects($this->once())->method('markEoyVoteCast');
+
+        $service = new VotingSubmissionService($repository, leagueContext: $this->leagueContextStub(false));
+        $result = $service->submitEoyVote('My Team', self::validEoyBallot());
+
+        $this->assertFalse($result->hasErrors());
+    }
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
     }
 
     // ==================== EOY: Self-Vote ====================

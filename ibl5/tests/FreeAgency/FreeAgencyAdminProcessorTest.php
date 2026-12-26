@@ -7,6 +7,7 @@ namespace Tests\FreeAgency;
 use FreeAgency\Admin\Contracts\FreeAgencyAdminRepositoryInterface;
 use FreeAgency\Admin\FreeAgencyAdminProcessor;
 use FreeAgency\Contracts\FreeAgencyDiscordDispatcherInterface;
+use League\LeagueContext;
 use PHPUnit\Framework\TestCase;
 use Tests\WideUnit\Mocks\MockDatabase;
 
@@ -181,6 +182,41 @@ class FreeAgencyAdminProcessorTest extends TestCase
 
         $this->assertTrue($result['success']);
         $this->assertStringContainsString('cleared', $result['message']);
+    }
+
+    // ============================================
+    // Olympics refusal (backlog#2688)
+    // ============================================
+
+    public function testExecuteSigningsRefusedInOlympicsContext(): void
+    {
+        $signings = [
+            $this->makeSigning(1, 10, 'Miami', 500, 600, 0, 0, 0, 0, 2, false, false),
+        ];
+
+        $mock = $this->createMock(FreeAgencyAdminRepositoryInterface::class);
+        $mock->expects($this->never())->method('executeSigningsTransactionally');
+        $mock->expects($this->never())->method('updatePlayerContract');
+
+        $processor = new FreeAgencyAdminProcessor($mock, $this->mockDb, leagueContext: $this->leagueContextStub(true));
+        $result = $processor->executeSignings(1, $signings, 'FA Day 1', 'Home text', 'Body text');
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(0, $result['successCount']);
+        $this->assertSame(0, $result['errorCount']);
+        $this->assertSame('Free agency signings are not available in the Olympics.', $result['message']);
+    }
+
+    public function testClearOffersRefusedInOlympicsContext(): void
+    {
+        $mock = $this->createMock(FreeAgencyAdminRepositoryInterface::class);
+        $mock->expects($this->never())->method('clearAllOffers');
+
+        $processor = new FreeAgencyAdminProcessor($mock, $this->mockDb, leagueContext: $this->leagueContextStub(true));
+        $result = $processor->clearOffers();
+
+        $this->assertFalse($result['success']);
+        $this->assertSame('Free agency offers cannot be cleared in the Olympics.', $result['message']);
     }
 
     // ============================================
@@ -1538,5 +1574,13 @@ class FreeAgencyAdminProcessorTest extends TestCase
             'random' => $random,
             'perceivedvalue' => $perceivedvalue,
         ];
+    }
+
+    private function leagueContextStub(bool $isOlympics): LeagueContext
+    {
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn($isOlympics);
+
+        return $context;
     }
 }

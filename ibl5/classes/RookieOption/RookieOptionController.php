@@ -30,6 +30,7 @@ class RookieOptionController implements RookieOptionControllerInterface
     private const MISSING_PARAMS_MESSAGE = 'Invalid request. Missing required parameters.';
     private const PLAYER_NOT_FOUND_MESSAGE = 'Player not found.';
     private const CSRF_ERROR_MESSAGE = 'Invalid or expired form submission. Please reload and try again.';
+    public const OLYMPICS_REFUSAL_MESSAGE = 'Rookie options are not available in the Olympics.';
 
     private \mysqli $db;
     private RookieOptionValidatorInterface $validator;
@@ -44,6 +45,7 @@ class RookieOptionController implements RookieOptionControllerInterface
      * Optional injected Season. When null, methods fall back to SharedSeason::get($db) (one shared instance per web request when armed).
      */
     private ?Season $season = null;
+    private readonly \League\LeagueContext $leagueContext;
 
     public function __construct(
         \mysqli $db,
@@ -52,8 +54,10 @@ class RookieOptionController implements RookieOptionControllerInterface
         NewsRepositoryInterface $newsService,
         ?\Psr\Log\LoggerInterface $appLogger = null,
         ?\Psr\Log\LoggerInterface $auditLogger = null,
-        ?Season $season = null
+        ?Season $season = null,
+        ?\League\LeagueContext $leagueContext = null
     ) {
+        $this->leagueContext = $leagueContext ?? new \League\LeagueContext();
         $this->db = $db;
         $this->season = $season;
         $this->repository = $repository;
@@ -75,6 +79,11 @@ class RookieOptionController implements RookieOptionControllerInterface
 
         if (!$csrfValid()) {
             return 'modules.php?name=Player&error=' . rawurlencode(self::CSRF_ERROR_MESSAGE);
+        }
+
+        // backlog#2688: rookie options are IBL-only. Refuse before any read or write.
+        if ($this->leagueContext->isOlympics()) {
+            return 'modules.php?name=Player&pa=rookieoption&error=' . rawurlencode(self::OLYMPICS_REFUSAL_MESSAGE);
         }
 
         $username = $resolveUsername();

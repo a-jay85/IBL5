@@ -67,6 +67,7 @@ export default defineConfig({
         /engine-shadow-spawn-on-update\.spec\.ts$/,
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
+        /olympics-ibl-write-refusal\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
         /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,
@@ -160,6 +161,8 @@ export default defineConfig({
       // updater-retired-players does too, and plants a loose save that any other updater press would import.
       // jsb-offseason-export changes the season year row and swaps the loose IBL5 save files.
       // updater-stat-leaders runs the updater, and plants a champion, a player and award rows.
+      // olympics-ibl-write-refusal reads the draft slot, pid=30, pid=200000032 and
+      // the Metros vote stamps, which other specs write.
       // rookie-option-submission exercises the option on pid 200000032, which
       // player-subpages.spec and free-agency.spec read as still eligible.
       name: 'mutators',
@@ -174,6 +177,7 @@ export default defineConfig({
         /engine-shadow-spawn-on-update\.spec\.ts$/,
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
+        /olympics-ibl-write-refusal\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
         /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,

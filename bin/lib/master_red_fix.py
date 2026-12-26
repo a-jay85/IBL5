@@ -45,6 +45,8 @@ GATE_PATH_RE = re.compile(
     r"|(?:^|/)(?:composer\.lock|bun\.lockb?|package-lock\.json|go\.(?:mod|sum|work))$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
+    # Settings a tool finds by itself, so no workflow names the file.
+    r"|(?:^|/)(?:\.?shellcheckrc|\.editorconfig|\.?bunfig\.toml|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml)$"
     # What the checks accept, and which files they skip.
     r"|^bin/(?:css-var-fallback-setters|orphan-css-routes)\.txt$|^ibl5/config/schema-assertions\.php$"
     r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config")

@@ -233,6 +233,123 @@ one_line_test() { one_line_load TestOneLine pl-0001.jsonl; }
 one_line_next() { one_line_load TestOneLine pl-0002.jsonl; }
 one_line_comment() { one_line_load TestOneLineComment pl-0002.jsonl; }
 
+# One file: braces, quotes and code-like lines sit inside raw strings, strings, runes and comments.
+# Tests that load pl-0001.jsonl do so after that text. Only quoted text ever names pl-0002.jsonl.
+token_load() {                                              # <Test> <entry capture name>
+  capture pl-0001.jsonl 1
+  capture pl-0002.jsonl 2
+  capture pl-0003.jsonl 3
+  cat > "$R/$SIM/pl0001_test.go" <<'EOF'
+package sim
+
+var rawVar = []string{`
+text {
+`, "pl-0001.jsonl"}
+
+var ( // grouped
+	rawGroup = []string{`
+)
+	other = 1
+`, "pl-0001.jsonl"}
+)
+
+var codeInRaw = `
+var hidden = "pl-0002.jsonl"
+func TestHidden(t *testing.T) {
+	jsbtrace.MustLoad(t, "pl-0002.jsonl")
+}
+`
+
+func TestControl(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRawClose(t *testing.T) {
+	want := `{
+	"a": 1
+}
+`
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRawOpen(t *testing.T) {
+	_ = `{{(`
+}
+
+func TestStringBrace(t *testing.T) {
+	_, _ = "}\"}`", "{"
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestStringOpen(t *testing.T) {
+	_ = "{("
+}
+
+func TestRune(t *testing.T) {
+	_ = []rune{'}', '`', '"', '\'', '}'}
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRuneOpen(t *testing.T) {
+	_ = '{'
+}
+
+func TestComment(t *testing.T) {
+	// don't close } or open ` or "
+	/*
+}
+	*/
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestCommentOpen(t *testing.T) {
+	// {
+	/* { */
+}
+
+func TestRawVar(t *testing.T) {
+	_ = rawVar
+}
+
+func TestRawGroup(t *testing.T) {
+	_ = rawGroup
+}
+
+func TestCodeInRaw(t *testing.T) {
+	_ = hidden
+}
+
+func TestNameInRaw(t *testing.T) {
+	_ = `{"capture": "pl-0002.jsonl"}`
+}
+
+func TestOneLineRaw(t *testing.T) { _ = `
+` }
+
+func TestNext(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0003.jsonl")
+}
+EOF
+  readme_base
+  entry port-pl-0001.json pl0001_test.go "$1" "$2"
+  commit change
+}
+token_raw_string_control() { token_load TestControl pl-0001.jsonl; }
+token_raw_string_closing_brace() { token_load TestRawClose pl-0001.jsonl; }
+token_raw_string_open_brace() { token_load TestRawOpen pl-0001.jsonl; }
+token_string_brace() { token_load TestStringBrace pl-0001.jsonl; }
+token_string_open_brace() { token_load TestStringOpen pl-0001.jsonl; }
+token_rune_brace() { token_load TestRune pl-0001.jsonl; }
+token_rune_open_brace() { token_load TestRuneOpen pl-0001.jsonl; }
+token_comment_brace() { token_load TestComment pl-0001.jsonl; }
+token_comment_open_brace() { token_load TestCommentOpen pl-0001.jsonl; }
+token_raw_string_in_var() { token_load TestRawVar pl-0001.jsonl; }
+token_raw_string_in_grouped_var() { token_load TestRawGroup pl-0001.jsonl; }
+token_raw_string_hides_var() { token_load TestCodeInRaw pl-0002.jsonl; }
+token_raw_string_hides_func() { token_load TestHidden pl-0002.jsonl; }
+token_raw_string_quotes_name() { token_load TestNameInRaw pl-0002.jsonl; }
+token_raw_string_one_line_test() { token_load TestOneLineRaw pl-0003.jsonl; }
+
 capture_missing() {
   readme_base
   trio 0010
@@ -440,6 +557,21 @@ run_case check2-method-shares-helper-name          shared_name              0 'O
 run_case check2-one-line-test                      one_line_test            0 'OK'
 run_case check2-one-line-test-stops-there          one_line_next            1 'check 2'
 run_case check2-one-line-test-with-comment         one_line_comment         1 'check 2'
+run_case check2-raw-string-control                 token_raw_string_control 0 'OK'
+run_case check2-raw-string-closing-brace           token_raw_string_closing_brace 0 'OK'
+run_case check2-raw-string-open-brace              token_raw_string_open_brace 1 'check 2'
+run_case check2-string-brace                       token_string_brace       0 'OK'
+run_case check2-string-open-brace                  token_string_open_brace  1 'check 2'
+run_case check2-rune-brace                         token_rune_brace         0 'OK'
+run_case check2-rune-open-brace                    token_rune_open_brace    1 'check 2'
+run_case check2-comment-brace                      token_comment_brace      0 'OK'
+run_case check2-comment-open-brace                 token_comment_open_brace 1 'check 2'
+run_case check2-raw-string-in-var                  token_raw_string_in_var  0 'OK'
+run_case check2-raw-string-in-grouped-var          token_raw_string_in_grouped_var 0 'OK'
+run_case check2-raw-string-hides-var               token_raw_string_hides_var 1 'check 2'
+run_case check2-raw-string-hides-func              token_raw_string_hides_func 1 'check 2'
+run_case check2-raw-string-quotes-name             token_raw_string_quotes_name 1 'check 2'
+run_case check2-raw-string-one-line-test           token_raw_string_one_line_test 1 'check 2'
 run_case check3-capture-missing                    capture_missing          1 'check 3'
 run_case check4-copy-kept                          copy_kept                0 'OK'
 run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'

@@ -25,10 +25,11 @@ EVIDENCE = "engine/trace-evidence"
 CAPTURES = "engine/testdata/jsb-captures"
 HEX_NAME = re.compile(r"^(?P<stem>.+)-[0-9a-f]{7,40}\.jsonl$")
 GO_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
-JSONL_LITERAL = re.compile(r'["`]([^"`\s]+\.jsonl)["`]')
-GO_FUNC = re.compile(r"^func (?:\([^)\n]*\) )?(\w+)(?:[^\n]*\{[^\n]*\}$|.*?^\})", re.M | re.S)
+JSONL_LITERAL = re.compile(r'(["`])([^"`\s]+\.jsonl)\1')
+GO_FUNC = re.compile(r"^func (?:\([^)\n]*\) )?(\w+)", re.M)
+GO_BRACKET = re.compile(r"[(\[{]|[)\]}]|\n")
 GO_DECL = re.compile(r"^(?:const|var) (\w+(?:, \w+)*)\b.*?(?=^[A-Za-z]|\Z)", re.M | re.S)
-GO_DECL_GROUP = re.compile(r"^(?:const|var) \(\n(.*?)^\)", re.M | re.S)
+GO_DECL_GROUP = re.compile(r"^(?:const|var) \([ \t]*\n(.*?)^\)", re.M | re.S)
 GO_GROUP_ITEM = re.compile(r"^\t(\w+(?:, \w+)*)\b.*?(?=^\t\w|\Z)", re.M | re.S)
 KEYS = ("capture", "capture_sha256", "file", "test", "test_blob")
 
@@ -92,40 +93,54 @@ def capture_name(test):
     return PurePosixPath(test["capture"]).name
 
 
-def strip_comments(source):
-    return GO_TOKEN.sub(lambda m: " " if m[0].startswith("/") else m[0], source)
+def mask(source):
+    """Same length and lines as source, with string, rune and comment text blanked, so what is left is Go code."""
+    return GO_TOKEN.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
 
 
-def literals(code):
-    return {PurePosixPath(name).name for name in JSONL_LITERAL.findall(code)}
+def literals(text):
+    """Capture names in whole string literals. A name inside a longer string or a comment is not one."""
+    matches = (JSONL_LITERAL.fullmatch(token[0]) for token in GO_TOKEN.finditer(text))
+    return {PurePosixPath(match[2]).name for match in matches if match}
 
 
-def declared(code):
-    """File-level const and var declarations, by name."""
-    items = list(GO_DECL.finditer(code))
+def func_end(code, start):
+    """End of the declaration at start: the first line end where every bracket is closed. Needs masked code."""
+    depth = 0
+    for match in GO_BRACKET.finditer(code, start):
+        if match[0] != "\n":
+            depth += 1 if match[0] in "([{" else -1
+        elif depth == 0:
+            return match.start()
+    return len(code)
+
+
+def declared(source, code):
+    """File-level const and var declarations, by name. Found in the masked code, returned as source text."""
+    items = [(item[1], item.span()) for item in GO_DECL.finditer(code)]
     for group in GO_DECL_GROUP.finditer(code):
-        items += GO_GROUP_ITEM.finditer(group[1])
-    return {name: item[0] for item in items for name in item[1].split(", ")}
+        items += [(item[1], item.span()) for item in GO_GROUP_ITEM.finditer(code, *group.span(1))]
+    return {name: source[start:end] for names, (start, end) in items for name in names.split(", ")}
 
 
 def loaded_names(source, test):
     """Names the test can load: quoted in its body, or in the same-file functions, consts and vars it reaches."""
-    code = strip_comments(source)
-    code = re.sub(r"[ \t]+$", "", code, flags=re.M)  # a stripped comment leaves a space
+    code = mask(source)
     funcs, body = {}, None
     for match in GO_FUNC.finditer(code):
+        text = source[match.start():func_end(code, match.end())]
         # A method and a function can share a name, so keep both bodies.
-        funcs[match[1]] = funcs.get(match[1], "") + match[0] + "\n"
-        if match[0].startswith(f"func {test}("):
-            body = match[0]
+        funcs[match[1]] = funcs.get(match[1], "") + text + "\n"
+        if text.startswith(f"func {test}("):
+            body = text
     if body is None:
         return None
-    decls = declared(code)
+    decls = declared(source, code)
     seen, names, todo = set(), set(), [body]
     while todo:
         text = todo.pop()
         names |= literals(text)
-        bare = GO_TOKEN.sub(" ", text)  # a name inside a string is not a reference
+        bare = mask(text)  # a name inside a string is not a reference
         reached = [("func", name, funcs) for name in re.findall(r"\w+", bare)]  # called or passed by name
         reached += [("decl", name, decls) for name in re.findall(r"\w+", bare)]
         for kind, name, table in reached:

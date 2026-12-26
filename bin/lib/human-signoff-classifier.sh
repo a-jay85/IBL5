@@ -515,6 +515,69 @@ hs_fetch_trigger_event() {
   printf 'unknown\t\n'; return 1  # poll bound reached: fail closed
 }
 
+# hs_label_event_ignored <action> <label>: rc 0 when the gate ignores this event.
+# Only labeled/unlabeled of a named label other than human-approved is ignored.
+# An empty label is an unreadable event, so it is never ignored.
+hs_label_event_ignored() {
+  local action="${1:-}" label="${2:-}"
+  case "$action" in labeled|unlabeled) ;; *) return 1 ;; esac
+  [ -n "$label" ] || return 1
+  [ "${label,,}" != human-approved ]
+}
+
+# hs_fetch_ignored_label <run_id> <head_sha> <run_fetch_fn> <sleep_fn> <attempts>
+# Runs BEFORE pending is posted. rc 0 and the label name when the stub run is
+# completed, was skipped, and its title names an ignored label event. rc 1 for
+# everything else, and the caller then runs the full gate. An unfinished run whose
+# title already names a real event returns at once, so pending is not delayed.
+# That title is untrusted, and trusting it can only cause a full gate run.
+hs_fetch_ignored_label() {
+  local run_id="${1:-}" sha="${2:-}" fetch_run="${3:-}" nap="${4:-}" tries="${5:-}"
+  local json title action label i
+  case "$run_id" in ''|*[!0-9]*) return 1 ;; esac
+  case "$tries" in ''|*[!0-9]*) return 1 ;; esac
+  tries=$((10#$tries))
+  for ((i = 1; i <= tries; i++)); do
+    if json=$("$fetch_run" "$run_id"); then
+      jq -e --arg p "$HS_TRIGGER_PATH" --arg s "$sha" \
+        '.path == $p and .event == "pull_request" and .head_sha == $s' <<< "$json" > /dev/null || return 1
+      title=$(jq -r '.display_title // ""' <<< "$json") || return 1
+      action=""; label=""
+      IFS=$'\t' read -r action label < <(hs_trigger_event "$title") || true
+      if jq -e '.status == "completed"' <<< "$json" > /dev/null; then
+        jq -e '.conclusion == "skipped"' <<< "$json" > /dev/null || return 1
+        hs_label_event_ignored "$action" "$label" || return 1
+        printf '%s\n' "$label"
+        return 0
+      fi
+      if [ "$action" != unknown ] && ! hs_label_event_ignored "$action" "$label"; then return 1; fi
+    fi
+    if [ "$i" -lt "$tries" ]; then "$nap" 3; fi
+  done
+  return 1
+}
+
+# hs_ignore_safe <head_sha> <pulls_fetch_fn> <state_fetch_fn>
+# rc 0 when ignoring this event cannot strand a held revoke. hs_drop_hold defers
+# while another gate run for the PR is unfinished, and an ignored run never judges
+# afterwards. A defer needs human-approved on the PR and a pending status, so that
+# one combination (or any read failure) returns 1 and the full gate runs.
+# pulls_fetch_fn prints GET commits/<sha>/pulls. state_fetch_fn prints the newest
+# human-signoff state on the head, or nothing.
+hs_ignore_safe() {
+  local sha="${1:-}" fetch_pulls="${2:-}" fetch_state="${3:-}" pulls held gate_state
+  pulls=$("$fetch_pulls" "$sha") || return 1
+  held=$(jq -r '
+    if type != "array" then error("pulls payload is not an array") else [.[] | select(.state == "open")] end
+    | if length == 0 then error("no open PR on this head") else . end
+    | [.[].labels[].name | ascii_downcase]
+    | index("human-approved") != null' <<< "$pulls" 2> /dev/null) || return 1
+  case "$held" in false) return 0 ;; true) ;; *) return 1 ;; esac
+  gate_state=$("$fetch_state" "$sha") || return 1
+  case "$gate_state" in success|failure) return 0 ;; esac
+  return 1
+}
+
 # hs_trigger_trusted <run_path> <base_dir> <head_dir> [run|dispatch]
 # rc 0 trusted; rc 1 the run came from another workflow file; rc 2 the head changed the stub,
 # or (dispatch mode) has none, so that PR holds until it is updated.

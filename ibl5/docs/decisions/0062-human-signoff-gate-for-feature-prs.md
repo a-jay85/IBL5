@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-22
+last_verified: 2026-12-24
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -286,3 +286,17 @@ The owner asked in [PR #4947](https://github.com/a-jay85/IBL5/pull/4947): "there
 An empty value in either fact means no exemption. The holds for a missing open PR, a changed trigger stub and a missing classifier lib run earlier and still apply to the day PR. Master's copy of the lib decides, so a PR cannot widen the exemption for itself.
 
 This accepts one risk. A day PR that changes the site's look can merge without the owner seeing it. Anyone with push access can also use the branch name to skip sign-off. The other required checks still run on the day PR.
+
+## Update 2026-12-22: label events the gate ignores
+
+The verdict reads one label, `human-approved`. Every other label event still ran the whole gate. In the window measured on 2026-12-22, 276 of 567 trigger runs came from a label the gate ignores. Each one posted `pending`, ran the evaluation and wrote the same verdict again.
+
+- The stub `.github/workflows/human-signoff-trigger.yml` now skips its job when the event names a label other than `human-approved`. The run still completes, with conclusion `skipped`, and the title still names the action and the label.
+- The `ignored` step in `.github/workflows/human-signoff.yml` runs before the `pending` post. It reads the stub run by id through the API, because the `requested` payload carries the PR title and that title is untrusted. A skipped run that names an ignored label sets `ignored`. The gate then skips the evaluation and every status write, so the verdict on the head stands.
+- A failed read, an unfinished run, an empty label or a missing master library leaves the full gate running.
+- An ignored run gets its own `-ignored-<run id>` concurrency group, so it cannot cancel a live evaluation of the same PR.
+- A PR that holds `human-approved` with a pending or missing status still gets the full gate. `hs_drop_hold` defers a revoke while another gate run is unfinished (backlog#2157), and that revoke may be waiting on this run.
+
+The build rejected a switch to `types: [completed]`. The drop-hold check needs the approving gate run to exist while its stub is still queued.
+
+The trust check compares the stub's blob on the PR head with master's. A branch that predates this change therefore holds for a human until it picks up master.

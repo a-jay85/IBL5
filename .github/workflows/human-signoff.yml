@@ -77,7 +77,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # record, or any error reds the gate in the same run (so auto-merge cannot
 # complete first), and the write job removes the label and comments why.
 #
-# No job-level skip. The title-keyed skip of ADR 0210 is gone: the verdict now
+# The only skip is for a label event other than human-approved. mark-pending
+# decides it before pending is posted, and then no later job runs, so the verdict
+# on the head stands. The title-keyed skip of ADR 0210 is gone: the verdict now
 # depends on the diff and the VR gallery, which no event payload carries. A
 # skipped run now posts nothing, so the required context stays missing (or
 # pending) and the PR cannot merge. Each event's evaluate job cancels and
@@ -88,7 +90,8 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # the PR title where the stub's run-name should be, so mark-pending reads the
 # finished stub run from the API by id. It outputs the action, the label and a
 # stale-head flag. A failed or unfinished read gives `unknown`, which never
-# approves.
+# approves. A skipped stub run marks an ignored label event, and the `ignored`
+# step reads it before the pending post.
 #
 # Approval race (ADR-0062 Update 2026-11-02): a `labeled` event for
 # human-approved runs its evaluate job in its own per-run group
@@ -152,6 +155,7 @@ jobs:
       event_label: ${{ steps.trigger.outputs.event_label }}
       stale: ${{ steps.trigger.outputs.stale }}
       closed: ${{ steps.closed.outputs.closed }}
+      ignored: ${{ steps.ignored.outputs.ignored }}
     steps:
       - name: Resolve the head SHA
         id: head
@@ -199,8 +203,43 @@ jobs:
           fi
           echo "Head $HEAD_SHA belongs only to a closed PR: $CLOSED"
           echo "closed=$CLOSED" >> "$GITHUB_OUTPUT"
+      # Decide "ignored" only here, before pending is posted. Once pending is on the
+      # head, the full gate must run. Any failed read leaves ignored unset or false.
+      - name: Read whether this is a label event the gate ignores
+        id: ignored
+        if: github.event_name == 'workflow_run' && steps.closed.outputs.closed != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STUB_RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ steps.head.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          IGNORED=false; LABEL=""
+          HS_CLASSIFIER="$GITHUB_WORKSPACE/.hs-base/bin/lib/human-signoff-classifier.sh"
+          if [ -f "$HS_CLASSIFIER" ]; then
+            # shellcheck source=bin/lib/human-signoff-classifier.sh
+            source "$HS_CLASSIFIER"
+            hs_fetch_stub_run() { gh api "repos/$GH_REPO/actions/runs/$1"; }
+            hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
+            hs_fetch_gate_state() {
+              gh api "repos/$GH_REPO/commits/$1/status?per_page=100" \
+                --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // ""'
+            }
+            if LABEL=$(hs_fetch_ignored_label "$STUB_RUN_ID" "$HEAD_SHA" hs_fetch_stub_run sleep 5); then
+              if hs_ignore_safe "$HEAD_SHA" hs_fetch_commit_pulls hs_fetch_gate_state; then
+                IGNORED=true
+              else
+                echo "Label '$LABEL' is ignorable, but an approved PR may be waiting on this run; running the full gate"
+              fi
+            fi
+          fi
+          echo "Ignored label event: $IGNORED"
+          echo "ignored=$IGNORED" >> "$GITHUB_OUTPUT"
       - name: Post pending so an older verdict on this head stops counting
-        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')
+        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && steps.ignored.outputs.ignored != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -215,7 +254,7 @@ jobs:
       # The evaluate job's concurrency group reads these outputs.
       - name: Read the trigger event from the stub run
         id: trigger
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' && steps.ignored.outputs.ignored != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -243,16 +282,18 @@ jobs:
   human-signoff:
     name: human-signoff evaluate
     needs: mark-pending
-    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}
+    if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
-    # Each event's evaluate cancels and replaces the per-PR one. Two kinds of run
+    # Each event's evaluate cancels and replaces the per-PR one. Three kinds of run
     # get their own group: the approving label run, so a racing sync run cannot
-    # cancel it (ADR-0062 Update 2026-11-02, backlog#2028), and a run whose head
-    # is no longer the open PR head, so it cannot cancel the current head's run.
+    # cancel it (ADR-0062 Update 2026-11-02, backlog#2028), a run whose head
+    # is no longer the open PR head, so it cannot cancel the current head's run,
+    # and an ignored label event. GitHub does not document whether a job skipped by
+    # `if:` still joins its group, so an ignored run must not share the live one.
     # No other job has a group.
     concurrency:
-      group: ${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
+      group: ${{ format('human-signoff-{0}-{1}{2}', github.event.workflow_run.pull_requests[0].number || github.event.inputs.pr_number || github.event.workflow_run.head_sha, github.event.workflow_run.path || 'dispatch', needs.mark-pending.outputs.ignored == 'true' && format('-ignored-{0}', github.run_id) || needs.mark-pending.outputs.action == 'labeled' && needs.mark-pending.outputs.event_label == 'human-approved' && format('-approve-{0}', github.run_id) || needs.mark-pending.outputs.stale == 'true' && format('-stale-{0}', github.run_id) || '') }}
       cancel-in-progress: true
     outputs:
       state: ${{ steps.state.outputs.state }}
@@ -526,7 +567,7 @@ jobs:
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' && needs.mark-pending.outputs.ignored != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read

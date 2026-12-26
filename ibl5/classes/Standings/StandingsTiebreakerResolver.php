@@ -44,10 +44,11 @@ final class StandingsTiebreakerResolver
     }
 
     /**
-     * One region's rows, ordered as TeamRepository's removed region queries ordered them:
-     * games back ASC, win % DESC, clinch tier DESC, wins DESC, teamid ASC. No head-to-head
-     * step. Serves regions outside League::CONFERENCE_NAMES / League::DIVISION_NAMES
-     * (Olympics groups). A NULL games back or win % sorts as 0.
+     * One region's rows, ordered by win % DESC, clinch tier DESC, wins DESC, teamid ASC.
+     * Games back is left out so the Team card agrees with the Olympics Standings page,
+     * which ranks by record. No head-to-head step. Serves regions outside
+     * League::CONFERENCE_NAMES / League::DIVISION_NAMES (Olympics groups).
+     * A NULL win % sorts as 0.
      *
      * @param list<BulkStandingsRow> $rows
      * @return list<BulkStandingsRow>
@@ -55,21 +56,18 @@ final class StandingsTiebreakerResolver
     public function rankRegionWithoutHeadToHead(array $rows, string $region, bool $isConference): array
     {
         $regionColumn = $isConference ? 'conference' : 'division';
-        $gbColumn = $isConference ? 'conf_gb' : 'div_gb';
         $regionRows = array_filter(
             $rows,
             static fn (array $row): bool => $row[$regionColumn] === $region,
         );
-        /** @param BulkStandingsRow $row */
-        $gamesBack = static fn (array $row): float => (float) $row[$gbColumn];
         /** @param BulkStandingsRow $row */
         $winPct = static fn (array $row): float => (float) $row['pct'];
         $clinchTier = StandingsRowView::getClinchTierScore(...);
         usort(
             $regionRows,
             static fn (array $a, array $b): int =>
-                [$gamesBack($a), $winPct($b), $clinchTier($b), $b['wins'], $a['teamid']]
-                <=> [$gamesBack($b), $winPct($a), $clinchTier($a), $a['wins'], $b['teamid']],
+                [$winPct($b), $clinchTier($b), $b['wins'], $a['teamid']]
+                <=> [$winPct($a), $clinchTier($a), $a['wins'], $b['teamid']],
         );
         return $regionRows;
     }

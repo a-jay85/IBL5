@@ -300,7 +300,7 @@ jobs:
           else
             DIFF_BASE="HEAD~1"
           fi
-          CHANGED=$(set -o pipefail; git diff -z --name-only "$DIFF_BASE" HEAD | tr '\0' '\n')
+          CHANGED=$(set -o pipefail; git diff -z --name-only --no-renames "$DIFF_BASE" HEAD | tr '\0' '\n')
           NON_DOCS=$(echo "$CHANGED" | grep -vE '(\.md$|^docs/|^ibl5/docs/)' || true)
           if [ -n "$CHANGED" ] && [ -z "$NON_DOCS" ]; then
             echo "should_revert=false" >> "$GITHUB_OUTPUT"

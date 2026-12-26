@@ -500,7 +500,7 @@ jobs:
         id: vr-coverage
         if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
         run: |
-          git diff -z --name-only "$VRCTX_BASE_SHA"...HEAD | tr '\0' '\n' \
+          git diff -z --name-only --no-renames "$VRCTX_BASE_SHA"...HEAD | tr '\0' '\n' \
             | bin/vr-changed-coverage > coverage.json
           cat coverage.json
 

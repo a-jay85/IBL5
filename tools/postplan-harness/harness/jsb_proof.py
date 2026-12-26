@@ -75,7 +75,8 @@ _CLAUSE_WORD = (r"(?:\s+(?!(?:after|although|and|as|because|before|but|however|i
 _HELPER_WORD = (r"(?:\s+(?:actually|also|are|be|been|being|ever|get|gets|had|has|have|is|itself"
                 r"|to|was|were|yet)\b)")
 _NEGATED_RE = re.compile(
-    r"(?:(?:\b(?:not|never|no\s+(?:files?|lines?|code))|n['’]t)" + _HELPER_WORD + r"{0,4}"
+    r"(?:\b(?:not|never)" + _HELPER_WORD + r"{1,4}"
+    r"|(?:\bno\s+(?:files?|lines?|code)|n['’]t)" + _HELPER_WORD + r"{0,4}"
     r"|\b(?:nothing|none)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)
 _REPO_NAME_RE = re.compile(r"jsb-native")
 # Marker words that say a file is only read. `context` alone does not say so.

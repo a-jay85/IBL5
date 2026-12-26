@@ -18,6 +18,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HARNESS_ROOT))
 sys.path.insert(0, HARNESS_ROOT)
 
 from harness import owner_intent, slim_review
+from harness.adapters import llm as llm_adapter
 
 AGENT_DEF = os.path.join(REPO_ROOT, ".claude", "agents", "pr-slim-reviewer.md")
 
@@ -95,6 +96,24 @@ def test_seat_tools_read_only(tmp_path):
     names = {n.strip() for n in line.split(":", 1)[1].split(",")}
     for tool in ("Bash", "Write", "Edit", "NotebookEdit"):
         assert tool in names, tool
+
+
+@pytest.mark.parametrize("diff_bytes", [200, slim_review.DIFF_INLINE_CAP + 1],
+                         ids=["inline", "spilled"])
+def test_seat_loads_no_connectors(tmp_path, diff_bytes):
+    header = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+"
+    diff = header + "y" * diff_bytes + "\n"
+    llm = _RecordingLlm()
+    slim_review.run(llm, str(tmp_path), diff, "", 1, "t", "b", "", None)
+    kw = llm.calls[0][3]
+    assert ("add_dirs" in kw) == (diff_bytes > slim_review.DIFF_INLINE_CAP)
+    assert kw["minimal_context"] is True
+    argv = llm_adapter._tooled_argv(
+        "opus", agent=kw["agent"], allowed_tools=kw["allowed_tools"],
+        denied_tools=kw["denied_tools"], add_dirs=kw.get("add_dirs", ()),
+        append_system_prompt=None, setting_sources="user,project", max_turns=1,
+        minimal_context=kw["minimal_context"])
+    assert "--strict-mcp-config" in argv
 
 
 def test_prompt_carries_security_checklist():
@@ -256,7 +275,8 @@ def test_under_cap_run_passes_no_add_dirs(tmp_path):
     slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None)
     kw = llm.calls[0][3]
     assert "add_dirs" not in kw
-    assert sorted(kw) == ['agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)
+    assert sorted(kw) == ['agent', 'allowed_tools', 'cwd', 'denied_tools',
+                          'minimal_context'], sorted(kw)
 
 
 def test_over_cap_prompt_names_diff_file_and_ranges():

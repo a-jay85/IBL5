@@ -1859,7 +1859,7 @@ bd_live_state() {
     # Automouse names its branch from the plan title, so a plan row's PR can sit on a
     # branch the slug does not name. Records apply to plan rows only: a merged ad-hoc
     # row closes issues, and a record must never drive that.
-    local branches="" pr_raw="[]" heads="$slug" pr_rc=0
+    local branches="" pr_raw="[]" closed_raw="[]" heads="$slug" pr_rc=0
     if [ "$route" = "plan" ] && ! branches="$(bd_plan_branches "$slug")"; then
         printf 'unknown (git config failed)\t\n'
         return
@@ -1867,6 +1867,10 @@ bd_live_state() {
     if [ -n "$branches" ]; then
         heads="${branches//$'\n'/,}"
         pr_raw="$(bd_prs_for_heads "$branches")" || pr_rc=1
+        # Closed attempts alone do not settle it: set them aside and ask the slug branch.
+        if [ "$pr_rc" -eq 0 ] && jq -e 'all(.[]; .state == "CLOSED")' <<< "$pr_raw" > /dev/null 2>&1; then
+            closed_raw="$pr_raw"; pr_raw="[]"
+        fi
     fi
     if [ "$pr_rc" -eq 0 ] && [ "$pr_raw" = "[]" ] && ! grep -qxF -- "$slug" <<< "$branches"; then
         # A record here gives the slug branch to another plan, whose PR is not this row's.
@@ -1881,6 +1885,10 @@ bd_live_state() {
     if [ "$pr_rc" -ne 0 ]; then
         printf 'unknown (gh failed)\t\n'
         return
+    fi
+    if [ "$closed_raw" != "[]" ]; then
+        pr_raw="$(jq -cn --argjson a "$closed_raw" --argjson b "$pr_raw" '$a + $b' 2>/dev/null)" \
+            || { printf 'unknown (gh failed)\t\n'; return; }
     fi
 
     # A plan that is retried leaves a closed PR behind. The live or merged PR decides, or

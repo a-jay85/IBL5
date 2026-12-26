@@ -277,6 +277,16 @@ swp_cases() {
     swp_reset; printf '[{"url":"%s/1702","state":"MERGED"},{"url":"%s/1703","state":"CLOSED"}]\n' "$SWP_U" "$SWP_U" > "$SWP/fx/pr-fix-702.json"; swp_run
     want "SWP-RETRY5: an ad-hoc row with two PRs stays ambiguous" "$OUT" "SKIP #702 unknown (2 PRs for head fix-702)"
 
+    # The plan-named branch is asked too when every recorded PR is closed.
+    swp_reset; swp_claim gone-700 stale-700; swp_pr gone-700 1707 CLOSED; swp_pr stale-700 1706 MERGED; swp_run
+    swp_eq "SWP-RETRY6: a merged plan-named PR beats a closed recorded one" "$(swp_item 700 status)" merged
+    swp_pr stale-700 1706 OPEN; cp "$SWP/before.json" "$SWP_L"; swp_run
+    want "SWP-RETRY7: an open plan-named PR beats a closed recorded one" "$OUT" "OPEN #700 $SWP_U/1706"
+    swp_reset; swp_claim gone-700 stale-700; swp_pr gone-700 1707 CLOSED; swp_run
+    want "SWP-RETRY8: a lone closed PR is still named" "$OUT" "CLOSED #700 $SWP_U/1707"
+    swp_claim stale-700 other-plan; swp_pr stale-700 1706 MERGED; cp "$SWP/before.json" "$SWP_L"; swp_run
+    want "SWP-RETRY9: another plan's PR does not replace the closed one" "$OUT" "CLOSED #700 $SWP_U/1707"
+
     swp_reset; swp_rec other-702 fix-702; swp_pr other-702 1799 MERGED; swp_run
     want "SWP-REC7: an ad-hoc row ignores records" "$OUT" "OPEN #702 $SWP_U/1702"
     if grep -qF 'issue close' "$SWP/gh.log"; then fail "SWP-REC7: closes no issue"

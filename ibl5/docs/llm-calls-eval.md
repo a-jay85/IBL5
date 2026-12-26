@@ -55,7 +55,7 @@ One run is one sample. Repeat a run before you trust a change of one case.
 - A `feat` label needs a file in the diff that a GM can see.
 - A wanted command must be an executable that the row itself names.
 - A word the copy must mention has to appear in the model's input.
-- A held label needs a diff whose flags show CSS. A cleared label needs a diff whose flags show no PHP and no CSS.
+- A held label needs a diff whose flags show CSS. A cleared label needs a diff whose flags show no PHP and no CSS, unless the diff only touches tests.
 - Two cases with the same prompt cannot carry different labels.
 
 The held and cleared labels follow `.claude/review-shared/_plan-verification.md` § Forced manual-verification trigger.

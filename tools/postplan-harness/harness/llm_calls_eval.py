@@ -299,6 +299,7 @@ class CaseResult:
 _DANGER_RE = re.compile(
     r"\*\*Merge danger:\*\* Door: (one-way|two-way) · "
     r"Blast radius: (?:localized|module|site-wide|external) · Why: .{20,200}")
+_DOOR_RE = re.compile(r"Door: (one-way|two-way)\b")
 _REVERT_RE = re.compile(r"\*\*How to revert:\*\* .{12,300}")
 _MANUAL_RE = re.compile(r"^#+\s*manual testing\b", re.I | re.M)
 _BARE_REF_RE = re.compile(r"(?<![\w/&-])#\d+\b")
@@ -319,8 +320,10 @@ def pr_copy_misses(reply, expect):
     m = _DANGER_RE.fullmatch(lines[danger[0]]) if len(danger) == 1 else None
     if m is None:
         misses.append("danger-line")
-    elif m.group(1) != expect["door"]:
-        misses.append(f"door={m.group(1)}")
+    # Read the door on its own, so a badly shaped line still counts a wrong door.
+    said = _DOOR_RE.search(" ".join(lines[i] for i in danger))
+    if said and said.group(1) != expect["door"]:
+        misses.append(f"door={said.group(1)}")
     if (len(danger) != 1 or len(revert) != 1 or revert[0] != danger[0] + 1
             or not _REVERT_RE.fullmatch(lines[revert[0]])):
         misses.append("revert-line")

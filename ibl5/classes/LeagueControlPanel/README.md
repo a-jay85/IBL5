@@ -1,6 +1,6 @@
 ---
 description: Admin control panel for managing season phases, league toggles, and system-wide settings via the `modules/LeagueControlPanel/index.php` entry point.
-last_verified: 2026-12-15
+last_verified: 2026-12-26
 ---
 
 # LeagueControlPanel Module
@@ -44,7 +44,7 @@ Admin control panel for managing league settings, season phases, and system-wide
 | `set_waivers_to_free_agents` | Move waived players to Free Agents, reset Bird years |
 | `set_fa_factors_pfw` | Update Play For Winner demand factors from standings |
 | `update_tradition` | Recompute each team's free agency tradition factors from the last 5 complete seasons |
-| `generate_awards` | Generate season awards from end-of-year votes and `Leaders.htm` (Playoffs or Draft phase only) |
+| `generate_awards` | Generate season awards from end-of-year votes and `Leaders.htm` (Playoffs or Draft phase only). Leaders.htm drops apostrophes, so a rerun fixes rows saved under that spelling for the same season: it deletes the row when the player already has one in that award group or this run gives them another award there, and renames it otherwise |
 | `set_finals_mvp` | Set the IBL Finals MVP for the current season |
 
 ## Offseason checklist

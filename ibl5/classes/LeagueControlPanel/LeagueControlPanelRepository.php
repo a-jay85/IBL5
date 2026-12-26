@@ -396,6 +396,46 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     }
 
     /**
+     * @see LeagueControlPanelRepositoryInterface::renameAward()
+     */
+    public function renameAward(int $year, string $award, string $oldName, string $newName, ?int $pid = null): int
+    {
+        // IGNORE: the new spelling may already be saved for this award, and the unique key would reject the rename.
+        $sql = "UPDATE IGNORE `ibl_awards` SET name = ? WHERE year = ? AND award = ? AND name = ?";
+
+        return $pid === null
+            ? $this->execute($sql, 'siss', $newName, $year, $award, $oldName)
+            : $this->execute($sql . " AND pid_key IN (0, ?)", 'sissi', $newName, $year, $award, $oldName, $pid);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findHeldAwards()
+     */
+    public function findHeldAwards(int $year, array $awards, string $name, ?int $pid = null): array
+    {
+        // BINARY: the column ignores letter case, so a plain match could return the right spelling's row.
+        $sql = "SELECT award FROM `ibl_awards` WHERE year = ? AND BINARY name = ?";
+        /** @var list<array{award: string}> $rows */
+        $rows = $pid === null
+            ? $this->fetchAll($sql, 'is', $year, $name)
+            : $this->fetchAll($sql . " AND pid_key IN (0, ?)", 'isi', $year, $name, $pid);
+        return array_values(array_intersect($awards, array_column($rows, 'award')));
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::deleteAward()
+     */
+    public function deleteAward(int $year, string $award, string $name, ?int $pid = null): int
+    {
+        // BINARY: the column ignores letter case, so a plain match could delete the right spelling's row.
+        $sql = "DELETE FROM `ibl_awards` WHERE year = ? AND award = ? AND BINARY name = ?";
+
+        return $pid === null
+            ? $this->execute($sql, 'iss', $year, $award, $name)
+            : $this->execute($sql . " AND pid_key IN (0, ?)", 'issi', $year, $award, $name, $pid);
+    }
+
+    /**
      * @see LeagueControlPanelRepositoryInterface::leaderSpotIsFilled()
      */
     public function leaderSpotIsFilled(int $year, string $award): bool

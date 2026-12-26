@@ -230,6 +230,36 @@ interface LeagueControlPanelRepositoryInterface
     public function findPlayerName(string $jsbName, ?int $pid = null): ?string;
 
     /**
+     * Rename one saved award row, so a corrected spelling does not become a second row.
+     *
+     * Does nothing when no row has the old name, or when the new name is already saved for this award with the
+     * same player ID. It does not see a new-name row with a different player ID, so check findHeldAwards() first.
+     *
+     * @param int|null $pid Only rows with this player ID or none; 0 means only rows with none; null means any
+     * @return int Rows changed
+     */
+    public function renameAward(int $year, string $award, string $oldName, string $newName, ?int $pid = null): int;
+
+    /**
+     * List which of the given awards one player holds in one season.
+     *
+     * The name must match exactly, including letter case.
+     *
+     * @param list<string> $awards
+     * @param int|null $pid Only rows with this player ID or none; 0 means only rows with none; null means any
+     * @return list<string> The held awards, in the order given
+     */
+    public function findHeldAwards(int $year, array $awards, string $name, ?int $pid = null): array;
+
+    /**
+     * Delete one saved award row. The name must match exactly, including letter case.
+     *
+     * @param int|null $pid Only rows with this player ID or none; 0 means only rows with none; null means any
+     * @return int Rows deleted
+     */
+    public function deleteAward(int $year, string $award, string $name, ?int $pid = null): int;
+
+    /**
      * Upsert a GM award row into `ibl_gm_awards`.
      *
      * @param int $year Season ending year

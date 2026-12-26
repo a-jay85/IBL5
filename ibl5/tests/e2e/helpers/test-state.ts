@@ -84,6 +84,25 @@ export async function setLeadersHtmWithStatLeader(
   }
 }
 
+/**
+ * Plant a full awards Leaders.htm, plus a voted player it lists without their apostrophe.
+ * Pass oldRowsYear to also save the player's All-Rookie spots that year under both spellings.
+ */
+export async function setLeadersHtmWithAwardTeams(
+  request: APIRequestContext,
+  oldRowsYear?: number,
+): Promise<void> {
+  const oldRows = oldRowsYear === undefined ? '' : `&old_rows=1&year=${oldRowsYear}`;
+  const response = await request.delete(
+    `test-state.php?action=set-leaders-htm&present=1&award_teams=1${oldRows}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php set-leaders-htm failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
 export async function setChampion(
   request: APIRequestContext,
   year: number,

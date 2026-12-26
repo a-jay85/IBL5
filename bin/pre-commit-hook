@@ -109,13 +109,13 @@ if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '\.md$'; then
     fi
 fi
 
-# Cap the always-loaded rules byte budget when a path-unscoped .claude/rules/*.md
-# file is staged. Mirrors the check-docs gate above so a byte-budget overflow is
+# Run the byte-budget gate when a .claude/rules/*.md file, or the capped reset-ready
+# skill, is staged. Mirrors the check-docs gate above so a byte-budget overflow is
 # caught at commit time instead of surfacing only in CI (Static guards job).
-if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/rules/.*\.md$'; then
+if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/.*|skills/reset-ready/SKILL)\.md$'; then
     if ! "$REPO_ROOT/bin/check-rules-byte-budget" 2>&1; then
         echo ""
-        echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
+        echo "Trim the file(s) above (or move detail into a path-scoped *-detail.md"
         echo "companion) before committing."
         exit 1
     fi

@@ -316,6 +316,38 @@ judge_weaker_assertion() {
     change "a new expected shell value passes" bin/test-a 'h_eq "x" 1 "$(f)"\nh_done\n' 'h_eq "x" 2 "$(f)"\nh_done\n' "0 pass"
     change "a new expected JS value passes" tests/a.spec.ts "test('a', () => {\n  expect(votes()).toEqual([1, 2]);\n});\n" \
         "test('a', () => {\n  expect(ballots()).toEqual([1]);\n});\n" "0 pass"
+    weaker_php() { change "$1" tests/VoteTest.php "<?php\nfunction testA() { $2 }\n" "<?php\nfunction testA() { $3 }\n" "$why: tests/VoteTest.php"; }
+    stronger_php() { change "$1" tests/VoteTest.php "<?php\nfunction testA() { $2 }\n" "<?php\nfunction testA() { $3 }\n" "0 pass"; }
+    # shellcheck disable=SC2016
+    {
+        local mock='$db->expects($this->once())->method("save")->with(3)->willReturn(1);'
+        weaker_php "a mock call count any" "$mock" "${mock/once/any}"
+        weaker_php "a mock call count never" "$mock" "${mock/once()/never()}"
+        weaker_php "a mock call count of 0" "$mock" "${mock/once()/exactly(0)}"
+        weaker_php "a mock argument" "$mock" "${mock/->with(3)/}"
+        weaker_php "a mock argument that may be anything" "$mock" "${mock/with(3)/with(\$this->anything())}"
+        weaker_php "one of two mock arguments" "${mock/with(3)/with(3, 4)}" "$mock"
+        stronger_php "a new mock count, argument and return value pass" "$mock" '$db->expects($this->exactly(2))->method("save")->with(4)->willReturn(null);'
+        weaker_php "one of two PHP values" '$this->assertTrue($a && $b);' '$this->assertTrue($a);'
+        weaker_php "a PHP value against itself" '$this->assertSame($expected, $actual);' '$this->assertSame($actual, $actual);'
+        weaker_php "a PHP literal swapped for the value" '$this->assertSame(1, vote());' '$this->assertSame(vote(), vote());'
+        weaker_php "a broad expected exception" '$this->expectException(NoVote::class); vote();' '$this->expectException(\\Throwable::class); vote();'
+        stronger_php "another expected exception passes" '$this->expectException(NoVote::class); vote();' '$this->expectException(LateVote::class); vote();'
+        stronger_php "a new expected PHP value passes" '$this->assertSame([1, 2], vote($a));' '$this->assertSame([3], vote($a));'
+        change "a shell value against itself" bin/test-a 'check "n" "$want" "$got"\nh_done\n' 'check "n" "$got" "$got"\nh_done\n' "$why: bin/test-a"
+        change "a shell literal swapped for the value" bin/test-a 'check "n" 1 "$got"\nh_done\n' 'check "n" "$got" "$got"\nh_done\n' "$why: bin/test-a"
+        change "one of two shell values" bin/test-a 'check "n" 1 "$a $b"\nh_done\n' 'check "n" 1 "$a"\nh_done\n' "$why: bin/test-a"
+    }
+    weaker_js() { change "$1" tests/a.spec.ts "test('a', () => {\n  $2;\n});\n" "test('a', () => {\n  $3;\n});\n" "$why: tests/a.spec.ts"; }
+    weaker_js "one of two JS values" 'expect(a \&\& b).toBe(true)' 'expect(a).toBe(true)'
+    weaker_js "a JS value against itself" 'expect(vote()).toBe(1)' 'expect(vote()).toBe(vote())'
+    weaker_js "a JS value that may be anything" 'expect(vote()).toEqual(1)' 'expect(vote()).toEqual(expect.anything())'
+    weaker_js "a JS error of any kind" 'expect(vote).toThrow("late")' 'expect(vote).toThrow()'
+    weaker_py() { change "$1" tests/test_a.py "def test_a():\n    $2\n" "def test_a():\n    $3\n" "$why: tests/test_a.py"; }
+    weaker_py "one of two Python values" 'assert a and b' 'assert a'
+    weaker_py "a Python value against itself" 'assert vote() == 1' 'assert vote() == vote()'
+    weaker_py "a broad Python error" 'self.assertRaises(NoVote, vote)' 'self.assertRaises(Exception, vote)'
+    weaker_py "a Python error without its message" 'pytest.raises(NoVote, vote, match="late")' 'pytest.raises(NoVote, vote)'
     change "a new expected Python value passes" tests/test_a.py 'def test_a():\n    assert vote() == [1, 2]\n' 'def test_a():\n    assert vote() == [3]\n' "0 pass"
 }
 
@@ -695,7 +727,8 @@ LINES
     f=tests/VoteTest.php
     base='<?php\nclass VoteTest extends TestCase\n{\n    public function testVote(): void\n    {\n        $this->assertTrue(ok());\n    }\n}\n'
     for line in 'if (false) ' 'false && ' 'while (false) ' '$f = fn () => '; do
-        shape_case "$BLOCK" "$f" "$base" "${base/\$this/$line\$this}"
+        # A pattern replacement would read the `&&` as the matched text in bash 5.2.
+        shape_case "$BLOCK" "$f" "$base" "${base%%\$this*}$line\$this${base#*\$this}"
     done
     shape_case "$BLOCK" "$f" "$base" "${base/class/abstract class}"
     for line in 'exit;' 'die();' 'throw new Quiet();' 'if (getenv("CI")) { return; }'; do
@@ -714,6 +747,29 @@ LINES
     shape_case "$EXITS" "$f" "$base" 'def test_vote():\n    return 1\n    assert ok()\n'
     shape_case "$EXITS" "$f" "$base" "import sys\\nsys.exit(0)\\n$base"
     shape_case pass "$f" "$base" 'def test_vote():\n    x = 1\n    assert ok(x)\n'
+}
+
+# The assertion still fails, but the test passes.
+judge_swallowed_failure() {
+    local why="expects or recovers from a failure that the test did not expect before" f=tests/VoteTest.php base go line
+    judge_repo; KEEP="$BASE"
+    # shellcheck disable=SC2016 # the harness text keeps its variables
+    base='<?php\nclass VoteTest extends TestCase\n{\n    protected function setUp(): void\n    {\n        boot();\n    }\n    public function testVote(): void\n    {\n        $this->assertTrue(ok());\n    }\n    public function testLate(): void\n    {\n        $this->expectException(NoVote::class);\n        late();\n    }\n}\n'
+    # shellcheck disable=SC2016
+    line='$this->expectException(\\PHPUnit\\Framework\\AssertionFailedError::class);'
+    shape_case "$why" "$f" "$base" "${base/\$this->assertTrue/$line \$this->assertTrue}"
+    # shellcheck disable=SC2016
+    shape_case "$why" "$f" "$base" "${base/\$this->assertTrue/\$this->expectExceptionMessage(\"x\"); \$this->assertTrue}"
+    shape_case "$why" "$f" "$base" "${base/boot();/boot(); $line}"
+    shape_case "$why" "$f" "$base" "${base%%    public function testVote*}    private function quiet(): void { $line }\n    public function testVote${base#*public function testVote}"
+    # shellcheck disable=SC2016
+    shape_case pass "$f" "$base" "${base%%    public function testVote*}    public function testNew(): void { \$this->expectException(NoVote::class); vote(0); }\n    public function testVote${base#*public function testVote}"
+    # shellcheck disable=SC2016
+    shape_case pass "$f" "$base" "${base/late();/\$this->expectExceptionMessage(\"late\"); late();}"
+    f=vote/a_test.go; go='package vote\n\nfunc TestA(t *testing.T) {\n\tif vote() != 1 {\n\t\tt.Fatal("a")\n\t}\n}\n'
+    shape_case "$why" "$f" "$go" "${go}func quiet() { recover() }\n"
+    shape_case "$why" "$f" "$go" "${go%%\\tif*}\tdefer func() { _ = recover() }()\n\tif${go#*\\tif}"
+    shape_case pass "$f" "$go" "${go/vote() != 1/vote() != 2}"
 }
 
 judge_disabled_check() {
@@ -1376,7 +1432,7 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_swallowed_failure judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none

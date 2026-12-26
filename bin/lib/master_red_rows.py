@@ -17,6 +17,15 @@ ROWS_REASON = "drops rows of test data"
 
 OPEN, CLOSE = "([{", ")]}"
 NOT_READ = {"true", "false", "null", "undefined", "await", "async", "new", "typeof", "this", "self", "static", "class"}
+CHAIN_PHP = re.compile(r"\s*(?:\?->|->)\s*([A-Za-z]\w*)\s*(\()?")
+# A call count is an expected value, so `once()` may become `exactly(2)`. `any()` and `never()` may not follow.
+CALLS_PHP = re.compile(r"\(\s*(?:\$this\s*->\s*|self\s*::\s*|static\s*::\s*)?(\w+)\s*\(\s*(0\s*\))?")
+# These accept more than one value.
+LOOSE = re.compile(r"\b(?:anything|any|ANY)\b")
+BROAD = {"Throwable", "Exception", "Error", "BaseException", "AssertionError", "AssertionFailedError", "ExpectationFailedException"}
+BROAD_PHP = re.compile(rf"\b(?:{'|'.join(sorted(BROAD))})\s*::\s*class\b")
+# The name of a variable, or the first word of a command substitution.
+READ_SH = re.compile(r"\$\{?[#!]?(\w+|[?@*#!$-])|(?:\$\(+|`)\s*([^\s)`]+)")
 CHAIN_JS = re.compile(r"\s*\.\s*([A-Za-z]\w*)\s*(\()?")
 # A bracket after a name or a closing bracket is an index, unless the name is one of these.
 LIST_WORDS = {"return", "of", "in", "yield", "case", "default", "await", "from"}
@@ -36,35 +45,86 @@ def closing(mask, at):
     raise shape.ShapeError("unbalanced bracket")
 
 
-def elements(text):
-    """The parts of a list between its own commas."""
+def split(text):
+    """The text between the commas of a list, brackets inside it left alone."""
     parts, depth, start = [], 0, 0
     for i, c in enumerate(text):
         depth += (c in OPEN) - (c in CLOSE)
         if c == "," and depth == 0:
             parts.append(text[start:i])
             start = i + 1
-    return [part.strip() for part in [*parts, text[start:]] if part.strip()]
+    return [*parts, text[start:]]
+
+
+def elements(text):
+    return [part.strip() for part in split(text) if part.strip()]
+
+
+def twins(args):
+    """How many arguments repeat another one that reads a value: `assertSame($x, $x)`."""
+    args = [shape.squash(arg) for arg in args]
+    return len(args) - len(set(args))
 
 
 # ---- PHP, TypeScript and Go ----------------------------------------------------
+def args_of(code, mask, first, end):
+    """The code of the arguments between two brackets that read a value."""
+    out, at = [], first + 1
+    for part in split(mask[first + 1:end]):
+        if re.search(r"[A-Za-z]", part):
+            out.append(code[at:at + len(part)])
+        at += len(part) + 1
+    return out
+
+
+def mock_kind(mask, first, end):
+    """(kind, brackets) of `expects(...)` with the calls after it that narrow the expected call."""
+    count = CALLS_PHP.match(mask, first)
+    name = count[1] if count else ""
+    if name == "exactly" and count[2]:
+        name = "never"
+    kind, spans = " " + ("exactly" if name in ("once", "exactly") else name), []
+    while (link := CHAIN_PHP.match(mask, end + 1)) and link[2]:
+        at = link.end() - 1
+        end = closing(mask, at)
+        if not link[1].startswith("will"):
+            kind += f" {link[1]}/{len(elements(mask[at + 1:end]))}"
+            spans.append((at, end))
+    return kind, spans
+
+
 def asserts_c(path, text, lang, helper):
-    """([(kind, values read)], mask without the assertions)."""
+    """([(kind, values read, ways to accept more)], mask without the assertions)."""
     found = []
-    _, mask = shape.mask_c(text, lang)
+    code, mask = shape.mask_c(text, lang)
     bare = list(mask)
     for _, _, at, _ in shape.shape_of(path, text, helper).asserts:
         first = mask.index("(", at)
         end = closing(mask, first)
         kind = re.sub(r"\s", "", mask[at:first])
-        reads = {word for word in re.findall(r"[A-Za-z]\w*", mask[first:end]) if word.lower() not in NOT_READ}
+        spans = [(first, end)]
+        if lang == "php" and kind == "expects":
+            more, calls = mock_kind(mask, first, end)
+            kind, spans = kind + more, spans + calls
         while lang == "js" and (link := CHAIN_JS.match(mask, end + 1)):
             kind += "." + link[1]
-            end = closing(mask, link.end() - 1) if link[2] else link.end() - 1
+            if not link[2]:
+                end = link.end() - 1
+                continue
+            opened = link.end() - 1
+            end = closing(mask, opened)
+            # `toThrow(NoVote)` checks more than `toThrow()`.
+            kind += "(_)" if mask[opened + 1:end].strip() else "()"
+            spans.append((opened, end))
+        inner = " ".join(mask[a:b] for a, b in spans)
+        reads = {word for word in re.findall(r"[A-Za-z]\w*", inner) if word.lower() not in NOT_READ}
+        loose = len(LOOSE.findall(inner)) + twins(arg for a, b in spans for arg in args_of(code, mask, a, b))
+        if kind.startswith("expectException"):
+            loose += len(BROAD_PHP.findall(inner))
         bare[at:end + 1] = " " * (end + 1 - at)
         # A Go check is an `if` around `t.Errorf`, and master_red_shape.py compares the `if`.
         if lang != "go":
-            found.append((kind, int(bool(reads))))
+            found.append((kind, len(reads), loose))
     return found, "".join(bare)
 
 
@@ -94,7 +154,7 @@ def rows_c(mask, lang):
 
 # ---- Python --------------------------------------------------------------------
 def asserts_py(text, helper):
-    """([(kind, values read)], rows)."""
+    """([(kind, values read, ways to accept more)], rows)."""
     found, rows, inside = [], 0, set()
     tree = ast.parse(text)
     for node in ast.walk(tree):
@@ -102,13 +162,24 @@ def asserts_py(text, helper):
             kind = "assert " + " ".join(sorted(type(op).__name__ for part in ast.walk(node.test)
                                                if isinstance(part, ast.Compare) for op in part.ops))
             value = [node.test]
+            sides = [side for part in ast.walk(node.test) if isinstance(part, ast.Compare)
+                     for side in [[part.left, *part.comparators]]]
         elif isinstance(node, ast.Call) and shape.is_check(node.func, helper):
-            kind, value = ast.unparse(node.func), node.args
+            # `raises(NoVote, match="late")` checks more than `raises(NoVote)`. A message checks nothing.
+            named = [word for word in node.keywords if word.arg != "msg"]
+            kind = " ".join([ast.unparse(node.func), *sorted(str(word.arg) for word in named)])
+            value = [*node.args, *(word.value for word in named)]
+            sides = [value]
         else:
             continue
         parts = [part for item in value for part in ast.walk(item)]
         inside |= {id(part) for part in parts}
-        found.append((kind, int(any(isinstance(part, ast.Name) for part in parts))))
+        names = {part.id if isinstance(part, ast.Name) else part.attr for part in parts if isinstance(part, (ast.Name, ast.Attribute))}
+        loose = sum(twins(ast.unparse(side) for side in group if not isinstance(side, ast.Constant)) for group in sides)
+        loose += "ANY" in names
+        if re.search(r"[rR]aises", kind):
+            loose += len(names & BROAD)
+        found.append((kind, len(names), loose))
     for node in ast.walk(tree):
         if id(node) in inside:
             continue
@@ -121,7 +192,7 @@ def asserts_py(text, helper):
 
 # ---- shell ---------------------------------------------------------------------
 def asserts_sh(text, helper):
-    """([(helper, arguments that read a value)], rows)."""
+    """([(helper, values read, arguments that repeat one)], rows)."""
     masked = shape.ShellMask(text)
     code, mask = "".join(masked.code), "".join(masked.mask)
     found = []
@@ -130,7 +201,8 @@ def asserts_sh(text, helper):
         words = list(re.finditer(r"\S+", mask[at:at + stop.start() if stop else end]))
         if words:
             args = [re.sub(r"'[^']*'", "", code[at + w.start():at + w.end()]) for w in words[1:]]
-            found.append((words[0][0], sum("$" in arg or "`" in arg for arg in args)))
+            reads = {name or command for arg in args for name, command in READ_SH.findall(arg)}
+            found.append((words[0][0], len(reads), twins(arg for arg in args if READ_SH.search(arg))))
     lists = [m[1] for m in FOR_SH.finditer(mask)]
     for m in ARRAY_SH.finditer(mask):
         if (value := code[m.start(1):m.end(1)]).startswith("("):
@@ -150,12 +222,15 @@ def measure(path, text, helper):
 
 
 def weaker(old, new):
-    """An old assertion with no new one of its kind that reads as many values."""
-    if Counter(kind for kind, _ in old) - Counter(kind for kind, _ in new):
+    """An old assertion with no new one of its kind that reads as many values and accepts no more."""
+    if Counter(row[0] for row in old) - Counter(row[0] for row in new):
         return True
-    for kind in {kind for kind, _ in old}:
-        was, now = (sorted((n for k, n in side if k == kind), reverse=True) for side in (old, new))
+    for kind in {row[0] for row in old}:
+        was, now = (sorted((row[1] for row in side if row[0] == kind), reverse=True) for side in (old, new))
         if any(a > b for a, b in zip(was, now)):
+            return True
+        was, now = (sorted(row[2] for row in side if row[0] == kind) for side in (old, new))
+        if any(a < b for a, b in zip(was, now)):
             return True
     return False
 

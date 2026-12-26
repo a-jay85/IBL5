@@ -14,6 +14,7 @@ JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 EXIT_REASON = "adds an early return or exit"
 BLOCK_REASON = "puts an assertion under a new condition or in another block"
 STATUS_REASON = "changes how the harness reports its status"
+SWALLOW_REASON = "expects or recovers from a failure that the test did not expect before"
 MARK_REASON = "changes a skip, group or requires marker"
 UNREADABLE = "has a structure the check cannot read"
 
@@ -33,11 +34,13 @@ class Frame:
 
 
 class Shape:
-    """asserts: [frames, prefix, position, end]. exits: [word, statement, frames, position, hard]."""
+    """asserts: [frames, prefix, position, end]. exits: [word, statement, frames, position, hard].
+    swallows: [frames, position] of what turns a failure into a pass."""
 
     def __init__(self):
         self.asserts = []
         self.exits = []
+        self.swallows = []
         self.defs = Counter()
         self.code = ""
 
@@ -158,6 +161,8 @@ C_HARD = {
     "go": r"\bos\.Exit\b|\bruntime\.Goexit\b|\bsyscall\.(?:Exit|Exec|Kill)\b|\bgoto\b",
 }
 C_SOFT = r"\b(?:return|throw|break|continue|yield|panic)\b"
+# PHPUnit counts a failed assertion as an exception, and `recover()` stops a Go panic.
+C_SWALLOW = {"php": re.compile(r"\bexpectException\w*\s*\("), "go": re.compile(r"(?<![.\w])recover\s*\(")}
 C_FUNC = re.compile(r"\bfunction\b|\bfunc\b|=>\s*$")
 
 
@@ -178,11 +183,14 @@ def shape_c(text, lang, helper=None):
             mask = mask[:start] + " " * (end - start) + mask[end:]
         code, mask = (re.sub(r"<\?php\b", "    ;", part) for part in (code, mask))
     shape.code = code
-    word = re.compile(rf"(?P<hard>{C_HARD[lang]})|(?P<soft>{C_SOFT})|(?P<check>{C_ASSERT}{'|' + helper.pattern if helper else ''})|(?P<mark>[{{}}();\[\]\n])")
+    word = re.compile(rf"(?P<swallow>{C_SWALLOW[lang].pattern if lang == 'go' else '(?!)'})|(?P<hard>{C_HARD[lang]})|(?P<soft>{C_SOFT})|(?P<check>{C_ASSERT}{'|' + helper.pattern if helper else ''})|(?P<mark>[{{}}();\[\]\n])")
     frames, saved, start, parens = [], [], 0, 0
     for m in word.finditer(mask):
         at, mark = m.start(), m["mark"]
-        if m["check"]:
+        if m["swallow"]:
+            shape.swallows.append((tuple(frames), at))
+            parens += 1
+        elif m["check"]:
             prefix = squash(code[start:at])
             if re.search(r"\bfunc(?:tion)?$|\bfunc \([^)]*\)$", prefix):
                 parens += 1
@@ -193,6 +201,8 @@ def shape_c(text, lang, helper=None):
             if re.search(r"\.\s*(?:catch|then|finally)\s*\(", mask[at:stop if stop >= 0 else None]):
                 prefix += " caught"
             shape.asserts.append((tuple(frames), prefix, at, at))
+            if lang == "php" and C_SWALLOW["php"].match(mask, at):
+                shape.swallows.append((tuple(frames), at))
             parens += 1
         elif m["hard"] or m["soft"]:
             if at and mask[at - 1] in "$>" or re.search(r"(?:->|::|\.)\s*$|\bfunction\s+$", mask[max(0, at - 12):at]) and not m["hard"]:
@@ -884,6 +894,28 @@ def exits_added(old, new):
     return False
 
 
+def swallows_added(path, old, new):
+    """An expected exception is new when its function was there without one, or with one further
+    down. In a function that is no test, such as setUp(), it covers every test of the file."""
+    if path.endswith(".go"):
+        return len(new.swallows) > len(old.swallows)
+
+    def first(shape):
+        out = {}
+        for frames, at in shape.swallows:
+            scope = path_text(scope_of(frames))
+            above = sum(a[2] < at for a in shape.asserts if path_text(scope_of(a[0])) == scope)
+            out[scope] = min(above, out.get(scope, above))
+        return out
+
+    before = first(old)
+    for scope, above in first(new).items():
+        fresh = scope and re.search(r"\bfunction\s+test", scope[-1]) and scope[-1] not in squash(old.code)
+        if not fresh and above < before.get(scope, above + 1):
+            return True
+    return False
+
+
 def code_after(shape):
     """The lines below the last assertion: what turns the counts into an exit status."""
     end = max((a[3] for a in shape.asserts if not shape.code.startswith(SH_CLOSING, a[2])), default=0)
@@ -935,6 +967,8 @@ def compare(path, old, new, helper=None):
         before, after = shape_of(path, old, helper), shape_of(path, new, helper)
         if exits_added(before, after):
             reasons.append(EXIT_REASON)
+        if swallows_added(path, before, after):
+            reasons.append(SWALLOW_REASON)
         if contexts(before) - contexts(after):
             reasons.append(BLOCK_REASON)
         if not path.endswith((".php", ".py", ".go", *JS_EXT)) and not reasons and status_changed(before, after):

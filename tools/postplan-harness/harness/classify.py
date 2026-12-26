@@ -689,7 +689,7 @@ def _neutralize_headings(text: str) -> list[str]:
     counterfeit clearance window in the PR body (a `- [x]` inside quoted prose
     would read as the sentinel). `> ` prefixing makes every emitted line fail
     both `^#`-anchored scans. Same reason classify.strip_manual_testing_section
-    (`^#{1,6}\\s`) cannot be tricked into excising the wrong span.
+    (`^#{1,6}(?:\\s|$)`) cannot be tricked into excising the wrong span.
     """
     return [("> " + l) if l.strip() else ">" for l in text.splitlines()]
 
@@ -1313,12 +1313,14 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
-_NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
+_NEXT_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)", re.M)
 # Section span for the body edits, never for the arming gate, which reads GitHub's
 # rendered HTML (harness/manual_html.py). Its users are the restore below, the
-# upserts that place a block by it, and the tick sentinel. It ends the `## Manual Testing` window at the next `^## ` line only; a
-# `###` line is inside the window (backlog#1188), so its end regex is this one,
-# never _NEXT_HEADING_RE. Every restored body that is posted goes through
+# upserts that place a block by it, the tick sentinel and
+# strip_manual_testing_section. It ends the `## Manual Testing` window at the next
+# `^## ` line only; a `###` line is inside the window (backlog#1188), so its end
+# regex is this one, never _NEXT_HEADING_RE, which only the strip passes. Every
+# restored body that is posted goes through
 # manual_html.guard_section, which compares the rendered section before and
 # after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
@@ -1327,26 +1329,18 @@ _NEXT_SUBHEADING_RE = re.compile(r"^#{2,6}\s*\S", re.M)
 
 
 def strip_manual_testing_section(body: str) -> tuple[str, bool]:
-    """Remove a `## Manual Testing` section from a PR body.
+    """Remove the first visible Manual Testing section from a PR body.
 
-    Scans for a heading matching `^#{2,6}\\s*Manual\\s+Testing\\b` and drops
-    from that heading up to (not including) the next heading or EOF.
-    Returns `(new_body, stripped)`. Fence-blind and unconditional — a fenced
-    example of the heading is not a case worth preserving.
+    Finds the section with `_manual_testing_span` and drops it from its heading
+    up to (not including) the next heading of any level, or EOF.
+    Returns `(new_body, stripped)`. A heading inside a fence or an HTML comment
+    neither starts nor ends the section, so a fenced example stays whole
+    (backlog#2738).
     """
-    m = _MANUAL_HEADING_RE.search(body)
-    if not m:
+    span = _manual_testing_span(body, _NEXT_HEADING_RE)
+    if span is None:
         return body, False
-    start = m.start()
-    # find the next heading after this one
-    rest = body[m.end():]
-    next_m = _NEXT_HEADING_RE.search(rest)
-    if next_m:
-        end = m.end() + next_m.start()
-    else:
-        end = len(body)
-    new_body = body[:start] + body[end:]
-    return new_body, True
+    return body[:span[0]] + body[span[1]:], True
 
 
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
@@ -1627,7 +1621,7 @@ def _manual_testing_span(
     """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
     outside a fence or HTML block, to the next such `end_re` line (`^## ` by default) or
     EOF. upsert_reviewer_verification passes its own `end_re`;
-    strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+    strip_manual_testing_section passes `_NEXT_HEADING_RE`.
 
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
     from fixer edits. None when there is no such heading, and also when

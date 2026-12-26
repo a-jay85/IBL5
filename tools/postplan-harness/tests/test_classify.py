@@ -552,6 +552,13 @@ def test_strip_unfenced_section_ends_at_next_heading(tail):
         _STRIP_HEAD + tail, True)
 
 
+# The scanner keeps line endings, so only a `##` that ends the body needs `$`.
+@pytest.mark.parametrize("tail", ["##"], ids=["bare-hashes-no-newline"])
+def test_strip_unfenced_section_ends_at_final_bare_heading(tail):
+    assert strip_manual_testing_section(_STRIP_HEAD + _STRIP_MT + tail) == (
+        _STRIP_HEAD + tail, True)
+
+
 @pytest.mark.parametrize("line", ["#2738 is fixed", "####### seven", " ## indented"])
 def test_strip_near_miss_line_does_not_end_section(line):
     body = f"{_STRIP_HEAD}{_STRIP_MT}{line}\n\n## Other\n"
@@ -562,6 +569,46 @@ def test_strip_unfenced_crlf_body():
     body = (_STRIP_HEAD + _STRIP_MT + "## Other\n").replace("\n", "\r\n")
     assert strip_manual_testing_section(body) == (
         (_STRIP_HEAD + "## Other\n").replace("\n", "\r\n"), True)
+
+
+_STRIP_HIDDEN = [
+    "```md\n## Manual Testing\n- [ ] x\n## After\nkept\n```\n",
+    "```\n## Manual Testing\n- [ ] x\n```\n",
+    "~~~\n## Manual Testing\n- [ ] x\n~~~\n",
+    "````\n```\n## Manual Testing\n```\n````\n",
+    "```\n```text\n## Manual Testing\n```\n",  # an info string closes no fence
+    "<!--\n## Manual Testing\n-->\n",
+]
+_STRIP_HIDDEN_IDS = ["fence-heading-inside", "fence", "tilde", "nested",
+                     "info-string", "comment"]
+
+
+@pytest.mark.parametrize("example", _STRIP_HIDDEN, ids=_STRIP_HIDDEN_IDS)
+def test_strip_leaves_hidden_example_untouched(example):
+    body = f"{_STRIP_HEAD}{example}\ntail\n"
+    assert strip_manual_testing_section(body) == (body, False)
+
+
+@pytest.mark.parametrize("example", _STRIP_HIDDEN, ids=_STRIP_HIDDEN_IDS)
+def test_strip_removes_real_section_after_hidden_example(example):
+    head = f"{_STRIP_HEAD}{example}\n"
+    assert strip_manual_testing_section(head + _STRIP_MT + "## Other\n") == (
+        head + "## Other\n", True)
+
+
+@pytest.mark.parametrize("inner", [
+    "```bash\n# comment\nbin/x\n```\n",
+    "~~~\n## Fenced\n~~~\n",
+    "<!--\n## Hidden\n-->\n",
+], ids=["bash-comment", "tilde-heading", "html-comment"])
+def test_strip_section_does_not_end_inside_fence_or_comment(inner):
+    body = f"{_STRIP_HEAD}{_STRIP_MT}{inner}\n- [ ] y\n\n## Other\n"
+    assert strip_manual_testing_section(body) == (_STRIP_HEAD + "## Other\n", True)
+
+
+def test_strip_unclosed_fence_hides_heading_to_eof():
+    body = f"{_STRIP_HEAD}```\ncode\n\n{_STRIP_MT}"
+    assert strip_manual_testing_section(body) == (body, False)
 
 
 # ---------------------------------------------------------------------------

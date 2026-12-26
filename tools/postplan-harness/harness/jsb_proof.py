@@ -60,18 +60,23 @@ _CHANGED_THERE_RE = re.compile(
     r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|new) "
     r"(?:in|to|on) (?:(?:the|a) )?(?:(?:private|separate|nested) )*jsb-native\b"
     r"|(?<!not )(?<!never )"
-    r"\b(?:added|updated|written|lands?) (?:in|to|on) (?:(?:the|a|private|separate|nested) )*jsb-native\b"
+    r"\b(?:added|updated|written|land(?:s|ed)?) (?:in|to|on) (?:(?:the|a|private|separate|nested) )*jsb-native\b"
     r"|(?<!not )(?<!never )"
-    r"\b(?:edited|changed|created|modified|updated|committed|extended|added|written|lands?) there\b",
+    r"\b(?:edited|changed|created|modified|updated|committed|extended|added|written|land(?:s|ed)?) there\b",
     re.I)
-# So does a negation up to four words before the verb in the same clause: "nothing is changed
-# there". Punctuation, a lone hyphen or a joining word ends the clause, so "not in this PR but
-# changed there" and "a file not in IBL5 that is edited there" still say the file changes.
-_CLAUSE_WORD = (r"(?:\s+(?!(?:although|and|as|because|but|however|just|merely|only|since|so"
-                r"|that|then|though|where|which|while|who|whose|yet)\b)\w[\w'’-]*)")
+# So does "nothing" or "none" up to four words before the verb in the same clause: "nothing is
+# changed there". Punctuation, a lone hyphen or a joining word ends the clause. "not", "never"
+# and "no" reach the verb only across helper words ("not being changed there", "no file is
+# changed there"), because a noun between them usually takes the negation: "not an IBL5 file
+# edited in jsb-native" still says the file changes. A note that fits neither counts as work.
+_CLAUSE_WORD = (r"(?:\s+(?!(?:after|although|and|as|because|before|but|however|if|just|merely|once"
+                r"|only|since|so|that|then|though|unless|until|when|where|which|while|who"
+                r"|whose|yet)\b)\w[\w'’-]*)")
+_HELPER_WORD = (r"(?:\s+(?:actually|also|are|be|been|being|ever|get|gets|had|has|have|is|itself"
+                r"|to|was|were|yet)\b)")
 _NEGATED_RE = re.compile(
-    r"(?:\b(?:not|never|no)" + _CLAUSE_WORD + r"{1,4}"
-    r"|(?:\b(?:nothing|none)|n['’]t)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)
+    r"(?:(?:\b(?:not|never|no\s+(?:files?|lines?|code))|n['’]t)" + _HELPER_WORD + r"{0,4}"
+    r"|\b(?:nothing|none)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)
 _REPO_NAME_RE = re.compile(r"jsb-native")
 # Marker words that say a file is only read. `context` alone does not say so.
 _READ_ONLY_WORD_RE = re.compile(

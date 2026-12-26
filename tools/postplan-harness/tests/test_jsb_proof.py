@@ -577,6 +577,11 @@ CHANGED_NOTES = [
     "(reference) not by the author who edited there",
     "(reference) not just modified in jsb-native; new tests too",
     "(reference) not merely edited there",
+    "(reference) not an IBL5 file edited in jsb-native",
+    "(reference) no IBL5 diff once edited there",
+    "(reference) no IBL5 diff once it is edited there",
+    "(reference) not visible here until changed in jsb-native",
+    "(reference) nothing shows here until it is changed there",
     "(reference) updated in the jsb-native repo",
     "(context: edited in the private `jsb-native` repo)",
     "(reference) committed to `jsb-native` main",
@@ -597,6 +602,9 @@ READ_ONLY_NOTES = [
     "(read-only reference) — nothing is edited there.",
     "(read-only reference) nothing changed in jsb-native.",
     "(read-only reference) no file is changed there.",
+    "(read-only reference) no file changed there.",
+    "(read-only reference) not to be changed there.",
+    "(read-only reference) never actually edited there.",
     "(read-only reference) it is not being changed there.",
     "(read-only reference) Nothing in this file is changed there.",
     "(read-only reference) isn't edited in jsb-native.",
@@ -674,10 +682,10 @@ def test_marker_lines_says_changed_for_an_edited_there_note():
 IBL5_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _check_plan(tmp_path, plan_text, env=None):
+def _check_plan(tmp_path, plan_text, env=None, cwd=IBL5_ROOT):
     plan = tmp_path / "jcl-fixture.md"
     plan.write_text(plan_text, encoding="utf-8")
-    out = subprocess.run([str(IBL5_ROOT / "bin/check-plan"), str(plan)], cwd=IBL5_ROOT,
+    out = subprocess.run([str(IBL5_ROOT / "bin/check-plan"), str(plan)], cwd=cwd,
                          env=env, capture_output=True, text=True, timeout=120)
     return out.returncode, out.stdout + out.stderr
 
@@ -692,6 +700,25 @@ def test_check_plan_takes_pending_and_read_only_plans(tmp_path):
     pending = _note_plan(CHANGED_NOTES[0], "**jsb-native commit:** pending")
     assert "[JCL]" not in _check_plan(tmp_path, pending)[1]
     assert "[JCL]" not in _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[3]))[1]
+
+
+def test_check_plan_gives_a_remedy_that_clears_the_entry(tmp_path):
+    """The mark alone cannot clear a note that also says the file was added there."""
+    note = "(read-only reference: the helper added in jsb-native by an earlier PR)"
+    _, out = _check_plan(tmp_path, _note_plan(note))
+    assert "[JCL]" in out
+    assert "drop any wording that says the file is edited, added or new in jsb-native" in out
+    reworded = "(read-only reference: the helper an earlier jsb-native PR brought in)"
+    assert "[JCL]" not in _check_plan(tmp_path, _note_plan(reworded))[1]
+
+
+def test_check_plan_ignores_a_harness_package_in_the_current_directory(tmp_path):
+    (tmp_path / "harness").mkdir()
+    (tmp_path / "harness/__init__.py").write_text("")
+    _, out = _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[0]), cwd=tmp_path)
+    assert "[JCL]" not in out
+    _, out = _check_plan(tmp_path, _note_plan(CHANGED_NOTES[0]), cwd=tmp_path)
+    assert "[JCL] the plan shows jsb-native work" in out
 
 
 def test_check_plan_reports_a_predicate_that_cannot_run(tmp_path):

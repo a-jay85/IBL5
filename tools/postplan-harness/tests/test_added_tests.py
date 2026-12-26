@@ -325,6 +325,8 @@ def test_php_addition_to_second_class_refused(fake_first: bool) -> None:
         "ini_set('precision', '1');",
         "$property->setValue(null, 1);",
         "call_user_func('time');",
+        "\\Locale::setDefault('fr_FR');",
+        "$d = new \\mysqli_driver(); $d->report_mode = MYSQLI_REPORT_OFF;",
     ],
 )
 def test_php_shared_state_write_refused(line: str) -> None:

@@ -46,6 +46,8 @@ PHP_PROCESS_CALLS = {
     "session_id", "session_module_name", "session_name", "session_regenerate_id", "session_reset",
     "session_save_path", "session_set_cookie_params", "session_set_save_handler", "session_start",
     "session_unset", "session_write_close",
+    # The object forms of locale_set_default() and mysqli_report().
+    "setdefault", "mysqli_driver",
 }
 
 PHP_TOKENIZE = r"""

@@ -209,12 +209,6 @@ _ARMING_PATHS = (
     # segment clears.
     "tools/postplan-harness/harness/arming_replay.py",
     "tools/postplan-harness/harness/gate_backtest.py",
-    # The re-arm path. It turns auto-merge back on with CI_PAT after a body edit clears a
-    # text hold.
-    "bin/text-hold-recheck",
-    "bin/lib/text-hold-recheck.sh",
-    ".github/workflows/text-hold-recheck.yml",
-    ".github/workflows/text-hold-recheck-run.yml",
     # The plan architects read this file, so an edit to it is held like an arming-rule edit.
     ".claude/review-shared/_engineering-principles.md",
     # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).

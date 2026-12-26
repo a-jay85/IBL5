@@ -14,6 +14,10 @@ export interface PlantedOffseason {
   undrafted_name: string;
   /** A free agent already in the planted .plr. */
   veteran_pid: number;
+  /** Two drafted rookies with one name, each with his own draft class row. */
+  namesake_pids: [number, number];
+  /** An undrafted prospect whose name a different player holds. */
+  held_name: string;
 }
 
 async function callTestState<T>(

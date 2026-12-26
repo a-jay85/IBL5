@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Draft;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Draft\DraftController;
 use Draft\DraftProcessor;
@@ -199,13 +200,13 @@ class DraftControllerTest extends TestCase
     {
         $mockRepository = $this->createMock(DraftRepositoryInterface::class);
         $mockRepository->method('getCurrentDraftSelection')->willReturn(null);
-        $mockRepository->method('isPlayerAlreadyDrafted')->willReturn(false);
+        $mockRepository->method('getDraftClassPlayerById')->willReturn(['id' => 42, 'name' => 'Some Prospect', 'drafted' => false]);
         $mockRepository->method('updateDraftTable')->willReturn(true);
         $mockRepository->method('updateRookieTable')->willReturn(true);
         $mockRepository->method('getCurrentDraftPick')->willReturn(null);
         $mockRepository->expects($this->once())
             ->method('createPlayerFromDraftClass')
-            ->with('Some Prospect', 'Metros', 2025, 2, 7)
+            ->with(42, 'Metros', 2025, 2, 7)
             ->willReturn(true);
 
         $controller = new DraftController(
@@ -219,7 +220,7 @@ class DraftControllerTest extends TestCase
             $this->stubService
         );
 
-        $controller->handleDraftSelection('Metros', 'Some Prospect', 2, 7);
+        $controller->handleDraftSelection('Metros', 42, 2, 7);
     }
 
     // ============================================
@@ -278,7 +279,7 @@ class DraftControllerTest extends TestCase
             $this->stubService
         );
 
-        $result = $controller->handleDraftSelection('Test Team', '', 1, 1);
+        $result = $controller->handleDraftSelection('Test Team', null, 1, 1);
 
         $this->assertIsString($result);
     }
@@ -549,6 +550,7 @@ class DraftControllerTest extends TestCase
     public function testAuthorizedSubmissionReachesDraftProcessing(): void
     {
         $this->withValidCsrfToken();
+        $this->mockDb->onQuery('FROM ibl_draft_class', [['id' => 42, 'name' => 'Some Prospect', 'drafted' => 0]]);
         $this->routeOwnershipQueries(1, 'Metros');
         $this->routeOnTheClockQuery(1, 1);
         $controller = new DraftController(
@@ -566,7 +568,7 @@ class DraftControllerTest extends TestCase
         );
 
         $controller->submitSelection(
-            ['teamname' => 'Metros', 'player' => 'Some Prospect', 'draft_round' => '1', 'draft_pick' => '1'],
+            ['teamname' => 'Metros', 'player' => '42', 'draft_round' => '1', 'draft_pick' => '1'],
             'user-cookie'
         );
 
@@ -596,11 +598,12 @@ class DraftControllerTest extends TestCase
     public function testTradedPickCurrentOwnerIsAccepted(): void
     {
         $this->withValidCsrfToken();
+        $this->mockDb->onQuery('FROM ibl_draft_class', [['id' => 42, 'name' => 'Some Prospect', 'drafted' => 0]]);
         $this->routeOwnershipQueries(2, 'Metros');
         $this->routeOnTheClockQuery(1, 3);
 
         $result = $this->metrosController()->submitSelection(
-            ['teamname' => 'Metros', 'player' => 'Some Prospect', 'draft_round' => '1', 'draft_pick' => '3'],
+            ['teamname' => 'Metros', 'player' => '42', 'draft_round' => '1', 'draft_pick' => '3'],
             'user-cookie'
         );
 
@@ -664,11 +667,12 @@ class DraftControllerTest extends TestCase
     public function testOwnerOfOnTheClockSlotIsAccepted(): void
     {
         $this->withValidCsrfToken();
+        $this->mockDb->onQuery('FROM ibl_draft_class', [['id' => 42, 'name' => 'Some Prospect', 'drafted' => 0]]);
         $this->routeOwnershipQueries(1, 'Metros');
         $this->routeOnTheClockQuery(1, 1);
 
         $result = $this->metrosController()->submitSelection(
-            ['teamname' => 'Metros', 'player' => 'Some Prospect', 'draft_round' => '1', 'draft_pick' => '1'],
+            ['teamname' => 'Metros', 'player' => '42', 'draft_round' => '1', 'draft_pick' => '1'],
             'user-cookie'
         );
 
@@ -727,6 +731,145 @@ class DraftControllerTest extends TestCase
             $this->assertStringNotContainsString("player = ''", $query);
         }
         $this->assertNoDraftWrite();
+    }
+
+    // ============================================
+    // THE PICK CARRIES THE CLASS ROW ID
+    // ============================================
+
+    /**
+     * A repository mock that lets a Metros submission for slot (1,1) through every
+     * guard. Each test sets its own class lookup and write expectations.
+     *
+     * @return DraftRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject
+     */
+    private function onTheClockRepository(): DraftRepositoryInterface
+    {
+        $repository = $this->createMock(DraftRepositoryInterface::class);
+        $repository->method('getOriginTeamIdForPick')->willReturn(1);
+        $repository->method('getCurrentOwnerOfDraftPick')->willReturn('Metros');
+        $repository->method('getCurrentDraftPick')->willReturn(['year' => 2025, 'teamid' => 1, 'team' => 'Metros', 'player' => '', 'round' => 1, 'pick' => 1]);
+        $repository->method('getCurrentDraftSelection')->willReturn(null);
+
+        return $repository;
+    }
+
+    /**
+     * Submit slot (1,1) as the Metros GM.
+     *
+     * @param array<string, mixed> $playerField The `player` POST field, or [] to leave it out
+     */
+    private function submitFirstPick(DraftRepositoryInterface $repository, array $playerField): string
+    {
+        $this->withValidCsrfToken();
+        $controller = new DraftController(
+            $this->mockDb,
+            $this->repoWithSessionTeam('Metros'),
+            $this->mockSeason,
+            $this->validator,
+            $repository,
+            $this->processor,
+            $this->view,
+            $this->stubService,
+            null,
+            null,
+            $this->authedNukeCompat()
+        );
+
+        return $controller->submitSelection(
+            ['teamname' => 'Metros', 'draft_round' => '1', 'draft_pick' => '1'] + $playerField,
+            'user-cookie'
+        );
+    }
+
+    /** @param DraftRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $repository */
+    private function expectNoPickWrites(DraftRepositoryInterface $repository): void
+    {
+        $repository->expects($this->never())->method('updateDraftTable');
+        $repository->expects($this->never())->method('updateRookieTable');
+        $repository->expects($this->never())->method('createPlayerFromDraftClass');
+    }
+
+    public function testSubmitSelectionWritesByClassRowId(): void
+    {
+        $repository = $this->onTheClockRepository();
+        $repository->expects($this->once())
+            ->method('getDraftClassPlayerById')
+            ->with(42)
+            ->willReturn(['id' => 42, 'name' => 'Stored Name', 'drafted' => false]);
+        $repository->expects($this->once())
+            ->method('updateDraftTable')
+            ->with('Stored Name', self::anything(), 2025, 1, 1)
+            ->willReturn(true);
+        $repository->expects($this->once())
+            ->method('updateRookieTable')
+            ->with(42, 'Metros')
+            ->willReturn(true);
+        $repository->expects($this->once())
+            ->method('createPlayerFromDraftClass')
+            ->with(42, 'Metros', 2025, 1, 1)
+            ->willReturn(true);
+
+        $this->submitFirstPick($repository, ['player' => '42']);
+    }
+
+    public function testSubmitSelectionRejectsUnknownClassRowId(): void
+    {
+        $repository = $this->onTheClockRepository();
+        $repository->expects($this->once())->method('getDraftClassPlayerById')->with(42)->willReturn(null);
+        $this->expectNoPickWrites($repository);
+
+        $result = $this->submitFirstPick($repository, ['player' => '42']);
+
+        $this->assertStringContainsString('That prospect is no longer in the draft class.', $result);
+    }
+
+    #[DataProvider('malformedPlayerFieldProvider')]
+    public function testSubmitSelectionRejectsMalformedIds(mixed $posted): void
+    {
+        $repository = $this->onTheClockRepository();
+        $repository->expects($this->once())->method('getDraftClassPlayerById')->with(0)->willReturn(null);
+        $this->expectNoPickWrites($repository);
+
+        $result = $this->submitFirstPick($repository, ['player' => $posted]);
+
+        $this->assertStringContainsString('That prospect is no longer in the draft class.', $result);
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function malformedPlayerFieldProvider(): array
+    {
+        return [
+            'player name from an old page' => ['Some Prospect'],
+            'zero' => ['0'],
+            'negative' => ['-5'],
+            'trailing letters' => ['42abc'],
+            'decimal' => ['4.2'],
+            'overflow' => ['99999999999999999999'],
+            'array' => [['42']],
+        ];
+    }
+
+    public function testSubmitSelectionRejectsAlreadyDraftedClassRowId(): void
+    {
+        $repository = $this->onTheClockRepository();
+        $repository->method('getDraftClassPlayerById')->willReturn(['id' => 42, 'name' => 'Stored Name', 'drafted' => true]);
+        $this->expectNoPickWrites($repository);
+
+        $result = $this->submitFirstPick($repository, ['player' => '42']);
+
+        $this->assertStringContainsString('This player has already been drafted by another team.', $result);
+    }
+
+    public function testSubmitSelectionWithoutPlayerKeepsNoSelectionError(): void
+    {
+        $repository = $this->onTheClockRepository();
+        $repository->expects($this->never())->method('getDraftClassPlayerById');
+        $this->expectNoPickWrites($repository);
+
+        $result = $this->submitFirstPick($repository, []);
+
+        $this->assertStringContainsString('select a player', $result);
     }
 
     // ============================================

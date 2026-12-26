@@ -82,7 +82,7 @@ interface DraftViewInterface
      *  - Hidden field: teamname = $teamLogo
      *  - Hidden field: draft_round = $draftRound
      *  - Hidden field: draft_pick = $draftPick
-     *  - Radio buttons: name='player' value="{player_name}" (for available undrafted players)
+     *  - Radio buttons: name='player' value="{draft_class_row_id}" (for available undrafted players)
      *  - Submit button: visible only if user owns pick and players available
      *
      * Examples:

@@ -1,6 +1,6 @@
 ---
 description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, the offseason export (.plr and .lge), and the JSB format findings behind it.
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 ---
 
 # JSB Export Runbook
@@ -50,7 +50,7 @@ The export writes undrafted players only when the draft is finished. It prints o
 - `the draft has open picks`: finish the draft on the site, then run the export again.
 - `no draft-class player is marked drafted`: the draft class on the site does not show who was picked. This happens after someone uploads the draft class again. Restore the drafted marks, then run the export again.
 
-The export also skips an undrafted player whose name matches a player already on the site or in the file. For a match in the file it prints a warning with the name. For a match on the site it prints nothing, so check the count in `Undrafted draft-class players written as free agents`.
+The export also skips an undrafted player whose name matches a player already on the site or in the file. For a match in the file it prints a warning with the name. For a match on the site it prints `undrafted prospect <name> got no .plr row because a player already has that name`. If they are two people, add the prospect in JSB by hand. It prints no warning when the name is on one draft-class row only and the player has the same ratings, age and position, because that is the same person. Also check the count in `Undrafted draft-class players written as free agents`.
 
 Known approximations:
 

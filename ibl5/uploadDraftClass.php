@@ -199,11 +199,10 @@ if ($method === 'POST' && $action === 'upload') {
             // Queue blank-college prospects and start the off-site lookup. A
             // failure here must never report the committed import as failed.
             try {
-                $season = new \Season\Season($mysqli_db);
                 (new \CollegeLookup\UploadFollowUp(
                     new \CollegeLookup\CollegeLookupRepository($mysqli_db),
                     \SimRecap\GitHubDispatchClient::fromConfig()
-                ))->run($season->endingYear);
+                ))->run();
             } catch (\Throwable $e) {
                 error_log('college lookup follow-up failed: ' . $e->getMessage());
             }

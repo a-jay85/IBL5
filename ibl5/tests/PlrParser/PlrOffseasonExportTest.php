@@ -61,7 +61,7 @@ final class PlrOffseasonExportTest extends TestCase
     }
 
     /**
-     * @param array<string, int|string|null> $overrides
+     * @param array<string, bool|int|string|null> $overrides
      * @return RookieCandidate
      */
     public static function candidate(int $pid, int $teamid, string $name, array $overrides = []): array
@@ -70,7 +70,7 @@ final class PlrOffseasonExportTest extends TestCase
             'pid' => $pid, 'teamid' => $teamid, 'name' => $name, 'age' => 21, 'pos' => 'SG',
             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
             'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 0, 'draftpickno' => 0,
-            'dc_name' => $name,
+            'dc_name' => $name, 'dc_name_shared' => false,
             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
             'height_in' => 77, 'weight_lb' => 200, 'peak_age' => null, 'clutch' => null,
@@ -110,22 +110,24 @@ final class PlrOffseasonExportTest extends TestCase
      * @param array<int, DbPlayer> $extraDbPlayers
      * @param array<int, array{teamid: int, ordinal: int}> $preFa
      * @param list<string> $undraftedNames draft-class players with no ibl_plr row
+     * @param list<string> $heldNames undrafted prospects whose name a player already has
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = [], int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = [], int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = [], array $heldNames = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
         return new
         /**
          * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
          */
-        class ($extraCandidates, $extraDbPlayers, $preFa, $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        class ($extraCandidates, $extraDbPlayers, $preFa, $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames, $heldNames) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
             /**
              * @param array<int, array{teamid: int, ordinal: int}> $preFa
              * @param list<RookieCandidate> $extraCandidates
              * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}> $extraDbPlayers
              * @param list<string> $undraftedNames
+             * @param list<string> $heldNames
              */
-            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa, private readonly int $seasonStart, private readonly bool $openPicks, private readonly bool $classDrafted, private readonly int $maxPid, private readonly array $undraftedNames)
+            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa, private readonly int $seasonStart, private readonly bool $openPicks, private readonly bool $classDrafted, private readonly int $maxPid, private readonly array $undraftedNames, private readonly array $heldNames)
             {
             }
 
@@ -152,6 +154,11 @@ final class PlrOffseasonExportTest extends TestCase
                 }
 
                 return $candidates;
+            }
+
+            public function getUndraftedNamesHeldByPlayers(): array
+            {
+                return $this->heldNames;
             }
 
             public function getPreFaSnapshot(): array
@@ -201,9 +208,10 @@ final class PlrOffseasonExportTest extends TestCase
      * @param array<int, DbPlayer> $extraDbPlayers
      * @param array<int, array{teamid: int, ordinal: int}>|null $preFa null = every file player at its file team and ordinal
      * @param list<string> $undraftedNames
+     * @param list<string> $heldNames
      * @return array{lines: array<int, string>, result: PlrWriteResult, output_exists: bool}
      */
-    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null, int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = []): array
+    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null, int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = [], array $heldNames = []): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
@@ -211,7 +219,7 @@ final class PlrOffseasonExportTest extends TestCase
         file_put_contents($inputFile, implode("\r\n", self::inputLines($extraFilePlayers)));
 
         try {
-            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers), $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames);
+            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers), $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames, $heldNames);
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
             $outputExists = file_exists($outputFile);
@@ -698,5 +706,25 @@ final class PlrOffseasonExportTest extends TestCase
             'WARNING: Undrafted Camper is already in the .plr file under another pid; no new row written',
             $run['result']->messages,
         );
+    }
+
+    public function testEachHeldUndraftedNameIsWarnedOnceAndTheExportStillRuns(): void
+    {
+        $run = $this->runExport(true, undraftedNames: ['Undrafted Camper'], heldNames: ['Held Namesake', 'Second Holder']);
+
+        foreach (['Held Namesake', 'Second Holder'] as $name) {
+            $warning = 'WARNING: undrafted prospect ' . $name . ' got no .plr row because a player already has that name; if they are two people, add the prospect by hand';
+            self::assertCount(1, array_keys($run['result']->messages, $warning, true), $name);
+        }
+        self::assertTrue($run['output_exists']);
+        self::assertContains('Undrafted draft-class players written as free agents: 1', $run['result']->messages);
+        self::assertContains('New rookie rows written: 2', $run['result']->messages);
+    }
+
+    public function testNoHeldNameWarningWhenNoNameIsHeld(): void
+    {
+        $run = $this->runExport(true, undraftedNames: ['Undrafted Camper']);
+
+        self::assertStringNotContainsString('already has that name', implode("\n", $run['result']->messages));
     }
 }

@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
-last_verified: 2026-12-17
+last_verified: 2026-12-23
 ---
 
 # IBL5 Operations Runbook
@@ -666,10 +666,14 @@ This runs `launchctl bootout` (no-op if not loaded) followed by `launchctl boots
 
 The site looks up blank player colleges on the web and asks an admin to approve each one. The design is in ADR-0341.
 
-1. A draft class upload queues every row with a blank college in `ibl_college_lookups` (the CSV's optional college is field 36, after the offseason columns in fields 28-35), then asks GitHub to start the `College lookup` workflow for that draft year.
+1. A draft class upload first puts back the colleges already approved for that draft year. It then queues every row that still has a blank college in `ibl_college_lookups` (the CSV's optional college is field 36, after the offseason columns in fields 28-35). A name that already has a queue row for that year, even a rejected one, is not queued again. Last, the upload asks GitHub to start the `College lookup` workflow for that draft year.
 2. The `College lookup` workflow (`.github/workflows/college-lookup.yml`) runs `bin/college-lookup-tick --year=YYYY`. One run works one draft year. It claims rows until the queue is empty, an auth or usage-limit failure stops it, or its 30-minute budget ends. An auth or usage-limit stop exits 3, so the job shows red. Each draft year has its own concurrency group, so a waiting run for one year never replaces a waiting run for another. It asks `claude` with only web tools and stores each answer as a suggestion. The job has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
-3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
-4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row.
+3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve. The notice says what was written: the player, or only the draft class prospect. Reject drops the row.
+4. Each `.plr` import (Update All The Things) runs `FillCollegeStep`, which copies the college onto the drafted player's row. The import does not delete the draft placeholder rows. An admin does that first, with the button described in "Replace the draft placeholders" below. When a name is shared in a draft year, the step fills nobody. The owner then sets the college by hand (see "Set a college by hand" below).
+
+One rule decides whether a name is shared, and Approve, the class upload, this step and the rookie export all use it (`Draft\ProspectName`). A name is shared in a draft year when two `ibl_draft` slots of that year hold it, two `ibl_draft_class` rows of that year's class hold it (drafted or not), or two `ibl_plr` rows of that `draftyear` hold it. Names are compared on their first 32 characters.
+
+`ibl_draft_class` has no year column, so `ProspectName::CLASS_YEAR_SQL` works out which draft the class belongs to. It is the newest draft with a pick when more than half of that draft's picks are names in the class. Otherwise it is the season's ending year, which covers a new class before its first pick. Approve, the class upload, the import fill and the rookie export all read the year from there.
 
 To queue the 2005 to 2008 players who have no college, run this once from an owner shell on prod:
 
@@ -685,7 +689,51 @@ A row that fails goes back to `pending` and carries that run's token, so the sam
 
 A lookup that finds no college is parked as `prompt` and retried the same way. A low-confidence college is stored as `unresolved` so the admin sees it on the review page, and the Discord summary names it. Approving fills only blank colleges and never overwrites one.
 
-Two notices on the review page need an action. "Approved, but no player was changed yet" means the college is kept but no player row was blank and matching right now. The next `.plr` import or draft class upload fills it in if it finds the player. "No player was changed: that player is gone or already has a college" means nothing was written and the row stays in the list. Reject the row to clear it.
+Three notices on the review page say that something did not reach a player:
+
+- "Approved, but nobody with that name was found for that draft" means the row is approved and the college is not saved to anyone yet. A later `.plr` import can save it if exactly one player drafted that year has the name. A draft class upload can save it too, but only when the uploaded class is from the same draft year as the row.
+- "The college was not saved to a player: two or more rows from that draft have the name" means nothing was written. The row stays on the review list. If the two rows are one player and that player's leftover placeholder, replace the placeholders (below) and press Approve again. If they are two people, set the college by hand for the right person, then reject the row.
+- "No player was changed: that player is gone, or the site already has a college for that name" means nothing was written and the row stays in the list. Reject the row to clear it.
+
+If a second prospect with the same name arrives in a later class upload, an earlier approval fills neither of them. That row has already left the review list, so set the college by hand.
+
+### Replace the draft placeholders
+
+At each pick, the site makes a placeholder row in `ibl_plr` with a `pid` of 90000 or higher. An admin swaps the placeholders for the real rows, in this order:
+
+1. Check that the `.plr` file you will import already holds the drafted players. If the site export writes them (`ibl5/docs/JSB_EXPORT_RUNBOOK.md` § Offseason export), run that export first, because it reads the placeholder rows.
+2. In the League Control Panel, during the Free Agency phase, press "Delete Draft Player Placeholders". It deletes every `ibl_plr` row with a `pid` of 90000 or higher.
+3. Press "Update All The Things" to import the `.plr`. The import adds the real rows, and `FillCollegeStep` fills their colleges.
+
+If someone imports first and the file gives a player a new `pid`, the placeholder and the real row both hold the name. The name then counts as shared, and nobody gets the college. Press the delete button and import again to fix it.
+
+### Set a college by hand
+
+Use this when two people share a name. Pick the case that fits the person, and run the `SELECT` right before the `UPDATE`. `ibl_plr` holds only the first 32 characters of a name, so cut a longer name there.
+
+**Drafted player.** The player has a row in `ibl_plr`. Find the `pid`, then set the college on it:
+
+```sql
+SELECT pid, name, pos, age, draftyear, draftround, draftpickno, college
+FROM ibl_plr WHERE name = 'First Last' AND draftyear = 2009;
+
+UPDATE ibl_plr SET college = 'Duke' WHERE pid = 12345;
+```
+
+If the `pid` is 90000 or higher, the row may still be the draft placeholder. A college set on a placeholder is lost when an admin deletes it. Finish the steps in "Replace the draft placeholders" first, then run the `SELECT` again and use the `pid` it shows. That `pid` can still be 90000 or higher, because the site export keeps the placeholder's number.
+
+**Undrafted prospect.** The prospect has no `pid` yet, only a row in `ibl_draft_class`. Find the row `id`, then set the college on it:
+
+```sql
+SELECT id, name, pos, age, drafted, college
+FROM ibl_draft_class WHERE name = 'First Last';
+
+UPDATE ibl_draft_class SET college = 'Duke' WHERE id = 42;
+```
+
+A class upload deletes every row and numbers the new ones again. Read the `id` fresh each time and never reuse one from an earlier upload. The upload also clears a college set this way, so put the college in field 36 of the CSV before you upload the class again.
+
+If that prospect is drafted later, the pick copies the college to the placeholder row only. While the name is shared, the import does not carry it to the real row. After the placeholders are replaced, set it again with the drafted player steps.
 
 Each run that had failures posts one summary to the sim-recap ops Discord webhook and thread. Rows the run did not reach stay `pending` for the next run.
 

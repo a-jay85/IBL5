@@ -11,7 +11,7 @@ namespace PlrParser\Contracts;
  *     pid: int, teamid: int, name: string, age: int, pos: string,
  *     oo: int, od: int, r_drive_off: int, dd: int, po: int, pd: int, r_trans_off: int, td: int,
  *     talent: int, skill: int, intangibles: int, draftround: int, draftpickno: int,
- *     dc_name: string|null,
+ *     dc_name: string|null, dc_name_shared: bool,
  *     fga: int|null, fgp: int|null, fta: int|null, ftp: int|null, r_3ga: int|null, r_3gp: int|null,
  *     orb: int|null, drb: int|null, ast: int|null, stl: int|null, tvr: int|null, blk: int|null,
  *     height_in: int|null, weight_lb: int|null, peak_age: int|null, clutch: int|null,
@@ -24,6 +24,12 @@ interface PlrNewRowRepositoryInterface
      * Players shaped like a fresh draft pick (no experience, not retired), each joined to
      * the ibl_draft_class row with the same name. dc_name and the draft-class columns are
      * null when no such row exists.
+     *
+     * Each pid comes back once. A name is shared when two rookies or two class rows share it,
+     * or Draft\ProspectName says it is shared in the rookie's draft year. A rookie with a
+     * shared name gets the class row whose drafted ratings, age and position equal its own. If that does
+     * not leave exactly one row for exactly one rookie, dc_name and the draft-class columns
+     * are null and dc_name_shared is true.
      *
      * @return list<RookieCandidate>
      */
@@ -63,4 +69,15 @@ interface PlrNewRowRepositoryInterface
      * @return list<RookieCandidate>
      */
     public function getUndraftedCandidates(int $firstPid): array;
+
+    /**
+     * Names of draft-class rows with drafted 0 or NULL that getUndraftedCandidates() leaves
+     * out because an ibl_plr row has the name (cut to 32 characters). Ordered by
+     * ibl_draft_class.id. A row is not listed when its name is on one class row only and a
+     * player with that name has the same ratings, age and position, because that is the
+     * same person.
+     *
+     * @return list<string>
+     */
+    public function getUndraftedNamesHeldByPlayers(): array;
 }

@@ -1,7 +1,13 @@
 import type { Page, Locator } from '@playwright/test';
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
-import { getState, setState } from '../helpers/test-state';
+import {
+  deleteCollegeLookup,
+  getCollegeLookup,
+  getState,
+  seedCollegeLookup,
+  setState,
+} from '../helpers/test-state';
 
 /**
  * collegeLookupReview.php: admin review of college suggestions.
@@ -18,12 +24,23 @@ import { getState, setState } from '../helpers/test-state';
  *
  * The draft_class names match no ibl_plr or ibl_draft_class row, so approving
  * them writes no player row that another spec reads. Approving 'E2E College Duke'
- * therefore exercises the approved_later notice.
+ * therefore exercises the approved_later notice. The 'Approve button' block seeds
+ * its own prospects through test-state.php and removes them after each test.
  *
  * Role gating (403 for a non-admin) lives in flows/role-gating-non-admin.spec.ts.
  */
 
 const PAGE = 'collegeLookupReview.php';
+
+const APPROVED = 'Approved. The college was saved to the player.';
+const APPROVED_PROSPECT =
+  'Approved. The college was saved to the draft class prospect. No player was changed.';
+const APPROVED_LATER =
+  'Approved, but nobody with that name was found for that draft, so the college is not saved to anyone yet. A later .plr import can save it if exactly one player drafted that year has the name.';
+const SHARED =
+  'The college was not saved to a player: two or more rows from that draft have the name. Set it in the database for the right person: by pid in ibl_plr if drafted, by id in ibl_draft_class if not. Then reject this row to clear it.';
+const UNMATCHED =
+  'No player was changed: that player is gone, or the site already has a college for that name. Reject this row to clear it.';
 
 function rowFor(page: Page, name: string): Locator {
   return page.locator('#collegeLookupTable tbody tr', { hasText: name });
@@ -81,8 +98,8 @@ test.describe('collegeLookupReview.php', () => {
     await expect(row.locator('input[name="college"]')).toHaveValue('Duke');
     await submitAndLoad(page, row.getByRole('button', { name: 'Approve' }));
 
-    await expect(page).toHaveURL(/result=approved_later/);
-    await expect(page.getByRole('status')).toContainText('no player was changed yet');
+    await expect(page).toHaveURL(/result=approved_later$/);
+    await expect(page.getByRole('status')).toHaveText(APPROVED_LATER);
     await expect(rowFor(page, 'E2E College Duke')).toHaveCount(0);
   });
 
@@ -140,5 +157,120 @@ test.describe('collegeLookupReview.php', () => {
     } finally {
       await setState(request, { 'Current Season Phase': before['Current Season Phase'] ?? '' });
     }
+  });
+});
+
+test.describe('collegeLookupReview.php: Approve button', () => {
+  const ONE_PROSPECT = 'E2E Approve One';
+  const TWO_PROSPECTS = 'E2E Approve Twins';
+  const OLD_YEAR = 'E2E Approve Oldyear';
+  const ONE_PLAYER = 'E2E Approve Player';
+  const TWO_PLAYERS = 'E2E Approve Namesakes';
+  const HAS_COLLEGE = 'E2E Approve Holder';
+
+  test.describe.configure({ mode: 'serial' });
+
+  test.afterEach(async ({ request }) => {
+    for (const name of [ONE_PROSPECT, TWO_PROSPECTS, OLD_YEAR, ONE_PLAYER, TWO_PLAYERS, HAS_COLLEGE]) {
+      await deleteCollegeLookup(request, name);
+    }
+  });
+
+  /** Press the real Approve button on the row for `name`. */
+  async function approve(page: Page, name: string): Promise<void> {
+    await page.goto(PAGE);
+    await submitAndLoad(page, rowFor(page, name).getByRole('button', { name: 'Approve' }));
+  }
+
+  test('saves the edited college to the matching prospect', async ({ page, request }) => {
+    await seedCollegeLookup(request, ONE_PROSPECT, 1);
+    expect(await getCollegeLookup(request, ONE_PROSPECT)).toEqual({
+      status: 'suggested', colleges: [''], player_colleges: [],
+    });
+
+    await page.goto(PAGE);
+    const row = rowFor(page, ONE_PROSPECT);
+    await expect(row.locator('input[name="college"]')).toHaveValue('Duke');
+    await row.locator('input[name="college"]').fill('Gonzaga');
+    await submitAndLoad(page, row.getByRole('button', { name: 'Approve' }));
+
+    await expect(page).toHaveURL(/result=approved_prospect$/);
+    await expect(page.getByRole('status')).toHaveText(APPROVED_PROSPECT);
+    await expect(rowFor(page, ONE_PROSPECT)).toHaveCount(0);
+    expect(await getCollegeLookup(request, ONE_PROSPECT)).toEqual({
+      status: 'approved', colleges: ['Gonzaga'], player_colleges: [],
+    });
+  });
+
+  test('saves the college to the one player with the name', async ({ page, request }) => {
+    await seedCollegeLookup(request, ONE_PLAYER, 0, { players: 1 });
+
+    await approve(page, ONE_PLAYER);
+
+    await expect(page).toHaveURL(/result=approved$/);
+    await expect(page.getByRole('status')).toHaveText(APPROVED);
+    await expect(rowFor(page, ONE_PLAYER)).toHaveCount(0);
+    expect(await getCollegeLookup(request, ONE_PLAYER)).toEqual({
+      status: 'approved', colleges: [], player_colleges: ['Duke'],
+    });
+  });
+
+  test('saves nothing when two players share the name', async ({ page, request }) => {
+    await seedCollegeLookup(request, TWO_PLAYERS, 0, { players: 2 });
+
+    await approve(page, TWO_PLAYERS);
+
+    await expect(page).toHaveURL(/result=shared$/);
+    await expect(page.getByRole('alert')).toHaveText(SHARED);
+    await expect(rowFor(page, TWO_PLAYERS)).toBeVisible();
+    expect(await getCollegeLookup(request, TWO_PLAYERS)).toEqual({
+      status: 'suggested', colleges: [], player_colleges: ['', ''],
+    });
+  });
+
+  test('keeps the college a player already has', async ({ page, request }) => {
+    await seedCollegeLookup(request, HAS_COLLEGE, 0, { players: 1, playerCollege: 'Kansas' });
+
+    await approve(page, HAS_COLLEGE);
+
+    await expect(page).toHaveURL(/result=unmatched$/);
+    await expect(page.getByRole('alert')).toHaveText(UNMATCHED);
+    await expect(rowFor(page, HAS_COLLEGE)).toBeVisible();
+    expect(await getCollegeLookup(request, HAS_COLLEGE)).toEqual({
+      status: 'suggested', colleges: [], player_colleges: ['Kansas'],
+    });
+  });
+
+  test('an old-year lookup leaves a new prospect with the same name blank', async ({ page, request }) => {
+    await seedCollegeLookup(request, OLD_YEAR, 1, { yearsAgo: 10 });
+
+    await approve(page, OLD_YEAR);
+
+    await expect(page).toHaveURL(/result=approved_later$/);
+    await expect(page.getByRole('status')).toHaveText(APPROVED_LATER);
+    await expect(rowFor(page, OLD_YEAR)).toHaveCount(0);
+    expect(await getCollegeLookup(request, OLD_YEAR)).toEqual({
+      status: 'approved', colleges: [''], player_colleges: [],
+    });
+  });
+
+  test('saves nothing when two prospects share the name, and Reject clears the row', async ({ page, request }) => {
+    await seedCollegeLookup(request, TWO_PROSPECTS, 2);
+
+    await approve(page, TWO_PROSPECTS);
+
+    await expect(page).toHaveURL(/result=shared$/);
+    await expect(page.getByRole('alert')).toHaveText(SHARED);
+    expect(await getCollegeLookup(request, TWO_PROSPECTS)).toEqual({
+      status: 'suggested', colleges: ['', ''], player_colleges: [],
+    });
+
+    // The notice says to reject the row, so press it.
+    await submitAndLoad(page, rowFor(page, TWO_PROSPECTS).getByRole('button', { name: 'Reject' }));
+    await expect(page).toHaveURL(/result=rejected$/);
+    await expect(rowFor(page, TWO_PROSPECTS)).toHaveCount(0);
+    expect(await getCollegeLookup(request, TWO_PROSPECTS)).toEqual({
+      status: 'rejected', colleges: ['', ''], player_colleges: [],
+    });
   });
 });

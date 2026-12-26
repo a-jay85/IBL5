@@ -122,7 +122,7 @@ export async function resetRookieOption(
 
 /**
  * Clear a single ibl_draft slot after a successful draft selection so the test
- * is idempotent: un-drafts the prospect, removes the created ibl_plr row, and
+ * is idempotent: un-drafts the draft class row `classId`, removes the created ibl_plr row, and
  * blanks the slot.
  */
 export async function resetDraftPick(
@@ -130,9 +130,10 @@ export async function resetDraftPick(
   round: number,
   pick: number,
   year: number,
+  classId: string,
 ): Promise<void> {
   const response = await request.delete(
-    `test-state.php?action=reset-draft-pick&round=${round}&pick=${pick}&year=${year}`,
+    `test-state.php?action=reset-draft-pick&round=${round}&pick=${pick}&year=${year}&class_id=${classId}`,
   );
   if (!response.ok()) {
     throw new Error(

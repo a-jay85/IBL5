@@ -68,7 +68,7 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
     }
 
     /**
-     * UploadFollowUp::run(2026) enqueues that year's blank-college rows, then
+     * UploadFollowUp::run() enqueues the class's blank-college rows, then
      * dispatches the workflow with draft year 2026.
      */
     public function testRunEnqueuesThenDispatchesForDraftYear(): void
@@ -77,7 +77,7 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
         $calls = [];
         $followUp = new UploadFollowUp(new CollegeLookupRepository($this->db), $this->dispatcher($calls));
 
-        $followUp->run(self::YEAR);
+        $followUp->run();
 
         self::assertSame(1, $this->pendingCount());
         self::assertCount(1, $calls);
@@ -88,12 +88,31 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
         );
     }
 
+    /** The season moved on, and an admin uploads the same class again. */
+    public function testRunUsesTheDraftYearOfTheClassAfterTheSeasonMovesOn(): void
+    {
+        $this->db->query(
+            "UPDATE `ibl_settings` SET `setting_value` = '" . (self::YEAR + 1) . "'
+             WHERE `setting_key` = 'Current Season Ending Year' AND `league` = 'ibl'"
+        );
+        $this->insertDraftClassRow(self::PROSPECT, 'PG', ['college' => '']);
+        $this->db->query("DELETE FROM `ibl_draft`");
+        $this->insertDraftRow(self::YEAR, 1, 1, 1, self::PROSPECT);
+        $calls = [];
+
+        (new UploadFollowUp(new CollegeLookupRepository($this->db), $this->dispatcher($calls)))->run();
+
+        self::assertSame(1, $this->pendingCount());
+        self::assertCount(1, $calls);
+        self::assertStringContainsString('"draft_year":"' . self::YEAR . '"', $calls[0]['body']);
+    }
+
     public function testRunWithoutDispatcherStillEnqueues(): void
     {
         $this->insertDraftClassRow(self::PROSPECT, 'PG', ['college' => '']);
         $followUp = new UploadFollowUp(new CollegeLookupRepository($this->db), null);
 
-        $followUp->run(self::YEAR);
+        $followUp->run();
 
         self::assertSame(1, $this->pendingCount());
     }
@@ -109,7 +128,7 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
         self::assertIsString($logFile);
         ini_set('error_log', $logFile);
         try {
-            $followUp->run(self::YEAR);
+            $followUp->run();
             $logged = file_get_contents($logFile);
         } finally {
             ini_set('error_log', '/dev/null');

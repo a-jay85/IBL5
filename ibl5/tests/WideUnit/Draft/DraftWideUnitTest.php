@@ -93,7 +93,7 @@ class DraftWideUnitTest extends WideUnitTestCase
         // Act
         $result = $this->handler->handleDraftSelection(
             'Miami Cyclones',
-            'John Prospect',
+            1,
             1,
             5
         );
@@ -119,12 +119,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testDraftSelectionUpdatesPickOwnership(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Star Rookie');
 
         // Act
         $result = $this->handler->handleDraftSelection(
             'New York Knights',
-            'Star Rookie',
+            1,
             1,
             1
         );
@@ -144,12 +144,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testFirstRoundDraftPickCreation(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Top Prospect');
 
         // Act
         $result = $this->handler->handleDraftSelection(
             'Los Angeles Stars',
-            'Top Prospect',
+            1,
             1,
             3
         );
@@ -170,12 +170,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testSecondRoundDraftPickCreation(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Second Round Pick');
 
         // Act
         $result = $this->handler->handleDraftSelection(
             'Chicago Blaze',
-            'Second Round Pick',
+            1,
             2,
             15
         );
@@ -199,7 +199,7 @@ class DraftWideUnitTest extends WideUnitTestCase
         // Act
         $result = $this->handler->handleDraftSelection(
             'Miami Cyclones',
-            'Another Player',
+            1,
             1,
             5
         );
@@ -223,7 +223,7 @@ class DraftWideUnitTest extends WideUnitTestCase
         // Act
         $result = $this->handler->handleDraftSelection(
             'Seattle SuperSonics',
-            'Already Drafted Player',
+            1,
             2,
             10
         );
@@ -244,12 +244,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testSuccessfulPickCreatesPlayerRecord(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('New Rookie');
 
         // Act
         $result = $this->handler->handleDraftSelection(
             'Denver Nuggets',
-            'New Rookie',
+            1,
             1,
             10
         );
@@ -271,12 +271,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testDraftedPlayerGetsSequentialPid(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Sequential Player');
 
         // Act
         $this->handler->handleDraftSelection(
             'Test Team',
-            'Sequential Player',
+            1,
             1,
             1
         );
@@ -300,7 +300,7 @@ class DraftWideUnitTest extends WideUnitTestCase
         // Act
         $this->handler->handleDraftSelection(
             'Miami Cyclones',
-            'John Prospect',
+            1,
             1,
             5
         );
@@ -316,12 +316,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testDraftTableUpdatedWithPlayerAndDate(): void
     {
         // Arrange
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Player Y');
 
         // Act
         $this->handler->handleDraftSelection(
             'Team X',
-            'Player Y',
+            1,
             1,
             5
         );
@@ -340,12 +340,12 @@ class DraftWideUnitTest extends WideUnitTestCase
     public function testRatingsTransferFromDraftClassToPlayer(): void
     {
         // Arrange - All ratings in base draft data are set to 55
-        $this->setupSuccessfulDraftScenario();
+        $this->setupSuccessfulDraftScenario('Rated Prospect');
 
         // Act
         $this->handler->handleDraftSelection(
             'Miami Cyclones',
-            'Rated Prospect',
+            1,
             1,
             5
         );
@@ -359,7 +359,7 @@ class DraftWideUnitTest extends WideUnitTestCase
 
     // ========== HELPER METHODS ==========
 
-    private function setupSuccessfulDraftScenario(): void
+    private function setupSuccessfulDraftScenario(string $prospectName = 'John Prospect'): void
     {
         $this->mockDb->setMockData([
             array_merge($this->getBaseDraftData(), [
@@ -370,7 +370,7 @@ class DraftWideUnitTest extends WideUnitTestCase
                 // Team info
                 'teamid' => 1,
                 // Draft class player data
-                'name' => 'John Prospect',
+                'name' => $prospectName,
                 'pos' => 'SG',
                 'college' => 'Duke',
                 'age' => 19,

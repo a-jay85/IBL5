@@ -5,7 +5,13 @@ import {
   plantRetireeSave,
   removeRetireeSave,
 } from '../helpers/retiree-save';
-import { setChampion, setState } from '../helpers/test-state';
+import {
+  getCollegeFill,
+  plantCollegeFill,
+  removeCollegeFill,
+  setChampion,
+  setState,
+} from '../helpers/test-state';
 import { runUpdater } from '../helpers/updater';
 
 // Presses "Update All The Things" with a made-up save that lists two retired
@@ -88,5 +94,39 @@ test.describe('Updater retired players import', () => {
     ).toBeVisible({ timeout: 60_000 });
     await assertNoPhpErrors(page);
     expect(await getRetirees(request, SEASON_YEAR)).toEqual(before);
+  });
+});
+
+// The same button also runs the college fill. A college is known by name, so a
+// name two players of one draft year share must fill neither of them.
+test.describe('Updater college fill', () => {
+  let previousSettings: Record<string, string> = {};
+
+  test.beforeEach(async ({ request }) => {
+    const result = await setState(request, {
+      'Current Season Phase': 'Playoffs',
+      'Current Season Ending Year': String(SEASON_YEAR),
+    });
+    previousSettings = result.previous;
+  });
+
+  test.afterEach(async ({ request }) => {
+    await removeCollegeFill(request);
+    await setState(request, previousSettings);
+  });
+
+  test('Update All The Things fills a unique name and neither of two namesakes', async ({
+    page,
+    request,
+  }) => {
+    const planted = await plantCollegeFill(request);
+    expect(planted.colleges).toEqual(['', '', '']);
+
+    await runUpdater(page);
+    await assertNoPhpErrors(page);
+
+    // Pid order: the two namesakes, then the unique player. His fill proves the step ran.
+    const after = await getCollegeFill(request);
+    expect(after.colleges).toEqual(['', '', planted.approved_college]);
   });
 });

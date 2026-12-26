@@ -22,7 +22,7 @@ final class PlrRookieRowAssemblerTest extends TestCase
     ];
 
     /**
-     * @param array<string, int|string|null> $overrides
+     * @param array<string, bool|int|string|null> $overrides
      * @return RookieCandidate
      */
     private static function candidate(array $overrides = []): array
@@ -31,7 +31,7 @@ final class PlrRookieRowAssemblerTest extends TestCase
             'pid' => 3001, 'teamid' => 2, 'name' => 'Rookie One', 'age' => 21, 'pos' => 'PG',
             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
             'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 2, 'draftpickno' => 7,
-            'dc_name' => 'Rookie One',
+            'dc_name' => 'Rookie One', 'dc_name_shared' => false,
             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
             'height_in' => 77, 'weight_lb' => 200, 'peak_age' => 27, 'clutch' => 4,
@@ -136,6 +136,19 @@ final class PlrRookieRowAssemblerTest extends TestCase
 
         self::assertSame(PlrRookieDefaults::FALLBACK_HEIGHT_IN, $assembled['inputs'][0]['height']);
         self::assertSame(PlrRookieDefaults::FALLBACK_WEIGHT_LB, $assembled['inputs'][0]['weight']);
+    }
+
+    public function testCandidateWithAmbiguousSharedNameIsWarnedAndSkipped(): void
+    {
+        $candidate = self::candidate(['dc_name' => null, 'dc_name_shared' => true, 'fga' => null]);
+
+        $assembled = PlrRookieRowAssembler::assemble([$candidate], self::BODY_AVERAGES, []);
+
+        self::assertSame([], $assembled['inputs']);
+        self::assertSame(
+            ['WARNING: pid 3001 (Rookie One) shares a name with another prospect and no single ibl_draft_class row matches; no .plr row written'],
+            $assembled['warnings'],
+        );
     }
 
     public function testCandidateWithoutDraftClassRowIsWarnedAndSkipped(): void

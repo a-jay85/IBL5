@@ -246,7 +246,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
     if (kind == "hdoc_unparsed") { if (fl ~ /c/) hdoc_bad[++nhb] = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
-        if (fk[csp] == "a" && (val == "-p" || val == "--print")) pvar[cur_arr] = 1
+        if (fk[csp] == "a" && (val == "-p" || print_word(val))) pvar[cur_arr] = 1
         emit_word(raw, val, fl, ln)
     } else if (kind == "op") {
         if (val == "!") emit("W", "!", ln, "!", 0)
@@ -395,12 +395,20 @@ function note_assign(p, v,    nm, lv) {
     if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
     # a lookup with a redirect or fallback after the name: $(command -v claude 2>/dev/null || true)
     if (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/) calias[nm] = 1
-    if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
+    if (v == "-p" || print_word(v)) pvar[nm] = 1
 }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
 # <<<, >|, >&); 2>&1, >&2 and >&- carry their target inside the token.
 function redir_owns(k) { return (tx[k] ~ /[<>|&]$/ && (tt[k + 1] == "W" || tt[k + 1] == "X")) }
-# has_print: 1 when the words from k on hold --print, -p or a short-flag cluster holding p
+# print_word: 1 when w, a word as bash reads it, is --print or --print=..., or a print flag
+# broken the ways site_finish reports: a newline or blanks after --print, or a newline among
+# the dashes. A broken word still makes a call site, so every check runs on it.
+function print_word(w) {
+    if (w == "--print" || w ~ /^--print=/) return 1
+    if (w ~ /^--print[ \t\r]*\n/ || w ~ /^--print[ \t\r]+(=|$)/) return 1
+    return (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*(p|print)(=|[ \t\r\n]*$)/)
+}
+# has_print: 1 when the words from k on hold a print_word, -p or a short-flag cluster holding p
 # (-pc) before a "--". Redirects with their targets and $(...)/<(...) groups are skipped.
 function has_print(k,    w) {
     while (k <= ntk) {
@@ -409,7 +417,7 @@ function has_print(k,    w) {
         if (tt[k] != "W" && tt[k] != "X") return 0
         w = tv[k]
         if (w == "--") return 0
-        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k)) return 1
+        if (print_word(w) || w ~ /^-[A-Za-z]*p/ || print_exp(k)) return 1
         k++
     }
     return 0
@@ -1211,7 +1219,7 @@ function fb_print_after(k, e,    j) {
         if (tt[j] == "R") { j += redir_owns(j); continue }
         if (tt[j] != "W" && tt[j] != "X") return 0
         if (tv[j] == "--") return 0
-        if (tv[j] == "--print" || tv[j] ~ /^--print=/ || tv[j] ~ /^-[cdhnrvw]*p[cdhnprvw]*$/ || print_exp(j) || brace_print(j)) return 1
+        if (print_word(tv[j]) || tv[j] ~ /^-[cdhnrvw]*p[cdhnprvw]*$/ || print_exp(j) || brace_print(j)) return 1
         if (tv[j] !~ /^-/ && !((tt[j - 1] == "W" || tt[j - 1] == "X") && tv[j - 1] ~ /^-/)) return 0
     }
     return 0

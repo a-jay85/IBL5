@@ -1916,5 +1916,33 @@ fx r5_quoted_eval_hit <<'FIX'
 FIX
 expect_class "[r5_quoted_eval_hit]" "$T/r5_quoted_eval_hit.sh" unrecognized-call 2
 
+# ---- backlog#2758: a print flag broken by a newline or blank still makes a call site
+fx print_newline_hit <<'FIX'
+#!/usr/bin/env bash
+claude "--print
+" x --no-such-flag
+FIX
+expect_stats print_newline_site "$T/print_newline_hit.sh" '1 call sites, 0 escaped, 3 hits'
+expect_class print_newline_no_timeout "$T/print_newline_hit.sh" no-timeout 2
+need print_newline_flag_text 'unknown-flag: flag word holds a newline: --print\n'
+need print_newline_other_checks_run 'unknown-flag: --no-such-flag'
+# Each line is the only print flag of its call, so the call is checked only if that word counts.
+print_broken_n=0
+for fw in '--print \n' '--print\t\n' '--print ' '--print\t' '--print =v' '--print\n=v' '--print\nx' \
+    '--\nprint' '-\n-print' '-\np'; do
+    print_broken_n=$((print_broken_n + 1))
+    printf "#!/bin/bash\ntimeout 600 claude \"$fw\" x\n" > "$T/print_broken_$print_broken_n.sh"
+    expect_class "print_broken_$print_broken_n" "$T/print_broken_$print_broken_n.sh" unknown-flag 2
+done
+# The same word held in a variable, an array literal, or handed to a form the gate cannot check.
+printf '#!/bin/bash\nF="--print\n"\nclaude "$F" x\n' > "$T/print_newline_var_hit.sh"
+expect_class print_newline_var_hit "$T/print_newline_var_hit.sh" no-timeout 4
+printf '#!/bin/bash\nA=("--print\n")\nclaude "${A[@]}" x\n' > "$T/print_newline_array_hit.sh"
+expect_class print_newline_array_hit "$T/print_newline_array_hit.sh" no-timeout 4
+printf '#!/bin/bash\nfind . -exec claude "--print\n" {} \\;\n' > "$T/print_newline_exec_hit.sh"
+expect_class print_newline_exec_hit "$T/print_newline_exec_hit.sh" unrecognized-call 2
+printf '#!/bin/bash\nclaude "--printer\n" x\n' > "$T/print_newline_other_word_pass.sh"
+expect print_newline_other_word_pass "$T/print_newline_other_word_pass.sh" 0
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

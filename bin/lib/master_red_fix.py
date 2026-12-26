@@ -46,7 +46,7 @@ GATE_PATH_RE = re.compile(
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
     # What the checks accept, and which files they skip.
-    r"|^bin/(?:css-var-fallback-setters|orphan-css-routes)\.txt$"
+    r"|^bin/(?:css-var-fallback-setters|orphan-css-routes)\.txt$|^ibl5/config/schema-assertions\.php$"
     r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config")
 # A library is part of a check when a check, a workflow or a gate library names it, or when
 # another such library does. `git grep` reads the base.

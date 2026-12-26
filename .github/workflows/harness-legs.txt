@@ -61,6 +61,7 @@
 0 bin/test-check-gitignore-negated-data-files
 0 bin/test-hand-pr-create-guard
 0 bin/test-review-time-guard
+0 bin/test-no-renames-listings
 1 bin/test-wt-gc-tick
 1 CHECK_PLAN_SHARD=1/3 bin/test-check-plan
 1 bin/test-pr-cycle

@@ -9,6 +9,7 @@ set -euo pipefail
 # asks a tool-less Sonnet call to cluster the unseen ones into defect classes,
 # counts distinct threads per class, and files or comments on issues in the
 # backlog repo, keyed by a body marker. Nothing is fixed automatically.
+# A new class whose threads all sit on one PR waits while that PR is open or once every thread has a fix reply.
 # Decision record: ibl5/docs/decisions/*-weekly-finding-class-scan.md.
 #
 # Usage: bin/finding-class-scan [flags]
@@ -359,6 +360,8 @@ FILED=0
 COMMENTED=0
 UNCHANGED=0
 SKIPPED_NONE=0
+HELD_ONE_PR=0
+HOLD_REASON=""
 FAILED_N=0
 
 # ── Window and fetch ──────────────────────────────────────────────────────────
@@ -411,6 +414,21 @@ THREAD_QUERY='query($owner: String!, $name: String!, $number: Int!, $cursor: Str
     }
   }
 }'
+
+THREAD_STATE_QUERY='query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequestReviewThread {
+      id isResolved
+      pullRequest { number state }
+      comments(last: 1) { totalCount nodes { author { login } body } }
+    }
+  }
+}'
+# GitHub accepts at most 100 ids in one nodes() call.
+THREAD_STATE_MAX_IDS=100
+# The wordings post-plan uses when a reply says the finding was fixed. \A pins
+# the first form to the start of the reply, because ^ in jq matches every line.
+FIX_CLAIM_RE='\A\s*(Confirmed and )?[Ff]ixed( in | by |[.:])|[.] Fixed in [0-9a-f]{7,40}'
 
 # gh_graphql <outfile> <valid-jq-expr> <gh args...>: fail closed on a gh error,
 # an errors payload, or a payload missing the expected node.
@@ -773,10 +791,44 @@ count_classes() {
     SKIPPED_NONE="$(wc -l < "$WORK/skipped-none.jsonl" | tr -d ' ')"
 }
 
+# single_pr_hold <candidate-json> <gh-login>: sets HOLD_REASON when a class that
+# would file now should wait for a second PR, else "". It reads thread state live,
+# because the resolved flag in assignments.jsonl is only the first sighting.
+# A bad lookup stops the run. A thread GitHub no longer has never holds a class.
+single_pr_hold() {
+    local cand="$1" me="$2" f="$WORK/thread-state.json" rc=0 id
+    local -a ids=() args=()
+    HOLD_REASON=""
+    if [ "$(jq -r .pr_count <<< "$cand")" != 1 ]; then return 0; fi
+    mapfile -t ids < <(jq -r '.threads[].thread_id' <<< "$cand")
+    if [ "${#ids[@]}" -eq 0 ] || [ "${#ids[@]}" -gt "$THREAD_STATE_MAX_IDS" ]; then return 0; fi
+    for id in "${ids[@]}"; do args+=(-f "ids[]=$id"); done
+    "$GH_CMD" api graphql -f query="$THREAD_STATE_QUERY" "${args[@]}" \
+        < /dev/null > "$f" 2> "$WORK/gh.err" || rc=$?
+    if ! jq -e --argjson n "${#ids[@]}" --argjson rc "$rc" '
+            type == "object" and (.data | type) == "object" and (.data.nodes | type) == "array"
+            and (.data.nodes | length) == $n
+            and all((.errors // [])[]; .type == "NOT_FOUND")
+            and ($rc == 0 or ((.errors // []) | length) > 0)' "$f" >/dev/null 2>&1; then
+        head -n 5 "$WORK/gh.err" >&2 || true
+        die "thread state lookup failed; nothing filed"
+    fi
+    HOLD_REASON="$(jq -r --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" --arg re "$FIX_CLAIM_RE" '
+        def trusted: (.author.login // "") as $l | $l == $owner or ($me != "" and $l == $me);
+        def fix_claimed: .isResolved == true and (.comments.totalCount // 0) >= 2
+            and ((.comments.nodes // [])[-1] // {} | trusted and ((.body // "") | test($re)));
+        .data.nodes as $n
+        | if any($n[]; .pullRequest.state == null) then ""
+          elif any($n[]; .pullRequest.state == "OPEN") then "PR still open"
+          elif all($n[]; fix_claimed) then "every thread fixed"
+          else "" end' "$f")"
+}
+
 # plan_actions: file / comment / unchanged per candidate. No gh write here.
 plan_actions() {
     local cand key known num state reason closed_at view reported me
     : > "$WORK/actions.jsonl"
+    : > "$WORK/held.jsonl"
     # Evidence comments come from whichever gh login filed them, or the backlog owner.
     me="$("$GH_CMD" api user --jq .login 2>/dev/null | head -n 1 || true)"
     [[ "$me" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || me=""
@@ -788,6 +840,13 @@ plan_actions() {
             if ! jq -e '.check_kind == "phpstan" or .check_kind == "bin-check" or (.check_kind == "hotspot" and (.hotspot_path | type == "string") and .hotspot_path != "")' <<< "$cand" >/dev/null; then
                 log "class $key has no check metadata; skipped"
                 SKIPPED_NONE=$((SKIPPED_NONE + 1))
+                continue
+            fi
+            single_pr_hold "$cand" "$me"
+            if [ -n "$HOLD_REASON" ]; then
+                # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
+                jq -c --arg r "$HOLD_REASON" '{key, title, thread_count, pr: .threads[0].pr, reason: $r}' <<< "$cand" >> "$WORK/held.jsonl"
+                HELD_ONE_PR=$((HELD_ONE_PR + 1))
                 continue
             fi
             # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes

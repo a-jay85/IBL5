@@ -4,7 +4,7 @@
 # bin/test-master-red-watch — stubbed-gh harness for bin/master-red-watch. A fake
 # `gh` first on PATH logs every call and answers from JSON fixtures.
 #
-# Run: bin/test-master-red-watch [--case NAME]...  (exit 0 = all pass, 1 = a case failed)
+# Run: bin/test-master-red-watch [[--case] NAME]...  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 # shellcheck source=bin/lib/harness.sh
@@ -20,6 +20,7 @@ while [[ $# -gt 0 ]]; do
     --case)
       [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [--case NAME]..." >&2; exit 2; }
       ONLY_CASES+=("$2"); shift 2 ;;
+    [a-z]*) ONLY_CASES+=("$1"); shift ;;
     *) echo "usage: $0 [--case NAME]... (unknown argument: $1)" >&2; exit 2 ;;
   esac
 done
@@ -303,6 +304,61 @@ if should_run sweep_backstop_silent_at_29m; then
   sweep_case completed failure 2 1740
   do_sweep
   expect_silent "backstop 29m"
+fi
+
+# state_newest <run-json>...: tests.yml answers these runs; every other gating workflow is green.
+state_newest() {
+  local f
+  new_case
+  while IFS=$'\t' read -r _ f; do
+    put_newest "$f" "$(run_json 50 other master completed success 1 "$REPO")"
+  done <<<"$GATING_LIST"
+  [[ $# -eq 0 ]] || put_newest tests.yml "$@"
+}
+# watch_state: OUT is stdout only.
+watch_state() {
+  RC=0
+  OUT=$(env -u GITHUB_OUTPUT PATH="$D/bin:$PATH" GITHUB_REPOSITORY="$REPO" "$WATCH" --state 2>"$D/err") || RC=$?
+}
+tests_state() { jq -r '.state + " " + (.workflows[] | select(.file == "tests.yml") | .state)' <<<"$OUT"; }
+# The list itself comes from the script, so a new gating workflow needs no edit here.
+GATING_LIST=$(bash -c "$(grep '^GATING_WORKFLOWS=' "$WATCH")"$'\nprintf "%s" "$GATING_WORKFLOWS"')
+
+if should_run state_red; then
+  T='Tests and Analysis'
+  state_newest "$(run_json 113 "$T" master completed failure 2 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+  watch_state
+  h_eq "state: attempt 2 failure: exit" 0 "$RC"
+  h_eq "state: attempt 2 failure is red" "red red" "$(tests_state)"
+  h_eq "state: names the red run and the last green run" "113 2 112" \
+    "$(jq -r '.workflows[] | select(.file == "tests.yml") | "\(.run_id) \(.attempt) \(.green_run_id)"' <<<"$OUT")"
+  h_eq "state: one row per gating workflow" "$(grep -c . <<<"$GATING_LIST")" "$(jq '.workflows | length' <<<"$OUT")"
+  h_eq "state: starts no rerun" 0 "$(grep -c -- '-X POST' "$STUB_LOG" || true)"
+  state_newest "$(run_json 113 "$T" master completed failure 1 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+  watch_state
+  h_eq "state: attempt 1 failure is unsettled" "unsettled unsettled" "$(tests_state)"
+  state_newest "$(run_json 113 "$T" master in_progress null 1 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+  watch_state
+  h_eq "state: a run in progress above a success is green" "green green" "$(tests_state)"
+fi
+
+if should_run state_api_fail; then
+  state_newest
+  rm "$D/newest-tests.yml.json"   # the stub's cat fails, so gh exits 1
+  watch_state
+  h_eq "state: gh failure exits 1 with no output" "1 " "$RC $OUT"
+  h_contains "state: gh failure names the workflow" "$(cat "$D/err")" "state of tests.yml"
+  state_newest
+  printf '{"message":"x"}\n' >"$D/newest-tests.yml.json"
+  watch_state
+  h_eq "state: an error body exits 1 with no output" "1 " "$RC $OUT"
+fi
+
+if should_run state_usage; then
+  new_case
+  watch --state --sweep
+  h_eq "state: two modes exit 2" 2 "$RC"
+  h_contains "state: two modes say why" "$OUT" "give exactly one of --on-run or --sweep or --state"
 fi
 
 check_only_cases

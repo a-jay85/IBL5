@@ -925,8 +925,9 @@ jobs:
       # trace-evidence-pins: an engine/trace-evidence entry that names a capture its
       # test does not load, records a stale blob or sha, or loses its capture to a
       # later refresh (backlog#2048). Old entries are snapshots, so a PR run checks
-      # what the PR touches. A push run checks the hex-named captures only. The
-      # harness runs first in the same step, so the gate never ships unwired.
+      # what the PR touches. A push run checks the hex-named captures and
+      # what the pushed commit did to pinned bytes. The harness runs first in the
+      # same step, so the gate never ships unwired.
       - name: Check trace evidence pins match the test and capture
         if: ${{ !cancelled() }}
         env:

@@ -250,6 +250,42 @@ copy_kept() { overwrite_keeping pl-0010-abcdef1.jsonl; }
 copy_near_miss() { overwrite_keeping pl-0010-draws.jsonl; }
 deleted() { base_trio 0010; rm "$R/$CAP/pl-0010.jsonl"; commit change; }
 
+# A refresh keeps the pinned bytes as pl-0010-abcdef1.jsonl. That commit is the base, and no
+# entry names the copy. The callers below then change the copy in a later commit.
+KEPT=pl-0010-abcdef1.jsonl
+refreshed() { base_trio 0010; cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/$KEPT"; capture pl-0010.jsonl 2; commit refresh; g tag -f base >/dev/null; }
+kept_deleted() { refreshed; g rm -q "$CAP/$KEPT"; commit change; }
+kept_edited() { refreshed; capture "$KEPT" 3; commit change; }
+kept_renamed_plain() { refreshed; g mv "$CAP/$KEPT" "$CAP/pl-0010-draws.jsonl"; commit change; }
+kept_renamed_hex() { refreshed; g mv "$CAP/$KEPT" "$CAP/pl-0010-1234567.jsonl"; commit change; }
+kept_restored() { refreshed; g mv -f "$CAP/$KEPT" "$CAP/pl-0010.jsonl"; commit change; }
+kept_retired() { refreshed; g rm -q "$CAP/$KEPT" "$EV/port-pl-0010.json"; commit change; }
+# A second entry pins the same bytes at a path that still holds them. The first pin still needs the copy.
+kept_shared_sha() { trio 0011; kept_deleted; }
+# The only copy left has a plain name, as a capture from before this check can.
+plain_copy_edited() {
+  trio 0010
+  cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/pl-0010-draws.jsonl"
+  capture pl-0010.jsonl 2
+  base_state
+  capture pl-0010-draws.jsonl 3
+  commit change
+}
+# push_run <setup fn> [arg]: the same change, judged the way a push to master runs the gate.
+push_run() { "$@"; ARGS=(); }
+push_copy_kept() { push_run copy_kept; }
+push_deleted() { push_run deleted; }
+push_kept_deleted() { push_run kept_deleted; }
+push_kept_edited() { push_run kept_edited; }
+push_kept_shared_sha() { push_run kept_shared_sha; }
+push_plain_copy_edited() { push_run plain_copy_edited; }
+push_root_commit() { push_run base_trio 0010; }
+push_shallow() {
+  kept_deleted
+  git clone -q --depth 1 "file://$R" "$R.shallow"
+  CMD=(git -C "$R.shallow" -c "alias.gate=!'$GATE'" gate)
+}
+
 refresh_stale_pin() {
   capture pl-0010.jsonl 1
   go_test pl0010_test.go TestPl0010 pl-0010.jsonl
@@ -409,6 +445,22 @@ run_case check4-copy-kept                          copy_kept                0 'O
 run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'
 run_case check4-hex-name-says-restore              hex_capture_edited_in_pr 1 'Restore it: git checkout'
 run_case check4-deleted                            deleted                  1 'check 4'
+run_case check4-kept-copy-deleted                  kept_deleted             1 'the kept copy of'
+run_case check4-kept-copy-edited                   kept_edited              1 'the kept copy of'
+run_case check4-kept-copy-renamed-plain            kept_renamed_plain       1 'the kept copy of'
+run_case check4-kept-copy-shared-sha               kept_shared_sha          1 'port-pl-0010.json: check 4'
+run_case check4-plain-copy-edited                  plain_copy_edited        1 'the kept copy of'
+run_case noblock-kept-copy-renamed-hex             kept_renamed_hex         0 'OK'
+run_case noblock-kept-copy-restored                kept_restored            0 'OK'
+run_case noblock-kept-copy-entry-retired           kept_retired             0 'OK'
+run_case push-copy-kept                            push_copy_kept           0 'OK'
+run_case push-pinned-deleted                       push_deleted             1 'check 4'
+run_case push-kept-copy-deleted                    push_kept_deleted        1 'the kept copy of'
+run_case push-kept-copy-edited                     push_kept_edited         1 'the kept copy of'
+run_case push-kept-copy-shared-sha                 push_kept_shared_sha     1 'port-pl-0010.json: check 4'
+run_case push-plain-copy-edited                    push_plain_copy_edited   1 'the kept copy of'
+run_case push-root-commit                          push_root_commit         0 'OK'
+run_case push-shallow-clone                        push_shallow             2 'shallow clone'
 run_case noblock-refresh-of-stale-pin              refresh_stale_pin        0 'OK'
 run_case noblock-refresh-unpinned                  refresh_unpinned         0 'OK'
 run_case noblock-retired-entry                     retired_entry            0 'OK'

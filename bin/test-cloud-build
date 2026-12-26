@@ -244,6 +244,8 @@ case_rules() {
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
+    rule_case 'run wt-preview' 'Run `bin/wt-preview demo` so the owner can compare both views.' 'starts a local stack'
+    rule_case 'wt-preview of a PR' 'Then `bin/wt-preview #3890`.' 'starts a local stack'
     rule_case 'mutation check bare host' $'## Executable Mutations\n\n- file: a.php\n  check: curl -sf demo.localhost/x' 'a mutation check needs a local stack: curl -sf demo.localhost/x'
     rule_case 'mutation check' $'## Executable Mutations\n\n- file: a.php\n  check: docker compose ps' 'a mutation check needs a local stack: docker compose ps'
     rule_case 'db-query single quotes' "Check with bin/db-query 'SELECT 1'." 'reads the local database'
@@ -1330,6 +1332,8 @@ case_stack_blocked() {
     stack_blocked_case 'Run `php /tmp/rows.php`.' 'dumps or compares data'
     stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
     stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
+    stack_blocked_case 'Run `docker logs ibl5-php` and look for warnings.' 'reads the local database'
+    stack_blocked_case 'Run `docker compose logs php`.' 'reads the local database'
     # A later step need not say "stack" to use the app.
     for step in 'Click Save and compare the roster.' 'Click the **Save** button.' \
         'Press `Reject` on the offer and compare the roster.' 'Submit the depth chart and compare the roster.' \
@@ -1353,6 +1357,10 @@ case_stack_blocked() {
         'The test calls the route `/ibl5/api/v1/players` in `RouteTest`.'; do
         tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
     done
+    # A preview has no test beside it. With one, the preview is still a use of the app.
+    for step in 'Run `bin/wt-preview demo` so the owner can compare both views.' 'Run `bin/wt-preview`.'; do
+        stack_blocked_case "$step" 'no database test or E2E spec is named with it'
+    done
     # A command named after a few words, behind an interpreter, or alone in a list.
     for step in 'Apply the migration: `bin/db-migrate`.' 'Run the backfill script `bin/db-migrate`.' \
         'Run `bash bin/db-migrate`.' 'Run `python3 scripts/load.py`.' 'Then run bash -x ibl5/scripts/a.sh.' \
@@ -1360,6 +1368,9 @@ case_stack_blocked() {
         '- `bin/db-migrate`' $'## Phase 2\n\n- `bin/db-migrate`' $'Run these commands:\n\n- `bin/db-migrate`' \
         $'## Steps\n\n- `bin/db-migrate`' $'## Critical files\n\n1. `bin/db-migrate`' \
         $'Files to edit, then run:\n\n- `bin/db-migrate`' \
+        'Run `bin/wt-preview demo`, then run `bin/wt-db-test demo`.' \
+        '- `bin/db-migrate` to apply the new column.' '- `bin/db-migrate` (applies the new column)' \
+        '- [ ] **`bin/db-migrate`** (to apply it)' '1. `bin/db-migrate` for loading the rows' \
         'Run `mysql ibl5 -e "select 1"`.' 'Run `mariadb ibl5_test -e "select 1"`.' 'Load it with `mysql ibl5 < dump.sql`.' \
         'Lint with php -l ibl5/a.php and then run bin/db-migrate to apply it.' \
         'Check php -v, then run bin/db-migrate.'; do
@@ -1375,7 +1386,8 @@ case_stack_blocked() {
         $'Files to change:\n\n- `bin/db-migrate`' 'Apply the same change to `bin/db-migrate`.' \
         'Run `bash -n bin/db-migrate`.' 'Run `python3 -m pytest tests/test_a.py`.' 'Run `bash bin/test-cloud-build`.' \
         'MariaDB 10 - see the note.' 'The mariadb 10 - see the note.' 'Check the log in the terminal.' \
-        'The GM sees a click handler.'; do
+        'The GM sees a click handler.' 'Edit `bin/wt-preview`.' 'Run `bin/wt-list` and `bin/wt-status`.' \
+        $'## Critical files\n\n- `bin/db-migrate` (applies one file at a time)' '- `bin/db-migrate` (new flag)'; do
         tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
     done
     stack_gate_shapes
@@ -1389,6 +1401,12 @@ case_stack_blocked() {
     # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
     local start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+    for start_cmd in 'bin/wt-up' 'bin/wt-preview'; do
+        stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+        stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    done
+    tests_only_case 'a row about the wt-up file' "$STACK_DB_STEP$head"'| 1 | `bin/wt-up` keeps its flag | CLI | CI | `bin/test-wt-up` |'
+    start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
     # A database test in the row or check adds its own refusal, so there are two.
     start_cmd='bin/wt-stack start demo && bin/wt-db-test demo'

@@ -102,6 +102,7 @@
 1 bin/test-alert-fix
 1 bin/test-errors-watch
 1 bin/test-master-red-watch
+1 bin/test-master-red-fix
 1 bin/test-check-ci-image-registry
 1 bin/test-check-plan-staleness
 1 bin/test-check-relative-path-used-after-cd

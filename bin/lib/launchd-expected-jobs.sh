@@ -63,6 +63,7 @@ com.ibl5.prburndown-job-
 com.ibl5.pr-refire-
 com.ibl5.errors-handle-
 com.ibl5.errors-reap-
+com.ibl5.errors-master-red-
 com.ibl5.cloud-build-'
 
 # Prefixes launched through ljob_submit (no plist). A loaded label under one of
@@ -79,6 +80,7 @@ com.ibl5.prburndown-job-
 com.ibl5.pr-refire-
 com.ibl5.errors-handle-
 com.ibl5.errors-reap-
+com.ibl5.errors-master-red-
 com.ibl5.cloud-build-'
 
 # Labels a setup script installs that the health check deliberately does NOT

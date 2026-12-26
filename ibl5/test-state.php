@@ -134,6 +134,7 @@ $knownActions = [
     'get-allstar-ids',
     'get-allstar-name',
     'get-awards',
+    'get-draft-class',
     'get-google-sheet-connection',
     'get-plr-snapshots',
     'get-retirees',
@@ -146,6 +147,7 @@ $knownActions = [
     'reset-demands',
     'reset-draft-order',
     'reset-draft-pick',
+    'set-season-draft-pick',
     'reset-extension',
     'reset-fa-offers',
     'reset-fa-signings',
@@ -154,6 +156,7 @@ $knownActions = [
     'reset-trade-offers',
     'reset-vote',
     'reset-waiver-player',
+    'restore-draft-class',
     'revoke-api-key',
     'rollover-backups-writable',
     'rollover-plant-save',
@@ -176,6 +179,7 @@ $knownActions = [
     'set-stat-leader-files',
     'set-title-fixture',
     'shadow-log',
+    'snapshot-draft-class',
 ];
 
 // A named-but-unrecognised action is a client mistake, not a method mistake.
@@ -1882,6 +1886,104 @@ if ($method === 'GET' && $action === 'contract-state') {
     $state = array_map('intval', $row);
     $state['stories'] = $stories;
     echo json_encode($state);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-season-draft-pick&year=N&present=0|open|1 — remove the planted
+// slot (0), plant it with no player (open), or make a pick in it (1), in a season
+// from before the league existed. A spec can then make the draft read as started
+// without writing any real season's slots. The pick is an UPDATE of the open slot,
+// as a real pick is. The year limit keeps the action away from every real season.
+if ($method === 'DELETE' && $action === 'set-season-draft-pick') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = $_GET['present'] ?? '';
+    if ($year < 1900 || $year > 1979 || !in_array($present, ['0', 'open', '1'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-season-draft-pick requires year 1900-1979 and present=0|open|1']);
+        $db->close();
+        exit;
+    }
+    $run = static function (string $sql) use ($db, $year): int {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $affected = (int) $stmt->affected_rows;
+        $stmt->close();
+
+        return $affected;
+    };
+    // `1` keeps a slot that is already planted, so the pick updates that row.
+    if ($present !== '1') {
+        $run("DELETE FROM ibl_draft WHERE year = ? AND team = 'E2E Guard'");
+    }
+    if ($present !== '0') {
+        $run("INSERT INTO ibl_draft (year, team, teamid, player, round, pick)
+              SELECT y.year, 'E2E Guard', 1, '', 1, 1 FROM (SELECT ? AS year) y
+              WHERE NOT EXISTS (SELECT 1 FROM ibl_draft d WHERE d.year = y.year AND d.team = 'E2E Guard')");
+    }
+    if ($present === '1') {
+        $picked = $run("UPDATE ibl_draft SET player = 'E2E Guard Pick', `date` = NOW()
+                        WHERE year = ? AND round = 1 AND pick = 1 AND team = 'E2E Guard' AND player = ''");
+        if ($picked !== 1) {
+            http_response_code(409);
+            echo json_encode(['error' => 'set-season-draft-pick found no open slot to pick']);
+            $db->close();
+            exit;
+        }
+    }
+    echo json_encode(['present' => $present]);
+    $db->close();
+    exit;
+}
+
+// Draft class fixtures. The import replaces the whole table, so a spec that presses
+// Import saves the rows first and puts them back afterwards.
+
+// GET ?action=get-draft-class — the saved rows, oldest first.
+if ($method === 'GET' && $action === 'get-draft-class') {
+    $result = $db->query('SELECT name, pos, age, college, drafted FROM ibl_draft_class ORDER BY id');
+    $rows = [];
+    while ($row = $result->fetch_assoc()) {
+        $rows[] = [
+            'name' => $row['name'],
+            'pos' => $row['pos'],
+            'age' => (int) $row['age'],
+            'college' => $row['college'],
+            'drafted' => (int) $row['drafted'],
+        ];
+    }
+    echo json_encode(['rows' => $rows]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=snapshot-draft-class — copy the table aside. A copy left by a run
+// that died holds the original rows, so it is kept and not overwritten.
+if ($method === 'DELETE' && $action === 'snapshot-draft-class') {
+    if ($db->query("SHOW TABLES LIKE 'ibl\\_draft\\_class\\_e2e\\_backup'")->num_rows === 0) {
+        // Filled under another name first, so a half-made copy is never restored.
+        $db->query('DROP TABLE IF EXISTS ibl_draft_class_e2e_partial');
+        $db->query('CREATE TABLE ibl_draft_class_e2e_partial LIKE ibl_draft_class');
+        $db->query('INSERT INTO ibl_draft_class_e2e_partial SELECT * FROM ibl_draft_class');
+        $db->query('RENAME TABLE ibl_draft_class_e2e_partial TO ibl_draft_class_e2e_backup');
+    }
+    echo json_encode(['snapshot' => true]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=restore-draft-class — put the copied rows back and drop the copy.
+if ($method === 'DELETE' && $action === 'restore-draft-class') {
+    $found = $db->query("SHOW TABLES LIKE 'ibl\\_draft\\_class\\_e2e\\_backup'")->num_rows === 1;
+    if ($found) {
+        $db->begin_transaction();
+        $db->query('DELETE FROM ibl_draft_class');
+        $db->query('INSERT INTO ibl_draft_class SELECT * FROM ibl_draft_class_e2e_backup');
+        $db->commit();
+        $db->query('DROP TABLE ibl_draft_class_e2e_backup');
+    }
+    echo json_encode(['restored' => $found]);
     $db->close();
     exit;
 }

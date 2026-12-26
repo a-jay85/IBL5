@@ -645,10 +645,18 @@ fi
 echo ""
 echo "Replaying migrations that touch preserved tables..."
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
-if ! replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
-        "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES; then
+_replay_rc=0
+replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
+    "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES || _replay_rc=$?
+if [ "$_replay_rc" -ne 0 ]; then
     echo "ERROR: preserved-table migration replay failed; the local bug tables may be behind prod's schema." >&2
-    restore_pre_sync_history # preserved-table replay failed
+    # Status 2 means the helper already left history matching the local tables.
+    if [ "$_replay_rc" -ne 2 ]; then
+        restore_pre_sync_history # preserved-table replay failed
+    else
+        printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
+        printf '  bin/db-migrate alone would run the pending migration against tables the sync already updated.\n' >&2
+    fi
     exit 1
 fi
 

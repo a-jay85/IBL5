@@ -492,7 +492,7 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
 MLOG="$(cat "$STUB_ARGV_LOG.migrate")"
 if [ "$RC" -ne 0 ]; then pass "R6 exits non-zero"; else failcase "R6 exits non-zero" "rc=$RC"; fi
 assert_match "R6 names the refusal" "is not marked re-runnable" "$ERR"
-assert_eq "R6 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
+assert_eq "R6 un-marks the pending migration" "1" "$(count_in "$R_DEL" "$LOG")"
 assert_eq "R6 no db-migrate call" "0" "$(count_in 'CALL' "$MLOG")"
 
 # R7 boundary: an empty pre-sync history skips the replay.
@@ -695,7 +695,7 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST" STUB_MIGRATE_RC
 assert_eq "R11 exit 1" "1" "$RC"
 assert_eq "R11 no Replayed line" "0" "$(count_in 'Replayed 1 preserved-table' "$OUT")"
 assert_match "R11 names the failed replay" "bin/db-migrate failed (exit 1) while replaying 1 preserved-table migration(s): $R_198" "$ERR"
-assert_eq "R11 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "R11 history not rewound" "0" "$(count_in "$G_INS" "$LOG")"
 sync_first R11 1
 r_teardown
 
@@ -707,6 +707,44 @@ assert_eq "RH0 first run refuses" "1" "$RC"
 run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
 assert_eq "RH0 unfixed rerun still refuses" "1" "$RC"
 assert_match "RH0 unfixed rerun names the migration again" "$R_198 changes a preserved table" "$ERR"
+r_teardown
+
+# RH1: one re-runnable and one unmarked preserved-table migration are pending, plus one that
+# touches no preserved table. The refusal drops only the two that did not run.
+RH_BAD="199_add_unmarked_column.sql"
+RH_OTHER="200_add_unrelated_column.sql"
+RH_POST="$R_POST"$'\n'"$RH_BAD"$'\n'"$RH_OTHER"
+rh_fixture() {
+    r_fixture "$R_OK_BODY" "$RH_BAD" $'ALTER TABLE ibl_bug_reports ADD COLUMN q INT;\n'
+    printf 'ALTER TABLE ibl_plr ADD COLUMN q INT;\n' > "$MAIN/ibl5/migrations/$RH_OTHER"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+}
+rh_fixture
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$RH_POST"
+RH_DEL=$(grep -F 'DELETE FROM schema_migrations WHERE version IN (' <<<"$LOG" || true)
+assert_eq "RH1 exit 1" "1" "$RC"
+assert_match "RH1 names the refused file" "$RH_BAD changes a preserved table" "$ERR"
+assert_match "RH1 un-marks the re-runnable one" "'$R_198'" "$RH_DEL"
+assert_match "RH1 un-marks the refused one" "'$RH_BAD'" "$RH_DEL"
+assert_eq "RH1 keeps the unrelated one out of the DELETE" "0" "$(count_in "$RH_OTHER" "$RH_DEL")"
+assert_eq "RH1 history names what the local tables have" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+assert_eq "RH1 no db-migrate call" "0" "$(count_in 'CALL' "$(cat "$STUB_ARGV_LOG.migrate")")"
+r_teardown
+
+# RH2: bin/db-migrate fails. The extra post name tells a narrowed history from a rewind.
+r_fixture "$R_OK_BODY"
+printf '#!/bin/bash\nexit 1\n' > "$MAIN/bin/db-migrate"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_OTHER"
+assert_eq "RH2 exit 1" "1" "$RC"
+assert_eq "RH2 history keeps the narrowed list" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+r_teardown
+
+# RH3: the history DELETE itself fails, so the list still holds prod's rows and must be rewound.
+rh_fixture
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$RH_POST" STUB_DELETE_RC=1
+assert_eq "RH3 exit 1" "1" "$RC"
+assert_eq "RH3 history is rewound to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
 r_teardown
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.

@@ -109,8 +109,15 @@ migration_is_rerunnable() {
 # Re-apply the migrations that change a preserved table, prod has applied, and the local DB
 # had not recorded before the sync. bin/db-sync-prod backfills schema_migrations from prod,
 # so bin/db-migrate would otherwise skip them and the preserved local copy never gets them.
-# Refuses (return 1, ERROR on stderr, nothing deleted) when a candidate is not provably
-# re-runnable. Local-only: every call goes through db_cmd on <container>.
+# Refuses (ERROR on stderr, nothing replayed) when a candidate is not provably re-runnable.
+# Local-only: every call goes through db_cmd on <container>.
+#
+# Return 0: nothing pending, or every pending migration was replayed.
+# Return 1: history could not be read or changed, or a migration name is bad.
+#   schema_migrations still holds prod's list. The caller rewinds it.
+# Return 2: a pending migration is not re-runnable, or bin/db-migrate failed.
+#   schema_migrations no longer names any pending migration that did not run,
+#   so it matches the local tables. The caller must not rewind it.
 #
 # Usage: replay_preserved_migrations <container> <db-name> <migrations-dir> \
 #            <pre-sync-versions> <table>...
@@ -127,7 +134,7 @@ replay_preserved_migrations() {
         echo "ERROR: could not read schema_migrations after the backfill; refusing to replay." >&2
         return 1
     fi
-    local candidates="" bad=0 all
+    local candidates="" bad=0 norerun=0 all
     all="$(preserved_table_migrations "$dir" "$@")"
     while IFS= read -r v; do
         [ -n "$v" ] || continue
@@ -141,8 +148,7 @@ replay_preserved_migrations() {
         fi
         if ! migration_is_rerunnable "$dir/$v"; then
             echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it. Apply it by hand against the local DB, add its name to the local schema_migrations table, then rerun the sync." >&2
-            bad=1
-            continue
+            norerun=1
         fi
         candidates="${candidates:+$candidates
 }$v"
@@ -162,6 +168,7 @@ replay_preserved_migrations() {
         echo "ERROR: could not un-mark the preserved-table migrations." >&2
         return 1
     fi
+    [ "$norerun" -eq 0 ] || return 2
     local tmpdir _bin_dir rc=0
     _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     tmpdir="$(mktemp -d)"
@@ -170,9 +177,10 @@ replay_preserved_migrations() {
     rm -rf "$tmpdir"
     if [ "$rc" -ne 0 ]; then
         echo "ERROR: bin/db-migrate failed (exit $rc) while replaying $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')" >&2
-        return "$rc"
     fi
+    [ "$rc" -eq 0 ] || return 2
     echo "Replayed $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')"
+    return 0
 }
 
 # Resolve which database a checkout should talk to, from the checkout root alone.

@@ -78,6 +78,70 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         self::assertNotContains('Zero Ordinal', $names);
     }
 
+    // ── getListedPlayers / getPlayerByPid ───────────────────────
+
+    public function testGetListedPlayersReturnsNonEmptyArray(): void
+    {
+        $this->insertTestPlayer(200090110, 'Compare Listed', ['ordinal' => 1, 'retired' => 0, 'age' => 27]);
+
+        $rows = $this->listedRowsNamed('Compare Listed');
+
+        self::assertSame(
+            [['pid' => 200090110, 'name' => 'Compare Listed', 'retired' => 0, 'age' => 27, 'name_count' => 1]],
+            $rows
+        );
+    }
+
+    public function testGetListedPlayersExcludesNoStarterAndZeroOrdinal(): void
+    {
+        $this->insertTestPlayer(200090111, '(no starter)', ['ordinal' => 1]);
+        $this->insertTestPlayer(200090112, 'Zero Ordinal', ['ordinal' => 0]);
+
+        $names = array_column($this->repo->getListedPlayers(), 'name');
+
+        self::assertNotContains('(no starter)', $names);
+        self::assertNotContains('Zero Ordinal', $names);
+    }
+
+    public function testGetListedPlayersCountsNamesakesIgnoringCase(): void
+    {
+        $this->insertTestPlayer(200090113, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1]);
+        $this->insertTestPlayer(200090114, 'shared plyr', ['ordinal' => 1, 'retired' => 0]);
+        $this->insertTestPlayer(200090115, 'Solo Plyr', ['ordinal' => 1]);
+
+        $shared = $this->listedRowsNamed('Shared Plyr');
+        $solo = $this->listedRowsNamed('Solo Plyr');
+
+        self::assertSame([200090113, 200090114], array_column($shared, 'pid'));
+        self::assertSame([2, 2], array_column($shared, 'name_count'));
+        self::assertSame([1], array_column($solo, 'name_count'));
+    }
+
+    public function testGetListedPlayersCountsUnlistedNamesake(): void
+    {
+        $this->insertTestPlayer(200090116, 'Hidden Twin', ['ordinal' => 0]);
+        $this->insertTestPlayer(200090117, 'Hidden Twin', ['ordinal' => 1]);
+
+        $rows = $this->listedRowsNamed('Hidden Twin');
+
+        self::assertSame([200090117], array_column($rows, 'pid'));
+        self::assertSame([2], array_column($rows, 'name_count'));
+    }
+
+    public function testGetPlayerByPidReturnsRetiredNamesake(): void
+    {
+        $this->insertTestPlayer(200090118, 'Shared Plyr', ['retired' => 1]);
+        $this->insertTestPlayer(200090119, 'Shared Plyr', ['retired' => 0]);
+
+        $byPid = $this->repo->getPlayerByPid(200090118);
+        $byName = $this->repo->getPlayerByName('Shared Plyr');
+
+        self::assertNotNull($byPid);
+        self::assertSame(200090118, $byPid['pid']);
+        self::assertNotNull($byName);
+        self::assertSame(200090119, $byName['pid']);
+    }
+
     // ── getPlayerByName ─────────────────────────────────────────
 
     public function testGetPlayerByNameReturnsPlayerWithTeamColors(): void
@@ -363,6 +427,17 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
 
         self::assertStringContainsString('<td>2890</td>', $html);
         self::assertStringNotContainsString('164224', $html);
+    }
+
+    /**
+     * @return list<array{pid: int, name: string, retired: int, age: int|null, name_count: int}>
+     */
+    private function listedRowsNamed(string $name): array
+    {
+        return array_values(array_filter(
+            $this->repo->getListedPlayers(),
+            static fn (array $row): bool => strcasecmp($row['name'], $name) === 0
+        ));
     }
 
     /**

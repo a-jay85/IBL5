@@ -12,6 +12,7 @@ namespace ComparePlayers\Contracts;
  * Handles both modern (prepared statements) and legacy (sql_*) database interfaces.
  *
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
+ * @phpstan-type ListedPlayerRow array{pid: int, name: string, retired: int, age: int|null, name_count: int}
  */
 interface ComparePlayersRepositoryInterface
 {
@@ -119,4 +120,23 @@ interface ComparePlayersRepositoryInterface
      *  // Returns player data (no SQL injection)
      */
     public function getPlayerByName(string $playerName): ?array;
+
+    /**
+     * List every player offered in the Compare Players form.
+     *
+     * Leaves out rows with ordinal 0 and the "(no starter)" placeholder. Ordered by name, then pid.
+     * `name_count` is how many `ibl_plr` rows hold this name, unlisted rows included. It compares
+     * names the way getPlayerByName() does (utf8mb4_unicode_ci), so a count above 1 means the
+     * plain name cannot say which player is meant.
+     *
+     * @return list<ListedPlayerRow>
+     */
+    public function getListedPlayers(): array;
+
+    /**
+     * Get complete player data by pid. Same columns and career totals as getPlayerByName().
+     *
+     * @return PlayerRow|null Null when no row has this pid
+     */
+    public function getPlayerByPid(int $pid): ?array;
 }

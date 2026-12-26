@@ -183,7 +183,10 @@ WT_UP_SKIP_MARKER="$skip_marker" "$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_A
 rc=$?
 if [ "$rc" -eq 0 ] && [ -s "$skip_marker" ]; then
   echo "nothing built for $TARGET: no website-affecting changes vs master"
-  echo "to build anyway: bin/wt-preview $TARGET --force"
+  # Repeat the caller's flags, or the pasted line builds with other data or another slug.
+  hint="bin/wt-preview $TARGET"
+  for a in ${UP_ARGS[@]+"${UP_ARGS[@]}"}; do hint+=" $(printf '%q' "$a")"; done
+  echo "to build anyway: $hint --force"
 elif [ "$rc" -eq 0 ]; then
   # wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
   slug=$(slug_of "$TARGET_WT")

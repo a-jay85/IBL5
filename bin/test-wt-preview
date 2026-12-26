@@ -231,6 +231,8 @@ case_wt_up_skip_not_reported_started() {
   reset_case
   rm "$T/stub/git"
   local root="$T/real" wts="$T/IBL5-worktrees" wt="$T/IBL5-worktrees/b"
+  # An exported GIT_DIR would beat git -C and point the setup below at the caller's repo.
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
   rm -rf "$root" "$wts"
   mkdir -p "$root/bin" "$wt/docs"
   cp "$REPO/bin/wt-preview" "$REPO/bin/wt-up" "$REPO/bin/website-affecting" "$root/bin/"
@@ -243,17 +245,24 @@ case_wt_up_skip_not_reported_started() {
   echo note > "$wt/docs/note.md"
   "${g[@]}" add docs/note.md
   "${g[@]}" commit -q -m docs
-  RC=0
-  OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
-    WT_PREVIEW_PARENT="$wts" WT_PREVIEW_QUEUE_DIR="$T/home/queue" \
-    WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
-    "$root/bin/wt-preview" b 2>"$T/err") || RC=$?
-  ERR=$(cat "$T/err")
+  run_real() {
+    RC=0
+    OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+      WT_PREVIEW_PARENT="$wts" WT_PREVIEW_QUEUE_DIR="$T/home/queue" \
+      WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
+      "$root/bin/wt-preview" b "$@" 2>"$T/err") || RC=$?
+    ERR=$(cat "$T/err")
+  }
+  run_real
   expect_eq wt-up-skip "exit" "$RC" 0
   want wt-up-skip "wt-up skipped" "$ERR" "skipping preview"
   want wt-up-skip "says nothing built" "$OUT" "nothing built for b"
   want wt-up-skip "names --force" "$OUT" "bin/wt-preview b --force"
   ! grep -qE 'started|http://' <<< "$OUT" || fail wt-up-skip "claims a running stack: $OUT"
+  # The hint repeats the caller's flags, so pasting it asks for the same data and slug.
+  run_real --seed --pr
+  expect_eq wt-up-skip "exit with flags" "$RC" 0
+  want wt-up-skip "hint keeps the caller's flags" "$OUT" "bin/wt-preview b --seed --pr --force"
 }
 
 case_usage_errors() {

@@ -311,3 +311,53 @@ def test_emergency_abort_keeps_untracked_files_when_post_check_hangs(
 
     assert reset_done
     _assert_left_in_place(repo, capsys)
+
+
+@pytest.mark.parametrize("answer", [
+    subprocess.CompletedProcess(("ls-files",), 128, "", "fatal"),
+    None,
+], ids=["nonzero", "hang"])
+def test_emergency_abort_reports_unlistable_untracked_files(
+        repo, monkeypatch, capsys, answer):
+    """backlog#2722: restored, but the leftover listing failed."""
+    g, pre = _sigterm_setup(repo, arm=True)
+    real = g._emergency_git
+
+    def failing_ls_files(*args):
+        return answer if args[0] == "ls-files" else real(*args)
+
+    monkeypatch.setattr(g, "_emergency_git", failing_ls_files)
+
+    g.emergency_abort()
+
+    assert (repo / "model-made.txt").exists()
+    err = capsys.readouterr().err
+    assert f", restored to {pre[:12]}" in err
+    assert "new untracked files could not be listed and may remain" in err
+    assert ("(timed out or failed to run: ls-files)" in err) is (answer is None)
+
+
+@pytest.mark.parametrize("extra, suffix", [
+    (0, ""),
+    (11, " (+2 more)"),
+], ids=["one", "capped"])
+def test_emergency_abort_names_files_it_cannot_remove(
+        repo, monkeypatch, capsys, extra, suffix):
+    g, pre = _sigterm_setup(repo, arm=True)
+    for i in range(extra):
+        (repo / f"new-{i:02}.txt").write_text("new\n")
+    names = sorted(["model-made.txt", *(f"new-{i:02}.txt" for i in range(extra))])
+    real_remove = os.remove
+
+    def raising_remove(path, *args, **kwargs):
+        if os.path.basename(path) in names:
+            raise PermissionError(path)
+        real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", raising_remove)
+
+    g.emergency_abort()
+
+    err = capsys.readouterr().err
+    assert f", restored to {pre[:12]}" in err
+    assert err.endswith("could not be removed: " + ", ".join(names[:10]) + suffix + "\n")

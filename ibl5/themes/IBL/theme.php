@@ -81,8 +81,7 @@ function themeheader(): void
         }
     }
 
-    $rawServerName = $_SERVER['SERVER_NAME'] ?? null;
-    $serverName = is_string($rawServerName) ? $rawServerName : null;
+    $isDevelopment = \Utilities\ServerEnvironment::detect()->isDevelopment();
     $rawRequestUri = $_SERVER['REQUEST_URI'] ?? null;
     $requestUri = is_string($rawRequestUri) ? $rawRequestUri : null;
     $rawDebugCookie = $_COOKIE[\Debug\DebugSession::COOKIE_NAME] ?? null;
@@ -90,9 +89,8 @@ function themeheader(): void
 
     $debugSession = new \Debug\DebugSession(
         $username,
-        $serverName,
+        $isDevelopment,
         $debugCookie,
-        getenv('E2E_TESTING') === '1',
     );
 
     $navConfig = new \Navigation\NavigationConfig(
@@ -104,7 +102,7 @@ function themeheader(): void
         seasonPhase: $seasonPhase,
         allowWaivers: $allowWaivers,
         showDraftLink: $showDraftLink,
-        serverName: $serverName,
+        isDevelopment: $isDevelopment,
         requestUri: $requestUri,
         isDebugAdmin: $debugSession->isDebugAdmin(),
         isAdmin: $nukeCompat->isAdmin(),

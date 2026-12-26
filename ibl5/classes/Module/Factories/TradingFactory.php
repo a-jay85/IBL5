@@ -18,7 +18,7 @@ final class TradingFactory implements ModuleFactoryInterface
     {
     }
 
-    public function controller(string $serverName): \Trading\TradingController
+    public function controller(): \Trading\TradingController
     {
         $db = $this->services->db();
         $teamIdentityRepo = $this->services->teamIdentity();
@@ -29,7 +29,7 @@ final class TradingFactory implements ModuleFactoryInterface
         $offerGrouper = new \Trading\TradeOfferGrouper($assetRepo, $cashRepo);
         $futureSalaryCalc = new \Trading\FutureSalaryCalculator();
         $service = new \Trading\TradingService($offerRepo, $formRepo, $teamIdentityRepo, $db, $offerGrouper, $futureSalaryCalc);
-        $processor = new \Trading\TradeProcessor($db, $teamIdentityRepo, $serverName, $offerRepo, $assetRepo);
+        $processor = new \Trading\TradeProcessor($db, $teamIdentityRepo, $offerRepo, $assetRepo);
         $tradeOffer = new \Trading\TradeOffer($db, $teamIdentityRepo);
         $view = new \Trading\TradingView();
         $nukeCompat = $this->services->nukeCompat();

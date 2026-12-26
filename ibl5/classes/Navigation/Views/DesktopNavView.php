@@ -108,11 +108,11 @@ class DesktopNavView implements DesktopNavViewInterface
      */
     public function renderDevSwitch(): string
     {
-        if ($this->config->username !== 'A-Jay' || $this->config->serverName === null || $this->config->requestUri === null) {
+        if ($this->config->username !== 'A-Jay' || $this->config->requestUri === null) {
             return '';
         }
 
-        if ($this->config->serverName !== 'localhost') {
+        if (!$this->config->isDevelopment) {
             $url = 'http://localhost' . $this->config->requestUri;
             $title = 'Switch to localhost';
         } else {

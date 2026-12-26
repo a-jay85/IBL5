@@ -7,6 +7,7 @@ namespace Tests\Auth;
 use Auth\DevAutoLogin;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Utilities\ServerEnvironment;
 
 class DevAutoLoginTest extends TestCase
 {
@@ -51,6 +52,16 @@ class DevAutoLoginTest extends TestCase
         parent::tearDown();
     }
 
+    private static function developmentEnvironment(): ServerEnvironment
+    {
+        return new ServerEnvironment(true, false, 'apache2handler', '/var/www/html/ibl5');
+    }
+
+    private static function liveEnvironment(): ServerEnvironment
+    {
+        return new ServerEnvironment(false, false, 'litespeed', '/home/u/public_html/ibl5');
+    }
+
     public function testDoesNothingWhenAlreadyAuthenticated(): void
     {
         $originalUserId = 42;
@@ -60,7 +71,7 @@ class DevAutoLoginTest extends TestCase
         putenv('DEV_AUTO_LOGIN=SomeOtherUser');
 
         $db = static::createStub(\mysqli::class);
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         // Session should remain unchanged — not overwritten with the env var user.
         // Both halves of the contract are asserted: tryAutoLogin() must leave the
@@ -72,14 +83,17 @@ class DevAutoLoginTest extends TestCase
         self::assertSame('ExistingUser', $_SESSION['auth_username']);
     }
 
-    #[DataProvider('productionHostProvider')]
-    public function testDoesNothingWhenServerNameIsNotLocalhost(string $host): void
+    #[DataProvider('spoofedHostProvider')]
+    public function testLiveServerRefusesAutoLoginWithSpoofedLocalhost(string $host): void
     {
         $_SERVER['SERVER_NAME'] = $host;
+        $_COOKIE['_auto_login'] = '1';
         putenv('DEV_AUTO_LOGIN=A-Jay');
 
-        $db = static::createStub(\mysqli::class);
-        (new DevAutoLogin())->tryAutoLogin($db);
+        $db = $this->createMock(\mysqli::class);
+        $db->expects(self::never())->method('prepare');
+
+        (new DevAutoLogin(environment: self::liveEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -87,12 +101,12 @@ class DevAutoLoginTest extends TestCase
     /**
      * @return array<string, list<string>>
      */
-    public static function productionHostProvider(): array
+    public static function spoofedHostProvider(): array
     {
         return [
-            'production domain' => ['iblhoops.net'],
-            'other domain' => ['example.com'],
-            'subdomain spoof' => ['main.localhost.evil.com'],
+            'localhost' => ['localhost'],
+            'loopback IP' => ['127.0.0.1'],
+            'localhost subdomain' => ['dev.localhost'],
         ];
     }
 
@@ -102,7 +116,7 @@ class DevAutoLoginTest extends TestCase
         putenv('DEV_AUTO_LOGIN');
 
         $db = static::createStub(\mysqli::class);
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -113,7 +127,7 @@ class DevAutoLoginTest extends TestCase
         putenv('DEV_AUTO_LOGIN=');
 
         $db = static::createStub(\mysqli::class);
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -127,7 +141,7 @@ class DevAutoLoginTest extends TestCase
         // setUp() already unset $_COOKIE['_auto_login'].
 
         $db = static::createStub(\mysqli::class);
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -147,16 +161,15 @@ class DevAutoLoginTest extends TestCase
         $db = static::createStub(\mysqli::class);
         $db->method('prepare')->willReturn($stmt);
 
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertSame(7, $_SESSION['auth_user_id']);
         self::assertSame('TestUser', $_SESSION['auth_username']);
     }
 
-    #[DataProvider('allowedHostProvider')]
-    public function testSetsSessionWhenAllConditionsMet(string $host): void
+    public function testDevelopmentServerAutoLoginIgnoresTheHostName(): void
     {
-        $_SERVER['SERVER_NAME'] = $host;
+        $_SERVER['SERVER_NAME'] = 'www.iblhoops.net';
         $_COOKIE['_auto_login'] = '1';
         putenv('DEV_AUTO_LOGIN=TestUser');
 
@@ -169,23 +182,10 @@ class DevAutoLoginTest extends TestCase
         $db = static::createStub(\mysqli::class);
         $db->method('prepare')->willReturn($stmt);
 
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertSame(99, $_SESSION['auth_user_id']);
         self::assertSame('TestUser', $_SESSION['auth_username']);
-    }
-
-    /**
-     * @return array<string, list<string>>
-     */
-    public static function allowedHostProvider(): array
-    {
-        return [
-            'localhost' => ['localhost'],
-            'loopback IP' => ['127.0.0.1'],
-            'main.localhost' => ['main.localhost'],
-            'worktree subdomain' => ['dev-auto-login.localhost'],
-        ];
     }
 
     public function testDoesNothingWhenUserNotFoundInDatabase(): void
@@ -203,7 +203,7 @@ class DevAutoLoginTest extends TestCase
         $db = static::createStub(\mysqli::class);
         $db->method('prepare')->willReturn($stmt);
 
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -217,7 +217,7 @@ class DevAutoLoginTest extends TestCase
         $db = static::createStub(\mysqli::class);
         $db->method('prepare')->willReturn(false);
 
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertArrayNotHasKey('auth_user_id', $_SESSION);
     }
@@ -242,7 +242,7 @@ class DevAutoLoginTest extends TestCase
             ->method('debug')
             ->with('Dev auto-login activated', ['username' => 'TestUser']);
 
-        (new DevAutoLogin($spy))->tryAutoLogin($db);
+        (new DevAutoLogin($spy, self::developmentEnvironment()))->tryAutoLogin($db);
 
         // Seam proof: the injected logger received the activation log in place of
         // the static getChannel('auth') factory (and the session was still set).
@@ -267,7 +267,7 @@ class DevAutoLoginTest extends TestCase
 
         // No logger arg — the ?? getChannel('auth') fallback must fire (the production
         // AuthBootstrap form) without a TypeError, and the session writes are unchanged.
-        (new DevAutoLogin())->tryAutoLogin($db);
+        (new DevAutoLogin(environment: self::developmentEnvironment()))->tryAutoLogin($db);
 
         self::assertSame(99, $_SESSION['auth_user_id']);
         self::assertSame('TestUser', $_SESSION['auth_username']);

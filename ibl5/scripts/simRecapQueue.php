@@ -320,7 +320,7 @@ if ($retry && $verb !== 'publish-enqueue') {
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
-\Discord\Discord::init(canonicalHost());
+\Discord\Discord::init(\Discord\Discord::isProductionHost(canonicalHost()));
 $repo = new \SimRecap\SimSummaryRepository($db);
 $seasonQuery = new \Season\SeasonQueryRepository($db);
 $prettyOutput = false;

@@ -36,7 +36,7 @@ class NavigationViewTest extends TestCase
             seasonPhase: $seasonPhase,
             allowWaivers: 'No',
             showDraftLink: $showDraftLink,
-            serverName: 'localhost',
+            isDevelopment: true,
             requestUri: '/ibl5/index.php',
         );
 

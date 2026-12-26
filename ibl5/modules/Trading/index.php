@@ -19,10 +19,8 @@ $pagetitle = "- Team Pages";
 global $user;
 
 $services = \Module\ModuleServices::current();
-$serverNameRaw = $services->request()->server('SERVER_NAME');
-$serverName = is_string($serverNameRaw) ? $serverNameRaw : '';
 $factory = $services->factory(\Module\Factories\TradingFactory::class);
-$controller = $factory->controller($serverName);
+$controller = $factory->controller();
 
 switch ($op) {
     case "reviewtrade":

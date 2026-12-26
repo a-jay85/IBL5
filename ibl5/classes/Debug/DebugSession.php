@@ -17,10 +17,10 @@ class DebugSession implements DebugSessionInterface
     private bool $isAdmin;
     private ClockInterface $clock;
 
-    public function __construct(?string $username, ?string $serverName, ?string $cookieValue = null, bool $isE2ETesting = false, ?ClockInterface $clock = null)
+    public function __construct(?string $username, bool $isDevelopment, ?string $cookieValue = null, ?ClockInterface $clock = null)
     {
         $this->clock = $clock ?? new SystemClock();
-        $this->isAdmin = $username === 'A-Jay' && (self::isLocalhost($serverName) || $isE2ETesting);
+        $this->isAdmin = $username === 'A-Jay' && $isDevelopment;
 
         if ($this->isAdmin) {
             $this->hydrateSessionFromCookie($cookieValue);
@@ -31,9 +31,9 @@ class DebugSession implements DebugSessionInterface
      * Named constructor for module entry points, which may not use `new`.
      * The caller passes the acting identity, so no factory can build this.
      */
-    public static function forRequest(?string $username, ?string $serverName, ?string $cookieValue = null): self
+    public static function forRequest(?string $username, bool $isDevelopment, ?string $cookieValue = null): self
     {
-        return new self($username, $serverName, $cookieValue);
+        return new self($username, $isDevelopment, $cookieValue);
     }
 
     public function isDebugAdmin(): bool
@@ -87,16 +87,6 @@ class DebugSession implements DebugSessionInterface
         $now = $this->clock->now();
 
         return $enable ? $now + 86400 * self::COOKIE_EXPIRY_DAYS : $now - 3600;
-    }
-
-    private static function isLocalhost(?string $serverName): bool
-    {
-        if ($serverName === null) {
-            return false;
-        }
-
-        return $serverName === 'localhost'
-            || str_ends_with($serverName, '.localhost');
     }
 
     private function hydrateSessionFromCookie(?string $cookieValue): void

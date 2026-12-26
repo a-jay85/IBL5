@@ -44,7 +44,6 @@ class ExtensionService implements ExtensionProcessorInterface
     private CommonContractValidator $contractValidator;
     private TeamQueryRepositoryInterface $teamQueryRepo;
     private TeamCapCalculatorInterface $teamCapCalculator;
-    private string $serverName;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('audit'). */
     private \Psr\Log\LoggerInterface $auditLogger;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('db'). */
@@ -63,7 +62,6 @@ class ExtensionService implements ExtensionProcessorInterface
      */
     public function __construct(
         \mysqli $db,
-        string $serverName = '',
         ?ExtensionRepositoryInterface $repository = null,
         ?ExtensionValidatorInterface $validator = null,
         ?ExtensionOfferEvaluatorInterface $evaluator = null,
@@ -74,7 +72,6 @@ class ExtensionService implements ExtensionProcessorInterface
         ?\Negotiation\Contracts\NegotiationServiceInterface $negotiationService = null
     ) {
         $this->db = $db;
-        $this->serverName = $serverName;
         $this->repository = $repository ?? new ExtensionRepository($db);
         $this->validator = $validator ?? new ExtensionValidator();
         $this->evaluator = $evaluator ?? new ExtensionOfferEvaluator();
@@ -316,7 +313,7 @@ class ExtensionService implements ExtensionProcessorInterface
         $hometext = "{$playerName} today accepted a contract extension offer from the {$teamName} worth $offerInMillions million dollars over $offerYears years:<br>" . $offerDetails;
         Discord::postToChannel('#extensions', $hometext);
 
-        if ($this->serverName !== 'localhost' && $this->serverName !== '127.0.0.1') {
+        if (Discord::isProduction()) {
             Discord::postToChannel('#general-chat', $hometext);
         }
 

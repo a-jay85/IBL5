@@ -33,18 +33,19 @@ class Discord
     /** @var bool Whether config has been loaded */
     private static bool $configLoaded = false;
 
-    /** @var string SERVER_NAME injected at bootstrap; empty string means non-production */
-    private static string $serverName = '';
+    /** @var bool Whether this process posts to the real IBL server; set at bootstrap, off by default */
+    private static bool $isProduction = false;
 
     /**
-     * Inject the server name at bootstrap so Discord never reads superglobals.
+     * Inject the production answer at bootstrap so Discord never reads superglobals.
+     * The caller passes the answer and must never derive it from the Host header.
      *
      * Call once from the web/API bootstrap factory before any Discord method runs.
      * Modules and scripts that go through mainfile.php get this for free.
      */
-    public static function init(string $serverName): void
+    public static function init(bool $isProduction): void
     {
-        self::$serverName = $serverName;
+        self::$isProduction = $isProduction;
     }
 
     /**
@@ -60,14 +61,21 @@ class Discord
     /**
      * Check if the current request is on the production site.
      *
-     * Only iblhoops.net is production. Everything else — localhost, Docker
-     * worktrees (*.localhost), staging, CI — is treated as non-production.
+     * Only the live site is production. Everything else — Docker stacks,
+     * staging, CI, CLI scripts — is treated as non-production.
      */
-    private static function isProduction(): bool
+    public static function isProduction(): bool
     {
-        $serverName = self::$serverName;
+        return self::$isProduction;
+    }
 
-        return $serverName === 'iblhoops.net' || $serverName === 'www.iblhoops.net';
+    /**
+     * CLI only: whether a configured canonical host names the live site.
+     * Never pass a value that came from the request.
+     */
+    public static function isProductionHost(string $canonicalHost): bool
+    {
+        return $canonicalHost === 'iblhoops.net' || $canonicalHost === 'www.iblhoops.net';
     }
 
     /**

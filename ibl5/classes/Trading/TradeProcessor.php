@@ -37,7 +37,6 @@ class TradeProcessor implements TradeProcessorInterface
     protected CashTransactionHandler $cashHandler;
     protected \Topics\News\NewsRepository $newsService;
     protected ?Discord $discord;
-    protected string $serverName;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('audit'). */
     private \Psr\Log\LoggerInterface $auditLogger;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('trade'). */
@@ -46,7 +45,6 @@ class TradeProcessor implements TradeProcessorInterface
     public function __construct(
         \mysqli $db,
         TeamIdentityRepositoryInterface $commonRepository,
-        string $serverName = '',
         ?TradeOfferRepositoryInterface $offerRepository = null,
         ?TradeAssetRepositoryInterface $assetRepository = null,
         ?TradeCashRepositoryInterface $cashRepository = null,
@@ -57,7 +55,6 @@ class TradeProcessor implements TradeProcessorInterface
     ) {
         $this->db = $db;
         $this->commonRepository = $commonRepository;
-        $this->serverName = $serverName;
         $this->offerRepository = $offerRepository ?? new TradeOfferRepository($db);
         $this->assetRepository = $assetRepository ?? new TradeAssetRepository($db);
         $this->cashRepository = $cashRepository ?? new TradeCashRepository($db);
@@ -378,7 +375,7 @@ class TradeProcessor implements TradeProcessorInterface
 
             Discord::postToChannel('#trades', $discordText);
 
-            if ($this->serverName !== 'localhost' && $this->serverName !== '127.0.0.1') {
+            if (Discord::isProduction()) {
                 Discord::postToChannel('#general-chat', $storytext);
             }
         } catch (\Exception $e) {

@@ -237,7 +237,8 @@ interface DraftRepositoryInterface
      *  - NEVER throws exceptions
      *
      * Return Value Structure (when not null):
-     *  - team: string – the team name that owns this pick
+     *  - team: string – the pick's original team, not the current owner of a traded pick
+     *    (see getCurrentOwnerOfDraftPick())
      *  - round: int|string – the round number
      *  - pick: int|string – the pick number within the round (1-indexed)
      *

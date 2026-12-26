@@ -1283,3 +1283,34 @@ def test_settle_disarms_when_hold_lands_during_settle(tmp_path, live_sticky):
     assert "pr_merge_auto" in acts and "pr_disable_auto_merge" in acts
     assert acts.index("pr_disable_auto_merge") > acts.index("pr_merge_auto")
     assert gh.sticky_writes == []
+
+
+_FOOT = "\n\n<!-- claude-attribution --><sub>Written by Claude</sub>"
+_HELD = "NOT READY\n<!-- slim-review: v1 important=1 degraded=0 -->\n<!-- pr-ready-verdict -->"
+
+
+def _owner(body, assoc="OWNER"):
+    return {"author_association": assoc, "body": body}
+
+
+def test_trusted_sticky_stamped_footer_found():
+    assert review_done.trusted_sticky([_owner(_HELD + _FOOT)]) == _HELD
+    assert review_done.trusted_sticky([_owner((_HELD + _FOOT).replace("\n", "\r\n") + "\r\n")]) == _HELD
+
+
+def test_trusted_sticky_stamped_quote_rejected():
+    assert review_done.trusted_sticky([_owner(_HELD + "\n\nquoted above" + _FOOT)]) is None
+
+
+def test_trusted_sticky_footer_then_prose_rejected():
+    assert review_done.trusted_sticky([_owner(_HELD + _FOOT + "\n\nlater prose")]) is None
+
+
+def test_trusted_sticky_midbody_footer_kept():
+    body = "note" + _FOOT + "\nmore\n" + review_done.STICKY_MARKER
+    assert review_done.trusted_sticky([_owner(body)]) == body
+
+
+def test_trusted_sticky_stamped_stranger_ignored():
+    got = review_done.trusted_sticky([_owner(_HELD + _FOOT), _owner("READY\n" + review_done.STICKY_MARKER + _FOOT, "NONE")])
+    assert got == _HELD

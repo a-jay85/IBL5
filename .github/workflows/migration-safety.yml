@@ -337,6 +337,7 @@ jobs:
           echo "OK: all new migrations use the numbered convention"
 
   regen-schema-dump:
+    # self-trigger-commits: ibl5/docs/schema/current-schema.sql
     name: Regenerate current-schema.sql
     needs: [mirror-ready]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'

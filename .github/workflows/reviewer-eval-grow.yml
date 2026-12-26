@@ -26,6 +26,7 @@ concurrency:
 
 jobs:
   reviewer-eval-grow:
+    # self-trigger-ok: pushes bot/reviewer-eval-grow; on.push watches this workflow file only, which the job never commits
     runs-on: ubuntu-26.04
     # The weekly run stops starting reviews after 90 minutes (WEEKLY_BUDGET_S in
     # tools/postplan-harness/harness/reviewer_eval.py) and keeps what it scored, so 180

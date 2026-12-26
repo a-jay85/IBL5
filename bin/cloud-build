@@ -551,6 +551,21 @@ plan_text() {  # the plan, with a bare `playwright test` command spelled the way
 
 # "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading.
 # A section is a whole "## " phase. The "# " heading above it is repeated inside it.
+row_steps() {  # <matrix row>: the text a person could act on, one clause per cell
+    # A test or a command covers what the other cells of its row say.
+    local text last
+    last=$(last_cell "$1")
+    text=$1
+    if ci_runs_row "$1" || { [[ "$1" == *'| CLI-executable |'* ]] && [[ "$last" =~ ^\ *\`[^\`]+\`\ *$ ]]; }; then text=$last; fi
+    # The row number, the type and an exit code are no step.
+    sed -E 's/\\\|/ /g; s/^ *\|[^|]*\|/|/
+        :label
+        s/\| *[*_`]*([Mm]anual|Truly-manual|CLI-executable|Visual-regression|API|E2E|[Pp]age|exits [0-9]+)[*_`]* *(\||$)/|\2/
+        t label
+        s#`(\./|ibl5/)?bin/(test|check)-[^`;|&]*`# #g
+        s/\|/ ; /g' <<<"$text"
+}
+
 plan_units() {
     awk "$FENCE_AWK"'
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
@@ -846,6 +861,11 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         fi
         hit=$(app_use "$unit" "$intro") || hit='could not read the step'
         [ -z "$hit" ] || { STACK_WHY=$hit; return 1; }
+        # A row can ask for a step on the stack too.
+        if [ "${kinds[i]}" = m ] && [[ "${units[i]}" =~ $STACK_WORD_RE ]]; then
+            hit=$(row_steps "${units[i]}") && hit=$(other_stack_use "$hit") || hit='could not read the step'
+            [ -z "$hit" ] || { STACK_WHY="may use the stack for more than tests: ${hit:0:80}"; return 1; }
+        fi
         [[ "$unit" =~ $PATH_ITEM_RE ]] || intro=$unit
     done
     [ "$seen" = 1 ] || { STACK_WHY="could not find the step that needs it"; return 1; }

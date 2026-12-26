@@ -90,8 +90,10 @@ _pf_denied_tools() {
 # Sets the TMO array: the argv prefix that caps a session at <secs> of wall clock.
 _pf_timeout_argv() {  # <secs>
     TMO=()
-    if command -v timeout >/dev/null 2>&1; then TMO=(timeout "$1")
-    elif command -v gtimeout >/dev/null 2>&1; then TMO=(gtimeout "$1")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    if command -v timeout >/dev/null 2>&1; then TMO=(timeout --foreground "$1")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    elif command -v gtimeout >/dev/null 2>&1; then TMO=(gtimeout --foreground "$1")
     # Stock macOS ships neither; perl does. alarm survives exec, so SIGALRM ends claude.
     elif command -v perl >/dev/null 2>&1; then TMO=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$1")
     else echo "postplan-fix: warning: no timeout, gtimeout or perl on PATH; the session has no wall-clock cap" >&2; fi

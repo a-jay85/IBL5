@@ -17,6 +17,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import public_cut
 from .conflict_ladder import (
     GENERATED_FILES,
     is_pattern,
@@ -74,9 +75,10 @@ def record_attempt(state_dir: str, key: str, head: str, master: str, now: str) -
 def summarize(reply) -> str:
     """Last three non-empty lines, one line, printable only, capped. This is the only
     session text that reaches a DM, and it is labelled untrusted downstream."""
-    lines = [l.strip() for l in (reply or "").splitlines() if l.strip()]
+    # Mask the whole reply first: the lines are dropped, flattened and cut below.
+    lines = [l.strip() for l in public_cut.mask(reply).splitlines() if l.strip()]
     joined = " ".join(" / ".join(lines[-3:]).split())
-    return "".join(ch for ch in joined if ch.isprintable())[:FIX_SUMMARY_CAP]
+    return public_cut.cut("".join(ch for ch in joined if ch.isprintable()), FIX_SUMMARY_CAP)
 
 
 def touch_allowed(path: str, branch_paths, conflicted, generated) -> bool:

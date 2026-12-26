@@ -96,6 +96,13 @@ def test_refusal_reason_add_add():
     assert frozenset({2, 3}) not in MODIFY_DELETE_STAGES
 
 
+@pytest.mark.parametrize("path", [".gitleaks.toml", ".gitleaksignore"])
+def test_scan_config_conflict_goes_to_a_person(path):
+    """An agent's resolution would sit in a commit that keeps the person's subject."""
+    assert classify(path, {1, 2, 3}) == f"secret-scan config: {path}"
+    assert classify("docs/" + path, {1, 2, 3}) is None
+
+
 def test_deleted_migration_is_still_refused_first():
     reason = classify("ibl5/migrations/001_x.sql", {1, 2})
     assert reason is not None and reason.startswith("migration file")

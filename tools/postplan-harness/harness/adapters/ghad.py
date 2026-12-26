@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import body_cap, followcap, netretry, review_done
+from .. import body_cap, followcap, netretry, public_cut, review_done
 from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
@@ -91,6 +91,11 @@ def _last_code_review(data) -> dict:
     except (AttributeError, TypeError):
         found = None
     return {"scanned": True, "comment": found}
+
+
+# netretry and pr_create read these in a gh error detail, also when the scan cannot run.
+_CLASSIFY_KEEP = netretry.TRANSIENT_MARKERS + (
+    "API rate limit exceeded", "API rate limit already exceeded", "already exists")
 
 
 def _sticky_tail(comment: str) -> str:
@@ -464,7 +469,7 @@ class LiveGh(RecordingGh):
         except subprocess.TimeoutExpired:
             raise HarnessError("gh", f"gh {' '.join(args[:2])}: exceeded {limit}s")
         if proc.returncode != 0:
-            raise HarnessError("gh", f"gh {' '.join(args[:3])}: {proc.stderr.strip()[:400]}")
+            raise HarnessError("gh", f"gh {' '.join(args[:3])}: {public_cut.cut(proc.stderr.strip(), 400, keep=_CLASSIFY_KEEP)}")
         return proc.stdout
 
     def _gh_landed(self, argv: tuple[str, ...], *, label: str,
@@ -569,7 +574,7 @@ class LiveGh(RecordingGh):
             return self._adopt_open_pr(str(exc))
         m = re.search(r"/pull/(\d+)", out)
         if not m:
-            raise HarnessError("gh", f"pr create returned no PR URL: {out[:200]}")
+            raise HarnessError("gh", f"pr create returned no PR URL: {public_cut.cut(out, 200)}")
         self._meta = None
         self.record("pr_create", title=title, body=body[:8000], base=base,
                     pr=int(m.group(1)))
@@ -588,7 +593,7 @@ class LiveGh(RecordingGh):
                                          "but no open PR resolved")
             pr = int(listed[0]["number"])
         self._meta = None
-        self.record("pr_create_adopted", pr=pr, reason=why[:400])
+        self.record("pr_create_adopted", pr=pr, reason=public_cut.cut(why, 400))
         return pr
 
     def unresolved_findings(self, pr: int) -> list[str]:
@@ -692,7 +697,7 @@ class LiveGh(RecordingGh):
         except Exception as e:
             raise HarnessError("thread-resolve-failed", str(e))
         if proc.returncode != 0:
-            raise HarnessError("thread-resolve-failed", proc.stderr.strip()[-400:])
+            raise HarnessError("thread-resolve-failed", public_cut.cut(proc.stderr.strip(), 400, tail=True))
         self.record("pr_resolve_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def reply_review_thread(self, pr: int, comment_id: int, body: str) -> None:
@@ -707,7 +712,7 @@ class LiveGh(RecordingGh):
         except Exception as e:
             raise HarnessError("thread-reply-failed", str(e))
         if proc.returncode != 0:
-            raise HarnessError("thread-reply-failed", proc.stderr.strip()[-400:])
+            raise HarnessError("thread-reply-failed", public_cut.cut(proc.stderr.strip(), 400, tail=True))
         self.record("pr_reply_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def pr_edit_body(self, pr: int, body: str) -> None:
@@ -825,7 +830,7 @@ class LiveGh(RecordingGh):
                        "--label", label, "--title", title, "--body", body)
         m = re.search(r"/issues/(\d+)", out)
         if not m:
-            raise HarnessError("gh", f"issue create returned no issue URL: {out[:200]}")
+            raise HarnessError("gh", f"issue create returned no issue URL: {public_cut.cut(out, 200)}")
         n = int(m.group(1))
         self.record("issue_create", title=title, label=label, issue=n)
         return n

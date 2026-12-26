@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from harness import body_cap
+from harness import body_cap, public_cut
 from harness.adapters import probe as probe_mod
 
 # Main-checkout helper, called by absolute path like wt-bring-up.sh calls wt-up. A copy
@@ -218,7 +218,7 @@ def run_http_rows(
         m = RESULT_RE.match(line.strip())
         if m:
             row_id, verdict, detail = m.group(1), m.group(2), m.group(3) or ""
-            rows.append({"id": row_id, "verdict": verdict, "detail": detail[:200], "source": "http"})
+            rows.append({"id": row_id, "verdict": verdict, "detail": public_cut.cut(detail, 200), "source": "http"})
     return rows, ""
 
 
@@ -253,7 +253,7 @@ def run_cli_rows(
             continue
         ok, detail = probe.run(argv, timeout=ROW_TIMEOUT_S)
         verdict = "PASS" if ok else "FAIL"
-        rows.append({"id": row_id, "verdict": verdict, "detail": detail[:200], "source": "cli"})
+        rows.append({"id": row_id, "verdict": verdict, "detail": public_cut.cut(detail, 200), "source": "cli"})
     return rows
 
 

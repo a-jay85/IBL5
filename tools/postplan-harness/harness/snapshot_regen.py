@@ -19,6 +19,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
+from . import public_cut
+
 _BOTH_MODIFIED = frozenset({1, 2, 3})
 
 SNAPSHOT_PATTERNS = (
@@ -133,7 +135,7 @@ def host_runner(php: str) -> Callable[[str, str, Mapping[str, str], int], RunRes
         combined = (proc.stdout or "") + (proc.stderr or "")
         tests_run = parse_tests_run(combined)
         return RunResult(proc.returncode == 0 and tests_run > 0, tests_run,
-                         _ANSI.sub("", combined).strip()[-300:])
+                         public_cut.cut(_ANSI.sub("", combined).strip(), 300, tail=True))
     return run
 
 

@@ -299,6 +299,44 @@ if [ "$rc" -ne 1 ] || [[ "$out" != *"Fix for head:"*"sed -n"* ]] || [[ "$out" ==
     fail=1
 fi
 
+# Quoting the command name does not hide it.
+step quoted_tail '' "make x $P \"$TL\" -1"
+expect quoted_tail 1 "FLAG $W:6 no-pipefail"
+step escaped_tail '' "make x $P ta\\il -1"
+expect escaped_tail 1 "FLAG $W:6 no-pipefail"
+step ok_quoted_ignored '' "make x $P \"$TL\" -1 || true"
+expect ok_quoted_ignored 0 "OK $W:6 failure-ignored"
+step ok_group_ignored '' "( make x $P $TL -1 ) || :"
+expect ok_group_ignored 0 "OK $W:6 failure-ignored"
+step ignored_word_after '' "echo \"\$(make x $P $TL -1)\" x || true"
+expect ignored_word_after 1 "FLAG $W:6 no-pipefail"
+step near_miss_grep_word '' "make x $P grep \"$TL\"" "echo \"make x $P $TL -1\""
+expect_silent near_miss_grep_word
+step near_miss_semicolon '' "make x; $TL -1 f"
+expect_silent near_miss_semicolon
+
+# An expression may hold || and quotes. It is one word, and lines still match.
+step expression_operators '' 'true' "make \"\${{ matrix.a || 'b' }}\" $P $TL -1"
+expect expression_operators 1 "FLAG $W:7 no-pipefail"
+step scope_one_line_if '' 'if a; then set -o pipefail; fi' "make x $P $TL -1"
+expect scope_one_line_if 1 "FLAG $W:7 no-pipefail"
+step set_off_again '' 'set -euo pipefail' 'set -e +o pipefail' "make x $P $TL -1"
+expect set_off_again 1 "FLAG $W:8 no-pipefail"
+
+# A bash step that does not parse fails closed. A python step is not shell.
+step unparsable_bash '' 'true' 'if true; then'
+expect unparsable_bash 2 "$W:7: the run step does not parse"
+step ok_unparsable_python python 'if x: (' '    pass'
+expect_silent ok_unparsable_python
+cases=$((cases + 1))
+mkdir -p "$T/nobin" "$T/nohome"
+rc=0
+out="$(env -i HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/near_miss_semicolon" 2>&1)" || rc=$?
+if [ "$rc" -ne 2 ] || [[ "$out" != *bin/install-shfmt* ]]; then
+    echo "FAIL missing_shfmt: exit $rc want 2, output: $out"
+    fail=1
+fi
+
 # A non-breaking space is part of a word to bash, so it must not crash the scan.
 step nbsp_word '' $'echo hi\xc2\xa0there' "make build $P $TL -5"
 expect nbsp_word 1 "FLAG $W:7 no-pipefail"

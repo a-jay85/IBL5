@@ -22,44 +22,27 @@
 # line directly above its first line.
 #
 # gate-backtest-argv:
-# gate-backtest-reads: .github/*
+# gate-backtest-reads: .github/* bin/lib/*
 #
-# Exit codes: 0 = pass, 1 = findings, 2 = usage error or unreadable input.
+# Commands come from the shfmt syntax tree through bin/lib/shell_gate.py (ADR-0326).
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error, unreadable input, no pinned
+# shfmt (run bin/install-shfmt) or a shell step that does not parse.
 from __future__ import annotations
 
 import os
-import re
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-from shell_gate import ASSIGNMENT_RE, run_blocks, shell_pipefail, step_shell
+import shell_gate
 
 MARKER = "pipefail-ok:"
 MARKER_MIN_LEN = 15
 LAST_STAGE_CMDS = ("tail", "head")
 NEXT_STAGE_OPS = ("|", "|&")
 IGNORED_TAILS = ("|| true", "|| :")
-QUOTE_CHARS = ("'", '"')
 EXIT_USAGE = 2
-PIPEFAIL_ON_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*-[A-Za-z]*o\s+pipefail\b")
-PIPEFAIL_OFF_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*\+[A-Za-z]*o\s+pipefail\b")
-HEREDOC_RE = re.compile(r"(?<!<)<<-?[ \t]*([^\s;&|<>()]+)")
-WORD_RE = re.compile(r"[ \t]*([^\s;&|()<>`]*)")
-
-# Lexer frames that hide shell operators. "$'" is ANSI-C quoting.
-QUOTE_FRAMES = ("'", '"', "$'")
-
-# Reserved words that open or close a compound command. `do` stands in for
-# while, until, for and select. Openers count anywhere (a stray one only
-# over-flags); closers count only in command position.
-BLOCK_OPENERS = ("if", "case", "do", "{")
-BLOCK_CLOSERS = ("fi", "esac", "done", "}")
-# Words after which the next word is still in command position.
-KEEPS_COMMAND_POS = ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "time")
-# Bash splits words only on space, tab and newline, so any other character
-# (a non-breaking space, say) is part of a word, and every character matches.
-SCOPE_WORD_RE = re.compile(r"[^ \t\n;&|()<>`]+")
 
 PROG = "check-pipe-without-pipefail"
 USAGE = "usage: bin/check-pipe-without-pipefail [--root DIR] [--explain]"
@@ -79,188 +62,6 @@ FIX_SUBST = (
 )
 
 
-def lex_line(text, stack):
-    """Mask one physical line, updating the open quote and group frames.
-
-    Returns (masked, comment, continued). `masked` is as long as the line up to
-    its comment, with quoted and escaped characters replaced by `_`. A `$(` or
-    backtick inside double quotes is code again.
-    """
-    out = []
-    i = 0
-    while i < len(text):
-        char = text[i]
-        top = stack[-1] if stack else ""
-        if char == "\\" and top != "'":
-            if i == len(text) - 1:
-                out.append(" ")
-                return "".join(out), "", True
-            out.append("__")
-            i += 2
-            continue
-        if top in QUOTE_FRAMES:
-            if top == '"' and text.startswith("$(", i):
-                stack.append("(")
-                out.append("$(")
-                i += 2
-                continue
-            if top == '"' and char == "`":
-                stack.append("`")
-                out.append(char)
-            else:
-                if char == top[-1]:
-                    stack.pop()
-                out.append("_")
-            i += 1
-            continue
-        if char == "#" and (i == 0 or text[i - 1] in " \t"):
-            return "".join(out), text[i:], False
-        if char in QUOTE_CHARS:
-            stack.append("$'" if char == "'" and i > 0 and text[i - 1] == "$" else char)
-            out.append("_")
-            i += 1
-            continue
-        if char == "(":
-            stack.append("(")
-        elif char == ")" and top == "(":
-            stack.pop()
-        elif char == "`":
-            if top == "`":
-                stack.pop()
-            else:
-                stack.append("`")
-        out.append(char)
-        i += 1
-    return "".join(out), "", False
-
-
-def find_sites(code):
-    """Return (pipe_at, word_at, cmd, word_end) for each pipe into tail/head."""
-    sites = []
-    groups = []  # True for a process substitution
-    i = 0
-    while i < len(code):
-        char = code[i]
-        if char == "(":
-            groups.append(i > 0 and code[i - 1] in "<>")
-        elif char == ")" and groups:
-            groups.pop()
-        elif char == "|":
-            if code.startswith("||", i):
-                i += 2
-                continue
-            if i > 0 and code[i - 1] == ">":  # `>|` is a redirect
-                i += 1
-                continue
-            width = 2 if code.startswith("|&", i) else 1
-            word = WORD_RE.match(code, i + width)
-            while ASSIGNMENT_RE.fullmatch(word.group(1)):  # `LC_ALL=C tail`
-                word = WORD_RE.match(code, word.end(1))
-            cmd = os.path.basename(word.group(1))  # `/usr/bin/tail`
-            if cmd in LAST_STAGE_CMDS and not any(groups):
-                sites.append((i, word.start(1), cmd, word.end(1)))
-            i += width
-            continue
-        i += 1
-    return sites
-
-
-def after_last_stage(code, i):
-    """Text following the stage that ends at or after `i`; None if piped on."""
-    depth = 0
-    while i < len(code):
-        char = code[i]
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            if depth == 0:
-                break
-            depth -= 1
-        elif depth == 0:
-            if char in ";`":
-                break
-            if char == "&":
-                redirect = (i > 0 and code[i - 1] in "<>") or code.startswith("&>", i)
-                if not redirect:
-                    break
-            if char == "|" and not (i > 0 and code[i - 1] == ">"):
-                if code.startswith("||", i):
-                    op = "||"
-                elif code.startswith("|&", i):
-                    op = "|&"
-                else:
-                    op = "|"
-                if op in NEXT_STAGE_OPS:
-                    return None
-                break
-        i += 1
-    return code[i:]
-
-
-def scope_walk(code, depth):
-    """Track compound-command depth through one statement's masked code.
-
-    `depth` is a [parens, blocks] pair carried across statements and updated in
-    place; the two counters are clamped apart, so a case arm's lone `)` cannot
-    close an `if`. Returns the offsets of command words that run
-    unconditionally at the top level: depth 0, reached after `;`, a newline,
-    or the start of the step.
-    """
-    top = set()
-    command_pos, sep = True, ";"
-    ticks = False  # inside a backtick substitution (never spans statements)
-    i = 0
-    while i < len(code):
-        char = code[i]
-        if char in " \t\n":
-            i += 1
-            continue
-        if char in "<>" or code.startswith("&>", i):
-            i += 1
-            while i < len(code) and code[i] in "<>&|-":
-                i += 1
-            continue
-        if char == "`":
-            ticks = not ticks
-            command_pos, sep = True, char
-            i += 1
-            continue
-        if char == "(":
-            depth[0] += 1
-            command_pos, sep = True, char
-            i += 1
-            continue
-        if char == ")":
-            depth[0] = max(0, depth[0] - 1)
-            command_pos, sep = True, char
-            i += 1
-            continue
-        if char in ";&|":
-            j = i
-            while j < len(code) and code[j] in ";&|":
-                j += 1
-            command_pos, sep = True, code[i:j]
-            i = j
-            continue
-        word = SCOPE_WORD_RE.match(code, i)
-        text = word.group(0)
-        if command_pos:
-            if text in BLOCK_CLOSERS:
-                depth[1] = max(0, depth[1] - 1)
-            elif sum(depth) == 0 and not ticks and sep == ";":
-                top.add(i)
-        if text in BLOCK_OPENERS:
-            depth[1] += 1
-        command_pos = command_pos and text in KEEPS_COMMAND_POS
-        i = word.end()
-    return top
-
-
-def set_word_at(match):
-    """Offset of the `set` word in a PIPEFAIL_*_RE match."""
-    return match.start() + match.group(0).index("set")
-
-
 def marker_verdict(comments):
     """Judge the marker comments that apply to a statement with no pipefail."""
     reasons = [c.split(MARKER, 1)[1].strip() for c in comments if MARKER in c]
@@ -271,99 +72,124 @@ def marker_verdict(comments):
     return "FLAG", "short-marker"
 
 
-def scan_block(lines, on, path, from_shell=False):
-    """Scan one shell scope. `lines` holds (line number, text) pairs.
+def is_site(cmd):
+    """A command fed by a pipe whose name is tail or head."""
+    if not cmd.piped_in or not cmd.words:
+        return False
+    return os.path.basename(cmd.words[0].value) in LAST_STAGE_CMDS
 
-    Returns (path, line, status, reason, cmd, statement) for each pipe site.
+
+def scope_of(unit):
+    """The heredoc whose body holds the unit, or None for the step itself."""
+    parent = unit.parent
+    while parent is not None and parent.kind != "heredoc":
+        parent = parent.parent
+    return parent
+
+
+def in_process_substitution(unit):
+    while unit is not None:
+        if unit.kind == "procsubst":
+            return True
+        unit = unit.parent
+    return False
+
+
+def set_pipefail(options):
+    """True or False when these `set` arguments switch pipefail, else None."""
+    state = None
+    names = iter(options)
+    for option in names:
+        if option == "--" or option[:1] not in ("-", "+"):
+            break
+        if "o" in option and next(names, "") == "pipefail":
+            state = option[0] == "-"
+    return state
+
+
+def pipefail_switch(cmd):
+    """The pipefail state this command leaves behind, or None when it changes nothing.
+
+    On counts only for a `set` that always runs in the shell of its scope. Off counts at
+    any depth and behind any wrapper word (fail closed).
     """
+    values = [word.value for word in cmd.words]
+    if "set" not in values:
+        return None
+    at = values.index("set")
+    state = set_pipefail(values[at + 1:])
+    if state:
+        always = cmd.parent is scope_of(cmd) and cmd.prev_op in ("", ";")
+        in_shell = cmd.next_op != "&" and cmd.next_op not in NEXT_STAGE_OPS
+        return True if at == 0 and always and in_shell else None
+    return state
+
+
+def failure_ignored(unit):
+    """`|| true` follows the pipeline, or a ( ) or $( ) that it ends."""
+    while unit.last_in_parent and unit.next_op in ("", ";") and unit.parent is not None:
+        if unit.parent.kind not in ("subst", "paren"):
+            return False
+        unit = unit.parent
+        if unit.kind == "subst":
+            if not unit.in_last_word:
+                return False
+            unit = unit.parent
+    then = unit.following
+    if then is None or not then.words:
+        return False
+    return f"{unit.next_op} {then.words[0].value}" in IGNORED_TAILS
+
+
+def statement_text(step, comments, first, last):
+    """The workflow's own text of these script lines, on one line."""
+    parts = []
+    for n in range(first, last + 1):
+        line = step.lines[n - 1].rstrip()
+        if n in comments:
+            line = line[: len(line) - len(comments[n].rstrip())]
+        elif line.endswith("\\"):
+            line = line[:-1]
+        parts.append(line)
+    return " ".join(" ".join(parts).split())[:120]
+
+
+def scan_step(step, path):
+    """Return (path, line, status, reason, cmd, statement) for each pipe site."""
+    if step.script is None:
+        return []
     results = []
-    depth = [0, 0]  # open parens, open compound commands
-    idx = 0
-    while idx < len(lines):
-        first = idx
-        stack = []
-        pending = []
-        code = ""
-        nums = []
-        raws = []
-        while True:
-            num, text = lines[idx]
-            masked, comment, continued = lex_line(text, stack)
-            for opener in HEREDOC_RE.finditer(text[: len(masked)]):
-                if masked[opener.start()] == "<":
-                    # `<<\EOF`, `<<'EOF'`, `<<"EOF"` and `<<E"OF"` all end at EOF.
-                    pending.append(re.sub(r"[\\'\"]", "", opener.group(1)))
-            code += masked
-            nums += [num] * len(masked)
-            raw = text[: len(masked)]
-            raws.append(raw[:-1] if continued else raw)
-            if pending and not continued:
-                for delimiter in pending:
-                    body = []
-                    idx += 1
-                    while idx < len(lines) and lines[idx][1].strip() != delimiter:
-                        body.append(lines[idx])
-                        idx += 1
-                    body_on = False  # a heredoc body is its own shell scope
-                    results.extend(scan_block(body, body_on, path))
-                pending = []
-            quote_open = any(frame in QUOTE_FRAMES for frame in stack)
-            joins = continued or code.rstrip().endswith(("|", "&&"))
-            if idx + 1 >= len(lines) or not (joins or quote_open):
-                break
-            if joins:
-                code += " "
-            else:
-                # A newline ends a command, except inside a quoted string.
-                code += "_" if stack[-1] in QUOTE_FRAMES else ";"
-            nums.append(num)
-            idx += 1
-        idx += 1
-
-        comments = [comment]
-        above = lines[first - 1][1].strip() if first > 0 else ""
-        if above.startswith("#"):
-            comments.append(above)
-        # A `set -o pipefail` counts only where it runs unconditionally at
-        # the top level; a `set +o pipefail` counts anywhere (fail closed).
-        top = scope_walk(code, depth)
-        events = sorted(
-            [(set_word_at(m), True) for m in PIPEFAIL_ON_RE.finditer(code) if set_word_at(m) in top]
-            + [(set_word_at(m), False) for m in PIPEFAIL_OFF_RE.finditer(code)]
-        )
-        statement = " ".join(" ".join(raws).split())[:120]
-        for pipe_at, word_at, cmd, word_end in find_sites(code):
-            state, by_shell = on, from_shell
-            for at, value in events:
-                if at < pipe_at:
-                    state, by_shell = value, False
-            rest = after_last_stage(code, word_end)
-            if rest is None:
-                status, reason = "OK", "not-last-stage"
-            # `v=$(x | head -1) || true` ignores the status from outside the `)`.
-            elif " ".join(rest.split()).lstrip(")`_ ").startswith(IGNORED_TAILS):
-                status, reason = "OK", "failure-ignored"
-            elif state:
-                status, reason = "OK", "shell-bash" if by_shell else "pipefail-set"
-            else:
-                status, reason = marker_verdict(comments)
-            results.append((path, nums[word_at], status, reason, cmd, statement))
-        if events:
-            on, from_shell = events[-1][1], False
-    return results
-
-
-def scan_workflow(text, path):
-    lines = text.splitlines()
-    results = []
-    for run_at, col, end, body in run_blocks(lines):
-        shell = step_shell(lines, run_at, col, end)
-        verdict = "off" if shell is None else shell_pipefail(shell)
-        on = verdict == "on"
-        found = scan_block(body, on, path, from_shell=on)
-        if verdict == "skip":
-            found = [(p, n, "OK", "non-posix-shell", c, s) for p, n, _, _, c, s in found]
-        results.extend(found)
+    comments = dict(step.script.comments)
+    # Per scope: is pipefail on, and did the step's `shell:` key turn it on.
+    states = {None: (step.verdict == "on", True)}
+    for cmd in shell_gate.commands(step.script):
+        scope = scope_of(cmd)
+        switch = pipefail_switch(cmd)
+        if switch is not None:
+            states[scope] = (switch, False)
+        if not is_site(cmd) or in_process_substitution(cmd):
+            continue
+        outer = shell_gate.outer_statement(cmd)
+        first, last = outer.list_start, outer.list_end
+        # A heredoc body is its own shell scope, and it starts with pipefail off.
+        state, by_shell = states.get(scope, (False, False))
+        if step.verdict == "skip":
+            status, reason = "OK", "non-posix-shell"
+        elif cmd.next_op in NEXT_STAGE_OPS:
+            status, reason = "OK", "not-last-stage"
+        elif failure_ignored(cmd):
+            status, reason = "OK", "failure-ignored"
+        elif state:
+            status, reason = "OK", "shell-bash" if by_shell else "pipefail-set"
+        else:
+            notes = [comments.get(last, "")]
+            if first > 1 and step.lines[first - 2].lstrip().startswith("#"):
+                notes.append(comments.get(first - 1, ""))
+            status, reason = marker_verdict(notes)
+        name = os.path.basename(cmd.words[0].value)
+        statement = statement_text(step, comments, first, last)
+        line = step.numbers[cmd.words[0].line - 1]
+        results.append((path, line, status, reason, name, statement))
     return results
 
 
@@ -397,15 +223,23 @@ def main(argv):
     if not names:
         return fail_usage(f"no workflow files in {workflows}")
 
-    results = []
+    texts = []
     for name in names:
         try:
             with open(os.path.join(workflows, name), encoding="utf-8") as handle:
                 text = handle.read()
         except (OSError, UnicodeDecodeError) as error:
             return fail_usage(f"cannot read {name}: {error}")
-        results.extend(scan_workflow(text, f".github/workflows/{name}"))
+        texts.append((f".github/workflows/{name}", text))
+    try:
+        steps = shell_gate.read_workflows(texts, heredocs="parse")
+    except shell_gate.GateError as error:
+        return fail_usage(error)
 
+    results = []
+    for (path, _), found in zip(texts, steps):
+        for step in found:
+            results.extend(scan_step(step, path))
     results.sort(key=lambda r: (r[0], r[1]))
     flagged = [r for r in results if r[2] == "FLAG"]
     if explain:

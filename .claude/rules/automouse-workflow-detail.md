@@ -1,6 +1,6 @@
 ---
 description: Automouse workflow detail. The plan autonomy contract (stop_condition and evidence frontmatter), the cost ledger columns, environmental stops and attempt refunds, and the delegate effort trial. Companion to automouse-workflow.md; attaches on the same paths.
-last_verified: 2026-12-21
+last_verified: 2026-12-25
 paths: "bin/automouse/**"
 ---
 
@@ -73,6 +73,8 @@ The check is the packet's own `**Self-verify:**` command. The impl session runs 
 
 Each stop writes a `YYYY-MM-DD-env-stop-<slug>.md` report. Post-plan exit 76 (GitHub unreachable) counts at any duration. The watchdog stall threshold is **30 min, not 10**, because an asynchronous `Agent` delegate emits nothing on the parent's stream while it works. A deliberate impl disposition (to `done/` or `skipped/`) is an outcome; the loop continues. A `bin/wt-new` failure is a counted attempt; the agent drops `<plan>.wt-fail` and the loop defers the plan. A plan defect at impl Step 6.7 (matrix rows that cannot be realised) ends the plan after one attempt. The agent writes `<plan>.plan-defect` (line 1 a fixed marker, then the failing rows) only when no test or lint run is red and the stop is not the time budget. The loop then moves the plan to `skipped/` with a `skipped-<slug>` report naming the rows. A `DIVERGED-CONFLICT` or `DIVERGED-DIRTY` verdict from `bin/wt-sync-tick --only` sends the plan to `skipped/` after one claim, burns no attempt, and keeps the worktree. A held queue lock leaves the attempt counted, so `MAX_ATTEMPTS` bounds the re-claims. A garbled or absent marker keeps the normal retries. A `cannot resume into worktree` refusal retries once with the worktree path; a second counts and defers. `MAX_ATTEMPTS` bounds retries. A wall-clock cap-timeout is refunded like a transient failure, but only a bounded number of times per plan, and does not break the loop. Exact signatures, thresholds and refund limits: `should_impl_env_stop()`, `impl_cap_timeout()`, `should_refund_cap_timeout()`. Locked by `bin/test-automouse-env-breaker`, `bin/test-automouse-impl-cap-timeout` and `bin/test-automouse-repeat-failure`.
 
+A model refusal is not an environmental stop. The run moves the plan to `skipped/` after one try, writes a report headed `# Model refused:`, and goes on to the next plan. The verdict comes from the `.refusal-<pid>-<phase>` side file. A `model_refusal_fallback` event never skips a plan. The post-plan harness raises `llm-refusal`, exits 1 and does not re-ask. Under automouse a refused ship step skips the plan only when the branch has no open or merged PR. With an open PR the plan keeps the normal PR handling, and the run writes a `<date>-refused-<slug>.md` report. A failed PR lookup leaves the plan queued. A refusal after impl has written its handoff counts as success. By hand, reword the plan and run the `cd … && bin/post-plan-now --plan …` command in the report.
+
 ## Post-plan cap-kill hold
 
 Post-plan uses `postplan_cap_timeout()` (classifies 124/137/143 against `REMAINING_SECS`) and `should_hold_postplan_disposal()`: a cap-killed OPEN PR whose review verdict predates the run is held in `queue/`; `notify_postplan_hold()` DMs the PR URL. Locked by `bin/test-automouse-postplan-disposition`.
@@ -100,3 +102,5 @@ Limits:
 - **Owner posts.** A class a skip, a failed gate and an `UNSURE` verdict each post once. `send_skip_errors` leaves a skip out of its batch post when a fixer owns it.
 
 Switch: `AUTOMOUSE_SKIP_FIXER=0` turns the launcher off, `dry` only logs the launch command, `on` is the default. Preview what one fixer would do with `bin/automouse/skip-fixer --dry-run <slug>`. A live launch needs `NIGHTLY_DIR` to equal the account's real dir, set through `SKIP_FIXER_ACCOUNT_HOME`. Tests: `bin/test-automouse-skip-fixer`.
+
+A refusal report carries the owner-hold line, so no fixer starts.

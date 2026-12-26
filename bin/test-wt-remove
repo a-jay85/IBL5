@@ -510,7 +510,7 @@ R15="$(awk '
         }
         printf "sites=%d missing=%d\n", n, miss
     }' "$SCRIPT_DIR/automouse/run")"
-h_contains "case 15: 9 sites, 0 missing" "$R15" "sites=9 missing=0"
+h_contains "case 15: 10 sites, 0 missing" "$R15" "sites=10 missing=0"
 h_eq "case 15: only the impl_model skip and the diverged-worktree skip are reap-exempt" 2 "$(grep -c 'reap-exempt:' "$SCRIPT_DIR/automouse/run")"
 
 echo "== case 15b: the impl-agent-moved-it-to-skipped branch reaps"

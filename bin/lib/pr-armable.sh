@@ -61,7 +61,7 @@ PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 #                a ticked row nor the sentinel; and a sentinel whose tail names
 #                an explicit type whose matching file is absent from
 #                <changed_files> (AND semantics, see tail-clause) when no row
-#                is ticked.
+#                is ticked. An open box before the section holds too.
 #     UNKNOWN  — there is NO `## Manual Testing` section at all (a hand-made PR,
 #                or one post-plan never processed) -> NOT auto-armable.
 #   The sentinel prefix `No manual testing needed` covers both the template-

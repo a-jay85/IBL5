@@ -161,7 +161,8 @@ def all_rows_ticked(body: str) -> bool:
     """True only when the body holds no open box and every rendered Manual Testing
     section has at least one ticked bold-led item of a top-level bullet list."""
     inp = manual_html.inputs_for(body)
-    return (inp.render_ok and inp.section_found and inp.open_boxes == 0 and inp.open_after == 0
+    return (inp.render_ok and inp.section_found and inp.open_boxes == 0
+            and inp.open_after == 0 and inp.open_before == 0
             and all(ticked > 0 for ticked, _ in inp.per_section()))
 
 

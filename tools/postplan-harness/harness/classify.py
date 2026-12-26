@@ -6,9 +6,11 @@ Pure functions: file list + unified diff text in, Classification out.
 from __future__ import annotations
 
 import dataclasses
+import html
 import os
 import re
 import subprocess
+from collections.abc import Iterator
 
 from .sql_comments import migration_sections
 from .state import Classification
@@ -779,26 +781,51 @@ _CLOSE_CALLS_BLOCK_RE = re.compile(
     + r".*?" + re.escape(CLOSE_CALLS_END), re.S)
 _CC_CLOSING_KW_RE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
-    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
+    r"(?=\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#|GH-)\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
+# The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
+# HTML entity matches first, so no zero-width space lands inside one. After a letter or a
+# digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
+_CC_LIVE_REF_RE = re.compile(
+    r"https?://[^\s`]+|(?<![^\s*_~(])www\.[^\s`]+"
+    r"|(?<!\\)\[(?:\\.|[^\\\[\]])*\]\([^\s()\\]*(?:\s+\"[^\"\\]*\")?\)"
+    r"|&#?\w+;"
+    r"|(?P<ref>(?<![A-Za-z0-9])@(?=\w)|#(?=\d)|(?<![A-Za-z0-9])GH-(?=\d))", re.I)
+
+
+def _cc_break_ref(m: re.Match[str]) -> str:
+    # GitHub decodes `&#64;who` to `@who` before it looks for names to link
+    live = m["ref"] or html.unescape(m[0]) in ("@", "#")
+    return m[0] + "\u200b" if live else m[0]
 
 
 def _cc_text(text: str) -> str:
     """One plan-copied field, made safe for the PR body.
 
     Collapsed to one line, so copied text can never start a heading. `<!--` is broken
-    everywhere, so no marker that CI reads from the body can form. Other `<` are escaped
-    outside code spans, so no raw HTML tag can swallow the body below.
+    everywhere, so no marker that CI reads from the body can form. Every other `<` is
+    escaped too, even in a code span, so no raw HTML tag can swallow the body below. A
+    URL, a link title or a neighbor field can take a backtick, so this function cannot
+    tell which spans GitHub will keep. A field with a `<`, or whose own backticks do not
+    pair up, has its backticks escaped and shows them as plain characters. Text from a
+    code span is then live, so `@name`, `#12` and `GH-12` get a zero-width space and link
+    nothing.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
     Checkboxes are neutralized the way reviewer-verification bullets are.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
-    unclear = "``" in out or "\\`" in out  # backtick pairing unclear: escape everything
-    parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
-    parts[::2] = [p.replace("<", "&lt;") for p in parts[::2]]  # even = outside code spans
-    out = "".join(parts)
+    # `&lt;` shows as written inside a code span, so a field with `<` keeps no spans
+    escape_spans = "<" in out or "``" in out or "\\`" in out or out.count("`") % 2 == 1
+    if escape_spans:
+        # an odd run of backslashes already escapes its backtick: leave it
+        out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
+        # a lone backslash would escape the `&` of `&lt;` and show the entity as text
+        out = re.sub(r"(\\+)<", r"\1\1<", out)
+    out = out.replace("<", "&lt;")
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
+    if escape_spans:  # after the keyword pass, which needs the plain `#12`
+        out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)
     out = _neutralize_checkboxes(out)
     return out
 
@@ -827,10 +854,11 @@ def _cc_join(*parts: str) -> str:
 
 
 def upsert_close_calls(body: str, block: str) -> str:
-    """Idempotent upsert that always lands ahead of `## Manual Testing`.
+    """Idempotent upsert that lands ahead of `## Manual Testing`.
 
     Removes every complete BEGIN..END block, then inserts `block` immediately before the
-    first Manual Testing heading, or appends it when none exists. Remove-then-insert
+    first Manual Testing heading outside a fence or HTML block. Appends it when there is
+    none, or when `_manual_testing_span` cannot tell. Remove-then-insert
     (unlike upsert_manual_confirmation's replace-in-place) also repairs a block that a
     fixer rewrite left below Manual Testing, where it would cut the
     manual_testing_clearance scan window. Empty `block` removes the section. A body with
@@ -843,9 +871,9 @@ def upsert_close_calls(body: str, block: str) -> str:
         body = _cc_join(*parts)
     if not block:
         return body
-    mt = _MANUAL_HEADING_RE.search(body)
-    if mt:
-        return _cc_join(body[:mt.start()], block, body[mt.start():])
+    span = _manual_testing_span(body)
+    if span:
+        return _cc_join(body[:span[0]], block, body[span[0]:])
     return _cc_join(body, block)
 
 
@@ -1005,7 +1033,8 @@ def upsert_after_merge(body: str, block: str) -> str:
     Heading plus a following AFTER_MERGE_END: replace heading-line-start..END
     inclusive (empty `block` removes the section and one surrounding blank line).
     Otherwise a non-empty block goes at `_manual_testing_span(body)[1]`, or at
-    EOF when the body has no `## Manual Testing`. Empty body: return `block`.
+    EOF when that span is None (no visible `## Manual Testing`, or the reader cannot
+    tell). Empty body: return `block`.
     """
     body = body or ""
     if not body.strip():
@@ -1163,9 +1192,9 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
 _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
-# Restore-only span. The arming gate reads GitHub's rendered HTML
-# (harness/manual_html.py), so this Markdown span is used only by the restore
-# below. It ends the `## Manual Testing` window at the next `^## ` line only; a
+# Section span for the body edits, never for the arming gate, which reads GitHub's
+# rendered HTML (harness/manual_html.py). Its users are the restore below, the
+# upserts that place a block by it, and the tick sentinel. It ends the `## Manual Testing` window at the next `^## ` line only; a
 # `###` line is inside the window (backlog#1188), so its end regex is this one,
 # never _NEXT_HEADING_RE. Every restored body that is posted goes through
 # manual_html.guard_section, which compares the rendered section before and
@@ -1304,28 +1333,179 @@ MANUAL_TESTING_SENTINEL_TICKED = (
     "Phase 6.7; each is covered by an automated check that passed.")
 
 
-def _manual_testing_span(body: str) -> tuple[int, int] | None:
-    """`(start, end)` of the restore window: the first unfenced
-    `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
-    Restore-only; strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+# A backtick run whose info string holds a backtick is inline code, not a fence.
+_FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,}) *$")
+_LIST_MARKER_RE = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])(?=( +)[^ ]| *$)")
+_THEMATIC_BREAK_RE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
+_ATX_HEADING_RE = re.compile(r" {0,3}#{1,6}(?: |$)")
+# HTML blocks that run to their own end text, through blank lines: (opener, end).
+_HTML_TO_END = tuple((re.compile(" {0,3}" + o, re.I), re.compile(e, re.I)) for o, e in (
+    (r"<!--", r"-->"), (r"<\?", r"\?>"), (r"<!\[(?-i:CDATA)\[", r"\]\]>"),
+    (r"<!(?-i:[A-Z])", r">"),
+    (r"<(?:script|pre|style|textarea)(?=[ >]|$)", r"</(?:script|pre|style|textarea)>")))
+_HTML_LIKE_RE = re.compile(r" {0,3}<[A-Za-z/]")
+# Raw HTML inside list, quote and footnote markers, and complete comments and tags.
+_NESTED_HTML_RE = re.compile(r"(?:[ >]|[-*+] |\d{1,9}[.)] |\[\^[^\]]*\]:)*<[A-Za-z/!?]")
+_HTML_START_RE = re.compile(r"<[A-Za-z/!?]")
+_CLOSED_HTML_RE = re.compile(
+    r"""<!--(?:-?>|.*?-->)|<(?!!--)[A-Za-z/!?](?:"[^"]*"|'[^']*'|[^'">])*>""", re.S)
+# Lines as GitHub splits them. str.splitlines also breaks on form feeds and U+2028.
+_MD_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
-    Fence state follows armable._fence_step from the top of the body, the same
-    as tests/md_window._manual_section. A fenced `## rerun` line therefore does not end
-    the span, so the rows after it stay protected from fixer edits. A `## `
-    line inside an HTML comment does not end it either (`_uncomment_lines`).
-    """
-    from .armable import _fence_step, _uncomment_lines  # armable imports classify at load time
 
-    start = None
-    opener: str | None = None
+def _html_left_open(raw: str) -> str:
+    """`raw` from its first comment or tag that does not end, or "". GitHub passes raw HTML
+    on as written, so an open one swallows what follows, even past the end of its block."""
     pos = 0
-    for line, seen in zip(body.splitlines(keepends=True), _uncomment_lines(body)):
-        is_fence, opener = _fence_step(seen, opener)
-        if not is_fence and opener is None:
-            if start is None and _MANUAL_HEADING_RE.match(seen):
-                start = pos
-            elif start is not None and _NEXT_SECTION_RE.match(seen):
-                return start, pos
+    while start := _HTML_START_RE.search(raw, pos):
+        closed = _CLOSED_HTML_RE.match(raw, start.start())
+        if not closed:
+            return raw[start.start():]
+        pos = closed.end()
+    return ""
+
+
+def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
+    """Each line of `body`, with whether a column-0 heading there renders as one:
+    True, False (inside a fence or HTML block), or None (this reader cannot tell).
+    It stops after the first None.
+
+    A column-0 heading closes every list item, so only a TOP-LEVEL fence or HTML block
+    can hide it. A fence run indented 0-1 columns is always top level, and one indented
+    4+ never is. One indented 2-3 is either top level or inside a list item, so the
+    reader tracks the outermost item only while it is certain about it.
+    """
+    fence = ""  # the open top-level fence's run
+    html_end = None  # the open HTML block's end pattern
+    maybe_html = False  # a tag line: may be an HTML block, which ends at a blank line
+    item: int | None = 0  # open top-level item's content column; 0 no item; None unknown
+    empty_item = False  # the line above is a bare list marker
+    raw_html = False  # a line since the last blank one may hold raw HTML
+    raw = ""  # what that HTML has left open so far
+    para: bool | None = False  # the line above is paragraph text; None unknown
+    for line in _MD_LINE_RE.findall(body):
+        text = line.rstrip("\r\n").expandtabs(4)
+        indent = len(text) - len(text.lstrip(" "))
+        if fence:
+            closer = _FENCE_CLOSE_RE.match(text)
+            if closer and closer.group(1).startswith(fence):
+                fence = ""
+            yield line, False
+            continue
+        if html_end:
+            raw += text + "\n"
+            if html_end.search(text):
+                html_end = None
+                if _html_left_open(raw):
+                    yield line, None
+                    return
+                raw_html, raw = False, ""
+            yield line, False
+            continue
+        if indent == len(text) or text.startswith(("#", "`", "~")):
+            if raw:
+                yield line, None
+                return
+            if indent == len(text) or not maybe_html:  # code in an HTML block is raw HTML
+                raw_html = False
+        if indent == len(text):  # blank
+            if empty_item:  # a blank line right under a bare marker ends its item
+                item = None
+            para = maybe_html = empty_item = False
+            yield line, True
+            continue
+        empty_item = False
+        if raw_html or _NESTED_HTML_RE.match(text):
+            raw_html, raw = True, _html_left_open(raw + text + "\n")
+        # A nested block's comment or quoted value must end on its line: the `-->` or quote
+        # on a later line may be plain text. A tag this long is not worth following.
+        cut_off = ("<!--" in raw or raw.count('"') % 2 or raw.count("'") % 2
+                   or len(raw) > 2000)
+        if item and indent >= item:  # inside the item, so never top level
+            if cut_off:
+                yield line, None
+                return
+            para = None
+            yield line, True
+            continue
+
+        opener = _FENCE_OPEN_RE.match(text)
+        html = next((end for start, end in _HTML_TO_END if start.match(text)), None)
+        if maybe_html and html and html.search(text):
+            html = None  # a one-line comment under a tag line: the tag line's rules hold
+        if (opener or html) and item is None and indent >= 2:
+            yield line, None
+            return
+        if maybe_html and (opener or html or text.startswith("#")):
+            yield line, None
+            return
+        if opener:
+            fence, item, para = opener.group(1), 0, False
+            yield line, False
+            continue
+        if html:
+            if not html.search(text):
+                html_end = html
+            elif raw:
+                yield line, None
+                return
+            item, para = 0, False
+            yield line, False
+            continue
+        yield line, None if cut_off else True
+        if cut_off:
+            return
+
+        closes_item = item is not None or indent < 2
+        if maybe_html:  # a marker here may be raw HTML
+            item = 0 if item == 0 and not _LIST_MARKER_RE.match(text) else None
+            para = None
+        elif _THEMATIC_BREAK_RE.match(text) or _ATX_HEADING_RE.match(text):
+            item, para = 0 if closes_item else None, False
+        elif marker := _LIST_MARKER_RE.match(text):
+            number, gap = marker.group(1), len(marker.group(2) or "")
+            # An empty item, or a number other than 1, cannot interrupt a paragraph.
+            # Under an open item the paragraph is the item's, so a sibling always starts.
+            interrupts = gap and int(number or 1) == 1
+            if closes_item and (item or para is False or interrupts):
+                # 5+ spaces after the marker: indented code, one column in
+                item = marker.end() + (gap if 1 <= gap < 5 else 1)
+                empty_item = not gap
+                para = True if gap < 5 and text[item:item + 1].isalpha() else None
+            else:
+                item = para = None
+        elif re.match(r" {0,3}>", text):
+            item, para = 0 if closes_item else None, None
+        else:  # text: under a paragraph it may continue the item, else it ends the item
+            maybe_html = bool(_HTML_LIKE_RE.match(text))
+            if item and para and text[:1].isalpha():
+                continue
+            if item != 0:
+                item = 0 if para is False and closes_item else None
+            para = None
+
+
+def _manual_testing_span(body: str) -> tuple[int, int] | None:
+    """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
+    outside a fence or HTML block, to the next such `^## ` line or EOF.
+    strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+
+    A fenced `## rerun` line does not end the span, so the rows after it stay protected
+    from fixer edits. None when there is no such heading, and also when
+    `_top_level_lines` cannot tell what is fenced: callers then append at the end or
+    leave the body alone, so no edit splits a code block. An append after a fence that
+    never closes still lands inside that fence.
+    """
+    start = None
+    pos = 0
+    for line, visible in _top_level_lines(body):
+        if visible is None:
+            return None
+        if visible and start is None and _MANUAL_HEADING_RE.match(line):
+            start = pos
+        elif visible and start is not None and _NEXT_SECTION_RE.match(line):
+            return start, pos
         pos += len(line)
     return None if start is None else (start, len(body))
 

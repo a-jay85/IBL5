@@ -15,12 +15,13 @@
 #        or is com.ibl5.postplan-now-<name>-<number>. A short name can match an
 #        unrelated label; that only keeps a stack up.
 #    _pool-* slots are left alone.
-# 2. Brings <worktree-name> up:
+# 2. Brings <worktree-name> up; a stack from a failed start is refused, running or stopped;
+#    --fresh rebuilds it:
 #      - already running: left as is;
 #      - stopped containers exist: docker start them (same DB as before);
 #      - otherwise, or with --fresh or any wt-up args: bin/wt-up (fresh DB).
 #
-# Exit: 0 ok or --help; 2 usage error; otherwise the docker start or wt-up exit code.
+# Exit: 0 ok or --help; 1 the stack came from a failed start; 2 usage error; otherwise the docker start or wt-up exit code.
 # A failed stop of another stack is reported and does not block the switch.
 # Test: bin/test-wt-preview.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -102,6 +103,20 @@ stack_running() {
   php_running "$1" && [ "$(docker inspect -f '{{.State.Running}}' "ibl5-db-$1" 2>/dev/null)" = true ]
 }
 
+# refuse_failed_start <slug> <url>: exits 1 when bin/wt-stack has a failed start on record for
+# the container that exists now. A running and a stopped container both keep their ID.
+refuse_failed_start() {
+  local why check_rc
+  why=$("$BIN_DIR/wt-stack" check-start "$1" 2>/dev/null)
+  check_rc=$?
+  [ "$check_rc" -eq 3 ] || return 0
+  echo "ERROR: $TARGET came from a failed start, so its database may be half loaded: $2" >&2
+  echo "  $why" >&2
+  echo "  Rebuild it: bin/wt-preview $TARGET --fresh --force" >&2
+  echo "  If you repaired the database by hand, delete the record file named above." >&2
+  exit 1
+}
+
 # in_use <name> <slug>: prints why an agent may be using the stack; returns 1 when idle.
 in_use() {
   local name="$1" slug="$2" recorded live entry label
@@ -152,6 +167,7 @@ slug=$(slug_of "$TARGET_WT")
 url="http://$slug.localhost/ibl5/"
 
 if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
+  refuse_failed_start "$slug" "$url"
   if stack_running "$slug"; then
     echo "already up: $url"
     exit 0
@@ -174,12 +190,17 @@ if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
   fi
 fi
 
+before=$(docker inspect -f '{{.Id}}' "ibl5-php-$slug" 2>/dev/null | head -n 1)
 "$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
 rc=$?
+# wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
+slug=$(slug_of "$TARGET_WT")
+url="http://$slug.localhost/ibl5/"
+"$BIN_DIR/wt-stack" record-start "$slug" "$rc" "$before" \
+  || echo "WARNING: could not record the start result for $TARGET" >&2
 if [ "$rc" -eq 0 ]; then
-  # wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
-  slug=$(slug_of "$TARGET_WT")
-  url="http://$slug.localhost/ibl5/"
+  # Exit 0 can also mean wt-up skipped the build and left a half-loaded stack in place.
+  refuse_failed_start "$slug" "$url"
   echo "started $TARGET (fresh DB): $url"
 fi
 exit "$rc"

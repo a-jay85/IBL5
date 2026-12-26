@@ -33,7 +33,7 @@ case "$1" in
     [ -f "$STATE/st-$s" ] || exit 1
     case "$fmt" in
       *Running*) [ "$(cat "$STATE/st-$s")" = running ] && echo true || echo false ;;
-      *Id*) echo "cid-$s" ;;
+      *Id*) cat "$STATE/id-$s" 2>/dev/null || echo "cid-$s" ;;
       *Labels*) echo "ibl5-$s" ;;
     esac
     exit 0 ;;
@@ -58,7 +58,12 @@ STUB
 #!/usr/bin/env bash
 echo "wt-up $*" >> "$STATE/calls"
 s=$(head -n 1 "$WT_PREVIEW_PARENT/$1/.wt-slug" 2>/dev/null || echo "$1")
-echo running > "$STATE/st-$s"
+if [ "${STUB_WT_UP_SKIP:-}" != 1 ]; then
+  n=$(( $(cat "$STATE/counter" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$STATE/counter"
+  echo "built-$n" > "$STATE/id-$s"
+  echo running > "$STATE/st-$s"
+fi
 exit "${STUB_WT_UP_RC:-0}"
 STUB
   cat > "$T/bin/wt-down" <<'STUB'
@@ -87,10 +92,11 @@ reset_case() {
   CASES=$((CASES + 1))
   rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
   mkdir -p "$T/state" "$T/home/queue" "$T/wts"
-  unset STUB_START_RC STUB_WT_UP_RC
+  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP
   write_stubs
   cp "$REPO/bin/wt-preview" "$T/bin/wt-preview"
-  chmod +x "$T/bin/wt-preview"
+  cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
+  chmod +x "$T/bin/wt-preview" "$T/bin/wt-stack"
 }
 
 # add_wt <name> [slug] [state]: a worktree dir; with a state, its stack exists.
@@ -224,6 +230,67 @@ case_wt_up_fails() {
   ! grep -qF started <<< "$OUT" || fail wt-up-fails "printed started on failure"
 }
 
+FAILED_REC() { echo "$T/home/.cache/ibl5-wt-stack-failed/$1"; }
+# set_failed <slug>: a failed start on record for the stub's default container ID.
+set_failed() {
+  mkdir -p "$(dirname "$(FAILED_REC "$1")")"
+  printf 'cid-%s\n1\n' "$1" > "$(FAILED_REC "$1")"
+}
+
+case_failed_up_then_rerun_refused() {
+  reset_case
+  add_wt b
+  STUB_WT_UP_RC=1 run_wp b
+  expect_eq failed-up "exit" "$RC" 1
+  echo b > "$T/wts/b/.wt-slug"
+  run_wp b
+  expect_eq failed-up-rerun "exit" "$RC" 1
+  want failed-up-rerun "says why" "$ERR" "came from a failed start"
+  want failed-up-rerun "rebuild hint" "$ERR" "bin/wt-preview b --fresh --force"
+  ! grep -qF 'already up:' <<< "$OUT" || fail failed-up-rerun "printed already up: $OUT"
+}
+
+case_failed_up_stopped_refused() {
+  reset_case
+  add_wt b b stopped
+  set_failed b
+  run_wp b
+  expect_eq failed-stopped "exit" "$RC" 1
+  ! grep -qF resumed <<< "$OUT" || fail failed-stopped "printed resumed: $OUT"
+  expect_eq failed-stopped "no docker start" "$(calls)" NONE
+}
+
+case_fresh_skip_still_refused() {
+  reset_case
+  add_wt b b running
+  set_failed b
+  STUB_WT_UP_SKIP=1 run_wp b --fresh
+  expect_eq fresh-skip "exit" "$RC" 1
+  ! grep -qF '(fresh DB)' <<< "$OUT" || fail fresh-skip "printed fresh DB: $OUT"
+}
+
+case_fresh_rebuild_clears() {
+  reset_case
+  add_wt b b running
+  set_failed b
+  run_wp b --fresh
+  expect_eq fresh-rebuild "exit" "$RC" 0
+  want fresh-rebuild "started line" "$OUT" "started b (fresh DB)"
+  [ ! -f "$(FAILED_REC b)" ] || fail fresh-rebuild "record file still there"
+  run_wp b
+  want fresh-rebuild "next run" "$OUT" "already up:"
+}
+
+case_bad_arg_keeps_good_stack() {
+  reset_case
+  add_wt b b running
+  STUB_WT_UP_RC=1 STUB_WT_UP_SKIP=1 run_wp b --bogus
+  expect_eq bad-arg "exit" "$RC" 1
+  run_wp b
+  expect_eq bad-arg "next exit" "$RC" 0
+  want bad-arg "next run" "$OUT" "already up:"
+}
+
 case_usage_errors() {
   reset_case
   run_wp
@@ -280,6 +347,11 @@ case_fresh_and_args_run_wt_up
 case_pr_slug_and_pool
 case_docker_start_fails
 case_wt_up_fails
+case_failed_up_then_rerun_refused
+case_failed_up_stopped_refused
+case_fresh_skip_still_refused
+case_fresh_rebuild_clears
+case_bad_arg_keeps_good_stack
 case_usage_errors
 
 if [ "$FAILS" -eq 0 ]; then

@@ -578,7 +578,16 @@ FINAL=0
 revert_pending() {
     trap - EXIT INT TERM HUP
     if [ -n "$CHILD" ]; then
+        # A check that has only just been started can miss a TERM, and the wait would then
+        # last the whole check. Send it again at 0.5 s steps, three times at most. The gap
+        # lets a check that did get it finish its own cleanup first.
         kill -TERM "$CHILD" 2>/dev/null
+        _tries=0
+        while [ "$_tries" -lt 30 ] && kill -0 "$CHILD" 2>/dev/null; do
+            sleep 0.05
+            _tries=$((_tries + 1))
+            [ $((_tries % 10)) -ne 0 ] || kill -TERM "$CHILD" 2>/dev/null
+        done
         wait "$CHILD" 2>/dev/null
         CHILD=""
     fi

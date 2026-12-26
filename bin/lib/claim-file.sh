@@ -33,8 +33,8 @@ claim_file() {
 # the re-check found the lock live, or another caller re-took it first.
 # The mutex name ends in .lock so bin/automouse/queue move_sidecars skips it like a run
 # lock. A mutex whose owner pid is dead, or older than _CLAIM_RECLAIM_GRACE seconds, was
-# left by a run killed mid-reclaim and is reaped once. Two callers reaping the same
-# orphaned mutex at once is the one window left, the same one wtlock_acquire accepts.
+# left by a run killed mid-reclaim and is reaped once, through claim_clear_orphan, so two
+# callers that find the same orphaned mutex cannot both end up owning the lock.
 _CLAIM_RECLAIM_GRACE=30
 
 # claim_dir_fresh <dir>: rc 0 when <dir> is no older than _CLAIM_RECLAIM_GRACE seconds. A lock
@@ -48,13 +48,48 @@ claim_dir_fresh() {
     [ $(( now - age )) -le "$_CLAIM_RECLAIM_GRACE" ]
 }
 
-_claim_reclaim_orphaned() {
-    local m="$1" o now age
-    o=$(cat "$m/owner" 2>/dev/null) || o=""
+# claim_clear_orphan <mutexdir> <orphan-fn>: remove a reclaim mutex left by a killed run.
+# rc 0 = this call removed it; the caller still has to take it with mkdir + claim_file.
+# rc 1 = left in place: "<orphan-fn> <mutexdir>" says it is live, another clearer holds the
+# guard, or perl is missing. The guard is a non-blocking kernel lock on the mutex's parent
+# dir, and the orphan check runs again under it, so a slow clearer cannot delete a mutex
+# that another caller has cleared and re-taken. The kernel drops the lock when the holder
+# dies, so a killed clearer leaves nothing to reap. macOS has no flock(1), hence perl.
+claim_clear_orphan() {
+    local m="$1" orphaned="$2"
+    "$orphaned" "$m" || return 1
+    if ! command -v perl >/dev/null 2>&1; then
+        printf 'claim_clear_orphan: perl not found, leaving %s in place\n' "$m" >&2
+        return 1
+    fi
+    (
+        perl -MFcntl=:flock -e 'open(my $f, "<&=", 9) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' || exit 1
+        [ -d "$m" ] || exit 1
+        "$orphaned" "$m" || exit 1
+        rm -rf "$m"
+    ) 9<"$(dirname "$m")"
+}
+
+# rc 0 = "<owner>" is a pid and that process is gone.
+_claim_owner_dead() {
+    local o="$1"
     case "$o" in
         ''|*[!0-9]*) ;;
         *) kill -0 "$o" 2>/dev/null || return 0 ;;
     esac
+    return 1
+}
+
+_claim_reclaim_orphaned() {
+    local m="$1" o now age
+    o=$(cat "$m/owner" 2>/dev/null) || o=""
+    if _claim_owner_dead "$o"; then
+        # The holder may have released and exited since the read above, and a new caller's
+        # mkdir (which skips the guard) may own <mutexdir> now. Orphaned only if the dead
+        # pid is still the one named there.
+        [ "$(cat "$m/owner" 2>/dev/null)" = "$o" ]
+        return
+    fi
     now=$(date +%s)
     age=$(stat -c %Y "$m" 2>/dev/null || stat -f %m "$m" 2>/dev/null || echo "$now")
     # A dir that vanishes and returns between the two stat calls makes Linux "stat -f" print
@@ -67,9 +102,7 @@ claim_reclaim() {
     local d="$1" name="$2" stale="$3" m="$1.reclaim.lock" rc=1 take=0
     shift 3
     if ! { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$$"; }; then
-        _claim_reclaim_orphaned "$m" || return 1
-        # inline-reclaim-ok: orphan clear of the reclaim mutex itself; two clearers can still race here
-        rm -rf "$m"
+        claim_clear_orphan "$m" _claim_reclaim_orphaned || return 1
         { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$$"; } || return 1
     fi
     # Under the mutex, re-judge: another caller may have re-taken the lock since the

@@ -16,7 +16,7 @@
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
 # backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
 # RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
-# PA8-PA19 an interrupted sync,
+# PA8-PA20 an interrupted sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -943,14 +943,17 @@ pa_dead_stderr PA13 HUP 129 "trap '' PIPE"
 # PA17-PA18: the signal goes to the whole process group, as when the terminal closes under
 # `2>&1 | tee`. bash then reports the killed pipeline to the dead stderr before it runs a trap.
 # PA19: only the reader dies, and the next message gets SIGPIPE. Signal 0 sends nothing.
-pa_dead_reader() {  # <label> <signal> <STUB_SIGNAL_GROUP>
+# PA20: the same when the caller ignores SIGPIPE, as GitHub Actions does. bash cannot trap it
+# then, so the message fails and `set -e` ends the script.
+pa_dead_reader() {  # <label> <signal> <STUB_SIGNAL_GROUP> [1: the caller ignores SIGPIPE]
     local l="$1"
     : > "$PA_TABLES"
     printf '%s\n' "$R_PRE" > "$TMP/hist"
     # shellcheck disable=SC2016  # the wrapper's bash expands these
     run_sync "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="SELECT 1;" \
-        STUB_SIGNAL="$2" STUB_SIGNAL_GROUP="$3" STUB_READER="$TMP/reader" bash -c '
+        STUB_SIGNAL="$2" STUB_SIGNAL_GROUP="$3" STUB_IGNORE_PIPE="${4:-}" STUB_READER="$TMP/reader" bash -c '
             export STUB_HARNESS_PID=$$
+            [ -z "${STUB_IGNORE_PIPE:-}" ] || trap "" PIPE
             exec 3> >(echo "$BASHPID" > "$STUB_READER"; exec cat > /dev/null)
             set -m
             "$@" >&3 2>&3 3>&- &
@@ -966,6 +969,7 @@ for sig in HUP TERM; do
     assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
 done
 pa_dead_reader PA19 0 ""
+pa_dead_reader PA20 0 "" 1
 
 # PA14: the replay has read prod's list but changed nothing yet, so history must be rewound.
 # Without the rewind the next sync finds nothing to replay.

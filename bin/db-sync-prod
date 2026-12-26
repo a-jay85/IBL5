@@ -554,9 +554,11 @@ ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non
 # bash runs the trap once the current pipeline ends. Further signals are ignored so the
 # cleanup finishes. A lost terminal or a dead `| tee` makes every message fail, so the
 # handler also ignores SIGPIPE and turns off `set -e`: a failed message must not stop the
-# cleanup. The EXIT trap still closes the tunnel.
+# cleanup. bash cannot trap a signal that the caller ignored, and then a dead reader ends the
+# script through `set -e` instead. So the EXIT trap runs the same cleanup when a step is still
+# open, and it closes the tunnel. A failure branch that has cleaned up sets SYNC_STAGE to empty.
 SYNC_STAGE=""
-sync_interrupted() {  # <exit-status>
+undo_open_sync() {
     trap '' HUP INT TERM PIPE
     set +e
     # The replay has matched history to the local tables, so a rewind would be wrong.
@@ -576,8 +578,19 @@ sync_interrupted() {  # <exit-status>
             drop_tables_this_run_created # after an interrupted load
         fi
     fi
+    SYNC_STAGE=""
+}
+sync_interrupted() {  # <exit-status>
+    undo_open_sync
     exit "$1"
 }
+sync_exit() {
+    local rc=$?
+    undo_open_sync
+    db_ssh_tunnel_close
+    exit "$rc"
+}
+trap sync_exit EXIT
 trap 'sync_interrupted 129' HUP
 trap 'sync_interrupted 130' INT
 trap 'sync_interrupted 143' TERM
@@ -633,6 +646,7 @@ if [ -n "$SNAPSHOT" ]; then
       fi
       restore_pre_sync_history # snapshot load failed
       drop_tables_this_run_created # after snapshot load failure
+      SYNC_STAGE=""
       exit 1
   }
   SYNC_STAGE=loaded
@@ -644,6 +658,7 @@ if [ -n "$SNAPSHOT" ]; then
           printf '  Backup file retained at: %s\n' "$PRESERVE_TMP" >&2
           print_replay_hint "$PRESERVE_TMP"
           restore_pre_sync_history # backup replay failed
+          SYNC_STAGE=""
           exit 1
       }
       rm -f "$PRESERVE_TMP"
@@ -675,6 +690,7 @@ else
           "$DB_CONTAINER" >&2
       restore_pre_sync_history # prod load failed
       drop_tables_this_run_created # after prod load failure
+      SYNC_STAGE=""
       exit 1
   }
   SYNC_STAGE=loaded
@@ -704,6 +720,7 @@ if ! db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "
     printf 'ERROR: the schema_migrations backfill failed. %s holds the synced data without an up-to-date migration list.\n' \
         "$DB_CONTAINER" >&2
     restore_pre_sync_history # backfill failed
+    SYNC_STAGE=""
     exit 1
 fi
 
@@ -732,6 +749,7 @@ if [ "$_replay_rc" -ne 0 ]; then
         printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
         printf '  bin/db-migrate alone would run the pending migration against tables the sync already updated.\n' >&2
     fi
+    SYNC_STAGE=""
     exit 1
 fi
 SYNC_STAGE=""

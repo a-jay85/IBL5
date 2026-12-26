@@ -9,14 +9,18 @@ Set PR_BODY_CORPUS=<path> to run the same assertions against a fresh capture.
 """
 import json
 import os
+import re
 
 import pytest
 
 from md_window import _manual_section
-from harness.armable import manual_testing_clearance
+from harness.armable import (_fence_step, _uncomment_lines,
+                            manual_testing_clearance)
 from harness.classify import (MANUAL_TESTING_SENTINEL, _MANUAL_HEADING_RE,
                               _NEXT_HEADING_RE, _manual_testing_span,
-                              restore_manual_testing_section)
+                              restore_manual_testing_section,
+                              upsert_manual_confirmation,
+                              upsert_reviewer_verification)
 
 FIXTURE = os.environ.get("PR_BODY_CORPUS") or os.path.join(
     os.path.dirname(__file__), "fixtures", "pr-bodies-corpus.json")
@@ -122,3 +126,50 @@ def test_old_let_a_level3_counterfeit_into_the_gate_window(number, body):
     new, _ = restore_manual_testing_section(body + SHAPES["counterfeit-level3"], body)
     assert _manual_section(old) != _manual_section(body)
     assert _manual_section(new) == _manual_section(body)
+
+
+# Insert points of the hold-notice upserts (backlog#2716).
+
+def _confirmation_v1(body: str, block: str) -> str:
+    """Frozen fence-blind insert of upsert_manual_confirmation. Do not update it."""
+    m = _MANUAL_HEADING_RE.search(body)
+    if m:
+        return body[:m.start()] + block + "\n\n" + body[m.start():]
+    return body.rstrip() + "\n\n" + block + "\n"
+
+
+def _reviewer_v1(body: str, block: str) -> str:
+    """Frozen fence-blind insert of upsert_reviewer_verification. Do not update it."""
+    m = _MANUAL_HEADING_RE.search(body)
+    n = re.search(r"^#{2,6}\s*\S", body[m.end():], re.M) if m else None
+    if n:
+        at = m.end() + n.start()
+        return body[:at] + block + "\n\n" + body[at:]
+    return body.rstrip() + "\n\n" + block + "\n"
+
+
+def _has_hidden_heading(body: str) -> bool:
+    """A `##`-or-deeper line sits in a fence or an HTML comment."""
+    opener = None
+    for raw, seen in zip(body.splitlines(), _uncomment_lines(body)):
+        _, opener = _fence_step(seen, opener)
+        if re.match(r"#{2,6}\s*\S", raw) and (opener is not None or seen != raw):
+            return True
+    return False
+
+
+PLAIN = [(n, b) for n, b in CORPUS if not _has_hidden_heading(b)]
+
+
+def test_insert_point_corpus_is_not_empty():
+    assert PLAIN
+
+
+@pytest.mark.parametrize("live,frozen", [
+    (upsert_manual_confirmation, _confirmation_v1),
+    (upsert_reviewer_verification, _reviewer_v1),
+], ids=["confirmation", "reviewer"])
+@pytest.mark.parametrize("number,body", PLAIN, ids=[f"pr{n}" for n, _ in PLAIN])
+def test_insert_point_unchanged_without_hidden_heading(number, body, live, frozen):
+    body = live(body, "")  # drop a block the captured body already carries
+    assert live(body, "BLOCK") == frozen(body, "BLOCK")

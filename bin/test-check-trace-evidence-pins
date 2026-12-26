@@ -197,6 +197,42 @@ grouped_var() { const_load TestGroup pl-0032.jsonl; }
 sibling_capture() { const_load TestHelperOnly pl-0031.jsonl; }
 loads_nothing() { const_load TestLoadsNothing pl-0032.jsonl; }
 
+# One file: a method shares the helper's name, and two tests sit on one line each.
+one_line_load() {                                           # <Test> <entry capture name>
+  capture pl-0001.jsonl 1
+  capture pl-0002.jsonl 2
+  cat > "$R/$SIM/pl0001_test.go" <<'EOF'
+package sim
+
+func load(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func (s stub) load() int {
+	return 1
+}
+
+func TestShared(t *testing.T) {
+	load(t)
+}
+
+func TestOneLine(t *testing.T) { load(t) }
+
+func TestOneLineComment(t *testing.T) { load(t) } // one line
+
+func TestNext(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0002.jsonl")
+}
+EOF
+  readme_base
+  entry port-pl-0001.json pl0001_test.go "$1" "$2"
+  commit change
+}
+shared_name() { one_line_load TestShared pl-0001.jsonl; }
+one_line_test() { one_line_load TestOneLine pl-0001.jsonl; }
+one_line_next() { one_line_load TestOneLine pl-0002.jsonl; }
+one_line_comment() { one_line_load TestOneLineComment pl-0002.jsonl; }
+
 capture_missing() {
   readme_base
   trio 0010
@@ -364,6 +400,10 @@ run_case check2-helper-passed-by-name              helper_by_name           0 'O
 run_case check2-grouped-var                        grouped_var              0 'OK'
 run_case check2-sibling-test-capture               sibling_capture          1 'check 2'
 run_case check2-loads-nothing                      loads_nothing            1 'check 2'
+run_case check2-method-shares-helper-name          shared_name              0 'OK'
+run_case check2-one-line-test                      one_line_test            0 'OK'
+run_case check2-one-line-test-stops-there          one_line_next            1 'check 2'
+run_case check2-one-line-test-with-comment         one_line_comment         1 'check 2'
 run_case check3-capture-missing                    capture_missing          1 'check 3'
 run_case check4-copy-kept                          copy_kept                0 'OK'
 run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'

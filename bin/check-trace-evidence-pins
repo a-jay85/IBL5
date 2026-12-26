@@ -110,12 +110,17 @@ def declared(code):
 def loaded_names(source, test):
     """Names the test can load: quoted in its body, or in the same-file functions, consts and vars it reaches."""
     code = strip_comments(source)
-    body = re.search(r"^func " + re.escape(test) + r"\(.*?^\}", code, re.M | re.S)
+    code = re.sub(r"[ \t]+$", "", code, flags=re.M)  # a stripped comment leaves a space
+    funcs, body = {}, None
+    for match in GO_FUNC.finditer(code):
+        # A method and a function can share a name, so keep both bodies.
+        funcs[match[1]] = funcs.get(match[1], "") + match[0] + "\n"
+        if match[0].startswith(f"func {test}("):
+            body = match[0]
     if body is None:
         return None
-    funcs = {m[1]: m[0] for m in GO_FUNC.finditer(code)}
     decls = declared(code)
-    seen, names, todo = set(), set(), [body[0]]
+    seen, names, todo = set(), set(), [body]
     while todo:
         text = todo.pop()
         names |= literals(text)

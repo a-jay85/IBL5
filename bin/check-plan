@@ -2494,6 +2494,30 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_jn_word_re" "$PLAN_
 fi
 
 # ---------------------------------------------------------------------------
+# Gate JCL: a plan with jsb-native work and no jsb-native commit line under ## Outcome.
+# The post-plan harness holds such a PR as no-marker, so this gate names the gap at plan
+# time. jsb_proof.needs_commit_line decides both, so the two cannot disagree. A read-only
+# entry never fires. Skipped when the harness is not beside this script.
+# fence-blind-ok: the grep only decides whether to ask; needs_commit_line reads the plan.
+# ---------------------------------------------------------------------------
+_jcl_pkg="$(dirname "${_mu_helper:-}")/../../tools/postplan-harness"
+if [ -f "$_jcl_pkg/harness/jsb_proof.py" ] \
+    && grep -qE 'jsb-native|tools/(parity_loop|vm)' "$PLAN_FILE"; then
+    _jcl_out="$(PYTHONPATH="$_jcl_pkg${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+import sys
+from pathlib import Path
+from harness.jsb_proof import needs_commit_line
+plan = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+print("missing" if needs_commit_line(plan) else "ok")
+' "$PLAN_FILE" 2>/dev/null)" || _jcl_out=error
+    if [ "$_jcl_out" = missing ]; then
+        viol "[JCL] the plan shows jsb-native work (a Proof line or a Critical Files entry) but has no jsb-native commit line, and the post-plan harness would hold the PR as no-marker. Add \`**jsb-native commit:** pending\` under ## Outcome, below the Proof line, and replace pending with the 40-hex main commit once the jsb-native PR merges. When the plan only reads the file, mark its Critical Files entry (read-only reference) instead."
+    elif [ "$_jcl_out" != ok ]; then
+        viol "[JCL] could not run harness.jsb_proof.needs_commit_line on this plan, so the jsb-native commit line was not checked. Run python3 -c 'import harness.jsb_proof' from tools/postplan-harness to see the error."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Gate ND: a `**No diff:** <reason>` phase marker. The post-plan harness reads it only
 # from a `## Phase N:` / `## Step N:` body (planfile.parse_phases) and honors it only
 # with a reason of NO_DIFF_MIN_REASON (15) characters or more; anything else is a silent

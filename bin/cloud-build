@@ -389,7 +389,7 @@ check_gh_pr() {
 # Flags, each with an optional value: `--cwd ibl5`, `--cwd=ibl5`, `-C ibl5`. No {n}, for awk.
 PM_FLAGS_RE='( +--?[A-Za-z][A-Za-z-]*(=[^ `;|&]*| +[^- `;|&][^ `;|&]*)?)*'
 PW_RE="((npx|bunx)$PM_FLAGS_RE|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?) (playwright|@playwright/test)(@[^ \`;|&]*)? test|[^ \`;|&]*\.bin/playwright test|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( run)?$PM_FLAGS_RE test:e2e(:[a-z0-9:-]+)?"
-STACK_START_RE='bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-up'
+STACK_START_RE='bin/wt-stack start|bin/wt-(up|preview) (-{0,2}[a-z0-9]|[<$"#])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-(up|preview)'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|'"$PW_RE"
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
 E2E_TEST_RE="$PW_RE|bin/e2e-wt|bin/test e2e"
@@ -478,6 +478,8 @@ SPAN_ALONE_RE="$SPAN_OPEN_RE( *\$|\.( |\$)|, (then|and) )"
 NAMED_RUN_RE="(([Ff]irst|[Nn]ext|[Ff]inally|[Ll]ast|[Aa]lso|[Aa]gain),|(^ *|[.;:,(!?>|*-] *|[Aa]nd )([Nn]ow|[Nn]ext|[Ff]inally|[Ll]astly|[Aa]fterwards?|[Aa]fter that|[Ll]ater( on)?),?|(^|[^A-Za-z])[Dd]o:?) +[*_]*\`${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}|(^|[^A-Za-z])([Rr](e-?)?un(s|ning)?|[Aa]pply|[Ee]xecute|[Ii]nvoke|[Cc]all|[Ll]aunch|[Tt]rigger|[Ss]tart|[Kk]ick off)[*_]*( +[A-Za-z0-9_-]+){0,4}:?[*_]* +[*_]*\`${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}"
 # A list item that is only a command. Its intro says whether the list is run or edited.
 BARE_CMD_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'"$CMD_PRE_RE"'(\./|ibl5/)?bin/[a-z0-9-]+( [^`]*)?`[*_.;, ]*$'
+# "- \`bin/db-migrate\` to apply it." and "- \`bin/db-migrate\` (applies it)": a command and its purpose.
+PURPOSE_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'"$CMD_PRE_RE"'(\./|ibl5/)?bin/[a-z0-9-]+( [^`]*)?`[*_]* +(\((to )?|to |for )(appl(y|ies|ying)|load(s|ing)?|seed(s|ing)?|rebuild(s|ing)?|creat(e|es|ing)|updat(e|es|ing)|fill(s|ing)?|migrat(e|es|ing)|import(s|ing)?|populat(e|es|ing)|refresh(es|ing)?|regenerat(e|es|ing)|reset(s|ting)?|insert(s|ing)?|sync(s|ing)?)([^A-Za-z]|$)'
 ORDERED_ITEM_RE='^ *[0-9]+[.)] '
 PATH_ITEM_RE='^ *([-*+]|[0-9]+[.)]) +(\[[ xX]\] )?[*_]*`'
 RUN_INTRO_RE='(^|[^A-Za-z])([Rr]un(s|ning)?|[Ee]xecute|[Ii]nvoke|[Aa]pply|[Cc]ommands?|[Ss]teps?)([^A-Za-z]|$)'
@@ -489,7 +491,8 @@ APP_URL_RE='(([Cc]heck|[Cc]onfirm|[Vv]erify|[Cc]all|[Rr]equest|[Hh]it|[Qq]uery|[
 # "Login" and "Hit" are often nouns, so each needs what an order puts after it.
 SITE_VERB_RE="$LEAD_RE([Ll]ogin( (as|to|with) | and $PAGE_VERB_RE )|[Aa]uthenticate as |[Hh]it (the )?([*_\`\"'<[]*[A-Z][a-z]+[*_\`\"'>]*( (button|link|and|then)|[],.;]|\$)|[^ .;|]+ (button|link)))"
 # Commands that cannot use the app: syntax checks, repo checks, test runners and the stack tools.
-SAFE_RUN_RE='php (-v|-m|--version)|php -l( +[^ `;|&-][^ `;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan|wt)-[a-z0-9-]+|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
+# bin/wt-preview is not one: it starts a stack for the owner to look at.
+SAFE_RUN_RE='php (-v|-m|--version)|php -l( +[^ `;|&-][^ `;|&]*)?|php (-d ?[^ ]+ )*(\./)?(ibl5/)?vendor/bin/(phpunit|phpstan|php-cs-fixer)|(\./|ibl5/)?bin/((check|test|plan)-[a-z0-9-]+|wt-(stack|up|down|new|db-test|list|status|rebase|remove)|test|db-test-up|e2e-wt|post-plan-now|run-shell-harnesses|run-meta-checks-local|lint-workflows|generate-codebase-map|next-(adr|migration|number))([^a-z0-9-]|$)'
 SAFE_RUN_RE+="|composer$PM_FLAGS_RE( (run|run-script|exec))?( --)? (test|analyse|lint|mutation|install|validate|dump-autoload|audit)[^ \`;|&]*"
 SAFE_RUN_RE+="|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?( (npx|bunx))? (test(:[a-z0-9:-]+)?|lint(:[a-z0-9:-]+)?|css:build|playwright|@playwright/test|eslint|tsc|vitest|stylelint|install|ci)([^a-z0-9:-]|\$)"
 # "Stacks on `other-branch`" is about branches.
@@ -507,7 +510,7 @@ STACK_BLOCKERS=(
     'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Cc]onfirm|[Vv]erify|[Vv]erifies|[Ll]og in)[^.|]{0,60} (in|with) ((a|the|your) (real )?browser|Chrome|Firefox|Safari)|[Ss]creenshot|by hand on (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
     'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups'
     'dumps or compares data=mysqldump|mariadb-dump|[Bb]efore[- ](and[- ]after )?(dump|capture)|[Aa]fter (dump|capture)|[Dd]ump `?SELECT|php /tmp/'
-    'reads the local database=bin/(db-query|wt-db-query)|docker (exec|compose exec|ps)'
+    'reads the local database=bin/(db-query|wt-db-query)|docker (compose )?(exec|logs|ps)'
 )
 
 plan_text() {  # the plan, with a bare `playwright test` command spelled the way PW_RE reads it
@@ -614,7 +617,7 @@ app_use() {  # <unit> [list intro]: prints the first step that acts on the site 
     # A sentence that is only a command is a step too. A list item is judged below.
     if [ -z "$hit" ] && ! [[ "$rest" =~ $PATH_ITEM_RE ]]; then hit=$(first_hit "$rest" "$SPAN_ALONE_RE"); fi
     # In doubt a bare command item is a step: only a list introduced as files passes.
-    if [ -z "$hit" ] && [[ "$rest" =~ $BARE_CMD_ITEM_RE ]]; then
+    if [ -z "$hit" ] && [[ "$rest" =~ $BARE_CMD_ITEM_RE || "$rest" =~ $PURPOSE_ITEM_RE ]]; then
         if [[ "$1" =~ $ORDERED_ITEM_RE ]] || [[ "${2:-}" =~ $RUN_INTRO_RE ]] || ! [[ "${2:-}" =~ $FILE_INTRO_RE ]]; then
             hit=$rest
         fi
@@ -733,7 +736,8 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     # check_matrix and check_mutations miss these start commands, so a row or check keeps the refusal.
     rows=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
         (m && /^\|/) || (x && /^[ \t-]*check:/)' "$PLAN") || { STACK_WHY=$UNREADABLE; return 1; }
-    ! matches "$STACK_START_RE" "$rows" || { STACK_WHY="a matrix row or mutation check starts it"; return 1; }
+    # A whole cell or check that is only `bin/wt-up` starts it too, with no "run" in front.
+    ! matches "$STACK_START_RE|(\\||check:) *[\"'\`]?bin/wt-(up|preview)[\"'\`]? *(\\||\$)" "$rows" || { STACK_WHY="a matrix row or mutation check starts it"; return 1; }
     all=$(plan_units) || { STACK_WHY=$UNREADABLE; return 1; }
     while IFS=$'\t' read -r sec kind unit; do
         secs+=("$sec"); kinds+=("$kind"); units+=("$unit")

@@ -3,7 +3,7 @@
 #
 # bin/test-finding-class-scan — harness for bin/finding-class-scan.
 #
-# Usage: bin/test-finding-class-scan [--live | --corpus-diff <old-script>]
+# Usage: bin/test-finding-class-scan [--live | --case <name>... | --corpus-diff <old-script>]
 #
 # Every external binary (gh, claude, discord-dm, launchctl) is replaced through
 # the script's env seams, and each case runs against a mktemp state dir with
@@ -60,7 +60,24 @@ if [ "$(wc -l < "$d/gh.calls")" -gt 60 ]; then echo "gh stub: call cap" >&2; exi
 all="$*"
 case "$1 $2" in
     "api graphql")
-        if [[ "$all" == *"pullRequest(number:"* ]]; then
+        if [[ "$all" == *"nodes(ids:"* ]]; then
+            [ -f "$d/gh.state.fail" ] && exit 1
+            out="$d/gh.state.out"
+            if [ -f "$d/gh.state.raw.json" ]; then
+                cp "$d/gh.state.raw.json" "$out"
+            else
+                ov="$d/gh.state.json"; [ -f "$ov" ] || ov=/dev/null
+                printf '%s\n' "$@" | sed -n 's/^ids\[\]=//p' | jq -Rnc --slurpfile ov "$ov" '
+                    ($ov[0] // {}) as $o
+                    | [inputs | . as $id | if $o | has($id) then $o[$id] else
+                        {id: $id, isResolved: false, pullRequest: {number: 1, state: "MERGED"},
+                         comments: {totalCount: 1, nodes: [{author: {login: "a-jay85"}, body: "Finding."}]}} end] as $n
+                    | {data: {nodes: $n}} + (if any($n[]; . == null) then {errors: [{type: "NOT_FOUND"}]} else {} end)' > "$out"
+            fi
+            cat "$out"
+            # Real gh prints the payload and still exits 1 when it carries errors.
+            if jq -e 'has("errors")' "$out" >/dev/null; then exit 1; fi
+        elif [[ "$all" == *"pullRequest(number:"* ]]; then
             [ -f "$d/gh.followup.fail" ] && exit 1
             cat "$fx/threads-followup.json"
         elif [[ "$all" == *"cursor=C1"* ]]; then
@@ -70,6 +87,7 @@ case "$1 $2" in
         else
             cat "$fx/pr-page-1.json"
         fi ;;
+    "api user") if [ -f "$d/gh.me" ]; then cat "$d/gh.me"; fi ;;
     "issue list")
         st=open; prev=""
         for a in "$@"; do [ "$prev" = --state ] && st="$a"; prev="$a"; done
@@ -227,6 +245,26 @@ seed_class() {
               + (if $c == "-" then {} else {created_at: $c} end)' \
             >> "$STATE/assignments.jsonl"
     done
+}
+
+FIX_REPLY='Fixed in e98f5d865.'
+
+# set_thread_state <id> <pr-state> <resolved> <comment-count> <last-author> <last-body>
+set_thread_state() {
+    local f="$STUB_DIR/gh.state.json"
+    [ -f "$f" ] || echo '{}' > "$f"
+    jq -c --arg id "$1" --arg st "$2" --argjson r "$3" --argjson n "$4" --arg a "$5" --arg b "$6" \
+        '. + {($id): {id: $id, isResolved: $r, pullRequest: {number: 70, state: $st},
+                      comments: {totalCount: $n, nodes: [{author: {login: $a}, body: $b}]}}}' "$f" > "$f.tmp" \
+        && mv "$f.tmp" "$f"
+}
+
+# seed_fixed_class <key> <check_kind> <pr> <id...>: every thread resolved with a fix reply.
+seed_fixed_class() {
+    local id
+    seed_class "$@"
+    shift 3
+    for id in "$@"; do set_thread_state "$id" MERGED true 2 a-jay85 "$FIX_REPLY"; done
 }
 
 # ── Cases: flags, env and state dir (Phase 1) ─────────────────────────────────
@@ -549,6 +587,27 @@ case_counting() {
     expect_eq "row 27: six issue create calls on a real run" 6 "$(count_lines gh.calls 'issue create')"
     expect_has "row 26: DM counts the none class" "$(cat "$STUB_DIR/dm.txt")" "NO CHECK POSSIBLE: 1 classes, 0 grew this run"
     expect_lacks "row 26: an old none class that did not grow is not listed" "$(cat "$STUB_DIR/dm.txt")" "Title for kind-none"
+}
+
+# ── Cases: single-PR hold (backlog#2568) ──────────────────────────────────────
+# Everything here files before and after the hold exists.
+case_single_pr_still_files() {
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_fixed_class one-declined bin-check 70 d-1 d-2
+    set_thread_state d-2 MERGED true 2 a-jay85 'Declined: out of scope.'
+    # One comment means nobody replied, whatever the finding itself says.
+    seed_class no-reply bin-check 71 n-1 n-2
+    set_thread_state n-1 MERGED true 1 a-jay85 "$FIX_REPLY"
+    set_thread_state n-2 MERGED true 1 a-jay85 "$FIX_REPLY"
+    seed_fixed_class two-prs phpstan 72 t-1
+    seed_fixed_class two-prs phpstan 73 t-2
+    fcs --dry-run
+    expect_eq "still files: run exits 0" 0 "$RC"
+    expect_has "still files: one declined thread on a merged PR" "$OUT" "Title for one-declined"
+    expect_has "still files: threads with no reply" "$OUT" "Title for no-reply"
+    expect_has "still files: every thread fixed but on two PRs" "$OUT" "Title for two-prs"
+    expect_eq "still files: exactly these three" 3 "$(grep -c '^--- would file' <<< "$OUT")"
 }
 
 # ── Cases: hotspot kind ───────────────────────────────────────────────────────
@@ -1081,6 +1140,16 @@ SH
 }
 
 # ── --corpus-diff ─────────────────────────────────────────────────────────────
+# named_cases_main <name>...: run only the named cases (names without the case_ prefix).
+named_cases_main() {
+    local c
+    [ "$#" -gt 0 ] || { echo "usage: bin/test-finding-class-scan --case <name>..." >&2; exit 2; }
+    for c in "$@"; do
+        declare -F "case_$c" >/dev/null || { echo "unknown case: $c" >&2; exit 2; }
+    done
+    for c in "$@"; do FCS_CASE="case_$c"; FCS_CASE_N=0; "case_$c"; done
+}
+
 # run_cases: the default case loop, shared by the normal run and both corpus passes.
 run_cases() {
     local c
@@ -1171,6 +1240,9 @@ corpus_main() {
 
 if [ "${1:-}" = "--live" ]; then
     live_main
+elif [ "${1:-}" = "--case" ]; then
+    shift
+    named_cases_main "$@"
 elif [ "${1:-}" = "--corpus-diff" ]; then
     corpus_main "${2:-}"
 else

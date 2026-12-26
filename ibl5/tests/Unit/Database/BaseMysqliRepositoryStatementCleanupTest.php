@@ -133,31 +133,35 @@ class BaseMysqliRepositoryStatementCleanupTest extends TestCase
         self::assertStringStartsWith('Statement timed out (max_statement_time): ', $records[0]->message);
     }
 
-    private function repository(\mysqli_stmt $stmt): object
+    private function repository(\mysqli_stmt $stmt): StatementCleanupRepository
     {
         $db = self::createStub(\mysqli::class);
         $db->method('prepare')->willReturn($stmt);
 
-        $repo = new class ($db) extends \Database\BaseMysqliRepository {
-            public function callExecute(string $query): int
-            {
-                return $this->execute($query);
-            }
-
-            /** @return array<string, mixed>|null */
-            public function callFetchOne(string $query): ?array
-            {
-                return $this->fetchOne($query);
-            }
-
-            /** @return array<int, array<string, mixed>> */
-            public function callFetchAll(string $query): array
-            {
-                return $this->fetchAll($query);
-            }
-        };
+        $repo = new StatementCleanupRepository($db);
         $repo->setLogger(new Logger('test', [$this->logs]));
 
         return $repo;
+    }
+}
+
+/** Exposes the protected query helpers so the tests can call them. */
+class StatementCleanupRepository extends \Database\BaseMysqliRepository
+{
+    public function callExecute(string $query): int
+    {
+        return $this->execute($query);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function callFetchOne(string $query): ?array
+    {
+        return $this->fetchOne($query);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function callFetchAll(string $query): array
+    {
+        return $this->fetchAll($query);
     }
 }

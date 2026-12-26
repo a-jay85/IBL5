@@ -5205,14 +5205,27 @@ def _sticky_gate_verdict(gh, pr, log) -> str | None:
 
 def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     """Files both the PR and the master commits a rebase pulled in changed, and master's
-    diff for them. Raises on a git failure; the caller holds on that."""
+    diff for them. Both listings skip rename detection, which would hide the old path; a
+    file the PR renamed also brings in its new path. Raises on a git failure; the caller
+    holds on that."""
     def run(*args):
         return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
                               check=True, timeout=120).stdout
+
+    def names(a, b):
+        out = run("diff", "-z", "--no-renames", "--name-only", a, b)
+        return set(filter(None, out.split("\0")))
     old_base = run("merge-base", pre_head, target).strip()
-    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
-    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
-    files = sorted(master_files & pr_files)
+    overlap = names(old_base, target) & names(target, "HEAD")
+    fields = iter(filter(None, run("diff", "-z", "--name-status", "-M", target, "HEAD").split("\0")))
+    renamed_to = set()
+    for status in fields:
+        path = next(fields)
+        if status.startswith("R"):  # status, old, new
+            new = next(fields)
+            if path in overlap:
+                renamed_to.add(new)
+    files = sorted(overlap | renamed_to)
     master_diff = run("diff", old_base, target, "--", *files) if files else ""
     return files, master_diff
 

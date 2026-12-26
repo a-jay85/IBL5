@@ -1733,7 +1733,8 @@ def test_phase7_fix_loop_divergence_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setattr(
         runner.gitutil, "reconcile_remote_head",
         lambda *a, **k: types.SimpleNamespace(action="diverged",
-                                               evidence="remote moved", remote_sha=""),
+                                               evidence="remote moved", remote_sha="",
+                                               error_kind="remote-head-diverged"),
     )
     _TwoShaLiveGit.instances.clear()
     git = _TwoShaLiveGit(_INLINE_FIXTURE)

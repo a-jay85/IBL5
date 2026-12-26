@@ -586,6 +586,23 @@ env_empty_defaults() {
     h_exists "env_empty_defaults: default state dir" "$ROOT/home/.claude/errors-watch/cursor"
 }
 
+env_leading_zeros() {
+    local v post
+    post=$(plain "$((T0 - 100))" "PR #7 broke")
+    for v in 08:8 036:36 abc:5400; do
+        rm -rf "$STATE" "$ROOT/jobs"; mkdir -p "$ROOT/jobs"
+        posts "$post"
+        export EW_TIMEOUT="${v%:*}"
+        tick
+        h_eq "env_leading_zeros: EW_TIMEOUT=${v%:*}" "0 $((T0 + ${v#*:}))" "$RC $(jq -r .deadline "$STATE/keys/pr-7/pending.json" 2>/dev/null)"
+    done
+    rm -rf "$STATE" "$ROOT/jobs"; mkdir -p "$ROOT/jobs"
+    posts "$post"
+    export EW_TIMEOUT=60 EW_NOW="0$T0" EW_FETCH_BUDGET_S=090
+    tick
+    h_eq "env_leading_zeros: EW_NOW and EW_FETCH_BUDGET_S" "0 $((T0 + 60))" "$RC $(jq -r .deadline "$STATE/keys/pr-7/pending.json" 2>/dev/null)"
+}
+
 burst_one_session() {
     burst
     tick
@@ -1750,7 +1767,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     fetch_drop_retried fetch_outage_pages_third_tick fetch_good_tick_resets fetch_auth_pages_first_tick
     fetch_page_has_its_own_stamp fetch_bad_body_counts fetch_retry_after fetch_count_file_garbage fetch_seed_failure_counted
     fetch_dry_run fetch_budget_is_per_tick fetch_real_curl
-    unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
+    unknown_flag_rejected env_empty_defaults env_leading_zeros burst_one_session burst_across_ticks cooldown_coalesced
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
     pr_cycle_holds_its_pr pr_cycle_fleet_wide_starts pr_cycle_near_miss_starts prburndown_holds_its_pr prburndown_near_miss_starts
     jsb_port_job_holds_row port_lock_holds_row loop_lock_holds_pl loop_lock_hold_expires loop_lock_stale_starts loop_lock_dead_pid_starts

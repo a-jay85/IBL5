@@ -46,7 +46,7 @@ if ($localClassesDir !== false) {
         if (file_exists($path)) {
             require_once $path;
         }
-    });
+    }, true, true);
 }
 
 require_once __DIR__ . '/../classes/Cli/CliFlagGuard.php';

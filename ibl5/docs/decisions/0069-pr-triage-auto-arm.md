@@ -1,6 +1,6 @@
 ---
 description: Cross-PR auto-merge triage via a shared, fail-closed armability predicate sourced by both /post-plan Phase 6.5 and bin/pr-triage.
-last_verified: 2026-11-07
+last_verified: 2026-12-26
 ---
 
 # ADR-0069: Shared fail-closed armability predicate + cross-PR auto-arm
@@ -47,3 +47,15 @@ Three policies come with it.
 - **Disarm path.** A post-plan run that ends held calls `pr_disable_auto_merge` at the arm point, after the Phase 6.5 sticky post. The sticky says so with the line `Any auto-merge already set on this PR is now turned off.` The call runs `gh pr merge <pr> --disable-auto` and swallows errors, so it does nothing on a PR that is not armed. The `auto-mergeable` label resyncs on `auto_merge_disabled`, and `bin/merge-line-select` selects only PRs with an arm set, so a disarm leaves the merge line with no extra step. A run armed at Phase 6.5 whose closer then returns a held decision is disarmed once, just before the terminal state is computed.
 
 `bin/pr-cycle` is unchanged. It keeps one unscoped `bin/pr-triage --arm` per cycle, and `--only` and `--skip` scope work order only.
+
+## Update 2026-12-26: a green human-signoff status clears the UI path hold
+
+`bin/pr-triage` held a PR as `ui-awaiting-signoff` whenever a changed path was on the UI list and the `human-approved` label was missing. The `human-signoff` gate reads more than paths and can pass such a PR without the label. [PR #4715](https://github.com/a-jay85/IBL5/pull/4715) had a green `human-signoff` status, and the script still asked for the owner's sign-off ([backlog#2708](https://github.com/a-jay85/IBL5-backlog/issues/2708)).
+
+`ui_signoff_passed` in `bin/pr-triage` now clears that one hold. The head must read green for `human-signoff`, carry exactly one status with that name, and link it to a run of `.github/workflows/human-signoff.yml` on `master`. The status must say `verdict: pass` or `verdict: drop`. A `keep` or `record` verdict rests on the `human-approved` label, and its status stays green for a moment after the owner removes that label, so it does not clear the hold. A pending, red, missing or unreadable status keeps the hold. `ui-classifier-error` is never cleared.
+
+`pr_ui_hold` in `bin/lib/pr-armable.sh` did not change, so post-plan Phase 6.5 still judges the paths and the label alone. Post-plan lists that condition as an advisory note ([ADR-0328](0328-slim-pr-reviewer.md)), so it is not a second floor behind this change.
+
+A replay of the old and new script over 41 merged PRs cleared the UI hold on 2 and left 39 unchanged. Each cleared head had a green status.
+
+One gap stays open. A PR workflow that can write statuses could post a green `human-signoff` and link it to another PR's gate run. Branch protection accepts the same status. [backlog#1958](https://github.com/a-jay85/IBL5-backlog/issues/1958) describes it.

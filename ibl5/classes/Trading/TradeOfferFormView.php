@@ -367,7 +367,7 @@ $tradeConfig = [
             ?>
                 <tr>
                     <td>
-                        <input type="number" name="<?= HtmlSanitizer::safeHtmlOutput($prefix) ?><?= HtmlSanitizer::e($i) ?>" value="<?= HtmlSanitizer::e($prevCash) ?>" min="0" max="2000" aria-label="<?= HtmlSanitizer::safeHtmlOutput($teamName) ?> cash for <?= HtmlSanitizer::safeHtmlOutput($yearLabel) ?>">
+                        <input type="number" name="<?= HtmlSanitizer::safeHtmlOutput($prefix) ?><?= HtmlSanitizer::e($i) ?>" value="<?= HtmlSanitizer::e($prevCash) ?>" min="0" max="<?= HtmlSanitizer::e(TradeValidator::MAX_CASH_PER_SEASON) ?>" aria-label="<?= HtmlSanitizer::safeHtmlOutput($teamName) ?> cash for <?= HtmlSanitizer::safeHtmlOutput($yearLabel) ?>">
                         for <?= HtmlSanitizer::safeHtmlOutput($yearLabel) ?>
                     </td>
                 </tr>

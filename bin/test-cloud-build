@@ -1493,6 +1493,11 @@ case_stack_e2e_refused() {
 # A step that uses the stack or the site by another wording, and its near misses.
 case_stack_wordings() {
     local step
+    for step in 'On the stack, run `bin/wt-db-test demo` and record the failure.' \
+        'On the stack, run `bin/wt-db-test demo` before editing.'; do
+        tests_only_case "test step [$step]" "$STACK_DB_STEP$step"
+    done
+    stack_blocked_case 'Record the roster on the stack.' 'may use the stack for more than tests'
     for step in 'Then confirm the roster on the stack.' 'Check the standings on the stack.' \
         'Expect the new roster on the stack.' 'Exercise the roster on the stack.'; do
         stack_blocked_case "$step" 'may use the stack for more than tests'
@@ -1611,12 +1616,37 @@ case_stack_pw_flags() {
     for cmd in 'bun run test:e2e' 'bash -c "bun run test:e2e"' "sh -c 'cd ibl5 && bunx playwright test'" \
         'eval "bun run test:e2e"' '! grep -q "x" a.md \|\| bun run test:e2e' 'CI=1 bun --cwd ibl5 run test:e2e' \
         'test -n "$(bunx playwright test --list)"' 'timeout 600 npx playwright test a.spec.ts' \
-        'BASE_URL="http://x" bunx playwright test'; do
+        'BASE_URL="http://x" bunx playwright test' \
+        'grep -q "id=\"save\"" ibl5/x.php && bunx playwright test a.spec.ts -g "x"' \
+        'bash -c "grep -q \"x\" a.md && bunx playwright test"'; do
         new_env
         mk_plan "$(matrix_body "$cmd")"
         run_cb demo --dry-run
         h_eq "matrix run [$cmd]: exit 3" 3 "$RC"
         h_contains "matrix run [$cmd]: reason" "$OUT" 'refuse: matrix row 1 needs a local stack'
+    done
+}
+
+# A sed that fails while it drops the worktree host leaves no text, which must not read as a safe step.
+case_stack_unreadable_host() {
+    local after
+    # The first call reads the whole plan. The later ones each read one step.
+    for after in 0 1 2; do
+        new_env
+        mk_plan "${STACK_DB_STEP}Using the stack, wipe everything."
+        cat > "$B/sed" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *show-toplevel*)
+    echo x >> "$B/sed-calls"
+    [ "\$(wc -l < "$B/sed-calls")" -le $after ] || exit 4 ;;
+esac
+exec $(command -v sed) "\$@"
+EOF
+        chmod +x "$B/sed"
+        run_cb demo --dry-run
+        h_eq "host sed fails after $after calls: exit 3" 3 "$RC"
+        h_contains "host sed fails after $after calls: refused" "$OUT" 'refuse: starts a local stack'
+        h_contains "host sed fails after $after calls: reason" "$OUT" 'could not '
     done
 }
 
@@ -1850,7 +1880,7 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained unreadable stack-review-wordings stack-row-cells cloud-notes
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

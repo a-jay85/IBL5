@@ -211,8 +211,13 @@ run_text() {  # <command>
             c = substr($0, i, 1)
             if (c == "\\") { out = out c substr($0, i + 1, 1); i++; continue }
             if (c != "\047" && c != "\042") { out = out c; continue }
-            n = index(substr($0, i + 1), c)
-            if (!n) { out = out substr($0, i); break }
+            # A backslash keeps a double quote open. In single quotes it is a plain character.
+            for (n = 1; i + n <= length($0); n++) {
+                d = substr($0, i + n, 1)
+                if (d == c) break
+                if (d == "\\" && c == "\042") n++
+            }
+            if (i + n > length($0)) { out = out substr($0, i); break }
             q = substr($0, i + 1, n - 1); i += n
             if (out ~ /(^|[^A-Za-z])((ba|z)?sh( +-[A-Za-z]+( +[a-z]+)?)* +-[A-Za-z]*c|eval|(python3?|node) +-[ce]) +$/) out = out "; " q
             else if (c == "\042" && (index(q, "$(") || index(q, "`"))) out = out q
@@ -492,9 +497,9 @@ STACK_WORD_RE='(^|[^A-Za-z])([Ss]tack([^A-Za-z]|$)|[Ss]tacks([^A-Za-z ]|$| [^o]|
 # Commands that start or stop the stack or run a test on it, up to their arguments.
 STACK_CMD_RE='(bin/(wt-stack (start|stop)|wt-up|wt-new|wt-db-test|db-test-up|e2e-wt|test (db|e2e)|post-plan-now)|composer (run )?(test(:db)?|analyse(:tests)?)|(vendor/bin/)?phpunit|'"$PW_RE"')'
 # The only other words a clause about the stack may use. Never add a verb that acts on the site.
-STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason recorded red registered repo reported reports rerun resets root roster rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
+STACK_WORDS='a absent after again against all already an analyse and any applies are as assertion assertions at base baseline be because before behavior both bring bug builds built by callers carries characterization check ci claim clean cli clock composer confirm confirmed connection container containers database databaseintegration db default dependent deploy did diff direct directly directory do docker documents does don down e each edited entries environment environments equal equivalent error errors every exact excludes exercised exist existing exists expect expected fail failed failure failures fetched few filtered first five fix for four fresh from full gate gates green group groups here host ibl if impl in includes inside instead integration into introduced is it its job jobs json keep last later leave line lines locally made main maps mariadb master matrix method methods moving must mutation mutations mysql name named names need needed needs negative neither never new next no none nonzero nor not nothing now of ok old on once one only or origin output pairs parser pass passes passing per phase phases phpstan phpunit plus pointing post pr pre prod proof prose rather reach reason record recorded red registered repo reported reports rerun resets root roster rule run running runs s same second seeded seeds service setup since skip skipped skips slot so sql stack stacks start started starts step still stop stopped suite suites t test tests than that the their them then there these they this those through to touches two unavailable under unit unless unmodified until up use uses via warnings was way when where which while whole with without work worktree x y zero'
 # In a stack clause these verbs need a test, a result or the stack itself as their object.
-CHECK_VERB_RE='(^|[^a-z])(check(s|ed)?|confirm(s|ed)?|expect(s|ed)?|exercise[sd]?)([^a-z]|$)'
+CHECK_VERB_RE='(^|[^a-z])(check(s|ed)?|confirm(s|ed)?|expect(s|ed)?|exercise[sd]?|record)([^a-z]|$)'
 CHECK_OBJECT_RE='(^|[^a-z])(tests?|suites?|specs?|phpunit|matrix|gates?|groups?|ci|pass(es|ed|ing)?|green|exits?|fail(s|ed|ing|ures?)?)([^a-z]|$)|(stack|containers?|database|db|mariadb|service)( [a-z]+)? (up|running|started|starts)([^a-z]|$)'
 # "<reason>=<ERE>". Most have no refusal of their own, so only the stack rules stop them.
 STACK_BLOCKERS=(
@@ -618,15 +623,16 @@ app_use() {  # <unit> [list intro]: prints the first step that acts on the site 
 }
 
 other_stack_use() {  # <unit>: prints the first clause that does more than start, stop or test the stack
-    local known=$STACK_WORDS
+    local known=$STACK_WORDS text
+    text=$(drop_worktree_host <<<"$1") || return 1
     if names_a_test "$1"; then known+=' command commands file files'; fi
-    sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ead the output|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
+    sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit|editing)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ead the output|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
         s%(\`(cd |BASE_URL=|bin/|composer |vendor/bin/|phpunit|npx |bunx |bun |npm |yarn |pnpm )[^\`#]*)[[:space:]]#([^\`]*)\`%\1\` . \3 %g
         s#\`(cd [^\`;|&]* && )?(BASE_URL=[^ \`;|&]* )?$STACK_CMD_RE( [^\`;|&]*)?\`# #g
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
         s#(^|[^A-Za-z0-9-])$SLUG([^A-Za-z0-9-]|\$)#\1 \2#g
         s#(tests|\.claude/rules)/[A-Za-z0-9_/.*-]*[A-Za-z0-9*]# #g
-        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# test \3#g" <<<"$(drop_worktree_host <<<"$1")" \
+        s#[A-Za-z0-9_/-]*(Tests?(\.php)?|\.spec\.ts)([^A-Za-z]|\$)# test \3#g" <<<"$text" \
         | awk -v known="$known" -v verb="$CHECK_VERB_RE" -v object="$CHECK_OBJECT_RE" '
             BEGIN { n = split(known, w, " "); for (i = 1; i <= n; i++) ok[w[i]] = 1 }
             {
@@ -708,8 +714,9 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     STACK_WHY=""
     # Pointing Playwright at the worktree host is part of running a spec.
     # Only a local host is dropped. CI cannot stand in for a run against any other one.
+    text=$(drop_worktree_host <<<"$FLAT") || { STACK_WHY=$UNREADABLE; return 1; }
     text=$(sed -E 's#BASE_URL="?https?://(([^ "`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "`;]*)?("|([ `;])|$)#\6#g' \
-        <<<"$(drop_worktree_host <<<"$FLAT")") && [ -n "$text" ] || { STACK_WHY=$UNREADABLE; return 1; }
+        <<<"$text") && [ -n "$text" ] || { STACK_WHY=$UNREADABLE; return 1; }
     if [[ "$text" =~ BASE_URL=[^\ \`\;]* ]]; then
         STACK_WHY="points a run at a host that is not local: ${BASH_REMATCH[0]:0:60}"
         return 1

@@ -54,13 +54,14 @@ _HEADING_RE = re.compile(r"^## ", re.M)
 # IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
 _JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
 # An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
-# "not" or "never" directly before the verb turns the phrase into a read-only claim.
+# "not" or "never" directly before the verb turns the phrase into a read-only claim. So does
+# "nothing" before "edited there".
 _CHANGED_THERE_RE = re.compile(
     r"outside the IBL5 diff|not this diff"
-    r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b"
     r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|new) "
     r"(?:in|to|on) (?:(?:the|a) )?(?:(?:private|separate|nested) )*jsb-native\b"
-    r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|lands?) there\b",
+    r"|(?<!not )(?<!never )(?<!nothing )(?<!nothing is )"
+    r"\b(?:edited|changed|created|modified|committed|extended|lands?) there\b",
     re.I)
 # Marker words that say a file is only read. `context` alone does not say so.
 _READ_ONLY_WORD_RE = re.compile(
@@ -254,7 +255,10 @@ def _unchanged_entry(note: str) -> bool:
 
 def needs_commit_line(plan_text: str) -> bool:
     """True when the plan shows jsb-native work and its Outcome has no jsb-native commit line.
-    `check` answers `no-marker` for the same plan. `bin/check-plan` gate JCL calls this."""
+    `check` answers `no-marker` for the same plan. `bin/check-plan` gate JCL calls this.
+    `check` can also answer `no-marker` when this says False: it looks up the Proof test and
+    counts one that IBL5 does not define. At plan time a new IBL5 test does not exist yet, so
+    this cannot ask that."""
     text = _outcome_text(plan_text, "")
     if MARKER_PREFIX_RE.search(text):
         return False

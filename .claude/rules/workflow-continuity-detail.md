@@ -156,5 +156,5 @@ A plan with work in the private jsb-native repo lands that half first (ADR-0357)
 
 If `parity-tests` was pending or red when post-plan ran, fire post-plan again once it is green.
 A plan with jsb-native work carries the line from the start, as `**jsb-native commit:** pending`. That holds the PR as `malformed-marker` until step 5 fills in the commit.
-Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. `bin/check-plan` gate `[JCL]` asks the same function. Mark a file the plan only reads as `(read-only reference)`.
+Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. `bin/check-plan` gate `[JCL]` looks at the same two places when the plan is written. The post-plan check also holds when a jsb-native entry sits beside a Proof test that IBL5 does not define, which the gate cannot know yet. Mark a file the plan only reads as `(read-only reference)`.
 The harness copies the commit line, the Proof line and a `**jsb-native files:** changed|reference only` line into the PR body's outcome block. A run that cannot find the plan reads them there and gives the same answer.

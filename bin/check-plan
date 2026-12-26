@@ -2496,8 +2496,10 @@ fi
 # ---------------------------------------------------------------------------
 # Gate JCL: a plan with jsb-native work and no jsb-native commit line under ## Outcome.
 # The post-plan harness holds such a PR as no-marker, so this gate names the gap at plan
-# time. jsb_proof.needs_commit_line decides both, so the two cannot disagree. A read-only
-# entry never fires. Skipped when the harness is not beside this script.
+# time. jsb_proof.needs_commit_line reads the same Proof line and entries as the harness, so
+# a plan flagged here would be held. The harness alone also looks up the Proof test and holds
+# when IBL5 does not define it; a new test does not exist yet at plan time. A read-only entry
+# never fires. Skipped when the harness is not beside this script.
 # fence-blind-ok: the grep only decides whether to ask; needs_commit_line reads the plan.
 # ---------------------------------------------------------------------------
 _jcl_pkg="$(dirname "${_mu_helper:-}")/../../tools/postplan-harness"

@@ -344,7 +344,8 @@ prior_review_stranger_marker_ignored() {
         "$({ own_view "$PR_REVIEWED"; view U stranger NONE "$PR_CUT$PR_FOOT"; } | prior_rc comments)" 0
 }
 
-# Every trailing-footer strip must be this exact text, so one drifted copy fails here.
+# Each file listed below must hold this many exact copies of the trailing-footer strip,
+# so a drifted copy in a listed file fails here.
 footer_pattern_parity() {
     local jq_pat='sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' f want
     while read -r want f; do

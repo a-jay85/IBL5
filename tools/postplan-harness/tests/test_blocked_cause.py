@@ -322,7 +322,7 @@ def test_truncated_byte_budget_denial_blocked_ship_names_file_and_steps(tmp_path
     _assert_truncation_shape()
     text = _blocked_ship_text(_truncated_result(_BYTE_BUDGET_FULL), tmp_path)
     assert "/wt/IBL5/.claude/rules/x.md" in text
-    assert "A rule file under .claude/rules is over its size limit." in text
+    assert "A rule file or a capped skill file is over its size limit." in text
     assert "bin/check-rules-byte-budget" in text
     assert "A pre-commit or pre-push check refused the commit." not in text
 
@@ -358,6 +358,23 @@ def test_head_class_wins_over_byte_budget_tail():
     line = runner.verdict_line(res, 3, "")
     assert "[class=adr]" in line
     assert "[class=byte-budget]" not in line
+
+
+def test_capped_skill_denial_names_the_skill_and_does_not_blame_a_rule(tmp_path):
+    skill = ".claude/skills/reset-ready/SKILL.md"
+    full = ("On-touch doc check passed: README.md\n"
+            f"FAIL  {skill}  28001 bytes  capped file  cap 28000  over by 1\n"
+            "Trim the rule(s) above (or move detail into a path-scoped *-detail.md\n"
+            "companion) before committing.\n")
+    res = _failed("local-gate", "local-gate: " + full, error_output_tail=full,
+                  error_cmd="git commit")
+    text = _blocked_ship_text(res, tmp_path)
+    assert f"\n  {skill}\n" in text
+    assert "A rule file or a capped skill file is over its size limit." in text
+    assert "A rule file under .claude/rules" not in text
+    line = runner.verdict_line(res, 3, "")
+    assert "[class=byte-budget]" in line
+    assert ".claude/rules byte budget" not in line
 
 
 def test_fallback_names_stage_when_no_command():

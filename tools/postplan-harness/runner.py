@@ -4600,7 +4600,7 @@ _GATE_REMEDY = {
     "adr": ("The harness's one ADR draft attempt did not clear the hook: write or fix "
             "the ADR for the decision-trigger surface by hand, then re-run "
             "bin/post-plan-now."),
-    "byte-budget": ("The .claude/rules byte budget is over cap and check-rules-byte-budget "
+    "byte-budget": ("A rule or skill byte cap is exceeded and check-rules-byte-budget "
                     "has no --fix flag: trim a rule (or move detail into a path-scoped "
                     "*-detail.md companion), then re-run bin/post-plan-now."),
     "doc-staleness": ("Auto-remediation ran and the gate still denied the commit: bump "
@@ -4830,7 +4830,7 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        why = "A rule file under .claude/rules is over its size limit."
+        why = "A rule file or a capped skill file is over its size limit."
         paths = _over_budget_paths(err)
         steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it",
                  "bin/check-rules-byte-budget"]

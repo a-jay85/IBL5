@@ -115,7 +115,7 @@ fi
 if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/.*|skills/reset-ready/SKILL)\.md$'; then
     if ! "$REPO_ROOT/bin/check-rules-byte-budget" 2>&1; then
         echo ""
-        echo "Trim the file(s) above (or move detail into a path-scoped *-detail.md"
+        echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
         echo "companion) before committing."
         exit 1
     fi

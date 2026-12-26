@@ -51,16 +51,27 @@ h_eq "file over the cap fails" 1 "$RC"
 h_contains "failure names the file, size and cap" "$OUT" "FAIL  $SKILL  28001 bytes  capped file  cap 28000  over by 1"
 
 # --print-caps reads the committed tree, so commit each size first.
-_caps_row() { (cd "$REPO" && "$GATE" --print-caps) | grep -F "$SKILL"; }
+# _caps: run --print-caps; sets CAPS_RC and CAPS_ROW. A crash prints no row, so
+# every row assertion needs the exit status beside it.
+_caps() {
+    local all
+    all="$(cd "$REPO" && "$GATE" --print-caps)"
+    CAPS_RC=$?
+    CAPS_ROW="$(grep -F "$SKILL" <<< "$all")"
+}
 _commit() { git -C "$REPO" add .claude && git -C "$REPO" commit -qm "$1"; }
 
 _skill_of 27900
 _commit "skill near its cap"
+_caps
+h_eq "print-caps exits 0 with the capped file present" 0 "$CAPS_RC"
 h_eq "print-caps lists the capped file with its headroom" \
-    "$(printf '%s\tcapped\t28000\t27900\t100' "$SKILL")" "$(_caps_row)"
+    "$(printf '%s\tcapped\t28000\t27900\t100' "$SKILL")" "$CAPS_ROW"
 
 rm "$REPO/$SKILL"
 _commit "skill removed"
-h_eq "print-caps skips an absent capped file" "" "$(_caps_row)"
+_caps
+h_eq "print-caps exits 0 with the capped file absent" 0 "$CAPS_RC"
+h_eq "print-caps skips an absent capped file" "" "$CAPS_ROW"
 
 h_done

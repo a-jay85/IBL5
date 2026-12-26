@@ -570,7 +570,7 @@ _RC3_CASES = [
      "RESULT: post-plan BLOCKED — local pre-commit/pre-push gate denied the commit "
      "[class=byte-budget]; ERROR terminal=failed, no PR opened. "
      "FAIL .claude/rules/x.md 9000 bytes cap 8000 Trim the rule(s) above "
-     "The .claude/rules byte budget is over cap and check-rules-byte-budget "
+     "A rule or skill byte cap is exceeded and check-rules-byte-budget "
      "has no --fix flag: trim a rule (or move detail into a path-scoped "
      "*-detail.md companion), then re-run bin/post-plan-now."),
     ("gate-doc-staleness", "local-gate", "Bump last_verified on the doc(s) above", {},

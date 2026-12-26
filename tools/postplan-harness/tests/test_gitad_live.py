@@ -288,6 +288,18 @@ def test_classify_unrecognised_denials_are_unknown(detail):
     assert gitad.classify_local_gate_denial(detail) == "unknown"
 
 
+def test_byte_budget_marker_matches_what_the_pre_commit_hook_echoes():
+    """Reads the real hook, so rewording its byte-budget arm fails here."""
+    hook = os.path.join(os.path.dirname(__file__), "..", "..", "..", "bin", "pre-commit-hook")
+    with open(hook, encoding="utf-8") as fh:
+        text = fh.read()
+    arm = re.search(r'check-rules-byte-budget" 2>&1; then\n(.*?)exit 1', text, re.S)
+    assert arm, "byte-budget arm not found in bin/pre-commit-hook"
+    echoed = "\n".join(re.findall(r'echo "([^"]*)"', arm.group(1)))
+    assert gitad.classify_local_gate_denial(echoed) == "byte-budget"
+    assert any(m in echoed for m in gitad._LOCAL_GATE_MARKERS)
+
+
 def test_classify_precedence_is_fail_closed():
     """A blob naming two classes resolves to the one a human must clear."""
     assert gitad.classify_local_gate_denial(_DOC_STALE_DETAIL + "\n" + _ADR_DETAIL) == "adr"

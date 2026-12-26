@@ -6,8 +6,8 @@ Pure functions: file list + unified diff text in, Classification out.
 from __future__ import annotations
 
 import dataclasses
-import os
 import html
+import os
 import re
 import subprocess
 from collections.abc import Iterator

@@ -57,6 +57,19 @@ describe('handleTradeButton', () => {
         expect(interaction.editReply).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['cash not recorded', 'The cash in this trade could not be recorded, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.'],
+        ['item not processed', 'An item in this trade could not be processed, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.'],
+    ])('posts the "%s" refusal and keeps the buttons', async (_name, reason) => {
+        const interaction = await pressAccept(
+            new Response(JSON.stringify({ error: { message: reason } }), { status: 409 }),
+        );
+
+        expect(interaction.followUp).toHaveBeenCalledTimes(1);
+        expect(interaction.followUp.mock.calls[0]?.[0].embeds[0]?.data.description).toBe(reason);
+        expect(interaction.editReply).not.toHaveBeenCalled();
+    });
+
     it('still replaces the message on a 500', async () => {
         const interaction = await pressAccept(new Response('{}', { status: 500 }));
 

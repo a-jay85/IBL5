@@ -117,16 +117,17 @@ class TradeProcessor implements TradeProcessorInterface
 
                 $result = $this->processTradeItem($itemId, $itemType, $offeringTeamName, $listeningTeamName, $offerId);
 
-                // A player or pick that cannot move (the rollover archived the pick, or
-                // the sender no longer owns it because another offer took it) stops the
-                // whole trade, or the rest of the offer moves without it.
-                $isAssetLeg = $itemType === TradeItemType::DraftPick->value
-                    || $itemType === TradeItemType::Player->value;
-                if ($isAssetLeg && !$result['success']) {
+                // Any leg that fails stops the whole trade, or the rest of the offer
+                // moves without it: a pick the rollover archived, an asset another offer
+                // took, a cash leg with no ibl_trade_cash row, an unknown item type.
+                if (!$result['success']) {
                     $this->db->rollback();
+                    $fallbackError = $itemType === TradeItemType::Cash->value
+                        ? self::CASH_NOT_RECORDED_ERROR
+                        : self::ITEM_NOT_PROCESSED_ERROR;
                     return [
                         'success' => false,
-                        'error' => $result['error'] ?? self::ASSET_NOT_OWNED_ERROR
+                        'error' => $result['error'] ?? $fallbackError
                     ];
                 }
 

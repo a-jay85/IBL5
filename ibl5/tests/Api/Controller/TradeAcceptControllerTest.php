@@ -230,6 +230,8 @@ class TradeAcceptControllerTest extends WideUnitTestCase
     {
         $notOwned = \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR;
         $pickGone = \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR;
+        $cashNotRecorded = \Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR;
+        $itemNotProcessed = \Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR;
 
         return [
             'offer already processed' => [
@@ -238,6 +240,8 @@ class TradeAcceptControllerTest extends WideUnitTestCase
             ],
             'player or pick changed owner' => [['success' => false, 'error' => $notOwned], 409, 'trade_illegal', $notOwned],
             'draft pick unavailable' => [['success' => false, 'error' => $pickGone], 409, 'trade_illegal', $pickGone],
+            'cash not recorded' => [['success' => false, 'error' => $cashNotRecorded], 409, 'trade_illegal', $cashNotRecorded],
+            'item not processed' => [['success' => false, 'error' => $itemNotProcessed], 409, 'trade_illegal', $itemNotProcessed],
             'near miss of a known message' => [['success' => false, 'error' => $notOwned . ' '], 500, 'processing_error', $notOwned . ' '],
             'unknown failure' => [['success' => false, 'error' => 'DB down'], 500, 'processing_error', 'DB down'],
             'no error text' => [['success' => false], 500, 'processing_error', 'Failed to process trade.'],
@@ -407,6 +411,32 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $responder->expects($this->never())->method('success');
 
         $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('failedItemErrors')]
+    public function testFailedItemReplyTellsADiscordGmWhatToDo(string $error): void
+    {
+        $execution = self::createStub(\Trading\Contracts\TradeExecutionServiceInterface::class);
+        $execution->method('executeAuthorizedOffer')->willReturn(['success' => false, 'error' => $error]);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(409, 'trade_illegal', self::logicalAnd(
+                self::stringContains('the trade was not processed and nothing changed.'),
+                self::stringContains('In Discord, press Decline.')
+            ));
+        $responder->expects($this->never())->method('success');
+
+        $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function failedItemErrors(): array
+    {
+        return [
+            'cash not recorded' => [\Trading\Contracts\TradeProcessorInterface::CASH_NOT_RECORDED_ERROR],
+            'item not processed' => [\Trading\Contracts\TradeProcessorInterface::ITEM_NOT_PROCESSED_ERROR],
+        ];
     }
 
     public function testReturns500WhenProcessingFailsWithoutLimitErrors(): void

@@ -38,6 +38,19 @@ interface TradeProcessorInterface
     public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, or the player is on waivers, so the trade was not processed. On the website, Reject this offer to clear it. In Discord, press Decline.';
 
     /**
+     * Error returned by processTrade() when a cash leg cannot be booked: its
+     * ibl_trade_cash row is missing, or a ledger insert wrote no row. Nothing in the
+     * trade moves and the offer rows stay, so the GM can reject the offer.
+     */
+    public const CASH_NOT_RECORDED_ERROR = 'The cash in this trade could not be recorded, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.';
+
+    /**
+     * Error returned by processTrade() when a leg fails and gives no reason of its
+     * own, such as an item type the site does not know. Nothing in the trade moves.
+     */
+    public const ITEM_NOT_PROCESSED_ERROR = 'An item in this trade could not be processed, so the trade was not processed and nothing changed. On the website, Reject this offer and send a new one. In Discord, press Decline.';
+
+    /**
      * Process a complete trade acceptance
      *
      * Executes all trade items (players, picks, cash), creates a news story,
@@ -47,7 +60,7 @@ interface TradeProcessorInterface
      * @return array{success: bool, error?: string, storytext?: string, storytitle?: string}
      *         Result:
      *         - 'success': bool - Whether trade was processed successfully
-     *         - 'error': string - Error message if no trade data found or a pick cannot move
+     *         - 'error': string - Error message if no trade data found or any item cannot be processed
      *         - 'storytext': string - Full trade description text on success
      *         - 'storytitle': string - News story title on success
      *
@@ -60,6 +73,8 @@ interface TradeProcessorInterface
      *    player or pick the sender no longer owns, a player on waivers, or an unknown
      *    sender name returns ASSET_NOT_OWNED_ERROR. Either way every item rolls back.
      *  - For cash: Creates cash transaction records via CashTransactionHandler
+     *  - A cash leg that cannot be booked returns CASH_NOT_RECORDED_ERROR, and any other
+     *    failed leg with no reason returns ITEM_NOT_PROCESSED_ERROR. Every item rolls back.
      *  - Creates news story with category ID 2, topic ID 31
      *  - Sends email to ibldepthcharts@gmail.com (production only)
      *  - Posts to Discord #trades and #general-chat channels

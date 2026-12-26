@@ -152,6 +152,54 @@ class TradeProcessorEffectsTest extends TestCase
         $this->assertSame(['BEGIN', 'ROLLBACK'], $this->db->getOperationLog());
     }
 
+    public function testCashLegWithItsRowCommitsAndIsAnnounced(): void
+    {
+        $processor = $this->makeProcessor([
+            self::leg(501, TradeItemType::Player->value, 'Metros', 'Stars'),
+            self::leg(140030, TradeItemType::Cash->value, 'Metros', 'Stars'),
+        ], ['cash' => self::cashRow(110, 0, 0, 0, 0, 0)]);
+
+        $result = $processor->processTrade(self::OFFER_ID);
+
+        $this->assertTrue($result['success']);
+        $this->assertStringContainsString('send 110 in cash to the Stars', $result['storytext'] ?? '');
+        $this->assertCount(2, $this->cashRows);
+        $this->assertSame(['BEGIN', 'COMMIT'], $this->db->getOperationLog());
+    }
+
+    public function testMissingCashRowRollsBackTheWholeTrade(): void
+    {
+        $processor = $this->makeProcessor([
+            self::leg(501, TradeItemType::Player->value, 'Metros', 'Stars'),
+            self::leg(140030, TradeItemType::Cash->value, 'Metros', 'Stars'),
+        ]);
+
+        $this->assertRefused($processor, TradeProcessor::CASH_NOT_RECORDED_ERROR);
+        $this->assertSame([], $this->cashRows);
+    }
+
+    /** The cash step reports failure when a ledger insert writes no row. It still returns a trade line. */
+    public function testFailedCashLedgerInsertRollsBackTheWholeTrade(): void
+    {
+        $processor = $this->makeProcessor([
+            self::leg(501, TradeItemType::Player->value, 'Metros', 'Stars'),
+            self::leg(140030, TradeItemType::Cash->value, 'Metros', 'Stars'),
+        ]);
+        $processor->cashResult = ['success' => false, 'tradeLine' => 'The Metros send 110 in cash.<br>'];
+
+        $this->assertRefused($processor, TradeProcessor::CASH_NOT_RECORDED_ERROR);
+    }
+
+    public function testUnknownItemTypeRollsBackTheWholeTrade(): void
+    {
+        $processor = $this->makeProcessor([
+            self::leg(501, TradeItemType::Player->value, 'Metros', 'Stars'),
+            self::leg(1, 'unknown', 'Metros', 'Stars'),
+        ]);
+
+        $this->assertRefused($processor, TradeProcessor::ITEM_NOT_PROCESSED_ERROR);
+    }
+
     // ── Parties, story and audit record ──────────────────────────
 
     public function testTwoTeamTradeNamesEachPartyOnceAndTitlesFromTheLastRow(): void
@@ -254,6 +302,14 @@ class TradeProcessorEffectsTest extends TestCase
     }
 
     // ── Helpers ──────────────────────────────────────────────────
+
+    private function assertRefused(TradeProcessorEffectsDouble $processor, string $error): void
+    {
+        $this->assertSame(['success' => false, 'error' => $error], $processor->processTrade(self::OFFER_ID));
+        $this->assertSame(['BEGIN', 'ROLLBACK'], $this->db->getOperationLog());
+        $this->assertSame([], $processor->stories);
+        $this->assertSame([], $processor->notifications);
+    }
 
     /**
      * @param list<array{itemid: int, itemtype: string, trade_from: string, trade_to: string}> $legs
@@ -372,6 +428,15 @@ class TradeProcessorEffectsDouble extends TradeProcessor
 
     /** @var list<array{list<string>, string, string, string}> */
     public array $notifications = [];
+
+    /** @var array{success: bool, tradeLine: string}|null Set to replace the cash step's own result. */
+    public ?array $cashResult = null;
+
+    protected function processCashTransaction(int $itemId, string $offeringTeamName, string $listeningTeamName, int $offerId): array
+    {
+        return $this->cashResult
+            ?? parent::processCashTransaction($itemId, $offeringTeamName, $listeningTeamName, $offerId);
+    }
 
     protected function createNewsStory(string $storytitle, string $storytext): void
     {

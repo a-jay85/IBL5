@@ -80,6 +80,7 @@ export default defineConfig({
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /trade-cash-leg-accept\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
@@ -152,6 +153,7 @@ export default defineConfig({
       // trading-review-offers deletes and re-seeds trade offers 1-6.
       // trading-submission accepts and rejects them, and trade-idor re-seeds
       // them. In chromium they raced trading.spec's offer-card reads.
+      // trade-cash-leg-accept seeds offer 9103 and accepts it, and trading-review-offers deletes it.
       // draft-class-upload presses Import once, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
@@ -187,6 +189,7 @@ export default defineConfig({
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /trade-cash-leg-accept\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,

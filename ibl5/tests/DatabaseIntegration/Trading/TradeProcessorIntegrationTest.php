@@ -560,6 +560,26 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pid));
     }
 
+    public function testMissingCashRowRollsBackThePlayerLegAndKeepsTheOffer(): void
+    {
+        $pid = 200040071;
+        $this->seedPlayer($pid, 'Trade Test Cash', 1, 'C');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => 0, 'type' => TradeItemType::Cash->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $rowsBefore = $this->offerRowsFor($offerId);
+        $storiesBefore = $this->countNewsStories();
+
+        $result = $this->processor->processTrade($offerId);
+
+        self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::CASH_NOT_RECORDED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+        self::assertSame($rowsBefore, $this->offerRowsFor($offerId));
+        self::assertSame($storiesBefore, $this->countNewsStories());
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */

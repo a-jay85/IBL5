@@ -1929,7 +1929,7 @@ need print_newline_other_checks_run 'unknown-flag: --no-such-flag'
 # Each line is the only print flag of its call, so the call is checked only if that word counts.
 print_broken_n=0
 for fw in '--print \n' '--print\t\n' '--print ' '--print\t' '--print =v' '--print\n=v' '--print\nx' \
-    '--\nprint' '-\n-print' '-\np'; do
+    '--\nprint' '-\n-print' '-\np' '-\npc' '-\ncp'; do
     print_broken_n=$((print_broken_n + 1))
     printf "#!/bin/bash\ntimeout 600 claude \"$fw\" x\n" > "$T/print_broken_$print_broken_n.sh"
     expect_class "print_broken_$print_broken_n" "$T/print_broken_$print_broken_n.sh" unknown-flag 2
@@ -1956,6 +1956,25 @@ for fw in '-p\n' '-p \n' '-p ' '-p\t' '-p =v' '-pc\n' '-cp\n'; do
     printf "#!/bin/bash\nfind . -exec claude \"$fw\" {} \\\\;\n" > "${t}_exec.sh"
     expect_class "print_short_${print_short_n}_exec" "${t}_exec.sh" unrecognized-call 2
 done
+# A print flag among other words of a variable: bash splits an unquoted $F, so claude gets it.
+print_split_n=0
+for fw in '-p --verbose' ' -p' '-p --model opus' '--model opus -pc' '--verbose\t--print'; do
+    print_split_n=$((print_split_n + 1)); t="$T/print_split_$print_split_n"
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \$F x\n" > "${t}_hit.sh"
+    expect_class "print_split_${print_split_n}_hit" "${t}_hit.sh" no-timeout 3
+    printf "#!/bin/bash\nA=(\"$fw\")\nclaude \${A[@]} x\n" > "${t}_array_hit.sh"
+    expect_class "print_split_${print_split_n}_array_hit" "${t}_array_hit.sh" no-timeout 3
+    # Quoted, it stays one word and is no print flag.
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \"\$F\" x\n" > "${t}_quoted_pass.sh"
+    expect "print_split_${print_split_n}_quoted_pass" "${t}_quoted_pass.sh" 0
+done
+printf '#!/bin/bash\nF="$(mkdir -p x)"\nG="--verbose -- -p"\nclaude $F $G x\n' > "$T/print_split_other_pass.sh"
+expect print_split_other_pass "$T/print_split_other_pass.sh" 0
+# A whole cluster held in a variable or an array literal.
+printf '#!/bin/bash\nF="-pc"\nclaude "$F" x\n' > "$T/print_cluster_var_hit.sh"
+expect_class print_cluster_var_hit "$T/print_cluster_var_hit.sh" no-timeout 3
+printf '#!/bin/bash\nA=(-pc)\nclaude "${A[@]}" x\n' > "$T/print_cluster_array_hit.sh"
+expect_class print_cluster_array_hit "$T/print_cluster_array_hit.sh" no-timeout 3
 # A broken word whose letters are not claude short flags is no print flag.
 printf '#!/bin/bash\nfind . -exec claude "-type\n" {} \\;\n' > "$T/print_short_other_pass.sh"
 expect print_short_other_pass "$T/print_short_other_pass.sh" 0

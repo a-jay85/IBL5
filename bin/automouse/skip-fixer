@@ -331,7 +331,7 @@ CUT_RUN_GO=(
 CUT_RUN_PY=(
     'exit call|(^|[^[:alnum:]_])(_exit|exit|quit)[[:space:]]*($|[(,);#])'
     'raise exit|(^|[^[:alnum:]_])raise[[:space:]].*[Ee]xit'
-    'skip mark|pytest\.(skip|xfail|importorskip)|mark\.(skip|xfail)|expectedFailure|skipTest|SkipTest|unittest\.skip|@skip|(^|[^[:alnum:]_])(xfail|skipIf|skipUnless)[[:space:]]*\(|(^|[^[:alnum:]_.])(skip|importorskip)[[:space:]]*\('
+    'skip mark|pytest[[:space:]]*\.[[:space:]]*(skip|xfail|importorskip)|mark[[:space:]]*\.[[:space:]]*(skip|xfail)|expectedFailure|skipTest|SkipTest|(unittest|(^|[^[:alnum:]_])case)[[:space:]]*\.[[:space:]]*skip|@skip|(^|[^[:alnum:]_])(xfail|skipIf|skipUnless)[[:space:]]*\(|(^|[^[:alnum:]_.])(skip|importorskip)[[:space:]]*\('
     'collection off|__test__|(^|[^[:alnum:]_])def[[:space:]]+pytest_'
     'process replace|(^|[^[:alnum:]_])os\.exec[lv]'
     'return|(^|[^[:alnum:]_])return($|[^[:alnum:]_])'

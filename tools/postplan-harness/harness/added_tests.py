@@ -2,18 +2,51 @@
 
 The check reads tokens with comments dropped. Every existing declaration must survive
 unchanged, so code hidden in an added comment or string counts as lost. Only new tests
-and imports may join it.
+and imports may join it. New tests may not write shared state, which later tests would read.
 """
 from __future__ import annotations
 
+import functools
 import json
+import os
 import re
 import subprocess
+import tempfile
+from collections import Counter
+from pathlib import Path, PurePosixPath
 
 OPEN = {"(", "[", "{", "${", "#["}
 CLOSE = {")", "]", "}"}
 # bin/automouse/prompt-skip-fixer gives the session this same list.
 PHP_ATTRIBUTES = {"test", "dataprovider", "group", "coversclass", "coversnothing"}
+
+PHP_LEAK_KINDS = {
+    "T_EVAL", "T_GLOBAL", "T_INCLUDE", "T_INCLUDE_ONCE", "T_REQUIRE", "T_REQUIRE_ONCE", "T_HALT_COMPILER"
+}
+PHP_DECLARATIONS = {"T_CLASS", "T_INTERFACE", "T_TRAIT", "T_ENUM", "T_FUNCTION"}
+PHP_MODIFIERS = {"T_PUBLIC", "T_PROTECTED", "T_PRIVATE", "T_STATIC", "T_FINAL", "T_ABSTRACT"}
+PHP_SUPERGLOBAL = re.compile(r"\$(GLOBALS|_[A-Z]+)")
+# Each changes the PHP process, or calls something by a name the check cannot read.
+PHP_PROCESS_CALLS = {
+    "putenv", "ini_set", "define", "class_alias", "set_error_handler", "set_exception_handler",
+    "error_reporting", "date_default_timezone_set", "setlocale", "chdir", "register_shutdown_function",
+    "spl_autoload_register", "mt_srand", "srand", "stream_wrapper_register", "call_user_func",
+    "call_user_func_array", "setvalue", "setstaticpropertyvalue", "ini_alter", "ini_restore", "set_include_path",
+    "mb_internal_encoding", "libxml_use_internal_errors", "assert_options", "umask",
+    "bcscale", "mb_substitute_character", "stream_context_set_default", "restore_error_handler",
+    "restore_exception_handler", "gc_enable", "gc_disable", "set_time_limit", "stream_wrapper_unregister",
+    "stream_wrapper_restore", "stream_filter_register", "spl_autoload_unregister", "spl_autoload_extensions",
+    "locale_set_default", "mb_language", "mb_http_output", "mb_detect_order", "mb_regex_encoding",
+    "mb_regex_set_options", "iconv_set_encoding", "libxml_set_streams_context",
+    "libxml_set_external_entity_loader", "libxml_disable_entity_loader", "mysqli_report",
+    "cli_set_process_title", "ignore_user_abort", "register_tick_function", "unregister_tick_function",
+    "header_register_callback", "http_response_code", "pcntl_signal", "pcntl_alarm", "pcntl_async_signals",
+    "posix_setuid", "posix_setgid", "posix_seteuid", "posix_setegid", "posix_setsid", "posix_setpgid",
+    "posix_setrlimit", "session_abort", "session_cache_expire", "session_cache_limiter", "session_destroy",
+    "session_id", "session_module_name", "session_name", "session_regenerate_id", "session_reset",
+    "session_save_path", "session_set_cookie_params", "session_set_save_handler", "session_start",
+    "session_unset", "session_write_close",
+}
 
 PHP_TOKENIZE = r"""
 $out = [];
@@ -24,9 +57,16 @@ foreach (PhpToken::tokenize(stream_get_contents(STDIN)) as $t) {
 }
 echo json_encode($out, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
 """
+GO_WRITES = Path(__file__).with_name("go_writes.go")
+# A line that ends in one of these keywords goes on.
+GO_OPEN_WORDS = {
+    "case", "chan", "const", "default", "defer", "else", "for", "func", "go", "goto", "if", "import", "interface",
+    "map", "package", "range", "select", "struct", "switch", "type", "var",
+}
 GO_TOKEN = re.compile(
-    r"""(?P<comment>//[^\n]*|/\*.*?\*/)|(?P<newline>\n)|(?P<space>\s+)"""
-    r"""|(?P<word>`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'|\w+)|(?P<mark>.)""",
+    r"""(?P<comment>//[^\n]*|/\*.*?\*/)|(?P<newline>\n)|(?P<space>[^\S\n]+)"""
+    r"""|(?P<word>`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'"""
+    r"""|0[xX](?:[pP][+-]|[\w.])*|\.?[0-9](?:[eE][+-]|[\w.])*|\w+)|(?P<mark>\+\+|--|.)""",
     re.DOTALL,
 )
 
@@ -47,8 +87,9 @@ def _go_tokens(source: bytes) -> list[Token]:
     for match in GO_TOKEN.finditer(source.decode("utf-8", "surrogateescape")):
         kind, text = str(match.lastgroup), match.group()
         if kind == "newline" or (kind == "comment" and "\n" in text):
-            # Go ends a statement at a newline that follows a value or a closing mark.
-            if tokens and (tokens[-1][0] == "word" or tokens[-1][1] in CLOSE):
+            # Go ends a statement at a newline after a value, a closing mark, `++` or `--`.
+            kind, text = tokens[-1] if tokens else ("mark", "")
+            if text not in GO_OPEN_WORDS if kind == "word" else text in CLOSE | {"++", "--"}:
                 tokens.append(("mark", ";"))
         elif kind in ("word", "mark"):
             tokens.append((kind, text))
@@ -106,8 +147,30 @@ def _go_imports(statement: Statement) -> list[Statement]:
     return [tuple(t for t in spec if t != ("mark", ";")) for spec in _statements(body, False)]
 
 
-def go_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
-    """base_source is empty for a new file, which still joins an existing package."""
+@functools.cache
+def _go_checker() -> tuple[tempfile.TemporaryDirectory[str], str]:
+    """Build go_writes.go once per process. The directory goes away with the process."""
+    home = tempfile.TemporaryDirectory(prefix="go-writes-")
+    binary = str(Path(home.name) / "go_writes")
+    subprocess.run(
+        ["go", "build", "-o", binary, str(GO_WRITES)], check=True, capture_output=True, timeout=300,
+        cwd=home.name, env={**os.environ, "GOFLAGS": "", "GOWORK": "off"},
+    )
+    return home, binary
+
+
+def _go_writers(source: bytes, package: Path | None) -> set[str] | None:
+    """Functions that may write shared state, or None when Go cannot parse the file or its package."""
+    command = [_go_checker()[1], *([str(package)] if package else [])]
+    run = subprocess.run(command, input=source, capture_output=True, timeout=60)
+    return set(json.loads(run.stdout)) if run.returncode == 0 else None
+
+
+def go_additions(label: str, base_source: bytes, fix_source: bytes, package: Path | None = None) -> list[str]:
+    """base_source is empty for a new file, which still joins an existing package.
+
+    package is the directory of the file. Without it, every name from another file counts as a variable.
+    """
     sides: list[tuple[list[Statement], list[Statement]]] = []
     for source in (base_source, fix_source):
         imports: list[Statement] = []
@@ -128,27 +191,77 @@ def go_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]
         # A blank import exists only to run code. A dot import binds unseen names.
         if spec not in base_imports and (spec[0][1] in ("_", ".") or spec[-1][1] == '"C"')
     ]
+    writers = _go_writers(fix_source, package) if added else set()
+
+    def _go_writes(statement: Statement) -> bool:
+        return writers is None or statement[1][1] in writers
+
     for statement in added:
         words = [text for _, text in statement]
         if not base and words[0] == "package":
             continue
         is_test = words[0] == "func" and re.fullmatch(r"Test([^a-z]\w*)?", words[1])
-        if not is_test or words[1] == "TestMain":
+        if not is_test or words[1] == "TestMain" or _go_writes(statement):
             refused.append(statement)
     return _verdict(label, refused)
 
 
-def _php_class(file: list[Statement]) -> tuple[int, int] | None:
-    """Where the file's last class is, and where its body opens."""
-    for index in range(len(file) - 1, -1, -1):
-        if any(kind == "T_CLASS" for kind, _ in file[index]) and ("mark", "{") in file[index]:
-            return index, file[index].index(("mark", "{"))
-    return None
+def _php_class(file: list[Statement], name: str) -> tuple[int, int] | None:
+    """Where the one class PHPUnit runs is, and where its body opens."""
+    found = []
+    for index, statement in enumerate(file):
+        if ("mark", "{") not in statement:
+            continue
+        opened = statement.index(("mark", "{"))
+        kinds = [(kind, text if kind == "T_STRING" else "") for kind, text in statement[:opened]]
+        if (("T_CLASS", ""), ("T_STRING", name)) in zip(kinds, kinds[1:]):
+            found.append((index, opened))
+    return found[0] if len(found) == 1 else None
+
+
+def _php_leaks(member: Statement) -> bool:
+    """True when a new member can change something that outlives its test."""
+    kinds = [kind for kind, _ in member]
+    own = kinds.index("T_FUNCTION") if "T_FUNCTION" in kinds else -1
+    for index, (kind, text) in enumerate(member):
+        above = kinds[index - 1] if index else ""
+        if kind in PHP_LEAK_KINDS or text.rsplit("\\", 1)[-1].strip("'\"").lower() in PHP_PROCESS_CALLS:
+            return True
+        # `${'GLOBALS'}`, `$$name` and `Foo::${'bar'}` reach a variable by a name the check cannot read.
+        if (kind, text) == ("mark", "$"):
+            return True
+        # A superglobal or a static property.
+        if kind == "T_VARIABLE" and (PHP_SUPERGLOBAL.fullmatch(text) or above == "T_DOUBLE_COLON"):
+            return True
+        if kind in PHP_DECLARATIONS and index != own:
+            after = index + 2 if member[index + 1 : index + 2] and member[index + 1][1] == "&" else index + 1
+            # PHP makes a class or function declared inside a method global.
+            is_method = kind == "T_FUNCTION" and above in PHP_MODIFIERS
+            if kinds[after : after + 1] == ["T_STRING"] and not is_method:
+                return True
+    return False
 
 
 def _php_file(source: bytes) -> list[Statement]:
     tokens = _php_tokens(source)
     return _statements(tokens[1:] if tokens[:1] == [("T_OPEN_TAG", "<?php")] else tokens, True)
+
+
+def php_declared_tests(source: bytes) -> Counter[str]:
+    """Every method or function name starting with `test`, lowercased."""
+    tokens = _php_tokens(source)
+    return Counter(
+        name.lower()
+        for (kind, _), (next_kind, name) in zip(tokens, tokens[1:])
+        if kind == "T_FUNCTION" and next_kind == "T_STRING" and name.lower().startswith("test")
+    )
+
+
+def _php_renames_call(statement: Statement) -> bool:
+    """`use function putenv as tweak;`, after which `tweak()` hides what it calls."""
+    return statement[0][0] == "T_USE" and any(
+        text.rsplit("\\", 1)[-1].lower() in PHP_PROCESS_CALLS for _, text in statement
+    )
 
 
 def _safe_php_import(statement: Statement, base_words: set[str]) -> bool:
@@ -184,7 +297,8 @@ def _new_php_test(statement: Statement) -> str | None:
 def php_additions(label: str, base_source: bytes, fix_source: bytes, base_tests: set[str]) -> list[str]:
     """base_tests names the tests that ran on base, so inherited ones count too."""
     base, fix = _php_file(base_source), _php_file(fix_source)
-    base_at, fix_at = _php_class(base), _php_class(fix)
+    stem = PurePosixPath(label).stem
+    base_at, fix_at = _php_class(base, stem), _php_class(fix, stem)
     if base_at is None or fix_at is None:
         return [f"{label}: no test class to compare"]
     (base_index, base_open), (fix_index, fix_open) = base_at, fix_at
@@ -202,10 +316,36 @@ def php_additions(label: str, base_source: bytes, fix_source: bytes, base_tests:
     words = {text.lower() for statement in base for _, text in statement}
     words |= {word.rsplit("\\", 1)[-1] for word in words} | {word.split("\\", 1)[0] for word in words}
     refused = [statement for statement in added if not _safe_php_import(statement, words)]
+    # A new test could call a name the old header already gave to such a function.
+    refused += [statement for statement in base if members and _php_renames_call(statement)]
     taken = {name.lower() for name in base_tests}
     for member in members:
         name = _new_php_test(member)
         # A second definition replaces a test the class inherits.
-        if name is None or name.lower() in taken:
+        if name is None or name.lower() in taken or _php_leaks(member):
             refused.append(member)
     return _verdict(label, refused)
+
+
+def _php_header(statement: Statement) -> bool:
+    """`declare(strict_types=1);`, `namespace X;` or a `use` that renames no process call."""
+    if statement[0][0] == "T_USE":
+        return not _php_renames_call(statement)
+    if statement[0][0] == "T_NAMESPACE":
+        return len(statement) == 3 and statement[2] == ("mark", ";")
+    return [text.lower() for _, text in statement] == ["declare", "(", "strict_types", "=", "1", ")", ";"]
+
+
+def php_new_file(label: str, source: bytes) -> list[str]:
+    """PHPUnit runs every file in one process, so a new file may only hold its own test class."""
+    file = _php_file(source)
+    at = _php_class(file, PurePosixPath(label).stem)
+    if at is None:
+        return [f"{label}: no single test class named after the file"]
+    index, opened = at
+    case = file[index]
+    refused = [s for number, s in enumerate(file) if number != index and not _php_header(s)]
+    if any(kind == "T_ABSTRACT" for kind, _ in case[:opened]):
+        refused.append(case)
+    refused += [m for m in _statements(list(case[opened + 1 : -1]), True) if _php_leaks(m)]
+    return [f"{label}: adds code that can change tests in other files: {_show(s)}" for s in refused]

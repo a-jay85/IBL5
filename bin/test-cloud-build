@@ -1272,6 +1272,11 @@ stack_gate_shapes() {
         $'1. Next:\n   ```bash\n   $ php scripts/rebuild.php\n   ```'; do
         stack_blocked_case "$step" 'uses the app outside a test'
     done
+    # A code span that starts a line opens no fence, and a shorter mark closes none, so the item below stays its own.
+    for step in $'\n\n```bin/test unit``` is the check.\n\n- Run `bin/db-migrate`.\n- Read the output.' \
+        $'\n\n````\n```\nbin/db-test-up demo\n````\n\n- Run `bin/db-migrate`.\n- Read the output.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
     tests_only_case 'tests in an indented fence' $'1. Next:\n   ```bash\n   $ bin/wt-up demo\n   bin/db-test-up demo\n   ```'
     for step in 'Edit `bin/check-docs` and `bin/db-migrate`.' 'Run `bin/check-docs`. Edit `bin/db-migrate`.' \
         'Run `bin/check-docs` and edit `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/check-prose`.' \

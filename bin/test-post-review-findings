@@ -236,6 +236,8 @@ h_eq "dup: still counted as important and anchored" "1 0 0" "$DUP_DONE"
 DUP_COMMENT="$(cat "$COMMENT_OUT" 2>/dev/null)"
 h_contains "dup: the plain comment keeps the text" "$DUP_COMMENT" "second text"
 h_contains "dup: the plain comment marks the head reviewed" "$DUP_COMMENT" "<!-- reviewed-head: $DUP_SHA -->"
+# bin/pr-burndown-read counts entries by this `N. `path:line` — ` shape.
+h_contains "dup: the entry has the shape the digest reader counts" "$DUP_COMMENT" '1. `classes/Foo.php:12` — bug class:'
 h_eq "dup: the plain comment carries no label marker" "0" "$(grep -c '<!-- label:' <<< "$DUP_COMMENT")"
 
 dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" again; dup_finding 13 "$DUP_CLASS" new)"

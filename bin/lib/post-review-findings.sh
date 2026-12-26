@@ -347,7 +347,7 @@ ${PRF_FOOTER}"
             if [ "$dup_count" -gt 0 ]; then
                 # No label or score marker here: the open thread is the record.
                 printf '**Already in an open review thread**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line | tostring | prf_safe)` · bug class: `\(.value | prf_bc)`\n\n" + (.value.body // "" | tostring | prf_safe) + "\n"' "$dup_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line | tostring | prf_safe)` — bug class: `\(.value | prf_bc)`\n\n" + (.value.body // "" | tostring | prf_safe) + "\n"' "$dup_file"
                 printf '\n'
             fi
             if [ "$low_count" -gt 0 ]; then

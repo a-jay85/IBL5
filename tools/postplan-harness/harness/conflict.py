@@ -579,6 +579,8 @@ def resolve_one(
                 max_turns=max_turns,
             )
         except Exception as exc:
+            if getattr(exc, "kind", "") == "llm-refusal":
+                raise
             reply = None  # call raised; the other-path check still runs
             last_error = f"call_tooled raised: {exc}"
         changed_others = _other_path_edits(run, worktree, path, other_before, pre_snapshot)
@@ -876,10 +878,11 @@ def verdict_ok_path(key: str, sha: str) -> str:
     return f"/tmp/postplan-conflict-verdict-{key}-{sha}.ok"
 
 
-# Terminal LLM failures: both sit in runner._FAIL_CLOSED_KINDS, and a second ask after
-# either one only repeats the failure. Everything else (tooled-cli, tooled-empty, a
-# subprocess error, a tokenless reply) gets the one re-ask.
-_NO_RETRY_KINDS = ("llm-usage-limit", "llm-auth-expired")
+# Terminal LLM failures: a second ask after any of them only repeats the failure. The
+# first two sit in runner._FAIL_CLOSED_KINDS (exit 3); llm-refusal exits 1.
+# Everything else (tooled-cli, tooled-empty, a subprocess error, a tokenless reply) gets
+# the one re-ask.
+_NO_RETRY_KINDS = ("llm-usage-limit", "llm-auth-expired", "llm-refusal")
 CONFLICT_REREVIEW_ATTEMPTS = 2
 
 
@@ -954,7 +957,7 @@ def review_resolution(
         except Exception as exc:
             reply = ""
             if getattr(exc, "kind", "") in _NO_RETRY_KINDS:
-                break   # a usage limit or expired login does not improve on a second ask
+                break   # a usage limit, expired login or refusal does not improve on a second ask
         if parse_verdict(reply) != VERDICT_ABSENT:
             break
         if attempt == 0 and retries_out is not None:

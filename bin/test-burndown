@@ -183,6 +183,7 @@ SWP="$T/swp"
 SWP_L="$SWP/home/claude-plans/_reports/burndown-batch-20260927T100000.json"
 SWP_U="https://github.com/a-jay85/IBL5/pull"
 swp_rec()  { git config -f "$SWP/fx/gitconfig" "branch.$1.automousePlan" "$2"; }
+swp_claim() { git config -f "$SWP/fx/gitconfig" "automouseclaim.$1.plan" "$2"; }
 swp_pr()   { printf '[{"url":"%s/%s","state":"%s"}]\n' "$SWP_U" "$2" "$3" > "$SWP/fx/pr-$1.json"; }
 swp_open() { jq -n --arg u "$SWP_U/$1" --arg b "$2" '[{url:$u,body:$b}]' > "$SWP/fx/prs-open.json"; }
 swp_item() { jq -r --argjson n "$1" --arg k "$2" '.items[] | select(.issue_num==$n) | .[$k]' "$SWP_L"; }
@@ -244,6 +245,13 @@ swp_cases() {
 
     swp_reset; swp_rec renamed-700 stale-700; swp_pr stale-700 1706 OPEN; swp_run
     want "SWP-REC6: falls back to the slug branch" "$OUT" "OPEN #700 $SWP_U/1706"
+
+    swp_reset; swp_claim gone.v2-700 stale-700; swp_pr gone.v2-700 1700 MERGED; swp_run
+    swp_eq "SWP-REC8a: merged PR found after the branch is deleted" "$(swp_item 700 status)" merged
+    swp_reset; swp_rec both-700 stale-700; swp_claim both-700 stale-700; swp_pr both-700 1700 OPEN; swp_run
+    want "SWP-REC8b: a branch under both keys counts once" "$OUT" "OPEN #700 $SWP_U/1700 (pr_url recorded)"
+    swp_reset; swp_claim near-a stale-7001; swp_pr near-a 1700 OPEN; swp_run
+    want "SWP-REC8c: a claim for another plan is no match" "$OUT" "STALE-PLAN #700"
 
     swp_reset; swp_rec other-702 fix-702; swp_pr other-702 1799 MERGED; swp_run
     want "SWP-REC7: an ad-hoc row ignores records" "$OUT" "OPEN #702 $SWP_U/1702"

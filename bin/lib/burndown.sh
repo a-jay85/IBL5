@@ -1781,17 +1781,24 @@ bd_pick_ledger() {
 }
 
 # bd_plan_branches <slug>: branches automouse recorded for plan <slug>, one per line.
-# bin/automouse/branch-slug claim writes branch.<name>.automousePlan. git exits 1 when
-# nothing matches; any higher code is a failed probe and returns 1 here.
+# bin/automouse/branch-slug claim writes branch.<name>.automousePlan, which goes away with
+# the branch, and automouseclaim.<name>.plan, which stays. Both are read, so a merged PR is
+# found after its branch is deleted. git exits 1 when nothing matches; any higher code is a
+# failed probe and returns 1 here.
 bd_plan_branches() {
-    local slug="$1" records="" cfg_rc=0 rec_key rec_plan
+    local slug="$1" records="" cfg_rc=0 rec_key rec_plan seen=$'\n'
     records="$("$BD_GIT" -C "$BD_REPO_ROOT" config --get-regexp \
-        '^branch\..*\.automouseplan$' 2>/dev/null)" || cfg_rc=$?
+        '^(branch\..*\.automouseplan|automouseclaim\..*\.plan)$' 2>/dev/null)" || cfg_rc=$?
     [ "$cfg_rc" -le 1 ] || return 1
     while IFS=' ' read -r rec_key rec_plan; do
         [ "$rec_plan" = "$slug" ] || continue
-        rec_key="${rec_key#branch.}"
-        printf '%s\n' "${rec_key%.automouseplan}"
+        case "$rec_key" in
+            branch.*) rec_key="${rec_key#branch.}"; rec_key="${rec_key%.automouseplan}" ;;
+            *) rec_key="${rec_key#automouseclaim.}"; rec_key="${rec_key%.plan}" ;;
+        esac
+        [[ "$seen" != *$'\n'"$rec_key"$'\n'* ]] || continue
+        seen+="$rec_key"$'\n'
+        printf '%s\n' "$rec_key"
     done <<< "$records"
     return 0
 }

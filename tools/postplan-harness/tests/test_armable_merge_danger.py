@@ -99,10 +99,6 @@ _ADDED_ARMING_PATHS = (
     "tools/postplan-harness/harness/rebuildable.py",
     "tools/postplan-harness/harness/arming_replay.py",
     "tools/postplan-harness/harness/gate_backtest.py",
-    "bin/text-hold-recheck",
-    "bin/lib/text-hold-recheck.sh",
-    ".github/workflows/text-hold-recheck.yml",
-    ".github/workflows/text-hold-recheck-run.yml",
 )
 
 
@@ -117,7 +113,7 @@ def test_added_arming_paths_set_self_governing(path):
 @pytest.mark.parametrize("path", [
     "tools/postplan-harness/harness/state.py",
     "tools/postplan-harness/harness/manual_rows.py",
-    "bin/text-hold-recheck-extra",
+    "tools/postplan-harness/harness/armable.py-extra",
 ])
 def test_unlisted_harness_module_is_not_self_governing(path):
     # Exact-path match: a helper on the allowlist and a lookalike name stay out.
@@ -126,13 +122,13 @@ def test_unlisted_harness_module_is_not_self_governing(path):
     assert not any(t.startswith("arming-path:") for t in d.triggers)
 
 
-def test_rearm_bin_path_is_arming_harness_not_replayable():
-    [g] = detect_gate_changes([("M", "bin/text-hold-recheck")], lambda p: None, {})
+def test_non_python_arming_path_is_not_replayable():
+    [g] = detect_gate_changes([("M", ".claude/review-shared/_engineering-principles.md")], lambda p: None, {})
     assert (g.kind, g.state) == ("arming-harness", "not-replayable")
 
 
-def test_rearm_workflow_path_stays_ci_workflow():
-    [g] = detect_gate_changes([("M", ".github/workflows/text-hold-recheck.yml")], lambda p: None, {})
+def test_workflow_path_is_ci_workflow():
+    [g] = detect_gate_changes([("M", ".github/workflows/pr-meta-checks.yml")], lambda p: None, {})
     assert g.kind == "ci-workflow"
 
 

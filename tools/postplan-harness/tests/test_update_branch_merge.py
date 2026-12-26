@@ -891,6 +891,26 @@ def test_sync_timeout_or_oserror_is_sync_failed(tmp_path, command, exc, says):
     assert "--keep" not in str(ei.value) and "'git'" not in str(ei.value)
 
 
+# An unread HEAD must not come back as "" (synced, or push disabled) (backlog#2803).
+@pytest.mark.parametrize("rc,out,err,says", [
+    (128, "", "fatal: bad object HEAD\nhint: advice\n", "fatal: bad object HEAD"),
+    (128, "", "", "git exited 128"),
+    (128, "HEAD\n", "", "git exited 128"),
+    (0, " \n", "", "git printed no commit id"),
+])
+def test_sync_unreadable_head_is_sync_failed(tmp_path, rc, out, err, says):
+    def run_git(args, cwd):
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, rc, out, err)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    assert str(ei.value) == ("sync-failed: could not update to origin/feat: "
+                             "could not read HEAD after the update: " + says)
+
+
 # Mutation: treat a failed `git status` as a clean tree.
 @pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
 def test_git_status_failure_declines_adopt(tmp_path, failure):
@@ -969,7 +989,8 @@ def test_phase2_watch_error_names_the_phase(tmp_path, kind):
 # An armed PR must not stay armed when the pre-arm sync is refused: the remote head
 # may hold a merged stacked child this run never reviewed.
 @pytest.mark.parametrize("kind,disarms", [("uncommitted-edits", [7]), ("sync-failed", [7]),
-                                          ("remote-head-diverged", [])])
+                                          ("remote-head-diverged", []),
+                                          ("unchecked-remote-head", [])])
 def test_refused_sync_before_arm_disarms(monkeypatch, kind, disarms):
     monkeypatch.setattr(gitutil, "reconcile_remote_head", lambda *a, **k: gitutil.Reconcile(
         "diverged", "b" * 40, "remote head moved", error_kind=kind))
@@ -1026,3 +1047,24 @@ def test_unreadable_branch_name_is_sync_failed(tmp_path):
                                       gh_cmd=_fake_gh(tmp_path, [remote]), run_git=run_git)
     assert (r.action, r.error_kind) == ("diverged", "sync-failed")
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# backlog#2676. Mutation: drop the `new_sha != remote` check in _adopt.
+def test_push_between_check_and_sync_is_diverged(tmp_path):
+    s = _build_scenario(tmp_path)
+    checked = _update_branch_merge(s)
+    pushed = []
+
+    def run_git(args, cwd):
+        if args[0] == "status":   # every check has passed and the sync has not fetched yet
+            pushed.append(_commit_file(s["peer"], "late.txt", "late\n", "unchecked"))
+            _sh("push", "-q", "origin", "HEAD:refs/heads/feat", cwd=s["peer"])
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, checked, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind, r.remote_sha) == ("diverged", "unchecked-remote-head", checked)
+    # The owner's command must list the push. HEAD..origin/feat would be empty.
+    cmd = runner._unchecked_log_cmd(r.evidence)
+    assert "unchecked" in _sh(*cmd.split()[1:], cwd=s["wt"])
+    assert checked[:8] in r.evidence and pushed[0][:8] in r.evidence
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]

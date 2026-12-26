@@ -97,7 +97,8 @@ from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, Run
                            UsageLedger)
 from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
+from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
+                                    ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -1756,7 +1757,7 @@ def _record_stacked_child(res, sc) -> None:
 
 def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
     """The watch started on the pushed head came back "diverged"."""
-    if bg_ci.error_kind in (gitutil.UNCOMMITTED_KIND, gitutil.SYNC_FAILED_KIND):
+    if bg_ci.error_kind != gitutil.REMOTE_DIVERGED_KIND:
         log(f"phase2: ERROR {bg_ci.evidence}; failing closed")
     else:
         log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
@@ -1768,7 +1769,8 @@ def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "",
                                kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
     """Remote PR head was rewritten with different content, or the sync to it was
-    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND). Never push over it.
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or it landed on a
+    commit nobody checked (UNCHECKED_HEAD_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
@@ -1790,7 +1792,8 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
         # A refused or failed sync can hide a merged stacked child on an armed PR.
         # Adopting that child disarms (_restart_for_stacked_child), so this does too.
         _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence,
-                                   disarm=r.error_kind != gitutil.REMOTE_DIVERGED_KIND,
+                                   disarm=r.error_kind in (gitutil.UNCOMMITTED_KIND,
+                                                           gitutil.SYNC_FAILED_KIND),
                                    kind=r.error_kind)
     if r.action == "synced":
         log(f"phase6.5: {r.evidence}; CI watch restarted on {r.remote_sha[:8]}")
@@ -4607,14 +4610,44 @@ _GATE_REMEDY = {
                       "last_verified by hand, then re-run bin/post-plan-now."),
     "unknown": "Clear the gate then re-run bin/post-plan-now.",
 }
+# "byte-budget" above covers a rule over its cap. These two cover a capped skill file.
+_SKILL_CAP_REMEDY = ("A skill file is over its byte cap and check-rules-byte-budget has no "
+                     "--fix flag: cut old or duplicated wording in that skill file, then "
+                     "re-run bin/post-plan-now.")
+_RULE_AND_SKILL_CAP_REMEDY = (
+    "A rule and a skill file are both over their byte caps and check-rules-byte-budget has "
+    "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
+    "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
+
+
+def _gate_text(res: RunResult) -> str:
+    """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
+    return f"{res.error or ''}\n{res.error_output_tail or ''}"
+
+
+def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
+    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
+    lines, which it echoes last, so the tail always holds them."""
+    text = _gate_text(res)
+    skill = SKILL_OVER_MARKER in text
+    return RULE_OVER_MARKER in text or not skill, skill
+
+
+def _gate_remedy(res: RunResult, gate_class: str) -> str:
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
+    if gate_class == "byte-budget":
+        rule, skill = _over_cap_kinds(res)
+        if skill:
+            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
+    return _GATE_REMEDY[gate_class]
 
 
 def _reported_gate_class(res: RunResult) -> str:
     """Gate class for REPORTING (verdict_line, human_block). Never use it to branch on remediation.
 
     `res.error` is `"local-gate: " + detail[:800]`, so a long byte-budget denial loses the
-    hook's trailing `Trim the rule(s) above` line and classifies `unknown`. `error_output_tail`
-    keeps the last 4000 chars. Upgrade ONLY `unknown` -> `byte-budget`: its _GATE_REMEDY text
+    hook's trailing `Trim the ... above` line and classifies `unknown`. `error_output_tail`
+    keeps the last 4000 chars. Upgrade ONLY `unknown` -> `byte-budget`: its remedy text
     claims no action the run took. The other remedies (doc-staleness, adr, stale-base) say
     "Auto-remediation ran" or "the harness's one ADR draft attempt", which is false when
     truncation hid the class from the behavior sites, so they are never upgraded here."""
@@ -4742,6 +4775,14 @@ def _adr_trigger_paths(error: str | None) -> list[str]:
     return _dedupe(re.findall(r"(?m)^\s*- \[[^\]]+\] (\S+) —", error or ""))
 
 
+def _unchecked_log_cmd(error: str | None) -> str:
+    """The git command that lists a push the sync landed on but nobody checked. The error
+    text names both commits; without them, the latest commits are the best guess."""
+    m = re.search(r"checked ([0-9a-f]{7,40}) but the sync reset to unchecked ([0-9a-f]{7,40})",
+                  error or "")
+    return f"git log --oneline {m[1]}..{m[2]}" if m else "git log --oneline -10"
+
+
 def _conflict_paths(error: str | None) -> list[str]:
     """Conflicted files: `Merge conflict in <path>` and the merge-tree probe form."""
     text = error or ""
@@ -4830,10 +4871,21 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        why = "A rule file under .claude/rules is over its size limit."
-        paths = _over_budget_paths(err)
-        steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it",
-                 "bin/check-rules-byte-budget"]
+        rule_over, skill_over = _over_cap_kinds(res)
+        # The capped-file check prints last, so the 800-char head can miss its FAIL line.
+        paths = _over_budget_paths(_gate_text(res))
+        trim_skill = "Cut old or duplicated wording in the skill file above"
+        if rule_over and skill_over:
+            why = "A rule file and a skill file are both over their size limits."
+            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
+                     "next to it", trim_skill]
+        elif skill_over:
+            why = "A skill file is over its size limit."
+            steps = [trim_skill]
+        else:
+            why = "A rule file under .claude/rules is over its size limit."
+            steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."
         paths = _stale_doc_paths(err)
@@ -4854,6 +4906,10 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         steps = ["git fetch origin", f"git log --oneline HEAD..origin/{b}  (shows what was pushed)",
                  f"git rebase origin/{b}  (keeps their commits; to take GitHub's copy as is "
                  f"instead, run: git reset --hard origin/{b}, which deletes your uncommitted edits)"]
+    elif key == gitutil.UNCHECKED_HEAD_KIND:
+        why = ("Someone pushed to this branch on GitHub while the run was updating this folder. "
+               "The folder now holds that push, and the run did not check it.")
+        steps = [f"{_unchecked_log_cmd(err)}  (shows what was pushed)"]
     elif key == gitutil.UNCOMMITTED_KIND:
         why = ("This branch moved on GitHub, and this folder was not updated to match, to "
                "protect uncommitted work here (or git status could not be read).")
@@ -5829,7 +5885,7 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                        "the branch for review." if res.adr_drafted else "")
             return (f"RESULT: post-plan BLOCKED — local pre-commit/pre-push gate denied "
                     f"the commit [class={gate_class}]; ERROR terminal=failed, no PR "
-                    f"opened. {detail}{drafted} {_GATE_REMEDY[gate_class]}")
+                    f"opened. {detail}{drafted} {_gate_remedy(res, gate_class)}")
         if res.error_kind == "llm-usage-limit":
             detail = _flat(res.error or "")
             return (f"RESULT: post-plan BLOCKED — Claude usage limit reached (environmental); "
@@ -5854,6 +5910,14 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"ERROR terminal=failed kind=usage-pause-dirty. "
                     + (f"{detail} " if detail else "")
                     + "Inspect `git status` in the worktree, then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.UNCHECKED_HEAD_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — a push landed during the branch sync at "
+                    f"{_stage_of(res)}, and the folder now holds it unchecked; ERROR "
+                    f"terminal=failed kind={res.error_kind}{pr}. {evidence} "
+                    f"Read the new commits with `{_unchecked_log_cmd(ev)}`, "
+                    "then re-run bin/post-plan-now.")
         if res.error_kind == gitutil.UNCOMMITTED_KIND:
             ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
             evidence = " ".join(_error_tail(ev)) or "no evidence recorded"

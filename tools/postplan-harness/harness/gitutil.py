@@ -303,7 +303,8 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
 REMOTE_DIVERGED_KIND = "remote-head-diverged"   # the remote holds content this folder does not
 UNCOMMITTED_KIND = "uncommitted-edits"          # sync refused to protect work in the folder
 SYNC_FAILED_KIND = "sync-failed"                # git could not update the folder, for another reason
-REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND)
+UNCHECKED_HEAD_KIND = "unchecked-remote-head"   # the folder was moved to a pushed commit nobody checked
+REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND, UNCHECKED_HEAD_KIND)
 
 # How `reset --keep` words a refusal that protects work in the folder. An unstaged
 # edit is reported as "not uptodate", not "would be overwritten". An untracked folder
@@ -333,7 +334,18 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
                                 f"could not update to origin/{branch}: {cause}",
                                 output=cause)
         head_r = _run(["rev-parse", "HEAD"], worktree)
-        return head_r.stdout.strip()
+        head = head_r.stdout.strip()
+        if head_r.returncode != 0 or not head:
+            # "" would read as synced to the caller, or as push disabled.
+            err = (head_r.stderr or "").strip()
+            why = (err.splitlines()[0] if err
+                   else f"git exited {head_r.returncode}" if head_r.returncode != 0
+                   else "git printed no commit id")
+            cause = f"could not read HEAD after the update: {why}"
+            raise HarnessError(SYNC_FAILED_KIND,
+                                f"could not update to origin/{branch}: {cause}",
+                                output=cause)
+        return head
     except HarnessError:
         raise
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -489,7 +501,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     match   — remote head equals expected_sha; no mutation.
     synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content, an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), or git refused or failed the sync (error_kind from sync_to_remote); caller must fail closed with r.error_kind.
+    diverged — remote head has different content, the sync reset to a commit other than the checked head (error_kind is UNCHECKED_HEAD_KIND), an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), or git refused or failed the sync (error_kind from sync_to_remote); caller must fail closed with r.error_kind.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
@@ -556,6 +568,15 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         log.error("reconcile_remote_head: %s", why)
         return Reconcile("diverged", remote, why, error_kind=UNCOMMITTED_KIND)
 
+    def _unchecked(new_sha: str) -> Reconcile:
+        # A push landed after the checks, or gh lagged: nothing vetted new_sha. The folder
+        # already holds it, so HEAD..origin/<branch> would show the owner nothing.
+        _keep_lease()
+        why = (f"remote head diverged: checked {remote[:8]} but the sync reset to "
+               f"unchecked {new_sha[:8]}")
+        log.error("reconcile_remote_head: %s", why)
+        return Reconcile("diverged", remote, why, error_kind=UNCHECKED_HEAD_KIND)
+
     def _adopt(kind: str) -> Reconcile:
         if not tracked_tree_is_clean(worktree, run_git=run_git):
             try:
@@ -573,6 +594,8 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             new_sha = _sync(_branch)
         except HarnessError as e:
             return _refused(e)
+        if new_sha != remote:
+            return _unchecked(new_sha)
         return Reconcile(
             "synced", new_sha,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
@@ -610,14 +633,15 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                 child_sha = _sync(_branch)
             except HarnessError as e:
                 return _refused(e)
-            if child_sha == remote:
-                names = ", ".join(f"#{n}" for n in child_prs)
-                log.info("reconcile_remote_head: remote %s adds merged stacked child PR(s) %s "
-                         "onto %s; adopting for re-review", remote[:8], names, expected_sha[:8])
-                return Reconcile(
-                    "stacked-child", child_sha,
-                    f"remote head moved {expected_sha[:8]} -> {remote[:8]}; merged stacked "
-                    f"child PR(s) {names}; synced", child_prs=child_prs)
+            if child_sha != remote:
+                return _unchecked(child_sha)
+            names = ", ".join(f"#{n}" for n in child_prs)
+            log.info("reconcile_remote_head: remote %s adds merged stacked child PR(s) %s "
+                     "onto %s; adopting for re-review", remote[:8], names, expected_sha[:8])
+            return Reconcile(
+                "stacked-child", child_sha,
+                f"remote head moved {expected_sha[:8]} -> {remote[:8]}; merged stacked "
+                f"child PR(s) {names}; synced", child_prs=child_prs)
     _keep_lease()
     log.error(
         "reconcile_remote_head: remote head %s diverged from %s with different content",

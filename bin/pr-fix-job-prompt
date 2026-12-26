@@ -30,6 +30,9 @@
 # is none). The plan comes from resolve_plan_file (bin/lib/plan-resolve.sh); a plan whose name drifted from
 # the branch counts as no plan and is named on stderr. With no plan, step 5 skips the matrix check.
 # Substitution is literal and single-pass, so chores may hold @@, &, \, $, quotes and backticks.
+# For arm, not-ready and look it runs bin/lib/repeat-bug-classes.py. When /pr-review tagged one bug class
+# 3 or more times on a PR with tagged findings in 3 or more rounds, step 3 gets a stop rule for that class.
+# When the helper fails or names no such class, the prompt is the same as without it.
 #
 # Prints "<path> (<n> chars)" on success. Exit: 0 written, 2 bad input or a closed or unreadable PR
 # (nothing written), 7 pN.txt exists and pN.pid names a live process (nothing written).
@@ -117,12 +120,19 @@ else
   echo "pr-fix-job-prompt: no plan found for #$N (branch $BRANCH). If it has one under another name, rerun with --plan <file>." >&2
 fi
 
+# Bug classes that keep coming back on this PR. Any failure means no stop rule.
+REPEAT=""
+if [ "$END" != split ]; then
+  REPEAT=$(python3 -I "$SELF_DIR/lib/repeat-bug-classes.py" "$N") || REPEAT=""
+fi
+
 SLUG=$(printf '%s' "$BRANCH" | tr -cs 'A-Za-z0-9._-' '-')
 TODAY=$(date +%F)
 export PFJ_N="$N" PFJ_BRANCH="$BRANCH" PFJ_SLUG="$SLUG" PFJ_DATE="$TODAY" PFJ_COVERS="$COVERS"
 export PFJ_WT="$WT" PFJ_PLAN="$PLAN" PFJ_RESULT="$DIR/p$N.result" PFJ_JOBS="$DIR"
 export PFJ_CONFLICTS="$CONFLICTS" PFJ_TESTS="$TESTS" PFJ_END="$END" PFJ_SIMPLE="$SIMPLE"
 export PFJ_CHORES="$CHORES" PFJ_TEMPLATE="$TEMPLATE" PFJ_OUT="$OUT"
+export PFJ_REPEAT="$REPEAT"
 
 PY='
 import os, re, sys, tempfile
@@ -176,6 +186,24 @@ endings = {
 }
 simple = e["PFJ_SIMPLE"] == "1"
 
+repeat = [f for f in (r.split("\t") for r in e["PFJ_REPEAT"].splitlines()) if len(f) == 5 and f[4] == "stop"]
+repeat_stop = ""
+if repeat:
+    named = ", ".join("%s (findings: %s, review rounds: %s)" % (f[0], f[2], f[1]) for f in repeat)
+    repeat_stop = (
+        "   STOP RULE for repeated bug classes. /pr-review keeps tagging these classes on this PR: " + named + ".\n"
+        "   The rule covers a finding of a class named above when the check it points at is built from a list of "
+        "patterns, phrases or regexes. For such a finding it replaces steps b, c and d and the thread rule below, "
+        "and it wins over a chore that asks for another pattern. Fix every other finding as steps a to e say.\n"
+        "   Do not add another pattern, phrase or regex to that check. Neither move below may make the check "
+        "accept input it refuses today. Pick one move per check, and name the class and the move in the step e "
+        "line of the .result:\n"
+        "   - fail closed: change the check so that input it cannot parse or match is refused or held. Add a test "
+        "that feeds it such input and see it fail without the change. Then resolve the thread under the thread rule below.\n"
+        "   - limit written down: keep the check. Write its known limit in a code comment at the check and in the "
+        "PR body. Run bin/backlog search, and file one issue with bin/backlog new if none covers the limit. Reply "
+        "\"Deferred to a-jay85/IBL5-backlog#M\" on each open thread of that class about that check, and resolve them.\n")
+
 vals = {
     "N": n, "BRANCH": e["PFJ_BRANCH"], "DATE": e["PFJ_DATE"], "COVERS": e["PFJ_COVERS"],
     "PLAN_LINE": plan_line, "WORKTREE": worktree, "SLUG": e["PFJ_SLUG"], "PGREP": pgrep,
@@ -183,6 +211,7 @@ vals = {
     "WTSLUG": wtslug, "STEP5": step5, "ENDING": endings[e["PFJ_END"]],
     "SIMPLE_RULE": "   Do not wait for CI. Give its state at push time in the .result.\n" if simple else "",
     "TIER_LINE": "fix-job-tier: simple" if simple else "",
+    "REPEAT_STOP": repeat_stop,
 }
 tok = re.compile(r"@@([A-Z0-9_]+)@@")
 unknown = sorted(set(tok.findall(tmpl)) - set(vals))

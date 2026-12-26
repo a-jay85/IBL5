@@ -359,7 +359,7 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
 
 # Drops the preserved tables that were absent before this run. A failed load
 # can leave them created and empty, and the next sync would keep them as local
-# data. Call it only when the load itself failed. Always returns 0, so the
+# data. Call it only when the load itself failed or was interrupted. Always returns 0, so the
 # caller's exit status stands.
 drop_tables_this_run_created() {
     local t list=""
@@ -373,6 +373,8 @@ drop_tables_this_run_created() {
         printf 'Dropped the preserved tables this run created, so the next sync loads them: %s\n' "$list" >&2
     else
         printf 'ERROR: could not drop the preserved tables this run created: %s\n' "$list" >&2
+        printf 'Check that the container runs and the database name is right, drop those tables by hand, then sync again.\n' >&2
+        printf 'If you cannot drop them, recreating is the last resort. It loses the local-only tables too.\n' >&2
         printf 'The next sync would keep them empty. Recreate the container before you sync again.\n' >&2
     fi
     return 0
@@ -545,6 +547,33 @@ echo ""
 SCHEMA_TIMEOUT=120    # metadata-only queries (SHOW CREATE TABLE); generous bound
 ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non-fatal
 
+# A signal ends the script before the `||` branch of a load can clean up. Where the sync is
+# decides what the trap below undoes:
+#   load:   the load runs, so the tables it created may be empty.
+#   loaded: the load finished, but schema_migrations is not settled yet.
+#   empty:  nothing to undo.
+# bash runs the trap once the current pipeline ends. Further signals are ignored so the
+# cleanup finishes. The EXIT trap still closes the tunnel.
+SYNC_STAGE=""
+sync_interrupted() {  # <exit-status>
+    trap '' HUP INT TERM
+    if [ -n "$SYNC_STAGE" ]; then
+        printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
+        if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then
+            printf '  Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
+            print_replay_hint "$PRESERVE_TMP"
+        fi
+        restore_pre_sync_history # interrupted
+        if [ "$SYNC_STAGE" = load ]; then
+            drop_tables_this_run_created # after an interrupted load
+        fi
+    fi
+    exit "$1"
+}
+trap 'sync_interrupted 129' HUP
+trap 'sync_interrupted 130' INT
+trap 'sync_interrupted 143' TERM
+
 TOTAL_STEPS=2
 [ -n "$GENERATED_TABLES" ] && TOTAL_STEPS=3
 STEP=0
@@ -584,6 +613,7 @@ if [ -n "$SNAPSHOT" ]; then
       fi
   fi
 
+  SYNC_STAGE=load
   gunzip -c "$SNAPSHOT" | db_import_sql "$DB_CONTAINER" || {
       if [ -n "$PRESERVE_TMP" ] && [ -f "$PRESERVE_TMP" ]; then
           printf 'ERROR: snapshot load failed. Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
@@ -594,6 +624,7 @@ if [ -n "$SNAPSHOT" ]; then
       drop_tables_this_run_created # after snapshot load failure
       exit 1
   }
+  SYNC_STAGE=loaded
 
   if [ -n "$PRESERVE_TMP" ]; then
       echo "  Restoring preserved local-only tables:$(printf ' %s' $PRESERVE_EXISTING)" >&2
@@ -607,6 +638,7 @@ if [ -n "$SNAPSHOT" ]; then
       rm -f "$PRESERVE_TMP"
   fi
 else
+  SYNC_STAGE=load
   {
       STEP=$((STEP + 1))
       echo "  [$STEP/$TOTAL_STEPS] Schema (tables, views, triggers)..." >&2
@@ -634,6 +666,7 @@ else
       drop_tables_this_run_created # after prod load failure
       exit 1
   }
+  SYNC_STAGE=loaded
 
   # Routines pass: separate, time-bounded, non-fatal. --no-create-info/--no-data
   # emit neither DROP nor CREATE TABLE, so a stall or timeout here leaves the
@@ -672,6 +705,8 @@ if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
 fi
 echo ""
 echo "Replaying migrations that touch preserved tables..."
+# From here the replay edits schema_migrations itself, so an interrupt must not rewind it.
+SYNC_STAGE=""
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 _replay_rc=0
 replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \

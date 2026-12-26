@@ -104,6 +104,18 @@ case "$1" in
                     echo "$STUB_IMPORT_ERROR"
                 fi
                 if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
+                # STUB_SIGNAL_IF: send TERM to the sync itself during the load that carries this
+                # text. Subshells share its argv, so the topmost match is the script.
+                if [ -n "${STUB_SIGNAL_IF:-}" ] && [[ "$body" == *"$STUB_SIGNAL_IF"* ]]; then
+                    _pid=$PPID; _sync=""
+                    while [ "${_pid:-0}" -gt 1 ]; do
+                        case "$(/bin/ps -o args= -p "$_pid")" in
+                            *bash*/bin/db-sync-prod*) _sync=$_pid ;;
+                        esac
+                        _pid=$(/bin/ps -o ppid= -p "$_pid" | tr -d ' ')
+                    done
+                    kill -TERM "$_sync"
+                fi
                 if [ "${STUB_IMPORT_RC:-0}" -ne 0 ] && [[ "$body" == *"${STUB_IMPORT_RC_IF:-}"* ]]; then
                     exit "$STUB_IMPORT_RC"
                 fi ;;
@@ -747,7 +759,7 @@ assert_eq "RH3 exit 1" "1" "$RC"
 assert_eq "RH3 history is rewound to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
 r_teardown
 
-# PA1-PA7: preserved tables that were absent before the run. STUB_TABLES is the set the
+# PA1-PA11: preserved tables that were absent before the run. STUB_TABLES is the set the
 # container holds. A load, even a failed one, creates every name in STUB_LOAD_CREATES.
 PA_TABLES="$TMP/tables"
 PA_CREATES="$TMP/load-creates"
@@ -818,12 +830,46 @@ run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data STUB_DROP_RC=1
 assert_eq "PA6 exit 1" "1" "$RC"
 assert_match "PA6 says how to recover" \
     "The next sync would keep them empty. Recreate the container before you sync again." "$ERR"
+assert_match "PA6 puts the cheaper fix first" "drop those tables by hand, then sync again" "$ERR"
 
 # PA7: a good sync into a fresh container drops nothing.
 : > "$PA_TABLES"
 run_sync "${PA_ENV[@]}"
 assert_eq "PA7 exit 0" "0" "$RC"
 assert_eq "PA7 no DROP" "" "$(pa_drop)"
+
+# PA8-PA11: TERM arrives during the sync. The run must clean up as a failed load does.
+pa_interrupted_load() {  # <label> <run_prod|run_sync> <text in the load>
+    local l="$1" run="$2"
+    : > "$PA_TABLES"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+    "$run" "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="$3"
+    assert_eq "$l exit 143" "143" "$RC"
+    assert_match "$l says it was interrupted" "the sync was interrupted" "$ERR"
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+    assert_eq "$l history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+    "$run" "${PA_ENV[@]}"
+    assert_eq "$l rerun exits 0" "0" "$RC"
+    assert_eq "$l rerun keeps none of them" "" "$(grep -F 'Preserved (local-only' <<<"$OUT$ERR" || true)"
+}
+pa_interrupted_load PA8 run_prod "stub schema dump"
+pa_interrupted_load PA9 run_sync "SELECT 1;"
+
+# PA10: the snapshot load is interrupted while a preserved table waits in the backup file.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="SELECT 1;"
+assert_eq "PA10 exit 143" "143" "$RC"
+assert_match "PA10 names the backup" "Preserved-tables backup retained at: " "$ERR"
+assert_match "PA10 says how to replay it" "Put the rows back before you run the sync again" "$ERR"
+assert_eq "PA10 DROP leaves the existing table out" "0" "$(pa_named "$PA_FIRST" "$(pa_drop)")"
+
+# PA11: the load finished and the backup replay is interrupted, so nothing is dropped.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="stub dump body"
+assert_eq "PA11 exit 143" "143" "$RC"
+assert_match "PA11 names the backup" "Preserved-tables backup retained at: " "$ERR"
+assert_eq "PA11 no DROP" "" "$(pa_drop)"
+sync_first PA11 1
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
 I_BIN="$TMP/import-bin"

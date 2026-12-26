@@ -500,7 +500,7 @@ PLAIN_REASONS = {
     "pipeline-authored": (YOU, "The bot wrote this PR on its own"),
     "pipeline-branch": (YOU, "This is an automatic bug-fix branch"),
     "expected-red": (YOU, "The PR description says a check will fail on purpose"),
-    "manual-testing rows unticked": (YOU, "Tick the manual test boxes"),
+    "open box in or around Manual Testing": (YOU, "Tick the open boxes in or around Manual Testing"),
     "manual-testing held": (YOU, "Tick the manual test boxes"),
     "ui-classifier-error": (BOT, "Could not check for visual changes"),
     "unresolved-findings-api-error": (BOT, "Could not check for open review findings"),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,18 @@ REVIEW_THREADS = set("""
 GUARD_THREADS = {"4905569415"}
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _record_corpus_renders():
+    """Render every case first when record_manual_html_fixtures.py rebuilds the bundle.
+
+    The gate reads recorded renders only, so in a recording run it needs them on disk
+    before any test here starts it, in whatever order the tests run.
+    """
+    if os.environ.get("IBL5_MANUAL_HTML_RECORD"):
+        for case in CASES:
+            manual_html.render_markdown(case["body"])
+
+
 def _case(case_id):
     return next(c for c in CASES if c["id"] == case_id)
 
@@ -51,8 +64,6 @@ def test_gate_passes_on_the_shipped_corpus():
 
 
 def test_every_case_body_has_a_recorded_render():
-    # This call also keeps the bodies in the bundle when record_manual_html_fixtures.py
-    # rebuilds it.
     missing = [c["id"] for c in CASES if manual_html.render_markdown(c["body"]) is None]
     assert not missing
 

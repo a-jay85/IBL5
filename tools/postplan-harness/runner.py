@@ -3141,11 +3141,15 @@ def _write_sticky(gh, pr, body: str, log) -> str:
 
     The whole body is masked here, because callers add reasons and review text of any length.
     The harness's own marker text is scanned and kept (harness/sticky_mask.py).
-    When the scan cannot run, the token patterns are still masked and the rest is posted:
-    withholding the body would drop the hold lines that keep a held PR from merging."""
+    A scan that ran masks every finding it can place, also when another one has no place.
+    Only when the scan did not run at all is the body posted with just the token patterns
+    masked: withholding it would drop the hold lines that keep a held PR from merging."""
     body = sticky_mask.redact(body)
     try:
         body = sticky_mask.mask(body)
+    except secret_scan.SecretNotLocated as exc:
+        body = exc.masked
+        log(f"sticky: one finding has no place in the text for PR #{pr}; every other one is masked")
     except secret_scan.ScanUnavailable as exc:
         log(f"sticky: secret scan could not run for PR #{pr} ({exc}); token patterns masked only")
     result = gh.pr_sticky_verdict(pr, body)

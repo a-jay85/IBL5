@@ -5,6 +5,7 @@ test_runner_replay.py. The DM command is a script that appends one line per call
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -724,6 +725,38 @@ def test_a_copied_marker_cannot_carry_a_secret():
 def test_a_token_word_before_a_marker_line_does_not_eat_it():
     hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
     assert _posted_sticky(f"it sends Bearer\n{hold}\n") == f"it sends Bearer\n{hold}\n"
+
+
+_PLAIN_PW = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+_BASIC = base64.b64encode(f"admin:{_PLAIN_PW}".encode()).decode()
+_B64_PW = base64.b64encode(_PLAIN_PW.encode()).decode()
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}"], id="plain"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f"Authorization: Basic {_BASIC}"], id="plain_and_basic"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f'password="{_B64_PW}"'], id="plain_and_base64"),
+    pytest.param([f'password="{_B64_PW}"'], id="base64"),
+])
+def test_an_encoded_secret_does_not_stop_the_sticky_mask(lines):
+    keep = ["**NOT READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    logs = []
+    out = _posted_sticky("\n".join([*keep[:2], *lines, *keep[2:]]) + "\n", logs)
+    assert not [v for v in (_PLAIN_PW, _BASIC, _B64_PW) if v in out]
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert logs == []
+
+
+def test_write_sticky_masks_the_rest_when_one_finding_has_no_place(monkeypatch):
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    real = runner.secret_scan._locate
+    monkeypatch.setattr(runner.secret_scan, "_locate", lambda *a: [
+        *real(*a), runner.secret_scan._Finding("gone", (), False)])
+    logs = []
+    assert _posted_sticky(f"DB_PASSWORD={_PLAIN_PW}\n{hold}\n", logs) == f"DB_PASSWORD=***\n{hold}\n"
+    assert logs == ["sticky: one finding has no place in the text for PR #7; "
+                    "every other one is masked"]
 
 
 def test_write_sticky_keeps_the_hold_when_the_scan_cannot_run(monkeypatch):

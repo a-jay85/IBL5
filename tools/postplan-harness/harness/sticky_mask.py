@@ -52,5 +52,6 @@ def redact(body: str) -> str:
 
 
 def mask(body: str) -> str:
-    """`body` with every secret masked. Raises ScanUnavailable when the scan cannot run."""
+    """`body` with every secret masked. Raises ScanUnavailable when the scan cannot run,
+    and SecretNotLocated, which carries the masked body, when one finding has no place."""
     return secret_scan.mask_secrets(redact(body), keep=KEEP_RE)

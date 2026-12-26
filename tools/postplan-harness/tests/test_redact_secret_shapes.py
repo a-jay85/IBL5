@@ -5,6 +5,7 @@ CI installs a pinned gitleaks in .github/workflows/python-tests.yml, and a missi
 fails them. Every fixture secret is joined at run time, so no secret-shaped literal sits
 in this file and the CI secret scan stays green.
 """
+import base64
 import io
 import json
 import os
@@ -233,10 +234,23 @@ def test_mask_scans_text_that_starts_like_a_binary_file(magic):
     assert secret_scan.mask_secrets(text) == magic + "\nMYSQL_PWD=" + secret_scan.MASK
 
 
-def test_mask_fails_closed_when_gitleaks_skips_the_input():
-    """A magic number further in still makes gitleaks skip, with exit 0 and no findings."""
+def _tar_magic_at(offset):
+    """A text with a password first, and the tar magic `offset` bytes into the text."""
     text = "MYSQL_PWD=" + _PW + "\n"
-    text += "x" * (257 - 1 - len(text)) + "ustar"     # tar magic sits at offset 257
+    return text + "x" * (offset - len(text)) + "ustar"
+
+
+def test_mask_moves_text_that_holds_a_magic_number_further_in():
+    """gitleaks skips input with the tar magic at byte 257. The text alone must not turn the
+    scan off, so the scan runs again with the text moved."""
+    out = secret_scan.mask_secrets(_tar_magic_at(256))
+    assert out.startswith("MYSQL_PWD=***\n") and out.endswith("ustar")
+
+
+def test_mask_fails_closed_when_gitleaks_skips_the_input(monkeypatch):
+    """A skip ends with exit 0 and no findings. Only the canary tells it from a clean text."""
+    monkeypatch.setattr(secret_scan, "_PADS", (1,))
+    text = _tar_magic_at(256)
     with pytest.raises(secret_scan.ScanUnavailable):
         secret_scan.mask_secrets(text)
 
@@ -328,8 +342,70 @@ def test_mask_replaces_longest_secret_first_and_skips_empty():
     assert out == "a *** b ***"
 
 
+def _b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def _hidden(text, *encoded):
+    """No fake password and no encoded copy of one is left in `text`."""
+    return not [v for v in (_PW, *encoded) if v in text]
+
+
+_BASIC = _b64("admin:" + _PW)
+_B64_PW = _b64(_PW)
+_B64_ENV = _b64("MYSQL_PWD=" + _PW)
+_HEX_ENV = ("MYSQL_PWD=" + _PW).encode().hex()
+_PCT_PW = _PW[:4] + "%2F" + _PW[4:]
+_TWICE = _b64("q " + _B64_ENV)
+
+
+@pytest.mark.parametrize("text,encoded,expected", [
+    pytest.param("Authorization: Basic " + _BASIC, _BASIC, "Authorization: Basic ***", id="basic"),
+    pytest.param('password="' + _B64_PW + '"', _B64_PW, 'password="***"', id="base64_password"),
+    pytest.param("é zz " + _B64_ENV + " yy", _B64_ENV, "é zz *** yy", id="base64_assignment"),
+    pytest.param("zz " + _HEX_ENV + " yy", _HEX_ENV, "zz *** yy", id="hex"),
+    pytest.param("MYSQL_PWD=" + _PCT_PW + " yy", _PCT_PW, "MYSQL_PWD=*** yy", id="percent"),
+    pytest.param("zz " + _TWICE + " yy", _TWICE, "zz *** yy", id="encoded_twice"),
+])
+def test_decoded_finding_masks_its_encoded_original(text, encoded, expected):
+    """gitleaks reports the decoded value, which is not in the text. The post would show the
+    encoded one, and anyone can decode it. A plain copy beside it changes nothing."""
+    assert secret_scan.mask_secrets(text) == expected
+    out = secret_scan.mask_secrets(f"DB_PASSWORD={_PW}\n{text}\nagain {encoded}\n")
+    assert out == f"DB_PASSWORD=***\n{expected}\nagain ***\n"
+
+
+def test_encoded_value_past_the_first_chunk_is_masked():
+    """gitleaks reads stdin in chunks, and its columns are wrong past the first one."""
+    out = secret_scan.mask_secrets("lorem ipsum " * 9000 + _B64_ENV + " yy\nlast line")
+    assert _hidden(out, _B64_ENV)
+    assert out.endswith("\nlast line")
+
+
+@pytest.mark.parametrize("text,expected", [
+    pytest.param("password = 'gitleaks" + ":allow" + _PW + "'", "password = '***'", id="allow_comment"),
+    pytest.param("password = '--mount=type=secret," + _PW + "'", "password = '***'", id="line_word"),
+    pytest.param("\ud800 MYSQL_PWD=" + _PW, "\ud800 MYSQL_PWD=***", id="lone_surrogate"),
+])
+def test_value_the_scan_copy_rewrites_is_masked(text, expected):
+    assert secret_scan.mask_secrets(text) == expected
+
+
+def test_unplaced_finding_carries_the_text_with_the_others_masked():
+    plain = {"Secret": _PW}
+    lost = {"Secret": "abcd1234" + "efgh5678"}
+    lost_place = {**plain, "Tags": ["decoded:base64"], "StartLine": 99, "EndLine": 99,
+                  "StartColumn": 2, "EndColumn": 9}
+    for report in ([plain, lost], [lost_place]):
+        with pytest.raises(secret_scan.SecretNotLocated) as exc:
+            secret_scan.mask_secrets("MYSQL_PWD=" + _PW, binary=sys.executable,
+                                     run=_fake_run(1, report=json.dumps(report), scanned=True))
+        assert exc.value.masked == "MYSQL_PWD=***"
+        assert _PW not in str(exc.value)
+
+
 def test_mask_fails_closed_when_a_secret_is_not_in_the_text():
-    """A decoded or rewritten `Secret` cannot be replaced, so the text must be withheld."""
+    """A finding with no place in the text cannot be replaced, so a quote is withheld."""
     report = json.dumps([{"Secret": _PW}, {"Secret": "abcd1234" + "efgh5678"}])
     run = _fake_run(1, report=report, scanned=True)
 
@@ -628,6 +704,28 @@ def test_push_scan_passes_a_rebased_commit_whose_secret_is_already_public(tmp_pa
     _git(repo, "commit", "-q", "--amend", "-m", "same change, new sha")
     assert _scan_push(repo) == ""
     _commit(repo, "b", b"key sk_" + b"live_" + b"zY9xW7vU5tS3rQ1pN8mL6kJ4\n", "y")
+    assert _scan_push(repo) == "secret scan found a secret"
+
+
+@pytest.mark.parametrize("line", [
+    pytest.param("zz " + _B64_ENV + " yy", id="decoded"),
+    pytest.param("password = 'gitleaks" + ":allow" + _b64("x" + _PW) + "'", id="allow_comment"),
+])
+def test_push_scan_knows_a_published_value_by_its_own_spelling(tmp_path, line):
+    """The scan reports another spelling than the commit holds. The owner's hand push of a
+    false alarm must still let the next run pass."""
+    repo = _published_repo(tmp_path)
+    _commit(repo, "a", (line + "\n").encode(), "x")
+    assert _scan_push(repo) == "secret scan found a secret"
+    _git(repo, "push", "-q", "origin", "work")
+    _git(repo, "commit", "-q", "--amend", "-m", "same change, new sha")
+    assert _scan_push(repo) == ""
+
+
+def test_push_scan_ignores_the_inline_allow_comment(tmp_path):
+    """An agent writes commits too, so its own allow comment must not open the push."""
+    repo = _published_repo(tmp_path)
+    _commit(repo, "a", ("key " + _STRIPE + "  # gitleaks" + ":allow\n").encode(), "x")
     assert _scan_push(repo) == "secret scan found a secret"
 
 

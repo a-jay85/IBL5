@@ -1,8 +1,11 @@
 """Mask secrets with gitleaks before post-plan quotes agent text in public (backlog#2078).
 
-gitleaks finds the secrets and this module replaces each finding's `Secret` value. The
-harness keeps no secret regexes of its own. Every failure raises `ScanUnavailable`, and
-the caller then withholds the text: a quote that was never scanned is never posted.
+gitleaks finds the secrets and this module replaces each finding's `Secret` value, plus the
+encoded original when gitleaks decoded the value first. The harness keeps no secret regexes
+of its own. A scan that did not run raises `ScanUnavailable`, and callers that quote text
+then withhold it. A scan that ran masks all it can place. A finding it cannot place raises
+the subclass `SecretNotLocated`, which carries the text with the other findings masked. The
+sticky comment is the one caller that still posts: it holds the lines that stop a merge.
 
 Pure helper. Never imports runner (circular).
 """
@@ -16,7 +19,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 from . import gitutil
 
@@ -31,7 +34,8 @@ PUBLIC_RULES = Path(__file__).with_name("public_post_gitleaks.toml")
 # allowlists whole lines, so the scan uses a copy of the config without its allowlists.
 _INLINE_ALLOW = re.compile(r"(?i)gitleaks:allow")
 # The built-in generic-api-key rule also skips lines holding either of these. The scan
-# copy breaks them too.
+# copy breaks them too. Every rewrite keeps the length, so a place in the copy is the same
+# place in the text.
 _BUILTIN_LINE_ALLOW = re.compile(r"--mount=(?=type=secret,)|import(?=[ \t]+\{)")
 # The built-in global allowlist, which `useDefault` loads and no config can remove, drops
 # any finding that holds these words. The public scan copy changes their last letter.
@@ -42,12 +46,36 @@ _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
 _AFTER_VALUE = ",.;:)]*"
 _MIN_BARE = 6
+# gitleaks reads stdin in chunks of this many bytes. Past the first one, the columns it
+# reports can be wrong, while the line numbers stay right.
+_CHUNK_BYTES = 100_000
+# Blank lines put before the text. A magic number at a fixed offset hides the text from
+# gitleaks, so a scan that missed the canary is tried once more with the text moved.
+_PADS = (1, 700)
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 SCAN_CONFIG_FILES = (".gitleaks.toml", ".gitleaksignore")
 
 
 class ScanUnavailable(Exception):
     """The scan could not run or its report could not be read. Withhold the text."""
+
+
+class SecretNotLocated(ScanUnavailable):
+    """The scan ran, and a finding matches no place in the text. `masked` is the text with
+    every other finding masked. Withhold it too, unless the post itself must go out."""
+
+    def __init__(self, message: str, masked: str = ""):
+        super().__init__(message)
+        self.masked = masked
+
+
+class _Finding(NamedTuple):
+    """`spellings` are the pieces of the scanned text that hold the secret: the value as it
+    stands, and the encoded original of a decoded one. `placed` is False when one of these
+    was not found."""
+    secret: str
+    spellings: tuple[str, ...]
+    placed: bool
 
 
 def _strip_allowlists(config_text: str) -> str:
@@ -76,7 +104,7 @@ def resolve_gitleaks(which=shutil.which, fallbacks=GITLEAKS_FALLBACKS) -> Option
     return None
 
 
-def _secrets(report_path: str) -> list[str]:
+def _report(report_path: str) -> list[dict]:
     try:
         with open(report_path, encoding="utf-8") as f:
             findings = json.load(f)
@@ -84,14 +112,62 @@ def _secrets(report_path: str) -> list[str]:
         raise ScanUnavailable(f"unreadable report: {type(e).__name__}") from e
     if not isinstance(findings, list):
         raise ScanUnavailable("report is not a list")
-    out = set()
     for item in findings:
-        secret = item.get("Secret") if isinstance(item, dict) else None
-        if not isinstance(secret, str):
+        if not isinstance(item, dict) or not isinstance(item.get("Secret"), str):
             raise ScanUnavailable("finding without a Secret string")
-        if secret:            # replace("") would put the mask between every character
-            out.add(secret)
-    return sorted(out, key=len, reverse=True)
+    return [f for f in findings if f["Secret"]]   # an empty value would match everywhere
+
+
+def _same_start(a: str, b: str) -> int:
+    """How many leading characters `a` and `b` share."""
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+def _original(item: dict, lines: list[bytes]) -> str:
+    """The piece of the scanned text that a finding was read from, or "". gitleaks reports a
+    decoded match at the place of its encoded original. `lines` are the scanned lines."""
+    try:
+        first, last = int(item["StartLine"]) - 1, int(item["EndLine"]) - 1
+        start, end = int(item["StartColumn"]) - 2, int(item["EndColumn"]) - 1
+    except (KeyError, TypeError, ValueError):
+        return ""
+    if not 0 < first <= last < len(lines):
+        return ""
+    whole = b"\n".join(lines[first:last + 1])
+    stop = len(whole) - len(lines[last]) + end
+    exact = sum(map(len, lines)) + len(lines) <= _CHUNK_BYTES and 0 <= start < stop <= len(whole)
+    if not exact:
+        return whole.decode("utf-8", "replace").strip()
+    piece = whole[start:stop].decode("utf-8", "replace")
+    # Leave the field name in front of the value and the quote after it readable. Only text
+    # that stands the same in the match, outside the secret, is left out.
+    match, secret = item.get("Match"), item["Secret"]
+    at = match.find(secret) if isinstance(match, str) else -1
+    if at == -1:
+        return piece.strip()
+    head = _same_start(piece, match[:at])
+    tail = _same_start(piece[head:][::-1], match[at + len(secret):][::-1])
+    return piece[head:len(piece) - tail].strip()
+
+
+def _locate(report: list[dict], body: str, scan_text: str) -> list[_Finding]:
+    lines = scan_text.encode("utf-8").split(b"\n")
+    out = []
+    for item in report:
+        secret = item["Secret"]
+        spellings = [secret] if secret in body else []
+        placed = bool(spellings)
+        # The value of a decoded finding can stand elsewhere in plain. Both must be masked.
+        if not placed or any(str(t).startswith("decoded:") for t in item.get("Tags") or ()):
+            original = _original(item, lines)
+            placed = bool(original) and original in body
+            if placed:
+                spellings.append(original)
+        out.append(_Finding(secret, tuple(spellings), placed))
+    return out
 
 
 def _outside(start: int, end: int, holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -132,9 +208,10 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
     return "".join(out)
 
 
-def _scan(text: str, *, binary, config, timeout, run, public: bool) -> list[str]:
-    """Every secret gitleaks finds in `text`. `public` drops the config's allowlists and
-    adds the public-post rules. Raises ScanUnavailable unless the scan is known to have run."""
+def _scan(text: str, *, binary, config, timeout, run, public: bool) -> tuple[str, list[_Finding]]:
+    """The copy of `text` that gitleaks read, and every secret it found there. The copy has
+    the length of `text`. `public` drops the config's allowlists and adds the public-post
+    rules. Raises ScanUnavailable unless the scan is known to have run."""
     binary = binary or resolve_gitleaks()
     if not binary or not os.access(binary, os.X_OK):
         raise ScanUnavailable("gitleaks not found")
@@ -142,12 +219,12 @@ def _scan(text: str, *, binary, config, timeout, run, public: bool) -> list[str]
     if not os.path.isfile(config):
         raise ScanUnavailable("gitleaks config not found")
     # gitleaks skips input whose bytes look like a binary file, and still reports success.
-    # The blank first line moves a leading magic number off offset 0. The canary, which has
-    # its own rule in the scan config, shows whether gitleaks read the text at all.
+    # The canary, which has its own rule in the scan config, shows whether it read the text.
     canary = f"postplan-canary-{uuid.uuid4().hex}"
     canary_rule = f"\n[[rules]]\nid = \"postplan-canary\"\nregex = '''{canary}'''\n"
-    body = _BUILTIN_LINE_ALLOW.sub("_", _INLINE_ALLOW.sub("gitleaks-allow", text))
-    scan_text = f"\n{body}\n{canary}\n"
+    body = _BUILTIN_LINE_ALLOW.sub(lambda m: m[0][:-1] + "_", _INLINE_ALLOW.sub("gitleaks-allow", text))
+    # A lone surrogate cannot be sent to a process. It becomes one "?".
+    body = body.encode("utf-8", "replace").decode("utf-8")
     with tempfile.TemporaryDirectory(prefix="postplan-gitleaks-") as tmp:
         report = os.path.join(tmp, "report.json")
         scan_config = os.path.join(tmp, "gitleaks.toml")
@@ -161,45 +238,63 @@ def _scan(text: str, *, binary, config, timeout, run, public: bool) -> list[str]
             raise ScanUnavailable(f"gitleaks config not copied: {type(e).__name__}") from e
         argv = [binary, "stdin", "--no-banner", "--config", scan_config,
                 "--report-format", "json", "--report-path", report, "--log-level", "error"]
-        try:
-            proc = run(argv, input=scan_text, text=True, capture_output=True, timeout=timeout)
-        except subprocess.TimeoutExpired as e:
-            raise ScanUnavailable("gitleaks timed out") from e
-        except OSError as e:
-            raise ScanUnavailable(f"gitleaks did not start: {type(e).__name__}") from e
-        if proc.returncode not in _OK_EXITS:
-            raise ScanUnavailable(f"gitleaks exited {proc.returncode}")
-        secrets = _secrets(report)
-    if canary not in secrets:
-        raise ScanUnavailable("gitleaks did not scan the text")
-    return [s for s in secrets if s != canary]
+        for pad in _PADS:
+            scan_text = "\n" * pad + f"{body}\n{canary}\n"
+            try:
+                proc = run(argv, input=scan_text, encoding="utf-8", errors="replace",
+                           capture_output=True, timeout=timeout)
+            except subprocess.TimeoutExpired as e:
+                raise ScanUnavailable("gitleaks timed out") from e
+            except OSError as e:
+                raise ScanUnavailable(f"gitleaks did not start: {type(e).__name__}") from e
+            if proc.returncode not in _OK_EXITS:
+                raise ScanUnavailable(f"gitleaks exited {proc.returncode}")
+            found = _report(report)
+            if any(f["Secret"] == canary for f in found):
+                return body, _locate([f for f in found if f["Secret"] != canary], body, scan_text)
+    raise ScanUnavailable("gitleaks did not scan the text")
 
 
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
                  timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
                  keep: Optional[re.Pattern] = None) -> str:
     """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value.
+    For a value gitleaks decoded, the encoded original is replaced as well.
     `keep` matches fixed text of the harness's own that machines read. It is scanned like
-    the rest and never replaced, so it must not match text a model can choose."""
-    # Same length as `text`, so a span found in the copy is the same span in `text`.
+    the rest and never replaced, so it must not match text a model can choose.
+    Raises ScanUnavailable when the scan did not run. Raises SecretNotLocated, with the
+    other findings masked in it, when a finding matches no place in the text."""
     copy = _BUILTIN_GLOBAL_ALLOW.sub(
         lambda m: m[0][:-1] + ("X" if m[0][-1].isupper() else "x"), text)
-    secrets = _scan(copy, binary=binary, config=config, timeout=timeout, run=run, public=True)
-    # gitleaks reports some values in a spelling `text` lacks (decoded, or rewritten in the
-    # scan copy), so nothing can mask them. Check them all before the first replacement,
-    # which would hide a shorter secret that sits inside a longer one.
-    if any(secret not in copy for secret in secrets):
-        raise ScanUnavailable("gitleaks reported a secret that is not in the text")
+    copy, found = _scan(copy, binary=binary, config=config, timeout=timeout, run=run, public=True)
+    secrets = {s for f in found for s in f.spellings}
     # A value found with the comma or dot after it can stand elsewhere without it.
     bare = {s.rstrip(_AFTER_VALUE) for s in secrets}
     secrets = sorted({*secrets, *(b for b in bare if len(b) >= _MIN_BARE)}, key=len, reverse=True)
-    return _mask_spans(text, secrets, found_in=copy, keep=keep)
+    masked = _mask_spans(text, secrets, found_in=copy, keep=keep)
+    if not all(f.placed for f in found):
+        raise SecretNotLocated("gitleaks reported a secret that is not in the text", masked)
+    return masked
 
 
 def find_secrets(text: str) -> list[str]:
-    """Secrets under the repo's own .gitleaks.toml, allowlists kept, as the CI scan sees them."""
-    return _scan(text, binary=None, config=None, timeout=SCAN_TIMEOUT,
-                 run=subprocess.run, public=False)
+    """Secrets under the repo's own .gitleaks.toml, for text about to be pushed. Each one is
+    spelled as `text` spells it, so a decoded value comes back as its encoded original.
+
+    It uses the rules and the content allowlists of the CI secret scan, and it is stricter
+    in three ways. An inline allow comment (`_INLINE_ALLOW`) and the line words gitleaks
+    skips (`_BUILTIN_LINE_ALLOW`) do not count, because an agent can write them. The text
+    has no file paths, so no path allowlist applies. .gitleaksignore is not used either. A
+    commit that passes CI only through one of these is refused here, and a person must push
+    it by hand."""
+    copy, found = _scan(text, binary=None, config=None, timeout=SCAN_TIMEOUT,
+                        run=subprocess.run, public=False)
+    out = []
+    for f in found:
+        for s in (*f.spellings, *(() if f.placed else (f.secret,))):
+            at = copy.find(s)
+            out.append(s if at == -1 else text[at:at + len(s)])
+    return out
 
 
 def _added_lines(diff: str) -> str:

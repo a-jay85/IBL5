@@ -19,3 +19,10 @@ def test_hold_triggers_near_miss_kept_as_unknown_token():
     assert frontmatter_hold_triggers(content) == ("security-surface and ui",)
     body_only = "---\nauto_merge: false\n---\n# T\n\nhold_trigger: ui\n"
     assert frontmatter_hold_triggers(body_only) == ()
+
+
+def test_hold_triggers_drops_trailing_comment():
+    content = "---\nhold_trigger: security-surface, ui # was, golden-new\n---\n"
+    assert frontmatter_hold_triggers(content) == ("security-surface", "ui")
+    assert frontmatter_hold_triggers("---\nhold_trigger: # none\n---\n") == ()
+    assert frontmatter_hold_triggers("---\nhold_trigger: a#b\n---\n") == ("a#b",)

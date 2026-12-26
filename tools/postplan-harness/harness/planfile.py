@@ -72,6 +72,11 @@ def frontmatter_auto_merge_false(content: str) -> bool:
     return frontmatter_auto_merge_value(content) == "false"
 
 
+def _strip_yaml_comment(value: str) -> str:
+    """`value` without its trailing comment: a `#` that starts it or follows whitespace."""
+    return re.sub(r"(?:^|\s)#.*", "", value)
+
+
 def frontmatter_hold_triggers(content: str) -> tuple[str, ...]:
     """Tokens from the `hold_trigger:` key of the line-1 YAML frontmatter.
 
@@ -87,7 +92,7 @@ def frontmatter_hold_triggers(content: str) -> tuple[str, ...]:
             return ()
         m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
         if m:
-            tokens = (t.strip().lower() for t in m.group(1).split(","))
+            tokens = (t.strip().lower() for t in _strip_yaml_comment(m.group(1)).split(","))
             return tuple(t for t in tokens if t)
     return ()
 
@@ -145,7 +150,7 @@ def legacy_golden_token(content: str) -> str:
             return ""
         m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
         if m:
-            tokens = {t.strip().lower() for t in m.group(1).split(",")}
+            tokens = {t.strip().lower() for t in _strip_yaml_comment(m.group(1)).split(",")}
             for token in LEGACY_GOLDEN_TOKENS:
                 if token in tokens:
                     return token

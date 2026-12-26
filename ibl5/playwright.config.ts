@@ -82,6 +82,7 @@ export default defineConfig({
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
+        /updater-unsendable-trade-offers\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,
@@ -156,6 +157,7 @@ export default defineConfig({
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
       // It also plants saves in both season folders, which would change what any other updater press imports.
+      // updater-unsendable-trade-offers runs the updater, which removes dead trade offers.
       // updater-preseason-heat-snapshot runs the updater and changes the season phase row.
       // updater-retired-players does too, and plants a loose save that any other updater press would import.
       // jsb-offseason-export changes the season year row and swaps the loose IBL5 save files.
@@ -189,6 +191,7 @@ export default defineConfig({
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
+        /updater-unsendable-trade-offers\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
         /jsb-offseason-export\.spec\.ts$/,

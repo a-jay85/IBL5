@@ -1,6 +1,6 @@
 ---
 description: One-time Google Cloud, environment, key-rotation, and prod-cron setup for the Google Sheets player export, plus what each broken state means.
-last_verified: 2026-11-10
+last_verified: 2026-12-23
 ---
 
 # Google Sheets Export Setup
@@ -96,3 +96,17 @@ A broken row makes no Google call until the GM reconnects. A transient failure e
 ## 7. Not automated
 
 Creating the Cloud project, publishing the consent screen, and installing the cron line are manual by design.
+
+## Other cron workers on this host
+
+`scripts/declineUnsendableTrades.php` declines trade offers a team can no longer send and messages the teams. See `classes/Trading/README.md` § Automatic declines.
+
+Print the crontab line, then install it the same way as in section 5:
+
+```bash
+php ibl5/scripts/declineUnsendableTrades.php --print-cron
+```
+
+The line runs every five minutes and appends to `logs/trade-auto-decline.log`.
+
+`--dry-run` lists the dead offers. It deletes nothing and sends nothing. Run `--live` on the production host only. The script refuses when `IBL5_CANONICAL_HOST` in `config.php` is missing or names another host. A local `config.php` that names iblhoops.net passes that check.

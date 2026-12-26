@@ -304,7 +304,7 @@ final class PlrOffseasonExportTest extends TestCase
             self::candidate(3004, 34, 'Blockless Rookie'),
         ])['result'];
 
-        self::assertContains('WARNING: pid 3003 (Classless Rookie) has no ibl_draft_class row; no .plr row written', $result->messages);
+        self::assertContains('WARNING: pid 3003 (Classless Rookie) has no single matching ibl_draft_class row; no .plr row written', $result->messages);
         self::assertContains('WARNING: no empty slot in team 34 block for new pid 3004; row not written', $result->messages);
         self::assertContains('New rookie rows written: 2', $result->messages);
     }
@@ -698,5 +698,59 @@ final class PlrOffseasonExportTest extends TestCase
             'WARNING: Undrafted Camper is already in the .plr file under another pid; no new row written',
             $run['result']->messages,
         );
+    }
+
+    public function testUndraftedNamesakeOfAKnownFilePlayerIsWritten(): void
+    {
+        $run = $this->runExport(
+            true,
+            extraFilePlayers: [972 => ['pid' => 6939, 'teamid' => 0, 'bytes' => [4 => str_pad('Undrafted Camper', 32, ' ', STR_PAD_LEFT)]]],
+            extraDbPlayers: [6939 => self::dbRow(6939, 'Undrafted Camper', 0, ['exp' => 3, 'draftround' => 1])],
+            undraftedNames: ['Undrafted Camper'],
+        );
+
+        self::assertEqualsCanonicalizing([6939, 90000], self::pidsNamed($run['lines'], 'Undrafted Camper'));
+        foreach ($run['result']->messages as $message) {
+            self::assertStringNotContainsString('is already in the .plr file', $message);
+        }
+    }
+
+    public function testFilePlayerSpelledDifferentlyInTheDatabaseStillBlocks(): void
+    {
+        $run = $this->runExport(
+            true,
+            extraFilePlayers: [972 => ['pid' => 6939, 'teamid' => 0, 'bytes' => [4 => str_pad('Undrafted Camper', 32, ' ', STR_PAD_LEFT)]]],
+            extraDbPlayers: [6939 => self::dbRow(6939, 'Undrafted Campr', 0, ['exp' => 3, 'draftround' => 1])],
+            undraftedNames: ['Undrafted Camper'],
+        );
+
+        self::assertNotContains(90000, self::pidsNamed($run['lines'], 'Undrafted Camper'));
+        self::assertContains(
+            'WARNING: Undrafted Camper is already in the .plr file under another pid; no new row written',
+            $run['result']->messages,
+        );
+    }
+
+    public function testUndraftedNamesakeOfANewRookieIsWrittenBesideHim(): void
+    {
+        $run = $this->runExport(true, undraftedNames: ['Drafted Rookie']);
+
+        self::assertEqualsCanonicalizing([3001, 90000], self::pidsNamed($run['lines'], 'Drafted Rookie'));
+    }
+
+    /**
+     * @param array<int, string> $lines
+     * @return list<int>
+     */
+    private static function pidsNamed(array $lines, string $name): array
+    {
+        $pids = [];
+        foreach ($lines as $line) {
+            if (strlen($line) >= 44 && PlrNewRowWriter::readName($line) === $name) {
+                $pids[] = (int) substr($line, 38, 6);
+            }
+        }
+
+        return $pids;
     }
 }

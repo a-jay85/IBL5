@@ -67,6 +67,8 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
     {
         // LEFT(..., 32) cuts the name the way DraftRepository::createPlayerFromDraftClass does,
         // so a drafted player's row always matches and is never written twice.
+        // A same-name row is somebody else when it holds a draft round and either comes from an
+        // earlier draft year or is explained by a drafted class row. Every other one blocks.
         $rows = $this->fetchAll(
             'SELECT LEFT(dc.name, 32) AS name, dc.name AS dc_name,
                     COALESCE(dc.age, 0) AS age, COALESCE(dc.pos, \'\') AS pos,
@@ -81,7 +83,22 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
                     dc.consistency, dc.games, dc.avg_min, dc.pf
              FROM `ibl_draft_class` dc
              WHERE (dc.drafted IS NULL OR dc.drafted = 0)
-               AND NOT EXISTS (SELECT 1 FROM `ibl_plr` p WHERE p.name = LEFT(dc.name, 32))
+               AND NOT EXISTS (
+                 SELECT 1 FROM `ibl_plr` p
+                 WHERE p.name = LEFT(dc.name, 32)
+                   AND NOT (
+                     COALESCE(p.draftround, 0) > 0
+                     AND (
+                       COALESCE(p.draftyear > 0 AND p.draftyear < (
+                         SELECT MAX(d.`year`) FROM `ibl_draft` d WHERE d.`player` <> \'\'
+                       ), 0)
+                       OR EXISTS (
+                         SELECT 1 FROM `ibl_draft_class` mate
+                         WHERE mate.drafted = 1 AND LEFT(mate.name, 32) = p.name
+                       )
+                     )
+                   )
+               )
              ORDER BY dc.id',
         );
 
@@ -110,16 +127,25 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
                     dc.fga, dc.fgp, dc.fta, dc.ftp, dc.r_3ga, dc.r_3gp,
                     dc.orb, dc.drb, dc.ast, dc.stl, dc.tvr, dc.blk,
                     dc.height_in, dc.weight_lb, dc.peak_age, dc.clutch,
-                    dc.consistency, dc.games, dc.avg_min, dc.pf
+                    dc.consistency, dc.games, dc.avg_min, dc.pf,
+                    (dc.pos = p.pos AND dc.age = p.age AND dc.oo = p.oo AND dc.od = p.od
+                     AND dc.r_drive_off = p.r_drive_off AND dc.dd = p.dd AND dc.po = p.po AND dc.pd = p.pd
+                     AND dc.r_trans_off = p.r_trans_off AND dc.td = p.td AND dc.talent = p.talent
+                     AND dc.skill = p.skill AND dc.intangibles = p.intangibles) AS profile_match
              FROM `ibl_plr` p
              LEFT JOIN `ibl_draft_class` dc ON dc.name = p.name
              WHERE p.exp = 0 AND p.retired = 0 AND p.pid <> 0
-             ORDER BY p.pid',
+             ORDER BY p.pid, dc.id',
         );
 
-        $candidates = [];
+        $rowsByPid = [];
         foreach ($rows as $row) {
-            $candidates[] = self::toCandidate($row);
+            $rowsByPid[self::scalarToInt($row['pid'])][] = $row;
+        }
+
+        $candidates = [];
+        foreach ($rowsByPid as $rowsForPid) {
+            $candidates[] = self::toCandidate(self::pickClassRow($rowsForPid));
         }
 
         return $candidates;
@@ -160,6 +186,37 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
         }
 
         return $averages;
+    }
+
+    /**
+     * One player joins to every draft-class row with his name. Keep the row whose copied
+     * columns equal his. When several rows share the name and none, or more than one, matches,
+     * blank the class columns so the export warns and writes nothing for him.
+     *
+     * @param non-empty-list<array<string, mixed>> $rows
+     * @return array<string, mixed>
+     */
+    private static function pickClassRow(array $rows): array
+    {
+        if (count($rows) === 1) {
+            return $rows[0];
+        }
+
+        $matches = array_values(array_filter(
+            $rows,
+            static fn (array $row): bool => $row['profile_match'] !== null && self::scalarToInt($row['profile_match']) === 1,
+        ));
+        if (count($matches) === 1) {
+            return $matches[0];
+        }
+
+        // Every row carries the same player columns, so any one of them will do.
+        $unmatched = reset($rows);
+        foreach (['dc_name', ...self::DRAFT_CLASS_RATING_COLUMNS, ...self::DRAFT_CLASS_OPTIONAL_COLUMNS] as $column) {
+            $unmatched[$column] = null;
+        }
+
+        return $unmatched;
     }
 
     /**

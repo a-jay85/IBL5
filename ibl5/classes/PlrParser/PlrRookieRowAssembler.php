@@ -41,7 +41,7 @@ final class PlrRookieRowAssembler
             }
             if ($candidate['dc_name'] === null) {
                 $warnings[] = 'WARNING: pid ' . $candidate['pid'] . ' (' . $candidate['name']
-                    . ') has no ibl_draft_class row; no .plr row written';
+                    . ') has no single matching ibl_draft_class row; no .plr row written';
                 continue;
             }
 

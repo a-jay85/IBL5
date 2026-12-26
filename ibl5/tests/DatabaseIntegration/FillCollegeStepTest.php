@@ -175,6 +175,87 @@ class FillCollegeStepTest extends DatabaseTestCase
         self::assertSame('', $this->readCollege(self::PID));
     }
 
+    public function testNamesakesWithOneBlankCollegeFillOnlyTheKnownOne(): void
+    {
+        $this->insertNamesakePair('Duke', '', self::YEAR, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testNamesakesWithDifferentCollegesEachGetTheirOwn(): void
+    {
+        $this->insertNamesakePair('Duke', 'Kansas', self::YEAR, 7);
+
+        $this->runStep();
+
+        self::assertSame('Duke', $this->readCollege(self::PID));
+        self::assertSame('Kansas', $this->readCollege(self::PID + 1));
+    }
+
+    public function testNamesakeWithNoProfileMatchStaysBlank(): void
+    {
+        $this->insertNamesakePair('Duke', '', self::YEAR, 1);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testNamesakesIgnoreAnApprovedLookupForTheSharedName(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 1, self::NAME);
+        $this->insertLookup(self::NAME, self::YEAR, 'approved', 'Duke');
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7);
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8);
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testOneSlotWithTwoDraftedClassRowsUsesTheMatchingRow(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke'] + self::profile(3));
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => ''] + self::profile(7));
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, profile: ['pos' => 'PG'] + self::profile(7));
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+    }
+
+    public function testNamesakesWithTheSameProfileStayBlank(): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Duke'] + self::profile(3));
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => 'Kansas'] + self::profile(3));
+        $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
+        $this->insertDraftRow(self::YEAR, 1, 8, 1, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, profile: ['pos' => 'PG'] + self::profile(3));
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8, profile: ['pos' => 'PG'] + self::profile(3));
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
+    public function testNamesakeClassRowsNeverFillAnOlderDraftee(): void
+    {
+        $this->insertNamesakePair('Duke', '', self::YEAR - 1, 7);
+        $this->insertDraftRow(self::YEAR, 1, 9, 1, 'Newest Draft Pick');
+
+        $this->runStep();
+
+        self::assertSame('', $this->readCollege(self::PID));
+        self::assertSame('', $this->readCollege(self::PID + 1));
+    }
+
     public function testLogsFilledRowCountAndReturnsSuccess(): void
     {
         $this->insertDraftRow(self::YEAR, 1, 7, 1, self::NAME);
@@ -190,6 +271,46 @@ class FillCollegeStepTest extends DatabaseTestCase
 
         self::assertTrue($result->success);
         self::assertSame('College fill', $result->label);
+    }
+
+    public function testLoggedCountAddsNamesakeFillsToNameFills(): void
+    {
+        $this->insertDraftRow(self::YEAR, 1, 9, 1, 'College Prospect B');
+        $this->insertLookup('College Prospect B', self::YEAR, 'approved', 'Utah');
+        $this->insertPlrAtSlot(self::PID + 2, 'College Prospect B', 1, 9);
+        $this->insertNamesakePair('Duke', 'Kansas', self::YEAR, 7);
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())
+            ->method('info')
+            ->with('FillCollegeStep filled rows', ['rows' => 3]);
+
+        (new FillCollegeStep($this->db, $logger))->execute();
+
+        self::assertSame('Utah', $this->readCollege(self::PID + 2));
+    }
+
+    /** @return array<string, int> the columns a drafted player copies from his class row, except pos */
+    private static function profile(int $oo): array
+    {
+        return [
+            'age' => 21, 'oo' => $oo, 'od' => 4, 'r_drive_off' => 5, 'dd' => 4, 'po' => 3, 'pd' => 2,
+            'r_trans_off' => 6, 'td' => 5, 'talent' => 3, 'skill' => 4, 'intangibles' => 5,
+        ];
+    }
+
+    /**
+     * Two drafted prospects with one name at picks 7 and 8. Their class rows carry profiles
+     * 3 and 7; the second player carries $secondPlayerOo.
+     */
+    private function insertNamesakePair(string $firstCollege, string $secondCollege, int $year, int $secondPlayerOo): void
+    {
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => $firstCollege] + self::profile(3));
+        $this->insertDraftClassRow(self::NAME, 'PG', ['drafted' => 1, 'college' => $secondCollege] + self::profile(7));
+        $this->insertDraftRow($year, 1, 7, 1, self::NAME);
+        $this->insertDraftRow($year, 1, 8, 1, self::NAME);
+        $this->insertPlrAtSlot(self::PID, self::NAME, 1, 7, year: $year, profile: ['pos' => 'PG'] + self::profile(3));
+        $this->insertPlrAtSlot(self::PID + 1, self::NAME, 1, 8, year: $year, profile: ['pos' => 'PG'] + self::profile($secondPlayerOo));
     }
 
     private function runStep(): void
@@ -213,6 +334,7 @@ class FillCollegeStepTest extends DatabaseTestCase
         return $this->insertRow('ibl_college_lookups', $row);
     }
 
+    /** @param array<string, int|string> $profile */
     private function insertPlrAtSlot(
         int $pid,
         string $name,
@@ -220,13 +342,14 @@ class FillCollegeStepTest extends DatabaseTestCase
         int $pick,
         string $college = '',
         int $year = self::YEAR,
+        array $profile = [],
     ): void {
         $this->insertTestPlayer($pid, $name, [
             'draftyear' => $year,
             'draftround' => $round,
             'draftpickno' => $pick,
             'college' => $college,
-        ]);
+        ] + $profile);
     }
 
     private function readCollege(int $pid): string

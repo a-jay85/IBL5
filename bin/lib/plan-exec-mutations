@@ -576,7 +576,10 @@ snap_status
 CHILD=""
 FINAL=0
 revert_pending() {
-    trap - EXIT INT TERM HUP
+    # Ignore repeat signals, do not reset them: the default action would kill the script
+    # while it waits on a slow check, before do_recover restores the file (backlog#2845).
+    trap - EXIT
+    trap '' INT TERM HUP
     if [ -n "$CHILD" ]; then
         # A check that has only just been started can miss a TERM, and the wait would then
         # last the whole check. Send it again at 0.5 s steps, three times at most. The gap

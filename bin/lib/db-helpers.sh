@@ -298,9 +298,12 @@ db_import_sql() {
         rc=1
     fi
     if [ -s "$error_log" ]; then
-        if grep -v 'ERROR 1906' "$error_log" | grep -qi 'ERROR'; then
+        # Every line here already matched ERROR. One grep reads the file: with a pipe, the
+        # second command stops early, the first dies of SIGPIPE, and pipefail reads a large
+        # log of real errors as clean (.claude/rules/shell-pipefail-grep.md).
+        if grep -qv 'ERROR 1906' "$error_log"; then
             echo "ERROR: Import had fatal errors:" >&2
-            grep -v 'ERROR 1906' "$error_log" | head -20 >&2
+            grep -v -m 20 'ERROR 1906' "$error_log" >&2
             rc=1
         fi
         local warn_count

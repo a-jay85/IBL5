@@ -15,7 +15,7 @@
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
-# backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
+# backfill, R10 replay rerun, R11 failed replay, I1-I16 import stages,
 # RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
 # PA8-PA20 an interrupted sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
@@ -110,7 +110,7 @@ case "$1" in
                     cat "$STUB_LOAD_CREATES" >> "$STUB_TABLES"
                 fi
                 if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
-                    echo "$STUB_IMPORT_ERROR"
+                    for ((_i = 0; _i < ${STUB_IMPORT_ERROR_TIMES:-1}; _i++)); do printf '%s\n' "$STUB_IMPORT_ERROR"; done
                 fi
                 if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
                 # STUB_SIGNAL_IF: signal the sync during the load that carries this text.
@@ -1078,6 +1078,13 @@ assert_match "I5 names the stage" "docker exec 137" "$(cat "$TMP/i.err")"
 i_run "I6 docker 1, only 1906"   1 STUB_IMPORT_RC=1 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
 i_run "I7 docker 125, daemon text" 1 STUB_IMPORT_RC=125 STUB_IMPORT_ERROR="Cannot connect to the Docker daemon" <<<'SELECT 1;'
 i_run "I8 input read fails"      1 <"$TMP"
+# I13-I16: an error log bigger than a pipe buffer. 5000 copies stay in the stub, because an
+# environment variable that long is refused on Linux.
+I_1062="ERROR 1062 (23000) at line 5: Duplicate entry 'x' for key 'PRIMARY'"
+i_run "I13 5000 SQL errors"      1 STUB_IMPORT_ERROR="$I_1062" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
+assert_eq "I13 shows the first 20" "20" "$(count_in "$I_1062" "$(cat "$TMP/i.err")")"
+i_run "I14 1906 mixed with real errors" 1 STUB_IMPORT_ERROR="$I_1906"$'\n'"$I_1062" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
+i_run "I15 5000 lines, only 1906" 0 STUB_IMPORT_ERROR="$I_1906" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
 i_stub perl 'cat >/dev/null; exit 2'
 i_run "I9 perl fails"            1 <<<'SELECT 1;'
 i_stub grep 'case "$*" in "-i ERROR") cat >/dev/null; exit 2 ;; esac; exec /usr/bin/grep "$@"'
@@ -1089,6 +1096,16 @@ rm -rf "$I_BIN"
 I12=$(PATH="$STUBBIN:$PATH" bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1; echo reached' \
     _ "$REPO_ROOT" <<<'SELECT 1;' || true)
 assert_eq "I12 healthy bare call under errexit returns" "reached" "$I12"
+# I16: a bare call under errexit with a large error log returns 1 and removes its temp file.
+mkdir "$TMP/i16"
+i_stub mktemp "exec /usr/bin/mktemp '$TMP/i16/x.XXXXXX'"
+I16_RC=0
+PATH="$I_BIN:$STUBBIN:$PATH" STUB_IMPORT_ERROR="$I_1062" STUB_IMPORT_ERROR_TIMES=5000 \
+    bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1' \
+    _ "$REPO_ROOT" <<<'SELECT 1;' >/dev/null 2>&1 || I16_RC=$?
+assert_eq "I16 bare call returns 1" "1" "$I16_RC"
+rm -rf "$I_BIN"
+assert_eq "I16 no temp file left" "" "$(ls "$TMP/i16")"
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on

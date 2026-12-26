@@ -500,5 +500,14 @@ FIX
 run t53
 flag "53 bin_two_dot_origin_inside_sub_and_reflog_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
 
+# 54 help_prints_whole_header: usage through exit codes, and no code after it
+OUT="$("$GATE" --help </dev/null 2>&1)"; RC=$?
+want_rc "54 help_prints_whole_header" 0
+want "54 help usage" "Usage: bin/check-two-dot-diff-base [--root=DIR]"
+want "54 help rules" "Rules:"
+want "54 help marker syntax" 'two-dot-ok: <reason>'
+want "54 help exit codes" "Exit codes: 0 clean, 1 hits, 2 usage or internal error."
+refute "54 help stops at the header" "BASH_VERSINFO"
+
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

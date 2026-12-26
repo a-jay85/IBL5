@@ -286,6 +286,75 @@ export async function setDraftPickNotes(
   return body.previous;
 }
 
+export type SavedRowsKey =
+  | 'player'
+  | 'player-by-name'
+  | 'draft-pick'
+  | 'demands'
+  | 'trade-items'
+  | 'pick-owner'
+  | 'cash-considerations'
+  | 'draft-class-row'
+  | 'asg-ballot'
+  | 'eoy-ballot'
+  | 'tradition'
+  | 'standings'
+  | 'schedule-date'
+  | 'box-score-teams-date'
+  | 'box-score-players-date'
+  | 'player-hist';
+
+export type SavedRow = Record<string, string | number | null>;
+
+/** Reads back the rows a control saved (test-state.php `saved-rows`). */
+export async function getSavedRows(
+  request: APIRequestContext,
+  of: SavedRowsKey,
+  params: Record<string, string | number> = {},
+): Promise<SavedRow[]> {
+  const query = new URLSearchParams({ action: 'saved-rows', of });
+  for (const [key, value] of Object.entries(params)) {
+    query.set(key, String(value));
+  }
+  const res = await request.get(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`saved-rows ${of} failed: ${res.status()} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { rows: SavedRow[] };
+  return body.rows;
+}
+
+export interface ReadbackTrade {
+  offerId: number;
+  pid: number;
+  pickId: number;
+  partnerTeamid: number;
+  cash: number;
+  cashMaxId: number;
+}
+
+/** Plants offer 9102 (player, pick and cash) for the accept read-back. */
+export async function plantReadbackTrade(request: APIRequestContext): Promise<ReadbackTrade> {
+  const res = await request.post('test-state.php?action=trade-readback-plant');
+  if (!res.ok()) {
+    throw new Error(`trade-readback-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  return (await res.json()) as ReadbackTrade;
+}
+
+/** Undoes plantReadbackTrade and deletes cash rows newer than `cashAfterId`. */
+export async function restoreReadbackTrade(
+  request: APIRequestContext,
+  cashAfterId: number,
+): Promise<void> {
+  const res = await request.delete(
+    `test-state.php?action=trade-readback-restore&cashAfterId=${cashAfterId}`,
+  );
+  if (!res.ok()) {
+    throw new Error(`trade-readback-restore failed: ${res.status()} ${await res.text()}`);
+  }
+}
+
 export interface TeamVoteStatus {
   asg_vote: string;
   eoy_vote: string;
@@ -442,4 +511,39 @@ export function createCookieStateFixture() {
     await use(setStateFn);
     // No teardown needed — cookies are scoped to the browser context
   };
+}
+
+export interface TraditionAverages {
+  teamid: number;
+  contract_avg_w: number;
+  contract_avg_l: number;
+}
+
+/** Plant two Metros-Stars seasons of `games` games; returns both teams' averages from before. */
+export async function plantTradition(
+  request: APIRequestContext,
+  games: 81 | 82,
+): Promise<TraditionAverages[]> {
+  const res = await request.post(`test-state.php?action=tradition-plant&games=${games}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-plant failed: ${res.status()} ${await res.text()}`);
+  }
+  const body = (await res.json()) as { previous: TraditionAverages[] };
+  return body.previous;
+}
+
+/** Delete the planted seasons and write the saved averages back. */
+export async function restoreTradition(
+  request: APIRequestContext,
+  previous: TraditionAverages[],
+): Promise<void> {
+  const query = new URLSearchParams({ action: 'tradition-restore' });
+  for (const row of previous) {
+    query.set(`w${row.teamid}`, String(row.contract_avg_w));
+    query.set(`l${row.teamid}`, String(row.contract_avg_l));
+  }
+  const res = await request.delete(`test-state.php?${query.toString()}`);
+  if (!res.ok()) {
+    throw new Error(`tradition-restore failed: ${res.status()} ${await res.text()}`);
+  }
 }

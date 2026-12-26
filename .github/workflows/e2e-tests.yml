@@ -939,6 +939,7 @@ jobs:
       # --- Docker E2E Setup ---
       - uses: ./.github/actions/setup-docker-e2e
         with:
+          writable-web-root: 'true'
           php-image: ${{ needs.changes.outputs.runtime == 'true' && 'build' || 'pull' }}
 
       - name: Run API E2E tests

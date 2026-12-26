@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
+import { getSavedRows } from '../helpers/test-state';
 
 test.describe('import-demands.php — admin upload flow', () => {
   test.describe.configure({ mode: 'serial' });
@@ -24,6 +25,10 @@ test.describe('import-demands.php — admin upload flow', () => {
     page,
     request,
   }) => {
+    // Before: FA Guard still holds the seeded first-year demand.
+    const seeded = await getSavedRows(request, 'demands');
+    expect(seeded.find((row) => row.name === 'FA Guard')?.dem1).toBe(800);
+
     // Upload a 2-row CSV (only FA Guard + FA Center)
     await page.goto('import-demands.php');
     const csv = Buffer.from(
@@ -51,6 +56,12 @@ test.describe('import-demands.php — admin upload flow', () => {
     const countBody =
       (await countResponse.json()) as Record<string, unknown>;
     expect(countBody.count).toBe(2);
+
+    // The two rows carry the uploaded numbers, matched to the right players.
+    expect(await getSavedRows(request, 'demands')).toEqual([
+      { name: 'FA Guard', pid: 10, dem1: 900, dem2: 990, dem3: 1080, dem4: 0, dem5: 0, dem6: 0 },
+      { name: 'FA Center', pid: 11, dem1: 600, dem2: 660, dem3: 720, dem4: 0, dem5: 0, dem6: 0 },
+    ]);
   });
 
   test.afterAll(async ({ request }) => {

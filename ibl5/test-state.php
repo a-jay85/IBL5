@@ -160,12 +160,20 @@ $knownActions = [
     'rollover-restore',
     'rollover-snapshot',
     'rollover-status',
+    'saved-rows',
     'seed-api-key',
     'seed-confirm-user',
     'seed-google-sheet-connection',
     'seed-reset-user',
     'set-award',
     'stale-trade-offer',
+    'trade-readback-plant',
+    'trade-readback-restore',
+    'clear-shadow-rows',
+    'sim-save-plant',
+    'sim-save-remove',
+    'tradition-plant',
+    'tradition-restore',
     'waived-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
@@ -631,6 +639,244 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
         $response = ['error' => $action . ': ' . $e->getMessage()];
     }
     echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// Empty the droppable shadow tables, so the engine spec can see one run write rows.
+if ($method === 'DELETE' && $action === 'clear-shadow-rows') {
+    $db->query('DELETE FROM ibl_box_scores_engine_shadow');
+    $db->query('DELETE FROM ibl_box_scores_engine_shadow_teams');
+    echo json_encode(['success' => true]);
+    $db->close();
+    exit;
+}
+
+// Sim save fixtures for the engine spec. Playwright calls them through
+// tests/e2e/helpers/season-rollover.ts.
+//   POST   ?action=sim-save-plant&year=YYYY   plant a .sch/.sco save the updater can load
+//   DELETE ?action=sim-save-remove&year=YYYY  delete only the saves this action planted
+// The save holds one newly played game and one unplayed game. Both go into the
+// tracked IBL5.sch bytes, so every other game stays as it is.
+if (($action === 'sim-save-plant' && $method === 'POST') || ($action === 'sim-save-remove' && $method === 'DELETE')) {
+    $marker = 'ibl5-e2e-sim-save';
+    $year = (int) ($_GET['year'] ?? 0);
+    if ($year < 1990 || $year > 2098) {
+        http_response_code(400);
+        echo json_encode(['error' => $action . ' requires year=1990..2098']);
+        $db->close();
+        exit;
+    }
+    $label = \BulkImport\BackupArchiveLocator::seasonLabel($year - 1, $year);
+    $backups = __DIR__ . '/backups';
+    $dir = $backups . '/' . $label;
+    $listFiles = static fn (): array => is_dir($dir)
+        ? array_values(array_diff(scandir($dir) ?: [], ['.', '..']))
+        : [];
+    $isPlanted = static function (string $path) use ($marker): bool {
+        $zip = new ZipArchive();
+        if (!is_file($path) || $zip->open($path, ZipArchive::RDONLY) !== true) {
+            return false;
+        }
+        $comment = $zip->getArchiveComment();
+        $zip->close();
+
+        return $comment === $marker;
+    };
+    $rows = static function (string $sql, string $types, int|string ...$params) use ($db): array {
+        $stmt = $db->prepare($sql);
+        if ($types !== '') {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $result = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        return $result;
+    };
+
+    try {
+        if ($action === 'sim-save-remove') {
+            foreach ($listFiles() as $file) {
+                if ($isPlanted($dir . '/' . $file) && !unlink($dir . '/' . $file)) {
+                    throw new RuntimeException('could not delete ' . $file);
+                }
+            }
+            if (is_dir($dir) && $listFiles() === [] && !rmdir($dir)) {
+                throw new RuntimeException('could not remove ' . $dir);
+            }
+            echo json_encode(['success' => true]);
+            $db->close();
+            exit;
+        }
+
+        foreach ($listFiles() as $file) {
+            if (!$isPlanted($dir . '/' . $file)) {
+                http_response_code(409);
+                echo json_encode(['error' => $label . ' already holds files this fixture did not plant']);
+                $db->close();
+                exit;
+            }
+        }
+
+        $sch = (string) file_get_contents(__DIR__ . '/IBL5.sch');
+        $size = \JsbParser\SchFileParser::RECORD_SIZE;
+        $slots = \JsbParser\SchFileParser::SLOTS_PER_DATE;
+        $days = \JsbParser\SchFileParser::DAYS_PER_MONTH;
+        $record = static function (int $month, int $day, int $slot) use (&$sch, $days, $slots, $size): string {
+            return substr($sch, (($month * $days + $day - 1) * $slots + $slot) * $size, $size);
+        };
+        $isEmpty = static fn (string $r): bool => rtrim(substr($r, 0, 4)) === '0';
+        $isPlayed = static fn (string $r): bool => !$isEmpty($r) && rtrim(substr($r, 4, 6)) !== '0';
+
+        // Box id 517 (2 November, slot 2) pins the byte layout before anything is written.
+        if (rtrim(substr($record(1, 2, 2), 0, 4)) !== '1401') {
+            throw new RuntimeException('IBL5.sch layout changed: 2 November slot 2 is not Phoenixes at Metros');
+        }
+
+        // Months counted from October: 1 is November, 6 is April.
+        $dates = [];
+        for ($month = 1; $month <= 6; $month++) {
+            $calendarMonth = $month + 10 > 12 ? $month - 2 : $month + 10;
+            $calendarYear = $month <= 2 ? $year - 1 : $year;
+            for ($day = $month === 1 ? 2 : 1; $day <= $days; $day++) {
+                if (checkdate($calendarMonth, $day, $calendarYear)) {
+                    $dates[] = [$month, $day, sprintf('%04d-%02d-%02d', $calendarYear, $calendarMonth, $day)];
+                }
+            }
+        }
+        $lastPlayed = -1;
+        $hasGame = [];
+        foreach ($dates as $i => [$month, $day]) {
+            for ($slot = 0; $slot < $slots; $slot++) {
+                $r = $record($month, $day, $slot);
+                $hasGame[$i] = ($hasGame[$i] ?? false) || !$isEmpty($r);
+                if ($isPlayed($r)) {
+                    $lastPlayed = $i;
+                }
+            }
+        }
+        $played = null;
+        $unplayed = null;
+        foreach ($dates as $i => $date) {
+            if ($played === null && $i < $lastPlayed && !$hasGame[$i]
+                && $rows('SELECT 1 FROM ibl_box_scores_teams WHERE game_date = ? LIMIT 1', 's', $date[2]) === []
+            ) {
+                $played = $date;
+            }
+            if ($unplayed === null && $i > $lastPlayed && $isEmpty($record($date[0], $date[1], 0))) {
+                $unplayed = $date;
+            }
+        }
+        if ($played === null || $unplayed === null) {
+            http_response_code(409);
+            echo json_encode(['error' => 'no free date to plant a played and an unplayed game']);
+            $db->close();
+            exit;
+        }
+
+        $teams = $rows('SELECT teamid, COUNT(*) AS c FROM ibl_plr WHERE ordinal <= 1440 AND teamid BETWEEN 1 AND 28 GROUP BY teamid ORDER BY c DESC, teamid LIMIT 2', '');
+        if (count($teams) !== 2) {
+            throw new RuntimeException('fewer than two teams have players');
+        }
+        $unplayedVisitor = (int) $teams[0]['teamid'];
+        $unplayedHome = (int) $teams[1]['teamid'];
+
+        $put = static function (array $date, int $visitor, int $home, string $scores) use (&$sch, $days, $slots, $size): void {
+            $offset = (($date[0] * $days + $date[1] - 1) * $slots) * $size;
+            $sch = substr_replace($sch, str_pad($visitor . str_pad((string) $home, 2, '0', STR_PAD_LEFT), 4) . str_pad($scores, 6), $offset, $size);
+        };
+        // Every team already has a full 82 games and the standings step rejects an
+        // 83rd, so each planted game takes the place of a meeting of the same two teams.
+        $drop = static function (int $a, int $b) use (&$sch, $dates, $slots, $days, $size, $record): void {
+            foreach (array_reverse($dates) as [$month, $day]) {
+                for ($slot = 0; $slot < $slots; $slot++) {
+                    $r = $record($month, $day, $slot);
+                    $teams = rtrim(substr($r, 0, 4));
+                    if (strlen($teams) < 3) {
+                        continue;
+                    }
+                    $pair = [(int) substr($teams, 0, -2), (int) substr($teams, -2)];
+                    if ($pair === [$a, $b] || $pair === [$b, $a]) {
+                        $offset = (($month * $days + $day - 1) * $slots + $slot) * $size;
+                        $sch = substr_replace($sch, str_pad('0', 4) . str_pad('0', 6), $offset, $size);
+
+                        return;
+                    }
+                }
+            }
+            throw new RuntimeException('IBL5.sch has no game between teams ' . $a . ' and ' . $b);
+        };
+        $drop(2, 1);
+        $drop($unplayedVisitor, $unplayedHome);
+        $put($played, 2, 1, '103117');
+        $put($unplayed, $unplayedVisitor, $unplayedHome, '0');
+
+        // Player lines for one team, summing to its score. Slot 0 is the team total.
+        $teamSlots = static function (int $teamid, int $points) use ($rows): array {
+            $players = $rows('SELECT pid, name, pos FROM ibl_plr WHERE teamid = ? AND ordinal <= 1440 AND pid < 1000000 ORDER BY ordinal LIMIT 5', 'i', $teamid);
+            if ($players === []) {
+                throw new RuntimeException('team ' . $teamid . ' has no players');
+            }
+            $count = count($players);
+            $lines = [];
+            $made = 0;
+            $free = 0;
+            foreach ($players as $i => $player) {
+                $share = intdiv($points, $count) + ($i === 0 ? $points % $count : 0);
+                $two = intdiv($share, 2);
+                $ft = $share % 2;
+                $made += $two;
+                $free += $ft;
+                $lines[] = \JsbParser\ScoFileWriter::buildPlayerSlot(substr((string) $player['name'], 0, \JsbParser\ScoFileWriter::W_NAME), (string) $player['pos'], (int) $player['pid'], 48, $two, $two, $ft, $ft, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            }
+            $name = $rows('SELECT team_name FROM ibl_team_info WHERE teamid = ?', 'i', $teamid);
+            array_unshift($lines, \JsbParser\ScoFileWriter::buildTeamTotalSlot(substr((string) ($name[0]['team_name'] ?? ''), 0, \JsbParser\ScoFileWriter::W_NAME), $made, $made, $free, $free, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+            $blank = str_repeat(' ', \JsbParser\ScoFileParser::PLAYER_SLOT_SIZE);
+
+            return array_pad($lines, \JsbParser\ScoFileParser::VISITOR_SLOT_COUNT, $blank);
+        };
+        // The .sco stores month since October, day - 1 and teamid - 1.
+        $gameInfo = \JsbParser\ScoFileWriter::buildGameInfo($played[0], $played[1] - 1, 0, 1, 0, 10000, 20000, 0, 0, 0, 0, [25, 25, 25, 28, 0], [30, 29, 28, 30, 0]);
+        $sco = str_repeat("\0", \JsbParser\ScoFileParser::HEADER_OFFSET_BYTES)
+            . \JsbParser\ScoFileWriter::buildRecord($gameInfo, array_merge($teamSlots(2, 103), $teamSlots(1, 117)));
+
+        foreach ([$backups, $dir] as $path) {
+            if (!is_dir($path) && (!mkdir($path) || !chmod($path, 0777))) {
+                throw new RuntimeException('could not create ' . $path);
+            }
+        }
+        // The updater builds standings from the saved league config, which the CI
+        // seed lacks. Only the spec asks for rows: it snapshots every table first.
+        if (($_GET['league'] ?? '') === '1'
+            && $rows('SELECT 1 FROM ibl_league_config WHERE season_ending_year = ? LIMIT 1', 'i', $year) === []
+        ) {
+            $stmt = $db->prepare("INSERT INTO ibl_league_config (season_ending_year, team_slot, team_name, teamid, conference, division, playoff_qualifiers_per_conf, playoff_round1_format, playoff_round2_format, playoff_round3_format, playoff_round4_format, team_count) SELECT ?, s.teamid, t.team_name, s.teamid, s.conference, s.division, 8, '4of7', '4of7', '4of7', '4of7', 28 FROM ibl_standings s JOIN ibl_team_info t ON t.teamid = s.teamid");
+            $stmt->bind_param('i', $year);
+            $stmt->execute();
+            $stmt->close();
+        }
+        $name = $label . '_99_e2e-sim.zip';
+        $zip = new ZipArchive();
+        if ($zip->open($dir . '/' . $name, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true
+            || !$zip->addFromString('IBL5.sch', $sch)
+            || !$zip->addFromString('IBL5.sco', $sco)
+            || !$zip->setArchiveComment($marker)
+            || !$zip->close()
+            || !chmod($dir . '/' . $name, 0666)
+        ) {
+            throw new RuntimeException('could not write ' . $name);
+        }
+        echo json_encode([
+            'playedDate' => $played[2],
+            'unplayedDate' => $unplayed[2],
+            'played' => ['visitor' => 2, 'home' => 1],
+            'unplayed' => ['visitor' => $unplayedVisitor, 'home' => $unplayedHome],
+        ]);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['error' => $action . ': ' . $e->getMessage()]);
+    }
     $db->close();
     exit;
 }
@@ -1257,6 +1503,244 @@ if ($method === 'DELETE' && $action === 'stale-trade-offer') {
     exit;
 }
 
+// The date windows that hold the planted 2024 and 2025 seasons (Metros is team 1, Stars is team 2).
+$traditionWindows = "(game_date BETWEEN '2023-11-01' AND '2024-01-31' OR game_date BETWEEN '2024-11-01' AND '2025-01-31')";
+$traditionDeleteSql = "DELETE FROM ibl_box_scores_teams
+    WHERE visitor_teamid IN (1, 2) AND home_teamid IN (1, 2) AND $traditionWindows";
+
+// POST ?action=tradition-plant&games=81|82 — plant two Metros-Stars seasons for the Update Tradition button.
+if ($method === 'POST' && $action === 'tradition-plant') {
+    $games = $_GET['games'] ?? '';
+    if (!in_array($games, ['81', '82'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'tradition-plant requires games=81 or games=82']);
+        $db->close();
+        exit;
+    }
+    $games = (int) $games;
+
+    $existing = $db->query("SELECT COUNT(*) AS c FROM ibl_box_scores_teams
+        WHERE (visitor_teamid IN (1, 2) OR home_teamid IN (1, 2)) AND $traditionWindows")->fetch_assoc();
+    if ((int) $existing['c'] !== 0) {
+        http_response_code(409);
+        echo json_encode(['error' => 'tradition-plant: Metros or Stars already have box scores in the planted windows', 'rows' => (int) $existing['c']]);
+        $db->close();
+        exit;
+    }
+
+    $previous = $db->query('SELECT teamid, contract_avg_w, contract_avg_l FROM ibl_team_info
+        WHERE teamid IN (1, 2) ORDER BY teamid')->fetch_all(MYSQLI_ASSOC);
+
+    // Each planted game is a copy of the seeded Metros at Stars game with a new date and new quarter scores.
+    $insert = $db->prepare("INSERT INTO ibl_box_scores_teams
+            (game_date, name, game_of_that_day, visitor_teamid, home_teamid, attendance, capacity,
+             visitor_wins, visitor_losses, home_wins, home_losses,
+             visitor_q1_points, visitor_q2_points, visitor_q3_points, visitor_q4_points, visitor_ot_points,
+             home_q1_points, home_q2_points, home_q3_points, home_q4_points, home_ot_points,
+             game_min, game_2gm, game_2ga, game_ftm, game_fta, game_3gm, game_3ga,
+             game_orb, game_drb, game_ast, game_stl, game_tov, game_blk, game_pf)
+        SELECT ?, name, game_of_that_day, visitor_teamid, home_teamid, attendance, capacity,
+             visitor_wins, visitor_losses, home_wins, home_losses,
+             ?, ?, ?, ?, 0,
+             ?, ?, ?, ?, 0,
+             game_min, game_2gm, game_2ga, game_ftm, game_fta, game_3gm, game_3ga,
+             game_orb, game_drb, game_ast, game_stl, game_tov, game_blk, game_pf
+        FROM ibl_box_scores_teams
+        WHERE game_date = '2026-02-20' AND visitor_teamid = 1 AND home_teamid = 2
+        ORDER BY id");
+
+    // Metros (the visitor) win the first 45 games of 2024 and the first 50 of 2025.
+    foreach (['2023-11-01' => 45, '2024-11-01' => 50] as $firstDate => $metrosWins) {
+        for ($i = 0; $i < $games; $i++) {
+            $date = (new DateTimeImmutable($firstDate))->modify("+$i days")->format('Y-m-d');
+            $visitor = $i < $metrosWins ? 25 : 22;
+            $home = $i < $metrosWins ? 22 : 25;
+            $insert->bind_param('siiiiiiii', $date, $visitor, $visitor, $visitor, $visitor, $home, $home, $home, $home);
+            $insert->execute();
+            if ($insert->affected_rows !== 2) {
+                $db->query($traditionDeleteSql);
+                http_response_code(409);
+                echo json_encode(['error' => 'tradition-plant: the seeded Metros at Stars game of 2026-02-20 is missing']);
+                $db->close();
+                exit;
+            }
+        }
+    }
+    $insert->close();
+
+    $counts = $db->query("SELECT currentname, year, wins, losses FROM ibl_team_win_loss
+        WHERE currentname IN ('Metros', 'Stars') AND year IN (2024, 2025)")->fetch_all(MYSQLI_ASSOC);
+    $complete = array_filter($counts, static fn (array $row): bool => (int) $row['wins'] + (int) $row['losses'] === $games);
+    if (count($complete) !== 4) {
+        $db->query($traditionDeleteSql);
+        http_response_code(409);
+        echo json_encode(['error' => "tradition-plant: the view does not show $games games for both teams", 'counts' => $counts]);
+        $db->close();
+        exit;
+    }
+
+    echo json_encode(['previous' => $previous]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=tradition-restore&w1=&l1=&w2=&l2= — remove the planted seasons and write the averages back.
+if ($method === 'DELETE' && $action === 'tradition-restore') {
+    $averages = [];
+    foreach (['w1', 'l1', 'w2', 'l2'] as $key) {
+        $value = $_GET[$key] ?? '';
+        if (!is_string($value) || !ctype_digit($value)) {
+            http_response_code(400);
+            echo json_encode(['error' => "tradition-restore requires integer $key"]);
+            $db->close();
+            exit;
+        }
+        $averages[$key] = (int) $value;
+    }
+
+    $db->query($traditionDeleteSql);
+    $deleted = $db->affected_rows;
+
+    $stmt = $db->prepare('UPDATE ibl_team_info SET contract_avg_w = ?, contract_avg_l = ? WHERE teamid = ?');
+    foreach ([1, 2] as $teamid) {
+        $stmt->bind_param('iii', $averages["w$teamid"], $averages["l$teamid"], $teamid);
+        $stmt->execute();
+    }
+    $stmt->close();
+
+    echo json_encode(['deleted' => $deleted]);
+    $db->close();
+    exit;
+}
+
+// POST ?action=trade-readback-plant: offer 9102 between Metros and pid 6's team,
+// with Metros approving. pid 6 and 100 cash go to Metros, draft pick 1 goes out.
+if ($method === 'POST' && $action === 'trade-readback-plant') {
+    $offerId = 9102;
+    $pid = 6;
+    $pickId = 1;
+    $cash = 100;
+    $metrosId = 1;
+
+    $offer = $db->query('SELECT id FROM ibl_trade_offers WHERE id = 9102')->fetch_assoc();
+    $player = $db->query(
+        'SELECT p.teamid, p.dc_teamid, t.team_name FROM ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid
+         WHERE p.pid = 6'
+    )->fetch_assoc();
+    $pick = $db->query('SELECT owner_teamid FROM ibl_draft_picks WHERE pickid = 1')->fetch_assoc();
+    $metros = $db->query('SELECT team_name FROM ibl_team_info WHERE teamid = 1')->fetch_assoc();
+
+    if ($offer !== null || !is_array($player) || (int) $player['teamid'] === $metrosId
+        || $player['dc_teamid'] !== $player['teamid'] || !is_array($pick) || (int) $pick['owner_teamid'] !== $metrosId
+        || !is_array($metros)
+    ) {
+        http_response_code(409);
+        echo json_encode(['error' => 'trade-readback-plant: offer 9102, pid 6 or pick 1 is not in the seeded state']);
+        $db->close();
+        exit;
+    }
+
+    $partnerName = (string) $player['team_name'];
+    $metrosName = (string) $metros['team_name'];
+
+    $stmt = $db->prepare('INSERT INTO ibl_trade_offers (id) VALUES (?)');
+    $stmt->bind_param('i', $offerId);
+    $stmt->execute();
+    $stmt->close();
+
+    $stmt = $db->prepare(
+        'INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $items = [
+        [$pid, '1', $partnerName, $metrosName],
+        [$pickId, '0', $metrosName, $partnerName],
+        [$offerId, 'cash', $partnerName, $metrosName],
+    ];
+    foreach ($items as [$itemId, $itemType, $from, $to]) {
+        $stmt->bind_param('iissss', $offerId, $itemId, $itemType, $from, $to, $metrosName);
+        $stmt->execute();
+    }
+    $stmt->close();
+
+    $stmt = $db->prepare(
+        'INSERT INTO ibl_trade_cash (trade_offer_id, sending_team, receiving_team, salary_yr1)
+         VALUES (?, ?, ?, ?)'
+    );
+    $stmt->bind_param('issi', $offerId, $partnerName, $metrosName, $cash);
+    $stmt->execute();
+    $stmt->close();
+
+    $max = $db->query('SELECT COALESCE(MAX(id), 0) AS m FROM ibl_cash_considerations')->fetch_assoc();
+    echo json_encode([
+        'offerId' => $offerId,
+        'pid' => $pid,
+        'pickId' => $pickId,
+        'partnerTeamid' => (int) $player['teamid'],
+        'cash' => $cash,
+        'cashMaxId' => (int) ($max['m'] ?? 0),
+    ]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=trade-readback-restore&cashAfterId=N: undo trade-readback-plant,
+// accepted or not. Succeeds when nothing is planted.
+if ($method === 'DELETE' && $action === 'trade-readback-restore') {
+    $raw = $_GET['cashAfterId'] ?? null;
+    if (!is_string($raw) || !ctype_digit($raw)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'trade-readback-restore requires an integer cashAfterId']);
+        $db->close();
+        exit;
+    }
+    $cashAfterId = (int) $raw;
+    $items = $db->query(
+        'SELECT i.itemid, i.itemtype, i.trade_from, t.teamid AS from_teamid
+         FROM ibl_trade_info i JOIN ibl_team_info t ON t.team_name = i.trade_from
+         WHERE i.tradeofferid = 9102'
+    )->fetch_all(MYSQLI_ASSOC);
+
+    foreach ($items as $item) {
+        $itemId = (int) $item['itemid'];
+        $fromId = (int) $item['from_teamid'];
+        $fromName = (string) $item['trade_from'];
+        if ($item['itemtype'] === '1') {
+            // The accept clears dc_teamid. The plant requires it to equal teamid, so both go back.
+            $stmt = $db->prepare('UPDATE ibl_plr SET teamid = ?, dc_teamid = ? WHERE pid = ?');
+            $stmt->bind_param('iii', $fromId, $fromId, $itemId);
+            $stmt->execute();
+            $stmt->close();
+        } elseif ($item['itemtype'] === '0') {
+            $stmt = $db->prepare('UPDATE ibl_draft_picks SET ownerofpick = ?, owner_teamid = ? WHERE pickid = ?');
+            $stmt->bind_param('sii', $fromName, $fromId, $itemId);
+            $stmt->execute();
+            $stmt->close();
+        }
+    }
+
+    $stmt = $db->prepare('DELETE FROM ibl_cash_considerations WHERE id > ?');
+    $stmt->bind_param('i', $cashAfterId);
+    $stmt->execute();
+    $stmt->close();
+
+    $player = $db->query('SELECT name FROM ibl_plr WHERE pid = 6')->fetch_assoc();
+    if ($items !== [] && is_array($player)) {
+        $pattern = '%' . (string) $player['name'] . '%';
+        $stmt = $db->prepare('DELETE FROM nuke_stories WHERE catid = 2 AND hometext LIKE ?');
+        $stmt->bind_param('s', $pattern);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    $db->query('DELETE FROM ibl_trade_cash WHERE trade_offer_id = 9102');
+    $db->query('DELETE FROM ibl_trade_info WHERE tradeofferid = 9102');
+    $db->query('DELETE FROM ibl_trade_offers WHERE id = 9102');
+    echo json_encode(['restored' => count($items)]);
+    $db->close();
+    exit;
+}
+
 // DELETE ?action=waived-trade-offer&present=0|1 — a pending offer holding a player
 // who was waived after it was made. Uses its own throwaway player (pid 200002545).
 // Returns both players' teams so a test can prove neither moved.
@@ -1523,6 +2007,24 @@ if ($method === 'DELETE' && $action === 'reset-vote') {
     $stmt->bind_param('s', $team);
     $stmt->execute();
     $affected = $stmt->affected_rows;
+    $stmt->close();
+
+    // Blank the saved ballot too, so a later read-back starts from empty slots.
+    $ballotSql = [
+        'asg' => "UPDATE ibl_votes_ASG
+                  SET east_f1 = '', east_f2 = '', east_f3 = '', east_f4 = '',
+                      east_b1 = '', east_b2 = '', east_b3 = '', east_b4 = '',
+                      west_f1 = '', west_f2 = '', west_f3 = '', west_f4 = '',
+                      west_b1 = '', west_b2 = '', west_b3 = '', west_b4 = ''
+                  WHERE team_name = ?",
+        'eoy' => "UPDATE ibl_votes_EOY
+                  SET mvp_1 = '', mvp_2 = '', mvp_3 = '', six_1 = '', six_2 = '', six_3 = '',
+                      roy_1 = '', roy_2 = '', roy_3 = '', gm_1 = '', gm_2 = '', gm_3 = ''
+                  WHERE team_name = ?",
+    ];
+    $stmt = $db->prepare($ballotSql[$type]);
+    $stmt->bind_param('s', $team);
+    $stmt->execute();
     $stmt->close();
     echo json_encode(['reset' => $column, 'team' => $team, 'affected' => $affected]);
     $db->close();
@@ -1842,6 +2344,63 @@ if ($method === 'DELETE' && $action === 'reset-rookie-option') {
     $storiesDeleted = $stmt->affected_rows;
     $stmt->close();
     echo json_encode(['reset' => $reset, 'stories_deleted' => $storiesDeleted]);
+    $db->close();
+    exit;
+}
+
+// GET ?action=saved-rows&of=KEY[&param=...]: read back the rows a control saved.
+// `of` only selects a constant query. Every request value is bound.
+if ($method === 'GET' && $action === 'saved-rows') {
+    $savedRowQueries = [
+        'player' => ['SELECT pid, name, teamid, cy, cyt, bird, fa_signing_flag, salary_yr1, salary_yr2, salary_yr3,
+                             salary_yr4, salary_yr5, salary_yr6 FROM ibl_plr WHERE pid = ?', 'i', ['pid']],
+        'player-by-name' => ['SELECT pid, name, teamid FROM ibl_plr WHERE name = ?', 's', ['name']],
+        'draft-pick' => ['SELECT player, teamid FROM ibl_draft WHERE year = ? AND round = ? AND pick = ?',
+                         'iii', ['year', 'round', 'pick']],
+        'demands' => ['SELECT name, pid, dem1, dem2, dem3, dem4, dem5, dem6 FROM ibl_demands ORDER BY pid', '', []],
+        'trade-items' => ['SELECT id, tradeofferid, itemid, itemtype, trade_from, trade_to, approval
+                           FROM ibl_trade_info WHERE tradeofferid = ? ORDER BY id', 'i', ['offer']],
+        'pick-owner' => ['SELECT ownerofpick, owner_teamid FROM ibl_draft_picks WHERE pickid = ?', 'i', ['pick']],
+        'cash-considerations' => ['SELECT * FROM ibl_cash_considerations ORDER BY id', '', []],
+        'draft-class-row' => ['SELECT * FROM ibl_draft_class WHERE name = ?', 's', ['name']],
+        'asg-ballot' => ['SELECT * FROM ibl_votes_ASG WHERE team_name = ?', 's', ['team']],
+        'eoy-ballot' => ['SELECT * FROM ibl_votes_EOY WHERE team_name = ?', 's', ['team']],
+        'tradition' => ['SELECT teamid, team_name, contract_avg_w, contract_avg_l FROM ibl_team_info ORDER BY teamid', '', []],
+        'standings' => ['SELECT teamid, conference, division, wins, losses, pct, league_record, conf_gb, div_gb,
+                                clinched_league, clinched_conference, clinched_division, clinched_playoffs
+                         FROM ibl_standings ORDER BY teamid', '', []],
+        'schedule-date' => ['SELECT * FROM ibl_schedule WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'box-score-teams-date' => ['SELECT * FROM ibl_box_scores_teams WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'box-score-players-date' => ['SELECT * FROM ibl_box_scores WHERE game_date = ? ORDER BY id', 's', ['date']],
+        'player-hist' => ['SELECT * FROM ibl_hist WHERE pid = ? ORDER BY year DESC LIMIT 1', 'i', ['pid']],
+    ];
+    $of = $_GET['of'] ?? '';
+    if (!is_string($of) || !isset($savedRowQueries[$of])) {
+        http_response_code(400);
+        echo json_encode(['error' => 'saved-rows: unknown key']);
+        $db->close();
+        exit;
+    }
+    [$sql, $types, $names] = $savedRowQueries[$of];
+    $values = [];
+    foreach ($names as $i => $name) {
+        $raw = $_GET[$name] ?? null;
+        $isInt = $types[$i] === 'i';
+        if (!is_string($raw) || $raw === '' || ($isInt && !ctype_digit($raw))) {
+            http_response_code(400);
+            echo json_encode(['error' => 'saved-rows: missing or invalid ' . $name]);
+            $db->close();
+            exit;
+        }
+        $values[] = $isInt ? (int) $raw : $raw;
+    }
+    $stmt = $db->prepare($sql);
+    if ($values !== []) {
+        $stmt->bind_param($types, ...$values);
+    }
+    $stmt->execute();
+    echo json_encode(['rows' => $stmt->get_result()->fetch_all(MYSQLI_ASSOC)]);
+    $stmt->close();
     $db->close();
     exit;
 }

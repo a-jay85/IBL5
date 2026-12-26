@@ -1,6 +1,7 @@
 import { test, expect } from '../fixtures/base';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { publicStorageState } from '../helpers/public-storage-state';
+import { getSavedRows } from '../helpers/test-state';
 
 // Player page — public, no authentication required.
 // `.player-stats-card` is rendered by PlayerStatsCardView.php and `.plr-nav__pill` by
@@ -100,20 +101,43 @@ test.describe('Player page flow — nav pill navigation', () => {
 
   test('RS Totals view has at least one data row with stats', async ({
     page,
+    request,
   }) => {
+    const [saved] = await getSavedRows(request, 'player-hist', { pid: 1 });
+    const [other] = await getSavedRows(request, 'player-hist', { pid: 2 });
+    // A different player's points must differ, so a page showing the wrong row fails.
+    expect(other.pts).not.toBe(saved.pts);
+
     await page.goto('modules.php?name=Player&pa=showpage&pid=1&pageView=3');
 
     // Find table that contains the "Regular Season Totals" header
     const table = page.locator('table:has(th:text-is("pts"))').first();
     await expect(table).toBeVisible();
 
-    // Data rows: rows with td cells that aren't the header
-    const dataCells = table.locator('td');
-    await expect.poll(() => dataCells.count()).toBeGreaterThan(0);
-
-    // Verify a cell contains a number (stat value)
-    const body = await table.textContent();
-    expect(body).toMatch(/\d{2,}/); // At least a 2-digit number (games, minutes, etc.)
+    const headers = (await table.locator('th').allTextContents()).map((h) => h.trim());
+    const row = table.locator('tr').filter({
+      has: page.locator(`td:first-child:text-is("${saved.year}")`),
+    });
+    const cells = row.locator('td');
+    const expected: ReadonlyArray<readonly [string, string]> = [
+      ['g', String(saved.games)],
+      ['min', String(saved.minutes)],
+      ['FGM-FGA', `${saved.fgm}-${saved.fga}`],
+      ['FTM-FTA', `${saved.ftm}-${saved.fta}`],
+      ['3GM-3GA', `${saved.tgm}-${saved.tga}`],
+      ['orb', String(saved.orb)],
+      ['reb', String(saved.reb)],
+      ['ast', String(saved.ast)],
+      ['stl', String(saved.stl)],
+      ['to', String(saved.tvr)],
+      ['blk', String(saved.blk)],
+      ['pf', String(saved.pf)],
+      ['pts', String(saved.pts)],
+    ];
+    for (const [header, value] of expected) {
+      expect(headers).toContain(header);
+      await expect(cells.nth(headers.indexOf(header)), header).toHaveText(value);
+    }
   });
 
   test('Ratings view has rating category headers', async ({ page }) => {

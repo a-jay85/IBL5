@@ -2,6 +2,8 @@ import { test, expect } from '../fixtures/auth';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { resetRookieOption } from '../helpers/cleanup';
 import { fetchRookieOptionCsrfToken } from '../helpers/csrf';
+import { getContractState } from '../helpers/cleanup';
+import { getSavedRows } from '../helpers/test-state';
 
 // Player sub-pages — routes beyond the main showpage view.
 // These test articles.php, negotiate, rookieoption, and extension.php.
@@ -157,6 +159,9 @@ test.describe('Player rookie option sub-page', () => {
     const token = await fetchRookieOptionCsrfToken(request);
     await appState({ 'Current Season Phase': 'Regular Season' });
 
+    const rowsBefore = await getSavedRows(request, 'player', { pid: 25 });
+    expect(rowsBefore).toHaveLength(1);
+
     const response = await request.post(
       '/ibl5/modules.php?name=Player&pa=processrookieoption',
       {
@@ -172,6 +177,7 @@ test.describe('Player rookie option sub-page', () => {
     const location = response.headers()['location'] ?? '';
     expect(location).toContain('error=');
     expect(location).toContain('pa=rookieoption');
+    expect(await getSavedRows(request, 'player', { pid: 25 })).toEqual(rowsBefore);
   });
 
   // Runs LAST: this is the only test that mutates pid 200000032 (exercising the
@@ -185,6 +191,10 @@ test.describe('Player rookie option sub-page', () => {
     // processrookieoption now requires a valid rookie_option CSRF token; render
     // the eligible fixture form to mint one (formName-bound, not pid-bound).
     const token = await fetchRookieOptionCsrfToken(request);
+    const before = await getContractState(request, 200000032);
+    expect(before.salary_yr3).toBe(500);
+    expect(before.salary_yr4).toBe(0);
+
     const response = await request.post(
       '/ibl5/modules.php?name=Player&pa=processrookieoption',
       {
@@ -203,6 +213,11 @@ test.describe('Player rookie option sub-page', () => {
         location.includes('result=email_failed'),
     ).toBe(true);
     expect(location).not.toContain('error=');
+
+    // Read-back: the option year was written and the current year was not touched.
+    const after = await getContractState(request, 200000032);
+    expect(after.salary_yr4).toBe(1000);
+    expect(after.salary_yr3).toBe(500);
   });
 });
 

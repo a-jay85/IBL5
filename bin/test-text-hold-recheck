@@ -35,6 +35,9 @@ thr_pick_of() {
 }
 expect stamped_sticky_picked "$(thr_pick_of "$READY_STICKY$ATTR")" "$READY_STICKY"
 expect stamped_quoted_marker_ignored "$(thr_pick_of "$READY_STICKY"$'\n\nquoted above'"$ATTR")" ""
+expect quoted_last_marker_ignored "$(thr_pick_of $'READY\n> '"$THR_STICKY_MARKER")" ""
+expect stamped_quoted_last_marker_ignored "$(thr_pick_of $'READY\n> '"$THR_STICKY_MARKER$ATTR")" ""
+expect marker_only_comment_picked "$(thr_pick_of "$THR_STICKY_MARKER")" "$THR_STICKY_MARKER"
 expect footer_then_prose_ignored "$(thr_pick_of "$READY_STICKY$ATTR"$'\n\nlater prose')" ""
 expect stamped_stranger_ignored "$(thr_pick_of "$READY_STICKY$ATTR" stranger)" ""
 
@@ -260,6 +263,19 @@ for rearm_at in 01 23; do
         fail "driver_stamped_sticky_rearm_order[day $day]" "rc=$D_RC out=[$D_OUT] want=[$want_out]"
     fi
 done
+
+# A later owner comment that ends in a quoted marker is no sticky, so the record stays spent.
+jq -n --arg b "$STAMPED_BODY" --arg q $'as it said:\n> '"$THR_STICKY_MARKER" \
+    '[{user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"},
+      {user:{login:"a-jay85"}, body:"Text-hold re-check: armed again.", created_at:"2026-11-12T01:00:00Z"},
+      {user:{login:"a-jay85"}, body:$q, created_at:"2026-11-12T02:00:00Z"}]' \
+    > "$TMP/sticky-comments.json"
+run_driver "$TMP/ok.diff" --pr 4242 --event edited
+if [ "$D_RC" = 0 ] && [ "$D_OUT" = "NOARM already-rearmed" ]; then
+    pass "driver_quoted_marker_keeps_record_spent"
+else
+    fail "driver_quoted_marker_keeps_record_spent" "rc=$D_RC out=[$D_OUT]"
+fi
 
 # The repo is public: a re-arm comment from anyone but the owner must not spend the record.
 # a-jay85-bot kills a login test loosened to a prefix match.

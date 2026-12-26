@@ -21,7 +21,7 @@ thr_is_text_hold() {
 # One trailing claude-attribution footer is dropped first: the gh shim adds it (backlog#2699).
 thr_pick_trusted_sticky() {
     jq -r --arg o "$2" --arg m "$THR_STICKY_MARKER" \
-        '[.[] | select(.user.login == $o) | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | rtrimstr("\n") | endswith($m))] | last | .body // empty | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' "$1"
+        '[.[] | select(.user.login == $o) | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | rtrimstr("\n") | . == $m or endswith("\n" + $m))] | last | .body // empty | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' "$1"
 }
 
 # thr_slim_held <sticky_file>: 0 when the last slim review hold line (ADR-0328) has

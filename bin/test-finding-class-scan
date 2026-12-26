@@ -610,6 +610,142 @@ case_single_pr_still_files() {
     expect_eq "still files: exactly these three" 3 "$(grep -c '^--- would file' <<< "$OUT")"
 }
 
+case_single_pr_fix_hold() {
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_fixed_class fixed-rule phpstan 70 f-1 f-2
+    seed_fixed_class fixed-bin bin-check 71 b-1 b-2
+    seed_fixed_class fixed-hot none 72 h-1 h-2 h-3
+    seed_fixed_class one-declined bin-check 74 d-1 d-2
+    set_thread_state d-2 MERGED true 2 a-jay85 'Declined: out of scope.'
+    fcs
+    expect_eq "hold: run exits 0" 0 "$RC"
+    expect_eq "hold: only the declined class files" 1 "$(count_lines gh.calls 'issue create')"
+    expect_has "hold: the filed one is the declined class" "$(cat "$STUB_DIR/gh.title.1")" "one-declined"
+    expect_lacks "hold: a fixed phpstan class waits" "$(cat "$STUB_DIR"/gh.title.*)" "fixed-rule"
+    expect_lacks "hold: a fixed bin-check class waits" "$(cat "$STUB_DIR"/gh.title.*)" "fixed-bin"
+    expect_lacks "hold: a fixed hotspot class waits" "$(cat "$STUB_DIR"/gh.title.*)" "fixed-hot"
+    expect_eq "hold: held rows stay in state" 2 "$(grep -c '"class_key":"fixed-rule"' "$STATE/assignments.jsonl")"
+}
+
+case_open_pr_holds() {
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_class pr-open phpstan 73 o-1 o-2
+    set_thread_state o-1 OPEN false 1 a-jay85 'Finding.'
+    set_thread_state o-2 OPEN false 1 a-jay85 'Finding.'
+    seed_class pr-closed phpstan 75 c-1 c-2
+    set_thread_state c-1 CLOSED false 1 a-jay85 'Finding.'
+    set_thread_state c-2 CLOSED false 1 a-jay85 'Finding.'
+    fcs --dry-run
+    expect_eq "open PR: run exits 0" 0 "$RC"
+    expect_lacks "open PR: an unanswered class on an open PR waits" "$OUT" "Title for pr-open"
+    expect_has "open PR: an unanswered class on a closed PR files" "$OUT" "Title for pr-closed"
+}
+
+case_second_pr_releases_hold() {
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_fixed_class fixed-rule phpstan 70 f-1 f-2
+    fcs
+    expect_eq "second PR: the first run files nothing" 0 "$(count_lines gh.calls 'issue create')"
+    seed_fixed_class fixed-rule phpstan 76 f-3
+    fcs
+    expect_eq "second PR: the next run files the class" 1 "$(count_lines gh.calls 'issue create')"
+    expect_has "second PR: the issue counts every thread" "$(cat "$STUB_DIR/gh.body.1")" "flagged in 3 review threads across 2 PRs"
+}
+
+case_fix_claim_edges() {
+    local row verdict author resolved body k n=0
+    # %n stands for a newline inside a reply.
+    local -a rows=(
+        "hold|a-jay85|true|Confirmed and fixed in the commit the current post-plan run pushes."
+        "hold|a-jay85|true|Same finding as the other thread. Fixed in e98f5d865"
+        "hold|a-jay85|true|Fixed: renamed the helper."
+        "hold|a-jay85|true|fixed by 1a2b3c4"
+        "file|a-jay85|true|Not fixed in this PR."
+        "file|a-jay85|true|Partially fixed in e98f5d865"
+        "file|a-jay85|true|Fixed-width layout is deliberate."
+        "file|a-jay85|true|Declined: out of scope.%nFixed in name only."
+        "file|a-jay85|false|Fixed in e98f5d865."
+        "file|mallory|true|Fixed in e98f5d865."
+    )
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    for row in "${rows[@]}"; do
+        n=$((n + 1)); k="edge-$(printf '%02d' "$n")"
+        IFS='|' read -r verdict author resolved body <<< "$row"
+        seed_fixed_class "$k" bin-check "$((80 + n))" "$k-a" "$k-b"
+        set_thread_state "$k-b" MERGED "$resolved" 2 "$author" "${body//%n/$'\n'}"
+    done
+    fcs --dry-run
+    expect_eq "edges: run exits 0" 0 "$RC"
+    n=0
+    for row in "${rows[@]}"; do
+        n=$((n + 1)); k="edge-$(printf '%02d' "$n")"
+        case "$row" in
+            hold*) expect_lacks "edges: waits: $row" "$OUT" "Title for $k" ;;
+            *) expect_has "edges: files: $row" "$OUT" "Title for $k" ;;
+        esac
+    done
+}
+
+case_fix_reply_by_scan_login() {
+    local login want
+    for login in none scan-bot; do
+        new_fixture
+        set_payload "$EMPTY_PAYLOAD"
+        seed_fixed_class bot-fixed phpstan 70 f-1 f-2
+        set_thread_state f-2 MERGED true 2 scan-bot "$FIX_REPLY"
+        want=1
+        if [ "$login" = scan-bot ]; then echo scan-bot > "$STUB_DIR/gh.me"; want=0; fi
+        fcs --dry-run
+        expect_eq "scan login $login: would-file count" "$want" "$(grep -c '^--- would file' <<< "$OUT")"
+    done
+}
+
+case_thread_state_lookup_fails_closed() {
+    local mode before
+    for mode in rc errors short; do
+        new_fixture
+        set_payload "$EMPTY_PAYLOAD"
+        seed_class fixed-rule phpstan 70 f-1 f-2
+        case "$mode" in
+            rc) : > "$STUB_DIR/gh.state.fail" ;;
+            errors) echo '{"data":{"nodes":[null,null]},"errors":[{"type":"FORBIDDEN"}]}' > "$STUB_DIR/gh.state.raw.json" ;;
+            short) echo '{"data":{"nodes":[]}}' > "$STUB_DIR/gh.state.raw.json" ;;
+        esac
+        before="$(cat "$STATE/assignments.jsonl")"
+        fcs
+        expect_eq "bad lookup ($mode): run exits 1" 1 "$RC"
+        expect_has "bad lookup ($mode): says why" "$ALL" "thread state lookup failed; nothing filed"
+        expect_eq "bad lookup ($mode): no issue created" 0 "$(count_lines gh.calls 'issue create')"
+        expect_eq "bad lookup ($mode): state unchanged" "$before" "$(cat "$STATE/assignments.jsonl")"
+    done
+}
+
+case_unreadable_thread_files() {
+    local n want
+    local -a many
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_fixed_class gone-thread phpstan 70 g-1 g-2
+    jq -c '. + {"g-2": null}' "$STUB_DIR/gh.state.json" > "$STUB_DIR/s.tmp" && mv "$STUB_DIR/s.tmp" "$STUB_DIR/gh.state.json"
+    fcs --dry-run
+    expect_eq "gone thread: run exits 0" 0 "$RC"
+    expect_has "gone thread: the class files" "$OUT" "Title for gone-thread"
+    for n in 100 101; do
+        new_fixture
+        set_payload "$EMPTY_PAYLOAD"
+        mapfile -t many < <(seq -f 'm-%g' "$n")
+        seed_class many-threads phpstan 70 "${many[@]}"
+        fcs --dry-run
+        want=1; [ "$n" -le 100 ] || want=0
+        expect_eq "$n threads: lookups made" "$want" "$(count_lines gh.calls 'nodes(ids:')"
+        expect_has "$n threads: the class files" "$OUT" "Title for many-threads"
+    done
+}
+
 # ── Cases: hotspot kind ───────────────────────────────────────────────────────
 seed_hotspot_fixture() {
     new_fixture

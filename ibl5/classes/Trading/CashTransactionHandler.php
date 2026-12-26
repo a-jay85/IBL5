@@ -41,15 +41,15 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
      */
     public function calculateContractTotalYears(array $cashYear): int
     {
-        if (($cashYear[6] ?? 0) !== 0) {
+        if ((int) ($cashYear[6] ?? 0) !== 0) {
             return 6;
-        } elseif (($cashYear[5] ?? 0) !== 0) {
+        } elseif ((int) ($cashYear[5] ?? 0) !== 0) {
             return 5;
-        } elseif (($cashYear[4] ?? 0) !== 0) {
+        } elseif ((int) ($cashYear[4] ?? 0) !== 0) {
             return 4;
-        } elseif (($cashYear[3] ?? 0) !== 0) {
+        } elseif ((int) ($cashYear[3] ?? 0) !== 0) {
             return 3;
-        } elseif (($cashYear[2] ?? 0) !== 0) {
+        } elseif ((int) ($cashYear[2] ?? 0) !== 0) {
             return 2;
         } else {
             return 1;
@@ -63,7 +63,7 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
     {
         $lines = '';
         for ($y = 1; $y <= 6; $y++) {
-            $amount = $cashYear[$y] ?? 0;
+            $amount = (int) ($cashYear[$y] ?? 0);
             if ($amount === 0) {
                 continue;
             }
@@ -79,8 +79,8 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
      */
     public function createCashTransaction(string $offeringTeamName, string $listeningTeamName, array $cashYear, int $seasonEndingYear, ?int $tradeOfferId = null): array
     {
-        $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName) ?? 0;
-        $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName) ?? 0;
+        $offeringTeamId = $this->requireTeamId($offeringTeamName);
+        $listeningTeamId = $this->requireTeamId($listeningTeamName);
 
         $salaryYr1 = (int) ($cashYear[1] ?? 0);
         $salaryYr2 = (int) ($cashYear[2] ?? 0);
@@ -109,6 +109,10 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
             'salary_yr6' => $salaryYr6,
         ]);
 
+        if ($affectedRowsPositive <= 0) {
+            throw new \RuntimeException("Cash trade stopped: no ledger row was written for {$offeringTeamName}.");
+        }
+
         // Insert negative cash row (receiving team's cap relief)
         $affectedRowsNegative = $this->cashConsiderationRepository->insertCashConsideration([
             'teamid' => $listeningTeamId,
@@ -126,13 +130,29 @@ class CashTransactionHandler implements CashTransactionHandlerInterface
             'salary_yr6' => -$salaryYr6,
         ]);
 
-        $success = ($affectedRowsPositive > 0) && ($affectedRowsNegative > 0);
+        if ($affectedRowsNegative <= 0) {
+            throw new \RuntimeException("Cash trade stopped: no ledger row was written for {$listeningTeamName}.");
+        }
+
         $tradeLine = self::formatCashTradeText($cashYear, $offeringTeamName, $listeningTeamName, $seasonEndingYear);
 
         return [
-            'success' => $success,
+            'success' => true,
             'tradeLine' => $tradeLine
         ];
+    }
+
+    /**
+     * @throws \RuntimeException when no team has this name
+     */
+    private function requireTeamId(string $teamName): int
+    {
+        $teamId = $this->commonRepository->getTidFromTeamname($teamName);
+        if ($teamId === null) {
+            throw new \RuntimeException("Cash trade stopped: no team named '{$teamName}'.");
+        }
+
+        return $teamId;
     }
 
     /**

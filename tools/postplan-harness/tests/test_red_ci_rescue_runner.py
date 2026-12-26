@@ -969,7 +969,7 @@ def _adopt_during_ci_fix(monkeypatch, tmp_path, *, fixes):
         raise runner.StackedChildAdopted("phase7", child, (41,), "ev", prior)
 
     monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
-    gh = RescueGh(checks=SETTLED_RED, sticky=READY_STICKY)
+    gh = RescueGh(checks=SETTLED_RED, sticky=STICKY)
     with pytest.raises(runner.StackedChildAdopted):
         _rescue(monkeypatch, tmp_path, gh=gh, git=fake_git,
                 watch=[CiOutcome(8, ["Lint"], "red")])
@@ -1012,6 +1012,18 @@ def test_rescue_adoption_dm_announces_the_restart(monkeypatch, tmp_path, dm_log)
     assert gh.disarmed == [PR]
     assert gh.merges == []
     assert runner._active_rescue_cleanup is None
+
+
+def test_rescue_adoption_comment_and_sticky_announce_the_restart(monkeypatch, tmp_path, dm_log):
+    gh, _ = _adopt_during_ci_fix(monkeypatch, tmp_path, fixes=1)
+    assert len(gh.comments) == 1
+    assert len(gh.stickies) == 1
+    for body in (gh.comments[0][2], gh.stickies[0]):
+        assert "Stacked child PR(s) #41 merged into this branch during ci-fix" in body
+        assert "starts over on the new head" in body
+        # The restarted pass may arm, so neither place may promise a hold.
+        assert "stays held" not in body
+        assert "The next post-plan cycle" not in body
 
 
 def test_rescue_other_stop_keeps_the_next_cycle_line(monkeypatch, tmp_path, dm_log):

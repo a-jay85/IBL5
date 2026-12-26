@@ -1708,8 +1708,8 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
 
 class StackedChildAdopted(Exception):
     """A merged stacked child PR moved the remote head after the review pass. Deliberately
-    outside the HarnessError tree, so no inner `except HarnessError` can swallow it;
-    only run()'s outer handler catches it."""
+    outside the HarnessError tree, so no inner `except HarnessError` can swallow it.
+    run()'s outer handler ends it. The red-CI rescue notes it and raises it again."""
 
     def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
@@ -5409,8 +5409,23 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str) -> str:
-    """The notice body; `where` is "the sticky comment's" or "this comment's"."""
+def _red_ci_adopted_note(adopted) -> str:
+    """What happens next when a stacked child's merge stopped ci-fix. The same run restarts
+    and may arm, so this text promises no hold."""
+    prs = ", ".join(f"#{n}" for n in adopted.child_prs)
+    return (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
+            "run starts over on the new head. Auto-merge stays off until that pass "
+            "decides.")
+
+
+def _red_ci_unreviewed_body(commits, where: str, adopted=None) -> str:
+    """The notice body; `where` is "the sticky comment's" or "this comment's".
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did."""
+    if adopted:
+        next_step = _red_ci_adopted_note(adopted)
+    else:
+        next_step = ("This PR stays held. Auto-merge was not armed. "
+                     "The next post-plan cycle runs a full review.")
     items = []
     for c in commits:
         if c == RED_CI_COMMITS_UNKNOWN:
@@ -5422,8 +5437,7 @@ def _red_ci_unreviewed_body(commits, where: str) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + "\n\nThis PR stays held. Auto-merge was not armed. "
-            "The next post-plan cycle runs a full review.")
+            + "\n\n" + next_step)
 
 
 def _red_ci_mark_sticky(gh, log, pr, block) -> None:
@@ -5456,16 +5470,17 @@ def _pushed_head(git, worktree, local_head) -> str:
 def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
     """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
     `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
-    restarts, so the DM says that and leaves out the next-cycle line."""
+    restarts, so every notice says that and leaves out the next-cycle line."""
     commits = list(info.get("ci_fix_commits") or [])
     if commits:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
+                                                           adopted))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's"))
+                 + _red_ci_unreviewed_body(commits, "this comment's", adopted))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -5487,10 +5502,7 @@ def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
     else:
         msg += "ci-fix pushed no commits.\n"
     if adopted is not None:
-        prs = ", ".join(f"#{n}" for n in adopted.child_prs)
-        msg += (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
-                "run starts over on the new head. Auto-merge stays off until that pass "
-                "decides.\n")
+        msg += _red_ci_adopted_note(adopted) + "\n"
     else:
         msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
                 f"runs {'a full review' if commits else 'the full path'}.\n")

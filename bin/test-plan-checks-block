@@ -618,6 +618,68 @@ chk "php -r URL after ; rewritten" eq "$(row_rewrite "php -r '\$u=1; echo file_g
 chk "expected URL after \$(php) unchanged" eq "$(row_rewrite 'test "$(php -v)" = "http://localhost/ok"')" 'test "$(php -v)" = "http://localhost/ok"'
 chk "php URL inside \$(php) still rewritten" eq "$(row_rewrite 'test "$(php -r "echo f(\"http://localhost/u\");")" = "http://localhost/ok"')" 'test "$(php -r "echo f(\"http://localhost:8080/u\");")" = "http://localhost/ok"'
 chk "grep before curl unchanged" eq "$(row_rewrite 'grep -q http://localhost/ f && curl -sf http://localhost/ibl5/')" 'grep -q http://localhost/ f && curl -sf http://localhost:8080/ibl5/'
+# A curl, php or bun word inside a grep pattern is text, so the row stays
+# byte-exact (backlog issue 1909).
+mapfile -t GP_SAME <<'EOF'
+grep -q "curl http://localhost/x" f.txt
+grep -q 'curl http://localhost/x' f.txt
+grep -qF "(curl http://localhost/x)" f.txt
+grep -q "a; curl http://localhost/x; curl http://localhost/y" f.txt
+grep -q "curl \"http://localhost/x\"" f
+grep -qF 'x "$(curl -s http://localhost/x)"' f
+grep -q "a; php http://localhost/x" f
+docker compose exec -T php grep -q "curl http://localhost/x" f
+git grep -q "curl http://localhost/x"
+! grep -q "curl http://localhost/x" f
+cd ibl5 && rg -q "curl http://localhost/x" f
+printf x | grep -q "curl http://localhost/x"
+test "$(grep -c "curl http://localhost/x" f)" = 1
+test "`grep -c "curl http://localhost/x" f`" = 1
+find . -exec grep -q "curl http://localhost/x" {} \;
+find . -name x -exec test -f {} \; -exec grep -q "curl http://localhost/x" {} \;
+EOF
+for r in "${GP_SAME[@]}"; do
+    chk "grep pattern unchanged: $r" eq "$(row_rewrite "$r")" "$r"
+done
+# Real calls near a grep pattern, and quotes that no grep owns, keep the
+# rewrite. Lines come in pairs: the input, then the expected output.
+mapfile -t GP_PAIR <<'EOF'
+grep -q "curl http://localhost/x" f && curl -sf http://localhost/y
+grep -q "curl http://localhost/x" f && curl -sf http://localhost:8080/y
+grep -q "a; php http://localhost/x" f && curl -s http://localhost/y
+grep -q "a; php http://localhost/x" f && curl -s http://localhost:8080/y
+curl -s "http://localhost/x" | grep -q "curl http://localhost/x"
+curl -s "http://localhost:8080/x" | grep -q "curl http://localhost/x"
+grep -q "curl http://localhost/a $(curl -s http://localhost/b)" f
+grep -q "curl http://localhost/a $(curl -s http://localhost:8080/b)" f
+grep -q "curl x" "$(curl -s http://localhost/y)"
+grep -q "curl x" "$(curl -s http://localhost:8080/y)"
+grep -q "$(curl -s http://localhost/x)" f
+grep -q "$(curl -s http://localhost:8080/x)" f
+grep -q "`curl -s http://localhost/x`" f
+grep -q "`curl -s http://localhost:8080/x`" f
+bash -c "curl -s http://localhost/x"
+bash -c "curl -s http://localhost:8080/x"
+sh -c 'curl http://localhost/x'
+sh -c 'curl http://localhost:8080/x'
+bash -c "grep -q x f; curl -s http://localhost/x"
+bash -c "grep -q x f; curl -s http://localhost:8080/x"
+bin/pgrep "curl http://localhost/x"
+bin/pgrep "curl http://localhost:8080/x"
+grep -q x f; test "curl http://localhost/x" = y
+grep -q x f; test "curl http://localhost:8080/x" = y
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost/y" \;
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost:8080/y" \;
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost/y" ';'
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost:8080/y" ';'
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost/y' \;
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost:8080/y' \;
+EOF
+for ((i = 0; i < ${#GP_PAIR[@]}; i += 2)); do
+    chk "still rewritten: ${GP_PAIR[i]}" eq "$(row_rewrite "${GP_PAIR[i]}")" "${GP_PAIR[i + 1]}"
+done
+chk "localhost curl grep pattern keeps its route" eq "$(route 'grep -q "curl http://localhost/x" f.txt')" 'CI db web'
+chk "remote curl grep pattern stays LOCAL" routes_local 'grep -q "curl https://iblhoops.net/x" f.txt'
 end_case
 
 # A leading ! does not hide php, bun or bunx from the remote-URL guard, the

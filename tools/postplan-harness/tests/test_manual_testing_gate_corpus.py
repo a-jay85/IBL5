@@ -130,4 +130,7 @@ def test_guard_refuses_a_changed_state_comment():
     def restore(proposed_body, current_body):
         raise AssertionError("restore must not run")
 
+    # Without recorded renders the guard keeps `current` for the wrong reason.
+    assert manual_html.inputs_for(current).render_ok
+    assert manual_html.inputs_for(proposed).render_ok
     assert manual_html.guard_section(current, proposed, restore) == current

@@ -276,6 +276,33 @@ def test_thread_rescue_other_push_error_marks_held(tmp_path, stubs, monkeypatch,
     assert stubs.fires == []
 
 
+@pytest.mark.parametrize("earlier_pushes", [0, 1])
+def test_thread_rescue_secret_scan_tells_owner_then_raises(tmp_path, stubs, monkeypatch,
+                                                           earlier_pushes):
+    pushes, holds = [], []
+
+    def push(git, log, phase, *, gh=None, **kw):
+        pushes.append(phase)
+        if len(pushes) > earlier_pushes:
+            raise runner.HarnessError("secret-scan", "the commit stays local")
+        return HEAD1
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", push)
+    monkeypatch.setattr(runner, "_plan_guard_hold_now", lambda gh, pr, log: holds.append(pr))
+    two = [_thread(), dict(_thread(), id="PRRT_y", commentId=CID + 1, path="ibl5/classes/Y.php")]
+    gh = Gh(str(tmp_path), threads=two)
+    lines: list[str] = []
+    with pytest.raises(runner.HarnessError) as exc:
+        runner._thread_rescue(
+            RunResult(terminal=TerminalState.FAILED, slug=SLUG), Git(), gh,
+            FixtureLlm(UsageLedger(), {PURPOSE: FIX}), PR, str(tmp_path), lines.append,
+            str(tmp_path), slug=SLUG, live=True, state_dir=str(tmp_path / "state"), plan=None)
+    assert exc.value.kind == "secret-scan"
+    assert gh.armed is False
+    assert any("arm: HELD" in line for line in lines)
+    assert holds == [PR] * earlier_pushes
+
+
 def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
     monkeypatch.setattr(runner.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""))

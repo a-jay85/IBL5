@@ -47,6 +47,8 @@ class HarnessError(Exception):
         self.detail = detail
         self.cmd = cmd or ""
         self.output = (output or "")[-OUTPUT_KEEP:]
+        # Uncut and unmasked: a reader that publishes masks this first, then cuts.
+        self.full_output = output or ""
         super().__init__(f"{kind}: {detail}")
 
 

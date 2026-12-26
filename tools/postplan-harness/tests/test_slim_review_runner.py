@@ -5,6 +5,7 @@ test_runner_replay.py. The DM command is a script that appends one line per call
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -679,6 +680,94 @@ def test_write_sticky_dispatches_after_write():
     with pytest.raises(OSError):
         runner._write_sticky(gh, 7, "body", lambda m: None)
     assert order == []
+
+
+def _posted_sticky(body, logs=None):
+    posted = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: posted.append(b) or "9")
+    runner._write_sticky(gh, 7, body, (logs if logs is not None else []).append)
+    return posted[0]
+
+
+def test_write_sticky_masks_a_short_secret_and_keeps_machine_lines():
+    token = "ghp_" + "a1B2c3D4e5" * 4
+    password = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    keep = ["**READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->",
+            f"<!-- sticky-fp: v1 tree={T_} fp={'3' * 40} -->", runner.fidelity.STICKY_MARKER]
+    body = "\n".join(keep[:2] + [f"Auto-merge held: GITHUB_TOKEN={token}",
+                                 f"API_KEY={password}"] + keep[2:]) + "\n"
+    out = _posted_sticky(body)
+    assert token not in out and password not in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert _posted_sticky(out) == out   # a rewrite of a posted sticky changes nothing
+
+
+@pytest.mark.parametrize("value", ["slim", "important", "verdict", "degraded", "review", "held"])
+def test_a_found_value_cannot_rewrite_the_machine_lines(value):
+    keep = ["**NOT READY** · auto-merge held", "Auto-merge held: 2 important /pr-review finding(s) "
+            "not on a diff line", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    out = _posted_sticky("\n".join([*keep[:3], f'the diff has password = "{value}" in it',
+                                    *keep[3:]]) + "\n")
+    assert 'password = "***"' in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+
+
+def test_a_copied_marker_cannot_carry_a_secret():
+    secret = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    for line in (f"<!-- slim-review: v1 important={secret} degraded=0 -->",
+                 f"**Reviewed tree:** {secret}", f"Auto-merge held: {secret}",
+                 f"<!-- slim-review: v1 important=1 degraded=0 --> {secret}"):
+        assert secret not in _posted_sticky(f"MYSQL_PWD={secret}\n{line}\n")
+
+
+def test_a_token_word_before_a_marker_line_does_not_eat_it():
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    assert _posted_sticky(f"it sends Bearer\n{hold}\n") == f"it sends Bearer\n{hold}\n"
+
+
+_PLAIN_PW = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+_BASIC = base64.b64encode(f"admin:{_PLAIN_PW}".encode()).decode()
+_B64_PW = base64.b64encode(_PLAIN_PW.encode()).decode()
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}"], id="plain"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f"Authorization: Basic {_BASIC}"], id="plain_and_basic"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f'password="{_B64_PW}"'], id="plain_and_base64"),
+    pytest.param([f'password="{_B64_PW}"'], id="base64"),
+])
+def test_an_encoded_secret_does_not_stop_the_sticky_mask(lines):
+    keep = ["**NOT READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    logs = []
+    out = _posted_sticky("\n".join([*keep[:2], *lines, *keep[2:]]) + "\n", logs)
+    assert not [v for v in (_PLAIN_PW, _BASIC, _B64_PW) if v in out]
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert logs == []
+
+
+def test_write_sticky_masks_the_rest_when_one_finding_has_no_place(monkeypatch):
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    real = runner.secret_scan._locate
+    monkeypatch.setattr(runner.secret_scan, "_locate", lambda *a: [
+        *real(*a), runner.secret_scan._Finding("gone", (), False)])
+    logs = []
+    assert _posted_sticky(f"DB_PASSWORD={_PLAIN_PW}\n{hold}\n", logs) == f"DB_PASSWORD=***\n{hold}\n"
+    assert logs == ["sticky: one finding has no place in the text for PR #7; "
+                    "every other one is masked"]
+
+
+def test_write_sticky_keeps_the_hold_when_the_scan_cannot_run(monkeypatch):
+    def no_scan(text, **_kw):
+        raise runner.secret_scan.ScanUnavailable("gitleaks not found")
+    monkeypatch.setattr(runner.secret_scan, "mask_secrets", no_scan)
+    token, hold, logs = "ghp_" + "a1B2c3D4e5" * 4, "<!-- slim-review: v1 important=1 degraded=0 -->", []
+    out = _posted_sticky(f"held: {token}\n{hold}\n", logs)
+    assert out == f"held: ***\n{hold}\n"
+    assert logs == ["sticky: secret scan could not run for PR #7 (gitleaks not found); "
+                    "token patterns masked only"]
 
 
 def test_write_sticky_without_dispatch_method_just_writes():

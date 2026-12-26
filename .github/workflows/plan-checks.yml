@@ -54,7 +54,7 @@ jobs:
       run: |
         dir="$RUNNER_TEMP/gitleaks"
         mkdir -p "$dir"
-        curl -sSfL -o "$dir/gitleaks.tar.gz" \
+        curl -sSfL --retry 3 --retry-all-errors -o "$dir/gitleaks.tar.gz" \
           "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
         echo "${GITLEAKS_SHA256}  $dir/gitleaks.tar.gz" | sha256sum -c -
         tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks

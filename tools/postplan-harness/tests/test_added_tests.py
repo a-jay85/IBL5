@@ -595,12 +595,31 @@ def _shared_test(body: str) -> list[str]:
 @pytest.mark.parametrize(
     "body",
     [
+        "ch := make(chan func(), 1); ch <- func() {}; (<-ch)()",
+        "f := func() {}; p := &f; (*p)()",
+        "_ = (*Registry)(nil)",
+        "_ = (*strings.Reader)(nil)",
+        "_ = (*Registry)(reg)",
+    ],
+)
+def test_go_call_through_an_own_pointer_or_channel_accepted(body: str) -> None:
+    assert _shared_test(body) == []
+
+
+@needs_go
+@pytest.mark.parametrize(
+    "body",
+    [
         "_ = append(defaults[:0], 99)",
         "s := defaults[:1]; s = append(s, 99); _ = s",
         'r := reg; r.Add("x")',
         'for _, r := range []*Registry{reg} { r.Add("x") }',
         'f := reg.Add; f("x")',
         'f := (*Registry).Add; f(reg, "x")',
+        "ch := make(chan func(), 1); ch <- reg.Reset; (<-ch)()",
+        "ch := make(chan func(), 1); ch <- reg.Reset; defer (<-ch)()",
+        "f := reg.Reset; p := &f; (*p)()",
+        "f := reg.Reset; p := &f; q := &p; (**q)()",
         'b := struct{ r *Registry }{reg}; b.r.Add("x")',
         'm := map[string]*Registry{"a": reg}; m["a"].Add("x")',
         'ch := make(chan *Registry, 1); ch <- reg; r := <-ch; r.Add("x")',

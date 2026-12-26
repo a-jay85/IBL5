@@ -1358,6 +1358,18 @@ func (c *checker) callWrites(call *ast.CallExpr) bool {
 	case *ast.CallExpr, *ast.TypeAssertExpr:
 		// `reflect.Swapper(table)(0, 1)` calls a function that got package state.
 		return c.share(fun) != none
+	case *ast.UnaryExpr:
+		// `(<-ch)()` calls a function that came out of a channel.
+		return c.share(x) != none
+	case *ast.StarExpr:
+		// `(*p)()` calls the function p points at. `(*Registry)(nil)` is a conversion.
+		// No library variable outside this module points at a function, so such a name is a type.
+		if sel, ok := ast.Unparen(x.X).(*ast.SelectorExpr); ok {
+			if from := c.imported(sel.X); from != "" && c.kinds[from] == nil {
+				return false
+			}
+		}
+		return !c.isType(x.X) && c.share(x) != none
 	case *ast.Ident:
 		if x.Obj == nil && holds(mutatingBuiltins, x.Name) {
 			return len(args) > 0 && c.share(args[0]) == all

@@ -257,6 +257,58 @@ def test_import_in_a_class_body_refused(added: str) -> None:
     assert len(_reasons(SHARED, f"{SHARED}\n\n{added}")) == 1
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from conftest import fake_repo",
+        "import conftest",
+        "from tests.helpers import make",
+        "from . import helpers",
+        "import test_other",
+        "from harness import test_other",
+    ],
+)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "def test_new():\n    {}\n",
+        "def test_new():\n    def load():\n        {}\n\n    load()\n",
+        "class TestNew:\n    def test_a(self):\n        {}\n",
+    ],
+)
+def test_helper_import_inside_a_new_test_refused(shape: str, line: str) -> None:
+    assert len(_reasons(SHARED, f"{SHARED}\n\n{shape.format(line)}")) == 1
+
+
+@pytest.mark.parametrize(
+    ("header", "refused"),
+    [
+        ('@pytest.mark.parametrize("a", [Path("x"), pytest.param(1), dict(b=2)])\ndef test_new(a):', False),
+        ("@pytest.mark.slow(3)\ndef test_new():", False),
+        ('@pytest.mark.parametrize("a", [sorted([1])])\ndef test_new(a):', True),
+        ('@pytest.mark.parametrize("a", [b for b in (1, 2)])\ndef test_new(a):', True),
+        ('@pytest.mark.slow(Path("x"))\ndef test_new():', True),
+        ('def test_new(a=Path("x")):', True),
+        ("def test_new(a: str(1)):", True),
+    ],
+)
+def test_call_in_a_new_header(header: str, refused: bool) -> None:
+    base = f"from pathlib import Path\n{SHARED}"
+
+    assert bool(_reasons(base, f"{base}\n\n{header}\n    pass\n")) is refused
+
+
+@pytest.mark.parametrize("line", ["import json", "from harness import case_count as counted", "from pathlib import Path"])
+def test_safe_import_inside_a_new_test_accepted(line: str) -> None:
+    assert _reasons(SHARED, f"{SHARED}\n\ndef test_new():\n    {line}\n") == []
+
+
+def test_repeat_of_an_old_helper_import_inside_a_new_test_accepted() -> None:
+    base = f"from conftest import fake_repo\n{SHARED}"
+
+    assert _reasons(base, f"{base}\n\ndef test_new():\n    from conftest import fake_repo\n") == []
+
+
 def test_import_in_a_method_of_a_new_class_accepted() -> None:
     added = "class TestNew:\n    LIMIT = 3\n\n    def test_a(self):\n        import json\n        assert json.loads('3') == self.LIMIT\n"
 

@@ -928,11 +928,17 @@ def test_prompt_lists_every_name_start_a_new_file_may_not_use() -> None:
     assert set(re.findall(r"`(\w+)`", starts)) == set(py_additions.MAGIC_PREFIXES)
 
 
-def test_prompt_lists_every_call_a_test_header_may_make() -> None:
+def test_prompt_offers_no_call_in_a_test_header() -> None:
+    """Only `parametrize` values may call, and the wrapper refuses that word anywhere in a Python test."""
     prompt = (Path(__file__).resolve().parents[3] / "bin/automouse/prompt-skip-fixer").read_text(encoding="utf-8")
-    allowed = prompt.split("signature of a new test may call only ", 1)[1].split(". ", 1)[0]
+    [rule] = [line for line in prompt.splitlines() if line.startswith("- A decorator on a new test")]
+    refused = rule.split("may not hold a call, ", 1)[1].split(" fail there", 1)[0]
+    base = b"import pytest\nfrom pathlib import Path\n"
 
-    assert set(re.findall(r"`([\w.]+)`", allowed)) == py_additions.HEADER_CALLS - py_additions.MARKS
+    assert "may call" not in rule
+    for call in re.findall(r"`([\w.]+\(.*?\))`", refused):
+        fix = base + f"\n\n@pytest.mark.slow({call})\ndef test_new():\n    pass\n".encode()
+        assert len(py_additions.unsafe_additions("test_a.py", base, fix)) == 1, call
 
 
 def test_prompt_lists_every_refused_php_call() -> None:

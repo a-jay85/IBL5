@@ -821,18 +821,33 @@ def _plain_header(func: FunctionNode, state: frozenset[str]) -> bool:
     )
 
 
-def _safe_import(stmt: ast.Import | ast.ImportFrom, alias: ast.alias, known: Known) -> bool:
-    name = _bound(alias)
-    # A repeat of the only binding changes nothing, unless the file later wraps the name.
-    if known.imports.get(name) == {_origin(stmt, alias)} and name not in known.stored:
-        return True
+def _known_module(stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> bool:
+    """The standard library, `pytest`, `harness` or `runner`, and no test file."""
     module = stmt.module if isinstance(stmt, ast.ImportFrom) else alias.name
     top = (module or "").split(".")[0]
     # Importing a fixture from a tests helper switches it on for the whole file.
     if getattr(stmt, "level", 0) or top == "__future__" or top not in sys.stdlib_module_names | {"harness", "pytest", "runner"}:
         return False
     # The fixer can write any test file, and importing one runs its code before every old test.
-    if any(part.startswith("test_") for part in f"{module}.{alias.name}".split(".")):
+    return not any(part.startswith("test_") for part in f"{module}.{alias.name}".split("."))
+
+
+def _helper_import(test: ast.AST, known: Known) -> ast.AST | None:
+    """An import inside a new test that runs a helper or test file the old file does not import."""
+    for node in ast.walk(test):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if not _known_module(node, alias) and _origin(node, alias) not in known.imports.get(_bound(alias), ()):
+                    return node
+    return None
+
+
+def _safe_import(stmt: ast.Import | ast.ImportFrom, alias: ast.alias, known: Known) -> bool:
+    name = _bound(alias)
+    # A repeat of the only binding changes nothing, unless the file later wraps the name.
+    if known.imports.get(name) == {_origin(stmt, alias)} and name not in known.stored:
+        return True
+    if not _known_module(stmt, alias):
         return False
     # pytest collects an imported name that starts like a test, and runs it first.
     if name.startswith(("test", "Test")):
@@ -858,7 +873,7 @@ def _refusal(stmt: ast.stmt, known: Known, new_class: bool = False) -> ast.AST |
     if isinstance(stmt, FUNCS):
         if not stmt.name.startswith("test") or stmt.name in known.taken or not _plain_header(stmt, known.state):
             return stmt
-        return first_leak(stmt, known.names, new_class)
+        return _helper_import(stmt, known) or first_leak(stmt, known.names, new_class)
     if isinstance(stmt, ast.ClassDef):
         if not stmt.name.startswith("Test") or stmt.name in known.taken or any(_shell(stmt)):
             return stmt

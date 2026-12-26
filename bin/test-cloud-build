@@ -1871,6 +1871,53 @@ case_stack_row_cells() {
     done
 }
 
+# Wordings that slipped past the stack rules in review, each with a near miss that must pass.
+case_stack_slips() {
+    local step
+    for step in 'The manual test: check the standings page.' 'The test: check the Standings page.' \
+        'A manual test is required: open the trade block and look.' 'The visual test: look at the Team page.' \
+        'Verify the salary of each player on the Roster page.' 'Check for errors on the Standings page.' \
+        'Confirm the total from last season on the Roster page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'The new test checks the Standings page.' 'Check the template for the Roster page.' \
+        'Confirm the method of the Roster page class returns 25.'; do
+        tests_only_case "no hand check [$step]" "$STACK_DB_STEP$step"
+    done
+
+    for step in '- ```bash' '1. ```bash' '> ~~~' '  * ```'; do
+        local close='```'
+        case $step in *'~~~') close='~~~' ;; esac
+        stack_blocked_case "$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nClick Save and compare the roster.' 'acts on the site'
+        tests_only_case "list fence [$step]" "$STACK_DB_STEP$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nEdit the roster class.'
+    done
+    stack_blocked_case $'```bash\nbin/check-docs\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+
+    for step in 'before and after the change' 'before and after' 'before and after your edit' 'before/after the fix' \
+        'before and after you implement it'; do
+        rule_case "E2E run [$step]" "Run \`bunx playwright test tests/e2e/a.spec.ts\` $step." \
+            'runs a local-stack test: bunx playwright test (needs a local E2E run before the edit'
+    done
+    tests_only_case 'before and after the trade' "$STACK_DB_STEP"'Run `bunx playwright test a.spec.ts`. The spec reads the salary before and after the trade.'
+
+    tests_only_case 'wt-db-test alone' 'Run `bin/wt-db-test demo`.'
+    tests_only_case 'wt-db-test script is a file' 'Edit the `bin/wt-db-test` script.'
+    rule_case 'wt-db-test then the site' 'Run `bin/wt-db-test demo`, then open the trade page at http://demo.localhost/ibl5/ and click Save.' \
+        'runs a local-stack test: Run `bin/wt-db-test (opens a page on the local stack'
+    new_env
+    mk_creds
+    mk_plan 'Run `bin/wt-db-test demo`.'
+    run_cb demo
+    h_eq 'wt-db-test alone: exit 0' 0 "$RC"
+    h_contains 'wt-db-test alone: gets the cloud notes' "$(jq -j '.text' "$L/curl.payload")" 'RUNNING THESE TESTS IN THE CLOUD'
+
+    tests_only_case 'BASE_URL in single quotes' "Run \`BASE_URL='http://demo.localhost/ibl5/' npx playwright test a.spec.ts\`."
+    rule_case 'remote BASE_URL in single quotes' "Run \`BASE_URL='https://iblhoops.net/ibl5/' npx playwright test a.spec.ts\`." \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+
+    rule_case 'Windows line endings' $'Run `bin/wt-db-test demo`.\r\n\r\n- Click Save.\r\n' 'has carriage returns'
+}
+
 case_cloud_notes() {
     local text head count rules
     new_env
@@ -1898,7 +1945,7 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells cloud-notes
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

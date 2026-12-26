@@ -289,18 +289,21 @@ check_home_files() {
 # awk: 1 when this line opens or closes a code fence. `fence` holds the open mark. A backtick fence
 # has no other backtick on its opening line, so a code span that starts a line opens nothing. Only
 # a line with a mark of the same kind, at least as long and nothing else, closes it.
+# An opening mark can also follow a list marker or a quote mark: "- ```bash".
 # shellcheck disable=SC2016 # awk reads the $0, not the shell
 FENCE_AWK='
-    function fence_line(    mark, rest) {
-        if (!match($0, /^[ \t]*(```+|~~~+)/)) return 0
-        mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1)
+    function fence_line(    line, mark, rest) {
+        line = $0
+        if (fence == "") sub(/^[ \t]*(([-*+>]|[0-9]+[.)])[ \t]+)+/, "", line)
+        if (!match(line, /^[ \t]*(```+|~~~+)/)) return 0
+        mark = substr(line, 1, RLENGTH); rest = substr(line, RLENGTH + 1)
         gsub(/[ \t]/, "", mark)
         if (fence == "") {
             if (mark ~ /^`/ && rest ~ /`/) return 0
             fence = mark
             return 1
         }
-        if (index(mark, fence) != 1 || rest !~ /^[ \t\r]*$/) return 0
+        if (index(mark, fence) != 1 || rest !~ /^[ \t]*$/) return 0
         fence = ""
         return 1
     }'
@@ -391,6 +394,8 @@ PM_FLAGS_RE='( +--?[A-Za-z][A-Za-z-]*(=[^ `;|&]*| +[^- `;|&][^ `;|&]*)?)*'
 PW_RE="((npx|bunx)$PM_FLAGS_RE|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( (run|x|exec|dlx))?$PM_FLAGS_RE( --)?) (playwright|@playwright/test)(@[^ \`;|&]*)? test|[^ \`;|&]*\.bin/playwright test|(bun|npm|yarn|pnpm)$PM_FLAGS_RE( run)?$PM_FLAGS_RE test:e2e(:[a-z0-9:-]+)?"
 STACK_START_RE='bin/wt-stack start|bin/wt-(up|preview) (-{0,2}[a-z0-9]|[<$"#])|([Rr]un:?|[Ss]tack up) \(?`?bin/wt-(up|preview)'
 STACK_TEST_RE='bin/(e2e-wt|db-test-up) (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/(e2e-wt|db-test-up)|bin/test (db|e2e)( |`|$)|composer [^;&|`]*test:(db|all)( |`|$)|'"$PW_RE"
+# bin/wt-db-test needs a stack that is already up, so it is a reason only when no other step is.
+WT_DB_TEST_RE='bin/wt-db-test (-{0,2}[a-z0-9]|[<$"&])|[Rr]un:? `?bin/wt-db-test'
 DB_TEST_RE='bin/wt-db-test|bin/db-test-up|bin/test db|composer [^;&|`]*test:db|--group[= ]"?database|`database`[- ]group|DatabaseIntegration[A-Za-z0-9_/]*Tests?([^A-Za-z]|$)|phpunit [^;&|`]*DatabaseIntegration'
 E2E_TEST_RE="$PW_RE|bin/e2e-wt|bin/test e2e"
 # "must not pass yet", "to reproduce the bug" and "expect a timeout" ask for a red run too.
@@ -410,7 +415,9 @@ THEN_EDIT_RE="[Tt]hen ([a-z]+ly )?$EDIT_VERB_RE([^A-Za-z]|\$)"
 FIRST_RUN_RE="([Ff]irst,? +([Rr]un|[Ee]xecute)([^A-Za-z]).*|([Rr]un|[Ee]xecute) .* first[^A-Za-z].*)$THEN_EDIT_RE"
 # "Run it first." with no word on what comes next.
 FIRST_RUN_RE+='|([Rr]un|[Ee]xecute) ((it|them|this|that|these|those|both)|(the |that |this |both )?([a-z0-9-]+ )?([Ss]pecs?|E2E|[Pp]laywright)( tests?| specs?| run)?|`[^`]*(playwright|e2e|\.spec\.ts)[^`]*`)[*_]* first([^A-Za-z]|$)'
-BEFORE_WORDS_RE+="|$BEFORE_WRITE_RE|$UNFIXED_RE"
+# "run it before and after the change" and "run it before and after." The end of the text counts too.
+BEFORE_AFTER_RE="([Bb]efore|BEFORE)( and |/| & |, then )(after|AFTER)( (the |your |this |that |each |every |any )?([a-z-]+ )?${CHANGE_WORD_RE}s?([^A-Za-z]|\$)| (you |we )?(implement|edit|chang|fix|patch|apply)|[*_]*[ ]*([.,;:)|]|\$))"
+BEFORE_WORDS_RE+="|$BEFORE_WRITE_RE|$UNFIXED_RE|$BEFORE_AFTER_RE"
 E2E_BEFORE_RE="$FIRST_RUN_RE|$OLD_CODE_RE|$BEFORE_WORDS_RE|[Bb]aseline"
 E2E_ROW_BEFORE_RE="$BEFORE_WORDS_RE|([Oo]n|[Aa]gainst) (the )?([Oo]ld|[Oo]riginal) (code|view|page)|[Uu](nchanged|ntouched|nfixed)"
 SPEC_WORD_RE='\.spec\.ts|(^|[^A-Za-z])([Ss]pecs?|E2E|[Pp]laywright)([^A-Za-z]|$)'
@@ -438,8 +445,11 @@ NOT_PAGE_RE='([Cc]ontrol|[Dd]ata|[Cc]ode)[- ]flows?|in the (local )?database (gr
 BY_HAND_RE="([Mm]anually|[Bb]y[- ]hand),? +(re-)?([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)([^A-Za-z]|\$)|$LEAD_RE([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)[^.;|]{0,60} (manually|by[- ]hand)([^A-Za-z]|\$)"
 # A sentence that opens with a test or spec says what that test does.
 TEST_SUBJECT_RE='^[|*_ 0-9.)+-]*(([Ii]n|[Ii]nside) )?(`?[A-Za-z0-9_/.-]+(Test(\.php)?|\.spec\.ts)`?|([Tt]he|[Aa]) ([A-Za-z-]+ )?([Ss]pec|[Tt]est)s?)([^A-Za-z]|$)'
-# A page check that is about code, or says which test does it.
-PAGE_OF_CODE_RE=' ([Tt]ests?|[Ss]pecs?|of|for|from|[A-Za-z]+Test) '
+# "The manual test" and "The test: open the page" are orders for a person.
+TEST_BY_PERSON_RE='[Tt]hen |[Mm]anual|[Vv]isual|[Ss]moke|[Ss]anity|[Ee]xploratory|[Aa]cceptance|[Hh]uman|[Ee]yeball|[Bb]y[- ]hand|[Hh]ands[- ]on|([Tt]he|[Aa]) ([A-Za-z-]+ )?([Ss]pec|[Tt]est)s?:'
+# A page check that is about code, or says which test does it. "The salary of each player on
+# the Roster page" is on the site, so "of", "for" and "from" count only after a word for code.
+PAGE_OF_CODE_RE=' ([Tt]ests?|[Ss]pecs?|[A-Za-z]+Test|([Cc]lass|[Mm]ethod|[Ff]unction|[Cc]ode|[Tt]emplate|[Cc]ontroller|[Hh]andler|[Cc]omponent|[Rr]enderer|[Ss]ervice|[Rr]epository|[Mm]arkup|[Qq]uery|[Ff]ile)(es|s)? (of|for|from)) '
 # Looking at the site without the word "page", and acting "in the UI" or "on the site".
 LOOK_RE="(^|[^A-Za-z])([Vv]isually|[Ee]yeball(s|ing)?|[Vv]isual (check|inspection|pass|review|confirmation|verification|QA)|[Mm]anual (test(ing)?|check(ing)?|QA|pass|smoke|verification|inspection|click(ing|through)?)|[Ss]pot[- ]check|[Cc]lick[- ]?through)([^A-Za-z]|\$)|${LEAD_RE}([Ss]moke|[Ss]anity)[- ]?(test|check) +(it|the|an?|each|every|both|all|this|that|on)([^A-Za-z]|\$)|${LEAD_RE}([Dd]o|[Mm]ake|[Pp]lay through|[Ww]alk through|[Pp]ropose|[Aa]ccept|[Rr]eject|[Ww]aive|[Dd]rop|[Ss]ign) (an?|one|the) ([a-z-]+ )?(trade|offer|player|free agent|waiver claim)([.,;]|\$| (and|then|with|as|between|for|to|on|in) )"
 UI_PLACE_RE="${LEAD_RE}[A-Za-z]+ [^.;|]{0,80}(in|on|through|via|from|using|with|across) (the |our |your )?((live|local|running|worktree|web|real|admin|actual|deployed|league) )*(UI|GUI|[Ww]eb ?site|[Ss]ite|[Ww]eb ?app|[Bb]rowser|[Aa]dmin panel)([^A-Za-z-]|\$)"
@@ -524,6 +534,7 @@ plan_units() {
     awk "$FENCE_AWK"'
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
+        fence == "" && /^ *([-*+>]|[0-9]+[.)]) +(```|~~~)/ { flush() }
         fence_line() { u = u " ; "; blank = 0; next }
         x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
         fence {  # one code span per command; a trailing \ continues it
@@ -570,7 +581,7 @@ order_use() {  # <unit>: prints a login, -ing action, page check or database use
             hit=$(first_hit "$s" "$DB_WRITE_RE")
             [ -z "$hit" ] || { echo "writes the local database: ${hit:0:60}"; return; }
         fi
-        if [[ "$s" =~ $TEST_SUBJECT_RE ]] && ! [[ "$s" =~ [Tt]hen\ |[Mm]anually|[Vv]isually|by[-\ ]hand ]]; then continue; fi
+        if [[ "$s" =~ $TEST_SUBJECT_RE ]] && ! [[ "$s" =~ $TEST_BY_PERSON_RE ]]; then continue; fi
         plain=$(sed -E "s~$NOT_LOOK_RE~ ~g" <<<"$plain") || { echo "$UNREADABLE"; return; }
         hit=$(first_hit "$plain" "$BY_HAND_RE" "$LOOK_RE" "$UI_PLACE_RE")
         [ -z "$hit" ] || { echo "checks the site by hand: ${hit:0:60}"; return; }
@@ -718,7 +729,7 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
     # Pointing Playwright at the worktree host is part of running a spec.
     # Only a local host is dropped. CI cannot stand in for a run against any other one.
     text=$(drop_worktree_host <<<"$FLAT") || { STACK_WHY=$UNREADABLE; return 1; }
-    text=$(sed -E 's#BASE_URL="?https?://(([^ "`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "`;]*)?("|([ `;])|$)#\6#g' \
+    text=$(sed -E 's#BASE_URL=["'\'']?https?://(([^ "'\''`;/?\#@:]*\.)?localhost|127\.0\.0\.1)(:[0-9]+)?(/[^ "'\''`;]*)?(["'\'']|([ `;])|$)#\6#g' \
         <<<"$text") && [ -n "$text" ] || { STACK_WHY=$UNREADABLE; return 1; }
     if [[ "$text" =~ BASE_URL=[^\ \`\;]* ]]; then
         STACK_WHY="points a run at a host that is not local: ${BASH_REMATCH[0]:0:60}"
@@ -738,6 +749,10 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         (m && /^\|/) || (x && /^[ \t-]*check:/)' "$PLAN") || { STACK_WHY=$UNREADABLE; return 1; }
     # A whole cell or check that is only `bin/wt-up` starts it too, with no "run" in front.
     ! matches "$STACK_START_RE|(\\||check:) *[\"'\`]?bin/wt-(up|preview)[\"'\`]? *(\\||\$)" "$rows" || { STACK_WHY="a matrix row or mutation check starts it"; return 1; }
+    # What follows a fence that never closes would read as commands, so nothing there is judged.
+    all=$(awk "$FENCE_AWK"'{ if (fence_line()) at = NR } END { if (fence != "") print at }' <<<"$PLAN_TEXT") \
+        || { STACK_WHY=$UNREADABLE; return 1; }
+    [ -z "$all" ] || { STACK_WHY="a code fence on line $all never closes"; return 1; }
     all=$(plan_units) || { STACK_WHY=$UNREADABLE; return 1; }
     while IFS=$'\t' read -r sec kind unit; do
         secs+=("$sec"); kinds+=("$kind"); units+=("$unit")
@@ -786,7 +801,7 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
             fi
         fi
         [[ "$unit" =~ $STACK_START_RE ]] \
-            || { [ "${kinds[i]}" = p ] && [[ "$unit" =~ $STACK_TEST_RE ]]; } || continue
+            || { [ "${kinds[i]}" = p ] && [[ "$unit" =~ $STACK_TEST_RE|$WT_DB_TEST_RE ]]; } || continue
         seen=1
         names_a_test "$unit" && continue
         # Plans often start the stack in one paragraph and run the test in the next.
@@ -816,6 +831,11 @@ check_text() {
         REFUSALS+=('is not clean UTF-8 text, or a text tool failed, so it could not be checked')
         return 0
     fi
+    # A carriage return hides the end of a line from the rules that look for it.
+    if LC_ALL=C grep -q $'\r' "$PLAN"; then
+        REFUSALS+=('has carriage returns (Windows line endings); save it with plain newlines')
+        return 0
+    fi
 
     check_rule 'starts a local stack' "$STACK_START_RE"
     # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
@@ -823,6 +843,7 @@ check_text() {
     FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' <<<"$PLAN_TEXT" | tr -s '[:space:]' ' ') \
         || FLAT=$whole
     check_rule 'runs a local-stack test' "$STACK_TEST_RE"
+    [ "${#REFUSALS[@]}" -gt 0 ] || check_rule 'runs a local-stack test' "$WT_DB_TEST_RE"
     FLAT=$whole
     # Only the two stack rules have run so far, so REFUSALS holds nothing else.
     if [ "${#REFUSALS[@]}" -gt 0 ]; then

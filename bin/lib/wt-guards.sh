@@ -433,12 +433,14 @@ nested_checkout_keep_reason() {
     return 0
 }
 
-# linked_record_is_live <dir>: succeed when the worktree record that <dir>/.git
+# linked_record_is_live <dir> [gone]: succeed when the worktree record that <dir>/.git
 # names belongs to a worktree that still exists and uses that record. True for a
 # copy of a live worktree. False for a moved worktree and for a second record of
 # one path, both of which `git worktree prune` drops. Fails when git cannot say.
+# <gone> lists worktrees, one path per line, that a dry run would have removed by
+# now. A record of one of those counts as dropped.
 linked_record_is_live() {
-    local admin home home_admin
+    local admin home home_admin gone
     admin=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
     home=$(cat "$admin/gitdir" 2>/dev/null) || return 1
     case "$home" in
@@ -448,14 +450,19 @@ linked_record_is_live() {
     esac
     [ -e "$home" ] || return 1
     home_admin=$(git -C "${home%/.git}" rev-parse --absolute-git-dir 2>/dev/null) || return 1
-    [ "$home_admin" -ef "$admin" ]
+    [ "$home_admin" -ef "$admin" ] || return 1
+    while IFS= read -r gone; do
+        [ -n "$gone" ] && [ "$gone" -ef "${home%/.git}" ] && return 1
+    done <<< "${2:-}"
+    return 0
 }
 
-# orphan_dir_keep_reason <dir> <repo_root>: print why bin/cleanup must keep a
+# orphan_dir_keep_reason <dir> <repo_root> [gone]: print why bin/cleanup must keep a
 # directory that git does not list as a worktree of <repo_root>; print nothing
 # when it is this checkout's leftover. Always returns 0. A second clone beside
 # the main checkout shares IBL5-worktrees, so "not in my list" is no proof of
 # ownership (backlog#2530). Anything that cannot be proven is a keep reason.
+# <gone> goes to linked_record_is_live.
 orphan_dir_keep_reason() {
     local dir="${1%/}" root="${2%/}" common ptr base owner sib sib_common
     local registered line parent
@@ -470,6 +477,9 @@ orphan_dir_keep_reason() {
         echo "cannot tell what is inside it (git worktree list failed in $root)"
         return 0
     fi
+    # A real run prunes stale records before it asks and a dry run keeps them, so
+    # a record git marks prunable is no live worktree here.
+    registered=$(awk 'BEGIN { RS = ""; FS = "\n" } !/\nprunable/ { print $1 }' <<< "$registered")
     while IFS= read -r line; do
         [[ "$line" == 'worktree '* ]] || continue
         parent="${line#worktree }"
@@ -511,7 +521,7 @@ orphan_dir_keep_reason() {
         fi
         # A moved worktree still reads through its old record until a real run
         # prunes it. Keep it now, so a dry run and a real run decide alike.
-        if ! linked_record_is_live "$dir"; then
+        if ! linked_record_is_live "$dir" "${3:-}"; then
             echo "git can no longer read it at this path, so unsaved work cannot be ruled out"
             return 0
         fi

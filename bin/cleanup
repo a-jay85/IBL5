@@ -120,31 +120,47 @@ get_branch_for_worktree() {
 # prunes stale records before those passes. A dry run keeps them, so drop the
 # ones git marks prunable here, or the preview keeps a branch the real run deletes.
 # git prunes a second record for one path too but does not mark it prunable, so
-# those are dropped by branch (DUP_RECORD_REFS). A detached one has no branch, so
-# one stanza per record is dropped by path and HEAD (DUP_RECORD_DETACHED). Both
-# are set before the --all passes.
-DUP_RECORD_REFS=""
-DUP_RECORD_DETACHED=""
+# DUP_RECORDS names those by path plus branch (or path plus HEAD when detached),
+# and one stanza is dropped per line. Set before the --all passes. git never
+# prunes a locked record, so a locked stanza always stays.
+DUP_RECORDS=""
 list_live_worktrees() {
     if [ "$DRY_RUN" = true ]; then
         git -C "$REPO_ROOT" worktree list --porcelain \
-            | DUP_REFS="$DUP_RECORD_REFS" DUP_DETACHED="${DUP_RECORD_DETACHED:-}" awk '
+            | DUPS="$DUP_RECORDS" awk '
                 BEGIN {
                     RS = ""; FS = "\n"; ORS = "\n\n"
-                    n = split(ENVIRON["DUP_REFS"], refs, " ")
-                    for (i = 1; i <= n; i++) dup["branch " refs[i]] = 1
-                    m = split(ENVIRON["DUP_DETACHED"], rows, "\n")
-                    for (i = 1; i <= m; i++) if (rows[i] != "") det[rows[i]]++
+                    n = split(ENVIRON["DUPS"], rows, "\n")
+                    for (i = 1; i <= n; i++) if (rows[i] != "") dup[rows[i]]++
                 }
                 /\nprunable/ { next }
-                /\ndetached/ && !/\nlocked/ {
-                    key = substr($1, 10) "\t" substr($2, 6)
-                    if (det[key] > 0) { det[key]--; next }
+                !/\nlocked/ {
+                    head = substr($2, 6)
+                    for (i = 2; i <= NF; i++) if ($i ~ /^branch /) head = substr($i, 8)
+                    key = substr($1, 10) "\t" head
+                    if (dup[key] > 0) { dup[key]--; next }
                 }
-                { for (i = 1; i <= NF; i++) if ($i in dup) next; print }'
+                { print }'
     else
         git -C "$REPO_ROOT" worktree list --porcelain
     fi
+}
+
+# What a dry run said it WOULD remove, one path per line. The real run has
+# already deleted these when the later passes look, so those passes skip them.
+# Both stay empty in a real run.
+WOULD_GONE_WORKTREES=""
+WOULD_GONE_ORPHANS=""
+
+# list_live_worktrees without the worktrees this dry run would remove.
+list_remaining_worktrees() {
+    list_live_worktrees | GONE="$WOULD_GONE_WORKTREES" awk '
+        BEGIN {
+            RS = ""; FS = "\n"; ORS = "\n\n"
+            n = split(ENVIRON["GONE"], rows, "\n")
+            for (i = 1; i <= n; i++) if (rows[i] != "") gone["worktree " rows[i]] = 1
+        }
+        !($1 in gone) { print }'
 }
 
 # The records check_worktree reads one worktree's branch and lock from. --all
@@ -182,6 +198,7 @@ cleanup_worktree() {
 
     if [ "$DRY_RUN" = true ]; then
         echo "  WOULD clean: $wt_name (branch: $branch)"
+        WOULD_GONE_WORKTREES="${WOULD_GONE_WORKTREES}${wt_path}"$'\n'
         CLEANED=$((CLEANED + 1))
         return
     fi
@@ -495,12 +512,15 @@ if [ "$ALL" = true ]; then
         while IFS= read -r dup_id; do
             [ -n "$dup_id" ] || continue
             dup_dir="$REPO_ROOT/.git/worktrees/$dup_id"
-            if dup_ref="$(git --git-dir="$dup_dir" symbolic-ref -q HEAD 2>/dev/null)"; then
-                DUP_RECORD_REFS="$DUP_RECORD_REFS $dup_ref"
-            elif dup_oid="$(git --git-dir="$dup_dir" rev-parse HEAD 2>/dev/null)" \
-                && dup_path="$(cat "$dup_dir/gitdir" 2>/dev/null)"; then
-                DUP_RECORD_DETACHED="${DUP_RECORD_DETACHED}${dup_path%/.git}"$'\t'"${dup_oid}"$'\n'
+            dup_head="$(git --git-dir="$dup_dir" symbolic-ref -q HEAD 2>/dev/null)" \
+                || dup_head="$(git --git-dir="$dup_dir" rev-parse HEAD 2>/dev/null)" || continue
+            dup_path="$(cat "$dup_dir/gitdir" 2>/dev/null)" || continue
+            dup_path="${dup_path%/.git}"
+            # worktree.useRelativePaths stores a path relative to the record.
+            if [[ "$dup_path" != /* ]]; then
+                dup_path="$(cd "$dup_dir" && cd "$dup_path" && pwd -P)" || continue
             fi
+            DUP_RECORDS="${DUP_RECORDS}${dup_path}"$'\t'"${dup_head}"$'\n'
         done < <(sed -n 's|^Removing worktrees/\(.*\): duplicate entry$|\1|p' <<< "$prune_report")
     else
         git -C "$REPO_ROOT" worktree prune --verbose 2>&1 | sed 's/^/  /' || true
@@ -565,7 +585,7 @@ if [ "$ALL" = true ]; then
             # Not in this checkout's list is no proof that it is ours: a second
             # clone shares IBL5-worktrees (backlog#2530). Ask before the process
             # kill below, so another clone's preview is never stopped.
-            orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT")"
+            orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT" "$WOULD_GONE_WORKTREES")"
             if [ -n "$orphan_reason" ]; then
                 skip_orphan "$dir" "$orphan_reason"
                 continue
@@ -620,6 +640,7 @@ if [ "$ALL" = true ]; then
             # Safe to remove
             if [ "$DRY_RUN" = true ]; then
                 echo "  WOULD remove orphan: $dir_name"
+                WOULD_GONE_ORPHANS="${WOULD_GONE_ORPHANS}${dir}"$'\n'
             else
                 # Its Docker stack goes in the sweep further down, which removes a
                 # stack only when this checkout started it and no remaining
@@ -820,6 +841,8 @@ if [ "$ALL" = true ]; then
             [ -d "$wt_root" ] || continue
             for wt_dir in "$wt_root"/*/; do
                 [ -d "$wt_dir" ] || continue
+                # A real run has removed this orphan by now, so its stack is swept.
+                [[ $'\n'"$WOULD_GONE_ORPHANS" == *$'\n'"${wt_dir%/}"$'\n'* ]] && continue
                 if [ -f "$wt_dir/.wt-slug" ]; then
                     active_slugs="$active_slugs $(cat "$wt_dir/.wt-slug")"
                 fi
@@ -831,7 +854,7 @@ if [ "$ALL" = true ]; then
             if [ -f "$reg_dir/.wt-slug" ]; then
                 active_slugs="$active_slugs $(cat "$reg_dir/.wt-slug")"
             fi
-        done < <(git -C "$REPO_ROOT" worktree list --porcelain \
+        done < <(list_live_worktrees \
             | awk '/^worktree / { print substr($0, 10) }')
 
         # slug_in_use <slug>: 0 when a remaining checkout uses it. When a kept
@@ -1122,8 +1145,9 @@ if [ "$ALL" = true ]; then
     # Informational only (non-fatal): surface worktrees whose work never
     # reached a PR. `--stalled-only` exits 1 when any exist; `|| true` keeps
     # cleanup's exit code and merge-master-to-prod unaffected. NOT piped, so
-    # there is no pipefail interaction.
-    stalled_report="$("$REPO_ROOT/bin/wt-status" --stalled-only 2>/dev/null || true)"
+    # there is no pipefail interaction. It classifies the worktrees a real run
+    # would leave, so both runs report the same rows.
+    stalled_report="$(WT_STATUS_RECORDS="$(list_remaining_worktrees)" "$REPO_ROOT/bin/wt-status" --stalled-only 2>/dev/null || true)"
     if [ -n "$stalled_report" ]; then
         echo ""
         echo "Stalled/unshipped worktrees (work never reached a PR):"

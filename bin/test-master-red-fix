@@ -182,6 +182,7 @@ assert_common() {
 # The last gate of the judge. An edit that gets this answer passed every rule before it.
 ASKS="changes more of a test than comments and expected literals"
 LOADED="changes a file that tests load"
+UNPROVEN="$LOADED, or no production file loads it"
 
 # ---- judge cases ---------------------------------------------------------------
 judge_deleted_test() {
@@ -286,12 +287,16 @@ judge_check_library() {
         judge "$(snap "library $path")"
         h_eq "judge_check_library: refused: $path" "1 reject changes a check or gate file: bin/lib/$path" "$RC $OUT"
     done
-    for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh loop-a.sh; do
+    for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh; do
         git -C "$REPO" checkout -q "$BASE"
         put "bin/lib/$path" 'true\n'
         judge "$(snap "library $path")"
         h_eq "judge_check_library: passes: $path" "0 pass" "$RC $OUT"
     done
+    git -C "$REPO" checkout -q "$BASE"
+    put bin/lib/loop-a.sh 'true\n'
+    judge "$(snap "library loop-a")"
+    h_eq "judge_check_library: a loop that nothing else loads goes to the owner" "1 reject $UNPROVEN: bin/lib/loop-a.sh" "$RC $OUT"
 }
 
 judge_fewer_assertions() {
@@ -875,6 +880,89 @@ LINES
     shape_case "$LOADED" ibl5/tests/fixtures/votes.json '{"votes": 1}\n' '{"votes": 2}\n'
     # A helper of the test's own may ignore the literal, so its call is no known comparison.
     shape_case "$ASKS" bin/test-a 'h_eq() { [ "$2" = "$3" ]; }\nh_eq a 1 "$x"\n' 'h_eq() { [ "$2" = "$3" ]; }\nh_eq a 2 "$x"\n'
+}
+
+# edit <want> <file> <new text>: change one file of BASE. <want> is `pass` or the reason.
+edit() {
+    local want="0 pass"
+    [[ "$1" == pass ]] || want="1 reject $1: $2"
+    [[ "$1" != "function "* ]] || want="1 reject changes the $1, which no production file calls: $2"
+    git -C "$REPO" checkout -q "$BASE"
+    put "$2" "$3"
+    judge "$(snap "edit $2")"
+    h_eq "$CASE: $1: $2" "$want" "$RC $OUT"
+}
+
+# A shared test library has no test path. What loads it tells it apart from production code.
+# shellcheck disable=SC2016 # the file texts keep their variables
+judge_test_library() {
+    local stub='bpt_expect_eq() { if [ "$2" = "$3" ]; then bpt_ok "$1"; else bpt_fail "$1"; fi; }\n' ns='<?php\nnamespace'
+    judge_repo
+    put bin/lib/bug-pipeline-test-stubs.sh "$stub"
+    put bin/lib/expect.sh "$stub"
+    put bin/lib/expect-more.sh 'more() { :; }\n'
+    put bin/lib/eval_rows.py 'print(1)\n'
+    put bin/lib/unnamed.sh 'true\n'
+    put bin/lib/README.md 'expect.sh and unnamed.sh\n'
+    put bin/test-tick '. bin/lib/expect.sh\n. bin/lib/pool.sh\npython3 bin/lib/eval_rows.py\nh_eq() { :; }\nh_eq a 1 1\n'
+    put bin/lib/expect.sh '. bin/lib/expect-more.sh\n'"$stub"
+    put bin/tick '# not expect.sh\n. bin/lib/pool.sh\npool_take\n'
+    put bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 1\n}\npool_pick() {\n    echo "$1"\n}\npool_lying_stub() {\n    exit 1\n}\n'
+    put bin/lib/pool-list.sh 'true\n'
+    put bin/tick-test-env 'true\n'
+    put engine/cmd/sim/main.go 'package main\n\nimport "x/engine/internal/sim"\n\nfunc main() { sim.Run() }\n'
+    put engine/internal/sim/run.go 'package sim\n\nfunc Run() { step() }\n'
+    put engine/internal/sim/step.go 'package sim\n\nfunc step() {\n\t_ = 1\n}\n\nfunc ForTests() {\n\t_ = 1\n}\n'
+    put engine/internal/sim/table.go 'package sim\n\nfunc ParseTable() {}\n'
+    put engine/internal/sim/table_test.go 'package sim\n\nfunc TestT(t *testing.T) { ParseTable(); ForTests() }\n'
+    put engine/internal/jsbtrace/jsbtrace.go 'package jsbtrace\n\nimport "testing"\n\nfunc MustLoad(t *testing.T) { t.Fatal("no") }\n'
+    put engine/internal/rows/rows.go 'package rows\n\nfunc Load() bool { return false }\n'
+    put engine/internal/sim/rows_test.go 'package sim\n\nimport (\n\t"x/engine/internal/jsbtrace"\n\t"x/engine/internal/rows"\n)\n\nfunc TestR(t *testing.T) { jsbtrace.MustLoad(t); rows.Load() }\n'
+    put engine/trace-evidence/a.json '{"n": 1}\n'
+    put ibl5/settings.json '{"n": 1}\n'
+    put ibl5/page.php '<?php\nread("settings.json");\n$s = new \\\\Vote\\\\Service();\n$s->count();\n'
+    put ibl5/classes/Vote/Service.php "$ns"' Vote;\nclass Service\n{\n    public function count(): int\n    {\n        return 1;\n    }\n    public function resetForCheck(): void\n    {\n        $this->n = 0;\n    }\n}\n'
+    put ibl5/classes/Boot/Factory.php "$ns"' Boot;\nclass Factory {}\n'
+    put ibl5/classes/Boot/Service.php "$ns"' Boot;\nclass Service {}\n'
+    put ibl5/tests/bootstrap.php '<?php\nnew \\\\Boot\\\\Factory(); new \\\\Boot\\\\Service(); $s->resetForCheck();\n'
+    put ibl5/bot/src/index.ts 'import { a } from "./used.js";\n'
+    put ibl5/bot/src/used.ts 'export const a = 1;\n'
+    put ibl5/bot/src/helper.ts 'export const b = 1;\n'
+    put ibl5/bot/src/a.test.ts 'import { b } from "./helper.js";\n'
+    BASE=$(snap "shared libraries")
+
+    edit "$UNPROVEN" bin/lib/bug-pipeline-test-stubs.sh 'bpt_expect_eq() { bpt_ok "$1"; }\n'
+    edit "$UNPROVEN" bin/lib/expect.sh 'bpt_expect_eq() { bpt_ok "$1"; }\n'
+    edit "$UNPROVEN" bin/lib/expect-more.sh 'more() { exit 0; }\n'
+    edit "$UNPROVEN" bin/lib/eval_rows.py 'print(2)\n'
+    edit "$UNPROVEN" bin/lib/unnamed.sh 'false\n'
+    edit "$UNPROVEN" bin/tick-test-env 'false\n'
+    edit pass bin/lib/pool-list.sh 'false\n'
+    edit pass bin/tick '. bin/lib/pool.sh\npool_take 2\n'
+    edit pass bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 2\n}\npool_pick() {\n    echo "$1$1"\n}\npool_lying_stub() {\n    exit 1\n}\n'
+    edit "function pool_lying_stub" bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 1\n}\npool_pick() {\n    echo "$1"\n}\npool_lying_stub() {\n    exit 0\n}\n'
+    edit "function h_eq" bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 1\n}\npool_pick() {\n    echo "$1"\n}\npool_lying_stub() {\n    exit 1\n}\nh_eq() { :; }\n'
+
+    edit "$UNPROVEN" engine/internal/jsbtrace/jsbtrace.go 'package jsbtrace\n\nimport "testing"\n\nfunc MustLoad(t *testing.T) {}\n'
+    edit "$UNPROVEN" engine/internal/jsbtrace/quiet.go 'package jsbtrace\n\nfunc init() {}\n'
+    edit "$UNPROVEN" engine/internal/rows/rows.go 'package rows\n\nfunc Load() bool { return true }\n'
+    edit "$UNPROVEN" engine/internal/sim/table.go 'package sim\n\nfunc ParseTable() { _ = 1 }\n'
+    edit "$UNPROVEN" engine/internal/sim/new.go 'package sim\n\nimport "testing"\n\nfunc help(t *testing.T) {}\n'
+    edit "function ForTests" engine/internal/sim/step.go 'package sim\n\nfunc step() {\n\t_ = 1\n}\n\nfunc ForTests() {\n\t_ = 2\n}\n'
+    edit pass engine/internal/sim/step.go 'package sim\n\nfunc step() {\n\t_ = 2\n}\n\nfunc ForTests() {\n\t_ = 1\n}\n'
+    edit pass engine/internal/sim/fresh.go 'package sim\n\nfunc fresh() {}\n'
+    edit pass engine/internal/fresh/fresh.go 'package fresh\n\nfunc Fresh() {}\n'
+
+    edit "$UNPROVEN" engine/trace-evidence/a.json '{"n": 2}\n'
+    edit pass ibl5/settings.json '{"n": 2}\n'
+    edit "$UNPROVEN" ibl5/classes/Boot/Factory.php "$ns"' Boot;\nclass Factory { }\n'
+    # Production uses the other class of this name.
+    edit "$UNPROVEN" ibl5/classes/Boot/Service.php "$ns"' Boot;\nclass Service { }\n'
+    edit pass ibl5/classes/Vote/Service.php "$ns"' Vote;\nclass Service\n{\n    public function count(): int\n    {\n        return 2;\n    }\n    public function resetForCheck(): void\n    {\n        $this->n = 0;\n    }\n}\n'
+    edit "function resetForCheck" ibl5/classes/Vote/Service.php "$ns"' Vote;\nclass Service\n{\n    public function count(): int\n    {\n        return 1;\n    }\n    public function resetForCheck(): void\n    {\n        $this->n = 1;\n    }\n}\n'
+    edit "$UNPROVEN" ibl5/bot/src/helper.ts 'export const b = 2;\n'
+    edit pass ibl5/bot/src/used.ts 'export const a = 2;\n'
+    edit pass ibl5/bot/src/index.ts 'import { a } from "./used.js";\na;\n'
 }
 
 judge_disabled_check() {
@@ -1571,7 +1659,7 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none

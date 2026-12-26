@@ -8,6 +8,7 @@ paths:
   - "bin/lib/master-red-fix.sh"
   - "bin/lib/master_red_fix.py"
   - "bin/lib/master_red_literals.py"
+  - "bin/lib/master_red_loads.py"
   - "bin/lib/master_red_shape.py"
   - "bin/lib/master-red-fix-prompt.txt"
 ---
@@ -96,7 +97,7 @@ Every tick first runs `bin/master-red-watch --state`. When a gating workflow is 
 
 - A red period gets 2 sessions at most, 600 s apart. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
 - Nothing starts while our fix PR is open or shipping, a ready PR already carries `hotfix`, the newest master commit is under 10 minutes old with no result, or Claude is blocked. The owner hears once per period about a `hotfix` hold or a blocked Claude.
-- The tick judges the pushed head of our fix PR with `bin/lib/master_red_fix.py`, then adds `hotfix`. In an existing test file the check passes only comments, blank space and expected literals (`bin/lib/master_red_literals.py`). It judges each new head again. A refused PR loses the label, becomes a draft and goes to the owner.
+- The tick judges the pushed head of our fix PR with `bin/lib/master_red_fix.py`, then adds `hotfix`. In an existing test file the check passes only comments, blank space and expected literals (`bin/lib/master_red_literals.py`). A library, class, Go file or data file passes only when production loads it (`bin/lib/master_red_loads.py`). It judges each new head again. A refused PR loses the label, becomes a draft and goes to the owner.
 - The owner hears about each start, a give-up, a PR open 90 minutes after its check, the third failed step in a row, and the return to green after a session ran. What the session said comes with the label message.
 - A red post gets an emoji and starts nothing. The 4 h post goes to the owner.
 - While the Mac sleeps or is offline nothing starts. The next tick reads the live state.

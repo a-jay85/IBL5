@@ -18,6 +18,7 @@ from collections import Counter
 # -I keeps the script's own folder off the path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import master_red_literals as literals  # noqa: E402
+import master_red_loads as loads  # noqa: E402
 import master_red_shape as shape  # noqa: E402
 
 REPO = "a-jay85/IBL5"
@@ -53,7 +54,7 @@ LIB_USERS = ("bin/check-*", "bin/run-shell-harnesses", "bin/ci-memo", "bin/settl
 TEST_PATH_RE = re.compile(
     r"(?:^|/)tests?/|(?:^|/)bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 # What tests read or load. No assertion shows what a change here does to them.
-SUPPORT_RE = re.compile(r"(?:^|/)(?:testdata|fixtures|__fixtures__|__mocks__)/|(?:^|/)conftest\.py$")
+SUPPORT_RE = re.compile(r"(?:^|/)(?:testdata|(?:[\w-]+-)?fixtures|__fixtures__|__mocks__)/|(?:^|/)conftest\.py$")
 # The files a runner starts by name. Another file under tests/ feeds or configures them.
 RUNNER_RE = re.compile(r"(?:^|/)bin/test-[^/]+$|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 SUPPORT_REASON = "changes a file that tests load"
@@ -251,6 +252,21 @@ def named_by_check(repo, base, path):
     return False
 
 
+def test_code(proof, status, path, old, new):
+    """Why a changed file without a test path is test code all the same, or None."""
+    if GATE_PATH_RE.search(path) or TEST_PATH_RE.search(path) or SUPPORT_RE.search(path) or re.search(r"\.(?:md|css)$", path):
+        return None
+    is_new = status == "A"
+    if path.endswith(".go"):
+        fine = proof.go_loaded(path, "\n".join(new), is_new)
+    else:
+        fine = loads.kind(path) is None or proof.loaded(path, is_new)
+    if loads.NAME_RE.search(os.path.basename(path)) or not fine:
+        return f"{SUPPORT_REASON}, or no production file loads it: {path}"
+    name = None if is_new else proof.test_function(path, old, new)
+    return f"changes the function {name}, which no production file calls: {path}" if name else None
+
+
 def show_path(text):
     return "".join(c if " " <= c <= "~" else "?" for c in text)[:200]
 
@@ -270,6 +286,11 @@ def judge(args):
         print(f"pass revert {commit}")
         return 0
     found = []
+    proof = loads.Loads(
+        lambda text, line, paths: files_naming(args.repo, args.base, text, line, paths),
+        lambda path: "\n".join(lines_at(args.repo, args.base, path)),
+        lambda: git(args.repo, "ls-tree", "-r", "-z", "--name-only", args.base).decode("utf-8", "surrogateescape").split("\0")[:-1],
+        lambda path: TEST_PATH_RE.search(path) or SUPPORT_RE.search(path))
     for old_mode, new_mode, status, path in files:
         old = [] if status == "A" else lines_at(args.repo, args.base, path)
         new = [] if status == "D" else lines_at(args.repo, args.head, path)
@@ -279,6 +300,8 @@ def judge(args):
             reasons.append(f"changes the file mode of a test: {path}")
         if not GATE_PATH_RE.search(path) and named_by_check(args.repo, args.base, path):
             reasons.insert(0, f"changes a check or gate file: {path}")
+        elif reason := test_code(proof, status, path, old, new):
+            reasons.append(reason)
         found += reasons
     for reason in found:
         print("reject " + show_path(reason))

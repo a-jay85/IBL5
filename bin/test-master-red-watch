@@ -18,10 +18,10 @@ ONLY_CASES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --case)
-      [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [--case NAME]..." >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [[--case] NAME]..." >&2; exit 2; }
       ONLY_CASES+=("$2"); shift 2 ;;
     [a-z]*) ONLY_CASES+=("$1"); shift ;;
-    *) echo "usage: $0 [--case NAME]... (unknown argument: $1)" >&2; exit 2 ;;
+    *) echo "usage: $0 [[--case] NAME]... (unknown argument: $1)" >&2; exit 2 ;;
   esac
 done
 RAN_CASES=$'\n'
@@ -340,6 +340,15 @@ if should_run state_red; then
   state_newest "$(run_json 113 "$T" master in_progress null 1 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
   watch_state
   h_eq "state: a run in progress above a success is green" "green green" "$(tests_state)"
+  for row in "queued null" "in_progress null" "completed cancelled"; do
+    read -r row_status row_end <<<"$row"
+    state_newest "$(run_json 113 "$T" master "$row_status" "$row_end" 2 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+    watch_state
+    h_eq "state: attempt 2 ($row) above a success is unsettled" "unsettled unsettled" "$(tests_state)"
+  done
+  state_newest "$(run_json 113 "$T" master completed success 2 "$REPO")" "$(run_json 112 "$T" master completed failure 2 "$REPO")"
+  watch_state
+  h_eq "state: a rerun that passed is green" "green green" "$(tests_state)"
 fi
 
 if should_run state_api_fail; then

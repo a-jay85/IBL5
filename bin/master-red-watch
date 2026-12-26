@@ -131,7 +131,8 @@ sweep() {
 }
 
 # state: red = the newest run failed on attempt 2 or later (same test as sweep and the brake).
-# green = the newest run that ended in success or failure is a success. Anything else is unsettled.
+# green = the newest run that ended in success or failure is a success, and no newer run is on a
+# rerun without a result. Anything else is unsettled.
 state() {
   local name file row
   local rows=()
@@ -146,6 +147,8 @@ state() {
          state: (if $n == null then "none"
                  elif $n.status == "completed" and $n.conclusion == "failure"
                    and (($n.run_attempt // 1) >= 2) then "red"
+                 # A rerun above the last result may still turn out red.
+                 elif any($r[]; .id > ($d.id // 0) and (.run_attempt // 1) >= 2) then "unsettled"
                  elif $d.conclusion == "success" then "green"
                  else "unsettled" end)}') || api_fail "state of $file"
     rows+=("$row")

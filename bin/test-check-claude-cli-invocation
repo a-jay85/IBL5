@@ -1941,6 +1941,24 @@ printf '#!/bin/bash\nA=("--print\n")\nclaude "${A[@]}" x\n' > "$T/print_newline_
 expect_class print_newline_array_hit "$T/print_newline_array_hit.sh" no-timeout 4
 printf '#!/bin/bash\nfind . -exec claude "--print\n" {} \\;\n' > "$T/print_newline_exec_hit.sh"
 expect_class print_newline_exec_hit "$T/print_newline_exec_hit.sh" unrecognized-call 2
+# The short flag, alone or in a cluster, broken the same way. An unquoted $F splits into a plain -p.
+print_short_n=0
+for fw in '-p\n' '-p \n' '-p ' '-p\t' '-p =v' '-pc\n' '-cp\n'; do
+    print_short_n=$((print_short_n + 1)); t="$T/print_short_$print_short_n"
+    # The call sits one line lower when the word holds a newline.
+    case "$fw" in *'\n') ln=4 ;; *) ln=3 ;; esac
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \$F x\n" > "${t}_split.sh"
+    expect_class "print_short_${print_short_n}_split" "${t}_split.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \"\$F\" x\n" > "${t}_var.sh"
+    expect_class "print_short_${print_short_n}_var" "${t}_var.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nA=(\"$fw\")\nclaude \"\${A[@]}\" x\n" > "${t}_array.sh"
+    expect_class "print_short_${print_short_n}_array" "${t}_array.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nfind . -exec claude \"$fw\" {} \\\\;\n" > "${t}_exec.sh"
+    expect_class "print_short_${print_short_n}_exec" "${t}_exec.sh" unrecognized-call 2
+done
+# A broken word whose letters are not claude short flags is no print flag.
+printf '#!/bin/bash\nfind . -exec claude "-type\n" {} \\;\n' > "$T/print_short_other_pass.sh"
+expect print_short_other_pass "$T/print_short_other_pass.sh" 0
 printf '#!/bin/bash\nclaude "--printer\n" x\n' > "$T/print_newline_other_word_pass.sh"
 expect print_newline_other_word_pass "$T/print_newline_other_word_pass.sh" 0
 

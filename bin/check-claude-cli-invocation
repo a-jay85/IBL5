@@ -402,10 +402,12 @@ function note_assign(p, v,    nm, lv) {
 function redir_owns(k) { return (tx[k] ~ /[<>|&]$/ && (tt[k + 1] == "W" || tt[k + 1] == "X")) }
 # print_word: 1 when w, a word as bash reads it, is --print or --print=..., or a print flag
 # broken the ways site_finish reports: a newline or blanks after --print, or a newline among
-# the dashes. A broken word still makes a call site, so every check runs on it.
+# the dashes. The short flag counts the same way, alone or in a cluster of claude short flags
+# (-pc). A broken word still makes a call site, so every check runs on it.
 function print_word(w) {
     if (w == "--print" || w ~ /^--print=/) return 1
     if (w ~ /^--print[ \t\r]*\n/ || w ~ /^--print[ \t\r]+(=|$)/) return 1
+    if (w ~ /^-[cdhnrvw]*p[cdhnprvw]*([ \t\r]*\n|[ \t\r]+(=|$))/) return 1
     return (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*(p|print)(=|[ \t\r\n]*$)/)
 }
 # has_print: 1 when the words from k on hold a print_word, -p or a short-flag cluster holding p

@@ -889,9 +889,51 @@ def upsert_hold_notice(body: str, justification: str) -> str:
     return upsert_reviewer_verification(body, "")
 
 
+def _unfenced_lines(body: str) -> Iterator[tuple[int, str]]:
+    """(offset, text) of each line of `body` outside a fenced code block."""
+    fence = ""  # the open fence's run
+    pos = 0
+    for line in _MD_LINE_RE.findall(body):
+        text = line.rstrip("\r\n")
+        if fence:
+            closer = _FENCE_CLOSE_RE.match(text.expandtabs(4))
+            if closer and closer.group(1).startswith(fence):
+                fence = ""
+        elif opener := _FENCE_OPEN_RE.match(text.expandtabs(4)):
+            fence = opener.group(1)
+        else:
+            yield pos, text
+        pos += len(line)
+
+
+def _marker_line_index(body: str, marker: str) -> int:
+    """Index of the first `marker` that is a whole unfenced line, else -1.
+
+    A marker quoted in an inline code span or a fenced block is body text: matching
+    it would let an upsert delete everything between two quotes.
+    """
+    whole_line = re.compile(rf" {{0,3}}{re.escape(marker)}[ \t]*")
+    for pos, text in _unfenced_lines(body):
+        if whole_line.fullmatch(text):
+            return pos + text.index(marker)
+    return -1
+
+
+def _unfenced_line_start(body: str, pattern: re.Pattern, after: int = -1) -> int:
+    """Start of the first unfenced line past offset `after` that `pattern` matches,
+    else -1. A block inserted inside a fence would be invisible to _marker_line_index,
+    so the next run would insert a second copy."""
+    for pos, text in _unfenced_lines(body):
+        if pos > after and pattern.match(text):
+            return pos
+    return -1
+
+
 def upsert_manual_confirmation(body: str, block: str) -> str:
     """Idempotent upsert, positioned ahead of `## Manual Testing`.
 
+    A marker counts only as a whole line outside a code fence, and so does the
+    heading.
     Both markers present, BEGIN before END: replace BEGIN..END inclusive (empty
     `block` therefore REMOVES the block — a plan whose hold section was deleted
     must not leave a stale one behind). Neither present: insert immediately
@@ -905,8 +947,8 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     if not body.strip():
         return block
 
-    begin_idx = body.find(MANUAL_CONFIRMATION_BEGIN)
-    end_idx = body.find(MANUAL_CONFIRMATION_END)
+    begin_idx = _marker_line_index(body, MANUAL_CONFIRMATION_BEGIN)
+    end_idx = _marker_line_index(body, MANUAL_CONFIRMATION_END)
 
     if begin_idx != -1 and end_idx != -1 and begin_idx < end_idx:
         after_end = end_idx + len(MANUAL_CONFIRMATION_END)
@@ -916,9 +958,9 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     if not block:
         return body
 
-    m = _MANUAL_HEADING_RE.search(body)
-    if m:
-        return body[:m.start()] + block + "\n\n" + body[m.start():]
+    at = _unfenced_line_start(body, _MANUAL_HEADING_RE)
+    if at != -1:
+        return body[:at] + block + "\n\n" + body[at:]
     return body.rstrip() + "\n\n" + block + "\n"
 
 
@@ -939,6 +981,8 @@ def _neutralize_checkboxes(text: str) -> str:
 def upsert_reviewer_verification(body: str, block: str) -> str:
     """Idempotent upsert, positioned after `## Manual Testing`.
 
+    A marker counts only as a whole line outside a code fence, and so do the
+    headings.
     Both markers present, BEGIN before END: replace BEGIN..END inclusive (empty
     `block` therefore REMOVES the block). Neither present: insert immediately
     before the first `^#{2,6}\\s*\\S` heading strictly after `## Manual Testing`
@@ -950,8 +994,8 @@ def upsert_reviewer_verification(body: str, block: str) -> str:
     if not body.strip():
         return block
 
-    begin_idx = body.find(REVIEWER_VERIFICATION_BEGIN)
-    end_idx = body.find(REVIEWER_VERIFICATION_END)
+    begin_idx = _marker_line_index(body, REVIEWER_VERIFICATION_BEGIN)
+    end_idx = _marker_line_index(body, REVIEWER_VERIFICATION_END)
 
     if begin_idx != -1 and end_idx != -1 and begin_idx < end_idx:
         after_end = end_idx + len(REVIEWER_VERIFICATION_END)
@@ -961,12 +1005,10 @@ def upsert_reviewer_verification(body: str, block: str) -> str:
     if not block:
         return body
 
-    manual_m = _MANUAL_HEADING_RE.search(body)
-    if manual_m:
-        rest = body[manual_m.end():]
-        next_m = re.search(r"^#{2,6}\s*\S", rest, re.M)
-        if next_m:
-            insert_at = manual_m.end() + next_m.start()
+    manual_at = _unfenced_line_start(body, _MANUAL_HEADING_RE)
+    if manual_at != -1:
+        insert_at = _unfenced_line_start(body, re.compile(r"#{2,6}\s*\S"), manual_at)
+        if insert_at != -1:
             return body[:insert_at] + block + "\n\n" + body[insert_at:]
         # No following heading — append at end
         return body.rstrip() + "\n\n" + block + "\n"

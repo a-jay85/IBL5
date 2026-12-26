@@ -3,14 +3,16 @@ import os
 import pathlib
 import sys
 
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.armable import manual_testing_clearance
 from harness.classify import (MANUAL_CONFIRMATION_BEGIN, MANUAL_CONFIRMATION_END,
+                              REVIEWER_VERIFICATION_BEGIN, REVIEWER_VERIFICATION_END,
                               decision_paragraphs, manual_confirmation_text,
                               render_manual_confirmation, upsert_hold_notice,
-                              upsert_manual_confirmation)
+                              upsert_manual_confirmation, upsert_reviewer_verification)
 from harness.planfile import locate_plan, parse_hold_justification
 
 # ---------------------------------------------------------------------------
@@ -325,3 +327,68 @@ def test_upsert_hold_notice_empty_justification_removes_block():
     assert MANUAL_CONFIRMATION_BEGIN not in cleared
     assert "Manual confirmation needed" not in cleared
     assert "## Manual Testing" in cleared
+
+
+# ---------------------------------------------------------------------------
+# Markers quoted in code are body text, not block delimiters (backlog #2835)
+# ---------------------------------------------------------------------------
+
+_MARKER_CASES = [
+    pytest.param(upsert_manual_confirmation,
+                 MANUAL_CONFIRMATION_BEGIN, MANUAL_CONFIRMATION_END, id="manual"),
+    pytest.param(upsert_reviewer_verification,
+                 REVIEWER_VERIFICATION_BEGIN, REVIEWER_VERIFICATION_END, id="reviewer"),
+]
+
+
+@pytest.mark.parametrize("upsert,begin,end", _MARKER_CASES)
+def test_markers_in_code_spans_delete_nothing(upsert, begin, end):
+    body = f"intro\n\nQuoted `{begin}` keep-me `{end}` tail\n"
+    assert upsert(body, "") == body
+    assert upsert_hold_notice(body, "") == body
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+@pytest.mark.parametrize("upsert,begin,end", _MARKER_CASES)
+def test_fenced_marker_lines_survive_and_real_block_is_still_found(upsert, begin, end, fence):
+    quoted = f"intro\n\n{fence}md\n{begin}\nkeep-me\n{end}\n{fence}\n"
+    assert upsert(quoted, "") == quoted
+
+    old = f"{begin}\nold\n{end}"
+    new = f"{begin}\nnew\n{end}"
+    body = quoted + "\n" + old + "\n\ntail\n"
+    assert upsert(body, new) == quoted + "\n" + new + "\n\ntail\n"
+    assert upsert(body, "") == quoted + "\n\n\ntail\n"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("upsert,begin,end", _MARKER_CASES)
+def test_real_block_replaced_idempotently_and_removed(upsert, begin, end, eol):
+    head, tail = f"intro{eol}{eol}", f"  {eol}{eol}tail{eol}"
+    body = head + f"   {begin}{eol}old{eol}{end}" + tail
+    block = f"{begin}\nnew\n{end}"
+    once = upsert(body, block)
+    assert once == head + "   " + block + tail
+    assert upsert(once, block) == once
+    assert upsert(once, "") == head + "   " + tail
+
+
+def test_rendered_block_round_trips_through_crlf_body():
+    block = render_manual_confirmation("hold text")
+    inserted = upsert_manual_confirmation("## Manual Testing\n\n- [x] ok\n", block)
+    crlf = inserted.replace("\n", "\r\n")
+    replaced = upsert_manual_confirmation(crlf, block)
+    assert replaced.count(MANUAL_CONFIRMATION_BEGIN) == 1
+    assert upsert_manual_confirmation(replaced, block) == replaced
+    assert MANUAL_CONFIRMATION_BEGIN not in upsert_manual_confirmation(crlf, "")
+
+
+@pytest.mark.parametrize("upsert,begin,end", _MARKER_CASES)
+def test_insert_skips_fenced_headings_so_rerun_adds_no_copy(upsert, begin, end):
+    quoted = "```\n## Manual Testing\n## Next\n```\n"
+    body = quoted + "\n## Manual Testing\n\n```\n## fenced\n```\n\n## After\n"
+    block = f"{begin}\nnew\n{end}"
+    once = upsert(body, block)
+    assert once.startswith(quoted)
+    assert "```\n## fenced\n```" in once
+    assert upsert(once, block) == once

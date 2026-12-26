@@ -93,6 +93,10 @@ if [ "$sub" = "aggregate" ]; then
             log="$dir/infection-summary.log" # single-shard-flat
         fi
         if [ ! -f "$log" ]; then
+            if [ "${#names[@]}" -gt 1 ] && [ -f "$dir/infection-summary.log" ]; then
+                printf 'infection-shards: only one shard artifact was downloaded (flat layout); which shard it came from is unknown, expected %s shards\n' "${#names[@]}" >&2
+                exit 3 # flat-for-many
+            fi
             printf 'infection-shards: shard %s reported no results\n' "$name" >&2
             exit 3 # shard-missing
         fi

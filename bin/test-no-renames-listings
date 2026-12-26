@@ -87,6 +87,19 @@ check "vr-coverage: class moved into tests lists both names" "$CODE ibl5/tests/P
 move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m2
 check "vr-coverage: test renamed inside tests lists only test paths" "ibl5/tests/NewTest.php ibl5/tests/OldTest.php " "$(vr_names "$R")"
 
+# --- e2e-tests.yml: Compute website-affecting (decides whether E2E and VR run) ---
+l=$(one_line "$E2E_YML" '"$BASE"...HEAD') || die "website-affecting listing"
+WA_LIST=$(diff_cmd <<< "$l"); [ -n "$WA_LIST" ] || die "website-affecting listing command"
+wa_verdict() {
+    ( BASE=$(git -C "$1" rev-parse HEAD^)
+      if names "$1" "$WA_LIST" | "$ROOT/bin/website-affecting" >/dev/null; then echo src; else echo skip; fi )
+}
+R="$TMP/wa"; new_repo "$R"; put "$R" "$CODE"; put "$R" ibl5/tests/OldTest.php; save "$R" base
+move "$R" "$CODE" ibl5/tests/Probe.php; save "$R" m1
+check "website-affecting: class moved into tests runs E2E" src "$(wa_verdict "$R")"
+move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m2
+check "website-affecting: test renamed inside tests still skips E2E" skip "$(wa_verdict "$R")"
+
 # --- bin/post-plan-now: "touches no production files" refusal ---
 PP_BLOCK=$(awk -v s='CHANGED=$( { git diff -z' -v e="| grep -v '^\$' || true)" '
     index($0, s) { on = 1; n++ }

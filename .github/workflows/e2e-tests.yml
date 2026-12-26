@@ -113,7 +113,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.action != 'labeled'
         run: |
           BASE="$(git rev-parse HEAD^1)"
-          CHANGED=$(set -o pipefail; git diff -z --name-only "$BASE"...HEAD | tr '\0' '\n')
+          CHANGED=$(set -o pipefail; git diff -z --name-only --no-renames "$BASE"...HEAD | tr '\0' '\n')
           if [ -z "$CHANGED" ]; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           elif printf '%s\n' "$CHANGED" | bin/website-affecting; then

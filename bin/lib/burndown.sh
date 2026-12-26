@@ -1780,16 +1780,24 @@ bd_pick_ledger() {
     BD_LEDGER="$best"
 }
 
-# bd_plan_branches <slug>: branches automouse recorded for plan <slug>, one per line.
+# bd_plan_records: every "<key> <plan>" ownership record automouse left in git config.
 # bin/automouse/branch-slug claim writes branch.<name>.automousePlan, which goes away with
 # the branch, and automouseclaim.<name>.plan, which stays. Both are read, so a merged PR is
 # found after its branch is deleted. git exits 1 when nothing matches; any higher code is a
 # failed probe and returns 1 here.
-bd_plan_branches() {
-    local slug="$1" records="" cfg_rc=0 rec_key rec_plan seen=$'\n'
+bd_plan_records() {
+    local records="" cfg_rc=0
     records="$("$BD_GIT" -C "$BD_REPO_ROOT" config --get-regexp \
         '^(branch\..*\.automouseplan|automouseclaim\..*\.plan)$' 2>/dev/null)" || cfg_rc=$?
     [ "$cfg_rc" -le 1 ] || return 1
+    printf '%s\n' "$records"
+}
+
+# bd_plan_branches <slug>: branches recorded for plan <slug>, one per line. Returns 1 when
+# the records cannot be read.
+bd_plan_branches() {
+    local slug="$1" records rec_key rec_plan seen=$'\n'
+    records="$(bd_plan_records)" || return 1
     while IFS=' ' read -r rec_key rec_plan; do
         [ "$rec_plan" = "$slug" ] || continue
         case "$rec_key" in
@@ -1801,6 +1809,19 @@ bd_plan_branches() {
         printf '%s\n' "$rec_key"
     done <<< "$records"
     return 0
+}
+
+# bd_branch_recorded <branch>: 0 when a record names a plan for <branch>, 1 when none does,
+# 2 when the records cannot be read.
+bd_branch_recorded() {
+    local records rec_key rec_plan
+    records="$(bd_plan_records)" || return 2
+    while IFS=' ' read -r rec_key rec_plan; do
+        case "$rec_key" in
+            "branch.$1.automouseplan" | "automouseclaim.$1.plan") return 0 ;;
+        esac
+    done <<< "$records"
+    return 1
 }
 
 # bd_prs_for_heads <branches>: one JSON array of the PRs opened from any of the
@@ -1848,12 +1869,27 @@ bd_live_state() {
         pr_raw="$(bd_prs_for_heads "$branches")" || pr_rc=1
     fi
     if [ "$pr_rc" -eq 0 ] && [ "$pr_raw" = "[]" ] && ! grep -qxF -- "$slug" <<< "$branches"; then
-        heads="$slug"
-        pr_raw="$(bd_prs_for_heads "$slug")" || pr_rc=1
+        # A record here gives the slug branch to another plan, whose PR is not this row's.
+        local rec_rc=1
+        if [ "$route" = "plan" ]; then rec_rc=0; bd_branch_recorded "$slug" || rec_rc=$?; fi
+        case "$rec_rc" in
+            0) ;;
+            1) heads="$slug"; pr_raw="$(bd_prs_for_heads "$slug")" || pr_rc=1 ;;
+            *) printf 'unknown (git config failed)\t\n'; return ;;
+        esac
     fi
     if [ "$pr_rc" -ne 0 ]; then
         printf 'unknown (gh failed)\t\n'
         return
+    fi
+
+    # A plan that is retried leaves a closed PR behind. The live or merged PR decides, or
+    # the newest closed one when nothing else is left. Two PRs that both count stay unknown.
+    if [ "$route" = "plan" ]; then
+        pr_raw="$(jq -c '(map(select(.state != "CLOSED"))) as $live
+            | if ($live | length) > 0 then $live
+              else sort_by(.url | capture("(?<n>[0-9]+)$").n | tonumber)[-1:] end' \
+            <<< "$pr_raw" 2>/dev/null)" || { printf 'unknown (gh failed)\t\n'; return; }
     fi
 
     local pr_count

@@ -49,7 +49,8 @@ Environment (key overrides):
                               kickstart which wakes com.ibl5.jsb-parity-watch when a
                               jsb-parity-route-* plan's impl finishes. Unset or empty
                               = real kickstart. Its failure never fails the run.
-  CLAUDE_HEADLESS=1           Set automatically; post-plan-now --auto then skips its fire.
+  CLAUDE_HEADLESS=1           Set automatically. With it, a post-plan-now call made
+                              inside the run skips its fire when given --auto.
 EOF
     exit 0
 fi

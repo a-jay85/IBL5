@@ -27,6 +27,11 @@ EMERGENCY_GIT_TIMEOUT = 30   # seconds per git call in emergency_abort (SIGTERM 
 # hook)" with no FAILED line: the bounded commit leg was ruled out, which left the then
 # unbounded `git add -A` / `git diff --cached` calls at the top of commit_all.
 _NET_SUBCOMMANDS = frozenset({"fetch", "push", "ls-remote", "pull"})
+# Never take index.lock, so a killed one says nothing about who holds it.
+_LOCKLESS_SUBCOMMANDS = frozenset({
+    "rev-parse", "rev-list", "show", "log", "merge-base", "merge-tree", "ls-files",
+    "cat-file", "for-each-ref", "symbolic-ref", "grep", "ls-tree", "config",
+    "update-ref"})  # git-names-ok: a set of subcommand names, not a git call
 
 
 def _git_timeout(args: tuple[str, ...]) -> int:
@@ -241,6 +246,7 @@ class LiveGit:
         # HEAD before the current rebase; None outside one. The public rebase methods
         # clear it in `finally`. The SIGTERM handler reads it to abort and restore.
         self._pre_rebase_sha: Optional[str] = None
+        self.killed_children: list = []    # reap_live_groups()'s return, set by that handler
         self._squashed_from: Optional[str] = None   # pre-squash HEAD while a squash is live
         self._last_squash_note: str = ""
         self._decline_retries_used: int = 0   # Opus decline retries spent this run
@@ -251,7 +257,12 @@ class LiveGit:
         Aborts any in-progress merge or rebase and hard-resets to the pre-rebase HEAD.
         Acts only when `_pre_rebase_sha` is set AND a rebase directory or MERGE_HEAD is
         present; otherwise it is a no-op to avoid destroying committed work during
-        unrelated phases.
+        unrelated phases. New untracked files are deleted only after `reset --hard`
+        exits 0 and git reports no merge or rebase left; anything else keeps them.
+        New files that may survive that cleanup are reported on stderr.
+
+        An index.lock left behind by a git child in `killed_children` is removed first,
+        or every restore step below would refuse to run.
         """
         pre = self._pre_rebase_sha
         if pre is None:
@@ -263,6 +274,18 @@ class LiveGit:
             proc = self._emergency_git("rev-parse", "--git-path", name)
             out = proc.stdout.strip() if proc else ""
             return os.path.join(self.worktree, out) if out else ""
+        # A lock older than the child's start belongs to some other process.
+        starts = [started for argv, started in self.killed_children
+                  if argv[:3] == ["git", "-C", self.worktree]
+                  and _git_step(tuple(argv[3:])).split()[-1]
+                  not in _NET_SUBCOMMANDS | _LOCKLESS_SUBCOMMANDS]
+        if starts:
+            try:
+                lock = _git_path("index.lock")
+                if lock and os.path.getmtime(lock) >= min(starts):
+                    os.remove(lock)
+            except OSError:  # no lock, or cannot remove it; signal handler: never raise
+                pass
         merge_proc = self._emergency_git("rev-parse", "-q", "--verify", "MERGE_HEAD")
         merging = merge_proc.stdout.strip() if merge_proc else ""
         if not merging and not any(
@@ -275,24 +298,51 @@ class LiveGit:
                     pass
             return
         # Each step is best-effort: a hang or failure in one must not skip the next.
-        timed_out = [
-            args[0] for args in (("merge", "--abort"), ("rebase", "--abort"),
-                                 ("reset", "--hard", pre))
-            if self._emergency_git(*args) is None
-        ]
+        results = {
+            args[0]: self._emergency_git(*args)
+            for args in (("merge", "--abort"), ("rebase", "--abort"),
+                         ("reset", "--hard", pre))
+        }
+        timed_out = [step for step, proc in results.items() if proc is None]
+        # A tree still mid-rebase can carry another .gitignore, so a file the branch
+        # ignores lists as new and git has no copy of it. A check that cannot answer
+        # counts as not restored. rc 1 is the only "MERGE_HEAD is absent" answer.
+        reset = results["reset"]
+        restored = False
+        if reset is not None and reset.returncode == 0:
+            head = self._emergency_git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+            restored = head is not None and head.returncode == 1 and all(
+                p and not os.path.exists(p)
+                for p in (_git_path("rebase-merge"), _git_path("rebase-apply")))
         snap = getattr(self, "_untracked0", None)
-        if snap is not None:
+        leftover = ""  # why new files may still be there after a confirmed restore
+        if restored and snap is not None:
             proc = self._emergency_git("ls-files", "--others", "--exclude-standard", "-z")
-            if proc is not None and proc.returncode == 0:
-                for rel in {p for p in (proc.stdout or "").split("\0") if p} - snap:
+            if proc is None:
+                timed_out.append("ls-files")  # git-names-ok: a step label, not a git call
+            if proc is None or proc.returncode != 0:
+                leftover = ", but new untracked files could not be listed and may remain"
+            else:
+                stuck = []
+                new = {p for p in (proc.stdout or "").split("\0") if p} - snap
+                for rel in sorted(new):
                     try:
                         os.remove(os.path.join(self.worktree, rel))
-                    except OSError:  # signal handler: never raise
+                    except FileNotFoundError:  # already gone
                         pass
+                    except OSError:  # signal handler: never raise
+                        stuck.append(rel)
+                if stuck:
+                    more = f" (+{len(stuck) - 10} more)" if len(stuck) > 10 else ""
+                    leftover = (", but new untracked files could not be removed: "
+                                f"{', '.join(stuck[:10])}{more}")
         import sys as _sys
         _sys.stderr.write(
-            f"post-plan harness: SIGTERM — aborted merge/rebase in {self.worktree},"
-            f" restored to {pre[:12]}"
+            "post-plan harness: SIGTERM — "
+            + (f"aborted merge/rebase in {self.worktree}, restored to {pre[:12]}{leftover}"
+               if restored else
+               f"could not confirm {self.worktree} is restored to {pre[:12]},"
+               " untracked files left in place")
             + (f" (timed out or failed to run: {', '.join(timed_out)})" if timed_out else "")
             + "\n"
         )
@@ -1533,6 +1583,16 @@ class LiveGit:
                           pre_rebase_sha=pre_rebase_sha, reason=reason,
                           untracked_before=getattr(self, "_untracked0", None))
 
+    def _restore_after_refusal(self, refusal: HarnessError, pre_rebase_sha: str) -> NoReturn:
+        """A refusal escaping resolve_all leaves the rebase stopped. Restore the branch,
+        then keep the refusal's kind so the run exits 1. A failed restore raises instead."""
+        try:
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=refusal.detail)
+        except HarnessError as restored:
+            if "RESTORE-FAILED" in restored.detail:
+                raise
+        raise refusal
+
     def _undo_paused_rebase(self, p: "usage_pause.UsagePause", branch: str,
                             untracked0: frozenset) -> BaseException:
         """Undo a rebase a usage pause stopped mid-way. Returns the exception to raise.
@@ -1822,6 +1882,9 @@ class LiveGit:
                                           reason=ladder_failure_reason(
                                               first_proof,
                                               adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
+                    if outcome.refusal:
+                        self.last_conflict_rung = "exhausted"
+                        raise outcome.refusal  # the outer handler restores and keeps the kind
                     if not outcome.rung:
                         self.last_conflict_rung = "exhausted"
                         # Only entries from a run where the guard reached the proof:
@@ -1861,7 +1924,9 @@ class LiveGit:
                     adapted_lines=adapted,
                     resolved_files=resolved_files,
                 )
-            except HarnessError:
+            except HarnessError as exc:
+                if exc.kind == "llm-refusal":
+                    self._restore_after_refusal(exc, pre_rebase_sha)
                 raise
             except Exception as exc:
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,
@@ -2180,7 +2245,9 @@ class LiveGit:
 
                 auto_resolved_files = resolve_result.resolved_files
                 adaptations = resolve_result.adaptations
-            except HarnessError:
+            except HarnessError as exc:
+                if exc.kind == "llm-refusal":
+                    self._restore_after_refusal(exc, pre_rebase_sha)
                 raise
             except Exception as exc:
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,
@@ -2188,11 +2255,16 @@ class LiveGit:
 
         # Step 8: TREE-EQUIVALENT proof — gate is conjunctive (stdout contains
         # TREE-EQUIVALENT AND rc == 0), because a diverged tree exits 0 with TREE DIVERGED
-        proof_ok, proof_out, adapted = self._prove_with_adaptations(
-            lostwork_path, key,
-            resolved_files=auto_resolved_files, adaptations=adaptations,
-            pre_rebase_sha=pre_rebase_sha, master_sha=master_sha,
-        )
+        try:
+            proof_ok, proof_out, adapted = self._prove_with_adaptations(
+                lostwork_path, key,
+                resolved_files=auto_resolved_files, adaptations=adaptations,
+                pre_rebase_sha=pre_rebase_sha, master_sha=master_sha,
+            )
+        except HarnessError as exc:
+            if exc.kind == "llm-refusal":
+                self._restore_after_refusal(exc, pre_rebase_sha)
+            raise
         if not proof_ok:
             if not auto_resolved_files:
                 return StackedRebaseResult(False, proof_out)
@@ -2213,6 +2285,9 @@ class LiveGit:
                                   reason=ladder_failure_reason(
                                       first_proof,
                                       adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
+            if outcome.refusal:
+                self.last_conflict_rung = "exhausted"
+                self._restore_after_refusal(outcome.refusal, pre_rebase_sha)
             if not outcome.rung:
                 self.last_conflict_rung = "exhausted"
                 self._abort_restore(pre_rebase_sha=pre_rebase_sha,

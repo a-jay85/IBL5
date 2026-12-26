@@ -1,11 +1,11 @@
 ---
 allowed-tools: Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr comment:*),
-  Bash(gh api:*), Bash(git rev-parse:*), Bash(source:*)
+  Bash(gh api:*), Bash(git rev-parse:*), Bash(source:*), Bash(tr:*)
 name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-21
+last_verified: 2026-12-25
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -33,10 +33,24 @@ gh pr diff --name-only | grep '\.php$'
 
 ### 2c. Get the PHP-only diff and measure its size
 ```bash
-DIFF=$(gh pr diff | awk '/^diff --git/{found=0} /^diff --git.*\.php/{found=1} found{print}')
+# gh exits 1 on a diff that holds terminal escape codes unless told to allow them.
+# An older gh lacks that flag. Any other gh failure keeps its stderr and exit code.
+fetch_pr_diff() {
+  local err rc=0
+  { err="$(gh pr diff --allow-escape-sequences 2>&1 1>&3 3>&-)" || rc=$?; } 3>&1
+  case "$err" in
+    *'unknown flag: --allow-escape-sequences'*) gh pr diff; return ;;
+  esac
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  return "$rc"
+}
+# tr deletes raw control bytes (tab, newline and CR stay) so none reaches a posted comment.
+DIFF=$(set -o pipefail; fetch_pr_diff | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
+  | awk '/^diff --git/{found=0} /^diff --git.*\.php/{found=1} found{print}') \
+  || { echo "gh pr diff failed. Stop: do not audit an empty or partial diff." >&2; exit 1; }
 DIFF_SIZE=$(echo "$DIFF" | wc -c)
 echo "Diff size: $DIFF_SIZE bytes"
-echo "$DIFF"
+printf '%s\n' "$DIFF"  # not echo: zsh echo turns a literal \033 in the diff into a raw ESC byte
 ```
 
 Use `$DIFF` for all subsequent steps. Do NOT call `gh pr diff` again.

@@ -234,4 +234,60 @@ rm -f "$FS"
 run_filter_failsig "$FS" "$(nd "$USE1" "$OKRES" "$RESULT_LINE")" >/dev/null
 if [ ! -e "$FS" ]; then h_pass "f8-non-error-result-ignored"; else h_fail "f8-non-error-result-ignored" "file written"; fi
 
+# ── model refusal side file (6th arg) ────────────────────────────────────────
+
+# run_filter_refusal <refusal_file> <ndjson> → captured filter stdout (6-arg form)
+run_filter_refusal() {
+    printf '%s' "$2" | "$FILTER" "$TMP/hb" "" "test-plan" "impl" "" "$1" 2>/dev/null
+}
+RF="$TMP/refusal"
+RES_REF='{"type":"result","subtype":"success","stop_reason":"refusal","is_error":false,"num_turns":1}'
+A_REF='{"type":"assistant","parent_tool_use_id":null,"message":{"model":"m-1","stop_reason":"refusal","content":[]}}'
+A_OK='{"type":"assistant","parent_tool_use_id":null,"message":{"model":"m-1","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}'
+A_SUB='{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"model":"m-1","stop_reason":"refusal","content":[]}}'
+A_SYN='{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error: refused"}]}}'
+S_NOFB='{"type":"system","subtype":"model_refusal_no_fallback","model":"m-2"}'
+S_FB='{"type":"system","subtype":"model_refusal_fallback"}'
+QUOTE_TR='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"\"stop_reason\":\"refusal\""}]}}'
+QUOTE_A='{"type":"assistant","parent_tool_use_id":null,"message":{"model":"m-1","stop_reason":null,"content":[{"type":"text","text":"the log says \"stop_reason\":\"refusal\""}]}}'
+
+# assert_refusal <name> <signal> <ndjson-line>...
+assert_refusal() {
+    local name="$1" sig="$2"; shift 2
+    rm -f "$RF"
+    run_filter_refusal "$RF" "$(nd "$@")"$'\n' >/dev/null
+    if [ "$(head -n 1 "$RF" 2>/dev/null)" = "automouse-model-refusal: v1" ] && grep -qx "signal=$sig" "$RF"; then
+        h_pass "$name"
+    else
+        h_fail "$name" "expected refusal file with signal=$sig"
+    fi
+}
+# assert_no_refusal <name> <ndjson-line>...
+assert_no_refusal() {
+    local name="$1" rc=0; shift
+    rm -f "$RF"
+    run_filter_refusal "$RF" "$(nd "$@")"$'\n' >/dev/null || rc=$?
+    if [ "$rc" -eq 0 ] && [ ! -e "$RF" ]; then h_pass "$name"; else h_fail "$name" "rc=$rc, or a refusal file was written"; fi
+}
+
+assert_refusal    "r1-result-refusal"              result    "$RES_REF"
+assert_refusal    "r2-assistant-refusal-then-eof"  assistant "$A_REF"
+assert_refusal    "r3-system-no-fallback"          system    "$S_NOFB" "$A_SYN" "$RESULT_LINE"
+assert_no_refusal "r4-quoted-text-ignored"         "$QUOTE_TR" "$QUOTE_A" "$RESULT_LINE"
+assert_no_refusal "r5-subagent-refusal-ignored"    "$A_SUB" "$RESULT_LINE"
+assert_no_refusal "r6-fallback-then-work"          "$A_REF" "$S_FB" "$A_OK" "$RESULT_LINE"
+assert_no_refusal "r7-fallback-then-result"        "$S_FB" "$RES_REF"
+assert_no_refusal "r8-later-work-clears"           "$A_REF" "$A_OK" "$RESULT_LINE"
+
+printf 'stale' > "$RF"
+run_filter_refusal "$RF" "$(nd "$RESULT_LINE")" >/dev/null
+if [ ! -e "$RF" ]; then h_pass "r9-stale-file-removed"; else h_fail "r9-stale-file-removed" "stale file survived"; fi
+
+rm -f "$RF"
+OUT5=$(run_filter_failsig "$TMP/fs-r10" "$(nd "$RES_REF")" | sed 's/^\[[0-9:]*\]//')
+OUT6=$(run_filter_refusal "$RF.r10" "$(nd "$RES_REF")" | grep -v 'model refusal:' | sed 's/^\[[0-9:]*\]//')
+if [ ! -e "$RF" ] && [ "$OUT5" = "$OUT6" ]; then h_pass "r10-five-arg-form-unchanged"; else h_fail "r10-five-arg-form-unchanged"; fi
+
+assert_no_refusal "r11-malformed-line"             '{"type":"assistant", refusal' "$RESULT_LINE"
+
 h_done

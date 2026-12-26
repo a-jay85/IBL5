@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Usage: claude ... --output-format stream-json | automouse-stream-filter <heartbeat_file> [<cmdpid_file>] [<slug>] [<phase>] [<failsig_file>]
+# Usage: claude ... --output-format stream-json | automouse-stream-filter <heartbeat_file> [<cmdpid_file>] [<slug>] [<phase>] [<failsig_file>] [<refusal_file>]
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
-HEARTBEAT_FILE="${1:?Usage: automouse-stream-filter <heartbeat_file> [<cmdpid_file>] [<slug>] [<phase>] [<failsig_file>]}"
+HEARTBEAT_FILE="${1:?Usage: automouse-stream-filter <heartbeat_file> [<cmdpid_file>] [<slug>] [<phase>] [<failsig_file>] [<refusal_file>]}"
 CMDPID_FILE="${2:-}"
 SLUG="${3:-}"
 PHASE="${4:-}"
 FAILSIG_FILE="${5:-}"
+REFUSAL_FILE="${6:-}"
 TOOL_COUNT=0
 PEAK_CTX=0
 TURN_COUNT=1
@@ -52,6 +53,7 @@ FAILSIG_USE_NAMES=()
 FAILSIG_USE_CMDS=()
 FAILSIG_RESULTS_SINCE_ERR=0
 if [ -n "$FAILSIG_FILE" ]; then rm -f "$FAILSIG_FILE" "$FAILSIG_FILE.tmp" 2>/dev/null || true; fi
+if [ -n "$REFUSAL_FILE" ]; then rm -f "$REFUSAL_FILE" "$REFUSAL_FILE.tmp" 2>/dev/null || true; fi
 
 failsig_note_uses() {   # $1 = assistant event line
     local tsv id name cmd
@@ -110,6 +112,57 @@ failsig_finalize() {
     return 0
 }
 
+# Model refusal tracking. Only structured fields count: a tool result or a reply that
+# quotes the word "refusal" must never set this.
+REFUSAL_SIGNAL=""
+REFUSAL_MODEL=""
+REFUSAL_RECOVERED=0
+refusal_set() { REFUSAL_SIGNAL="$1"; REFUSAL_MODEL="${2:-}"; REFUSAL_RECOVERED=0; }
+
+refusal_note_assistant() {  # $1=assistant event line
+    local fields parent stop model
+    fields=$(printf '%s' "$1" | jq -r '[(.parent_tool_use_id // ""), (.message.stop_reason // ""), (.message.model // "")] | join("\u001f")' 2>/dev/null) || return 0
+    IFS=$'\x1f' read -r parent stop model <<< "$fields" || true
+    [ -z "$parent" ] || return 0
+    if [ "$stop" = refusal ]; then refusal_set assistant "$model"; return 0; fi
+    # The CLI's own error text comes as a <synthetic> message, so it is no sign of recovery.
+    [ "$model" = "<synthetic>" ] || REFUSAL_SIGNAL=""
+}
+
+refusal_note_system() {  # $1=system event line  $2=its subtype
+    local model
+    case "$2" in
+        model_refusal_no_fallback)
+            printf '%s' "$1" | jq -e '.parent_tool_use_id == null' >/dev/null 2>&1 || return 0
+            model=$(printf '%s' "$1" | jq -r '.model // empty' 2>/dev/null) || model=""
+            refusal_set system "$model" ;;
+        model_refusal_fallback) REFUSAL_SIGNAL=""; REFUSAL_RECOVERED=1 ;;
+    esac
+}
+
+refusal_finalize() {  # $1=result event line, or empty at EOF
+    [ -n "$REFUSAL_FILE" ] || return 0
+    local stop="" shape=""
+    if [ -n "${1:-}" ]; then
+        stop=$(printf '%s' "$1" | jq -r '.stop_reason // empty' 2>/dev/null) || stop=""
+        shape=$(printf '%s' "$1" | jq -c '{stop_reason, subtype, is_error, terminal_reason}' 2>/dev/null) || shape=""
+        if [ "$stop" = refusal ] && [ "$REFUSAL_RECOVERED" -eq 0 ] && [ -z "$REFUSAL_SIGNAL" ]; then
+            refusal_set result ""
+        fi
+    fi
+    [ -n "$REFUSAL_SIGNAL" ] || return 0
+    {
+        printf 'automouse-model-refusal: v1\n'
+        printf 'signal=%s\nmodel=%s\nresult=%s\n' "$REFUSAL_SIGNAL" "${REFUSAL_MODEL:-unknown}" "${shape:-none}"
+    } > "$REFUSAL_FILE.tmp" && mv -f "$REFUSAL_FILE.tmp" "$REFUSAL_FILE"
+}
+
+# One human line. It must not contain "exit:", which the log readers match on.
+refusal_announce() {
+    [ -n "$REFUSAL_FILE" ] && [ -e "$REFUSAL_FILE" ] || return 0
+    printf '%s model refusal: signal=%s\n' "$(line_prefix)" "$REFUSAL_SIGNAL"
+}
+
 while IFS= read -r line; do
     date +%s > "$HEARTBEAT_FILE"
 
@@ -126,6 +179,7 @@ while IFS= read -r line; do
                 printf '%s tool: %s (#%d, turn %d)\n' "$(line_prefix)" "$tool_name" "$TOOL_COUNT" "$TURN_COUNT"
             fi
             if [ -n "$FAILSIG_FILE" ]; then failsig_note_uses "$line" || true; fi
+            if [ -n "$REFUSAL_FILE" ] && { [ -n "$REFUSAL_SIGNAL" ] || [[ "$line" == *refusal* ]]; }; then refusal_note_assistant "$line" || true; fi
             # Text blocks only — `thinking` blocks are not the run's answer, and a
             # whitespace-only block must not clobber a real preceding message.
             msg_text=$(printf '%s' "$line" | jq -r '
@@ -172,6 +226,7 @@ while IFS= read -r line; do
             # the documented wire schema (snake_case `compact_metadata.pre_tokens`), so
             # extract across both casings and fall back to `?`.
             ev_subtype=$(printf '%s' "$line" | jq -r '.subtype // empty' 2>/dev/null) || true
+            if [ -n "$REFUSAL_FILE" ]; then refusal_note_system "$line" "$ev_subtype" || true; fi
             case "$ev_subtype" in
                 *compact*)
                     trigger=$(printf '%s' "$line" | jq -r '
@@ -207,6 +262,8 @@ while IFS= read -r line; do
                 "$cost_usd" "$in_tokens" "$out_tokens" "$cache_tokens" "$cache_write" "${PEAK_CTX:-0}" \
                 "$session_id"
             failsig_finalize || true
+            refusal_finalize "$line" || true
+            refusal_announce || true
             # result is the final stream-json event — terminate claude and exit
             if [ -n "$CMDPID_FILE" ]; then
                 _target_pid=$(cat "$CMDPID_FILE" 2>/dev/null) || true
@@ -219,3 +276,5 @@ while IFS= read -r line; do
     esac
 done
 failsig_finalize || true
+refusal_finalize "" || true
+refusal_announce || true

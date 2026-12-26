@@ -903,7 +903,21 @@ rerun_id() {
 }
 
 EXPECTED_RED_RE='expected[ -]?red|will be RED|Expected CI check.*RED'
-HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|DNM'
+HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|(^|[^0-9A-Za-z])DNM([^0-9A-Za-z]|$)'
+
+# strip_plan_checks: stdin minus each closed plan-checks block, whose base64 can spell a
+# hold word. Markers count only as whole lines. An unclosed block, or one interrupted by a
+# second begin marker, is printed back so its text can still hold the PR.
+strip_plan_checks() {
+    awk '
+        { line = $0; sub(/[[:space:]]+$/, "", line) }
+        line == "<!-- plan-checks:begin -->" { if (inblk) print buf; buf = $0; inblk = 1; next }
+        inblk && line == "<!-- plan-checks:end -->" { inblk = 0; next }
+        inblk { buf = buf "\n" $0; next }
+        { print }
+        END { if (inblk) print buf }
+    '
+}
 
 PRS_JSON="$("$GH_CMD" pr list --state open --limit 200 \
     --json number,title,body,labels,mergeStateStatus,headRefOid,headRefName,baseRefName,files,author,isDraft,autoMergeRequest,url 2>/dev/null || echo '[]')"
@@ -1236,7 +1250,10 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
 
     held_body=0
-    if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
+    if ! hold_text="$(strip_plan_checks <<< "$body")"; then
+        hold_text="$body"
+    fi
+    if grep -qiE "$HELD_BODY_RE" <<< "$hold_text"; then
         held_body=1
     fi
 

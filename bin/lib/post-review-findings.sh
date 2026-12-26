@@ -1,7 +1,12 @@
 # Shared posting helper for code-review & security-audit findings — converts a
 # JSON findings array into resolvable inline GitHub review threads (important
 # findings on a diff line) and one plain issue comment for every other finding.
-# Sourced by /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
+# Sourced by /pr-review Step 7 and /security-audit Step 7 to post findings.
+# The post-plan harness (tools/postplan-harness/harness/adapters/ghad.py) sources
+# it only for review threads: prf_review_threads, list_trusted_open_threads,
+# resolve_review_finding and reply_review_thread. Post-plan writes its own findings
+# into its sticky verdict comment from Python (harness/fidelity.py compose_sticky),
+# so routing changes here do not affect them.
 #
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #
@@ -62,6 +67,21 @@ def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score
   + "\n\n";
 def prf_header: prf_header_with("");'
 
+# _prf_pr_diff PR_NUMBER
+#   The PR diff on stdout, gh's error on stderr, gh's return code. gh refuses a
+#   diff with terminal escape sequences without --allow-escape-sequences; a gh
+#   that predates the flag rejects it, so that case retries the plain call.
+#   Redirect stdout to a file or a pipe: the diff is raw.
+_prf_pr_diff() {
+    local err rc=0
+    { err="$("$GH_CMD" pr diff "$1" --allow-escape-sequences 2>&1 1>&3 3>&-)" || rc=$?; } 3>&1
+    case "$err" in
+        *'unknown flag: --allow-escape-sequences'*) "$GH_CMD" pr diff "$1"; return ;;
+    esac
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$rc"
+}
+
 # prf_diff_right_lines PR_NUMBER
 #   Emits "path<TAB>line" for every right-side (context or added) line in the
 #   PR diff.  Deleted lines (-) are skipped and do not advance the counter.
@@ -72,7 +92,7 @@ prf_diff_right_lines() {
     if [ -n "$diff_file" ]; then
         cat "$diff_file"
     else
-        "$GH_CMD" pr diff "$pr"
+        _prf_pr_diff "$pr"
     fi | awk -v mode="$mode" '
         /^diff --git / { cur_file = "" }
         /^\+\+\+ b\// {
@@ -147,8 +167,12 @@ post_review_findings() {
     # built from this one file.
     local diff_file="$tmp/pr.diff"
     local added_file="$tmp/added.json" demoted_file="$tmp/demoted.json"
-    if ! "$GH_CMD" pr diff "$pr" > "$diff_file" 2>/dev/null || [ ! -s "$diff_file" ]; then
-        printf 'WARN: could not fetch diff for PR %s; labeling pre-existing findings as important.\n' "$pr" >&2
+    local diff_err="$tmp/pr.diff.err"
+    if ! _prf_pr_diff "$pr" > "$diff_file" 2> "$diff_err" || [ ! -s "$diff_file" ]; then
+        local diff_reason=""
+        IFS= read -r diff_reason < "$diff_err" || true
+        printf 'WARN: could not fetch diff for PR %s (%s); labeling pre-existing findings as important.\n' \
+            "$pr" "${diff_reason:-empty diff}" >&2
         : > "$diff_file"
         jq 'map(if .label == "pre-existing" then .label = "important" else . end)' \
             "$findings_file" > "$demoted_file"

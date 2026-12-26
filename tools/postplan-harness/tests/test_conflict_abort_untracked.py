@@ -234,3 +234,130 @@ def test_emergency_abort_without_snapshot_keeps_untracked_files(repo):
 
     assert (repo / "model-made.txt").exists()
     assert _git(repo, "rev-parse", "HEAD").strip() == pre
+
+
+def _assert_left_in_place(repo, capsys):
+    assert (repo / "model-made.txt").read_text() == "new\n"
+    err = capsys.readouterr().err
+    assert "untracked files left in place" in err
+    assert ", restored to " not in err
+
+
+def test_emergency_abort_keeps_untracked_files_when_reset_fails(repo, capsys):
+    """backlog#2553: a held index.lock makes both aborts and `reset --hard` exit nonzero."""
+    g, pre = _sigterm_setup(repo, arm=True)
+    lock = repo / ".git" / "index.lock"
+    lock.write_text("")
+
+    g.emergency_abort()
+
+    assert lock.exists()
+    assert _git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False) != ""
+    _assert_left_in_place(repo, capsys)
+
+
+def test_emergency_abort_keeps_untracked_files_when_rebase_dir_remains(
+        repo, monkeypatch, capsys):
+    """`reset --hard` exits 0 but `rebase --abort` failed, so the rebase is still open."""
+    g = LiveGit(str(repo))
+    g._untracked0 = g._untracked()
+    _git(repo, "checkout", "-qb", "other")
+    (repo / "a.txt").write_text("other\n")
+    _git(repo, "commit", "-qam", "other")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "a.txt").write_text("main\n")
+    _git(repo, "commit", "-qam", "main")
+    g._pre_rebase_sha = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "rebase", "other", check=False)
+    assert (repo / ".git" / "rebase-merge").exists()
+    (repo / "model-made.txt").write_text("new\n")
+
+    real = g._emergency_git
+
+    def failing_rebase_abort(*args):
+        if args == ("rebase", "--abort"):
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return real(*args)
+
+    monkeypatch.setattr(g, "_emergency_git", failing_rebase_abort)
+
+    g.emergency_abort()
+
+    assert (repo / ".git" / "rebase-merge").exists()
+    _assert_left_in_place(repo, capsys)
+
+
+@pytest.mark.parametrize("probe", [
+    ("rev-parse", "-q", "--verify", "MERGE_HEAD"),
+    ("rev-parse", "--git-path", "rebase-merge"),
+], ids=["merge-head", "rebase-dir"])
+def test_emergency_abort_keeps_untracked_files_when_post_check_hangs(
+        repo, monkeypatch, capsys, probe):
+    """A state check that cannot answer after the reset counts as not restored."""
+    g, _pre = _sigterm_setup(repo, arm=True)
+    real = g._emergency_git
+    reset_done = []
+
+    def hung_after_reset(*args):
+        if args[0] == "reset":
+            reset_done.append(args)
+        elif reset_done and args == probe:
+            return None
+        return real(*args)
+
+    monkeypatch.setattr(g, "_emergency_git", hung_after_reset)
+
+    g.emergency_abort()
+
+    assert reset_done
+    _assert_left_in_place(repo, capsys)
+
+
+@pytest.mark.parametrize("answer", [
+    subprocess.CompletedProcess(("ls-files",), 128, "", "fatal"),
+    None,
+], ids=["nonzero", "hang"])
+def test_emergency_abort_reports_unlistable_untracked_files(
+        repo, monkeypatch, capsys, answer):
+    """backlog#2722: restored, but the leftover listing failed."""
+    g, pre = _sigterm_setup(repo, arm=True)
+    real = g._emergency_git
+
+    def failing_ls_files(*args):
+        return answer if args[0] == "ls-files" else real(*args)
+
+    monkeypatch.setattr(g, "_emergency_git", failing_ls_files)
+
+    g.emergency_abort()
+
+    assert (repo / "model-made.txt").exists()
+    err = capsys.readouterr().err
+    assert f", restored to {pre[:12]}" in err
+    assert "new untracked files could not be listed and may remain" in err
+    assert ("(timed out or failed to run: ls-files)" in err) is (answer is None)
+
+
+@pytest.mark.parametrize("extra, suffix", [
+    (0, ""),
+    (11, " (+2 more)"),
+], ids=["one", "capped"])
+def test_emergency_abort_names_files_it_cannot_remove(
+        repo, monkeypatch, capsys, extra, suffix):
+    g, pre = _sigterm_setup(repo, arm=True)
+    for i in range(extra):
+        (repo / f"new-{i:02}.txt").write_text("new\n")
+    names = sorted(["model-made.txt", *(f"new-{i:02}.txt" for i in range(extra))])
+    real_remove = os.remove
+
+    def raising_remove(path, *args, **kwargs):
+        if os.path.basename(path) in names:
+            raise PermissionError(path)
+        real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", raising_remove)
+
+    g.emergency_abort()
+
+    err = capsys.readouterr().err
+    assert f", restored to {pre[:12]}" in err
+    assert err.endswith("could not be removed: " + ", ".join(names[:10]) + suffix + "\n")

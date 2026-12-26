@@ -295,5 +295,210 @@ FIX
 run t33
 flag "33 bin_message_string" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
 
+# 34 bin_three_dot_quoted_ref: the closing quote may sit between ref and dots
+bf t34 <<'FIX'
+git diff "origin/$BASE"...HEAD
+git diff 'origin/master'...HEAD
+bash -c "git diff \"origin/$B\"...HEAD"
+FIX
+run t34
+accept "34 bin_three_dot_quoted_ref"
+
+# 35 bin_three_dot_default_expansion
+bf t35 <<'FIX'
+git diff "origin/${GITHUB_BASE_REF:-master}...HEAD"
+git diff "origin/${GITHUB_BASE_REF:-master}"...HEAD
+git diff "origin/${A:-${B}}...HEAD"
+FIX
+run t35
+accept "35 bin_three_dot_default_expansion"
+
+# 36 bin_three_dot_dotted_ref
+bf t36 <<'FIX'
+git diff origin/release-1.2...HEAD
+git diff origin/master~1...HEAD
+FIX
+run t36
+accept "36 bin_three_dot_dotted_ref"
+
+# 37 bin_three_dot_ref_to_ref: the right operand of a three-dot is narrowed too
+bf t37 <<'FIX'
+git diff origin/master...origin/feature
+FIX
+run t37
+accept "37 bin_three_dot_ref_to_ref"
+
+# 38 bin_wide_ref_still_hit: near misses of cases 34-37 that are not three-dot
+bf t38 <<'FIX'
+git diff "origin/$BASE"..HEAD
+git diff "origin/${GITHUB_BASE_REF:-master}" HEAD
+git diff "origin/${GITHUB_BASE_REF:-master}..HEAD"
+git diff origin/release-1.2..HEAD
+git diff origin/release-1.2 HEAD
+git diff "origin/$BASE" ...HEAD
+git diff origin/a...origin/b origin/c
+FIX
+run t38
+flag "38 bin_wide_ref_still_hit" 7 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 39 bin_merge_base_comment_only: a trailing comment does not narrow the diff
+bf t39 <<'FIX'
+git diff origin/master HEAD # see merge-base
+git diff origin/master HEAD;# see merge-base
+FIX
+run t39
+flag "39 bin_merge_base_comment_only" 2 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 40 bin_merge_base_code_kept: a comment after the call, and a quoted #
+bf t40 <<'FIX'
+git diff "$(git merge-base origin/master HEAD)" # base
+git diff "a #b" "$(git merge-base origin/master HEAD)"
+FIX
+run t40
+accept "40 bin_merge_base_code_kept"
+
+# 41 marker_same_line_covers_one_line
+bf t41 <<'FIX'
+git diff origin/a origin/b # two-dot-ok: a deliberate two-tip compare
+git diff origin/master HEAD
+FIX
+run t41
+flag "41 marker_same_line_covers_one_line" 1 "bin/s.sh:3: bin-unnarrowed-origin-diff"
+
+# 42 marker_same_line_covers_one_line in a workflow
+wf t42 <<'FIX'
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"  # two-dot-ok: snapshot checkout, not a diff
+          echo "${{ github.event.pull_request.base.sha }}"
+FIX
+run t42
+flag "42 marker_same_line_covers_one_line wf" 1 "w.yml:2: workflow-event-base-sha"
+
+# 43 bin_three_dot_right_escaped_quote: an escaped quote may open the right side
+bf t43 <<'FIX'
+bash -c "git diff \"origin/a\"...\"origin/b\""
+bash -c "git diff origin/a...\"origin/b\""
+FIX
+run t43
+accept "43 bin_three_dot_right_escaped_quote"
+
+# 44 bin_three_dot_right_long_ref: the right side may use the long remote names
+bf t44 <<'FIX'
+git diff origin/a...refs/remotes/origin/b
+git diff "origin/a...refs/remotes/origin/b"
+git diff "origin/a"..."refs/remotes/origin/b"
+git diff 'origin/a'...'refs/remotes/origin/b'
+bash -c "git diff \"origin/a\"...\"refs/remotes/origin/b\""
+git diff origin/a...remotes/origin/b
+FIX
+run t44
+accept "44 bin_three_dot_right_long_ref"
+
+# 45 bin_two_dot_right_forms_still_hit: cases 43-44 with two dots, plus a third
+# operand after an accepted pair
+bf t45 <<'FIX'
+bash -c "git diff \"origin/a\"..\"origin/b\""
+bash -c "git diff origin/a..\"origin/b\""
+git diff origin/a..refs/remotes/origin/b
+git diff "origin/a..refs/remotes/origin/b"
+git diff "origin/a".."refs/remotes/origin/b"
+git diff 'origin/a'..'refs/remotes/origin/b'
+bash -c "git diff \"origin/a\"..\"refs/remotes/origin/b\""
+git diff origin/a..remotes/origin/b
+git diff origin/a...refs/remotes/origin/b origin/c
+bash -c "git diff \"origin/a\"...\"origin/b\" origin/c"
+FIX
+run t45
+flag "45 bin_two_dot_right_forms_still_hit" 10 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 46-53: a ref built by a substitution is read whole. Each three-dot case has a
+# two-dot twin with the same ref shapes.
+# 46 bin_three_dot_cmd_sub
+bf t46 <<'FIX'
+git diff "origin/$(default_branch)...HEAD"
+git diff "origin/$(default_branch)"...HEAD
+git diff origin/$(default_branch)...HEAD
+bash -c "git diff \"origin/$(default_branch)\"...HEAD"
+git diff "origin/release-$(cat VERSION)-rc...HEAD"
+git diff origin/a..."origin/$(default_branch)"
+git diff "origin/$(basename $(git symbolic-ref HEAD))...HEAD"
+git diff "origin/$((N + 1))"...HEAD
+git diff "origin/${A:-$(default_branch)}...HEAD"
+FIX
+run t46
+accept "46 bin_three_dot_cmd_sub"
+
+# 47 bin_two_dot_cmd_sub_still_hit
+bf t47 <<'FIX'
+git diff "origin/$(default_branch)..HEAD"
+git diff "origin/$(default_branch)"..HEAD
+git diff origin/$(default_branch) HEAD
+bash -c "git diff \"origin/$(default_branch)\"..HEAD"
+git diff "origin/release-$(cat VERSION)-rc..HEAD"
+git diff origin/a.."origin/$(default_branch)"
+git diff "origin/$(basename $(git symbolic-ref HEAD))..HEAD"
+git diff "origin/$((N + 1))"..HEAD
+git diff "origin/${A:-$(default_branch)}..HEAD"
+git diff "origin/a...origin/$(default_branch)" origin/c
+FIX
+run t47
+flag "47 bin_two_dot_cmd_sub_still_hit" 10 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 48 bin_three_dot_backtick_ref
+bf t48 <<'FIX'
+git diff origin/`default_branch`...HEAD
+git diff "origin/`default_branch`"...HEAD
+git diff "origin/`default_branch`-rc...HEAD"
+FIX
+run t48
+accept "48 bin_three_dot_backtick_ref"
+
+# 49 bin_two_dot_backtick_ref_still_hit: the last line's backticks close a code
+# span in a message. They must not be read as part of the ref.
+bf t49 <<'FIX'
+git diff origin/`default_branch`..HEAD
+git diff "origin/`default_branch`" HEAD
+git diff "origin/`default_branch`-rc..HEAD"
+MSG="run `git diff origin/master` not `...`"
+FIX
+run t49
+flag "49 bin_two_dot_backtick_ref_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 50 bin_three_dot_dots_inside_sub: ".." inside a substitution does not end the ref
+bf t50 <<'FIX'
+git diff "origin/$(cat ../base)...HEAD"
+git diff "origin/${REF%..*}"...HEAD
+git diff origin/`cat ../base`...HEAD
+FIX
+run t50
+accept "50 bin_three_dot_dots_inside_sub"
+
+# 51 bin_two_dot_dots_inside_sub_still_hit
+bf t51 <<'FIX'
+git diff "origin/$(cat ../base)..HEAD"
+git diff "origin/${REF%..*}"..HEAD
+git diff origin/`cat ../base`..HEAD
+FIX
+run t51
+flag "51 bin_two_dot_dots_inside_sub_still_hit" 3 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 52 bin_three_dot_origin_inside_sub_and_reflog
+bf t52 <<'FIX'
+git diff "origin/$(git rev-parse --abbrev-ref origin/HEAD)...HEAD"
+git diff origin/a..."origin/$(git rev-parse --abbrev-ref origin/HEAD)"
+git diff "origin/master@{1 week ago}...HEAD"
+FIX
+run t52
+accept "52 bin_three_dot_origin_inside_sub_and_reflog"
+
+# 53 bin_two_dot_origin_inside_sub_and_reflog_still_hit
+bf t53 <<'FIX'
+git diff "origin/$(git rev-parse --abbrev-ref origin/HEAD)..HEAD"
+git diff origin/a.."origin/$(git rev-parse --abbrev-ref origin/HEAD)"
+git diff "origin/master@{1 week ago}..HEAD"
+x="$(git diff origin/master)"...
+FIX
+run t53
+flag "53 bin_two_dot_origin_inside_sub_and_reflog_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

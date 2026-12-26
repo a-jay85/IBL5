@@ -525,6 +525,7 @@ def _failure_body(rc, extra_env=None, label="my-label", started="2026-09-10 12:0
     env = os.environ.copy()
     env.pop("POSTPLAN_LOG_FILE", None)
     env.pop("HARNESS_RESULT", None)
+    env["POSTPLAN_HARNESS_DIR"] = str(pathlib.Path(__file__).resolve().parents[1])
     env.update(extra_env or {})
     r = subprocess.run(
         ["bash", "-c", f'source "{PPN}" >/dev/null 2>&1; postplan_failure_body {rc} "{label}" "{started}"'],
@@ -690,3 +691,9 @@ def test_missing_library(tmp_path):
     script = f'source "{PPN}" >/dev/null 2>&1; conclude_status_badge 0; echo "rc=$?"'
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
     assert "rc=0" in r.stdout, f"Expected rc=0, got: {r.stdout!r} stderr: {r.stderr!r}"
+
+
+def test_job_string_ships_public_mask(tmp_path):
+    cmd = _generate_cmd(tmp_path)
+    assert "postplan_public_mask ()" in cmd
+    assert "POSTPLAN_HARNESS_DIR='" in cmd

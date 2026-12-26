@@ -1466,6 +1466,22 @@ case_stack_blocked() {
     local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
     stack_blocked_case $'\n\n'"$head"'| 1 | request /ibl5/api/v1/players on the worktree stack | API | post-impl | manual |' \
         'uses the app outside a test'
+    # A row that uses the stack is judged like a paragraph, whichever cell holds the step.
+    for step in '| 1 | on the worktree stack, toggle dark mode and compare the roster | Manual | post-impl | page |' \
+        '| 1 | toggle dark mode and compare the roster | Manual | post-impl | worktree stack |' \
+        '| 1 | the roster on the worktree stack | Manual | post-impl | toggle dark mode |' \
+        '| 1 | the roster on the worktree stack | CLI-executable | post-impl | toggle dark mode |' \
+        '| 1 | the roster on the worktree stack | PHPUnit | CI | `FooTest`, then toggle dark mode |'; do
+        stack_blocked_case $'\n\n'"$head$step" 'may use the stack for more than tests: toggle'
+    done
+    for step in '| 1 | on the worktree stack, the new column is stored | PHPUnit | CI | `FooTest` |' \
+        '| 1 | the new column renders on the worktree stack | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |' \
+        '| 1 | toggle dark mode stores the choice | PHPUnit | CI | `FooTest` |' \
+        '| 1 | the database tests pass on the worktree stack | CLI | post-impl | `bin/wt-db-test demo` |' \
+        '| 1 | the database tests pass on the worktree stack | CLI-executable | post-impl | exits 0 |' \
+        '| 1 | the worktree stack stores the toggle | CLI-executable | post-impl | `bin/test-wt-up` |'; do
+        tests_only_case "row about tests [$step]" "$STACK_DB_STEP$head$step"
+    done
     tests_only_case 'rows CI runs' "$STACK_DB_STEP$head"'| 1 | GET /ibl5/api/v1/players returns 200 | API | CI | `tests/e2e/api/a.spec.ts` |
 | 2 | click Save stores the row | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |
 | 3 | submit the form stores it | PHPUnit | CI | `FooTest` |'

@@ -401,6 +401,14 @@ def test_arming_path_is_two_way_self_governing():
     assert "arming-path:bin/lib/pr-armable.sh" in d.triggers
 
 
+@pytest.mark.parametrize("module", ["slim_review", "slim_reuse"])
+def test_seat_module_edit_is_self_governing(module):
+    path = f"tools/postplan-harness/harness/{module}.py"
+    d = _derive([("M", path)])
+    assert d.self_governing is True
+    assert f"arming-path:{path}" in d.triggers
+
+
 RUNNER = "tools/postplan-harness/runner.py"
 
 
@@ -413,6 +421,7 @@ def _runner_diff(*changed):
 @pytest.mark.parametrize("line", [
     '+        if _slim_hold(gh, pr, res, log):',
     '-    res.slim_review = slim_review.run(llm, worktree, plan, diff, pr, log)',
+    '-            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)',
 ])
 def test_runner_seat_feed_edit_is_self_governing(line):
     d = _derive([("M", RUNNER)], diff=_runner_diff(line))

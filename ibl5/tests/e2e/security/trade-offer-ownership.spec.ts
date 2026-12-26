@@ -82,6 +82,18 @@ function chooseRow(fd: FormData, side: 'user' | 'partner'): number | undefined {
   return (rows.find(({ field }) => field.type === '0') ?? rows[0])?.k;
 }
 
+/**
+ * A swap of picks leaves both salary totals alone, so a side that is already
+ * over the hard cap gets the cap refusal on every offer. Real league data has
+ * such teams.
+ */
+function bothSidesUnderCap(fd: FormData, hardCap: number): boolean {
+  const total = (from: number, to: number): number =>
+    fd.fields.slice(from, to).reduce((sum, field) => sum + (parseInt(field.contract, 10) || 0), 0);
+
+  return total(0, fd.switchCounter) <= hardCap && total(fd.switchCounter, fd.fieldsCounter) <= hardCap;
+}
+
 interface OfferForm {
   fd: FormData;
   url: string;
@@ -89,7 +101,7 @@ interface OfferForm {
   partnerRow: number;
 }
 
-/** Open partner forms in turn until one has a checkable row on both sides. */
+/** Open partner forms in turn until one can take an offer from both sides. */
 async function openOfferForm(page: Page): Promise<OfferForm> {
   await gotoWithRetry(page, 'modules.php?name=Trading');
   const hrefs = await page
@@ -101,15 +113,18 @@ async function openOfferForm(page: Page): Promise<OfferForm> {
     await page.goto(href);
     await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
     const fd = await extractFormData(page);
+    const hardCap = await page.evaluate(
+      () => (window as unknown as { IBL_TRADE_CONFIG: { hardCap: number } }).IBL_TRADE_CONFIG.hardCap,
+    );
     const userRow = chooseRow(fd, 'user');
     const partnerRow = chooseRow(fd, 'partner');
-    if (userRow !== undefined && partnerRow !== undefined) {
+    if (userRow !== undefined && partnerRow !== undefined && bothSidesUnderCap(fd, hardCap)) {
       found = { fd, url: page.url(), userRow, partnerRow };
       break;
     }
   }
 
-  expect(found, 'the league data must give both sides of some trade form a checkable row').not.toBeNull();
+  expect(found, 'some trade form must have a checkable row and cap room on both sides').not.toBeNull();
   return found as OfferForm;
 }
 
@@ -157,8 +172,12 @@ test.describe('Trade offer ownership: the sending side must own each checked ass
     const body = buildFormBody(fd, [], undefined, undefined, await getCsrfToken(page));
     body['index0'] = fd.fields[partnerRow].index;
     body['type0'] = fd.fields[partnerRow].type;
-    body['contract0'] = fd.fields[partnerRow].contract;
     body['check0'] = 'on';
+    // The cap check runs first and reads salaries from the POST. Zero them all
+    // so only the ownership check can refuse this offer.
+    for (let k = 0; k < fd.fieldsCounter; k++) {
+      body[`contract${k}`] = '0';
+    }
     before = await collectOfferIdSet(page);
 
     const response = await page.request.post(MAKE_ENDPOINT, { form: body });

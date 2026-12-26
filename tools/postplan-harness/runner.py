@@ -1088,7 +1088,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                              verify_head=True,
                                              allow_stacked_child=(stacked_restarts == 0))
             if outcome.stacked_child is not None:
-                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True, kind=outcome.error_kind)
@@ -1708,15 +1708,16 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
 
 class StackedChildAdopted(Exception):
     """A merged stacked child PR moved the remote head after the review pass. Deliberately
-    outside the HarnessError tree, so no inner `except HarnessError` can swallow it;
-    only run()'s outer handler catches it."""
+    outside the HarnessError tree, so no inner `except HarnessError` can swallow it.
+    run()'s outer handler ends it. The red-CI rescue notes it and raises it again."""
 
-    def __init__(self, phase, remote_sha, child_prs, evidence):
+    def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
+        self.prior_sha = prior_sha  # branch head this run knew before the child merged
 
 
-def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
+def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
     """Disarm, stop the old-tree CI watch, drop the old-tree review marker, then raise."""
     if pr:
         gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
@@ -1730,7 +1731,7 @@ def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
     prs = ", ".join(f"#{n}" for n in r.child_prs)
     log(f"{phase}: stacked child PR(s) {prs} merged into this branch; auto-merge "
         f"disarmed; restarting review, CI and arming on {r.remote_sha[:8]}")
-    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence)
+    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence, prior_sha)
 
 
 def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_restarts,
@@ -1741,7 +1742,7 @@ def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_res
                                       gh_cmd=gh_cmd, run_git=run_git,
                                       allow_stacked_child=(stacked_restarts == 0))
     if r.action == "stacked-child":
-        _restart_for_stacked_child(gh, log, pr, phase, r, bg_ci=bg_ci)
+        _restart_for_stacked_child(gh, log, pr, phase, r, prior_sha=sha, bg_ci=bg_ci)
     return r
 
 
@@ -1852,7 +1853,7 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
         if outcome.stacked_child is not None:
-            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
@@ -2088,7 +2089,7 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     finally:
         ciwatch.reap_background_watch(bg)
     if outcome.stacked_child is not None:
-        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                    disarm=True, kind=outcome.error_kind)
@@ -2741,7 +2742,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     finally:
                         ciwatch.reap_background_watch(bg)
                     if outcome.stacked_child is not None:
-                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                                    disarm=True, kind=outcome.error_kind)
@@ -5422,8 +5423,23 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str) -> str:
-    """The notice body; `where` is "the sticky comment's" or "this comment's"."""
+def _red_ci_adopted_note(adopted) -> str:
+    """What happens next when a stacked child's merge stopped ci-fix. The same run restarts
+    and may arm, so this text promises no hold."""
+    prs = ", ".join(f"#{n}" for n in adopted.child_prs)
+    return (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
+            "run starts over on the new head. Auto-merge stays off until that pass "
+            "decides.")
+
+
+def _red_ci_unreviewed_body(commits, where: str, adopted=None) -> str:
+    """The notice body; `where` is "the sticky comment's" or "this comment's".
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did."""
+    if adopted:
+        next_step = _red_ci_adopted_note(adopted)
+    else:
+        next_step = ("This PR stays held. Auto-merge was not armed. "
+                     "The next post-plan cycle runs a full review.")
     items = []
     for c in commits:
         if c == RED_CI_COMMITS_UNKNOWN:
@@ -5435,8 +5451,7 @@ def _red_ci_unreviewed_body(commits, where: str) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + "\n\nThis PR stays held. Auto-merge was not armed. "
-            "The next post-plan cycle runs a full review.")
+            + "\n\n" + next_step)
 
 
 def _red_ci_mark_sticky(gh, log, pr, block) -> None:
@@ -5466,17 +5481,20 @@ def _pushed_head(git, worktree, local_head) -> str:
         return local_head
 
 
-def _red_ci_notice(gh, log, slug, pr, info) -> None:
-    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
+def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
+    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
+    restarts, so every notice says that and leaves out the next-cycle line."""
     commits = list(info.get("ci_fix_commits") or [])
     if commits:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
+                                                           adopted))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's"))
+                 + _red_ci_unreviewed_body(commits, "this comment's", adopted))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -5495,12 +5513,13 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs a full review.\n")
     else:
         msg += "ci-fix pushed no commits.\n"
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs the full path.\n")
+    if adopted is not None:
+        msg += _red_ci_adopted_note(adopted) + "\n"
+    else:
+        msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
+                f"runs {'a full review' if commits else 'the full path'}.\n")
     msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
     if not _dm(msg):
         log("phase7 red-ci-rescue: DM not sent")
@@ -5582,6 +5601,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
         return end("armed")
     pre_fix = sha
+    adopted_child = None
     info["final_ci_exit"] = None
 
     def cleanup():
@@ -5589,13 +5609,17 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
+        if adopted_child is not None:
+            # The adoption reset the worktree to the child PR's commit, which is no ci-fix
+            # commit. End both lists at the head this run knew before the child merged.
+            local_head = pushed_head = adopted_child.prior_sha
         master = _merge_target(git)
         info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
                                                        master=master)
         info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
                                                              local_head, master=master)
         res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info)
+        _red_ci_notice(gh, log, slug, pr, info, adopted_child)
 
     global _active_rescue_cleanup
     _active_rescue_cleanup = cleanup
@@ -5607,6 +5631,9 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                          state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
+    except StackedChildAdopted as sc:
+        adopted_child = sc  # read by cleanup()
+        raise
     finally:
         # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
         # a repeated notice is better than a lost one.

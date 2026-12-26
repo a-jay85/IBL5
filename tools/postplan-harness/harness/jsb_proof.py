@@ -54,9 +54,17 @@ _HEADING_RE = re.compile(r"^## ", re.M)
 # IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
 _JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
 # An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
+# "not" or "never" directly before the verb turns the phrase into a read-only claim.
 _CHANGED_THERE_RE = re.compile(
     r"outside the IBL5 diff|not this diff"
-    r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b", re.I)
+    r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b"
+    r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|new) "
+    r"(?:in|to|on) (?:(?:the|a) )?(?:(?:private|separate|nested) )*jsb-native\b"
+    r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|lands?) there\b",
+    re.I)
+# Marker words that say a file is only read. `context` alone does not say so.
+_READ_ONLY_WORD_RE = re.compile(
+    r"\b(?:reference|read-?only|verif(?:y|ication)|template|no[- ]edit|no[- ]change|unchanged)\b")
 
 
 @dataclass
@@ -228,11 +236,30 @@ def _jsb_entries(plan_text: str) -> list[str]:
 
 def _unchanged_entry(note: str) -> bool:
     """True for an entry the plan marks as not changed. `(conditional)` may mark real work, so
-    it still counts as work. So does a note that says the file changes in jsb-native."""
+    it still counts as work. So does a note that says the file changes in jsb-native.
+    A note that names the jsb-native repo under "(context)" alone counts as work too, because it
+    explains where the file lives and never says the file is only read. A note also counts as work
+    when it says the file is edited, changed, created, modified, committed, extended or new in
+    jsb-native."""
     if _CHANGED_THERE_RE.search(note):
         return False
     marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(note)]
-    return bool(marks) and not any(m.startswith("(conditional") for m in marks)
+    if not marks or any(m.startswith("(conditional") for m in marks):
+        return False
+    if "jsb-native" in note.lower() and not any(map(_READ_ONLY_WORD_RE.search, marks)):
+        return False
+    return True
+
+
+def needs_commit_line(plan_text: str) -> bool:
+    """True when the plan shows jsb-native work and its Outcome has no jsb-native commit line.
+    `check` answers `no-marker` for the same plan. `bin/check-plan` gate JCL calls this."""
+    text = _outcome_text(plan_text, "")
+    if MARKER_PREFIX_RE.search(text):
+        return False
+    proof = _PROOF_LINE.search(text)
+    return (_proof_names_jsb(proof.group(1) if proof else "")
+            or not all(map(_unchanged_entry, _jsb_entries(plan_text))))
 
 
 # ---------------------------------------------------------------- the check

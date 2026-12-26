@@ -12,6 +12,8 @@ PP="$ROOT/bin/post-plan-now"
 TMP="$(mktemp -d)" || exit 1
 TMP="$(cd "$TMP" && pwd -P)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
+. "$ROOT/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$TMP/usage" || exit 1
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -24,7 +26,7 @@ check() { # <label> <want> <got>
     else FAIL=$((FAIL + 1)); echo "FAIL: $1 (want '$2', got '$3')"; fi
 }
 die() { echo "FAIL: $1" >&2; exit 1; }
-for t in git jq bun; do command -v "$t" >/dev/null || die "$t not on PATH"; done
+command -v git >/dev/null || die "git not on PATH"
 
 # Print the only line of <file> that holds the fixed string <anchor>.
 one_line() {
@@ -72,18 +74,18 @@ echo more >> "$R/NOTES.md"; save "$R" m4
 check "smoke-prod: docs edit stays docs-only" docs-only "$(smoke_verdict "$R")"
 
 # --- e2e-tests.yml: Compute VR coverage from changed files ---
+# Listing only, so this file runs in the Plan checks job, which has no bun for
+# this row. bin/test-no-renames-vr-coverage feeds the listing to the classifier.
 l=$(one_line "$E2E_YML" '"$VRCTX_BASE_SHA"...HEAD') || die "VR coverage listing"
 VR_LIST=$(diff_cmd <<< "$l"); [ -n "$VR_LIST" ] || die "VR coverage listing command"
-vr_global() {
-    local list
-    list=$(VRCTX_BASE_SHA=$(git -C "$1" rev-parse HEAD^); names "$1" "$VR_LIST")
-    ( cd "$ROOT" && printf '%s\n' "$list" | bin/vr-changed-coverage | jq -r '.globalChange' )
+vr_names() {
+    ( VRCTX_BASE_SHA=$(git -C "$1" rev-parse HEAD^); names "$1" "$VR_LIST" | sort | tr '\n' ' ' )
 }
 R="$TMP/vr"; new_repo "$R"; put "$R" "$CODE"; put "$R" ibl5/tests/OldTest.php; save "$R" base
 move "$R" "$CODE" ibl5/tests/Probe.php; save "$R" m1
-check "vr-coverage: class moved into tests is a global change" true "$(vr_global "$R")"
+check "vr-coverage: class moved into tests lists both names" "$CODE ibl5/tests/Probe.php " "$(vr_names "$R")"
 move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m2
-check "vr-coverage: test renamed inside tests is not global" false "$(vr_global "$R")"
+check "vr-coverage: test renamed inside tests lists only test paths" "ibl5/tests/NewTest.php ibl5/tests/OldTest.php " "$(vr_names "$R")"
 
 # --- bin/post-plan-now: "touches no production files" refusal ---
 PP_BLOCK=$(awk -v s='CHANGED=$( { git diff -z' -v e="| grep -v '^\$' || true)" '

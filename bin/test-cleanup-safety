@@ -325,7 +325,7 @@ orphan_pair() {
     if [ -d "$2/worktrees/$3" ]; then pass "$1-dir-kept"; else failcase "$1-dir-kept"; fi
 }
 orphan_env() { local m; m="$(new_env)"; ( cd "$m" && pwd -P ); }
-MOVED_WHY='moved or copied worktree, may hold uncommitted work'
+MOVED_WHY='git can no longer read it at this path, so unsaved work cannot be ruled out'
 
 e="$(orphan_env)"
 add_open_wt "$e" mvedit
@@ -341,17 +341,33 @@ add_open_wt "$e" mvclean
 mv "$e/worktrees/mvclean" "$e/worktrees/mvclean-new"
 orphan_pair "moved-clean" "$e" mvclean-new "$MOVED_WHY"
 
-# A locked record is never pruned, and a copy names a live worktree's record.
+# A locked record is never pruned, so git still reads the moved directory.
 e="$(orphan_env)"
 add_open_wt "$e" mvlock
 git -C "$e" worktree lock "$e/worktrees/mvlock"
 mv "$e/worktrees/mvlock" "$e/worktrees/mvlock-new"
-add_open_wt "$e" cporig
-cp -R "$e/worktrees/cporig" "$e/worktrees/cporig-copy"
 orphan_pair "moved-locked" "$e" mvlock-new "$MOVED_WHY"
-orphan_pair "copied-worktree" "$e" cporig-copy "$MOVED_WHY"
 
-# Standalone clones: a dirty one and an unreadable one stay, a clean one goes.
+# A copy names a live worktree's record: an edited copy stays, a clean copy goes,
+# and a copy whose index git cannot read stays.
+e="$(orphan_env)"
+add_open_wt "$e" cporig
+cp -R "$e/worktrees/cporig" "$e/worktrees/cpedit"
+printf 'unsaved\n' >> "$e/worktrees/cpedit/README.md"
+cp -R "$e/worktrees/cporig" "$e/worktrees/cpclean"
+mkdir -p "$e/worktrees/plaindir"
+out="$(run_cleanup "$e")"
+assert_match "copy-clean-dry-run-removes" 'WOULD remove orphan: cpclean$' "$out"
+assert_match "plain-dir-dry-run-removes" 'WOULD remove orphan: plaindir$' "$out"
+orphan_pair "copy-edited" "$e" cpedit 'has uncommitted or untracked changes'
+for c in cpclean plaindir; do
+    if [ -d "$e/worktrees/$c" ]; then failcase "$c-real-run-removes"; else pass "$c-real-run-removes"; fi
+done
+cp -R "$e/worktrees/cporig" "$e/worktrees/cpbroken"
+printf 'junk' > "$e/.git/worktrees/cporig/index"
+orphan_pair "copy-unreadable" "$e" cpbroken 'git cannot read it, so it may hold uncommitted work'
+
+# Standalone clones stay whatever their state: dirty, unreadable or clean.
 e="$(orphan_env)"
 mkdir -p "$e/worktrees"
 for c in clonedirty clonebroken cloneclean; do
@@ -360,14 +376,8 @@ done
 printf 'new\n' > "$e/worktrees/clonedirty/untracked.txt"
 printf 'unsaved\n' >> "$e/worktrees/clonebroken/README.md"
 rm -f "$e/worktrees/clonebroken/.git/HEAD"
-mkdir -p "$e/worktrees/plaindir"
-out="$(run_cleanup "$e")"
-assert_match "clone-clean-dry-run-removes" 'WOULD remove orphan: cloneclean$' "$out"
-assert_match "plain-dir-dry-run-removes" 'WOULD remove orphan: plaindir$' "$out"
-orphan_pair "clone-dirty" "$e" clonedirty 'has uncommitted or untracked changes'
-orphan_pair "clone-broken" "$e" clonebroken 'git cannot read it, so it may hold uncommitted work'
-for c in cloneclean plaindir; do
-    if [ -d "$e/worktrees/$c" ]; then failcase "$c-real-run-removes"; else pass "$c-real-run-removes"; fi
+for c in clonedirty clonebroken cloneclean; do
+    orphan_pair "$c" "$e" "$c" 'it is a standalone clone'
 done
 
 # Two records for one path: git prunes the second but does not list it as

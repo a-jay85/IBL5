@@ -158,26 +158,20 @@ worktree_records() {
     fi
 }
 
-# orphan_keep_reason <dir>: print why an orphan directory must be kept; print
-# nothing when it holds no work git could tell us about. A linked worktree has a
-# .git FILE that names a record in the main repo. An orphan is not registered at
-# its own path, so that record is stale (the directory was moved) or belongs to
-# another worktree (a copy). A real run may just have pruned it, and then git
-# cannot say what changed here. Always keep such a directory and never ask git,
-# so a dry run and a real run decide alike. Fail closed: a .git directory that
-# git cannot read is a keep reason too.
+# orphan_keep_reason <dir>: print why an orphan directory with a .git entry must
+# be kept; print nothing when git sees no unsaved work in it. Call it after
+# orphan_dir_keep_reason, which already keeps standalone clones and moved
+# worktrees, so what is left here is a copy of a live worktree. Without a .git
+# entry git would walk up to the main repo, so do not ask. Fail closed: a
+# directory that git cannot read is a keep reason too.
 orphan_keep_reason() {
     local dir="$1" dirt
-    if [ -d "$dir/.git" ]; then
-        # --git-dir: with a broken .git, plain `git -C` walks up to the main repo.
-        if ! dirt=$(git --no-optional-locks --git-dir="$dir/.git" --work-tree="$dir" \
-                status --porcelain --untracked-files=all 2>/dev/null); then
-            echo "git cannot read it, so it may hold uncommitted work"
-        elif [ -n "$dirt" ]; then
-            echo "has uncommitted or untracked changes"
-        fi
-    elif [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
-        echo "moved or copied worktree, may hold uncommitted work"
+    [ -e "$dir/.git" ] || [ -L "$dir/.git" ] || return 0
+    if ! dirt=$(git --no-optional-locks -C "$dir" \
+            status --porcelain --untracked-files=all 2>/dev/null); then
+        echo "git cannot read it, so it may hold uncommitted work"
+    elif [ -n "$dirt" ]; then
+        echo "has uncommitted or untracked changes"
     fi
 }
 
@@ -579,17 +573,10 @@ if [ "$ALL" = true ]; then
 
             # Safety: keep a directory that may hold unsaved work. This runs
             # first, so no process is stopped in a directory that stays.
-            keep_reason="$(orphan_keep_reason "$dir")"
-            if [ -n "$keep_reason" ]; then
-                echo "  SKIP orphan $dir_name: $keep_reason"
+            orphan_reason="$(orphan_keep_reason "$dir")"
+            if [ -n "$orphan_reason" ]; then
+                skip_orphan "$dir" "$orphan_reason"
                 echo "           To remove: rm -rf $dir"
-                SKIPPED=$((SKIPPED + 1))
-                # Spare its Docker stacks too, as skip_orphan does.
-                if kept_slugs=$(find "$dir" -name .git -prune -o -name .wt-slug -type f -exec awk 1 {} + 2>/dev/null); then
-                    KEPT_ORPHAN_SLUGS="$KEPT_ORPHAN_SLUGS $kept_slugs"
-                else
-                    KEPT_ORPHAN_SLUGS_UNKNOWN=true
-                fi
                 continue
             fi
 

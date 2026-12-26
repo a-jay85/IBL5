@@ -433,6 +433,24 @@ nested_checkout_keep_reason() {
     return 0
 }
 
+# linked_record_is_live <dir>: succeed when the worktree record that <dir>/.git
+# names belongs to a worktree that still exists and uses that record. True for a
+# copy of a live worktree. False for a moved worktree and for a second record of
+# one path, both of which `git worktree prune` drops. Fails when git cannot say.
+linked_record_is_live() {
+    local admin home home_admin
+    admin=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    home=$(cat "$admin/gitdir" 2>/dev/null) || return 1
+    case "$home" in
+        '') return 1 ;;
+        /*) ;;
+        *) home="$admin/$home" ;;
+    esac
+    [ -e "$home" ] || return 1
+    home_admin=$(git -C "${home%/.git}" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    [ "$home_admin" -ef "$admin" ]
+}
+
 # orphan_dir_keep_reason <dir> <repo_root>: print why bin/cleanup must keep a
 # directory that git does not list as a worktree of <repo_root>; print nothing
 # when it is this checkout's leftover. Always returns 0. A second clone beside
@@ -488,7 +506,13 @@ orphan_dir_keep_reason() {
         fi
         # The has_* guards read a broken gitdir as "clean", so ask git first.
         if ! git -C "$dir" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
-            echo "git can no longer read it, so unsaved work cannot be ruled out"
+            echo "git can no longer read it at this path, so unsaved work cannot be ruled out"
+            return 0
+        fi
+        # A moved worktree still reads through its old record until a real run
+        # prunes it. Keep it now, so a dry run and a real run decide alike.
+        if ! linked_record_is_live "$dir"; then
+            echo "git can no longer read it at this path, so unsaved work cannot be ruled out"
             return 0
         fi
         nested_checkout_keep_reason "$dir"

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+# check-manual-testing-gate-corpus [--corpus <file>] [--fixtures <dir>]: runs every
+# adversarial PR body in the corpus through the three Manual Testing gate readers and
+# fails when one differs from the verdict the corpus expects. Offline: it reads recorded
+# GitHub renders, and a body with no recorded render is an error, never a skip.
+# Exit: 0 every case matches, 1 a mismatch, 2 usage error, bad corpus or missing render.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* tools/postplan-harness/*
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+HARNESS = ROOT / "tools" / "postplan-harness"
+sys.path.insert(0, str(HARNESS))
+from harness import armable, manual_html  # noqa: E402
+
+VERDICTS = ("CLEARED", "UNKNOWN", "HELD unchecked", "HELD no-rows", "HELD render-failed")
+SHELL = 'source "$1" && pr_manual_testing_clearance "$2" && _pr_mt_classify "$2"'
+
+
+def load(path: Path) -> list[dict]:
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    if not cases:
+        raise ValueError("corpus is empty")
+    ids = [c["id"] for c in cases]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate case id")
+    for c in cases:
+        if c["verdict"] not in VERDICTS or c["check_exit"] not in (0, 1, 2) or not c["source"]:
+            raise ValueError(f"bad expected values in case {c['id']}")
+        c["body"].encode("utf-8")
+    return cases
+
+
+def observed(body: str) -> dict[str, str]:
+    # The body goes in as one argv word: `$(...)` would drop its trailing newline.
+    shell = subprocess.run(["bash", "-c", SHELL, "_", str(ROOT / "bin/lib/pr-armable.sh"), body],
+                           capture_output=True, text=True)
+    lines = shell.stdout.splitlines() + ["<no output>", "<no output>"]
+    with tempfile.TemporaryDirectory() as tmp:
+        body_file = Path(tmp) / "body.md"
+        body_file.write_bytes(body.encode("utf-8"))
+        check = subprocess.run([str(ROOT / "bin/check-pr-manual-testing"), "--body-file", str(body_file)],
+                               capture_output=True, text=True)
+    return {
+        "pr-armable.sh": lines[0],
+        "pr-armable.sh reason": lines[1],
+        "armable.py": armable.manual_testing_verdict(body),
+        "check-pr-manual-testing": f"exit {check.returncode}",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="check-manual-testing-gate-corpus")
+    parser.add_argument("--corpus", type=Path, default=HARNESS / "tests/fixtures/manual_testing_gate_corpus.json")
+    parser.add_argument("--fixtures", type=Path, default=HARNESS / "tests/fixtures/manual_html")
+    args = parser.parse_args(argv)
+    try:
+        cases = load(args.corpus)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"check-manual-testing-gate-corpus: bad corpus: {exc}", file=sys.stderr)
+        return 2
+    fixtures = str(args.fixtures.resolve())
+    # A missing render reads HELD render-failed in every caller, which could match an
+    # expected hold by accident. So look for each render before any verdict is read.
+    missing = [c["id"] for c in cases if manual_html.fixture_html(
+        fixtures, hashlib.sha256(c["body"].encode("utf-8")).hexdigest()) is None]
+    if missing:
+        print(f"check-manual-testing-gate-corpus: no recorded render for: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    for name in ("IBL5_MANUAL_HTML_RECORD", "IBL5_MANUAL_HTML_RECORD_GH"):
+        os.environ.pop(name, None)
+    os.environ["IBL5_MANUAL_HTML_FIXTURES"] = fixtures
+    os.environ["GH_CMD"] = "false"
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(observed, [c["body"] for c in cases]))
+    bad = 0
+    for case, got in zip(cases, results):
+        state = case["verdict"].split(" ")[0]
+        want = {"pr-armable.sh": state, "pr-armable.sh reason": case["verdict"], "armable.py": state,
+                "check-pr-manual-testing": f"exit {case['check_exit']}"}
+        for reader, value in want.items():
+            if got[reader] != value:
+                bad += 1
+                print(f"MISMATCH {case['id']} ({case['source']}) {reader}: expected {value}, got {got[reader]}")
+    print(f"check-manual-testing-gate-corpus: {len(cases)} cases, {bad} mismatches")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

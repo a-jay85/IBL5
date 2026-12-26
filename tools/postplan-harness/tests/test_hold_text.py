@@ -285,10 +285,18 @@ def test_ui_app_path_list_matches_classifier():
     assert "".join(re.findall(r"'([^\n]*)'", block.group(0))) == hold_text._UI_APP_PATH_RE
     for path in ("ibl5/design/input.css", "ibl5/classes/UI/Table.php", UI_VIEW, UI_RENDERER,
                  "ibl5/classes/Player/PlayerFormatter.php", "ibl5/index.php",
-                 "ibl5/favicon.ico", "ibl5/tests/e2e/visual/a.spec.ts-snapshots/a.png"):
+                 "ibl5/favicon.ico"):
         text = hold_text.plain_hold(
             ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {path}"))
         assert "pages league GMs see" in text and "tooling" not in text, path
+
+
+def test_ui_review_floor_screenshot_baseline_builds_no_page():
+    png = "ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/a.png"
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {png}")
+    assert hold_text.plain_hold(c) == (
+        f"This PR changes screenshot baselines ({png}), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
 
 
 @pytest.mark.parametrize("reason", ["ui classifier error", "ui classifier unavailable"])

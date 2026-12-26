@@ -248,6 +248,7 @@ def _removed_guards(reason: str) -> str:
 _UI_HOLD_PREFIX = "UI-touching PR awaiting human-signoff"
 _UI_FILES_SHOWN = 5
 # The page-building block at the top of UI_PATH_RE in bin/lib/ui-change-classifier.sh.
+# Its `-snapshots/` entry matches screenshot baselines, which the note names on their own.
 # Every other path the classifier holds is a dependency file or screenshot-review tooling.
 # tests/test_hold_text.py fails when the two differ.
 _UI_APP_PATH_RE = (
@@ -271,7 +272,7 @@ def _shown(files) -> str:
 
 
 def _ui_review_floor(r: str) -> str:
-    """Condition (8): say which held files build pages, set dependencies, or are screenshot tooling."""
+    """Condition (8): say which held files build pages, set dependencies, or check screenshots."""
     ask = "Add the `human-approved` label after you check it."
     if r.startswith("ui classifier"):
         return ("Post-plan could not run the check that finds files behind pages league GMs "
@@ -280,15 +281,20 @@ def _ui_review_floor(r: str) -> str:
     ui_files = [f for f in rest.split(", ") if f] if sep and r.startswith(_UI_HOLD_PREFIX) else []
     if not ui_files:
         return "This PR changes files that build pages league GMs see, so it needs your OK. " + ask
-    app = [f for f in ui_files if re.search(_UI_APP_PATH_RE, f)]
+    # The classifier's top block also matches screenshot baselines. A baseline builds no page.
+    baselines = [f for f in ui_files if "-snapshots/" in f]
+    app = [f for f in ui_files if f not in baselines and re.search(_UI_APP_PATH_RE, f)]
     deps = [f for f in ui_files if re.search(_UI_DEPENDENCY_PATH_RE, f)]
-    tooling = [f for f in ui_files if f not in app and f not in deps]
+    tooling = [f for f in ui_files if f not in baselines and f not in app and f not in deps]
     parts = []
     if app:
         parts.append(f"files that build pages league GMs see ({_shown(app)})")
     if deps:
         parts.append(f"dependency files the live site builds from ({_shown(deps)}), "
                      "which could change how pages look")
+    if baselines:
+        parts.append(f"screenshot baselines ({_shown(baselines)}), "
+                     "which could hide a screen change")
     if tooling:
         parts.append(f"the screenshot-review tooling ({_shown(tooling)}), "
                      "which could hide a screen change")

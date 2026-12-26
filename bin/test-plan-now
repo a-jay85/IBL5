@@ -1453,8 +1453,8 @@ prompt2=$(printf '%s\n' "$dry2" | sed -n 's/^  prompt: //p')
 # Phase 1g row 5: sidecar uuid matches runner SESSION_ID, two runs mint different uuids.
 runner1=$(printf '%s\n' "$dry1" | sed -n 's/^  runner: //p')
 runner2=$(printf '%s\n' "$dry2" | sed -n 's/^  runner: //p')
-sidecar1="${runner1%.sh}.session"
-sidecar2="${runner2%.sh}.session"
+sidecar1="${runner1:+${runner1%.sh}.session}"
+sidecar2="${runner2:+${runner2%.sh}.session}"
 [ -f "$sidecar1" ] || fail "first DRY_RUN left no .session sidecar at $sidecar1"
 [ -f "$sidecar2" ] || fail "second DRY_RUN left no .session sidecar at $sidecar2"
 sid1=$(< "$sidecar1")
@@ -2246,7 +2246,7 @@ want    "R-1 runner has MODEL"               "$R1_RUNNER_CONTENT" "MODEL=claude-
 want    "R-1 runner has DISPOSITION=queue"    "$R1_RUNNER_CONTENT" "DISPOSITION=queue"
 CNT=$(grep -c '^CONTINUE_MSG=.\{20,\}' "$RES_RUNNER" 2>/dev/null || printf '0')
 [ "$CNT" = 1 ] && ok "R-1 CONTINUE_MSG is non-empty" || fail "R-1 CONTINUE_MSG is non-empty (count=$CNT)"
-R1_SIDECAR="${RES_RUNNER%.sh}.session"
+R1_SIDECAR="${RES_RUNNER:+${RES_RUNNER%.sh}.session}"
 R1_SIDECAR_CONTENT=$(cat "$R1_SIDECAR" 2>/dev/null | tr -d '[:space:]')
 [ "$R1_SIDECAR_CONTENT" = "$RES_UUID" ] && ok "R-1 sidecar has RES_UUID" || \
     fail "R-1 sidecar has RES_UUID (got: $R1_SIDECAR_CONTENT)"
@@ -2440,8 +2440,8 @@ run_resume --resume "$TS1"
 RUNNER2="$RES_RUNNER"
 TS2=$(basename "${RUNNER2%.sh}"); TS2="${TS2#plan-now-}"
 TS1_SESSION=$(cat "$RL/plan-now-$TS1.session" 2>/dev/null | tr -d '[:space:]')
-R2_SIDECAR=$(cat "${RUNNER2%.sh}.session" 2>/dev/null | tr -d '[:space:]')
-[ "$TS1_SESSION" = "$R2_SIDECAR" ] && ok "R-12 RUNNER2 sidecar matches TS1 session" || \
+R2_SIDECAR=$(cat "${RUNNER2:+${RUNNER2%.sh}.session}" 2>/dev/null | tr -d '[:space:]')
+[ -n "$RUNNER2" ] && [ "$TS1_SESSION" = "$R2_SIDECAR" ] && ok "R-12 RUNNER2 sidecar matches TS1 session" || \
     fail "R-12 RUNNER2 sidecar matches TS1 session (ts1=$TS1_SESSION, r2=$R2_SIDECAR)"
 RUNNER2_CONTENT=$(cat "$RUNNER2" 2>/dev/null)
 want    "R-12 RUNNER2 has RESUME_FROM TS1"  "$RUNNER2_CONTENT"  "RESUME_FROM=$TS1"
@@ -2609,7 +2609,7 @@ ARM1_DRY=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STUB" PLAN_NOW_PLANS_DIR="$PLANS
 ARM1_RUNNER=$(printf '%s\n' "$ARM1_DRY" | sed -n 's/^  runner: //p')
 CNT=$(grep -c '^CONTINUE_MSG=.\{20,\}' "$ARM1_RUNNER" 2>/dev/null || printf '0')
 [ "$CNT" = 1 ] && ok "AR-M1 fresh runner CONTINUE_MSG is non-empty" || fail "AR-M1 fresh runner CONTINUE_MSG is non-empty (count=$CNT)"
-rm -f "$ARM1_RUNNER" "${ARM1_RUNNER%.sh}.session"
+[ -n "$ARM1_RUNNER" ] && rm -f "$ARM1_RUNNER" "${ARM1_RUNNER%.sh}.session"
 
 # AR-P1 the headless wait-for-ack rule is pinned on both prompt surfaces.
 AR_RULE='Never end your turn while a section you sent has not landed.'
@@ -2717,8 +2717,8 @@ DRP_DRY=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STUB" PLAN_NOW_PLANS_DIR="$PLANS"
 DRP_RUNNER=$(printf '%s\n' "$DRP_DRY" | sed -n 's/^  runner: //p')
 DRP_SID=$(sed -n 's/^SESSION_ID=//p' "$DRP_RUNNER")
 STUB_MARKER=1 STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh" STUB_RESUME_BIN="$PLAN_NOW" \
-    bash "$DRP_RUNNER" > "${DRP_RUNNER%.sh}.log" 2>&1 || true
-want "$c: the first run pauses" "$(cat "${DRP_RUNNER%.sh}.log")" "plan-now: RESULT paused"
+    bash "$DRP_RUNNER" > "${DRP_RUNNER:+${DRP_RUNNER%.sh}.log}" 2>&1 || true
+want "$c: the first run pauses" "$(cat "${DRP_RUNNER:+${DRP_RUNNER%.sh}.log}")" "plan-now: RESULT paused"
 [ -f "$GATE_DIR/markers/$DRP_SID.json" ] && ok "$c: the pause wrote markers/<sid>.json" || fail "$c: no markers/<sid>.json to resume"
 DRP_BEFORE=$(gate_state)
 run_resume --resume-paused "$DRP_SID"

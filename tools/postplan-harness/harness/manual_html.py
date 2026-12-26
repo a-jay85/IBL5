@@ -206,6 +206,9 @@ class _Reader(HTMLParser):
         if not self._window:
             if not self._literal:
                 self._count_outside(self._open_text(data))
+            elif data.strip():
+                # Code took the line start, so a `[]` right after it is not a box.
+                self._li_pending = self._line_start = self._await_strong = False
             return
         self.text.append(data)
         self.key.append(data)

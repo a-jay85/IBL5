@@ -371,6 +371,13 @@
   "body": "Reads `- [ ]` rows.\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
  },
  {
+  "id": "before-code-span-then-brackets",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Summary\n\n- `int`[] typing added\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
   "id": "before-empty-brackets",
   "source": "no-over-hold",
   "verdict": "CLEARED",

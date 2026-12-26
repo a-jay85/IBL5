@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -1056,3 +1057,11 @@ def test_docs_refresh_rules_date_only_rejects_other_edits(body):
 def test_docs_refresh_rules_date_only_rejects_missing_section_and_non_rules_path():
     assert not docs_refresh_rules_date_only(_RULES_X, None)
     assert not docs_refresh_rules_date_only("ibl5/docs/a.md", "x")
+
+
+@pytest.mark.parametrize("case_id,ticked", [("near-miss-ticked-row", False),
+                                            ("before-near-miss-ticked", True)])
+def test_all_rows_ticked_false_with_open_box_before(case_id, ticked):
+    corpus = Path(__file__).parent / "fixtures" / "manual_testing_gate_corpus.json"
+    bodies = {c["id"]: c["body"] for c in json.loads(corpus.read_text(encoding="utf-8"))}
+    assert all_rows_ticked(bodies[case_id]) is ticked

@@ -11,7 +11,7 @@ Stdlib only, and no import from `harness`: shell callers run this file by path
 
 The window runs from each `<h2>` whose text starts with "Manual Testing" (not inside a
 blockquote or list item) to the next top-level `<h1>`/`<h2>`. A heading nested in
-`<details>` or a quote stays inside the section. Fail closed: a failed render, or a raw
+`<details>` or a quote stays inside the section. An open box before or after the section holds too. Fail closed: a failed render, or a raw
 `## Manual Testing` line outside an HTML comment whose text the HTML never shows, is
 `HELD render-failed`. A heading quoted in a fence shows as code, so it reads as no section.
 
@@ -47,6 +47,9 @@ _STRUCK = {"del", "s", "strike"}
 # A rendered line that opens with list markers and then `[ ]` reads as an open step, even
 # where GitHub drew it as text (a continuation line after a <br>, a nested marker).
 _OPEN_TEXT_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[\s*\]")
+# Before the first section a bare `[]` opens table cells and prose (`| null | [] |`), and no
+# box is there to tick, so only `[ ]` with blank space inside counts.
+_OPEN_BEFORE_RE = re.compile(_OPEN_TEXT_RE.pattern.replace(r"\[\s*\]", r"\[\s+\]"))
 # Mid-line, a `[ ]` with blank space inside still reads as an open box to a person
 # (`- **Row 2** [ ] check by hand`). A bare `[]` there is too common in prose to count.
 _OPEN_MIDLINE_RE = re.compile(r"\[[ \t]+\]")
@@ -61,6 +64,8 @@ _RAW_SENTINEL_RE = re.compile(r"(?mi)^[ \t]*No manual testing needed")
 # Comments as GitHub hides them: one that opens a line runs to its close (or the end), and a
 # mid-line one hides text only when it closes. A lone mid-line `<!--` hides nothing.
 _HIDDEN_COMMENT_RE = re.compile(r"(?m)^ {0,3}<!--(?s:.*?)(?:-->|\Z)|<!--(?s:.*?)-->")
+# The gate-backtest state lives in a hidden comment, so no rendered text shows a change to it.
+_STATE_COMMENT_RE = re.compile(r"<!--\s*gate-backtest-state:.*?-->", re.S)
 # Tail-clause AND gate. Strips the sentinel prefix plus any hyphen / en-dash / em-dash
 # run to isolate the tail.
 SENTINEL_PREFIX_RE = re.compile(r"^\s*No manual testing needed\s*[—–-]*\s*", re.IGNORECASE)
@@ -108,6 +113,9 @@ class _Reader(HTMLParser):
         # Open boxes after a top-level h1/h2 ended the window. A new heading inside the
         # section must not hide a step a person still has to do, so these hold too.
         self.open_after = 0
+        # Open boxes before the first Manual Testing section (all of them when there is
+        # none). A box under a near-miss heading such as `### Manual Testing` lands here.
+        self.open_before = 0
         # (ticked_rows, len(paragraphs)) where each Manual Testing section opens, so each
         # section is judged alone: one section's rows or sentinel cannot clear another.
         self.starts: list[tuple[int, int]] = []
@@ -142,9 +150,11 @@ class _Reader(HTMLParser):
                 self._await_strong = self._top_level_item()
             else:
                 self.open_boxes += 1  # checkbox
-        elif self.section_found and not self._window and tag == "input" \
-                and attr.get("type") == "checkbox" and "checked" not in attr:
-            self.open_after += 1
+        elif not self._window and tag == "input" and attr.get("type") == "checkbox":
+            # The box took the line start, so a `[]` in the row's own text is not a second box.
+            self._li_pending = self._line_start = False
+            if "checked" not in attr:
+                self._count_outside(1)
         elif self._await_strong:
             if tag == "strong":
                 self.ticked_rows += 1
@@ -199,8 +209,11 @@ class _Reader(HTMLParser):
         if self._heading_tag:
             self._heading_text += data
         if not self._window:
-            if self.section_found and not self._literal:
-                self.open_after += self._open_text(data)
+            if not self._literal:
+                self._count_outside(self._open_text(data))
+            elif data.strip():
+                # Code took the line start, so a `[]` right after it is not a box.
+                self._li_pending = self._line_start = self._await_strong = False
             return
         self.text.append(data)
         self.key.append(data)
@@ -217,15 +230,23 @@ class _Reader(HTMLParser):
             return
         self.open_boxes += self._open_text(data)
 
+    def _count_outside(self, n: int) -> None:
+        """Count open boxes outside a section: before the first one, or after one ended."""
+        if self.section_found:
+            self.open_after += n
+        else:
+            self.open_before += n
+
     def _open_text(self, data) -> int:
         """How many rendered lines in `data` read as an open step."""
         found = 0
+        open_re = _OPEN_TEXT_RE if self.section_found else _OPEN_BEFORE_RE
         for i, line in enumerate(data.split("\n")):
             if i:
                 self._line_start = True
             if not line.strip():
                 continue
-            if ((self._line_start or self._li_pending) and _OPEN_TEXT_RE.match(line)) \
+            if ((self._line_start or self._li_pending) and open_re.match(line)) \
                     or _OPEN_MIDLINE_RE.search(line):
                 found += 1
             self._line_start = False
@@ -251,11 +272,13 @@ class ManualInputs:
     open_after: int = 0
     # (ticked rows, sentinel or None) for each Manual Testing section, in body order.
     sections: tuple = ()
+    # Open boxes before the first Manual Testing section.
+    open_before: int = 0
 
     @property
     def section_key(self) -> tuple:
         return (self.section_found, self.open_boxes, self.ticked_rows, self.sentinel, self.section_text,
-                self.key_text, self.open_after, self.sections)
+                self.key_text, self.open_after, self.open_before, self.sections)
 
     def per_section(self) -> tuple:
         return self.sections or ((self.ticked_rows, self.sentinel),)
@@ -396,7 +419,7 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
                         ticked_rows=r.ticked_rows, sentinel=sentinel,
                         section_text=" ".join("".join(r.text).split()), boxes=r.boxes,
                         key_text=" ".join("".join(r.key).split()), open_after=r.open_after,
-                        sections=sections)
+                        sections=sections, open_before=r.open_before)
 
 
 def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) -> tuple[str, str]:
@@ -405,7 +428,7 @@ def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) ->
         return ("HELD", "render-failed")
     if not inp.section_found:
         return ("UNKNOWN", "")
-    if inp.open_boxes or inp.open_after:
+    if inp.open_boxes or inp.open_after or inp.open_before:
         return ("HELD", "unchecked")
     # Every section must clear by itself, with a ticked row or the sentinel.
     for ticked, sentinel in inp.per_section():
@@ -424,6 +447,8 @@ def guard_section(current: str, proposed: str, restore: Callable[[str, str], str
     Tries `restore(proposed, current)` once when the sections differ, and falls back to
     `current` when the restored section still differs or `current` cannot be rendered.
     """
+    if _STATE_COMMENT_RE.findall(proposed) != _STATE_COMMENT_RE.findall(current):
+        return current
     cur = inputs_for(current)
     if not cur.render_ok:
         return current

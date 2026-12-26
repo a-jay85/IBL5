@@ -94,8 +94,10 @@ def _last_code_review(data) -> dict:
 
 
 def _sticky_tail(comment: str) -> str:
-    """The upsert marker on the comment's last line, or "" when it carries none."""
-    m = _STICKY_TAIL_RE.search((comment or "").replace("\r\n", "\n").rstrip())
+    """The upsert marker on the comment's last line, or "" when it carries none.
+
+    One trailing attribution footer is ignored."""
+    m = _STICKY_TAIL_RE.search(_strip_footer(comment).replace("\r\n", "\n").rstrip())
     return m.group(1) if m else ""
 
 

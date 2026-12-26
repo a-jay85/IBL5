@@ -348,6 +348,82 @@ probe_4b_trusted_authors_kept() {
     done
 }
 
+# --- bin/lib/prior-review.sh ---
+PR_HEAD=0123456789abcdef0123456789abcdef01234567
+PR_TREE=89abcdef0123456789abcdef0123456789abcdef
+PR_FOOT=$'\n\n<!-- claude-attribution --><sub>Written by Claude Code</sub>'
+PR_REVIEWED=$'### Code review\n\nNo issues found.\n\n'"<!-- reviewed-head: $PR_HEAD -->"
+PR_CUT="<!-- pr-review-done: v1 tree=$PR_TREE important=0 unanchored=0 degraded=1 -->"
+PR_CLEAN="<!-- pr-review-done: v1 tree=$PR_TREE important=0 unanchored=0 degraded=0 -->"
+
+# own_view <body>: one VIEW comment by the login the stub reports.
+own_view() { view U a-jay85 OWNER "$1"; }
+
+# prior_rc <comments|reviews>: VIEW objects on stdin; prints the reader's exit code for PR_HEAD.
+prior_rc() {
+    local rc=0
+    jq -sc --arg h "$PR_HEAD" --arg k "$1" \
+        '{login: "a-jay85", headRefOid: $h, comments: [], reviews: []} + {($k): .}' > "$T/f"
+    stub_gh "$T/f"
+    prior_review_covers_head 7 "$T/gh" || rc=$?
+    echo "$rc"
+}
+
+prior_review_stamped_head_covers() {
+    local crlf="$PR_REVIEWED$PR_FOOT"
+    crlf="${crlf//$'\n'/$'\r\n'}"$'\r\n'
+    is "$1 unstamped comment" "$(own_view "$PR_REVIEWED" | prior_rc comments)" 0
+    is "$1 stamped comment" "$(own_view "$PR_REVIEWED$PR_FOOT" | prior_rc comments)" 0
+    is "$1 stamped CRLF comment" "$(own_view "$crlf" | prior_rc comments)" 0
+    is "$1 stamped review body" "$(own_view "$PR_REVIEWED$PR_FOOT" | prior_rc reviews)" 0
+}
+
+prior_review_stamped_cut_short_not_covered() {
+    is "$1 unstamped degraded=1 cuts coverage" \
+        "$({ own_view "$PR_REVIEWED"; own_view "$PR_CUT"; } | prior_rc comments)" 1
+    is "$1 stamped degraded=1 cuts coverage" \
+        "$({ own_view "$PR_REVIEWED"; own_view "$PR_CUT$PR_FOOT"; } | prior_rc comments)" 1
+    is "$1 newer stamped clean marker clears the cut" \
+        "$({ own_view "$PR_REVIEWED"; own_view "$PR_CUT"; own_view "$PR_CLEAN$PR_FOOT"; } | prior_rc comments)" 0
+}
+
+# Near misses: each one looks like a marker or a footer and must be read as neither.
+prior_review_quoted_marker_not_covered() {
+    local m="<!-- reviewed-head: $PR_HEAD -->"
+    is "$1 marker quoted inside a sentence" \
+        "$(own_view $'### Code review\n\nThe marker is '"$m"' in prose.'"$PR_FOOT" | prior_rc comments)" 1
+    is "$1 marker above a later finding" \
+        "$(own_view $'### Code review\n\n'"$m"$'\nOne more finding.'"$PR_FOOT" | prior_rc comments)" 1
+    is "$1 footer above a later line" \
+        "$(own_view "$PR_REVIEWED$PR_FOOT"$'\nOne more thought.' | prior_rc comments)" 1
+    is "$1 text after the footer on its line" \
+        "$(own_view "$PR_REVIEWED$PR_FOOT and more" | prior_rc comments)" 1
+    is "$1 two footers, only one is dropped" \
+        "$(own_view "$PR_REVIEWED$PR_FOOT$PR_FOOT" | prior_rc comments)" 1
+    is "$1 quoted cut marker does not cut coverage" \
+        "$({ own_view "$PR_REVIEWED"; own_view "Quoting $PR_CUT from the log.$PR_FOOT"; } | prior_rc comments)" 0
+}
+
+prior_review_stranger_marker_ignored() {
+    is "$1 stranger's stamped comment covers nothing" \
+        "$(view U stranger NONE "$PR_REVIEWED$PR_FOOT" | prior_rc comments)" 1
+    is "$1 stranger's stamped review covers nothing" \
+        "$(view U stranger NONE "$PR_REVIEWED$PR_FOOT" | prior_rc reviews)" 1
+    is "$1 stranger's stamped cut marker does not cut coverage" \
+        "$({ own_view "$PR_REVIEWED"; view U stranger NONE "$PR_CUT$PR_FOOT"; } | prior_rc comments)" 0
+}
+
+# Each file listed below must hold this many exact copies of the trailing-footer strip,
+# so a drifted copy in a listed file fails here.
+prior_review_footer_pattern_parity() {
+    local jq_pat='sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' f want
+    while read -r want f; do
+        is "$1 $f" "$(grep -oF -- "$jq_pat" "$ROOT/$f" | wc -l | tr -d ' ')" "$want"
+    done <<'SITES'
+2 bin/lib/prior-review.sh
+SITES
+}
+
 CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_found pr_sticky_find_owner_sticky_found
     hp_pick_sticky_stranger_ready_ignored hp_pick_sticky_owner_found rest_fixture_has_author_association
     pr_cycle_verdict_stranger_ignored merge_digest_verdict_stranger_ignored view_fixture_verdict_found
@@ -358,6 +434,9 @@ CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_f
     remediation_review_count_near_miss_ignored remediation_review_regex_matches_prior_review
     remediation_review_count_pr_review_counted remediation_review_count_slim_seat
     probe_4b_stranger_ignored probe_4b_trusted_authors_kept
+    prior_review_stamped_head_covers prior_review_stamped_cut_short_not_covered
+    prior_review_quoted_marker_not_covered prior_review_stranger_marker_ignored
+    prior_review_footer_pattern_parity
     hp_pick_sticky_stamped_found hp_pick_sticky_stamped_quote_ignored hp_pick_sticky_footer_then_prose_ignored
     hp_pick_sticky_midbody_footer_kept hp_pick_sticky_stranger_stamped_ignored skip_review_stamped_counted
     skip_review_stamped_body_footer_free skip_review_stamped_quote_ignored
@@ -367,17 +446,21 @@ CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_f
     merge_digest_verdict_stamped_found merge_digest_verdict_stamped_quote_ignored
     merge_digest_verdict_footer_then_prose_ignored footer_pattern_parity)
 
+# An argument runs every case it names, in full or by the end of the name after a `_`.
 if [ "$#" -gt 0 ]; then
-    case " ${CASES[*]} " in
-        *" $1 "*) CASES=("$1") ;;
-        *) echo "unknown case: $1" >&2; exit 2 ;;
-    esac
+    picked=()
+    for c in "${CASES[@]}"; do
+        case "_$c" in *"_$1") picked+=("$c") ;; esac
+    done
+    [ -n "$1" ] && [ "${#picked[@]}" -gt 0 ] || { echo "unknown case: $1" >&2; exit 2; }
+    CASES=("${picked[@]}")
 fi
 
 . "$ROOT/bin/lib/pr-sticky.sh"
 . "$ROOT/bin/lib/held-prs.sh"
 . "$ROOT/bin/lib/burndown-memory.sh"
 . "$ROOT/bin/lib/post-review-findings.sh"
+. "$ROOT/bin/lib/prior-review.sh"
 
 for c in "${CASES[@]}"; do "$c" "$c"; done
 

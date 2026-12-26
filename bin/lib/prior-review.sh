@@ -22,10 +22,13 @@ prior_review_covers_head() {
     case "$me" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
     # An issue comment counts only when its LAST non-blank line (CR stripped)
     # is exactly the marker for the current head. Finding text that quotes a
-    # marker never sits on that line (IBL5-backlog issue 2095).
-    prog='(.headRefOid // "") as $h
-      | ([ .comments[]? | select(.author.login == "'"$me"'") | (.body // "")
-           | split("\n") | map(select(test("\\S"))) | (.[-1] // "")
+    # marker never sits on that line (IBL5-backlog issue 2095). The footer line that
+    # the gh shim appends below a posted comment is dropped first.
+    prog='def last_line: gsub("\r"; "") | split("\n") | map(select(test("\\S")))
+        | if (.[-1] // "") | test("\\A<!-- claude-attribution --><sub>.*</sub>\\s*\\z")
+          then .[:-1] else . end | (.[-1] // "");
+      (.headRefOid // "") as $h
+      | ([ .comments[]? | select(.author.login == "'"$me"'") | (.body // "") | last_line
            | select(test("\\A<!-- pr-review-done: v1 ")) ]
          | (.[-1] // "") | test("degraded=1")) as $cut
       | if ($h | test("\\A[0-9a-f]{40}\\z")) and ($cut | not) then
@@ -33,7 +36,7 @@ prior_review_covers_head() {
             | select(.author.login == "'"$me"'")
             | (.body // "") as $b
             | select($b | test("\\A\\s*(#{1,6} +Code review|<details><summary>✅ Code review — no issues found</summary>)"))
-            | ($b | gsub("\r"; "") | split("\n") | map(select(test("\\S"))) | (.[-1] // "")) as $last
+            | ($b | last_line) as $last
             | select((.commit.oid // "") == $h
                      or $last == ("<!-- reviewed-head: " + $h + " -->")) ]
           | length

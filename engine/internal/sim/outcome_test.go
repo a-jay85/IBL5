@@ -33,9 +33,9 @@ func TestSelectOutcome_ForcedModes(t *testing.T) {
 	in := outcomeInputs{twoPtWeight: 10, threePtWeight: 10, foulWeight: 10, turnoverWeight: 10}
 	r := rng.New(6)
 
-	assertIn := func(name string, forcedMake, shotClock, steal bool, allowed map[outcomeCode]bool) {
+	assertIn := func(name string, forcedMake, shotClock, noThree bool, allowed map[outcomeCode]bool) {
 		for i := 0; i < 5000; i++ {
-			got := selectOutcome(in, forcedMake, shotClock, steal, false, r)
+			got := selectOutcome(in, forcedMake, shotClock, noThree, false, r)
 			if !allowed[got] {
 				t.Fatalf("%s: produced disallowed outcome %d", name, got)
 			}
@@ -45,10 +45,10 @@ func TestSelectOutcome_ForcedModes(t *testing.T) {
 	assertIn("forced_make", true, false, false, map[outcomeCode]bool{outcome2pt: true, outcomeFoul: true})
 	// shot_clock → {3pt-attempt(2), foul-only(4)} only (turnover off here).
 	assertIn("shot_clock", false, true, false, map[outcomeCode]bool{outcome3pt: true, outcomeTurnover: true})
-	// steal/transition play → never a 3pt attempt(2).
+	// noThree (JSB play kind 5, the coach's Three call) → never a 3pt attempt(2).
 	for i := 0; i < 5000; i++ {
 		if selectOutcome(in, false, false, true, false, r) == outcome3pt {
-			t.Fatal("steal play must never be a 3pt attempt")
+			t.Fatal("noThree must never return a 3pt attempt")
 		}
 	}
 }

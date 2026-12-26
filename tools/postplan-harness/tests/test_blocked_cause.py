@@ -17,6 +17,8 @@ import runner
 from harness.adapters.gitad import LiveGit
 from harness.state import HarnessError, RunResult, TerminalState
 
+from test_gitad_live import RULE_FAIL, SKILL_FAIL, hook_denial
+
 
 def _clean_stored_json(res):
     """What `_finish` writes for an unredacted result."""
@@ -358,6 +360,56 @@ def test_head_class_wins_over_byte_budget_tail():
     line = runner.verdict_line(res, 3, "")
     assert "[class=adr]" in line
     assert "[class=byte-budget]" not in line
+
+
+_SKILL = ".claude/skills/reset-ready/SKILL.md"
+_RULE_ADVICE = ("trim a rule", "Trim the rule", "trim the rule", "Trim the file(s)", "*-detail.md",
+                "rule file", ".claude/rules")
+_SKILL_ADVICE = "ut old or duplicated wording in "
+
+
+def _byte_budget_messages(tmp_path, *fails, padding=""):
+    """(verdict line, blocked-ship text) for a commit the real pre-commit hook denied."""
+    res = _truncated_result(padding + hook_denial(tmp_path, *fails))
+    line = runner.verdict_line(res, 3, "")
+    assert "[class=byte-budget]" in line and "\n" not in line
+    return line, _blocked_ship_text(res, tmp_path)
+
+
+def test_capped_skill_denial_names_the_skill_and_does_not_blame_a_rule(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL)
+    assert f"  {_SKILL}\n" in text
+    assert "A skill file is over its size limit." in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+        for advice in _RULE_ADVICE:
+            assert advice not in message
+
+
+def test_over_cap_rule_denial_keeps_the_rule_advice(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL)
+    assert runner._GATE_REMEDY["byte-budget"] in line
+    assert "A rule file under .claude/rules is over its size limit." in text
+    assert "Trim the file(s) above, or move detail into a *-detail.md file" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE not in message
+        assert "skill" not in message
+
+
+def test_rule_and_skill_denial_gives_both_actions(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL, SKILL_FAIL)
+    assert "trim the rule (or move detail" in line
+    assert "Trim the rule file(s) above, or move detail" in text
+    assert "/wt/.claude/rules/x.md" in text and f"  {_SKILL}\n" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+
+
+def test_skill_named_when_its_fail_line_is_past_the_kept_head(tmp_path):
+    padding = "On-touch doc check passed: README.md\n" * 30
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL, padding=padding)
+    assert _SKILL_ADVICE in line
+    assert f"  {_SKILL}\n" in text
 
 
 def test_fallback_names_stage_when_no_command():

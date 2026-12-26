@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 ---
 
 # /pr-burndown
@@ -694,7 +694,9 @@ When the decision needs eyes:
 Sub-agents cannot push. Run each fix job, and each owner pick that changes code, as a
 headless session. You write only the chores. `bin/pr-fix-job-prompt` adds every fixed
 rule (the live-run check, the rebase, the same-cause search, the checks, the result grammar) from
-`.claude/skills/pr-burndown/fix-job-template.txt`.
+`.claude/skills/pr-burndown/fix-job-template.txt`. When `/pr-review` tagged one bug
+class 3 or more times on a PR with tagged findings in 3 or more rounds, it also adds a stop rule:
+the job fails that list-built check closed or writes its limit down, and adds no more patterns.
 
 Write the chores to `$D/jobs/pN.chores.txt` with the Write tool, with `$D` and `pN` as
 literal values. Name each finding, CI failure and snapshot to regenerate. Give each

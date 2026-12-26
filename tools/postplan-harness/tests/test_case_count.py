@@ -422,6 +422,113 @@ def test_unsafe_addition_refused(fix: str) -> None:
     assert len(case_count.unsafe_additions("t.py", HELPER_BODY.encode(), fix.encode())) == 1
 
 
+PY_OLD = "rows = [1, 2]\n\n\ndef test_old():\n    for row in rows:\n        assert row\n"
+LOOP = "    for row in rows:\n"
+PY_CHANGED = {
+    "return": PY_OLD.replace(LOOP, "    return\n" + LOOP),
+    "continue": PY_OLD.replace(LOOP, LOOP + "        continue\n"),
+    "partial-continue": PY_OLD.replace(LOOP, LOOP + "        if row == 2:\n            continue\n"),
+    "break": PY_OLD.replace(LOOP, LOOP + "        break\n"),
+    "emptied-list": PY_OLD.replace(LOOP, "    rows.clear()\n" + LOOP),
+    "shortened-list": PY_OLD.replace(LOOP, "    rows[:] = rows[:1]\n" + LOOP),
+    "extra-assert": PY_OLD + "    assert rows\n",
+}
+FROZEN = "old line {} is changed, hidden or moved, which can change an existing test"
+NEW_ABOVE = "def test_new():\n    rows.clear()\n\n\ndef test_old"
+
+
+@pytest.mark.parametrize("fix", PY_CHANGED.values(), ids=PY_CHANGED.keys())
+def test_existing_python_body_change_refused(fix: str) -> None:
+    assert case_count.unsafe_additions("t.py", PY_OLD.encode(), fix.encode()) == [f"t.py: {FROZEN.format(4)}"]
+
+
+MIXIN = (
+    "class Mixin:\n    rows = [1]\n\n    def test_in(self):\n        assert self.rows\n\n\n"
+    "class TestOld(Mixin):\n    x = 1\n"
+)
+PARENTS = (
+    "class TestA:\n    def test_a(self):\n        pass\n\n\n"
+    "class Other:\n    def test_in(self):\n        assert 1\n\n\n"
+    "class TestC(TestA, Other):\n    pass\n"
+)
+LATE = "rows = []\n\n\ndef test_old():\n    assert rows\n\n\nrows.append(1)\n"
+TWICE = "rows = []\nrows = [1]\n\n\ndef test_old():\n    assert rows\n"
+
+
+@pytest.mark.parametrize(
+    ("base", "fix", "line"),
+    [
+        (MIXIN, MIXIN + "    rows = []\n", 8),
+        (MIXIN, MIXIN + "\n    def test_in(self):\n        pass\n", 8),
+        (PARENTS, PARENTS.replace("pass\n\n\nclass Other", "pass\n\n    def test_in(self):\n        pass\n\n\nclass Other"), 1),
+        # Triple quotes turn an old statement into text without removing a line.
+        (LATE, LATE.replace("rows.append(1)\n", 'NOTE = """\nrows.append(1)\n"""\n'), 8),
+        (TWICE, 'rows = [1]\nrows = []\nNOTE = """\nrows = [1]\n"""\n' + TWICE.split("rows = [1]\n")[1], 2),
+    ],
+    ids=["inherited-constant", "inherited-test", "parent-order", "hidden-statement", "moved-statement"],
+)
+def test_existing_python_code_change_refused(base: str, fix: str, line: int) -> None:
+    assert case_count.unsafe_additions("t.py", base.encode(), fix.encode()) == [f"t.py: {FROZEN.format(line)}"]
+
+
+STAR = "from os.path import *\n\n\ndef test_old():\n    assert join('a')\n"
+
+
+@pytest.mark.parametrize(
+    ("base", "fix"),
+    [
+        (PY_OLD, PY_OLD.replace("def test_old", NEW_ABOVE)),
+        (PY_OLD, PY_OLD.replace("def test_old", "class TestNew:\n    def test_n(self):\n        rows.clear()\n\n\ndef test_old")),
+        # A star import can bind any name, so the new test may replace an imported one.
+        (STAR, STAR + "\n\ndef test_new():\n    pass\n"),
+    ],
+    ids=["function-above", "class-above", "star-import"],
+)
+def test_new_python_test_that_can_reach_an_old_one_refused(base: str, fix: str) -> None:
+    reasons = case_count.unsafe_additions("t.py", base.encode(), fix.encode())
+
+    assert len(reasons) == 1
+    assert "adds code that can change an existing test" in reasons[0]
+
+
+BOX = (
+    "class Box:\n    @property\n    def v(self):\n        return 1\n\n"
+    "    @v.setter\n    def v(self, x):\n        pass\n\n\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "fix"),
+    [
+        (PY_OLD, "# a note\n\n" + PY_OLD.replace("[1, 2]", "[\n    1,\n    2,\n]  # why")),
+        (PY_OLD, PY_OLD + "\n\ndef test_new():\n    assert rows\n"),
+        (BOX + PY_OLD, BOX + PY_OLD + "\n\ndef test_new():\n    assert rows\n"),
+    ],
+    ids=["reformatted", "new-test-below", "repeated-name-on-base"],
+)
+def test_unchanged_python_code_accepted(base: str, fix: str) -> None:
+    assert case_count.unsafe_additions("t.py", base.encode(), fix.encode()) == []
+
+
+@pytest.mark.parametrize(
+    ("fix", "reason"),
+    [
+        (PY_CHANGED["continue"], FROZEN.format(4)),
+        (PY_CHANGED["break"], FROZEN.format(4)),
+        (PY_CHANGED["emptied-list"], FROZEN.format(4)),
+        (PY_OLD.replace("def test_old", NEW_ABOVE), "line 4 adds code that can change an existing test"),
+    ],
+    ids=["continue", "break", "emptied-list", "new-test-above"],
+)
+def test_real_pytest_vacuous_old_test_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fix: str, reason: str
+) -> None:
+    repo, base = _repo(tmp_path, {SAMPLE: PY_OLD}, {SAMPLE: fix})
+
+    assert run_gate(repo, base, tmp_path / "run") == 1
+    assert capsys.readouterr().out.splitlines()[-1] == f"TEST_COUNT=refused: {SAMPLE}: {reason}"
+
+
 def test_docstrings_and_new_constants_accepted() -> None:
     added = (
         "\nEXPECTED = 2\n\n\nclass TestNew:\n    \"\"\"Doc.\"\"\"\n\n    CASES = [(1, -1)]\n\n"
@@ -435,7 +542,7 @@ def test_safe_additions_accepted() -> None:
     base = "import os\n\n\nclass TestA:\n    def test_x(self):\n        assert os\n"
     fix = (
         "import os\nimport pytest\n\n\nclass TestA:\n    def test_x(self):\n        assert os\n"
-        "        assert os.sep\n\n    def test_y(self):\n        pass\n\n\n"
+        "\n\n"
         "import os\n\n\n@pytest.mark.parametrize('n', [1])\ndef test_new(n):\n    assert n\n\n\n"
         "class TestB:\n    def test_z(self):\n        pass\n"
     )

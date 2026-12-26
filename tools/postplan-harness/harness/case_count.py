@@ -166,16 +166,6 @@ def _bound_names(body: list[ast.stmt]) -> set[str]:
     return names
 
 
-def _header(node: ast.stmt) -> list[str]:
-    """Everything about a definition that runs or matters outside its body."""
-    parts: list[ast.AST] = list(getattr(node, "decorator_list", []))
-    if isinstance(node, ast.ClassDef):
-        parts += [*node.bases, *node.keywords]
-    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        parts.append(node.args)
-    return [type(node).__name__, *map(ast.dump, parts)]
-
-
 def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound: set[str]) -> bool:
     origin = (type(stmt), getattr(stmt, "module", None), getattr(stmt, "level", 0))
     seen = {
@@ -234,69 +224,48 @@ def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -
     return node.name.startswith("test") and marks_only and not has_defaults
 
 
-def _dump(value: object) -> object:
-    if isinstance(value, list):
-        return [_dump(item) for item in value]
-    return ast.dump(value) if isinstance(value, ast.AST) else value
-
-
-def _body_kept(old: list[ast.stmt], new: list[ast.stmt]) -> bool:
-    """True when every old statement still runs at its old level, in its old order."""
-    rest = iter(new)
-    return all(any(_grew(stmt, candidate) for candidate in rest) for stmt in old)
-
-
-def _grew(old: ast.stmt, new: ast.stmt) -> bool:
-    if ast.dump(old) == ast.dump(new):
-        return True
-    if type(old) is not type(new) or isinstance(old, _DEFS):
-        return False
-    for field, before in ast.iter_fields(old):
-        after = getattr(new, field)
-        if isinstance(before, list) and before and isinstance(before[0], ast.stmt):
-            if not _body_kept(before, after):
-                return False
-        elif _dump(before) != _dump(after):
-            return False
-    return True
+def _first_lost(base: list[ast.stmt], fix: list[ast.stmt]) -> ast.stmt | None:
+    """The first old statement that the fix no longer holds, unchanged and in its old order."""
+    # `in` reads the iterator up to the match, so each search starts below the last one.
+    rest = map(ast.dump, fix)
+    return next((old for old in base if ast.dump(old) not in rest), None)
 
 
 def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.stmt]:
-    """Return the fix statements that could change what an existing test does."""
+    """Return the added statements that could change what an existing test does.
+
+    The caller has already checked that every base statement is kept.
+    """
     bound = _bound_names(base)
-    old_defs = {node.name: node for node in base if isinstance(node, _DEFS)}
-    unchanged = Counter(ast.dump(node) for node in base if not isinstance(node, _DEFS))
+    old = [ast.dump(node) for node in base]
     unsafe: list[ast.stmt] = []
     for stmt in fix:
+        if old and ast.dump(stmt) == old[0]:
+            old.pop(0)
+            continue
         if isinstance(stmt, _DEFS):
-            old = old_defs.pop(stmt.name, None)
-            if old is None:
-                if stmt.name in bound or not _safe_new_def(stmt):
-                    unsafe.append(stmt)
-            elif _header(stmt) != _header(old):
-                unsafe.append(stmt)
-            elif isinstance(stmt, ast.ClassDef) and isinstance(old, ast.ClassDef):
-                unsafe.extend(_unsafe_statements(old.body, stmt.body))
-            # A test body may grow. A helper body may not.
-            elif ast.dump(stmt) != ast.dump(old) and not (
-                stmt.name.startswith("test") and _body_kept(old.body, stmt.body)
-            ):
-                unsafe.append(stmt)
-        elif unchanged[ast.dump(stmt)]:
-            unchanged[ast.dump(stmt)] -= 1
+            # pytest runs a file top down, so a new test above old code can change what
+            # an old test reads. A star import can bind any name, the new one included.
+            safe = not old and not {stmt.name, "*"} & bound and _safe_new_def(stmt)
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            if not _safe_import(stmt, base, bound):
-                unsafe.append(stmt)
-        elif not _safe_statement(stmt, base, bound):
+            safe = _safe_import(stmt, base, bound)
+        else:
+            safe = _safe_statement(stmt, base, bound)
+        if not safe:
             unsafe.append(stmt)
     return unsafe
 
 
 def unsafe_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
-    """An existing file may only gain new tests, longer test bodies, and harmless imports and constants."""
+    """An existing file keeps all its code and may only gain new tests, harmless imports and constants."""
+    base, fix = ast.parse(base_source).body, ast.parse(fix_source).body
+    # pytest does not report how far a body ran, so no existing body may change at all.
+    lost = _first_lost(base, fix)
+    if lost is not None:
+        return [f"{label}: old line {lost.lineno} is changed, hidden or moved, which can change an existing test"]
     return [
         f"{label}: line {stmt.lineno} adds code that can change an existing test"
-        for stmt in _unsafe_statements(ast.parse(base_source).body, ast.parse(fix_source).body)
+        for stmt in _unsafe_statements(base, fix)
     ]
 
 

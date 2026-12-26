@@ -28,7 +28,10 @@ fmt="$3"; shift 3; rc=0
 for n in "$@"; do
   s=${n#ibl5-php-}; s=${s#ibl5-db-}
   if [ -f "$STATE/id-$s" ]; then
-    case "$fmt" in *Id*) cat "$STATE/id-$s" ;; *) echo true ;; esac
+    case "$fmt" in
+      *Id*) cat "$STATE/id-$s" ;;
+      *) if [ -f "$STATE/stopped-$s" ]; then echo false; else echo true; fi ;;
+    esac
   else
     rc=1
   fi
@@ -75,6 +78,9 @@ run_ws() {
 set_running() { echo "$2" > "$T/state/id-$1"; }
 set_marker() { mkdir -p "$(MARKER_DIR)"; echo "$2" > "$(MARKER_DIR)/$1"; }
 marker_of() { cat "$(MARKER_DIR)/$1" 2>/dev/null || echo ABSENT; }
+FAILED_DIR() { echo "$T/home/.cache/ibl5-wt-stack-failed"; }
+set_record() { mkdir -p "$(FAILED_DIR)"; printf '%s\n%s\n' "$2" "$3" > "$(FAILED_DIR)/$1"; }
+record_of() { cat "$(FAILED_DIR)/$1" 2>/dev/null || echo ABSENT; }
 calls() { cat "$T/state/calls" 2>/dev/null || echo NONE; }
 
 expect_eq() { # case label actual expected
@@ -205,6 +211,86 @@ case_rejected_forms() {
   expect_eq rejected-forms "calls" "$label" NONE
 }
 
+case_failed_rebuild_is_recorded() {
+  reset_case
+  export STUB_WT_UP_RC=1
+  run_ws start f1 --seed
+  expect_eq failed-rebuild-is-recorded "start exit" "$RC" 1
+  expect_eq failed-rebuild-is-recorded "start stdout" "$OUT" "STACK: start-failed rc=1"
+  run_ws check-start f1
+  expect_eq failed-rebuild-is-recorded "check exit" "$RC" 3
+  case "$OUT" in "STACK: known-failed rc=1"*) ;; *) fail failed-rebuild-is-recorded "check stdout: $OUT" ;; esac
+  # stop removes the containers, so it drops the record too.
+  run_ws stop f1
+  expect_eq failed-rebuild-is-recorded "record after stop" "$(record_of f1)" ABSENT
+}
+
+case_untouched_container_not_recorded() {
+  reset_case
+  set_running f2 cid4
+  : > "$T/state/stopped-f2"
+  export STUB_WT_UP_RC=1 STUB_WT_UP_NO_CONTAINER=1
+  run_ws start f2 --bogus
+  expect_eq untouched-container-not-recorded "start exit" "$RC" 1
+  expect_eq untouched-container-not-recorded "record" "$(record_of f2)" ABSENT
+  run_ws check-start f2
+  expect_eq untouched-container-not-recorded "check exit" "$RC" 0
+  expect_eq untouched-container-not-recorded "check stdout" "$OUT" "STACK: no-known-failure"
+}
+
+case_skip_rc0_keeps_record() {
+  reset_case
+  set_running f3 cid6
+  set_marker f3 cid6
+  set_record f3 cid6 1
+  export STUB_WT_UP_NO_CONTAINER=1
+  run_ws start f3 --seed
+  [ "$RC" -ne 0 ] || fail skip-rc0-keeps-record "start exit was 0"
+  case "$OUT" in *"STACK: started"*) fail skip-rc0-keeps-record "stdout says started: $OUT" ;; esac
+  expect_eq skip-rc0-keeps-record "record" "$(record_of f3)" "$(printf 'cid6\n1')"
+}
+
+case_good_rebuild_clears_record() {
+  reset_case
+  set_running f4 cid8
+  set_marker f4 cid8
+  set_record f4 cid8 1
+  run_ws start f4 --seed
+  expect_eq good-rebuild-clears-record "exit" "$RC" 0
+  expect_eq good-rebuild-clears-record "stdout" "$OUT" "STACK: started"
+  expect_eq good-rebuild-clears-record "record" "$(record_of f4)" ABSENT
+}
+
+case_user_owned_known_failed() {
+  reset_case
+  set_running f5 user2
+  set_record f5 user2 4
+  run_ws start f5 --seed
+  expect_eq user-owned-known-failed "exit" "$RC" 4
+  expect_eq user-owned-known-failed "stdout" "$OUT" "STACK: already-up known-failed rc=4 (left as is)"
+  expect_eq user-owned-known-failed "calls" "$(calls)" NONE
+}
+
+case_record_bad_input() {
+  reset_case
+  local label
+  set_running s cid2
+  run_ws check-start
+  expect_eq record-bad-input "check-start no slug exit" "$RC" 2
+  run_ws check-start ../x
+  expect_eq record-bad-input "check-start ../x exit" "$RC" 2
+  run_ws record-start s abc ''
+  expect_eq record-bad-input "non-numeric rc exit" "$RC" 2
+  run_ws record-start s 1
+  expect_eq record-bad-input "missing before-id exit" "$RC" 2
+  [ ! -d "$(FAILED_DIR)" ] || fail record-bad-input "a record dir was created"
+  set_record s cid2 'none of these 3'
+  run_ws check-start s
+  expect_eq record-bad-input "garbled rc exit" "$RC" 3
+  label=$OUT
+  case "$label" in "STACK: known-failed rc=1 "*) ;; *) fail record-bad-input "garbled rc stdout: $label" ;; esac
+}
+
 # Lint: a line naming bin/wt-up must also name bin/wt-stack or bin/wt-down, or carry
 # a wt-up-ok marker. Frontmatter (the paths: globs) is skipped.
 lint_root() {
@@ -270,6 +356,12 @@ case_start_failure_keeps_marker
 case_start_failure_no_container
 case_stop_failure_keeps_marker
 case_rejected_forms
+case_failed_rebuild_is_recorded
+case_untouched_container_not_recorded
+case_skip_rc0_keeps_record
+case_good_rebuild_clears_record
+case_user_owned_known_failed
+case_record_bad_input
 case_surface_lint
 case_surface_lint_fixtures
 case_post_plan_wiring

@@ -490,7 +490,7 @@ jobs:
       # Fires on pass OR fail (the gallery's "before" is `git show base.sha:<snapshot>`,
       # which is immune to an in-branch baseline regen, so a green-but-changed PR still
       # surfaces). Coverage, comment and manual-row steps skip during baseline regen
-      # (update-baselines label); the gallery, crop, deploy and PR-body splice run on
+      # (update-baselines label); the gallery, crop, stage, deploy and PR-body splice run on
       # that run too, under continue-on-error that is true only when the label is set.
       # Ordering invariant: coverage → build-gallery → deploy-gallery → build-comment →
       # post-comment, all BEFORE the regen step below. The "before" is regen-immune, but
@@ -592,7 +592,7 @@ jobs:
       # checked-out PR head: a PR branch cut before bin/vr-dedupe-gallery landed has no
       # such script, and the stage step would exit 127 on a branch nobody changed.
       - name: Checkout VR gallery scripts from the workflow ref
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && env.VRCTX_SAME_REPO == 'true'
+        if: always() && env.VRCTX_PUBLISH == 'true' && env.VRCTX_SAME_REPO == 'true'
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -605,7 +605,7 @@ jobs:
 
       - name: Stage VR gallery in blob-store form
         id: vr-stage
-        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines') && env.VRCTX_SAME_REPO == 'true'
+        if: always() && env.VRCTX_PUBLISH == 'true' && env.VRCTX_SAME_REPO == 'true'
         continue-on-error: true
         run: |
           set -e

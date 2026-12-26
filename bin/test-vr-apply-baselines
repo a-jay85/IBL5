@@ -213,6 +213,36 @@ case_label_removed_before_push() {
   [ "$remove" -lt "$commit" ] || bad "label removal (line $remove) runs after the push step (line $commit)" || return 1
 }
 
+# A label run must stage what it deploys. When only Stage skips on the label, all
+# deploy attempts fail on a missing dir while the PR-body splice still links it.
+# step_if <step name>: that step's whole one-line `if:` expression. Any extra clause can
+# skip the step on a label run, so comparing one fragment is not enough.
+step_if() {
+  awk -v want="- name: $1" '
+    { line = $0; sub(/^[[:space:]]+/, "", line) }
+    line == want { in_step = 1; next }
+    in_step && line ~ /^- (name|uses):/ { exit }
+    in_step && line ~ /^if:/ {
+      if (line ~ /^if:[[:space:]]*[>|]/) exit
+      found = 1
+      sub(/^if:[[:space:]]*/, "", line)
+      print line
+      exit
+    }
+    END { if (!found) print "unreadable" }
+  ' "$WORKFLOW"
+}
+
+case_stage_and_deploy_label_gates_match() {
+  local deploy step gate
+  deploy="$(step_if 'Deploy VR gallery to per-SHA GitHub Pages')"
+  [ "$deploy" != unreadable ] || bad "no one-line if: on the Deploy VR gallery step in $WORKFLOW" || return 1
+  for step in 'Checkout VR gallery scripts from the workflow ref' 'Stage VR gallery in blob-store form'; do
+    gate="$(step_if "$step")"
+    [ "$gate" = "$deploy" ] || bad "if: of '$step' is $gate, Deploy is $deploy" || return 1
+  done
+}
+
 FAILED=0
 run_case() {
   REASON=""
@@ -231,5 +261,6 @@ run_case case_mutation_wrong_title
 run_case case_staged_outside_list
 run_case case_staged_subset_ok
 run_case case_label_removed_before_push
+run_case case_stage_and_deploy_label_gates_match
 
 exit "$FAILED"

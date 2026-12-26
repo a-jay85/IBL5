@@ -79,6 +79,50 @@ class BaseMysqliRepositoryTest extends DatabaseTestCase
         );
     }
 
+    public function testFetchAllClosesStatementOnServerWhileExceptionIsHeld(): void
+    {
+        // With arguments stripped from traces, PHP frees the statement early and this test proves nothing.
+        $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+        self::assertNotFalse($previousIgnoreArgs);
+
+        try {
+            $this->db->query('CREATE TEMPORARY TABLE tmp_stmt_close (id INT NOT NULL)');
+            $this->db->query('INSERT INTO tmp_stmt_close (id) VALUES (1)');
+
+            $closesBefore = $this->sessionStatementCloseCount();
+            $caught = null;
+            try {
+                $this->repo->callFetchAll(
+                    'SELECT (SELECT id FROM tmp_stmt_close UNION ALL SELECT 2) AS x'
+                );
+            } catch (\mysqli_sql_exception $e) {
+                $caught = $e;
+            }
+            $closesAfter = $this->sessionStatementCloseCount();
+
+            self::assertInstanceOf(\mysqli_sql_exception::class, $caught);
+            self::assertSame(1242, $caught->getCode());
+            self::assertSame('get_result', $caught->getTrace()[0]['function'] ?? null);
+            self::assertSame($closesBefore + 1, $closesAfter);
+        } finally {
+            ini_set('zend.exception_ignore_args', $previousIgnoreArgs);
+            $this->db->query('DROP TEMPORARY TABLE IF EXISTS tmp_stmt_close');
+        }
+    }
+
+    private function sessionStatementCloseCount(): int
+    {
+        // query() uses the text protocol, so reading the counter does not change it.
+        $result = $this->db->query("SHOW SESSION STATUS LIKE 'Com_stmt_close'");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        $result->free();
+        self::assertIsArray($row);
+        self::assertIsNumeric($row['Value']);
+
+        return (int) $row['Value'];
+    }
+
     // ==================== fetchOne / fetchAll / execute ====================
 
     public function testFetchOneReturnsRowWhenFound(): void

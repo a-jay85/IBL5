@@ -108,7 +108,7 @@ getDatabaseErrorMessage(): string
 - Formats announcements in Markdown for Discord
 - Separates base message from next-team/completion logic
 - Names the next team without a mention when its GM has no Discord ID
-- Returns HTML-safe output suitable for web display
+- Escapes nothing: `getSuccessMessage()` puts its argument, team and player names included, into HTML as-is
 
 ---
 
@@ -217,8 +217,8 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 - The repository binds all input through prepared statements
 
 ### XSS Prevention
-- HTML output is escaped via `Security\HtmlSanitizer::safeHtmlOutput()`
-- View layer responsible for output safety
+- `DraftView` escapes error messages, team names, player names and positions with `Security\HtmlSanitizer`
+- `DraftProcessor` does not escape. `getSuccessMessage()` returns the announcement, team and player names included, as raw HTML
 
 ### Authorization
 - `submitSelection()` is the only entry point `ibl5/modules/Draft/index.php` calls for `op=select`, and it carries the five guards listed in the write workflow
@@ -236,7 +236,13 @@ $currentPick = $repository->getCurrentDraftPick($season->endingYear);
 if ($currentPick === null) {
     echo "Draft is complete!";
 } else {
-    echo "Team on clock: " . $currentPick['team'];
+    // $currentPick['team'] is the original team, which is wrong for a traded pick
+    $teamOnTheClock = $repository->getCurrentOwnerOfDraftPick(
+        $season->endingYear,
+        $currentPick['round'],
+        $currentPick['teamid']  // origin team ID
+    );
+    echo "Team on clock: " . ($teamOnTheClock ?? 'unknown');
 }
 ```
 
@@ -247,12 +253,22 @@ $view = new Draft\DraftView();
 
 $players = $repository->getAllDraftClassPlayers();
 $pick = $repository->getCurrentDraftPick($season->endingYear);
+$pickOwner = $pick === null ? null : $repository->getCurrentOwnerOfDraftPick(
+    $season->endingYear,
+    $pick['round'],
+    $pick['teamid']  // origin team ID
+);
+
+// The viewing user's team, not necessarily the team on the clock
+$currentTeam = $commonRepository->getTeamnameFromUsername($username) ?? '';
+$teamID = $commonRepository->getTidFromTeamname($currentTeam) ?? 0;
+
 $html = $view->renderDraftInterface(
     $players,
     $currentTeam,
-    $pick['team'],
-    $pick['round'],
-    $pick['pick'],
+    $pickOwner,
+    $pick['round'] ?? null,
+    $pick['pick'] ?? null,
     $season->endingYear,
     $teamID
 );
@@ -272,7 +288,7 @@ echo $html;  // HTML response (success or error message)
 ## Code Quality Metrics
 
 **Current State:**
-- 7 implementation classes + 7 interfaces (DraftService + DraftController added; DraftController replaces DraftSelectionHandler)
+- 6 implementation classes + 6 interfaces (DraftService + DraftController added; DraftController replaces DraftSelectionHandler)
 - DraftRepository - database operations
 - DraftView - UI rendering
 - DraftController - auth gate + write-path orchestration

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Wrapper script for the IBL5 automouse autonomous workflow.
 # Called by launchd on the recurring com.ibl5.automouse schedule. Loops through
-# queued plans, firing two claude -p invocations per plan (implementation +
-# post-plan) until the queue is empty or the time guard is exceeded.
+# queued plans, firing a claude -p implementation run and then the compiled
+# post-plan harness for each, until the queue is empty or the time guard is exceeded.
 #
 # To test manually: bin/automouse/run
 # To force-trigger via launchd: launchctl start com.ibl5.automouse
@@ -23,9 +23,9 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 Usage: bin/automouse/run [subcommand [args...]]
 
 Autonomous plan-execution driver. Called by launchd on the recurring
-com.ibl5.automouse schedule. Loops through queued plans, firing two claude -p
-invocations per plan (implementation + post-plan) until the queue is empty or
-the time guard is exceeded.
+com.ibl5.automouse schedule. Loops through queued plans, firing a claude -p
+implementation run and then the compiled post-plan harness for each, until the
+queue is empty or the time guard is exceeded.
 
 Subcommands:
   (none)                      Run the queue (normal scheduled invocation).
@@ -49,7 +49,8 @@ Environment (key overrides):
                               kickstart which wakes com.ibl5.jsb-parity-watch when a
                               jsb-parity-route-* plan's impl finishes. Unset or empty
                               = real kickstart. Its failure never fails the run.
-  CLAUDE_HEADLESS=1           Set automatically; gates /post-plan Phase 10.
+  CLAUDE_HEADLESS=1           Set automatically. With it, a post-plan-now call made
+                              inside the run skips its fire when given --auto.
 EOF
     exit 0
 fi
@@ -514,8 +515,9 @@ elif ! command -v timeout &>/dev/null; then
     }
 fi
 
-# Signal to /post-plan that we're running headless (skips Phase 10:
-# Worktree Preview Environment — no human present to verify)
+# Mark this run as headless. `bin/post-plan-now --auto` then skips its fire,
+# because this runner ships each plan itself with --foreground. Other scripts and
+# hooks read it too: bash-guard.sh Check 17, for one, denies run_in_background.
 export CLAUDE_HEADLESS=1
 
 # DELIBERATELY NO CLAUDE_CODE_AUTO_COMPACT_WINDOW export here (nor in
@@ -2080,7 +2082,7 @@ dispose_plan_done() {
             printf 'Automouse disposed "%s" to done/ — branch PR is %s.\n\n' "$slug" "$pr_state"
             printf -- '- PR: %s\n' "$pr_url"
             printf -- '- Disposition: loop-side (%s), not agent-reported.\n' "$site"
-            printf -- '- The post-plan agent left the plan in queue/; the loop treats an OPEN or\n'
+            printf -- '- The plan was still in queue/. The loop treats an OPEN or\n'
             printf -- '  MERGED PR on the branch as terminal. A held-open PR is done for the loop.\n'
         } > "$report"
     fi
@@ -4135,13 +4137,11 @@ fi
         # `stat` has no portable mtime flag. A marker file behaves identically on
         # both. Empty on mktemp failure — the probe fails closed on that.
         PP_START_MARKER=$(mktemp -t automouse-pp-start) || PP_START_MARKER=""
-        # Same background-task ceiling as the impl phase above — /post-plan spawns
-        # review/E2E sub-agents, which are asynchronous too. The skill's own "drain
-        # every background shell before ending your turn" rule is unchanged and still
-        # the primary contract; this only stops the harness from severing an agent
-        # that is legitimately still working. It does NOT protect a backgrounded Bash
-        # shell — see the impl-phase comment above for why the ceiling cannot; that is
-        # what the skill's drain barrier and bash-guard.sh check 17 are for.
+        # Same background-task ceiling as the impl phase above. The harness's own
+        # `claude -p` calls inherit this env, so a sub-agent one of them spawns is not
+        # cut off while it is still working. It does NOT protect a backgrounded Bash
+        # shell (see the impl-phase comment above for why the ceiling cannot); that
+        # is what bash-guard.sh check 17 is for.
         # bin/automouse/run is cd'd to $REPO (master) and post-plan-now hard-refuses master,
         # so the worktree cd that prompt-postplan Step 2 used to do must happen here. The
         # path is the "worktree" key bin/automouse/prompt-impl Step 7 writes into the handoff.
@@ -4346,7 +4346,7 @@ fi
         # postplan-env-breaker: end
 
         # Terminal-disposition: the environmental breaker did not trip, so the
-        # post-plan agent exited on its own terms. If it left the plan in queue/
+        # post-plan step ended on its own terms. If the plan is still in queue/
         # but the branch carries an OPEN or MERGED PR, the work has shipped — a
         # held-open PR is post-plan's normal terminal state, not a failure. The
         # loop dispositions it rather than re-claiming the plan next iteration.

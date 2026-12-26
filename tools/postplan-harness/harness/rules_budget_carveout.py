@@ -34,6 +34,7 @@ class Carveout:
     in_diff: frozenset[str]     # .claude/rules/*.md already in the PR diff
 
 
+ONLY_CAPPED_REASON = "no rules file is over its cap"
 INACTIVE = Carveout(False, "not evaluated", frozenset())
 
 _TRIM_HINT = (
@@ -101,6 +102,14 @@ def frontmatter_paths(text: str) -> list[str]:
     return [g for g in cleaned if g]
 
 
+def only_capped_files_over(proc) -> bool:
+    """True when every FAIL line of a BUDGET_SCRIPT run names a capped non-rule file.
+    Shrinking a rule cannot clear that failure, so the carve-out has nothing to allow."""
+    text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    fails = [ln for ln in text.splitlines() if ln.startswith("FAIL  ")]
+    return bool(fails) and all("  capped file  " in ln for ln in fails)
+
+
 def snapshot(names, git, worktree, *, run=subprocess.run) -> Carveout:
     """Decide on the pre-fix tree whether the carve-out applies to this attempt."""
     if worktree is None:
@@ -109,12 +118,13 @@ def snapshot(names, git, worktree, *, run=subprocess.run) -> Carveout:
         return Carveout(False, "failing checks are not exactly Static guards: "
                         f"{sorted(names)}", frozenset())
     try:
-        budget_rc = run([BUDGET_SCRIPT], cwd=worktree, capture_output=True,
-                        text=True).returncode
+        budget = run([BUDGET_SCRIPT], cwd=worktree, capture_output=True, text=True)
     except Exception as exc:  # noqa: BLE001 - any failure to run leaves it inactive
         return Carveout(False, f"byte budget run failed: {exc}", frozenset())
-    if budget_rc == 0:
+    if budget.returncode == 0:
         return Carveout(False, "local byte budget passes", frozenset())
+    if only_capped_files_over(budget):
+        return Carveout(False, ONLY_CAPPED_REASON, frozenset())
     try:
         in_diff = frozenset(p for p in git.changed_files("origin/master")
                             if _is_rules_md(p))

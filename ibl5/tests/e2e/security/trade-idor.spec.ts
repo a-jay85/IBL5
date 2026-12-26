@@ -433,3 +433,38 @@ async function findTradeFormWithBothRosters(page: Page, maxTries = 12): Promise<
   }
   return false;
 }
+
+// ---------------------------------------------------------------------------
+// Row counters: a submit with an oversized row count is refused (backlog #2744)
+// ---------------------------------------------------------------------------
+
+authTest.describe('Trade submit refuses an oversized row count', () => {
+  authTest.afterAll(async ({ request }) => {
+    await resetTradeOffers(request);
+  });
+
+  authTest('submit with an oversized row count is refused', async ({ page }) => {
+    const onForm = await findTradeFormWithBothRosters(page);
+    expect(onForm, 'CI seed must provide a partner with checkable players on both sides').toBe(true);
+
+    const posted = await page
+      .locator('form[name="Trade_Offer"]')
+      .evaluate((el: HTMLFormElement) => {
+        const fields: Record<string, string> = {};
+        new FormData(el).forEach((value, key) => {
+          if (typeof value === 'string') fields[key] = value;
+        });
+        return { action: el.action, fields };
+      });
+    expect(Number(posted.fields.fieldsCounter)).toBeLessThanOrEqual(500);
+
+    const response = await page.request.post(posted.action, {
+      form: { ...posted.fields, fieldsCounter: '1000' },
+    });
+
+    const message =
+      'Your trade offer was not sent because the form data was not valid. Reload the trade page and try again.';
+    expect(new URL(response.url()).searchParams.get('error')).toBe(message);
+    expect(await response.text()).toContain(message);
+  });
+});

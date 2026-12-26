@@ -347,6 +347,18 @@ out="$(run_status "$e" "")"
 assert_match "fork-point-fallback-zero-commits-stays-empty" 'EMPTY +fp-empty +\(no own commits, clean tree\)' "$out"
 
 # ----------------------------------------------------------------------------
+# Row 11: a stale record (folder deleted) gets no row; a live twin still does
+# ----------------------------------------------------------------------------
+e="$(new_env)"
+expired_forkpoint_shape "$e" "fp-gone" clean
+expired_forkpoint_shape "$e" "fp-here" clean
+gone_path="$(git -C "$e" worktree list --porcelain | sed -n 's/^worktree \(.*fp-gone\)$/\1/p')"
+rm -rf "${gone_path:?}"
+out="$(run_status "$e" "")"
+assert_match "stale-record-live-worktree-still-listed" 'UNPUSHED +fp-here' "$out"
+assert_absent "stale-record-no-row" 'fp-gone' "$out"
+
+# ----------------------------------------------------------------------------
 # Final result
 # ----------------------------------------------------------------------------
 h_done

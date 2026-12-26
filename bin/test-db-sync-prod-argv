@@ -15,6 +15,7 @@
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
 # backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
+# RH0-RH3 history after a failed replay, PA1-PA7 preserved tables absent before the run,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -58,13 +59,37 @@ case "$1" in
                 fi ;;
             *'/* pre-sync */'*)
                 if [ -n "${STUB_HIST:-}" ]; then cat "$STUB_HIST"; else printf '%s' "${STUB_PRE_VERSIONS:-}"; fi ;;
-            *'/* post-backfill */'*) printf '%s' "${STUB_POST_VERSIONS:-}" ;;
+            *'/* post-backfill */'*)
+                # The load brought prod's list, so a later DELETE has to act on it.
+                if [ -n "${STUB_HIST:-}" ] && [ -n "${STUB_POST_VERSIONS:-}" ]; then
+                    printf '%s\n' "$STUB_POST_VERSIONS" > "$STUB_HIST"
+                fi
+                printf '%s' "${STUB_POST_VERSIONS:-}" ;;
+            *'/* created by this run */'*)
+                if [ "${STUB_DROP_RC:-0}" -ne 0 ]; then exit "$STUB_DROP_RC"; fi
+                if [ -n "${STUB_TABLES:-}" ]; then
+                    while IFS= read -r _t; do
+                        if [ -n "$_t" ] && ! grep -qw -- "$_t" <<<"$*"; then printf '%s\n' "$_t"; fi
+                    done < "$STUB_TABLES" > "$STUB_TABLES.new"
+                    mv "$STUB_TABLES.new" "$STUB_TABLES"
+                fi ;;
             *information_schema.tables*)
                 if [ "${STUB_PROBE_RC:-0}" -ne 0 ]; then
                     echo "ERROR 2002 (HY000): stub probe failure" >&2
                     exit "$STUB_PROBE_RC"
                 fi
-                printf '1\n' ;;
+                if [ -n "${STUB_PROBE_EMPTY:-}" ]; then
+                    :
+                elif [ -n "${STUB_TABLES:-}" ]; then
+                    # STUB_TABLES is a file with one existing table per line.
+                    _found=0
+                    while IFS= read -r _t; do
+                        if [ -n "$_t" ] && grep -qw -- "$_t" <<<"$*"; then _found=1; fi
+                    done < "$STUB_TABLES"
+                    echo "$_found"
+                else
+                    printf '1\n'
+                fi ;;
             *mariadb-dump*)
                 [ -n "${STUB_DUMP_STDERR:-}" ] && echo "$STUB_DUMP_STDERR" >&2
                 printf -- '-- stub dump body\nINSERT INTO ibl_api_keys VALUES (1);\n' ;;
@@ -72,6 +97,9 @@ case "$1" in
                 body=$(cat)
                 # STUB_HIST models schema_migrations: a load recreates the table empty.
                 if [ -n "${STUB_HIST:-}" ]; then : > "$STUB_HIST"; fi
+                if [ -n "${STUB_TABLES:-}" ] && [ -n "${STUB_LOAD_CREATES:-}" ]; then
+                    cat "$STUB_LOAD_CREATES" >> "$STUB_TABLES"
+                fi
                 if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
                     echo "$STUB_IMPORT_ERROR"
                 fi
@@ -83,6 +111,16 @@ case "$1" in
                 if [ "${STUB_BACKFILL_RC:-0}" -ne 0 ]; then
                     echo "ERROR 1146 (42S02): stub backfill failure" >&2
                     exit "$STUB_BACKFILL_RC"
+                fi ;;
+            *'DELETE FROM schema_migrations WHERE version IN ('*)
+                if [ "${STUB_DELETE_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 2002 (HY000): stub delete failure" >&2
+                    exit "$STUB_DELETE_RC"
+                fi
+                if [ -n "${STUB_HIST:-}" ]; then
+                    sed -nE 's/.*version IN \(([^)]*)\).*/\1/p' <<<"$*" | tr -d "' " | tr ',' '\n' > "$STUB_HIST.del"
+                    grep -vxF -f "$STUB_HIST.del" "$STUB_HIST" > "$STUB_HIST.new" || :
+                    mv "$STUB_HIST.new" "$STUB_HIST"
                 fi ;;
             *) : ;;
         esac
@@ -659,6 +697,16 @@ assert_eq "R11 no Replayed line" "0" "$(count_in 'Replayed 1 preserved-table' "$
 assert_match "R11 names the failed replay" "bin/db-migrate failed (exit 1) while replaying 1 preserved-table migration(s): $R_198" "$ERR"
 assert_eq "R11 history restored" "1" "$(count_in "$G_INS" "$LOG")"
 sync_first R11 1
+r_teardown
+
+# RH0: the same refused replay, run twice with nothing fixed. Run 2 sees only the history run 1 left.
+r_fixture $'ALTER TABLE ibl_bug_reports ADD COLUMN z INT;\n'
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "RH0 first run refuses" "1" "$RC"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "RH0 unfixed rerun still refuses" "1" "$RC"
+assert_match "RH0 unfixed rerun names the migration again" "$R_198 changes a preserved table" "$ERR"
 r_teardown
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.

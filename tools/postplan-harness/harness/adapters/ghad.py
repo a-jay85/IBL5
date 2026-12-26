@@ -48,6 +48,14 @@ def _strip_footer(body: str | None) -> str:
     return review_done.ATTRIBUTION_FOOTER_RE.sub("", body or "", count=1)
 
 
+def _comparable_body(body: str | None) -> str:
+    """The form a read-back compares two bodies in: footer, CRLF and outer whitespace dropped.
+
+    Use it on the sent body too: the shim replaces a footer that body already carries
+    (backlog#2832)."""
+    return _strip_footer(body).replace("\r\n", "\n").strip()
+
+
 def _is_verdict_sticky(body: str | None) -> bool:
     """True when the body's last line is the verdict marker, so a quoted copy never counts.
 
@@ -501,10 +509,10 @@ class LiveGh(RecordingGh):
 
     def _matching_count(self, pr: int, field: str, body: str) -> int:
         """Count comments (field="comments") or reviews (field="reviews") on the
-        PR whose body equals `body` after CRLF/whitespace normalisation."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
+        PR whose body equals `body` under _comparable_body."""
         data = json.loads(self._gh("pr", "view", str(pr), "--json", field))
-        return sum(1 for item in data.get(field, []) if norm(item.get("body")) == norm(body))
+        want = _comparable_body(body)
+        return sum(1 for item in data.get(field, []) if _comparable_body(item.get("body")) == want)
 
     def record(self, action: str, **payload) -> None:
         super().record(action, executed=True, **payload)
@@ -922,7 +930,6 @@ class LiveGh(RecordingGh):
 
     def _patch_comment(self, cid: str, comment: str) -> None:
         """Edit one issue comment; landed when a read-back by id shows the new body."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
         path = f"repos/{{owner}}/{{repo}}/issues/comments/{cid}"
 
         def landed():
@@ -930,7 +937,8 @@ class LiveGh(RecordingGh):
                 body = self._gh("api", path, "--jq", ".body")
             except HarnessError:
                 return (False, None)
-            return (True, "") if norm(body) == norm(comment) else (False, None)
+            same = _comparable_body(body) == _comparable_body(comment)
+            return (True, "") if same else (False, None)
 
         self._gh_landed(("api", "--method", "PATCH", path, "--input", "-"),
                         label="gh api comment PATCH", landed=landed,

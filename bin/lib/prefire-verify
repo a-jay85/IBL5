@@ -1625,7 +1625,14 @@ stage_rehearse() {
     if [ "$rc" -ne 0 ]; then
         rm -f "$list"; say "FAIL rehearse cannot list the changed steps against $rbase" >&2; return 3
     fi
-    while IFS= read -r -d '' path; do
+    # The parent filters below read one path per line.
+    if ! tr '\0' '\n' < "$list" > "$list.nl" || ! mv -f "$list.nl" "$list"; then
+        rm -f "$list" "$list.nl"; say "FAIL rehearse cannot rewrite the step list" >&2; return 3
+    fi
+    prefire_add_tip_paths "$list" --name-only
+    prefire_drop_landed "$list" # rehearse
+    while IFS= read -r path; do
+        case "$path" in "$REHEARSE_DIR"/*) : ;; *) continue ;; esac # the tip diff is not path-limited
         case "${path#"$REHEARSE_DIR"/}" in */*|*.md) continue ;; esac
         [ -f "$path" ] || continue # rehearse: a deleted step has nothing to run
         seen=$((seen + 1))

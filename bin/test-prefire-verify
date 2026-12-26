@@ -5289,6 +5289,17 @@ case_rehearse_in_all() {
     want_rc 0; want_out "(phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
 }
 
+case_rehearse_landed_parent_step_skips() {
+    rehearse_case; deleted_parent landed bin/post-merge-steps/parent NOTES.md
+    run_gate_nobase --stage rehearse
+    want_rc 0; want_out "SKIP rehearse: no new or changed step"; want_out "1 landed file(s) dropped"
+}
+case_rehearse_unlanded_parent_step_is_judged() {
+    rehearse_case; deleted_parent unlanded bin/post-merge-steps/parent NOTES.md
+    run_gate_nobase --stage rehearse
+    want_rc 1; want_out "bin/post-merge-steps/parent needs exactly one header line"
+}
+
 ALL_CASES="
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
@@ -5611,6 +5622,8 @@ case_rehearse_stacked_base_ignores_parent_step
 case_rehearse_bad_base_exits_3
 case_rehearse_near_miss_stage_name_rejected
 case_rehearse_in_all
+case_rehearse_landed_parent_step_skips
+case_rehearse_unlanded_parent_step_is_judged
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

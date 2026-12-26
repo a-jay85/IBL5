@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adapters.gitad import MASTER_REVIEW_BASE, LiveGit
+from harness.state import HarnessError
 
 _ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -190,6 +191,15 @@ def test_topology_dropped(tmp_path, case):
 
 def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
+
+
+def test_ownership_check_error_keeps_recorded_tip(tmp_path, monkeypatch):
+    def boom(self, tip, ref):
+        raise HarnessError("git", "x")
+
+    monkeypatch.setattr(LiveGit, "_holds_changes", boom)
+    git = child_git(tmp_path, dropped)
+    assert git.changed_files(git.copy_base().ref) == ["B.txt"]
 
 
 if __name__ == "__main__":   # prints the case table for the before/after corpus diff

@@ -281,12 +281,31 @@ check_home_files() {
     done <<<"$hits"
 }
 
+# awk: 1 when this line opens or closes a code fence. `fence` holds the open mark. A backtick fence
+# has no other backtick on its opening line, so a code span that starts a line opens nothing. Only
+# a line with a mark of the same kind, at least as long and nothing else, closes it.
+# shellcheck disable=SC2016 # awk reads the $0, not the shell
+FENCE_AWK='
+    function fence_line(    mark, rest) {
+        if (!match($0, /^[ \t]*(```+|~~~+)/)) return 0
+        mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1)
+        gsub(/[ \t]/, "", mark)
+        if (fence == "") {
+            if (mark ~ /^`/ && rest ~ /`/) return 0
+            fence = mark
+            return 1
+        }
+        if (index(mark, fence) != 1 || rest !~ /^[ \t\r]*$/) return 0
+        fence = ""
+        return 1
+    }'
+
 gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the verb, then its words
     # A command ends at the line break inside a code fence. In prose it can wrap, so
     # there it ends at a backtick, a shell separator, a blank line or a new list item. Quoted text
     # loses its spaces and keeps a leading ", so no word in a title or body reads as a flag.
-    awk '
-        /^[ \t]*(```|~~~)/ { fence = !fence; printf " ; "; next }
+    awk "$FENCE_AWK"'
+        fence_line() { printf " ; "; next }
         !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { printf " ; " }
         /\\$/ { sub(/\\$/, ""); printf "%s ", $0; next }
         { printf "%s%s ", $0, (fence ? " ;" : "") }' "$PLAN" \
@@ -494,13 +513,14 @@ plan_text() {  # the plan, with a bare `playwright test` command spelled the way
 # "<section>\t<m for a matrix row, else p>\t<text>" per paragraph, list item, table row or heading.
 # A section is a whole "## " phase. The "# " heading above it is repeated inside it.
 plan_units() {
-    awk '
+    awk "$FENCE_AWK"'
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
-        /^ *(```|~~~)/ { fence = !fence; u = u " ; "; blank = 0; next }
+        fence_line() { u = u " ; "; blank = 0; next }
         x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
         fence {  # one code span per command; a trailing \ continues it
             gsub(/`/, ""); sub(/^ *([$] +)?/, ""); more = sub(/\\ *$/, "")
+            if (!cont && !more && $0 ~ /^ *$/) next  # an inner mark or a blank line is no command
             u = u (cont ? " " : " `") $0 (more ? "" : "` ;"); cont = more; next
         }
         /^ *$/ { blank = 1; next }

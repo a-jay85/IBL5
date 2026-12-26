@@ -106,6 +106,7 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
         printf '%s\n' "$tid" > "$RESOLVE_OUT"
         fixture="$GH_MUTATION_FIXTURE"
     else
+        [ -n "${GH_THREADS_FAIL:-}" ] && exit 1
         fixture="$GH_THREADS_FIXTURE"
     fi
     if [ -n "$jqf" ]; then jq -rc "$jqf" "$fixture"; else cat "$fixture"; fi
@@ -189,6 +190,83 @@ COMMENT_OUT="$BASE_TMP/comment.txt"
 REPLY_OUT="$BASE_TMP/reply.txt"
 RESOLVE_OUT="$BASE_TMP/resolved-thread.txt"
 DISPATCH_OUT="$BASE_TMP/dispatch.txt"
+
+# ── dup: an open trusted thread already carries the finding ───────────────────
+# `PRF_ONLY=dup` runs this group alone.
+DUP_SHA=1212121212121212121212121212121212121212
+dup_finding() { # LINE CLASS BODY
+    jq -cn --argjson l "$1" --arg c "$2" --arg b "$3" \
+        '{path: "classes/Foo.php", line: $l, score: 85, label: "important", agent: "bug-hunter",
+          bug_class: $c, other_instances: ["a.php:1"], body: $b}'
+}
+dup_node() { # RESOLVED LINE LOGIN BODY: one thread in the raw GraphQL shape
+    jq -cn --argjson r "$1" --argjson l "$2" --arg u "$3" --arg b "$4" \
+        '{id: "PRRT_dup", isResolved: $r, isOutdated: false, path: "classes/Foo.php", line: $l,
+          comments: {nodes: [{databaseId: 901, body: $b, author: {login: $u, __typename: "User"}}]}}'
+}
+dup_run() { # NODES FINDINGS [VAR=value...]: sets DUP_RC, DUP_DONE, DUP_LINES
+    local nodes="$1" findings="$2"; shift 2
+    rm -f "$REVIEW_OUT" "$COMMENT_OUT" "$BASE_TMP/dup-done"
+    jq -s '{data: {repository: {pullRequest: {reviewThreads: {nodes: .}}}}}' \
+        <<< "$nodes" > "$BASE_TMP/dup-threads.json"
+    jq -s '.' <<< "$findings" > "$BASE_TMP/dup-findings.json"
+    DUP_RC=0
+    (
+        # shellcheck disable=SC2163  # "$@" holds NAME=value words
+        export GH_THREADS_FIXTURE="$BASE_TMP/dup-threads.json" GH_DIFF_FIXTURE REVIEW_OUT COMMENT_OUT "$@"
+        GH_CMD="$SHIMD/gh"
+        # shellcheck source=bin/lib/post-review-findings.sh
+        source "$LIB"
+        _prf_done_maybe() { printf '%s %s %s\n' "$4" "$5" "$6" > "$BASE_TMP/dup-done"; }
+        post_review_findings 42 "$DUP_SHA" "Code review" "$BASE_TMP/dup-findings.json"
+    ) > /dev/null 2> "$BASE_TMP/dup-err" || DUP_RC=$?
+    DUP_DONE="$(cat "$BASE_TMP/dup-done" 2>/dev/null)"
+    DUP_LINES="$(jq -c '[.comments[].line]' "$REVIEW_OUT" 2>/dev/null || echo none)"
+}
+# The first run writes the thread body that the rerun has to recognize.
+DUP_CLASS='unchecked <!-- return'
+dup_run "" "$(dup_finding 12 "$DUP_CLASS" 'first text')"
+h_eq "dup: the first run opens a thread" "[12]" "$DUP_LINES"
+DUP_BODY="$(jq -r '.comments[0].body' "$REVIEW_OUT")"
+DUP_NODE="$(dup_node false 12 a-jay85 "$DUP_BODY")"
+
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" 'second text')"
+h_eq "dup: the rerun opens no second thread" "none" "$DUP_LINES"
+h_eq "dup: still counted as important and anchored" "1 0 0" "$DUP_DONE"
+DUP_COMMENT="$(cat "$COMMENT_OUT" 2>/dev/null)"
+h_contains "dup: the plain comment keeps the text" "$DUP_COMMENT" "second text"
+h_contains "dup: the plain comment marks the head reviewed" "$DUP_COMMENT" "<!-- reviewed-head: $DUP_SHA -->"
+h_eq "dup: the plain comment carries no label marker" "0" "$(grep -c '<!-- label:' <<< "$DUP_COMMENT")"
+
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" again; dup_finding 13 "$DUP_CLASS" new)"
+h_eq "dup: a new finding beside a duplicate still posts" "[13]" "$DUP_LINES"
+h_eq "dup: both count" "2 0 0" "$DUP_DONE"
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" again; dup_finding 13 "$DUP_CLASS" new)" GH_REVIEW_POST_FAIL=1
+h_eq "dup: a failed POST leaves only the new finding unanchored" "1/2 1 1" "$DUP_RC/$DUP_DONE"
+h_eq "dup: a failed POST does not mark the head reviewed" "0" "$(grep -c 'reviewed-head' "$COMMENT_OUT")"
+
+# Near misses: each one differs from the open thread in one way, so each one posts.
+dup_run "$DUP_NODE" "$(dup_finding 11 "$DUP_CLASS" x)"
+h_eq "dup: another line posts" "[11]" "$DUP_LINES"
+dup_run "$DUP_NODE" "$(dup_finding 12 'unchecked' x)"
+h_eq "dup: a class that starts the same posts" "[12]" "$DUP_LINES"
+DUP_BARE="$(printf '<!-- label: important -->\n<!-- score: 85 -->\n**Important**\n\nold text')"
+dup_run "$(dup_node false 12 a-jay85 "$DUP_BARE")" "$(dup_finding 12 '' x)"
+h_eq "dup: a finding with no class posts" "[12]" "$DUP_LINES"
+dup_run "$(dup_node true 12 a-jay85 "$DUP_BODY")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: a resolved thread does not count" "[12]" "$DUP_LINES"
+dup_run "$(dup_node false 12 stranger "$DUP_BODY")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: an untrusted author does not count" "[12]" "$DUP_LINES"
+dup_run "$(dup_node false 12 a-jay85 "bug class: $DUP_CLASS")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: a hand-written comment does not count" "[12]" "$DUP_LINES"
+
+# The thread list is unusable: every finding posts.
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" x)" GH_THREADS_FAIL=1
+h_eq "dup: a failed lookup posts the finding" "0/[12]" "$DUP_RC/$DUP_LINES"
+h_contains "dup: a failed lookup warns" "$(cat "$BASE_TMP/dup-err")" "posting every inline finding"
+dup_run "$(for _ in {1..100}; do printf '%s\n' "$DUP_NODE"; done)" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: 100 threads is a full page, so the finding posts" "[12]" "$DUP_LINES"
+if [ "${PRF_ONLY:-}" = dup ]; then h_done; exit $?; fi
 
 # Export all vars the shim and lib need to see from child processes
 export GH_CMD="$SHIMD/gh"

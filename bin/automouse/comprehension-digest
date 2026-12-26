@@ -19,7 +19,8 @@
 # A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
 # ibl5/docs/, ibl5/bin/ and *.md. Those PRs go first in the model data (feat PRs too),
 # so the 100000-byte cap trims the tooling PRs first. Over the cap, the tooling PRs' bodies
-# shrink before any PR is dropped.
+# shrink before any PR is dropped. If the data is still cut, the script puts a WARNING with the
+# count of cut-off PRs in the saved report and the posted brief.
 # The posted brief shows only the week (human-readable dates) and the merge counts. The PR
 # lists (GM-visible, by type, governance surfaces) go to the model and --dry-run, never the post.
 # The brief leads with "What a GM would notice", grouped by area, and flags any PR that
@@ -282,12 +283,15 @@ case "$CLAUDE_PATH" in /*) ;; *) CLAUDE_PATH="$PWD/$CLAUDE_PATH" ;; esac
 NONCE="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 # GM-visible PRs (any bucket) come first with longer bodies; the rest follow, feat excluded.
 # render_data <body chars for the other PRs>
+# Each PR's title line starts with a 0x1e byte so the cut can be counted; PR text has it removed.
 render_data() {
   jq -r --argjson other "$1" "$JQ_DEFS"'
+    def unmarked: gsub("\u001e"; "");
     def pr($n):
-      "#\(.number) [\(cdd_bucket)] \(.title | gsub("[\\r\\n]+"; " "))",
-      "  paths: \([.files[]?.path] | .[:10] | join(", "))",
+      "\u001e#\(.number) [\(cdd_bucket)] \(.title | unmarked | gsub("[\\r\\n]+"; " "))",
+      "  paths: \([.files[]?.path] | .[:10] | join(", ") | unmarked)",
       "  body: \((.body // "")
+                | unmarked
                 | gsub("<!-- files-changed:begin -->(.|\n)*?<!-- files-changed:end -->"; "")
                 | gsub("\r"; "")
                 | sub("^\\s*<!-- merge-digest:begin -->\\s*## Merge digest\\s*"; "") | .[:$n])";
@@ -304,13 +308,22 @@ render_data() {
 # A busy week overflows the cap, and the cut would drop the newest PRs whole (30 of them in the
 # 2026-12-20 brief). Shorten the other PRs' bodies first, so every title reaches the model.
 for OTHER_CHARS in 250 120 60 0; do
-  DATA="$(render_data "$OTHER_CHARS")"
+  MARKED="$(render_data "$OTHER_CHARS")"
+  DATA="$(printf '%s' "$MARKED" | LC_ALL=C tr -d '\036')"
   [ "$(printf '%s' "$DATA" | wc -c)" -gt 100000 ] || break
 done
 # head -c closes the pipe early; `|| true` absorbs the SIGPIPE status pipefail reports.
 DATA_CAPPED="$(printf '%s' "$DATA" | head -c 100000 || true)"
-TRUNC_NOTE=""
-[ "$(printf '%s' "$DATA" | wc -c)" -le 100000 ] || TRUNC_NOTE=$'\n(data truncated at 100000 bytes)'
+TRUNC_NOTE=""    # for the model
+TRUNC_WARNING="" # for the owner: the report and the posted brief
+if [ "$(printf '%s' "$DATA" | wc -c)" -gt 100000 ]; then
+  TRUNC_NOTE=$'\n(data truncated at 100000 bytes)'
+  # A PR counts as cut off when its title line ends past the cap. LC_ALL=C: length() counts bytes.
+  CUT_PRS="$(printf '%s\n' "$MARKED" | LC_ALL=C awk '
+    { title = sub(/^\036/, ""); if (title && off + length($0) > 100000) n++; off += length($0) + 1 }
+    END { print n + 0 }')"
+  TRUNC_WARNING=$'\n'"WARNING: PR data was cut at 100000 bytes, so this brief may miss PRs. PRs cut off before the model saw their full title: ${CUT_PRS}."
+fi
 
 # Trusted: the rules file lives in this checkout and changes only through reviewed PRs.
 RULES_TEXT="(no league rules file found)"
@@ -377,4 +390,4 @@ LINT="$(printf '%s\n' "$OUT" | "$REPO_ROOT/bin/check-digest-prose" 2>/dev/null |
 SUFFIX=""
 [ -z "$LINT" ] || SUFFIX=$'\n'"Voice lint (advisory):"$'\n'"$LINT"
 
-send_brief "${FACTS}"$'\n\n'"${OUT}" "$SUFFIX"
+send_brief "${FACTS}${TRUNC_WARNING}"$'\n\n'"${OUT}" "$SUFFIX"

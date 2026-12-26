@@ -3497,6 +3497,16 @@ case_base_origin_fallback_matrix() {
     want_cnt famRun 0
 }
 
+case_base_resolver_single_copy() {
+    local fn body
+    R="$TMP"; OUT=""
+    for fn in prefire_phpunit_select prefire_pytest_select matrix_hs_select prefire_shell_select; do
+        body=$(awk -v s="$fn() {" 'index($0, s) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$GATE")
+        grep -qE '^    prefire_resolve_base [a-z_]+ \|\| return 0' <<< "$body" || note "$fn does not call prefire_resolve_base"
+        if grep -qE 'git (merge-base|rev-parse --verify)' <<< "$body"; then note "$fn resolves the base itself"; fi
+    done
+}
+
 test_phpunit_unmapped_class_only_skips() {
     subset_case
     touch_file ibl5/classes/Foo/Lonely.php
@@ -5420,6 +5430,7 @@ case_base_origin_fallback_phpunit
 case_base_origin_fallback_pytest
 case_base_origin_fallback_shell
 case_base_origin_fallback_matrix
+case_base_resolver_single_copy
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
 test_matrix_extract_skips_near_miss_rows

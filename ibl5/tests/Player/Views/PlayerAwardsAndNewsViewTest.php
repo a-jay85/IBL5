@@ -46,7 +46,7 @@ class PlayerAwardsAndNewsViewTest extends TestCase
             PlayerViewFixtures::playerNewsRows()
         );
 
-        $html = $view->renderAwardsAndNews('Test Player');
+        $html = $view->renderAwardsAndNews(1, 'Test Player');
 
         $this->assertSnapshotMatches($html, 'PlayerAwardsAndNewsView.html');
     }
@@ -55,7 +55,7 @@ class PlayerAwardsAndNewsViewTest extends TestCase
     {
         $view = $this->makeView([], PlayerViewFixtures::playerNewsRows());
 
-        $html = $view->renderAwardsAndNews('Test Player');
+        $html = $view->renderAwardsAndNews(1, 'Test Player');
 
         // Award rows contain award names not present in the news fixture titles.
         // 'All-IBL' and 'Sixth Man' appear only in award rows, never in news article text.
@@ -67,7 +67,7 @@ class PlayerAwardsAndNewsViewTest extends TestCase
     {
         $view = $this->makeView(PlayerViewFixtures::awardRows(), []);
 
-        $html = $view->renderAwardsAndNews('Test Player');
+        $html = $view->renderAwardsAndNews(1, 'Test Player');
 
         // News article links contain name=News; empty news must not render them.
         $this->assertStringNotContainsString('name=News', $html);

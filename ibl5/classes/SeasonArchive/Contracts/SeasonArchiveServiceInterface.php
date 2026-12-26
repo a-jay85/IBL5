@@ -10,7 +10,7 @@ namespace SeasonArchive\Contracts;
  * Defines the public API for assembling season archive data from multiple
  * database sources into structured arrays for view rendering.
  *
- * @phpstan-type SeasonSummary array{year: int, label: string, iblChampion: string, heatChampion: string, mvp: string}
+ * @phpstan-type SeasonSummary array{year: int, label: string, iblChampion: string, heatChampion: string, mvp: string, mvpPid: int|null}
  * @phpstan-type PlayoffSeries array{winner: string, loser: string, loserGames: int}
  * @phpstan-type SeasonDetail array{
  *     year: int,
@@ -42,7 +42,7 @@ interface SeasonArchiveServiceInterface
      * Get summary data for all seasons (for index page)
      *
      * Returns an array of season summaries with label, IBL champion,
-     * HEAT champion, and MVP for each season year (1989-2006).
+     * HEAT champion, and MVP for each season year (1989-2006). mvpPid is the pid on the MVP award row.
      *
      * @return list<SeasonSummary> Array of season summaries ordered by year DESC
      */

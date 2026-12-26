@@ -80,8 +80,8 @@ class SeasonArchiveGoldenMasterTest extends TestCase
 
     public function testIndexRichSnapshotMatchesUnmodifiedClass(): void
     {
-        [$seasons, $teamColors, $playerIds, $teamIds] = $this->createRichIndexData();
-        $html = $this->indexView->renderIndex($seasons, $teamColors, $playerIds, $teamIds);
+        [$seasons, $teamColors, $teamIds] = $this->createRichIndexData();
+        $html = $this->indexView->renderIndex($seasons, $teamColors, $teamIds);
 
         // Verify team cells and player cells rendered (not bare fallback paths).
         $this->assertStringContainsString('ibl-team-cell--colored', $html);
@@ -93,6 +93,7 @@ class SeasonArchiveGoldenMasterTest extends TestCase
     public function testIndexBareSnapshotMatchesUnmodifiedClass(): void
     {
         [$seasons] = $this->createRichIndexData();
+        $seasons = array_map(static fn (array $season): array => ['mvpPid' => null] + $season, $seasons);
         $html = $this->indexView->renderIndex($seasons);
 
         // Bare fallback path: no team cells, no player cells, no styles block.
@@ -325,21 +326,20 @@ class SeasonArchiveGoldenMasterTest extends TestCase
     }
 
     /**
-     * Returns [seasons, teamColors, playerIds, teamIds] for index snapshot tests.
+     * Returns [seasons, teamColors, teamIds] for index snapshot tests.
      *
      * @return array{
-     *   list<array{year: int, label: string, iblChampion: string, heatChampion: string, mvp: string}>,
+     *   list<array{year: int, label: string, iblChampion: string, heatChampion: string, mvp: string, mvpPid: int}>,
      *   array<string, array{color1: string, color2: string, teamid: int}>,
-     *   array<string, int>,
      *   array<string, int>
      * }
      */
     private function createRichIndexData(): array
     {
         $seasons = [
-            ['year' => 1993, 'label' => 'Season V (1992-93)',   'iblChampion' => 'Clippers', 'heatChampion' => 'Raptors',  'mvp' => 'Arvydas Sabonis'],
-            ['year' => 1992, 'label' => 'Season IV (1991-92)',  'iblChampion' => 'Nets',     'heatChampion' => 'Bulls',    'mvp' => 'Patrick Ewing'],
-            ['year' => 1989, 'label' => 'Season I (1988-89)',   'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets',  'mvp' => 'Hakeem Olajuwon'],
+            ['year' => 1993, 'label' => 'Season V (1992-93)',   'iblChampion' => 'Clippers', 'heatChampion' => 'Raptors',  'mvp' => 'Arvydas Sabonis', 'mvpPid' => 100],
+            ['year' => 1992, 'label' => 'Season IV (1991-92)',  'iblChampion' => 'Nets',     'heatChampion' => 'Bulls',    'mvp' => 'Patrick Ewing', 'mvpPid' => 101],
+            ['year' => 1989, 'label' => 'Season I (1988-89)',   'iblChampion' => 'Clippers', 'heatChampion' => 'Rockets',  'mvp' => 'Hakeem Olajuwon', 'mvpPid' => 102],
         ];
         $teamColors = [
             'Clippers' => ['color1' => 'C8102E', 'color2' => 'FFFFFF', 'teamid' => 5],
@@ -347,16 +347,11 @@ class SeasonArchiveGoldenMasterTest extends TestCase
             'Nets'     => ['color1' => '000000', 'color2' => 'FFFFFF', 'teamid' => 3],
             'Bulls'    => ['color1' => 'CE1141', 'color2' => '000000', 'teamid' => 2],
         ];
-        $playerIds = [
-            'Arvydas Sabonis'  => 100,
-            'Patrick Ewing'    => 101,
-            'Hakeem Olajuwon'  => 102,
-        ];
         $teamIds = [];
         foreach ($teamColors as $name => $data) {
             $teamIds[$name] = $data['teamid'];
         }
 
-        return [$seasons, $teamColors, $playerIds, $teamIds];
+        return [$seasons, $teamColors, $teamIds];
     }
 }

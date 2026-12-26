@@ -13,8 +13,8 @@ use RecordHolders\PlayerRecordRepository;
 use SeasonArchive\SeasonArchiveRepository;
 
 /**
- * Two players of one name can hold the same award in the same year, as two rows. Pages that
- * read awards by name must still count that award once.
+ * Two players of one name can hold the same award in the same year, as two rows. Every page
+ * must give each player only his own rows.
  */
 #[Group('database')]
 final class SharedNameAwardReadersTest extends DatabaseTestCase
@@ -39,19 +39,20 @@ final class SharedNameAwardReadersTest extends DatabaseTestCase
         }
     }
 
-    public function testPlayerPageListsTheAwardOncePerYear(): void
+    public function testPlayerPageListsOnlyThePlayersOwnAwards(): void
     {
-        $awards = (new PlayerRepository($this->db))->getAwards(self::NAME);
+        $repository = new PlayerRepository($this->db);
 
-        self::assertSame(range(self::FIRST_YEAR, self::FIRST_YEAR + self::SEASONS - 1), array_column($awards, 'year'));
+        foreach ([self::FIRST_PID, self::SECOND_PID] as $pid) {
+            $awards = $repository->getAwards($pid);
+
+            self::assertCount(self::SEASONS, $awards);
+            self::assertSame([$pid], array_values(array_unique(array_column($awards, 'pid'))));
+            self::assertSame(self::SEASONS, $repository->getAllStarGameCount($pid));
+        }
     }
 
-    public function testPlayerPageCountsTheAllStarGameOncePerYear(): void
-    {
-        self::assertSame(self::SEASONS, (new PlayerRepository($this->db))->getAllStarGameCount(self::NAME));
-    }
-
-    public function testAwardHistoryListsEachPlayerOfTheNameOnce(): void
+    public function testAwardHistoryListsEachRowWithItsOwnPid(): void
     {
         $result = (new AwardHistoryRepository($this->db))->searchAwards([
             'name' => self::NAME,
@@ -60,57 +61,54 @@ final class SharedNameAwardReadersTest extends DatabaseTestCase
             'sortby' => 3,
         ]);
 
-        $pids = array_column($result['results'], 'pid');
+        $this->assertBothPids(array_column($result['results'], 'pid'));
+    }
+
+    public function testAllStarAppearancesCountsEachPlayerSeparately(): void
+    {
+        $this->assertOwnAppearances((new AllStarAppearancesRepository($this->db))->getAllStarAppearances());
+    }
+
+    public function testRecordHoldersCountsEachPlayerSeparately(): void
+    {
+        $this->assertOwnAppearances((new PlayerRecordRepository($this->db))->getMostAllStarAppearances());
+    }
+
+    public function testSeasonArchiveReturnsEachRowWithItsOwnPid(): void
+    {
+        $rows = (new SeasonArchiveRepository($this->db))->getAwardsByYear(self::FIRST_YEAR);
+
+        $this->assertBothPids(array_column($rows, 'pid'));
+    }
+
+    public function testCareerArcListsOnlyThePlayersOwnAwards(): void
+    {
+        // A second award for one player must not reach the other.
+        $this->insertAwardRow(self::NAME, 'Rookie of the Year (1st)', self::FIRST_YEAR, self::FIRST_PID);
+        $repository = new CareerArcRepository($this->db);
+
+        self::assertCount(self::SEASONS + 1, $repository->getAwards(self::FIRST_PID));
+        self::assertCount(self::SEASONS, $repository->getAwards(self::SECOND_PID));
+    }
+
+    /** @param array<int, mixed> $pids */
+    private function assertBothPids(array $pids): void
+    {
         sort($pids);
         self::assertSame([self::FIRST_PID, self::SECOND_PID], $pids);
     }
 
-    public function testAllStarAppearancesCountsTheGameOncePerYear(): void
-    {
-        self::assertSame(
-            [self::SEASONS, self::SEASONS],
-            $this->appearances((new AllStarAppearancesRepository($this->db))->getAllStarAppearances())
-        );
-    }
-
-    public function testRecordHoldersCountsTheGameOncePerYear(): void
-    {
-        self::assertSame(
-            [self::SEASONS, self::SEASONS],
-            $this->appearances((new PlayerRecordRepository($this->db))->getMostAllStarAppearances())
-        );
-    }
-
-    public function testSeasonArchiveListsTheNameOnce(): void
-    {
-        $rows = (new SeasonArchiveRepository($this->db))->getAwardsByYear(self::FIRST_YEAR);
-
-        self::assertSame([self::NAME], array_column($rows, 'name'));
-    }
-
-    public function testCareerArcListsTheAwardOncePerYear(): void
-    {
-        // One of the two is renamed later, so his old award rows keep the shared name.
-        $this->db->query("UPDATE `ibl_plr` SET name = 'SNR Renamed' WHERE pid = " . self::SECOND_PID);
-
-        $awards = (new CareerArcRepository($this->db))->getAwardsForUniqueName(self::NAME);
-
-        self::assertCount(self::SEASONS, $awards ?? []);
-    }
-
-    /**
-     * @param array<int, array{name: string, pid: int|null, appearances: int}> $rows
-     * @return list<int>
-     */
-    private function appearances(array $rows): array
+    /** @param array<int, array{name: string, pid: int|null, appearances: int}> $rows */
+    private function assertOwnAppearances(array $rows): void
     {
         $counts = [];
         foreach ($rows as $row) {
             if ($row['name'] === self::NAME) {
-                $counts[] = $row['appearances'];
+                $counts[] = [$row['pid'], $row['appearances']];
             }
         }
+        sort($counts);
 
-        return $counts;
+        self::assertSame([[self::FIRST_PID, self::SEASONS], [self::SECOND_PID, self::SEASONS]], $counts);
     }
 }

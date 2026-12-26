@@ -49,11 +49,10 @@ class CareerArcService
         $lastSeason = max($years);
 
         $facts = $this->repository->getPlayerFacts($pid);
-        $name = $facts !== null ? $facts['name'] : '';
 
         [$axisStart, $draftEvents] = self::buildDraft($facts, $firstSeason);
         [$axisEnd, $moveEvents] = $this->buildMoveEvents($pid, $axisStart, $lastSeason);
-        [$awardsHidden, $awardEvents] = $this->buildAwardEvents($name, $firstSeason, $lastSeason);
+        $awardEvents = $this->buildAwardEvents($pid, $firstSeason, $lastSeason);
 
         $events = [...$draftEvents, ...$moveEvents, ...$awardEvents];
         if ($isRetired) {
@@ -72,7 +71,6 @@ class CareerArcService
             $events,
             $bestPpgYear,
             $bestRatingYear,
-            $awardsHidden,
             $labels,
         );
     }
@@ -192,36 +190,26 @@ class CareerArcService
     }
 
     /**
-     * Awards inside [firstSeason, lastSeason], grouped per year. A null lookup hides awards.
-     *
-     * @return array{bool, list<ArcEvent>} awards-hidden flag, then the award events
+     * @return list<ArcEvent>
      */
-    private function buildAwardEvents(string $name, int $firstSeason, int $lastSeason): array
+    private function buildAwardEvents(int $pid, int $firstSeason, int $lastSeason): array
     {
-        /** @var list<ArcEvent> $events */
-        $events = [];
-
-        $awardsHidden = false;
-        if ($name !== '') {
-            $awards = $this->repository->getAwardsForUniqueName($name);
-            if ($awards === null) {
-                $awardsHidden = true;
-            } else {
-                /** @var array<int, list<string>> $awardsByYear */
-                $awardsByYear = [];
-                foreach ($awards as $award) {
-                    if ($award['year'] < $firstSeason || $award['year'] > $lastSeason) {
-                        continue;
-                    }
-                    $awardsByYear[$award['year']][] = $award['award'];
-                }
-                foreach ($awardsByYear as $year => $names) {
-                    $events[] = new ArcEvent(ArcEvent::AWARD, $year, implode('; ', $names));
-                }
+        /** @var array<int, list<string>> $awardsByYear */
+        $awardsByYear = [];
+        foreach ($this->repository->getAwards($pid) as $award) {
+            if ($award['year'] < $firstSeason || $award['year'] > $lastSeason) {
+                continue;
             }
+            $awardsByYear[$award['year']][] = $award['award'];
         }
 
-        return [$awardsHidden, $events];
+        /** @var list<ArcEvent> $events */
+        $events = [];
+        foreach ($awardsByYear as $year => $names) {
+            $events[] = new ArcEvent(ArcEvent::AWARD, $year, implode('; ', $names));
+        }
+
+        return $events;
     }
 
     /**

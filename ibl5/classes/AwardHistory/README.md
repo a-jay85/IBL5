@@ -1,6 +1,6 @@
 ---
 description: Player awards history search and display following interface-driven Repository/Service/View architecture.
-last_verified: 2026-12-02
+last_verified: 2026-12-22
 ---
 
 # AwardHistory Module
@@ -64,6 +64,7 @@ Table: `ibl_awards`
 | year | int(11) | Year of the award |
 | award | varchar(128) | Award name/type |
 | name | varchar(32) | Player name |
+| pid | int(11) | Winning player's pid; NULL when unresolved |
 
 ## Security
 

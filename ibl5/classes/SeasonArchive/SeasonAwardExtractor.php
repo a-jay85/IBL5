@@ -45,6 +45,24 @@ final class SeasonAwardExtractor
     }
 
     /**
+     * Player id on the same row extractAward() takes the winner's name from
+     *
+     * @param list<AwardRow> $awards All awards for a year
+     * @param string $awardName Exact award name to match
+     * @return int|null Winner's pid, or null when the award is absent or its row has no pid
+     */
+    public function extractAwardPid(array $awards, string $awardName): ?int
+    {
+        foreach ($awards as $award) {
+            if (trim($award['award']) === $awardName) {
+                return $award['pid'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Extract all player names for a given award name
      *
      * Uses trim() to handle trailing whitespace in award names (known data issue).

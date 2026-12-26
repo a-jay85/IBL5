@@ -220,6 +220,28 @@ class RecordHoldersRepositoryTest extends DatabaseTestCase
         self::assertGreaterThanOrEqual(1, $first['appearances']);
     }
 
+    public function testMostAllStarAppearancesSplitsSharedNameByPid(): void
+    {
+        $this->insertTestPlayer(200010401, 'AllStar Twin');
+        $this->insertTestPlayer(200010402, 'AllStar Twin');
+        // 30 and 29 rows put both players in the top 5 of any seed.
+        for ($year = 2060; $year < 2090; $year++) {
+            $this->insertAwardRow('AllStar Twin', 'Eastern Conference All-Star', $year, 200010401);
+            if ($year > 2060) {
+                $this->insertAwardRow('AllStar Twin', 'Western Conference All-Star', $year, 200010402);
+            }
+        }
+
+        $counts = [];
+        foreach ($this->repo->getMostAllStarAppearances() as $row) {
+            if ($row['name'] === 'AllStar Twin') {
+                $counts[] = [$row['pid'], $row['appearances']];
+            }
+        }
+
+        self::assertSame([[200010401, 30], [200010402, 29]], $counts);
+    }
+
     // --- Team Half Scores ---
 
     public function testGetTopTeamHalfScoreFirstHalfDesc(): void

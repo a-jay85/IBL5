@@ -74,7 +74,7 @@ class PlayerRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200010005, 'PLR NoAwards');
 
-        $awards = $this->repo->getAwards('PLR NoAwards');
+        $awards = $this->repo->getAwards(200010005);
 
         self::assertSame([], $awards);
     }
@@ -85,9 +85,10 @@ class PlayerRepositoryTest extends DatabaseTestCase
             'year' => 2025,
             'award' => 'MVP',
             'name' => 'PLR AwardTest',
+            'pid' => 200000302,
         ]);
 
-        $awards = $this->repo->getAwards('PLR AwardTest');
+        $awards = $this->repo->getAwards(200000302);
 
         self::assertCount(1, $awards);
         self::assertSame('MVP', $awards[0]['award']);
@@ -98,48 +99,100 @@ class PlayerRepositoryTest extends DatabaseTestCase
 
     public function testGetAllStarGameCountReturnsZeroForNoAwards(): void
     {
-        self::assertSame(0, $this->repo->getAllStarGameCount('PLR NoAllStar'));
+        self::assertSame(0, $this->repo->getAllStarGameCount(200000303));
     }
 
     public function testGetAllStarGameCountMatchesConferenceAllStar(): void
     {
-        $this->insertAwardRow('PLR AllStarCt', 'Eastern Conference All-Star', 2024);
-        $this->insertAwardRow('PLR AllStarCt', 'Western Conference All-Star', 2025);
-        $this->insertAwardRow('PLR AllStarCt', 'MVP', 2024);
+        $this->insertTestPlayer(200000304, 'PLR AllStarCt');
+        $this->insertAwardRow('PLR AllStarCt', 'Eastern Conference All-Star', 2024, 200000304);
+        $this->insertAwardRow('PLR AllStarCt', 'Western Conference All-Star', 2025, 200000304);
+        $this->insertAwardRow('PLR AllStarCt', 'MVP', 2024, 200000304);
 
-        self::assertSame(2, $this->repo->getAllStarGameCount('PLR AllStarCt'));
+        self::assertSame(2, $this->repo->getAllStarGameCount(200000304));
     }
 
     public function testGetThreePointContestCountMatches(): void
     {
-        $this->insertAwardRow('PLR 3ptContest', 'Three-Point Contest Winner', 2024);
-        $this->insertAwardRow('PLR 3ptContest', 'Three-Point Contest Runner-Up', 2025);
+        $this->insertTestPlayer(200000305, 'PLR 3ptContest');
+        $this->insertAwardRow('PLR 3ptContest', 'Three-Point Contest Winner', 2024, 200000305);
+        $this->insertAwardRow('PLR 3ptContest', 'Three-Point Contest Runner-Up', 2025, 200000305);
 
-        self::assertSame(2, $this->repo->getThreePointContestCount('PLR 3ptContest'));
+        self::assertSame(2, $this->repo->getThreePointContestCount(200000305));
     }
 
     public function testGetDunkContestCountMatches(): void
     {
-        $this->insertAwardRow('PLR DunkContest', 'Slam Dunk Competition Winner', 2024);
+        $this->insertTestPlayer(200000306, 'PLR DunkContest');
+        $this->insertAwardRow('PLR DunkContest', 'Slam Dunk Competition Winner', 2024, 200000306);
 
-        self::assertSame(1, $this->repo->getDunkContestCount('PLR DunkContest'));
+        self::assertSame(1, $this->repo->getDunkContestCount(200000306));
     }
 
     public function testGetRookieSophChallengeCountMatches(): void
     {
-        $this->insertAwardRow('PLR RookSoph', 'Rookie-Sophomore Challenge', 2024);
-        $this->insertAwardRow('PLR RookSoph', 'Rookie-Sophomore Challenge', 2025);
+        $this->insertTestPlayer(200000307, 'PLR RookSoph');
+        $this->insertAwardRow('PLR RookSoph', 'Rookie-Sophomore Challenge', 2024, 200000307);
+        $this->insertAwardRow('PLR RookSoph', 'Rookie-Sophomore Challenge', 2025, 200000307);
 
-        self::assertSame(2, $this->repo->getRookieSophChallengeCount('PLR RookSoph'));
+        self::assertSame(2, $this->repo->getRookieSophChallengeCount(200000307));
     }
 
     public function testAllStarWeekendCountsCachedAcrossCalls(): void
     {
-        $this->insertAwardRow('PLR CacheTest', 'Eastern Conference All-Star', 2024);
-        $this->insertAwardRow('PLR CacheTest', 'Three-Point Contest Winner', 2024);
+        $this->insertTestPlayer(200000308, 'PLR CacheTest');
+        $this->insertAwardRow('PLR CacheTest', 'Eastern Conference All-Star', 2024, 200000308);
+        $this->insertAwardRow('PLR CacheTest', 'Three-Point Contest Winner', 2024, 200000308);
 
-        self::assertSame(1, $this->repo->getAllStarGameCount('PLR CacheTest'));
-        self::assertSame(1, $this->repo->getThreePointContestCount('PLR CacheTest'));
+        self::assertSame(1, $this->repo->getAllStarGameCount(200000308));
+        self::assertSame(1, $this->repo->getThreePointContestCount(200000308));
+
+        // A row added after the first read stays out of the count: later calls reuse the first query.
+        $this->insertAwardRow('PLR CacheTest', 'Western Conference All-Star', 2025, 200000308);
+        self::assertSame(1, $this->repo->getAllStarGameCount(200000308));
+    }
+
+    public function testGetAwardsExcludesNamesakeAwards(): void
+    {
+        $this->insertTestPlayer(200000310, 'PLR Twin');
+        $this->insertTestPlayer(200000311, 'PLR Twin');
+        $this->insertAwardRow('PLR Twin', 'MVP', 2024, 200000310);
+        $this->insertAwardRow('PLR Twin', 'Sixth Man of the Year', 2025, 200000311);
+
+        self::assertSame(['MVP'], array_column($this->repo->getAwards(200000310), 'award'));
+        self::assertSame(['Sixth Man of the Year'], array_column($this->repo->getAwards(200000311), 'award'));
+    }
+
+    public function testGetAwardsReturnsEmptyForPidZero(): void
+    {
+        $this->insertAwardRow('PLR Unresolved', 'MVP', 2024);
+        $this->insertAwardRow('PLR Zero', 'MVP', 2024, 0);
+
+        self::assertSame([], $this->repo->getAwards(0));
+    }
+
+    public function testAllStarCountsExcludeNamesakeAwards(): void
+    {
+        $this->insertTestPlayer(200000312, 'PLR StarTwin');
+        $this->insertTestPlayer(200000313, 'PLR StarTwin');
+        $this->insertAwardRow('PLR StarTwin', 'Eastern Conference All-Star', 2024, 200000312);
+        $this->insertAwardRow('PLR StarTwin', 'Eastern Conference All-Star', 2025, 200000313);
+        $this->insertAwardRow('PLR StarTwin', 'Three-Point Contest Winner', 2025, 200000313);
+
+        self::assertSame(1, $this->repo->getAllStarGameCount(200000312));
+        self::assertSame(0, $this->repo->getThreePointContestCount(200000312));
+    }
+
+    public function testAllStarCountCacheRefreshesForAnotherPid(): void
+    {
+        $this->insertTestPlayer(200000314, 'PLR CacheOne');
+        $this->insertTestPlayer(200000315, 'PLR CacheTwo');
+        $this->insertAwardRow('PLR CacheOne', 'Eastern Conference All-Star', 2024, 200000314);
+        $this->insertAwardRow('PLR CacheTwo', 'Eastern Conference All-Star', 2024, 200000315);
+        $this->insertAwardRow('PLR CacheTwo', 'Eastern Conference All-Star', 2025, 200000315);
+
+        self::assertSame(1, $this->repo->getAllStarGameCount(200000314));
+        self::assertSame(2, $this->repo->getAllStarGameCount(200000315));
     }
 
     // ── One-on-One wins/losses ──────────────────────────────────
@@ -331,11 +384,12 @@ class PlayerRepositoryTest extends DatabaseTestCase
 
     public function testGetAwardsBreaksSameYearTiesByAwardAscending(): void
     {
-        $this->insertAwardRow('PLR AwardTie', 'Sixth Man of the Year', 2024);
-        $this->insertAwardRow('PLR AwardTie', 'MVP', 2024);
-        $this->insertAwardRow('PLR AwardTie', 'Defensive Player of the Year', 2023);
+        $this->insertTestPlayer(200000309, 'PLR AwardTie');
+        $this->insertAwardRow('PLR AwardTie', 'Sixth Man of the Year', 2024, 200000309);
+        $this->insertAwardRow('PLR AwardTie', 'MVP', 2024, 200000309);
+        $this->insertAwardRow('PLR AwardTie', 'Defensive Player of the Year', 2023, 200000309);
 
-        $awards = $this->repo->getAwards('PLR AwardTie');
+        $awards = $this->repo->getAwards(200000309);
 
         // year stays primary; award ASC orders the 2024 pair against insertion order
         self::assertSame(

@@ -80,15 +80,15 @@ final class CareerArcServiceTest extends TestCase
      *   transaction_type:int, from_teamid:int, to_teamid:int,
      *   from_team_name:?string, to_team_name:?string}> $moves
      * @param array{name:string, draftyear:int, draftround:int, draftpickno:int, draftedby:string}|null $facts
-     * @param list<array{year:int, award:string}>|null $awards
+     * @param list<array{year:int, award:string}> $awards
      */
-    private static function service(array $rows, array $moves = [], ?array $facts = null, ?array $awards = []): CareerArcService
+    private static function service(array $rows, array $moves = [], ?array $facts = null, array $awards = []): CareerArcService
     {
         $repository = self::createStub(CareerArcRepositoryInterface::class);
         $repository->method('getSeasonRows')->willReturn($rows);
         $repository->method('getMoves')->willReturn($moves);
         $repository->method('getPlayerFacts')->willReturn($facts);
-        $repository->method('getAwardsForUniqueName')->willReturn($awards);
+        $repository->method('getAwards')->willReturn($awards);
 
         return new CareerArcService($repository, new CareerArcLabeler());
     }
@@ -287,21 +287,15 @@ final class CareerArcServiceTest extends TestCase
         self::assertSame(2023, $awards[0]->year);
     }
 
-    public function testAwardsHiddenWhenNameAmbiguous(): void
+    public function testAwardsAreLookedUpByPid(): void
     {
-        $arc = self::service([self::row(2023)], [], self::facts(), null)->build(1, false);
+        $repository = $this->createMock(\Player\CareerArc\Contracts\CareerArcRepositoryInterface::class);
+        $repository->method('getSeasonRows')->willReturn([self::row(2023)]);
+        $repository->method('getPlayerFacts')->willReturn(self::facts());
+        $repository->method('getMoves')->willReturn([]);
+        $repository->expects(self::once())->method('getAwards')->with(1)->willReturn([]);
 
-        self::assertNotNull($arc);
-        self::assertSame([], self::eventsOfType($arc, ArcEvent::AWARD));
-        self::assertTrue($arc->awardsHidden);
-    }
-
-    public function testAwardsVisibleWhenNameUnique(): void
-    {
-        $arc = self::service([self::row(2023)], [], self::facts(), [])->build(1, false);
-
-        self::assertNotNull($arc);
-        self::assertFalse($arc->awardsHidden);
+        (new CareerArcService($repository, new CareerArcLabeler()))->build(1, false);
     }
 
     public function testAwardsSameYearGroupedIntoOneEvent(): void
@@ -435,13 +429,12 @@ final class CareerArcServiceTest extends TestCase
         self::assertSame(2023, $arc->axisEnd);
     }
 
-    public function testNullFactsSkipsAwardsLookupAndKeepsAwardsVisible(): void
+    public function testNullFactsKeepsAwardsAndDrawsNoDraftMarker(): void
     {
-        $arc = self::service([self::row(2023)], [], null, null)->build(1, false);
+        $arc = self::service([self::row(2023)], [], null, [['year' => 2023, 'award' => 'MVP']])->build(1, false);
 
         self::assertNotNull($arc);
-        self::assertFalse($arc->awardsHidden);
-        self::assertSame([], self::eventsOfType($arc, ArcEvent::AWARD));
+        self::assertCount(1, self::eventsOfType($arc, ArcEvent::AWARD));
         self::assertSame([], self::eventsOfType($arc, ArcEvent::DRAFT));
         self::assertSame(2023, $arc->axisStart);
     }

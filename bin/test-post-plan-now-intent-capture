@@ -7,6 +7,13 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
+CLOSES_ONLY=0
+case "${1:-}" in
+    '') ;;
+    --closes-only) CLOSES_ONLY=1 ;;
+    *) echo "usage: ${0##*/} [--closes-only]" >&2; exit 2 ;;
+esac
+
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
@@ -19,7 +26,7 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/prefire.log"\nexit 0\n' 
 export PREFIRE_VERIFY_SCRIPT="$TMP/prefire-pass"
 # Stub post-plan harness: records that a --foreground fire got that far.
 mkdir -p "$TMP/harness"
-printf '#!/bin/sh\necho ran >> "%s/harness.log"\nexit 0\n' "$TMP" > "$TMP/harness/run"
+printf '#!/bin/sh\necho ran >> "%s/harness.log"\nprintf "%%s\\n" "${POSTPLAN_CLOSES-UNSET}" >> "%s/closes.log"\nexit 0\n' "$TMP" "$TMP" > "$TMP/harness/run"
 chmod +x "$TMP/harness/run"
 export HARNESS="$TMP/harness"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -118,6 +125,143 @@ launched() { grep -qE '^(bootstrap|submit|load|kickstart)' "$LAUNCHCTL_LOG" || [
 says() { grep -qF -- "$1" <<< "$ERR"; }
 real() { (cd "$1" && pwd -P); }
 
+# --closes cases (backlog#2629). The stub harness writes what it got in POSTPLAN_CLOSES.
+CL_WT="$TMP/IBL5-worktrees/feat-closes"
+closes_wt_add() {
+    git -C "$MAIN" worktree add --quiet -b feat-closes "$CL_WT" master
+    printf 'new\n' > "$CL_WT/New.php"
+}
+closes_wt_drop() {
+    git -C "$MAIN" worktree remove --force "$CL_WT"
+    git -C "$MAIN" branch --quiet -D feat-closes
+}
+cfire() { : > "$TMP/closes.log"; fire "$CL_WT" 0 "$@"; }
+stored() { git -C "$CL_WT" config --get branch.feat-closes.postplan-closes || true; }
+# got <value>: the harness ran exactly once and got <value>.
+got() { [ "$(wc -l < "$TMP/closes.log" | tr -d ' ')" = 1 ] && [ "$(cat "$TMP/closes.log")" = "$1" ]; }
+dbg() { printf "rc=%s closes.log='%s' stored='%s': %s" "$RC" "$(cat "$TMP/closes.log")" "$(stored)" "$ERR"; }
+closes_wt_add
+
+export POSTPLAN_CLOSES=9
+cfire --foreground
+unset POSTPLAN_CLOSES
+if got "" && says "no --closes given" && says "this run adds no Closes line" \
+    && says "already in the PR body stays" && says "fire with --closes <n>"; then
+    h_pass "closes_none: the harness gets a set but empty value and the note prints"
+else
+    h_fail "closes_none: $(dbg)"
+fi
+
+cfire --foreground --closes 2576 --closes=2577 --closes 2576
+if got "2576 2577" && [ "$(stored)" = "2576 2577" ]; then
+    h_pass "closes_flag: both flag forms reach the harness once each and are stored"
+else
+    h_fail "closes_flag: $(dbg)"
+fi
+
+cfire --foreground
+if got "2576 2577" && ! says "no --closes given"; then
+    h_pass "closes_reused: a fire with no flag reuses the stored list"
+else
+    h_fail "closes_reused: $(dbg)"
+fi
+
+cfire --foreground --closes 2629
+if got "2629" && [ "$(stored)" = "2629" ]; then
+    h_pass "closes_replaced: a later flag replaces the list"
+else
+    h_fail "closes_replaced: $(dbg)"
+fi
+
+# closes_rejected <label> <args...>: the fire refuses, starts nothing, keeps the store.
+closes_rejected() {
+    local label="$1"; shift
+    cfire --foreground "$@"
+    if [ "$RC" -eq 1 ] && says "--closes" && [ ! -s "$TMP/closes.log" ] && [ "$(stored)" = "2629" ]; then
+        h_pass "closes_rejected: $label"
+    else
+        h_fail "closes_rejected: $label: $(dbg)"
+    fi
+}
+closes_rejected "zero" --closes 0
+closes_rejected "a leading hash" --closes '#2576'
+closes_rejected "an empty value" --closes=
+closes_rejected "trailing letters" --closes 12x
+closes_rejected "a flag as the value" --closes --auto
+closes_rejected "no value" --closes
+
+git -C "$CL_WT" config branch.feat-closes.postplan-closes "12 abc"
+cfire --foreground
+if got "" && says "ignoring malformed"; then
+    h_pass "closes_malformed_store: a malformed stored list is dropped with a warning"
+else
+    h_fail "closes_malformed_store: $(dbg)"
+fi
+
+# --rebase-only and --red-ci-rescue can fall through to the full path, which writes the body.
+for mode in --rebase-only --red-ci-rescue; do
+    cfire --foreground "$mode" --closes 2576
+    if [ "$(stored)" = "2576" ] && says "adds no Closes line for: 2576" && says "a full run writes it" \
+        && ! says "this PR will close" && ! says "lists as refs"; then
+        h_pass "closes_rescue_mode: $mode says only an early stop adds no line"
+    else
+        h_fail "closes_rescue_mode: $mode: $(dbg)"
+    fi
+done
+# --thread-rescue never falls through.
+cfire --foreground --thread-rescue --closes 2576
+if says "adds no Closes line for: 2576" && ! says "full run" && ! says "this PR will close"; then
+    h_pass "closes_rescue_mode: --thread-rescue says it adds no line"
+else
+    h_fail "closes_rescue_mode: --thread-rescue: $(dbg)"
+fi
+
+cfire --foreground --closes 2576
+if says "this PR will close backlog issue(s): 2576" && ! says "lists as refs"; then
+    h_pass "closes_no_plan: the promise carries no refs note"
+else
+    h_fail "closes_no_plan: $(dbg)"
+fi
+printf '# A plan\n' > "$TMP/closes-plan.md"
+cfire --foreground --closes 2576 --plan "$TMP/closes-plan.md"
+if says "this PR will close backlog issue(s): 2576" && says "lists as refs stays open"; then
+    h_pass "closes_plan_refs: with a plan the promise names the refs exception"
+else
+    h_fail "closes_plan_refs: $(dbg)"
+fi
+
+# A fire the capture step refuses (exit 11) promises nothing about Closes lines.
+export CLAUDE_CODE_SESSION_ID="0123abcd-4567-89ab-cdef-0123456789ab"
+fire "$CL_WT" 5 --foreground --closes 2576
+if [ "$RC" -eq 11 ] && says "pick the turns by hand" && ! says "this PR will close" && ! launched; then
+    h_pass "closes_refused: no promise on a fire refused with 11"
+else
+    h_fail "closes_refused: $(dbg)"
+fi
+git -C "$CL_WT" config --unset branch.feat-closes.postplan-closes
+fire "$CL_WT" 5 --foreground
+if [ "$RC" -eq 11 ] && ! says "no --closes given" && ! launched; then
+    h_pass "closes_refused_none: no Closes note on a fire refused with 11"
+else
+    h_fail "closes_refused_none: $(dbg)"
+fi
+unset CLAUDE_CODE_SESSION_ID
+
+rm -f "$TMP/runlog"/*.sh
+cfire --closes 2576
+newest=""
+for f in "$TMP/runlog"/*.sh; do [ -f "$f" ] && newest="$f"; done
+if [ -n "$newest" ] && grep -qE 'POSTPLAN_CLOSES=.?2576' "$newest"; then
+    h_pass "closes_detached: the launchd job script carries the numbers"
+else
+    h_fail "closes_detached: script='$newest' $(dbg)"
+fi
+
+closes_wt_drop
+
+# --closes-only skips every case below, down to the matching fi above h_done.
+if [ "$CLOSES_ONLY" -eq 0 ]; then
+
 # Cases 1 and 2: a shell with a session is refused, before anything runs.
 SID="0123abcd-4567-89ab-cdef-0123456789ab"
 export CLAUDE_CODE_SESSION_ID="$SID"
@@ -200,6 +344,7 @@ if [ "$(cat "$STUB_LOG")" = "--auto --worktree $(real "$PR_WT") --branch feat-pr
 else
     h_fail "--pr: got rc=$RC calls='$(cat "$STUB_LOG")': $ERR"
 fi
+fi # CLOSES_ONLY
 
 # Case 7: a diff over the reviewer's cap warns and still launches.
 BIG="too big to review"

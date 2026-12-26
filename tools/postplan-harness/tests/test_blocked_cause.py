@@ -217,6 +217,8 @@ def test_stage_of_prefers_phase_then_kind():
                 "with different content")
     assert runner._stage_of(_stage_res("remote-head-diverged", diverged)) == "phase7"
     assert runner._stage_of(_stage_res("local-gate", "local-gate: phase5.5: x")) == "phase5.5"
+    assert runner._stage_of(_stage_res(
+        "uncommitted-edits", "uncommitted-edits: rebase-only: not synced")) == "rebase-only"
     assert runner._stage_of(_stage_res("git", "boom")) == "git"
     assert runner._stage_of(_stage_res(None, None)) == "unrecorded"
 

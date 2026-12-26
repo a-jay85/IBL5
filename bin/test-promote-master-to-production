@@ -9,9 +9,9 @@
 #           skipping every check FAILS rather than passing vacuously.
 #   Part A2 bin/check-master-ci-green's IGNORE_PENDING_CHECKS filter: a listed
 #           name is dropped only while pending; a completed red run still fails.
-#   Part R  the promote caller's default ignore lists name `recheck` exactly:
-#           a cancelled or pending recheck passes; real reds and near-miss
-#           names (recheck-foo, rech) still block.
+#   Part R  the promote caller's default ignore lists name `reviewer-eval-grow` exactly:
+#           a cancelled or pending reviewer-eval-grow passes; real reds and near-miss
+#           names (reviewer-eval-grow-foo, reviewer-eval) still block.
 #           The same holds for `recap` (sim-recap.yml): R6-R9.
 #   Part B  bin/promote-master-to-production against a real local bare repo used
 #           as `origin`. Proves the fast-forward-only property by making the
@@ -833,7 +833,7 @@ for gw in ' ' ',' 'PR meta checks'; do
 done
 
 # ============================================================
-# Part R — promote callers ignore recheck by exact name
+# Part R — promote callers ignore reviewer-eval-grow by exact name
 # Reads the caller's own defaults, so an edit to them changes the verdict.
 # ============================================================
 
@@ -842,10 +842,10 @@ R_SHA="$DSHA"
 R_PENDING="$(sed -n 's/^IGNORE_PENDING_CHECKS="\${IGNORE_PENDING_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 R_FAILED="$(sed -n 's/^IGNORE_FAILED_CHECKS="\${IGNORE_FAILED_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 # expect() compares exit codes with -eq, so the string defaults use a plain test.
-if [ "$R_PENDING" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-pending-default"
-else h_fail "R0-promote-pending-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_PENDING]"; fi
-if [ "$R_FAILED" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-failed-default"
-else h_fail "R0-promote-failed-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_FAILED]"; fi
+if [ "$R_PENDING" = "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-pending-default"
+else h_fail "R0-promote-pending-default" "want [Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_PENDING]"; fi
+if [ "$R_FAILED" = "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-failed-default"
+else h_fail "R0-promote-failed-default" "want [Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_FAILED]"; fi
 
 r_run() { # <fixture-file>; sets r_out and r_rc
   r_rc=0
@@ -854,35 +854,41 @@ r_run() { # <fixture-file>; sets r_out and r_rc
     "$GREEN" "$R_SHA" 2>&1)" || r_rc=$?
 }
 
-# R1. recheck cancelled, real tests green -> passes
-printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-recheck-cancelled.json"
-r_run "$TMP/R-recheck-cancelled.json"
-expect     "R1-recheck-cancelled-passes"      0 "$r_rc"
-expect_out "R1-recheck-cancelled-logs-ignore" "ignoring failed: recheck (cancelled)" "$r_out"
+# R1. reviewer-eval-grow cancelled, real tests green -> passes
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-reviewer-eval-grow-cancelled.json"
+r_run "$TMP/R-reviewer-eval-grow-cancelled.json"
+expect     "R1-reviewer-eval-grow-cancelled-passes"      0 "$r_rc"
+expect_out "R1-reviewer-eval-grow-cancelled-logs-ignore" "ignoring failed: reviewer-eval-grow (cancelled)" "$r_out"
 
-# R2. recheck cancelled AND phpunit failure -> the real red still blocks
-printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-real-red.json"
+# R2. reviewer-eval-grow cancelled AND phpunit failure -> the real red still blocks
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-real-red.json"
 r_run "$TMP/R-real-red.json"
 expect     "R2-real-red-blocks"               1 "$r_rc"
 expect_out "R2-real-red-detail"               "checks failed: phpunit (failure)" "$r_out"
 
-# R3. near-miss suffix: a cancelled recheck-foo is not ignored
-printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck-foo","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-near-miss-suffix.json"
+# R3. near-miss suffix: a cancelled reviewer-eval-grow-foo is not ignored
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow-foo","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-near-miss-suffix.json"
 r_run "$TMP/R-near-miss-suffix.json"
 expect     "R3-near-miss-suffix-blocks"       1 "$r_rc"
-expect_out "R3-near-miss-suffix-detail"       "checks failed: recheck-foo (cancelled)" "$r_out"
+expect_out "R3-near-miss-suffix-detail"       "checks failed: reviewer-eval-grow-foo (cancelled)" "$r_out"
 
-# R4. near-miss prefix: a cancelled rech is not ignored
-printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"rech","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-near-miss-prefix.json"
+# R4. near-miss prefix: a cancelled reviewer-eval is not ignored
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-near-miss-prefix.json"
 r_run "$TMP/R-near-miss-prefix.json"
 expect     "R4-near-miss-prefix-blocks"       1 "$r_rc"
-expect_out "R4-near-miss-prefix-detail"       "checks failed: rech (cancelled)" "$r_out"
+expect_out "R4-near-miss-prefix-detail"       "checks failed: reviewer-eval (cancelled)" "$r_out"
 
-# R5. recheck pending, real tests green -> passes
-printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-11-16T10:02:00Z"}]}' > "$TMP/R-recheck-pending.json"
-r_run "$TMP/R-recheck-pending.json"
-expect     "R5-recheck-pending-passes"        0 "$r_rc"
-expect_out "R5-recheck-pending-logs-ignore"   "ignoring while pending: recheck" "$r_out"
+# R5. reviewer-eval-grow pending, real tests green -> passes
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-11-16T10:02:00Z"}]}' > "$TMP/R-reviewer-eval-grow-pending.json"
+r_run "$TMP/R-reviewer-eval-grow-pending.json"
+expect     "R5-reviewer-eval-grow-pending-passes"        0 "$r_rc"
+expect_out "R5-reviewer-eval-grow-pending-logs-ignore"   "ignoring while pending: reviewer-eval-grow" "$r_out"
+
+# R5b. retired name: a cancelled recheck is no longer ignored
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-retired-recheck.json"
+r_run "$TMP/R-retired-recheck.json"
+expect     "R5b-retired-recheck-blocks"       1 "$r_rc"
+expect_out "R5b-retired-recheck-detail"       "checks failed: recheck (cancelled)" "$r_out"
 
 # R6. recap failed (transient prod SSH timeout), real tests green -> passes
 printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recap","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-recap-failed.json"

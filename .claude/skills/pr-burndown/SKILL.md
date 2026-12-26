@@ -694,7 +694,9 @@ When the decision needs eyes:
 Sub-agents cannot push. Run each fix job, and each owner pick that changes code, as a
 headless session. You write only the chores. `bin/pr-fix-job-prompt` adds every fixed
 rule (the live-run check, the rebase, the same-cause search, the checks, the result grammar) from
-`.claude/skills/pr-burndown/fix-job-template.txt`.
+`.claude/skills/pr-burndown/fix-job-template.txt`. When `/pr-review` tagged one bug
+class 3 or more times on a PR with tagged findings in 3 or more rounds, it also adds a stop rule:
+the job fails that list-built check closed or writes its limit down, and adds no more patterns.
 
 Write the chores to `$D/jobs/pN.chores.txt` with the Write tool, with `$D` and `pN` as
 literal values. Name each finding, CI failure and snapshot to regenerate. Give each

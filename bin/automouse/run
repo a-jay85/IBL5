@@ -2530,7 +2530,7 @@ run_between_plans_canary() {
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2538,15 +2538,7 @@ run_between_plans_canary() {
     # used to park the queue. bin/promote-master-to-production,
     # bin/merge-master-to-prod and promote-to-production.yml already ignore
     # the same exact name in both lists. Every real test job still parks.
-    # "recheck" (the only job of .github/workflows/text-hold-recheck-run.yml)
-    # is in BOTH lists too. text-hold-recheck.yml dispatches it on a PR body
-    # edit with ref master, so its check-run lands on master HEAD. Its per-PR
-    # concurrency group cancels a superseded run, so rapid body edits leave
-    # cancelled runs, which parked the queue on 2026-11-16. It tests no code.
-    # A pending run would return 4 and skip the smoke check below, the same
-    # reason the post-merge jobs sit in IGNORE_PENDING_CHECKS. The promote
-    # callers ignore the same exact name. Exact names: a red "recheck-foo"
-    # still parks.
+    # Every name is exact: a red "reviewer-eval-grow-foo" still parks.
     # "recap" (the only job of .github/workflows/sim-recap.yml) is in BOTH
     # lists too. Its cron runs on master every 10 minutes, so its check-run
     # lands on master HEAD. It SSHes to prod and tests no code. A transient
@@ -2563,8 +2555,8 @@ run_between_plans_canary() {
     # it red on a healthy master and could park the queue (backlog#2419). The
     # workflow failure alert still reports that red. A red `deploy` or any real
     # test job still parks. Exact names.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"

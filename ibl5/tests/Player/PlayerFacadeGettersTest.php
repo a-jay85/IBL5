@@ -52,4 +52,11 @@ class PlayerFacadeGettersTest extends TestCase
 
         self::assertNull($player->getTeamColor2());
     }
+
+    public function testIsOnWaiversReturnsFalseWhenPlayerDataNotLoaded(): void
+    {
+        $player = new Player();
+
+        self::assertFalse($player->isOnWaivers());
+    }
 }

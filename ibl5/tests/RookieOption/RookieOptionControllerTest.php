@@ -493,7 +493,11 @@ class RookieOptionControllerTest extends TestCase
         $auditLogger = $this->createMock(LoggerInterface::class);
         $auditLogger->expects(self::once())
             ->method('warning')
-            ->with('RookieOption refused: player not on session team', ['player_id' => 1, 'team' => 'Test Team']);
+            ->with('RookieOption refused: ownership check failed', [
+                'player_id' => 1,
+                'team' => 'Test Team',
+                'reason' => 'Sorry, G Test Player is not on your team.',
+            ]);
 
         $result = $this->makeControllerForPlayer(
             $this->eligibleRookie('Other Team'),

@@ -250,4 +250,12 @@ class PlayerData
             default => 0,
         };
     }
+
+    /**
+     * A waiver drop raises ordinal above WAIVERS_ORDINAL and keeps teamid.
+     */
+    public function isOnWaivers(): bool
+    {
+        return $this->ordinal !== null && $this->ordinal > \League\JsbConstants::WAIVERS_ORDINAL;
+    }
 }

@@ -154,6 +154,7 @@ $knownActions = [
     'reset-trade-offers',
     'reset-vote',
     'reset-waiver-player',
+    'waived-contract-player',
     'revoke-api-key',
     'rollover-backups-writable',
     'rollover-plant-save',
@@ -1784,6 +1785,33 @@ if ($method === 'GET' && $action === 'render-allstar-rename') {
     echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>All-Star rename (E2E)</title></head><body>'
         . (new \Boxscore\BoxscoreView())->renderAllStarRenameUI($pendingRenames)
         . '</body></html>';
+    exit;
+}
+
+// DELETE ?action=waived-contract-player&pid=N&waived=0|1 — put a contract fixture on
+// waivers, or take him off, and keep his team. The ordinal is shifted by a fixed
+// amount, so waived=0 restores the seed value exactly and repeating a call is a no-op.
+if ($method === 'DELETE' && $action === 'waived-contract-player') {
+    $pid = (int)($_GET['pid'] ?? 0);
+    $waived = (int)($_GET['waived'] ?? -1);
+    if (!in_array($pid, [30, 200000032], true) || ($waived !== 0 && $waived !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'waived-contract-player requires pid=30|200000032 and waived=0|1']);
+        $db->close();
+        exit;
+    }
+    $limit = \League\JsbConstants::WAIVERS_ORDINAL;
+    $shift = $limit + 1;
+    $sql = $waived === 1
+        ? "UPDATE ibl_plr SET ordinal = ordinal + ? WHERE pid = ? AND ordinal <= ?"
+        : "UPDATE ibl_plr SET ordinal = ordinal - ? WHERE pid = ? AND ordinal > ?";
+    $stmt = $db->prepare($sql);
+    $stmt->bind_param('iii', $shift, $pid, $limit);
+    $stmt->execute();
+    $changed = $stmt->affected_rows;
+    $stmt->close();
+    echo json_encode(['changed' => $changed]);
+    $db->close();
     exit;
 }
 

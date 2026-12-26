@@ -144,6 +144,29 @@ class NegotiationServiceTest extends TestCase
         self::assertSame('Not on your team.', $result['error'] ?? null);
     }
 
+    public function testWaivedPlayerHasNoExtensionDemands(): void
+    {
+        $season = self::createStub(\Season\Season::class);
+        $season->phase = 'Regular Season';
+
+        $calculator = $this->createMock(ExtensionContractDemandCalculatorInterface::class);
+        $calculator->expects(self::never())->method('calculateDemands');
+
+        $player = self::createStub(Player::class);
+        $player->method('getTeamName')->willReturn('Metros');
+        $player->method('getPosition')->willReturn('PG');
+        $player->method('getName')->willReturn('Waived Player');
+        $player->method('isOnWaivers')->willReturn(true);
+
+        $result = $this->buildServiceWith(
+            validator: new NegotiationValidator($this->mockDb, $season),
+            calculator: $calculator,
+        )->resolveExtensionDemands($player, 'Metros');
+
+        self::assertFalse($result['valid']);
+        self::assertSame('Sorry, PG Waived Player is on waivers.', $result['error'] ?? null);
+    }
+
     public function testResolveExtensionDemandsRefusesWhenFreeAgencyActive(): void
     {
         $validator = $this->createMock(NegotiationValidatorInterface::class);

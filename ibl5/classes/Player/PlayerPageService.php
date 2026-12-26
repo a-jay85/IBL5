@@ -30,7 +30,8 @@ class PlayerPageService implements PlayerPageServiceInterface
             && $player->canRenegotiateContract()
             && $player->getTeamid() === $userTeam->teamid
             && $season->phase !== 'Draft'
-            && $season->phase !== 'Free Agency';
+            && $season->phase !== 'Free Agency'
+            && !$player->isOnWaivers();
     }
 
     /**
@@ -50,6 +51,7 @@ class PlayerPageService implements PlayerPageServiceInterface
         /** @var Season $season */
         return $userTeam->name !== League::FREE_AGENTS_TEAM_NAME
             && $player->canRookieOption($season->phase)
-            && $player->getTeamid() === $userTeam->teamid;
+            && $player->getTeamid() === $userTeam->teamid
+            && !$player->isOnWaivers();
     }
 }

@@ -4,11 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\WideUnit\RookieOption;
 
+use League\JsbConstants;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use Psr\Log\LoggerInterface;
+use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use Season\Season;
+use Tests\WideUnit\Mocks\TestDataFactory;
 use Tests\WideUnit\WideUnitTestCase;
 use Player\Player;
+use RookieOption\RookieOptionController;
 use RookieOption\RookieOptionRepository;
 use RookieOption\RookieOptionValidator;
+use Topics\News\Contracts\NewsRepositoryInterface;
 
 /**
  * Integration tests for complete rookie option workflows
@@ -783,6 +790,45 @@ class RookieOptionWideUnitTest extends WideUnitTestCase
             }
         }
         $this->assertGreaterThanOrEqual(1, $updateCount, 'At least one UPDATE query should be executed');
+    }
+
+    // ========== WAIVED PLAYER ==========
+
+    /**
+     * @group integration
+     * @group rookieoption
+     */
+    public function testSubmitForWaivedPlayerIsRefusedWithoutWriting(): void
+    {
+        $this->mockDb->setMockData([TestDataFactory::createPlayer([
+            'pid' => 1,
+            'exp' => 2,
+            'draftround' => 1,
+            'salary_yr3' => 500,
+            'salary_yr4' => 0,
+            'teamname' => 'Test Team',
+            'ordinal' => JsbConstants::WAIVERS_ORDINAL + 1,
+        ])]);
+
+        $season = self::createStub(Season::class);
+        $season->phase = 'Free Agency';
+
+        $controller = new RookieOptionController(
+            $this->mockDb,
+            self::createStub(TeamIdentityRepositoryInterface::class),
+            $this->repository,
+            self::createStub(NewsRepositoryInterface::class),
+            self::createStub(LoggerInterface::class),
+            self::createStub(LoggerInterface::class),
+            $season,
+        );
+
+        $result = $controller->processRookieOption('Test Team', 1, 'Test Team');
+
+        self::assertFalse($result['success']);
+        self::assertSame('ownership_error', $result['type']);
+        self::assertStringContainsString('on waivers', $result['message']);
+        $this->assertQueryNotExecuted('UPDATE');
     }
 
     // ========== HELPER METHODS ==========

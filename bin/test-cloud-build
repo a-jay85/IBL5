@@ -239,6 +239,7 @@ case_gh_flags() {
 }
 
 case_rules() {
+    local step
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
@@ -273,6 +274,11 @@ case_rules() {
     rule_case 'home plan script' 'Run bash "$HOME/claude-plans/demo-corpus.sh".' 'names a file only the laptop has: $HOME/claude-plans/demo-corpus.sh'
     rule_case 'home sibling repo' 'Edit ~/GitHub/IBL5-backlog/a.md.' 'names a file only the laptop has: ~/GitHub/IBL5-backlog/a.md'
     rule_case 'home other plan' 'Read ~/claude-plans/other-design.md.' 'names a file only the laptop has: ~/claude-plans/other-design.md'
+    for step in $'> ```bash\n> echo hi\n> ```' $'>```bash\n>echo hi\n>```' $'> - ~~~\n>   echo hi\n>   ~~~' $'> ```bash\n> echo hi\n```'; do
+        rule_case "gh list search after a quoted fence [$step]" "$step"$'\n\nRun gh pr list --state open\n--search foo and read it.' \
+            'uses a gh pr list flag the cloud lacks: --search'
+    done
+    rule_case 'gh list search in a quoted fence' $'> ```bash\n> gh pr list \\\n>   --search foo\n> ```' 'uses a gh pr list flag the cloud lacks: --search'
     rule_case 'gh list search' "Run \`gh pr list --state open --search 'foo' --json number,title\`." 'uses a gh pr list flag the cloud lacks: --search'
     rule_case 'gh view flag' $'```bash\ngh pr view 5 --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
     rule_case 'gh flag after a placeholder' 'Run `gh pr view <pr number> --comments`.' 'uses a gh pr view flag the cloud lacks: --comments'
@@ -1891,6 +1897,13 @@ case_stack_slips() {
         stack_blocked_case "$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nClick Save and compare the roster.' 'acts on the site'
         tests_only_case "list fence [$step]" "$STACK_DB_STEP$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nEdit the roster class.'
     done
+    for step in $'> ```bash\n> bin/check-docs\n> ```' $'>```bash\n>bin/check-docs\n>```' $'> - ~~~\n>   bin/check-docs\n>   ~~~'; do
+        stack_blocked_case "$step"$'\n\n## Phase 2\n\nClick Save and compare the roster.' 'acts on the site'
+        tests_only_case "quoted fence [$step]" "$STACK_DB_STEP$step"$'\n\n## Phase 2\n\nEdit the roster class.'
+    done
+    # A quote mark is text inside a fence that no quote opened.
+    stack_blocked_case $'```bash\nbin/check-docs\n> ```\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+    stack_blocked_case 'Then run it against the prod db.' 'uses real data'
     stack_blocked_case $'```bash\nbin/check-docs\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
 
     for step in 'before and after the change' 'before and after' 'before and after your edit' 'before/after the fix' \

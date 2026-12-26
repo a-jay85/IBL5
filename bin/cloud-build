@@ -289,12 +289,21 @@ check_home_files() {
 # awk: 1 when this line opens or closes a code fence. `fence` holds the open mark. A backtick fence
 # has no other backtick on its opening line, so a code span that starts a line opens nothing. Only
 # a line with a mark of the same kind, at least as long and nothing else, closes it.
-# An opening mark can also follow a list marker or a quote mark: "- ```bash".
+# An opening mark can also follow a list marker or a quote mark: "- ```bash". A fence that opens
+# in a quote has the quote mark on its other lines too, so those lose it.
 # shellcheck disable=SC2016 # awk reads the $0, not the shell
 FENCE_AWK='
     function fence_line(    line, mark, rest) {
         line = $0
-        if (fence == "") sub(/^[ \t]*(([-*+>]|[0-9]+[.)])[ \t]+)+/, "", line)
+        if (fence == "") {
+            if (match(line, /^[ \t]*(([-*+]|[0-9]+[.)])[ \t]+|>[ \t]*)+/)) {
+                quoted = (substr(line, 1, RLENGTH) ~ />/)
+                line = substr(line, RLENGTH + 1)
+            } else quoted = 0
+        } else if (quoted) {
+            sub(/^[ \t]*>([ \t]*>)*/, "")
+            line = $0
+        }
         if (!match(line, /^[ \t]*(```+|~~~+)/)) return 0
         mark = substr(line, 1, RLENGTH); rest = substr(line, RLENGTH + 1)
         gsub(/[ \t]/, "", mark)
@@ -518,7 +527,7 @@ CHECK_OBJECT_RE='(^|[^a-z])(tests?|suites?|specs?|phpunit|matrix|gates?|groups?|
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)|playwright(@[^ ]*)? (codegen|open)([ `]|$)'
     'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Cc]onfirm|[Vv]erify|[Vv]erifies|[Ll]og in)[^.|]{0,60} (in|with) ((a|the|your) (real )?browser|Chrome|Firefox|Safari)|[Ss]creenshot|by hand on (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
-    'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups'
+    'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|db|database|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups'
     'dumps or compares data=mysqldump|mariadb-dump|[Bb]efore[- ](and[- ]after )?(dump|capture)|[Aa]fter (dump|capture)|[Dd]ump `?SELECT|php /tmp/'
     'reads the local database=bin/(db-query|wt-db-query)|docker (compose )?(exec|logs|ps)'
 )
@@ -534,7 +543,7 @@ plan_units() {
     awk "$FENCE_AWK"'
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
-        fence == "" && /^ *([-*+>]|[0-9]+[.)]) +(```|~~~)/ { flush() }
+        fence == "" && /^ *(([-*+]|[0-9]+[.)]) +|> *)+(```|~~~)/ { flush() }
         fence_line() { u = u " ; "; blank = 0; next }
         x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
         fence {  # one code span per command; a trailing \ continues it

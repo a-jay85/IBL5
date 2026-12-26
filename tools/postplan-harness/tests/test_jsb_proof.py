@@ -568,6 +568,14 @@ CHANGED_NOTES = [
     "(no-change: committed in jsb-native)",
     "(reference) nothing else in this PR needs the file changed there",
     "(reference) not edited there. A test is added in jsb-native",
+    "(reference) no IBL5 diff - edited in jsb-native",
+    "(reference) not in this PR though changed in jsb-native",
+    "(reference) not in this PR, although edited there",
+    "(reference) updated in the jsb-native repo",
+    "(context: edited in the private `jsb-native` repo)",
+    "(reference) committed to `jsb-native` main",
+    "(context: separate `jsb-native` repo, Phase 4)",
+    "(context: `jsb-native/template.py` is its neighbour)",
 ]
 READ_ONLY_NOTES = [
     "(reference)",
@@ -590,6 +598,8 @@ READ_ONLY_NOTES = [
     "(reference: new file in the jsb-native scratch clone)",
     "(reference: edited only if an existing test needs the new entry)",
     "(context — jsb-native repo, left unchanged)",
+    "(reference) never edited in the `jsb-native` repo.",
+    "(read-only reference) read beside `jsb-native/tools/a.py`.",
 ]
 CONTEXT_NOTES = [
     "(context: the session lock Phase 6 takes).",
@@ -632,6 +642,14 @@ def test_every_read_only_word_beats_the_repo_name(word):
 def test_needs_commit_line_agrees_with_check(note):
     plan = _note_plan(note)
     assert jsb_proof.needs_commit_line(plan) == (_answer(plan) == "no-marker")
+
+
+def test_variable_path_entry_is_found_by_its_backticked_repo_name():
+    plan = _note_plan("(conditional)").replace("`jsb-native/tools/parity_loop/driver.py`",
+                                               "`$JW/parity/starts.json`")
+    assert not jsb_proof.needs_commit_line(plan)
+    assert jsb_proof.needs_commit_line(plan.replace("(conditional)",
+                                                    "(conditional; `jsb-native` file)"))
 
 
 def test_needs_commit_line_reads_only_the_outcome_section():

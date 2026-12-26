@@ -24,7 +24,7 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                slice_agent_e_diff,
                                restore_manual_testing_section, strip_change_blocks, strip_manual_testing_section,
                                TESTS_CHANGED_BEGIN, TESTS_CHANGED_END,
-                               upsert_reviewer_verification,
+                               upsert_manual_confirmation, upsert_reviewer_verification,
                                PLAN_CHECKS_BEGIN, PLAN_CHECKS_END, extract_plan_checks,
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
@@ -1048,6 +1048,41 @@ def test_reviewer_verification_empty_block_removes_pair():
     assert "## Notes" in cleaned  # rest of body preserved
 
 
+# Each example holds a Manual Testing heading that GitHub does not render as one.
+_HIDDEN_MT = [
+    "```\n## Manual Testing\nexample\n```\n",
+    "~~~\n## Manual Testing\nexample\n~~~\n",
+    "````\n```\n## Manual Testing\n```\n````\n",
+    "```\n```text\n## Manual Testing\n```\n",  # an info string closes no fence
+    "<!--\n## Manual Testing\n-->\n",
+]
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_manual_confirmation_skips_hidden_manual_testing_heading(example):
+    head, tail = f"## Summary\n\n{example}\n", "## Manual Testing\n\n- [ ] real\n"
+    assert upsert_manual_confirmation(head + tail, "HOLD") == (
+        f"{head}HOLD\n\n{tail}")
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_manual_confirmation_appends_when_only_heading_is_hidden(example):
+    body = f"## Summary\n\n{example}"
+    assert upsert_manual_confirmation(body, "HOLD") == f"{body}\nHOLD\n"
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_reviewer_verification_skips_hidden_manual_testing_heading(example):
+    body = f"## Summary\n\n{example}\n## Manual Testing\n\n- [ ] real\n"
+    assert upsert_reviewer_verification(body, "RV") == f"{body}\nRV\n"
+
+
+def test_reviewer_verification_ends_section_at_unfenced_subheading():
+    section = "## Manual Testing\n\n- [ ] a\n\n```\n### fenced\n```\n\n- [ ] b\n\n"
+    assert upsert_reviewer_verification(section + "### Notes\n", "RV") == (
+        section + "RV\n\n### Notes\n")
+
+
 # ---------------------------------------------------------------------------
 # Phase 6: parity test — split_hold_justification vs. hold_check_section
 # ---------------------------------------------------------------------------
@@ -1526,6 +1561,57 @@ def test_render_close_calls_breaks_closing_keyword():
     link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
     linked = render_close_calls([("a", "b", f"this closes {link}")])
     assert f"this closes ref {link}" in linked
+
+
+@pytest.mark.parametrize("field,want", [
+    ("open http://main.localhost/ibl5/`@name`",
+     "open http://main.localhost/ibl5/ `@name`"),
+    ("(HTTP://x.localhost)`@name`", "(HTTP://x.localhost) `@name`"),
+    ("https://x.com/a`@name`", "https://x.com/a `@name`"),
+    ("ftp://x.com/`@name`", "ftp://x.com/ `@name`"),
+    ("www.example.com/`@name`", "www.example.com/ `@name`"),
+    ("`a`http://x.com/`b`", "`a`http://x.com/ `b`"),
+    # a `<` field escapes its backticks, and the URL must still stop before them
+    ("open http://x.localhost/ibl5/`<table>`",
+     "open http://x.localhost/ibl5/ \\`&lt;table>\\`"),
+])
+def test_render_close_calls_splits_url_from_glued_code_span(field, want):
+    block = render_close_calls([(field, "b", "c")])
+    assert f"**Chose:** {want} **Other option:**" in block
+
+
+@pytest.mark.parametrize("field", [
+    "see `http://x.com/` then",
+    "http://x.com/ `b`",
+    "mailto:a@b.co/`b`",
+    "foo@example.com`b`",
+    "call http.get`b`",
+    "a plain http://x.com/ link",
+])
+def test_render_close_calls_leaves_unglued_field_unchanged(field):
+    block = render_close_calls([(field, "b", "c")])
+    assert f"**Chose:** {field} **Other option:**" in block
+
+
+def test_render_close_calls_adds_no_space_before_escaped_backtick():
+    # a space between the backslash and the backtick would revive the code span
+    block = render_close_calls([("http://x.com/\\`<b>`", "b", "c")])
+    assert "http://x.com/\\`&lt;b>" in block
+
+
+@pytest.mark.parametrize("field, want", [
+    # a stray backtick pairs with the glued one, so the field keeps no spans
+    ("it`s at http://x.com/`<table>`", "it\\`s at http://x.com/ \\`&lt;table>\\`"),
+    ("it`s at http://x.com/`b`", "it\\`s at http://x.com/ \\`b\\`"),
+    ("see `http://x.com/` <b>", "see \\`http://x.com/ \\` &lt;b>"),
+    ("see http://x.com/<b>", "see http://x.com/ &lt;b>"),
+    ("see http://x.com/\\<b>", "see http://x.com/\\ &lt;b>"),
+    ("see www.x.com<`b`", "see www.x.com &lt;\\`b\\`"),
+    ("use https://<host>/a", "use https://&lt;host>/a"),  # no host, so GitHub links nothing
+])
+def test_render_close_calls_escaped_field_ends_url_before_escape(field, want):
+    """A URL runs through an escaped backtick or `&lt;`, so a space ends it first."""
+    assert f"**Chose:** {want} **Other option:**" in render_close_calls([(field, "b", "c")])
 
 
 def test_render_close_calls_keeps_text_on_one_line():

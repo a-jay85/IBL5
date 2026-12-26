@@ -1517,7 +1517,19 @@ class LiveGit:
         mine, theirs = (
             set(filter(None, self._run("diff", "-z", "--no-renames", "--name-only",
                                        fork, c).split("\0"))) for c in (ref, tip))
+        if self._rolled_back(fork, ref, tip):
+            return False
         return mine <= theirs
+
+    def _rolled_back(self, fork: str, ref: str, tip: str) -> bool:
+        """True when a file in `tip` is as it was partway through `fork..ref`, so `tip`
+        dropped a later edit of a file it still changes. A parent that drops a commit and
+        commits a new edit of the same file looks like an amend, and this misses it."""
+        def states(*cmd: str) -> set[tuple[str, str]]:
+            out = self._run(*cmd, "--raw", "-z", "--no-abbrev", "--no-renames")
+            return {(path, blob) for blob, path in re.findall(
+                r":\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\0([^\0]+)", out)}
+        return bool(states("diff", ref, tip) & states("log", "--format=", f"{fork}..{ref}"))
 
     def _was_published(self, remote: str, ref: str) -> bool:
         """True when the reflog of the tracking ref shows that origin once held `ref`."""

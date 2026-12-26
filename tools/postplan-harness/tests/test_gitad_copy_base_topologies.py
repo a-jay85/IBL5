@@ -193,6 +193,20 @@ def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
 
 
+def test_rebased_parent_that_dropped_a_later_edit_lists_it(tmp_path):
+    """The parent keeps A.txt, so the file names alone look unchanged."""
+    def build(s):
+        (s.repo / "A.txt").write_text("edited\n")
+        s.git("commit", "-q", "-a", "-m", "edit A.txt")
+        s.push()
+        s.child()
+        s.drop()
+        s.git("rebase", "-q", "master")
+        s.push()
+
+    assert writer_files(tmp_path, build) == ["A.txt", "B.txt"]
+
+
 def test_ownership_check_error_keeps_recorded_tip(tmp_path, monkeypatch):
     def boom(self, tip, ref):
         raise HarnessError("git", "x")

@@ -17,33 +17,6 @@ namespace ComparePlayers\Contracts;
 interface ComparePlayersRepositoryInterface
 {
     /**
-     * Get all active player names for autocomplete
-     * 
-     * Retrieves a simple array of all player names where ordinal != 0 (active roster).
-     * Used to populate the JavaScript autocomplete dropdown.
-     * Results are ordered alphabetically by player name.
-     * 
-     * @return array<int, string> Array of player names
-     *     - Index: numeric (0, 1, 2, ...)
-     *     - Value: player name (e.g., "Michael Jordan")
-     * 
-     * IMPORTANT BEHAVIORS:
-     *  - Only includes players with ordinal != 0 (excludes free agents)
-     *  - Returns empty array if no players found
-     *  - Names returned as-is from database (may contain special characters)
-     *  - Sorted alphabetically (ASC)
-     *  - NEVER throws exceptions
-     * 
-     * Examples:
-     *  $names = $repo->getAllPlayerNames();
-     *  // Returns ['Allen Iverson', 'Kobe Bryant', 'Tim Duncan', ...]
-     *  
-     *  // Used in JavaScript autocomplete:
-     *  var availableTags = ["Allen Iverson", "Kobe Bryant", ...];
-     */
-    public function getAllPlayerNames(): array;
-
-    /**
      * Get complete player data by exact name match
      * 
      * Retrieves all columns from `ibl_plr` for a single player, with the car_* values listed below replaced by totals from `ibl_hist`.

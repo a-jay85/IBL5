@@ -55,29 +55,6 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         parent::tearDown();
     }
 
-    // ── getAllPlayerNames ────────────────────────────────────────
-
-    public function testGetAllPlayerNamesReturnsNonEmptyArray(): void
-    {
-        $this->insertTestPlayer(200090001, 'Compare Plyr 1', ['ordinal' => 1]);
-
-        $names = $this->repo->getAllPlayerNames();
-
-        self::assertNotSame([], $names);
-        self::assertContains('Compare Plyr 1', $names);
-    }
-
-    public function testGetAllPlayerNamesExcludesNoStarterAndZeroOrdinal(): void
-    {
-        $this->insertTestPlayer(200090003, '(no starter)', ['ordinal' => 1]);
-        $this->insertTestPlayer(200090004, 'Zero Ordinal', ['ordinal' => 0]);
-
-        $names = $this->repo->getAllPlayerNames();
-
-        self::assertNotContains('(no starter)', $names);
-        self::assertNotContains('Zero Ordinal', $names);
-    }
-
     // ── getListedPlayers / getPlayerByPid ───────────────────────
 
     public function testGetListedPlayersReturnsNonEmptyArray(): void
@@ -140,6 +117,28 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         self::assertSame(200090118, $byPid['pid']);
         self::assertNotNull($byName);
         self::assertSame(200090119, $byName['pid']);
+    }
+
+    public function testComparePlayersResolvesEachNamesakeLabelToItsOwnPid(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $pids = [200090120, 200090121, 200090122];
+        $this->insertTestPlayer(200090120, 'Shared Plyr', ['ordinal' => 1, 'retired' => 0]);
+        $this->insertTestPlayer(200090121, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1]);
+        $this->insertTestPlayer(200090122, 'Shared Plyr', ['ordinal' => 1, 'retired' => 1]);
+        $service = new ComparePlayersService($this->repo);
+
+        $labels = array_values(array_filter(
+            $service->getPlayerLabels(),
+            static fn (string $label): bool => str_starts_with($label, 'Shared Plyr (')
+        ));
+
+        self::assertCount(3, $labels);
+        foreach ($labels as $index => $label) {
+            $result = $service->comparePlayers($label, $label);
+            self::assertNotNull($result, $label);
+            self::assertSame($pids[$index], $result['player1']['pid'], $label);
+        }
     }
 
     // ── getPlayerByName ─────────────────────────────────────────

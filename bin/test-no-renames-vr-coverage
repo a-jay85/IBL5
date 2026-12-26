@@ -2,6 +2,7 @@
 # Regression test for backlog#2724: the changed-file listing in e2e-tests.yml, fed
 # to bin/vr-changed-coverage, must call a class moved into the tests a global
 # change. Needs bun. bin/test-no-renames-listings covers the listing without it.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"

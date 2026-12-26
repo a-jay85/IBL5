@@ -499,6 +499,14 @@ _run_runner '{"headRefOid":"@H1@","comments":['"$_DEG"'],"reviews":['"$_REV"']}'
 _expect_run "degraded review of this head"
 _run_runner '{"headRefOid":"@H1@","comments":['"$_DEG,${_DEG/degraded=1/degraded=0}"'],"reviews":['"$_REV"']}'
 _expect_skip "clean review after a degraded one"
+# The gh shim's footer below a marker does not hide it. Text below the marker still does.
+_FOOT='\n\n<!-- claude-attribution --><sub>Posted by Claude</sub>'
+_run_runner '{"headRefOid":"@H1@","comments":['"${_DEG/ -->/ -->$_FOOT}"'],"reviews":['"$_REV"']}'
+_expect_run "degraded marker above the footer"
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-head: @H1@ -->'"$_FOOT"'"}],"reviews":[]}'
+_expect_skip "reviewed-head marker above the footer"
+_run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\n<!-- reviewed-head: @H1@ -->\nquoted'"$_FOOT"'"}],"reviews":[]}'
+_expect_run "text between the marker and the footer"
 # legacy unmarked comment (the PR 4088 shape) -> runs
 _run_runner '{"headRefOid":"@H1@","comments":[{"author":{"login":"me"},"body":"## Code review\n\nNo issues found."}],"reviews":[]}'
 _expect_run "legacy unmarked comment"

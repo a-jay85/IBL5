@@ -19,23 +19,6 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->repository = new ComparePlayersRepository($this->mockDb);
     }
 
-    public function testGetAllPlayerNamesReturnsArrayOfNames(): void
-    {
-        $result = $this->repository->getAllPlayerNames();
-
-        $this->assertIsArray($result);
-        foreach ($result as $item) {
-            $this->assertIsString($item);
-        }
-    }
-
-    public function testGetAllPlayerNamesOrdersByNameThenPid(): void
-    {
-        $this->repository->getAllPlayerNames();
-
-        self::assertStringContainsString('ORDER BY name ASC, pid ASC', implode("\n", $this->mockDb->getExecutedQueries()));
-    }
-
     public function testGetPlayerByNameReturnsPlayerData(): void
     {
         $playerName = 'Michael Jordan';
@@ -136,6 +119,35 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->expectException(\RuntimeException::class);
 
         $this->repository->getPlayerByName('Michael Jordan');
+    }
+
+    public function testGetListedPlayersOrdersByNameThenPid(): void
+    {
+        $this->repository->getListedPlayers();
+
+        self::assertStringContainsString('ORDER BY name ASC, pid ASC', implode("\n", $this->mockDb->getExecutedQueries()));
+    }
+
+    public function testGetPlayerByPidBindsPidAndAddsCareerTotals(): void
+    {
+        $this->mockDb->onQuery('ibl_hist', [['car_gm' => 7]]);
+        $this->mockDb->onQuery('p\.pid = 123', [['pid' => 123, 'name' => 'Twin Name', 'car_gm' => 1]]);
+
+        $result = $this->repository->getPlayerByPid(123);
+
+        self::assertStringContainsString('WHERE p.pid = ?', implode("\n", $this->mockDb->getPreparedQueries()));
+        self::assertNotNull($result);
+        self::assertSame(7, $result['car_gm']);
+    }
+
+    public function testGetPlayerByPidReturnsNullForUnknownPid(): void
+    {
+        $this->mockDb->onQuery('p\.pid = 999', []);
+
+        $result = $this->repository->getPlayerByPid(999);
+
+        self::assertNull($result);
+        self::assertStringNotContainsString('ibl_hist', implode("\n", $this->mockDb->getExecutedQueries()));
     }
 
     private function createMockDatabase(): MockDatabase

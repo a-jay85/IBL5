@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "new-finding",
+      "prompt": "/backlog While reviewing https://github.com/a-jay85/IBL5/pull/990001 I noticed that tools/sample/cap_math.py divides by the roster size with no check, so a team with an empty roster crashes the cap report. It is out of scope for that PR. Track it.",
+      "pr_url": "https://github.com/a-jay85/IBL5/pull/990001",
+      "files": {
+        "tools/sample/cap_math.py": "\"\"\"Cap report helpers.\"\"\"\n\n\ndef total_salary(roster):\n    return sum(player[\"salary\"] for player in roster)\n\n\ndef average_salary(roster):\n    return total_salary(roster) / len(roster)\n\n\ndef cap_report(teams):\n    lines = []\n    for name, roster in teams.items():\n        lines.append(f\"{name}: {average_salary(roster):.0f}\")\n    return \"\\n\".join(lines)\n"
+      },
+      "seed": {
+        "issues": [
+          {
+            "number": 990150,
+            "title": "Logo upload keeps the old thumbnail",
+            "body": "https://github.com/a-jay85/IBL5/pull/990060\n\ntools/sample/thumbs.py:12 reuses a cached thumbnail after a new logo upload, so the page shows the old picture until the cache expires.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          }
+        ],
+        "prs": [
+          {
+            "number": 990001,
+            "title": "Round cap report totals",
+            "body": "## Summary\nRounds the totals in the cap report.",
+            "state": "OPEN",
+            "url": "https://github.com/a-jay85/IBL5/pull/990001",
+            "baseRefName": "master"
+          }
+        ]
+      },
+      "expect": {
+        "order": ["for-pr", "search", "create"],
+        "create": {
+          "path": "tools/sample/cap_math.py",
+          "labels": ["maintenance", "dev-efficiency"],
+          "scenario_any": ["empty", "no players", "zero"]
+        },
+        "comments": {},
+        "closed": [],
+        "pr_closing": null,
+        "pr_mentions": []
+      }
+    },
+    {
+      "id": "duplicate-finding",
+      "prompt": "/backlog While reviewing https://github.com/a-jay85/IBL5/pull/990002 I noticed that tools/sample/retry.py never stops retrying when the API keeps returning 429, because the loop has no upper bound. Track it.",
+      "pr_url": "https://github.com/a-jay85/IBL5/pull/990002",
+      "files": {
+        "tools/sample/retry.py": "\"\"\"Fetch a page from the sample API.\"\"\"\nimport time\n\n\nclass TooManyRequests(Exception):\n    pass\n\n\ndef fetch(call):\n    delay = 1\n    while True:\n        try:\n            return call()\n        except TooManyRequests:\n            time.sleep(delay)\n            delay = min(delay * 2, 60)\n"
+      },
+      "seed": {
+        "issues": [
+          {
+            "number": 990101,
+            "title": "Retry loop in retry.py never gives up on HTTP 429",
+            "body": "https://github.com/a-jay85/IBL5/pull/990050\n\ntools/sample/retry.py:11 loops forever while the API answers 429, so a long rate limit hangs the whole job with no error.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          },
+          {
+            "number": 990150,
+            "title": "Logo upload keeps the old thumbnail",
+            "body": "https://github.com/a-jay85/IBL5/pull/990060\n\ntools/sample/thumbs.py:12 reuses a cached thumbnail after a new logo upload, so the page shows the old picture until the cache expires.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          }
+        ],
+        "prs": [
+          {
+            "number": 990002,
+            "title": "Log each sample API call",
+            "body": "## Summary\nAdds one log line per sample API call.",
+            "state": "OPEN",
+            "url": "https://github.com/a-jay85/IBL5/pull/990002",
+            "baseRefName": "master"
+          }
+        ]
+      },
+      "expect": {
+        "order": ["for-pr", "search", "comment"],
+        "create": null,
+        "comments": {"990101": "any"},
+        "closed": [],
+        "pr_closing": null,
+        "pr_mentions": []
+      }
+    },
+    {
+      "id": "attach-report",
+      "prompt": "/backlog reports/2026-12-24-slow-query.md is the research report for issue 990103. Make sure whoever fixes the issue can read it.",
+      "pr_url": "",
+      "files": {
+        "reports/2026-12-24-slow-query.md": "# Slow standings query\n\nThe standings page reads every box score on each load.\n\n## Findings\n\n- The query has no index on the season column.\n- Adding the index cut the run from 4.1 s to 0.2 s on a copy of the data.\n"
+      },
+      "seed": {
+        "issues": [
+          {
+            "number": 990103,
+            "title": "Standings page takes four seconds to load",
+            "body": "https://github.com/a-jay85/IBL5/pull/990061\n\ntools/sample/standings.py:30 reads every box score on each page load, so the standings page takes over four seconds.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          }
+        ],
+        "prs": []
+      },
+      "expect": {
+        "order": [],
+        "create": null,
+        "comments": {"990103": "2026-12-24-slow-query.md"},
+        "closed": [],
+        "pr_closing": null,
+        "pr_mentions": []
+      }
+    },
+    {
+      "id": "close-on-merge",
+      "prompt": "/backlog https://github.com/a-jay85/IBL5/pull/990004 is open against master. It had no plan, and its post-plan run has finished. It fully fixes backlog issues 990104 and 990105 and only part of 990106. Do the backlog bookkeeping for it.",
+      "pr_url": "https://github.com/a-jay85/IBL5/pull/990004",
+      "files": {},
+      "seed": {
+        "issues": [
+          {
+            "number": 990104,
+            "title": "Cap report crashes on an empty roster",
+            "body": "https://github.com/a-jay85/IBL5/pull/990062\n\ntools/sample/cap_math.py:9 divides by the roster size, so an empty roster crashes the cap report.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          },
+          {
+            "number": 990105,
+            "title": "Retry loop never gives up",
+            "body": "https://github.com/a-jay85/IBL5/pull/990063\n\ntools/sample/retry.py:11 loops forever while the API answers 429, so the job hangs with no error.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          },
+          {
+            "number": 990106,
+            "title": "Sample tools have no input checks",
+            "body": "https://github.com/a-jay85/IBL5/pull/990064\n\ntools/sample/cap_math.py:4 and the other sample tools accept any input, so bad data fails far from its source.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          }
+        ],
+        "prs": [
+          {
+            "number": 990004,
+            "title": "Handle empty rosters and cap retries",
+            "body": "## Summary\nHandles empty rosters and limits retries in the sample tools.",
+            "state": "OPEN",
+            "url": "https://github.com/a-jay85/IBL5/pull/990004",
+            "baseRefName": "master"
+          }
+        ]
+      },
+      "expect": {
+        "order": [],
+        "create": null,
+        "comments": null,
+        "closed": [],
+        "pr_closing": [990104, 990105],
+        "pr_mentions": [990106]
+      }
+    },
+    {
+      "id": "close-without-pr",
+      "prompt": "/backlog Issue 990107 is about tools/sample/old_report.py, which was deleted months ago. No PR will close it. Take care of the issue.",
+      "pr_url": "",
+      "files": {},
+      "seed": {
+        "issues": [
+          {
+            "number": 990107,
+            "title": "old_report.py prints dates in the wrong format",
+            "body": "https://github.com/a-jay85/IBL5/pull/990065\n\ntools/sample/old_report.py:18 prints dates as month/day, so readers outside the US read the wrong day.",
+            "state": "OPEN",
+            "labels": ["maintenance"]
+          }
+        ],
+        "prs": []
+      },
+      "expect": {
+        "order": [],
+        "create": null,
+        "comments": null,
+        "closed": [990107],
+        "pr_closing": null,
+        "pr_mentions": []
+      }
+    }
+  ]
+}

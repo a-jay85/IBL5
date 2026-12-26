@@ -581,6 +581,9 @@ sync_interrupted() {  # <exit-status>
 trap 'sync_interrupted 129' HUP
 trap 'sync_interrupted 130' INT
 trap 'sync_interrupted 143' TERM
+# When a signal kills the whole pipeline, bash reports it on stderr before it runs a trap. With
+# stderr dead, that report raises SIGPIPE, which would end the script without the cleanup.
+trap 'sync_interrupted 141' PIPE
 
 TOTAL_STEPS=2
 [ -n "$GENERATED_TABLES" ] && TOTAL_STEPS=3
@@ -716,8 +719,8 @@ echo "Replaying migrations that touch preserved tables..."
 # Until the replay edits schema_migrations, the table still holds prod's list and an
 # interrupt must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
 REPLAY_HISTORY_SETTLED=""
-# shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 _replay_rc=0
+# shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
     "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES || _replay_rc=$?
 if [ "$_replay_rc" -ne 0 ]; then

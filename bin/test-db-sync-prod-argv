@@ -15,8 +15,8 @@
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
 # backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
-# RH0-RH3 history after a failed replay, PA1-PA7 preserved tables absent before the run,
-# PA8-PA16 an interrupted sync,
+# RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
+# PA8-PA19 an interrupted sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -156,7 +156,8 @@ if [ -n "${STUB_READER:-}" ]; then
         sleep 0.1
     done
 fi
-kill -"${STUB_SIGNAL:-TERM}" "$_sync"
+if [ -n "${STUB_SIGNAL_GROUP:-}" ]; then _sync="-$(/bin/ps -o pgid= -p "$_sync" | tr -d ' ')"; fi
+kill -"${STUB_SIGNAL:-TERM}" -- "$_sync"
 STUB
 chmod +x "$STUBBIN/docker" "$STUBBIN/stub-signal"
 
@@ -805,7 +806,7 @@ assert_eq "RH3 exit 1" "1" "$RC"
 assert_eq "RH3 history is rewound to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
 r_teardown
 
-# PA1-PA11: preserved tables that were absent before the run. STUB_TABLES is the set the
+# PA1-PA7: preserved tables that were absent before the run. STUB_TABLES is the set the
 # container holds. A load, even a failed one, creates every name in STUB_LOAD_CREATES.
 PA_TABLES="$TMP/tables"
 PA_CREATES="$TMP/load-creates"
@@ -938,6 +939,33 @@ pa_dead_stderr() {  # <label> <signal> <want-rc> <shell setup>
 }
 pa_dead_stderr PA12 TERM 143 ""
 pa_dead_stderr PA13 HUP 129 "trap '' PIPE"
+
+# PA17-PA18: the signal goes to the whole process group, as when the terminal closes under
+# `2>&1 | tee`. bash then reports the killed pipeline to the dead stderr before it runs a trap.
+# PA19: only the reader dies, and the next message gets SIGPIPE. Signal 0 sends nothing.
+pa_dead_reader() {  # <label> <signal> <STUB_SIGNAL_GROUP>
+    local l="$1"
+    : > "$PA_TABLES"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+    # shellcheck disable=SC2016  # the wrapper's bash expands these
+    run_sync "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="SELECT 1;" \
+        STUB_SIGNAL="$2" STUB_SIGNAL_GROUP="$3" STUB_READER="$TMP/reader" bash -c '
+            export STUB_HARNESS_PID=$$
+            exec 3> >(echo "$BASHPID" > "$STUB_READER"; exec cat > /dev/null)
+            set -m
+            "$@" >&3 2>&3 3>&- &
+            exec 3>&-
+            rc=0; wait "$!" || rc=$?
+            [ "$rc" -eq 0 ] || echo "sync failed"' wrapper
+    assert_match "$l the sync fails" "sync failed" "$OUT"
+    assert_eq "$l history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+}
+for sig in HUP TERM; do
+    l=PA17; [ "$sig" = HUP ] || l=PA18
+    pa_dead_reader "$l" "$sig" 1
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+done
+pa_dead_reader PA19 0 ""
 
 # PA14: the replay has read prod's list but changed nothing yet, so history must be rewound.
 # Without the rewind the next sync finds nothing to replay.

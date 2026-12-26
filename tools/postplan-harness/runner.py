@@ -5453,8 +5453,10 @@ def _pushed_head(git, worktree, local_head) -> str:
         return local_head
 
 
-def _red_ci_notice(gh, log, slug, pr, info) -> None:
-    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
+def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
+    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
+    restarts, so the DM says that and leaves out the next-cycle line."""
     commits = list(info.get("ci_fix_commits") or [])
     if commits:
         try:
@@ -5482,12 +5484,16 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs a full review.\n")
     else:
         msg += "ci-fix pushed no commits.\n"
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs the full path.\n")
+    if adopted is not None:
+        prs = ", ".join(f"#{n}" for n in adopted.child_prs)
+        msg += (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
+                "run starts over on the new head. Auto-merge stays off until that pass "
+                "decides.\n")
+    else:
+        msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
+                f"runs {'a full review' if commits else 'the full path'}.\n")
     msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
     if not _dm(msg):
         log("phase7 red-ci-rescue: DM not sent")
@@ -5569,6 +5575,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
         return end("armed")
     pre_fix = sha
+    adopted_child = None
     info["final_ci_exit"] = None
 
     def cleanup():
@@ -5576,13 +5583,17 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
+        if adopted_child is not None:
+            # The adoption reset the worktree to the child PR's commit, which is no ci-fix
+            # commit. End both lists at the head this run knew before the child merged.
+            local_head = pushed_head = adopted_child.prior_sha
         master = _merge_target(git)
         info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
                                                        master=master)
         info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
                                                              local_head, master=master)
         res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info)
+        _red_ci_notice(gh, log, slug, pr, info, adopted_child)
 
     global _active_rescue_cleanup
     _active_rescue_cleanup = cleanup
@@ -5594,6 +5605,9 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                          state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
+    except StackedChildAdopted as sc:
+        adopted_child = sc  # read by cleanup()
+        raise
     finally:
         # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
         # a repeated notice is better than a lost one.

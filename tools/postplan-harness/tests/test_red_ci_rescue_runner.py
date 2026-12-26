@@ -930,3 +930,98 @@ def test_rescue_hold_rewrites_passing_sticky(monkeypatch, tmp_path, dm_log):
     assert "· auto-merge held" in held
     assert fidelity.sticky_arming_verdict(held) is None
 
+
+# ---------------------------------------------------------------------------
+# Stacked child adopted during ci-fix (backlog#2181)
+# ---------------------------------------------------------------------------
+
+CHILD_SUBJECT = "feat: stacked child (#41)"
+
+
+def _adopt_during_ci_fix(monkeypatch, tmp_path, *, fixes):
+    """Branch head, `fixes` pushed ci-fix commits, then child PR #41's squash commit.
+    The faked loop moves HEAD to the child, as the adoption's reset does, and raises."""
+    d = tmp_path / "adoption"
+    d.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+            check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(name, subject):
+        (d / name).write_text(name)
+        git("add", name)
+        git("commit", "-q", "-m", subject)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    pre_fix = prior = commit("base", "feat: branch work")
+    for n in range(1, fixes + 1):
+        prior = commit(f"fix{n}", f"fix: ci-fix attempt {n}")
+    child = commit("child", CHILD_SUBJECT)
+    monkeypatch.chdir(d)
+    fake_git = RescueGit(head=pre_fix)
+
+    def fake_loop(*a, **k):
+        fake_git._head = child
+        raise runner.StackedChildAdopted("phase7", child, (41,), "ev", prior)
+
+    monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
+    gh = RescueGh(checks=SETTLED_RED, sticky=READY_STICKY)
+    with pytest.raises(runner.StackedChildAdopted):
+        _rescue(monkeypatch, tmp_path, gh=gh, git=fake_git,
+                watch=[CiOutcome(8, ["Lint"], "red")])
+    old_list = runner._first_parent_commits(str(d), pre_fix, child)
+    return gh, old_list
+
+
+@pytest.mark.parametrize("fixes", [0, 1, 2])
+def test_rescue_adoption_drops_only_the_child_commit(monkeypatch, tmp_path, dm_log, fixes):
+    gh, old_list = _adopt_during_ci_fix(monkeypatch, tmp_path, fixes=fixes)
+    # The old range (pre_fix..child) listed the child on top of the ci-fix commits.
+    assert len(old_list) == fixes + 1
+    assert old_list[0].endswith(CHILD_SUBJECT)
+    posted = "\n".join([c[2] for c in gh.comments] + gh.stickies)
+    dms = _dms(dm_log)
+    assert CHILD_SUBJECT not in posted + dms
+    assert len(gh.comments) == (1 if fixes else 0)
+    for n in range(1, fixes + 1):
+        assert f"fix: ci-fix attempt {n}" in posted
+        assert f"fix: ci-fix attempt {n}" in dms
+    if fixes:
+        assert f"Unreviewed ci-fix commits ({fixes}):" in dms
+    else:
+        assert gh.stickies == []
+        assert "ci-fix pushed no commits." in dms
+
+
+def test_rescue_adoption_reports_no_local_commits(monkeypatch, tmp_path, dm_log):
+    _adopt_during_ci_fix(monkeypatch, tmp_path, fixes=1)
+    assert "red-CI rescue on" in _dms(dm_log)
+    assert "local to the worktree only" not in _dms(dm_log)
+
+
+def test_rescue_adoption_dm_announces_the_restart(monkeypatch, tmp_path, dm_log):
+    gh, _ = _adopt_during_ci_fix(monkeypatch, tmp_path, fixes=1)
+    dms = _dms(dm_log)
+    assert "Stacked child PR(s) #41 merged into this branch during ci-fix" in dms
+    assert "starts over on the new head" in dms
+    assert "The next post-plan cycle" not in dms
+    assert gh.disarmed == [PR]
+    assert gh.merges == []
+    assert runner._active_rescue_cleanup is None
+
+
+def test_rescue_other_stop_keeps_the_next_cycle_line(monkeypatch, tmp_path, dm_log):
+    def fake_loop(*a, **k):
+        raise HarnessError("merged-mid-fix", "PR merged during ci-fix")
+    monkeypatch.setattr(runner, "_ci_fix_loop", fake_loop)
+    with pytest.raises(HarnessError):
+        _rescue(monkeypatch, tmp_path, gh=RescueGh(checks=SETTLED_RED),
+                watch=[CiOutcome(8, ["Lint"], "red")])
+    dms = _dms(dm_log)
+    assert ("The PR stays held and auto-merge is not armed. "
+            "The next post-plan cycle runs the full path.\n") in dms
+    assert "starts over" not in dms

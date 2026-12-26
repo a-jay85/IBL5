@@ -593,7 +593,8 @@ probe c64-g1-quoted-labels 1 3 'case $l in "a" | "b") ssh h ;; esac'
 probe c65-g1-arm-own-line 1 4 $'case $l in\n  a | b) ssh h ;;\nesac'
 probe c66-g1-second-arm 1 3 'case $l in x) : ;; a | b) ssh h ;; esac'
 probe c67-g1-blank-before-paren 1 3 'case $l in a|b ) ssh h ;; esac'
-probe c68-g1-continued-label 1 3 $'case $l in a | \\\n  b) ssh h ;; esac'
+# The hit names the line that holds the command, here the one after the backslash.
+probe c68-g1-continued-label 1 4 $'case $l in a | \\\n  b) ssh h ;; esac'
 probe c69-g1-single-label-blank 1 3 'case $l in a ) ssh h ;; esac'
 # Group 2: a word before case.
 probe c70-g2-then-case 1 3 'if true; then case $l in a|b) ssh h ;; esac; fi'
@@ -620,10 +621,10 @@ probe c85-keep-empty-label 1 3 'case $l in ""|b) ssh h ;; esac'
 probe c86-keep-quoted-blank-label 1 3 'case $l in "a b"|c) ssh h ;; esac'
 probe c87-keep-param-label 1 3 'case $l in $x) ssh h ;; esac'
 probe c88-keep-then-single-label 1 3 'if true; then case $l in a) ssh h ;; esac; fi'
-# A pattern list can run a command or name a reader. These hits must never disappear.
+# A command that a pattern list runs is a hit. A label that only names a reader is not.
 probe c103-keep-cmdsub-in-pattern 1 3 'case $l in a|$(ssh h)) : ;; esac'
 probe c104-keep-backtick-in-pattern 1 3 'case $l in a | `ssh h`) : ;; esac'
-probe c105-keep-reader-name-label 1 3 'if true; then case $l in ssh|bash) : ;; esac; fi'
+probe c105-reader-name-label-after-then 0 '' 'if true; then case $l in ssh|bash) : ;; esac; fi'
 probe c106-keep-redirected-cmdsub-in-pattern 1 3 'case $l in a|$(ssh>/dev/null h)) : ;; esac'
 probe c107-keep-redirected-backtick-in-pattern 1 3 'case $l in a|`ssh>&2 h`) : ;; esac'
 # A reader-name label keeps only its own list unblanked; a later arm on that line still splits.
@@ -685,8 +686,9 @@ probe c136-kept-list-cmdsub-label 1 3 'case $l in a | $(date)) ssh h ;; esac'
 probe c137-kept-list-done-label 1 4 $'case $l in ssh|done) : ;; esac\nssh after'
 probe c138-kept-list-label-only 0 '' 'case $l in scp|ssh) : ;; esac'
 # (( )) is arithmetic only when it closes with )) at its own depth; a then may follow it.
+# shfmt reads a leading (( as arithmetic, so the nested subshell needs its blank.
 probe c139-arith-then-case 1 3 'if ((x)) then case $l in a | b) ssh h ;; esac; fi'
-probe c140-nested-subshell-not-arith 1 3 '((cd x; true) | cat); case $l in a | b) ssh h ;; esac'
+probe c140-nested-subshell-not-arith 1 3 '( (cd x; true) | cat); case $l in a | b) ssh h ;; esac'
 probe c141-arith-then-case-after 1 3 '((i++)); case $l in a | b) ssh h ;; esac'
 # A case word in backticks with no blank is followed.
 probe c125-backtick-case-word-no-blank 1 3 'case `x` in a | b) ssh h ;; esac'
@@ -798,7 +800,7 @@ probe_unfed c177-done-brace-word-redir-unfed 'done}x'
 probe_unfed c178-done-brace-procsub-in-redir-unfed 'done}<(x)'
 probe_unfed c179-done-brace-procsub-out-redir-unfed 'done}>(x)'
 # The unbalanced-backtick flag restarts at each file.
-printf '#!/usr/bin/env bash\necho `\n' > "$T/c180a.sh"
+printf "#!/usr/bin/env bash\necho '\`'\n" > "$T/c180a.sh"
 printf '#!/usr/bin/env bash\nwhile read -r l; do\nssh before\ncase $l in a) done`x` ;; esac\ndone < f\n' > "$T/c180.sh"
 run_gate "$T/c180a.sh" "$T/c180.sh"
 case "$RC:$OUT" in
@@ -810,6 +812,91 @@ probe c181-done-backtick-runs-on 1 3 $'ssh before\ncase $l in a) done`x\n` ;; es
 # The masker hides the closing backtick of `echo a # b`, so that line reads as odd. A
 # later straddle line must still read its closer, so the flag never flips back.
 probe c182-stray-then-straddle 1 3 $'ssh before\nx=`echo a # b`\ny=`for i in 1; do\n:\ndone`; z=`\ndate\n`'
+
+# The word is read as bash reads it, so quotes and backslashes do not hide a reader.
+probe c183-quoted-reader 1 3 '"ssh" h true'
+probe c184-escaped-reader 1 3 's\sh h true'
+# A command substitution inside double quotes runs in the loop and drains it too.
+probe c185-quoted-cmdsub 1 3 'x="$(ssh h true)"'
+probe c186-quoted-cmdsub-ssh-n 0 '' 'x="$(ssh -n h true)"'
+probe c187-quoted-cmdsub-devnull 0 '' 'x="$(ssh h true </dev/null)"'
+probe c188-quoted-cmdsub-piped 0 '' 'x="$(printf y | ssh h true)"'
+probe c189-reader-name-as-argument 0 '' 'echo ssh h'
+probe c190-reader-name-in-quoted-argument 0 '' 'echo "ssh h"'
+cat > "$T/c191.sh" <<'FIX'
+#!/usr/bin/env bash
+echo "
+while read -r a; do
+  ssh h true
+done < f
+"
+FIX
+expect c191-whole-loop-in-quoted-string "$T/c191.sh" 0
+
+# An inner loop with its own input is the only loop its reader drains.
+cat > "$T/c192.sh" <<'FIX'
+#!/usr/bin/env bash
+while read -r a; do
+  while read -r b; do
+    ssh h true
+  done < g
+done < f
+FIX
+run_gate "$T/c192.sh"
+if [ "$RC" -eq 1 ] && [ "$(grep -c "while-read loop at line" <<< "$OUT")" -eq 1 ] \
+    && grep -qF "c192.sh:4: 'ssh' reads stdin inside the while-read loop at line 3;" <<< "$OUT"; then
+    pass c192-nested-loop-blames-inner
+else
+    fail "c192-nested-loop-blames-inner (rc=$RC; output: $OUT)"
+fi
+
+# A for loop never reads its redirect line by line, so nothing is lost.
+cat > "$T/c193.sh" <<'FIX'
+#!/usr/bin/env bash
+for x in a b; do ssh h true; done < f
+FIX
+expect c193-fed-for-loop "$T/c193.sh" 0
+
+# A group's own input feeds the read loop inside it.
+cat > "$T/c197.sh" <<'FIX'
+#!/usr/bin/env bash
+{
+  read -r header
+  while read -r a; do
+    ssh h true
+  done
+} < f
+FIX
+expect c197-brace-group-feeds-loop "$T/c197.sh" 1 5
+cat > "$T/c198.sh" <<'FIX'
+#!/usr/bin/env bash
+{ while read -r a; do ssh h true; done; } 3< f
+FIX
+expect c198-group-other-descriptor "$T/c198.sh" 0
+
+# The gate fails closed: no verdict on a script it cannot parse, or with no parser.
+printf '#!/usr/bin/env bash\nif true\necho x\n' > "$T/c194-broken.sh"
+run_gate "$T/c194-broken.sh"
+case "$RC:$OUT" in
+    2:*c194-broken.sh*) pass c194-unparsable-file ;;
+    *) fail "c194-unparsable-file (rc=$RC; output: $OUT)" ;;
+esac
+mkdir -p "$T/nobin" "$T/nohome"
+RC=0
+OUT="$(env -i HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$SCRIPT" "$T/c1.sh" 2>&1)" || RC=$?
+case "$RC:$OUT" in
+    2:*bin/install-shfmt*) pass c195-missing-shfmt ;;
+    *) fail "c195-missing-shfmt (rc=$RC; output: $OUT)" ;;
+esac
+
+# The closing lines and the stats line keep their text.
+run_gate --stats "$T/c6.sh" "$T/c4.sh"
+if grep -qxF 'check-loop-stdin-consumed-by-child: scanned 2 files, 2 fed read-loops, 1 hits' <<< "$OUT" \
+    && grep -qF 'fix: add </dev/null to the flagged command' <<< "$OUT"; then
+    pass c196-stats-and-fix-lines
+else
+    fail "c196-stats-and-fix-lines (rc=$RC; output: $OUT)"
+fi
 
 echo ""
 echo "$PASS passed, $FAIL failed"

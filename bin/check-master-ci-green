@@ -261,7 +261,7 @@ fetch_hidden_suite_runs() {
     fi
     while IFS= read -r id; do
         [ -n "$id" ] || continue
-        body="$(bash -c "$GH_API_CMD \"repos/$REPO/check-suites/$id/check-runs?per_page=100\"" 2>/dev/null)" || return 1
+        body="$(bash -c "$GH_API_CMD \"repos/$REPO/check-suites/$id/check-runs?per_page=100\"" </dev/null 2>/dev/null)" || return 1
         if [ "$(jq '.total_count // 0' <<< "$body")" -gt 100 ]; then
             echo "ERROR: hidden check suite $id on ${sha:0:11} has more than 100 runs" >&2
             return 1

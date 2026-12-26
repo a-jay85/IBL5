@@ -895,7 +895,10 @@ printf '/plan Resolve a-jay85/IBL5-backlog#2509 (a demo)\nBackground: backlog#11
 out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
 want    "NO_PLAN DM names the close command"      "$(dm)" "if the work is done: bin/backlog close 2509 "
 want    "NO_PLAN log names the close command"     "$out"  "bin/backlog close 2509 "
-want_no "NO_PLAN ignores issues in the brief body" "$(dm)" "1111"
+# The DM's log path holds the run id (YYYYMMDD-HHMMSS-PID). A run started at 09:11:11
+# has "1111" in that id, so drop the id before looking for the issue number.
+no_run_id() { sed -E 's/[0-9]{8}-[0-9]{6}-[0-9]+/RUN_ID/g'; }
+want_no "NO_PLAN ignores issues in the brief body" "$(dm | no_run_id)" "1111"
 out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 STUB_RC=1 run_case "$P" "NO_PLAN: already done")
 want    "a failed run still posts to #errors"     "$(head -1 "$DM_LOG")" "ARGV: --error -"
 want_no "a failed run offers no close command"    "$(dm)" "bin/backlog close"

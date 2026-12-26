@@ -85,6 +85,12 @@ const outcomeOverrideBound = 1793
 // (oreb) rejects 3pt and turnover. noThree rejects 3pt. A shot-clock trip
 // rejects everything but 3pt and turnover. Putback and shot-clock together
 // reject every code from 1 to 4, so the caller never sets both.
+//
+// noThree is JSB's check for play kind 5, the coach's Three call (0x4e1fae).
+// Both Go callers pass false because JSB's one caller never passes 5: it picks
+// a new kind from 1 to 3, or takes the 3pt itself at 0x4d8f56 and skips the
+// selector. test_branch_coverage_play_kind.py in jsb-native walks every path of
+// that caller (backlog #2589).
 func rejectOutcome(code outcomeCode, oreb, noThree, shotClock bool) bool {
 	switch {
 	case oreb && (code == outcome3pt || code == outcomeTurnover):

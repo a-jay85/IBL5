@@ -567,11 +567,15 @@ REBOUND = "from os.path import join\n\njoin = str.join\n\n\ndef test_old():\n   
         (PY_OLD, "from tests.test_evil import thing\n"),
         (PY_OLD, "from . import test_evil\n"),
         (PY_OLD, "class TestNew:\n    import test_evil\n"),
+        # pytest collects a name that starts like a test and runs it before the old ones.
+        (PY_OLD, "from shared_state import reset as test_reset\n"),
+        (PY_OLD, "from shared_state import Reset as TestReset\n"),
         (REBOUND, "from os.path import join\n"),
         (STAR, "from os.path import *\n"),
         (STAR, "from os import getcwd as join\n"),
     ],
-    ids=["module", "from-module", "relative", "in-class", "repeat-undoes-rebind", "repeat-star", "beside-star"],
+    ids=["module", "from-module", "relative", "in-class", "test-alias", "class-alias",
+         "repeat-undoes-rebind", "repeat-star", "beside-star"],
 )
 def test_python_import_that_can_change_an_old_test_refused(base: str, added: str) -> None:
     assert len(case_count.unsafe_additions("t.py", base.encode(), f"{base}\n\n{added}".encode())) == 1

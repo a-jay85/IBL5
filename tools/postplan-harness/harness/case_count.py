@@ -188,8 +188,11 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
         path = [*(getattr(stmt, "module", None) or "").split("."), *alias.name.split(".")]
         if any(part.startswith("test_") for part in path):
             return False
+        # pytest collects an imported function whose name starts like a test, and runs it first.
+        if name.startswith((*_MAGIC_PREFIXES, "test", "Test")):
+            return False
         # A star import on base can already bind this name.
-        if "*" in bound or name == "*" or name in bound or name in dir(builtins) or name.startswith(_MAGIC_PREFIXES):
+        if "*" in bound or name == "*" or name in bound or name in dir(builtins):
             return False
     return True
 

@@ -502,10 +502,9 @@ def test_validate_add_only_source_fix_fails_blame(tmp_path):
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     test_path = "ibl5/tests/FooTest.php"
-    _commit(repo, "chore: base (#1)", NOW - 100 * DAY,
-            {FOO_PATH: "a\nb\n", test_path: "old assert\n"})
+    _commit(repo, "chore: base (#1)", NOW - 100 * DAY, {FOO_PATH: "a\nb\n"})
     intro = _commit(repo, "feat: add call (#10)", NOW - 60 * DAY,
-                    {FOO_PATH: "a\nuse($x);\nb\n"})
+                    {FOO_PATH: "a\nuse($x);\nb\n", test_path: "old assert\n"})
     fix = _commit(repo, "fix: guard (#11)", NOW - 50 * DAY,
                   {FOO_PATH: "a\nif (!$x) return;\nuse($x);\nb\n", test_path: "new assert\n"})
     r = {"root": repo, "intro": intro, "fix": fix}

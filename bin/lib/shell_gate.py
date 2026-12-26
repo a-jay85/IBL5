@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 WALKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shell-words.py")
@@ -32,6 +33,17 @@ LOOP_WORDS = ("while", "until", "for", "select")
 OPENERS = {"{": "brace", "(": "paren", "if": "if", "case": "case"}
 OPENERS.update((word, "loop") for word in LOOP_WORDS)
 CLOSERS = {"}": "brace", ")": "paren", "fi": "if", "esac": "case", "done": "loop"}
+
+
+# A workflow `run:` step. SHELL_PIPEFAIL_VALUES are the `shell:` names that GitHub runs
+# with pipefail on.
+RUN_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*?)\s*$")
+SHELL_KEY_RE = re.compile(r"^shell:\s*(.+?)\s*$")
+MAPPING_KEY_RE = re.compile(r"^[\w-]+:(?:\s|$)")
+SHELL_PIPEFAIL_VALUES = ("bash",)
+POSIX_SHELLS = ("sh", "bash", "dash", "ash", "ksh", "zsh")
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
+EXPR_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
 
 
 class GateError(Exception):
@@ -470,3 +482,222 @@ def outer_statement(unit):
     while unit.parent is not None and unit.parent.kind == "subst":
         unit = unit.parent.parent
     return unit
+
+
+# -- workflow run steps
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def unquote(value):
+    """Strip one layer of matching YAML quotes."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def flow_scalar(value):
+    """The text of a plain or quoted YAML scalar, minus any trailing comment.
+
+    A quoted scalar ends at its closing quote (`\\"` escapes inside double
+    quotes, `''` inside single), so `"make | tail -5" # note` keeps the command.
+    A YAML comment after the closing quote is kept as a shell comment, so a
+    `# pipefail-ok:` there still counts.
+    """
+    if not value or value[0] not in "\"'":
+        return value
+    quote, i = value[0], 1
+    while i < len(value):
+        if quote == '"' and value[i] == "\\":
+            i += 2
+            continue
+        if value[i] == quote:
+            if quote == "'" and value.startswith("''", i):
+                i += 2
+                continue
+            rest = value[i + 1:].strip()
+            return value[1:i] + (" " + rest if rest.startswith("#") else "")
+        i += 1
+    return value[1:]
+
+
+def shell_pipefail(shell):
+    """'on', 'off' or 'skip' (not a POSIX shell) for a step's `shell:` value."""
+    if shell in SHELL_PIPEFAIL_VALUES:
+        return "on"
+    words = shell.split()
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or ASSIGNMENT_RE.fullmatch(words[0])):
+            words = words[1:]
+    if not words or os.path.basename(words[0]) not in POSIX_SHELLS:
+        return "skip"
+    state = "off"
+    for flag, value in zip(words[1:], words[2:]):
+        if value == "pipefail" and re.fullmatch(r"[-+][A-Za-z]*o", flag):
+            state = "on" if flag[0] == "-" else "off"
+    return state
+
+
+def run_blocks(lines):
+    """Yield (run_line_index, key_column, end_index, body) for each run step.
+
+    The value may be a block scalar (`|` or `>`), or a plain or quoted scalar
+    that starts on the key line or the line below it and continues on lines
+    indented past the key. YAML folds the plain lines into one with spaces.
+    An empty value whose next line is a `key:` is a mapping (`defaults.run`).
+    """
+    i = 0
+    while i < len(lines):
+        match = RUN_KEY_RE.match(lines[i])
+        if not match:
+            i += 1
+            continue
+        col, value = len(match.group(1)), match.group(2)
+        end = i + 1
+        while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > col):
+            end += 1
+        while end > i + 1 and not lines[end - 1].strip():
+            end -= 1
+        nested = [n for n in range(i + 1, end) if lines[n].strip()]
+        if not value:
+            if not nested or MAPPING_KEY_RE.match(lines[nested[0]].strip()):
+                i += 1
+                continue
+            first = nested.pop(0)
+            value = lines[first].strip()
+            if not value.startswith(("|", ">")):
+                nested.insert(0, first)
+                value = ""
+            start = first
+        else:
+            start = i
+        if value.startswith(("|", ">")):
+            body = [(n + 1, lines[n]) for n in range(start + 1, end)]
+        else:
+            parts = [value] + [lines[n].strip() for n in nested]
+            body = [(start + 1, flow_scalar(" ".join(p for p in parts if p)))]
+            # A `# pipefail-ok:` comment alone on the line above the run key.
+            above = lines[i - 1] if i > 0 else ""
+            if above.strip().startswith("#") and indent_of(above) <= col:
+                body.insert(0, (i, above.strip()))
+        yield i, col, end, body
+        i = end
+
+
+def step_shell(lines, run_at, col, end):
+    """The `shell:` value of the step that owns the run key, or None."""
+    start = run_at
+    if not lines[run_at][:col].strip().startswith("-"):
+        for j in range(run_at - 1, -1, -1):
+            text = lines[j].strip()
+            if text and not text.startswith("#") and indent_of(lines[j]) < col:
+                if text.startswith("-") and indent_of(lines[j]) == col - 2:
+                    start = j
+                break
+    stop = end
+    while stop < len(lines):
+        text = lines[stop].strip()
+        if text and not text.startswith("#") and indent_of(lines[stop]) < col:
+            break
+        stop += 1
+    for j in list(range(start, run_at)) + list(range(end, stop)):
+        match = SHELL_KEY_RE.match(lines[j][col:])
+        if match and lines[j][:col].strip() in ("", "-"):
+            return unquote(re.sub(r"\s+#.*$", "", match.group(1)))
+    return None
+
+
+def mask_expressions(text):
+    """Replace each ${{ ... }} with underscores of the same length; newlines stay."""
+    return EXPR_RE.sub(lambda m: re.sub(r"[^\n]", "_", m.group(0)), text)
+
+
+class RunScript:
+    """The shell script of one run step.
+
+    numbers  the workflow line of each script line
+    lines    the workflow text of each script line, for messages
+    text     what the parser reads: dedented, with expressions masked
+    shell    the step's `shell:` value, or None
+    script   the Script, or None for a step in another language that is not shell
+    """
+
+    def __init__(self, numbers, lines, text, shell):
+        self.numbers = numbers
+        self.lines = lines
+        self.text = text
+        self.shell = shell
+        self.script = None
+
+    @property
+    def verdict(self):
+        """What shell_pipefail says about the step. GitHub's default has no pipefail."""
+        return "off" if self.shell is None else shell_pipefail(self.shell)
+
+
+def is_folded(lines, run_at):
+    """The run value is a `>` block, whose lines YAML joins with spaces."""
+    value = RUN_KEY_RE.match(lines[run_at]).group(2)
+    if not value:
+        value = next((line.strip() for line in lines[run_at + 1:] if line.strip()), "")
+    return value.startswith(">")
+
+
+def script_text(body, folded):
+    """The script as bash gets it, with one line per workflow line."""
+    base = next((indent_of(line) for line in body if line.strip()), 0)
+    lines = [line.lstrip(" ") if line[:base].strip() else line[base:] for line in body]
+    if folded:
+        flat = [bool(line) and not line[0].isspace() for line in lines]
+        for i in range(len(lines) - 1):
+            if flat[i] and flat[i + 1]:
+                lines[i] += " \\"
+    return mask_expressions("\n".join(lines) + "\n")
+
+
+def workflow_scripts(text):
+    """The RunScript of each run step in one workflow file, not parsed yet."""
+    lines = text.splitlines()
+    steps = []
+    for run_at, col, end, body in run_blocks(lines):
+        raw = [line for _, line in body]
+        shell = step_shell(lines, run_at, col, end)
+        masked = script_text(raw, is_folded(lines, run_at))
+        steps.append(RunScript([n for n, _ in body], raw, masked, shell))
+    return steps
+
+
+def read_workflows(texts, heredocs="skip"):
+    """Parse the run steps of (path, text) pairs. Returns a list of RunScript per pair."""
+    found = [workflow_scripts(text) for _, text in texts]
+    flat = [(path, step) for (path, _), steps in zip(texts, found) for step in steps]
+    with tempfile.TemporaryDirectory() as tmp:
+        names = [os.path.join(tmp, f"{i}.sh") for i in range(len(flat))]
+        for name, (_, step) in zip(names, flat):
+            with open(name, "w", encoding="utf-8") as handle:
+                handle.write(step.text)
+
+        def place(i, line):
+            path, step = flat[i]
+            numbers = step.numbers or [0]
+            return f"{path}:{numbers[min(line, len(numbers)) - 1]}"
+
+        try:
+            scripts = read_scripts(names, heredocs)
+        except GateError as error:
+            temp = re.escape(tmp + os.sep) + r"(\d+)\.sh:(\d+)"
+            raise GateError(
+                re.sub(temp, lambda m: place(int(m.group(1)), int(m.group(2))), str(error))
+            ) from None
+        for i, (script, (path, step)) in enumerate(zip(scripts, flat)):
+            if script.error is None:
+                step.script = script
+            elif step.verdict != "skip":
+                line, _, why = script.error.partition(":")
+                where = place(i, int(line)) if line.isdigit() else path
+                raise GateError(f"{where}: the run step does not parse: {why or script.error}")
+            script.path = path
+    return found

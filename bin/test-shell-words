@@ -32,7 +32,8 @@ harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
 tokens_runner_unparsed_record heredocs_bogus_rejected
 gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_heredocs
-gate_every_shape gate_batches gate_no_shfmt gate_parse_error"
+gate_every_shape gate_batches gate_no_shfmt gate_parse_error
+gate_expressions gate_workflow_scripts gate_workflow_errors"
 
 h_tmp T
 trap 'h_cleanup' EXIT
@@ -548,6 +549,41 @@ case_gate_parse_error() {
     fx gq.sh 'fine'
     sg 'a, b = g.read_scripts(["gp.sh", "gq.sh"])' 'print(bool(a.error), b.error, show(b.units[0]))'
     h_eq "gate_parse_error: set on the broken file only" "True None cmd:fine" "$OUT"
+}
+
+case_gate_expressions() {
+    sg 'e = "$" + "{{ a || \"b\" }}"' 'print(g.mask_expressions("x " + e + " y") == "x " + "_" * len(e) + " y")' \
+        'for t in ("$ {{ x }}", "${x}", "a\nb"): print(g.mask_expressions(t) == t)' \
+        'print(repr(g.mask_expressions("$" + "{{ a\n}}")))'
+    h_eq "gate_expressions: an expression is one plain word, near misses stay, newlines stay" \
+        $'True\nTrue\nTrue\nTrue\n\'_____\\n__\'' "$OUT"
+}
+
+# wf <name> <line...>: a workflow whose one job holds the given step lines.
+wf() {
+    local n="$1"
+    shift
+    fx "$n" 'jobs:' '  a:' '    steps:' "$@"
+}
+
+case_gate_workflow_scripts() {
+    wf w1.yml '      - run: |' '          cat <<EOF' '          hi' '          EOF' '          after "${{ a || b }}" | tail -1' \
+        '      - run: >' '          one' '          && two' '      - shell: python' '        run: |' '          if x: (' \
+        '      - run: "three | tail -1" # note' '      - name: empty' '        run: |'
+    sg 'steps, none = g.read_workflows([("wf/w1.yml", open("w1.yml").read()), ("wf/x.yml", "on: push\n")])' \
+        'for s in steps: print(s.shell, s.verdict, None if s.script is None else [(show(u), s.numbers[u.line - 1], u.piped_in) for u in g.commands(s.script)])' \
+        'print(none, steps[0].script.path, steps[0].lines[3].strip())'
+    h_eq "gate_workflow_scripts: indented heredoc, folded scalar, python step, quoted scalar and lines" "$(printf '%s\n' \
+        "None off [('cmd:cat', 5, False), ('cmd:after', 8, False), ('cmd:tail', 8, True)]" \
+        "None off [('cmd:one', 10, False), ('cmd:two', 11, False)]" "python skip None" \
+        "None off [('cmd:three', 15, False), ('cmd:tail', 15, True)]" "None off []" \
+        '[] wf/w1.yml after "${{ a || b }}" | tail -1')" "$OUT"
+}
+
+case_gate_workflow_errors() {
+    wf w2.yml '      - run: ok' '      - shell: bash' '        run: |' '          fine' '          if true; then'
+    sg 'try: g.read_workflows([("wf/w2.yml", open("w2.yml").read())])' 'except g.GateError as e: print(e)'
+    h_contains "gate_workflow_errors: a bash step that does not parse names the file and line" "$OUT" "wf/w2.yml:8: the run step does not parse"
 }
 
 # --- dispatch -----------------------------------------------------------------------

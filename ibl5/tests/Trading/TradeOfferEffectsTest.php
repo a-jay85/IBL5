@@ -246,7 +246,7 @@ class TradeOfferEffectsTest extends TestCase
             'listening cash only in unsaved year 0' => [['partnerSendsCash' => $cash(0, 500)], false],
             'one offering item' => [['check' => [0 => 'on']], true],
             'one listening item' => [['check' => [1 => 'on']], true],
-            'checked row counted by switchCounter alone' => [['switchCounter' => 2, 'fieldsCounter' => 1, 'check' => [1 => 'on']], true],
+            'checked row counted by switchCounter alone' => [['switchCounter' => 2, 'fieldsCounter' => 1, 'check' => [1 => 'on'], 'index' => [0 => '501', 1 => '511']], true],
             'offering cash in year 1' => [['userSendsCash' => $cash(1, 100)], true],
             'offering cash in year 6' => [['userSendsCash' => $cash(6, 100)], true],
             'listening cash in year 1' => [['partnerSendsCash' => $cash(1, 100)], true],
@@ -486,11 +486,24 @@ class TradeOfferEffectsTest extends TestCase
         );
 
         $assets = self::createStub(TradeAssetRepositoryInterface::class);
+        // The Metros own players 501 and 511 and pick 61. The Stars own every other id.
         $assets->method('getPlayerById')->willReturnCallback(
-            static fn (int $pid): ?array => $assetsExist ? ['pid' => $pid, 'pos' => 'PG', 'name' => 'Player ' . $pid] : null
+            static fn (int $pid): ?array => $assetsExist ? [
+                'pid' => $pid,
+                'pos' => 'PG',
+                'name' => 'Player ' . $pid,
+                'teamid' => self::TEAM_IDS[in_array($pid, [501, 511], true) ? 'Metros' : 'Stars'],
+                'ordinal' => 1,
+            ] : null
         );
-        $assets->method('getDraftPickById')->willReturn(
-            $assetsExist ? ['teampick' => 'Kings', 'year' => '2032', 'round' => '1', 'notes' => $pickNotes] : null
+        $assets->method('getDraftPickById')->willReturnCallback(
+            static fn (int $pickId): ?array => $assetsExist ? [
+                'teampick' => 'Kings',
+                'year' => '2032',
+                'round' => '1',
+                'notes' => $pickNotes,
+                'owner_teamid' => self::TEAM_IDS[$pickId === 61 ? 'Metros' : 'Stars'],
+            ] : null
         );
 
         $cash = self::createStub(TradeCashRepositoryInterface::class);

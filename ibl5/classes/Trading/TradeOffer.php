@@ -43,6 +43,9 @@ class TradeOffer implements TradeOfferInterface
     /** What the sender sees when a checked row does not name a real player or draft pick. */
     public const MISSING_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items is not a real player or draft pick. Reload the trade form, then try again.';
 
+    /** What the sender sees when a checked row is not on the team that would send it. */
+    public const UNOWNED_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items does not belong to the team sending it. Reload the trade form, then try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -178,6 +181,10 @@ class TradeOffer implements TradeOfferInterface
             return ['success' => false, 'error' => self::MISSING_ASSET_ERROR];
         }
 
+        if (!$this->everyCheckedRowBelongsToItsSender($tradeData, $userTeamId, $partnerTeamId)) {
+            return ['success' => false, 'error' => self::UNOWNED_ASSET_ERROR];
+        }
+
         try {
             $result = $this->saveOffer($tradeData);
         } catch (\Exception $e) {
@@ -261,6 +268,50 @@ class TradeOffer implements TradeOfferInterface
             TradeItemType::Player => $this->assetRepository->getPlayerById($itemId) !== null,
             default => false,
         };
+    }
+
+    /**
+     * Whether each checked row is an asset its own side can send.
+     *
+     * Applies the ownership rule TradeProcessor applies at accept. Rows split between the two
+     * teams at switchCounter, as in insertTradeOfferData(). A team id of 0 means the name is
+     * unknown or is the free agent pool, and neither can trade.
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     */
+    private function everyCheckedRowBelongsToItsSender(array $tradeData, int $offeringTeamId, int $listeningTeamId): bool
+    {
+        $bothTeamsCanTrade = $offeringTeamId > 0 && $listeningTeamId > 0;
+
+        foreach ($this->checkedRows($tradeData) as $row) {
+            $senderTeamId = $row < $tradeData['switchCounter'] ? $offeringTeamId : $listeningTeamId;
+            $type = $tradeData['type'][$row] ?? '0';
+            $itemId = (int) ($tradeData['index'][$row] ?? '0');
+            if (!$bothTeamsCanTrade || !$this->canSend($senderTeamId, $type, $itemId)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Mirrors the ownership conditions of the accept-time updates in TradeAssetRepository.
+     */
+    private function canSend(int $senderTeamId, string $type, int $itemId): bool
+    {
+        if (TradeItemType::tryFrom($type) === TradeItemType::DraftPick) {
+            $pick = $this->assetRepository->getDraftPickById($itemId);
+
+            return $pick !== null && $pick['owner_teamid'] === $senderTeamId;
+        }
+
+        $player = $this->assetRepository->getPlayerById($itemId);
+
+        return $player !== null
+            && $player['teamid'] === $senderTeamId
+            && $player['ordinal'] !== null
+            && $player['ordinal'] <= \League\JsbConstants::WAIVERS_ORDINAL;
     }
 
     /**

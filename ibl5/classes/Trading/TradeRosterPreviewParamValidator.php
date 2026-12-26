@@ -138,7 +138,7 @@ class TradeRosterPreviewParamValidator implements TradeRosterPreviewParamValidat
             return 0;
         }
         $amount = (int) $raw;
-        if ($amount > 2000) {
+        if ($amount > TradeValidator::MAX_CASH_PER_SEASON) {
             return 0;
         }
         return $amount;

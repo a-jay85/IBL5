@@ -6,6 +6,7 @@ sha256 and set by conftest.py). Re-record with `python3 tools/postplan-harness/r
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ REPO_ROOT = HARNESS.parents[1]
 HELPER = HARNESS / "harness" / "manual_html.py"
 PR_ARMABLE = REPO_ROOT / "bin" / "lib" / "pr-armable.sh"
 FIXTURES = Path(__file__).parent / "fixtures" / "manual_html"
+CORPUS = Path(__file__).parent / "fixtures" / "manual_testing_gate_corpus.json"
 
 
 def v(body, files=None):
@@ -414,9 +416,37 @@ def test_ticked_box_after_a_new_heading_does_not_hold():
     assert v(body) == ("CLEARED", "")
 
 
-def test_open_box_before_the_section_does_not_hold():
+def test_open_box_before_the_section_holds():
     body = "## Plan\n\n- [ ] later\n\n## Manual Testing\n\n- [x] **R1** done\n"
-    assert v(body) == ("CLEARED", "")
+    assert v(body) == ("HELD", "unchecked")
+
+
+def _ticked_then_brackets(order):
+    """The recorded render of a ticked row beside the section, with `[]` opening the row's text."""
+    section = "## Manual Testing\n\n- [x] **R1** done\n"
+    body = section + "\n## Notes\n\n- [x] shipped\n"
+    html = manual_html.render_markdown(body)
+    cut = html.index("<h2", 1)
+    parts = {"section": html[:cut], "notes": html[cut:].replace(" shipped", " [] return case handled")}
+    assert "> [] return" in parts["notes"]
+    return body, "\n".join(parts[name] for name in order)
+
+
+@pytest.mark.parametrize("order", [("notes", "section"), ("section", "notes")], ids=["before", "after"])
+def test_ticked_box_outside_the_section_with_brackets_in_its_text_does_not_hold(order):
+    body, html = _ticked_then_brackets(order)
+    assert verdict(inputs_for(body, html)) == ("CLEARED", "")
+
+
+def _corpus_body(case_id):
+    cases = json.loads(CORPUS.read_text(encoding="utf-8"))
+    return next(c["body"] for c in cases if c["id"] == case_id)
+
+
+def test_guard_refuses_a_ticked_box_before_the_section():
+    current = _corpus_body("near-miss-ticked-row")
+    proposed = _corpus_body("before-near-miss-ticked")
+    assert guard_section(current, proposed, lambda p, c: p) == current
 
 
 def test_empty_brackets_in_prose_are_not_a_box():

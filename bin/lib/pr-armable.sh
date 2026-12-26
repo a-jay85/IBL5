@@ -61,7 +61,7 @@ PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 #                a ticked row nor the sentinel; and a sentinel whose tail names
 #                an explicit type whose matching file is absent from
 #                <changed_files> (AND semantics, see tail-clause) when no row
-#                is ticked.
+#                is ticked. An open box before the section holds too.
 #     UNKNOWN  — there is NO `## Manual Testing` section at all (a hand-made PR,
 #                or one post-plan never processed) -> NOT auto-armable.
 #   The sentinel prefix `No manual testing needed` covers both the template-
@@ -82,7 +82,7 @@ pr_manual_testing_clearance() {
 #   nothing for CLEARED or UNKNOWN. Both read _pr_mt_classify, so they agree.
 pr_manual_testing_hold_reason() {
     case "$(_pr_mt_classify "$@")" in
-        "HELD unchecked")   echo "manual-testing rows unticked" ;;
+        "HELD unchecked")   echo "open box in or around Manual Testing" ;;
         "HELD no-rows")     echo "manual-testing section has no sentinel and no ticked rows" ;;
         "HELD tail-clause") echo "manual-testing sentinel names a test type the diff lacks" ;;
         "HELD render-failed") echo "manual-testing body could not be rendered, or GitHub lost a Manual Testing heading" ;;

@@ -294,12 +294,12 @@ close it. Say on the card why the PR looks unarmed (the PR body, the plan's
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
 
-A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
+An `open box in or around Manual Testing` reason can show on a PR whose rows are all ticked.
 `pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` reads GitHub's rendered HTML of
 the body through `tools/postplan-harness/harness/manual_html.py`. The section runs from a
 Manual Testing `<h2>` to the next top-level `<h1>` or `<h2>`. It holds on any open box, and
-on a section with neither a ticked bold-led row nor the `No manual testing needed` line. Read the section before the card
-says a row is open.
+on a section with neither a ticked bold-led row nor the `No manual testing needed` line. An open box elsewhere in the body, such
+as one above the section, can hold too. Read the whole body before the card says a row is open.
 
 Tell the owner the count in each pile and name the PRs that need a card.
 

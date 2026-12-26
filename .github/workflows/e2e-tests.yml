@@ -1433,9 +1433,10 @@ jobs:
         if: steps.checkout-pages.outcome == 'success'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      # Fail closed: every gallery dir an open PR's comments or body link to is exempt
-      # from both prune passes. If listing PRs or comments fails, this step fails
-      # (continue-on-error keeps the job green) and the prune step below does not run.
+      # Fail closed: every gallery dir linked from an open PR's body, or from a comment
+      # on it by a trusted author (ADR-0365), is exempt from both prune passes. If
+      # listing PRs or comments fails, this step fails (continue-on-error keeps the job
+      # green) and the prune step below does not run.
       - name: Compute open-PR gallery keep-list
         id: vr-keep
         if: steps.checkout-pages.outcome == 'success'

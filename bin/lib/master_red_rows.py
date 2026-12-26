@@ -24,6 +24,10 @@ CALLS_PHP = re.compile(r"\(\s*(?:\$this\s*->\s*|self\s*::\s*|static\s*::\s*)?(\w
 LOOSE = re.compile(r"\b(?:anything|any|ANY)\b")
 BROAD = {"Throwable", "Exception", "Error", "BaseException", "AssertionError", "AssertionFailedError", "ExpectationFailedException"}
 BROAD_PHP = re.compile(rf"\b(?:{'|'.join(sorted(BROAD))})\s*::\s*class\b")
+# `assertTrue($ok || true)` can not fail. An operator that joins, picks or compares values may widen
+# what an assertion accepts, so a fix may not add one. `?->` and `?.` only read.
+JOIN_C = re.compile(r"\|\|?|&&?|\?\?|\?(?!->|\.)|[!=]==?|[<>]=|(?<=\s)[<>](?=\s)")
+JOIN_PHP = re.compile(r"\b(?:or|and|xor)\b", re.I)
 # The name of a variable, or the first word of a command substitution.
 READ_SH = re.compile(r"\$\{?[#!]?(\w+|[?@*#!$-])|(?:\$\(+|`)\s*([^\s)`]+)")
 CHAIN_JS = re.compile(r"\s*\.\s*([A-Za-z]\w*)\s*(\()?")
@@ -119,6 +123,7 @@ def asserts_c(path, text, lang, helper):
         inner = " ".join(mask[a:b] for a, b in spans)
         reads = {word for word in re.findall(r"[A-Za-z]\w*", inner) if word.lower() not in NOT_READ}
         loose = len(LOOSE.findall(inner)) + twins(arg for a, b in spans for arg in args_of(code, mask, a, b))
+        loose += len(JOIN_C.findall(inner)) + (len(JOIN_PHP.findall(inner)) if lang == "php" else 0)
         if kind.startswith("expectException"):
             loose += len(BROAD_PHP.findall(inner))
         bare[at:end + 1] = " " * (end + 1 - at)
@@ -161,22 +166,23 @@ def asserts_py(text, helper):
         if isinstance(node, ast.Assert):
             kind = "assert " + " ".join(sorted(type(op).__name__ for part in ast.walk(node.test)
                                                if isinstance(part, ast.Compare) for op in part.ops))
-            value = [node.test]
-            sides = [side for part in ast.walk(node.test) if isinstance(part, ast.Compare)
-                     for side in [[part.left, *part.comparators]]]
+            value, sides = [node.test], []
         elif isinstance(node, ast.Call) and shape.is_check(node.func, helper):
             # `raises(NoVote, match="late")` checks more than `raises(NoVote)`. A message checks nothing.
             named = [word for word in node.keywords if word.arg != "msg"]
             kind = " ".join([ast.unparse(node.func), *sorted(str(word.arg) for word in named)])
             value = [*node.args, *(word.value for word in named)]
-            sides = [value]
+            sides = [list(value)]
         else:
             continue
         parts = [part for item in value for part in ast.walk(item)]
+        compares = [part for part in parts if isinstance(part, ast.Compare)]
+        sides += [[part.left, *part.comparators] for part in compares]
         inside |= {id(part) for part in parts}
         names = {part.id if isinstance(part, ast.Name) else part.attr for part in parts if isinstance(part, (ast.Name, ast.Attribute))}
         loose = sum(twins(ast.unparse(side) for side in group if not isinstance(side, ast.Constant)) for group in sides)
         loose += "ANY" in names
+        loose += len(compares) + sum(isinstance(part, (ast.BoolOp, ast.IfExp, ast.BitOr, ast.BitAnd)) for part in parts)
         if re.search(r"[rR]aises", kind):
             loose += len(names & BROAD)
         found.append((kind, len(names), loose))

@@ -13,6 +13,7 @@ from collections import Counter
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
 EXIT_REASON = "adds an early return or exit"
 BLOCK_REASON = "puts an assertion under a new condition or in another block"
+SHADOW_REASON = "defines a test or helper again, so the first one never runs"
 STATUS_REASON = "changes how the harness reports its status"
 SWALLOW_REASON = "expects or recovers from a failure that the test did not expect before"
 MARK_REASON = "changes a skip, group or requires marker"
@@ -734,7 +735,9 @@ def py_marks(text):
 
 JS_WORDS = r"(?:skip|only|fixme|todo|fails?|skipIf|runIf)"
 JS_MARK = re.compile(
-    rf"\.\s*{JS_WORDS}\b|\bx(?:it|test|describe)\b|\bf(?:it|describe)\b|\b{JS_WORDS}\s*:|\{{[^{{}}]*\b{JS_WORDS}\b[^{{}}]*\}}\s*=")
+    rf"\.\s*{JS_WORDS}\b|\bx(?:it|test|describe)\b|\bf(?:it|describe)\b|\b{JS_WORDS}\s*:|\{{[^{{}}]*\b{JS_WORDS}\b[^{{}}]*\}}\s*="
+    # A retried test may fail and still pass.
+    r"|\bretr(?:y|ies)\s*:")
 JS_INDEX = re.compile(rf"\[\s*['\"`]{JS_WORDS}['\"`]\s*\]")
 GO_MARK = re.compile(r"\.\s*Skip(?:Now|f)?\b|\btesting\.Short\b")
 GO_BUILD = re.compile(r"^\s*//\s*(?:go:build|\+build)\b")
@@ -957,6 +960,24 @@ def status_changed(old, new):
     return any(name in old_words or re.match(r"_?h_", name) for name in new.defs - old.defs)
 
 
+def shadowed(text):
+    """Functions and classes that a later line of the same block replaces. Python runs only the last one."""
+    out = Counter()
+    for scope in ast.walk(ast.parse(text)):
+        if not isinstance(scope, (ast.Module, ast.ClassDef)):
+            continue
+        seen = set()
+        for node in scope.body:
+            if isinstance(node, (ast.Assign, ast.Delete)):
+                out.update(seen & {part.id for target in node.targets for part in ast.walk(target) if isinstance(part, ast.Name)})
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # `@total.setter` adds to the first definition.
+                adds = any(ast.unparse(item) in (f"{node.name}.setter", f"{node.name}.deleter") for item in node.decorator_list)
+                out[node.name] += node.name in seen and not adds
+                seen.add(node.name)
+    return +out
+
+
 def compare(path, old, new, helper=None):
     """Reasons to refuse the change of one test file. `helper` matches the names of shell
     checks, or the calls that helper_calls() found."""
@@ -971,6 +992,8 @@ def compare(path, old, new, helper=None):
             reasons.append(SWALLOW_REASON)
         if contexts(before) - contexts(after):
             reasons.append(BLOCK_REASON)
+        if path.endswith(".py") and shadowed(new) - shadowed(old):
+            reasons.append(SHADOW_REASON)
         if not path.endswith((".php", ".py", ".go", *JS_EXT)) and not reasons and status_changed(before, after):
             reasons.append(STATUS_REASON)
     except (ShapeError, RecursionError, IndexError):

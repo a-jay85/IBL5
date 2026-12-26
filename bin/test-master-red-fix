@@ -228,7 +228,8 @@ LINES
 judge_gate_path() {
     local path
     judge_repo
-    for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
+    for path in bin/check-votes .github/workflows/tests.yml ibl5/phpstan-baseline.neon ibl5/phpstan-stubs/nuke-globals.stub.php \
+        ibl5/phpstan-stubs/phpstan-rules-bootstrap.php ibl5/phpstan-rules/BanVotes.php bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
         ibl5/tests/LastSimRecap/__snapshots__/render-empty-slate.html \
         bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
         bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses \
@@ -309,7 +310,7 @@ change() {
 
 # The number of assertions stays the same, but one of them checks less.
 judge_weaker_assertion() {
-    local why="1 reject swaps an assertion for another kind or for one that reads less"
+    local why="1 reject swaps an assertion for another kind or for one that reads less" new
     judge_repo
     change "a JS matcher" tests/a.spec.ts "test('a', async () => {\n  await expect(page.title()).toHaveText('Standings');\n});\n" \
         "test('a', async () => {\n  await expect(page.title()).toBeDefined();\n});\n" "$why: tests/a.spec.ts"
@@ -341,6 +342,12 @@ judge_weaker_assertion() {
         weaker_php "one of two mock arguments" "${mock/with(3)/with(3, 4)}" "$mock"
         stronger_php "a new mock count, argument and return value pass" "$mock" '$db->expects($this->exactly(2))->method("save")->with(4)->willReturn(null);'
         weaker_php "one of two PHP values" '$this->assertTrue($a && $b);' '$this->assertTrue($a);'
+        for new in '$ok || true' '$ok or true' '$ok || 1' '$ok ?: true' '$ok ?? true' '$ok ? true : true' '$ok | 1' '$ok === $ok'; do
+            weaker_php "a PHP value that is always true: $new" '$this->assertTrue($ok);' "\$this->assertTrue($new);"
+        done
+        weaker_php "a PHP value that is always false" '$this->assertFalse($ok);' '$this->assertFalse($ok && false);'
+        stronger_php "a null-safe call passes" '$this->assertSame(1, $a->total());' '$this->assertSame(1, $a?->total());'
+        stronger_php "an operator in an expected string passes" '$this->assertSame("a", $a);' '$this->assertSame("a || b", $a);'
         weaker_php "a PHP value against itself" '$this->assertSame($expected, $actual);' '$this->assertSame($actual, $actual);'
         weaker_php "a PHP literal swapped for the value" '$this->assertSame(1, vote());' '$this->assertSame(vote(), vote());'
         weaker_php "a broad expected exception" '$this->expectException(NoVote::class); vote();' '$this->expectException(\\Throwable::class); vote();'
@@ -352,11 +359,30 @@ judge_weaker_assertion() {
     }
     weaker_js() { change "$1" tests/a.spec.ts "test('a', () => {\n  $2;\n});\n" "test('a', () => {\n  $3;\n});\n" "$why: tests/a.spec.ts"; }
     weaker_js "one of two JS values" 'expect(a \&\& b).toBe(true)' 'expect(a).toBe(true)'
+    for new in 'ok || true' 'ok ?? true' 'ok ? true : true' 'ok === ok'; do
+        weaker_js "a JS value that is always true: $new" 'expect(ok).toBe(true)' "expect($new).toBe(true)"
+    done
+    change "a JS optional chain passes" tests/a.spec.ts "test('a', () => {\n  expect(ok.total).toBe(1);\n});\n" \
+        "test('a', () => {\n  expect(ok?.total).toBe(1);\n});\n" "0 pass"
     weaker_js "a JS value against itself" 'expect(vote()).toBe(1)' 'expect(vote()).toBe(vote())'
     weaker_js "a JS value that may be anything" 'expect(vote()).toEqual(1)' 'expect(vote()).toEqual(expect.anything())'
     weaker_js "a JS error of any kind" 'expect(vote).toThrow("late")' 'expect(vote).toThrow()'
     weaker_py() { change "$1" tests/test_a.py "def test_a():\n    $2\n" "def test_a():\n    $3\n" "$why: tests/test_a.py"; }
     weaker_py "one of two Python values" 'assert a and b' 'assert a'
+    for new in 'assert ok or True' 'assert True if ok else True' 'assert ok | 1'; do
+        weaker_py "a Python value that is always true: $new" 'assert ok' "$new"
+    done
+    weaker_py "a unittest value that is always true" 'self.assertTrue(ok)' 'self.assertTrue(ok or True)'
+    weaker_py "a unittest value against itself" 'self.assertTrue(ok)' 'self.assertTrue(ok == ok)'
+    local shadow="1 reject defines a test or helper again, so the first one never runs: tests/test_a.py"
+    local test_a='def test_a():\n    assert vote() == 1\n'
+    change "a second Python test of the same name" tests/test_a.py "$test_a" "${test_a}def test_a():\n    assert True\n" "$shadow"
+    change "a Python test name set to something else" tests/test_a.py "$test_a" "${test_a}test_a = None\n" "$shadow"
+    change "a second Python method of the same name" tests/test_a.py 'class T:\n    def test_a(self):\n        assert vote() == 1\n' \
+        'class T:\n    def test_a(self):\n        assert vote() == 1\n    def test_a(self):\n        assert True\n' "$shadow"
+    change "a new Python test passes" tests/test_a.py "$test_a" "${test_a}def test_b():\n    assert vote() == 2\n" "0 pass"
+    change "Playwright retries" tests/a.spec.ts "test('a', () => {\n  expect(votes()).toBe(1);\n});\n" \
+        "test.describe.configure({ retries: 5 });\ntest('a', () => {\n  expect(votes()).toBe(1);\n});\n" "1 reject changes a skip, group or requires marker: tests/a.spec.ts"
     weaker_py "a Python value against itself" 'assert vote() == 1' 'assert vote() == vote()'
     weaker_py "a broad Python error" 'self.assertRaises(NoVote, vote)' 'self.assertRaises(Exception, vote)'
     weaker_py "a Python error without its message" 'pytest.raises(NoVote, vote, match="late")' 'pytest.raises(NoVote, vote)'

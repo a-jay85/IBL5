@@ -33,7 +33,7 @@ REVERT_CAP = 60
 GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
-    r"|^tools/postplan-harness/|^ibl5/phpstan-rules/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
+    r"|^tools/postplan-harness/|^ibl5/phpstan-(?:rules|stubs)/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
     r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"

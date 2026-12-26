@@ -490,8 +490,10 @@ jobs:
       # Fires on pass OR fail (the gallery's "before" is `git show base.sha:<snapshot>`,
       # which is immune to an in-branch baseline regen, so a green-but-changed PR still
       # surfaces). Coverage, comment and manual-row steps skip during baseline regen
-      # (update-baselines label); the gallery, crop, deploy and PR-body splice run on
-      # that run too, under continue-on-error that is true only when the label is set.
+      # (update-baselines label); the gallery, crop and deploy run on that run too, under
+      # continue-on-error that is true only when the label is set. The stage step skips
+      # there, so every deploy fails and the PR-body splice, which needs a successful
+      # deploy, skips and keeps the block an earlier run published.
       # Ordering invariant: coverage → build-gallery → deploy-gallery → build-comment →
       # post-comment, all BEFORE the regen step below. The "before" is regen-immune, but
       # the actuals/gallery must exist before the deploy.

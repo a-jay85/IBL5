@@ -1,6 +1,6 @@
 ---
 description: Changed VR cells are published at the top of the PR body as cropped before/after pairs, the publish steps also run under update-baselines, manual-row shots gain a base-SHA before, and agents publish their own shots through bin/vr-review-comment.
-last_verified: 2026-10-27
+last_verified: 2026-12-26
 ---
 
 # ADR-0181: Publish cropped before/after pairs of changed VR screens in the PR body
@@ -47,3 +47,10 @@ The new-screen image alt text now joins title and viewport with a middle dot (`d
 The Lineage line "the offset-0 splice ... stay as ADR-0076 defined them" no longer holds for block
 position. ADR-0185 supersedes ADR-0076 on that point: `spliceBody` finds the managed block at any
 position, replaces the first in place and strips later stale blocks.
+
+## Addendum: the splice needs a successful deploy (2026-12-26)
+
+Decision 3 no longer holds for the re-serve and splice steps. Both now run only after a deploy
+attempt succeeds, because the images they publish or link exist only then. The step that stages the
+gallery skips under `update-baselines`, so every deploy fails on a labelled run and both steps skip.
+The PR body keeps the block an earlier run published. Neither step has regained the label guard.

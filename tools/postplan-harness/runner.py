@@ -1757,7 +1757,7 @@ def _record_stacked_child(res, sc) -> None:
 
 def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
     """The watch started on the pushed head came back "diverged"."""
-    if bg_ci.error_kind in (gitutil.UNCOMMITTED_KIND, gitutil.SYNC_FAILED_KIND):
+    if bg_ci.error_kind != gitutil.REMOTE_DIVERGED_KIND:
         log(f"phase2: ERROR {bg_ci.evidence}; failing closed")
     else:
         log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
@@ -1769,7 +1769,8 @@ def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "",
                                kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
     """Remote PR head was rewritten with different content, or the sync to it was
-    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND). Never push over it.
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or it landed on a
+    commit nobody checked (UNCHECKED_HEAD_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
@@ -1791,7 +1792,8 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
         # A refused or failed sync can hide a merged stacked child on an armed PR.
         # Adopting that child disarms (_restart_for_stacked_child), so this does too.
         _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence,
-                                   disarm=r.error_kind != gitutil.REMOTE_DIVERGED_KIND,
+                                   disarm=r.error_kind in (gitutil.UNCOMMITTED_KIND,
+                                                           gitutil.SYNC_FAILED_KIND),
                                    kind=r.error_kind)
     if r.action == "synced":
         log(f"phase6.5: {r.evidence}; CI watch restarted on {r.remote_sha[:8]}")
@@ -4773,6 +4775,14 @@ def _adr_trigger_paths(error: str | None) -> list[str]:
     return _dedupe(re.findall(r"(?m)^\s*- \[[^\]]+\] (\S+) —", error or ""))
 
 
+def _unchecked_log_cmd(error: str | None) -> str:
+    """The git command that lists a push the sync landed on but nobody checked. The error
+    text names both commits; without them, the latest commits are the best guess."""
+    m = re.search(r"checked ([0-9a-f]{7,40}) but the sync reset to unchecked ([0-9a-f]{7,40})",
+                  error or "")
+    return f"git log --oneline {m[1]}..{m[2]}" if m else "git log --oneline -10"
+
+
 def _conflict_paths(error: str | None) -> list[str]:
     """Conflicted files: `Merge conflict in <path>` and the merge-tree probe form."""
     text = error or ""
@@ -4896,6 +4906,10 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         steps = ["git fetch origin", f"git log --oneline HEAD..origin/{b}  (shows what was pushed)",
                  f"git rebase origin/{b}  (keeps their commits; to take GitHub's copy as is "
                  f"instead, run: git reset --hard origin/{b}, which deletes your uncommitted edits)"]
+    elif key == gitutil.UNCHECKED_HEAD_KIND:
+        why = ("Someone pushed to this branch on GitHub while the run was updating this folder. "
+               "The folder now holds that push, and the run did not check it.")
+        steps = [f"{_unchecked_log_cmd(err)}  (shows what was pushed)"]
     elif key == gitutil.UNCOMMITTED_KIND:
         why = ("This branch moved on GitHub, and this folder was not updated to match, to "
                "protect uncommitted work here (or git status could not be read).")
@@ -5896,6 +5910,14 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"ERROR terminal=failed kind=usage-pause-dirty. "
                     + (f"{detail} " if detail else "")
                     + "Inspect `git status` in the worktree, then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.UNCHECKED_HEAD_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — a push landed during the branch sync at "
+                    f"{_stage_of(res)}, and the folder now holds it unchecked; ERROR "
+                    f"terminal=failed kind={res.error_kind}{pr}. {evidence} "
+                    f"Read the new commits with `{_unchecked_log_cmd(ev)}`, "
+                    "then re-run bin/post-plan-now.")
         if res.error_kind == gitutil.UNCOMMITTED_KIND:
             ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
             evidence = " ".join(_error_tail(ev)) or "no evidence recorded"

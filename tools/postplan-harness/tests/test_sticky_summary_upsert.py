@@ -50,6 +50,13 @@ def test_target_ignores_mid_body_marker():
     assert _sticky_target_id([_c(7, quoted)], LOGIN, "Code review", _clean(A)) == ""
 
 
+def test_target_matches_a_comment_stamped_with_the_attribution_footer():
+    foot = "\n\n<!-- claude-attribution --><sub>Written by Claude Code</sub>"
+    assert _sticky_target_id([_c(7, _clean(A) + foot)], LOGIN, "Code review", _clean(A)) == "7"
+    assert _sticky_target_id([_c(7, _clean(A) + foot + "\n\nmore")], LOGIN, "Code review", _clean(A)) == ""
+    assert _sticky_target_id([_c(7, _clean(A) + foot, login="x")], LOGIN, "Code review", _clean(A)) == ""
+
+
 def test_target_ignores_unmarked_summary():
     degraded = "## Code review\n\nReview unavailable - unparseable output from: review-agent-a"
     assert _sticky_target_id([_c(7, degraded)], LOGIN, "Code review", degraded) == ""

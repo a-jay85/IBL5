@@ -254,6 +254,7 @@ judge_gate_path() {
         bin/css-var-fallback-setters.txt bin/orphan-css-routes.txt \
         bin/orphan-css-baseline.txt bin/regen-baselines ibl5/coverage-baseline.json ibl5/phpstan-baseline-counts.json \
         ibl5/phpstan-tests-baseline.neon ibl5/migrations/000_baseline_schema.sql ibl5/bin/check-baseline-drift \
+        ibl5/config/schema-assertions.php \
         ibl5/classes/Cli/LighthouseBaselineCommitResolver.php ibl5/classes/Maintenance/BaselineDriftChecker.php \
         ibl5/classes/Maintenance/PhpstanBaselineCounter.php .github/workflows/update-baselines.yml \
         engine/internal/validate/testdata/calibration-5.60-20260717-possession-clock-baseline.json \
@@ -1288,6 +1289,31 @@ closed_fix_gives_up() {
     h_eq "closed_fix_gives_up: marked" true "$(period .gave_up)"
 }
 
+# Someone can reopen the PR with a new head later, and no tick judges it after the give-up.
+closed_fix_loses_label() {
+    red
+    tick; session FIXED
+    pr 90 "$(period '.tries[-1].branch')" "$RED_SHA" '.state = "CLOSED" | .labels = [{name: "hotfix"}]'
+    export FAKE_GH_FAIL='--remove-label'
+    later 780; tick
+    h_eq "closed_fix_loses_label: a failed removal is tried again" false "$(period .gave_up)"
+    export FAKE_GH_FAIL=""
+    later 180; tick
+    h_eq "closed_fix_loses_label: the label is gone" "" "$(labels)"
+    h_eq "closed_fix_loses_label: then it gives up" true "$(period .gave_up)"
+}
+
+# The same when master goes green before a tick sees the closed PR.
+close_drops_label_of_closed_pr() {
+    red
+    tick; session FIXED
+    pr 90 "$(period '.tries[-1].branch')" "$RED_SHA" '.state = "CLOSED" | .labels = [{name: "hotfix"}]'
+    turn_green
+    later 780; tick
+    h_eq "close_drops_label_of_closed_pr: the label is gone" "" "$(labels)"
+    h_eq "close_drops_label_of_closed_pr: the period closes" 1 "$(closed_n)"
+}
+
 dead_handler_ends_try() {
     red
     tick
@@ -1777,7 +1803,7 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
-    reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
+    reject_stuck_label_still_disarms closed_fix_loses_label close_drops_label_of_closed_pr close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)
 

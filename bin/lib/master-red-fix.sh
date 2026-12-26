@@ -340,7 +340,8 @@ mr_close() {
         MR_WHAT="could not take the hotfix label off the fix PR"
         mr_pr_of "$(mr_p '.tries[-1].branch')" || return 1
         pr=$(jq -r '.number // empty' <<< "$MR_PR")
-        if [[ "$(jq -r '.state // ""' <<< "$MR_PR")" == OPEN ]]; then mr_unlabel "$pr" || return 1; fi
+        # A closed PR counts too: someone can reopen it with a head that nobody judged.
+        if [[ "$(jq -r '.state // ""' <<< "$MR_PR")" != MERGED ]]; then mr_unlabel "$pr" || return 1; fi
         if [[ "$pr" =~ ^[0-9]+$ ]]; then git -C "$(ew_main_dir)" update-ref -d "refs/master-red/pr-$pr" 2>/dev/null || true; fi
     fi
     mapfile -t ids < <(mr_p '.posts[]')
@@ -404,7 +405,14 @@ mr_step() {
             fi ;;
         held) mr_once held "master is red. I start no session because $MR_WHY." || return 1 ;;
         blocked) mr_once blocked "master is red and I cannot start a fix session: $MR_WHY. $(mr_run_url)" || return 1 ;;
-        giveup) mr_give_up "$MR_WHY" || return 1 ;;
+        giveup)
+            # After this no tick looks at the PR again, so a reopened one must not find its label.
+            if [[ "$(jq -r '.state // ""' <<< "$MR_PR")" == CLOSED ]] && ! mr_unlabel "$(jq -r .number <<< "$MR_PR")"; then
+                MR_WHAT="could not take the hotfix label off the closed fix PR"
+                return 1
+            fi
+            MR_WHAT="could not save the red period"
+            mr_give_up "$MR_WHY" || return 1 ;;
         pr)
             if (( EW_NOW - $(mr_p '.tries[-1].judged_at // 0') >= MR_STALL_S )); then
                 mr_once stalled "master is still red, and the $MR_WHY after $((MR_STALL_S / 60)) minutes." || return 1

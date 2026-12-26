@@ -39,6 +39,14 @@ STUB_PPN="$WORK/stub-ppn"
 JOB_PATH="$STUBBIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 FLEET="$REPO/bin/post-plan-fleet"
 FAILED=0
+# Seconds to wait for the stub to die after the stop. The emulated stop has already
+# signalled the group, so a survivor shows at once, and a failing case must end inside
+# the 30 s that plan-checks allows. launchctl remove returns before its job is gone.
+DEATH_WAIT_SECS=8
+[ "$LAUNCHD" = 0 ] || DEATH_WAIT_SECS=35
+# The stubs stand in for post-plan-now; keep the usage gate off the real state anyway.
+. "$REPO/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$WORK/usage"
 
 cleanup() {
     local f pid
@@ -154,7 +162,7 @@ stop_case() {
         return 0
     fi
     stop_job "$grace"
-    for ((n = 0; n < 35; n++)); do
+    for ((n = 0; n < DEATH_WAIT_SECS; n++)); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 1
     done

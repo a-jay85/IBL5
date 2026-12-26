@@ -371,7 +371,7 @@ case_harness_leg_installs_shfmt() {
     local d="$T/leg"
     mkdir -p "$d/bin/lib" "$d/cache"
     cp "$SCRIPT_DIR/run-shell-harnesses" "$d/bin/"
-    cp "$SCRIPT_DIR/lib/harness-select.sh" "$d/bin/lib/"
+    cp "$SCRIPT_DIR/lib/harness-select.sh" "$SCRIPT_DIR/lib/inert-tripwire.sh" "$d/bin/lib/"
     printf '%s\n' '#!/bin/sh' "echo ran >> '$d/installs'" "echo '$d/cache/shfmt'" > "$d/bin/install-shfmt"
     printf '%s\n' '#!/bin/sh' '# runs check-claude-cli-invocation' "case \"\$PATH\" in '$d/cache':*) exit 0 ;; esac" 'exit 1' > "$d/bin/test-gate-user"
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$d/bin/test-other"

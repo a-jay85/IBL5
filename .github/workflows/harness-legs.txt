@@ -40,6 +40,7 @@
 0 bin/test-automouse-comprehension-digest
 0 bin/test-trunk-trial-stats
 0 bin/test-post-review-findings
+0 bin/test-review-skill-diff-fetch
 0 bin/test-main-checkout-guard
 0 bin/test-wt-compose
 0 ibl5/bin/test-db-sync-now
@@ -73,6 +74,7 @@
 1 bin/test-pr-fix-job-prompt
 1 bin/test-launchd-health-check
 1 bin/test-ci-checks-green
+1 bin/test-overlap-retest
 1 bin/test-pr-diff-fingerprint
 1 bin/test-bug-pipeline-hunt
 1 bin/test-phase-snapshot-detect

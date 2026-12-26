@@ -37,6 +37,16 @@ def _snippet() -> str:
         lines = lines[:-1]
     return "\n".join(lines)
 
+
+def _throwaway_repo(tmp_path):
+    """A repo on feat-x for the snippet, so it never reads the real checkout's branch config."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "feat-x"], check=True)
+    os.symlink(os.path.join(_REPO_ROOT, "tools"), repo / "tools")
+    return repo
+
+
 REPO = "a-jay85/IBL5-backlog"
 
 PLAN_WITH_CLOSES_AND_REFS = f"""# Test Plan
@@ -673,7 +683,7 @@ def test_skill_snippet_markers_present():
     assert "normalize_backlog_closes" in snippet
 
 
-def test_skill_snippet_matches_harness():
+def test_skill_snippet_matches_harness(tmp_path):
     snippet = _snippet()
     assert snippet
     with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as pf:
@@ -689,7 +699,7 @@ def test_skill_snippet_matches_harness():
         body_path = bf.name
     try:
         env = {**os.environ, "PLAN": plan_path, "BODY_FILE": body_path}
-        subprocess.run(["bash", "-c", snippet], cwd=_REPO_ROOT, env=env, check=True)
+        subprocess.run(["bash", "-c", snippet], cwd=_throwaway_repo(tmp_path), env=env, check=True)
         with open(body_path) as fh:
             got = fh.read()
         expected = normalize_backlog_closes(original, [11], [12])
@@ -699,7 +709,7 @@ def test_skill_snippet_matches_harness():
         os.unlink(body_path)
 
 
-def test_skill_snippet_plan_blind_passthrough():
+def test_skill_snippet_plan_blind_passthrough(tmp_path):
     snippet = _snippet()
     assert snippet
     original = "x\nCloses a-jay85/IBL5-backlog#9"
@@ -708,7 +718,7 @@ def test_skill_snippet_plan_blind_passthrough():
         body_path = bf.name
     try:
         env = {**os.environ, "PLAN": "/tmp/does-not-exist-plan.md", "BODY_FILE": body_path}
-        subprocess.run(["bash", "-c", snippet], cwd=_REPO_ROOT, env=env, check=True)
+        subprocess.run(["bash", "-c", snippet], cwd=_throwaway_repo(tmp_path), env=env, check=True)
         with open(body_path) as fh:
             got = fh.read()
         assert got == original
@@ -716,7 +726,7 @@ def test_skill_snippet_plan_blind_passthrough():
         os.unlink(body_path)
 
 
-def test_skill_snippet_collects_phase_body_closes():
+def test_skill_snippet_collects_phase_body_closes(tmp_path):
     snippet = _snippet()
     assert snippet
     with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as pf:
@@ -728,7 +738,7 @@ def test_skill_snippet_collects_phase_body_closes():
         body_path = bf.name
     try:
         env = {**os.environ, "PLAN": plan_path, "BODY_FILE": body_path}
-        subprocess.run(["bash", "-c", snippet], cwd=_REPO_ROOT, env=env, check=True)
+        subprocess.run(["bash", "-c", snippet], cwd=_throwaway_repo(tmp_path), env=env, check=True)
         with open(body_path) as fh:
             got = fh.read()
         assert got == normalize_backlog_closes(original, [1011], [])
@@ -736,3 +746,106 @@ def test_skill_snippet_collects_phase_body_closes():
     finally:
         os.unlink(plan_path)
         os.unlink(body_path)
+
+
+@pytest.mark.parametrize("source", ["env", "branch-config"])
+def test_skill_snippet_keeps_fire_closes(tmp_path, source):
+    """The hand-run snippet must not drop the Closes line a --closes fire added."""
+    repo = _throwaway_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "config", "branch.feat-x.postplan-closes",
+                    "2576" if source == "branch-config" else "1"], check=True)
+    plan_path = tmp_path / "plan.md"
+    plan_path.write_text(PLAN_WITH_CLOSES_AND_REFS)
+    body_path = tmp_path / "body.txt"
+    body_path.write_text(FIRE_BLOCK_BODY)
+    env = {**os.environ, "PLAN": str(plan_path), "BODY_FILE": str(body_path)}
+    if source == "env":
+        env["POSTPLAN_CLOSES"] = "2576"
+    subprocess.run(["bash", "-c", _snippet()], cwd=repo, env=env, check=True)
+    got = body_path.read_text()
+    assert got.count(f"Closes {REPO}#2576\n") == 1
+    assert got.count(f"Closes {REPO}#11\n") == 1
+    assert f"Closes {REPO}#1\n" not in got
+
+
+@pytest.mark.parametrize("stored", ["12 abc", "12  13", " 12", "012"])
+def test_skill_snippet_drops_malformed_stored_list(tmp_path, stored):
+    """The launcher drops a malformed stored list whole, so the snippet does too."""
+    repo = _throwaway_repo(tmp_path)
+    subprocess.run(["git", "-C", str(repo), "config", "branch.feat-x.postplan-closes", stored],
+                   check=True)
+    body_path = tmp_path / "body.txt"
+    body_path.write_text("Summary\n")
+    env = {**os.environ, "PLAN": str(tmp_path / "no-plan.md"), "BODY_FILE": str(body_path)}
+    run = subprocess.run(["bash", "-c", _snippet()], cwd=repo, env=env, check=True,
+                         capture_output=True, text=True)
+    assert body_path.read_text() == "Summary\n"
+    assert "ignoring malformed" in run.stderr
+
+
+FIRE_BLOCK_BODY = (f"## Summary\n\nx\n\n{BACKLOG_CLOSES_START}\n"
+                   f"Closes {REPO}#2576\n<!-- backlog-closes:end -->\n")
+
+
+def _plan(*issues):
+    from types import SimpleNamespace
+    return SimpleNamespace(found=True, path="", backlog_issues=list(issues))
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_plan_blind_passthrough_without_fire_value(monkeypatch, value):
+    import runner
+    if value is not None:
+        monkeypatch.setenv("POSTPLAN_CLOSES", value)
+    for body in ("## Summary\n\nFixes the thing.", FIRE_BLOCK_BODY):
+        assert runner._apply_backlog_closes(body, None, lambda _m: None) == body
+
+
+def test_fire_closes_written_without_plan(monkeypatch):
+    import runner
+    monkeypatch.setenv("POSTPLAN_CLOSES", "2576 2577")
+    out = runner._apply_backlog_closes("## Summary\n\nx", None, lambda _m: None)
+    assert out.count(f"Closes {REPO}#2576\n") == 1
+    assert out.count(f"Closes {REPO}#2577\n") == 1
+    assert runner._apply_backlog_closes(out, None, lambda _m: None) == out
+
+
+def test_fire_closes_replaces_an_earlier_block(monkeypatch):
+    import runner
+    monkeypatch.setenv("POSTPLAN_CLOSES", "2577")
+    out = runner._apply_backlog_closes(FIRE_BLOCK_BODY, None, lambda _m: None)
+    assert f"{REPO}#2577" in out and f"{REPO}#2576" not in out
+
+
+def test_fire_closes_joins_plan_closes(monkeypatch):
+    import runner
+    monkeypatch.setenv("POSTPLAN_CLOSES", "11 21")
+    assert runner._backlog_issue_lists(_plan(("closes", 11), ("refs", 12)),
+                                       lambda _m: None) == ([11, 21], [12])
+
+
+def test_fire_value_never_closes_a_plan_ref(monkeypatch):
+    import runner
+    logs = []
+    monkeypatch.setenv("POSTPLAN_CLOSES", "12")
+    out = runner._apply_backlog_closes(f"Fixes {REPO}#12", _plan(("refs", 12)), logs.append)
+    assert not _closing_ref_re(12).search(out)
+    assert any("--closes 12 ignored" in m for m in logs)
+
+
+def test_fire_value_skips_malformed_tokens(monkeypatch):
+    import runner
+    logs = []
+    monkeypatch.setenv("POSTPLAN_CLOSES", "0 #12 12x abc 2629")
+    assert runner._backlog_issue_lists(None, logs.append) == ([2629], [])
+    assert sum("ignoring bad" in m for m in logs) == 4
+
+
+def test_fire_value_reaches_github_self_check(monkeypatch):
+    import runner
+    from types import SimpleNamespace
+    logs = []
+    monkeypatch.setenv("POSTPLAN_CLOSES", "2576")
+    gh = SimpleNamespace(pr_closing_refs=lambda _pr: ("master", []))
+    runner._check_backlog_closes(gh, 1, None, logs.append)
+    assert any("MISMATCH" in m and f"{REPO}#2576" in m for m in logs)

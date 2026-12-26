@@ -12,6 +12,7 @@ from harness.state import HarnessError
 
 _ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+_REAL_MERGE_TARGET = LiveGit.merge_target
 
 
 def _sh(repo, *a):
@@ -168,23 +169,154 @@ def test_copy_base_landed_parent_uses_parent_tip(stacked):
     assert rb.parent == "parent"
 
 
-def test_copy_base_parent_ref_gone_is_master(stacked):
-    git, repo, _ = stacked
+def _record(repo, shas, parent="parent", tip="P"):
+    """What bin/wt-new writes: the parent NAME and the parent tip SHA."""
+    _sh(repo, "config", "branch.child.iblBase", parent)
+    _sh(repo, "config", "branch.child.iblBaseTip", shas[tip])
+
+
+def _drop_parent_ref(repo):
     _sh(repo, "update-ref", "-d", "refs/remotes/origin/parent")
-    assert git.copy_base() == MASTER_REVIEW_BASE
 
 
-def test_copy_base_resolver_error_is_master(stacked, monkeypatch):
-    git, _, _ = stacked
+def _target_master(monkeypatch):
+    monkeypatch.setattr(LiveGit, "merge_target", lambda self: "origin/master")
+
+
+def test_copy_base_parent_ref_gone_uses_recorded_tip(stacked):
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _drop_parent_ref(repo)
+    rb = git.copy_base()
+    assert rb == ReviewBase(shas["P"], "parent")
+    assert git.changed_files(rb.ref) == ["B.txt"]
+
+
+def test_copy_base_legacy_sha_record_is_labelled(stacked):
+    git, repo, shas = stacked   # the fixture records iblBase as the SHA itself
+    _drop_parent_ref(repo)
+    assert git.copy_base() == ReviewBase(shas["P"], "recorded-tip")
+
+
+def test_copy_base_retargeted_to_master_uses_recorded_tip(stacked, monkeypatch):
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _target_master(monkeypatch)
+    assert git.copy_base() == ReviewBase(shas["P"], "parent")
+
+
+@pytest.mark.parametrize("kind", ["base-resolve", "remote-unreachable"])
+def test_copy_base_resolver_error_uses_recorded_tip(stacked, monkeypatch, kind):
+    git, repo, shas = stacked
+    _record(repo, shas)
 
     def boom(self):
-        raise HarnessError("base-resolve", "x")
+        raise HarnessError(kind, "x")
 
     monkeypatch.setattr(LiveGit, "merge_target", boom)
+    assert git.copy_base() == ReviewBase(shas["P"], "parent")
+
+
+def test_copy_base_real_resolver_deleted_parent_uses_recorded_tip(stacked, tmp_path, monkeypatch):
+    """No stub: a real origin without the parent branch, resolved by branch-base.sh."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    _sh(repo, "remote", "add", "origin", str(bare))
+    _sh(repo, "push", "origin", "master", "child")
+    _drop_parent_ref(repo)
+    monkeypatch.setenv("BRANCH_BASE_OFFLINE", "1")   # skip the gh layer
+    monkeypatch.setattr(LiveGit, "merge_target", _REAL_MERGE_TARGET)
+    with pytest.raises(HarnessError):
+        git.merge_target()
+    assert git.copy_base() == ReviewBase(shas["P"], "parent")
+
+
+def test_copy_base_rewritten_parent_uses_recorded_tip(stacked):
+    """The parent was rebased and no local parent ref is left: only the record knows P."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _sh(repo, "checkout", "--detach", shas["M"])
+    p2 = _commit(repo, "A.txt", "a2\n")
+    _sh(repo, "update-ref", "refs/remotes/origin/parent", p2)
+    _sh(repo, "checkout", "child")
+    _sh(repo, "branch", "-D", "parent")
+    assert git.copy_base() == ReviewBase(shas["P"], "parent")
+
+
+def test_copy_base_amended_parent_tip_uses_recorded_tip(stacked):
+    """The parent amends only its last commit before the child is restacked. The
+    resolver then answers the commit below it, which still lists the parent's E.txt."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _sh(repo, "checkout", "parent")
+    (repo / "E.txt").write_text("e2\n")
+    _sh(repo, "commit", "-a", "--amend", "-m", "add E.txt, amended")
+    _sh(repo, "update-ref", "refs/remotes/origin/parent", "HEAD")
+    _sh(repo, "checkout", "child")
+    assert git.review_base().ref == _sh(repo, "rev-parse", f"{shas['P']}~1")
+    rb = git.copy_base()
+    assert rb == ReviewBase(shas["P"], "parent")
+    assert git.changed_files(rb.ref) == ["B.txt"]
+
+
+def test_copy_base_stale_record_below_resolver_base_keeps_resolver(stacked):
+    """A record older than the resolver's base must not widen the writer's diff."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _sh(repo, "config", "branch.child.iblBaseTip", _sh(repo, "rev-parse", f"{shas['P']}~1"))
+    assert git.copy_base().ref == shas["P"]
+
+
+@pytest.mark.parametrize("parent", [None, "master"])
+def test_copy_base_unstacked_ignores_stale_tip(stacked, monkeypatch, parent):
+    git, repo, shas = stacked
+    _record(repo, shas, parent=parent or "x")
+    if parent is None:
+        _sh(repo, "config", "--unset", "branch.child.iblBase")
+    _target_master(monkeypatch)
     assert git.copy_base() == MASTER_REVIEW_BASE
 
 
-def test_copy_base_unstacked_is_master(stacked, monkeypatch):
-    git, _, _ = stacked
-    monkeypatch.setattr(LiveGit, "merge_target", lambda self: "origin/master")
+def test_copy_base_no_recorded_tip_is_master(stacked):
+    """A local parent branch still exists; it is not a record and must not be used."""
+    git, repo, shas = stacked
+    _sh(repo, "config", "branch.child.iblBase", "parent")
+    _drop_parent_ref(repo)
+    assert _sh(repo, "rev-parse", "parent") == shas["P"]
     assert git.copy_base() == MASTER_REVIEW_BASE
+
+
+def test_copy_base_tip_outside_branch_is_master(stacked, monkeypatch):
+    git, repo, shas = stacked
+    _record(repo, shas, tip="M")
+    _target_master(monkeypatch)
+    assert git.copy_base() == MASTER_REVIEW_BASE
+
+
+def test_copy_base_tip_at_master_fork_is_master(stacked, monkeypatch):
+    git, repo, shas = stacked
+    _record(repo, shas, tip="c0")
+    _target_master(monkeypatch)
+    assert git.copy_base() == MASTER_REVIEW_BASE
+
+
+def test_copy_base_tip_behind_merged_master_is_master(stacked, monkeypatch):
+    """After master is merged in, P..HEAD would list master's own files."""
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _target_master(monkeypatch)
+    _sh(repo, "merge", "--no-edit", "origin/master")
+    assert "D.txt" in _sh(repo, "diff", "--name-only", shas["P"], "HEAD").splitlines()
+    assert git.copy_base() == MASTER_REVIEW_BASE
+
+
+def test_review_base_ignores_recorded_tip(stacked, monkeypatch):
+    git, repo, shas = stacked
+    _record(repo, shas)
+    _drop_parent_ref(repo)
+    assert git.copy_base() != MASTER_REVIEW_BASE
+    assert git.review_base() == MASTER_REVIEW_BASE
+    _target_master(monkeypatch)
+    assert git.review_base() == MASTER_REVIEW_BASE

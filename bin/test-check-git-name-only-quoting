@@ -40,7 +40,12 @@ CASES=(
     since_rename_quoted_filename
     since_rename_with_new_unsafe_line
     since_rename_changes_scan_kind
+    since_rename_symlink_skips_target
     since_move_out_of_excluded_path
+    since_type_change_scans_whole
+    since_type_change_to_symlink
+    since_modified_changes_scan_kind
+    since_modified_same_kind_skips_old_sites
     python_shebang_no_ext
     since_test_paths_excluded
     usage_errors
@@ -484,6 +489,86 @@ case_since_rename_changes_scan_kind() {
     want_err "hits=2"
 }
 
+# A symlink replaced by a real script is status T: every line of the script is new.
+case_since_type_change_scans_whole() {
+    local d
+    d="$(casedir since_type_change_scans_whole)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'x' >"$d/target.txt"
+    ln -s ../target.txt "$d/bin/link"
+    commit_all "$d" base
+    git -C "$d" tag base
+    rm "$d/bin/link"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/link"
+    commit_all "$d" typechange
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/link:2:"
+    want_err "hits=1"
+}
+
+# A file turned into a symlink holds no lines of its own. A new target that is missing or
+# is a directory must not crash the gate.
+case_since_type_change_to_symlink() {
+    local d
+    d="$(casedir since_type_change_to_symlink)"
+    mkrepo "$d"
+    mkdir -p "$d/bin" "$d/somedir"
+    printf '%s\n' 'x' >"$d/somedir/keep"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/real.sh"
+    printf '%s\n' 'echo ok' >"$d/bin/to-file.sh"
+    printf '%s\n' 'echo ok' >"$d/bin/to-dir.sh"
+    printf '%s\n' 'echo ok' >"$d/bin/to-nothing.sh"
+    ln -s ../somedir/keep "$d/bin/retarget-dir"
+    ln -s ../somedir/keep "$d/bin/retarget-nothing"
+    commit_all "$d" base
+    git -C "$d" tag base
+    ln -sfn ../real.sh "$d/bin/to-file.sh"
+    ln -sfn ../somedir "$d/bin/to-dir.sh"
+    ln -sfn ../missing "$d/bin/to-nothing.sh"
+    ln -sfn ../somedir "$d/bin/retarget-dir"
+    ln -sfn ../missing "$d/bin/retarget-nothing"
+    commit_all "$d" symlinks
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+}
+
+# Adding a shebang in place makes an unscanned file a scanned one (status M), so its old
+# lines are checked for the first time.
+case_since_modified_changes_scan_kind() {
+    local d
+    d="$(casedir since_modified_changes_scan_kind)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'echo a' 'git ls-files | sort' >"$d/bin/noext"
+    commit_all "$d" base
+    git -C "$d" tag base
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'git ls-files | sort' >"$d/bin/noext"
+    commit_all "$d" shebang
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/noext:3:"
+    want_err "hits=1"
+}
+
+case_since_modified_same_kind_skips_old_sites() {
+    local d
+    d="$(casedir since_modified_same_kind_skips_old_sites)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' 'echo a' >"$d/bin/noext"
+    commit_all "$d" base
+    git -C "$d" tag base
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/noext"
+    commit_all "$d" append
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/noext:4:"
+    want_err "hits=1"
+}
+
 case_since_move_out_of_excluded_path() {
     local d
     d="$(casedir since_move_out_of_excluded_path)"
@@ -520,6 +605,35 @@ case_since_rename_skips_old_sites() {
     unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
     want_rc 0
     want_err "hits=0"
+}
+
+# A renamed symlink holds no lines of its own, so the old unsafe site in its target never
+# blocks. The second link gains a .sh name, which changes how the old blob is classified.
+# The regular file renamed and edited in the same commit is still caught.
+case_since_rename_symlink_skips_target() {
+    local d
+    d="$(casedir since_rename_symlink_skips_target)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/real.sh"
+    ln -s ../real.sh "$d/bin/mv-link"
+    ln -s ../real.sh "$d/bin/ext-link"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' >"$d/bin/old.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/mv-link bin/mv-link2
+    git -C "$d" mv bin/ext-link bin/ext-link.sh
+    commit_all "$d" rename-links
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    git -C "$d" mv bin/old.sh bin/new.sh
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/new.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:5:"
+    want_err "hits=1"
 }
 
 case_since_rename_quoted_filename() {

@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import threading
 
-from harness.adapters.llm import _LIVE_PGIDS, reap_live_groups, run_bounded
+from harness.adapters.llm import _LIVE_PGIDS, _group_gone, reap_live_groups, run_bounded
 from harness.state import HarnessError
 
 
@@ -87,6 +87,26 @@ def test_reap_live_groups_kills_inflight_child(tmp_path):
     assert not t.is_alive()
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def _probe_raising(monkeypatch, *errors):
+    """Make each group probe raise the next error, the last one for ever."""
+    left = list(errors)
+
+    def killpg(pgid, sig):
+        raise left.pop(0) if len(left) > 1 else left[0]
+    monkeypatch.setattr(os, "killpg", killpg)
+
+
+def test_group_gone_keeps_polling_past_a_permission_error(monkeypatch):
+    # macOS raises EPERM for a moment after SIGKILL, until the dead members are reaped
+    _probe_raising(monkeypatch, PermissionError(), PermissionError(), ProcessLookupError())
+    assert _group_gone(12345, time.monotonic() + 5) is True
+
+
+def test_group_gone_gives_up_at_the_deadline_on_a_lasting_permission_error(monkeypatch):
+    _probe_raising(monkeypatch, PermissionError())
+    assert _group_gone(12345, time.monotonic() + 0.05) is False
 
 
 def test_live_pgid_discarded_after_return(tmp_path):

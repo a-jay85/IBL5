@@ -99,7 +99,9 @@ from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
                                     ReplayGit, classify_local_gate_denial,
-                                    is_stale_base, is_stale_lease)
+                                    is_stale_base, is_stale_lease,
+                                    DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
 from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_log_lines, timing_log_line, tracks_log_line
@@ -4620,27 +4622,73 @@ _RULE_AND_SKILL_CAP_REMEDY = (
     "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
     "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
 
+# One row per kind of byte-budget failure: (start of bin/pre-commit-hook's guidance line,
+# action for the RESULT: line, block "Why" sentence, block "Fix" step).
+_BUDGET_KINDS = {
+    "rule": (
+        RULE_OVER_MARKER,
+        "trim the rule (or move detail into a path-scoped *-detail.md companion)",
+        "A rule file under .claude/rules is over its size limit.",
+        "Trim the rule file(s) above, or move detail into a *-detail.md file next to it"),
+    "skill": (
+        SKILL_OVER_MARKER,
+        "cut old or duplicated wording in the skill file",
+        "A skill file is over its size limit.",
+        "Cut old or duplicated wording in the skill file above"),
+    "dead-glob": (
+        DEAD_GLOB_MARKER,
+        "fix or remove each dead paths: glob so it matches a tracked file",
+        "A rule's paths: glob matches no tracked file.",
+        "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "stub": (
+        STUB_POINTER_MARKER,
+        "restore each missing stub pointer in its always-on file",
+        "An always-on rule no longer names a path-scoped rule it has to point to.",
+        "Name each unreachable file that bin/check-rules-byte-budget lists in the body of "
+        "the always-on file listed with it"),
+    "unlisted": (
+        UNLISTED_RULE_MARKER,
+        "add a paths: key to each unlisted rule, or add it to ALLOWLIST in "
+        "bin/check-rules-byte-budget with a reason",
+        "An always-loaded rule is not on the allowlist.",
+        "Add a paths: key to each rule that bin/check-rules-byte-budget lists as not in the "
+        "allowlist, or add it to ALLOWLIST in that script with a reason"),
+    "missing": (
+        MISSING_RULE_MARKER,
+        "restore each missing allowlisted rule with no paths: key, or remove it from "
+        "ALLOWLIST in bin/check-rules-byte-budget with a reason",
+        "An allowlisted rule is missing or now has a paths: key.",
+        "Restore each rule that bin/check-rules-byte-budget lists as missing, with no paths: "
+        "key, or remove it from ALLOWLIST in that script with a reason"),
+}
+
 
 def _gate_text(res: RunResult) -> str:
     """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
     return f"{res.error or ''}\n{res.error_output_tail or ''}"
 
 
-def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
-    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
-    lines, which it echoes last, so the tail always holds them."""
+def _budget_kinds(res: RunResult) -> list[str]:
+    """_BUDGET_KINDS keys whose guidance line the hook printed, defaulting to an over-cap
+    rule. The hook echoes those lines last, so the tail always holds them."""
     text = _gate_text(res)
-    skill = SKILL_OVER_MARKER in text
-    return RULE_OVER_MARKER in text or not skill, skill
+    return [kind for kind, row in _BUDGET_KINDS.items() if row[0] in text] or ["rule"]
 
 
 def _gate_remedy(res: RunResult, gate_class: str) -> str:
-    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
-    if gate_class == "byte-budget":
-        rule, skill = _over_cap_kinds(res)
-        if skill:
-            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
-    return _GATE_REMEDY[gate_class]
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the action per failure."""
+    if gate_class != "byte-budget":
+        return _GATE_REMEDY[gate_class]
+    kinds = _budget_kinds(res)
+    if kinds == ["rule"]:
+        return _GATE_REMEDY[gate_class]
+    if kinds == ["skill"]:
+        return _SKILL_CAP_REMEDY
+    if kinds == ["rule", "skill"]:
+        return _RULE_AND_SKILL_CAP_REMEDY
+    actions = "; ".join(_BUDGET_KINDS[k][1] for k in kinds)
+    return (f"check-rules-byte-budget failed and has no --fix flag: {actions}; "
+            "then re-run bin/post-plan-now.")
 
 
 def _reported_gate_class(res: RunResult) -> str:
@@ -4872,20 +4920,15 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        rule_over, skill_over = _over_cap_kinds(res)
+        kinds = _budget_kinds(res)
         # The capped-file check prints last, so the 800-char head can miss its FAIL line.
         paths = _over_budget_paths(_gate_text(res))
-        trim_skill = "Cut old or duplicated wording in the skill file above"
-        if rule_over and skill_over:
-            why = "A rule file and a skill file are both over their size limits."
-            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
-                     "next to it", trim_skill]
-        elif skill_over:
-            why = "A skill file is over its size limit."
-            steps = [trim_skill]
-        else:
-            why = "A rule file under .claude/rules is over its size limit."
+        why = " ".join(_BUDGET_KINDS[k][2] for k in kinds)
+        steps = [_BUDGET_KINDS[k][3] for k in kinds]
+        if kinds == ["rule"]:
             steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        elif kinds == ["rule", "skill"]:
+            why = "A rule file and a skill file are both over their size limits."
         steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."

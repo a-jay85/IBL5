@@ -1916,5 +1916,33 @@ fx r5_quoted_eval_hit <<'FIX'
 FIX
 expect_class "[r5_quoted_eval_hit]" "$T/r5_quoted_eval_hit.sh" unrecognized-call 2
 
+# A tool or mode value that can split is also reported under argv (backlog 2452), so a
+# marker that names only the flag does not silence it.
+split_hit() { perm_hit "$1" "$2 # claude-perm-ok($3): x" "argv expansion $4 can carry permission flags [perm-key: argv]"; }
+split_hit split_allow_dollar_at '--allowedTools "$@"' --allowedTools '"$@"'
+split_hit split_allow_second_word '--allowedTools Read "$@"' --allowedTools '"$@"'
+split_hit split_tools_unquoted '--tools $EXTRA' --tools '$EXTRA'
+split_hit split_tools_glob '--tools *' --tools '*'
+split_hit split_allow_array '--allowed-tools "${TOOLS[@]}"' --allowed-tools '"${TOOLS[@]}"'
+split_hit split_allow_inner_at '--allowedTools "x$@"' --allowedTools '"x$@"'
+split_hit split_mode_dollar_at '--permission-mode "$@"' --permission-mode '"$@"'
+split_hit split_mode_unquoted '--permission-mode $MODE' --permission-mode '$MODE'
+split_hit split_mode_glob '--permission-mode pla?' --permission-mode 'pla?'
+split_hit split_quoted_name '"--allowedTools" "$@"' --allowedTools '"$@"'
+split_hit split_allow_eq_dollar_at '--allowedTools="$@"' --allowedTools '--allowedTools="$@"'
+split_hit split_tools_eq_unquoted '--tools=$EXTRA' --tools '--tools=$EXTRA'
+split_hit split_tools_eq_array '--tools="${TOOLS[@]}"' --tools '--tools="${TOOLS[@]}"'
+split_hit split_mode_eq_unquoted '--permission-mode=$MODE' --permission-mode '--permission-mode=$MODE'
+split_hit split_mode_eq_array '--permission-mode="${M[@]}"' --permission-mode '--permission-mode="${M[@]}"'
+# One quoted expansion stays one word, so the flag-name marker is enough.
+perm_pass split_allow_quoted_var_pass '--allowedTools "$X" # claude-perm-ok(--allowedTools): x'
+perm_pass split_tools_quoted_cmdsub_pass '--tools "$(cat t)" # claude-perm-ok(--tools): x'
+perm_pass split_tools_eq_quoted_var_pass '--tools="$X" # claude-perm-ok(--tools): x'
+perm_pass split_tools_eq_quoted_star_pass '--tools="$*" # claude-perm-ok(--tools): x'
+perm_pass split_mode_quoted_var_pass '--permission-mode "$MODE" # claude-perm-ok(--permission-mode): x'
+perm_pass split_mode_eq_quoted_var_pass '--permission-mode="$MODE" # claude-perm-ok(--permission-mode): x'
+perm_pass split_quoted_name_eq_var_pass '"--allowedTools=$X" # claude-perm-ok(--allowedTools): x'
+perm_pass split_both_keys_pass '--allowedTools "$@" # claude-perm-ok(--allowedTools,argv): x'
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

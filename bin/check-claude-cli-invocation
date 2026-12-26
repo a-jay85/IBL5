@@ -70,7 +70,8 @@
 # permission class; the other four checks still run on that site.
 # '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
 # [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
-# name is not static). An ANSI-C escaped flag word is reported under argv and again under
+# name is not static). A tool or mode value that can split into more words is also
+# reported under argv, so the flag's key alone does not silence it. An ANSI-C escaped flag word is reported under argv and again under
 # its decoded flag name, so an argv key alone does not silence it.
 # unrecognized-call: a claude call with a print flag that the checks above cannot read
 # (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
@@ -897,6 +898,8 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     }
     perm_rule(f, ln, cur, sfx)
 }
+# perm_argv: report word v under the argv key when bash can split it into more words.
+function perm_argv(f, ln, v, sfx) { if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx) }
 function perm_value(f, ln, fl, v, dv, sfx) {
     perm_key = fl   # perm_rule reports under the flag that carried the tool value
     if (!perm_static(v)) { perm_report(f, ln, fl, fl " value is not a static literal: " v sfx); return }
@@ -910,7 +913,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+            perm_argv(f, ln, v, sfx)
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
@@ -921,7 +924,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
         # One finding per word: the first check that sees it reports. The last one covers a glob or
         # backtick in a flag word or its --flag= value, which can expand to any flag (--add-di?,
         # -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips all three.
-        if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && (perm_unq_exp(val) || index(val, "[@]") > 0)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (hasv && !perm_pass2 && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
@@ -933,6 +936,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             if (!hasv) {
                 if (a + 1 > nav) { perm_report(f, ln, "--permission-mode", "--permission-mode has no value" sfx); continue }
                 a++; val = avx[a]; dval = avv[a]
+                perm_argv(f, ln, val, sfx)
             }
             if (!perm_static(val)) { perm_report(f, ln, "--permission-mode", "--permission-mode value is not a static literal: " val sfx); continue }
             mode = dval
@@ -945,7 +949,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
+                perm_argv(f, ln, avx[a], sfx)
             }
             continue
         }
@@ -955,7 +959,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
                 # Bash removes the quotes, so a quoted bare flag such as "--model" ends the list.
                 # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
                 if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
-                a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
+                a++; perm_argv(f, ln, avx[a], sfx); perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue
         }

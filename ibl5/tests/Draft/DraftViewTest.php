@@ -74,6 +74,15 @@ class DraftViewTest extends TestCase
         $this->assertStringContainsString('modules.php?name=Draft', $result);
     }
 
+    public function testRenderValidationErrorAsksForPlayerWhenNoneSelected(): void
+    {
+        $result = $this->view->renderValidationError("You didn't select a player.");
+
+        $this->assertStringContainsString(' and please select a player before hitting the Draft button.', $result);
+        $this->assertStringNotContainsString('try drafting again', $result);
+        $this->assertStringContainsString('You didn&apos;t select a player.', $result);
+    }
+
     public function testRenderValidationErrorEscapesHtml(): void
     {
         $result = $this->view->renderValidationError('<script>alert("xss")</script>');

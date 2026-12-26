@@ -784,12 +784,13 @@ _CC_CLOSING_KW_RE = re.compile(
     r"(?=\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#|GH-)\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
-# HTML entity matches first, so no zero-width space lands inside one.
+# HTML entity matches first, so no zero-width space lands inside one. After a letter or a
+# digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
 _CC_LIVE_REF_RE = re.compile(
     r"https?://[^\s`]+|(?<![^\s*_~(])www\.[^\s`]+"
     r"|(?<!\\)\[(?:\\.|[^\\\[\]])*\]\([^\s()\\]*(?:\s+\"[^\"\\]*\")?\)"
     r"|&#?\w+;"
-    r"|(?P<ref>@(?=\w)|#(?=\d)|(?<![A-Za-z0-9])GH-(?=\d))", re.I)
+    r"|(?P<ref>(?<![A-Za-z0-9])@(?=\w)|#(?=\d)|(?<![A-Za-z0-9])GH-(?=\d))", re.I)
 
 
 def _cc_break_ref(m: re.Match[str]) -> str:

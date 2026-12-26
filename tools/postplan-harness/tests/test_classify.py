@@ -1489,6 +1489,8 @@ def test_render_close_calls_links_nothing_from_an_escaped_code_span():
     ("[a\\](@who)", "[a\\](@\u200bwho)"),
     ("[a](@who\\)", "[a](@\u200bwho\\)"),
     ("awww.x.co @who", "awww.x.co @\u200bwho"),
+    ("_@who_", "_@\u200bwho_"),
+    ("(@who)", "(@\u200bwho)"),
 ])
 def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown):
     assert f"\\`&lt;b>\\` {shown} **Other" in render_close_calls([(f"`<b>` {ref}", "b", "c")])
@@ -1502,6 +1504,9 @@ def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown
     "[@who](https://x.co/#12)",
     "&#60;",
     "HTTPS://x.co/@me",
+    "actions/checkout@v4",  # GitHub links no name right after a letter or a digit
+    "git@github.com:o/r",
+    "v2@who",
 ])
 def test_render_close_calls_leaves_links_and_entities_whole_in_an_escaped_field(text):
     assert f"\\`&lt;b>\\` {text} **Other" in render_close_calls([(f"`<b>` {text}", "b", "c")])

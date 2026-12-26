@@ -24,7 +24,7 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                slice_agent_e_diff,
                                restore_manual_testing_section, strip_change_blocks, strip_manual_testing_section,
                                TESTS_CHANGED_BEGIN, TESTS_CHANGED_END,
-                               upsert_reviewer_verification,
+                               upsert_manual_confirmation, upsert_reviewer_verification,
                                PLAN_CHECKS_BEGIN, PLAN_CHECKS_END, extract_plan_checks,
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
@@ -1526,6 +1526,39 @@ def test_render_close_calls_breaks_closing_keyword():
     link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
     linked = render_close_calls([("a", "b", f"this closes {link}")])
     assert f"this closes ref {link}" in linked
+
+
+@pytest.mark.parametrize("field,want", [
+    ("open http://main.localhost/ibl5/`@name`",
+     "open http://main.localhost/ibl5/ `@name`"),
+    ("(HTTP://x.localhost)`@name`", "(HTTP://x.localhost) `@name`"),
+    ("https://x.com/a`@name`", "https://x.com/a `@name`"),
+    ("ftp://x.com/`@name`", "ftp://x.com/ `@name`"),
+    ("www.example.com/`@name`", "www.example.com/ `@name`"),
+    ("`a`http://x.com/`b`", "`a`http://x.com/ `b`"),
+])
+def test_render_close_calls_splits_url_from_glued_code_span(field, want):
+    block = render_close_calls([(field, "b", "c")])
+    assert f"**Chose:** {want} **Other option:**" in block
+
+
+@pytest.mark.parametrize("field", [
+    "see `http://x.com/` then",
+    "http://x.com/ `b`",
+    "mailto:a@b.co/`b`",
+    "foo@example.com`b`",
+    "call http.get`b`",
+    "a plain http://x.com/ link",
+])
+def test_render_close_calls_leaves_unglued_field_unchanged(field):
+    block = render_close_calls([(field, "b", "c")])
+    assert f"**Chose:** {field} **Other option:**" in block
+
+
+def test_render_close_calls_adds_no_space_before_escaped_backtick():
+    # a space between the backslash and the backtick would revive the code span
+    block = render_close_calls([("http://x.com/\\`<b>`", "b", "c")])
+    assert "http://x.com/\\`&lt;b>" in block
 
 
 def test_render_close_calls_keeps_text_on_one_line():

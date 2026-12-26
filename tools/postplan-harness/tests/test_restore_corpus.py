@@ -18,6 +18,7 @@ from harness.armable import (_fence_step, _uncomment_lines,
                             manual_testing_clearance)
 from harness.classify import (MANUAL_TESTING_SENTINEL, _MANUAL_HEADING_RE,
                               _NEXT_HEADING_RE, _manual_testing_span,
+                              _cc_unglue_urls,
                               restore_manual_testing_section,
                               upsert_manual_confirmation,
                               upsert_reviewer_verification)
@@ -173,3 +174,12 @@ def test_insert_point_corpus_is_not_empty():
 def test_insert_point_unchanged_without_hidden_heading(number, body, live, frozen):
     body = live(body, "")  # drop a block the captured body already carries
     assert live(body, "BLOCK") == frozen(body, "BLOCK")
+
+
+def test_unglue_urls_changes_only_glued_urls_on_corpus():
+    for _, body in CORPUS:
+        for line in body.splitlines():
+            out = _cc_unglue_urls(line)
+            assert out.replace(" ", "") == line.replace(" ", "")
+            if not re.search(r"(?:://|www\.)[^\s<`]*`", line, re.I):
+                assert out == line

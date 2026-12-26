@@ -783,6 +783,15 @@ _CC_CLOSING_KW_RE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
     r"(?=\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#|GH-)\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
+# GitHub turns a bare URL into a link before it pairs backticks, and the link runs to the
+# next whitespace or `<`. A code span glued to a URL loses its opening backtick to the link.
+_CC_GLUED_URL_RE = re.compile(
+    r"(`[^`]*`)|((?:https?://|ftp://|www\.)[^\s<`]*)(?=`)", re.I)
+
+
+def _cc_unglue_urls(text: str) -> str:
+    """Put one space between a bare URL and the code span glued to it."""
+    return _CC_GLUED_URL_RE.sub(lambda m: m[1] or m[2] + " ", text)
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
 # HTML entity matches first, so no zero-width space lands inside one. After a letter or a
 # digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
@@ -823,6 +832,8 @@ def _cc_text(text: str) -> str:
         # a lone backslash would escape the `&` of `&lt;` and show the entity as text
         out = re.sub(r"(\\+)<", r"\1\1<", out)
     out = out.replace("<", "&lt;")
+    if not escape_spans:  # escaped backticks open no span, and a space could revive one
+        out = _cc_unglue_urls(out)
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     if escape_spans:  # after the keyword pass, which needs the plain `#12`
         out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)

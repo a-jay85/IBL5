@@ -41,7 +41,7 @@ interface DraftProcessorInterface
      *  - Safe for passing to Discord::postToChannel()
      *
      * Examples:
-     *  $msg = $processor->createDraftAnnouncement(5, 1, '2026', 'New York', 'John Smith');
+     *  $msg = $processor->createDraftAnnouncement(5, 1, 2026, 'New York', 'John Smith');
      *  // Returns: "With pick #5 in round 1 of the 2026 IBL Draft, the **New York** select **John Smith!**"
      */
     public function createDraftAnnouncement(int $draftPick, int $draftRound, int $seasonYear, string $teamName, string $playerName): string;
@@ -60,6 +60,8 @@ interface DraftProcessorInterface
      * IMPORTANT BEHAVIORS:
      *  - If discord_id is not null: appends "**<@!DISCORD_ID>** is on the clock!" and module URL
      *  - If discord_id is null: appends completion message "The 2026 IBL Draft has officially concluded!"
+     *  - Pass null only when no pick remains. When the next team has no Discord ID,
+     *    call createTeamOnTheClockMessage() instead
      *  - Adds Markdown formatting (@mention for next owner, bold/emoji for completion)
      *  - Suitable for posting to #draft-picks Discord channel
      *  - Does NOT sanitize inputs – caller responsible for validation
@@ -73,34 +75,45 @@ interface DraftProcessorInterface
      *
      * Examples:
      *  $base = "With pick #5...New York...John Smith!";
-     *  $msg = $processor->createNextTeamMessage($base, '123456789', '2026');
+     *  $msg = $processor->createNextTeamMessage($base, 123456789, 2026);
      *  // Returns: "With pick #5...John Smith!\n**<@!123456789>** is on the clock!\nhttps://www.iblhoops.net/..."
      *
-     *  $msg = $processor->createNextTeamMessage($base, null, '2026');
+     *  $msg = $processor->createNextTeamMessage($base, null, 2026);
      *  // Returns: "With pick #5...John Smith!\n**🏁 __The 2026 IBL Draft has officially concluded!__ 🏁**"
      */
     public function createNextTeamMessage(string $baseMessage, ?int $discord_id, ?int $seasonYear): string;
 
     /**
+     * Create the on-the-clock message for a team whose GM has no Discord ID
+     *
+     * Names the team without a Discord mention and links to the Draft module.
+     *
+     * @param string $baseMessage The base draft announcement (from createDraftAnnouncement)
+     * @param string $teamName The team that owns the next pick
+     * @return string The base message, the team on the clock and the module URL
+     */
+    public function createTeamOnTheClockMessage(string $baseMessage, string $teamName): string;
+
+    /**
      * Get the success message HTML for display
      *
-     * Wraps the draft announcement in HTML with a link back to the draft module.
+     * Appends a `<p>` tag and a link back to the draft module to the draft announcement.
      * Used after a successful draft selection.
      *
      * @param string $message The draft announcement message
      * @return string HTML formatted success message
      *
      * IMPORTANT BEHAVIORS:
-     *  - Wraps message in HTML paragraph tags
+     *  - Appends a `<p>` tag after message without wrapping message in it
      *  - Appends a link to return to the Draft module
-     *  - Converts newlines in message to HTML line breaks (<br> or preserved as-is depending on formatting)
-     *  - Suitable for direct output to user
+     *  - Does not convert newlines in message to HTML line breaks
+     *  - Does not escape message, so it is suitable for output only when the message is safe
      *  - Input message is used as-is (no sanitization – caller responsible)
      *  - NEVER throws exceptions
      *
      * Return Value:
      *  - String with HTML formatted message and return link
-     *  - Safe for direct echo to user
+     *  - Not escaped: safe to echo only when the caller's message is safe
      *  - Contains working <a href> link to Draft module
      *
      * Examples:

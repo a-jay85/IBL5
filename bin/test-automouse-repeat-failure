@@ -126,7 +126,7 @@ fi
 
 # --- run-loop helpers, extracted from bin/automouse/run so the test cannot drift
 RUN="$REPO/bin/automouse/run"
-for fn in write_failure_report read_failure_signature failure_signature_repeats write_repeat_failure_report plan_defect_marker_present write_plan_defect_report impl_failure_note; do
+for fn in write_failure_report read_failure_signature failure_signature_repeats write_repeat_failure_report plan_defect_marker_present write_plan_defect_report impl_failure_note model_refusal_present refusal_worktrees write_refusal_report dispose_refused_plan problem_hold_marker; do
     FN_SRC=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {capture=1} capture {print} capture && /^\}/ {exit}' "$RUN")
     if [ -z "$FN_SRC" ]; then
         fail "extract-$fn" "function not found in bin/automouse/run"
@@ -375,5 +375,114 @@ if grep -qF "Read $FREP8" <<< "$F8"; then
 else
     fail "f8-title-named-report-found-by-plan-title" "got '$F8'"
 fi
+
+# ── model refusal: marker reader, report, one-step skip ──────────────────────
+MR="$(mktemp -d)"; TMPS+=("$MR")
+mr_rc() { local rc=0; model_refusal_present "$1" || rc=$?; echo "$rc"; }
+printf 'automouse-model-refusal: v1\nsignal=result\nmodel=m\n' > "$MR/good"
+printf 'x\nautomouse-model-refusal: v1\n' > "$MR/line2"
+printf 'automouse-model-refusal: v1x\n' > "$MR/suffix"
+: > "$MR/empty"
+h_eq "mr1-marker-line1" "0" "$(mr_rc "$MR/good")"
+h_eq "mr2-marker-line2" "1" "$(mr_rc "$MR/line2")"
+h_eq "mr3-suffixed-marker" "1" "$(mr_rc "$MR/suffix")"
+h_eq "mr4-empty-file" "1" "$(mr_rc "$MR/empty")"
+h_eq "mr5-missing-file" "1" "$(mr_rc "$MR/nope")"
+
+NIGHTLY_DIR="$MR/n"; LOG="$MR/log"; REPO="$MR/repo"; : > "$LOG"
+HANDOFF_DIR="$NIGHTLY_DIR/handoff"; PLANS_DIR="$MR/plans"; WORKTREES_ROOT="$MR/wts"
+write_refusal_report plan-r.md "$MR/good" judge
+MR_REP="$(cat "$NIGHTLY_DIR"/reports/*-skipped-plan-r.md)"
+h_contains "mr6-report-title" "$MR_REP" "# Model refused: plan-r"
+if grep -qx 'automouse-hold: task-report' <<< "$MR_REP"; then pass "mr7-report-owner-hold"; else fail "mr7-report-owner-hold" "no hold line"; fi
+h_contains "mr8-report-phase" "$MR_REP" "in the judge phase"
+h_contains "mr9-report-signal" "$MR_REP" "    signal=result"
+if grep -qxF '    bin/automouse/queue plan-r.md' <<< "$MR_REP"; then pass "mr12-report-queues-this-plan"; else fail "mr12-report-queues-this-plan" "no queue line"; fi
+h_not_contains "mr13-report-no-bulk-requeue" "$MR_REP" "queue requeue"
+h_contains "mr14-no-worktree-found" "$MR_REP" "none found, look with git worktree list"
+h_not_contains "mr15-no-guessed-worktree" "$MR_REP" "$REPO-worktrees/plan-r"
+
+# Only a recorded worktree that is on disk and owned by this plan is named.
+git init -q "$REPO"
+git -C "$REPO" config branch.other-slug.automousePlan plan-r
+git -C "$REPO" config branch.sibling-slug.automousePlan plan-r2
+git -C "$REPO" config branch.gone-slug.automousePlan plan-r
+mkdir -p "$WORKTREES_ROOT/other-slug" "$WORKTREES_ROOT/sibling-slug"
+mr_report() { # mr_report <phase>: write the report for plan-r and print it
+    write_refusal_report plan-r.md "$MR/good" "$1"
+    cat "$NIGHTLY_DIR"/reports/*-skipped-plan-r.md
+}
+MR_REP="$(mr_report impl)"
+h_contains "mr16-recorded-worktree-named" "$MR_REP" "$WORKTREES_ROOT/other-slug"
+h_not_contains "mr17-other-plans-worktree-not-named" "$MR_REP" "$WORKTREES_ROOT/sibling-slug"
+h_not_contains "mr18-missing-worktree-not-named" "$MR_REP" "$WORKTREES_ROOT/gone-slug"
+
+# The handoff names the worktree, and the postplan command uses it.
+mkdir -p "$HANDOFF_DIR" "$WORKTREES_ROOT/handoff-named"
+printf '{"worktree":"%s"}\n' "$WORKTREES_ROOT/handoff-named" > "$HANDOFF_DIR/plan-r.md.json"
+MR_REP="$(mr_report postplan)"
+if grep -qxF "    cd $WORKTREES_ROOT/handoff-named && bin/post-plan-now --plan $PLANS_DIR/plan-r.md" <<< "$MR_REP"; then
+    pass "mr19-postplan-command-uses-handoff-worktree"
+else
+    fail "mr19-postplan-command-uses-handoff-worktree" "$MR_REP"
+fi
+rm -f "$HANDOFF_DIR/plan-r.md.json"
+
+# Two recorded worktrees: one command cannot name both.
+git -C "$REPO" config branch.second-slug.automousePlan plan-r
+mkdir -p "$WORKTREES_ROOT/second-slug"
+MR_REP="$(mr_report postplan)"
+if grep -qxF "    cd <worktree> && bin/post-plan-now --plan $PLANS_DIR/plan-r.md" <<< "$MR_REP"; then
+    pass "mr20-two-worktrees-use-placeholder"
+else
+    fail "mr20-two-worktrees-use-placeholder" "$MR_REP"
+fi
+
+ATTEMPT_FILE="$MR/plan-r.md.attempts"; FAILURE_FILE="$MR/f"
+CAP_REFUND_FILE="$MR/c"; PREFIRE_REFUND_FILE="$MR/p"; PLAN_DEFECT_FILE="$MR/d"; ENV_REPORT_FILE="$MR/e"
+dispose_entry() { echo "$*" >> "$MR/disposed"; }
+note_skip() { :; }
+reap_empty_worktree() { :; }
+echo 1 > "$ATTEMPT_FILE"
+dispose_refused_plan plan-r.md "$MR/good" impl
+if [ ! -e "$ATTEMPT_FILE" ]; then pass "mr10-attempts-removed"; else fail "mr10-attempts-removed" "attempts file survived"; fi
+h_eq "mr11-disposed-once" "plan-r.md skipped" "$(cat "$MR/disposed")"
+
+# A plan that cannot be moved to skipped/ keeps its files, and the run goes on.
+NIGHTLY_DIR="$MR/n2"; HANDOFF_DIR="$NIGHTLY_DIR/handoff"; mkdir -p "$HANDOFF_DIR"
+echo 1 > "$ATTEMPT_FILE"
+printf '{}\n' > "$HANDOFF_DIR/plan-r.md.json"
+cp "$MR/good" "$MR/refusal2"
+(
+    set -euo pipefail
+    dispose_entry() { return 1; }
+    note_failure() { printf '%s\n' "$*" >> "$MR/noted"; }
+    dispose_refused_plan plan-r.md "$MR/refusal2" impl
+)
+h_eq "mr21-move-failure-returns-0" "0" "$?"
+h_exists "mr22-move-failure-keeps-attempts" "$ATTEMPT_FILE"
+h_exists "mr23-move-failure-keeps-handoff" "$HANDOFF_DIR/plan-r.md.json"
+if compgen -G "$NIGHTLY_DIR/reports/*-skipped-plan-r.md" > /dev/null; then
+    fail "mr24-move-failure-writes-no-skip-report" "a skipped report exists"
+else
+    pass "mr24-move-failure-writes-no-skip-report"
+fi
+h_exists "mr25-move-failure-noted" "$MR/noted"
+
+# A refused judge never passed the plan, so its handoff must not reach post-plan.
+cp "$MR/good" "$MR/refusal3"
+(
+    set -euo pipefail
+    dispose_entry() { return 1; }
+    note_failure() { :; }
+    dispose_refused_plan plan-r.md "$MR/refusal3" judge
+)
+h_eq "mr26-judge-move-failure-returns-0" "0" "$?"
+if [ -e "$HANDOFF_DIR/plan-r.md.json" ]; then
+    fail "mr27-judge-move-failure-removes-handoff" "the handoff survived, so post-plan would ship an unjudged plan"
+else
+    pass "mr27-judge-move-failure-removes-handoff"
+fi
+h_exists "mr28-judge-move-failure-keeps-attempts" "$ATTEMPT_FILE"
 
 h_done

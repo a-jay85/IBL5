@@ -869,6 +869,48 @@ def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
+# A sync that times out says nothing about the remote head, so it must not be
+# reported as a divergence, which advises `git reset --hard` (backlog#2780).
+@pytest.mark.parametrize("command", ["fetch", "reset"])
+@pytest.mark.parametrize("exc,says", [
+    (subprocess.TimeoutExpired(["git", "reset", "--keep", "origin/feat"], 120),
+     "git did not finish within 120 seconds"),
+    (OSError("boom"), "boom"),
+])
+def test_sync_timeout_or_oserror_is_sync_failed(tmp_path, command, exc, says):
+    def run_git(args, cwd):
+        if args[0] == command:
+            raise exc
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    # The owner reads this text, so it names the cause and never the command.
+    assert "could not update to origin/feat: " + says in str(ei.value)
+    assert "--keep" not in str(ei.value) and "'git'" not in str(ei.value)
+
+
+# An unread HEAD must not come back as "" (synced, or push disabled) (backlog#2803).
+@pytest.mark.parametrize("rc,out,err,says", [
+    (128, "", "fatal: bad object HEAD\nhint: advice\n", "fatal: bad object HEAD"),
+    (128, "", "", "git exited 128"),
+    (128, "HEAD\n", "", "git exited 128"),
+    (0, " \n", "", "git printed no commit id"),
+])
+def test_sync_unreadable_head_is_sync_failed(tmp_path, rc, out, err, says):
+    def run_git(args, cwd):
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, rc, out, err)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    assert str(ei.value) == ("sync-failed: could not update to origin/feat: "
+                             "could not read HEAD after the update: " + says)
+
+
 # Mutation: treat a failed `git status` as a clean tree.
 @pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
 def test_git_status_failure_declines_adopt(tmp_path, failure):

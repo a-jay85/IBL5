@@ -1,12 +1,12 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-12-08
+last_verified: 2026-12-26
 ---
 
 # Draft Module Architecture
 
 **Last Updated:** June 28, 2026  
-**Test Coverage:** 35+ tests  
+**Test Coverage:** `ibl5/tests/Draft/`  
 **Architecture Pattern:** Interface-Driven Architecture with Repository/Service/View/Controller classes
 
 ## Overview
@@ -60,14 +60,15 @@ updateRookieTable(string $playerName, string $teamName): bool
 createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
 isPlayerAlreadyDrafted(string $playerName): bool
 getAllDraftClassPlayers(): array
-getCurrentDraftPick(): ?array
+getCurrentDraftPick(int $draftYear): ?array
+getCurrentOwnerOfDraftPick(int $draftYear, int $draftRound, int $teamIdOfDraftPickOrigin): ?string
+getOriginTeamIdForPick(int $draftYear, int $draftRound, int $draftPick): ?int
 ```
 
 **Key Implementation Details:**
-- Uses `DatabaseService::escapeString()` for SQL injection prevention
+- Uses prepared statements through `BaseMysqliRepository`
 - Private method `getNextAvailablePid()` manages temporary PIDs (90000+)
 - Maps ibl_draft_class columns to ibl_plr for player creation
-- All methods use prepared statement patterns with escaping
 
 ---
 
@@ -95,8 +96,9 @@ validateDraftSelection(?string $playerName, ?string $currentDraftSelection, bool
 
 **Public Methods:**
 ```php
-createDraftAnnouncement(int $draftPick, int $draftRound, string $seasonYear, string $teamName, string $playerName): string
-createNextTeamMessage(string $baseMessage, ?string $discordID, ?string $seasonYear): string
+createDraftAnnouncement(int $draftPick, int $draftRound, int $seasonYear, string $teamName, string $playerName): string
+createNextTeamMessage(string $baseMessage, ?int $discord_id, ?int $seasonYear): string
+createTeamOnTheClockMessage(string $baseMessage, string $teamName): string
 getSuccessMessage(string $message): string
 getDatabaseErrorMessage(): string
 ```
@@ -104,7 +106,8 @@ getDatabaseErrorMessage(): string
 **Key Implementation Details:**
 - Formats announcements in Markdown for Discord
 - Separates base message from next-team/completion logic
-- Returns HTML-safe output suitable for web display
+- Names the next team without a mention when its GM has no Discord ID
+- Escapes nothing: `getSuccessMessage()` puts its argument, team and player names included, into HTML as-is
 
 ---
 
@@ -116,14 +119,14 @@ getDatabaseErrorMessage(): string
 **Public Methods:**
 ```php
 renderValidationError(string $errorMessage): string
-renderDraftInterface(array $players, string $teamLogo, string $pickOwner, int $draftRound, int $draftPick, int $seasonYear, int $tid): string
+renderDraftInterface(array $players, string $teamLogo, ?string $pickOwner, ?int $draftRound, ?int $draftPick, int $seasonYear, int $teamid): string
 renderPlayerTable(array $players, string $teamLogo, string $pickOwner): string
 getRetryInstructions(string $errorMessage): string
 hasUndraftedPlayers(array $players): bool
 ```
 
 **Key Implementation Details:**
-- Uses `DatabaseService::safeHtmlOutput()` for XSS prevention
+- Uses `Security\HtmlSanitizer::safeHtmlOutput()` for XSS prevention
 - Player table supports 27 columns (stats and ratings)
 - Drafted players shown as strikethrough and disabled
 - Only team owning pick can select undrafted players
@@ -191,13 +194,7 @@ All classes use:
 
 ## Testing
 
-**Test Coverage:** 35 tests, 92 assertions across 4 test files
-
-**Test Files:**
-- `tests/Draft/DraftRepositoryTest.php` - 13 tests
-- `tests/Draft/DraftValidatorTest.php` - 10 tests
-- `tests/Draft/DraftProcessorTest.php` - 7 tests
-- `tests/Draft/DraftViewTest.php` - 5 tests
+**Test Files:** every `*Test.php` file in `ibl5/tests/Draft/`.
 
 **Run Tests:**
 ```bash
@@ -207,7 +204,7 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 
 **Test Examples:**
 - Draft selection validation with multiple conditions
-- Database query execution and escaping
+- Database query execution
 - Message formatting with proper Markdown
 - HTML rendering with XSS prevention
 
@@ -216,14 +213,11 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 ## Security
 
 ### SQL Injection Prevention
-- All database input escaped via `DatabaseService::escapeString()`
-- Repository enforces escaping at entry point
-- Prepared statements recommended as future enhancement
+- The repository binds all input through prepared statements
 
 ### XSS Prevention
-- All HTML output escaped via `DatabaseService::safeHtmlOutput()`
-- Player names in form values use `htmlspecialchars(ENT_QUOTES)`
-- View layer responsible for output safety
+- `DraftView` escapes error messages, team names, player names and positions with `Security\HtmlSanitizer`
+- `DraftProcessor` does not escape. `getSuccessMessage()` returns the announcement, team and player names included, as raw HTML
 
 ### Authorization
 - `submitSelection()` is the only entry point `ibl5/modules/Draft/index.php` calls for `op=select`, and it carries the five guards listed in the write workflow
@@ -236,28 +230,44 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 
 ### Check Draft Status
 ```php
-$repository = new Draft\DraftRepository($db);
-$currentPick = $repository->getCurrentDraftPick();
+$repository = new Draft\DraftRepository($db, $commonRepository);
+$currentPick = $repository->getCurrentDraftPick($season->endingYear);
 if ($currentPick === null) {
     echo "Draft is complete!";
 } else {
-    echo "Team on clock: " . $currentPick['team'];
+    // $currentPick['team'] is the original team, which is wrong for a traded pick
+    $teamOnTheClock = $repository->getCurrentOwnerOfDraftPick(
+        $season->endingYear,
+        $currentPick['round'],
+        $currentPick['teamid']  // origin team ID
+    );
+    echo "Team on clock: " . ($teamOnTheClock ?? 'unknown');
 }
 ```
 
 ### Display Draft Interface
 ```php
-$repository = new Draft\DraftRepository($db);
+$repository = new Draft\DraftRepository($db, $commonRepository);
 $view = new Draft\DraftView();
 
 $players = $repository->getAllDraftClassPlayers();
-$pick = $repository->getCurrentDraftPick();
+$pick = $repository->getCurrentDraftPick($season->endingYear);
+$pickOwner = $pick === null ? null : $repository->getCurrentOwnerOfDraftPick(
+    $season->endingYear,
+    $pick['round'],
+    $pick['teamid']  // origin team ID
+);
+
+// The viewing user's team, not necessarily the team on the clock
+$currentTeam = $commonRepository->getTeamnameFromUsername($username) ?? '';
+$teamID = $commonRepository->getTidFromTeamname($currentTeam) ?? 0;
+
 $html = $view->renderDraftInterface(
     $players,
     $currentTeam,
-    $pick['team'],
-    $pick['round'],
-    $pick['pick'],
+    $pickOwner,
+    $pick['round'] ?? null,
+    $pick['pick'] ?? null,
     $season->endingYear,
     $teamID
 );
@@ -266,7 +276,8 @@ echo $html;
 
 ### Handle Draft Selection
 ```php
-$controller = new Draft\DraftController($db, $commonRepository, $season);
+$factory = \Module\ModuleServices::current()->factory(\Module\Factories\DraftFactory::class);
+$controller = $factory->controller();
 $html = $controller->submitSelection($_POST, $user);  // auth + CSRF + ownership + on-the-clock guarded
 echo $html;  // HTML response (success or error message)
 ```
@@ -276,12 +287,11 @@ echo $html;  // HTML response (success or error message)
 ## Code Quality Metrics
 
 **Current State:**
-- 7 implementation classes + 7 interfaces (DraftService + DraftController added; DraftController replaces DraftSelectionHandler)
-- 302 lines (DraftRepository) - complex database operations
-- 206 lines (DraftView) - comprehensive UI rendering
+- 6 implementation classes + 6 interfaces (DraftService + DraftController added; DraftController replaces DraftSelectionHandler)
+- DraftRepository - database operations
+- DraftView - UI rendering
 - DraftController - auth gate + write-path orchestration
 - DraftService - read-path orchestration (extracted from index.php)
-- 100 lines average for simpler classes
 
 **Interface Documentation:**
 - All interfaces have complete PHPDoc
@@ -293,14 +303,13 @@ echo $html;  // HTML response (success or error message)
 
 ## Future Enhancements
 
-1. **Prepared Statements** - Migrate to parameterized queries
-2. **Redis Caching** - Cache draft class and standings during draft
-3. **Draft Undo** - Implement pick reversal for corrections
-4. **Draft Analytics** - Track pick value and team strategies
-5. **API Endpoints** - RESTful API for mobile applications
-6. **Batch Drafting** - Support commissioner-driven rapid draft mode
-7. **Trade Validation** - Validate pick trades during draft
-8. **Email Notifications** - Automated email to team owners
+1. **Redis Caching** - Cache draft class and standings during draft
+2. **Draft Undo** - Implement pick reversal for corrections
+3. **Draft Analytics** - Track pick value and team strategies
+4. **API Endpoints** - RESTful API for mobile applications
+5. **Batch Drafting** - Support commissioner-driven rapid draft mode
+6. **Trade Validation** - Validate pick trades during draft
+7. **Email Notifications** - Automated email to team owners
 
 ---
 

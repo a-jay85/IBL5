@@ -330,10 +330,12 @@ ew_react() {
         | curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X "$1" -H @- -H 'Content-Length: 0' "$url" || true
 }
 
-# ew_sync_marks: make the emoji on each post match marks/. Any failure ends the pass, and the
-# next tick tries again. A post Discord will never accept is dropped, so it blocks no other.
+# ew_sync_marks: make the emoji on each post match marks/. A failed PUT or DELETE ends the
+# pass, and the next tick tries again. A DELETE answering 400 or 404 has nothing to remove. A
+# PUT answering 400 or 404 is never accepted: the older emoji come off and the mark is
+# dropped, so it blocks no other.
 ew_sync_marks() {
-    local f id want synced had code old last n=0
+    local f id want synced had code old last rejected n=0
     local -a olds=()
     for f in "$EW_STATE"/marks/*; do
         [[ "${f##*/}" =~ ^[0-9]+$ ]] || continue
@@ -345,6 +347,7 @@ ew_sync_marks() {
         # The list names the new emoji before the PUT, so a crash leaves none behind.
         [[ ",$had," == *",$want,"* ]] || had="$had,$want"
         ew_write "$f" "$want 0 $had"
+        rejected=0
         code=$(ew_react PUT "$id" "$want")
         case "$code" in
             2??) ;;
@@ -355,16 +358,16 @@ ew_sync_marks() {
                     ew_send "" "errors-watch: Discord refused a status emoji in #errors (HTTP $code), so posts there can show an old status or none. Check the bot's Add Reactions permission."
                 fi
                 return 0 ;;
-            400|404) rm -f "$f"; continue ;;
+            400|404) rejected=1 ;;
             *) echo "errors-watch: emoji for $id not set (HTTP ${code:-none}); the next tick retries" >&2; return 0 ;;
         esac
         IFS=, read -r -a olds <<< "$had"
         for old in "${olds[@]}"; do
             [[ "$old" == - || "$old" == "$want" ]] && continue
             code=$(ew_react DELETE "$id" "$old")
-            [[ "$code" == 2?? || "$code" == 404 ]] || return 0
+            [[ "$code" == 2?? || "$code" == 400 || "$code" == 404 ]] || return 0
         done
-        ew_write "$f" "$want 1 $want"
+        if (( rejected )); then rm -f "$f"; else ew_write "$f" "$want 1 $want"; fi
     done
     return 0
 }
@@ -1215,11 +1218,11 @@ ew_sweep() {
     return 0
 }
 
-# ew_mark_dead <key>: flag a run whose handler died or never started. The reaper still closes
-# and reports it at its deadline.
+# ew_mark_dead <key>: flag a run whose handler died or never started, on its posts and the
+# posts it caused. The reaper still closes and reports it at its deadline.
 ew_mark_dead() {
-    local kd="$EW_STATE/keys/$1" started deadline
-    local -a ids=()
+    local kd="$EW_STATE/keys/$1" started deadline sid
+    local -a ids=() caused=()
     IFS=$'\t' read -r started deadline <<< "$(jq -r '[.started_at // 0, .deadline] | @tsv' "$kd/pending.json")"
     if [[ "$started" == 0 ]]; then
         (( EW_NOW - (deadline - EW_TIMEOUT) >= EW_START_GRACE_S )) || return 0
@@ -1227,7 +1230,9 @@ ew_mark_dead() {
         return 0
     fi
     mapfile -t ids < "$kd/posts"
-    ew_mark broken "${ids[@]}"
+    sid=$(jq -r .sid "$kd/pending.json")
+    [[ ! -s "$EW_STATE/runs/$sid/caused" ]] || mapfile -t caused < "$EW_STATE/runs/$sid/caused"
+    ew_mark broken "${ids[@]}" ${caused[@]+"${caused[@]}"}
 }
 
 # ---- modes ------------------------------------------------------------------

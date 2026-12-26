@@ -787,6 +787,83 @@ case_hold_tags_reach_a_list() {
     done
 }
 
+# A cancelled check has to run again, so it is never listed as a failing one. A source that
+# says it failed still wins, and fix-first names, which carry no state, change nothing.
+# The Tests cell says the same thing as the blocker line under the card.
+case_cancelled_check_asks_for_rerun() {
+    local dir="$TMP/fix-cancel" out="$TMP/out/cancel.html" log doc card row n real reason want cell
+    local one='Cancelled check has to run again' bad='Tests failing'
+    local lead="Waiting on the bot</h4><ul>"
+    local rerun="<li>Cancelled checks that have to run again: Lint</li></ul>"
+    local off='post-plan armed it, but auto-merge was turned off after'
+    local -a rows=(
+        "501~All checks settled, Lint (cancelled)~$off~$lead$rerun"
+        "502~none~red checks: Lint (cancelled)~$lead$rerun"
+        "503~none~Lint check cancelled~$lead$rerun"
+        "504~Lint (cancelled)~fix-first (Lint); human-signoff check failing~$lead$rerun"
+        "505~All checks settled, Meta checks, Lint (cancelled)~$off~$lead<li>Failing checks: Meta checks</li><li>Cancelled checks that have to run again: Lint</li><li>❌ Meta checks: bad title</li></ul>"
+        "506~Lint~red checks: Lint (cancelled)~$lead<li>Failing checks: Lint</li><li>❌ Lint: The operation was canceled.</li></ul>"
+        "507~none~red checks: Lint (timed_out)~$lead<li>Failing checks: Lint</li></ul>"
+        "508~Lint (cancelled), Meta checks (cancelled)~$off~$lead<li>Cancelled checks that have to run again: Lint, Meta checks</li></ul>"
+        "509~Lint (cancelled)~red checks: Lint (failure)~$lead<li>Failing checks: Lint</li></ul>"
+        "510~All checks settled~red checks: Lint (cancelled)~$lead$rerun"
+        "511~Lint (canceled)~$off~$lead<li>Failing checks: Lint (canceled)</li></ul>"
+    )
+    # The Tests cell for each row above.
+    local -a cells=(
+        "501~$one" "502~" "503~" "504~$one" "505~$bad" "506~$bad" "507~"
+        "508~Cancelled checks have to run again" "509~$bad" "510~$bad" "511~$bad"
+    )
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n real reason want <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Cancelled' \
+            ci="pass=30 fail=1 pending=0 real-failures: $real | owner-gates: none" \
+            failing="$(case "$n" in 505) echo 'failing-tests: Lint: The operation was canceled. ;; Meta checks: bad title' ;; 501|506) echo 'failing-tests: Lint: The operation was canceled.' ;; esac)"
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Cancelled  %s\n' "$n" "$n" "$reason" >> "$dir/held.txt"
+    done
+    write_judgment "$TMP/cancel.json"
+    log="$(run_gadget "$dir" "$TMP/cancel.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n real reason want <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has "$want" "$card" "$n card" || return 1
+    done
+    for n in "${cells[@]}"; do
+        IFS='~' read -r n cell <<< "$n"
+        row="$(line_of pr "$n" "$doc")" || return 1
+        want="<td class=\"c-tests\">❌ <span class=\"note\">$cell</span></td>"
+        # No cell text means the live line shows no real failure, so the cell stays green.
+        [ -n "$cell" ] || want='<td class="c-tests">✅</td>'
+        has "$want" "$row" "$n row" || return 1
+    done
+}
+
+# Each reason post-plan can print after "has not armed it yet:", bar the /pr-review wait,
+# reads in plain words.
+case_not_armed_reason_plain_words() {
+    local dir="$TMP/fix-arm" out="$TMP/out/arm.html" log doc card n reason
+    local -a rows=("511~the arm call failed (GhError)" "512~no reason recorded")
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n reason <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Unarmed'
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Unarmed  post-plan has not armed it yet: %s\n' "$n" "$n" "$reason" >> "$dir/held.txt"
+    done
+    write_judgment "$TMP/arm.json"
+    log="$(run_gadget "$dir" "$TMP/arm.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n reason <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has '<h4>Waiting on the bot</h4><ul><li>The bot has not turned on auto-merge yet</li></ul>' "$card" "$n card" || return 1
+        lacks "$reason" "$card" "$n card" || return 1
+    done
+}
+
 # All checks settled is pending while it waits on a review or on master. No check is running
 # then, so the card names the wait once and never says "Checks still running".
 case_settle_wait_shown_once() {
@@ -1532,6 +1609,7 @@ CASES=(
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_missing_shot_not_described held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
     waiting_lists_say_each_blocker_once hold_tags_reach_a_list settle_wait_shown_once
+    cancelled_check_asks_for_rerun not_armed_reason_plain_words
     judgment_rejects_hold_code
     replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
     options_require_merges merges_must_be_bool

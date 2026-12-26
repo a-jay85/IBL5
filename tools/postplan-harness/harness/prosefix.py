@@ -183,7 +183,7 @@ def attempt_prose_fix(*, git, llm, repo: str, argv: list[str], first_stdout: str
                             denied_tools=PROSE_FIX_DENIED_TOOLS)
         except HarnessError as e:
             _reset(repo, head_before)
-            if e.kind in ("llm-usage-limit", "llm-auth-expired"):
+            if e.kind in ("llm-usage-limit", "llm-auth-expired", "llm-refusal"):
                 raise
             log(f"phase2: prose-fix attempt {n} ({model}) model error {e.kind}")
             break

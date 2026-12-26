@@ -32,7 +32,7 @@ import sys
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Sequence
 from urllib.parse import quote, urlsplit
 
 ICON_FINE, ICON_RUNNING, ICON_BROKEN, ICON_RISKY = "✅", "⏳", "❌", "🚨"
@@ -521,7 +521,8 @@ REASON_PREFIXES = (
     ("manual-testing ", BOT, "The manual test section of the PR needs a fix"),
     ("merge brake:", BOT, MASTER_RED_TEXT),
     ("post-plan has not armed it yet: waiting for /pr-review", BOT, REVIEW_WAIT_TEXT),
-    ("post-plan has not armed it yet:", BOT, None),
+    # The rest is a failed arm call or "no reason recorded".
+    ("post-plan has not armed it yet:", BOT, "The bot has not turned on auto-merge yet"),
     ("post-plan held: /pr-review degraded", BOT, "The second review did not finish. It has to run again"),
     ("post-plan held: thread rescue ", BOT, None),
     ("post-plan held: review verdict ", BOT, "The bot review has not passed yet"),
@@ -541,7 +542,7 @@ OPEN_THREAD_PREFIXES = ("open review thread", "open-thread:", "unresolved-findin
 DEPENDS_PREFIX = "depends-on:"
 FAILED_CHECKS_RE = re.compile(r"^(?:fix-first \((?P<first>.*)\)|red checks: (?P<red>.*)"
                               r"|(?P<one>.*) check (?:failing|cancelled))$")
-CHECK_STATE_RE = re.compile(r" \((?:failure|cancelled|timed_out|action_required|startup_failure|stale|unknown)\)$")
+CHECK_STATE_RE = re.compile(r" \((failure|cancelled|timed_out|action_required|startup_failure|stale|unknown)\)$")
 # pr-triage's is_owner_gate_ctx: a red one of these is not a real failure.
 OWNER_GATE_CHECKS = ("human-signoff", "needs-a-human label", "auto-mergeable label")
 # Merge states with no hold reason of their own. GitHub refuses the merge in each.
@@ -629,7 +630,20 @@ def merge_wait(card: dict) -> str:
     return value if isinstance(value, str) and value.startswith(MERGE_WAIT_PREFIXES) else ""
 
 
-def map_tests(value: object, note: str, waits: bool = False) -> Cell:
+def red_tests_text(real: str, held_reasons: Sequence[str]) -> str:
+    """The Tests cell words for red real failures. "Cancelled" needs a cancelled check on the
+    live line and no source that says one failed. Anything else reads as failing."""
+    live = check_states(real, "failure")
+    checked = live + [check for reason in held_reasons for check in hold_reason_checks(reason)]
+    failing, rerun = failing_and_rerun(checked)
+    # The aggregate alone on the live line names no cancelled check, whatever a hold reason says.
+    if failing or not rerun or all(name == AGGREGATE_CHECK for name, _ in live):
+        return "Tests failing"
+    return "Cancelled check has to run again" if len(rerun) == 1 else "Cancelled checks have to run again"
+
+
+def map_tests(value: object, note: str, waits: bool = False,
+              held_reasons: Sequence[str] = ()) -> Cell:
     match = CI_RE.match(value) if isinstance(value, str) else None
     if match is None:
         return unknown_cell()
@@ -638,7 +652,7 @@ def map_tests(value: object, note: str, waits: bool = False) -> Cell:
     pending = int(match.group("pending")) - (1 if waits else 0)
     real = card_real_failures({"ci": value})
     if real != "none":
-        return Cell(ICON_BROKEN, note or "Tests failing")
+        return Cell(ICON_BROKEN, note or red_tests_text(real, held_reasons))
     if pending > 0:
         return Cell(ICON_RUNNING, "")
     return FINE
@@ -787,7 +801,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     ui_note = (f"{UI_READY_NOTE}. {UI_UNREAD_TEXT}"
                if ui_verdict in ("unreadable", "ui-unknown") else UI_READY_NOTE)
     cells = {
-        "tests": map_tests(values.get("ci"), notes.get("tests", ""), bool(merge_wait(values))),
+        "tests": map_tests(values.get("ci"), notes.get("tests", ""), bool(merge_wait(values)),
+                           held.reasons if held else []),
         "comments": map_comments(values.get("threads"), notes.get("comments", "")),
         "bot_review": map_bot_review(values.get("verdict"), live_run_active,
                                      notes.get("bot_review", ""), ui_diff, ui_note),
@@ -922,8 +937,42 @@ def visual_line(value: object, shots: Optional[dict] = None, inline: bool = True
     return line
 
 
+def check_states(text: str, bare: str = "") -> List[tuple]:
+    """(name, state) for each check in a comma list. `bare` is the state of a name with no
+    "(state)" suffix; "" means the list does not say."""
+    states = []
+    for item in (part.strip() for part in text.split(", ")):
+        match = CHECK_STATE_RE.search(item)
+        if item:
+            states.append((item[:match.start()], match.group(1)) if match else (item, bare))
+    return states
+
+
 def split_checks(text: str) -> List[str]:
-    return [CHECK_STATE_RE.sub("", name.strip()) for name in text.split(", ") if name.strip()]
+    return [name for name, _ in check_states(text)]
+
+
+def hold_reason_checks(reason: str) -> List[tuple]:
+    """(name, state) for each check a hold reason names as red, else nothing."""
+    checks = FAILED_CHECKS_RE.match(reason)
+    if not checks:
+        return []
+    if checks.group("one"):
+        state = "cancelled" if reason.endswith(" cancelled") else "failure"
+        return check_states(checks.group("one"), state)
+    return check_states(checks.group("first") or checks.group("red"))
+
+
+def failing_and_rerun(checked: List[tuple]) -> tuple:
+    """(failing names, cancelled names that only have to run again) from every source's
+    (name, state). Owner gates are left out, and so is the aggregate unless it is alone."""
+    failing = [name for name in dict.fromkeys(name for name, _ in checked)
+               if name not in OWNER_GATE_CHECKS]
+    failing = [name for name in failing if name != AGGREGATE_CHECK] or failing
+    # A cancelled check only has to run again, unless some source says it failed.
+    failed = {name for name, state in checked if state not in ("", "cancelled")}
+    rerun = [name for name in failing if name not in failed and (name, "cancelled") in checked]
+    return [name for name in failing if name not in rerun], rerun
 
 
 def drop_held_prefix(reason: str) -> str:
@@ -983,7 +1032,8 @@ def waiting_lines(row: Row) -> tuple:
     # One check or comment can show up in the live fields and in several hold reasons.
     ci = CI_RE.match(row.values["ci"]) if isinstance(row.values.get("ci"), str) else None
     real = card_real_failures(row.values)
-    failing = split_checks(real) if ci and real != "none" else []
+    # (name, state) from every source. The card's real-failures marks only the cancelled ones.
+    checked = check_states(real, "failure") if ci and real != "none" else []
     running = row.cells["tests"].icon == ICON_RUNNING
     wait = merge_wait(row.values)
     conflict = row.mss == "DIRTY"
@@ -992,13 +1042,12 @@ def waiting_lines(row: Row) -> tuple:
     open_thread = False
     other = []
     for reason in row.held_reasons:
-        checks = FAILED_CHECKS_RE.match(reason)
         if reason in SIGNOFF_REASONS:
             signoff = True
         elif reason == "human-signoff check cancelled":
             signoff_cancelled = True
-        elif checks:
-            failing += split_checks(checks.group("first") or checks.group("red") or checks.group("one"))
+        elif FAILED_CHECKS_RE.match(reason):
+            checked += hold_reason_checks(reason)
         elif reason.startswith("pending checks:"):
             names = split_checks(reason[len("pending checks:"):])
             running = running or not wait or names != [AGGREGATE_CHECK]
@@ -1023,16 +1072,19 @@ def waiting_lines(row: Row) -> tuple:
         add(BOT, BLOCKED_STATES[row.mss])
     if ci is None:
         add(BOT, "Checks: could not read")
-    failing = [name for name in dict.fromkeys(failing) if name not in OWNER_GATE_CHECKS]
-    failing = [name for name in failing if name != AGGREGATE_CHECK] or failing
+    failing, rerun = failing_and_rerun(checked)
     if failing:
         add(BOT, "Failing checks: " + ", ".join(failing))
+    if rerun:
+        add(BOT, "Cancelled checks that have to run again: " + ", ".join(rerun))
+    if failing or rerun:
         names = row.values.get("failing-tests")
         if isinstance(names, str) and names not in ("", "none"):
             for entry in names.split(" ;; "):
                 # The aggregate is red because another check is, so it is named only when alone.
-                if entry.strip() and (AGGREGATE_CHECK in failing
-                                      or not entry.strip().startswith(AGGREGATE_CHECK + ":")):
+                if (entry.strip() and not entry.strip().startswith(tuple(n + ":" for n in rerun))
+                        and (AGGREGATE_CHECK in failing
+                             or not entry.strip().startswith(AGGREGATE_CHECK + ":"))):
                     add(BOT, "❌ " + entry.strip())
     elif running:
         add(BOT, "Checks still running")

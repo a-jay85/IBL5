@@ -3388,6 +3388,115 @@ test_phpunit_bad_base_runs_full() {
     want_args "0:"
 }
 
+# Base-resolution cases: the four selectors (phpunit, pytest, shell, matrix loop) share one
+# resolver. Each selector is pinned on an unknown base, a base with no common history, and a
+# base that exists only as origin/<name>.
+orphan_base() { # adds branch "orphan", a root commit with no common history
+    (cd "$R" && git branch orphan "$(git commit-tree 'HEAD^{tree}' -m orphan)") \
+        || { echo "HARNESS-SETUP: orphan ref failed" >&2; exit 2; }
+}
+remote_only_base() { # adds refs/remotes/origin/par at master, with no local "par"
+    (cd "$R" && git update-ref refs/remotes/origin/par master) \
+        || { echo "HARNESS-SETUP: remote ref failed" >&2; exit 2; }
+}
+
+case_base_no_merge_base_phpunit() {
+    subset_case
+    orphan_base
+    touch_file ibl5/classes/Foo/Bar.php
+    run_gate_nobase --base orphan --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (no merge-base between orphan and HEAD)"
+    want_args "0:"
+}
+
+case_base_no_merge_base_pytest() {
+    pytest_case
+    orphan_base
+    touch_file tools/postplan-harness/tests/test_unrelated.py
+    run_gate_nobase --base orphan --stage pytest
+    want_rc 0
+    want_out "pytest deferred to CI: no merge-base between orphan and HEAD"
+    want_cnt pytest 0
+}
+
+case_base_unknown_shell() {
+    shell_case
+    edit_bin bin/caller
+    run_gate_nobase --base no-such-ref --stage shell
+    want_rc 0
+    want_out "shell deferred to CI: cannot resolve base 'no-such-ref'"
+    want_out "shell mode: skipped (deferred to CI: cannot resolve base 'no-such-ref')"
+    want_runs
+}
+
+case_base_no_merge_base_shell() {
+    shell_case
+    orphan_base
+    edit_bin bin/caller
+    run_gate_nobase --base orphan --stage shell
+    want_rc 0
+    want_out "shell deferred to CI: no merge-base between orphan and HEAD"
+    want_out "shell mode: skipped (deferred to CI: no merge-base between orphan and HEAD)"
+    want_runs
+}
+
+case_base_unknown_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base no-such-ref --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "harness loop runs locally (cannot resolve base 'no-such-ref')"
+    want_cnt famRun 2
+}
+
+case_base_no_merge_base_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    orphan_base
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base orphan --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "harness loop runs locally (no merge-base between orphan and HEAD)"
+    want_cnt famRun 2
+}
+
+case_base_origin_fallback_phpunit() {
+    subset_case
+    remote_only_base
+    run_gate_nobase --base par --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: skipped (no PHPUnit-relevant file changed against origin/par)"
+}
+
+case_base_origin_fallback_pytest() {
+    pytest_case
+    remote_only_base
+    run_gate_nobase --base par --stage pytest
+    want_rc 0
+    want_out "pytest mode: skipped (no harness trigger path changed against origin/par)"
+}
+
+case_base_origin_fallback_shell() {
+    shell_case
+    remote_only_base
+    run_gate_nobase --base par --stage shell
+    want_rc 0
+    want_out "shell mode: skipped (no bin/ path changed against origin/par)"
+}
+
+case_base_origin_fallback_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    remote_only_base
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base par --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "matrix row 1: skipped, CI covers bin/test-fam-one bin/test-fam-two"
+    want_cnt famRun 0
+}
+
 test_phpunit_unmapped_class_only_skips() {
     subset_case
     touch_file ibl5/classes/Foo/Lonely.php
@@ -5301,6 +5410,16 @@ case_rehearse_unlanded_parent_step_is_judged() {
 }
 
 ALL_CASES="
+case_base_no_merge_base_phpunit
+case_base_no_merge_base_pytest
+case_base_unknown_shell
+case_base_no_merge_base_shell
+case_base_unknown_matrix
+case_base_no_merge_base_matrix
+case_base_origin_fallback_phpunit
+case_base_origin_fallback_pytest
+case_base_origin_fallback_shell
+case_base_origin_fallback_matrix
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
 test_matrix_extract_skips_near_miss_rows

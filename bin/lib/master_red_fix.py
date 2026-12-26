@@ -17,6 +17,7 @@ from collections import Counter
 
 # -I keeps the script's own folder off the path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import master_red_inputs as inputs  # noqa: E402
 import master_red_rows as rows  # noqa: E402
 import master_red_shape as shape  # noqa: E402
 
@@ -33,7 +34,9 @@ REVERT_CAP = 60
 GATE_PATH_RE = re.compile(
     r"^\.github/|^\.claude/|^bin/check-|^bin/hooks/|^bin/pre-commit-hook$|^bin/settle-pr-status$"
     r"|^bin/errors-watch$|^bin/master-red-watch$|^bin/lib/(?:master[-_]red|errors[-_]|prefire)"
-    r"|^tools/postplan-harness/|^ibl5/phpstan-(?:rules|stubs)/|phpstan[^/]*\.neon|phpunit[^/]*\.xml|baseline"
+    r"|^tools/postplan-harness/|^ibl5/phpstan-(?:rules|stubs)/|phpstan[^/]*\.neon|phpunit[^/]*\.xml"
+    # A baseline, and not a test that has the word in its name.
+    r"|^(?!(?:.*/)?(?:bin/test-|test_[^/]*\.py$|[^/]*(?:_test\.go|Test\.php|\.(?:spec|test)\.[jt]sx?)$)).*baseline|/vr-manifest\.ts$"
     r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
@@ -161,7 +164,8 @@ def judge_file(status, path, old, new):
                 lost = True
         # A lost assertion also changes the blocks. One finding says it.
         if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
-            reasons = shape.compare(path, *raw, helper) or rows.compare(path, *raw, helper)
+            reasons = shape.compare(path, *raw, helper) or rows.compare(path, *raw, helper) \
+                or inputs.compare(path, *raw, helper)
             found += [f"{reason}: {path}" for reason in reasons]
     # A new file loses no assertion of its own, but it can switch off the tests beside it.
     if stops and not found:

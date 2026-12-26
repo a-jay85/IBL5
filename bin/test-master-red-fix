@@ -856,6 +856,90 @@ judge_revert() {
     h_contains "judge_revert: the normal rules apply again" "$OUT" "reject deletes a test file: tests/NewTest.php"
 }
 
+# A test keeps its verdict when its name says baseline. The baseline itself is a gate file.
+judge_baseline_path() {
+    local path
+    judge_repo
+    for path in bin/regen-baselines bin/orphan-css-baseline.txt ibl5/bin/check-baseline-drift ibl5/coverage-baseline.json ibl5/phpstan-baseline-counts.json \
+        ibl5/tests/Maintenance/fixtures/baseline-drift/base.neon ibl5/tests/e2e/vr-manifest.ts; do
+        git -C "$REPO" checkout -q "$BASE"
+        put "$path" 'exit 0\n'
+        judge "$(snap "gate $path")"
+        h_contains "judge_baseline_path: refused: $path" "$OUT" "reject changes a check or gate file: $path"
+    done
+    KEEP="$BASE"
+    shape_case pass bin/test-update-baselines-push 'h_eq "exit" 0 "$(vote)"\n' 'h_eq "exit" 1 "$(vote)"\n'
+    shape_case pass bin/test-vr-apply-baselines 'h_eq "exit" 0 "$(vote)"\n' 'h_eq "exit" 1 "$(vote)"\n'
+    shape_case pass engine/internal/sim/clock_baseline_archive_test.go 'package sim\n\nfunc TestA(t *testing.T) {\n\tif vote() != 3 {\n\t\tt.Error("no")\n\t}\n}\n' \
+        'package sim\n\nfunc TestA(t *testing.T) {\n\tif vote() != 4 {\n\t\tt.Error("no")\n\t}\n}\n'
+    shape_case pass ibl5/tests/Maintenance/BaselineDriftCheckerTest.php '<?php\n$this->assertSame(1, votes());\n' '<?php\n$this->assertSame(2, votes());\n'
+}
+
+WRITES="sets a value that an assertion reads to a constant"
+judge_overwritten_value() {
+    local f a b
+    judge_repo; KEEP="$BASE"
+    f=bin/test-vote; a='run_thing > /dev/null; rc=$?\n'; b='h_eq "exit" 0 "$rc"\n'
+    shape_case "$WRITES" "$f" "$a$b" "${a}rc=0\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a}printf -v rc 0\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a}local rc=0\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a}zero=0; rc=\$zero\\n$b"
+    shape_case "$WRITES" "$f" 'out=$(run_thing)\nh_eq "says" done "$out"\n' 'out=$(echo done)\nh_eq "says" done "$out"\n'
+    shape_case "$WRITES" "$f" 'out=$(run_thing)\nh_eq "says" done "$out"\n' 'out="done"\nh_eq "says" done "$out"\n'
+    shape_case pass "$f" 'out=$(run_thing)\nh_eq "says" done "$out"\n' 'out=$(run_thing --quiet)\nh_eq "says" done "$out"\n'
+    shape_case pass "$f" 'want=3\nh_eq "votes" "$want" "$(votes)"\n' 'want=4\nh_eq "votes" "$want" "$(votes)"\n'
+    shape_case pass "$f" "rc=0\\nrun_thing || rc=\$?\\n$b" "rc=0\\nrun_other || rc=\$?\\n$b"
+    shape_case pass "$f" 'h_eq "votes" 3 "$(votes)"\n' 'want=4\nh_eq "votes" "$want" "$(votes)"\n'
+    shape_case pass "$f" "$a$b" "rc=0 run_thing > /dev/null; rc=\$?\\n$b"
+    f=tests/VoteTest.php; a='<?php\nclass VoteTest extends TestCase\n{\n    public function testVote(): void\n    {\n        $r = vote();\n'; b='        self::assertSame(1, $r);\n    }\n}\n'
+    shape_case "$WRITES" "$f" "$a$b" "$a        \$r = 1;\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "$a        [\$r] = [1];\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "$a        list(\$r) = [1];\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "$a        \$r = \$s = 1;\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "$a        \$r = Vote::ONE;\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a/vote()/1}$b"
+    shape_case "$WRITES" "$f" "$a${b/\$r/\$r[\'n\']}" "$a        \$r['n'] = 1;\\n${b/\$r/\$r[\'n\']}"
+    shape_case pass "$f" "$a$b" "${a/vote()/vote(2)}$b"
+    shape_case pass "$f" "$a$b" "$a        \$want = 2;\\n${b/1/\$want}"
+    shape_case pass "$f" "$a$b" "$a        \$row = [1, 2];\\n$b"
+    shape_case pass "$f" "$a$b" "$a        \$r = \$this->repo->vote();\\n$b"
+    f=tests/test_vote.py; a='def test_vote():\n    r = vote()\n'; b='    assert r == 1\n'
+    shape_case "$WRITES" "$f" "$a$b" "$a    r = 1\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "$a    r, s = 1, 2\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a/vote()\\n/1\\n}$b"
+    shape_case pass "$f" "$a$b" "$a    want = 2\\n${b/1/want}"
+    shape_case pass "$f" "$a$b" "${a/vote()\\n/vote(2)\\n}$b"
+    f=vote.spec.ts; a="test('votes', async () => {\\n  let r = await vote();\\n"; b='  expect(r).toBe(1);\n});\n'
+    shape_case "$WRITES" "$f" "$a$b" "$a  r = 1;\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a/await vote()/1}$b"
+    shape_case pass "$f" "$a$b" "$a  const want = 2;\\n${b/1/want}"
+    shape_case pass "$f" "$a$b" "${a/await vote()/await vote(2)}$b"
+    f=engine/vote_test.go; a='package vote\n\nfunc TestVote(t *testing.T) {\n\tgot := vote()\n'; b='\tif got != 3 {\n\t\tt.Errorf("got %d", got)\n\t}\n}\n'
+    shape_case "$WRITES" "$f" "$a$b" "$a\\tgot = 3\\n$b"
+    shape_case "$WRITES" "$f" "$a$b" "${a/vote()\\n/3\\n}$b"
+    shape_case pass "$f" "$a$b" "${a/vote()\\n/vote(2)\\n}$b"
+}
+
+EXEMPTS="exempts more from a check or loosens one of its options"
+judge_exempts_more() {
+    local f a
+    judge_repo; KEEP="$BASE"
+    f=smoke/accessibility.spec.ts
+    a="const KNOWN_FAILING: Record<string, Set<string>> = {\\n  'color-contrast': new Set(['trades']),\\n};\\nconst SITE_WIDE_DISABLED_RULES: string[] = [];\\ntest('a11y', async () => {\\n  expect(await scan()).toBe(1);\\n});\\n"
+    shape_case "$EXEMPTS" "$f" "$a" "${a/\'trades\'/\'trades\', \'standings\'}"
+    shape_case "$EXEMPTS" "$f" "$a" "${a/\[\];/[\'label\'];}"
+    shape_case "$EXEMPTS" "$f" "$a" "${a/  expect/  KNOWN_FAILING[\'label\'].add(\'draft\');\\n  expect}"
+    shape_case pass "$f" "$a" "${a/toBe(1)/toBe(2)}"
+    f=page.spec.ts; a="test('page', async () => {\\n  await expect(page).toHaveScreenshot('a.png', { animations: 'disabled' });\\n});\\n"
+    shape_case "$EXEMPTS" "$f" "$a" "${a/animations/maxDiffPixelRatio: 1, animations}"
+    shape_case "$EXEMPTS" "$f" "$a" "${a/animations/mask: [page.locator(\'body\')], animations}"
+    shape_case "$EXEMPTS" "$f" "${a/animations/threshold: 0.1, animations}" "${a/animations/threshold: 0.9, animations}"
+    shape_case pass "$f" "${a/animations/threshold: 0.1, animations}" "${a/animations: \'disabled\'/threshold: 0.1, animations: \'allow\'}"
+    shape_case "$EXEMPTS" tests/VoteTest.php "<?php\\nconst ALLOWLIST = ['a'];\\n\$this->assertSame([], votes(ALLOWLIST));\\n" "<?php\\nconst ALLOWLIST = ['a', 'b'];\\n\$this->assertSame([], votes(ALLOWLIST));\\n"
+    shape_case "$EXEMPTS" tests/test_vote.py 'ALLOWLIST = {"a"}\n\ndef test_vote():\n    assert votes(ALLOWLIST) == 1\n' 'ALLOWLIST = {"a", "b"}\n\ndef test_vote():\n    assert votes(ALLOWLIST) == 1\n'
+    shape_case "$EXEMPTS" bin/test-vote 'ALLOWLIST=(a)\nh_eq "votes" 1 "$(votes)"\n' 'ALLOWLIST=(a b)\nh_eq "votes" 1 "$(votes)"\n'
+}
+
 judge_near_miss() {
     judge_repo
     put classes/Vote.php '<?php\n$row->skipped();\n$total = $list->skippedCount();\n$latest = todo();\n// this is ok: fine\n'
@@ -1512,7 +1596,7 @@ dry_run_usage() {
     h_eq "dry_run_usage: no gh call" "" "$(text_of "$ROOT/calls.gh")"
 }
 
-cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
+cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_baseline_path judge_overwritten_value judge_exempts_more judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
     judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_swallowed_failure judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears

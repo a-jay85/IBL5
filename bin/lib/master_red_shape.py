@@ -25,8 +25,10 @@ class ShapeError(Exception):
 
 
 class Frame:
-    def __init__(self, header, func=False):
+    def __init__(self, header, func=False, start=0, brace=0):
         self.header = header
+        # Where the header starts, and where it ends.
+        self.start, self.brace = start, brace
         self.func = func
         self.suffix = ""
 
@@ -215,7 +217,7 @@ def shape_c(text, lang, helper=None):
             header = squash(code[start:at])
             if lang == "go":
                 header = go_condition(header)
-            frames.append(Frame(header, bool(C_FUNC.search(mask[start:at].strip()))))
+            frames.append(Frame(header, bool(C_FUNC.search(mask[start:at].strip())), start, at))
             saved.append(parens)
             start, parens = at + 1, 0
         elif mark == "}":
@@ -529,7 +531,7 @@ def shape_sh(text, helper):
         before = prefix(at)
         if stmts[-1].start is None:
             stmts[-1].start = at
-        frames.append(Frame(f"{before} {kind}".strip(), func))
+        frames.append(Frame(f"{before} {kind}".strip(), func, at))
         kinds.append([kind, at, len(frames), ""])
 
     def closed(kind, at, end):

@@ -187,6 +187,14 @@ rule_case() {  # <label> <body> <reason>
     assert_refused "$1" "$3"
 }
 
+tests_only_case() {  # <label> <body>: the stack is only for tests, so the plan passes
+    new_env
+    mk_plan "$2"
+    run_cb demo --dry-run
+    h_contains "$1: passes" "$OUT" 'text checks: pass'
+    h_not_contains "$1: no refusal" "$OUT" 'refuse:'
+}
+
 stand_in_flags() {  # <verb>: the flags bin/cloud/gh's own parser takes for that verb
     python3 - "$REPO/bin/cloud/gh" "$1" <<'PY'
 import runpy, sys
@@ -231,19 +239,15 @@ case_gh_flags() {
 }
 
 case_rules() {
+    local step
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
-    rule_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.' 'runs a local-stack test: Run `bin/db-test-up'
-    rule_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.' 'runs a local-stack test: run'
-    rule_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.' 'runs a local-stack test: bin/e2e-wt'
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
-    rule_case 'test db in a phase' 'Then `bin/test db` passes.' 'runs a local-stack test: bin/test db'
-    rule_case 'composer test db in a phase' 'Then `composer run test:db` passes.' 'runs a local-stack test: composer run test:db'
+    rule_case 'run wt-preview' 'Run `bin/wt-preview demo` so the owner can compare both views.' 'starts a local stack'
+    rule_case 'wt-preview of a PR' 'Then `bin/wt-preview #3890`.' 'starts a local stack'
     rule_case 'mutation check bare host' $'## Executable Mutations\n\n- file: a.php\n  check: curl -sf demo.localhost/x' 'a mutation check needs a local stack: curl -sf demo.localhost/x'
-    rule_case 'test e2e in a phase' 'Then `bin/test e2e` passes.' 'runs a local-stack test: bin/test e2e'
-    rule_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts' 'runs a local-stack test: npx playwright test'
     rule_case 'mutation check' $'## Executable Mutations\n\n- file: a.php\n  check: docker compose ps' 'a mutation check needs a local stack: docker compose ps'
     rule_case 'db-query single quotes' "Check with bin/db-query 'SELECT 1'." 'reads the local database'
     rule_case 'button' $'Press the Save button\non real data.' 'presses a button on real data'
@@ -270,6 +274,11 @@ case_rules() {
     rule_case 'home plan script' 'Run bash "$HOME/claude-plans/demo-corpus.sh".' 'names a file only the laptop has: $HOME/claude-plans/demo-corpus.sh'
     rule_case 'home sibling repo' 'Edit ~/GitHub/IBL5-backlog/a.md.' 'names a file only the laptop has: ~/GitHub/IBL5-backlog/a.md'
     rule_case 'home other plan' 'Read ~/claude-plans/other-design.md.' 'names a file only the laptop has: ~/claude-plans/other-design.md'
+    for step in $'> ```bash\n> echo hi\n> ```' $'>```bash\n>echo hi\n>```' $'> - ~~~\n>   echo hi\n>   ~~~' $'> ```bash\n> echo hi\n```'; do
+        rule_case "gh list search after a quoted fence [$step]" "$step"$'\n\nRun gh pr list --state open\n--search foo and read it.' \
+            'uses a gh pr list flag the cloud lacks: --search'
+    done
+    rule_case 'gh list search in a quoted fence' $'> ```bash\n> gh pr list \\\n>   --search foo\n> ```' 'uses a gh pr list flag the cloud lacks: --search'
     rule_case 'gh list search' "Run \`gh pr list --state open --search 'foo' --json number,title\`." 'uses a gh pr list flag the cloud lacks: --search'
     rule_case 'gh view flag' $'```bash\ngh pr view 5 --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
     rule_case 'gh flag after a placeholder' 'Run `gh pr view <pr number> --comments`.' 'uses a gh pr view flag the cloud lacks: --comments'
@@ -291,7 +300,7 @@ case_matrix() {
         'bin/db-test-up && ls' 'bin/db-query "$(cat q.sql)"' 'cd ibl5 && bunx playwright test x' \
         'wget -q http://demo.localhost/ibl5/index.php' 'curl -sf demo.localhost/ibl5/index.php' \
         'curl -sf localhost:8080' 'bin/test db' 'bin/test db --filter X' \
-        'cd ibl5 && composer run test:db' 'composer -d ibl5 test:all'; do
+        'cd ibl5 && composer run test:db' 'composer -d ibl5 test:all' 'bin/wt-db-test demo'; do
         new_env
         mk_plan "$(matrix_body "$cmd")"
         run_cb demo --dry-run
@@ -1174,7 +1183,903 @@ case_launchd_real() {
     fi
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons model state state-gh dry-run creds payload fire secret
+# bin/cloud-build lets a plan skip a local chromium or mutators run because CI runs
+# both on every PR. This fails when that stops being true.
+wf_live() {  # <workflow file>: its text with no comments, whole-line or trailing
+    sed -E 's/(^|[[:space:]])#.*$/\1/' "$1"
+}
+
+wf_runs_project() {  # <workflow file> <project>: rc 0 when a live line names it
+    wf_live "$1" | grep -F -- "--project=$2 " >/dev/null
+}
+
+case_ci_projects() {
+    local wf="$REPO/.github/workflows/e2e-tests.yml" pr p rc
+    h_tmp T
+    sed '/^ *--project=mutators /s/^/#/' "$wf" > "$T/wf.yml"
+    for p in chromium mutators; do
+        rc=0
+        wf_runs_project "$wf" "$p" || rc=$?
+        h_eq "ci-projects: CI runs $p" 0 "$rc"
+    done
+    rc=0
+    wf_runs_project "$T/wf.yml" mutators || rc=$?
+    h_eq "ci-projects: a commented-out command does not count" 1 "$rc"
+    sed 's/^ *--project=mutators /  --workers=1 # &/' "$wf" > "$T/wf.yml"
+    rc=0
+    wf_runs_project "$T/wf.yml" mutators || rc=$?
+    h_eq "ci-projects: a trailing comment does not count" 1 "$rc"
+    pr=$(wf_live "$wf" | awk '/^  pull_request:/ { on = 1; next } /^  [a-z]/ { on = 0 } on')
+    h_contains "ci-projects: runs on new pushes" "$pr" "synchronize"
+    h_not_contains "ci-projects: no branch filter" "$pr" "branches"
+    h_not_contains "ci-projects: no path filter" "$pr" "paths"
+    for p in ibl5/tests/e2e/flows/x.spec.ts ibl5/classes/Trading/TradeOffer.php; do
+        rc=0
+        "$REPO/bin/website-affecting" <<<"$p" >/dev/null 2>&1 || rc=$?
+        h_eq "ci-projects: $p starts the E2E jobs" 0 "$rc"
+    done
+}
+
+case_stack_db_tests() {
+    tests_only_case 'db-test-up in a phase' $'3. Run `bin/db-test-up\ndemo` and read the output.'
+    tests_only_case 'db-test-up with no slug' 'Then run `bin/db-test-up`.'
+    tests_only_case 'test db in a phase' 'Then `bin/test db` passes.'
+    tests_only_case 'composer test db in a phase' 'Then `composer run test:db` passes.'
+    tests_only_case 'stack then database group' 'Start it with `bin/wt-stack start demo`. Run the new file in the `database` group.'
+    tests_only_case 'red run in the next paragraph' $'**Setup.** Start its stack with `bin/wt-stack start demo`.\n\n**Red run.** `bin/wt-db-test demo` must report testX as FAILED.'
+    tests_only_case 'only words about tests' $'Start the worktree stack with `bin/wt-stack start demo` and leave it up through `bin/post-plan-now`. Run the new file plus `FooTest` in the `database` group. Expected: both new tests fail on the old roster.\n\nThen `bin/wt-stack stop demo`.'
+    tests_only_case 'stacked branch' $'Stacks on `other-branch`, which renames a column.\n\nRun `bin/wt-stack start demo`, then `bin/wt-db-test demo`.'
+    tests_only_case 'mutation block is judged by its check' $'Run `bin/wt-stack start demo`, then `bin/wt-db-test demo`.\n\n## Executable Mutations\n\nRows 3 and 7 need the stack.\n```yaml\nrow: 6\nfile: a.php\nmatch: submit()\nreplace: press()\ncheck: grep -q x a.php\n```'
+    tests_only_case 'harmless comment in a fence' $'```bash\nbin/wt-up demo --seed  # seeded database\nbin/db-test-up demo\n```'
+    tests_only_case 'commands in a fence' $'Run these:\n```bash\nbin/wt-up demo\nbin/db-test-up demo\n```'
+}
+
+case_stack_e2e() {
+    tests_only_case 'e2e-wt in a phase' 'Then `bin/e2e-wt <slug> smoke.spec.ts` passes.'
+    tests_only_case 'test e2e in a phase' 'Then `bin/test e2e` passes.'
+    tests_only_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts'
+    tests_only_case 'mutators project is no mutation' 'Start it with `bin/wt-stack start demo`, then run `bunx playwright test --project=mutators --workers=1 tests/e2e/flows/x.spec.ts`.'
+    tests_only_case 'arrow after a bare command' 'Run bin/e2e-wt demo a.spec.ts -> green.'
+    # shellcheck disable=SC2016  # the plan holds the substitution as text
+    tests_only_case 'host from the worktree name' 'Run `BASE_URL="http://$(basename "$(git rev-parse --show-toplevel)").localhost/ibl5/" npx playwright test a.spec.ts`.'
+    tests_only_case 'redirect is not red' 'Run `BASE_URL=http://demo.localhost/ibl5/ npx playwright test a.spec.ts` and check the redirect.'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=https://iblhoops.net/ibl5/ npx playwright test a.spec.ts` after deploy.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=http://localhost.example.com/ibl5/ npx playwright test a.spec.ts`.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+    rule_case 'BASE_URL not local' 'Run `BASE_URL=http://localhost@iblhoops.net/ibl5/ npx playwright test a.spec.ts`.' \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+    tests_only_case 'test e2e with a file' 'Run `bin/test e2e -- flows/x.spec.ts`.'
+    tests_only_case 'PHPUnit red run in its own section' $'Sanity mutation (one-time): change the ternary, the PHPUnit test must fail.\n\n## Phase 2\n\nRun `bunx playwright test a.spec.ts`.'
+}
+
+STACK_DB_STEP=$'Start it with `bin/wt-stack start demo`, then run `bin/wt-db-test demo`.\n\n'
+
+stack_blocked_case() {  # <added sentence> <reason in brackets>
+    rule_case "blocked [$1]" "$STACK_DB_STEP$1" "starts a local stack: bin/wt-stack start ($2"
+}
+
+# The same steps in other spellings: a wrapper, a path, a safe command first, another verb.
+stack_gate_shapes() {
+    local step
+    for step in 'Run `mysql ibl5 -e '"'select * from ibl_plr'"'`.' 'Run `mariadb ibl5_test -e '"'delete from x'"'`.' \
+        'Run `sudo bin/db-migrate`.' 'Run `timeout 60 bin/db-migrate`.' 'Run `env A1=1 bin/db-migrate`.' \
+        'Run `scripts/load.sh`.' 'Start `bin/db-migrate`.' 'Kick off `bin/db-migrate`.' 'First, `bin/db-migrate`.' \
+        'Do `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/db-migrate`.' 'Run bin/check-docs and bin/db-migrate.' \
+        'Run `bin/check-docs` and `python3 scripts/load.py`.' 'Run `mysql ibl5`.' 'Run `mysql my-db -e "select 1"`.' \
+        'Run `/usr/bin/mysql ibl5 -e "select 1"`.' 'Run `cat a.sql | mysql ibl5`.' 'Pipe the dump into `mysql ibl5`.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    for step in 'Login as admin and check the roster.' 'Authenticate as a GM.' 'Hit Save and compare the roster.' \
+        'Select a player, then hit the save button.' 'Double-click the row.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    stack_blocked_case 'Run `npx playwright codegen`.' 'opens a page on the local stack'
+    # A flag that loads production or snapshot data is no part of a plain start.
+    for step in 'bin/wt-up demo --prod' 'bin/wt-up --pr demo --prod' 'bin/wt-stack start demo --prod' \
+        'bin/wt-up demo --snapshot backups/league.sql.gz' 'bin/wt-stack start demo --snapshot=league.sql.gz'; do
+        for body in "Run \`$step\`, then run \`bin/test db\`." "Run $step first, then run bin/test db."; do
+            new_env
+            mk_plan "$body"
+            run_cb demo --dry-run
+            h_eq "real data [$body]: exit 3" 3 "$RC"
+            h_contains "real data [$body]: reason" "$OUT" '(uses real data: '
+        done
+    done
+    tests_only_case 'a seeded start' 'Run `bin/wt-up demo --seed`, then run `bin/test db`.'
+    tests_only_case 'a start with no data' 'Run `bin/wt-stack start demo --no-data`, then run `bin/test db`.'
+    # A fence inside a list item is indented, and a pasted session keeps its prompt.
+    for step in $'1. Next:\n   ```bash\n   bin/db-migrate\n   ```' $'Next:\n```\n$ bin/db-migrate\n```' \
+        $'1. Next:\n   ```bash\n   $ php scripts/rebuild.php\n   ```'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    # A code span that starts a line opens no fence, so the item below stays its own step.
+    stack_blocked_case $'\n\n```bin/test unit``` is the check.\n\n- Run `bin/db-migrate`.\n- Read the output.' \
+        'uses the app outside a test'
+    tests_only_case 'tests in an indented fence' $'1. Next:\n   ```bash\n   $ bin/wt-up demo\n   bin/db-test-up demo\n   ```'
+    for step in 'Edit `bin/check-docs` and `bin/db-migrate`.' 'Run `bin/check-docs`. Edit `bin/db-migrate`.' \
+        'Run `bin/check-docs` and edit `bin/db-migrate`.' 'Run `bin/check-docs` and `bin/check-prose`.' \
+        'Do the same for `bin/db-migrate`.' 'Start the change in `bin/db-migrate`.' 'Run `time bin/test-cloud-build`.' \
+        'The `mysql` client and the `mariadb` service stay.' 'Edit `ibl5/scripts/load.sh`.' \
+        'Hit counts stay in `ibl5/a.php`.' 'Login and registration produce the same bytes.' 'Keep the double-click handler.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
+}
+
+# A command can also sit after a shell word, inside $( ), behind xargs, late in a list of runs,
+# or on a mutation check line.
+stack_nested_commands() {
+    local step fence=$'Next:\n```bash\n' start
+    for step in 'if bin/db-migrate; then echo ok; fi' 'OUT=$(bin/db-migrate)' 'echo "$(bin/db-migrate)"' \
+        'for f in a b; do bin/db-migrate; done' 'while ! bin/db-migrate; do sleep 1; done' '(bin/db-migrate)' \
+        'ls ibl5/scripts | xargs -n1 php' 'ls ibl5/scripts | xargs -I {} php {}' 'ls a | xargs bash -x' 'ls a | xargs bin/db-migrate' \
+        'find ibl5/scripts -name "a*" -exec php {} \;' 'for f in a b; do php "$f"; done'; do
+        stack_blocked_case "$fence$step"$'\n```' 'uses the app outside a test'
+    done
+    for step in 'if bin/check-docs; then echo ok; fi' 'OUT=$(bin/check-docs)' 'for f in a b; do php -l "$f"; done' \
+        'ls ibl5/classes | xargs -n1 php -l' 'ls bin | xargs bash -n' 'ls ibl5 | xargs -n1 grep -l bin/load.sh'; do
+        tests_only_case "nested safe command [$step]" "$STACK_DB_STEP$fence$step"$'\n```'
+    done
+
+    for step in 'Run `bin/wt-db-test demo` and `bin/db-migrate`.' \
+        'Run `git status` and `bin/db-migrate`.' 'Run `git status`, `bin/check-docs a b`, then `python3 scripts/load.py`.' \
+        'Run bin/wt-db-test demo and bin/db-migrate.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    # `bin/test db` breaks a second rule, so this plan has two reasons.
+    new_env
+    mk_plan "$STACK_DB_STEP"'Run `bin/test db` and `bin/db-migrate`.'
+    run_cb demo --dry-run
+    h_contains 'blocked after bin/test db' "$OUT" 'starts a local stack: bin/wt-stack start (uses the app outside a test'
+    for step in 'Run `bin/wt-db-test demo` and edit `bin/db-migrate`.' 'Run `git status` and `bin/check-docs a`.' \
+        'Run `bin/wt-db-test demo`. Edit `bin/db-migrate`.' 'Run bin/wt-db-test demo and edit bin/db-migrate.'; do
+        tests_only_case "safe list of runs [$step]" "$STACK_DB_STEP$step"
+    done
+
+    start=$'\n\n## Executable Mutations\n\n- file: a.php\n  check: '
+    for step in 'bin/db-migrate' 'php scripts/rebuild.php' '`bin/db-migrate`' 'cd ibl5 && php scripts/rebuild.php'; do
+        stack_blocked_case "$start$step" 'uses the app outside a test'
+    done
+    for step in 'grep -q x ibl5/a.php' '! grep -q x bin/db-migrate' 'bash bin/test-cloud-build rules' \
+        'cd ibl5 && vendor/bin/phpunit --filter FooTest' 'python3 -m pytest tests/test_a.py' 'php -l ibl5/a.php'; do
+        tests_only_case "safe check line [$step]" "$STACK_DB_STEP$start$step"
+    done
+}
+
+# A quote that ends takes its open fence with it, so the text below is read as prose.
+stack_unclosed_quoted_fence() {
+    local after
+    for after in $'\n\nClick Save on the roster.' $'\nClick Save on the roster.' \
+        $'\n\nClick Save on the roster.\n\n```bash\nbin/check-docs\n```'; do
+        stack_blocked_case $'> ```bash\n> bin/check-docs'"$after" 'acts on the site'
+    done
+    stack_blocked_case $'> ```bash\nbin/check-docs\n\nClick Save on the roster.\n\n```bash\nbin/check-docs\n```' 'acts on the site'
+    tests_only_case 'quote ends an open fence' "$STACK_DB_STEP"$'> ```bash\n> bin/check-docs\n\nEdit the roster class.\n\n```bash\nbin/check-docs\n```'
+    stack_blocked_case $'> ```bash\n> bin/check-docs\n\n```bash\nbin/check-docs\n\nEdit the roster class.' 'a code fence on line'
+}
+
+# The blank-text check must not slow down with the square of the plan size.
+case_large_plan() {
+    local body began
+    body=$(awk 'BEGIN { for (i = 0; i < 20000; i++) print "Edit the roster class and keep its name as it is now." }')
+    new_env
+    mk_plan "$body"
+    began=$SECONDS
+    LC_ALL=C.UTF-8 run_cb demo --dry-run  # the old check was slowest on multibyte text
+    h_eq "large plan: read in under 30 s" yes "$([ $((SECONDS - began)) -lt 30 ] && echo yes || echo "no, $((SECONDS - began)) s")"
+}
+
+# Each step gets its own checks, so many steps must not start many programs each.
+case_many_steps() {
+    local start=$SECONDS i steps=""
+    for ((i = 1; i <= 400; i++)); do
+        steps+="- Edit the trade class so rule $i keeps its order. The new test reads row $i."$'\n'
+    done
+    tests_only_case 'many steps' "$STACK_DB_STEP$steps"
+    h_eq "many steps: read in under 60 s" yes "$([ $((SECONDS - start)) -lt 60 ] && echo yes || echo "no, $((SECONDS - start)) s")"
+    stack_blocked_case "$steps"'- Click Save on the Team screen.' 'acts on the site'
+}
+
+case_stack_blocked() {
+    stack_nested_commands
+    stack_unclosed_quoted_fence
+    stack_blocked_case 'Then fetch `http://demo.localhost/ibl5/modules.php?name=Team`.' 'opens a page on the local stack'
+    stack_blocked_case 'Then open the trade page.' 'opens a page on the local stack'
+    # No phase holds a spec run command, and the red run is still asked for.
+    stack_blocked_case 'Write the Playwright spec. It must fail on the unchanged code; run it first.' 'needs a local E2E run to go red'
+    stack_blocked_case 'Write a spec a.spec.ts and run it; watch it fail.' 'needs a local E2E run to go red'
+    local when
+    for when in 'before implementing' 'BEFORE editing' 'on master first' 'prior to the change'; do
+        e2e_refused_case "Run \`bunx playwright test a.spec.ts\` $when." 'needs a local E2E run before the edit'
+        # The row adds a refusal of its own, so only the reason is checked.
+        new_env
+        mk_plan "$STACK_DB_STEP"$'\n\n'"$(matrix_body "bunx playwright test a.spec.ts $when")"
+        run_cb demo --dry-run
+        h_eq "matrix row $when: exit 3" 3 "$RC"
+        h_contains "matrix row $when: why" "$OUT" 'needs a local E2E run before the edit'
+    done
+    stack_blocked_case $'Then check the roster.\n\nSubmit the depth chart form and compare the roster.' 'acts on the site'
+    stack_blocked_case $'Read the class.\n\nClick the Save button.' 'acts on the site'
+    stack_blocked_case $'### On the worktree stack\n\n1. Tick a player and look for the split.' 'may use the stack for more than tests'
+    stack_blocked_case $'Write a.spec.ts.\n\nRun it and watch it fail.' 'needs a local E2E run to go red'
+    stack_blocked_case 'Then open the Trading page and confirm the new column.' 'opens a page on the local stack'
+    stack_blocked_case 'Confirm in the browser that the new banner shows.' 'looks at the site by hand'
+    stack_blocked_case 'Verify the trade flow in a real browser.' 'looks at the site by hand'
+    stack_blocked_case 'Click the button in a browser.' 'looks at the site by hand'
+    stack_blocked_case 'Check the actions by hand on the worktree stack.' 'looks at the site by hand'
+    stack_blocked_case 'Check the actions by hand on our `demo` stack.' 'looks at the site by hand'
+    local step
+    for step in 'On that stack, submit the form.' 'On our stack, submit the form.' \
+        'On the `demo` stack, submit the form.' "On the site's stack, submit the form."; do
+        stack_blocked_case "$step" 'may use the stack for more than tests'
+    done
+    stack_blocked_case 'Then navigate to `/ibl5/modules.php?name=Team&teamid=1` and confirm the column.' 'opens a page on the local stack'
+    stack_blocked_case 'Then open the `Team` page.' 'opens a page on the local stack'
+    stack_blocked_case 'Then open `modules.php?name=Trading`.' 'opens a page on the local stack'
+    stack_blocked_case 'Then check the form in Chrome.' 'looks at the site by hand'
+    stack_blocked_case 'Compare the rows on real data.' 'uses real data'
+    stack_blocked_case 'Use a prod-copy database.' 'uses real data'
+    stack_blocked_case 'Use a copy of production.' 'uses real data'
+    stack_blocked_case 'Count the rows in the gitignored backups.' 'uses real data'
+    stack_blocked_case 'Open each zip in the main-checkout backups.' 'uses real data'
+    stack_blocked_case 'Read every archive in `GitHub/IBL5/ibl5/backups`.' 'uses real data'
+    stack_blocked_case 'Take the before dump.' 'dumps or compares data'
+    stack_blocked_case 'Run `php /tmp/rows.php`.' 'dumps or compares data'
+    stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
+    stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
+    stack_blocked_case 'Run `docker logs ibl5-php` and look for warnings.' 'reads the local database'
+    stack_blocked_case 'Run `docker compose logs php`.' 'reads the local database'
+    # A later step need not say "stack" to use the app.
+    for step in 'Click Save and compare the roster.' 'Click the **Save** button.' \
+        'Press `Reject` on the offer and compare the roster.' 'Submit the depth chart and compare the roster.' \
+        'Sort the table, then click Save.' '1. **Tap** `Waive`.' '- [ ] Press the second Reject.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in $'## Phase 2\n\nRun `php bin/rebuild-standings.php` and compare the counts.' \
+        'Apply it with `bin/db-migrate`, then count the rows.' 'Then run `bin/regen-schema-dump`.' \
+        'Check `/ibl5/api/v1/players` returns 200.' 'The route `/ibl5/api/v1/players` still returns 200.' \
+        'Send a POST to `/ibl5/api/v1/offers`.' 'Run `php -r "echo 1;"` for the count.' \
+        'Rebuild the rows with `php ibl5/scripts/rebuild.php`.' 'Load it with `mariadb -u root ibl5`.' \
+        $'Next:\n```bash\ncd ibl5 && php scripts/rebuild.php\n```' $'Next:\n```bash\nbin/db-migrate\n```' \
+        'Run `php -l ibl5/a.php && php ibl5/a.php`.' 'Run `bin/check-docs; bin/db-migrate`.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    # Naming a file or a PR, or running a check, is no use of the app.
+    for step in 'Edit `bin/db-migrate` and `php/a.php`.' 'Submit the PR.' '## Phase 2: Submit handler' \
+        'Click handler: move it to `ibl5/jslib/a.js`.' 'Run `php -l ibl5/a.php`, then `bin/check-docs`.' \
+        'Run `cd ibl5 && vendor/bin/phpunit --filter Foo` with `bin/test-cloud-build`.' \
+        $'Next:\n```bash\nbin/check-prose --files a.md\nphp -l ibl5/a.php\nbin/wt-db-test demo\n```' \
+        'The test calls the route `/ibl5/api/v1/players` in `RouteTest`.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
+    # A preview has no test beside it. With one, the preview is still a use of the app.
+    for step in 'Run `bin/wt-preview demo` so the owner can compare both views.' 'Run `bin/wt-preview`.'; do
+        stack_blocked_case "$step" 'no database test or E2E spec is named with it'
+    done
+    # A command named after a few words, behind an interpreter, or alone in a list.
+    for step in 'Apply the migration: `bin/db-migrate`.' 'Run the backfill script `bin/db-migrate`.' \
+        'Run `bash bin/db-migrate`.' 'Run `python3 scripts/load.py`.' 'Then run bash -x ibl5/scripts/a.sh.' \
+        'Run the loader `node scripts/load.js`.' $'Next:\n```bash\nbash bin/db-migrate\n```' \
+        '- `bin/db-migrate`' $'## Phase 2\n\n- `bin/db-migrate`' $'Run these commands:\n\n- `bin/db-migrate`' \
+        $'## Steps\n\n- `bin/db-migrate`' $'## Critical files\n\n1. `bin/db-migrate`' \
+        $'Files to edit, then run:\n\n- `bin/db-migrate`' \
+        'Run `bin/wt-preview demo`, then run `bin/wt-db-test demo`.' \
+        '- `bin/db-migrate` to apply the new column.' '- `bin/db-migrate` (applies the new column)' \
+        '- [ ] **`bin/db-migrate`** (to apply it)' '1. `bin/db-migrate` for loading the rows' \
+        'Run `mysql ibl5 -e "select 1"`.' 'Run `mariadb ibl5_test -e "select 1"`.' 'Load it with `mysql ibl5 < dump.sql`.' \
+        'Lint with php -l ibl5/a.php and then run bin/db-migrate to apply it.' \
+        'Check php -v, then run bin/db-migrate.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    for step in 'Log in and check the roster.' 'Log in to the site and check the roster.' 'Sign in as a GM.' \
+        'Have the GM click Save and compare.' 'Ask the user to press Reject.' 'You must submit the depth chart.' \
+        'The commissioner should then tap Waive.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Edit `bin/db-migrate`.' '- `bin/db-migrate`: add a flag' \
+        $'## Critical files\n\n- `bin/db-migrate`\n- `ibl5/classes/Team.php`\n- `bin/regen-schema-dump`' \
+        $'Files to change:\n\n- `bin/db-migrate`' 'Apply the same change to `bin/db-migrate`.' \
+        'Run `bash -n bin/db-migrate`.' 'Run `python3 -m pytest tests/test_a.py`.' 'Run `bash bin/test-cloud-build`.' \
+        'MariaDB 10 - see the note.' 'The mariadb 10 - see the note.' 'Check the log in the terminal.' \
+        'The GM sees a click handler.' 'Edit `bin/wt-preview`.' 'Run `bin/wt-list` and `bin/wt-status`.' \
+        $'## Critical files\n\n- `bin/db-migrate` (applies one file at a time)' '- `bin/db-migrate` (new flag)'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
+    stack_gate_shapes
+    # nit B: a row can use the app too, but a row that CI runs does not.
+    local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    stack_blocked_case $'\n\n'"$head"'| 1 | request /ibl5/api/v1/players on the worktree stack | API | post-impl | manual |' \
+        'uses the app outside a test'
+    # A row that uses the stack is judged like a paragraph, whichever cell holds the step.
+    for step in '| 1 | on the worktree stack, toggle dark mode and compare the roster | Manual | post-impl | page |' \
+        '| 1 | toggle dark mode and compare the roster | Manual | post-impl | worktree stack |' \
+        '| 1 | the roster on the worktree stack | Manual | post-impl | toggle dark mode |' \
+        '| 1 | the roster on the worktree stack | CLI-executable | post-impl | toggle dark mode |' \
+        '| 1 | the roster on the worktree stack | PHPUnit | CI | `FooTest`, then toggle dark mode |'; do
+        stack_blocked_case $'\n\n'"$head$step" 'may use the stack for more than tests: toggle'
+    done
+    for step in '| 1 | on the worktree stack, the new column is stored | PHPUnit | CI | `FooTest` |' \
+        '| 1 | the new column renders on the worktree stack | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |' \
+        '| 1 | toggle dark mode stores the choice | PHPUnit | CI | `FooTest` |' \
+        '| 1 | the database tests pass on the worktree stack | CLI | post-impl | `bin/wt-db-test demo` |' \
+        '| 1 | the database tests pass on the worktree stack | CLI-executable | post-impl | exits 0 |' \
+        '| 1 | the worktree stack stores the toggle | CLI-executable | post-impl | `bin/test-wt-up` |'; do
+        tests_only_case "row about tests [$step]" "$STACK_DB_STEP$head$step"
+    done
+    tests_only_case 'rows CI runs' "$STACK_DB_STEP$head"'| 1 | GET /ibl5/api/v1/players returns 200 | API | CI | `tests/e2e/api/a.spec.ts` |
+| 2 | click Save stores the row | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |
+| 3 | submit the form stores it | PHPUnit | CI | `FooTest` |'
+    # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
+    local start_cmd='bin/wt-up demo'
+    stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+    for start_cmd in 'bin/wt-up' 'bin/wt-preview'; do
+        stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+        stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    done
+    tests_only_case 'a row about the wt-up file' "$STACK_DB_STEP$head"'| 1 | `bin/wt-up` keeps its flag | CLI | CI | `bin/test-wt-up` |'
+    start_cmd='bin/wt-up demo'
+    stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    # A database test in the row or check adds its own refusal, so there are two.
+    start_cmd='bin/wt-stack start demo && bin/wt-db-test demo'
+    local body
+    for body in "$(matrix_body "$start_cmd")" $'## Executable Mutations\n\n- check: '"$start_cmd"; do
+        new_env
+        mk_plan "$STACK_DB_STEP"$'\n\n'"$body"
+        run_cb demo --dry-run
+        h_eq "blocked start and db test: exit 3" 3 "$RC"
+        h_contains "blocked start and db test: start reason" "$OUT" 'a matrix row or mutation check starts it'
+        h_contains "blocked start and db test: stack reason" "$OUT" 'needs a local stack'
+    done
+    # The stack refusal is gone here, so the later rule decides by itself.
+    rule_case 'later rule: button' "${STACK_DB_STEP}Press it by hand." 'presses a button on real data'
+    rule_case 'later rule: home file' "${STACK_DB_STEP}"'Read `~/.claude/x.json`.' 'names a file only the laptop has'
+    tests_only_case 'real database is not real data' "${STACK_DB_STEP}Prove it against the real database."
+}
+
+e2e_refused_case() {  # <body> <reason in brackets>
+    rule_case "e2e refused [$1]" "$1" 'runs a local-stack test: '
+    h_contains "e2e refused [$1]: why" "$OUT" "($2"
+}
+
+case_stack_e2e_refused() {
+    local cmd
+    for cmd in 'bunx playwright test --config=playwright.visual.config.ts' \
+        'npx playwright test --project=setup' \
+        'npx playwright test --project webkit a.spec.ts' \
+        'npx playwright test --update-snapshots' \
+        'npx playwright test --repeat-each=10 a.spec.ts' \
+        "npx playwright test '--headed' a.spec.ts" \
+        'npx playwright test --grep "trade|waiver" --headed' \
+        "npx playwright test -g 'a;b&c' --headed" \
+        'bunx playwright test a.spec.ts 2>&1 --update-snapshots' \
+        'bunx playwright test a.spec.ts &>out.log --headed' \
+        'npx playwright test tests/e2e/smoke/visual-regression.spec.ts'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'bun run test:e2e:visual:update' 'bunx --bun playwright test --update-snapshots' \
+        'bun run playwright test --headed' 'npm run test:e2e -- --headed' 'yarn test:e2e:ui' \
+        'pnpm exec playwright test --headed' 'npm exec playwright test --headed' 'bun run test:e2e:serial' \
+        'bun run test:e2e:headed' 'bun run test:e2e:isolated' 'npm run test:e2e:visual'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'npx playwright@latest test --headed' 'npx @playwright/test test --headed' \
+        'ibl5/node_modules/.bin/playwright test --update-snapshots' 'playwright test --headed' \
+        'cd ibl5 && playwright test --ui'; do
+        e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
+        e2e_refused_case $'Next:\n```bash\n'"$cmd"$'\n```' 'runs Playwright in a way CI does not'
+    done
+    e2e_refused_case 'Then `bun run test:e2e:visual:update` refreshes the baselines.' 'runs Playwright in a way CI does not'
+    e2e_refused_case 'bunx --bun playwright test --update-snapshots' 'runs Playwright in a way CI does not'
+    for cmd in 'npx playwright@latest test a.spec.ts' 'node_modules/.bin/playwright test a.spec.ts' 'playwright test a.spec.ts'; do
+        tests_only_case "playwright spelling [$cmd]" "Run \`$cmd\`."
+    done
+    for cmd in 'bun run test:e2e' 'bunx --bun playwright test a.spec.ts' 'bun run playwright test a.spec.ts' \
+        'npm run test:e2e:a11y' 'yarn playwright test a.spec.ts'; do
+        tests_only_case "playwright spelling [$cmd]" "Run \`$cmd\`."
+        e2e_refused_case "On the old code \`$cmd\` must fail." 'needs a local E2E run to go red'
+        e2e_refused_case "Run \`$cmd\` before implementing." 'needs a local E2E run before the edit'
+    done
+    new_env
+    mk_plan "$STACK_DB_STEP$(matrix_body 'bun run test:e2e:visual:update')"
+    run_cb demo --dry-run
+    h_eq "matrix row script spelling: exit 3" 3 "$RC"
+    for cmd in 'before the code change' 'with the change stashed' 'with your edits stashed'; do
+        e2e_refused_case "Run \`bunx playwright test a.spec.ts\`. Run it $cmd." 'needs a local E2E run before the edit'
+    done
+    e2e_refused_case $'Run these:\n```bash\nbunx playwright test a.spec.ts \\\n  --config=playwright.visual.config.ts\n```' 'runs Playwright in a way CI does not'
+    e2e_refused_case $'Run these:\n```bash\nbin/e2e-wt demo \\\n  --update-snapshots\n```' 'runs Playwright in a way CI does not'
+    e2e_refused_case 'On the old code `bunx playwright test a.spec.ts` must fail.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nApply the spec mutations by hand.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\n## Phase 2\n\n**Negative check (mutation, then restore).** Change the view and re-run the league spec.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nTemporarily comment out the navigation and run it again.' 'needs a local E2E run to go red'
+    # The sabotage test misses these two, so each pins one other red-run test.
+    e2e_refused_case 'On the old code `bunx playwright test a.spec.ts` fails.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\n## Phase 2\n\nApply the mutations by hand.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nConfirm it fails before the fix.' 'needs a local E2E run to go red'
+    e2e_refused_case '**RED.** `bin/e2e-wt demo a.spec.ts` must report 1 failure.' 'needs a local E2E run to go red'
+    e2e_refused_case 'First run `bunx playwright test a.spec.ts` and confirm a failure, then fix the view.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Confirm a failure first:\n\n```bash\nbunx playwright test a.spec.ts\n```' 'needs a local E2E run to go red'
+    e2e_refused_case $'**Before editing.** Run both specs:\n```bash\nbunx playwright test a.spec.ts\n```' 'needs a local E2E run before the edit'
+    e2e_refused_case $'### Red run\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'### Before editing\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run before the edit'
+    e2e_refused_case $'### Red run\n\nUse the spec below.\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'**Red run.**\n\nRun `bunx playwright test a.spec.ts`.' 'needs a local E2E run to go red'
+    # The whole phase, every heading above the run, and any paragraph about a spec can ask for a red run.
+    e2e_refused_case $'Write the new spec and confirm it fails.\n\nThen `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 2: Red run\n\n### Spec\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'# Red run\n\n## Phase 2\n\n### Spec\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 2\n\n### Write\n\nIt must fail.\n\n### Run\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bin/e2e-wt demo a.spec.ts`.\n\nRead the output.\n\nIt fails on the missing column.' 'needs a local E2E run to go red'
+    e2e_refused_case $'## Phase 1\n\nWrite the spec and confirm it fails.\n\n## Phase 2\n\nRun `bin/e2e-wt demo a.spec.ts`.' 'needs a local E2E run to go red'
+    e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nIt must be green on the unchanged code.' 'needs a local E2E run before the edit'
+    # A matrix row alone can ask for the run before the edit.
+    local row=$'Run `bunx playwright test a.spec.ts`.\n\n## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    e2e_refused_case "$row"'| 1 | spec fails on the unfixed view | E2E | pre-impl | `bunx playwright test a.spec.ts` |' 'needs a local E2E run before the edit'
+    e2e_refused_case "$row"'| 1 | fails on the unfixed view | E2E | CI | `tests/e2e/a.spec.ts` |' 'needs a local E2E run before the edit'
+    tests_only_case 'post-impl row that says what breaks it' "$row"'| 1 | baseline rows stay; fails if the block is deleted | E2E | post-impl | `tests/e2e/a.spec.ts` |'
+}
+
+# A step that uses the stack or the site by another wording, and its near misses.
+case_stack_wordings() {
+    local step
+    for step in 'On the stack, run `bin/wt-db-test demo` and record the failure.' \
+        'On the stack, run `bin/wt-db-test demo` before editing.'; do
+        tests_only_case "test step [$step]" "$STACK_DB_STEP$step"
+    done
+    stack_blocked_case 'Record the roster on the stack.' 'may use the stack for more than tests'
+    for step in 'Then confirm the roster on the stack.' 'Check the standings on the stack.' \
+        'Expect the new roster on the stack.' 'Exercise the roster on the stack.'; do
+        stack_blocked_case "$step" 'may use the stack for more than tests'
+    done
+    for step in 'Confirm the stack is up.' 'Check that the tests pass on the stack.' \
+        'Confirm `FooTest` passes on the stack.' 'Check the containers are running.' \
+        'On the stack, expect both new tests to fail.'; do
+        tests_only_case "stack check [$step]" "$STACK_DB_STEP$step"
+    done
+    for step in 'Log in with the admin account and confirm the new menu entry shows.' \
+        'Log in. Confirm the new menu entry shows.' 'Confirm that clicking the Save button shows the banner.' \
+        'After submitting the trade form, confirm the players moved.' 'Sign in using a GM account.' \
+        'Log on as the commissioner.' 'After logging in, read the menu.' 'By pressing Reject, the offer goes away.' \
+        'When tapping Waive, read the flash.' 'After filling out the form, compare the roster.' \
+        'The GM must log in first.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Do this after submitting the PR.' 'Move the click handler into `ibl5/jslib/a.js`.' \
+        'Edit the login form template.' 'Add logging in `ibl5/classes/Team.php`.' \
+        'Log on every failure in the handler class.' 'Update the sign-in template.' \
+        'Stop before submitting the pull request.'; do
+        tests_only_case "no site action [$step]" "$STACK_DB_STEP$step"
+    done
+    for step in 'Check the Team page shows the new column.' 'Manually verify the trade flow end to end.' \
+        'Open Trade Block page and confirm.' 'Confirm the Standings screen lists it.' \
+        'Look at Free Agency page.' 'Verify trade flow.' 'Test the trade by hand.' \
+        'By hand, confirm the column.' 'Check that the column shows on the Team page.' \
+        'The tests pass, then check the Team page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'Open the Standings tab and check that the new column is there.' 'Check the League menu.' \
+        'Verify the trade dialog.' 'Open the owner panel.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'The GM clicks Save and sees the flash.' 'The user submits the trade and the offer appears.' \
+        'The admin then presses Reject.' 'The GM clicked `Save`.' 'Users submit the form.'; do
+        stack_blocked_case "$step" 'acts on the site'
+    done
+    for step in 'Check the menu class for the new link.' 'The spec `a.spec.ts` checks that the GM clicks Save.' \
+        'The user submits the PR.' 'Edit the tab template.'; do
+        tests_only_case "no site check [$step]" "$STACK_DB_STEP$step"
+    done
+    # "Open ... page" with an article has its own older reason.
+    stack_blocked_case 'Then visit Depth Chart page.' 'checks the site by hand'
+    for step in '`TeamPageTest` checks the Team page.' 'The spec `a.spec.ts` verifies the trade flow.' \
+        'In `a.spec.ts`, check Team page.' 'Update the Team page view in `ibl5/classes/Team.php`.' \
+        'Check the page class for the new column.' 'Check the control flow in the class.' \
+        'Confirm the number of rows per page stays 25.' 'Confirm the new test covers the Team page.'; do
+        tests_only_case "no page check [$step]" "$STACK_DB_STEP$step"
+    done
+    local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    stack_blocked_case $'\n\n'"$head"'| 1 | check the Team page | Manual | post-impl | page |' 'checks the site by hand'
+    for step in 'Query `ibl_team_info` and confirm 28 rows.' 'Then count the rows in `ibl_plr`.' \
+        'Select the new row from `ibl_trade_offers`.' 'Count the rows in the local database.' \
+        'Confirm the value in the database.' 'Check the row in the database to be sure.'; do
+        stack_blocked_case "$step" 'reads the local database'
+    done
+    for step in 'Change `TeamRepository` to query `ibl_team_info`.' 'The migration adds a column to `ibl_plr`.' \
+        'In the migration, count the rows of `ibl_plr`.' 'The method selects from `ibl_plr`.' \
+        'The value is stored in the database.' 'Count the tests in the `database` group.' 'Check the new case in the database tests.'; do
+        tests_only_case "no database read [$step]" "$STACK_DB_STEP$step"
+    done
+}
+
+case_stack_e2e_order() {
+    local body run='`bunx playwright test a.spec.ts`'
+    for body in "First run $run, then implement the view change." "Run $run first, then fix the view." \
+        "First, run $run, then write the view."; do
+        e2e_refused_case "$body" 'needs a local E2E run before the edit'
+    done
+    for body in "Run $run before writing the view code." "Run $run on the old view and see it break." \
+        "Run $run on the old code first, then fix the view." "Run $run before adding the column." \
+        "Run $run before updating \`TeamView.php\`." "Run $run against the current behaviour." \
+        "Run $run on the existing page." "Run $run on the original code."; do
+        e2e_refused_case "$body" 'needs a local E2E run '
+    done
+    for body in "Run $run and see it is broken." "Run $run; it breaks without the column."; do
+        e2e_refused_case "$body" 'needs a local E2E run to go red'
+    done
+    for body in "Run $run before writing the PR body." "Run $run, then open the PR." \
+        "Implement the view first, then run $run." "Run $run. Its breakpoint widths stay." \
+        "Run $run to cover the existing page."; do
+        tests_only_case "e2e order near miss [$body]" "$body"
+    done
+    local row=$'Run `bunx playwright test a.spec.ts`.\n\n## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    e2e_refused_case "$row"'| 1 | spec is red on the old view | E2E | CI | `tests/e2e/a.spec.ts` |' 'needs a local E2E run before the edit'
+    tests_only_case 'row about the existing page' "$row"'| 1 | the badge shows on the existing page | E2E | CI | `tests/e2e/a.spec.ts` |'
+}
+
+case_stack_pw_flags() {
+    local cmd
+    for cmd in 'bun --cwd ibl5 run test:e2e:visual:update' 'bun --cwd=ibl5 run test:e2e:headed' \
+        'npm --prefix ibl5 run test:e2e:ui' 'pnpm -C ibl5 test:e2e:serial' 'bun run --silent test:e2e:visual' \
+        'yarn --cwd ibl5 playwright test --headed'; do
+        e2e_refused_case "Run \`$cmd\` and also \`bunx playwright test a.spec.ts\`." 'runs Playwright in a way CI does not'
+    done
+    for cmd in 'bun --cwd ibl5 run test:e2e' 'npm --prefix ibl5 run test:e2e:a11y' 'bun run --silent test:e2e'; do
+        tests_only_case "pm flags [$cmd]" "Run \`$cmd\`."
+    done
+    for cmd in 'npx playwright test --reporter list a.spec.ts' 'npx playwright test --reporter=list a.spec.ts' \
+        'bunx playwright test a.spec.ts --reporter dot'; do
+        tests_only_case "reporter [$cmd]" "Run \`$cmd\`."
+    done
+    # A row that only names a script runs nothing.
+    for cmd in 'grep -q "bun run test:e2e" ibl5/README.md' "grep -c 'bunx playwright test' ibl5/README.md" \
+        '! grep -q "npm run test:e2e:ui" ibl5/package.json'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix mention [$cmd]: passes" 0 "$RC"
+        new_env
+        mk_plan "$STACK_DB_STEP$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix mention with stack [$cmd]: passes" 0 "$RC"
+    done
+    for cmd in 'bun run test:e2e' 'bash -c "bun run test:e2e"' "sh -c 'cd ibl5 && bunx playwright test'" \
+        'eval "bun run test:e2e"' '! grep -q "x" a.md \|\| bun run test:e2e' 'CI=1 bun --cwd ibl5 run test:e2e' \
+        'test -n "$(bunx playwright test --list)"' 'timeout 600 npx playwright test a.spec.ts' \
+        'BASE_URL="http://x" bunx playwright test' \
+        'bash --norc -c "bunx playwright test"' "bash -c -- 'bunx playwright test'" 'bash -c"bunx playwright test"' \
+        'bash --rcfile a.sh -c "bunx playwright test"' 'bash -o pipefail -ec "bunx playwright test"' \
+        'grep -c "x" a.md && bash --norc -c "bunx playwright test"' \
+        'grep -q "id=\"save\"" ibl5/x.php && bunx playwright test a.spec.ts -g "x"' \
+        'bash -c "grep -q \"x\" a.md && bunx playwright test"'; do
+        new_env
+        mk_plan "$(matrix_body "$cmd")"
+        run_cb demo --dry-run
+        h_eq "matrix run [$cmd]: exit 3" 3 "$RC"
+        h_contains "matrix run [$cmd]: reason" "$OUT" 'refuse: matrix row 1 needs a local stack'
+    done
+}
+
+# A sed that fails while it drops the worktree host leaves no text, which must not read as a safe step.
+case_stack_unreadable_host() {
+    local after
+    # The first call reads the whole plan. The later ones each read one step.
+    for after in 0 1 2; do
+        new_env
+        mk_plan "${STACK_DB_STEP}Using the stack, wipe everything."
+        cat > "$B/sed" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *show-toplevel*)
+    echo x >> "$B/sed-calls"
+    [ "\$(wc -l < "$B/sed-calls")" -le $after ] || exit 4 ;;
+esac
+exec $(command -v sed) "\$@"
+EOF
+        chmod +x "$B/sed"
+        run_cb demo --dry-run
+        h_eq "host sed fails after $after calls: exit 3" 3 "$RC"
+        h_contains "host sed fails after $after calls: refused" "$OUT" 'refuse: starts a local stack'
+        h_contains "host sed fails after $after calls: reason" "$OUT" 'could not '
+    done
+}
+
+case_stack_unexplained() {
+    local negated
+    for negated in 'Do not run `bin/wt-db-test demo`.' "Don't run \`bin/wt-db-test demo\`." \
+        'Never, on any stack, run `bin/wt-db-test demo`.' 'Leave it up without `bin/wt-db-test demo`.'; do
+        rule_case "negated test [$negated]" "Start it with \`bin/wt-stack start demo\`. $negated" \
+            'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    done
+    # Without a UTF-8 locale the curly apostrophe is three bytes.
+    local loc
+    for loc in C en_US.UTF-8; do
+        new_env
+        mk_plan $'Start it with `bin/wt-stack start demo`. Don\xe2\x80\x99t run `bin/wt-db-test demo`.'
+        OUT=$(cb_env "LC_ALL=$loc" -- "$CB" demo --dry-run 2>&1)
+        RC=$?
+        assert_refused "curly negation under $loc" \
+            'starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    done
+    rule_case 'comment on a stack command' \
+        $'```bash\nbin/wt-up demo --seed  # afterwards submit the form\nbin/wt-db-test demo\n```' \
+        'starts a local stack: bin/wt-up d (may use the stack for more than tests'
+    local start='Start it with `bin/wt-stack start demo`.' run='Run `bin/wt-db-test demo`.'
+    local why='starts a local stack: bin/wt-stack start (no database test or E2E spec is named with it'
+    rule_case 'stack alone' "$start" "$why"
+    rule_case 'seed file is no test' "$start"$'\n\nUse the tests/DatabaseIntegration/Fixtures/db-seed.sql accounts.' "$why"
+    rule_case 'test in another section' "$start"$'\n\n## Next\n\n'"$run" "$why"
+    rule_case 'test two paragraphs on' "$start"$'\n\nRead the class first.\n\n'"$run" "$why"
+    rule_case 'no-run only' 'Run `bin/db-test-up demo --no-run`.' 'runs a local-stack test: '
+    h_contains 'no-run only: why' "$OUT" '(no database test or E2E spec is named with it'
+    rule_case 'whole suite' 'Run `composer run test:all`.' 'runs a local-stack test: '
+    h_contains 'whole suite: why' "$OUT" '(no database test or E2E spec is named with it'
+    rule_case 'stack step with no test' "${STACK_DB_STEP}On the worktree stack, tick a player and look for the split." \
+        'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
+    local step
+    # These commands start the stack without the word "stack", so the words are still checked.
+    for step in 'Run `bin/db-test-up demo`. Then submit the depth chart form in the UI and compare the roster.' \
+        'Then `bin/e2e-wt demo a.spec.ts` passes. Submit the depth chart form in the UI.'; do
+        rule_case "up command, then site use [$step]" "$step" 'runs a local-stack test: '
+        h_contains "up command, then site use [$step]: why" "$OUT" '(may use the stack for more than tests'
+    done
+    for step in 'Run `php bin/rebuild-standings.php` against the worktree stack.' \
+        'On the worktree stack, submit the depth chart form and compare the roster (row 7).' \
+        'On the worktree stack, submit the form and read the flash message; CI cannot see it.' \
+        'On the worktree stack, submit the form; no E2E covers it.' \
+        'Once the stack is up, submit the depth chart form and compare the roster.' \
+        'On the worktree stack, submit the form; no integration test covers it.' \
+        'On the worktree stack, submit the form. Do not run `bin/wt-db-test`.' \
+        'With the containers up, submit the form.' \
+        'Then run `php bin/rebuild-standings.php` inside the PHP container, and `bin/db-migrate`.' \
+        'Leave the stack up. Submit the form, then run `bin/wt-db-test demo`.' \
+        'Leave the stack up. All tests pass, then submit the form.' \
+        'Leave the stack up. Every test passes so go submit the form while the stack is up.' \
+        'With the stack up, nothing automated covers this so submit the trade form.' \
+        'The stack must show the new roster.' \
+        'Leave the stack up. No integration test covers this — submit the trade form.' \
+        'Leave the stack up. Each run posts the trade form.' \
+        $'On the worktree stack:\n\n1. Run `bin/wt-db-test demo`.\n2. Submit the form.' \
+        'Leave the stack up and run `php bin/rebuild-standings.php`.' \
+        $'With the stack up:\n```bash\nbin/wt-db-test demo\nphp bin/rebuild-standings.php\n```' \
+        $'On the worktree stack:\n\n```bash\nbin/wt-db-test demo\n```\n\n- Submit the form and compare the roster.' \
+        $'Then do these on the stack:\n\n| Step |\n|---|\n| Submit the depth chart form |\n| Run `php bin/rebuild-standings.php` |'; do
+        rule_case "stack use [$step]" "$STACK_DB_STEP$step" \
+            'starts a local stack: bin/wt-stack start (may use the stack for more than tests'
+    done
+}
+
+unreadable_case() {  # <label> <locale>: the plan is on disk and no rule can read it, so it is refused
+    OUT=$(cb_env "LC_ALL=$2" -- "$CB" demo --dry-run 2>&1)
+    RC=$?
+    h_eq "unreadable [$1, $2]: exit 3" 3 "$RC"
+    h_contains "unreadable [$1, $2]: reason" "$OUT" 'refuse: is not clean UTF-8 text, or a text tool failed'
+    h_not_contains "unreadable [$1, $2]: no pass" "$OUT" 'text checks: pass'
+}
+
+# A tool that stops early prints nothing, and nothing must never read as "no rule matched".
+case_unreadable() {
+    local loc bad tool body='Then ssh root@iblhoops.net and read `~/.claude/x.json`.'
+    for loc in C en_US.UTF-8; do
+        for bad in '\xff' '\xc0\xaf' '\xed\xa0\x80' 'x\x00y'; do
+            new_env
+            mk_plan "$body"
+            # shellcheck disable=SC2059  # the escapes are the point
+            printf "One bad byte: $bad here.\n" >> "$P/demo.md"
+            unreadable_case "$bad" "$loc"
+        done
+        new_env
+        mk_plan 'Ünïcode, 漢字 and → stay.'
+        OUT=$(cb_env "LC_ALL=$loc" -- "$CB" demo --dry-run 2>&1)
+        h_contains "readable [$loc]: passes" "$OUT" 'text checks: pass'
+        h_not_contains "readable [$loc]: no refusal" "$OUT" 'refuse:'
+    done
+    # macOS iconv fails on a good file when its output is /dev/null. This stub does the same.
+    new_env
+    mk_plan 'A plain step.'
+    write_stub "$B/iconv" <<'EOF'
+if [ /dev/stdout -ef /dev/null ]; then exit 1; fi
+PATH=/usr/bin:/bin exec iconv "$@"
+EOF
+    run_cb demo --dry-run
+    h_contains 'iconv that dislikes /dev/null: passes' "$OUT" 'text checks: pass'
+    # A tool that fails half way, on a plan that only the stack rules would stop.
+    for tool in sed grep awk tr; do
+        new_env
+        mk_plan "$STACK_DB_STEP"'Click Save and compare the roster.'
+        # The stub breaks only on the text of this plan, so the rest of the script still runs.
+        write_stub "$B/$tool" <<EOF
+real=\$(PATH=/usr/bin:/bin command -v $tool)
+[ ! -t 0 ] || exec "\$real" "\$@"
+in=\$(cat; echo .)
+case "\$in" in *'compare the roster'*) echo "$tool: broken" >&2; exit 2 ;; esac
+printf '%s' "\${in%.}" | "\$real" "\$@"
+EOF
+        run_cb demo --dry-run </dev/null  # the stub reads stdin
+        h_eq "broken $tool: exit 3" 3 "$RC"
+        h_contains "broken $tool: says so" "$OUT" 'a text tool failed'
+    done
+    # The frontmatter read has the same rule: no answer is not "no Opus judge".
+    new_env
+    mk_plan 'Edit the class.'
+    write_stub "$B/awk" <<'EOF'
+for a in "$@"; do [ "$a" != k=manual_judge ] || { echo "awk: broken" >&2; exit 2; }; done
+exec "$(PATH=/usr/bin:/bin command -v awk)" "$@"
+EOF
+    run_cb demo --dry-run </dev/null  # the stub reads stdin
+    h_eq "broken frontmatter read: exit 3" 3 "$RC"
+    h_contains "broken frontmatter read: says so" "$OUT" 'a text tool failed'
+}
+
+# Wordings a review found passing, and others with the same cause. Each group has near misses.
+case_stack_review_wordings() {
+    local step row run='`bunx playwright test a.spec.ts`'
+    for step in "Pre-change, run $run." "Pre-fix, run $run." "Run $run. Run it on the unfixed view." \
+        "Run $run on the unmodified view." "Run $run without the fix." "Run $run against master." \
+        "Run $run on \`origin/master\`." "Run $run before the refactor." "Run $run before you start." \
+        "Run $run while the view is still old." "Run $run ahead of the edit." "Run $run first."; do
+        e2e_refused_case "$step" 'needs a local E2E run before the edit'
+    done
+    for step in "Run $run. Run it first, then update the view." "Run $run first, then remove the column."; do
+        e2e_refused_case "$step" 'needs a local E2E run before the edit'
+    done
+    for step in 'It should not pass yet.' "It won't pass yet." 'Use it to reproduce the bug.' 'Expect a timeout.' \
+        'It exits 1.' 'It times out.' 'Expect an assertion error.' 'It must show the bug.' 'It cannot pass yet.' 'It is expected not to pass.' 'Keep the bug still in place.'; do
+        e2e_refused_case "Run $run. $step" 'needs a local E2E run to go red'
+    done
+    for step in 'Do not pass `--headed`.' 'It has a prefix column.' 'Then open the PR.' 'The other rows stay unchanged.' \
+        'It passes with the default timeout.' 'Diff the docs with `bin/check-prose --since=origin/master`.'; do
+        tests_only_case "e2e near miss [$step]" "Run $run. $step"
+    done
+    row=$'Run `bunx playwright test a.spec.ts`.\n\n## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n'
+    for step in 'Pre-fix run of the badge' 'badge on the unmodified view' 'badge without the fix'; do
+        e2e_refused_case "$row| 1 | $step | E2E | CI | \`tests/e2e/a.spec.ts\` |" 'needs a local E2E run before the edit'
+    done
+
+    for step in 'Save the depth chart in the UI.' 'Smoke test the trade screen.' 'Verify visually that the table fits.' \
+        'Do a trade on the site.' 'Eyeball the table.' 'Do a manual check of the table.' 'Propose a trade and accept it.' \
+        'Sort the table in the web app.' 'Then test the Trading page.' 'Test the Trading page.' 'Exercise the trade screen.' 'Try the waiver flow.' 'Do a visual check.'; do
+        stack_blocked_case $'Read the class.\n\n'"$step" 'checks the site by hand'
+    done
+    for step in 'No manual testing is needed.' 'The visual regression suite stays as it is.' 'Do not change the call site.' \
+        'The smoke test covers it in CI.' 'Move the call to its new call site.' 'Make the trade class final.' 'Test the class for the Trading page.' \
+        'In `FooTest`, save the depth chart.'; do
+        tests_only_case "no look [$step]" "$STACK_DB_STEP$step"
+    done
+
+    for step in 'Then run ibl5/scripts/updateAllTheThings.php.' 'Run `ibl5/scripts/updateAllTheThings.php`.' \
+        'Run the update script `updateAllTheThings.php`.' 'Run `composer run seed`.' 'Run `make seed`.' 'Run make seed once.' \
+        'Run `composer -d ibl5 run seed`.' 'Run `npm run docker:up`.' 'Run `bun --cwd ibl5 run smoke:prod`.' \
+        'Now `bin/db-migrate`.' 'Finally `bin/db-migrate`.' 'Later on, `bin/db-migrate`.' '`bin/db-migrate` applies it.' '`bin/db-migrate`, then count.' 'Edit the file. `bin/db-migrate`.' \
+        $'Next:\n```bash\ncd ibl5 && composer run seed\n```' $'Next:\n```bash\nmake seed\n```' 'Apply `ibl5/migrations/1.sql`.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    for step in 'Insert a test row into ibl_plr.' 'Insert a test row into `ibl_plr`.' 'Delete the offer from ibl_trade_offers.' \
+        'Truncate `ibl_plr`.' 'Clear the ibl_plr table.' 'Then add a row to `ibl_plr`.' 'Update two rows in ibl_plr.' \
+        'Run `UPDATE ibl_plr SET a = 1`.' 'Insert one offer into the database.'; do
+        stack_blocked_case "$step" 'writes the local database'
+    done
+    for step in 'Run `composer run analyse`.' 'Run `composer -d ibl5 run lint:php`.' 'Run `bun run css:build`.' \
+        'Run `cd ibl5 && bunx tsc --noEmit`.' 'Make sure the class is final.' 'Run PHPStan on `ibl5/classes/Team.php`.' \
+        'Run `php -l ibl5/scripts/load.php`.' 'Use `ibl5/classes/Team.php` as the pattern.' \
+        'Run `ibl5/tests/Team/TeamTest.php`.' 'Add a column to `ibl_plr`.' 'In the migration, insert a row into `ibl_plr`.' \
+        'Update the `ibl_plr` query.' 'The script `bin/db-migrate` reads the folder.' 'In `FooTest`, insert a row into `ibl_plr`.'; do
+        tests_only_case "app not used [$step]" "$STACK_DB_STEP$step"
+    done
+}
+
+# Only the last cell of a matrix row says where it runs.
+case_stack_row_cells() {
+    local head=$'## Verification Matrix\n\n| # | What | Type | When | Where |\n|---|---|---|---|---|\n' row
+    for row in '| 1 | click Save on the Team screen; FooTest covers the repo | E2E | post-impl | page |' \
+        '| 1 | click Save; see `tests/e2e/flows/a.spec.ts` | E2E | post-impl | page |' \
+        '| 1 | click Save | FooTest | post-impl | page |  ' \
+        '| 1 | click Save \| FooTest | E2E | post-impl | page |' \
+        '| 1 | the row is stored | E2E | post-impl | click Save; FooTest covers the repo |' \
+        '| 1 | the row is stored | E2E | CI | click Save on the Team screen |'; do
+        stack_blocked_case $'\n\n'"$head$row" 'acts on the site'
+    done
+    for row in '| 1 | click Save on the Team screen | E2E | post-impl | `tests/e2e/flows/a.spec.ts` |' \
+        '| 1 | click Save on the Team screen | PHPUnit | post-impl | `FooTest` |  ' \
+        '| 1 | click Save on the Team screen | PHPUnit | post-impl | `vendor/bin/phpunit --filter "A\|FooTest"` |' \
+        '| 1 | click Save on the Team screen | E2E | CI | the E2E job |'; do
+        tests_only_case "row runs in CI [$row]" "$STACK_DB_STEP"$'\n\n'"$head$row"
+    done
+}
+
+# Wordings that slipped past the stack rules in review, each with a near miss that must pass.
+case_stack_slips() {
+    local step
+    for step in 'The manual test: check the standings page.' 'The test: check the Standings page.' \
+        'A manual test is required: open the trade block and look.' 'The visual test: look at the Team page.' \
+        'Verify the salary of each player on the Roster page.' 'Check for errors on the Standings page.' \
+        'Confirm the total from last season on the Roster page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in '8. Manual: load FA admin page, run it, confirm browser lands on GET' \
+        'Manual: as admin, run FA day 3 twice; the second run must show the banner.' \
+        '**Manual:** the banner shows twice.' '- Manual test: the banner shows once.' \
+        'Manual (admin): the banner shows once.' 'Load FA admin page.' 'Then load Trading page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'Manual: none.' '**Manual:** N/A' 'Manual testing: none, the spec covers it.' 'Manual test: not needed.' \
+        'Edit the user manual: add a line.' 'Load the trade class.'; do
+        tests_only_case "no manual step [$step]" "$STACK_DB_STEP$step"
+    done
+    tests_only_case 'cd on its own fence line' $'Start it with `bin/wt-up demo`.\n\n```bash\ncd ibl5\ncomposer test:db\n```'
+    stack_blocked_case $'```bash\ncd ibl5\nphp a.php\n```' 'may use the stack for more than tests: php:php a.php'
+    for step in 'The new test checks the Standings page.' 'Check the template for the Roster page.' \
+        'Confirm the method of the Roster page class returns 25.'; do
+        tests_only_case "no hand check [$step]" "$STACK_DB_STEP$step"
+    done
+
+    for step in '- ```bash' '1. ```bash' '> ~~~' '  * ```'; do
+        local close='```'
+        case $step in *'~~~') close='~~~' ;; esac
+        stack_blocked_case "$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nClick Save and compare the roster.' 'acts on the site'
+        tests_only_case "list fence [$step]" "$STACK_DB_STEP$step"$'\nbin/check-docs\n'"$close"$'\n\n## Phase 2\n\nEdit the roster class.'
+    done
+    for step in $'> ```bash\n> bin/check-docs\n> ```' $'>```bash\n>bin/check-docs\n>```' $'> - ~~~\n>   bin/check-docs\n>   ~~~'; do
+        stack_blocked_case "$step"$'\n\n## Phase 2\n\nClick Save and compare the roster.' 'acts on the site'
+        tests_only_case "quoted fence [$step]" "$STACK_DB_STEP$step"$'\n\n## Phase 2\n\nEdit the roster class.'
+    done
+    # A quote mark is text inside a fence that no quote opened.
+    stack_blocked_case $'```bash\nbin/check-docs\n> ```\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+    stack_blocked_case 'Then run it against the prod db.' 'uses real data'
+    stack_blocked_case $'```bash\nbin/check-docs\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+
+    for step in 'before and after the change' 'before and after' 'before and after your edit' 'before/after the fix' \
+        'before and after you implement it'; do
+        rule_case "E2E run [$step]" "Run \`bunx playwright test tests/e2e/a.spec.ts\` $step." \
+            'runs a local-stack test: bunx playwright test (needs a local E2E run before the edit'
+    done
+    tests_only_case 'before and after the trade' "$STACK_DB_STEP"'Run `bunx playwright test a.spec.ts`. The spec reads the salary before and after the trade.'
+
+    tests_only_case 'wt-db-test alone' 'Run `bin/wt-db-test demo`.'
+    tests_only_case 'wt-db-test script is a file' 'Edit the `bin/wt-db-test` script.'
+    rule_case 'wt-db-test then the site' 'Run `bin/wt-db-test demo`, then open the trade page at http://demo.localhost/ibl5/ and click Save.' \
+        'runs a local-stack test: Run `bin/wt-db-test (opens a page on the local stack'
+    new_env
+    mk_creds
+    mk_plan 'Run `bin/wt-db-test demo`.'
+    run_cb demo
+    h_eq 'wt-db-test alone: exit 0' 0 "$RC"
+    h_contains 'wt-db-test alone: gets the cloud notes' "$(jq -j '.text' "$L/curl.payload")" 'RUNNING THESE TESTS IN THE CLOUD'
+
+    tests_only_case 'BASE_URL in single quotes' "Run \`BASE_URL='http://demo.localhost/ibl5/' npx playwright test a.spec.ts\`."
+    rule_case 'remote BASE_URL in single quotes' "Run \`BASE_URL='https://iblhoops.net/ibl5/' npx playwright test a.spec.ts\`." \
+        'runs a local-stack test: npx playwright test (points a run at a host that is not local'
+
+    rule_case 'Windows line endings' $'Run `bin/wt-db-test demo`.\r\n\r\n- Click Save.\r\n' 'has carriage returns'
+}
+
+case_cloud_notes() {
+    local text head count rules
+    new_env
+    mk_creds
+    mk_plan 'Start it with `bin/wt-stack start demo`, then run `bin/wt-db-test demo`.'
+    run_cb demo
+    h_eq "cloud-notes: exit 0" 0 "$RC"
+    text=$(jq -j '.text' "$L/curl.payload")
+    count=$(grep -c 'RUNNING THESE TESTS IN THE CLOUD' <<<"$text")
+    h_eq "cloud-notes: one header" 1 "$count"
+    head=${text%%'===== PLAN ====='*}
+    h_contains "cloud-notes: header before the plan" "$head" 'RUNNING THESE TESTS IN THE CLOUD'
+    h_contains "cloud-notes: names the test command" "$head" 'bin/cloud-session test'
+    h_contains "cloud-notes: names the skip list" "$head" 'Skipped steps'
+
+    new_env
+    mk_creds
+    mk_plan 'Add one test.'
+    run_cb demo
+    h_eq "cloud-notes plain plan: exit 0" 0 "$RC"
+    h_not_contains "cloud-notes plain plan: no header" "$(jq -j '.text' "$L/curl.payload")" 'RUNNING THESE TESTS IN THE CLOUD'
+
+    rules=$(awk '/^## / { on = ($0 == "## Rules for the cloud session") } on' "$REPO/ibl5/docs/CLOUD_SESSIONS.md")
+    h_contains "cloud-notes: rules name the laptop command" "$rules" 'bin/db-test-up'
+    h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
+}
+
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
+    model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)

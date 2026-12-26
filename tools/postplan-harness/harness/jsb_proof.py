@@ -54,7 +54,8 @@ _HEADING_RE = re.compile(r"^## ", re.M)
 # IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
 _JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
 # An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
-# "not" or "never" directly before the verb turns the phrase into a read-only claim.
+# In the two lookbehind branches, "not" or "never" directly before the verb blocks the match.
+# The older "... in jsb-native" branch has no such guard and counts every match as work.
 _CHANGED_THERE_RE = re.compile(
     r"outside the IBL5 diff|not this diff"
     r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b"

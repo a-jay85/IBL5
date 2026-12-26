@@ -358,6 +358,7 @@ CUTOFF=""
 THREADS_NEW=0
 FILED=0
 COMMENTED=0
+REOPENED=0
 UNCHANGED=0
 SKIPPED_NONE=0
 HELD_ONE_PR=0
@@ -1125,6 +1126,7 @@ apply_actions() {
                         die "reopen of #$num failed after $writes writes; the next run retries it"
                     fi
                     writes=$((writes + 1))
+                    REOPENED=$((REOPENED + 1))
                     say "reopened #$num"
                 fi
                 if ! "$GH_CMD" issue comment "$num" --repo "$BACKLOG_SLUG" --body-file "$bodyfile" >/dev/null 2>"$WORK/gh.err"; then
@@ -1170,10 +1172,13 @@ print_summary() {
     local line k1="filed" k2="commented" l1 l2
     l1="$FILED"; l2="$COMMENTED"
     if [ "$DRY_RUN" -eq 1 ]; then k1="would_file"; k2="would_comment"; fi
-    line="summary mode=${FETCH_MODE} dry_run=${DRY_RUN} threads_new=${THREADS_NEW} ${k1}=${l1} ${k2}=${l2} unchanged=${UNCHANGED} skipped_none=${SKIPPED_NONE} failed=${FAILED_N}"
+    line="summary mode=${FETCH_MODE} dry_run=${DRY_RUN} threads_new=${THREADS_NEW} ${k1}=${l1} ${k2}=${l2} unchanged=${UNCHANGED} skipped_none=${SKIPPED_NONE} failed=${FAILED_N} held_one_pr=${HELD_ONE_PR}"
     echo "$line"
     if [ -s "$WORK/skipped-none.jsonl" ]; then
         jq -r '"skipped-none: \(.key) (\(.thread_count) threads)"' "$WORK/skipped-none.jsonl"
+    fi
+    if [ -s "$WORK/held.jsonl" ]; then
+        jq -r '"held-one-pr: \(.key) (\(.thread_count) threads, PR #\(.pr): \(.reason))"' "$WORK/held.jsonl"
     fi
     if [ "$DRY_RUN" -eq 0 ]; then
         printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$STATE_DIR/runs.log"
@@ -1235,8 +1240,8 @@ build_dm() { # exit-code
         --slurpfile none "$WORK/skipped-none.jsonl" \
         --slurpfile bk "$WORK/backlog-keys.jsonl" \
         --arg base "https://github.com/${BACKLOG_SLUG}/issues/" \
-        --argjson icap "$DM_ISSUE_CAP" --argjson ncap "$DM_NONE_CAP" \
-        --argjson filed "$FILED" --argjson total_none "$SKIPPED_NONE" '
+        --argjson icap "$DM_ISSUE_CAP" --argjson ncap "$DM_NONE_CAP" --argjson reopened "$REOPENED" \
+        --argjson filed "$FILED" --argjson total_none "$SKIPPED_NONE" --argjson held "$HELD_ONE_PR" '
         def clean: tostring | gsub("[\u0000-\u001f`|\\[\\]<>]"; "")
             | if length > 80 then .[0:79] + "…" else . end;
         def link: "[#\(.number)](<\($base)\(.number)>)";
@@ -1253,8 +1258,9 @@ build_dm() { # exit-code
               | sort_by([-.added, .key])) as $grew
            | "NO CHECK POSSIBLE: \($total_none) classes, \($grew | length) grew this run",
              ($grew[0:$ncap][] | "\(.title | clean): +\(.added), now \(.thread_count) threads")),
+          (if $held > 0 then "WAITING FOR A SECOND PR: \($held) classes" else empty end),
           (if ($bk | length) > 0 or $filed > 0 then
-             "BACKLOG: \(($bk | map(select(.state == "open")) | length) + $filed) open, \($bk | map(select(.state == "closed")) | length) closed scan issues"
+             "BACKLOG: \(($bk | map(select(.state == "open")) | length) + $filed + $reopened) open, \(($bk | map(select(.state == "closed")) | length) - $reopened) closed scan issues"
            else empty end)' 2>/dev/null || true
 }
 

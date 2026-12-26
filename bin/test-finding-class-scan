@@ -3,7 +3,7 @@
 #
 # bin/test-finding-class-scan — harness for bin/finding-class-scan.
 #
-# Usage: bin/test-finding-class-scan [--live | --case <name>... | --corpus-diff <old-script>]
+# Usage: bin/test-finding-class-scan [--live | --case <name>... | --corpus-diff <old-script> | --replay-diff <old-script>]
 #
 # Every external binary (gh, claude, discord-dm, launchctl) is replaced through
 # the script's env seams, and each case runs against a mktemp state dir with
@@ -108,6 +108,7 @@ case "$1 $2" in
         done
         echo "https://github.com/a-jay85/IBL5-backlog/issues/$((100 + n))" ;;
     "issue comment")
+        [ -f "$d/gh.comment.fail" ] && exit 1
         n=$(( $(cat "$d/gh.comment.n" 2>/dev/null || echo 0) + 1 ))
         echo "$n" > "$d/gh.comment.n"
         prev=""
@@ -746,6 +747,32 @@ case_unreadable_thread_files() {
     done
 }
 
+case_held_classes_are_reported() {
+    local dm
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    seed_fixed_class fixed-rule phpstan 70 f-1 f-2
+    seed_class pr-open phpstan 73 o-1 o-2
+    set_thread_state o-1 OPEN false 1 a-jay85 'Finding.'
+    set_thread_state o-2 OPEN false 1 a-jay85 'Finding.'
+    fcs --dry-run
+    expect_has "held report: dry run counts both" "$OUT" "failed=0 held_one_pr=2"
+    expect_has "held report: fixed class line" "$OUT" "held-one-pr: fixed-rule (2 threads, PR #70: every thread fixed)"
+    expect_has "held report: open PR class line" "$OUT" "held-one-pr: pr-open (2 threads, PR #73: PR still open)"
+    fcs
+    dm="$(cat "$STUB_DIR/dm.txt")"
+    expect_has "held report: DM counts both" "$dm" "WAITING FOR A SECOND PR: 2 classes"
+    expect_has "held report: DM keeps the no-check line" "$dm" "NO CHECK POSSIBLE: 0 classes"
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    fcs
+    expect_has "held report: zero in the summary" "$OUT" "held_one_pr=0"
+    expect_lacks "held report: no held line at zero" "$OUT" "held-one-pr:"
+    dm="$(cat "$STUB_DIR/dm.txt")"
+    expect_has "held report: the DM still renders at zero" "$dm" "NO CHECK POSSIBLE: 0 classes"
+    expect_lacks "held report: no waiting line at zero" "$dm" "WAITING FOR A SECOND PR"
+}
+
 # ── Cases: hotspot kind ───────────────────────────────────────────────────────
 seed_hotspot_fixture() {
     new_fixture
@@ -899,14 +926,58 @@ case_thread_the_check_already_fails_does_not_reopen() {
     expect_eq "row 29b: the run exits 0" 0 "$RC"
     expect_eq "row 29b: a check-already-fails thread still gets a comment" 1 "$(count_lines gh.calls 'issue comment 902')"
     expect_eq "row 29b: a check-already-fails thread does not reopen" 0 "$(count_lines gh.calls 'issue reopen')"
+    expect_has "row 29b: the DM still counts 902 as closed" "$(cat "$STUB_DIR/dm.txt")" "BACKLOG: 1 open, 2 closed scan issues"
     red_thread_run '`bin/check-docs` passes this file, so the duplicate key ships.' bin-check C1 C2
     expect_eq "row 29b: a thread the check missed reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+    expect_has "row 29b: the DM counts reopened 902 as open" "$(cat "$STUB_DIR/dm.txt")" "BACKLOG: 2 open, 1 closed scan issues"
     red_thread_run 'The unit test fails at this head.' bin-check C1 C2
     expect_eq "row 29b: a red test with no bin/check- name reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
     red_thread_run "$red" bin-check C1 C2 C3
     expect_eq "row 29b: one missed thread beside a caught one reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
     SEED_PATHS="ibl5/classes/Foo/Bar.php ibl5/classes/Foo/Bar.php" red_thread_run "$red" none C1 C2
     expect_eq "row 29b: a hotspot still reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+}
+
+# Both runs here leave 902 closed, so the DM must keep counting it as closed.
+case_unreopened_issue_counts_as_closed() {
+    local dm
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    seed_class closed-class phpstan 50 C1 C2 C3
+    touch "$STUB_DIR/gh.reopen.fail"
+    fcs
+    dm="$(cat "$STUB_DIR/dm.txt")"
+    expect_has "tally: the DM reports the failed reopen" "$dm" "FAILED"
+    expect_has "tally: a failed reopen leaves the count alone" "$dm" "BACKLOG: 1 open, 2 closed scan issues"
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    SEED_CREATED=2026-09-01T00:00:00Z seed_class closed-class phpstan 50 C1 C2 C3
+    fcs
+    expect_eq "tally: the comment-only run exits 0" 0 "$RC"
+    expect_has "tally: a comment with no reopen leaves the count alone" "$(cat "$STUB_DIR/dm.txt")" "BACKLOG: 1 open, 2 closed scan issues"
+}
+
+case_reopened_issue_counts_as_open() {
+    local dm
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    seed_class closed-class phpstan 50 C1 C2 C3
+    fcs
+    expect_eq "tally: the reopen run exits 0" 0 "$RC"
+    expect_has "tally: a reopened issue moves from closed to open" "$(cat "$STUB_DIR/dm.txt")" "BACKLOG: 2 open, 1 closed scan issues"
+    # The reopen lands before the comment, so a failed comment still leaves 902 open.
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    seed_class closed-class phpstan 50 C1 C2 C3
+    touch "$STUB_DIR/gh.comment.fail"
+    fcs
+    dm="$(cat "$STUB_DIR/dm.txt")"
+    expect_has "tally: the DM reports the failed comment" "$dm" "FAILED"
+    expect_has "tally: a reopen counts even when the comment then fails" "$dm" "BACKLOG: 2 open, 1 closed scan issues"
 }
 
 case_last_marker_wins() {
@@ -1374,8 +1445,64 @@ corpus_main() {
     exit "$bad"
 }
 
+# replay_actions <mirrored-script> <state-copy> <work-dir> <gh>: plan the copied
+# state as if the backlog held no issue. No fetch, classifier call or gh write.
+replay_actions() {
+    mkdir -p "$3"
+    GH_CMD="$4" FCS_CLAUDE_BIN=false FCS_DM_BIN=false bash -c '
+        . "$1"
+        STATE_DIR="$2"; WORK="$3"; MIN_OCCURRENCES=2
+        echo "[]" > "$WORK/known-classes.json"
+        echo "{}" > "$WORK/run-classes.json"
+        : > "$WORK/run-assignments.jsonl"
+        count_classes
+        plan_actions' _ "$1" "$2" "$3"
+}
+
+# replay_main <old-script>: old and new filing decisions on a copy of the live state.
+replay_main() {
+    local old="${1:-}" live="${FCS_STATE_DIR:-$HOME/.local/state/ibl5-finding-class-scan}" bad=0 f
+    local -x LC_ALL=C
+    [ -f "$old" ] || { echo "usage: bin/test-finding-class-scan --replay-diff <old-script>" >&2; exit 2; }
+    for f in assignments.jsonl registry.json; do
+        [ -s "$live/$f" ] || { echo "replay-diff: no $f in $live" >&2; exit 2; }
+    done
+    h_tmp RD
+    mkdir -p "$RD/state"
+    cp "$live/assignments.jsonl" "$live/registry.json" "$RD/state/"
+    cat > "$RD/gh" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+    "api graphql"|"api user") exec "$(command -v gh)" "\$@" ;;
+esac
+echo "replay gh: refused \$1 \$2" >&2
+exit 1
+SH
+    chmod +x "$RD/gh"
+    corpus_mirror "$old" "$RD/old"
+    corpus_mirror "$FCS" "$RD/new"
+    replay_actions "$RD/old/bin/finding-class-scan" "$RD/state" "$RD/w-old" "$RD/gh" || { echo "replay-diff: FAIL (old script)"; exit 1; }
+    replay_actions "$RD/new/bin/finding-class-scan" "$RD/state" "$RD/w-new" "$RD/gh" || { echo "replay-diff: FAIL (new script)"; exit 1; }
+    for f in old new; do
+        jq -r 'select(.action == "file") | .key' "$RD/w-$f/actions.jsonl" | sort > "$RD/$f.keys"
+    done
+    jq -r .key "$RD/w-new/held.jsonl" | sort > "$RD/held.keys"
+    jq -r '"HELD \(.key) threads=\(.thread_count) pr=\(.pr) \(.reason)"' "$RD/w-new/held.jsonl"
+    # The old filings that went away must be exactly the held classes.
+    comm -23 "$RD/old.keys" "$RD/new.keys" > "$RD/dropped.keys"
+    cmp -s "$RD/dropped.keys" "$RD/held.keys" || { echo "UNEXPECTED dropped filings differ from held classes"; bad=1; }
+    [ -z "$(comm -13 "$RD/old.keys" "$RD/new.keys")" ] || { echo "UNEXPECTED the new script files a class the old one did not"; bad=1; }
+    [ -s "$RD/held.keys" ] || { echo "UNEXPECTED nothing held, so the replay proved nothing"; bad=1; }
+    [ -s "$RD/new.keys" ] || { echo "UNEXPECTED the new script files nothing at all"; bad=1; }
+    echo "replay-diff: old files $(wc -l < "$RD/old.keys"), new files $(wc -l < "$RD/new.keys"), held $(wc -l < "$RD/held.keys")"
+    if [ "$bad" -eq 0 ]; then echo "replay-diff: clean"; else echo "replay-diff: FAIL"; fi
+    exit "$bad"
+}
+
 if [ "${1:-}" = "--live" ]; then
     live_main
+elif [ "${1:-}" = "--replay-diff" ]; then
+    replay_main "${2:-}"
 elif [ "${1:-}" = "--case" ]; then
     shift
     named_cases_main "$@"

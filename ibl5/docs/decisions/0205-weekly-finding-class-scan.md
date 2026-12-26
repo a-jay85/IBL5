@@ -1,6 +1,6 @@
 ---
 description: Weekly scheduled scan that clusters recurring PR review findings and files one backlog issue per class proposing a static check.
-last_verified: 2026-12-20
+last_verified: 2026-12-25
 ---
 
 # ADR-0205: Weekly scan of recurring PR review finding classes
@@ -61,3 +61,11 @@ A class with new evidence on an issue closed as completed now reopens the issue 
 ## Addendum 2026-12-20: a thread the check already fails does not reopen
 
 The 2026-12-20 run reopened 8 issues closed as completed. Two of them, backlog issues 1607 and 1717, came back on threads where the reviewer reported that a `bin/check-*` gate already failed the PR. The shipped check had caught the problem, so nothing had come back. A thread now does not count toward a reopen when its body names a `bin/check-*` gate in backticks and says it "fails at this head" or that a check or job "is red". The issue still gets the comment. One other new thread opened after the close still reopens it. A hotspot issue ignores this rule, because there the failing script can be the defect. A reviewer who words it another way gets the 2026-12-13 behavior, which is a reopen. This narrows the 2026-12-13 addendum and leaves the rest in place.
+
+## Addendum 2026-12-25: a new class on one PR waits while its fix is in hand
+
+The scan filed backlog issues 2565, 2566 and 2567 for 11 threads. Each issue's threads sat on one merged PR, and that PR had already fixed all of them. The scan now waits before it files a new class whose threads all sit on one PR. It waits while that PR is open. It also waits when every thread is resolved and the last reply on each one, written by the backlog owner or the scan's own login, says the finding was fixed. The class stays in the state file. It files when a thread from a second PR arrives. A thread that was declined, deferred or never answered on a merged PR still files the class.
+
+The resolved flag alone cannot decide this, because GitHub requires every thread to be resolved before a merge here. All 350 threads on the last 300 merged PRs were resolved, and 296 of them had a reply that claims a fix. The scan reads thread state from GitHub at filing time, since the state file only records what it saw first. A failed read stops the run before anything is filed. A thread GitHub no longer has does not hold its class.
+
+The run summary lists each held class on a `held-one-pr:` line, and the DM shows the count. The DM also counts an issue this run reopened as open, where it used to count it as closed. The threshold stays at 2 threads. This narrows the Decision for fixed or open single-PR classes only. Known issues still get comments and reopen as the 2026-12-13 and 2026-12-20 addenda say.

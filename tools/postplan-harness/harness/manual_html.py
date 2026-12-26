@@ -61,6 +61,8 @@ _RAW_SENTINEL_RE = re.compile(r"(?mi)^[ \t]*No manual testing needed")
 # Comments as GitHub hides them: one that opens a line runs to its close (or the end), and a
 # mid-line one hides text only when it closes. A lone mid-line `<!--` hides nothing.
 _HIDDEN_COMMENT_RE = re.compile(r"(?m)^ {0,3}<!--(?s:.*?)(?:-->|\Z)|<!--(?s:.*?)-->")
+# The gate-backtest state lives in a hidden comment, so no rendered text shows a change to it.
+_STATE_COMMENT_RE = re.compile(r"<!--\s*gate-backtest-state:.*?-->", re.S)
 # Tail-clause AND gate. Strips the sentinel prefix plus any hyphen / en-dash / em-dash
 # run to isolate the tail.
 SENTINEL_PREFIX_RE = re.compile(r"^\s*No manual testing needed\s*[—–-]*\s*", re.IGNORECASE)
@@ -436,6 +438,8 @@ def guard_section(current: str, proposed: str, restore: Callable[[str, str], str
     Tries `restore(proposed, current)` once when the sections differ, and falls back to
     `current` when the restored section still differs or `current` cannot be rendered.
     """
+    if _STATE_COMMENT_RE.findall(proposed) != _STATE_COMMENT_RE.findall(current):
+        return current
     cur = inputs_for(current)
     if not cur.render_ok:
         return current

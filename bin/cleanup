@@ -120,18 +120,27 @@ get_branch_for_worktree() {
 # prunes stale records before those passes. A dry run keeps them, so drop the
 # ones git marks prunable here, or the preview keeps a branch the real run deletes.
 # git prunes a second record for one path too but does not mark it prunable, so
-# those are dropped by branch (DUP_RECORD_REFS, set before the --all passes).
+# those are dropped by branch (DUP_RECORD_REFS). A detached one has no branch, so
+# one stanza per record is dropped by path and HEAD (DUP_RECORD_DETACHED). Both
+# are set before the --all passes.
 DUP_RECORD_REFS=""
+DUP_RECORD_DETACHED=""
 list_live_worktrees() {
     if [ "$DRY_RUN" = true ]; then
         git -C "$REPO_ROOT" worktree list --porcelain \
-            | DUP_REFS="$DUP_RECORD_REFS" awk '
+            | DUP_REFS="$DUP_RECORD_REFS" DUP_DETACHED="${DUP_RECORD_DETACHED:-}" awk '
                 BEGIN {
                     RS = ""; FS = "\n"; ORS = "\n\n"
                     n = split(ENVIRON["DUP_REFS"], refs, " ")
                     for (i = 1; i <= n; i++) dup["branch " refs[i]] = 1
+                    m = split(ENVIRON["DUP_DETACHED"], rows, "\n")
+                    for (i = 1; i <= m; i++) if (rows[i] != "") det[rows[i]]++
                 }
                 /\nprunable/ { next }
+                /\ndetached/ && !/\nlocked/ {
+                    key = substr($1, 10) "\t" substr($2, 6)
+                    if (det[key] > 0) { det[key]--; next }
+                }
                 { for (i = 1; i <= NF; i++) if ($i in dup) next; print }'
     else
         git -C "$REPO_ROOT" worktree list --porcelain
@@ -491,8 +500,13 @@ if [ "$ALL" = true ]; then
         [ -z "$prune_report" ] || sed 's/^/  /' <<< "$prune_report"
         while IFS= read -r dup_id; do
             [ -n "$dup_id" ] || continue
-            dup_ref="$(git --git-dir="$REPO_ROOT/.git/worktrees/$dup_id" symbolic-ref -q HEAD 2>/dev/null)" || continue
-            DUP_RECORD_REFS="$DUP_RECORD_REFS $dup_ref"
+            dup_dir="$REPO_ROOT/.git/worktrees/$dup_id"
+            if dup_ref="$(git --git-dir="$dup_dir" symbolic-ref -q HEAD 2>/dev/null)"; then
+                DUP_RECORD_REFS="$DUP_RECORD_REFS $dup_ref"
+            elif dup_oid="$(git --git-dir="$dup_dir" rev-parse HEAD 2>/dev/null)" \
+                && dup_path="$(cat "$dup_dir/gitdir" 2>/dev/null)"; then
+                DUP_RECORD_DETACHED="${DUP_RECORD_DETACHED}${dup_path%/.git}"$'\t'"${dup_oid}"$'\n'
+            fi
         done < <(sed -n 's|^Removing worktrees/\(.*\): duplicate entry$|\1|p' <<< "$prune_report")
     else
         git -C "$REPO_ROOT" worktree prune --verbose 2>&1 | sed 's/^/  /' || true

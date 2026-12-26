@@ -383,6 +383,23 @@ assert_absent "duplicate-record-dry-run-keeps-live-branch" 'delete bare branch: 
 out="$(run_cleanup_docker_real "$e" "$(mktemp "$TMP/empty-fx.XXXXXX")")"
 assert_match "duplicate-record-real-run-deletes-branch" 'Deleted bare branch: dupb ' "$out"
 
+# Same, but the second record is detached, so it has no branch to drop it by.
+# The dry run must still see the path once.
+e="$(orphan_env)"
+add_open_wt "$e" detaa
+add_open_wt "$e" detzz
+git -C "$e/worktrees/detzz" checkout -q --detach
+cp "$e/.git/worktrees/detaa/gitdir" "$e/.git/worktrees/detzz/gitdir"
+rm -rf "$e/worktrees/detzz"
+out="$(run_cleanup "$e")"
+n="$(grep -cE '(SKIP|clean:) detaa' <<< "$out" || true)"
+if [ "$n" = 1 ]; then
+    pass "detached-duplicate-record-dry-run-sees-path-once"
+else
+    failcase "detached-duplicate-record-dry-run-sees-path-once (count=$n)"
+    printf '%s\n' "$out" | sed 's/^/    /'
+fi
+
 # ----------------------------------------------------------------------------
 # Stack ownership (IBL5-backlog#2602): a stack, image or volume goes only when
 # this checkout is shown to have started it.

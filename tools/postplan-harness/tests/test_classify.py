@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from md_window import _manual_section
 from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
-from harness.classify import (_manual_testing_span, classify, files_from_diff, filter_diff,
+from harness.classify import (_manual_testing_span, _top_level_lines, classify, files_from_diff, filter_diff,
                                is_gm_visible_path,
                                FILES_CHANGED_BEGIN, FILES_CHANGED_END, MANUAL_TESTING_SENTINEL,
                                MANUAL_TESTING_SENTINEL_STATIC,
@@ -609,6 +609,15 @@ def test_strip_section_does_not_end_inside_fence_or_comment(inner):
 def test_strip_unclosed_fence_hides_heading_to_eof():
     body = f"{_STRIP_HEAD}```\ncode\n\n{_STRIP_MT}"
     assert strip_manual_testing_section(body) == (body, False)
+
+
+# `_top_level_lines` gives up on a fence indented under a list-like line. The strip
+# must still cut: a section left in the body can clear the manual-testing hold.
+@pytest.mark.parametrize("tail", ["## Other\n", ""], ids=["next-heading", "eof"])
+def test_strip_cuts_section_when_fence_state_is_unknown(tail):
+    head = _STRIP_HEAD + "Text\n2. a\n\n  ```\n  b\n  ```\n\n"
+    assert any(seen is None for _, seen in _top_level_lines(head))
+    assert strip_manual_testing_section(head + _STRIP_MT + tail) == (head + tail, True)
 
 
 # ---------------------------------------------------------------------------

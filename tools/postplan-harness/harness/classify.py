@@ -1335,11 +1335,16 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     up to (not including) the next heading of any level, or EOF.
     Returns `(new_body, stripped)`. A heading inside a fence or an HTML comment
     neither starts nor ends the section, so a fenced example stays whole
-    (backlog#2738).
+    (backlog#2738). When `_top_level_lines` cannot tell what is fenced, the cut
+    ignores fences: a section left in a PR body can clear the manual-testing hold.
     """
     span = _manual_testing_span(body, _NEXT_HEADING_RE)
     if span is None:
-        return body, False
+        m = _MANUAL_HEADING_RE.search(body)
+        if not m or all(visible is not None for _, visible in _top_level_lines(body)):
+            return body, False
+        n = _NEXT_HEADING_RE.search(body, m.end())
+        span = m.start(), n.start() if n else len(body)
     return body[:span[0]] + body[span[1]:], True
 
 

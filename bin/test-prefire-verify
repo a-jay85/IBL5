@@ -34,6 +34,8 @@ unset CLAUDE_HEADLESS SHELLCHECK_OPTS
 # The phases stage runs conformance against the plan; true ignores its arguments and
 # exits 0, so every case not about that stage passes it. Phases cases override this.
 export PREFIRE_PHASES_CMD=true
+# Same for the static-guards stage: fixture repos have no tests.yml. Its own cases unset this.
+export PREFIRE_STATIC_GUARDS_CMD=true
 
 WHY=""      # failure reasons for the current case
 OUT=""      # combined stdout+stderr of the last run
@@ -274,6 +276,397 @@ want_runs() { # <expected shell_runs line>...; order-insensitive; no args means 
     [ "$got" = "$want" ] || note "shell runs expected '$want', got '$got'"
 }
 edit_bin() { local p; for p in "$@"; do printf '# edit\n' >> "$R/$p"; done; }
+
+# guards_case: new_case plus a tests.yml whose static-guards job covers each step form the
+# runner treats differently, then branch feat. A guard is green until a bad-<name> file exists.
+guards_case() {
+    new_case
+    (
+        cd "$R" || exit 1
+        mkdir -p bin .github/workflows ibl5/bin
+        cat > .github/workflows/tests.yml <<'YML'
+name: Tests
+jobs:
+  other:
+    steps:
+      - name: Not a static guard
+        run: touch "$CNT/other-job"
+  static-guards:
+    name: Static guards
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      # A comment between steps.
+      - name: Guard one
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-one
+          bin/check-one
+      - name: Guard two
+        if: ${{ !cancelled() }}
+        working-directory: ibl5
+        run: bin/check-two && bin/check-two --self-test
+      - name: Base guard
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          [ "$EVENT_NAME" = pull_request ] || exit 0
+          git diff --name-only 'HEAD^1' >> "$CNT/changed" || exit 1
+      - name: Harness only
+        if: ${{ !cancelled() }}
+        run: bin/test-check-one
+      - name: Install a tool
+        if: ${{ !cancelled() }}
+        run: go install example.com/tool@v1
+      - name: Token step
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: touch "$CNT/token-step"
+
+  harness-select:
+    steps:
+      - name: After the job
+        run: touch "$CNT/other-job"
+YML
+        cat > bin/check-one <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = --self-test ]; then echo run >> "$CNT/guard_harness"; exit 0; fi
+name="${0##*/check-}"
+echo run >> "$CNT/guard_$name"
+[ -z "${STUB_GUARD_SLEEP:-}" ] || sleep "$STUB_GUARD_SLEEP"
+root=$(git rev-parse --show-toplevel)
+if [ -e "$root/bad-$name" ]; then
+    echo "bad-$name found"; cat "$root/bad-$name"
+    scanned=("$root"/bin/*)
+    n=${#scanned[@]}
+    echo "check-$name: $n files scanned, 1 flagged"
+    # The other count lines the real guards print; only the sizes follow the file count.
+    echo "check-dry-run-inert: $n files scanned, $n name x, 1 hits"
+    echo "check-$name: scanned $n files, $n fed read-loops, 1 hits"
+    echo "check-$name: scanned $n files, $n call sites, $n escaped, 1 hits"
+    echo "stats: files=$n class_attrs=$n literals=$n findings=1"
+    exit 1
+fi
+STUB
+        printf '#!/usr/bin/env bash\necho run >> "$CNT/guard_harness"\n' > bin/test-check-one
+        chmod +x bin/check-one bin/test-check-one
+        cp bin/check-one ibl5/bin/check-two
+        git add -A && git commit -q -m guards && git checkout -q -b feat
+    ) || { echo "HARNESS-SETUP: guards fixture failed" >&2; exit 2; }
+}
+run_guards() { PREFIRE_STATIC_GUARDS_CMD="" run_gate --stage static-guards "$@"; }
+
+case_guards_green_runs_and_caches() {
+    guards_case
+    echo x > "$R/new-file"   # untracked, so only a clone of the working tree shows it
+    run_guards
+    want_rc 0
+    want_out "3 guards run in"
+    want_out "static-guards passed"
+    want_out "left to CI: Install a tool (it installs a tool)"
+    want_out "left to CI: Token step (it reads a GitHub value)"
+    want_cnt guard_one 1; want_cnt guard_two 1; want_cnt guard_harness 0
+    [ "$(cat "$CNT/changed" 2>/dev/null)" = new-file ] || note "HEAD^1 is not the merge-base"
+    [ ! -e "$CNT/other-job" ] || note "a step of another job ran"
+    [ ! -e "$CNT/token-step" ] || note "the token step ran"
+    run_guards
+    want_rc 0
+    want_out "static-guards pass cached for tree"
+    want_cnt guard_one 1
+}
+
+case_guards_red_names_every_red_guard() {
+    guards_case
+    touch "$R/bad-one" "$R/bad-two"
+    run_guards
+    want_rc 1
+    want_out "RED Guard one (exit 1): bin/check-one"
+    want_out "RED Guard two (exit 1): bin/check-two"
+    want_out "bad-two found"
+    want_out "FAIL static-guards: a check in CI's Static guards job is red"
+    run_guards
+    want_rc 1   # a red run writes no pass record
+}
+
+case_guards_red_on_base_only_warns() {
+    guards_case
+    (cd "$R" && git checkout -q master && touch bad-one && git add -A && git commit -q -m red \
+        && git checkout -q feat && git merge -q --ff-only master)
+    run_guards
+    want_rc 0
+    want_out "WARN Guard one (exit 1) is red on the base commit too"
+    touch "$R/bin/unrelated"   # only the guard's scanned-file count changes
+    run_guards
+    want_rc 0
+    want_out "WARN Guard one (exit 1) is red on the base commit too"
+    touch "$R/bad-two"
+    run_guards
+    want_rc 1
+    want_out "RED Guard two (exit 1)"
+    refute_out "RED Guard one"
+    echo "second violation" >> "$R/bad-one"   # same exit code as the base, new output
+    run_guards
+    want_rc 1
+    want_out "RED Guard one (exit 1)"
+}
+
+case_guards_new_guard_red_counts() { # the base has no such script, so it exits 127 there
+    guards_case
+    (cd "$R" && cp bin/check-one bin/check-new && touch bad-new \
+        && python3 - <<'PY'
+p = ".github/workflows/tests.yml"
+s = open(p).read()
+open(p, "w").write(s.replace("      - name: Harness only\n", "      - name: New guard\n        run: bin/check-new\n      - name: Harness only\n"))
+PY
+    )
+    run_guards
+    want_rc 1
+    want_out "RED New guard (exit 1): bin/check-new"
+    # A misspelled script fails the same way on both commits.
+    sed 's|run: bin/check-new|run: bin/check-nwe|' "$R/.github/workflows/tests.yml" > "$D/typo.yml"
+    cp "$D/typo.yml" "$R/.github/workflows/tests.yml"
+    run_guards
+    want_rc 1
+    want_out "RED New guard (exit 127): bin/check-nwe"
+}
+
+case_guards_open_pr_warns_at_fire_point() {
+    guards_case
+    touch "$R/bad-one"
+    printf '#!/usr/bin/env bash\n[ -z "${STUB_GH_PR:-}" ] || echo "$STUB_GH_PR"\nexit "${STUB_GH_RC:-0}"\n' > "$D/stubs/gh"
+    chmod +x "$D/stubs/gh"
+    git -C "$R" update-ref refs/remotes/origin/feat HEAD
+    PATH="$D/stubs:$PATH" run_guards --fire-point
+    want_rc 1   # pushed, but no PR
+    STUB_GH_PR=7 STUB_GH_RC=1 PATH="$D/stubs:$PATH" run_guards --fire-point
+    want_rc 1   # gh failed
+    STUB_GH_PR=7 PATH="$D/stubs:$PATH" run_guards --fire-point
+    want_rc 0
+    want_out "RED Guard one (exit 1)"
+    want_out "WARN static-guards red, but PR #7 is open for feat"
+    STUB_GH_PR=7 PATH="$D/stubs:$PATH" run_guards
+    want_rc 1   # a session that runs the stage by hand still gets the red
+}
+
+case_guards_unreadable_job_refuses() {
+    guards_case
+    local yml="$R/.github/workflows/tests.yml"
+    cp "$yml" "$D/tests.yml"
+    sed 's/^  static-guards:/  renamed-guards:/' "$D/tests.yml" > "$yml"
+    run_guards
+    want_rc 3
+    want_out "cannot run: no static-guards job in .github/workflows/tests.yml"
+    sed 's/^        run: bin\/check-two.*/        run: >/' "$D/tests.yml" > "$yml"
+    run_guards
+    want_rc 3
+    want_out "step 'Guard two' has a run: form this parser does not know"
+    rm "$yml"
+    run_guards
+    want_rc 3
+    want_out "FAIL static-guards could not run (exit 3)"
+}
+
+case_guards_timeout_could_not_run() {
+    guards_case
+    printf '#!/usr/bin/env bash\nexec python3 "%s/bin/lib/static-guards-local.py" --timeout 1 "$@"\n' "$REPO" > "$D/stubs/guards"
+    chmod +x "$D/stubs/guards"
+    STUB_GUARD_SLEEP=20 PREFIRE_STATIC_GUARDS_CMD="$D/stubs/guards" run_gate --stage static-guards
+    want_rc 5
+    want_out "TIMED OUT Guard one after 1 s"
+    want_out "FAIL static-guards: a guard timed out"
+}
+
+# static_guards_py: run stdin as python with the runner loaded as m; it prints one line per wrong answer.
+static_guards_py() {
+    local out rc=0
+    out=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$REPO/bin/lib/static-guards-local.py" 2>&1 < <(
+        printf '%s\n' 'import importlib.util, sys' \
+            's = importlib.util.spec_from_file_location("sgl", sys.argv[1])' \
+            'm = importlib.util.module_from_spec(s); s.loader.exec_module(m)'
+        cat
+    )) || rc=$?
+    [ "$rc" -eq 0 ] && [ -z "$out" ] || note "rc $rc: $out"
+}
+
+case_guards_comparable_line_shapes() {
+    static_guards_py <<'PY'
+A, B = "a" * 40, "b" * 40
+same = lambda x, y: m.comparable(x, A, B) == m.comparable(y, A, B)
+# (name, base output, count-only change, new violation)
+ROWS = [
+    ("lsof", "bin/x:3: lsof table\nFAIL: 1 lsof pipeline(s) feed table output into an inverted filter (8 invocation(s) scanned in 555 shell file(s))",
+     [("(8 invocation(s) scanned in 555", "(9 invocation(s) scanned in 556")], [("FAIL: 1 ", "FAIL: 2 ")]),
+    ("git-name", "x\ncheck-git-name-only-quoting: files=539 statements=141711 hits=1",
+     [("files=539 statements=141711", "files=540 statements=141800")], [("hits=1", "hits=2")]),
+    ("concurrency summary", "check-workflow-concurrency-key: scanned 51 files, 2 in-scope blocks",
+     [("51 files, 2 in", "52 files, 3 in")], [("check-w", "a.yml: workflow concurrency: missing head_sha\ncheck-w")]),
+    ("concurrency pass line", "a.yml: job x concurrency: no key",
+     [("a.yml", "b.yml: workflow concurrency: pass\na.yml")], [("a.yml", "b.yml: workflow concurrency: no key\na.yml")]),
+    ("orphan-css", "  Found 900 unique class selectors\n  880 classes found in source corpus (removed)\n  20 remain after source filter\n=== Candidates for review: 20 ===\nNEW old-one",
+     [("900", "901"), ("880", "881"), ("  20 ", "  21 "), ("review: 20", "review: 21"), ("NEW", "  listed -- candidate (a.css:4): verify\nNEW")],
+     [("NEW old-one", "NEW new-one\nNEW old-one")]),
+    ("composite file count", "composite-contracts: no workflow runs on ubuntu-latest (51 file(s)) (U1)\nbad",
+     [("(51 ", "(52 ")], [("bad", "bad\nworse")]),
+    ("allowlisted data file", "FAIL a.lge is tracked", [("FAIL", "ok   b.lge (allowlisted: why)\nFAIL")], [("FAIL a", "FAIL b.lge is tracked\nFAIL a")]),
+    ("line number", "bin/x:12: bad thing", [(":12:", ":15:")], [("bin/x", "bin/x:9: bad thing\nbin/x")]),
+    ("temp path", "awk: /tmp/tmp.AbC123/hits: bad 1", [("AbC123", "ZyX987")], [("bad 1", "bad 2")]),
+    ("files scanned", "check-a: 12 files scanned, 1 bad", [("12 files", "13 files")], [("1 bad", "2 bad")]),
+    ("dry-run-inert", "check-dry-run-inert: 90 files scanned, 7 name DRY_RUN, 1 hits",
+     [("90 files", "91 files"), ("7 name", "8 name")], [("1 hits", "2 hits")]),
+    ("stats line", "check-claude-cli-invocation: scanned 90 files, 7 call sites, 2 escaped, 1 hits",
+     [("90 files, 7 call sites, 2 e", "91 files, 8 call sites, 3 e")], [("1 hits", "2 hits")]),
+    ("utility-class stats", "stats: files=9 class_attrs=80 literals=7 findings=1",
+     [("files=9 class_attrs=80 literals=7", "files=10 class_attrs=81 literals=8")], [("findings=1", "findings=2")]),
+    ("line N", "bad thing at line 12", [("line 12", "line 15")], [("bad", "bad\nbad")]),
+    ("time", "bad, took 1.2s", [("1.2s", "3.4s")], [("bad", "bad\nbad")]),
+]
+for name, base, counts, worse in ROWS:
+    for want, edits in ((True, counts), (False, worse)):
+        head = base
+        for old, new in edits:
+            assert old in head, (name, old)
+            head = head.replace(old, new, 1)
+        if same(base, head) != want:
+            print(f"{name}: comparable() equal={not want}, want {want}")
+PY
+}
+
+case_guards_verdicts() {
+    static_guards_py <<'PY'
+SHFMT = "check-claude-cli-invocation: shfmt v3.12.0 not found; run bin/install-shfmt"
+TRACE = "Traceback (most recent call last):\n  File x\nKeyError: 1"
+for name, head, base, want in [
+    ("no step on base", (1, "bad"), None, "red"),
+    ("same finding", (1, "bad"), (1, "bad"), "base-red"),
+    ("new finding", (1, "bad\nworse"), (1, "bad"), "red"),
+    ("green base", (1, "bad"), (0, ""), "red"),
+    ("missing shfmt", (2, SHFMT), (2, SHFMT), "not-run"),
+    ("usage error", (3, "x"), (3, "x"), "not-run"),
+    ("not executable", (126, "x"), (126, "x"), "not-run"),
+    ("not there", (127, "x"), (127, "x"), "not-run"),
+    ("crash that exits 1", (1, TRACE), (1, TRACE), "not-run"),
+    ("lint tool missing, exit 1", (1, "FAIL: actionlint not found."), (1, "FAIL: actionlint not found."), "not-run"),
+    ("php missing, exit 1", (1, "✗ php not on PATH; x"), (1, "✗ php not on PATH; x"), "not-run"),
+    ("command missing, exit 1", (1, "bin/a: line 3: jq: command not found"),
+     (1, "bin/a: line 3: jq: command not found"), "not-run"),
+    ("base timed out", (1, "bad"), (124, ""), "not-compared"),
+    ("base could not run", (1, "bad"), (2, SHFMT), "not-compared"),
+    ("branch broke the guard", (2, "x"), (0, ""), "red"),
+    ("branch broke a red guard", (2, "x"), (1, "bad"), "red"),
+]:
+    got = m.verdict(head + (0.0,), base and base + (0.0,), "a" * 40, "b" * 40)
+    if got != want:
+        print(f"{name}: got {got}, want {want}")
+PY
+}
+
+# guards_red_base <file> <text>: the file is on master and on feat, so the guard is red on both.
+guards_red_base() {
+    (cd "$R" && git checkout -q master && printf '%s\n' "$2" > "$1" && git add -A && git commit -q -m red \
+        && git checkout -q feat && git merge -q --ff-only master)
+}
+
+case_guards_could_not_run_on_both_refuses() {
+    guards_case
+    sed 's|^    exit 1$|    [ ! -s "$root/bad-$name" ] \|\| { echo "shfmt v9 not found" >\&2; exit 2; }\n    exit 1|' \
+        "$R/bin/check-one" > "$D/one"
+    cp "$D/one" "$R/bin/check-one"
+    guards_red_base bad-one tool
+    run_guards
+    want_rc 5
+    want_out "COULD NOT RUN Guard one (exit 2)"
+    want_out "shfmt v9 not found"
+    want_out "FAIL static-guards: a guard timed out, could not run"
+    refute_out "WARN Guard one"
+    refute_out "RED Guard one"
+    # An open PR excuses a red guard, but not one that gave no verdict beside it.
+    touch "$R/bad-two"
+    printf '#!/usr/bin/env bash\necho 7\n' > "$D/stubs/gh"; chmod +x "$D/stubs/gh"
+    PATH="$D/stubs:$PATH" run_guards --fire-point
+    want_rc 1
+    want_out "RED Guard two (exit 1)"
+    want_out "COULD NOT RUN Guard one (exit 2)"
+}
+
+# guards_slow_base <n>: Guard one, red on both commits, hangs on its first <n> base runs.
+guards_slow_base() {
+    guards_case
+    guards_red_base bad-one old
+    git -C "$R" rev-parse master > "$D/base-sha"
+    cat > "$D/slow" <<STUB
+if [ "\$(git rev-parse HEAD)" = "\$(cat "$D/base-sha")" ]; then
+    echo run >> "$CNT/base_runs"
+    [ "\$(wc -l < "$CNT/base_runs")" -gt $1 ] || sleep 30
+fi
+STUB
+    # The guard sources this file, so the script itself is the same on both commits.
+    (cd "$R" && git checkout -q master && { head -n 1 bin/check-one; echo '[ "${0##*/}" != check-one ] || . "$GUARD_SLOW"'; tail -n +2 bin/check-one; } > "$D/one" \
+        && cp "$D/one" bin/check-one && git add -A && git commit -q -m slow && git rev-parse HEAD > "$D/base-sha" \
+        && git checkout -q feat && git merge -q --ff-only master) || note "slow base fixture failed"
+    printf '#!/usr/bin/env bash\nexec python3 "%s/bin/lib/static-guards-local.py" --timeout 4 "$@"\n' "$REPO" > "$D/stubs/guards"
+    chmod +x "$D/stubs/guards"
+    GUARD_SLOW="$D/slow" PREFIRE_STATIC_GUARDS_CMD="$D/stubs/guards" run_gate --stage static-guards
+}
+
+case_guards_base_timeout_runs_again() {
+    guards_slow_base 1
+    want_rc 0
+    want_cnt base_runs 2
+    want_out "WARN Guard one (exit 1) is red on the base commit too"
+}
+
+case_guards_base_timeout_twice_refuses() {
+    guards_slow_base 2
+    want_rc 5
+    want_cnt base_runs 2
+    want_out "COULD NOT COMPARE Guard one (exit 1): on the base commit it timed out twice, 4 s each"
+    refute_out "RED Guard one"
+}
+
+case_guards_base_run_gets_base_sha() {
+    guards_case
+    (cd "$R" && git checkout -q master && python3 - <<'PY'
+p = ".github/workflows/tests.yml"
+s = open(p).read()
+open(p, "w").write(s.replace("      - name: Harness only\n", """      - name: Sha guard
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          [ "$SHA" = "$(git rev-parse HEAD)" ] || { echo "wrong commit"; exit 1; }
+          echo bad; exit 1
+      - name: Harness only
+"""))
+PY
+    git add -A && git commit -q -m sha && git checkout -q feat && git merge -q --ff-only master)
+    run_guards
+    want_rc 0
+    want_out "WARN Sha guard (exit 1) is red on the base commit too"
+}
+
+case_guards_missing_directory_is_red() {
+    guards_case
+    # The base job already names the directory; only the branch has it.
+    (cd "$R" && git checkout -q master && git rm -rq ibl5 && git commit -q -m nodir && git checkout -q feat \
+        && git reset -q --hard master && mkdir -p ibl5/bin && cp bin/check-one ibl5/bin/check-two && touch bad-two)
+    run_guards
+    want_rc 1
+    want_out "RED Guard two (exit 1)"
+    # Missing on both commits, the guard checked nothing, and CI fails that step.
+    rm -rf "$R/ibl5" "$R/bad-two"
+    run_guards
+    want_rc 1
+    want_out "RED Guard two (exit 127)"
+}
+
+case_guards_in_all() {
+    guards_case
+    touch "$R/bad-one"
+    PREFIRE_STATIC_GUARDS_CMD="" run_gate
+    want_rc 1
+    want_out "RED Guard one"
+}
 
 case_shell_name_mapping() {
     shell_case
@@ -610,7 +1003,7 @@ case_shell_stage_rejects_unknown() {
     shell_case
     run_gate --stage shells
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'shells')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'shells')"
 }
 
 # write_plan <row-line>...  — each argument is a full table row.
@@ -657,7 +1050,7 @@ pass_files() { # <glob>
 tree_hash() {
     local idx rc
     idx=$(mktemp "$TMP/idx.XXXXXX")
-    (cd "$R" && cp "$(git rev-parse --git-path index)" "$idx" \
+    (cd "$R" && cp -p "$(git rev-parse --git-path index)" "$idx" \
         && GIT_INDEX_FILE="$idx" git add -A >/dev/null 2>&1 \
         && GIT_INDEX_FILE="$idx" git write-tree)
     rc=$?
@@ -862,7 +1255,7 @@ test_all_green_passes_and_records() {
     want_rc 0
     local n
     n=$(pass_files '\.pass$' | wc -l | tr -d ' ')
-    [ "$n" -eq 2 ] || note "expected 2 .pass files, got $n"
+    [ "$n" -eq 3 ] || note "expected 3 .pass files, got $n"
     refute_out "exec-mutations"
 }
 
@@ -965,6 +1358,685 @@ test_jsb_native_changed_by_checks_refuses() {
     [ -z "$(pass_files '\.pass$')" ] || note "a pass record exists"
 }
 
+# git compares whole seconds. The case pins the file and index mtimes to one second by hand and
+# turns off the ctime and inode checks, which touch cannot set (backlog#2517).
+test_same_second_edit_invalidates_cache() {
+    new_case
+    green_plan
+    local f="$R/ibl5/tracked.txt" idx
+    idx=$(git -C "$R" rev-parse --path-format=absolute --git-path index)
+    git -C "$R" config core.trustctime false
+    git -C "$R" config core.checkStat minimal
+    touch -t 202001010000 "$f"
+    git -C "$R" add ibl5/tracked.txt
+    touch -t 202001010000 "$idx"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix pass cached"
+    want_cnt row1 1
+    tr a b < "$f" > "$CNT/same-size"
+    cat "$CNT/same-size" > "$f"
+    touch -t 202001010000 "$f"
+    touch -t 202001010000 "$idx"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    refute_out "matrix pass cached"
+    want_cnt row1 2
+}
+
+test_jsb_native_dangling_git_link_fails_closed() {
+    new_case
+    jsb_native_repo 'exit 0'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    rm -rf "$R/jsb-native/.git"
+    ln -s ../missing "$R/jsb-native/.git"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 3
+    want_out "jsb-native/.git does not open as a git repo"
+    want_out "cannot compute the working-tree hash"
+    refute_out "matrix passed"
+}
+
+test_jsb_native_dangling_git_link_still_bypasses() {
+    new_case
+    jsb_native_repo 'exit 0'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    rm -rf "$R/jsb-native/.git"
+    ln -s ../missing "$R/jsb-native/.git"
+    run_gate --plan "$PLAN" --bypass "fixture bypass reason ok"; want_rc 0
+    want_out "BYPASSED"
+    grep -qF -- "fixture bypass reason ok" "$R/.git/prefire-verify-bypass.log" || note "the bypass was not logged"
+    run_gate --plan "$PLAN" --bypass "short"; want_rc 2
+    refute_out "BYPASSED"
+}
+
+outside_verdicts() { # <want rc>; stdin: one row per line, @ROOT@ = the worktree; prints each wrong one
+    (
+        . "${GATE%/*}/plan-matrix-rows.sh"
+        root=/w/ibl5-tree
+        while IFS= read -r c; do
+            c="${c//@ROOT@/$root}"; rc=0
+            row_reads_outside "$c" "$root" >/dev/null || rc=$?
+            [ "$rc" -eq "$1" ] || printf '[%s] ' "$c"
+        done
+    )
+}
+
+case_row_outside_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+cd /Users/x/GitHub/IBL5/jsb-native && sh x.sh
+cd "/Users/x/GitHub/jsb-native-worktrees/s" && ls
+cd ~/x && ls
+cd ~ && ls
+cd "$HOME/x" && ls
+cd ${HOME}/x && ls
+cd "$JSB_DIR" && ls
+cd && ls
+cd - && ls
+cd ../other && ls
+cd ibl5/../../x && ls
+cd @ROOT@/../x && ls
+cd @ROOT@-other && ls
+git -C /abs/x status
+bash /abs/x.sh
+tar -C/abs/x -cf - .
+bin/tool --dir=/abs/x
+X=${X:-/abs/x}; ls "$X"
+cat < /abs/x
+cat /tmp/out.txt
+grep x f > /abs/out && cat /abs/out
+bash -c 'cd /abs/x && ls'
+cd "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" && ls
+PATH=/usr/bin:/Users/x/bin bash x.sh
+env -i PATH=/usr/bin:/bin bash /abs/x.sh
+find / -name x.sh
+cd / && ls
+ls "/"
+make -C../sibling test
+gcc -I../sib x.c
+if true; then cd; fi
+for t in a; do cd; done
+{ cd; ls; }
+cd -P && ls
+cd -- && ls
+cat ${PWD%/*}/sibling/f
+cat "${PWD%/*}/sibling/f"
+ls "$(dirname "$PWD")"/sibling
+D=${D:-.}; sh "$D/x.sh"
+JSB=${JSB:-jsb-native}; cd "$JSB"
+echo "DIR=$DIR"; ls "$DIR"
+echo "DIR=x"; ls "$DIR"
+D+=x; ls "$D"
+echo "looking for JSB_DIR"; cd "$JSB_DIR" && ls
+echo "a; for JSB_DIR"; cd "$JSB_DIR"
+echo "x; JSB_DIR=1"; cd "$JSB_DIR"
+echo 'a | read JSB_DIR'; cd "$JSB_DIR"
+echo "$(echo "a; JSB_DIR=1")"; cd "$JSB_DIR"
+echo "a > b" "q; JSB_DIR=1"; cd "$JSB_DIR"
+bash -c 'echo "x; D=1"; cd "$D"'
+grep -c 'x; D=1' f; cd "$D"
+echo read D; cd "$D"
+[ -n "$JSB_DIR" ] || JSB_DIR=jsb-native; cd "$JSB_DIR" && sh x.sh
+test -d x || D=ibl5; ls "$D"
+test -d x || { D=ibl5; }; ls "$D"
+test -d x || export D=ibl5; ls "$D"
+test -d x && D=ibl5; ls "$D"
+test -d x && A=1 D=ibl5 || true; ls "$D"
+if test -d x; then D=ibl5; fi; ls "$D"
+if test -d x; then echo y; D=ibl5; fi; ls "$D"
+if test -d x; then :; else D=ibl5; fi; ls "$D"
+if true; then :; else D=ibl5; fi; ls "$D"
+ls "$D"; D=ibl5
+cat "$(dirname "$(pwd)")/sibling/f"
+ls "$(dirname "$(pwd -P)")"
+ls $(dirname $(pwd -L))
+ls $(dirname `pwd`)
+ls "$(dirname `pwd`)"
+cd 2>/dev/null; ls
+cd >/dev/null 2>&1; ls
+cd 2>&1; ls
+cd >&/dev/null; ls
+command cd && ls
+command -p cd -P && ls
+builtin cd && ls
+command builtin cd - && ls
+"cd" && ls
+\cd && ls
+time cd && ls
+time -p cd && ls
+FOO=1 cd && ls
+FOO=1 cd -- && ls
+bash -c 'cd && grep -q x .claude/settings.json'
+bash -c cd
+eval 'cd; ls'
+case a in a) cd;; esac; sh x.sh
+case a in a) cd -;; esac; sh x.sh
+x=$(cd; ls)
+pushd && sh x.sh
+pushd - && sh x.sh
+command pushd && sh x.sh
+grep -rf/abs/pat x
+tar -xzf/abs/a.tar
+gcc -xI../sib x.c
+ls /{Users,opt}
+printenv JSB_DIR
+printenv -0 A "B"
+echo ${#JSB_DIR}
+printenv D; D=ibl5
+D=1 true; ls "$D"
+env D=1; ls "$D"
+(D=ibl5); ls "$D"
+(cd ibl5; D=x); ls "$D"
+true | D=ibl5; ls "$D"
+D=ibl5 | true; ls "$D"
+D=ibl5 & ls "$D"
+D=ibl5 && true & ls "$D"
+while false; do D=ibl5; done; ls "$D"
+for t in; do D=ibl5; done; ls "$D"
+case x in y) D=ibl5;; esac; ls "$D"
+case x in y) D=ibl5; esac; ls "$D"
+test -d x || { echo y; D=ibl5; }; ls "$D"
+f() { D=ibl5; }; ls "$D"
+bash -c 'D=ibl5'; ls "$D"
+bash -c "D=ibl5; ls $D"
+echo a | read -r D; ls "$D"
+echo a | while read -r D; do :; done; ls "$D"
+ls "$D"; read -r D
+test -v JSB_DIR
+[ -v JSB_DIR ] && ls
+[[ -n x && -v JSB_DIR ]]
+env | grep JSB_DIR
+cd ibl5 && printenv | grep JSB_DIR
+export -p | grep JSB_DIR
+declare -x | grep -q JSB_DIR
+declare | grep JSB_DIR
+typeset -x | grep JSB_DIR
+typeset +x | grep JSB_DIR
+export -- | grep JSB_DIR
+readonly -a
+command export | grep JSB_DIR
+command declare -x | grep JSB_DIR
+builtin declare -p | grep JSB_DIR
+command set | grep JSB_DIR
+python3 -c 'from pathlib import Path; assert (Path.home()/"claude-plans/x.md").exists()'
+python3 -c 'import os; print(os.path.expanduser("~"))'
+python3 -c 'import os; print(os.path.expandvars("%JSB_DIR%"))'
+python3 -c 'from os import environ; print(environ)'
+python3 -c 'import os; print(os.environb)'
+python3 -c 'import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)'
+node -e 'console.log(require("os").homedir())'
+node -e 'console.log(os.userInfo())'
+ruby -e 'puts Dir.home'
+ruby -e 'puts File.expand_path("~")'
+ruby -e 'puts ENV.fetch("D")'
+perl -e 'print keys %ENV'
+php -r 'print_r(posix_getpwuid(1));'
+php -r 'exit((int) !is_file(["k"=>"/etc/hosts"]["k"]));'
+node -e '[1].map(x=>"/etc/hosts")'
+diff -q bin/x "$(dirname "$(git rev-parse --show-toplevel)")/other/bin/x"
+d=$(pwd); cat "${d%/*}/other/f"
+d=$(git rev-parse --show-toplevel); cat "${d%/*}/other/f"
+d=$PWD; ls "$(dirname "$d")/other"
+ls "$(dirname @ROOT@)/other"
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_inside_not_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+cd ibl5 && php -v
+cd jsb-native && sh x.sh
+cd "$(git rev-parse --show-toplevel)" && sh x.sh
+cd "$(git rev-parse --show-toplevel)"/ibl5 && ls
+cd "$(git rev-parse --show-toplevel)/ibl5" && ls
+cd @ROOT@/ibl5 && ls
+cd @ROOT@ && ls
+cd "@ROOT@" && ls
+bash x.sh >/dev/null 2>&1
+bash x.sh < /dev/null
+grep -c x f > /tmp/out.txt
+echo x >> "$CNT/row1"
+d=$(mktemp -d) && cp f "$d"/f && sh "$d/f"
+d=$(mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX") && ls "$d"
+d=$(mktemp -d /tmp/x.XXXXXX) && ls "$d"
+ls "$TMPDIR/x"
+for t in a b; do sh "$t"; done
+git log master..HEAD
+git diff master...HEAD -- ibl5
+git diff HEAD~1
+git show origin/master:bin/x
+cd engine && go test ./...
+curl -s http://localhost:8080/ibl5/x
+sed -n 's/a/b/p' f
+env -i PATH=/usr/bin:/bin bash x.sh
+PATH="/opt/homebrew/bin:$PATH" bash x.sh
+D=ibl5; ls "$D"
+export D=ibl5 && ls "$D"
+A=1 D=ibl5; ls "$D" "$A"
+n=0; n=$((n+1)); echo "$n"
+if true; then D=ibl5; fi; ls "$D"
+bash -c 'D=ibl5; ls $D'
+D=ibl5; D="$D/x"; ls "$D"
+cd -P ibl5 && ls
+make -Cibl5 test
+cd ibl5 && D=x && ls "$D"
+D=x; cd "$D"
+true || exit 1; D=ibl5; ls "$D"
+if test -d x; then :; fi; D=ibl5; ls "$D"
+test -d x || D=a; D=ibl5; ls "$D"
+export D=ibl5; printenv D
+D=ibl5; echo ${#D}
+echo "a b" | while read -r v; do echo "$v"; done
+printf x | { IFS= read -r v; echo "$v"; }
+while IFS=" " read -r v w; do echo "$v$w"; done < f
+if read v; then echo "$v"; fi
+x="a; b"; echo "$x"
+ls foo2>x
+echo y 2>/dev/null
+ls @ROOT@|wc -l
+ls @ROOT@&
+ls @ROOT@>/dev/null
+wc -l @ROOT@<f
+cd ibl5 && for t in a b; do php "$t"; done
+cd ibl5 && for t in a b; do php "$t" || exit 1; done; echo ok
+d=$(mktemp -d) && (cd ibl5 && ls) && ls "$d"
+d=$(mktemp -d); (cd "$d" && ls); for t in a; do ls "$d/$t"; done; ls "$d"
+(D=ibl5; ls "$D")
+D=ibl5; { ls "$D"; } 2>&1; ls "$D"
+D=ibl5 E=x; ls "$D" "$E"
+D=`git rev-parse HEAD`; echo "$D"
+case x in y) D=ibl5; ls "$D";; esac
+bash -c 'for t in a b; do sh "$t"; done'
+D=1; test -v D
+env FOO=1 bash x.sh
+ls "$(dirname bin/x)"
+f=ibl5/x.php; ls "${f%.php}"
+cd "$(pwd)" && ls
+command cd ibl5 && ls
+builtin cd -P ibl5 && ls
+FOO=1 cd ibl5 && ls
+pushd ibl5 && ls && popd
+bash -c 'cd ibl5 && ls'
+case a in a) cd ibl5;; esac; ls
+command -v cd
+command -v export
+echo cd; ls
+grep -c cd f
+grep -c pushd f
+declare -a A=(x); ls
+declare -r D=1; ls "$D"
+command export D=ibl5; printenv D
+grep -c home f
+sh bin/environment-check
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
+# A variable counts as the row's own only when its assignment surely ran, in the shell that reads it.
+case_row_env_scope_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+D=1 true; ls "$D"
+(D=ibl5); ls "$D"
+true | D=ibl5; ls "$D"
+while false; do D=ibl5; done; ls "$D"
+case x in y) D=ibl5;; esac; ls "$D"
+test -v JSB_DIR
+env | grep JSB_DIR
+D=x & ls "$D"
+f() { D=1; }; ls "$D"
+x=$(D=1); ls "$D"
+D=1; bash -c 'ls $D'
+export -p
+printenv
+printenv | grep J
+[ -v D ]
+[[ -v D ]]
+[ ! -v D ]
+python3 -c 'import os; print(os.environ["D"])'
+awk 'BEGIN{print ENVIRON["D"]}'
+echo $(( D + 1 ))
+(( D > 1 )) && ls
+false && D=1; ls "$D"
+true || D=1; ls "$D"
+if false; then D=1; fi; ls "$D"
+if true; then ls; else D=1; fi; ls "$D"
+for D in; do :; done; ls "$D"
+D=1 ls "$D"
+D=1 E=$D ls
+! D=1 true; ls "$D"
+until true; do D=1; done; ls "$D"
+echo "${!D}"
+set | grep D
+declare -p D
+export
+D=$D; ls "$D"
+D=${D:-x}; ls "$D"
+unset D; ls "$D"
+eval 'ls $D'
+sh -c "ls \$D"
+bash <<< 'ls $D'
+echo 'ls $D' | bash
+xargs env
+env -u X
+sudo env
+command env
+D=1; env -i bash -c 'ls $D'
+bash -xc 'ls $D'
+ls ~+/x
+ls "$HOME"
+$(echo env)
+perl -e 'print $ENV{D}'
+php -r 'echo getenv("D");'
+let D+=1
+ls "$OLDPWD"
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_env_multiline_flagged() {
+    OUT=""
+    local bad
+    bad=$(
+        . "${GATE%/*}/plan-matrix-rows.sh"
+        r=/w/ibl5-tree
+        row_reads_outside $'cat <<EOF\n$JSB_DIR\nEOF' "$r" >/dev/null || printf '[a heredoc row kept its cache] '
+        row_reads_outside $'false &&\nD=1\nls "$D"' "$r" >/dev/null || printf '[a list split over lines kept its cache] '
+        ! row_reads_outside $'D=ibl5\nls "$D"' "$r" >/dev/null || printf '[a plain two-line row lost its cache] '
+    )
+    [ -z "$bad" ] || note "$bad"
+}
+
+# A row that holds the worktree's full path can cut or extend it into a sibling's path.
+case_row_parent_path_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+diff -q bin/x "$(dirname "$(git rev-parse --show-toplevel)")"/other/bin/x
+d=$(pwd); cat "${d%/*}/other/f"
+d=$PWD; cat "${d%/*}/f"
+d=$(realpath .); cat "${d%/*}/f"
+d=$(readlink -f .); cat "$(dirname "$d")/f"
+pwd | sed 's,/[^/]*$,,' | xargs ls
+d=$(pwd); echo "$d" | cut -d/ -f1-4 | xargs ls
+ls "$PWD-other"
+ls "$(pwd)-other"
+ls $(git rev-parse --show-toplevel)-other
+d=$PWD; ls "$d"-other
+d=$PWD; ls "${d}-other"
+d=$PWD; e=-o; ls "$d$e"
+d=$PWD; ls "${d:0:10}"
+d=$PWD; ls "${d/tree/x}"
+python3 -c 'import os; print(os.path.dirname(os.getcwd()))'
+ls "$(dirname @ROOT@)/other"
+d=@ROOT@; ls "${d%/*}"
+d=$(pwd -P); set -- "$d"; ls "${1%/*}"
+IFS=/ read -ra p <<< "$PWD"; ls "/${p[1]}"
+d=$PWD; d+=-x; ls "$d"
+d=$PWD; printf -v e '%s-x' "$d"; ls "$e"
+d=$PWD-x; ls "$d"
+ls `pwd`-x
+cat "$(git rev-parse --git-dir)/config"
+cat "$(git rev-parse --absolute-git-dir)/HEAD"
+d=`pwd`; ls "${d%/*}"
+d=$(command pwd); ls "${d%/*}"
+cd "$PWD-other" && ls
+cd "$(pwd)-other" && ls
+cd "$(git rev-parse --show-toplevel)/../other" && ls
+d=$(cd bin && pwd); ls "${d%/*/*}"
+printf '%s-x' "$PWD"
+d=$PWD; ls "$d"*
+pushd "$PWD"-x
+true && cd $PWD-other && sh x.sh && cd $PWD
+cd $PWD-other; sh x.sh; cd $PWD
+cd $(pwd)-other && sh x.sh && cd $(pwd)
+cd @ROOT@-other && sh x.sh && cd @ROOT@
+cd $PWD && cd $PWD-other && ls && cd $PWD
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_own_values_keep_cache() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+(G=bin/x; for c in a b; do git checkout -q "$c" && "$G" || exit 1; done)
+(for c in a b; do ls || exit 1; done)
+(true && for c in a b; do ls; done)
+true && for c in a b; do ls; done
+git sparse-checkout set engine && for c in 1; do ls; done
+for n in a b; do ls | grep "$n"; done
+go test ./x -v -timeout 6s
+curl "http://$(basename "$(git rev-parse --show-toplevel)").localhost/"
+{ D=1; ls "$D"; }
+D=1; { ls; }; ls "$D"
+x=$(if true; then echo a; fi); echo "$x"
+f() { local a=1; echo "$a"; }; f
+f() { echo "$1"; }; D=2; f "$D"
+if true; then D=1; fi; ls "$D"
+D=$(mktemp -d); trap 'rm -rf "$D"' EXIT; ls "$D"
+export D=1; bash -c 'ls $D'
+D=1 bash -c 'ls $D'
+for ((i=0;i<3;i++)); do echo "$i"; done
+i=0; while [ "$i" -lt 3 ]; do i=$((i+1)); done
+env -u X ls
+env -i PATH=/usr/bin:/bin bash -c 'f=1; ls "$f"'
+printf 'a\nb\n' | while read -r l; do echo "$l"; done
+while IFS=: read -r a b; do echo "$a$b"; done < bin/x
+case x in y) D=1; ls "$D";; esac
+a=(1 2); echo "${a[@]}" "${#a[@]}"
+D=ibl5 && ls "$D" && ls "$D"
+D=ibl5 && ls "$D" || ls "$D"
+awk '{print $1}' bin/x
+[[ -n $(ls) && 1 -eq 1 ]] && echo hi
+grep -q foo <<< "$(cat bin/x)"
+diff <(ls bin) <(ls ibl5)
+(cd ibl5 && ls); D=1; ls "$D"
+D=1; (ls "$D"); echo "$(ls "$D")"
+out=$(ls 2>&1); rc=$?; test "$rc" -eq 0
+dirname bin/x
+bash "$PWD/bin/x"
+d=$PWD; ls "$d/bin"
+R=$(git rev-parse --show-toplevel); bash "$R/bin/x"
+B=$(git merge-base HEAD origin/master); git diff "$B"..HEAD | grep -q x
+cd "$(git rev-parse --show-toplevel)"; f=a.sh; echo "${f%.sh}"
+cd "$PWD/ibl5"; f=a/b; echo "$(dirname "$f")"
+cd $PWD/ibl5; f=a/b; echo "$(dirname "$f")"; cd $PWD
+cd $PWD; f=a.sh; echo "${f%.sh}" && cd $PWD && ls
+D=1; test -v D && ls
+x=1; echo $(( x + 1 ))
+D=1; case x in x) ls "$D";; esac
+D=1; eval 'ls $D'
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
+# Bash reads a bare name as a variable wherever it does arithmetic, not only in (( )) and $(( )).
+case_row_arith_names_flagged() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 0 <<'ROWS'
+[[ JSB_N -gt 0 ]] && echo y
+[[ 0 -lt JSB_N ]] && echo y
+[[ "JSB_N" -eq 1 ]]
+[[ JSB_N+1 -ge 1 ]]
+[[ -n x && ( 1 -ne JSB_N ) ]]
+if ! [[ 1 -le JSB_N ]]; then ls; fi
+[[ V -gt 0 ]]
+bash -c '[[ JSB_N -gt 0 ]]'
+v=abc; echo "${v:JSB_OFF:1}"
+v=abc; echo ${v:0:JSB_LEN}
+v=abc; echo "${v: JSB_OFF}"
+v=abc; p=x; echo "${v:${#p}:JSB_LEN}"
+echo "${@:JSB_OFF}"
+echo "${1:JSB_OFF:2}"
+a=(x y); echo "${a[@]:JSB_OFF:1}"
+a=(x y); echo "${a[1+JSB_N]}"
+a=(x y); echo "${#a[JSB_N]}"
+declare -i n; n=JSB_N
+declare -i n=JSB_N; echo "$n"
+declare -ri n=JSB_N
+f() { local -i n; n=JSB_N; echo "$n"; }; f
+typeset -i n; n=JSB_N; echo "$n"
+a[JSB_N]=1
+a[1 + JSB_N]=1
+a[JSB_N]+=1
+a=([JSB_N]=1)
+declare a[JSB_N]=1
+a=(x y); unset 'a[JSB_N]'
+printf -v 'a[JSB_N]' x
+read -r 'a[JSB_N]' < f
+a=(x); [[ -v a[JSB_N] ]]
+command let n=JSB_N
+n=JSB_N; echo $((n))
+n=JSB_N; (( n > 1 )) && ls
+n=JSB_N; [[ $n -gt 0 ]]
+n=JSB_N; [[ n -gt 0 ]]
+n=JSB_N; echo $(( $n + 1 ))
+n=V; echo $((n))
+n=JSB_N; m=$n; echo $((m))
+v=abc; n=JSB_N; echo "${v:n:1}"
+v=abc; n=JSB_N; echo "${v:$n:1}"
+a=(JSB_N); echo $(( a[0] ))
+for n in 1 JSB_N; do echo $((n)); done
+declare n=JSB_N; echo $((n))
+export n=JSB_N; bash -c 'echo $((n))'
+n=1; while [[ $n -gt 0 ]]; do n=JSB_N; done
+f() { (( $1 > 0 )); }; f JSB_N
+f() { [[ $1 -gt 0 ]]; }; f JSB_N
+f() { local n=$1; echo $((n)); }; f JSB_N
+set -- JSB_N; echo "${!1}"
+echo '(( JSB_N > 0 ))' | bash
+echo '[[ JSB_N -gt 0 ]]' | bash -s
+bash -o pipefail <<< '(( JSB_N ))'
+echo '((JSB_N))' | env bash
+x='(( JSB_N ))'; eval "$x"
+x='(( JSB_N ))'; bash -c "$x"
+bash -c -- '(( JSB_N > 0 ))'
+bash -c -e '(( JSB_N > 0 ))'
+bash -ce '(( JSB_N > 0 ))'
+bash -c -o pipefail '(( JSB_N > 0 ))'
+bash -co pipefail '(( JSB_N > 0 ))'
+env bash -c -- '(( JSB_N > 0 ))'
+zsh -c '[ JSB_N -gt 0 ]'
+ROWS
+)
+    [ -z "$bad" ] || note "not flagged: $bad"
+}
+
+case_row_arith_own_values_keep_cache() {
+    OUT=""; local bad
+    bad=$(outside_verdicts 1 <<'ROWS'
+[[ 1 -gt 0 ]] && echo y
+n=3; [[ $n -gt 0 ]] && echo y
+n=3; bash -c -- 'echo ok'
+bash -c -o pipefail 'n=1; (( n > 0 ))'
+bash -ce 'n=$1; echo "$n"' x 'JSB_N'
+bash -c 'echo "$1"' -- "a b"
+php -r 'echo json_encode(["k"=>1]);' > /tmp/out.json
+n=3; [[ n -gt 0x1F ]] && echo y
+n=$(wc -l < f); [[ "$n" -gt 0 ]]
+n=$(wc -l < f); [ "$n" -gt 0 ]
+n=$(wc -l < f); echo $((n + 1))
+s=foo; n=1; [[ $s = foo && $n -gt 0 ]]
+[[ $(wc -l < f) -eq 2 ]]
+[[ $? -eq 0 ]]
+v=abc; echo "${v:0:1}" "${v: -1}"
+v=abc; n=1; echo "${v:n:1}" "${v:$n}" "${v:$((n+1)):1}"
+v=abc; echo "${v:-JSB}" "${v:+JSB}" "${v#JSB}" "${v/a/JSB}"
+v=abc; echo $(( ${#v} + 1 ))
+v=abc; [[ ${#v} -gt 1 ]]
+a=(x y); echo "${a[0]}" "${a[@]:0:1}" "${#a[@]}"
+a=(x y); i=1; echo "${a[i]}" "${a[$i]}"
+a[0]=1; a[1]+=2; ls
+a=([0]=x [1]=y); echo "${a[1]}"
+for n in 1 2 3; do (( n > 1 )) && echo "$n"; done
+for n in $(seq 3); do echo $((n * 2)); done
+D=foo; ls "$D"
+[ "$#" -eq 0 ]
+f() { [ "$1" -gt 0 ]; }; f 1
+f() { echo "${1:-x}" "$@"; }; f 1
+unset v; ls
+printf -v x '%s' a; ls
+command -v bash
+grep -c bash f
+bash x.sh
+bash -o pipefail x.sh
+bash -c 'n=1; echo $((n))'
+D=ibl5; bash -c "ls $D"
+echo x | bash x.sh
+timeout 5 bash x.sh
+grep -c -- '-gt JSB_N' f
+sh -n bin/x
+ROWS
+)
+    [ -z "$bad" ] || note "wrongly flagged: $bad"
+}
+
+outside_dir() { # a directory beside the fixture repo; prints its path
+    local o="${CNT%/*}/outside"
+    mkdir -p "$o"; : > "$o/ok"
+    printf 'echo run >> "$CNT/out"\n' > "$o/x.sh"
+    printf '%s' "$o"
+}
+
+test_outside_row_reruns_matrix() {
+    new_case
+    local o sha t; o=$(outside_dir)
+    write_plan "$(row 1 "cd $o && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix cache off: row 1"
+    # A record left by a version that still cached such a row must be ignored.
+    sha=$(git hash-object "$PLAN"); t=$(tree_hash)
+    printf 'stage=matrix tree=%s key=%s at=old by=prefire-verify\n' "$t" "$sha" \
+        > "$(state_dir)/$t.matrix.$sha.pass"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    refute_out "matrix pass cached"
+    want_cnt out 2
+    printf 'exit 1\n' > "$o/x.sh"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 1
+    refute_out "matrix pass cached"
+}
+
+test_outside_row_writes_no_matrix_record() {
+    new_case
+    local o; o=$(outside_dir)
+    write_plan "$(row 1 "cd $o && sh x.sh")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix passed"
+    [ -z "$(pass_files '\.matrix\..*\.pass$')" ] || note "an outside row left a pass record"
+}
+
+# Row 2 holds a quoted /a pattern, which the text check flags, and it runs in CI.
+test_outside_ci_row_keeps_cache() {
+    new_case
+    write_plan "$(row 1 "echo x >> $CNT/row1")" "$(row 2 "grep -c '/a' ibl5/tracked.txt")"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix row 2: runs in CI"
+    run_gate --plan "$PLAN" --stage matrix; want_rc 0
+    want_out "matrix pass cached"
+    want_cnt row1 1
+}
+
+outside_mutations() { # <plan helper> <stage>
+    new_case
+    local o; o=$(outside_dir)
+    "$1" "grep -qx a ibl5/tracked.txt && test -e $o/ok"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 0
+    want_out "$2 cache off: row 1"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 0
+    refute_out "pass cached"
+    want_cnt xm 4
+    [ -z "$(pass_files "\\.$2\\..*\\.pass\$")" ] || note "an outside check left a pass record"
+    rm "$o/ok"
+    run_gate --plan "$PLAN" --stage "$2"; want_rc 1
+}
+test_outside_check_reruns_exec_mutations() { outside_mutations xm_plan exec-mutations; }
+test_outside_check_reruns_local_mutations() { outside_mutations lm_plan local-mutations; }
+
 test_jsb_native_broken_git_fails_closed() {
     new_case
     jsb_native_repo 'exit 0'
@@ -1036,7 +2108,7 @@ test_all_never_invokes_infection() {
     chmod +x "$R/bin/mutation-diff" "$R/ibl5/bin/check-infection-excludes"
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_cnt mutation 0
     want_cnt excludes 0
     [ ! -e "$D/mutation-diff-called" ] || note "bin/mutation-diff ran under --stage all"
@@ -1496,7 +2568,7 @@ case_fire_point_skips_exec_mutations() {
     OUT=$(cd "$R" && PREFIRE_EXEC_MUTATIONS_LIB="$D/stubs/xmlib-sentinel" "$GATE" --base master --plan "$PLAN" --fire-point 2>&1); RC=$?
     want_rc 0
     refute_out "exec-mutations passed"
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     [ ! -e "$D/xmlib-called" ] || note "plan-exec-mutations ran at the fire point"
 }
 
@@ -1970,7 +3042,7 @@ test_xm_bad_stage_rejected() {
     new_case
     run_gate --stage exec_mutations
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all"
 }
 
 # ---------------------------------------------------------------------------
@@ -2136,7 +3208,7 @@ test_all_runs_local_mutations() {
     lm_plan 'grep -qx a ibl5/tracked.txt'
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_out "local-mutations passed"
 }
 
@@ -2153,7 +3225,8 @@ test_help_lists_exec_mutations() {
 test_prompt_impl_runs_fire_point_stages() {
     OUT=$(cat "$REPO/bin/automouse/prompt-impl")
     want_out '--stage exec-mutations'
-    want_out 'When all six return 0, proceed to Step 7.'
+    want_out '--stage static-guards'
+    want_out 'When all seven return 0, proceed to Step 7.'
     want_out "Never edit a"
     want_out 'never delete a mutation block'
     want_out 'Never move a phase to `## Out of Scope`'
@@ -2918,7 +3991,7 @@ test_stage_rejects_unknown_name_lists_pytest() {
     new_case
     run_gate --stage pytests
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got 'pytests')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'pytests')"
 }
 
 test_pytest_all_includes_pytest_stage() {
@@ -2927,7 +4000,7 @@ test_pytest_all_includes_pytest_stage() {
     touch_file tools/postplan-harness/tests/test_unrelated.py
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     want_cnt pytest 1
 }
 
@@ -3053,7 +4126,7 @@ case_review_not_in_all() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
     [ ! -e "$CNT/review_argv" ] || note "--stage all ran the review harness"
     unset PREFIRE_REVIEW_HARNESS
 }
@@ -3133,7 +4206,7 @@ test_phases_all_order_runs_phases_first() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
 }
 
 # phases stage: a MISSING-PHASE item does not stop the all run
@@ -3145,7 +4218,7 @@ test_phases_missing_phase_all_still_passes() {
     export PREFIRE_PHASES_CMD=true
     want_rc 0
     want_out 'WARN phases (advisory'
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
 }
 
 # phases_real_case: new_case plus a tracked src/a.txt, the real harness symlinked
@@ -3466,6 +4539,429 @@ case_harness_loop_stacked_base_runs() {
     want_cnt famRun 2
 }
 
+# deleted_parent <landed|unlanded> <parent-file> <child-file>: call after subset_case, pytest_case
+# or shell_case. Branch parent edits <parent-file>; child is stacked on it and edits <child-file>.
+# landed squash-merges parent into master. Then origin/master is set and parent is deleted.
+deleted_parent() {
+    (
+        cd "$R" || exit 1
+        git checkout -q -b parent master || exit 1
+        [ -e "$2" ] || { printf '#!/usr/bin/env bash\n' > "$2"; chmod +x "$2"; }
+        printf '# parent edit\n' >> "$2"
+        git add -A && git commit -q -m parent && git checkout -q -b child || exit 1
+        printf '# child edit\n' >> "$3"
+        git add -A && git commit -q -m child && git checkout -q master || exit 1
+        if [ "$1" = landed ]; then
+            git merge -q --squash parent >/dev/null 2>&1 && git commit -q -m 'parent, squashed' || exit 1
+        fi
+        git update-ref refs/remotes/origin/master master && git checkout -q child \
+            && git branch -q -D parent && git config branch.child.iblBase parent
+    ) || { echo "HARNESS-SETUP: deleted-parent fixture failed" >&2; exit 2; }
+}
+
+test_deleted_parent_landed_skips_phpunit() { # the backlog#2700 case: the PR changes no PHP
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: skipped"
+    want_out "recorded parent 'parent' is gone; comparing with origin/master, 1 landed file(s) dropped"
+    refute_out "cannot resolve base"
+    want_cnt phpunit 0
+}
+
+test_deleted_parent_drops_only_landed_files() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Foo/BarTest.php
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_deleted_parent_unlanded_keeps_parent_files() {
+    subset_case
+    deleted_parent unlanded ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "0 landed file(s) dropped"
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
+test_deleted_parent_keeps_child_edit_on_landed_file() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Other/UnrelatedTest.php
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
+test_deleted_parent_keeps_dirty_and_untracked_files() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    printf '# dirty\n' >> "$R/ibl5/tests/Foo/BarTest.php"
+    printf '<?php\nclass NewTest {}\n' > "$R/ibl5/tests/Foo/NewTest.php"
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "2:tests/Foo/BarTest.php tests/Foo/NewTest.php"
+}
+
+test_deleted_parent_child_merged_master() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php ibl5/tests/Foo/BarTest.php
+    (
+        cd "$R" && git checkout -q master && printf '// later\n' >> ibl5/classes/Foo/Lonely.php \
+            && git add -A && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child && git merge -q --no-edit origin/master
+    ) || { echo "HARNESS-SETUP: master merge failed" >&2; exit 2; }
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Foo/BarTest.php"
+    refute_out "Lonely.php"
+}
+
+test_deleted_parent_without_origin_master_runs_full() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    git -C "$R" update-ref -d refs/remotes/origin/master
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (cannot resolve base 'parent')"
+    want_args "0:"
+}
+
+test_explicit_base_ignores_gone_parent() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    run_gate --stage phpunit # --base master: the diff keeps the landed file, as before
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Other/UnrelatedTest.php"
+    run_gate_nobase --base parent --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (cannot resolve base 'parent')"
+}
+
+test_live_local_parent_stays_the_base() {
+    subset_case
+    stacked_tree
+    git -C "$R" update-ref refs/remotes/origin/master master
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_live_origin_parent_stays_the_base() {
+    subset_case
+    stacked_tree
+    git -C "$R" update-ref refs/remotes/origin/master master
+    git -C "$R" update-ref refs/remotes/origin/parent parent
+    git -C "$R" branch -q -D parent
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    refute_out "is gone"
+    want_args "1:tests/Foo/BarTest.php"
+}
+
+test_deleted_parent_pytest_selects_child_files() {
+    pytest_case
+    deleted_parent landed tools/postplan-harness/harness/state.py tools/postplan-harness/tests/test_unrelated.py
+    run_gate_nobase --stage pytest
+    want_rc 0
+    refute_out "pytest deferred to CI"
+    want_pytest_has tests/test_unrelated.py
+}
+
+case_deleted_parent_shell_drops_landed() {
+    shell_case
+    deleted_parent landed bin/caller NOTES.md
+    run_gate_nobase --stage shell
+    want_rc 0
+    want_out "no bin/ path changed against origin/master"
+    want_runs
+}
+
+case_deleted_parent_bin_help_drops_landed() {
+    shell_case
+    (
+        cd "$R" && git checkout -q master \
+            && printf '#!/usr/bin/env bash\necho run >> "$CNT/bin_help"\n' > bin/test-bin-help \
+            && chmod +x bin/test-bin-help && git add -A && git commit -q -m bin-help
+    ) || { echo "HARNESS-SETUP: bin-help fixture failed" >&2; exit 2; }
+    deleted_parent landed bin/newtool bin/caller
+    run_gate_nobase --stage shell
+    want_rc 0
+    refute_out "new bin/ script(s)"
+    want_cnt bin_help 0
+}
+
+case_deleted_parent_matrix_loop_drops_landed() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+    (
+        cd "$R" || exit 1
+        printf '# landed\n' >> bin/test-fam-three
+        git add -A && git commit -q -m landed
+        git update-ref refs/remotes/origin/master "$(git commit-tree 'HEAD^{tree}' -p 'HEAD^' -m squash)"
+        printf '# change\n' >> bin/fam-tool
+        git add -A && git commit -q -m stacked
+        git config branch.feat.iblBase par
+    ) || { echo "HARNESS-SETUP: stacked fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+    want_rc 0
+    want_out "harness-select skips bin/test-fam-three for this diff"
+    want_cnt famRun 2
+}
+
+# gone_parent_loop <landed path> <PR path> <master path>...: the parent squash-merged and its branch is
+# gone. The child recorded iblBaseTip and merged origin/master after master changed each <master path>.
+# GONE_NO_MERGE=1 leaves that merge out. GONE_LATER_TOP=1 puts master's
+# edit at the top of the file. GONE_AFTER=1 has master change the same files once more after the merge.
+gone_parent_loop() {
+    local landed="$1" own="$2" p; shift 2
+    mkdir -p "$R/docs"
+    # Git drops docs/ when a checkout empties it, so each branch starts from a tracked file there.
+    printf 'keep\n' > "$R/docs/keep.txt"
+    # A tool with its own harness outside the loop glob: harness-select then picks that one alone.
+    mkdir -p "$R/bin"
+    printf '#!/usr/bin/env bash\n' > "$R/bin/fam-solo"
+    printf '#!/usr/bin/env bash\nbin/fam-solo\n' > "$R/bin/test-solo-user"
+    chmod +x "$R/bin/fam-solo" "$R/bin/test-solo-user"
+    mk_loop_fixture docs/base.txt fam-one fam-three
+    (
+        # `set -e` does nothing in a subshell that `||` follows, so each step is chained by hand.
+        cd "$R" && git checkout -q master && git checkout -q -b par \
+            && printf '# landed\n' >> "$landed" && git add -A && git commit -q -m parent \
+            && git checkout -q -B feat \
+            && printf '# own\n' >> "$own" && git add -A && git commit -q -m child \
+            && git config branch.feat.iblBase par \
+            && git config branch.feat.iblBaseTip "$(git rev-parse par)" \
+            && git checkout -q master && git merge -q --squash par >/dev/null 2>&1 \
+            && git commit -q -m squash || exit 1
+        for p in "$@"; do
+            if [ -n "${GONE_LATER_TOP:-}" ]; then
+                { printf '# later\n' && cat "$p"; } > "$D/later" && cat "$D/later" > "$p" || exit 1
+            else
+                printf '# later\n' >> "$p" || exit 1
+            fi
+        done
+        git add -A && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q feat || exit 1
+        [ -n "${GONE_NO_MERGE:-}" ] || git merge -q --no-edit origin/master >/dev/null || exit 1
+        if [ -n "${GONE_AFTER:-}" ]; then # master changes the same files again, after the merge
+            git checkout -q master || exit 1
+            for p in "$@"; do printf '# after\n' >> "$p" || exit 1; done
+            git add -A && git commit -q -m after && git update-ref refs/remotes/origin/master master \
+                && git checkout -q feat || exit 1
+        fi
+        git branch -q -D par
+    ) || { echo "HARNESS-SETUP: gone-parent loop fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+}
+
+# A setup step that fails must stop the harness, not leave a half-built fixture to test.
+case_gone_parent_loop_setup_failure_stops() {
+    local bad
+    for bad in "no-dir/x docs/own.txt docs/base.txt" "docs/landed.txt no-dir/x docs/base.txt" \
+        "docs/landed.txt docs/own.txt no-dir/x"; do
+        new_case
+        # shellcheck disable=SC2086 # three paths, no spaces in any of them
+        OUT=$(gone_parent_loop $bad 2>&1; echo "went on"); RC=$?
+        want_rc 2
+        want_out "HARNESS-SETUP: gone-parent loop fixture failed"
+        refute_out "went on"
+    done
+}
+
+# CI sees only bin/fam-solo here, which no loop harness names. So it runs neither harness and the row
+# must run both.
+case_gone_parent_loop_ignores_master_files() {
+    new_case
+    GONE_AFTER=1 gone_parent_loop docs/landed.txt bin/fam-solo bin/test-fam-one bin/fam-tool bin/test-fam-three
+    want_rc 0
+    refute_out "skipped, CI covers"
+    want_out "harness-select skips bin/test-fam-one"
+    want_cnt famRun 2
+}
+
+# The landed file differs from master's copy only through master's own later edit.
+case_gone_parent_loop_ignores_landed_file_master_changed() {
+    new_case
+    GONE_NO_MERGE=1 GONE_LATER_TOP=1 gone_parent_loop bin/lib/fam.sh bin/fam-solo bin/lib/fam.sh
+    want_rc 0
+    refute_out "skipped, CI covers"
+    want_out "harness-select skips bin/test-fam-one"
+    want_cnt famRun 2
+}
+
+case_gone_parent_loop_covered_still_skips() {
+    new_case
+    gone_parent_loop docs/landed.txt bin/lib/fam.sh docs/base.txt
+    want_rc 0
+    want_out "skipped, CI covers bin/test-fam-one bin/test-fam-three"
+    want_cnt famRun 0
+}
+
+case_gone_parent_loop_merge_conflict_runs_locally() {
+    new_case
+    GONE_NO_MERGE=1 gone_parent_loop docs/landed.txt bin/lib/fam.sh bin/lib/fam.sh
+    want_rc 0
+    want_out "cannot merge this tree with origin/master to get CI's file list"
+    want_cnt famRun 2
+}
+
+# The child also merged master, and master then changed its file again. That file stays out and the undone parent paths stay in.
+case_deleted_parent_tip_leaves_out_master_paths() {
+    shell_case
+    undo_parent_case parent
+    (
+        cd "$R" && git checkout -q master && printf 'm\n' > master-only.txt && git add -A \
+            && git commit -q -m later && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child && git merge -q -s ours --no-edit origin/master \
+            && git checkout -q master -- master-only.txt && git commit -q --amend --no-edit \
+            && git checkout -q master && printf 'm2\n' >> master-only.txt && git add -A \
+            && git commit -q -m again && git update-ref refs/remotes/origin/master master \
+            && git checkout -q child
+    ) || { echo "HARNESS-SETUP: master merge failed" >&2; exit 2; }
+    OUT=$(selected_paths --name-only)
+    [ "$OUT" = "a.txt added.txt child.txt " ] || note "name-only list: $OUT"
+}
+
+# The child undoes the parent's work, so those paths leave the merge-base diff. The recorded
+# parent tip brings them back.
+undo_parent_case() { # after shell_case; <tip value: parent|none|bogus|stray>
+    local tip
+    (
+        cd "$R" && git checkout -q master && printf 'one\n' > a.txt \
+            && git add -A && git commit -q -m a && git checkout -q -b parent \
+            && printf 'two\n' >> a.txt && printf 'added\n' > added.txt \
+            && git add -A && git commit -q -m parent && git checkout -q -b child \
+            && printf 'one\n' > a.txt && rm added.txt && printf 'c\n' > child.txt \
+            && git add -A && git commit -q -m child && git checkout -q master \
+            && git merge -q --squash parent >/dev/null 2>&1 && git commit -q -m 'parent, squashed' \
+            && git update-ref refs/remotes/origin/master master && git checkout -q child \
+            && git config branch.child.iblBase parent
+    ) || { echo "HARNESS-SETUP: undo-parent fixture failed" >&2; exit 2; }
+    case "$1" in
+        parent) tip=$(git -C "$R" rev-parse parent) ;;
+        bogus) tip=0123456789012345678901234567890123456789 ;;
+        stray) tip=$(git -C "$R" commit-tree 'parent^{tree}' -p parent -m stray) ;;
+        none) tip="" ;;
+    esac
+    [ -z "$tip" ] || git -C "$R" config branch.child.iblBaseTip "$tip"
+    git -C "$R" branch -q -D parent
+}
+
+# selected_paths <diff args...> — runs the two list helpers as a caller does, prints the sorted list.
+selected_paths() {
+    (
+        cd "$R" || exit 1
+        BASE_OPT=""
+        say() { :; }
+        eval "$(sed -n -e '/^prefire_recorded_parent() {/,/^}/p' -e '/^prefire_parent_gone() {/,/^}/p' \
+            -e '/^prefire_add_tip_paths() {/,/^}/p' -e '/^prefire_drop_landed() {/,/^}/p' "$GATE")"
+        list="$D/selected"
+        git diff "$@" --no-renames "$(git merge-base origin/master HEAD)" -- > "$list" || exit 1
+        ! declare -F prefire_add_tip_paths >/dev/null || prefire_add_tip_paths "$list" "$@"
+        prefire_drop_landed "$list" 2>/dev/null
+        LC_ALL=C sort "$list" | tr '\t\n' ': '
+    )
+}
+
+case_deleted_parent_tip_selects_undone_paths() {
+    shell_case
+    undo_parent_case parent
+    OUT=$(selected_paths --name-only)
+    [ "$OUT" = "a.txt added.txt child.txt " ] || note "name-only list: $OUT"
+    OUT=$(selected_paths --name-status)
+    [ "$OUT" = "A:child.txt D:added.txt M:a.txt " ] || note "name-status list: $OUT"
+}
+
+case_deleted_parent_unusable_tip_changes_nothing() {
+    local kind
+    for kind in none bogus stray; do
+        shell_case
+        undo_parent_case "$kind"
+        OUT=$(selected_paths --name-only)
+        [ "$OUT" = "child.txt " ] || note "tip $kind list: $OUT"
+    done
+}
+
+case_deleted_parent_tip_reaches_every_caller() { # phpunit, pytest, shell and bin-help select
+    local n
+    n=$(grep -cE 'prefire_add_tip_paths "\$(changed|added)" --name-(only|status)' "$GATE")
+    OUT="$n"
+    [ "$n" -eq "$(grep -cE 'prefire_drop_landed "\$(changed|added)"' "$GATE")" ] || note "a drop_landed caller adds no tip paths"
+    grep -qF 'if ! prefire_ci_diff "$changed"' "$GATE" || note "the harness-loop skip does not use CI's own diff"
+}
+
+# The child merged master, then master changed the harness family again. The child itself touches
+# only a doc, so CI runs none of those harnesses and the row must run here.
+test_deleted_parent_matrix_loop_ignores_master_only_files() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+    (
+        cd "$R" && git branch -M child && printf 'inert docs\n' > bin/lib/harness-covers.txt \
+            && git commit -q -am inert && git update-ref refs/remotes/origin/master HEAD \
+            && mkdir -p docs && printf 'p\n' > docs/p.txt && git add -A && git commit -q -m parent \
+            && git config branch.child.iblBase par \
+            && git config branch.child.iblBaseTip "$(git rev-parse HEAD)" \
+            && git checkout -q -b side origin/master \
+            && printf '# m1\n' >> bin/fam-tool && printf '# m1\n' >> bin/test-fam-three \
+            && git commit -q -am m1 && git update-ref refs/remotes/origin/master side \
+            && git checkout -q child && git merge -q --no-edit side \
+            && git checkout -q side && printf '# m2\n' >> bin/fam-tool && printf '# m2\n' >> bin/test-fam-three \
+            && git commit -q -am m2 && git update-ref refs/remotes/origin/master side \
+            && git checkout -q child && git branch -q -D side \
+            && printf 'c\n' > docs/c.txt && git add -A && git commit -q -m child
+    ) >/dev/null 2>&1 || { echo "HARNESS-SETUP: master-only fixture failed" >&2; exit 2; }
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+    want_rc 0
+    refute_out "CI covers"
+    want_cnt famRun 2
+}
+
+# harness_select reads an empty list as "run every harness", but it only means that nothing is left
+# to compare, so CI may run none of them and the row must run here.
+test_deleted_parent_matrix_loop_empty_list_runs() {
+    local kind
+    for kind in undone landed; do
+        new_case
+        mk_loop_fixture bin/lib/fam.sh fam-one fam-three
+        (
+            cd "$R" && git branch -M child && git update-ref refs/remotes/origin/master HEAD \
+                && printf '# parent\n' >> bin/fam-tool && git commit -q -am parent \
+                && git config branch.child.iblBase par \
+                && git config branch.child.iblBaseTip "$(git rev-parse HEAD)" \
+                && git update-ref refs/remotes/origin/master \
+                    "$(git commit-tree 'HEAD^{tree}' -p origin/master -m 'parent (#1)')" \
+                && if [ "$kind" = undone ]; then git revert --no-edit HEAD; else git commit -q --allow-empty -m child; fi
+        ) >/dev/null 2>&1 || { echo "HARNESS-SETUP: empty-list $kind fixture failed" >&2; exit 2; }
+        write_plan "$(row 1 "$LOOP_FAM_ESC")"
+        OUT=$(cd "$R" && "$GATE" --plan "$PLAN" --stage matrix 2>&1); RC=$?
+        want_rc 0
+        refute_out "CI covers"
+        # An undone parent edit is a change to CI, which then runs only some of the loop.
+        if [ "$kind" = landed ]; then want_out "harness loop runs locally (no changed file is left to compare with origin/master)"; fi
+        want_cnt famRun 2
+    done
+}
+
+test_deleted_parent_tip_runs_reverted_test() {
+    subset_case
+    deleted_parent landed ibl5/tests/Other/UnrelatedTest.php NOTES.md
+    local tip; tip=$(git -C "$R" log --format=%H -1 --grep='^parent$' child)
+    git -C "$R" config branch.child.iblBaseTip "$tip"
+    git -C "$R" show "$tip^:ibl5/tests/Other/UnrelatedTest.php" > "$R/ibl5/tests/Other/UnrelatedTest.php" \
+        || { echo "HARNESS-SETUP: revert failed" >&2; exit 2; }
+    run_gate_nobase --stage phpunit
+    want_rc 0
+    want_args "1:tests/Other/UnrelatedTest.php"
+}
+
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Could-not-run matrix rows (exit 5) and mid-run DB / Docker loss (exit 3)
@@ -3692,6 +5188,41 @@ test_jsb_native_edit_invalidates_cache
 test_jsb_native_new_file_invalidates_cache
 test_jsb_native_edit_reruns_local_mutations
 test_jsb_native_changed_by_checks_refuses
+test_same_second_edit_invalidates_cache
+test_jsb_native_dangling_git_link_fails_closed
+test_jsb_native_dangling_git_link_still_bypasses
+case_row_outside_flagged
+case_row_inside_not_flagged
+case_row_env_scope_flagged
+case_row_env_multiline_flagged
+case_row_parent_path_flagged
+case_row_own_values_keep_cache
+case_row_arith_names_flagged
+case_row_arith_own_values_keep_cache
+test_outside_row_reruns_matrix
+test_outside_row_writes_no_matrix_record
+test_outside_ci_row_keeps_cache
+test_outside_check_reruns_exec_mutations
+test_outside_check_reruns_local_mutations
+test_deleted_parent_landed_skips_phpunit
+test_deleted_parent_drops_only_landed_files
+test_deleted_parent_unlanded_keeps_parent_files
+test_deleted_parent_keeps_child_edit_on_landed_file
+test_deleted_parent_keeps_dirty_and_untracked_files
+test_deleted_parent_child_merged_master
+test_deleted_parent_without_origin_master_runs_full
+test_explicit_base_ignores_gone_parent
+test_live_local_parent_stays_the_base
+test_live_origin_parent_stays_the_base
+test_deleted_parent_pytest_selects_child_files
+case_deleted_parent_shell_drops_landed
+case_deleted_parent_bin_help_drops_landed
+case_deleted_parent_matrix_loop_drops_landed
+case_gone_parent_loop_setup_failure_stops
+case_gone_parent_loop_ignores_master_files
+case_gone_parent_loop_ignores_landed_file_master_changed
+case_gone_parent_loop_covered_still_skips
+case_gone_parent_loop_merge_conflict_runs_locally
 test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only
@@ -3898,6 +5429,13 @@ case_harness_loop_no_match_runs
 case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe
 case_harness_loop_stacked_base_runs
+case_deleted_parent_tip_selects_undone_paths
+case_deleted_parent_tip_leaves_out_master_paths
+case_deleted_parent_unusable_tip_changes_nothing
+case_deleted_parent_tip_reaches_every_caller
+test_deleted_parent_matrix_loop_ignores_master_only_files
+test_deleted_parent_matrix_loop_empty_list_runs
+test_deleted_parent_tip_runs_reverted_test
 case_matrix_row_127_could_not_run
 case_matrix_row_126_could_not_run
 case_matrix_row_124_could_not_run
@@ -3914,6 +5452,21 @@ case_mutations_mixed_held_stays_1
 case_stage_loop_5_then_red_phpunit
 case_stage_loop_5_runs_later_stages
 case_stage_loop_5_then_env_3
+case_guards_green_runs_and_caches
+case_guards_red_names_every_red_guard
+case_guards_red_on_base_only_warns
+case_guards_new_guard_red_counts
+case_guards_open_pr_warns_at_fire_point
+case_guards_unreadable_job_refuses
+case_guards_timeout_could_not_run
+case_guards_comparable_line_shapes
+case_guards_verdicts
+case_guards_could_not_run_on_both_refuses
+case_guards_base_timeout_runs_again
+case_guards_base_timeout_twice_refuses
+case_guards_base_run_gets_base_sha
+case_guards_missing_directory_is_red
+case_guards_in_all
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

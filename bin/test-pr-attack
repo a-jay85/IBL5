@@ -120,6 +120,8 @@ chmod +x "$TMP/stubs/pr-overlap"
 
 # ============================================================
 # gh stub: pr list -> $GH_PR_LIST_FIXTURE; pr diff -> $DIFF_FIXTURE if set
+# DIFF_MODE: refuse (needs --allow-escape-sequences), old (rejects the flag),
+# fail (always errors)
 # ============================================================
 cat > "$TMP/stubs/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -130,6 +132,21 @@ set -euo pipefail
 if [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
     cat "$GH_PR_LIST_FIXTURE"
 elif [ "${1:-}" = "pr" ] && [ "${2:-}" = "diff" ]; then
+    printf '%s\n' "$*" >> "${DIFF_LOG:-/dev/null}"
+    flagged=0
+    [[ " $* " == *" --allow-escape-sequences "* ]] && flagged=1
+    if [ "${DIFF_MODE:-}" = refuse ] && [ "$flagged" = 0 ]; then
+        echo 'the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2
+        exit 1
+    fi
+    if [ "${DIFF_MODE:-}" = old ] && [ "$flagged" = 1 ]; then
+        printf 'unknown flag: --allow-escape-sequences\n\nUsage:  gh pr diff\n' >&2
+        exit 1
+    fi
+    if [ "${DIFF_MODE:-}" = fail ]; then
+        printf 'HTTP 406: diff too large\nsecond stderr line\n' >&2
+        exit 1
+    fi
     if [ -n "${DIFF_FIXTURE:-}" ]; then cat "$DIFF_FIXTURE"; fi
 else
     echo "gh stub: unhandled: $*" >&2
@@ -798,11 +815,11 @@ populate_work "$W12" "$REAL_TIP" \
     "$(cat "$PRS_JSON_INV2")"
 
 # Without gate edge → #10 before #20
-cp -r "$W12" "$TMP/work-12a"
+cp -R "$W12" "$TMP/work-12a"
 run_attack --work "$TMP/work-12a" --gate-edges /dev/null
 OUT_NO_GATE="$OUT"
 # Re-populate work-12 for gated run (edges.tsv gets appended during emit_order)
-cp -r "$W12" "$TMP/work-12b"
+cp -R "$W12" "$TMP/work-12b"
 run_attack --work "$TMP/work-12b" --gate-edge '#20>#10'
 OUT_WITH_GATE="$OUT"
 
@@ -843,11 +860,11 @@ populate_work "$W16" "$REAL_TIP" \
     "$(cat "$PRS_JSON_INV2")"
 
 # run 1
-cp -r "$W16" "$TMP/work-16a"
+cp -R "$W16" "$TMP/work-16a"
 run_attack --work "$TMP/work-16a" --gate-edges /dev/null
 OUT1="$OUT"
 # run 2 (fresh copy)
-cp -r "$W16" "$TMP/work-16b"
+cp -R "$W16" "$TMP/work-16b"
 run_attack --work "$TMP/work-16b" --gate-edges /dev/null
 OUT2="$OUT"
 
@@ -940,6 +957,48 @@ fi
 # Exactly 1 Rebase section
 RC21="$(printf '%s\n' "$OUT" | grep -c '^## Rebase' || true)"
 if [ "$RC21" = "1" ]; then pass "21 exactly one Rebase section"; else failcase "21 expected 1 Rebase section, got $RC21"; fi
+
+# ============================================================
+# Case 22: diff fetch — escape-sequence refusal, pre-flag gh, plain failure
+# ============================================================
+_TRIAGE_22="$TMP/triage-22.txt"
+cat > "$_TRIAGE_22" <<'EOF'
+#10  CLEAN  PR Ten     https://github.com/x/y/pull/10  CLEARED  —
+#20  CLEAN  PR Twenty  https://github.com/x/y/pull/20  CLEARED  —
+EOF
+
+_PRS_22="$TMP/prs-22.json"
+cat > "$_PRS_22" <<'EOF'
+[
+  {"number":10,"isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"pr-ten","url":"https://github.com/x/y/pull/10","files":[{"path":"app/shared.php"}]},
+  {"number":20,"isDraft":false,"mergeStateStatus":"CLEAN","headRefName":"pr-twenty","url":"https://github.com/x/y/pull/20","files":[{"path":"app/shared.php"}]}
+]
+EOF
+
+_DIFF_22="$TMP/diff-22.txt"
+printf 'diff --git a/app/shared.php b/app/shared.php\n@@ -1 +1 @@\n-a\n+\033[31mb\n' > "$_DIFF_22"
+
+for mode in refuse old fail; do
+    : > "$TMP/diff-calls-22.txt"
+    TRIAGE_FIXTURE="$_TRIAGE_22" GH_PR_LIST_FIXTURE="$_PRS_22" DIFF_FIXTURE="$_DIFF_22" \
+    DIFF_MODE="$mode" DIFF_LOG="$TMP/diff-calls-22.txt" OVERLAP_EXIT=0 \
+        run_attack --gate-candidates
+    assert_status "22 $mode exits 0" 0 "$ST"
+    assert_match  "22 $mode passes the flag" '^pr diff 10 --allow-escape-sequences$' "$(cat "$TMP/diff-calls-22.txt")"
+    assert_absent "22 $mode prints no raw diff" $'\033' "$OUT"
+    if [ "$mode" = fail ]; then
+        assert_match  "22 fail warns with gh's reason" 'warning: could not fetch diff for #10: HTTP 406: diff too large$' "$OUT"
+        assert_absent "22 fail drops gh's later stderr lines" 'second stderr line' "$OUT"
+    else
+        W22="$(printf '%s\n' "$OUT" | sed -n 's/^WORK=//p' | head -1)"
+        if cmp -s "$_DIFF_22" "$W22/diff-10.txt" && cmp -s "$_DIFF_22" "$W22/diff-20.txt"; then
+            pass "22 $mode saves both diffs"
+        else
+            failcase "22 $mode: saved diffs differ from the fixture"
+        fi
+        assert_absent "22 $mode no fetch warning" 'could not fetch diff' "$OUT"
+    fi
+done
 
 # ============================================================
 # Verdict

@@ -1347,6 +1347,8 @@ jobs:
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from
   # the paths its scripts name. Any shared path (bin/lib/, .github/, bin/run-shell-harnesses,
   # a top-level file), an unclaimed path, a push, a re-run, or a failed diff runs every harness.
+  # A PR that changes only inert directories also skips the harnesses in
+  # bin/lib/harness-inert-nonreaders.txt, a generated list of proven non-readers.
   # The log lists each harness as run or skip with the reason.
   harness-select:
     name: Shell harness selection
@@ -1422,8 +1424,10 @@ jobs:
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
       # Only entries named by harness-select run; a leg with none selected exits 0 at once.
+      # A harness in bin/lib/harness-inert-nonreaders.txt runs in a tripwire checkout, and a
+      # read of an inert directory there fails the leg and names the line to delete.
       - name: Shell harnesses (parallel)
-        run: bin/run-shell-harnesses --list .github/workflows/harness-legs.txt --leg ${{ matrix.leg }} --only "$HARNESS_SELECTED"
+        run: bin/run-shell-harnesses --list .github/workflows/harness-legs.txt --leg ${{ matrix.leg }} --only "$HARNESS_SELECTED" --inert-tripwire
 
   harness-tests-isolated:
     name: Shell harness tests (isolated)

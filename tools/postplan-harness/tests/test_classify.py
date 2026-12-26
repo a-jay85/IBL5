@@ -29,9 +29,10 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
                                SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
-                               render_close_calls, upsert_close_calls,
+                               render_close_calls, upsert_after_merge, upsert_close_calls,
                                CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
 from tests.arming_scenarios import php_review_fixture
+from harness.manual_testing import upsert_ticked_sentinel
 from harness.planfile import (parse_close_calls, parse_hold_justification,
                               split_hold_justification)
 
@@ -1147,6 +1148,17 @@ def test_render_residual_phases_empty_and_nonempty():
     assert "MISSING-PHASE:" not in out
 
 
+def test_render_residual_phases_says_it_does_not_hold_the_merge():
+    """Arming reads only the slim review verdict, so the block must not claim a hold.
+
+    Mutation caught: restoring the "Auto-merge is held (arming condition 3)" sentence.
+    """
+    out = render_residual_phases(["MISSING-PHASE: 2 — Phase 2: B (phase cites harness/b.py)"])
+    assert "This list is information only and does not hold the merge." in out
+    assert "Auto-merge is held" not in out
+    assert "arming condition" not in out
+
+
 def test_upsert_residual_phases_append_replace_remove():
     """Append, replace, and remove the marker block.
 
@@ -1393,9 +1405,116 @@ def test_render_close_calls_escapes_comment_marker():
     assert block.count("<!--") == 2  # the two block markers
     block = render_close_calls([("a", "b", "<details> keeps `list<int>`")])
     assert "&lt;details>" in block
-    assert "`list<int>`" in block
+    assert "keeps \\`list&lt;int>\\`" in block
     block = render_close_calls([("a", "b", "`` then <details>")])
     assert "&lt;details>" in block
+
+
+def _outside_code_spans(line):
+    """The line minus its code spans, paired across the whole line as GitHub does."""
+    tokens = re.findall(r"\\.|`+|[^\\`]+|\\", line)
+    out, i = [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith("`"):
+            # a closer is a same-length run; a backslash does not escape it inside a span
+            rest = "".join(tokens[i + 1:])
+            close = re.search(rf"(?<!`){tok}(?!`)", rest)
+            if close:
+                tokens[i + 1:] = re.findall(r"\\.|`+|[^\\`]+|\\", rest[close.end():])
+                i += 1
+                continue
+        out.append(tok)
+        i += 1
+    return "".join(out)
+
+
+@pytest.mark.parametrize("item", [
+    ("strip a ` char", "use a `<table>` layout", "r"),
+    ("`<table> " + "x" * 400 + "`", "use a `<b>` layout", "r"),  # 300-char cut in a span
+    ("x" * 290 + " `<i>` `<table>`", "use a `<b>` layout", "r"),
+    ("a \\` b", "use a `<table>` layout", "r"),
+    ("`` then", "use a `<table>` layout", "\\\\` <details>"),
+    ("use a `<table>` layout", "`<b>`", "a lone ` <details>"),
+    # GitHub reads a URL, a link target or a link title before any code span
+    ("see http://x.co/` <details> `", "b", "r"),
+    ("see www.x.co/` <details> `", "b", "r"),
+    ("see ftp://x.co/` <details> `", "b", "r"),
+    ('[a](u ")`") <details> `', "b", "r"),
+    ("see http://x.co/` and `", "use a ` <details> `", "r"),  # taken in another field
+    ('[a](u "', '`x") <details> `', "r"),
+])
+def test_render_close_calls_leaves_no_raw_tag_across_fields(item):
+    line = next(ln for ln in render_close_calls([item]).splitlines()
+                if ln.startswith("> "))
+    assert "<" not in _outside_code_spans(line)
+    assert "<" not in line  # holds whichever backticks GitHub pairs
+
+
+def test_render_close_calls_keeps_code_spans_without_a_tag():
+    block = render_close_calls([("run `bin/x` at http://x.co/a", "`b > c`", "`<b>` d")])
+    assert "**Chose:** run `bin/x` at http://x.co/a **Other option:** `b > c` **" in block
+    assert "**Reason:** \\`&lt;b>\\` d" in block  # readable, with no literal `&lt;`
+
+
+def test_render_close_calls_does_not_revive_an_escaped_backtick():
+    block = render_close_calls([("a \\` b \\\\` c ` d", "b", "c")])
+    assert "**Chose:** a \\` b \\\\\\` c \\` d **Other" in block
+
+
+def test_render_close_calls_shows_an_escaped_tag_opener_as_written():
+    block = render_close_calls([("match `\\<id` as a word", "`\\\\<b`", "c")])
+    # an even backslash run leaves `&lt;` a live entity, so the reader sees `\<id`
+    assert "match \\`\\\\&lt;id\\` as" in block
+    assert "\\`\\\\\\\\&lt;b\\`" in block
+
+
+def test_render_close_calls_links_nothing_from_an_escaped_code_span():
+    block = render_close_calls([
+        ("add `/** @var list<int> */` and keep `#12`", "a lone ` by @who, closes #7",
+         "`<b>` at https://x.co/@me/a#12")])
+    assert not re.search(r"@var|@who|#12`|#12\\|#7", block)
+    assert "@\u200bvar list&lt;int>" in block
+    assert "keep \\`#\u200b12\\`" in block
+    assert "closes ref #\u200b7" in block
+    assert "https://x.co/@me/a#12" in block  # a URL still works
+
+
+@pytest.mark.parametrize("ref,shown", [
+    ("closes GH-12", "closes ref GH-\u200b12"),
+    ("gh-12", "gh-\u200b12"),
+    ("&#64;who", "&#64;\u200bwho"),  # GitHub decodes the entity, then links the name
+    ("&num;12", "&num;\u200b12"),
+    ("\\[a](@who)", "\\[a](@\u200bwho)"),  # neither of these is a link, so the name is live
+    ("[a\\](@who)", "[a\\](@\u200bwho)"),
+    ("[a](@who\\)", "[a](@\u200bwho\\)"),
+    ("awww.x.co @who", "awww.x.co @\u200bwho"),
+    ("_@who_", "_@\u200bwho_"),
+    ("(@who)", "(@\u200bwho)"),
+])
+def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown):
+    assert f"\\`&lt;b>\\` {shown} **Other" in render_close_calls([(f"`<b>` {ref}", "b", "c")])
+
+
+@pytest.mark.parametrize("text", [
+    "www.npmjs.com/package/@types/node",
+    "(www.x.co/#12)",
+    "[doc](#3-setup)",
+    '[doc](#3-setup "part 3")',
+    "[@who](https://x.co/#12)",
+    "&#60;",
+    "HTTPS://x.co/@me",
+    "actions/checkout@v4",  # GitHub links no name right after a letter or a digit
+    "git@github.com:o/r",
+    "v2@who",
+])
+def test_render_close_calls_leaves_links_and_entities_whole_in_an_escaped_field(text):
+    assert f"\\`&lt;b>\\` {text} **Other" in render_close_calls([(f"`<b>` {text}", "b", "c")])
+
+
+def test_render_close_calls_keeps_refs_when_spans_are_kept():
+    block = render_close_calls([("run `@var` after #12", "b", "c")])
+    assert "run `@var` after #12 **Other" in block
 
 
 def test_render_close_calls_breaks_closing_keyword():
@@ -1403,6 +1522,7 @@ def test_render_close_calls_breaks_closing_keyword():
         [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
     assert "closes ref #12" in block
     assert "fixes ref a-jay85/IBL5-backlog#3" in block
+    assert "resolves ref GH-12" in render_close_calls([("a", "b", "resolves GH-12")])
     link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
     linked = render_close_calls([("a", "b", f"this closes {link}")])
     assert f"this closes ref {link}" in linked
@@ -1439,6 +1559,19 @@ def test_upsert_close_calls_is_idempotent(body):
     once = upsert_close_calls(body, block)
     assert upsert_close_calls(once, block) == once
     assert once.count(CLOSE_CALLS_BEGIN) == 1
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_upsert_close_calls_skips_fenced_manual_testing_heading(fence):
+    example = f"{fence}markdown\n## Manual Testing\n\n- [ ] example\n{fence}\n"
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(f"## Summary\n\n{example}\n## Manual Testing\n\n- [x] a\n", block)
+    assert example in out
+    assert out.index(example) < out.index(block) < out.index("- [x] a")
+    # only a fenced heading: append, never split the example
+    out = upsert_close_calls(f"## Summary\n\n{example}", block)
+    assert example in out
+    assert out.index(example) < out.index(block)
 
 
 def test_upsert_close_calls_moves_block_above_manual_testing():
@@ -1479,3 +1612,147 @@ def test_close_calls_clear_and_bare_forks_yield_no_section():
     assert "## Close calls" not in out
     assert "close-calls-begin" not in out
     assert out == _CC_BODY
+
+
+@pytest.mark.parametrize("false_opener", [
+    "``` x ``` is inline code", "    ```", "\t~~~", "```a`b"])
+def test_close_calls_lands_above_manual_testing_after_a_false_fence_opener(false_opener):
+    body = f"{false_opener}\n\n## Manual Testing\n\n- [ ] row\n"
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("before", [
+    "- ```\n  code\n  ```",
+    "1. ```bash\n   code\n   ```",
+    "- a\n  - ~~~\n    code\n    ~~~",
+    "- item\n\n  ```\n  never closed",
+    "- ```\n  never closed",
+    "- item\nlazy text\n\n    ```\n    code\n  ```",
+])
+def test_close_calls_lands_above_manual_testing_after_a_list_fence(before):
+    body = f"{before}\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.index("## Manual Testing")
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("before", [
+    "- ```\n  code\n```",  # the dedented run ends the item and opens a new fence
+    "text\n2. ```\n```",  # a 2. line cannot interrupt a paragraph
+    "```\n    ```",  # a run indented 4+ columns closes nothing
+    "-\n\n  ```",  # a blank line ends an empty item
+])
+def test_manual_testing_span_skips_a_heading_a_later_fence_hides(before):
+    assert _manual_testing_span(f"{before}\n\n## Manual Testing\n\n- [ ] row\n") is None
+
+
+def test_render_close_calls_escapes_a_tag_after_a_backtick_link_destination():
+    block = render_close_calls([("[a](`) <details> `", "b", "c")])
+    assert "<details>" not in block
+
+
+@pytest.mark.parametrize("opener,closer", [
+    ("```", "```"), ("   ```text", "```"), ("````", "````"), ("~~~ a`b", "~~~"),
+    ("  ```", "   ```")])
+def test_manual_testing_span_still_skips_a_fenced_heading(opener, closer):
+    body = f"{opener}\n## Manual Testing\n{closer}\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")
+
+
+@pytest.mark.parametrize("prefix", [
+    "- item\n\n    ```\n    code\n  ```\n",
+    "- item\n    ~~~\n    code\n  ~~~\n",
+    "1. item\n\n\t```\n\tcode\n   ```\n",
+    "- a\n  - b\n\n      ```\n      ## Manual Testing\n    ```\n",
+    "- - a\n\n       ```\n       code\n    ```\n",
+    "- item\n\n        ```\n",  # 6 columns past the item: indented code
+    "- item\n\ntext\n\n    ```\n",  # the item ended, so this is indented code
+    "* * *\n\n    ```\n",  # a rule opens no item
+    "<!--\n```\n-->\n\n``` x ``` is inline code\n",
+    "<!-- ``` -->\n\n    ```\n",
+])
+def test_close_calls_land_above_manual_testing_after_a_list_or_comment_fence(prefix):
+    body = f"{prefix}\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body) == (body.rindex("## Manual Testing"), len(body))
+    out = upsert_close_calls(body, _CC_FALSE_OPENER_BLOCK)
+    assert out.index(_CC_FALSE_OPENER_BLOCK) < out.rindex("## Manual Testing")
+
+
+def test_commented_heading_after_a_false_opener_stays_hidden():
+    body = "    ```\n\n<!--\n## Manual Testing\n-->\n\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body)[0] == body.rindex("## Manual Testing")
+
+
+_CC_FALSE_OPENER_BLOCK = "<!-- test-close-calls -->"
+
+
+@pytest.mark.parametrize("before", [
+    "- item\n-     x\nTitle\n  ```\n",  # indented code opens the second item
+    "text\n-      code\nmore\n  ```",
+    "- item\n-\tx\n\nTitle\n  ~~~",
+    "<div>\n- a\n\n  ```",  # a marker in raw HTML opens no item
+    "- a\n  - b\n\ntext\n   ````\n   ```",  # a shorter run closes nothing
+    "- a\n\n<!--\n",  # the open comment hides the rest
+    "<pre>\n",
+    # GitHub passes raw HTML on, so an open comment or tag hides the rest of the page
+    "- <!--\n\ntext\n",
+    "> <!--\n-->\n",
+    "<!-- a --> <!-- b\n",
+    "<!--\n--> <!-- b\n",
+    "<div title='\n",
+    "- item\n  <div title='\n<!-- c -->\n",
+    "- <div a\n- <!--\n > q\n",
+    "<pre>\n<!--\n</pre>\n",
+    "- a\n</details>",  # the tag line runs on to the next blank line
+    "<details><summary>Log</summary>\n`<!-- a` is the marker\n",  # raw HTML, not code
+])
+def test_manual_testing_span_is_none_when_the_heading_is_hidden(before):
+    # Checked against cmark-gfm, GitHub's parser: none of these renders the heading.
+    body = f"{before}\n## Manual Testing\n\n- [ ] row\n"
+    assert _manual_testing_span(body) is None
+    block = _CC_FALSE_OPENER_BLOCK
+    assert upsert_close_calls(body, block) == f"{body.strip()}\n\n{block}\n"
+    assert upsert_after_merge(body, block) == f"{body.rstrip()}\n\n{block}\n"
+    assert upsert_ticked_sentinel(body.replace("[ ]", "[x]"))[1] is False
+    assert restore_manual_testing_section(body + "more\n", body) == (body + "more\n", False)
+
+
+@pytest.mark.parametrize("before", [
+    "text\n2. b\n\n   ```\n   code\n   ```",  # `2.` may or may not open an item
+    "- a\n*b*\n  ```\n  code\n  ```",  # `*b*` may or may not stay in the item
+])
+def test_manual_testing_span_gives_up_when_a_fence_owner_is_unsure(before):
+    assert _manual_testing_span(f"{before}\n\n## Manual Testing\n\n- [ ] row\n") is None
+
+
+@pytest.mark.parametrize("before", [
+    "-\titem\n\n\t```\n\tcode\n\t```",  # tabs
+    "- a\n  - b\n    - c\n\n      ~~~\n      ## Manual Testing\n      ~~~",
+    "- item\nlazy one\nlazy two\n\n  ```\n  code\n  ```",
+    "text\n\n    ```\n    ## Manual Testing",  # indented code after a blank line
+    "~~~~md\n~~~\n## Manual Testing\n~~~~",
+    "`````\n```\n## Manual Testing\n````\n`````",
+    "<!--\n\n## Manual Testing\n\n-->",
+    "<!-->\n\ntext",  # GitHub closes this comment at once
+    "- <!-- a -->\n\ntext",
+    "- <img\n  src='a'>\n\n`<!--` in code",
+    "<details><summary>s</summary>\n`<!-- a -->` ends here\n\n</details>",
+    "- <b>a</b>\n\ntext\n`<!-- a` is code",
+    "<details>\n<summary>s</summary>\n\n```\ncode\n```\n\n</details>\n<!-- end -->",
+    "<pre>\n\n## Manual Testing\n</pre>",
+    "> ```\n> code",  # a quoted fence ends with its quote
+    "10. a\n\n    ```\n    code\n    ```\n2. b",
+    "```\x0cx\n## Manual Testing\n```",
+    "```\n```\u2028\n## Manual Testing\n```",  # U+2028 ends no line on GitHub
+])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_manual_testing_span_finds_the_rendered_heading_in_odd_bodies(before, eol):
+    body = f"{before}\n\n## Manual Testing\n\n- [ ] row\n\n## Files\n".replace("\n", eol)
+    assert _manual_testing_span(body) == (
+        body.rindex("## Manual Testing"), body.rindex("## Files"))
+
+
+def test_manual_testing_span_gives_up_when_the_section_end_is_unsure():
+    body = "## Manual Testing\n\ntext\n2. b\n\n   ```\n\n## Files\n"
+    assert _manual_testing_span(body) is None

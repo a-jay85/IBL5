@@ -520,7 +520,9 @@ function perm_dq_brace_end(w, i,    n, c, d, inq) {
 }
 # perm_unq_exp: 1 when word w holds a $ expansion outside every quote, as in ""$F, x$F,
 # ''${F}, --model=$F or $(cmd). A \$ is a literal dollar; $'..' and $".." open quotes.
-function perm_unq_exp(w,    n, i, c, q, nx) {
+# It reads w as written and again through perm_mask; either hit counts.
+function perm_unq_exp(w) { return (perm_unq_raw(w) || perm_unq_raw(perm_mask(w))) }
+function perm_unq_raw(w,    n, i, c, q, nx) {
     n = length(w); q = ""
     for (i = 1; i <= n; i++) {
         c = substr(w, i, 1)
@@ -773,6 +775,36 @@ function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, s, nd, dp, doc
     }
     return 0
 }
+# perm_mask: word w with each substitution replaced by a plain stand-in, so a walker that only
+# tracks quotes cannot trip on a quote, paren or brace inside one. An unquoted $(...) or ${...}
+# becomes "$_", which still reads as an expansion. A quoted one, a backtick pair, and <(...) or
+# >(...) become "_", and $$ becomes "__" so its second $ cannot open a $-quoted string. When perm_sub_end or perm_bt_end returns 0, the result is text that both
+# walkers report if w could hold a brace expansion, or an unquoted "$_" if it could not.
+# It could not when w is plain text and then one "..." that holds no other double quote, escaped
+# ones included: only its last character can close that string, wherever the substitution ends.
+# Callers OR the raw read with the masked read, so the mask can only add findings.
+function perm_mask(w,    sq, n, i, c, nx, q, k, out) {
+    sq = sprintf("%c", 39)
+    n = length(w); q = ""; out = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; out = out c; continue }
+        if (c == "\\") { out = out c nx; i++; continue }
+        if (q == "a") { if (c == sq) q = ""; out = out c; continue }
+        if (c == "$" && nx ~ /[?*#@!$-]/) { out = out ((nx == "$") ? "__" : c nx); i++; continue }   # mask: $$ and $? are parameters
+        k = -1
+        if (c == "`") k = perm_bt_end(w, i)   # mask: step over a backtick pair
+        else if (c == "$" && (nx == "(" || nx == "{")) k = perm_sub_end(w, i + 1, (nx == "{" && q == "\"") ? 3 : 0)   # mask: step over $( and ${
+        else if (c ~ /[<>]/ && nx == "(" && q == "") k = perm_sub_end(w, i + 1, 2)   # mask: step over <( and >(
+        if (k == 0) return (w !~ /^[A-Za-z0-9_.\/=-]*"[^"]*"$/ && w ~ /\{.*(,|\.\.).*\}/) ? "$_{,}" : "$_"   # mask: fail closed on an unmodeled form
+        if (k > 0) { out = out ((q == "" && c == "$") ? "$_" : "_"); i = k; continue }
+        if (q == "" && c == "$" && nx == sq) { q = "a"; out = out c nx; i++; continue }
+        if (q == "" && (c == sq || c == "\"")) q = c
+        else if (q == "\"" && c == "\"") q = ""
+        out = out c
+    }
+    return out
+}
 # perm_glob: 1 when word w holds an unquoted backtick or an unquoted glob character
 # (* ? [). Bash runs `cmd` and expands *.md to file names, so either can become a flag
 # word. ${...} and $(...) are skipped whole, inside double quotes too; $? $* $# $@ $!
@@ -933,7 +965,9 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
 # or ".." inside. Bash expands {"--dangerously-skip-permissions",} and
 # {--dangerously-skip-permissions,} to the bare flag, so no static read of the word is safe.
 # ${...} and $(...) are skipped whole; quoted text never expands.
-function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
+# It reads w as written and again through perm_mask; either hit counts.
+function perm_brace(w) { return (perm_brace_raw(w) || perm_brace_raw(perm_mask(w))) }
+function perm_brace_raw(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
     sq = sprintf("%c", 39)
     n = length(w); q = ""; d = 0
     for (i = 1; i <= n; i++) {
@@ -994,7 +1028,7 @@ function flag_word(a,    w) {
 }
 
 # site_finish: run the five call-site checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw) {
+function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -1019,7 +1053,16 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
         if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
-        flag = flag_word(a); if (flag == "") continue
+        flag = flag_word(a)
+        if (flag == "") {
+            # A flag name that bash keeps with a newline or blank after it (or a blank before =), or a newline
+            # among the dashes and blanks before a lone name. A prompt such as "- fix\n..." has none
+            # of these shapes.
+            w = avv[a]
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
+            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx) }
+            continue
+        }
         sub(/=.*/, "", flag)
         if (flag == "-" || flag == "--") continue
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)

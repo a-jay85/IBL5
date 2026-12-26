@@ -15,6 +15,7 @@ Modes:
   bin/check-prose --since=<ref>        CI / PR mode: added lines of changed *.md
   bin/check-prose --stdin [--file P]   hook mode: text on stdin, P for context
   bin/check-prose --files P [P ...]    whole-file scan (sweeps, spot checks)
+  bin/check-prose P [P ...]            same as --files; P must be an existing file
   bin/check-prose --self-test          inline fixtures; exit 1 on any miss
   --chat                               add the chat-only tells (openers/closers)
   --quiet                              print nothing, exit status only
@@ -697,6 +698,8 @@ def main(argv: list[str]) -> int:
         elif arg == "--files":
             while idx < len(argv) and not argv[idx].startswith("--"):
                 files.append(argv[idx]); idx += 1
+        elif not arg.startswith("-") and os.path.isfile(arg):
+            files.append(arg)  # a bare path means the same as --files
         elif arg == "--stdin":
             stdin = True
         elif arg == "--file":

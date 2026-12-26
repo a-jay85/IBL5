@@ -12,6 +12,8 @@
 # The shell stage runs the bin/test-* harness lines mapped by name to the changed bin/ files,
 # within a local time budget; every other harness, and every caller harness, is left to CI.
 # It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
+# The static-guards stage runs the guards of CI's Static guards job (ADR-0369), read from
+# .github/workflows/tests.yml, in a throwaway clone of the working tree.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
 # CI job, unless the row's file: is in jsb-native/. "all" runs the rest in the local-mutations
 # stage (bin/lib/plan-checks-block local), behind the DB probe when a check needs the DB. The
@@ -26,7 +28,7 @@
 # a row fails on the findings CI fails on and passes on the info notes CI ignores.
 # A row that sets SHELLCHECK_OPTS inline overrides it.
 #
-# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all]
+# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all]
 #                               [--base <ref>] [--bypass <reason>] [--fire-point] [--dispositions <path>]
 #   review: pre-fire code review (main-checkout harness); 0 clean, 1 findings printed, 3 no record
 #   --dispositions  review only: JSON list of {path, line, action: fixed|declined, reason}
@@ -35,8 +37,12 @@
 #                 point's "all" run includes local-mutations, so the flag sets that stage's
 #                 limits there. bin/post-plan-now passes it; a pass under either limit is the
 #                 same record.
-#   --base        base ref for the phpunit, pytest and shell stages' diff (default: git config
-#                 branch.<name>.iblBase, else origin/master)
+#   static-guards under --fire-point only warns when gh shows an open PR for the branch: that
+#                 PR is already in CI, and a refusal here would block the re-fire that fixes it.
+#                 A pushed branch with no PR, a detached HEAD or a failed gh call still fails
+#   --base        base ref for the phpunit, pytest, shell and static-guards stages (default: git config
+#                 branch.<name>.iblBase, else origin/master; a recorded parent that is gone
+#                 also means origin/master, minus the files already identical there)
 # Exit codes:
 #   0  every requested stage passed (fresh run, or a valid pass record for this tree)
 #      (a phases-stage MISSING-PHASE item prints a WARN phases line and still counts as passed)
@@ -55,6 +61,7 @@
 #   PREFIRE_PYTEST_CMD     default python3 -m pytest; "<cmd> --version" is the prerequisite probe; a run goes from tools/postplan-harness/ with -q -p no:xdist -p no:cacheprovider and the test paths
 #   PREFIRE_DB_PROBE_CMD   default bin/db-query "SELECT 1", run from the repo root
 #   PREFIRE_PHASES_CMD     default python3 -m harness.conformance, run from tools/postplan-harness/ as "<cmd> --phases <plan> <root>"; empty means the default
+#   PREFIRE_STATIC_GUARDS_CMD  default python3 bin/lib/static-guards-local.py; called with --root, --tree and --base; empty means the default
 #   PREFIRE_EXEC_MUTATIONS_LIB  default bin/lib/plan-exec-mutations
 #   PREFIRE_PLAN_CHECKS_BLOCK_LIB  default bin/lib/plan-checks-block
 #   PREFIRE_REVIEW_HARNESS  review stage's harness dir; unset or empty means <git common dir>/../tools/postplan-harness
@@ -141,9 +148,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STAGE" in
-    matrix|phases|phpunit|pytest|shell|exec-mutations|local-mutations|review|all) : ;;
+    matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all) : ;;
     infection) die 2 "--stage infection was removed; CI's required check \"Infection PHP (per-PR diff)\" covers mutation testing, so skip this call" ;;
-    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
+    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
 esac
 case "${PREFIRE_PHPUNIT_FULL:-}" in
     ''|0|1) : ;;
@@ -177,7 +184,9 @@ cd "$ROOT" || die 2 "cannot cd to $ROOT"
 worktree_tree_hash() { # <repo dir>; the tree of its working files, uncommitted ones included
     local idx rc
     idx=$(mktemp "${TMPDIR:-/tmp}/prefire-idx.XXXXXX") || return 1
-    cp "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || true
+    # -p keeps the index mtime. git re-reads a file whose mtime is not older than the index, so a
+    # newer copy hides a same-size edit made in the second of the last index write (backlog#2517).
+    cp -p "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || true
     GIT_INDEX_FILE="$idx" git -C "$1" add -A >/dev/null 2>&1 \
         && GIT_INDEX_FILE="$idx" git -C "$1" write-tree
     rc=$?
@@ -191,12 +200,16 @@ worktree_tree_hash() { # <repo dir>; the tree of its working files, uncommitted 
 prefire_tree_hash() {
     local outer nested prefix
     outer=$(worktree_tree_hash .) || return 1
-    if [ ! -e jsb-native/.git ]; then
+    # -L: a dangling jsb-native/.git link fails -e, and must reach the prefix test below.
+    if [ ! -e jsb-native/.git ] && [ ! -L jsb-native/.git ]; then
         printf '%s\n' "$outer"
         return 0
     fi
     # A non-empty prefix means git skipped a broken jsb-native/.git and found the IBL5 repo.
-    prefix=$(git -C jsb-native rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ] || return 1
+    if ! prefix=$(git -C jsb-native rev-parse --show-prefix 2>/dev/null) || [ -n "$prefix" ]; then
+        say "jsb-native/.git does not open as a git repo; repair or remove it" >&2
+        return 1
+    fi
     nested=$(worktree_tree_hash jsb-native) || return 1
     printf '%s %s\n' "$outer" "$nested" | git hash-object --stdin
 }
@@ -237,7 +250,11 @@ if [ "$STAGE" = review ]; then
     esac
 fi
 
-TREE=$(prefire_tree_hash) || die 3 "cannot compute the working-tree hash"
+if ! TREE=$(prefire_tree_hash); then
+    # A bypass reads and writes no pass record, so it does not need the hash.
+    [ "$BYPASS_SET" -eq 1 ] || die 3 "cannot compute the working-tree hash"
+    TREE=nohash
+fi
 TREE7="${TREE:0:7}"
 STATE_DIR="$(git rev-parse --git-path prefire-verify)"
 mkdir -p "$STATE_DIR" || die 3 "cannot create $STATE_DIR"
@@ -287,6 +304,37 @@ write_record() { # <stage> <key>
         "$1" "$TREE" "${2:-none}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(record_path "$1" "$2")"
 }
 
+# A command that names a path outside the key can change its result while the key stays the same.
+# One such command turns the cache off for its whole stage (backlog#2517).
+cmd_outside() { # <stage> <row> <cmd>
+    local why
+    why=$(row_reads_outside "$3" "$ROOT") || return 1
+    say "$1 cache off: row $2 reads $why; the pass key covers this worktree only"
+}
+
+matrix_outside() { # <rows>; 0 = a row that runs here reads outside the key
+    local num cmd glob
+    while IFS=$'\t' read -r num cmd; do
+        [ -n "$num" ] || continue
+        row_reads_outside "$cmd" "$ROOT" >/dev/null || continue
+        # The rows stage_matrix skips cannot make its pass stale.
+        is_whole_suite_cmd "$cmd" && continue
+        if glob=$(harness_loop_glob "$cmd") && matrix_loop_covered "$glob"; then continue; fi
+        if row_runs_in_ci "$cmd"; then continue; fi
+        cmd_outside matrix "$num" "$cmd" && return 0
+    done <<< "$1"
+    return 1
+}
+
+records_outside() { # <stage> <records file>; 0 = a mutation check reads outside the key
+    local rrow rfile rcheck rmatch rrepl
+    while IFS= read -r -d '' rrow && IFS= read -r -d '' rfile && IFS= read -r -d '' rcheck \
+        && IFS= read -r -d '' rmatch && IFS= read -r rrepl; do
+        cmd_outside "$1" "$rrow" "$rcheck" && return 0
+    done < "$2"
+    return 1
+}
+
 # Classify a red matrix row (ADR-0347 addendum).
 # 3: the DB or Docker the row needs went down under it (fail closed, like the pre-probe).
 # 5: the row could not run (124 timeout, 126 not executable, 127 command not found).
@@ -332,13 +380,12 @@ matrix_row_env_rc() {
 # A loop row over one bin/test-* family is skipped when CI runs every harness
 # it matches (matrix_loop_covered); otherwise it runs here and says why.
 stage_matrix() {
-    local plan_sha rows rc num cmd log rows_rc glob
+    local plan_sha rows rc num cmd log rows_rc glob outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP matrix: no plan (ad-hoc path); PHPUnit still runs"
         return 0
     fi
     plan_sha=$(git hash-object "$PLAN")
-    cache_hit matrix "$plan_sha" && return 0
 
     rows=$(plan_matrix_rows "$PLAN"); rows_rc=$?
     if [ "$rows_rc" -eq 2 ]; then
@@ -348,6 +395,8 @@ stage_matrix() {
     # row_runs_in_ci reads the whole row set to tell whether another row reads
     # a /tmp file a CI row writes (_tmp_write_scrub in plan-matrix-rows.sh).
     PLAN_ROW_ALL_CMDS="$rows"
+    matrix_outside "$rows" && outside=1
+    [ "$outside" -eq 0 ] && cache_hit matrix "$plan_sha" && return 0
 
     # DB probe, once, before the first DB-touching row. A parse-only row
     # (`bash -n bin/db-test-up`) names a DB script without running it.
@@ -424,7 +473,7 @@ stage_matrix() {
             return $?
         fi
     done <<< "$rows"
-    write_record matrix "$plan_sha"
+    [ "$outside" -eq 1 ] || write_record matrix "$plan_sha"
     say "matrix passed"
     return 0
 }
@@ -450,14 +499,97 @@ phpunit_say_deferred() {
     done <<< "$PHPUNIT_DEFERRED"
 }
 
-# Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
-prefire_phpunit_base() {
-    local br cfg
-    if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
+# The stack parent recorded for this branch (git config branch.<name>.iblBase), or nothing.
+prefire_recorded_parent() {
+    local br
     br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || br=""
-    cfg=$(git config "branch.$br.iblBase" 2>/dev/null) || cfg=""
-    if [ -n "$cfg" ]; then printf '%s\n' "$cfg"; return 0; fi
+    git config "branch.$br.iblBase" 2>/dev/null || true
+}
+
+# Exits 0 when the recorded parent resolves neither here nor on origin, and origin/master does.
+# An explicit --base never counts as gone: a wrong flag must stay loud (backlog#2700).
+prefire_parent_gone() {
+    local p
+    [ -z "$BASE_OPT" ] || return 1
+    p=$(prefire_recorded_parent)
+    [ -n "$p" ] || return 1
+    if git rev-parse --verify -q "$p^{commit}" >/dev/null 2>&1; then return 1; fi
+    if git rev-parse --verify -q "origin/$p^{commit}" >/dev/null 2>&1; then return 1; fi
+    git rev-parse --verify -q "origin/master^{commit}" >/dev/null 2>&1
+}
+
+# Base for the diff: --base, else git config branch.<name>.iblBase, else origin/master.
+# A recorded parent that is gone also gives origin/master. The callers that pick tests to run here
+# then pass their changed-file list through prefire_add_tip_paths and prefire_drop_landed, where an
+# extra path only runs more. matrix_hs_select uses the list to skip rows, so it takes prefire_ci_diff.
+prefire_phpunit_base() {
+    local cfg
+    if [ -n "$BASE_OPT" ]; then printf '%s\n' "$BASE_OPT"; return 0; fi
+    cfg=$(prefire_recorded_parent)
+    if [ -n "$cfg" ] && ! prefire_parent_gone; then printf '%s\n' "$cfg"; return 0; fi
     printf 'origin/master\n'
+}
+
+# prefire_add_tip_paths <changed-file> <diff args...> — call before prefire_drop_landed, with the
+# caller's own diff args. When the recorded parent is gone, a child that reverts or deletes the
+# parent's work leaves no trace in the merge-base diff. The diff from the recorded parent tip
+# (branch.<name>.iblBaseTip, an ancestor of HEAD) still shows it, so its paths not yet listed are
+# appended. After the child merges origin/master that diff also shows what master changed since the
+# parent forked. Those paths are not this PR's work, so they are left out.
+# Without a usable tip, or on any error, the list stays as it was. Always exits 0.
+prefire_add_tip_paths() {
+    local list="$1" br tip old mb more="$1.tip" new="$1.new" theirs="$1.theirs"
+    shift
+    prefire_parent_gone || return 0
+    br=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || return 0
+    tip=$(git config "branch.$br.iblBaseTip" 2>/dev/null) || return 0
+    tip=$(git rev-parse --verify -q "$tip^{commit}" 2>/dev/null) || return 0
+    git merge-base --is-ancestor "$tip" HEAD 2>/dev/null || return 0
+    old=$(git merge-base "$tip" origin/master 2>/dev/null) || return 0
+    mb=$(git merge-base HEAD origin/master 2>/dev/null) || return 0
+    # A path missing from the list matches $mb here. When master changed it between $old and $mb,
+    # the copy here is master's. Otherwise this branch undid the parent's edit.
+    if git -c core.quotePath=false diff "$@" --no-renames "$tip" -- > "$more" 2>/dev/null \
+        && git -c core.quotePath=false diff --name-only --no-renames "$old" "$mb" -- > "$theirs" 2>/dev/null \
+        && awk -F'\t' 'FILENAME != ARGV[3] { seen[$NF] = 1; next } !($NF in seen)' "$list" "$theirs" "$more" > "$new"; then
+        cat "$new" >> "$list"
+    fi
+    rm -f "$more" "$new" "$theirs"
+    return 0
+}
+
+# prefire_drop_landed <changed-file> edits the list in place. It acts only when the recorded parent
+# is gone. A squash-merged parent leaves its files in the diff from the merge-base although master
+# already holds them, so a path goes only when the working tree's copy matches origin/master in
+# content and mode. Untracked files always stay. Each line is a path, or "<status><TAB><path>".
+# On any error the list is left whole, so a failure can only select more. Always exits 0.
+prefire_drop_landed() {
+    local list="$1" live="$1.live" left="$1.left" before after
+    prefire_parent_gone || return 0
+    before=$(wc -l < "$list" | tr -d ' ')
+    # two-dot-ok: only filters the merge-base list, so master's newer files are never added
+    if git -c core.quotePath=false diff --name-only --no-renames origin/master -- > "$live" 2>/dev/null \
+        && git -c core.quotePath=false ls-files --others --exclude-standard >> "$live" 2>/dev/null \
+        && awk -F'\t' 'FILENAME == ARGV[1] { keep[$0] = 1; next } $NF in keep' "$live" "$list" > "$left"; then
+        mv -f "$left" "$list"
+    fi
+    rm -f "$live" "$left"
+    after=$(wc -l < "$list" | tr -d ' ')
+    say "recorded parent '$(prefire_recorded_parent)' is gone; comparing with origin/master, $((before - after)) landed file(s) dropped" >&2
+    return 0
+}
+
+# prefire_ci_diff <changed-file> writes the paths CI's harness-select job will see once this tree is
+# pushed: origin/master against its merge with this tree. A skipped harness row relies on CI, so one
+# path too many here (a landed parent file that master changed again, a file only master changed) can
+# skip a harness that CI skips too. Exits 1 on a merge conflict or any error.
+prefire_ci_diff() {
+    local tree head merged
+    tree=$(worktree_tree_hash .) || return 1
+    head=$(git -c user.name=prefire -c user.email=prefire@localhost \
+        commit-tree "$tree" -p HEAD -m prefire 2>/dev/null) || return 1
+    merged=$(git merge-tree --write-tree --no-messages origin/master "$head" 2>/dev/null) || return 1
+    git -c core.quotePath=false diff --name-only --no-renames origin/master "$merged" -- > "$1" 2>/dev/null || return 1  # two-dot-ok: $merged is the merge of origin/master and this tree, so this lists only the PR's change
 }
 
 prefire_phpunit_map_source() { # <repo-relative source path> <list-file>
@@ -536,6 +668,8 @@ prefire_phpunit_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_add_tip_paths "$changed" --name-status
+    prefire_drop_landed "$changed" # phpunit
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
         case "$path" in
@@ -678,6 +812,8 @@ prefire_pytest_select() { # <list-file>
     fi
     while IFS= read -r path; do printf 'A\t%s\n' "$path"; done < "$changed.u" >> "$changed"
     rm -f "$changed.u"
+    prefire_add_tip_paths "$changed" --name-status
+    prefire_drop_landed "$changed" # pytest
     while IFS=$'\t' read -r status path; do
         [ -n "$path" ] || continue
         case "$path" in
@@ -942,9 +1078,22 @@ matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names;
     mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
     selout="$changed.sel"
-    if git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
-        && git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null \
-        && ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
+    if prefire_parent_gone; then
+        # Only the exact CI list may skip a row (see prefire_ci_diff).
+        if ! prefire_ci_diff "$changed"; then
+            rm -f "$changed"
+            MATRIX_HS_ERR="cannot merge this tree with origin/master to get CI's file list"; return 0
+        fi
+        say "recorded parent '$(prefire_recorded_parent)' is gone; harness loops use the diff CI will see against origin/master"
+    elif ! git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null \
+        || ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null; then
+        rm -f "$changed"
+        MATRIX_HS_ERR="cannot run harness-select on the diff against $base"; return 0
+    fi
+    if [ ! -s "$changed" ]; then
+        # harness_select reads an empty list as ALL, which says nothing about what CI runs.
+        MATRIX_HS_ERR="no changed file is left to compare with $base"
+    elif ( hs_run_select file "$changed" pull_request 1 "$selout" ) </dev/null >/dev/null 2>&1 \
         && [ -s "$selout" ]; then
         MATRIX_HS_SEL=$(head -n 1 "$selout")
     else
@@ -997,6 +1146,8 @@ shell_new_bin_help() {
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$added" 2>/dev/null; then
         rm -f "$added"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_add_tip_paths "$added" --name-only --diff-filter=A
+    prefire_drop_landed "$added" # bin-help
     while IFS= read -r path; do
         case "$path" in
             bin/automouse/*/*) continue ;;
@@ -1040,6 +1191,8 @@ prefire_shell_select() { # <list-file>
     if ! git -c core.quotePath=false ls-files --others --exclude-standard >> "$changed" 2>/dev/null; then
         rm -f "$changed"; shell_abort "cannot list untracked files"; return 0
     fi
+    prefire_add_tip_paths "$changed" --name-only
+    prefire_drop_landed "$changed" # shell
     while IFS= read -r path; do
         case "$path" in
             bin/*.md) continue ;;
@@ -1135,6 +1288,48 @@ stage_shell() {
     if [ "$over" -eq 0 ]; then write_record shell "$key"; fi
     say "shell passed ($ran harness lines run, $over deferred to CI over the budget)"
     return 0
+}
+
+# --- static-guards stage ----------------------------------------------------
+# Runs CI's Static guards on the tree CI would see (ADR-0369). The runner prints one RED line
+# per failing guard. A guard that fails on the base commit with the same findings prints WARN and
+# does not count. A guard that could not run or be compared exits 5, or keeps a red run a refusal.
+stage_static_guards() {
+    local base mb tree log rc br pr
+    local -a runner
+    runner=(python3 "$SELF_DIR/static-guards-local.py")
+    [ -z "${PREFIRE_STATIC_GUARDS_CMD:-}" ] || runner=("$PREFIRE_STATIC_GUARDS_CMD")
+    base=$(prefire_phpunit_base)
+    git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1 || base="origin/$base"
+    mb=$(git merge-base "$base" HEAD 2>/dev/null) || {
+        say "FAIL static-guards: no merge-base between $base and HEAD; fetch the base, then re-run" >&2
+        return 3
+    }
+    cache_hit static-guards "${mb:0:12}" && return 0
+    tree=$(worktree_tree_hash .) || { say "FAIL static-guards: cannot hash the working tree" >&2; return 3; }
+    log="$STATE_DIR/$TREE.static-guards.log"
+    "${runner[@]}" --root "$ROOT" --tree "$tree" --base "$mb" > "$log" 2>&1; rc=$?
+    cat "$log"
+    case "$rc" in
+        0)  write_record static-guards "${mb:0:12}"
+            say "static-guards passed"
+            return 0 ;;
+        1)  # A pushed ref is not enough: checkpoint pushes happen before any PR or CI run.
+            # A guard with no verdict still refuses, as it does alone (exit 5).
+            if [ "$FIRE_POINT" -eq 1 ] && ! grep -qE '^(TIMED OUT|COULD NOT) ' "$log" \
+                && br=$(git symbolic-ref -q --short HEAD) \
+                && pr=$(gh pr list --head "$br" --state open --json number --jq '.[0].number // empty') \
+                && [ -n "$pr" ]; then
+                say "WARN static-guards red, but PR #$pr is open for $br, so CI and its fix rounds own it; log: $log" >&2
+                return 0 # static-guards-pushed: never block a re-fire
+            fi
+            say "FAIL static-guards: a check in CI's Static guards job is red (each RED line above names one); log: $log" >&2
+            return 1 ;;
+        5)  say "FAIL static-guards: a guard timed out, could not run or could not be compared (see the TIMED OUT and COULD NOT lines above); log: $log" >&2
+            return 5 ;;
+        *)  say "FAIL static-guards could not run (exit $rc); log: $log" >&2
+            return 3 ;;
+    esac
 }
 
 # --- exec-mutations stage ---------------------------------------------------
@@ -1233,13 +1428,12 @@ xm_run_judged() {
 }
 
 stage_exec_mutations() {
-    local xm_key recs rc
+    local xm_key recs rc outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP exec-mutations: no plan (ad-hoc path)"
         return 0
     fi
     xm_key=$(git hash-object "$PLAN")
-    cache_hit exec-mutations "$xm_key" && return 0
 
     recs=$(mktemp "${TMPDIR:-/tmp}/prefire-xm.XXXXXX") || return 3
     "$XM_LIB" parse --root "$ROOT" "$PLAN" > "$recs" 2>&1; rc=$?
@@ -1255,10 +1449,12 @@ stage_exec_mutations() {
         say "SKIP exec-mutations: the plan has no Executable Mutations rows"
         return 0
     fi
+    records_outside exec-mutations "$recs" && outside=1
     rm -f "$recs"
+    [ "$outside" -eq 0 ] && cache_hit exec-mutations "$xm_key" && return 0
     xm_run_judged exec-mutations "$PLAN"; rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
-    write_record exec-mutations "$xm_key"
+    [ "$outside" -eq 1 ] || write_record exec-mutations "$xm_key"
     say "exec-mutations passed"
     return 0
 }
@@ -1271,13 +1467,12 @@ stage_exec_mutations() {
 # stage runs the DB probe first and fails closed (exit 3). A run with no
 # DB-shaped record skips the probe.
 stage_local_mutations() {
-    local lm_key recs rc rrow rfile rcheck rmatch rrepl db_row=""
+    local lm_key recs rc rrow rfile rcheck rmatch rrepl db_row="" outside=0
     if [ -z "$PLAN" ]; then
         say "SKIP local-mutations: no plan (ad-hoc path)"
         return 0
     fi
     lm_key=$(git hash-object "$PLAN")
-    cache_hit local-mutations "$lm_key" && return 0
     recs=$(mktemp "${TMPDIR:-/tmp}/prefire-lm.XXXXXX") || return 3
     "$PCB_LIB" local "$PLAN" > "$recs"; rc=$?
     if [ "$rc" -eq 3 ]; then
@@ -1292,6 +1487,8 @@ stage_local_mutations() {
         say "SKIP local-mutations: every Executable Mutations record runs in the Plan checks CI job"
         return 0
     fi
+    records_outside local-mutations "$recs" && outside=1
+    if [ "$outside" -eq 0 ] && cache_hit local-mutations "$lm_key"; then rm -f "$recs"; return 0; fi
     local t tgt main_row="" wt_row=""
     while IFS= read -r -d '' rrow && IFS= read -r -d '' rfile && IFS= read -r -d '' rcheck \
         && IFS= read -r -d '' rmatch && IFS= read -r rrepl; do
@@ -1312,7 +1509,7 @@ stage_local_mutations() {
     xm_run_judged local-mutations --records "$recs"; rc=$?
     rm -f "$recs"
     [ "$rc" -eq 0 ] || return "$rc"
-    write_record local-mutations "$lm_key"
+    [ "$outside" -eq 1 ] || write_record local-mutations "$lm_key"
     say "local-mutations passed"
     return 0
 }
@@ -1352,7 +1549,7 @@ stage_phases() {
 
 # --- run --------------------------------------------------------------------
 case "$STAGE" in
-    all) STAGES="phases matrix phpunit pytest shell local-mutations" ;;
+    all) STAGES="phases matrix phpunit pytest shell static-guards local-mutations" ;;
     *)   STAGES="$STAGE" ;;
 esac
 

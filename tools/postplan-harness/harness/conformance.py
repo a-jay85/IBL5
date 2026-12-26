@@ -412,7 +412,7 @@ def phase_omission_items(plan: PlanInfo, changed_files: list[str],
     unavailable, keeps every citation a candidate (fail closed, today's behaviour); an
     explicit empty list means nothing is tracked. Empty when the plan was not found or has
     no parsed phases, so a plan-blind run and every pre-existing PlanInfo literal produce
-    nothing. Hold-only: the items flow into arming condition (3) via check();
+    nothing. Report-only: the items flow into advisory condition (3) via check();
     fidelity.build_work_list excludes them from the fixer loop.
 
     A phase citing a contract placeholder (`ibl5/migrations/NNN_<slug>.sql` or `.php`,

@@ -181,8 +181,9 @@ def _install_sigterm_handler() -> None:
     def _sigterm_handler(signum: int, frame: object) -> None:  # type: ignore[type-arg]
         # Kill bounded children (git, hooks, claude -p) first: they run in their own
         # sessions, and emergency_abort's git calls would race a live child's index.lock.
+        killed = []
         try:
-            reap_live_groups()
+            killed = reap_live_groups()
         except Exception:
             pass
         # The seat is dead, so nothing else edits the plan. Restore it and record the hold
@@ -194,6 +195,7 @@ def _install_sigterm_handler() -> None:
         git = _active_git
         if git is not None:
             try:
+                git.killed_children = killed or []
                 git.emergency_abort()
             except Exception:
                 pass
@@ -565,8 +567,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                   live=live, state_dir=state_dir, plan=plan)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
-        # Writer-only inputs (backlog#2386). res.classification, scope notes, merge-danger
-        # and how-to-revert below keep the master cls / files / diff.
+        # Writer inputs (backlog#2386, #2537): the pr-copy prompt, scope notes and
+        # how-to-revert describe this branch only. res.classification and merge-danger
+        # below keep the master cls / diff, because condition (18) floors on that diff.
         copy_rb, copy_cls, copy_files, copy_diff = _copy_inputs(git, cls, files, diff, log)
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
                                        files=copy_files, diff_body=copy_diff)
@@ -586,13 +589,18 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       diff=None if copy_rb == MASTER_REVIEW_BASE else copy_diff)
         if copy["summary_md"] and check.get("corrected_body"):
             copy["summary_md"] = check["corrected_body"]
-        _inject_residual_phases(copy, plan, conf_files, log)
+        # Stacked: a file only the parent changed must not mark a child phase delivered
+        # (backlog#2748). Body section only; conformance.check keeps the master list.
+        # Not copy_files: it drops the old path of a rename.
+        residual_files = (conf_files if copy_rb == MASTER_REVIEW_BASE
+                          else git.conformance_files(copy_rb.ref))
+        _inject_residual_phases(copy, plan, residual_files, log)
         log("phase2: starting scope check")
-        _inject_scope_notes(copy, plan, files, diff, copy["summary_md"], log)
+        _inject_scope_notes(copy, plan, copy_files, copy_diff, copy["summary_md"], log)
         _md_sd = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
         _inject_merge_danger(copy, worktree, diff, log, state_dir=_md_sd, slug=slug)
         phase2_merge_danger = _phase2_merge_danger_of(copy["summary_md"])
-        _inject_how_to_revert(copy, diff, log)
+        _inject_how_to_revert(copy, copy_diff, log)
         log("phase2: starting commit ADR gate")
         _commit_with_adr_draft(git, log, "phase2", llm=llm, worktree=worktree,
                                out_dir=out_dir, res=res)
@@ -637,9 +645,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             bg_ci = ciwatch.start_background_watch(worktree, pr, sha, out_dir,
                                                    verify_head=True)
             if bg_ci is not None and getattr(bg_ci, "status", "") == "diverged":
-                log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
-                    f"pushed {sha[:8]} with different content; failing closed")
-                raise HarnessError("remote-head-diverged", bg_ci.evidence)
+                _fail_closed_on_phase2_watch(log, bg_ci, sha)
             if bg_ci is not None and getattr(bg_ci, "sha", sha) != sha:
                 log(f"phase2: remote head moved to {bg_ci.sha[:8]} (tree-equivalent); "
                     "worktree synced, CI watch re-keyed")
@@ -1084,7 +1090,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
-                                           disarm=True)
+                                           disarm=True, kind=outcome.error_kind)
             if outcome.head_sha and outcome.head_sha != sha:
                 log(f"phase7: CI re-keyed to remote head {outcome.head_sha[:8]}")
                 sha = outcome.head_sha
@@ -1514,7 +1520,7 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                                               allow_stacked_child=False)  # pre-push site never adopts a stacked child
             if r.action == "diverged":
                 log(f"{phase}: ERROR {r.evidence}; refusing to push over it")
-                raise HarnessError("remote-head-diverged", f"{phase}: {r.evidence}")
+                raise HarnessError(r.error_kind, f"{phase}: {r.evidence}")
             if r.action == "synced":
                 log(f"{phase}: {r.evidence}; nothing to push")
                 return r.remote_sha
@@ -1748,15 +1754,27 @@ def _record_stacked_child(res, sc) -> None:
                                  + f" merged into this branch at {sc.remote_sha[:8]} ({sc.phase})")
 
 
+def _fail_closed_on_phase2_watch(log, bg_ci, sha: str) -> None:
+    """The watch started on the pushed head came back "diverged"."""
+    if bg_ci.error_kind in (gitutil.UNCOMMITTED_KIND, gitutil.SYNC_FAILED_KIND):
+        log(f"phase2: ERROR {bg_ci.evidence}; failing closed")
+    else:
+        log(f"phase2: ERROR remote head {bg_ci.remote_sha[:8]} diverged from "
+            f"pushed {sha[:8]} with different content; failing closed")
+    raise HarnessError(bg_ci.error_kind, f"phase2: {bg_ci.evidence}")
+
+
 def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
-                               disarm: bool, deleted_lease: str = "") -> None:
-    """Remote PR head was rewritten with different content. Never push over it.
+                               disarm: bool, deleted_lease: str = "",
+                               kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
+    """Remote PR head was rewritten with different content, or the sync to it was
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
     if disarm and pr:
         gh.pr_disable_auto_merge(pr)
-    log(f"{phase}: ERROR {evidence}; failing closed (remote-head-diverged)")
-    err = HarnessError("remote-head-diverged", f"{phase}: {evidence}")
+    log(f"{phase}: ERROR {evidence}; failing closed ({kind})")
+    err = HarnessError(kind, f"{phase}: {evidence}")
     err.deleted_lease = deleted_lease
     raise err
 
@@ -1769,7 +1787,11 @@ def _reconcile_before_arm(git, log, gh, worktree, pr, sha, bg_ci, out_dir, *,
                               gh_cmd=gh_cmd, run_git=run_git)  # pre-arm site
     if r.action == "diverged":
         ciwatch.reap_background_watch(bg_ci)
-        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence, disarm=False)
+        # A refused or failed sync can hide a merged stacked child on an armed PR.
+        # Adopting that child disarms (_restart_for_stacked_child), so this does too.
+        _fail_closed_on_divergence(gh, log, pr, "phase6.5", r.evidence,
+                                   disarm=r.error_kind != gitutil.REMOTE_DIVERGED_KIND,
+                                   kind=r.error_kind)
     if r.action == "synced":
         log(f"phase6.5: {r.evidence}; CI watch restarted on {r.remote_sha[:8]}")
         ciwatch.reap_background_watch(bg_ci)
@@ -1813,7 +1835,8 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         if worktree and os.path.isdir(worktree):
             r = _reconcile_or_restart(git, gh, log, pr, sha, worktree, "phase7", stacked_restarts=stacked_restarts)  # BEHIND loop
             if r.action == "diverged":
-                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True)
+                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True,
+                                           kind=r.error_kind)
             if r.action == "synced":
                 log(f"phase7: {r.evidence}")
                 sha = r.remote_sha
@@ -1829,7 +1852,8 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
             _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
-            _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
+            _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                       disarm=True, kind=outcome.error_kind)
         if outcome.head_sha:
             sha = outcome.head_sha
         ciwatch.reap_background_watch(bg)
@@ -2063,7 +2087,8 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     if outcome.stacked_child is not None:
         _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
     if outcome.diverged:
-        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence, disarm=True)
+        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                   disarm=True, kind=outcome.error_kind)
     if outcome.head_sha and outcome.head_sha != sha:
         sha = outcome.head_sha
         res.ci_head = sha
@@ -2458,7 +2483,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         if mode != "replay":
             r = _reconcile_or_restart(git, gh, log, pr, sha, worktree, "phase7", stacked_restarts=stacked_restarts)  # ci-fix loop
             if r.action == "diverged":
-                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True)
+                _fail_closed_on_divergence(gh, log, pr, "phase7", r.evidence, disarm=True,
+                                           kind=r.error_kind)
             if r.action == "synced":
                 sha = r.remote_sha
 
@@ -2480,7 +2506,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
                 except HarnessError as e:
-                    if e.kind == "remote-head-diverged":
+                    if e.kind in gitutil.REMOTE_HEAD_KINDS:
                         raise
                     if _cifix_plan_rows_refused(e, log):
                         last = "plan-rows"
@@ -2584,7 +2610,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     cifix.CI_FIX_COMMIT_MSG.format(n=attempt), log, phase="phase7",
                     llm=llm, res=res, ledger=True)
         except HarnessError as e:
-            if e.kind in ("remote-head-diverged", _PR_MERGED_MID_FIX):
+            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX):
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
@@ -2668,7 +2694,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         sha = pushed if pushed and pushed != head_before else pre_push_head
                         _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
                 except HarnessError as push_err:
-                    if push_err.kind == "remote-head-diverged":
+                    if push_err.kind in gitutil.REMOTE_HEAD_KINDS:
                         raise
                     if _cifix_plan_rows_refused(push_err, log):
                         last = "plan-rows"
@@ -2714,8 +2740,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     if outcome.stacked_child is not None:
                         _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
                     if outcome.diverged:
-                        _fail_closed_on_divergence(gh, log, pr, "phase7",
-                                                   outcome.evidence, disarm=True)
+                        _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
+                                                   disarm=True, kind=outcome.error_kind)
                     if outcome.head_sha and outcome.head_sha != sha:
                         sha = outcome.head_sha
                         res.ci_head = sha
@@ -3702,12 +3728,35 @@ def _upsert_no_adr_markers(body: str, plan) -> str:
     return "\n".join(to_prepend) + "\n\n" + body
 
 
-def _apply_backlog_closes(body: str, plan, log) -> str:
-    """Normalize closing keywords from the plan's `## Backlog issues` section.
-    Plan-blind (plan.found False) or no section => both lists empty => passthrough."""
+# Space-separated issue numbers from `bin/post-plan-now --closes <n>`. The launcher always
+# sets it, so an ambient value in the caller's shell never reaches a run.
+FIRE_CLOSES_ENV = "POSTPLAN_CLOSES"
+
+
+def _backlog_issue_lists(plan, log) -> tuple[list[int], list[int]]:
+    """(closes, refs) for this PR: the plan's bullets plus the numbers named at fire time.
+    A number the plan lists as refs stays open, because closing a partly fixed issue
+    loses the rest of its work."""
     issues = plan.backlog_issues if (plan and plan.found) else []
     closes = [n for k, n in issues if k == "closes"]
     refs = [n for k, n in issues if k == "refs"]
+    for tok in os.environ.get(FIRE_CLOSES_ENV, "").split():
+        if not re.fullmatch(r"[1-9][0-9]*", tok):
+            log(f"phase2: WARN ignoring bad {FIRE_CLOSES_ENV} value {tok!r}")
+            continue
+        n = int(tok)
+        if n in refs:
+            log(f"phase2: WARN --closes {n} ignored: the plan lists backlog#{n} as refs")
+            continue
+        if n not in closes:
+            closes.append(n)
+    return closes, refs
+
+
+def _apply_backlog_closes(body: str, plan, log) -> str:
+    """Normalize closing keywords from the plan's `## Backlog issues` section and
+    from `--closes`. Neither source names an issue => passthrough."""
+    closes, refs = _backlog_issue_lists(plan, log)
     new = normalize_backlog_closes(body, closes, refs)
     if new != body:
         log(f"phase2: backlog closes normalized (closes={closes} refs={refs})")
@@ -3759,13 +3808,12 @@ def _apply_tracking_issue(body: str, plan, log) -> str:
 
 def _check_backlog_closes(gh, pr, plan, log, res=None) -> None:
     """Lever-3 self-check: ask GitHub which issues this PR will close. Logs a loud
-    WARN when the plan's closes disagree. Asks even when the plan lists none, so a
+    WARN when the closes from the plan or --closes disagree. Asks even when the plan lists none, so a
     plan-blind run still records the answer: on a master-based PR, sets
     res.backlog_closes ("backlog#N, ..." or "none") for the RESULT line and the
     finish DM. Never raises; never blocks arming."""
-    closes = [n for k, n in (plan.backlog_issues if plan and plan.found else [])
-              if k == "closes"]
     try:
+        closes, _ = _backlog_issue_lists(plan, log)
         base, refs = gh.pr_closing_refs(pr)
         if closes:
             log(backlog_closes_mismatch(closes, base, refs))
@@ -3823,7 +3871,9 @@ def _inject_merge_danger(copy: dict, worktree: str, diff_body: str, log, *,
     and may raise Door / Blast radius. Always runs, fixture or live, degraded or not.
 
     Returns the merge-danger findings for the final body ([] when it carries one well-formed
-    line); a non-empty result marks the run degraded under `merge-danger`, which holds arming.
+    line). Each finding is logged here and Phase 2 drops the return value: a finding neither
+    degrades the run nor holds arming. The hold is condition (18) in harness/armable.py,
+    which reads the live PR body at arm time against the master-diff floor.
 
     An empty summary_md is the clean-tree rerun: the live body is left as is, and condition
     (18) reads that body at arm time."""
@@ -4014,12 +4064,12 @@ def _review_base(git, log=None, label="slim-review"):
 
 
 def _copy_inputs(git, cls, files, diff, log):
-    """Writer-only Phase 2 inputs (backlog#2386): (base, cls, files, diff) for the PR
-    copy, the commit message and the body-count pass. A stacked branch gets the diff
-    against its declared parent (LiveGit.copy_base). An unstacked branch, a double
-    without copy_base, an empty parent-scoped diff or a git error gets the master
-    objects back unchanged. res.classification, scope notes, merge-danger,
-    how-to-revert and every arming input keep the master diff."""
+    """Phase 2 writer inputs (backlog#2386, #2537): (base, cls, files, diff) for the PR
+    copy, the commit message, the body-count pass, scope notes and how-to-revert. A
+    stacked branch gets the diff against its declared parent (LiveGit.copy_base). An
+    unstacked branch, a double without copy_base, an empty parent-scoped diff or a git
+    error gets the master objects back unchanged. res.classification, merge-danger and
+    every arming input keep the master diff."""
     try:
         fn = getattr(git, "copy_base", None)
         rb = fn() if callable(fn) else MASTER_REVIEW_BASE
@@ -4532,7 +4582,7 @@ def _finish(res: RunResult, out_dir: str) -> RunResult:
 
 # Deterministic walls a full skill re-run cannot climb — see exit_code_for. A
 # subprocess-timeout is one too: the skill re-run would hang on the same step.
-_FAIL_CLOSED_KINDS = ("rebase-conflict", "local-gate", "remote-head-diverged",
+_FAIL_CLOSED_KINDS = ("rebase-conflict", "local-gate", *gitutil.REMOTE_HEAD_KINDS,
                       "llm-usage-limit", "llm-auth-expired",
                       "usage-pause-unconfirmed", "usage-pause-dirty", "base-resolve",
                       SUBPROCESS_TIMEOUT, PRECOMMIT_HANG)
@@ -4577,14 +4627,16 @@ def _reported_gate_class(res: RunResult) -> str:
 def exit_code_for(res: RunResult) -> int:
     """Process exit code from a terminal RunResult.
     3 = fail-closed sentinel: bin/post-plan-now MUST NOT escalate to the /post-plan
-        skill session. Five kinds land here. `rebase-conflict` — a stacked-branch
+        skill session. Seven kinds land here. `rebase-conflict` — a stacked-branch
         rebase a human must judge. `local-gate` — a pre-commit/pre-push hook denial
         (ADR trigger, stale doc, rules byte budget). `remote-head-diverged`: the PR
         branch was rewritten on GitHub with content the harness did not produce; a
-        skill re-run would re-rebase and push over it. `llm-usage-limit`: the Claude
+        skill re-run would re-rebase and push over it. `uncommitted-edits`: the sync to a
+        moved PR branch was refused to protect work in the worktree. `sync-failed`: git
+        could not make that update for another reason. `llm-usage-limit`: the Claude
         CLI returned a session/rate/API limit message; a skill re-run would hit the
         same wall immediately. `llm-auth-expired`: the Claude CLI login expired; the
-        skill re-run uses the same login. All five are deterministic walls the ~1M-token skill
+        skill re-run uses the same login. All seven are deterministic walls the ~1M-token skill
         re-run cannot climb.
     1 = any other typed failure: bin/post-plan-now re-runs the full /post-plan skill.
     0 = shipped (armed or held), nothing to ship, degraded, hold-repeat declined,
@@ -4642,7 +4694,7 @@ _REDACT_RULES = (
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
     (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
 )
-_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?)\b")
+_STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
 def _redact(text: str) -> str:
@@ -4746,7 +4798,7 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
     leaf = (res.slug or "branch").rsplit("/", 1)[-1]
     wt = worktree or "(the worktree folder)"
     log = log_path or "(see the run log)"
-    if res.error_kind in ("rebase-conflict", "remote-head-diverged", "llm-usage-limit",
+    if res.error_kind in ("rebase-conflict", *gitutil.REMOTE_HEAD_KINDS, "llm-usage-limit",
                           "llm-auth-expired",
                           "usage-pause-unconfirmed", "usage-pause-dirty"):
         key = res.error_kind
@@ -4801,7 +4853,17 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         b = res.slug or "<branch>"
         steps = ["git fetch origin", f"git log --oneline HEAD..origin/{b}  (shows what was pushed)",
                  f"git rebase origin/{b}  (keeps their commits; to take GitHub's copy as is "
-                 f"instead, run: git reset --hard origin/{b})"]
+                 f"instead, run: git reset --hard origin/{b}, which deletes your uncommitted edits)"]
+    elif key == gitutil.UNCOMMITTED_KIND:
+        why = ("This branch moved on GitHub, and this folder was not updated to match, to "
+               "protect uncommitted work here (or git status could not be read).")
+        steps = ["git status  (shows the edits and new files; if it fails, fix that first)",
+                 "Commit them, or set them aside: git stash push --include-untracked"]
+    elif key == gitutil.SYNC_FAILED_KIND:
+        why = ("This branch moved on GitHub, and git could not update this folder to "
+               "match. Git's own message is below.")
+        steps = ["git status  (check the state of this folder)",
+                 "Fix what git's message reports"]
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]
@@ -4823,19 +4885,19 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
 
     cmd = _cmd_text(res.error_cmd)
     detail: list[str] = []
-    if key in ("unknown", "remote-head-diverged"):
+    if key in ("unknown", *gitutil.REMOTE_HEAD_KINDS):
         detail.append(f"Stopped during: {_stage_of(res)}")
     if res.stacked_child_restart:
         detail.append(f"Stacked child: {res.stacked_child_restart}")
-    if key in ("unknown", "gate-unknown", "remote-head-diverged"):
+    if key in ("unknown", "gate-unknown", *gitutil.REMOTE_HEAD_KINDS):
         if cmd:
             detail.append(f"Command: {cmd}")
         src = res.error_output_tail or err
-        if key == "remote-head-diverged" and src.startswith("remote-head-diverged: "):
-            src = src[len("remote-head-diverged: "):]
+        if key in gitutil.REMOTE_HEAD_KINDS and src.startswith(f"{key}: "):
+            src = src[len(key) + 2:]
         tail = _error_tail(src)
         if tail:
-            detail.append("Evidence:" if key == "remote-head-diverged" else "Last error lines:")
+            detail.append("Evidence:" if key in gitutil.REMOTE_HEAD_KINDS else "Last error lines:")
             detail.extend(f"> {t}" for t in tail)
 
     def render(limit: int, show_detail: bool) -> str:
@@ -5792,6 +5854,21 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"ERROR terminal=failed kind=usage-pause-dirty. "
                     + (f"{detail} " if detail else "")
                     + "Inspect `git status` in the worktree, then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.UNCOMMITTED_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — uncommitted edits stopped the branch sync "
+                    f"at {_stage_of(res)}; ERROR terminal=failed "
+                    f"kind={res.error_kind}{pr}. {evidence} "
+                    "Run `git status` in the worktree, commit or stash the edits "
+                    "(git stash --include-untracked), then re-run bin/post-plan-now.")
+        if res.error_kind == gitutil.SYNC_FAILED_KIND:
+            ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
+            evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
+            return (f"RESULT: post-plan BLOCKED — git could not update the folder to the "
+                    f"moved PR branch at {_stage_of(res)}; ERROR terminal=failed "
+                    f"kind={res.error_kind}{pr}. {evidence} "
+                    "Fix what git reports, then re-run bin/post-plan-now.")
         if res.error_kind == "remote-head-diverged":
             ev = res.error or ""
             if ev.startswith("remote-head-diverged: "):

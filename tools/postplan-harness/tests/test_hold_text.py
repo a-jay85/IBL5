@@ -256,6 +256,16 @@ def test_ui_review_floor_tooling_only():
         "so it needs your OK. " + UI_ASK)
 
 
+@pytest.mark.parametrize("path", [
+    "ibl5/package.json", "ibl5/bun.lock", "ibl5/bun.lockb", "ibl5/bunfig.toml",
+    "ibl5/.npmrc", "ibl5/composer.json", "ibl5/composer.lock"])
+def test_ui_review_floor_dependency_files(path):
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {path}")
+    assert hold_text.plain_hold(c) == (
+        f"This PR changes dependency files the live site builds from ({path}), "
+        "which could change how pages look, so it needs your OK. " + UI_ASK)
+
+
 def test_ui_review_floor_mixed_list_caps_each_group():
     app = [f"ibl5/classes/M{i}/M{i}View.php" for i in range(7)]
     tool = [f"ibl5/tests/e2e/helpers/h{i}.ts" for i in range(6)]

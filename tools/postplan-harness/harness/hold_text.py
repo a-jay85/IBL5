@@ -248,7 +248,7 @@ def _removed_guards(reason: str) -> str:
 _UI_HOLD_PREFIX = "UI-touching PR awaiting human-signoff"
 _UI_FILES_SHOWN = 5
 # The page-building block at the top of UI_PATH_RE in bin/lib/ui-change-classifier.sh.
-# Every other path the classifier holds is screenshot-review tooling.
+# Every other path the classifier holds is a dependency file or screenshot-review tooling.
 # tests/test_hold_text.py fails when the two differ.
 _UI_APP_PATH_RE = (
     r"^ibl5/(design|themes|jslib|images|error-pages|blocks|includes|language|modules)/"
@@ -256,6 +256,10 @@ _UI_APP_PATH_RE = (
     r"|^ibl5/classes/.+(View|Renderer|Formatter)\.php$"
     r"|^ibl5/(index|modules|block|demo-login)\.php$|^ibl5/favicon\.ico$"
     r"|-snapshots/"
+)
+# Package and lock files the classifier holds. The live site builds from them too.
+_UI_DEPENDENCY_PATH_RE = (
+    r"^ibl5/(package\.json|bun\.lockb?|bunfig\.toml|\.npmrc|composer\.(json|lock))$"
 )
 
 
@@ -267,7 +271,7 @@ def _shown(files) -> str:
 
 
 def _ui_review_floor(r: str) -> str:
-    """Condition (8): say which held files build pages and which are screenshot tooling."""
+    """Condition (8): say which held files build pages, set dependencies, or are screenshot tooling."""
     ask = "Add the `human-approved` label after you check it."
     if r.startswith("ui classifier"):
         return ("Post-plan could not run the check that finds files behind pages league GMs "
@@ -277,10 +281,14 @@ def _ui_review_floor(r: str) -> str:
     if not ui_files:
         return "This PR changes files that build pages league GMs see, so it needs your OK. " + ask
     app = [f for f in ui_files if re.search(_UI_APP_PATH_RE, f)]
-    tooling = [f for f in ui_files if f not in app]
+    deps = [f for f in ui_files if re.search(_UI_DEPENDENCY_PATH_RE, f)]
+    tooling = [f for f in ui_files if f not in app and f not in deps]
     parts = []
     if app:
         parts.append(f"files that build pages league GMs see ({_shown(app)})")
+    if deps:
+        parts.append(f"dependency files the live site builds from ({_shown(deps)}), "
+                     "which could change how pages look")
     if tooling:
         parts.append(f"the screenshot-review tooling ({_shown(tooling)}), "
                      "which could hide a screen change")

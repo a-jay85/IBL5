@@ -306,7 +306,7 @@ run_case unparsable_exit2 2 "$T/unparsable_exit2" "bin/broken"
 
 mkdir -p "$T/nobin" "$T/nohome"
 nofmt_rc=0
-nofmt_out="$(env -i HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/echo_words_not_call" 2>&1)" || nofmt_rc=$?
+nofmt_out="$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/echo_words_not_call" 2>&1)" || nofmt_rc=$?
 if [ "$nofmt_rc" -eq 2 ] && grep -qF 'bin/install-shfmt' <<< "$nofmt_out"; then
     echo "ok: missing_shfmt_exit2"
 else

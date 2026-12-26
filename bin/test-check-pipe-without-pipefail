@@ -331,7 +331,7 @@ expect_silent ok_unparsable_python
 cases=$((cases + 1))
 mkdir -p "$T/nobin" "$T/nohome"
 rc=0
-out="$(env -i HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/near_miss_semicolon" 2>&1)" || rc=$?
+out="$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/near_miss_semicolon" 2>&1)" || rc=$?
 if [ "$rc" -ne 2 ] || [[ "$out" != *bin/install-shfmt* ]]; then
     echo "FAIL missing_shfmt: exit $rc want 2, output: $out"
     fail=1

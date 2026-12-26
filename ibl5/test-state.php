@@ -1791,23 +1791,30 @@ if ($method === 'GET' && $action === 'render-allstar-rename') {
 // player after a waive/drop submission test. WaiversRepository::dropPlayerToWaivers
 // sets ordinal='1000' + droptime=time() on ibl_plr; this restores the seed ordinal
 // (20) and droptime (0) and deletes the "make waiver cuts" news story so news is
-// idempotent. Refuses any pid other than 200000031 (allowlist, mirroring
-// reset-extension's pid=30 guard). See tests/e2e/fixtures/ci-seed.sql.
+// idempotent. pid=11 is the seeded free agent the add tests sign; signing writes a
+// contract and a team, so his reset clears those too. Refuses any other pid
+// (allowlist, mirroring reset-extension's pid=30 guard). See
+// tests/e2e/fixtures/ci-seed.sql.
 if ($method === 'DELETE' && $action === 'reset-waiver-player') {
     $pid = (int)($_GET['pid'] ?? 0);
-    if ($pid !== 200000031) {
+    $resetSql = match ($pid) {
+        11 => "UPDATE ibl_plr SET ordinal = 0, droptime = 0, teamid = 0, bird = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0, dc_teamid = NULL WHERE pid = ?",
+        200000031 => "UPDATE ibl_plr SET ordinal = 20, droptime = 0, teamid = 1 WHERE pid = ?",
+        default => null,
+    };
+    if ($resetSql === null) {
         http_response_code(400);
-        echo json_encode(['error' => 'reset-waiver-player only supports pid=200000031 (Waive Target seed)']);
+        echo json_encode(['error' => 'reset-waiver-player only supports pid=200000031 (Waive Target seed) and pid=11 (FA Center seed)']);
         $db->close();
         exit;
     }
-    $stmt = $db->prepare("UPDATE ibl_plr SET ordinal = 20, droptime = 0, teamid = 1 WHERE pid = ?");
+    $stmt = $db->prepare($resetSql);
     $stmt->bind_param('i', $pid);
     $stmt->execute();
     $reset = $stmt->affected_rows > 0 ? 1 : 0;
     $stmt->close();
-    // Delete the waiver-cuts news story (title = "{teamName} make waiver cuts").
-    $db->query("DELETE FROM nuke_stories WHERE title = 'Metros make waiver cuts'");
+    // Delete the news stories a waive and an add write.
+    $db->query("DELETE FROM nuke_stories WHERE title IN ('Metros make waiver cuts', 'Metros make waiver additions')");
     echo json_encode(['reset' => $reset, 'stories_deleted' => $db->affected_rows]);
     $db->close();
     exit;

@@ -148,7 +148,9 @@ class League extends BaseMysqliRepository
     }
 
     /**
-     * Get all free agents for the season
+     * Offseason waiver add list: players with no team and no next-season salary,
+     * plus waived players. A player still on a roster signs through free agency,
+     * even when the contract is ending.
      *
      * @param Season $season Current season
      * @return list<PlayerRow> All free agent players
@@ -160,6 +162,7 @@ class League extends BaseMysqliRepository
             "SELECT *
             FROM `ibl_plr`
             WHERE retired = 0
+              AND (teamid = 0 OR ordinal > " . JsbConstants::WAIVERS_ORDINAL . ")
               AND ((CASE COALESCE(cy, 0) + 1
                   WHEN 1 THEN salary_yr1
                   WHEN 2 THEN salary_yr2

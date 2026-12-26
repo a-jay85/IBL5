@@ -83,9 +83,9 @@ export async function deleteTestUser(
 }
 
 /**
- * Restore the dedicated waivable player (pid=200000031) after a waive/drop test:
- * resets ordinal/droptime and deletes the "make waiver cuts" news story. The
- * endpoint allowlists only pid=200000031.
+ * Restore a waiver test player to his seed row and delete the waiver news
+ * stories. The endpoint allowlists pid=200000031 (the player the waive tests
+ * drop) and pid=11 (the free agent the add tests sign).
  */
 export async function resetWaiverPlayer(
   request: APIRequestContext,

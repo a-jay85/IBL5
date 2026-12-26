@@ -74,6 +74,7 @@ export default defineConfig({
         /depth-chart-entry-submission\.spec\.ts$/,
         /faprep-xss-escape\.spec\.ts$/,
         /projected-draft-order-submission\.spec\.ts$/,
+        /waivers-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
@@ -145,6 +146,8 @@ export default defineConfig({
       // [1..12] lottery save also puts any posted team projected at pick 13+ in
       // round 1 twice, which doubled the Metros notes toggle that
       // projected-draft-order.spec's notes test counts.
+      // waivers-submission signs and waives pid 11, the seeded free agent that
+      // free-agency.spec and free-agency-submission.spec read, and drops pid 200000031.
       // google-sheet-card and google-sheets-oauth both rewrite the E2E regular
       // user's ibl_google_sheet_connections row and assert which card state renders.
       // csp-inline-handlers writes a 2026 draft pick note (projected-draft-order.spec
@@ -181,6 +184,7 @@ export default defineConfig({
         /depth-chart-entry-submission\.spec\.ts$/,
         /faprep-xss-escape\.spec\.ts$/,
         /projected-draft-order-submission\.spec\.ts$/,
+        /waivers-submission\.spec\.ts$/,
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,

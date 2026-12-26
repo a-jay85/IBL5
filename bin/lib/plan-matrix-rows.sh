@@ -932,6 +932,50 @@ PLAN_ROW_SCHEME_RE='[A-Za-z][A-Za-z0-9+.-]*://'
 # /curl do not.
 PLAN_ROW_CURL_WORD_RE='(^|[^[:alnum:]_./-])curl([^[:alnum:]_./-]|$)'
 
+# PLAN_ROW_CURL_CMD_RE is a quoted curl, \curl or an absolute path to curl where
+# a command starts, as in "curl" x. Wrapper words, their options and durations,
+# and assignments may come first, as in timeout 30 /usr/bin/curl x or
+# LC_ALL=C \curl x. An option that takes the next word is listed per wrapper, as
+# in sudo -u www-data /usr/bin/curl x. The bare word is found by the scan in
+# row_runs_in_ci instead.
+# _wrap_opts <word> <letters> <long names> prints a wrapper with its options. A
+# listed option takes the next word too.
+_wrap_opts() { printf '%s' "$1([[:space:]]+((-[A-Za-z]*[$2]|--($3))[[:space:]]+[^[:space:]]+|-[^[:space:]]+))*"; }
+_CURL_WRAP_RE="command|time|nohup|setsid|eval|$(_wrap_opts '(sudo|doas)' CDRTUghprtu \
+    'user|group|prompt|chdir|host|role|type|chroot|other-user|close-from|command-timeout')"
+_CURL_WRAP_RE+="|$(_wrap_opts env CPSau 'unset|chdir|argv0|split-string')|$(_wrap_opts exec a argv0)"
+_CURL_WRAP_RE+="|$(_wrap_opts timeout ks 'signal|kill-after')|$(_wrap_opts nice n adjustment)"
+_CURL_WRAP_RE+="|$(_wrap_opts stdbuf eio 'input|output|error')"
+_CURL_WRAP_RE+="|$(_wrap_opts xargs EIJLPRSadns 'arg-file|delimiter|max-args|max-procs|max-lines|max-chars|replace')"
+PLAN_ROW_CURL_CMD_RE='(^|[|;&(`!{"'"'"'])[[:space:]]*(('"$_CURL_WRAP_RE"'|then|do|else|if|while|until|-s[[:space:]]+[A-Z0-9]+|-[^[:space:]]+|[0-9][0-9.]*[smhd]?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*("(/[^[:space:]"]*/)?curl"|'"'(/[^[:space:]']*/)?curl'"'|\\curl|/([^[:space:]"'"'"'|;&()<>`]*/)?curl)[[:space:]]'
+
+# Shapes _curl_only_named accepts. Each one is anchored to the end of the row,
+# so the word curl there has no arguments and nothing after it can run it.
+PLAN_ROW_CURL_NAMED_RE='^(.*[^[:space:]])[[:space:]]*(\|[[:space:]]*grep([[:space:]]+-[A-Za-z]+)*|(&&|;)[[:space:]]*which)[[:space:]]+curl[[:space:]]*$'
+PLAN_ROW_CURL_AGENT_RE='^(.*[^[:space:]])[[:space:]]+(-A|--user-agent)[[:space:]]+("curl [0-9.]+"|'"'curl [0-9.]+'"')[[:space:]]*$'
+# One plain curl call: letter-only flags, then one localhost URL, then the end.
+_LOCAL_URL='https?://([A-Za-z0-9-]+\.)*(localhost|127\.0\.0\.1)(:[0-9]+)?([/?#][A-Za-z0-9_./?=%#:,~+-]*)?'
+_LOCAL_URL_Q='https?://([A-Za-z0-9-]+\.)*(localhost|127\.0\.0\.1)(:[0-9]+)?([/?#][A-Za-z0-9_./?=%#:,~+&-]*)?'
+PLAN_ROW_CURL_PLAIN_RE="^[[:space:]]*curl([[:space:]]+-[A-Za-z]+)*[[:space:]]+($_LOCAL_URL|\"$_LOCAL_URL_Q\"|'$_LOCAL_URL_Q')\$"
+
+# _curl_only_named <row> succeeds when the last curl word of the row is only
+# named, as in `| grep -c curl`, `&& which curl` or `-A "curl 8"`, and the text
+# before it either holds no curl at all or is one plain localhost curl call.
+# It lists the safe shapes and not the unsafe ones, so a spelling it does not
+# know keeps the row local. $(which curl) x is refused, because it runs curl.
+_curl_only_named() {
+    local rest
+    if [[ "$1" =~ $PLAN_ROW_CURL_NAMED_RE ]]; then
+        rest="${BASH_REMATCH[1]}"
+        [[ "$rest" == *curl* ]] || return 0
+    elif [[ "$1" =~ $PLAN_ROW_CURL_AGENT_RE ]]; then
+        rest="${BASH_REMATCH[1]}"
+    else
+        return 1
+    fi
+    [[ "$rest" =~ $PLAN_ROW_CURL_PLAIN_RE ]]
+}
+
 row_runs_in_ci() {
     local c="$1" first second
     local lc="$c"
@@ -959,30 +1003,39 @@ row_runs_in_ci() {
     fi
     # A curl row aimed at a remote host stays local: ci_host_rewrite leaves
     # such a URL alone, so CI would test production instead of the PR.
-    local url host i=0
+    # The same guard covers php, bun and bunx rows. It reads the whole row of
+    # any row that names one of these words, expected values and grep patterns
+    # included. The word may follow env, timeout 30 or an assignment, or sit in
+    # sh -c text, where _fetch_split does not see it. How a command is parsed
+    # decides only what ci_row_rewrite changes, so a parse miss cannot hide a
+    # URL from this guard.
+    local url host scan
+    if [[ "$c" =~ $PLAN_ROW_FETCH_WORD_RE ]]; then
+        while IFS= read -r url; do
+            host="${url#*://}"; host="${host##*@}"; host="${host%%:*}"
+            case "$host" in
+                localhost|127.0.0.1|*.localhost) ;;
+                *) return 1 ;;
+            esac
+        done < <(grep -Eo -- 'https?://[A-Za-z0-9._%:@-]+' <<< "$c")
+    fi
+    # A quoted curl, \curl or a path to curl stays local with any URL. _fetch_split
+    # does not see these spellings, so ci_row_rewrite would leave a localhost URL on
+    # port 80, where no CI web stack listens.
+    [[ "$c" =~ $PLAN_ROW_CURL_CMD_RE ]] && return 1
     _fetch_split "$c"
-    if [ "$_FS_N" -gt 0 ]; then
-        # The same guard covers php, bun and bunx rows: a remote URL in their
-        # arguments would run against production in CI.
-        while [ "$i" -lt "$_FS_N" ]; do
-            while IFS= read -r url; do
-                host="${url#*://}"; host="${host##*@}"; host="${host%%:*}"
-                case "$host" in
-                    localhost|127.0.0.1|*.localhost) ;;
-                    *) return 1 ;;
-                esac
-            done < <(grep -Eo -- 'https?://[A-Za-z0-9._%:@-]+' <<< "${_FS_SEG[$i]}")
-            # A curl call with no scheme:// URL stays local too. Its host may be
-            # remote (curl iblhoops.net/...), and ci_host_rewrite needs a scheme,
-            # so even curl localhost/x would miss the CI web stack. A php, bun or
-            # bunx segment that holds a curl word, as in php x $(curl host/y),
-            # gets the same check, so a nested curl cannot skip it.
-            if { [ "${_FS_CURL[$i]}" = 1 ] \
-                    || grep -Eq -- '(^|[^[:alnum:]_./-])curl([[:space:]]|$)' <<< "${_FS_SEG[$i]}"; } \
-                && ! grep -Eq -- 'https?://[A-Za-z0-9]' <<< "${_FS_SEG[$i]}"; then
-                return 1
-            fi
-            i=$((i + 1))
+    if [ "$_FS_N" -gt 0 ] && ! _curl_only_named "$c"; then
+        scan="${c:${#_FS_PRE[0]}}"
+        # A curl call with no scheme:// URL stays local too. Its host may be
+        # remote (curl iblhoops.net/...), and ci_host_rewrite needs a scheme,
+        # so even curl localhost/x would miss the CI web stack. Every curl word
+        # needs its own URL before the next | ; & ) < > or backtick, also one
+        # nested in php arguments, as in php x $(curl host/y). The one exception
+        # is a row that ends by only naming curl (see _curl_only_named).
+        [ "${_FS_CURL[0]}" = 1 ] && scan=" curl $scan"
+        while [[ "$scan" =~ (^|[^[:alnum:]_./-])curl([[:space:]]|$) ]]; do
+            scan="${scan#*"${BASH_REMATCH[0]}"}"
+            [[ "${scan%%[|;&)<>\`]*}" =~ https?://[A-Za-z0-9] ]] || return 1
         done
     fi
     local nd="${c//"$PLAN_ROW_COMPOSE_PHP"/}"
@@ -1085,30 +1138,39 @@ ci_host_rewrite() {
 # bun or bunx as a command word (row start, or after $(, <(, >(, a backtick,
 # |, ;, & or !). A file name such as ibl5/index.php is not a command word.
 # The ! matches _row_first_word, which strips a leading ! before it routes.
+# This pattern does not know which quotes are open, so it reads no assignments.
+# _assign_fetch finds the command word after them, as in LC_ALL=C php y.php.
+# PLAN_ROW_FETCH_WORD_RE below finds a fetching word anywhere, quoted text included.
+PLAN_ROW_FETCH_WORD_RE='(^|[^[:alnum:]_.-])(curl|php|bun|bunx)([^[:alnum:]_./=-]|$)'
 PLAN_ROW_FETCH_SEG_RE='(^|[[:space:]|;&`!('"'"'"])curl[[:space:]]|(^|\$\(|<\(|>\(|[|;&`!])[[:space:]]*(php|bun|bunx)([[:space:]]|$)|docker compose exec -T php[[:space:]]+(php|bun|bunx)([[:space:]]|$)'
 
 # _fetch_split <cmd> — splits cmd at each fetching command. For segment i,
 # _FS_PRE[i] is the text before its arguments (ending with the command word)
 # and _FS_SEG[i] holds the arguments. A curl segment ends at the next | ; & )
 # < > or backtick. PHP code and bun scripts hold ; and ), so a php, bun or
-# bunx segment ends at an unquoted && || ; or |, at the unquoted ) that
-# closes an enclosing substitution or group, or at the backtick that closes
-# an enclosing backtick substitution (see _unquoted_end and _bt_open).
+# bunx segment ends at an unquoted && || ; | or &, at the unquoted ) that
+# closes an enclosing substitution or group, at the backtick that closes an
+# enclosing backtick substitution, or at the quote that ends the sh -c string
+# it is in (see _unquoted_end, _shell_quote_end and _bt_open).
 # _FS_CURL[i] is 1 for curl.
 # _FS_TAIL is the text after the last segment; _FS_N counts the segments.
-# _unquoted_end <text> [paren] [bt] — sets _UE_LEN to the length of the leading part
-# of text that stops at the first && || ; or | outside single and double quotes.
+# _unquoted_end <text> [paren] [bt] [before] — sets _UE_LEN to the length of the leading part
+# of text that stops at the first && || ; | or & outside single and double quotes.
+# An & that belongs to a redirection, as in 2>&1 or &>f, does not stop it.
 # With a second argument `paren`, it also stops at an unquoted ) that has no
 # matching ( in text. In well-formed shell that ) closes a $(, <(, >( or ( that
 # opened before text began, either at the command word ($(php) or before a cd
 # hop or pipe ($(cd x && php, $(echo x | php). An expected value after it, as
 # in test "$(cd x && php -r 1)" = "<url>", stays byte-exact.
+# An & inside a nested $( ), $(( )), backtick or quote does not stop it either.
+# _bt_open finds the nesting, from the fourth argument: the row text before text.
 # With a third argument `bt` (the text starts inside a backtick substitution,
 # per _bt_open), it also stops at the first backtick not preceded by a
 # backslash, inside quotes or not, so test "`cd x && php -r 1`" = "<url>"
 # keeps its expected value too.
 _unquoted_end() {
-    local s="$1" i=0 n=${#1} q="" ch nx depth=0 paren="${2:-}" bt="${3:-}"
+    local _BT_OPEN _BT_OWNER _BT_CHAIN _BT_CMD _BT_ST _BT_DEEP
+    local s="$1" i=0 n=${#1} q="" ch nx pv depth=0 brace=0 paren="${2:-}" bt="${3:-}" before="${4:-}" base=""
     while [ "$i" -lt "$n" ]; do
         ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"
         # Inside a backtick substitution bash ends the substitution at the
@@ -1118,14 +1180,40 @@ _unquoted_end() {
             elif [ "$ch" = '`' ]; then break; fi
         fi
         if [ -n "$q" ]; then
-            if [ "$ch" = "\\" ] && [ "$q" = '"' ]; then i=$((i + 1))
+            if [ "$ch" = "\\" ] && [ "$q" != "'" ]; then i=$((i + 1))
+            elif [ "$q" = A ]; then
+                # A marks a $'...' string, which only a single quote closes.
+                [ "$ch" = "'" ] && q=""
             elif [ "$ch" = "$q" ]; then q=""; fi
         else
+            case "$ch$nx" in
+                "\$'") q=A; i=$((i + 2)); continue ;;
+                '$$') i=$((i + 2)); continue ;;
+                '${') brace=$((brace + 1)); i=$((i + 2)); continue ;;
+            esac
+            # Inside ${ } an &, ;, | or ) is part of the value.
+            if [ "$brace" -gt 0 ]; then
+                case "$ch" in
+                    '}') brace=$((brace - 1)); ch="" ;;
+                    '&'|';'|'|'|'('|')') ch="" ;;
+                esac
+            fi
             case "$ch" in
                 "'"|'"') q="$ch" ;;
                 "\\") i=$((i + 1)) ;;
                 ';'|'|') break ;;
-                '&') [ "$nx" = '&' ] && break ;;
+                '&')
+                    # >& <& and &> are redirections. Any other & ends the
+                    # command, unless it sits deeper than the command itself.
+                    pv=""; if [ "$i" -gt 0 ]; then pv="${s:$((i - 1)):1}"; fi
+                    case "$pv$ch$nx" in
+                        '>&'*|'<&'*|*'&>') ;;
+                        *'&&') break ;;
+                        *)
+                            if [ -z "$base" ]; then _bt_open "$before"; base="$_BT_DEEP"; fi
+                            _bt_open "$before${s:0:$i}"
+                            [ "${#_BT_DEEP}" -le "${#base}" ] && break ;;
+                    esac ;;
                 '(') depth=$((depth + 1)) ;;
                 ')')
                     if [ "$depth" -gt 0 ]; then depth=$((depth - 1))
@@ -1139,18 +1227,50 @@ _unquoted_end() {
 
 # _bt_open <text> — sets _BT_OPEN to 1 when text ends inside a backtick
 # command substitution, else 0. It keeps a stack of open scopes: N (top
-# level), S (single quote), D (double quote), B (backtick) and P ($( or ( ).
+# level), S (single quote), D (double quote), A ($'...', where a backslash
+# escapes the next character), B (backtick) and P ($( or ( ).
 # A backtick inside single quotes at top level is literal. A backtick inside
 # double quotes opens a substitution, as in test "`php -r 1`" = "<url>".
 # Inside B only a backslash (it escapes the next character) and the closing
 # backtick count, because bash ends the substitution at the first backtick
 # not preceded by a backslash, even inside quotes.
+# It also sets _BT_OWNER. When text ends inside an open quote, _BT_OWNER is
+# the text of the command that quote belongs to, from the start of that
+# command up to the quote. It is empty outside quotes. cs[d] holds where the
+# current command of scope d starts, or where a quote's own text starts. Text
+# after an open backtick is scanned again on its own, because scope B does
+# not track quotes. The text of a sh -c or bash -c string is scanned again
+# too, so a quote inside it names its own command. _BT_CHAIN lists the kinds
+# of the open quotes and backticks that hold the end of text, outermost first.
+# It is DS for bash -c "grep -q 'x. A ; | or & inside [[ ]] starts no command,
+# and neither does the & or | of a redirect such as 2>&1, &>f or >|f.
+# With a second argument, it stops at the first space at top level, sets _BT_POS
+# to that offset (or to the length of text) and sets nothing else.
+# _BT_ST is the stack at the end of text. _BT_CMD is the text of the command
+# that holds the end of text, and is empty inside a quote that no shell runs.
+# _BT_DEEP is _BT_ST plus the stack of each quoted script or backtick text that
+# was scanned again, so a longer _BT_DEEP means deeper nesting.
+# PLAN_ROW_C_OPTS_RE matches the options of a shell call that runs a string,
+# such as -c, -ce, -xc, -c -- or -eo pipefail -c. An option cluster that holds
+# o takes the next word.
+_SHELL_OPT_RE='[[:space:]]+([-+][A-Za-z]*[oO][A-Za-z]*[[:space:]]+[A-Za-z0-9_]+|[-+][^[:space:]"'"'"']+)'
+PLAN_ROW_C_OPTS_RE="($_SHELL_OPT_RE)*"'[[:space:]]+-([A-Za-z]*c[A-Za-z]*|[A-Za-z]*(c[A-Za-z]*o|o[A-Za-z]*c)[A-Za-z]*[[:space:]]+[A-Za-z0-9_]+)'"($_SHELL_OPT_RE)*[[:space:]]+"
+PLAN_ROW_SHELL_C_RE="((^|[[:space:]/])(ba|da|z|k)?sh$PLAN_ROW_C_OPTS_RE|(^|[[:space:]])eval[[:space:]]+(--[[:space:]]+)?)\$"
+# Words that may stand before a command and are not part of it, including a
+# case header and a case pattern such as x).
+PLAN_ROW_LEAD_RE='^[[:space:]]*(((!|\{|if|elif|while|until|then|else|do|time)|case[[:space:]]+[^[:space:]]+[[:space:]]+in)[[:space:]]+|\(?[^][()$`"'"'"'[:space:]]+\)[[:space:]]*)*'
+PLAN_ROW_OPEN_TEST_RE="$PLAN_ROW_LEAD_RE"'\[\[[[:space:]]'
 _bt_open() {
-    local s="$1" i=0 n=${#1} st=N top ch nx
+    local s="$1" i=0 n=${#1} st=N top ch nx d cs=(0) q esc=$'\001' bs="\\" sq="'"
     while [ "$i" -lt "$n" ]; do
-        ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"; top="${st:$(( ${#st} - 1 ))}"
+        d=$(( ${#st} - 1 ))
+        ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"; top="${st:$d}"
+        [ -n "${2:-}" ] && [ "$st" = N ] && [[ "$ch" = [[:space:]] ]] && break
         case "$top" in
             S) [ "$ch" = "'" ] && st="${st%?}" ;;
+            A)
+                if [ "$ch" = "\\" ]; then i=$((i + 1))
+                elif [ "$ch" = "'" ]; then st="${st%?}"; fi ;;
             B)
                 if [ "$ch" = "\\" ]; then i=$((i + 1))
                 elif [ "$ch" = '`' ]; then st="${st%?}"; fi ;;
@@ -1164,35 +1284,282 @@ _bt_open() {
             *)
                 case "$ch" in
                     "\\") i=$((i + 1)) ;;
+                    '$')
+                        if [ "$nx" = "'" ]; then st="${st}A"; i=$((i + 1))
+                        elif [ "$nx" = '$' ]; then i=$((i + 1)); fi ;;
                     "'") st="${st}S" ;;
                     '"') st="${st}D" ;;
                     '`') st="${st}B" ;;
                     '(') st="${st}P" ;;
                     ')') if [ "$top" = P ]; then st="${st%?}"; fi ;;
+                    ';'|'|'|'&')
+                        [[ "${s:${cs[d]}:$(( i - cs[d] ))}" =~ $PLAN_ROW_OPEN_TEST_RE ]] \
+                            && [[ "${s:${cs[d]}:$(( i - cs[d] ))}" != *' ]]'* ]] && ch=""
+                        [[ "$ch$nx" = '&>' || "${s:0:$i}" =~ (^|[^\\])'>'$ ]] && ch=""
+                        [[ "$ch" = '&' && "${s:0:$i}" =~ (^|[^\\])'<'$ ]] && ch=""
+                        ;;
+                esac
+                case "$ch" in
+                    ';'|'|'|'&') cs[d]=$((i + 1)) ;;
                 esac ;;
         esac
         i=$((i + 1))
+        if [ "${#st}" -gt $((d + 1)) ]; then cs[d + 1]=$i; fi
     done
-    case "$st" in *B) _BT_OPEN=1 ;; *) _BT_OPEN=0 ;; esac
+    if [ -n "${2:-}" ]; then _BT_POS=$i; return 0; fi
+    d=$(( ${#st} - 1 )); _BT_OWNER=""; _BT_CHAIN=""; _BT_CMD=""
+    # A sh -c '...' string may hold '\'' for a single quote. The quotes then
+    # close and reopen, but the string goes on. It is still open when no other
+    # single quote follows the one that opened it.
+    local head tail idiom="'\\''"
+    if [ "${st:$d}" = S ]; then
+        q="${s:${cs[d - 1]}}"; head="${q%%"$sq"*}"; tail="${q#*"$sq"}"
+        if [[ "$head" =~ $PLAN_ROW_SHELL_C_RE && "$tail" == *"$idiom"* \
+            && "${tail//"$idiom"/}" != *"$sq"* ]]; then
+            _bt_open "${tail//"$idiom"/$sq}"; _BT_CHAIN="S$_BT_CHAIN"
+            _BT_OPEN=0; _BT_ST="$st"; _BT_DEEP="$st$_BT_DEEP"
+            return
+        fi
+    fi
+    # deep is the _BT_DEEP of a text scanned again.
+    local deep=""
+    case "$st" in
+        *B) _bt_open "${s:${cs[d]}}"; deep="$_BT_DEEP"; _BT_CHAIN="B$_BT_CHAIN"; _BT_OPEN=1 ;;
+        *[SDA])
+            _BT_OWNER="${s:${cs[d - 1]}:$(( cs[d] - 1 - cs[d - 1] ))}"
+            _BT_OWNER="${_BT_OWNER%"\$"}"  # the $ of $'...' or $"..."
+            top="${st:$d}"; _BT_CHAIN="$top"
+            if [[ "$_BT_OWNER" =~ $PLAN_ROW_SHELL_C_RE ]]; then
+                q="${s:${cs[d]}}"
+                # Undo the escapes that the outer quotes need.
+                if [ "$top" != S ]; then
+                    q="${q//"\\\\"/$esc}"; q="${q//"\\\""/\"}"
+                    if [ "$top" = D ]; then
+                        q="${q//"\\\$"/\$}"; q="${q//"\\\`"/\`}"
+                    else
+                        q="${q//"\\'"/$sq}"; q="${q//"\\n"/;}"
+                    fi
+                    q="${q//"$esc"/"$bs"}"
+                fi
+                _bt_open "$q"; deep="$_BT_DEEP"; _BT_CHAIN="$top$_BT_CHAIN"
+            fi
+            _BT_OPEN=0 ;;
+        *) _BT_CMD="${s:${cs[d]}}"; _BT_OPEN=0 ;;
+    esac
+    _BT_ST="$st"; _BT_DEEP="$st$deep"
 }
 
-_fetch_split() {
-    local s="$1" m pre rest seg term='[|;&)<>`]*' bt
-    _FS_PRE=(); _FS_SEG=(); _FS_CURL=(); _FS_TAIL=""; _FS_N=0
-    while [[ "$s" =~ $PLAN_ROW_FETCH_SEG_RE ]]; do
-        m="${BASH_REMATCH[0]}"
-        pre="${s%%"$m"*}"
-        rest="${s:$(( ${#pre} + ${#m} ))}"
-        case "$m" in
-            *curl*) seg="${rest%%$term}"; _FS_CURL[_FS_N]=1 ;;
+# _strip_assigns <command> — sets _SA_REST to command without its leading
+# PLAN_ROW_LEAD_RE words and assignments, as in A="$(date "+%Y")" grep. Fails
+# when it has no assignment. A value ends at the first unescaped space outside
+# quotes and substitutions.
+_strip_assigns() {
+    local _BT_POS s="$1" v found=1
+    [[ "$s" =~ $PLAN_ROW_LEAD_RE ]] && s="${s:${#BASH_REMATCH[0]}}"
+    _SA_REST="$s"
+    while [[ "$s" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
+        v="${s:${#BASH_REMATCH[0]}}"
+        _bt_open "$v" space
+        [ "$_BT_POS" -lt "${#v}" ] || break
+        s="${v:$_BT_POS}"; s="${s#"${s%%[![:space:]]*}"}"
+        _SA_REST="$s"; found=0
+    done
+    return "$found"
+}
+
+# _assign_fetch <cmd> <start> <limit> — finds the first php, bun or bunx in
+# cmd after offset start that follows only assignments and PLAN_ROW_LEAD_RE
+# words in its own command.
+# Sets _AF_END to the length of the text from start through that word. Fails
+# when there is none that ends before limit.
+_assign_fetch() {
+    local cmd="$1" start="$2" limit="$3" u m p pos=0 end
+    u="${cmd:$start}"
+    while [[ "$u" =~ [[:space:]](php|bun|bunx)([[:space:]]|$) ]]; do
+        m="${BASH_REMATCH[0]}"; p="${u%%"$m"*}"
+        # A match with no space after the word ends u. Its text can also start
+        # an earlier word, as " php" does in " phpunit".
+        [ -n "${BASH_REMATCH[2]}" ] || p="${u%"$m"}"
+        end=$((pos + ${#p} + ${#m}))
+        [ "$end" -lt "$limit" ] || return 1
+        _bt_open "${cmd:0:$((start + pos + ${#p} + 1))}"
+        # A command that is only lead words, as in { php y.php, counts too.
+        _strip_assigns "$_BT_CMD" || true
+        if [ -n "$_BT_CMD" ] && [ -z "$_SA_REST" ]; then
+            _AF_END=$end
+            return 0
+        fi
+        # Keep the space after the word. It may start the next match.
+        pos=$((pos + ${#p} + 1)); u="${cmd:$((start + pos))}"
+    done
+    return 1
+}
+
+# _text_owner — succeeds when the last _bt_open call ended inside a quote that
+# holds plain text, because grep, sed, jq or test owns it. None of them runs it.
+_text_owner() {
+    local o="$_BT_OWNER"
+    [[ "$o" =~ $PLAN_ROW_FIND_EXEC_RE ]] && o="${BASH_REMATCH[2]}"
+    _strip_assigns "$o" && o="$_SA_REST"
+    [[ "$o" =~ $PLAN_ROW_GREP_OWNER_RE || "$o" =~ $PLAN_ROW_SED_OWNER_RE \
+        || "$o" =~ $PLAN_ROW_TEST_OWNER_RE ]]
+}
+
+# _text_end <text> — sets _TE_LEN to the length of the leading part of text that
+# belongs to the innermost open quote _bt_open found. It walks _BT_CHAIN from the
+# outermost quote in. Each level ends the text at its own closing character, and
+# double quotes also end it at a backtick and at a $( that may start a real
+# command. The next level then reads the text with this level's escapes undone,
+# as the inner shell does. Backtick text is read as written, as in _bt_open.
+# at[j] is where character j of txt sits in text.
+_text_end() {
+    local txt="$1" lit k q x i j n next chain="$_BT_CHAIN" at=() from
+    n=${#txt}; _TE_LEN=$n
+    for ((k = 0; k < ${#chain}; k++)); do
+        q="${chain:$k:1}"; lit="$txt"
+        # Mask escaped pairs with two plain characters, so the length holds.
+        case "$q" in
+            S) lit="${lit%%"'"*}" ;;
+            A) lit="${lit//"\\"?/__}"; lit="${lit%%"'"*}" ;;
             *)
-                # The consumed text is everything of $1 before rest. Ask whether
-                # it ends inside a backtick substitution (backlog issue 1944).
-                _bt_open "${1:0:$(( ${#1} - ${#rest} ))}"
-                bt=""; if [ "$_BT_OPEN" = 1 ]; then bt=bt; fi
-                _unquoted_end "$rest" paren "$bt"
-                seg="${rest:0:$_UE_LEN}"; _FS_CURL[_FS_N]=0 ;;
+                for x in "\\\\" "\\\"" "\\\$" "\\\`"; do lit="${lit//"$x"/__}"; done
+                if [ "$q" = D ]; then
+                    lit="${lit%%"\$("*}"
+                    lit="${lit%%\"*}"
+                fi
+                lit="${lit%%"\`"*}" ;;
         esac
+        n=${#lit}; _TE_LEN=$n
+        if [ "$k" -gt 0 ]; then _TE_LEN=${at[n]}; fi
+        # Undo the escapes for the next level.
+        next=""; from=(); i=0; j=0
+        while [ "$i" -lt "$n" ]; do
+            if [ "$k" -gt 0 ]; then from[j]=${at[i]}; else from[j]=$i; fi
+            x="${txt:$i:1}"
+            if [ "$x" = "\\" ] && [ "$q" != S ] && [ $((i + 1)) -lt "$n" ]; then
+                case "$q${txt:$((i + 1)):1}" in
+                    An) x=";"; i=$((i + 1)) ;;
+                    A?|D["\\\"\$\`"]) i=$((i + 1)); x="${txt:$i:1}" ;;
+                esac
+            fi
+            next="$next$x"; i=$((i + 1)); j=$((j + 1))
+        done
+        from[j]=$_TE_LEN; at=("${from[@]}"); txt="$next"
+    done
+}
+
+# _quote_close <kind> <text> — sets _QC_LEN to where the open quote of this kind
+# (S, A, D or B, as in _bt_open) closes in text, or to the length of text. It
+# reads text once and skips quotes nested in a $( ), as in "$(echo "a")".
+_quote_close() {
+    local s="$2" st="$1" i=0 n=${#2} ch nx top
+    while [ "$i" -lt "$n" ]; do
+        ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"; top="${st:$(( ${#st} - 1 ))}"
+        case "$top$ch" in
+            # At the outermost quote '\'' closes and reopens the string.
+            "S'")
+                if [ "$st" = S ] && [ "${s:$i:4}" = "'\\''" ]; then i=$((i + 4)); continue; fi
+                st="${st%?}" ;;
+            S*) ;;
+            ?"\\") i=$((i + 1)) ;;
+            "A'"|'B`'|'D"'|'P)') st="${st%?}" ;;
+            [AB]*) ;;
+            'D$') if [ "$nx" = '(' ]; then st="${st}P"; i=$((i + 1)); fi ;;
+            ?'`') st="${st}B" ;;
+            "P'") st="${st}S" ;;
+            'P"') st="${st}D" ;;
+            'P(') st="${st}P" ;;
+            'P$')
+                if [ "$nx" = "'" ]; then st="${st}A"; i=$((i + 1))
+                elif [ "$nx" = '$' ]; then i=$((i + 1)); fi ;;
+        esac
+        [ -n "$st" ] || break
+        i=$((i + 1))
+    done
+    [ "$i" -le "$n" ] || i=$n
+    _QC_LEN=$i
+}
+
+# _shell_quote_end <rest> — sets _SQ_LEN to the length of the leading part of rest
+# that stays inside the sh -c string open before it, per the last _bt_open call.
+# It is all of rest when no quote is open there. Like _text_end it walks
+# _BT_CHAIN from the outermost quote in, so each level reads its text once.
+# at[j] is where character j of txt sits in rest.
+_shell_quote_end() {
+    local txt="$1" chain="$_BT_CHAIN" k q x i j n next at=() from
+    _SQ_LEN=${#1}
+    [ -n "$chain" ] && [ "$_BT_OPEN" = 0 ] || return 0
+    for ((k = 0; k < ${#chain}; k++)); do
+        q="${chain:$k:1}"
+        _quote_close "$q" "$txt"; n=$_QC_LEN
+        if [ "$k" -gt 0 ]; then _SQ_LEN=${at[n]}; else _SQ_LEN=$n; fi
+        [ $((k + 1)) -lt "${#chain}" ] || break
+        # Undo the escapes for the next level, as _bt_open does.
+        next=""; from=(); i=0; j=0
+        while [ "$i" -lt "$n" ]; do
+            if [ "$k" -gt 0 ]; then from[j]=${at[i]}; else from[j]=$i; fi
+            x="${txt:$i:1}"
+            case "$q${txt:$i:2}" in
+                "S'\\") i=$((i + 3)) ;;
+                'A\n') x=";"; i=$((i + 1)) ;;
+                'A\\'|'A\"'|"A\\'"|D\\["\\\"\$\`"]) i=$((i + 1)); x="${txt:$i:1}" ;;
+            esac
+            next="$next$x"; i=$((i + 1)); j=$((j + 1))
+        done
+        from[j]=$_SQ_LEN; at=("${from[@]}"); txt="$next"
+    done
+}
+
+# _FS_TEXT[i] is 1 for a fetch word inside quoted text that no command runs,
+# such as a grep pattern. Its segment is the rest of that text.
+_fetch_split() {
+    local s="$1" m pre rest seg term='[|;&)<>`]*' bt end more
+    _FS_PRE=(); _FS_SEG=(); _FS_CURL=(); _FS_TEXT=(); _FS_TAIL=""; _FS_N=0
+    while :; do
+        # Take whichever command word comes first.
+        m=""; end=$(( ${#s} + 1 ))
+        if [[ "$s" =~ $PLAN_ROW_FETCH_SEG_RE ]]; then
+            m="${BASH_REMATCH[0]}"; pre="${s%%"$m"*}"
+            # As in _assign_fetch, a match with no space after it ends s.
+            [[ "$m" = *[[:space:]] ]] || pre="${s%"$m"}"
+            end=$(( ${#pre} + ${#m} ))
+        fi
+        if _assign_fetch "$1" $(( ${#1} - ${#s} )) "$end"; then
+            pre=""; m="${s:0:$_AF_END}"
+        elif [ -z "$m" ]; then
+            break
+        fi
+        rest="${s:$(( ${#pre} + ${#m} ))}"
+        # The consumed text is everything of $1 before rest. Ask whether it
+        # ends inside a backtick substitution (backlog issue 1944) or inside
+        # quoted text (backlog issue 1909).
+        _bt_open "${1:0:$(( ${#1} - ${#rest} ))}"
+        case "$m" in *curl[[:space:]]) _FS_CURL[_FS_N]=1 ;; *) _FS_CURL[_FS_N]=0 ;; esac
+        _FS_TEXT[_FS_N]=0
+        if _text_owner; then
+            _text_end "$rest"
+            seg="${rest:0:$_TE_LEN}"; _FS_TEXT[_FS_N]=1
+        elif [ "${_FS_CURL[_FS_N]}" = 1 ]; then
+            seg="${rest%%$term}"
+        else
+            bt=""; if [ "$_BT_OPEN" = 1 ]; then bt=bt; fi
+            # A command inside a sh -c string also ends where the string does.
+            _shell_quote_end "$rest"
+            _unquoted_end "${rest:0:$_SQ_LEN}" paren "$bt" "${1:0:$(( ${#1} - ${#rest} ))}"
+            seg="${rest:0:$_UE_LEN}"
+            # The words after the closing quote are arguments of the same
+            # command, as in bash -c 'php y.php "$1"' _ <url>. Take them up to
+            # the end of the outer command, one enclosing string at a time.
+            while [ "$_UE_LEN" -eq "$_SQ_LEN" ] && [ "${#seg}" -lt "${#rest}" ]; do
+                seg="${rest:0:$(( ${#seg} + 1 ))}"
+                more="${rest:${#seg}}"
+                _bt_open "${1:0:$(( ${#1} - ${#more} ))}"
+                bt=""; if [ "$_BT_OPEN" = 1 ]; then bt=bt; fi
+                _shell_quote_end "$more"
+                _unquoted_end "${more:0:$_SQ_LEN}" paren "$bt" "${1:0:$(( ${#1} - ${#more} ))}"
+                seg="$seg${more:0:$_UE_LEN}"
+            done
+        fi
         _FS_PRE[_FS_N]="$pre$m"; _FS_SEG[_FS_N]="$seg"
         _FS_N=$((_FS_N + 1))
         s="${rest:${#seg}}"
@@ -1200,14 +1567,31 @@ _fetch_split() {
     _FS_TAIL="$s"
 }
 
+# PLAN_ROW_GREP_OWNER_RE matches a _BT_OWNER whose command is a grep. The grep
+# word must stand outside quotes. grep may follow other words, as in git grep,
+# ! grep, LC_ALL=C grep or docker compose exec -T php grep. A quoted word may
+# come first too, as in git -C "$PWD" grep. PLAN_ROW_WORDS_RE reads each quoted
+# string whole, so a grep inside one is not the command.
+PLAN_ROW_WORDS_RE='([^"\'"'"']|\\.|"([^"\]|\\.)*"|'"'[^']*')"
+PLAN_ROW_GREP_OWNER_RE='^('"$PLAN_ROW_WORDS_RE"'*[[:space:]])?(grep|egrep|fgrep|rg)[[:space:]]'
+# The same for sed and jq, and for a grep called by its path, as in /usr/bin/grep.
+PLAN_ROW_SED_OWNER_RE='^('"$PLAN_ROW_WORDS_RE"'*[[:space:]])?(([^[:space:]"'"'"']*/)?(sed|jq)|[^[:space:]"'"'"']*/([ef]?grep|rg))[[:space:]]'
+# test, [ and [[ compare text. A quoted operand may come first, so only the
+# command word counts. A brace or a keyword such as if may stand before it.
+PLAN_ROW_TEST_OWNER_RE="$PLAN_ROW_LEAD_RE"'(test|\[\[?)[[:space:]]'
+# Each find -exec, -execdir, -ok or -okdir runs its own command. When one
+# precedes the quote, only the text after the last one names the owner.
+PLAN_ROW_FIND_EXEC_RE='^.*[[:space:]]-(exec|execdir|ok|okdir)[[:space:]]+(.*)$'
+
 # ci_row_rewrite <cmd> — what plan-checks-block ci runs on each row command and
 # mutation check field. It runs ci_host_rewrite only on the arguments of curl,
 # php, bun and bunx (see _fetch_split). All other text, such as a grep pattern
 # or an expected value in test "$(curl …)" = "<url>", stays byte-exact.
+# A fetch word inside quoted text (see _FS_TEXT) stays byte-exact too.
 ci_row_rewrite() {
     local out="" i=0 in_php_re='docker compose exec -T php[[:space:]]+(php|bun|bunx|curl)[[:space:]]*$'
-    local in_sh_sq_re="docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+'[^']*\$"
-    local in_sh_dq_re='docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+"[^"]*$'
+    local in_sh_sq_re="docker compose exec -T php[[:space:]]+(sh|bash)$PLAN_ROW_C_OPTS_RE'([^']|'\\\\'')*\$"
+    local in_sh_dq_re='docker compose exec -T php[[:space:]]+(sh|bash)'"$PLAN_ROW_C_OPTS_RE"'"([^"\]|\\.)*$'
     _fetch_split "$1"
     while [ "$i" -lt "$_FS_N" ]; do
         # A command run inside the php container reaches Apache on its own
@@ -1215,7 +1599,8 @@ ci_row_rewrite() {
         # stay as written.
         # A shell wrapper, as in exec -T php sh -c 'curl ...', also runs in the
         # container while its quote is still open. Test all text so far.
-        if [[ "${_FS_PRE[$i]}" =~ $in_php_re ]] \
+        if [ "${_FS_TEXT[$i]}" = 1 ] \
+            || [[ "${_FS_PRE[$i]}" =~ $in_php_re ]] \
             || [[ "$out${_FS_PRE[$i]}" =~ $in_sh_sq_re ]] \
             || [[ "$out${_FS_PRE[$i]}" =~ $in_sh_dq_re ]]; then
             out="$out${_FS_PRE[$i]}${_FS_SEG[$i]}"

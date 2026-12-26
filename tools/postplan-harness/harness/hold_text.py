@@ -250,7 +250,7 @@ _UI_FILES_SHOWN = 5
 # The page-building block at the top of UI_PATH_RE in bin/lib/ui-change-classifier.sh.
 # Its `-snapshots/` entry matches screenshot baselines, which the note names on their own.
 # Every other path the classifier holds is a dependency file or screenshot-review tooling.
-# tests/test_hold_text.py fails when the two differ.
+# tests/test_hold_text.py fails when a classifier alternative is in none of the three groups.
 _UI_APP_PATH_RE = (
     r"^ibl5/(design|themes|jslib|images|error-pages|blocks|includes|language|modules)/"
     r"|^ibl5/classes/(UI|PageLayout|Navigation)/"
@@ -259,8 +259,10 @@ _UI_APP_PATH_RE = (
     r"|-snapshots/"
 )
 # Package and lock files the classifier holds. The live site builds from them too.
+# Each alternative is spelled as in the classifier, so the same test can compare them.
 _UI_DEPENDENCY_PATH_RE = (
-    r"^ibl5/(package\.json|bun\.lockb?|bunfig\.toml|\.npmrc|composer\.(json|lock))$"
+    r"^ibl5/package\.json$|^ibl5/bun\.lockb?$|^ibl5/bunfig\.toml$|^ibl5/\.npmrc$"
+    r"|^ibl5/composer\.(json|lock)$"
 )
 
 

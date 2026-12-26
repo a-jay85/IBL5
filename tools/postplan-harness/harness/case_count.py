@@ -175,14 +175,30 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
         for a in old.names
     }
     for alias in stmt.names:
-        if (*origin, alias.name, alias.asname) in seen:
+        name = alias.asname or alias.name.split(".")[0]
+        if name != "*" and (*origin, alias.name, alias.asname) in seen:
+            # Repeating an import undoes a later rebind of the same name.
+            if sum(name in _bound_names([old]) for old in base) > 1:
+                return False
             continue
         # The new tests may need pytest itself, which the magic prefix would refuse.
         if isinstance(stmt, ast.Import) and alias.name == "pytest" and alias.asname is None:
             continue
-        name = alias.asname or alias.name.split(".")[0]
-        if name == "*" or name in bound or name in dir(builtins) or name.startswith(_MAGIC_PREFIXES):
+        # The fixer can write any test file, and importing one runs its code before every old test.
+        path = [*(getattr(stmt, "module", None) or "").split("."), *alias.name.split(".")]
+        if any(part.startswith("test_") for part in path):
             return False
+        # A star import on base can already bind this name.
+        if "*" in bound or name == "*" or name in bound or name in dir(builtins) or name.startswith(_MAGIC_PREFIXES):
+            return False
+    return True
+
+
+def _is_literal(node: ast.expr) -> bool:
+    try:
+        ast.literal_eval(node)
+    except (ValueError, TypeError):
+        return False
     return True
 
 
@@ -192,9 +208,7 @@ def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bo
         return isinstance(stmt.value, ast.Constant)
     if not isinstance(stmt, ast.Assign):
         return False
-    try:
-        ast.literal_eval(stmt.value)
-    except (ValueError, TypeError):
+    if not _is_literal(stmt.value):
         return False
     read = {
         node.id if isinstance(node, ast.Name) else node.attr
@@ -212,6 +226,19 @@ def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bo
     )
 
 
+def _plain_mark(node: ast.expr) -> bool:
+    """`pytest.mark.<name>`, bare or called once on literals, so it runs no other code at import."""
+    values: list[ast.expr] = []
+    if isinstance(node, ast.Call):
+        values = [*node.args, *(keyword.value for keyword in node.keywords)]
+        node = node.func
+    return (
+        isinstance(node, ast.Attribute)
+        and ast.unparse(node.value) == "pytest.mark"
+        and all(_is_literal(value) for value in values)
+    )
+
+
 def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     if isinstance(node, ast.ClassDef):
         return (
@@ -219,9 +246,12 @@ def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -
             and not (node.decorator_list or node.bases or node.keywords)
             and not _unsafe_statements([], node.body)
         )
-    marks_only = all(ast.unparse(d).startswith("pytest.mark.") for d in node.decorator_list)
-    has_defaults = node.args.defaults or any(node.args.kw_defaults)
-    return node.name.startswith("test") and marks_only and not has_defaults
+    marks_only = all(_plain_mark(mark) for mark in node.decorator_list)
+    has_defaults = bool(node.args.defaults or any(node.args.kw_defaults))
+    # Python runs an annotation at import unless the file or the version turns that off.
+    signature: list[ast.AST] = [node.args] if node.returns is None else [node.args, node.returns]
+    runs_code = any(isinstance(part, (ast.Call, ast.NamedExpr)) for top in signature for part in ast.walk(top))
+    return node.name.startswith("test") and marks_only and not has_defaults and not runs_code
 
 
 def _first_lost(base: list[ast.stmt], fix: list[ast.stmt]) -> ast.stmt | None:

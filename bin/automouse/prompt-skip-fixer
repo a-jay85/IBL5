@@ -37,6 +37,7 @@ The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your 
 - Put a test in a group that `ibl5/phpunit.xml` excludes (`database`, `discord-live`). PHPUnit never runs it, and the wrapper rejects the fix. Write every group name as a plain string.
 - Add a Python fixture, a setup hook or a method whose name does not start with `test`.
 - Add anything to an existing PHP test class except public `test` methods, or to a Go test file except imports and `TestXxx` functions. Put helpers inside the new test.
+- Change or add to existing Python test code. Put new Python tests below all existing code, as a new `test_` function or a new `Test` class with no base class. Never add a method to an existing class, import a `test_` file, or put a call in a decorator argument or an annotation. The wrapper refuses each of these.
 - Edit a file outside SCOPE.
 - Edit `bin/`, `.github/`, `.claude/` or production code.
 

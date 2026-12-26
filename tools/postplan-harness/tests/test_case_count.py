@@ -529,6 +529,56 @@ def test_real_pytest_vacuous_old_test_refused(
     assert capsys.readouterr().out.splitlines()[-1] == f"TEST_COUNT=refused: {SAMPLE}: {reason}"
 
 
+NEW_TEST = "def test_new():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "@pytest.mark.slow(rows.clear())\n" + NEW_TEST,
+        "@pytest.mark.slow((rows := []))\n" + NEW_TEST,
+        "@pytest.mark.slow.with_args(rows.clear())\n" + NEW_TEST,
+        "def test_new(tmp_path: rows.clear()):\n    pass\n",
+        "def test_new() -> rows.clear():\n    pass\n",
+        "def test_new() -> (rows := []):\n    pass\n",
+        "class TestNew:\n    def test_n(self) -> rows.clear():\n        pass\n",
+    ],
+    ids=["mark-call", "mark-walrus", "mark-method", "parameter", "return", "return-walrus", "method-return"],
+)
+def test_new_python_test_running_code_at_import_refused(added: str) -> None:
+    assert len(case_count.unsafe_additions("t.py", PY_OLD.encode(), f"{PY_OLD}\n\n{added}".encode())) == 1
+
+
+REBOUND = "from os.path import join\n\njoin = str.join\n\n\ndef test_old():\n    assert join\n"
+
+
+@pytest.mark.parametrize(
+    ("base", "added"),
+    [
+        (PY_OLD, "import test_evil\n"),
+        (PY_OLD, "from tests.test_evil import thing\n"),
+        (PY_OLD, "from . import test_evil\n"),
+        (PY_OLD, "class TestNew:\n    import test_evil\n"),
+        (REBOUND, "from os.path import join\n"),
+        (STAR, "from os.path import *\n"),
+        (STAR, "from os import getcwd as join\n"),
+    ],
+    ids=["module", "from-module", "relative", "in-class", "repeat-undoes-rebind", "repeat-star", "beside-star"],
+)
+def test_python_import_that_can_change_an_old_test_refused(base: str, added: str) -> None:
+    assert len(case_count.unsafe_additions("t.py", base.encode(), f"{base}\n\n{added}".encode())) == 1
+
+
+def test_plain_marks_annotations_and_imports_accepted() -> None:
+    added = (
+        "\n\nimport pytest\nfrom harness.added_tests import go_additions\n\n\n"
+        "@pytest.mark.slow\n@pytest.mark.timeout(5, method='signal')\n@pytest.mark.parametrize('n', [1, -1])\n"
+        "def test_new(n: int, capsys: pytest.CaptureFixture[str]) -> None:\n    assert go_additions\n"
+    )
+
+    assert case_count.unsafe_additions("t.py", PY_OLD.encode(), (PY_OLD + added).encode()) == []
+
+
 def test_docstrings_and_new_constants_accepted() -> None:
     added = (
         "\nEXPECTED = 2\n\n\nclass TestNew:\n    \"\"\"Doc.\"\"\"\n\n    CASES = [(1, -1)]\n\n"

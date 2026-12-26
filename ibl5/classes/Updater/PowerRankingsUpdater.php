@@ -48,13 +48,11 @@ class PowerRankingsUpdater extends \Database\BaseMysqliRepository {
             $teamNames[$infoRow['teamid']] = $infoRow['team_name'];
         }
 
-        $month = $this->determineMonth();
-
         // Pre-load all team records to avoid N+1 queries in opponent record lookups
         $this->statsCalculator->preloadTeamRecords();
 
         // Fetch ALL played games once and partition by team
-        $allPlayedGames = $this->fetchAllPlayedGames($month);
+        $allPlayedGames = $this->fetchAllPlayedGames();
         $gamesByTeam = $this->partitionGamesByTeam($allPlayedGames);
 
         for ($i = 0; $i < count($teams); $i++) {
@@ -72,7 +70,7 @@ class PowerRankingsUpdater extends \Database\BaseMysqliRepository {
         \UI\DebugOutput::display($log, 'Power Rankings Update Log');
 
         // Calculate and store Strength of Schedule
-        $this->calculateAndStoreSos($allPlayedGames, $month);
+        $this->calculateAndStoreSos($allPlayedGames);
 
         // Reset the sim's Depth Chart sent status (IBL-only — Olympics doesn't have sim depth)
         if (!$isOlympics) {
@@ -85,19 +83,19 @@ class PowerRankingsUpdater extends \Database\BaseMysqliRepository {
         echo "<p>The `ibl_power` table has been updated.<p>";
     }
 
-    protected function determineMonth(): int {
-        return SeasonPhaseHelper::getMonthForPhase($this->season->phase);
-    }
-
     /**
      * Fetch all played games for the season in a single query
      *
      * @return list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}>
      */
-    private function fetchAllPlayedGames(int $month): array
+    private function fetchAllPlayedGames(): array
     {
-        $startDate = $this->season->beginningYear . "-$month-01";
-        $endDate = $this->season->endingYear . "-05-30";
+        [$startDate, $endDate] = SeasonPhaseHelper::getGameDateWindow(
+            $this->season->phase,
+            $this->season->beginningYear,
+            $this->season->endingYear,
+            $this->leagueContext !== null && $this->leagueContext->isOlympics(),
+        );
 
         /** @var list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}> */
         return $this->fetchAll(
@@ -117,10 +115,14 @@ class PowerRankingsUpdater extends \Database\BaseMysqliRepository {
      *
      * @return list<array{visitor_teamid: int, home_teamid: int}>
      */
-    private function fetchAllUnplayedGames(int $month): array
+    private function fetchAllUnplayedGames(): array
     {
-        $startDate = $this->season->beginningYear . "-$month-01";
-        $endDate = $this->season->endingYear . "-05-30";
+        [$startDate, $endDate] = SeasonPhaseHelper::getGameDateWindow(
+            $this->season->phase,
+            $this->season->beginningYear,
+            $this->season->endingYear,
+            $this->leagueContext !== null && $this->leagueContext->isOlympics(),
+        );
 
         /** @var list<array{visitor_teamid: int, home_teamid: int}> */
         return $this->fetchAll(
@@ -224,14 +226,14 @@ class PowerRankingsUpdater extends \Database\BaseMysqliRepository {
      *
      * @param list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}> $allPlayedGames
      */
-    private function calculateAndStoreSos(array $allPlayedGames, int $month): void
+    private function calculateAndStoreSos(array $allPlayedGames): void
     {
         echo '<p>Calculating Strength of Schedule...<p>';
 
         $teamWinPcts = $this->loadTeamWinPcts();
         $playedByTeam = $this->partitionPlayedByTeam($allPlayedGames);
 
-        $allUnplayedGames = $this->fetchAllUnplayedGames($month);
+        $allUnplayedGames = $this->fetchAllUnplayedGames();
         $unplayedByTeam = $this->partitionUnplayedGamesByTeam($allUnplayedGames);
 
         $teamIds = array_keys($teamWinPcts);

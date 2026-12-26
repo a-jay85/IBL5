@@ -428,7 +428,7 @@ class ScheduleUpdater extends \Database\BaseMysqliRepository {
     }
 
     /**
-     * True when a parsed .sch game must not be inserted: phase filters
+     * True when a parsed .sch game must not be inserted: IBL-only phase filters
      * (HEAT keeps only its month, Preseason keeps Preseason and HEAT months)
      * and the Olympics filler-team rule.
      *
@@ -436,15 +436,19 @@ class ScheduleUpdater extends \Database\BaseMysqliRepository {
      */
     private function shouldSkipScheduledGame(array $game, int $month): bool
     {
-        // HEAT phase: only include games from the HEAT month
-        if ($this->season->phase === "HEAT" && $month !== Season::IBL_HEAT_MONTH) {
-            return true;
-        }
+        // The phase month filters are IBL rules. Every Olympics game is dated
+        // in August, so a month filter would drop the whole Olympics schedule.
+        if ($this->leagueContext === null || !$this->leagueContext->isOlympics()) {
+            // HEAT phase: only include games from the HEAT month
+            if ($this->season->phase === "HEAT" && $month !== Season::IBL_HEAT_MONTH) {
+                return true;
+            }
 
-        // Preseason filtering
-        if ($this->season->phase === "Preseason"
-            && $month !== Season::IBL_PRESEASON_MONTH && $month !== Season::IBL_HEAT_MONTH) {
-            return true;
+            // Preseason filtering
+            if ($this->season->phase === "Preseason"
+                && $month !== Season::IBL_PRESEASON_MONTH && $month !== Season::IBL_HEAT_MONTH) {
+                return true;
+            }
         }
 
         // Olympics: skip games where either team is a filler (not a real team)

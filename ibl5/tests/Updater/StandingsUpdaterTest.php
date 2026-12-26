@@ -275,6 +275,23 @@ class StandingsUpdaterTest extends TestCase
         $this->assertSame($expected, $this->captured[2]);
         $this->assertSame([1, 2, 3, 4, 5, 6], array_keys($this->captured));
     }
+
+    public function testSubclassReadsPlayedGamesForTheOlympicsAugustWindow(): void
+    {
+        $games = [$this->game(1, 90, 2, 80)];
+        $repo = $this->createMock(StandingsRepositoryInterface::class);
+        $repo->expects($this->once())
+            ->method('fetchPlayedGamesForSeason')
+            ->with('2025-08-01', '2025-08-31')
+            ->willReturn($games);
+
+        $season = self::createStub(Season::class);
+        $season->phase = 'Preseason';
+        $season->beginningYear = 2024;
+        $season->endingYear = 2025;
+
+        $this->assertSame($games, (new TestableStandingsUpdater($repo, $season, true))->exposedFetchPlayedGames());
+    }
 }
 
 class TestableStandingsUpdater extends StandingsUpdater
@@ -282,5 +299,11 @@ class TestableStandingsUpdater extends StandingsUpdater
     public function exposedComputeAndInsertStandings(): void
     {
         $this->computeAndInsertStandings();
+    }
+
+    /** @return list<array{visitor_teamid:int,visitor_score:int,home_teamid:int,home_score:int}> */
+    public function exposedFetchPlayedGames(): array
+    {
+        return $this->fetchPlayedGames();
     }
 }

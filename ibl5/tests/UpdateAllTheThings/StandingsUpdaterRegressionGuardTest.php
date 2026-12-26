@@ -49,6 +49,21 @@ class StandingsUpdaterRegressionGuardTest extends TestCase
         $this->assertNoEchoTokens('OlympicsFlatStandingsUpdater.php');
     }
 
+    public function testOnlySeasonPhaseHelperBuildsTheGameDateWindow(): void
+    {
+        $files = glob(__DIR__ . '/../../classes/Updater/*.php');
+        self::assertNotFalse($files);
+
+        $holders = [];
+        foreach ($files as $file) {
+            if (str_contains($this->readSource(basename($file)), '05-30')) {
+                $holders[] = basename($file);
+            }
+        }
+
+        self::assertSame(['SeasonPhaseHelper.php'], $holders);
+    }
+
     public function testUpdateStandingsStepSourceHasNoObStart(): void
     {
         $source = $this->readSource('Steps/UpdateStandingsStep.php');

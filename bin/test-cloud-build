@@ -1275,6 +1275,19 @@ stack_gate_shapes() {
         stack_blocked_case "$step" 'acts on the site'
     done
     stack_blocked_case 'Run `npx playwright codegen`.' 'opens a page on the local stack'
+    # A flag that loads production or snapshot data is no part of a plain start.
+    for step in 'bin/wt-up demo --prod' 'bin/wt-up --pr demo --prod' 'bin/wt-stack start demo --prod' \
+        'bin/wt-up demo --snapshot backups/league.sql.gz' 'bin/wt-stack start demo --snapshot=league.sql.gz'; do
+        for body in "Run \`$step\`, then run \`bin/test db\`." "Run $step first, then run bin/test db."; do
+            new_env
+            mk_plan "$body"
+            run_cb demo --dry-run
+            h_eq "real data [$body]: exit 3" 3 "$RC"
+            h_contains "real data [$body]: reason" "$OUT" '(uses real data: '
+        done
+    done
+    tests_only_case 'a seeded start' 'Run `bin/wt-up demo --seed`, then run `bin/test db`.'
+    tests_only_case 'a start with no data' 'Run `bin/wt-stack start demo --no-data`, then run `bin/test db`.'
     # A fence inside a list item is indented, and a pasted session keeps its prompt.
     for step in $'1. Next:\n   ```bash\n   bin/db-migrate\n   ```' $'Next:\n```\n$ bin/db-migrate\n```' \
         $'1. Next:\n   ```bash\n   $ php scripts/rebuild.php\n   ```'; do

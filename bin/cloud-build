@@ -539,7 +539,7 @@ CHECK_OBJECT_RE='(^|[^a-z])(tests?|suites?|specs?|phpunit|matrix|gates?|groups?|
 STACK_BLOCKERS=(
     'opens a page on the local stack=localhost|127\.0\.0\.1|\$\{?BASE_URL|(^|[^A-Za-z-])curl |([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate to|[Bb]rowse to|[Gg]o to)(s|ed)? (the|a|each|this) [A-Za-z `_-]{0,20}page|([Oo]pen|[Ll]oad|[Vv]isit|[Vv]iew|[Ff]etch|[Rr]ender|[Nn]avigate|[Bb]rowse|[Gg]o)(s|d|ed|es)? (to )?[`"]?(/ibl5/|(ibl5/)?modules\.php)|playwright(@[^ ]*)? (codegen|open)([ `]|$)'
     'looks at the site by hand=([Oo]pen|[Pp]ress|[Vv]isit|[Ll]ook|[Cc]lick|[Cc]heck|[Cc]onfirm|[Vv]erify|[Vv]erifies|[Ll]og in)[^.|]{0,60} (in|with) ((a|the|your) (real )?browser|Chrome|Firefox|Safari)|[Ss]creenshot|by hand on (the|a|this|that|our|its|your) ([A-Za-z`'\''-]+ ){0,3}stack'
-    'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|db|database|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups'
+    'uses real data=[Rr]eal[- ](local )?data([^A-Za-z]|$)|[Pp]rod(uction)?[- ](copy|clone|db|database|data([^A-Za-z]|$))|(copy|clone) of prod|[Mm]ain[- ]stack|([Mm]ain[- ]checkout|[Gg]itignored) backups|IBL5/ibl5/backups|(wt-up|wt-preview|wt-stack start) [^`;|&]*--(prod|snapshot)([^A-Za-z-]|$)'
     'dumps or compares data=mysqldump|mariadb-dump|[Bb]efore[- ](and[- ]after )?(dump|capture)|[Aa]fter (dump|capture)|[Dd]ump `?SELECT|php /tmp/'
     'reads the local database=bin/(db-query|wt-db-query)|docker (compose )?(exec|logs|ps)'
 )

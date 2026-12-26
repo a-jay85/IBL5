@@ -1,0 +1,199 @@
+"""LiveGit.copy_base() over real stacked-branch topologies (backlog#2747)."""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness.adapters.gitad import MASTER_REVIEW_BASE, LiveGit
+
+_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+TRACKING = "refs/remotes/origin/parent"
+
+
+class Stack:
+    """A clone and a bare origin. Every push and fetch is real, so the reflogs are too."""
+
+    def __init__(self, root):
+        self.root, self.repo = root, root / "repo"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(root / "origin.git")], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "master", str(self.repo)], check=True)
+        self.git("remote", "add", "origin", str(root / "origin.git"))
+        self.git("config", "core.logAllRefUpdates", "true")
+        self.commit("base.txt")
+        self.git("push", "-q", "origin", "master")
+        self.git("checkout", "-q", "-b", "parent")
+        self.commit("A.txt")
+
+    def git(self, *a, cwd=None):
+        return subprocess.run(["git", "-C", str(cwd or self.repo), *a], check=True, capture_output=True,
+                              text=True, env={**os.environ, **_ENV}).stdout.strip()
+
+    def commit(self, *names, cwd=None):
+        for n in names:
+            (Path(cwd or self.repo) / n).write_text(f"{n}\n")
+        self.git("add", "-A", cwd=cwd)
+        self.git("commit", "-q", "-m", f"add {' '.join(names)}", cwd=cwd)
+
+    def push(self):
+        self.git("push", "-q", "--force", "origin", "parent")
+
+    def child(self):
+        self.git("checkout", "-q", "-b", "child", "parent")
+        self.git("config", "branch.child.iblBase", "parent")
+        self.git("config", "branch.child.iblBaseTip", self.git("rev-parse", "HEAD"))
+        self.commit("B.txt")
+        self.git("checkout", "-q", "master")
+        self.commit("D.txt")
+        self.git("push", "-q", "origin", "master")
+        self.git("checkout", "-q", "parent")
+
+    def published(self):
+        """Parent [A, E] on origin, child [B] on top."""
+        self.commit("E.txt")
+        self.push()
+        self.child()
+        return self
+
+    def unpushed(self):
+        """Origin holds A. The local parent holds [A, E]. Child [B] on top."""
+        self.push()
+        self.commit("E.txt")
+        self.child()
+        return self
+
+    def drop(self, n=1):
+        self.git("reset", "-q", "--hard", f"HEAD~{n}")
+
+    def drop_elsewhere(self):
+        """Another clone force-pushes the drop. The local parent still holds E."""
+        other = self.root / "other"
+        subprocess.run(["git", "clone", "-q", "-b", "parent", str(self.root / "origin.git"), str(other)], check=True)
+        self.git("reset", "-q", "--hard", "HEAD~1", cwd=other)
+        self.git("push", "-q", "--force", "origin", "parent", cwd=other)
+        self.git("fetch", "-q", "origin")
+
+    def amend(self):
+        (self.repo / "E.txt").write_text("e2\n")
+        self.git("commit", "-q", "-a", "--amend", "-m", "add E.txt, amended")
+
+    def no_reflog(self):
+        self.git("config", "core.logAllRefUpdates", "false")
+        self.git("reflog", "expire", "--expire=all", TRACKING)
+        (self.repo / ".git" / "logs" / TRACKING).unlink(missing_ok=True)
+
+
+def pushed_parent(s): s.published()
+def parent_advanced(s): s.published(); s.commit("F.txt"); s.push()
+def parent_reverts(s): s.published(); s.git("revert", "--no-edit", "HEAD"); s.push()
+def amended(s): s.published(); s.amend(); s.push()
+def amended_no_local_parent(s): amended(s); s.git("checkout", "-q", "child"); s.git("branch", "-D", "parent")
+def rewritten(s): s.published(); s.git("rebase", "-q", "master"); s.push()
+def rewritten_no_local_parent(s): rewritten(s); s.git("checkout", "-q", "child"); s.git("branch", "-D", "parent")
+def unpushed_at_tip(s): s.unpushed()
+def unpushed_advanced(s): s.unpushed(); s.commit("F.txt")
+def unpushed_amended(s): s.unpushed(); s.amend()
+def unpushed_advanced_no_reflog(s): unpushed_advanced(s); s.no_reflog()
+def parent_ref_gone(s): s.published(); s.git("push", "-q", "origin", "--delete", "parent")
+
+
+def landed_parent(s):
+    s.published()
+    s.git("checkout", "-q", "master")
+    s.git("merge", "-q", "--squash", "parent")
+    s.git("commit", "-q", "-m", "parent (#1)")
+    s.git("push", "-q", "origin", "master")
+
+
+def unstacked(s):
+    s.git("checkout", "-q", "-b", "child", "master")
+    s.commit("B.txt")
+
+
+def dropped(s): s.published(); s.drop(); s.push()
+def dropped_no_reflog(s): dropped(s); s.no_reflog()
+def dropped_elsewhere(s): s.published(); s.drop_elsewhere()
+
+
+def dropped_elsewhere_first_reflog_entry(s):
+    s.published()
+    s.git("reflog", "expire", "--expire=all", TRACKING)
+    s.drop_elsewhere()
+
+
+def dropped_then_new_commit(s): s.published(); s.drop(); s.commit("F.txt"); s.push()
+def dropped_to_master_fork(s): s.published(); s.drop(2); s.commit("F.txt"); s.push()
+def dropped_after_later_push(s): s.unpushed(); s.commit("F.txt"); s.push(); s.git("branch", "keep"); s.drop(2); s.push(); s.git("reset", "-q", "--hard", "keep")
+def dropped_unpushed_locally(s): s.unpushed(); s.drop()
+
+
+def dropped_middle_commit(s):
+    s.commit("E.txt"); s.commit("G.txt"); s.push(); s.child()
+    s.git("rebase", "-q", "--onto", "HEAD~2", "HEAD~1"); s.push()
+
+
+def amended_file_removed(s):
+    s.commit("E.txt", "X.txt"); s.push(); s.child()
+    s.git("rm", "-q", "X.txt"); s.git("commit", "-q", "--amend", "--no-edit"); s.push()
+
+
+KEPT = {f.__name__: (f, ["B.txt"]) for f in (
+    pushed_parent, parent_advanced, parent_reverts, amended, amended_no_local_parent, rewritten,
+    rewritten_no_local_parent, unpushed_at_tip, unpushed_advanced, unpushed_amended,
+    unpushed_advanced_no_reflog, parent_ref_gone, landed_parent, unstacked)}
+DROPPED = {f.__name__: (f, files) for f, files in (
+    (dropped, ["B.txt", "E.txt"]),
+    (dropped_no_reflog, ["B.txt", "E.txt"]),
+    (dropped_elsewhere, ["B.txt", "E.txt"]),
+    (dropped_elsewhere_first_reflog_entry, ["B.txt", "E.txt"]),
+    (dropped_then_new_commit, ["B.txt", "E.txt"]),
+    (dropped_to_master_fork, ["A.txt", "B.txt", "E.txt"]),
+    (dropped_after_later_push, ["B.txt", "E.txt"]),
+    (dropped_unpushed_locally, ["B.txt", "E.txt"]),
+    (dropped_middle_commit, ["B.txt", "E.txt", "G.txt"]),
+    (amended_file_removed, ["B.txt", "E.txt", "X.txt"]))}
+
+
+def child_git(root, build):
+    s = Stack(root)
+    build(s)
+    s.git("checkout", "-q", "child")
+    return LiveGit(str(s.repo))
+
+
+def writer_files(root, build):
+    git = child_git(root, build)
+    return git.changed_files(git.copy_base().ref)
+
+
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    monkeypatch.setenv("BRANCH_BASE_OFFLINE", "1")   # skip the gh layer
+
+
+@pytest.mark.parametrize("case", KEPT)
+def test_topology_kept(tmp_path, case):
+    build, want = KEPT[case]
+    assert writer_files(tmp_path, build) == want
+
+
+@pytest.mark.parametrize("case", DROPPED)
+def test_topology_dropped(tmp_path, case):
+    build, want = DROPPED[case]
+    assert writer_files(tmp_path, build) == want
+
+
+def test_dropped_to_master_fork_answers_master(tmp_path):
+    assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
+
+
+if __name__ == "__main__":   # prints the case table for the before/after corpus diff
+    os.environ["BRANCH_BASE_OFFLINE"] = "1"
+    for name, (fn, _) in {**KEPT, **DROPPED}.items():
+        with tempfile.TemporaryDirectory() as d:
+            print(f"{name}: {' '.join(writer_files(Path(d), fn))}")

@@ -747,6 +747,84 @@ assert_eq "RH3 exit 1" "1" "$RC"
 assert_eq "RH3 history is rewound to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
 r_teardown
 
+# PA1-PA7: preserved tables that were absent before the run. STUB_TABLES is the set the
+# container holds. A load, even a failed one, creates every name in STUB_LOAD_CREATES.
+PA_TABLES="$TMP/tables"
+PA_CREATES="$TMP/load-creates"
+grep -v -e '^#' -e '^$' "$KEEP_SRC" > "$PA_CREATES"
+PA_FIRST=$(sed -n '1p' "$PA_CREATES")
+PA_ENV=(STUB_TABLES="$PA_TABLES" STUB_LOAD_CREATES="$PA_CREATES")
+pa_drop() { grep -F '/* created by this run */' <<<"$LOG" || true; }
+pa_named() {  # <name> <drop-line>: 1 when the line names the table as a whole word
+    if grep -qw -- "$1" <<<"$2"; then echo 1; else echo 0; fi
+}
+pa_failed_first_load() {  # <label> <run_prod|run_sync> <failure VAR=value>
+    local l="$1" run="$2" t drop
+    : > "$PA_TABLES"
+    "$run" "${PA_ENV[@]}" "$3" DB_DEFAULT_NAME=altdb
+    drop=$(pa_drop)
+    assert_eq "$l exit 1" "1" "$RC"
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+    while IFS= read -r t; do
+        assert_eq "$l DROP names $t" "1" "$(pa_named "$t" "$drop")"
+    done < "$PA_CREATES"
+    assert_match "$l DROP passes the database" " altdb -e " "$drop"
+    "$run" "${PA_ENV[@]}"
+    assert_eq "$l rerun exits 0" "0" "$RC"
+    assert_eq "$l rerun keeps none of them" "" "$(grep -F 'Preserved (local-only' <<<"$OUT$ERR" || true)"
+}
+pa_failed_first_load PA1 run_prod STUB_FAIL_PASS=data
+pa_failed_first_load PA2 run_sync STUB_IMPORT_RC=1
+
+# PA3: a table that existed before the run is never dropped.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data
+PA_DROP=$(pa_drop)
+assert_eq "PA3 exit 1" "1" "$RC"
+assert_eq "PA3 DROP leaves the existing table out" "0" "$(pa_named "$PA_FIRST" "$PA_DROP")"
+while IFS= read -r t; do
+    assert_eq "PA3 DROP names $t" "1" "$(pa_named "$t" "$PA_DROP")"
+done < <(sed '1d' "$PA_CREATES")
+assert_match "PA3 the existing table survives" "$PA_FIRST" "$(cat "$PA_TABLES")"
+
+# PA4: an empty probe answer is not a 0.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data STUB_PROBE_EMPTY=1
+assert_eq "PA4 exit 1" "1" "$RC"
+assert_eq "PA4 no DROP" "" "$(pa_drop)"
+
+# PA5: the load succeeded, so a later failure drops nothing.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub dump body"
+assert_eq "PA5a exit 1" "1" "$RC"
+assert_match "PA5a reaches the backup replay" "replay of preserved-tables backup failed" "$ERR"
+assert_eq "PA5a no DROP" "" "$(pa_drop)"
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_BACKFILL_RC=1
+assert_eq "PA5b exit 1" "1" "$RC"
+assert_match "PA5b reaches the backfill" "the schema_migrations backfill failed" "$ERR"
+assert_eq "PA5b no DROP" "" "$(pa_drop)"
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+r_fixture "$R_OK_BODY"
+run_sync "${PA_ENV[@]}" STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST" STUB_MIGRATE_RC=1
+assert_eq "PA5c exit 1" "1" "$RC"
+assert_match "PA5c reaches the migration replay" "preserved-table migration replay failed" "$ERR"
+assert_eq "PA5c no DROP" "" "$(pa_drop)"
+r_teardown
+
+# PA6: the DROP itself fails.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data STUB_DROP_RC=1
+assert_eq "PA6 exit 1" "1" "$RC"
+assert_match "PA6 says how to recover" \
+    "The next sync would keep them empty. Recreate the container before you sync again." "$ERR"
+
+# PA7: a good sync into a fresh container drops nothing.
+: > "$PA_TABLES"
+run_sync "${PA_ENV[@]}"
+assert_eq "PA7 exit 0" "0" "$RC"
+assert_eq "PA7 no DROP" "" "$(pa_drop)"
+
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
 I_BIN="$TMP/import-bin"
 i_stub() {  # <tool> <body>: a dir holding one broken tool, put ahead of the docker stub

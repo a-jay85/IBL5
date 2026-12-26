@@ -318,6 +318,7 @@ dump_failed() {  # <pass-label> <exit-status>
 # then mark those migrations applied. Put the pre-sync list back. An empty list
 # means a first load or an unreadable history, so there is nothing to put back.
 # A failed backfill or preserved-table replay leaves the same trap, so both call this too.
+# The exception is a replay that returns 2: its history already matches the local tables.
 # On each of these paths the database may already hold the synced schema and data, while
 # the list is older or empty. bin/db-migrate would then apply finished migrations again, so
 # the warning prints here, for every caller, before the empty-list return.
@@ -352,6 +353,27 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
         printf 'ERROR: could not restore the pre-sync migration history in %s.\n' "$DB_CONTAINER" >&2
         printf '  The next sync would skip preserved-table migrations. Put the rows back in schema_migrations first.\n' >&2
         printf '  The version list is saved at: %s\n' "$saved" >&2
+    fi
+    return 0
+}
+
+# Drops the preserved tables that were absent before this run. A failed load
+# can leave them created and empty, and the next sync would keep them as local
+# data. Call it only when the load itself failed. Always returns 0, so the
+# caller's exit status stands.
+drop_tables_this_run_created() {
+    local t list=""
+    for t in $PRESERVE_ABSENT; do
+        list="${list:+$list, }\`$t\`"
+    done
+    [ -n "$list" ] || return 0
+    if db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" \
+            -e "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS /* created by this run */ $list;" \
+            2> >(db_strip_warnings >&2); then
+        printf 'Dropped the preserved tables this run created, so the next sync loads them: %s\n' "$list" >&2
+    else
+        printf 'ERROR: could not drop the preserved tables this run created: %s\n' "$list" >&2
+        printf 'The next sync would keep them empty. Recreate the container before you sync again.\n' >&2
     fi
     return 0
 }
@@ -421,6 +443,7 @@ fi
 # bin/db-migrate treats 153/158 as already done and skips them even when the
 # table they create is missing.
 PRESERVE_EXISTING=""
+PRESERVE_ABSENT=""
 IGNORE_ARGS=""
 # Capture the local migration history before the sync replaces anything. The replay after
 # the backfill below needs it to tell "never applied here" from "applied here".
@@ -448,6 +471,9 @@ for t in $PRESERVE_TABLES; do
         # The schema step dumps the WHOLE database, not a table list, so
         # filtering the data pass alone would still let DROP TABLE through.
         IGNORE_ARGS="$IGNORE_ARGS --ignore-table=$REMOTE_DATABASE.$t"
+    elif [ "${_exists:-}" = "0" ]; then
+        # Only a printed 0 counts. This list feeds a DROP, so empty output must not.
+        PRESERVE_ABSENT="${PRESERVE_ABSENT:+$PRESERVE_ABSENT }$t"
     fi
 done
 
@@ -565,6 +591,7 @@ if [ -n "$SNAPSHOT" ]; then
           print_replay_hint "$PRESERVE_TMP"
       fi
       restore_pre_sync_history # snapshot load failed
+      drop_tables_this_run_created # after snapshot load failure
       exit 1
   }
 
@@ -604,6 +631,7 @@ else
       printf 'ERROR: prod sync failed. %s holds a partial copy.\n' \
           "$DB_CONTAINER" >&2
       restore_pre_sync_history # prod load failed
+      drop_tables_this_run_created # after prod load failure
       exit 1
   }
 

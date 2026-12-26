@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect reads only its § Outcome and Proof lines, when the contract sends it there; load the rest only when editing the contract.
-last_verified: 2026-12-21
+last_verified: 2026-12-26
 ---
 
 Read-on-demand companion to `_architect-contract.md` (the plan-architect's output contract). This file holds the incident callbacks, counter-examples, procedure elaboration, and extended rationale for each operative rule in the spine. The plan-architect never reads it — the spine's pointer lines name the specific section to open when editing the contract.
@@ -324,9 +324,11 @@ The word "parse" makes a poor trigger. On 2026-12-06 it flagged 105 to 195 of 19
 
 Gate `[PT]` in `bin/check-plan` scans each `## Phase N` or `## Step N` section, heading line included and fenced blocks skipped. It fires when the section matches a trigger phrase or cites `bin/check-claude-cli-invocation` or `external_scope.py`, and the section names none of `shlex`, `getopt`, `argparse`, `gitleaks`, `shfmt`, `bashlex`, `detect-secrets` or `trufflehog` and carries no `**Parser tool:**` or `**No standard tool:**` line. `bin/check-pipefail-grep-q` stays off the file list because most plans cite it only as a lint to run.
 
-The gate warns and never fails. The rule set hard-fail for a backtest with at most one false positive and warn above that, and the measured count was higher. `bin/check-plan --print-parser-tool-hits <plan>` prints the hits for one plan, which is how the backtest below was run.
+The gate has two tiers. The rule set hard-fail for a backtest with at most one false positive and warn above that, and each tier is held to it separately. The narrow tier fails the plan. It covers a lexer, tokenizer or splitter, an option or flag parser, dequoting, quote removal, quoting gaps, `xargs forms`, and a secret detector, scanner or redactor. The wide tier warns. It holds every other trigger, both cited parser files, a trigger that appears only in a table row, and a phase with a `**No diff:**` line. `bin/check-plan --print-parser-tool-hits <plan>` prints the hits for one plan and adds a third field, the hard-fail trigger, when the phase would fail.
 
-Backtest on 2026-12-06 with the shipped gate: 42 of 1915 plans flagged, 4 of 4 bad plans, 1 of 2 good plans, and the false positives are not yet hand-classified. The good-plan hit is `plan-row-xargs-parser-1972` Phase 3, which matched `xargs regex` and names no tool in that phase, though its Phase 2 names `shlex` and `getopt`. No regex changed, per the phase-level satisfier choice. The 42 include this plan, `plan-parser-tool-rule`, whose phases quote the triggers. The other 36 flagged plans await classification in [backlog#2279](https://github.com/a-jay85/IBL5-backlog/issues/2279), which also carries the warn-to-viol flip.
+Backtest on 2026-12-06 with the shipped gate: 42 of 1915 plans flagged, 4 of 4 bad plans, 1 of 2 good plans. The good-plan hit is `plan-row-xargs-parser-1972` Phase 3, which matched `xargs regex` and names no tool in that phase, though its Phase 2 names `shlex` and `getopt`. No regex changed, per the phase-level satisfier choice. The 42 include this plan, `plan-parser-tool-rule`, whose phases quote the triggers.
+
+Classification on 2026-12-24 over 4101 plans: 42 plans flagged with 63 phase hits, 33 true and 30 false. The path trigger alone gave 16 false hits against 13 true ones, so failing on the whole set was ruled out. The narrow tier gives 17 hits, 16 true and 1 false. The false one is `ci-checks-green-stuck-in-progress` Phase 2, which only mentions an existing flag parser. The trigger words were picked from these same 63 hits, so the count is in-sample and a new plan may still hit a false positive. The way out is one `**No standard tool:**` line. The narrow tier fails two of the four bad plans, `plan-row-xargs-ci-needs-1972` and `perm-check-quoted-flags-1998`. The other two still warn. `plan-row-xargs-parser-1972` Phase 3 matched `xargs regex`, which stays a warning. Resolved in [backlog#2279](https://github.com/a-jay85/IBL5-backlog/issues/2279).
 
 ## Outcome and Proof lines
 

@@ -455,6 +455,34 @@ PT_MIDLINE_MARKER='## Phase 1: Extend the shell lexer
 
 Extend the shell lexer. This phase uses **Parser tool:** tree-sitter-bash.'
 
+# Hard-fail tier (a-jay85/IBL5-backlog#2279).
+PT_HARD_XFORMS='## Phase 3: Teach row_ci_needs the xargs forms
+
+Read the later go word in `bin/lib/plan-matrix-rows.sh`.'
+PT_SOFT_XREGEX='## Phase 3: Point the test row at the parser
+
+Drop the xargs regex from `bin/lib/plan-matrix-rows.sh`.'
+PT_SOFT_NEAR='## Phase 1: Swap the argv parser
+
+Make the command scanner quote-aware.'
+PT_SOFT_TABLE='## Phase 1: Add the standings column
+
+| Case | Note |
+|---|---|
+| 1 | the shell lexer stays as it is |'
+PT_SOFT_NODIFF='## Phase 4: Read the option parser
+
+**No diff:** this phase only reads the option parser.'
+PT_HARD_NODIFF_SHORT='## Phase 4: Read the option parser
+
+**No diff:** n/a'
+PT_HARD_SECOND='## Phase 1: Add the xargs patterns
+
+Read the dequoted argv in the second pass.'
+PT_NONE_NEAR='## Phase 1: Document option parsing
+
+Option parsing and secret detection keep their current behavior.'
+
 # Full-gate characterization: on master these pass with exit 0 and no [PT]
 # line, so any later [PT] line or exit 1 traces back to the new gate.
 # PT_FM adds the sonnet-recipe marker so gate [S] stays quiet on these fixtures.
@@ -510,6 +538,39 @@ $PT_NONE
 
 $PT_BAD_DM
 $CF_MATRIX"
+
+# Hard-fail tier: exit 1 through viol, and the same phase is not also warned.
+assert_msg pt_hard_full_perm 1 "[PT] Phase 1: Add the quote-removal flag helper" "WARN [PT]" "$PT_FM
+$PT_BAD_PERM
+$CF_MATRIX"
+assert_msg pt_hard_full_xargs_forms 1 "[PT] Phase 3: Teach row_ci_needs the xargs forms" "WARN [PT]" "$PT_FM
+$PT_HARD_XFORMS
+$CF_MATRIX"
+assert_msg pt_hard_full_reason_ok 0 "" "[PT]" "$PT_FM
+$PT_GOOD_REASON
+$CF_MATRIX"
+assert_msg pt_soft_full_xargs_regex 0 "WARN [PT] Phase 3: Point the test row at the parser" "" "$PT_FM
+$PT_SOFT_XREGEX
+$CF_MATRIX"
+# assert_pt_tier <name> <want> <plan-body>: <want> is the third print field (the
+# hard-fail trigger), `soft` for a warn-only hit, or `none` for no hit.
+assert_pt_tier() {
+    name="$1"; want="$2"; body="$3"
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" --print-parser-tool-hits "$f" 2>&1)"
+    got="$(printf '%s\n' "$out" | awk -F'\t' 'NF { print (NF > 2 ? $3 : "soft"); n = 1 } END { if (!n) print "none" }')"
+    if [ "$got" = "$want" ]; then h_pass "$name ($got)"; else h_fail "$name" "expected $want, got $got"; fi
+}
+assert_pt_tier pt_tier_second_trigger   dequoted        "$PT_HARD_SECOND"
+assert_pt_tier pt_tier_short_reason     "shell lexer"   "$PT_SHORT_REASON"
+assert_pt_tier pt_tier_short_nodiff     "option parser" "$PT_HARD_NODIFF_SHORT"
+assert_pt_tier pt_tier_nodiff_soft      soft            "$PT_SOFT_NODIFF"
+assert_pt_tier pt_tier_table_soft       soft            "$PT_SOFT_TABLE"
+assert_pt_tier pt_tier_near_words_soft  soft            "$PT_SOFT_NEAR"
+assert_pt_tier pt_tier_path_soft        soft            "$PT_BAD_DM"
+assert_pt_tier pt_tier_near_miss_none   none            "$PT_NONE_NEAR"
 
 # The print mode rejects a misspelled flag and a missing plan path.
 f="$TMP/pt_flag.md"; printf '%s\n' "$PT_NONE" > "$f"

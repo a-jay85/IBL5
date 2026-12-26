@@ -546,13 +546,13 @@ export CLAUDE_HEADLESS=1
 
 # First stop the plan's Docker stack with bin/wt-down --stop (keeps volumes,
 # images and .wt-slug), so a kept worktree's stack does not sit up for days.
-# A plan with no worktree prints "nothing to stop". wt-remove --if-empty then
+# A claimed worktree that is already gone prints "nothing to stop". wt-remove --if-empty then
 # tears an empty worktree's stopped stack down in full via bin/wt-down.
 # Hand a parked plan's worktree to bin/wt-remove --if-empty, which removes it
 # (and its never-pushed branch) only when it holds no work: 0 commits ahead of
 # origin/master, clean tree, no untracked non-ignored file. A worktree with any
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
-# plan skipped before Step 5 has no worktree; that prints "nothing to remove".
+# plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
 # including a plan the impl agent moved to skipped/ itself. Two skips are marked
 # reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
@@ -561,10 +561,33 @@ export CLAUDE_HEADLESS=1
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
+#
+# The argument is the plan id. The run names its worktree after the plan title, with a
+# -2 to -9 suffix when the name is taken, so the plan id is not the directory name. The
+# owner is branch.<slug>.automousePlan, written by bin/automouse/branch-slug claim, and
+# every slug whose record equals the plan id is reaped. With no record nothing is
+# touched: a worktree named after the plan may belong to someone else (backlog#2543).
+# automouseclaim.<slug>.plan is not read here. It outlives the branch, so a later
+# worktree of the same name could match it.
 reap_empty_worktree() {
-    local wt="$WORKTREES_ROOT/$1"
-    (cd "$REPO" && "$REPO/bin/wt-down" --stop "$wt") >> "$LOG" 2>&1 || true
-    (cd "$REPO" && "$REPO/bin/wt-remove" "$wt" --if-empty) >> "$LOG" 2>&1 || true
+    local plan=$1 key owner slug wt
+    local -a slugs=()
+    # Read every record before the first removal: bin/wt-remove can delete a branch
+    # together with its record, and a child process must not read this loop's input.
+    while read -r key owner; do
+        [ -n "$owner" ] && [ "$owner" = "$plan" ] || continue
+        slug=${key#branch.}
+        slugs+=("${slug%.automouseplan}")
+    done < <(git -C "$REPO" config --get-regexp '^branch\..+\.automouseplan$' 2>/dev/null)
+    if [ "${#slugs[@]}" -eq 0 ]; then
+        echo "Reap: no branch is claimed for plan $plan, so no worktree is removed." >> "$LOG" || true
+        return 0
+    fi
+    for slug in "${slugs[@]}"; do
+        wt="$WORKTREES_ROOT/$slug"
+        (cd "$REPO" && "$REPO/bin/wt-down" --stop "$wt") >> "$LOG" 2>&1 || true
+        (cd "$REPO" && "$REPO/bin/wt-remove" "$wt" --if-empty) >> "$LOG" 2>&1 || true
+    done
 }
 REPO="/Users/ajaynicolas/GitHub/IBL5"
 # This script's OWN tree, used to resolve the two prompt files it feeds to
@@ -1568,6 +1591,165 @@ refund_attempt() {
     fi
 }
 
+# nested_jsb_native_reason <worktree>: prints why the nested checkout holds work,
+# or nothing. This is the check bin/wt-remove uses, so the report and the reaper
+# agree. It counts ignored files: jsb-native's .gitignore is an allowlist, and
+# plain git status hides new files outside it. The subshell keeps the lib's
+# functions out of the runner.
+nested_jsb_native_reason() {
+    # shellcheck source=bin/lib/wt-guards.sh
+    ( . "$SELF_DIR/../lib/wt-guards.sh" && nested_jsb_native_keep_reason "$1" ) 2>/dev/null \
+        || echo "cannot verify emptiness (the wt-guards.sh check failed)"
+}
+
+# nested_jsb_native_state <worktree>: prints "<state> <commits ahead> <branch>".
+# States: none (no nested checkout), files (files but no git checkout), clean,
+# ahead, dirty, unknown (cannot show it is empty). The .git tests come first:
+# without them git -C walks up into the IBL5 repo. It does the same for a broken
+# .git, so the prefix must be empty too. A symlink leads to a shared checkout whose
+# files are not this plan's, so it is "none" with "link" in the branch field.
+# A detached checkout has the branch "HEAD", a name git refuses for a real branch.
+nested_jsb_native_state() {
+    local nested="$1/jsb-native" branch ahead dirty reason prefix
+    if [ -L "$nested" ]; then
+        printf 'none - link\n'
+        return 0
+    fi
+    reason=$(nested_jsb_native_reason "$1")
+    if [ -e "$nested" ] && [ ! -e "$nested/.git" ] && [ -n "$reason" ]; then
+        printf 'files - -\n'
+        return 0
+    fi
+    [ -e "$nested/.git" ] || { printf 'none - -\n'; return 0; }
+    # symbolic-ref gives the plain name even when a tag has the same name.
+    branch=$(git -C "$nested" symbolic-ref -q HEAD 2>/dev/null) || branch=HEAD
+    branch="${branch#refs/heads/}"
+    ahead=$(git -C "$nested" rev-list --count origin/main..HEAD 2>/dev/null) || ahead=""
+    dirty=$(git -C "$nested" status --porcelain 2>/dev/null) || ahead=""
+    prefix=$(git -C "$nested" rev-parse --show-prefix 2>/dev/null) || ahead=""
+    [ -z "$prefix" ] || ahead=""
+    if [ "$reason" = "uncommitted files in jsb-native" ]; then
+        dirty="$reason"
+    elif [ -n "$reason" ] && [ -z "$dirty" ] && [ "$ahead" = 0 ]; then
+        ahead=""
+    fi
+    if [ -z "$ahead" ]; then
+        printf 'unknown - %s\n' "$branch"
+    elif [ "$ahead" -gt 0 ]; then
+        printf 'ahead %s %s\n' "$ahead" "$branch"
+    elif [ -n "$dirty" ]; then
+        printf 'dirty 0 %s\n' "$branch"
+    else
+        printf 'clean 0 %s\n' "$branch"
+    fi
+}
+
+# nested_jsb_native_branch_survives <worktree> <branch>: 0 only when git shows that
+# <branch> is stored in another repo, so it outlives the nested folder. That takes a
+# linked worktree (its git dir is not the common dir) whose common dir sits outside
+# the IBL5 worktree. A clone, a detached HEAD or any git failure returns 1.
+nested_jsb_native_branch_survives() {
+    local nested="$1/jsb-native" branch="$2" own common outer
+    [ ! -L "$nested" ] && [ -f "$nested/.git" ] && [ "$branch" != HEAD ] || return 1
+    git -C "$nested" show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null || return 1
+    own=$(git -C "$nested" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+    common=$(cd "$nested" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
+    own=$(cd "$own" 2>/dev/null && pwd -P) || return 1
+    outer=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+    [ "$own" != "$common" ] || return 1
+    case "$common/" in "$outer"/*) return 1 ;; esac
+    return 0
+}
+
+# Disposition for a post-plan-now exit 13: the IBL5 worktree had nothing to ship.
+# A retry gives the same answer, so the plan goes to skipped/ and the loop goes on.
+# The usual cause is a plan whose whole diff sits in the nested jsb-native checkout.
+# The worktree is reaped only when that checkout is absent or holds no work.
+# Args: plan_name plan_slug log_before.
+dispose_plan_postplan_nothing_to_ship() {
+    local plan_name="$1" plan_slug="$2" log_before="$3"
+    local state ahead branch nested reports_dir reason survives=0 own_branch=1
+    nested="${PP_WORKTREE:-}/jsb-native"
+    reason=$(nested_jsb_native_reason "${PP_WORKTREE:-}")
+    read -r state ahead branch < <(nested_jsb_native_state "${PP_WORKTREE:-}")
+    if nested_jsb_native_branch_survives "${PP_WORKTREE:-}" "$branch"; then survives=1; fi
+    # A detached HEAD has no branch to push, and main must not be pushed directly.
+    case "$branch" in
+        HEAD) own_branch=0; branch="none (detached HEAD)" ;;
+        main) own_branch=0 ;;
+    esac
+    printf '[%s] %s postplan terminal (rc=13, nothing to ship, jsb-native: %s) — moving to skipped/\n' \
+        "$(date +%H:%M:%S)" "$plan_slug" "$state" >> "$LOG"
+    reports_dir="$NIGHTLY_DIR/reports"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
+    dispose_entry "$plan_name" skipped
+    touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "$HANDOFF_DIR/${plan_name}.json"
+    case "$state" in
+        none|clean) reap_empty_worktree "$plan_slug" ;;
+        # Keep the directory: it holds jsb-native work. Stop only its Docker stack.
+        *) (cd "$REPO" && "$REPO/bin/wt-down" --stop "$PP_WORKTREE") >> "$LOG" 2>&1 || true ;;
+    esac
+    {
+        printf 'Plan "%s" was skipped. Its IBL5 worktree had no changes and no commits, so there was nothing to ship. Running it again will not change that.\n\n' \
+            "$plan_slug"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        case "$state" in
+            ahead)
+                printf 'The work is in the nested jsb-native checkout.\n\n'
+                printf 'Nested branch: %s\n' "$branch"
+                printf 'Commits ahead of origin/main: %s\n' "$ahead"
+                printf 'Nested checkout: %s\n\n' "$nested"
+                printf 'The count compares the checkout with the local copy of origin/main. jsb-native squash-merges, so a branch that already merged still shows commits here.\n\n'
+                printf 'Fix:\n  1. cd %s\n  2. git status --ignored, and commit anything left over (git add -f for an ignored file)\n' "$nested"
+                if [ "$own_branch" -eq 1 ]; then
+                    printf '  3. gh pr list --head %s --state all\n  4. If no PR for it has merged, push the branch and open a PR into main\n' "$branch"
+                else
+                    printf '  3. git log origin/main..HEAD, and look for a merged PR with the same commits\n  4. If none has merged, run git switch -c <new-branch>, push that branch and open a PR into main\n'
+                fi ;;
+            dirty)
+                printf 'The nested jsb-native checkout has uncommitted changes and no commits ahead of origin/main.\n\n'
+                printf 'Nested branch: %s\nNested checkout: %s\n\n' "$branch" "$nested"
+                printf 'Fix: run git status --ignored there, and then:\n'
+                if [ "$own_branch" -eq 0 ]; then printf '  - git switch -c <new-branch>\n'; fi
+                printf '  - commit the changes (git add -f for an ignored file), push the branch and open a PR into main\n' ;;
+            files)
+                printf 'The jsb-native folder is not a git checkout, but it may hold files. The worktree was kept.\n\n'
+                printf 'Folder: %s\n\nFix: open it and save any work you need.\n' "$nested" ;;
+            unknown)
+                printf 'automouse could not show that the nested jsb-native checkout is empty. The worktree was kept.\n\n'
+                printf 'Nested checkout: %s\n\nFix: open it and look for work that never merged.\n' "$nested" ;;
+            clean)
+                printf 'The nested jsb-native checkout (branch: %s) has no commits ahead of origin/main and no changes.\n' "$branch" ;;
+            *)
+                if [ "$branch" = link ]; then
+                    printf 'jsb-native in this worktree is a link to a shared checkout. automouse did not look inside it, so this report says nothing about work there.\n'
+                else
+                    printf 'The worktree has no nested jsb-native checkout. The work may already be on master, or the implementation run changed nothing.\n'
+                fi ;;
+        esac
+        # Say that commits outlive the folder only when git showed it.
+        case "$state:$survives" in
+            ahead:1)
+                printf '\nThe branch is stored in the main jsb-native repo, so its commits outlive this folder. Uncommitted files do not.\n' ;;
+            ahead:0|dirty:0|unknown:0)
+                printf '\nWARNING: automouse could not show that the commits here are on a branch stored outside this folder. Do not delete the folder until they are pushed.\n' ;;
+        esac
+        if [ -n "$reason" ]; then printf '\nWork check: %s\n' "$reason"; fi
+        printf '\nWorktree: %s\n\n' "${PP_WORKTREE:-unknown}"
+        printf '## Post-plan log tail\n\n```\n'
+        sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
+        printf '\n```\n'
+    } > "$reports_dir/$(date +%Y-%m-%d)-skipped-${plan_slug}.md"
+    rm -f "${PP_START_MARKER:-}"
+    if [ -n "${CURRENT_LOCK:-}" ]; then
+        rm -rf "${CURRENT_LOCK}" 2>/dev/null || true
+        CURRENT_LOCK=""
+    fi
+}
+
 # Disposition for a post-plan-now exit 3 (a ship block: a rebase
 # conflict the auto-resolver refused, or a local pre-commit/pre-push gate denial;
 # see bin/post-plan-now's exit-code header). Retrying never clears either cause.
@@ -1723,12 +1905,15 @@ adopt_misnamed_handoff() {
 # branch, or a CLOSED-only match — echoes nothing and returns 1, so the caller falls
 # through to today's behaviour. Never let gh's exit status reach errexit: the
 # assignment lives inside the if-condition on purpose.
+# Optional arg 2 is an epoch second (digits only): a PR created before it is ignored.
+# Without it every PR counts.
 automouse_pr_state() {
-    local branch=$1 hit
+    local branch=$1 since=${2:-0} hit
     [ -n "$branch" ] || return 1
     if hit=$(GH_PROMPT_DISABLED=1 gh pr list --head "$branch" --state all \
-                 --limit 10 --json state,url \
-                 --jq '[.[] | select(.state == "OPEN" or .state == "MERGED")][0]
+                 --limit 10 --json state,url,createdAt \
+                 --jq '[.[] | select((.state == "OPEN" or .state == "MERGED")
+                           and ('"$since"' == 0 or (.createdAt | fromdateiso8601) >= '"$since"'))][0]
                        | if . == null then empty else "\(.state) \(.url)" end' \
                  2>/dev/null); then
         [ -n "$hit" ] || return 1
@@ -1757,6 +1942,37 @@ automouse_branch_for_plan() {
     fi
     [ -n "$branch" ] && [ "$branch" != "null" ] || branch=$slug
     printf '%s\n' "$branch"
+}
+
+# plan_pr_state <plan_name> <slug>: automouse_pr_state for the claim-time check, held
+# to PRs this plan can own (backlog#2528). A handoff names the plan's own branch, so
+# its PR counts as is. Without one the branch is a guess from the plan filename, and
+# an older plan may have used that name. The guess counts only when no other plan
+# claimed the branch (bin/automouse/branch-slug claim) and the PR was created at or
+# after this plan was queued (bin/automouse/queue add writes queued-at/). No usable
+# stamp means no answer: a wrong "done" loses the plan silently, while a wrong "run"
+# meets the already-merged checks in prompt-impl.
+plan_pr_state() {
+    local plan_name=$1 slug=$2 branch owner owner_rc=0 since
+    branch=$(automouse_branch_for_plan "$plan_name" "")
+    if [ -n "$branch" ]; then
+        automouse_pr_state "$branch" || return 1
+        return 0
+    fi
+    owner=$(git -C "$REPO" config --get "automouseclaim.${slug}.plan" 2>/dev/null) || owner_rc=$?
+    # 1 = no record. Anything higher is a failed read, which proves nothing.
+    [ "$owner_rc" -le 1 ] || return 1
+    if [ -n "$owner" ] && [ "$owner" != "${plan_name%.md}" ]; then
+        echo "Claim-time PR check: branch $slug belongs to plan $owner, so its PR does not finish $plan_name." >> "$LOG"
+        return 1
+    fi
+    since=$(cat "$NIGHTLY_DIR/queued-at/$plan_name" 2>/dev/null) || since=""
+    case "$since" in
+        *[!0-9]*|''|0)
+            echo "Claim-time PR check: no usable queue stamp for $plan_name, so a PR on $slug does not finish it." >> "$LOG"
+            return 1 ;;
+    esac
+    automouse_pr_state "$slug" "$since"
 }
 
 # Resolve the worktree root for a plan. Prefers the handoff JSON's "worktree" field
@@ -2305,7 +2521,7 @@ run_between_plans_canary() {
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2338,8 +2554,8 @@ run_between_plans_canary() {
     # it red on a healthy master and could park the queue (backlog#2419). The
     # workflow failure alert still reports that red. A red `deploy` or any real
     # test job still parks. Exact names.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production" \
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"
@@ -3211,10 +3427,9 @@ while true; do
     # handoff falls through to resume it. A MERGED PR is terminal even with a handoff:
     # a paused post-plan that resumed and merged under post-plan-now leaves both the
     # handoff and the claim lock behind, and resuming it would rerun post-plan on a
-    # merged PR. Fail-closed: any gh error, no PR, or a CLOSED-only match falls
-    # through to the normal attempt below.
-    CLAIM_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
-    if CLAIM_PR=$(automouse_pr_state "$CLAIM_BRANCH") \
+    # merged PR. Fail-closed: any gh error, no PR, a CLOSED-only match, or a PR this
+    # plan cannot own (plan_pr_state) falls through to the normal attempt below.
+    if CLAIM_PR=$(plan_pr_state "$PLAN_NAME" "$PLAN_SLUG") \
        && claim_pr_terminal "$PLAN_NAME" "${CLAIM_PR%% *}"; then
         dispose_plan_done "$PLAN_NAME" "$PLAN_SLUG" \
             "${CLAIM_PR%% *}" "${CLAIM_PR#* }" claim-time
@@ -3849,6 +4064,16 @@ while true; do
             dispose_plan_postplan_blocked "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
             note_skip "Shipping $PLAN_SLUG was blocked, so no PR was opened. It was moved to skipped/. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
+        # postplan-rc13-nothing-to-ship: begin
+        # post-plan-now exit 13 = clean tree, no commits ahead of origin/master. It exits
+        # in about a second with the handoff present, which the breaker below would read
+        # as environmental and refund forever (backlog#2594).
+        if [ "$PP_STATUS" -eq 13 ]; then
+            PP_TERMINAL=1 # rc=13 is a verdict on the plan
+            dispose_plan_postplan_nothing_to_ship "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
+            note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native work left in the worktree is described in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        # postplan-rc13-nothing-to-ship: end
         # postplan-rc8-declined: begin
         # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
         # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.

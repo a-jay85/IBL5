@@ -462,6 +462,9 @@ else
     mkwt reap-untracked reap-untracked
     echo stray > "$WTS/reap-untracked/stray.txt"
     mkwt _pool-3 _pool-3
+    for _s in reap-empty reap-commit reap-untracked _pool-3; do
+        git -C "$REPO" config "branch.$_s.automousePlan" "$_s"
+    done
     reap_empty_worktree reap-empty; R14a=$?
     reap_empty_worktree reap-commit; R14b=$?
     reap_empty_worktree reap-untracked; R14c=$?
@@ -478,10 +481,18 @@ else
     P="$WTS"
     mkwt myslug other
     mkwt bystander myslug
+    git -C "$REPO" config branch.myslug.automousePlan myslug
     reap_empty_worktree myslug
     h_absent "reap-bystander-kept: named directory removed" "$P/myslug"
     h_exists "reap-bystander-kept: bystander kept" "$P/bystander"
     if ref_exists myslug; then h_pass "reap-bystander-kept: bystander branch kept"; else h_fail "reap-bystander-kept: bystander branch kept"; fi
+    # backlog#2543: the plan claimed reap-foo-2; reap-foo only shares the plan's name.
+    mkwt reap-foo reap-foo
+    mkwt reap-foo-2 reap-foo-2
+    git -C "$REPO" config branch.reap-foo-2.automousePlan reap-foo
+    reap_empty_worktree reap-foo
+    h_exists "case 14e: unclaimed plan-named worktree kept" "$WTS/reap-foo"
+    h_absent "case 14e: claimed worktree removed" "$WTS/reap-foo-2"
 fi
 
 echo "== case 15: every skipped/ disposal in bin/automouse/run reaps"
@@ -499,7 +510,7 @@ R15="$(awk '
         }
         printf "sites=%d missing=%d\n", n, miss
     }' "$SCRIPT_DIR/automouse/run")"
-h_contains "case 15: 8 sites, 0 missing" "$R15" "sites=8 missing=0"
+h_contains "case 15: 9 sites, 0 missing" "$R15" "sites=9 missing=0"
 h_eq "case 15: only the impl_model skip and the diverged-worktree skip are reap-exempt" 2 "$(grep -c 'reap-exempt:' "$SCRIPT_DIR/automouse/run")"
 
 echo "== case 15b: the impl-agent-moved-it-to-skipped branch reaps"

@@ -42,7 +42,8 @@
 #                             cancelled/absent, or body declares an expected-red
 #                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
 #                             review seat in the action; a REVIEW-HOLD: read
-#                             failure asks for a settle re-run instead)
+#                             failure asks for a settle re-run instead; an
+#                             OVERLAP: one says to wait for the branch update)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -79,11 +80,13 @@
 # something waiting cannot clear (failing/cancelled required check, DIRTY, open
 # thread). Pending checks and BEHIND never list it.
 #
-# --card N prints one PR's decision-card data (head, ci, open threads, sticky verdict
+# --card N prints one PR's decision-card data (head, size, ci, open threads, sticky verdict
 # banner and reviewed tree, merge danger, visual links, the owner's remembered picks and
 # complaints, live post-plan run, worktree) in compact
 # plain text, live. Read-only; cannot combine with --arm or --held (exit 2). Fails
-# closed: a failed fetch prints `<field>: unknown (fetch failed)` and exits 1.
+# closed: a failed fetch prints `<field>: unknown (fetch failed)` and exits 1. The size line
+# says `too big to review` over the reviewer's cap; `unknown (diff not readable)` does not
+# change the exit code.
 #
 # Exit codes: 0 = report generated; 1 = an attempted --arm merge or merge-line pass failed,
 #             or a --card fetch failed; 2 = usage error or gh not authenticated.
@@ -105,6 +108,8 @@ source "$SCRIPT_DIR/lib/usage-gate.sh"
 source "$SCRIPT_DIR/lib/held-prs.sh"
 # shellcheck source=bin/lib/burndown-memory.sh
 source "$SCRIPT_DIR/lib/burndown-memory.sh"
+# shellcheck source=bin/lib/review-size.sh
+. "$SCRIPT_DIR/lib/review-size.sh"
 
 usage() {
     cat <<'EOF'
@@ -136,7 +141,7 @@ Options:
                merge conflict or an open review thread. Same columns as --held. Read-only;
                cannot be combined with --arm, --held or --card (exit 2).
   --card N     Print one PR's decision-card data in compact plain text, live from
-               GitHub: head, ci (pass/fail/pending, real failures vs owner-only
+               GitHub: head, size, ci (pass/fail/pending, real failures vs owner-only
                gates), what All checks settled waits on (`merge-wait:`),
                unresolved non-outdated review threads, the last
                pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
@@ -144,7 +149,9 @@ Options:
                picks and complaints (`memory:`), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
                cannot be combined with --arm or --held (exit 2). A failed fetch
-               prints `<field>: unknown (fetch failed)` and exits 1.
+               prints `<field>: unknown (fetch failed)` and exits 1. The size line
+               says `too big to review` over the reviewer's cap, and
+               `unknown (diff not readable)` does not change the exit code.
   --help, -h   Show this message.
 
 Environment (test seams):
@@ -155,6 +162,8 @@ Environment (test seams):
   PR_TRIAGE_LAUNCHCTL_CMD  Override the launchctl command for --card's live-run
                 lookup (default: "launchctl"; called as `<cmd> list`).
   PR_TRIAGE_WTL Read `git worktree list --porcelain` output from this file instead of git.
+  PR_TRIAGE_GIT_DIR  Repo --card measures the diff size in. Unset and empty both mean
+                the script's own repo.
   IBL5_USAGE_GATE_STATE_DIR  Where the usage-gate pause markers live.
 
 A PR whose worktree holds a post-plan session paused by the usage gate is bucketed
@@ -452,7 +461,7 @@ card_ui_verdict() {
 }
 
 # card_merge_wait <combined-status-json>: print "merge-wait: <description>" when All checks
-# settled is pending on a review or on master (bin/settle-pr-status writes the three
+# settled is pending on a review or on master (bin/settle-pr-status writes the four
 # prefixes), else "merge-wait: none". No check is running for that status.
 card_merge_wait() {
     local desc
@@ -460,7 +469,7 @@ card_merge_wait() {
         '[.statuses[]? | select(.context == $c and .state == "pending") | .description // ""][0] // ""
          | gsub("\\s+"; " ")' <<< "$1" 2>/dev/null)" || desc=""
     case "$desc" in
-        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*) echo "merge-wait: $desc" ;;
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*|"OVERLAP: "*) echo "merge-wait: $desc" ;;
         *) echo "merge-wait: none" ;;
     esac
 }
@@ -638,7 +647,7 @@ card_main() {
     local -a vurls=()
     local view_ok=1 line
 
-    view="$("$GH_CMD" pr view "$n" --json number,title,body,labels,mergeStateStatus,mergeable,headRefOid,headRefName,files,additions,deletions,autoMergeRequest 2>/dev/null)" || view_ok=0
+    view="$("$GH_CMD" pr view "$n" --json number,title,body,labels,mergeStateStatus,mergeable,headRefOid,headRefName,files,additions,deletions,autoMergeRequest,baseRefName 2>/dev/null)" || view_ok=0
     if [ "$view_ok" = 1 ] && ! jq -e '.headRefOid | type == "string" and length > 0' >/dev/null 2>&1 <<< "$view"; then
         view_ok=0
     fi
@@ -650,6 +659,19 @@ card_main() {
         jq -r '"head: \(.headRefOid[0:7]) mss=\(.mergeStateStatus // "?") mergeable=\(.mergeable // "?") auto-merge=\(if .autoMergeRequest then "on" else "off" end) labels=\([.labels[]?.name] | if length == 0 then "none" else join(",") end) title=\"\(.title)\" files=\((.files // []) | length) +\(.additions // 0) -\(.deletions // 0) branch=\(.headRefName // "?")"' <<< "$view"
     else
         card_unknown head
+    fi
+
+    # --- size: bytes against the slim reviewer's cap. An unreadable size prints its own unknown text
+    # and leaves the exit code alone, so this probe cannot blank a card whose other fields were read.
+    if [ "$view_ok" = 1 ]; then
+        local base mb="" bytes="" cap=""
+        base="$(jq -r '.baseRefName // ""' <<< "$view")"
+        mb="$($GH_API_CMD "repos/$SLUG/compare/$base...$sha?per_page=1" 2>/dev/null | jq -r '.merge_base_commit.sha // ""' 2>/dev/null)" || mb=""
+        bytes="$(review_size_commits "${PR_TRIAGE_GIT_DIR:-$SCRIPT_DIR}" "$mb" "$sha")" || bytes=""
+        cap="$(review_size_cap)" || cap=""
+        echo "size: $(review_size_line "$bytes" "$cap")"
+    else
+        card_unknown size
     fi
 
     # --- ci: latest check-run per name + combined statuses, worst state wins per name ---
@@ -881,7 +903,21 @@ rerun_id() {
 }
 
 EXPECTED_RED_RE='expected[ -]?red|will be RED|Expected CI check.*RED'
-HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|DNM'
+HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|requires human review|do NOT auto-merge|(^|[^0-9A-Za-z])DNM([^0-9A-Za-z]|$)'
+
+# strip_plan_checks: stdin minus each closed plan-checks block, whose base64 can spell a
+# hold word. Markers count only as whole lines. An unclosed block, or one interrupted by a
+# second begin marker, is printed back so its text can still hold the PR.
+strip_plan_checks() {
+    awk '
+        { line = $0; sub(/[[:space:]]+$/, "", line) }
+        line == "<!-- plan-checks:begin -->" { if (inblk) print buf; buf = $0; inblk = 1; next }
+        inblk && line == "<!-- plan-checks:end -->" { inblk = 0; next }
+        inblk { buf = buf "\n" $0; next }
+        { print }
+        END { if (inblk) print buf }
+    '
+}
 
 PRS_JSON="$("$GH_CMD" pr list --state open --limit 200 \
     --json number,title,body,labels,mergeStateStatus,headRefOid,headRefName,baseRefName,files,author,isDraft,autoMergeRequest,url 2>/dev/null || echo '[]')"
@@ -1169,7 +1205,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
     # A pending All checks settled whose description names its cause: the merge
     # brake (MASTER-RED:, master is red) or the review seat (REVIEW-WAIT: /
-    # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
+    # REVIEW-HOLD:) or an overlap hold (OVERLAP:). Read only when it is the sole non-green CI context and the
     # body declares no expected red. A hotfix PR is exempt from the brake; a stale
     # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
     # review_gate() in bin/settle-pr-status also uses REVIEW-HOLD: for its own
@@ -1191,6 +1227,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                 | "REVIEW-HOLD: review verdict unreadable")
                 review_note="re-run settle (REVIEW-HOLD read failed)" ;;
             "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
+            # A workflow merges master in and CI runs again; a re-run here does nothing.
+            "OVERLAP: "*) review_note="wait for the branch update (OVERLAP)" ;;
         esac
     fi
 
@@ -1212,7 +1250,10 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     fi
 
     held_body=0
-    if grep -qiE "$HELD_BODY_RE" <<< "$body"; then
+    if ! hold_text="$(strip_plan_checks <<< "$body")"; then
+        hold_text="$body"
+    fi
+    if grep -qiE "$HELD_BODY_RE" <<< "$hold_text"; then
         held_body=1
     fi
 

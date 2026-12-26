@@ -11,9 +11,13 @@
 # in the repo). It collects each repo path those files name. A variable or glob inside
 # a path widens to its static directory. A closure line that reads the tree dynamically
 # (git ls-files, find, a tool runner such as phpunit) makes the harness always-run.
-# bin/lib/harness-covers.txt can only widen: it adds paths a harness reads that the
-# scan cannot see, and lists inert directories that select nothing when no harness
-# names the changed path.
+# bin/lib/harness-covers.txt adds paths a harness reads that the scan cannot see, which
+# only widens a selection. Its inert lines narrow one: an inert directory selects nothing
+# when no harness names the changed path.
+#
+# bin/lib/harness-inert-nonreaders.txt is generated. It lists always-run harnesses that a
+# probe showed never read an inert directory. A change to inert paths only skips them, and
+# every other run executes them under bin/lib/inert-tripwire.sh, where a read fails CI.
 #
 # Every unknown runs more: a shared path (bin/lib/, .github/, bin/run-shell-harnesses,
 # a top-level file), a path no harness claims outside the inert directories, an event
@@ -22,6 +26,7 @@
 
 HS_COVERS="${HARNESS_COVERS:-bin/lib/harness-covers.txt}"
 HS_LEGS=".github/workflows/harness-legs.txt"
+HS_NONREADERS="bin/lib/harness-inert-nonreaders.txt"
 HS_DYNAMIC_RE='(^|[^A-Za-z0-9_-])(git[[:space:]].*(ls-files|grep|ls-tree|archive|diff|log|show|rev-list|cat-file|status)|find|eval|xargs|rg|phpunit|phpstan|composer|php|bun|npm|npx|node|docker|pytest|shellcheck|actionlint)([[:space:]]|$)|python3[[:space:]]+-m|grep[[:space:]]+-[A-Za-z]*[rR]|\*\*|os\.walk|glob|listdir|scandir|subprocess'
 
 shell_harness_for() { # <changed bin/ path>; prints the harness path it maps to
@@ -175,6 +180,16 @@ hs_override_paths() { # <harness>; prints PATH lines for its override paths
     hs_cover_lines | awk -v h="$1" '$1 == h { for (i = 2; i <= NF; i++) print "PATH " $i }'
 }
 
+hs_override_hit() { # <harness> <changed-file>; true when its override line covers a changed path
+    local p rows
+    rows="$(hs_override_paths "$1" | awk '{ print "h\tPATH\t" $2 }')"
+    [ -n "$rows" ] || return 1
+    while IFS= read -r p || [ -n "$p" ]; do
+        [ -z "$p" ] || [ -z "$(hs_path_matches "$p" <<<"$rows")" ] || return 0
+    done <"$2"
+    return 1
+}
+
 hs_coverage() { # <harness>; prints ALWAYS <reason>, or its PATH and DIR lines
     local h="$1" files f
     [ -f "$h" ] && [ -r "$h" ] || return 1
@@ -231,6 +246,38 @@ hs_inert() { # <path>; true when an inert line of the override file covers it
     [ -n "$hits" ]
 }
 
+hs_inert_paths() { # prints each inert path of the override file, one per line
+    hs_cover_lines | awk '$1 == "inert" { for (i = 2; i <= NF; i++) print $i }'
+}
+
+hs_nonreader() { # <harness>; true only when the generated list holds exactly this line
+    [ -f "$HS_NONREADERS" ] || return 1
+    grep -qxF -- "$1" "$HS_NONREADERS"
+}
+
+hs_nonreader_eligible() { # <harness>; true when a leg runs it and the isolated job does not
+    awk -v h="$1" '$1 ~ /^[0-9]+$/ { for (i = 2; i <= NF; i++) if ($i !~ /^[A-Za-z_][A-Za-z0-9_]*=/) { if ($i == h) f = 1; break } } END { exit !f }' "$HS_LEGS" || return 1
+    [ ! -f .github/workflows/tests.yml ] || ! grep -qF -- "' $1 '" .github/workflows/tests.yml  # wiring-match-ok: matches the whole name between the quotes and spaces of HARNESS_SELECTED
+}
+
+hs_check_nonreaders() { # fails on a stale entry or a leg step without the tripwire flag
+    local h nfails=0 n=0 seen=" "
+    [ -f "$HS_NONREADERS" ] || return 0
+    while IFS= read -r h || [ -n "$h" ]; do
+        case "$h" in ''|'#'*) continue ;; esac
+        n=$((n + 1))
+        case "$seen" in *" $h "*) echo "coverage: $HS_NONREADERS lists $h twice" >&2; nfails=1 ;; esac
+        seen="$seen$h "
+        [ -x "$h" ] || { echo "coverage: $HS_NONREADERS names a missing harness: $h" >&2; nfails=1; continue; }
+        hs_nonreader_eligible "$h" || { echo "coverage: $h is not in $HS_LEGS or also runs in the isolated job, so it cannot be in $HS_NONREADERS" >&2; nfails=1; }
+    done <"$HS_NONREADERS"
+    if ! awk '/^[[:space:]]*#/ { next } index($0, "--list .github/workflows/harness-legs.txt") && index($0, "--inert-tripwire") { f = 1 } END { exit !f }' .github/workflows/tests.yml; then
+        echo "coverage: the leg step in tests.yml must pass --inert-tripwire while $HS_NONREADERS exists" >&2; nfails=1
+    fi
+    [ "$nfails" -ne 0 ] || echo "coverage: inert list OK ($n proven non-readers)"
+    return "$nfails"
+}
+
 # --- selection state ----------------------------------------------------------
 HS_ALL_REASON=""
 HS_PICKED=""
@@ -238,8 +285,9 @@ HS_PICK_LINES=""
 HS_TABLE=""
 HS_SCANFAIL=""
 HS_KEY=""
+HS_INERT_ONLY=0
 
-hs_reset() { HS_ALL_REASON=""; HS_PICKED=""; HS_PICK_LINES=""; }
+hs_reset() { HS_INERT_ONLY=0; HS_ALL_REASON=""; HS_PICKED=""; HS_PICK_LINES=""; }
 hs_all() { [ -n "$HS_ALL_REASON" ] || HS_ALL_REASON="$1"; }
 hs_pick() { # <harness> <reason>
     case " $HS_PICKED " in
@@ -281,6 +329,7 @@ harness_select() { # <changed-file> <event> <out-file>; sets the selection state
     HS_TABLE="$HS_CACHE/table.tsv"
     : >"$HS_TABLE" || { hs_all "cannot write the coverage table"; return 0; }
     hs_build_table || { hs_all "cannot scan ${HS_SCANFAIL:-the harnesses}"; return 0; }
+    HS_INERT_ONLY=1
     while IFS= read -r p || [ -n "$p" ]; do
         [ -n "$p" ] || continue
         claimed=0
@@ -292,9 +341,13 @@ harness_select() { # <changed-file> <event> <out-file>; sets the selection state
                # caller that reaches the file through a variable dir is invisible to the scan.
                h=$(shell_harness_for "$p"); case "$p" in bin/*) [ -x "$h" ] && hs_pick "$h" "name map for $p" ;; esac ;;
         esac
+        hs_inert "$p" || HS_INERT_ONLY=0
         [ "$claimed" -eq 1 ] || hs_inert "$p" || { hs_all "unclaimed path $p"; return 0; }
     done <"$changed"
     while IFS="$(printf '\t')" read -r h _ reason; do
+        # An override line brings a listed harness back for the paths it names.
+        if hs_nonreader "$h" && hs_override_hit "$h" "$changed"; then hs_pick "$h" "override line in $HS_COVERS"; continue; fi
+        if [ "$HS_INERT_ONLY" -eq 1 ] && hs_nonreader "$h"; then continue; fi
         [ -n "$h" ] && hs_pick "$h" "always-run: $reason"
     done < <(awk -F'\t' '$2 == "ALWAYS"' "$HS_TABLE")
     return 0
@@ -318,7 +371,9 @@ hs_report() { # <out-file or empty>; prints the run/skip lines and the SELECTED 
         while IFS= read -r h; do
             [ -n "$h" ] || continue
             reason="$(awk -F'\t' -v h="$h" '$1 == h { print $2; exit }' <<<"$HS_PICK_LINES")"
-            if [ -n "$reason" ]; then echo "run: $h ($reason)"; else echo "skip: $h (no changed path in its coverage)"; fi
+            if [ -n "$reason" ]; then echo "run: $h ($reason)"
+            elif [ "$HS_INERT_ONLY" -eq 1 ] && hs_nonreader "$h"; then echo "skip: $h (proven non-reader of the inert dirs)"
+            else echo "skip: $h (no changed path in its coverage)"; fi
         done < <(hs_universe)
         sel="$(tr ' ' '\n' <<<"$HS_PICKED" | sed '/^$/d' | sort | tr '\n' ' ')"
         sel="${sel% }"
@@ -343,24 +398,40 @@ hs_run_select() { # <mode file|merge> <changed-file|-> <event> <attempt> <out-fi
 }
 
 # --- coverage-map honesty guard -------------------------------------------------
+hs_plain_path() { # <path>; true when it is spelled the way git prints a changed path
+    # [ -e ] accepts x/, ./x, a//b, a/../b, an absolute path and a path through a symlink.
+    # git prints none of them, so hs_path_matches would never match such a line.
+    local p="$1"
+    case "/$p/" in *//*|*/./*|*/../*) return 1 ;; esac
+    while :; do
+        [ ! -L "$p" ] || return 1
+        case "$p" in */*) p="${p%/*}" ;; *) return 0 ;; esac
+    done
+}
+
 hs_check_covers() { # fails on a stale or malformed override line or an unscannable harness
-    local fails=0 line h pat seen=" " always=0 narrow=0 inert=0 cov
+    local fails=0 line h pat seen=" " always=0 narrow=0 inert=0 cov universe
     local -a parts
     [ -f "$HS_COVERS" ] || { echo "coverage: no coverage override file $HS_COVERS" >&2; return 1; }
-    while IFS= read -r line; do
+    universe="$(hs_universe)"
+    while IFS= read -r line || [ -n "$line" ]; do
         [ -n "$line" ] || continue
         read -r -a parts <<<"$line"
         h="${parts[0]}"
         [ "${#parts[@]}" -ge 2 ] || { echo "coverage: $HS_COVERS line has no path: $line" >&2; fails=1; continue; }
         if [ "$h" != inert ]; then
-            [ -x "$h" ] || { echo "coverage: $HS_COVERS names a missing harness: $h" >&2; fails=1; }
+            # Selection looks a harness up by its exact hs_universe name, so ./bin/test-x never matches.
+            grep -qxF -- "$h" <<<"$universe" || { echo "coverage: $HS_COVERS names a missing harness: $h (write bin/test-NAME or ibl5/bin/test-NAME)" >&2; fails=1; }
             case "$seen" in *" $h "*) echo "coverage: $HS_COVERS has two lines for $h" >&2; fails=1 ;; esac
             seen="$seen$h "
         fi
         for pat in "${parts[@]:1}"; do
             case "$pat" in *[\*\?\[\$]*) echo "coverage: override paths are plain paths: $pat" >&2; fails=1; continue ;; esac
             [ -e "$pat" ] || { echo "coverage: $HS_COVERS names a missing path: $pat" >&2; fails=1; }
+            hs_plain_path "$pat" || { echo "coverage: $HS_COVERS path never matches a changed file: $pat (write it as git prints it: no trailing slash, no ./, ../ or //, not absolute, no symlink)" >&2; fails=1; }
             [ "$h" != inert ] || inert=$((inert + 1))
+            # The tripwire swaps each inert path for a symlink to a directory.
+            [ "$h" != inert ] || [ ! -e "$pat" ] || [ -d "$pat" ] || { echo "coverage: $HS_COVERS inert path is not a directory: $pat" >&2; fails=1; }
         done
     done < <(hs_cover_lines)
     hs_cache_open || { echo "coverage: cannot create a temp dir" >&2; return 1; }
@@ -370,6 +441,7 @@ hs_check_covers() { # fails on a stale or malformed override line or an unscanna
         case "$cov" in ALWAYS\ *) always=$((always + 1)) ;; *) narrow=$((narrow + 1)) ;; esac
     done < <(hs_universe)
     hs_cache_close
+    hs_check_nonreaders || fails=1
     [ "$fails" -eq 0 ] || return 1
     echo "coverage: map OK ($always always-run, $narrow narrow harnesses, $inert inert paths)"
 }
@@ -534,6 +606,150 @@ hs_st_wf_wiring() { # <tests.yml>; checks the wiring of the harness-select job
     if [ -z "$bad" ]; then hs_st_ok st_wf_wiring; else hs_st_fail st_wf_wiring "wrong:$bad"; fi
 }
 
+hs_st_inert_fixture() { # run with cwd in an empty dir
+    local t
+    for t in listed list unknown; do hs_st_write "bin/test-$t" '#!/usr/bin/env bash' 'find bin -type f >/dev/null'; done
+    hs_st_write bin/test-narrow '#!/usr/bin/env bash' 'cat bin/helper >/dev/null'
+    hs_st_write bin/helper '#!/usr/bin/env bash' 'true'
+    hs_st_write ibl5/classes/A.php '<?php // fixture'
+    hs_st_write ibl5/keep.txt keep
+    hs_st_write bin/lib/harness-covers.txt 'inert ibl5/classes'
+    hs_st_write bin/lib/harness-inert-nonreaders.txt '# bin/test-unknown' 'bin/test-listed'
+    hs_st_write .github/workflows/harness-legs.txt '0 bin/test-listed' '0 bin/test-list' '0 bin/test-unknown' '0 bin/test-narrow'
+    hs_st_write .github/workflows/tests.yml '        run: bin/run-shell-harnesses --list .github/workflows/harness-legs.txt --leg 0 --inert-tripwire'
+}
+
+hs_st_select_case() { # <label> <expected names> <changed path ...>; cwd in a fixture
+    local label="$1" want="$2" got
+    shift 2
+    printf '%s\n' "$@" >changed.txt
+    got="$("$HS_ST_RUNNER" --select changed.txt --event pull_request 2>&1 | sed -n 's/^SELECTED: //p')"
+    if [ "$got" = "$want" ]; then hs_st_ok "$label"; else hs_st_fail "$label" "got $got"; fi
+}
+
+hs_st_trip_case() { # <label> <trip|clean> <harness body line>
+    local d="$HS_ST_TMP/trip-$1" out rc=0
+    mkdir -p "$d"
+    (cd "$d" && hs_st_inert_fixture && hs_st_write bin/test-listed '#!/usr/bin/env bash' "$3" &&
+        git init -q && git add -A && git -c user.name=t -c user.email=t@localhost commit -qm fixture) || { hs_st_fail "tripwire $1" "no fixture"; return 0; }
+    out="$(cd "$d" && "$HS_ST_RUNNER" --list .github/workflows/harness-legs.txt --leg 0 --only bin/test-listed --inert-tripwire 2>&1)" || rc=$?
+    case "$2:$rc:$out" in
+        clean:0:*"tripwire: 1 checkouts ready"*) hs_st_ok "tripwire $1" ;;
+        trip:[1-9]*"tripwire: bin/test-listed read"*) hs_st_ok "tripwire $1" ;;
+        *) hs_st_fail "tripwire $1" "rc=$rc $(printf '%s' "$out" | tail -n 3)" ;;
+    esac
+}
+
+hs_st_inert_select() { # an inert-only change skips exactly the listed always-run harness
+    local back="$PWD" d="$HS_ST_TMP/inert-select"
+    mkdir -p "$d" && cd "$d" && hs_st_inert_fixture || { hs_st_fail st_inert_select "no fixture"; cd "$back" || return 1; return 0; }
+    hs_st_select_case "inert path only" "bin/test-list bin/test-unknown" ibl5/classes/A.php
+    hs_st_select_case "inert path plus helper" "bin/test-list bin/test-listed bin/test-narrow bin/test-unknown" ibl5/classes/A.php bin/helper
+    hs_st_select_case "near miss of an inert dir" ALL ibl5/classesX/B.php
+    hs_st_write bin/lib/harness-covers.txt 'inert ibl5/classes' 'bin/test-listed ibl5/classes'
+    hs_st_select_case "override line on a listed harness" "bin/test-list bin/test-listed bin/test-unknown" ibl5/classes/A.php
+    hs_st_write bin/lib/harness-covers.txt 'inert ibl5/classes' 'bin/test-listed ibl5/keep.txt'
+    hs_st_select_case "override line for another path" "bin/test-list bin/test-unknown" ibl5/classes/A.php
+    hs_st_select_case "always-run override never claims a path" ALL ibl5/keep.txt
+    rm -f bin/lib/harness-inert-nonreaders.txt
+    hs_st_select_case "list file removed" "bin/test-list bin/test-listed bin/test-unknown" ibl5/classes/A.php
+    cd "$back" || return 1
+}
+
+hs_st_list_case() { # <label> <want rc> <want text> <line for the list, legs or workflow file> <file>
+    local out rc=0
+    hs_st_inert_fixture
+    [ -z "$4" ] || printf '%s\n' "$4" >>"$5"
+    [ "$1" != "leg step without the flag" ] || hs_st_write .github/workflows/tests.yml '        run: bin/run-shell-harnesses --list .github/workflows/harness-legs.txt --leg 0'
+    [ "$1" != "last line without a newline" ] || printf 'bin/test-gone' >>bin/lib/harness-inert-nonreaders.txt
+    [ "$1" != "harness outside the legs" ] || hs_st_write .github/workflows/harness-legs.txt '0 bin/test-list'
+    out="$(hs_check_nonreaders 2>&1)" || rc=$?
+    case "$rc:$out" in
+        "$2:"*"$3"*) hs_st_ok "inert list: $1" ;;
+        *) hs_st_fail "inert list: $1" "rc=$rc, want $2: $out" ;;
+    esac
+}
+
+hs_st_inert_list() { # each stale list state fails the coverage check with its own message
+    local back="$PWD" d="$HS_ST_TMP/inert-list" list=bin/lib/harness-inert-nonreaders.txt
+    mkdir -p "$d" && cd "$d" || { hs_st_fail st_inert_list "no fixture"; return 0; }
+    hs_st_list_case "good list" 0 'inert list OK (1 proven non-readers)' '' ''
+    hs_st_list_case "missing harness" 1 'names a missing harness: bin/test-gone' bin/test-gone "$list"
+    hs_st_list_case "duplicate line" 1 'lists bin/test-listed twice' bin/test-listed "$list"
+    hs_st_list_case "harness outside the legs" 1 'bin/test-listed is not in .github/workflows/harness-legs.txt' '' ''
+    hs_st_list_case "isolated harness" 1 'bin/test-listed is not in .github/workflows/harness-legs.txt or also runs in the isolated job' \
+        "        if: contains(env.HARNESS_SELECTED, ' bin/test-listed ')" .github/workflows/tests.yml
+    hs_st_list_case "leg step without the flag" 1 'must pass --inert-tripwire' '' ''
+    hs_st_list_case "last line without a newline" 1 'names a missing harness: bin/test-gone' '' ''
+    cd "$back" || return 1
+}
+
+hs_st_known_readers() { # on the real repo, an inert-only change still runs each known reader
+    # A test expectation only. It decides no skip.
+    local back="$PWD" h sel miss=""
+    cd "$(dirname "$HS_ST_RUNNER")/.." || { hs_st_fail st_known_readers "no repo root"; return 0; }
+    echo ibl5/classes/Example.php >"$HS_ST_TMP/known.txt"
+    sel=" $("$HS_ST_RUNNER" --select "$HS_ST_TMP/known.txt" --event pull_request 2>&1 | sed -n 's/^SELECTED: //p') "
+    for h in bin/test-bug-pipeline-test-env bin/test-check-old-code-compat bin/test-code-slice-review bin/test-db-sync-prod-argv bin/test-bug-pipeline-check; do
+        case "$sel" in *" $h "*) ;; *) miss="$miss $h" ;; esac
+    done
+    if [ -z "$miss" ]; then hs_st_ok st_known_readers; else hs_st_fail st_known_readers "not selected:$miss"; fi
+    cd "$back" || return 1
+}
+
+hs_st_probe_skip() { # a harness that skipped its cases proves nothing, however its skip line is indented
+    local d="$HS_ST_TMP/probe-skip"
+    mkdir -p "$d"
+    (cd "$d" && hs_st_inert_fixture && hs_st_write bin/test-listed '#!/usr/bin/env bash' 'echo "  SKIP: no tool"' 'find bin -type f >/dev/null' &&
+        git init -q && git add -A && git -c user.name=t -c user.email=t@localhost commit -qm fixture) || { hs_st_fail "probe indented skip" "no fixture"; return 0; }
+    hs_st_run "$d" --probe-inert "$HS_ST_TMP/probe-skip.out"
+    hs_st_expect "probe indented skip" 0 'UNKNOWN bin/test-listed self-skip' 'NONREADER bin/test-list'
+    mv "$d/.git/index" "$d/.git/index.bak" && printf 'not an index\n' >"$d/.git/index"
+    hs_st_run "$d" --probe-inert "$HS_ST_TMP/probe-skip.out"
+    hs_st_expect "tripwire setup: git status fails" 1 'tripwire: git status failed'
+}
+
+hs_st_tripwire() { # each kind of read fails a listed harness, and a dead wire stops the run
+    local out rc=0
+    [ "$(uname -s)" = Linux ] || { echo "skip: tripwire cases need Linux"; return 0; }
+    hs_st_trip_case content trip 'cat ibl5/classes/A.php >/dev/null'
+    hs_st_trip_case stat trip '[ -e ibl5/classes/A.php ]'
+    hs_st_trip_case tolerant trip 'grep -r zzz ibl5/classes >/dev/null 2>&1 || true'
+    hs_st_trip_case walk trip '! grep -rq zzz-not-there .'
+    hs_st_trip_case findroot trip 'find ibl5/classes -type f >/dev/null'
+    hs_st_trip_case findrelative trip 'cd ibl5; find classes -name "*.php" >/dev/null'
+    hs_st_trip_case duroot trip 'du -s ibl5/classes >/dev/null'
+    hs_st_trip_case gitindex trip 'git ls-files >/dev/null'
+    hs_st_trip_case gitobject trip 'git show HEAD:ibl5/classes/A.php >/dev/null' # exit-ok: fixture text the tripwire case runs, not a capture in this script
+    hs_st_probe_skip
+    hs_st_trip_case clean clean 'cat bin/helper >/dev/null'
+    out="$(
+        # shellcheck source=bin/lib/inert-tripwire.sh
+        . "$(dirname "$HS_ST_RUNNER")/lib/inert-tripwire.sh"
+        TW_ROOT="$HS_ST_TMP/dead-wire"
+        mkdir -p "$TW_ROOT" && echo ibl5/classes >"$TW_ROOT/inert.txt" || exit 9
+        tw_slot_make "$HS_ST_TMP/trip-clean" "$TW_ROOT/slot-1" || exit 9
+        tw_tripped() { :; }
+        tw_canary "$TW_ROOT/slot-1" 2>&1
+    )" || rc=$?
+    case "$rc:$out" in
+        1:*"canary stat:"*) hs_st_ok "tripwire dead-wire" ;;
+        *) hs_st_fail "tripwire dead-wire" "rc=$rc $out" ;;
+    esac
+}
+
+hs_st_tripwire_usage() { # each new flag rejects a call that would run nothing under the tripwire
+    local d="$HS_ST_TMP/trip-usage"
+    mkdir -p "$d" && (cd "$d" && hs_st_inert_fixture) || { hs_st_fail st_tripwire_usage "no fixture"; return 0; }
+    hs_st_run "$d" --inert-tripwire bin/test-listed
+    hs_st_expect "tripwire usage: no --list" 2 'goes with --list and --leg'
+    hs_st_run "$d" --probe-inert
+    if [ "$HS_ST_RC" -ne 0 ] && hs_st_has 'needs an output file'; then hs_st_ok "tripwire usage: no probe file"
+    else hs_st_fail "tripwire usage: no probe file" "rc $HS_ST_RC: $(hs_st_tail)"; fi
+    hs_st_run "$d" --probe-inert out --leg 0
+    hs_st_expect "tripwire usage: probe with --leg" 2 'takes only -j'
+}
+
 hs_st_merge_cases() {
     local d
     if d="$(hs_st_fixture st_not_merge_all)" \
@@ -592,6 +808,40 @@ hs_st_guard_cases() {
         hs_st_run "$d" --check-coverage .github/workflows/harness-legs.txt
         hs_st_expect st_cov_missing_harness 1 'names a missing harness: bin/test-gone'
     else hs_st_fail st_cov_missing_harness "fixture setup failed"; fi
+    if d="$(hs_st_fixture st_cov_inert_file)"; then
+        printf 'inert data/alpha.txt\n' >>"$d/bin/lib/harness-covers.txt"
+        hs_st_run "$d" --check-coverage .github/workflows/harness-legs.txt
+        hs_st_expect st_cov_inert_file 1 'inert path is not a directory: data/alpha.txt'
+    else hs_st_fail st_cov_inert_file "fixture setup failed"; fi
+    hs_st_spelling_cases
+}
+
+hs_st_spelling_case() { # <label> <want rc> <want text> <override text, no newline added>
+    local label="override spelling: $1" d="$HS_ST_TMP/st_spelling"
+    printf 'inert ibl5/classes\n%s' "$4" >"$d/bin/lib/harness-covers.txt"
+    hs_st_run "$d" --check-coverage .github/workflows/harness-legs.txt
+    hs_st_expect "$label" "$2" "$3"
+}
+
+hs_st_spelling_cases() { # the check rejects each spelling that selection would never match
+    local d bad='path never matches a changed file' NL=$'\n'
+    if ! d="$(hs_st_fixture st_spelling)" || ! ln -s classes "$d/ibl5/link" || ! ln -s alpha.txt "$d/data/link.txt"; then
+        hs_st_fail st_spelling_cases "fixture setup failed"; return 0
+    fi
+    hs_st_spelling_case "plain directory" 0 'coverage: map OK' "bin/test-alpha ibl5/classes$NL"
+    hs_st_spelling_case "plain file" 0 'coverage: map OK' "bin/test-alpha ibl5/classes/Foo.php data/alpha.txt$NL"
+    hs_st_spelling_case "trailing slash" 1 "$bad: ibl5/classes/ " "bin/test-alpha ibl5/classes/$NL"
+    hs_st_spelling_case "inert trailing slash" 1 "$bad: data/ " "inert data/$NL"
+    hs_st_spelling_case "leading dot" 1 "$bad: ./data " "bin/test-alpha ./data$NL"
+    hs_st_spelling_case "repo root" 1 "$bad: . " "bin/test-alpha .$NL"
+    hs_st_spelling_case "double slash" 1 "$bad: ibl5//classes " "bin/test-alpha ibl5//classes$NL"
+    hs_st_spelling_case "parent step" 1 "$bad: data/../ibl5 " "bin/test-alpha data/../ibl5$NL"
+    hs_st_spelling_case "absolute path" 1 "$bad: $d/data " "bin/test-alpha $d/data$NL"
+    hs_st_spelling_case "through a symlink" 1 "$bad: ibl5/link/Foo.php " "bin/test-alpha ibl5/link/Foo.php$NL"
+    hs_st_spelling_case "symlink itself" 1 "$bad: data/link.txt " "bin/test-alpha data/link.txt$NL"
+    hs_st_spelling_case "harness with leading dot" 1 'names a missing harness: ./bin/test-alpha' "./bin/test-alpha data$NL"
+    hs_st_spelling_case "script that is no harness" 1 'names a missing harness: bin/helper' "bin/helper data$NL"
+    hs_st_spelling_case "last line without a newline" 1 "$bad: data/ " "bin/test-alpha data/"
 }
 
 hs_st_only_cases() {
@@ -732,6 +982,11 @@ hs_self_test() { # <runner>; runs every fixture case; returns 1 if any failed
     hs_st_only_cases
     hs_st_scan_cases # no scan, scan failure, token parity
     hs_st_wf_wiring "$here/../.github/workflows/tests.yml"
+    hs_st_inert_select
+    hs_st_inert_list
+    hs_st_known_readers
+    hs_st_tripwire
+    hs_st_tripwire_usage
 
     rm -rf "$HS_ST_TMP"
     if [ "$HS_ST_FAILS" -eq 0 ]; then echo "self-test: all cases passed"; return 0; fi

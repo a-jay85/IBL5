@@ -24,6 +24,249 @@
 # Run: bin/test-automouse-postplan-disposition (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# nothing-to-ship (post-plan-now rc=13, backlog#2594): begin
+NTS_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/automouse/run"
+NTS_FAIL=0
+nts_check() { # <label> <got> <want>
+    if [ "$2" = "$3" ]; then echo "ok: nts $1"; else echo "FAIL: nts $1 (want '$3', got '$2')"; NTS_FAIL=1; fi
+}
+nts_has() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+nts_line() { if grep -qxF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
+nts_fn() { awk -v n="$1() {" '$0 == n {p=1} p {print} p && $0 == "}" {exit}' "$NTS_RUN"; }
+nts_text() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo yes; else echo no; fi; }
+NTS_SAFE='its commits outlive this folder'
+NTS_WARN='WARNING: automouse could not show that the commits here'
+nts_block() { sed -n "/# $1: begin/,/# $1: end/p" "$NTS_RUN"; }
+nts_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c user.name=t \
+        -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+# nts_case <kind> <rc>: builds a worktree, runs the shipped blocks, leaves results in $NTS_T.
+nts_case() {
+    local kind="$1" rc="$2" n
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/night/queue" "$NTS_T/handoff" "$NTS_T/bin" "$NTS_T/lock"
+    : > "$NTS_T/night/queue/p1.md"; : > "$NTS_T/handoff/p1.md.json"
+    # A second handoff path the disposition never deletes. The breaker therefore
+    # stays off only because PP_TERMINAL is 1.
+    : > "$NTS_T/handoff-present"
+    printf 'earlier line\npost-plan-now: nothing to do\n' > "$NTS_T/run.log"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/wt-down.log"\n' "$NTS_T" > "$NTS_T/bin/wt-down"
+    chmod +x "$NTS_T/bin/wt-down"
+    nts_git init -q -b master "$NTS_T/wts/p1"
+    nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m base
+    n="$NTS_T/wts/p1/jsb-native"; mkdir -p "$n"
+    case "$kind" in
+        none) ;;  # a jsb-native directory with no .git: git -C would walk up to p1
+        unknown) printf 'gitdir: /nonexistent-nts\n' > "$n/.git" ;;
+        *)
+            # A linked worktree with an allowlist .gitignore, the shape bin/jsb-native-wt makes.
+            nts_git init -q -b main "$NTS_T/native"
+            printf '*\n!.gitignore\n!*.txt\n' > "$NTS_T/native/.gitignore"
+            nts_git -C "$NTS_T/native" add .gitignore
+            nts_git -C "$NTS_T/native" commit -q -m base
+            nts_git -C "$NTS_T/native" update-ref refs/remotes/origin/main HEAD
+            nts_git -C "$NTS_T/native" worktree add -q -b p1-native "$n" ;;
+    esac
+    case "$kind" in
+        ahead) nts_git -C "$n" commit -q --allow-empty -m work ;;
+        dirty) : > "$n/new.txt" ;;
+        ignored) mkdir "$n/tools"; : > "$n/tools/new_work.py" ;;
+        ahead-ignored)
+            nts_git -C "$n" commit -q --allow-empty -m work
+            : > "$n/new_work.py" ;;
+        cache) mkdir "$n/__pycache__"; : > "$n/__pycache__/x.pyc" ;;
+        files) rm -f "$n/.git" "$n/.gitignore"; : > "$n/new_work.py" ;;
+        clone) rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n" ;;
+        clone-ahead)
+            rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n"
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        clone-dirty) rm -rf "$n"; nts_git clone -q "$NTS_T/native" "$n"; : > "$n/new.txt" ;;
+        detached-ahead)
+            nts_git -C "$n" checkout -q --detach
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        detached-dirty) nts_git -C "$n" checkout -q --detach; : > "$n/new.txt" ;;
+        # A linked worktree whose main repo sits in the folder that would go too.
+        inner-ahead)
+            nts_git clone -q "$NTS_T/native" "$NTS_T/wts/p1/inner"
+            rm -rf "$n"
+            nts_git -C "$NTS_T/wts/p1/inner" worktree add -q -b p1-native "$n"
+            nts_git -C "$n" commit -q --allow-empty -m work ;;
+        tag-ahead)
+            nts_git -C "$n" commit -q --allow-empty -m work
+            nts_git -C "$n" tag p1-native ;;
+        # git skips an empty .git directory and answers for the IBL5 worktree.
+        broken)
+            rm -rf "$n"; mkdir -p "$n/.git"
+            nts_git -C "$NTS_T/wts/p1" update-ref refs/remotes/origin/main HEAD
+            nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m outer ;;
+        # jsb-native links to a shared checkout with someone else's work in it.
+        link)
+            rm -rf "$n"; : > "$NTS_T/native/shared.txt"
+            nts_git -C "$NTS_T/native" commit -q --allow-empty -m shared
+            ln -s "$NTS_T/native" "$n" ;;
+        dead-link) rm -rf "$n"; ln -s "$NTS_T/gone" "$n" ;;
+    esac
+    {
+        cat <<'EOS'
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+EOS
+        printf 'SELF_DIR=%q\n' "$(dirname "$NTS_RUN")"
+        nts_fn nested_jsb_native_reason
+        nts_fn nested_jsb_native_state
+        nts_fn nested_jsb_native_branch_survives
+        nts_fn dispose_plan_postplan_nothing_to_ship
+        cat <<'EOS'
+dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
+reap_empty_worktree() { echo "$1" >> "$T/reaped"; }
+note_skip() { echo "$1" >> "$T/notes"; }
+note_stop() { :; }
+refund_attempt() { echo refund >> "$T/breaker"; }
+write_env_stop_report() { :; }
+phase_env_error() { return 1; }
+phase_stalled() { return 1; }
+REPO="$T"; NIGHTLY_DIR="$T/night"; HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"
+ATTEMPT_FILE="$T/a"; FAILURE_FILE="$T/f"; CAP_REFUND_FILE="$T/c"; PREFIRE_REFUND_FILE="$T/p"
+PP_WORKTREE="$T/wts/p1"; PP_START_MARKER="$T/start"; CURRENT_LOCK="$T/lock"
+PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1; PP_STATUS="$RC"; PP_TERMINAL=0
+PP_PREFIRE_DEFERRED=0; PP_DUR=0; MIN_VIABLE_SECS=60; STALL_KILL_SECS=60
+HANDOFF_FILE="$T/handoff-present"
+for _nts in 1; do
+EOS
+        nts_block postplan-rc13-nothing-to-ship
+        nts_block postplan-env-breaker
+        printf 'echo next > "$T/continued"\ndone\n'
+    } > "$NTS_T/drive.sh"
+    T="$NTS_T" RC="$rc" bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts $kind driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+    NTS_REPORT="$NTS_T/night/reports/$(date +%Y-%m-%d)-skipped-p1.md"
+}
+
+nts_case ahead 13
+nts_check "ahead: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "ahead: breaker stays off" "$(nts_has "$NTS_T/breaker")" no
+nts_check "ahead: loop goes on to the next plan" "$(nts_has "$NTS_T/continued")" yes
+nts_check "ahead: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "ahead: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+nts_check "ahead: report says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" yes
+nts_check "ahead: no warning" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" no
+nts_check "ahead: report gives the PR lookup" "$(nts_text "$NTS_REPORT" 'gh pr list --head p1-native --state all')" yes
+nts_check "ahead: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "ahead: stack stopped" "$(nts_line "$NTS_T/wt-down.log" "--stop $NTS_T/wts/p1")" yes
+nts_check "ahead: one skip note" "$(grep -c . "$NTS_T/notes" 2>/dev/null || true)" 1
+nts_check "ahead: plan lock released" "$(nts_has "$NTS_T/lock")" no
+nts_check "ahead: handoff removed" "$(nts_has "$NTS_T/handoff/p1.md.json")" no
+eval "$(nts_fn skip_report_is_owner_hold)"
+if skip_report_is_owner_hold "$NTS_REPORT"; then NTS_HOLD=yes; else NTS_HOLD=no; fi
+nts_check "ahead: no skip fixer takes it" "$NTS_HOLD" yes
+rm -rf "$NTS_T"
+
+nts_case dirty 13
+nts_check "dirty: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "dirty: no warning on a linked worktree" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" no
+nts_check "dirty: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+rm -rf "$NTS_T"
+
+# jsb-native ignores every file outside its allowlist, so plain git status hides these.
+nts_case ignored 13
+nts_check "ignored: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "ignored: report names the branch" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "ignored: report says uncommitted files" "$(nts_line "$NTS_REPORT" 'Work check: uncommitted files in jsb-native')" yes
+rm -rf "$NTS_T"
+
+nts_case ahead-ignored 13
+nts_check "ahead-ignored: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+nts_check "ahead-ignored: report says uncommitted files" "$(nts_line "$NTS_REPORT" 'Work check: uncommitted files in jsb-native')" yes
+rm -rf "$NTS_T"
+
+nts_case files 13
+nts_check "files: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "files: report says the folder holds files" "$(nts_line "$NTS_REPORT" 'Work check: jsb-native holds files but is not a git checkout')" yes
+rm -rf "$NTS_T"
+
+nts_case clone 13
+nts_check "clone: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "clone: report says why" "$(nts_line "$NTS_REPORT" 'Work check: jsb-native is a standalone clone')" yes
+rm -rf "$NTS_T"
+
+# Commits that git did not show on a branch in another repo: warn, never reassure.
+for _kind in clone-ahead detached-ahead inner-ahead; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+    nts_check "$_kind: report gives the count" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/main: 1')" yes
+    nts_check "$_kind: report never says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" no
+    nts_check "$_kind: report warns" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" yes
+    if [ "$_kind" != inner-ahead ]; then # HEAD and main are not branches to push
+        nts_check "$_kind: no PR lookup by HEAD or main" "$(nts_text "$NTS_REPORT" 'gh pr list --head')" no
+        nts_check "$_kind: report says to make a branch" "$(nts_text "$NTS_REPORT" 'git switch -c <new-branch>')" yes
+    fi
+    rm -rf "$NTS_T"
+done
+for _kind in clone-dirty detached-dirty; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+    nts_check "$_kind: report warns" "$(nts_text "$NTS_REPORT" "$NTS_WARN")" yes
+    nts_check "$_kind: report says to make a branch" "$(nts_text "$NTS_REPORT" 'git switch -c <new-branch>')" yes
+    rm -rf "$NTS_T"
+done
+
+nts_case tag-ahead 13
+nts_check "tag-ahead: a tag of the same name leaves the branch name plain" "$(nts_line "$NTS_REPORT" 'Nested branch: p1-native')" yes
+nts_check "tag-ahead: report says the commits outlive the folder" "$(nts_text "$NTS_REPORT" "$NTS_SAFE")" yes
+rm -rf "$NTS_T"
+
+nts_case broken 13
+nts_check "broken: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "broken: IBL5 commits are not reported as jsb-native work" "$(nts_text "$NTS_REPORT" 'Commits ahead')" no
+rm -rf "$NTS_T"
+
+# A link is not this worktree's checkout. Its dirt, branch and commits stay out.
+for _kind in link dead-link; do
+    nts_case "$_kind" 13
+    nts_check "$_kind: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+    nts_check "$_kind: report says it is a link" "$(nts_text "$NTS_REPORT" 'is a link to a shared checkout')" yes
+    nts_check "$_kind: no shared work in the report" "$(nts_text "$NTS_REPORT" 'Nested ')" no
+    nts_check "$_kind: no advice to commit" "$(nts_text "$NTS_REPORT" 'commit the changes')" no
+    rm -rf "$NTS_T"
+done
+
+# Only a Python cache is ignored here, so nothing would be lost.
+nts_case cache 13
+nts_check "cache: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+rm -rf "$NTS_T"
+
+nts_case unknown 13
+nts_check "unknown: worktree kept" "$(nts_has "$NTS_T/reaped")" no
+nts_check "unknown: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+rm -rf "$NTS_T"
+
+nts_case clean 13
+nts_check "clean: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+rm -rf "$NTS_T"
+
+nts_case none 13
+nts_check "none: worktree reaped" "$(nts_line "$NTS_T/reaped" p1)" yes
+nts_check "none: report does not call it a link" "$(nts_text "$NTS_REPORT" 'is a link to')" no
+nts_check "none: plan moved to skipped" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+rm -rf "$NTS_T"
+
+# Control: a fast rc=1 exit is still environmental.
+nts_case ahead 1
+nts_check "rc1: breaker still refunds" "$(nts_line "$NTS_T/breaker" refund)" yes
+nts_check "rc1: plan stays queued" "$(nts_has "$NTS_T/night/queue/p1.md")" yes
+nts_check "rc1: loop stops" "$(nts_has "$NTS_T/continued")" no
+rm -rf "$NTS_T"
+
+# post-plan-now passes the harness's crash rc through, so a harness `sys.exit(13)` would
+# be read as "nothing to ship". grep must say "no match" (1); a read error (2) fails too.
+NTS_HARNESS="${NTS_RUN%/bin/automouse/run}/tools/postplan-harness"
+NTS_GREP_RC=0
+grep -rqE '(exit|return)[ (]*13([^0-9]|$)' --include='*.py' \
+    "$NTS_HARNESS/harness" "$NTS_HARNESS/runner.py" || NTS_GREP_RC=$?
+nts_check "no harness module uses exit code 13" "$NTS_GREP_RC" 1
+[ "$NTS_FAIL" -eq 0 ] || exit 1
+# nothing-to-ship (post-plan-now rc=13, backlog#2594): end
 set -u
 _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 [ -n "$(trap -p EXIT)" ] || trap 'rm -rf "$_USAGE_TMP"' EXIT
@@ -57,7 +300,7 @@ extract_fn() {
 # shellcheck source=lib/automouse-queue-order.sh
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
 
-for fn in automouse_pr_state automouse_branch_for_plan dispose_plan_done dispose_entry claim_pr_terminal \
+for fn in automouse_pr_state automouse_branch_for_plan plan_pr_state dispose_plan_done dispose_entry claim_pr_terminal \
           postplan_cap_timeout should_hold_postplan_disposal notify_postplan_hold \
           postplan_review_marker postplan_no_worktree_dispose_if_merged claim_next_plan \
           dispose_resumed_postplan_lock postplan_budget postplan_release_label_after_cap \
@@ -88,6 +331,19 @@ case "${STUB_MODE:-none}" in
     closed) : ;;
     none)   : ;;
     error)  exit 1 ;;
+    json)
+        # Run the caller's real --jq filter over $STUB_JSON, kept to the --head branch.
+        head="" filter=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --head) head=$2; shift 2 ;;
+                --jq)   filter=$2; shift 2 ;;
+                *)      shift ;;
+            esac
+        done
+        printf '%s' "$STUB_JSON" \
+            | jq --arg h "$head" '[.[] | select(.headRefName == $h)]' \
+            | jq -r "$filter" ;;
 esac
 STUB
 chmod +x "$STUB_DIR/gh"
@@ -451,12 +707,12 @@ d8_check d8-skip-model-mtime 'declares an unusable impl_model' 0 "bad-model"
 # Group c — claim-time call site (Phase 4), static assertions over $RUNNER
 # ---------------------------------------------------------------------------
 
-# c1: ordering — Terminal-disposition guard comment < automouse_pr_state "$CLAIM_BRANCH" < attempt counter increment
+# c1: ordering — Terminal-disposition guard comment < plan_pr_state call < attempt counter increment
 # Anchor on the unique comment immediately after the depends_on esac (at ~1437), not the first
 # bare esac in the file (~line 615), so the ordering assertion targets the correct insertion point.
 c1_result=$(awk '
     /# Terminal-disposition guard:/ { e=NR }
-    /automouse_pr_state "\$CLAIM_BRANCH"/ { g=NR }
+    /CLAIM_PR=\$\(plan_pr_state / { g=NR }
     /# Increment attempt counter$/ { i=NR }
     END { if (e>0 && g>0 && i>0 && e<g && g<i) print "OK"; else print "ORDER-FAIL e="e" g="g" i="i }
 ' "$RUNNER")
@@ -2000,6 +2256,239 @@ if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl"
     echo "ok: b14-prompt-impl-calls-picker"
 else
     echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
+fi
+
+# ---------------------------------------------------------------------------
+# Group own — claim-time PR ownership (backlog#2528). Keep it last: it sets
+# NIGHTLY_DIR, HANDOFF_DIR, LOG and REPO for its own fixtures.
+# ---------------------------------------------------------------------------
+OWN_DIR=$(mktemp -d)
+trap 'rm -rf "$STUB_DIR" "$H" "$OWN_DIR" "$_USAGE_TMP"' EXIT
+NIGHTLY_DIR="$OWN_DIR/state"; QUEUE_DIR="$NIGHTLY_DIR/queue"
+HANDOFF_DIR="$NIGHTLY_DIR/handoff"; LOG="$OWN_DIR/log"; REPO="$OWN_DIR/repo"
+mkdir -p "$QUEUE_DIR" "$HANDOFF_DIR" "$NIGHTLY_DIR/queued-at" "$REPO"
+git -C "$REPO" init -q
+git -C "$REPO" -c user.name=t -c user.email=t@example.invalid \
+    commit -q --allow-empty -m init
+own_pr() { # own_pr <branch> <state> <createdAt> — one PR object
+    printf '{"headRefName":"%s","state":"%s","url":"https://example.invalid/pr/9","createdAt":"%s"}' "$1" "$2" "$3"
+}
+export STUB_JSON STUB_MODE=json
+export PATH="$STUB_DIR:$PATH"
+own_ok() { echo "ok: $1"; }
+own_fail() { echo "FAIL: $1 — $2"; FAILED=1; }
+
+STUB_JSON="[$(own_pr s MERGED 2020-01-01T00:00:00Z)]"
+own_out=$(automouse_pr_state s); own_rc=$?
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED https://example.invalid/pr/9" ]; then
+    own_ok own0-no-floor-returns-old-pr
+else
+    own_fail own0-no-floor-returns-old-pr "rc=$own_rc out='$own_out'"
+fi
+
+# --- queue add stamps the queue time (real bin/automouse/queue) -------------
+own_qfix() { # fresh NIGHTLY_DIR + PLANS_DIR; sets OQ
+    OQ=$(mktemp -d "$OWN_DIR/q.XXXXXX")
+    mkdir -p "$OQ/night/queue" "$OQ/night/skipped" "$OQ/night/done" "$OQ/plans"
+}
+own_plan() { printf -- '---\nimpl_model: sonnet\n---\n\n# fixture plan %s\n' "$1" > "$OQ/plans/$1.md"; }
+own_q() { NIGHTLY_DIR="$OQ/night" PLANS_DIR="$OQ/plans" AUTOMOUSE_CHECK_PLAN=/usr/bin/true "$SCRIPT_DIR/automouse/queue" "$@"; }
+own_stamp() { cat "$OQ/night/queued-at/$1.md" 2>/dev/null; }
+
+own_qfix; own_plan p
+touch -t 202001010000 "$OQ/plans/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?; own_t1=$(date +%s)
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ] && [ "$own_s" -le "$own_t1" ]; then
+    own_ok own-add-stamps-now
+else
+    own_fail own-add-stamps-now "rc=$own_rc stamp='$own_s' window=$own_t0..$own_t1"
+fi
+
+own_qfix; own_plan a; own_plan b; own_plan c
+touch -t 202001010000 "$OQ/plans/c.md"
+own_q add a >/dev/null 2>&1; own_q add b >/dev/null 2>&1; own_q add c >/dev/null 2>&1
+own_out=$(queue_entries "$OQ/night/queue")
+if [ "$(wc -l <<< "$own_out" | tr -d ' ')" = 3 ] && [[ "$(tail -n 1 <<< "$own_out")" == *-c.md ]]; then
+    own_ok own-add-ancient-mtime-goes-last
+else
+    own_fail own-add-ancient-mtime-goes-last "entries='$own_out'"
+fi
+
+own_qfix; own_plan p
+own_q add p >/dev/null 2>&1
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+own_q add p >/dev/null 2>&1; own_q add p --front >/dev/null 2>&1
+if [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-add-already-queued-keeps-stamp
+else
+    own_fail own-add-already-queued-keeps-stamp "stamp='$(own_stamp p)'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/done/p.md"
+own_t0=$(date +%s); own_q add p >/dev/null 2>&1; own_rc=$?
+own_s=$(own_stamp p)
+if [ "$own_rc" -eq 0 ] && [ -n "$own_s" ] && [ "$own_s" -ge "$own_t0" ]; then
+    own_ok own-readd-refreshes-stamp
+else
+    own_fail own-readd-refreshes-stamp "rc=$own_rc stamp='$own_s'"
+fi
+
+own_qfix; own_plan p
+mkdir -p "$OQ/night/queued-at"
+echo 1577836800 > "$OQ/night/queued-at/p.md"
+ln -s "$OQ/plans/p.md" "$OQ/night/skipped/p.md"
+own_out=$(own_q requeue 2>&1); own_rc=$?
+if [ "$own_rc" -eq 0 ] && queue_entry_for_slug "$OQ/night/queue" p.md >/dev/null \
+   && [ "$(own_stamp p)" = 1577836800 ]; then
+    own_ok own-requeue-keeps-stamp
+else
+    own_fail own-requeue-keeps-stamp "rc=$own_rc stamp='$(own_stamp p)' out='$own_out'"
+fi
+
+own_qfix; own_plan p
+: > "$OQ/night/queued-at"
+own_out=$(own_q add p 2>&1); own_rc=$?
+if [ "$own_rc" -eq 1 ] && grep -qF "$OQ/night/queued-at/p.md" <<< "$own_out" \
+   && [ -z "$(queue_entries "$OQ/night/queue")" ]; then
+    own_ok own-add-unwritable-stamp-refuses
+else
+    own_fail own-add-unwritable-stamp-refuses "rc=$own_rc out='$own_out'"
+fi
+
+# --- branch-slug claim keeps a lasting owner record ------------------------
+own_claim() { (cd "$REPO" && "$SCRIPT_DIR/automouse/branch-slug" claim "$@" >/dev/null 2>&1); }
+
+git -C "$REPO" branch old-s
+own_claim old-s plan-a; own_rc=$?
+git -C "$REPO" branch -q -D old-s
+own_out=$(git -C "$REPO" config --get automouseclaim.old-s.plan)
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = plan-a ]; then
+    own_ok own-claim-record-survives-branch-delete
+else
+    own_fail own-claim-record-survives-branch-delete "rc=$own_rc owner='$own_out'"
+fi
+
+cp "$REPO/.git/config" "$OWN_DIR/config.before"
+own_claim no-such-branch plan-a; own_rc=$?
+if [ "$own_rc" -eq 1 ] && cmp -s "$REPO/.git/config" "$OWN_DIR/config.before"; then
+    own_ok own-claim-unknown-branch-writes-nothing
+else
+    own_fail own-claim-unknown-branch-writes-nothing "rc=$own_rc"
+fi
+
+git -C "$REPO" branch held-s
+own_claim held-s plan-a
+cp "$REPO/.git/config" "$OWN_DIR/config.before"
+own_claim held-s plan-b; own_rc=$?
+if [ "$own_rc" -eq 1 ] && cmp -s "$REPO/.git/config" "$OWN_DIR/config.before"; then
+    own_ok own-claim-foreign-branch-writes-nothing
+else
+    own_fail own-claim-foreign-branch-writes-nothing "rc=$own_rc"
+fi
+
+# --- plan_pr_state: which PR may finish a plan ------------------------------
+OWN_URL=https://example.invalid/pr/9
+own_reset() { # own_reset [stamp] — no handoff, no owner record, empty log
+    rm -f "$HANDOFF_DIR/s.md.json" "$NIGHTLY_DIR/queued-at/s.md" "$STUB_CALLS"
+    git -C "$REPO" config --unset automouseclaim.s.plan 2>/dev/null || true
+    : > "$LOG"
+    [ $# -eq 0 ] || printf '%s\n' "$1" > "$NIGHTLY_DIR/queued-at/s.md"
+}
+own_run() { own_out=$(plan_pr_state s.md s); own_rc=$?; }
+
+own_bad=""
+for own_state in MERGED OPEN; do
+    own_reset 1766534400
+    STUB_JSON="[$(own_pr s "$own_state" 2025-12-23T23:59:59Z)]"; own_run
+    [ "$own_rc" -eq 1 ] && [ -z "$own_out" ] || own_bad="$own_bad $own_state:rc=$own_rc,out=$own_out"
+done
+if [ -z "$own_bad" ]; then
+    own_ok own-older-pr-ignored
+else
+    own_fail own-older-pr-ignored "$own_bad"
+fi
+
+own_reset 1766534400
+STUB_JSON="[$(own_pr s MERGED 2025-12-24T00:00:00Z)]"; own_run
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED $OWN_URL" ]; then
+    own_ok own-newer-pr-counts
+else
+    own_fail own-newer-pr-counts "rc=$own_rc out='$own_out'"
+fi
+
+STUB_JSON="[$(own_pr s MERGED 2099-01-01T00:00:00Z)]"
+own_refused() { # own_refused <log text> — rc 1, no gh call, and the log line
+    [ "$own_rc" -eq 1 ] && [ ! -s "$STUB_CALLS" ] && grep -qF "$1" "$LOG"
+}
+own_bad=""
+own_reset; own_run
+own_refused 'no usable queue stamp' || own_bad="$own_bad missing:rc=$own_rc"
+own_reset ""; : > "$NIGHTLY_DIR/queued-at/s.md"; own_run
+own_refused 'no usable queue stamp' || own_bad="$own_bad empty:rc=$own_rc"
+if [ -z "$own_bad" ]; then
+    own_ok own-missing-or-empty-stamp
+else
+    own_fail own-missing-or-empty-stamp "$own_bad"
+fi
+
+own_reset 12x; own_run
+if own_refused 'no usable queue stamp'; then
+    own_ok own-malformed-stamp
+else
+    own_fail own-malformed-stamp "rc=$own_rc out='$own_out'"
+fi
+
+own_reset 1766534400
+git -C "$REPO" config automouseclaim.s.plan plan-a; own_run
+own_a=$own_rc; own_log=$(cat "$LOG")
+git -C "$REPO" config automouseclaim.s.plan s; own_run
+if [ "$own_a" -eq 1 ] && grep -qF 'belongs to plan plan-a' <<< "$own_log" && [ "$own_rc" -eq 0 ]; then
+    own_ok own-foreign-owner-ignored
+else
+    own_fail own-foreign-owner-ignored "foreign rc=$own_a own rc=$own_rc"
+fi
+
+own_reset 1766534400
+own_repo=$REPO; REPO="$OWN_DIR/no-such-repo"; own_run; REPO=$own_repo
+if [ "$own_rc" -eq 1 ] && [ -z "$own_out" ]; then
+    own_ok own-owner-read-failure
+else
+    own_fail own-owner-read-failure "rc=$own_rc out='$own_out'"
+fi
+
+own_reset
+printf '{"branch":"s-2"}\n' > "$HANDOFF_DIR/s.md.json"
+STUB_JSON="[$(own_pr s-2 MERGED 2020-01-01T00:00:00Z)]"; own_run
+if [ "$own_rc" -eq 0 ] && [ "$own_out" = "MERGED $OWN_URL" ]; then
+    own_ok own-handoff-branch-exempt
+else
+    own_fail own-handoff-branch-exempt "rc=$own_rc out='$own_out'"
+fi
+
+if [ "$(grep -cF 'CLAIM_PR=$(plan_pr_state "$PLAN_NAME" "$PLAN_SLUG")' "$RUNNER")" = 1 ]; then
+    own_ok own-claim-site-wired
+else
+    own_fail own-claim-site-wired "claim-time call site does not use plan_pr_state"
+fi
+
+own_qfix; own_plan s
+own_q add s >/dev/null 2>&1
+own_night=$NIGHTLY_DIR; NIGHTLY_DIR="$OQ/night"; HANDOFF_DIR="$OQ/night/handoff"
+git -C "$REPO" config --unset automouseclaim.s.plan 2>/dev/null || true
+STUB_JSON="[$(own_pr s MERGED 2020-01-01T00:00:00Z)]"; own_run
+own_a=$own_rc
+STUB_JSON="[$(own_pr s MERGED 2099-01-01T00:00:00Z)]"; own_run
+own_term=1
+[ "$own_rc" -ne 0 ] || { claim_pr_terminal s.md "${own_out%% *}" && own_term=0; }
+NIGHTLY_DIR=$own_night; HANDOFF_DIR="$own_night/handoff"
+if [ "$own_a" -eq 1 ] && [ "$own_rc" -eq 0 ] && [ "$own_term" -eq 0 ]; then
+    own_ok own-add-then-claim
+else
+    own_fail own-add-then-claim "old rc=$own_a new rc=$own_rc terminal=$own_term"
 fi
 
 # ---------------------------------------------------------------------------

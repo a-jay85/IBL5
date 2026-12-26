@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import armable, llm_calls, merge_danger
+from harness import armable, conformance, llm_calls, merge_danger
 from harness.adapters.gitad import MASTER_REVIEW_BASE, ReviewBase
 from harness.adapters.llm import FixtureLlm
 from harness.classify import classify
@@ -249,3 +249,87 @@ def test_stacked_run_pr_body_arming_readers_unchanged(monkeypatch):
     for reader in (armable.manual_testing_verdict, armable.dep_numbers,
                    merge_danger.classify_body):
         assert reader(stacked) == reader(unstacked), reader.__name__
+
+
+def _section(body, heading):
+    """The lines under one `## ` heading, or None when the body has no such heading."""
+    out, on, seen = [], False, False
+    for ln in body.splitlines():
+        if ln.startswith("## "):
+            on = ln.strip() == heading
+            seen = seen or on
+        elif on:
+            out.append(ln)
+    return "\n".join(out) if seen else None
+
+
+CHILD_PLAN = f"# Synthetic plan\n\n## Critical Files\n\n- `{CHILD_PATH}` (modified)\n"
+EXTRA_PATH = "bin/child-extra"
+
+
+def _body(fx, monkeypatch, tmp_path):
+    """One replay run with CHILD_PLAN on disk. Scope notes skip a plan that has no path,
+    and a replay plan built from fixture text has none."""
+    plan_file = tmp_path / "plan.md"
+    plan_file.write_text(CHILD_PLAN)
+    real_locate = runner.locate_plan
+
+    def located(*a, **k):
+        info = real_locate(*a, **k)
+        info.path = str(plan_file)
+        return info
+
+    monkeypatch.setattr(runner, "locate_plan", located)
+    _res, _prompts, _commits, actions = _run(fx, monkeypatch)  # _run undoes the patch
+    return _created(actions)["body"]
+
+
+def test_stacked_run_scope_notes_omit_parent_files(monkeypatch, tmp_path):
+    """The plan names the only child file, so a parent file is the only possible note."""
+    unstacked = _section(_body(_fixture(plan_content=CHILD_PLAN), monkeypatch, tmp_path),
+                         "## Unplanned changes")
+    assert unstacked is not None and PARENT_PATH in unstacked, "control: master diff has the note"
+    stacked = _body(_stacked_fixture(plan_content=CHILD_PLAN), monkeypatch, tmp_path)
+    assert PARENT_PATH not in (_section(stacked, "## Unplanned changes") or "")
+
+
+def test_stacked_run_scope_notes_keep_unplanned_child_file(monkeypatch, tmp_path):
+    extra = _new_file(EXTRA_PATH, "#!/bin/sh")
+    body = _body(_stacked_fixture(
+        plan_content=CHILD_PLAN, diff=MASTER_DIFF + extra, writer_diff=WRITER_DIFF + extra,
+        writer_files=[CHILD_PATH, EXTRA_PATH], writer_modified=[]), monkeypatch, tmp_path)
+    notes = _section(body, "## Unplanned changes")
+    assert notes is not None and EXTRA_PATH in notes
+    assert PARENT_PATH not in notes
+
+
+def _revert_line(body):
+    [line] = [ln for ln in body.splitlines() if ln.startswith("**How to revert:**")]
+    return line
+
+
+def test_stacked_run_how_to_revert_ignores_parent_migration(monkeypatch):
+    stacked, unstacked = _migration_runs(monkeypatch)
+    assert "add a new migration" in _revert_line(unstacked), "control: master diff has it"
+    assert "add a new migration" not in _revert_line(stacked)
+
+
+PHASED_PLAN = ("# Synthetic plan\n\n"
+               f"## Phase 1: Edit the class\n\nChange `{PARENT_PATH}`.\n\n"
+               f"## Phase 2: Add the tool\n\nAdd `{CHILD_PATH}`.\n")
+
+
+def test_stacked_run_residual_phases_ignore_parent_files(monkeypatch):
+    """A phase whose only cited file the parent changed is residual on the child PR
+    (backlog#2748); the phase the child delivered is not."""
+    bodies = []
+    for fx in (_fixture(plan_content=PHASED_PLAN), _stacked_fixture(plan_content=PHASED_PLAN)):
+        # _run ends with monkeypatch.undo(), so pin git ls-files again for each run.
+        monkeypatch.setattr(conformance, "_tracked_files",
+                            lambda *a, **k: (PARENT_PATH, CHILD_PATH))
+        _res, _prompts, _commits, actions = _run(fx, monkeypatch)
+        bodies.append(_section(_created(actions)["body"], "## Residual Phases"))
+    unstacked, stacked = bodies
+    assert unstacked is None, "control: the master diff touches both cited files"
+    assert stacked is not None and PARENT_PATH in stacked
+    assert CHILD_PATH not in stacked

@@ -306,6 +306,12 @@ mkwt
 done_job 'abc1234 pushed; 2 tests still red'
 skips_with 'no pass:, blocked: or fail: on line 1'
 
+# waiter_split_result_skips: a split job's result must never fire post-plan on the original PR.
+setup_case waiter_split_result_skips
+mkwt
+done_job 'split: 3 parts pushed'
+skips_with 'no pass:, blocked: or fail: on line 1'
+
 # waiter_no_result_skips: a moved head with no result does not fire.
 setup_case waiter_no_result_skips
 mkwt

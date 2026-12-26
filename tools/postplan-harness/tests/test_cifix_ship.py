@@ -557,6 +557,42 @@ def test_judge_refuses_plan_checks_change(current, proposed):
     assert (v.action, v.reason) == ("refuse", "plan-checks block change")
 
 
+_RENAMED = _BLOCK_BODY.replace("payload-one", "payload-two")
+_WAIVER = "\n<!-- no" "-adr: x -->\n"
+_OUTCOME = (f"\n{cifix_ship.classify.OUTCOME_LINE_BEGIN}\nall of it\n"
+            f"{cifix_ship.classify.OUTCOME_LINE_END}\n")
+
+
+@pytest.mark.parametrize("current,proposed,reason", [
+    (_BLOCK_BODY, _RENAMED + _WAIVER, "waiver change"),
+    (_BLOCK_BODY + _OUTCOME, _RENAMED + _OUTCOME.replace("all", "none"), "outcome line change"),
+    (_BLOCK_BODY, " \n", "empty or oversize"),
+    (_BLOCK_BODY, cifix_ship._OVERSIZE, "empty or oversize"),
+    (_BODY, cifix_ship._OVERSIZE, "empty or oversize"),
+], ids=["waiver", "outcome", "empty", "oversize", "oversize-no-block"])
+def test_judge_flags_a_changed_block_behind_another_reason(current, proposed, reason):
+    v = cifix_ship.judge_proposal(current, proposed)
+    assert (v.action, v.plan_checks_changed) == ("refuse", True)
+    assert reason in v.reason
+
+
+@pytest.mark.parametrize("current,proposed", [
+    (_BLOCK_BODY, _BLOCK_BODY + _WAIVER),
+    (_BODY, " \n"),
+    (_BLOCK_BODY, _BLOCK_BODY),
+    (_BLOCK_BODY, None),
+    (_BLOCK_BODY, _BLOCK_BODY.replace("Old summary", "New summary")),
+], ids=["waiver-only", "empty-no-block", "noop", "absent", "apply"])
+def test_judge_leaves_the_flag_off_when_the_block_is_unchanged(current, proposed):
+    assert cifix_ship.judge_proposal(current, proposed).plan_checks_changed is False
+
+
+def test_judge_refuses_a_block_change_the_signature_hides():
+    v = cifix_ship.judge_proposal(_BLOCK_BODY, _RENAMED, signature=lambda body: "same")
+    assert (v.action, v.reason, v.plan_checks_changed) == (
+        "refuse", cifix_ship.PLAN_CHECKS_REFUSAL, True)
+
+
 def test_judge_applies_edit_outside_unchanged_plan_checks_block():
     proposed = _BLOCK_BODY.replace("Old summary paragraph.", "New summary paragraph.")
     v = cifix_ship.judge_proposal(_BLOCK_BODY, proposed)

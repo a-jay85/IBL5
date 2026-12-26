@@ -40,6 +40,9 @@ class TradeOffer implements TradeOfferInterface
     /** What the sender sees when the offer has no player, pick or cash on either side. */
     public const EMPTY_OFFER_ERROR = 'Your trade offer was not sent because it is empty. Add at least one player, draft pick or cash amount, then try again.';
 
+    /** What the sender sees when a checked row does not name a real player or draft pick. */
+    public const MISSING_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items is not a real player or draft pick. Reload the trade form, then try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -171,6 +174,10 @@ class TradeOffer implements TradeOfferInterface
             return ['success' => false, 'error' => self::EMPTY_OFFER_ERROR];
         }
 
+        if (!$this->everyCheckedRowIsARealAsset($tradeData)) {
+            return ['success' => false, 'error' => self::MISSING_ASSET_ERROR];
+        }
+
         try {
             $result = $this->saveOffer($tradeData);
         } catch (\Exception $e) {
@@ -193,22 +200,67 @@ class TradeOffer implements TradeOfferInterface
     /**
      * Whether insertTradeOfferData() would save at least one item or cash row.
      *
-     * Reads the same rows as its two loops: a checked row counts when it sits below
-     * switchCounter (offering side) or below fieldsCounter (listening side).
-     *
      * @param TradeFormData $tradeData Trade data from form submission
      */
     private function hasSomethingToSave(array $tradeData): bool
     {
-        $rowCount = max($tradeData['switchCounter'], $tradeData['fieldsCounter']);
-        foreach ($tradeData['check'] as $row => $state) {
-            if ($state === 'on' && $row >= 0 && $row < $rowCount) {
-                return true;
-            }
+        if ($this->checkedRows($tradeData) !== []) {
+            return true;
         }
 
         return $this->cashHandler->hasCashInTrade($tradeData['userSendsCash'])
             || $this->cashHandler->hasCashInTrade($tradeData['partnerSendsCash']);
+    }
+
+    /**
+     * The row numbers insertTradeOfferData() saves as items.
+     *
+     * Reads the same rows as its two loops: a checked row counts when it sits below
+     * switchCounter (offering side) or below fieldsCounter (listening side).
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     * @return list<int>
+     */
+    private function checkedRows(array $tradeData): array
+    {
+        $rowCount = max($tradeData['switchCounter'], $tradeData['fieldsCounter']);
+        $rows = [];
+        foreach ($tradeData['check'] as $row => $state) {
+            if ($state === 'on' && $row >= 0 && $row < $rowCount) {
+                $rows[] = $row;
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param TradeFormData $tradeData Trade data from form submission
+     */
+    private function everyCheckedRowIsARealAsset(array $tradeData): bool
+    {
+        foreach ($this->checkedRows($tradeData) as $row) {
+            if (!$this->isRealAsset($tradeData['type'][$row] ?? '0', (int) ($tradeData['index'][$row] ?? '0'))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether a posted type and id name a row in ibl_plr or ibl_draft_picks.
+     *
+     * The type must be exactly '0' (pick) or '1' (player). Casting it would let '01' save a
+     * player that the roster count in createTradeOffer() skipped.
+     */
+    private function isRealAsset(string $type, int $itemId): bool
+    {
+        return match (TradeItemType::tryFrom($type)) {
+            TradeItemType::DraftPick => $this->assetRepository->getDraftPickById($itemId) !== null,
+            TradeItemType::Player => $this->assetRepository->getPlayerById($itemId) !== null,
+            default => false,
+        };
     }
 
     /**

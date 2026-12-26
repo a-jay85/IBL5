@@ -23,9 +23,10 @@ DISCORD_DM="${DISCORD_DM:-$SELF_DIR/discord-dm}"
 EW_STATE="${EW_STATE_DIR:-$HOME/.claude/errors-watch}"
 INTAKE="$SELF_DIR/lib/errors_intake.py"
 EW_PROMPT_FILE="${EW_PROMPT_FILE:-$SELF_DIR/lib/errors-handler-prompt.txt}"
-EW_NOW_PINNED="${EW_NOW:-}"
-EW_NOW="${EW_NOW:-$(date +%s)}"
-EW_TIMEOUT="${EW_TIMEOUT:-5400}"
+ew_num() { case "${!1:-}" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$((10#${!1}))" ;; esac; }
+EW_NOW_PINNED="$(ew_num EW_NOW "")"
+EW_NOW="${EW_NOW_PINNED:-$(date +%s)}"
+EW_TIMEOUT="$(ew_num EW_TIMEOUT 5400)"
 EW_TOKEN=""
 # ew_fetch's results, and the time it must finish by.
 EW_PAGE=""
@@ -91,7 +92,7 @@ exit 142;
 # Tries for one Discord read, and the seconds all reads of one tick share. Half of the 180 s
 # tick interval stays free for the rest of the tick.
 readonly EW_FETCH_TRIES=4
-readonly EW_FETCH_BUDGET_S="${EW_FETCH_BUDGET_S:-90}"
+EW_FETCH_BUDGET_S="$(ew_num EW_FETCH_BUDGET_S 90)"; readonly EW_FETCH_BUDGET_S
 # Failed ticks in a row before the owner hears about it, about 9 minutes.
 readonly EW_FETCH_FAIL_TICKS=3
 readonly EW_MAX_SESSIONS=1
@@ -259,7 +260,9 @@ ew_trap_err() {
 # ---- locking ----------------------------------------------------------------
 ew_lock_dead() { # <lockdir>
     local p
-    p=$(cat "$1/pid" 2>/dev/null) || return 0
+    p=$(cat "$1/pid" 2>/dev/null) || p=""
+    # No pid yet: live until the grace passes (its taker may be about to claim it).
+    if [ -z "$p" ]; then ! claim_dir_fresh "$1"; return; fi
     ! kill -0 "$p" 2>/dev/null
 }
 

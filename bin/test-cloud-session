@@ -21,6 +21,7 @@ SETTINGS="$REPO_ROOT/.claude/settings.json"
 HOOKS="$REPO_ROOT/.claude/hooks/cloud"
 HOWTO="$REPO_ROOT/ibl5/docs/CLOUD_SESSIONS.md"
 REAL_FLOCK="$(command -v flock || true)"
+REAL_TIMEOUT="$(command -v timeout || true)"
 # The compose MariaDB ref the docker stub reports. Written as a ${VAR:-ref}
 # default so bin/check-ci-image-registry accepts it.
 DB_REF="${CS_TEST_DB_REF:-mariadb:10.11}"
@@ -220,6 +221,32 @@ case_vendor_skips_history() {
     h_contains "status names the packages" "$(status_line)" "failed: Composer packages did not install."
     h_contains "the log names the package" "$(cat "$SB/cloud/up.log")" "could not fetch acme/pkg"
     h_eq "Composer does not run without the package" 0 "$(count '^composer install')"
+}
+
+case_vendor_fetch_has_overall_limit() {
+    if [ -z "$REAL_TIMEOUT" ]; then
+        h_skip "SKIP: vendor_fetch_has_overall_limit needs GNU timeout; this machine has none (Linux CI runs it)"
+        return
+    fi
+    new_sandbox
+    # Every fetch stalls. The 900 s overall limit is cut to 2 s. Each timeout is otherwise real,
+    # so each try gets its own process group, which the overall limit's signal does not reach.
+    stub timeout '[ "$1" = 900 ] && { shift; set -- 2 "$@"; }
+exec "'"$REAL_TIMEOUT"'" "$@"'
+    stub git 'case " $* " in *" fetch "*) echo "$$" >> "$STATE/fetch.pids"; exec /bin/sleep 8 ;; esac
+exec "'"$(command -v git)"'" "$@"'
+    run_cs true up
+    h_eq "a stalled fetch exits 1" 1 "$RC"
+    h_contains "status names the packages" "$(status_line)" "failed: Composer packages did not install."
+    h_contains "the log says why" "$(cat "$SB/cloud/up.log")" "cloud-session: package fetch passed the 900 s limit"
+    /bin/sleep 0.5
+    local pid started=0 alive=0
+    while read -r pid; do
+        started=$((started + 1))
+        kill -0 "$pid" 2>/dev/null && alive=$((alive + 1))
+    done < "$SB/state/fetch.pids"
+    h_eq "both packages were fetching, one try each" 2 "$started"
+    h_eq "no fetch outlives the limit and keeps the setup lock" 0 "$alive"
 }
 
 case_changed_migration_reloads() {
@@ -651,7 +678,8 @@ case_live() {
     h_contains "the wired bash-guard denies a bare force push" "$out" '"deny"'
 }
 
-CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history changed_migration_reloads
+CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history vendor_fetch_has_overall_limit
+    changed_migration_reloads
     migrations_run_in_order side_by_side_jobs failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
     test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
     settings_commands merged_pr_push_denied outputs_ignored rule_points_at_howto)

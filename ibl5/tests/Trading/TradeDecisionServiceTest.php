@@ -348,7 +348,7 @@ class TradeDecisionServiceTest extends TestCase
         $teamIdentityRepo->method('getTeamDiscordID')->willThrowException(new \Exception('Discord DM failed with HTTP 500'));
         $tradeLogger = self::createMock(LoggerInterface::class);
         $tradeLogger->expects(self::once())->method('error')
-            ->with('Discord decline notification failed', ['offer_id' => 42, 'error' => 'Discord DM failed with HTTP 500']);
+            ->with('Discord rejection notification failed', ['offer_id' => 42, 'error' => 'Discord DM failed with HTTP 500']);
 
         $verdict = $this->buildService(
             offerRepo: $offerRepo,

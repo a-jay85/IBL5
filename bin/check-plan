@@ -2497,7 +2497,7 @@ fi
 # Gate ND: a `**No diff:** <reason>` phase marker. The post-plan harness reads it only
 # from a `## Phase N:` / `## Step N:` body (planfile.parse_phases) and honors it only
 # with a reason of NO_DIFF_MIN_REASON (15) characters or more; anything else is a silent
-# no-op that holds arming condition (3) after implementation. Reads the fence-stripped
+# no-op that leaves the phase reported as missing after implementation. Reads the fence-stripped
 # $GATEP_BODY_BT, so a fenced example never counts; a code-span mention never starts the
 # line, so it never matches. Case-sensitive, like the harness.
 # fence-blind-ok: a ~~~ fence stays visible here. planfile.parse_phases strips only ``` fences,
@@ -2568,7 +2568,7 @@ _nda_close
 while IFS=$'\t' read -r _k _n _t; do
     [ -n "$_k" ] || continue
     case "$_nda_oos" in *" ${_n} "*) continue ;; esac
-    warn "[ND-advisory] ${_k} ${_n} (${_t}): if this phase edits no file, add the line **No diff:** <reason of 15+ chars> under its heading. Post-plan holds the PR when a phase cites repo files that the diff never touches."
+    warn "[ND-advisory] ${_k} ${_n} (${_t}): if this phase edits no file, add the line **No diff:** <reason of 15+ chars> under its heading. Post-plan lists a phase under ## Residual Phases when it cites repo files that the diff never touches. The list does not hold the merge."
 done <<< "$_nda_pending"
 
 # ---------------------------------------------------------------------------

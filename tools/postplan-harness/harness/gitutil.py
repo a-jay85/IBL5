@@ -16,7 +16,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from harness import netretry
+from harness import netretry, public_cut
 from harness.state import HarnessError
 
 log = logging.getLogger("harness.gitutil")
@@ -325,7 +325,7 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
             if any(m in err for m in _LOCAL_WORK_REFUSALS):
                 raise HarnessError(UNCOMMITTED_KIND,
                                     f"sync refused: could not update to origin/{branch}: "
-                                    + err[:200],
+                                    + public_cut.cut(err, 200),
                                     output=err)
             # git prints the cause first and generic advice last; keep the cause.
             cause = err.splitlines()[0] if err else f"git exited {reset_r.returncode}"

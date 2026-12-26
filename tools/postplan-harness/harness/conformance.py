@@ -12,6 +12,7 @@ import tempfile
 from pathlib import PurePosixPath
 from typing import Callable
 
+from . import public_cut
 from .planfile import NO_DIFF_MIN_REASON
 from .classify import is_shell_path
 from .state import PhaseInfo, PlanInfo
@@ -539,7 +540,7 @@ def _matrix_assertion_items(plan: PlanInfo, diff_body: str, pr_body: str,
         except OSError as e:
             return [f"UNREALISED-ASSERTION: matrix-assertion check unavailable ({e.__class__.__name__})"]
     if proc.returncode >= 2 or proc.returncode < 0:
-        first = (proc.stderr.strip().splitlines() or ["no stderr"])[0][:120]
+        first = public_cut.cut((proc.stderr.strip().splitlines() or ["no stderr"])[0], 120)
         return [f"UNREALISED-ASSERTION: matrix-assertion check unavailable (exit {proc.returncode}: {first})"]
     return [ln.strip() for ln in proc.stdout.splitlines()
             if ln.strip().startswith("UNREALISED-ASSERTION:")]

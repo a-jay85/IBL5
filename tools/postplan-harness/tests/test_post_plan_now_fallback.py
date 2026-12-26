@@ -337,7 +337,7 @@ def test_every_other_failure_dms_with_the_rerun_command(tmp_path):
 def test_generated_cmd_captures_the_harness_result_line(tmp_path):
     cmd = _generate_cmd(tmp_path)
     assert "HARNESS_RESULT=$(grep -m1 '^RESULT:'" in cmd
-    assert "HARNESS_RESULT=${HARNESS_RESULT:0:1200}" in cmd
+    assert "HARNESS_RESULT=${HARNESS_RESULT:" not in cmd   # cut happens after masking
     assert (cmd.index(" isolated ") < cmd.index("HARNESS_RESULT=$(grep")
             < cmd.index(_OUTCOME_START))
 
@@ -460,12 +460,17 @@ def test_harness_seg_exports_log_path(tmp_path):
         assert 'POSTPLAN_LOG_PATH=\\"$LOG\\" caffeinate' in ln
 
 
+def _masking_env():
+    """The default harness path does not exist in CI, so point the mask at this checkout."""
+    return dict(os.environ, POSTPLAN_HARNESS_DIR=str(pathlib.Path(__file__).resolve().parents[1]))
+
+
 def test_failure_body_rc3_carries_the_captured_result():
     r = subprocess.run(["bash", "-c",
         f'source "{PPN}" >/dev/null 2>&1; '
         'HARNESS_RESULT="RESULT: pre-push-adr-hook denied the push"; '
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r.returncode == 0, r.stderr
     assert "pre-push-adr-hook denied the push" in r.stdout
 
@@ -488,7 +493,7 @@ def test_failure_body_rc3_percent_is_safe_and_falls_back():
         f'source "{PPN}" >/dev/null 2>&1; '
         "HARNESS_RESULT='RESULT: 100% of gates %s %d denied'; "
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r.returncode == 0, r.stderr
     assert "100% of gates %s %d denied" in r.stdout
     assert "(null)" not in r.stdout
@@ -498,7 +503,7 @@ def test_failure_body_rc3_percent_is_safe_and_falls_back():
         f'source "{PPN}" >/dev/null 2>&1; '
         'unset HARNESS_RESULT; '
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r2.returncode == 0, r2.stderr
     assert "rebase conflict" in r2.stdout
     assert "gate denial" in r2.stdout

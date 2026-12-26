@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, NoReturn
 
+from . import public_cut
 from .adaptations import RESOLVER_ADAPTATION_INSTRUCTIONS, parse_justifications
+from .secret_scan import SCAN_CONFIG_FILES
 
 # ── Conflict marker pattern (exact: 7-char leader + space or EOL, not >=7) ───
 import re as _re
@@ -21,6 +23,7 @@ _CONFLICT_MARKER_PAT = _re.compile(
 # ── Unresolvable class labels ─────────────────────────────────────────────────
 UNRESOLVABLE_MIGRATION = "migration file"
 UNRESOLVABLE_LOCKFILE  = "lockfile"
+UNRESOLVABLE_SCAN_CONFIG = "secret-scan config"
 UNRESOLVABLE_STAGES    = "incomplete merge stages (add/add, no base)"
 UNRESOLVABLE_EMPTY     = "no unmerged paths reported"
 
@@ -108,6 +111,9 @@ def classify(path: str, stages: set[int], *, regen_lockfiles: bool = False) -> O
     """Return None when resolvable; reason string when not. Checked in fixed order."""
     if path.startswith("ibl5/migrations/") and path.endswith(".sql"):
         return f"{UNRESOLVABLE_MIGRATION}: {path}"
+    # The push scan trusts this file at HEAD, and a resolution keeps the person's subject.
+    if path in SCAN_CONFIG_FILES:
+        return f"{UNRESOLVABLE_SCAN_CONFIG}: {path}"
     if regen_lockfiles and _regen_lockfile_ok(path, stages):
         return None
     if (os.path.basename(path) in {"composer.lock", "package-lock.json"}
@@ -331,9 +337,10 @@ def _decline_reason(path: str, reply: str) -> str:
     runs of spaces inside a line are not collapsed. A literal `tree proof failed` in the
     model text is rewritten to `tree-proof failed`, so the reason never contains the key
     rebase_cause.py classifies on."""
-    lines = [l.strip() for l in reply.splitlines() if l.strip()]
-    said = " ".join(lines[:-1]).replace("tree proof failed", "tree-proof failed")
-    said = said[-DECLINE_REASON_CAP:]
+    # Mask the whole reply first: the lines are joined and cut below.
+    lines = [l.strip() for l in public_cut.mask(reply).splitlines() if l.strip()]
+    said = " ".join(lines if lines == [public_cut.WITHHELD] else lines[:-1])
+    said = said.replace("tree proof failed", "tree-proof failed")[-DECLINE_REASON_CAP:]
     return f"resolver declined: {path}" + (f" (model: {said})" if said else "")
 
 

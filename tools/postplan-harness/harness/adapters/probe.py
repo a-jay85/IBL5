@@ -18,6 +18,8 @@ import re
 import subprocess
 from typing import Optional
 
+from .. import public_cut
+
 ALLOWED_ARGV0 = re.compile(r"^bin/(check|test)-[a-z0-9-]+$")
 _ALLOWED_LITERALS = {"pytest", "grep"}
 
@@ -83,7 +85,7 @@ class LiveProbe:
                 text=True,
                 env=_clean_env(),
             )
-            tail = (proc.stderr or "")[-400:]
+            tail = public_cut.cut(proc.stderr, 400, tail=True)
             return proc.returncode == 0, tail
         except subprocess.TimeoutExpired:
             return False, f"timeout after {timeout}s"

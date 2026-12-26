@@ -18,7 +18,7 @@ import re
 import shutil
 from dataclasses import dataclass
 
-from . import usage_pause
+from . import public_cut, usage_pause
 from .adapters.llm import MODEL_MAP, run_bounded
 from .gitutil import GIT_TIMEOUT
 from .state import HarnessError
@@ -272,7 +272,7 @@ def fix_numbering_collision(worktree: str, git, rel: str, log, phase: str) -> st
     if rc == 0:
         return rel
     if _COLLISION_MARKER not in out:
-        raise HarnessError("adr-draft-gate", f"check-numbering: {out.strip()[:300]}")
+        raise HarnessError("adr-draft-gate", f"check-numbering: {public_cut.cut(out.strip(), 300)}")
     colliding = {m.group(1) for m in
                  (_COLLISION_LINE.match(ln) for ln in out.splitlines()) if m}
     number = os.path.basename(rel)[:4]
@@ -281,7 +281,7 @@ def fix_numbering_collision(worktree: str, git, rel: str, log, phase: str) -> st
         # renames only its own draft, so it cannot fix that.
         raise HarnessError("adr-draft-gate",
                            f"check-numbering collision is not on the draft's number "
-                           f"{number}: {out.strip()[:300]}")
+                           f"{number}: {public_cut.cut(out.strip(), 300)}")
     # Compute the free number here rather than calling bin/next-adr a second time: it
     # scans the same sources and can hand back the same value.
     taken = _taken_numbers(worktree, colliding)
@@ -295,7 +295,7 @@ def fix_numbering_collision(worktree: str, git, rel: str, log, phase: str) -> st
         # One rename per run, the same bound every other arm here carries.
         raise HarnessError("adr-draft-gate",
                            f"collision survived the rename to {new_rel}: "
-                           f"{out2.strip()[:300]}")
+                           f"{public_cut.cut(out2.strip(), 300)}")
     log(f"{phase}: ADR number collision on {rel}; renumbered to {new_rel}")
     return new_rel
 
@@ -337,12 +337,12 @@ def draft(llm, git, worktree: str, out_dir: str, log, *, phase: str = "phase2",
     if _SURFACES_MARKER not in surfaces:
         raise HarnessError("adr-draft-failed",
                            f"bin/adr-check output has no surfaces block: "
-                           f"{surfaces.strip()[:300]}")
+                           f"{public_cut.cut(surfaces.strip(), 300)}")
 
     slug = _slug_for(git.branch())
     rc, out = _run_script(worktree, "bin/next-adr", slug)
     if rc != 0:
-        raise HarnessError("adr-draft-failed", f"bin/next-adr: {out.strip()[:300]}")
+        raise HarnessError("adr-draft-failed", f"bin/next-adr: {public_cut.cut(out.strip(), 300)}")
     lines = [ln for ln in out.strip().splitlines() if ln.strip()]
     if not lines:
         raise HarnessError("adr-draft-failed", "bin/next-adr printed no path")
@@ -371,7 +371,7 @@ def draft(llm, git, worktree: str, out_dir: str, log, *, phase: str = "phase2",
     problems = validate_adr_text(_read_text(os.path.join(worktree, rel)), number, today)
     if problems:
         _discard(worktree, rel, out_dir, log, phase, "invalid draft")
-        raise HarnessError("adr-draft-invalid", "; ".join(problems)[:400])
+        raise HarnessError("adr-draft-invalid", public_cut.cut("; ".join(problems), 400))
 
     strays = _stray_paths(worktree, {rel, ADR_INDEX}, baseline)
     if strays:
@@ -413,7 +413,7 @@ def draft(llm, git, worktree: str, out_dir: str, log, *, phase: str = "phase2",
             raise
         if grc != 0:
             _discard(worktree, rel, out_dir, log, phase, f"{name} failed")
-            raise HarnessError("adr-draft-gate", f"{name}: {gout.strip()[:300]}")
+            raise HarnessError("adr-draft-gate", f"{name}: {public_cut.cut(gout.strip(), 300)}")
 
     sha = ""
     if commit:
@@ -428,7 +428,7 @@ def draft(llm, git, worktree: str, out_dir: str, log, *, phase: str = "phase2",
         # commit=True: the commit stays. commit=False: the ADR stays STAGED. Either
         # way the caller parses rel out of the detail so the DM names it.
         raise HarnessError("adr-draft-gate",
-                           f"{rel}|{sha}|adr-check still fails: {out.strip()[:300]}")
+                           f"{rel}|{sha}|adr-check still fails: {public_cut.cut(out.strip(), 300)}")
 
     log(f"{phase}: ADR drafted at {rel} model={MODEL_MAP[ADR_DRAFT_MODEL]} "
         + (f"commit={sha[:12]}" if sha else "staged for the pending commit"))

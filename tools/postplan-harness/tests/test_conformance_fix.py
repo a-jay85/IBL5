@@ -464,6 +464,24 @@ def test_rejected_commit_reverts_tree_and_returns_rejected(tmp_path):
     assert git.pushes == 0
 
 
+def test_secret_scan_stop_reverts_the_tree_and_ends_the_run(tmp_path):
+    wt, git, llm = _setup(tmp_path, writes={PROMISED: GOOD_PHP})
+    config = wt / ".gitleaks.toml"
+
+    def _reject(_msg):
+        config.write_text("[allowlist]\n")       # what the gate fixer left behind
+        raise HarnessError("secret-scan", "the fixer edited .gitleaks.toml")
+
+    with pytest.raises(HarnessError) as exc:
+        conformance_fix.remediate_missing(
+            llm, git, _plan(), str(wt), str(tmp_path / "out"), [ITEM_PATH],
+            commit=_reject, push=lambda: "", env={})
+    assert exc.value.kind == "secret-scan"
+    assert not (wt / PROMISED).exists()
+    assert git.unstaged
+    assert git.pushes == 0
+
+
 def test_empty_commit_sha_reverts_tree(tmp_path):
     wt, git, llm = _setup(tmp_path, writes={PROMISED: GOOD_PHP})
     rec = conformance_fix.remediate_missing(

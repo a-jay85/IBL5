@@ -19,7 +19,7 @@ paths:
   - "ibl5/tests/e2e/vr-manual-rows.ts"
   - "ibl5/tests/e2e/manual-rows.spec.ts"
   - "ibl5/playwright.manual-rows.config.ts"
-last_verified: 2026-12-11
+last_verified: 2026-12-26
 ---
 
 # Visual-review PRs
@@ -90,7 +90,7 @@ It keeps every dir an open PR still links to. See [Refreshing stale galleries](#
 - **Publish key.** A refresh publishes under the PR head SHA and rewrites the links to it. A push to the PR still publishes under the test-merge SHA.
 - **Never a gate.** Every write runs on a master-ref event, so a refresh adds no check run to a PR head and a failed refresh leaves required checks alone. One sweep dispatches `pages-deploy.yml` once. The `tidy` job runs only on the master ref and holds `pull-requests: write`. The select job keeps `pull-requests: read`, and `ibl5/tests/ts-unit/vr-workflow-guard.test.ts` pins both.
 - **Stale banner.** A master-based PR's gallery counts as stale when it was shot against an older master (the `<!-- vr-base-sha: <40hex> -->` marker in the sticky comment) and master changed a VR-relevant path since, or when the marker is missing. `VR_RELEVANT_PATHS` is a copy of the `e2e-tests.yml` push `paths:` list, pinned by a drift test. The tidy job then prepends a `<!-- vr-stale-banner -->` banner to the comment and to the PR-body block. A failed compare counts as advanced. A stacked PR (base not `master`) gets its gallery comment replaced by the stacked note, and its manual-row comment and PR-body blocks are removed. A fresh publish drops the banner.
-- **Retention.** `vr-pages-cleanup` keeps every per-SHA dir that any open PR's comments or body link to, plus each open PR's head SHA, through both the 7-day age pass and the 150-dir cap. When the keep-list cannot be computed, that run prunes nothing. The keep-list holds 40-hex SHAs only; `bin/prune-vr-galleries` never prunes `pr/<N>/`.
+- **Retention.** `vr-pages-cleanup` keeps every per-SHA dir linked from any open PR's body, or from a comment on it by a trusted author (ADR-0365), plus each open PR's head SHA, through both the 7-day age pass and the 150-dir cap. When the keep-list cannot be computed, that run prunes nothing. The keep-list holds 40-hex SHAs only; `bin/prune-vr-galleries` never prunes `pr/<N>/`.
 - **Pull-request dry-run.** A PR that edits the refresh workflow, `bin/vr-refresh-targets`, `ibl5/tests/e2e/vr-refresh.ts`, `bin/prune-vr-galleries`, `bin/vr-dedupe-gallery`, or `bin/check-vr-gallery-refs` runs the read-only `VR refresh select` job, which prints both lists and rehearses the migration.
 
 ## Reading the comment

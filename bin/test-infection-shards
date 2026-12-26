@@ -239,7 +239,8 @@ case_aggregate_flat_rejected_for_many() {
     sum_p2 > "$d/infection-summary.log"
     agg "$d" s01,s02
     want_rc 3
-    want_err "shard s01 reported no results"
+    want_err "only one shard artifact was downloaded (flat layout); which shard it came from is unknown, expected 2 shards"
+    if grep -qF -- "reported no results" <<< "$ERR"; then note "named a shard as missing"; fi
 }
 
 case_aggregate_single_shard_missing() {

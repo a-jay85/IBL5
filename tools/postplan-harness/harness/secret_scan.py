@@ -85,9 +85,50 @@ def _secrets(report_path: str) -> list[str]:
     return sorted(out, key=len, reverse=True)
 
 
+def _outside(start: int, end: int, holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of start..end that no hole covers. `holes` is sorted and disjoint."""
+    parts = []
+    for a, b in holes:
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            parts.append((start, a))
+        start = b
+    if start < end:
+        parts.append((start, end))
+    return parts
+
+
+def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
+                keep: Optional[re.Pattern] = None) -> str:
+    """Mask every occurrence of every secret. Overlapping occurrences share one mask.
+    `found_in` is a same-length copy of `text` to search, when the scan read that copy.
+    Text that `keep` matches stays as it is, also where a secret overlaps it."""
+    haystack = text if found_in is None else found_in
+    holes = [m.span() for m in keep.finditer(text)] if keep else []
+    spans = []
+    for secret in secrets:
+        at = haystack.find(secret)
+        while at != -1:
+            spans += _outside(at, at + len(secret), holes)
+            at = haystack.find(secret, at + 1)
+    out, pos = [], 0
+    for start, end in sorted(spans):
+        if end <= pos:
+            continue
+        if start >= pos:
+            out.append(text[pos:start] + MASK)
+        pos = end          # start < pos: the previous mask already stands for this span
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
-                 timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run) -> str:
-    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value."""
+                 timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
+                 keep: Optional[re.Pattern] = None) -> str:
+    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value.
+    `keep` matches fixed text of the harness's own that machines read. It is scanned like
+    the rest and never replaced, so it must not match text a model can choose."""
     binary = binary or resolve_gitleaks()
     if not binary or not os.access(binary, os.X_OK):
         raise ScanUnavailable("gitleaks not found")
@@ -125,10 +166,7 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
         raise ScanUnavailable("gitleaks did not scan the text")
     secrets = [s for s in secrets if s != canary]
     # gitleaks reports some values in a spelling `text` lacks (decoded, or rewritten in the
-    # scan copy), so nothing can mask them. Check them all before the first replacement,
-    # which would hide a shorter secret that sits inside a longer one.
+    # scan copy), so nothing can mask them.
     if any(secret not in text for secret in secrets):
         raise ScanUnavailable("gitleaks reported a secret that is not in the text")
-    for secret in secrets:
-        text = text.replace(secret, MASK)
-    return text
+    return _mask_spans(text, secrets, keep=keep)

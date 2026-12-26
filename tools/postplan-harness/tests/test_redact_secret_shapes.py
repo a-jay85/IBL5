@@ -5,8 +5,10 @@ CI installs a pinned gitleaks in .github/workflows/python-tests.yml, and a missi
 fails them. Every fixture secret is joined at run time, so no secret-shaped literal sits
 in this file and the CI secret scan stays green.
 """
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -15,7 +17,10 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner  # noqa: E402
-from harness import cifix_ship, secret_scan  # noqa: E402
+from harness import cifix_ship, public_text, secret_scan  # noqa: E402
+
+HARNESS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_DIR = os.path.dirname(os.path.dirname(HARNESS_DIR))
 
 # High-entropy values: gitleaks' generic rule skips word-like values on purpose.
 _PW = "Xk29fj" + "QpL0zR7wNb"
@@ -205,3 +210,105 @@ def test_mask_reads_secret_not_match():
     out = secret_scan.mask_secrets("run MYSQL_PWD=" + _PW + " now", binary=sys.executable,
                                    run=_fake_run(1, report=report, scanned=True))
     assert out == "run MYSQL_PWD=*** now"
+
+
+def test_overlapping_secret_spans_are_merged():
+    assert secret_scan._mask_spans("a 12345678 b", ["123456", "5678", "34"]) == "a *** b"
+    assert secret_scan._mask_spans("a 12345678 b", []) == "a 12345678 b"
+
+
+# -- the public_text CLI and the post-plan-now failure comment ------------------
+
+def test_kept_text_survives_and_the_rest_of_an_overlapping_secret_is_masked():
+    out = secret_scan.mask_secrets("MYSQL_PWD=" + _PW + "\n", keep=re.compile(_PW[4:8]))
+    assert out == f"MYSQL_PWD=***{_PW[4:8]}***\n"
+
+
+def _cli(text, *args):
+    return subprocess.run([sys.executable, "-m", "harness.public_text", *args],
+                          input=text, capture_output=True, text=True, cwd=HARNESS_DIR)
+
+
+def test_public_text_cli_masks_and_tails():
+    r = _cli("one\ntwo\nthree\nMYSQL_PWD=" + _PW + "\n", "--tail", "2")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "three\nMYSQL_PWD=" + secret_scan.MASK + "\n"
+
+
+def test_public_text_cli_withholds_when_scan_unavailable(monkeypatch, capsysbinary):
+    monkeypatch.setattr(secret_scan, "resolve_gitleaks", lambda *a, **k: None)
+    stdin = io.TextIOWrapper(io.BytesIO(b"MYSQL_PWD=" + _PW.encode()))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert public_text.main([]) == public_text.EXIT_WITHHELD == 3
+    assert capsysbinary.readouterr().out == b""
+
+
+def test_public_text_cli_rejects_unknown_flag():
+    r = _cli("MYSQL_PWD=" + _PW, "--tial", "2")
+    assert r.returncode == 2
+    assert r.stdout == ""
+
+
+def _failure_body(tmp_path, rc, *, log_text="", result="", harness_dir=HARNESS_DIR):
+    """Run the two functions taken from the real script in a fresh shell that gets only
+    variables, which is how the detached job runs them."""
+    with open(os.path.join(REPO_DIR, "bin", "post-plan-now"), encoding="utf-8") as f:
+        src = f.read()
+    functions = [re.search(r"(?ms)^" + name + r"\(\) \{.*?^\}", src).group(0)
+                 for name in ("postplan_public_mask", "postplan_failure_body")]
+    (tmp_path / "fn.sh").write_text("\n".join(functions) + "\n")
+    log = tmp_path / "run.log"
+    log.write_text(log_text)
+    env = dict(os.environ, POSTPLAN_HARNESS_DIR=str(harness_dir), POSTPLAN_LOG_FILE=str(log),
+               POSTPLAN_FAILURE_MARKER="<!-- marker -->", POSTPLAN_RUNNING_LABEL="running",
+               HARNESS_RESULT=result)
+    r = subprocess.run(["bash", "-c", '. "$1"; postplan_failure_body "$2" lbl now', "_",
+                        str(tmp_path / "fn.sh"), str(rc)],
+                       capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_failure_body_masks_log_tail(tmp_path):
+    key_lines = [("Zk4" + "Tq9") * 10] * 8
+    pem = "\n".join(["-----BEGIN " + "PRIVATE KEY-----", *key_lines,
+                     "-----END " + "PRIVATE KEY-----"])
+    out = _failure_body(tmp_path, 1, log_text="starting\n" + pem + "\n")
+    assert key_lines[0] not in out
+    assert "Last log lines:" in out
+
+
+def test_failure_body_masks_harness_result(tmp_path):
+    out = _failure_body(tmp_path, 3, result="RESULT: push denied MYSQL_PWD=" + _PW + " by hook")
+    assert _PW not in out
+    assert "RESULT: push denied MYSQL_PWD=" + secret_scan.MASK + " by hook" in out
+
+
+def test_failure_body_masks_harness_result_before_cutting(tmp_path):
+    head = "RESULT: " + "x" * 1170 + " MYSQL_PWD='"
+    out = _failure_body(tmp_path, 3, result=head + _PW * 4 + "' by hook")
+    assert _PW not in out
+    assert "MYSQL_PWD=" in out
+    assert "x" * 1170 in out
+    assert "by hook" not in out
+
+
+def test_failure_body_withholds_when_scan_fails(tmp_path):
+    stub = tmp_path / "stub"
+    (stub / "harness").mkdir(parents=True)
+    (stub / "harness" / "__init__.py").write_text("")
+    (stub / "harness" / "public_text.py").write_text(
+        "print(" + repr(_PW) + ")\nraise SystemExit(3)\n")
+    out = _failure_body(tmp_path, 1, log_text="a line\n", harness_dir=stub)
+    assert _PW not in out
+    assert "Last log lines withheld" in out
+
+
+def test_public_text_cli_masks_when_runner_cannot_be_imported(tmp_path):
+    """The failure comment needs this helper most when runner itself is broken."""
+    (tmp_path / "sitecustomize.py").write_text("import sys\nsys.modules['runner'] = None\n")
+    proc = subprocess.run([sys.executable, "-m", "harness.public_text"], cwd=HARNESS_DIR,
+                          input=f"MYSQL_PWD={_PW}\nlast line\n".encode(), capture_output=True,
+                          env=dict(os.environ, PYTHONPATH=str(tmp_path)))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b"MYSQL_PWD=***\nlast line\n"

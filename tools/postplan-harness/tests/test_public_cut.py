@@ -1,0 +1,85 @@
+"""Process output is masked before it is cut, so a cut never leaves half a secret.
+
+Every fixture secret is joined at run time, so no secret-shaped literal sits in this file
+and the CI secret scan stays green. Like test_redact_secret_shapes.py, these run the real
+gitleaks binary.
+"""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness import public_cut, secret_scan  # noqa: E402
+
+_VALUE = "Xk29fj" + "QpL0zR7wNb" + "Tq8vYc3mHs" + "6dGa1eJu4K" + "oP5iB"
+_ASSIGN = "pass" + "word='"
+_MARKER = "pre-push-adr-hook:"
+
+
+def _head(limit, lead=""):
+    """Text whose secret straddles a `[:limit]` cut: 20 characters of the value fit."""
+    filler = "." * (limit - 20 - len(_ASSIGN) - len(lead) - 1)
+    return f"{lead}{filler}\n{_ASSIGN}{_VALUE}'\nlast line"
+
+
+def _tail(limit):
+    """Text whose secret straddles a `[-limit:]` cut: 20 characters of the value fit."""
+    return f"first line\n{_ASSIGN}{_VALUE}'\n" + "." * (limit - 20 - 2)
+
+
+def _assert_clean(out):
+    leaked = [_VALUE[i:i + 6] for i in range(len(_VALUE) - 5) if _VALUE[i:i + 6] in out]
+    assert not leaked, f"fragments of the secret survived: {leaked[:3]}"
+
+
+@pytest.fixture
+def no_scan(monkeypatch):
+    monkeypatch.setattr(secret_scan, "resolve_gitleaks", lambda *a, **k: None)
+
+
+# --- cut() ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,tail", [(_head(200), False), (_tail(200), True)],
+                         ids=["head", "tail"])
+def test_cut_masks_a_straddling_secret(text, tail):
+    out = public_cut.cut(text, 200, tail=tail)
+    assert len(out) <= 200
+    _assert_clean(out)
+
+
+@pytest.mark.parametrize("text", ["", None, "short text"])
+def test_cut_returns_short_text_unchanged(text):
+    assert public_cut.cut(text, 50) == (text or "")
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_cut_of_plain_text_is_the_plain_slice(tail):
+    text = "".join(f"line {i} of ordinary output\n" for i in range(40))
+    assert public_cut.cut(text, 100, tail=tail) == (text[-100:] if tail else text[:100])
+
+
+def test_mask_lines_masks_a_key_over_many_lines():
+    key = ["-----BEGIN RSA PRIVATE " + "KEY-----", *[("Zk4" + "Tq9w") * 9] * 6,
+           "-----END RSA PRIVATE " + "KEY-----"]
+    out = public_cut.mask_lines(["before", *key, "after"])
+    assert (len(out), out[0], out[-1]) == (10, "before", "after")
+    assert not [ln for ln in key if ln in out]
+    assert public_cut.mask_lines([]) == []
+
+
+def test_mask_lines_without_a_scan_withholds_each_line(no_scan):
+    assert public_cut.mask_lines(["a", "b"]) == [public_cut.WITHHELD] * 2
+
+
+def test_cut_without_a_scan_withholds_but_keeps_markers(no_scan):
+    out = public_cut.cut(_head(200, _MARKER), 200, keep=(_MARKER, "absent"))
+    assert out == f"{public_cut.WITHHELD} {_MARKER}"
+
+
+def test_a_found_value_cannot_rewrite_a_classifier_phrase():
+    text = f"{_ASSIGN}{_VALUE}'\n! [remote {_VALUE}] main -> main"
+    assert public_cut.mask(text) == f"{_ASSIGN}***'\n! [remote ***] main -> main"
+    kept = public_cut.mask(text, keep=(f"remote {_VALUE}",))
+    assert kept == f"{_ASSIGN}***'\n! [remote {_VALUE}] main -> main"

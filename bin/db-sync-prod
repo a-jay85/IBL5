@@ -316,7 +316,7 @@ dump_failed() {  # <pass-label> <exit-status>
 # A failed load can leave schema_migrations empty or holding prod's rows. The next
 # run would read that as the local history, skip the preserved-table replay, and
 # then mark those migrations applied. Put the pre-sync list back. An empty list
-# means a first load or an unreadable history, so there is nothing to put back.
+# means a first load, because a list that cannot be read stops the run before any load.
 # A failed backfill or preserved-table replay leaves the same trap, so both call this too.
 # The exception is a replay that returns 2: its history already matches the local tables.
 # On each of these paths the database may already hold the synced schema and data, while
@@ -448,8 +448,26 @@ PRESERVE_ABSENT=""
 IGNORE_ARGS=""
 # Capture the local migration history before the sync replaces anything. The replay after
 # the backfill below needs it to tell "never applied here" from "applied here".
-PRE_SYNC_VERSIONS="$(db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -N -B \
-    -e "SELECT version FROM schema_migrations /* pre-sync */" 2>/dev/null || true)"
+# An empty list means a first load, so a failed read must never produce one (backlog#2778).
+# Only a printed 0 says that the table does not exist yet. The probe names no database, for
+# the reason given in the loop below, so a missing database also prints 0.
+history_unreadable() {  # <what went wrong>
+    printf 'ERROR: %s in %s. Aborting sync.\n' "$1" "$DB_CONTAINER" >&2
+    printf '  An unread migration list would pass for a first load, and preserved-table migrations would be skipped for good.\n' >&2
+    printf 'Nothing was changed in %s.\n' "$DB_CONTAINER" >&2
+    exit 1
+}
+_history="$(db_cmd "$DB_CONTAINER" mariadb -N -B \
+    -e "SELECT /* history-probe */ COUNT(*) FROM information_schema.tables
+        WHERE table_schema='$DB_DEFAULT_NAME' AND table_name='schema_migrations'" 2> >(db_strip_warnings >&2))" \
+    || history_unreadable "could not check for schema_migrations"
+case "$_history" in
+    0) PRE_SYNC_VERSIONS="" ;;
+    1) PRE_SYNC_VERSIONS="$(db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -N -B \
+           -e "SELECT version FROM schema_migrations /* pre-sync */" 2> >(db_strip_warnings >&2))" \
+           || history_unreadable "could not read schema_migrations" ;;
+    *) history_unreadable "the check for schema_migrations gave an unexpected answer [$_history]" ;;
+esac
 for t in $PRESERVE_TABLES; do
     # No pipe into grep: under `set -o pipefail` an early grep exit SIGPIPEs the
     # docker call (141) and the `if` then reads "table absent" — which would drop

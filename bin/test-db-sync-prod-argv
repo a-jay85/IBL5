@@ -8,7 +8,8 @@
 # count. docker is stubbed on PATH: no Docker, no MariaDB, no prod contact.
 #
 # Cases: D1 default argv, O1 env override, N1 ambient DB_NAME ignored, F1
-# fail-closed probe, S1 dump stdout/stderr separation, L1-L4 db_cmd unit cases,
+# fail-closed probe, H1-H7 pre-sync migration list absent,
+# empty or unreadable, S1 dump stdout/stderr separation, L1-L4 db_cmd unit cases,
 # M1-M3 DB_CMD composition in db-migrate/db-test-up/wt-up, E1 e2e-wt pin, P1 keep-list
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
@@ -58,7 +59,14 @@ case "$1" in
                 if [ -n "${STUB_HIST:-}" ]; then
                     sed -nE 's/.*VALUES (.*);$/\1/p' <<<"$*" | tr -d "()'" | tr ',' '\n' > "$STUB_HIST"
                 fi ;;
+            *'/* history-probe */'*)
+                if [ "${STUB_HISTPROBE_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 2002 (HY000): stub history probe failure" >&2
+                    exit "$STUB_HISTPROBE_RC"
+                fi
+                printf '%s\n' "${STUB_HISTPROBE-1}" ;;
             *'/* pre-sync */'*)
+                if [ -n "${STUB_PRE_ERROR:-}" ]; then echo "$STUB_PRE_ERROR" >&2; exit 1; fi
                 if [ -n "${STUB_HIST:-}" ]; then cat "$STUB_HIST"; else printf '%s' "${STUB_PRE_VERSIONS:-}"; fi ;;
             *'/* post-backfill */'*)
                 # The load brought prod's list, so a later DELETE has to act on it.
@@ -261,7 +269,7 @@ assert_default_argv() {  # <label>
     # The pre-sync read shares the `-N -B -e` form with the row-count call, so the count is 2.
     assert_eq "$l rowcount argv" "2" \
         "$(count_in 'exec ibl5-mariadb mariadb -uroot -proot iblhoops_ibl5 -N -B -e ' "$LOG")"
-    assert_eq "$l exec total" "13" "$(grep -c '^exec ' <<<"$LOG" || true)"
+    assert_eq "$l exec total" "14" "$(grep -c '^exec ' <<<"$LOG" || true)"
     assert_eq "$l two-token form absent" "0" "$(count_in '-u root' "$LOG")"
     assert_eq "$l password not echoed" "0" "$(grep -c proot <<<"$OUT$ERR" || true)"
     assert_match "$l snapshot banner" "Source: snapshot file" "$OUT"
@@ -277,7 +285,7 @@ run_sync DB_ROOT_USER=u1 DB_ROOT_PASS=sekret99 DB_DEFAULT_NAME=altdb
 assert_eq "O1 exit 0" "0" "$RC"
 assert_eq "O1 probe argv x7" "7" \
     "$(count_in 'exec ibl5-mariadb mariadb -uu1 -psekret99 -N -B -e SELECT COUNT(*)' "$LOG")"
-assert_eq "O1 probe schema altdb x7" "7" "$(count_in "table_schema='altdb'" "$LOG")"
+assert_eq "O1 probe schema altdb x8" "8" "$(count_in "table_schema='altdb'" "$LOG")"
 assert_eq "O1 dump argv" "1" \
     "$(count_in 'exec ibl5-mariadb mariadb-dump -uu1 -psekret99 --single-transaction --skip-lock-tables altdb ibl_api_keys' "$LOG")"
 assert_eq "O1 import argv x2" "2" \
@@ -301,7 +309,7 @@ assert_eq "F1 exit 1" "1" "$RC"
 assert_match "F1 abort message" "ERROR: preserve-tables probe failed for table ibl_api_keys" "$ERR"
 assert_match "F1 cause on stderr" "ERROR 2002" "$ERR"
 assert_eq "F1 cause not on stdout" "0" "$(grep -c 'ERROR 2002' <<<"$OUT" || true)"
-assert_eq "F1 stopped at first probe (after the pre-sync read)" "2" "$(grep -c '^exec ' <<<"$LOG" || true)"
+assert_eq "F1 stopped at first preserve probe (after the history probe and read)" "3" "$(grep -c '^exec ' <<<"$LOG" || true)"
 sync_first F1 0
 assert_eq "F1 nothing dumped" "0" "$(count_in 'mariadb-dump' "$LOG")"
 
@@ -706,6 +714,49 @@ run_prod STUB_BACKFILL_RC=1
 assert_eq "B3 first load, exit 1" "1" "$RC"
 sync_first B3 1
 assert_eq "B3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
+
+# H1-H7: the read of the pre-sync migration list (backlog#2778). An absent table or database
+# is a first load. A failed read must stop the sync, or it would pass for a first load.
+HIST_1146="ERROR 1146 (42S02): Table 'iblhoops_ibl5.schema_migrations' doesn't exist"
+HIST_1049="ERROR 1049 (42000): Unknown database 'iblhoops_ibl5'"
+HIST_2013="ERROR 2013 (HY000): stub history read failure"
+HIST_SKIP="preserved-table migration replay skipped"
+run_prod STUB_HISTPROBE=0 STUB_PRE_ERROR="$HIST_1146"
+prod_case H1 0 1 "schema data generated routines"          # table absent
+assert_match "H1 treated as a first load" "$HIST_SKIP" "$ERR"
+run_prod STUB_HISTPROBE=0 STUB_PRE_ERROR="$HIST_1049"
+prod_case H2 0 1 "schema data generated routines"          # database absent
+assert_match "H2 treated as a first load" "$HIST_SKIP" "$ERR"
+run_prod
+prod_case H3 0 1 "schema data generated routines"          # table present and empty
+assert_match "H3 treated as a first load" "$HIST_SKIP" "$ERR"
+r_fixture "$R_OK_BODY"
+run_prod STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
+prod_case H4 0 1 "schema data generated routines"          # table present with rows
+assert_match "H4 the list reaches the replay" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+
+h_refused() {  # <label> <cause on stderr> [VAR=value ...]: both modes stop before any dump or load
+    local l="$1" cause="$2"
+    shift 2
+    run_prod "$@"
+    prod_case "$l" 1 0 ""
+    assert_match "$l names the cause" "$cause" "$ERR"
+    assert_match "$l says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+    assert_eq "$l no load" "0" "$(count_in ' --force ' "$LOG")"
+    assert_eq "$l no history restore" "0" "$(count_in "$G_RESTORE" "$LOG")"
+    sync_first "$l" 0
+    run_sync "$@"
+    assert_eq "$l snapshot mode exits 1" "1" "$RC"
+    assert_eq "$l snapshot mode loads nothing" "0" "$(count_in ' --force ' "$LOG")"
+}
+h_refused H5 "ERROR 2002 (HY000): stub history probe failure" STUB_HISTPROBE_RC=1 STUB_PRE_ERROR="$HIST_2013"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+h_refused H6 "$HIST_2013" STUB_PRE_ERROR="$HIST_2013" STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "H6 the list is left as it was" "$R_PRE" "$(cat "$TMP/hist")"
+run_prod STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_match "H6 the next good run still replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+h_refused H7 "ERROR: the check for schema_migrations gave an unexpected answer" STUB_HISTPROBE=
+r_teardown
 
 # R10: two real runs share $TMP/hist. Run 1 refuses an unmarked 198. Once 198 is fixed, run 2
 # must still see it as new to this database and replay it.

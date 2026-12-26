@@ -239,7 +239,8 @@ judge_gate_path() {
         ibl5/playwright.config.ts ibl5/playwright.visual.config.ts ibl5/playwright.manual-rows.config.ts \
         ibl5/playwright.vr-motion.config.ts bin/refactor-flag bin/reviewer-eval ibl5/bin/run-migrations-ci \
         ibl5/tests/fixtures/votes.golden ibl5/tests/fixtures/votes.golden.html ibl5/tests/fixtures/votes.golden.json.gz \
-        ibl5/tests/fixtures/votes.sha256 docker-compose.ci.yml; do
+        ibl5/tests/fixtures/votes.sha256 docker-compose.ci.yml ibl5/IBLbot/package.json ibl5/IBLbot/tsconfig.json \
+        bin/css-var-fallback-setters.txt bin/orphan-css-routes.txt; do
         git -C "$REPO" checkout -q "$BASE"
         put "$path" 'exit 0\n'
         judge "$(snap "gate $path")"
@@ -256,14 +257,25 @@ judge_check_library() {
     put bin/check-hygiene '. "$HERE/lib/scan-scope.sh"\n# see bin/lib/gh-pr.sh\n'
     put .github/workflows/lint.yml '          source bin/lib/shell-lint-opts.sh\n'
     put bin/wt-new '. bin/lib/wt-pool.sh\n'
+    # A check names scan-scope.sh, which sources a library that loads a Python one.
+    # shellcheck disable=SC2016 # the library keeps the variable
+    put bin/lib/scan-scope.sh '. "$(dirname "${BASH_SOURCE[0]}")/scan-list.sh"\n# not wt-pool.sh\n'
+    put bin/lib/scan-list.sh 'python3 bin/lib/scan_rows.py\n'
+    put bin/lib/scan_rows.py 'import json, scan_shape\n'
+    put bin/lib/scan_shape.py 'print(1)\n'
+    # harness.sh is a gate file by its path alone.
+    put bin/lib/harness.sh '. "$DIR/usage-isolation.sh"\n'
+    # Two libraries that name each other, and no check that names either.
+    put bin/lib/loop-a.sh '. bin/lib/loop-b.sh\n'
+    put bin/lib/loop-b.sh '. bin/lib/loop-a.sh\n'
     BASE=$(snap "checks with libraries")
-    for path in scan-scope.sh shell-lint-opts.sh; do
+    for path in scan-scope.sh shell-lint-opts.sh scan-list.sh scan_rows.py scan_shape.py usage-isolation.sh; do
         git -C "$REPO" checkout -q "$BASE"
         put "bin/lib/$path" 'exit 0\n'
         judge "$(snap "library $path")"
         h_eq "judge_check_library: refused: $path" "1 reject changes a check or gate file: bin/lib/$path" "$RC $OUT"
     done
-    for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh; do
+    for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh loop-a.sh; do
         git -C "$REPO" checkout -q "$BASE"
         put "bin/lib/$path" 'true\n'
         judge "$(snap "library $path")"
@@ -441,6 +453,15 @@ judge_own_helper() {
     put bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nvote_is 2\nx=2\n'
     judge "$(snap "split and changed")"
     h_eq "judge_own_helper: a split line and a changed call pass" "0 pass" "$RC $OUT"
+    # A harness under ibl5/bin is one too.
+    put ibl5/bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nvote_is 1\nx=2\n'
+    BASE=$(snap "own helper in ibl5/bin")
+    put ibl5/bin/test-own 'vote_is() { [ "$1" = 1 ]; }\nx=2\n'
+    judge "$(snap "call gone in ibl5/bin")"
+    h_eq "judge_own_helper: a lost call in ibl5/bin is refused" "1 reject has fewer assertions than before: ibl5/bin/test-own" "$RC $OUT"
+    git -C "$REPO" rm -q ibl5/bin/test-own
+    judge "$(snap "harness in ibl5/bin gone")"
+    h_eq "judge_own_helper: deleting it is refused" "1 reject deletes a test file: ibl5/bin/test-own" "$RC $OUT"
 }
 
 # A call of a helper that asserts is a check, in every language. So is a call named check or verify.
@@ -1162,6 +1183,37 @@ new_head_judged_again() {
     h_eq "new_head_judged_again: the PR is a draft" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
 }
 
+# The master runs cannot be read, so no head is judged. A label from an older head comes off.
+unread_master_drops_stale_label() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    export FAKE_GH_FAIL='actions/workflows/'
+    later 180; tick
+    h_eq "unread_master_drops_stale_label: the judged head keeps its label" hotfix "$(labels)"
+    h_eq "unread_master_drops_stale_label: the read failed" 1 "$(text_of "$STATE/master-red/unread")"
+    bad_head
+    jq --arg h "$BAD" '.[0].headRefOid = $h' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+    later 180; tick
+    h_eq "unread_master_drops_stale_label: the pushed head has no label" "" "$(labels)"
+    h_eq "unread_master_drops_stale_label: still counted as a failed read" 2 "$(text_of "$STATE/master-red/unread")"
+    export FAKE_GH_FAIL=""
+    later 180; tick
+    h_eq "unread_master_drops_stale_label: the head is judged once GitHub answers" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+}
+
+# The owner hears about a label that the script could not take off.
+unread_master_stuck_label_told() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    export FAKE_GH_FAIL='actions/workflows/|--remove-label'
+    bad_head
+    jq --arg h "$BAD" '.[0].headRefOid = $h' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+    later 180; tick; later 180; tick; later 180; tick
+    h_contains "unread_master_stuck_label_told: names the label" "$(dms)" "I cannot read the master runs from GitHub, and https://github.com/a-jay85/IBL5/pull/900 still has the hotfix label on a head nobody checked"
+}
+
 fork_pr_ignored() {
     fix_scene
     pr 900 "$BRANCH" "$FIX" '.isCrossRepository = true'
@@ -1264,7 +1316,10 @@ reject_stuck_label_still_disarms() {
     tick
     h_eq "reject_stuck_label_still_disarms: auto-merge is turned off" 1 "$(count 'pr merge 900 .*--disable-auto' "$ROOT/calls.gh")"
     h_eq "reject_stuck_label_still_disarms: the PR is a draft" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
-    h_eq "reject_stuck_label_still_disarms: tried again next tick" false "$(period .gave_up)"
+    h_eq "reject_stuck_label_still_disarms: the refusal is not settled" false "$(period .gave_up)"
+    export FAKE_GH_FAIL=""
+    later 180; tick
+    h_eq "reject_stuck_label_still_disarms: the next tick takes the label off" "" "$(labels)"
 }
 
 turn_green() { runs tests.yml "$(run 120 success 1 "$RED2_SHA")" "$(run 100 failure 2 "$RED")"; }
@@ -1437,7 +1492,7 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
-    label_after_pass reject_gets_no_label new_head_judged_again fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
+    label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)

@@ -37,16 +37,18 @@ GATE_PATH_RE = re.compile(
     r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
-    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:composer|package|tsconfig)\.json$"
+    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:IBLbot/)?(?:composer|package|tsconfig)\.json$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
     # What the checks accept, and which files they skip.
+    r"|^bin/(?:css-var-fallback-setters|orphan-css-routes)\.txt$"
     r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config")
-# A library is part of a check when a check or a workflow names it. `git grep` reads the base.
+# A library is part of a check when a check, a workflow or a gate library names it, or when
+# another such library does. `git grep` reads the base.
 LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
 LIB_USERS = ("bin/check-*", "bin/run-shell-harnesses", "bin/ci-memo", "bin/settle-pr-status", "ibl5/bin/check-*", ".github/")
 TEST_PATH_RE = re.compile(
-    r"(?:^|/)tests?/|^bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
+    r"(?:^|/)tests?/|(?:^|/)bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 SKIP_RE = re.compile(
     r"markTest(?:Skipped|Incomplete)\b|\b(?:it|test|describe)\.(?:skip|only|fixme|todo)\b|->skip\(|\bt\.Skip"
     r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
@@ -100,7 +102,7 @@ def is_shell(path):
 
 def runs_as_shell(path, *sides):
     """Data files under tests/ are no harness, so their text has no blocks to compare."""
-    return path.startswith("bin/test-") or path.endswith((".sh", ".bash")) or any(
+    return re.search(r"(?:^|/)bin/test-", path) or path.endswith((".sh", ".bash")) or any(
         re.match(r"#!.*\b(?:ba|z|da|k)?sh\b", side[0]) for side in sides if side)
 
 
@@ -195,20 +197,40 @@ def reverted_commit(repo, base, head, ranges):
     return None
 
 
-def named_by_check(repo, base, path):
-    lib = LIB_RE.search(path)
-    if not lib:
-        return False
+def files_naming(repo, base, text, name, paths):
+    """The files of the base under these paths with a line that holds the text and matches the name."""
     # No match exits 1, as does no file, so --quiet stays off and the text decides.
-    name = re.compile(rf"^(?!\s*#).*\blib/{re.escape(lib[1])}(?![\w-])", re.M)
     try:
-        done = subprocess.run(["git", "-C", repo, "grep", "-hF", f"lib/{lib[1]}", base, "--", *LIB_USERS],
+        done = subprocess.run(["git", "-C", repo, "grep", "-zF", "-e", text, base, "--", *paths],
                               capture_output=True, check=False)
     except OSError as error:
         raise GitError(str(error)) from error
     if done.returncode > 1:
         raise GitError("git grep: " + done.stderr.decode("utf-8", "replace").strip()[:300])
-    return bool(name.search(done.stdout.decode("utf-8", "replace")))
+    hits = (line.partition("\0") for line in done.stdout.decode("utf-8", "replace").split("\n"))
+    return {where[len(base) + 1:] for where, _, line in hits if name.search(line)}
+
+
+def named_by_check(repo, base, path):
+    """Whether a check runs this library, itself or through the libraries that name it."""
+    seen, todo = {path}, [path]
+    while todo:
+        lib = LIB_RE.search(todo.pop())
+        if not lib:
+            continue
+        name = re.escape(lib[1])
+        if files_naming(repo, base, f"lib/{lib[1]}", re.compile(rf"^(?!\s*#).*\blib/{name}(?![\w-])"), LIB_USERS):
+            return True
+        # Libraries sit side by side, so one names another without its folder, or imports it.
+        users = files_naming(repo, base, lib[1], re.compile(rf"^(?!\s*#).*(?<![\w.-]){name}(?![\w-])"), ["bin/lib"])
+        if lib[1].endswith(".py"):
+            stem = lib[1][:-3]
+            users |= files_naming(repo, base, stem, re.compile(rf"^\s*(?:from\s+|import\s+(?:.*,\s*)?){re.escape(stem)}\b"), ["bin/lib"])
+        if any(GATE_PATH_RE.search(user) for user in users):
+            return True
+        todo += users - seen
+        seen |= users
+    return False
 
 
 def show_path(text):

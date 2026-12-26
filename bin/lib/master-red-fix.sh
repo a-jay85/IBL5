@@ -345,6 +345,19 @@ mr_close() {
     return 0
 }
 
+# mr_drop_stale_label: when the master runs cannot be read, no head is judged. So a label that
+# an older head earned comes off the fix PR, and the judge adds it again after the next read.
+mr_drop_stale_label() {
+    local branch judged
+    [[ -n "$MR_PERIOD" ]] || return 0
+    IFS=$'\t' read -r branch judged <<< "$(mr_p '.tries[-1] // {} | [(.branch // ""), (.judged_sha // "")] | @tsv')"
+    [[ -n "$judged" ]] || return 0
+    mr_pr_of "$branch" || return 0
+    jq -e --arg h "$judged" '.state == "OPEN" and .headRefOid != $h' <<< "$MR_PR" > /dev/null 2>&1 || return 0
+    mr_unlabel "$(jq -r .number <<< "$MR_PR")" \
+        || MR_WHAT="$MR_WHAT, and $(jq -r .url <<< "$MR_PR") still has the hotfix label on a head nobody checked"
+}
+
 # ---- the tick ---------------------------------------------------------------
 # mr_step: read, decide and do at most one thing. A failed read starts nothing.
 mr_step() {
@@ -354,8 +367,7 @@ mr_step() {
     MR_WHAT="could not save the red period"
     mr_sweep || return 1
     MR_WHAT="I cannot read the master runs from GitHub"
-    mr_read_state || return 1
-    mr_fold || return 1
+    if ! mr_read_state || ! mr_fold; then mr_drop_stale_label; return 1; fi
     if [[ -z "$MR_PERIOD" ]]; then
         # A newer run over a red one is no answer yet, so a red post waits for one.
         if [[ "$(jq -r .state <<< "$MR_STATE")" == unsettled ]]; then MR_SEEN=unsettled; else MR_SEEN=none; fi

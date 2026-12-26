@@ -2004,6 +2004,18 @@ test_prestart_gate_drain_nonholder() {
     assert_file prestart_drain:marker "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
     assert_eq prestart_drain:reason usage-pause "$(jq -r .reason "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
     assert_eq prestart_drain:zone drain "$(jq -r .zone "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq prestart_drain:log-holder-none 1 \
+        "$(grep -c "prestart-pause runner=post-plan-now sid=$SID_A zone=drain holder=none\$" "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")"
+}
+
+test_prestart_gate_drain_other_holder_logged() {
+    new_env
+    make_stub_bin "$STUB" tok "$BODY_B"
+    seed_cache "$(date +%s)" "$(usage_json 95)"
+    in_env "usage_token_acquire $SID_B; usage_prestart_gate post-plan-now $SID_A $PPN_BIN"
+    assert_eq prestart_other_holder:rc 10 "$?"
+    assert_eq prestart_other_holder:log 1 \
+        "$(grep -c "prestart-pause runner=post-plan-now sid=$SID_A zone=drain holder=$SID_B\$" "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")"
 }
 
 test_prestart_gate_drain_holder() {

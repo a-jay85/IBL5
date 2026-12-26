@@ -43,9 +43,9 @@ DIFF_FILE_CAP = 250_000
 # Lines per ranged Read of the diff file: about 28 KB, under the Read tool's per-call cap.
 DIFF_READ_LINES = 800
 DIFF_DIR_PREFIX = "slim-review-diff-"
-# A usage limit or an expired login propagates, so the run exits 3 and says to re-run,
-# instead of reading as a degraded verdict that holds the PR.
-TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired")
+# A usage limit or an expired login ends the run with exit 3 (re-run). A refusal ends it
+# with exit 1. None of them may read as a degraded verdict that holds the PR.
+TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired", "llm-refusal")
 
 SECURITY_CHECKLIST = (
     "SQL built without `?` placeholders and `bind_param` (SQL binding).",

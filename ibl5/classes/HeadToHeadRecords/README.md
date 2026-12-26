@@ -1,6 +1,6 @@
 ---
 description: Head-to-head win/loss matrix across franchises, teams, and GMs for any game phase and scope.
-last_verified: 2026-10-26
+last_verified: 2026-12-26
 ---
 
 # HeadToHeadRecords Module

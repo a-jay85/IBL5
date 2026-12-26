@@ -1073,7 +1073,8 @@ cleanup_watcher() {
     fi
     rm -f "$NIGHTLY_DIR/.heartbeat-$$-impl" "$NIGHTLY_DIR/.heartbeat-$$-postplan" \
          "$NIGHTLY_DIR/.cmdpid-$$-impl" "$NIGHTLY_DIR/.cmdpid-$$-postplan" \
-         "$NIGHTLY_DIR/.failsig-$$-impl" 2>/dev/null || true
+         "$NIGHTLY_DIR/.failsig-$$-impl" "$NIGHTLY_DIR/.refusal-$$-impl" \
+         "$NIGHTLY_DIR/.refusal-$$-judge" "$NIGHTLY_DIR/.refusal-$$-postplan" 2>/dev/null || true
     # Release any plan claim still held (e.g. we broke out of the loop mid-plan on
     # a time guard or env-failure) so a sibling/next run can resume it. The freeze
     # park in claim_next_plan still exempts such a plan by its handoff or worktree.
@@ -1903,12 +1904,16 @@ adopt_misnamed_handoff() {
 # Echoes "<STATE> <URL>" (STATE = OPEN or MERGED) and returns 0 only on a positive
 # answer. Every other outcome — gh non-zero (auth/network/rate limit), no PR for the
 # branch, or a CLOSED-only match — echoes nothing and returns 1, so the caller falls
-# through to today's behaviour. Never let gh's exit status reach errexit: the
+# through to today's behaviour. AUTOMOUSE_PR_LOOKUP_FAILED=1 marks the gh failure for a
+# caller that acts on "no PR", and AUTOMOUSE_PR_HIT holds the echoed line for one that
+# needs both from a single lookup; a $(...) call cannot see either. Never let gh's exit status reach errexit: the
 # assignment lives inside the if-condition on purpose.
 # Optional arg 2 is an epoch second (digits only): a PR created before it is ignored.
 # Without it every PR counts.
 automouse_pr_state() {
     local branch=$1 since=${2:-0} hit
+    AUTOMOUSE_PR_LOOKUP_FAILED=0
+    AUTOMOUSE_PR_HIT=""
     [ -n "$branch" ] || return 1
     if hit=$(GH_PROMPT_DISABLED=1 gh pr list --head "$branch" --state all \
                  --limit 10 --json state,url,createdAt \
@@ -1917,9 +1922,11 @@ automouse_pr_state() {
                        | if . == null then empty else "\(.state) \(.url)" end' \
                  2>/dev/null); then
         [ -n "$hit" ] || return 1
+        AUTOMOUSE_PR_HIT=$hit
         printf '%s\n' "$hit"
         return 0
     fi
+    AUTOMOUSE_PR_LOOKUP_FAILED=1
     return 1
 }
 
@@ -2391,7 +2398,7 @@ write_problem_hold_report() {
     {
         printf '# Broken task reported: %s\n\n' "${plan_name%.md}"
         problem_hold_marker
-        printf '\nThe %s session wrote a task problem report on attempt %s/%s. The plan was held and not retried. Fix the plan or the repo, then run bin/automouse/queue requeue.\n' "$phase" "$attempt" "$MAX_ATTEMPTS"
+        printf '\nThe %s session wrote a task problem report on attempt %s/%s. The plan was held and not retried. Fix the plan or the repo, then run bin/automouse/queue %s.\n' "$phase" "$attempt" "$MAX_ATTEMPTS" "$plan_name"
     } > "$report"
     save_problem_report "$src" "$report"
 }
@@ -2829,7 +2836,7 @@ run_manual_judge() {
           --name "automouse-judge-$(date +%Y-%m-%d-%H%M)" ) \
       2>> "$LOG" | # claude-perm-ok: unattended manual-judge run in a disposable worktree with no human to answer a prompt; the deny list blocks Edit, Write, NotebookEdit, Agent and Monitor
       tee "$out_file" \
-      | bin/lib/automouse-stream-filter.sh "$NIGHTLY_DIR/.heartbeat-$$-judge" "" "$PLAN_SLUG" judge \
+      | bin/lib/automouse-stream-filter.sh "$NIGHTLY_DIR/.heartbeat-$$-judge" "" "$PLAN_SLUG" judge "" "${JUDGE_REFUSAL_FILE:-}" \
       >> "$LOG" || true
     rm -f "$NIGHTLY_DIR/.heartbeat-$$-judge"
     append_cost_row "$PLAN_NAME" judge "$log_before" "$JUDGE_MODEL" || true
@@ -2858,7 +2865,7 @@ hold_plan_judge() {
         printf 'Plan: %s\n\n' "$plan_path"
         printf '## Judge final message\n\n'
         printf '%s\n\n' "${final:-(no final message captured)}"
-        printf 'Fix the branch, then run bin/automouse/queue requeue. The judge runs again before post-plan.\n'
+        printf 'Fix the branch, then run bin/automouse/queue %s. The judge runs again before post-plan.\n' "$plan_name"
     } > "$report"
     note_skip "${plan_name%.md} was held by the Opus judge (verdict: $verdict) and moved to skipped/. Read $report" || true
 }
@@ -2878,6 +2885,99 @@ write_plan_defect_report() {
             "$_pdr_slug" "$3"
         printf '## Failing rows\n\n```\n%s\n```\n' "$_pdr_rows"
     } > "$_pdr_dir/$(date +%Y-%m-%d)-skipped-$_pdr_slug.md"
+}
+
+# model_refusal_present <file>: 0 when the side file's first line is the refusal marker.
+# This is the model declining the request. The "worktree resume refused" path is a different thing.
+model_refusal_present() {
+    local _mrp_line=""
+    [ -f "$1" ] || return 1
+    { IFS= read -r _mrp_line || true; } < "$1"
+    [ "$_mrp_line" = "automouse-model-refusal: v1" ]
+}
+
+# refusal_worktrees <plan_name>: print the worktree the plan's work is in. The handoff names
+# it. Before a handoff exists, the branch.<slug>.automousePlan record does (see
+# reap_empty_worktree), and every claimed worktree still on disk is printed.
+refusal_worktrees() {
+    local plan_name=$1 handoff wt="" key owner slug
+    handoff="$HANDOFF_DIR/${plan_name}.json"
+    if [ -f "$handoff" ]; then
+        wt=$(jq -r '.worktree // empty' "$handoff" 2>/dev/null) || wt=""
+    fi
+    if [ -n "$wt" ] && [ -d "$wt" ]; then
+        printf '%s\n' "$wt"
+        return 0
+    fi
+    while read -r key owner; do
+        [ "$owner" = "${plan_name%.md}" ] || continue
+        slug=${key#branch.}
+        wt="$WORKTREES_ROOT/${slug%.automouseplan}"
+        [ ! -d "$wt" ] || printf '%s\n' "$wt"
+    done < <(git -C "$REPO" config --get-regexp '^branch\..+\.automouseplan$' 2>/dev/null)
+    return 0
+}
+
+# write_refusal_report <plan_name> <refusal_file> <phase> [<log_before>] [<pr_url>]
+# With <pr_url> the plan is not skipped: its open PR keeps the normal handling, and the
+# report is named refused- so nothing reads it as a skip.
+write_refusal_report() {
+    local plan_name=$1 src=$2 phase=$3 log_before=${4:-} pr_url=${5:-} report result_line="" wts cd_wt kind=skipped
+    [ -z "$pr_url" ] || kind=refused
+    wts=$(refusal_worktrees "$plan_name") || wts=""
+    # A command can name one worktree only.
+    case "$wts" in ""|*$'\n'*) cd_wt="<worktree>" ;; *) cd_wt=$wts ;; esac
+    mkdir -p "$NIGHTLY_DIR/reports"
+    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-$kind-${plan_name%.md}.md"
+    if [ -n "$log_before" ]; then
+        result_line=$(grep -m1 '^RESULT:' < <(sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null) || true)
+    fi
+    {
+        printf '# Model refused: %s\n\n' "${plan_name%.md}"
+        problem_hold_marker # refusal: keeps the skip fixer away
+        printf '\nThe model refused the request in the %s phase (stop reason: refusal). A retry or a bigger model was not tried.\n\n' "$phase"
+        if [ -n "$pr_url" ]; then
+            printf 'The PR is already open: %s\nThe ship step stopped before it finished, so the PR may be unreviewed. Check it before it merges.\n\n' "$pr_url"
+        else
+            printf 'The plan was skipped after this one try.\n\n'
+        fi
+        printf 'Refusal record:\n\n'
+        sed -n '1,20s/^/    /p' "$src" 2>/dev/null || true
+        [ -z "$result_line" ] || printf '\nResult line: %s\n' "$result_line"
+        printf '\nWorktree (removed when it holds no work): %s\n' "${wts:-none found, look with git worktree list}"
+        printf '\nNext: reword the part of the plan the model refused, then run:\n\n'
+        # A postplan refusal comes after the work is done, so it ships instead of building again.
+        # --plan is needed because the branch name can differ from the plan file name.
+        if [ "$phase" = postplan ]; then
+            printf '    cd %s && bin/post-plan-now --plan %s\n' "$cd_wt" "$PLANS_DIR/$plan_name"
+        else
+            printf '    bin/automouse/queue %s\n' "$plan_name"
+        fi
+    } > "$report"
+}
+
+# dispose_refused_plan <plan_name> <refusal_file> <phase> [<log_before>]: the one-step skip.
+dispose_refused_plan() {
+    local plan_name=$1 src=$2 phase=$3 log_before=${4:-} slug moved=1
+    slug="${plan_name%.md}"
+    echo "MODEL REFUSAL: the model refused $slug in the $phase phase. Moving it to skipped/ with no retry." >> "$LOG"
+    mkdir -p "$NIGHTLY_DIR/skipped"
+    dispose_entry "$plan_name" skipped 2>> "$LOG" || moved=0
+    [ "$moved" -eq 0 ] || touch -h "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
+    if [ "$moved" -eq 0 ]; then
+        # Keep the plan's files. The attempt count bounds the re-claims.
+        echo "MODEL REFUSAL: could not move $slug to skipped/. It stays queued with its attempt counted." >> "$LOG"
+        note_failure "The model refused to work on $slug in the $phase phase, and the plan could not be moved out of the queue. It stays queued."
+        # The judge never passed this plan. Drop the handoff so post-plan cannot ship it.
+        if [ "$phase" = judge ]; then rm -f "$HANDOFF_DIR/${plan_name}.json"; fi
+        rm -f "$src"
+        return 0
+    fi
+    write_refusal_report "$plan_name" "$src" "$phase" "$log_before"
+    note_skip "The model refused to work on $slug in the $phase phase, so it was moved to skipped/ after one try. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$slug.md"
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE" "$HANDOFF_DIR/${plan_name}.json" "$src"
+    reap_empty_worktree "$slug"
 }
 
 # Decide whether to feed the prior-failure report to this attempt's impl prompt.
@@ -3468,7 +3568,9 @@ while true; do
         HEARTBEAT_FILE="$NIGHTLY_DIR/.heartbeat-$$-impl"
         CMDPID_FILE="$NIGHTLY_DIR/.cmdpid-$$-impl"
         FAILSIG_FILE="$NIGHTLY_DIR/.failsig-$$-impl"   # last failing tool call of this impl attempt (stream-filter side file; never in $LOG)
+        REFUSAL_FILE="$NIGHTLY_DIR/.refusal-$$-impl"
         rm -f "$HEARTBEAT_FILE" "$CMDPID_FILE" "$FAILSIG_FILE"
+        rm -f "$REFUSAL_FILE"
 
         # Login re-probe before the impl spawn: park (attempt refunded, queue intact, stop)
         if ! login_preflight "$NIGHTLY_DIR" "$LOG" "$SELF_DIR/../discord-dm"; then
@@ -3636,7 +3738,7 @@ while true; do
                 --verbose \
                 --name "automouse-impl-$(date +%Y-%m-%d-%H%M)" \
             2> >(grep -v 'thinking.type=enabled' >> "$LOG") | # claude-perm-ok: unattended automouse impl run in its own worktree with no human to answer a prompt; the session-args array holds only --resume or --session-id
-            bin/lib/automouse-stream-filter.sh "$HEARTBEAT_FILE" "$CMDPID_FILE" "$PLAN_SLUG" impl "$FAILSIG_FILE" \
+            bin/lib/automouse-stream-filter.sh "$HEARTBEAT_FILE" "$CMDPID_FILE" "$PLAN_SLUG" impl "$FAILSIG_FILE" "$REFUSAL_FILE" \
             >> "$LOG"
         ) &
         IMPL_BG_PID=$!
@@ -3708,8 +3810,11 @@ while true; do
         IMPL_FAST=0;     [ "$IMPL_DUR" -lt "$MIN_VIABLE_SECS" ] && IMPL_FAST=1
         IMPL_WT_FAIL=0;  [ -f "$WT_FAIL_FILE" ]  && IMPL_WT_FAIL=1
         IMPL_PLAN_DEFECT=0; plan_defect_marker_present "$PLAN_DEFECT_FILE" && IMPL_PLAN_DEFECT=1
+        IMPL_REFUSED=0
+        if model_refusal_present "$REFUSAL_FILE"; then IMPL_REFUSED=1; fi
         # Agent problem report (ADR-0347). A valid report never leaves a handoff,
         # and a valid report in queue/ owns the outcome: no env-stop, no cap refund.
+        # A recorded model refusal outranks the report's route; its arm saves the report.
         IMPL_REPORT_KIND=$(classify_problem_report "$IMPL_REPORT_FILE")
         IMPL_ENV_GRANTED=$(cap_refunds_granted "$ENV_REPORT_FILE")
         IMPL_REPORT_ROUTE=$(problem_report_route "$IMPL_REPORT_KIND" "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_PLAN_DEFECT" "$IMPL_WT_FAIL" "$IMPL_ENV_GRANTED" "$ENV_REPORT_LIMIT")
@@ -3751,7 +3856,7 @@ while true; do
             echo "WORKTREE RESUME REFUSED AGAIN — session ${IMPL_SID:-none} for $PLAN_NAME; counted as a genuine attempt ($(( ATTEMPTS + 1 ))/$MAX_ATTEMPTS), deferred to the next run." >> "$LOG"
             CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "
         fi
-        if should_impl_env_stop "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_ENV_ERR" "$IMPL_STALLED" "$IMPL_FAST" "$IMPL_WT_FAIL" "$IMPL_WT_REFUSED" "$IMPL_PLAN_DEFECT" "$IMPL_REPORT_OWNS"; then
+        if [ "$IMPL_REFUSED" -eq 0 ] && should_impl_env_stop "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_ENV_ERR" "$IMPL_STALLED" "$IMPL_FAST" "$IMPL_WT_FAIL" "$IMPL_WT_REFUSED" "$IMPL_PLAN_DEFECT" "$IMPL_REPORT_OWNS"; then
             REASON="usage/rate limit, auth error, or transient"
             if [ "$IMPL_STALLED" -eq 1 ]; then
                 REASON="phase stalled — no stream events for >$((STALL_KILL_SECS/60))min, force-killed"
@@ -3784,7 +3889,7 @@ while true; do
             CAP_REASON="impl stopped after ${IMPL_DUR}s with its bin/long-job still running"
         fi
         CAP_REFUNDS=$(cap_refunds_granted "$CAP_REFUND_FILE")
-        if [ "$IMPL_REPORT_OWNS" -eq 0 ] && should_refund_cap_timeout "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_CAP_TIMEOUT" "$CAP_REFUNDS" "$CAP_REFUND_LIMIT"; then
+        if [ "$IMPL_REFUSED" -eq 0 ] && [ "$IMPL_REPORT_OWNS" -eq 0 ] && should_refund_cap_timeout "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_CAP_TIMEOUT" "$CAP_REFUNDS" "$CAP_REFUND_LIMIT"; then
             echo "CAP-TIMEOUT REFUNDED ($(( CAP_REFUNDS + 1 ))/$CAP_REFUND_LIMIT) — $CAP_REASON. Attempt refunded; continuing to the next plan." >> "$LOG"
             record_cap_refund "$CAP_REFUND_FILE" "$CAP_REFUNDS"
             refund_attempt
@@ -3811,6 +3916,13 @@ while true; do
                 reap_empty_worktree "${PLAN_NAME%.md}"
                 note_skip "The agent chose to skip ${PLAN_NAME%.md} and moved it to skipped/. Look in $NIGHTLY_DIR/reports/ for today's report on it."
             fi
+        # model-refusal-impl: begin
+        elif [ "$IMPL_REFUSED" -eq 1 ]; then
+            dispose_refused_plan "$PLAN_NAME" "$REFUSAL_FILE" impl
+            # This arm outranks task-hold and env-refund, which would have saved the report.
+            save_problem_report "$IMPL_REPORT_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
+            rm -f "$IMPL_REPORT_FILE"
+        # model-refusal-impl: end
         elif [ "$IMPL_REPORT_ROUTE" = task-hold ]; then
             # Problem report: task hold. The agent says the plan cannot be built as
             # written. Retrying cannot fix that; the owner decides (ADR-0347).
@@ -3916,12 +4028,19 @@ while true; do
         # End login re-probe before the judge spawn
         JUDGE_WT=$(automouse_worktree_for_plan "$PLAN_NAME" "$PLAN_SLUG") || JUDGE_WT=""
         JUDGE_OUT="$NIGHTLY_DIR/logs/$(date +%Y-%m-%d)-judge-${PLAN_NAME%.md}.jsonl"
+        JUDGE_REFUSAL_FILE="$NIGHTLY_DIR/.refusal-$$-judge"
         rm -f "$JUDGE_OUT" "$JUDGE_PROBLEM_FILE"
+        rm -f "$JUDGE_REFUSAL_FILE"
         JUDGE_VERDICT=missing
         JUDGE_LOG_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
         if [ -n "$JUDGE_WT" ] && [ -d "$JUDGE_WT" ]; then
             run_manual_judge "$NEXT_PLAN" "$JUDGE_WT" "$JUDGE_OUT"
             JUDGE_VERDICT=$(parse_judge_verdict "$JUDGE_OUT") || true
+# model-refusal-judge: begin
+if [ "$JUDGE_VERDICT" = missing ] && model_refusal_present "$JUDGE_REFUSAL_FILE"; then
+    JUDGE_VERDICT=refused
+fi
+# model-refusal-judge: end
         fi
         echo "[$(date +%H:%M:%S)] judge verdict: $JUDGE_VERDICT ($JUDGE_MODEL) for $PLAN_NAME" >> "$LOG"
         # A judge killed by a usage/rate limit, auth error, or stall yields
@@ -3939,6 +4058,7 @@ while true; do
         JUDGE_REPORT_KIND=$(classify_problem_report "$JUDGE_PROBLEM_FILE")
         JUDGE_ENV_GRANTED=$(cap_refunds_granted "$ENV_REPORT_FILE")
         JUDGE_ROUTE=$(judge_problem_route "$JUDGE_VERDICT" "$JUDGE_REPORT_KIND" "$JUDGE_ENV_GRANTED" "$ENV_REPORT_LIMIT")
+        if [ "$JUDGE_VERDICT" = refused ]; then JUDGE_ROUTE=refused; fi
         if [ "$JUDGE_ROUTE" = env-refund ]; then
             # Judge problem report, env, under the cap: same handling as the judge env
             # branch above (refund, keep the handoff, stop the night), plus the counter.
@@ -3951,9 +4071,13 @@ while true; do
             break
         fi
         if [ "$JUDGE_ROUTE" != pass ]; then
-            hold_plan_judge "$PLAN_NAME" "$NEXT_PLAN" "$JUDGE_OUT" "$JUDGE_VERDICT"
             JUDGE_HOLD_REPORT="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
-            if [ "$JUDGE_REPORT_KIND" = task ]; then problem_hold_marker >> "$JUDGE_HOLD_REPORT"; fi
+            if [ "$JUDGE_ROUTE" = refused ]; then
+                dispose_refused_plan "$PLAN_NAME" "$JUDGE_REFUSAL_FILE" judge
+            else
+                hold_plan_judge "$PLAN_NAME" "$NEXT_PLAN" "$JUDGE_OUT" "$JUDGE_VERDICT"
+                if [ "$JUDGE_REPORT_KIND" = task ]; then problem_hold_marker >> "$JUDGE_HOLD_REPORT"; fi
+            fi
             save_problem_report "$JUDGE_PROBLEM_FILE" "$JUDGE_HOLD_REPORT"
         fi
     fi
@@ -3979,6 +4103,9 @@ while true; do
         fi
         # postplan-min-budget: end
         PP_LOG_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+        PP_REFUSAL_FILE="$NIGHTLY_DIR/.refusal-$$-postplan"
+        rm -f "$PP_REFUSAL_FILE"
+        export POSTPLAN_REFUSAL_FILE="$PP_REFUSAL_FILE"
         HEARTBEAT_FILE="$NIGHTLY_DIR/.heartbeat-$$-postplan"
         CMDPID_FILE="$NIGHTLY_DIR/.cmdpid-$$-postplan"
         rm -f "$HEARTBEAT_FILE" "$CMDPID_FILE"
@@ -4042,6 +4169,7 @@ while true; do
                     "$PP_WORKTREE" "$SELF_DIR/../post-plan-now" "$PLANS_DIR/$PLAN_NAME" \
                 >> "$LOG" 2>&1 || PP_STATUS=$?
         fi
+        unset POSTPLAN_REFUSAL_FILE
 
         kill "$WATCHER_PID" 2>/dev/null || true
         wait "$WATCHER_PID" 2>/dev/null || true
@@ -4155,6 +4283,35 @@ while true; do
             refund_attempt
             break
         fi
+        # postplan-refusal: begin
+        if [ "$PP_STATUS" -eq 1 ] && [ "$PP_TERMINAL" -eq 0 ] && model_refusal_present "$PP_REFUSAL_FILE"; then
+            PP_REFUSED_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG") || PP_REFUSED_BRANCH=""
+            if plan_still_queued \
+                && ! automouse_pr_state "$PP_REFUSED_BRANCH" >/dev/null; then
+                # A failed lookup does not prove there is no PR, so it disposes nothing.
+                if [ "${AUTOMOUSE_PR_LOOKUP_FAILED:-0}" -eq 1 ]; then
+                    echo "MODEL REFUSAL: the PR lookup for $PP_REFUSED_BRANCH failed; not disposing $PLAN_NAME." >> "$LOG"
+                else
+                    dispose_refused_plan "$PLAN_NAME" "$PP_REFUSAL_FILE" postplan "$PP_LOG_BEFORE"
+                    PP_TERMINAL=1
+                fi
+            elif plan_still_queued; then
+                # The PR keeps its normal handling below. Record that the ship step was cut short.
+                # A refusal is an outcome, so the env breaker must not refund it and stop the run.
+                PP_TERMINAL=1
+                PP_REFUSED_PR=${AUTOMOUSE_PR_HIT:-}
+                if [ "${PP_REFUSED_PR%% *}" = OPEN ]; then
+                    echo "MODEL REFUSAL: the model refused $PLAN_SLUG in the postplan phase with ${PP_REFUSED_PR#* } already open." >> "$LOG"
+                    write_refusal_report "$PLAN_NAME" "$PP_REFUSAL_FILE" postplan "$PP_LOG_BEFORE" "${PP_REFUSED_PR#* }"
+                    note_failure "The model refused a step while shipping $PLAN_SLUG. Its PR (${PP_REFUSED_PR#* }) is open and may be unreviewed. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-refused-$PLAN_SLUG.md"
+                fi
+            fi
+        elif [ "$PP_STATUS" -eq 3 ] && model_refusal_present "$PP_REFUSAL_FILE"; then
+            printf '\nThe last model call in the ship step was refused (stop reason: refusal).\n' \
+                >> "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        rm -f "$PP_REFUSAL_FILE"
+        # postplan-refusal: end
         # postplan-env-breaker: begin
         # Environmental-failure breaker (mirrors impl). A successful post-plan
         # removes the handoff (the agent moves the plan to done/ and deletes it),

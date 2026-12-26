@@ -299,6 +299,26 @@ and `bin/post-plan-now` sends the blocked-ship DM and stops.
 Run `claude`, complete `/login`, and re-run `bin/post-plan-now`. A longer reply
 that only quotes those words stays `llm-invalid-output`.
 
+A CLI envelope with `stop_reason` `refusal` or `subtype`
+`model_refusal_no_fallback` raises `llm-refusal` from `call` and `call_tooled`.
+The reply text never counts. The harness does not re-ask, and the conflict
+ladder does not climb to another rung. The slim review, prose-fix and
+conformance-fix seats re-raise it, so the run exits 1. A refused slim review
+first turns off auto-merge.
+
+Some steps record an LLM failure, a refusal included, and do not end the run
+with it:
+
+- A review-thread fix marks the thread `skipped`.
+- The local-gate fixer records `fixer-error`, and the original gate denial stands.
+- The manual-row recheck keeps the rows held.
+- The conflict review leaves its verdict absent.
+- A re-review of files after a rebase records a degraded review.
+- The CI fix loop stops.
+
+`bin/automouse/run` sets `POSTPLAN_REFUSAL_FILE`, and the harness writes that
+side file when the latest model call was refused. A later good call removes it.
+
 `harness/netretry.py` retries git and gh calls that fail with a known
 network-transient error. It waits 5, 20, then 60 seconds, so a call gets four
 attempts at most. The signatures are `kex_exchange_identification`,

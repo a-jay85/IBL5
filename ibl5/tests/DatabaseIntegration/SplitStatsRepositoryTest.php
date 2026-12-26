@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 use Team\SplitStatsRepository;
@@ -194,6 +195,64 @@ class SplitStatsRepositoryTest extends DatabaseTestCase
         self::assertTrue($found, 'Test player should appear vs teamid=2');
     }
 
+    #[DataProvider('tradedPlayerSplitProvider')]
+    public function testGetSplitStatsCountsOnlyGamesPlayedForCurrentTeam(string $splitKey, int $expectedGames): void
+    {
+        $pid = $this->insertTradedPlayerGames();
+
+        $rows = $this->rowsForPid($this->repo->getSplitStats(self::TEST_TID, 2098, $splitKey), $pid);
+
+        self::assertCount(1, $rows);
+        self::assertSame($expectedGames, $rows[0]['games']);
+        self::assertSame(30.0, (float) $rows[0]['gameMINavg']);
+    }
+
+    /**
+     * @return array<string, array{string, int}>
+     */
+    public static function tradedPlayerSplitProvider(): array
+    {
+        return [
+            'home' => ['home', 1],
+            'road' => ['road', 1],
+            'wins' => ['wins', 1],
+            'losses' => ['losses', 1],
+            'vs_2' => ['vs_2', 2],
+        ];
+    }
+
+    public function testGetSplitStatsMonthOmitsPlayerWhoOnlyFacedCurrentTeam(): void
+    {
+        $pid = $this->insertTradedPlayerGames();
+
+        $january = $this->rowsForPid($this->repo->getSplitStats(self::TEST_TID, 2098, 'month_1'), $pid);
+        $february = $this->rowsForPid($this->repo->getSplitStats(self::TEST_TID, 2098, 'month_2'), $pid);
+
+        self::assertSame([], $january);
+        self::assertCount(1, $february);
+        self::assertSame(2, $february[0]['games']);
+    }
+
+    public function testGetPeriodStatsCountsOnlyGamesPlayedForCurrentTeam(): void
+    {
+        $pid = $this->insertTradedPlayerGames();
+
+        $rows = $this->repo->getPeriodStats(self::TEST_TID, '2098-01-19', '2098-02-06', [$pid]);
+
+        self::assertCount(1, $rows);
+        self::assertSame(2, $rows[0]['games']);
+        self::assertSame(30.0, (float) $rows[0]['gameMINavg']);
+    }
+
+    public function testGetPeriodStatsOmitsPlayerWhoOnlyFacedCurrentTeam(): void
+    {
+        $pid = $this->insertTradedPlayerGames();
+
+        $rows = $this->repo->getPeriodStats(self::TEST_TID, '2098-01-19', '2098-01-31', [$pid]);
+
+        self::assertSame([], $rows);
+    }
+
     public function testGetValidSplitKeysReturnsExpectedKeys(): void
     {
         $keys = $this->repo->getValidSplitKeys();
@@ -227,6 +286,53 @@ class SplitStatsRepositoryTest extends DatabaseTestCase
         self::assertStringStartsWith('vs. ', $label);
         // Should NOT be the fallback 'vs. Team #1'
         self::assertStringNotContainsString('Team #', $label);
+    }
+
+    /**
+     * A player on team 1 now who used to play for team 2, with four 2098 games between
+     * the two teams: two for team 2 (January, 10 minutes) and two for team 1 (February,
+     * 30 minutes).
+     */
+    private function insertTradedPlayerGames(): int
+    {
+        $pid = 200090221;
+        $this->insertTestPlayer($pid, 'Traded Player');
+
+        // [date, visitor, home, side the player played for, minutes, visitor score, home score, box id]
+        $games = [
+            ['2098-01-20', 2, self::TEST_TID, 2, 10, 85, 104, 90221],
+            ['2098-01-22', self::TEST_TID, 2, 2, 10, 90, 110, 90222],
+            ['2098-02-03', 2, self::TEST_TID, self::TEST_TID, 30, 88, 101, 90223],
+            ['2098-02-05', self::TEST_TID, 2, self::TEST_TID, 30, 92, 99, 90224],
+        ];
+
+        foreach ($games as [$date, $visitorTid, $homeTid, $teamId, $minutes, $visitorScore, $homeScore, $boxId]) {
+            $this->insertPlayerBoxscoreRow(
+                $date, $pid, 'Traded Player', 'PG', $visitorTid, $homeTid, $teamId,
+                minutes: $minutes,
+            );
+            $this->insertRow('ibl_schedule', [
+                'season_year' => 2098,
+                'box_id' => $boxId,
+                'game_date' => $date,
+                'visitor_teamid' => $visitorTid,
+                'visitor_score' => $visitorScore,
+                'home_teamid' => $homeTid,
+                'home_score' => $homeScore,
+                'uuid' => 'split-sch-0000-0000-0000000' . $boxId,
+            ]);
+        }
+
+        return $pid;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function rowsForPid(array $rows, int $pid): array
+    {
+        return array_values(array_filter($rows, static fn (array $row): bool => $row['pid'] === $pid));
     }
 
     /**

@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-review-skill-diff-fetch — runs the Step 2c diff-fetch block of the
+# pr-review and security-audit skills against a stubbed gh.
+#
+# Each block is cut out of its SKILL.md and run as written, under bash and (when
+# installed) zsh, the shell the Bash tool uses on macOS. Cases:
+#   a  gh takes --allow-escape-sequences and the diff holds control bytes
+#   b  an older gh rejects the flag; the block falls back to plain `gh pr diff`
+#   c  gh fails for another reason; the block fails and shows gh's stderr
+#   d  the fallback call itself fails; same as c
+#
+# Run: bin/test-review-skill-diff-fetch  (exit 0 = all pass, 1 = some failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PR_REVIEW_SKILL="$SCRIPT_DIR/../.claude/skills/pr-review/SKILL.md"
+SECURITY_SKILL="$SCRIPT_DIR/../.claude/skills/security-audit/SKILL.md"
+
+h_tmp TMP
+mkdir -p "$TMP/shim"
+
+cat >"$TMP/shim/gh" <<'SHIM'
+#!/usr/bin/env bash
+[ "$1 $2" = "pr diff" ] || { echo "stub gh: unexpected args: $*" >&2; exit 64; }
+flag=0
+[ "${3:-}" = "--allow-escape-sequences" ] && flag=1
+printf '%s\n' "$*" >>"$GH_CALLS"
+case "$GH_MODE" in
+    new)
+        [ "$flag" = 1 ] || { echo "the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2; exit 1; }
+        ;;
+    old | old-broken)
+        [ "$flag" = 0 ] || { printf 'unknown flag: --allow-escape-sequences\n\nUsage:  gh pr diff [<number>] [flags]\n' >&2; exit 1; }
+        [ "$GH_MODE" = old ] || { echo "HTTP 502: stub fallback outage" >&2; exit 1; }
+        ;;
+    broken)
+        printf 'partial diff before the failure\n'
+        echo "HTTP 502: stub outage" >&2
+        exit 1
+        ;;
+esac
+cat "$GH_FIXTURE"
+SHIM
+chmod +x "$TMP/shim/gh"
+
+# A PHP file and a non-PHP file. The PHP hunk holds ESC, BEL, NUL, backspace and
+# DEL bytes, plus the text that must survive: tab, CR, multibyte UTF-8 and a
+# literal backslash-033.
+{
+    printf 'diff --git a/a.php b/a.php\n'
+    printf '+++ b/a.php\n'
+    printf '+colour \033[31mred\033[0m bell\007 nul\000 bs\010 del\177 end\n'
+    printf '+\tkeep tab, CR\r\n'
+    printf '+keep Šarūnas — 漢字\n'
+    printf '%s\n' '+keep literal \033[1m and \c here'
+    printf 'diff --git a/notes.md b/notes.md\n'
+    printf '+markdown line\n'
+} >"$TMP/fixture.diff"
+
+# The same diff after the strip: the only bytes that may differ from the fixture.
+LC_ALL=C tr -d '\000\007\010\033\177' <"$TMP/fixture.diff" >"$TMP/want-full.diff"
+sed '/^diff --git a\/notes\.md/,$d' "$TMP/want-full.diff" >"$TMP/want-php.diff"
+
+# extract_block SKILL OUT — the bash fence under "### 2c." in SKILL.
+extract_block() {
+    awk '/^### 2c\./ { in_step = 1; next }
+         in_step && /^```bash$/ { in_block = 1; next }
+         in_block && /^```$/ { exit }
+         in_block { print }' "$1" >"$2"
+}
+
+# run_block SHELL MODE BLOCK — runs BLOCK, then saves $DIFF to $TMP/diff.out.
+# Sets RC, OUT (stdout file) and ERR (stderr text). zsh needs -f: its startup
+# files can put the real gh ahead of the stub on PATH.
+run_block() {
+    rm -f "$TMP/diff.out" "$TMP/calls"
+    : >"$TMP/calls"
+    # shellcheck disable=SC2016  # $DIFF and $DIFF_OUT expand inside run.sh, not here
+    { cat "$3"; printf '\nprintf '\''%%s\\n'\'' "$DIFF" >"$DIFF_OUT"\n'; } >"$TMP/run.sh"
+    OUT="$TMP/stdout"
+    RC=0
+    local opts=()
+    case "$1" in *zsh) opts=(-f) ;; esac
+    env PATH="$TMP/shim:$PATH" GH_MODE="$2" GH_FIXTURE="$TMP/fixture.diff" \
+        GH_CALLS="$TMP/calls" DIFF_OUT="$TMP/diff.out" \
+        "$1" ${opts[@]+"${opts[@]}"} "$TMP/run.sh" >"$OUT" 2>"$TMP/stderr" </dev/null || RC=$?
+    ERR="$(cat "$TMP/stderr")"
+}
+
+esc_count() {
+    LC_ALL=C tr -cd '\033' <"$1" | wc -c | tr -d ' '
+}
+
+check_fetched() { # LABEL WANT-FILE
+    h_eq "$1: block exits 0" 0 "$RC"
+    if [ -s "$TMP/diff.out" ] && cmp -s "$2" "$TMP/diff.out"; then
+        h_pass "$1: \$DIFF is the diff minus control bytes"
+    else
+        h_fail "$1: \$DIFF is the diff minus control bytes" "stderr [$ERR]"
+    fi
+    if [ -s "$TMP/diff.out" ]; then
+        h_eq "$1: no ESC byte in \$DIFF" 0 "$(esc_count "$TMP/diff.out")"
+    else
+        h_fail "$1: no ESC byte in \$DIFF" "\$DIFF was never written"
+    fi
+    h_eq "$1: no ESC byte in the block's output" 0 "$(esc_count "$OUT")"
+}
+
+check_failed() { # LABEL WANT-STDERR
+    h_eq "$1: block fails" 1 "$RC"
+    h_contains "$1: gh's stderr is shown" "$ERR" "$2"
+    h_contains "$1: the block says to stop" "$ERR" "gh pr diff failed. Stop"
+    h_absent "$1: nothing runs past the failed fetch" "$TMP/diff.out"
+}
+
+SHELLS=("$BASH")
+if command -v zsh >/dev/null 2>&1; then
+    SHELLS+=("$(command -v zsh)")
+else
+    h_skip "zsh not installed; blocks run under bash only"
+fi
+
+for skill in pr-review security-audit; do
+    case "$skill" in
+        pr-review) file="$PR_REVIEW_SKILL"; want="$TMP/want-full.diff" ;;
+        *) file="$SECURITY_SKILL"; want="$TMP/want-php.diff" ;;
+    esac
+    block="$TMP/$skill.block"
+    extract_block "$file" "$block"
+    h_contains "$skill: extracted the Step 2c block" "$(cat "$block")" "gh pr diff"
+
+    for shell in "${SHELLS[@]}"; do
+        id="$skill/${shell##*/}"
+
+        run_block "$shell" new "$block"
+        check_fetched "$id a (flag accepted)" "$want"
+        h_eq "$id a: one gh call, with the flag" "pr diff --allow-escape-sequences" "$(cat "$TMP/calls")"
+
+        run_block "$shell" old "$block"
+        check_fetched "$id b (old gh)" "$want"
+        h_eq "$id b: retried without the flag" $'pr diff --allow-escape-sequences\npr diff' "$(cat "$TMP/calls")"
+
+        run_block "$shell" broken "$block"
+        check_failed "$id c (other failure)" "HTTP 502: stub outage"
+        h_eq "$id c: no retry" "pr diff --allow-escape-sequences" "$(cat "$TMP/calls")"
+
+        run_block "$shell" old-broken "$block"
+        check_failed "$id d (fallback fails)" "HTTP 502: stub fallback outage"
+    done
+done
+
+h_done

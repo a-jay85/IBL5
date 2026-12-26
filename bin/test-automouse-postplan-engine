@@ -100,7 +100,9 @@ ENVSTOP_FN=$(awk '/^write_env_stop_report\(\) \{/,/^\}/' "$RUN_FILE")
 DISPOSE_ENTRY_FN=$(awk '/^dispose_entry\(\) \{/,/^\}/' "$RUN_FILE")
 # plan_still_queued is a one-line function: its definition and closing brace share a line.
 STILL_QUEUED_FN=$(grep -E '^plan_still_queued\(\) \{.*\}$' "$RUN_FILE")
-eval "$REFUND_FN"; eval "$STALLED_FN"; eval "$ENVSTOP_FN"; eval "$BLOCKED_FN"
+# The rc3-to-breaker span also holds the model-refusal arm, which calls this helper.
+REFUSAL_FN=$(awk '/^model_refusal_present\(\) \{/,/^\}/' "$RUN_FILE")
+eval "$REFUND_FN"; eval "$STALLED_FN"; eval "$ENVSTOP_FN"; eval "$BLOCKED_FN"; eval "$REFUSAL_FN"
 # The disposer hands its worktree to reap_empty_worktree. The real helper shells out to
 # bin/wt-remove, so the sandbox gets a stub that records each slug it is called with.
 reap_empty_worktree() { printf '%s\n' "$1" >> "$SB/reap-calls"; }
@@ -127,6 +129,7 @@ assert_contains "$PP_TERMINAL_SPAN" 'dispose_plan_postplan_blocked' "rc3 span ca
 assert_contains "$PP_BREAKER_ONLY" 'refund_attempt' "breaker span is the environmental breaker"
 assert_contains "$PP_BREAKER_ONLY" '"$PP_TERMINAL" -eq 0' "breaker is guarded by PP_TERMINAL"
 assert_contains "$BLOCKED_FN" 'dispose_plan_postplan_blocked() {' "blocked disposer extracted"
+assert_contains "$REFUSAL_FN" 'model_refusal_present() {' "model-refusal helper extracted"
 assert_contains "$PP_NOWT_SPAN" '"$PP_STATUS" -eq 7' "rc7 span tests PP_STATUS against 7"
 assert_contains "$PP_NOWT_SPAN" 'postplan_no_worktree_dispose_if_merged' "rc7 span calls the merged-PR disposer"
 assert_contains "$PP_NOWT_SPAN" 'PP_NOWT_DISPOSED' "rc7 span honors the pre-call disposal flag"
@@ -418,6 +421,7 @@ rc3_sandbox() {
     ENV_REPORT_FILE="$QUEUE_DIR/$PLAN_NAME.env-reports"   # ADR-0347 counter; the loop bottom rm -f reads it under set -u
     PREFIRE_REFUND_FILE="$QUEUE_DIR/$PLAN_NAME.prefire-refunds"
     MIN_VIABLE_SECS=60; STALL_KILL_SECS=1800
+    PP_REFUSAL_FILE="$SB/refusal"   # never written here: no row in this file is a model refusal
     printf '{"worktree": "%s"}\n' "$SB/worktree" > "$HANDOFF_FILE"
     STUB_RECORD="$SB/stub-record"; : > "$STUB_RECORD"
     : > "$SB/stub-extra"

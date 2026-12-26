@@ -783,6 +783,11 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+      # manual-testing-gate-corpus: the three Manual Testing readers must give every
+      # adversarial PR body its recorded verdict (backlog#2404). Offline, no path filter.
+      - name: Check the Manual Testing readers against the adversarial corpus
+        if: ${{ !cancelled() }}
+        run: bin/check-manual-testing-gate-corpus
       # pipe-without-pipefail: a run step with no `shell:` key has no pipefail,
       # so a pipeline ending in tail or head hides an upstream failure
       # (backlog#1720). Whole-tree, no path filter.

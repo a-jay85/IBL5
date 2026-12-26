@@ -13,19 +13,23 @@ The ComparePlayers module has been designed with security-first principles, impl
 
 ### ComparePlayersRepository
 
-**Method:** `getAllPlayerNames()`
+**Method:** `getListedPlayers()`
 - **Risk Level:** ✅ None
 - **Protection:** Static query with no user input
-- **Query:** `SELECT name FROM ibl_plr WHERE ordinal != 0 ORDER BY name ASC`
+- **Query:** selects `pid, name, retired, age` and a count of players with the same name from `ibl_plr`, `WHERE ordinal != 0 AND name != '(no starter)' ORDER BY name ASC, pid ASC`
 
 **Method:** `getPlayerByName(string $playerName)`
 - **Risk Level:** ✅ Protected
-- **Protection:** Dual-implementation with secure handling
-  - **Legacy Path:** Uses `\Services\DatabaseService::escapeString()` to escape user input
-  - **Modern Path:** Uses prepared statements with parameter binding
+- **Protection:** Prepared statement with parameter binding
 - **Test Coverage:** SQL injection attempts tested with apostrophes, quotes, and malicious input
 
 The method runs a second prepared query for career totals. It binds the player id and the setting name.
+
+**Method:** `getPlayerByPid(int $pid)`
+- **Risk Level:** ✅ Protected
+- **Protection:** Prepared statement. The player id is bound as an integer.
+
+It runs the same career totals query.
 
 ### Module Entry Point (index.php)
 

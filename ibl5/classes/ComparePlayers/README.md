@@ -1,6 +1,6 @@
 ---
-description: Side-by-side comparison of two players' ratings, current season stats, and career stats with jQuery UI autocomplete search.
-last_verified: 2026-12-22
+description: Side-by-side comparison of two players' ratings, current season stats, and career stats. Players are picked from a type-ahead list.
+last_verified: 2026-12-26
 ---
 
 # ComparePlayers Module
@@ -9,7 +9,7 @@ Modern refactored implementation of the player comparison feature using interfac
 
 ## Overview
 
-Allows users to select two players via autocomplete search and compare their:
+Allows users to select two players from a type-ahead list and compare their:
 - **Current Ratings**: 24 rating categories (2ga, 2g%, fta, ft%, 3ga, 3g%, orb, drb, ast, stl, tvr, blk, foul, oo, do, po, to, od, dd, pd, td)
 - **Current Season Stats**: Games, minutes, shooting, rebounds, assists, etc.
 - **Career Stats**: Totals of finished seasons, summed from `ibl_hist`. The season in progress is left out. During Draft and Free Agency the season that just ended is also left out, until the Current Season Ending Year setting moves to the next season.
@@ -26,7 +26,7 @@ Allows users to select two players via autocomplete search and compare their:
 ┌─────────────────────────────────────────────────────────────┐
 │                   ComparePlayersService                      │
 │              (Business Logic & Validation)                   │
-│  • getPlayerNames(): array                                   │
+│  • getPlayerLabels(): array                                  │
 │  • comparePlayers(p1, p2): ?array                            │
 └────────────┬──────────────────────────┬─────────────────────┘
              │                          │
@@ -34,8 +34,9 @@ Allows users to select two players via autocomplete search and compare their:
 ┌────────────────────────┐   ┌─────────────────────────────────┐
 │ ComparePlayersRepository│   │    ComparePlayersView           │
 │   (Database Access)     │   │     (HTML Rendering)            │
-│ • getAllPlayerNames()   │   │ • renderSearchForm()            │
+│ • getListedPlayers()    │   │ • renderSearchForm()            │
 │ • getPlayerByName()     │   │ • renderComparisonResults()     │
+│ • getPlayerByPid()      │   │                                 │
 └─────────┬───────────────┘   └─────────────────────────────────┘
           │
           ▼
@@ -50,8 +51,7 @@ Allows users to select two players via autocomplete search and compare their:
 
 **Repository** (`ComparePlayersRepository.php`)
 - Database access layer
-- Dual-implementation: prepared statements (modern) + escaped queries (legacy)
-- Security: All queries use parameterization or DatabaseService::escapeString()
+- Security: queries with user input use prepared statements
 
 **Service** (`ComparePlayersService.php`)
 - Business logic and validation
@@ -65,7 +65,7 @@ Allows users to select two players via autocomplete search and compare their:
 **View** (`ComparePlayersView.php`)
 - HTML rendering with output buffering
 - XSS protection: all output escaped with htmlspecialchars()
-- jQuery UI autocomplete integration
+- Type-ahead list built with an HTML `<datalist>`
 
 ### Interfaces
 
@@ -88,21 +88,10 @@ Each interface contains comprehensive PHPDoc documenting:
 
 ### SQL Injection Prevention
 
-**Repository Layer - Modern Implementation:**
+**Repository Layer:**
 ```php
-// Modern path: Prepared statements with parameter binding
-$stmt = $this->db->prepare("SELECT * FROM ibl_plr WHERE name = ? LIMIT 1");
-$stmt->bind_param('s', $playerName);
-$stmt->execute();
-$result = $stmt->get_result();
-```
-
-**Repository Layer - Legacy Implementation:**
-```php
-// Legacy path: Input properly escaped
-$escaped = \Services\DatabaseService::escapeString($this->db, $playerName);
-$query = "SELECT * FROM ibl_plr WHERE name = '$escaped' LIMIT 1";
-$result = $this->db->sql_query($query);
+// Prepared statement with parameter binding
+$this->fetchOne("SELECT p.* FROM `ibl_plr` p WHERE p.pid = ?", "i", $pid);
 ```
 
 **Module Entry Point (index.php):**
@@ -178,11 +167,11 @@ $repository = new \ComparePlayers\ComparePlayersRepository($db);
 $service = new \ComparePlayers\ComparePlayersService($repository);
 $view = new \ComparePlayers\ComparePlayersView();
 
-// Get player names for autocomplete
-$playerNames = $repository->getAllPlayerNames();
+// Get the entries for the type-ahead list
+$playerLabels = $service->getPlayerLabels();
 
 // Display search form
-echo $view->renderSearchForm($playerNames);
+echo $view->renderSearchForm($playerLabels);
 
 // Process comparison (if POST data exists)
 if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
@@ -195,6 +184,12 @@ if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
     }
 }
 ```
+
+## Players Who Share a Name
+
+A player with a unique name is listed by name alone. A player who shares a name is listed as `Name (retired, age 40, #10)` or `Name (active, age 29, #3906)`. The service leaves the age out when it is unknown. The `#` number is the player id, so two entries never match.
+
+Picking one of those entries compares that exact player. Typing only the shared name picks the active player.
 
 ## Database Fields
 
@@ -215,7 +210,7 @@ if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
 ## View Components
 
 ### Search Form
-- jQuery UI autocomplete (v1.12.1)
+- HTML `<datalist>` type-ahead list
 - Two text inputs (Player1, Player2)
 - POST to modules.php?name=Compare_Players
 

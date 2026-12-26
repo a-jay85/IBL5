@@ -24,7 +24,7 @@ spl_autoload_register(static function (string $class) use ($documentRoot): void 
     if (is_file($path)) {
         require_once $path;
     }
-});
+}, true, true);
 
 // Parse before loading config, so a bad flag fails on a machine with no database.
 /** @var list<string> $argv */

@@ -358,15 +358,14 @@ def render_residual_phases(items: list[str]) -> str:
     """The `## Residual Phases` block for a PR body, or "" when there are no items.
 
     `items` are conformance `MISSING-PHASE: N — heading (...)` strings. The block tells
-    the reader which plan phases the diff shows no evidence of and that arming condition
-    (3) holds auto-merge until they ship or the plan's `## Out of Scope` names them.
+    the reader which plan phases the diff shows no evidence of. It is information only:
+    arming reads the slim review verdict, so the list does not hold the merge (ADR-0328).
     """
     if not items:
         return ""
     parts = [RESIDUAL_PHASES_BEGIN, "## Residual Phases",
-             "The diff carries no evidence for these plan phases. Auto-merge is held "
-             "(arming condition 3) until they ship or the plan's `## Out of Scope` "
-             "section names them as deferred."]
+             "The diff carries no evidence for these plan phases. This list is "
+             "information only and does not hold the merge."]
     for it in items:
         parts.append(f"- {it.removeprefix('MISSING-PHASE: ').strip()}")
     parts.append(RESIDUAL_PHASES_END)
@@ -1451,9 +1450,10 @@ def _closing_ref_re(n: int) -> re.Pattern:
 
 def normalize_backlog_closes(body: str, closes_issues: list[int],
                              refs_issues: list[int]) -> str:
-    """Make the PR body close exactly the plan's closes-kind backlog issues.
+    """Make the PR body close the backlog issues in `closes_issues`: the plan's
+    closes-kind bullets plus any `bin/post-plan-now --closes` numbers.
 
-    Both lists empty (plan-blind run, or plan without `## Backlog issues`) =>
+    Both lists empty (no `--closes`, and no plan or no `## Backlog issues`) =>
     body returned unchanged. Otherwise: rebuild the marker block with a
     `Closes a-jay85/IBL5-backlog#N` line for each closes-kind issue the body
     does not already close, and strip any closing keyword in front of a
@@ -1477,7 +1477,7 @@ def normalize_backlog_closes(body: str, closes_issues: list[int],
 
 def backlog_closes_mismatch(expected: list[int], base: str,
                             refs: list[tuple[str, int]]) -> str:
-    """One log line comparing plan closes-kind issues with GitHub's
+    """One log line comparing the expected closes (plan and `--closes`) with GitHub's
     closingIssuesReferences. GitHub links closing keywords only for PRs whose
     base is the default branch; a stacked PR is linked when GitHub retargets
     it to master after its parent merges, so a non-master base is a SKIP."""

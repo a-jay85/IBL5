@@ -300,18 +300,38 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
     return tuple(prs)  # every commit is a merged child PR
 
 
+REMOTE_DIVERGED_KIND = "remote-head-diverged"   # the remote holds content this folder does not
+UNCOMMITTED_KIND = "uncommitted-edits"          # sync refused to protect work in the folder
+SYNC_FAILED_KIND = "sync-failed"                # git could not update the folder, for another reason
+REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND)
+
+# How `reset --keep` words a refusal that protects work in the folder. An unstaged
+# edit is reported as "not uptodate", not "would be overwritten". An untracked folder
+# where the remote tracks a file is "would lose untracked files in them".
+_LOCAL_WORK_REFUSALS = ("would be overwritten", "not uptodate", "would lose untracked files")
+
+
 def sync_to_remote(branch, worktree, *, run_git=None) -> str:
     """Reset the worktree HEAD to origin/<branch>. Precondition: content_equivalent, patch_series_equivalent, update_branch_merge_equivalent or stacked_child_merge_equivalent is True."""
     _run = run_git or _default_run_git
     try:
         netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
-        reset_r = _run(["reset", "--hard", f"origin/{branch}"], worktree)
+        # --keep, unlike --hard, refuses to overwrite an untracked file. It still
+        # overwrites a file that .gitignore lists.
+        reset_r = _run(["reset", "--keep", f"origin/{branch}"], worktree)
         if reset_r.returncode != 0:
-            raise HarnessError("remote-head-diverged",
-                                f"sync failed: reset --hard origin/{branch}: "
-                                + (reset_r.stderr or "").strip()[:200],
-                                cmd=f"git reset --hard origin/{branch}",
-                                output=(reset_r.stderr or ""))
+            # No cmd: the failed command is a reset, which must not reach the owner.
+            err = (reset_r.stderr or "").strip()
+            if any(m in err for m in _LOCAL_WORK_REFUSALS):
+                raise HarnessError(UNCOMMITTED_KIND,
+                                    f"sync refused: could not update to origin/{branch}: "
+                                    + err[:200],
+                                    output=err)
+            # git prints the cause first and generic advice last; keep the cause.
+            cause = err.splitlines()[0] if err else f"git exited {reset_r.returncode}"
+            raise HarnessError(SYNC_FAILED_KIND,
+                                f"could not update to origin/{branch}: {cause}",
+                                output=cause)
         head_r = _run(["rev-parse", "HEAD"], worktree)
         return head_r.stdout.strip()
     except HarnessError:
@@ -426,6 +446,7 @@ class Reconcile:
     remote_sha: str
     evidence: str
     child_prs: tuple[int, ...] = ()   # merged stacked child PRs; set only for "stacked-child"
+    error_kind: str = "remote-head-diverged"   # HarnessError kind to raise when "diverged"
 
 
 def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=None) -> bool:
@@ -444,6 +465,18 @@ def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=Non
         return False
 
 
+def tracked_tree_is_clean(worktree, *, run_git=None) -> bool:
+    """True iff no tracked file has a staged or unstaged edit. Untracked files are
+    ignored here; sync_to_remote's `reset --keep` refuses to overwrite them. Any
+    git error, timeout or OSError returns False (assume edits exist)."""
+    _run = run_git or _default_run_git
+    try:
+        r = _run(["status", "--porcelain", "--untracked-files=no"], worktree)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0 and not r.stdout.strip()
+
+
 def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                           gh_cmd=None, run_git=None, sleep=None,
                           allow_stacked_child=False) -> Reconcile:
@@ -452,7 +485,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     match   — remote head equals expected_sha; no mutation.
     synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content; caller must fail closed.
+    diverged — remote head has different content, an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), or git refused or failed the sync (error_kind from sync_to_remote); caller must fail closed with r.error_kind.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
@@ -470,6 +503,12 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             _branch = br.stdout.strip() if br.returncode == 0 else ""
         except (subprocess.TimeoutExpired, OSError):
             _branch = ""
+    # git prints "HEAD" when no branch is checked out, and callers pass that through.
+    # origin/HEAD is a symref to origin/master, so using it as a branch would move
+    # origin/master.
+    detached = _branch == "HEAD"
+    if detached:
+        _branch = ""
     if _branch:
         try:
             ls = netretry.call_rc(lambda: _run(["ls-remote", "origin", f"refs/heads/{_branch}"], worktree),
@@ -481,9 +520,55 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         except (subprocess.TimeoutExpired, OSError):
             pass
 
+    # The equivalence checks fetch, which moves the tracking ref to a head we have
+    # not synced. A later push would lease on it and overwrite that head's work.
+    def _keep_lease() -> None:
+        if _branch and not restore_tracking_ref("origin", _branch, expected_sha, worktree,
+                                                run_git=run_git):
+            log.error("reconcile_remote_head: could not restore origin/%s to %s",
+                      _branch, expected_sha[:8])
+
+    def _sync(branch_name: str) -> str:
+        if not branch_name:
+            why = ("no branch is checked out" if detached
+                   else "git could not name the checked-out branch")
+            raise HarnessError(SYNC_FAILED_KIND, f"could not update this folder: {why}, "
+                               "so its remote branch is unknown")
+        try:
+            return sync_to_remote(branch_name, worktree, run_git=run_git)
+        except HarnessError:
+            _keep_lease()
+            raise
+
+    def _refused(e: HarnessError) -> Reconcile:
+        # Returned, not raised, so callers disarm auto-merge and record the outcome.
+        log.error("reconcile_remote_head: %s", e.detail)
+        return Reconcile("diverged", remote, e.detail, error_kind=e.kind)
+
+    def _decline() -> Reconcile:
+        _keep_lease()
+        why = (f"remote head moved {expected_sha[:8]} -> {remote[:8]}; not synced: tracked "
+               "files have uncommitted edits, or git status failed")
+        log.error("reconcile_remote_head: %s", why)
+        return Reconcile("diverged", remote, why, error_kind=UNCOMMITTED_KIND)
+
     def _adopt(kind: str) -> Reconcile:
-        _b = _branch or _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree).stdout.strip()
-        new_sha = sync_to_remote(_b, worktree, run_git=run_git)
+        if not tracked_tree_is_clean(worktree, run_git=run_git):
+            try:
+                head = _run(["rev-parse", "HEAD"], worktree)
+            except (subprocess.TimeoutExpired, OSError):
+                return _decline()
+            if head.returncode != 0 or head.stdout.strip() != remote:
+                return _decline()
+            # Already at the remote head: nothing to sync, so the edits are not at risk.
+            return Reconcile(
+                "synced", remote,
+                f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; "
+                "folder already there")
+        try:
+            new_sha = _sync(_branch)
+        except HarnessError as e:
+            return _refused(e)
         return Reconcile(
             "synced", new_sha,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
@@ -515,7 +600,12 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         child_prs = stacked_child_merge_equivalent(expected_sha, local_sha, remote, _branch,
                                                    worktree, run_git=run_git, gh_cmd=gh_cmd)
         if child_prs:
-            child_sha = sync_to_remote(_branch, worktree, run_git=run_git)
+            if not tracked_tree_is_clean(worktree, run_git=run_git):
+                return _decline()
+            try:
+                child_sha = _sync(_branch)
+            except HarnessError as e:
+                return _refused(e)
             if child_sha == remote:
                 names = ", ".join(f"#{n}" for n in child_prs)
                 log.info("reconcile_remote_head: remote %s adds merged stacked child PR(s) %s "
@@ -524,6 +614,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                     "stacked-child", child_sha,
                     f"remote head moved {expected_sha[:8]} -> {remote[:8]}; merged stacked "
                     f"child PR(s) {names}; synced", child_prs=child_prs)
+    _keep_lease()
     log.error(
         "reconcile_remote_head: remote head %s diverged from %s with different content",
         remote[:8] if remote else "?", expected_sha[:8] if expected_sha else "?"

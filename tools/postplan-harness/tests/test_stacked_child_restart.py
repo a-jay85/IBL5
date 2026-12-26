@@ -3,6 +3,8 @@ run() re-runs one pass, the pre-push site never opts in, and the evidence reache
 DM block and the RESULT line."""
 from __future__ import annotations
 
+import ast
+import inspect
 import os
 import sys
 import time
@@ -128,6 +130,31 @@ def test_ci_fix_loop_restart_propagates(stacked, monkeypatch):
                             run_started=time.time())
 
 
+def test_ci_fix_loop_restart_carries_prior_sha(stacked, monkeypatch):
+    monkeypatch.setattr(runner, "_stale_red_regrace", lambda log, wt, pr, sha, outcome, *a: outcome)
+    monkeypatch.setattr(runner, "_meta_check_skip", lambda *a, **k: [])
+    known = "c" * 40  # differs from FakeGit.head() and from CHILD_SHA
+    with pytest.raises(runner.StackedChildAdopted) as exc:
+        runner._ci_fix_loop(FakeGit(), FakeGh(), None, stacked.logs.append,
+                            types.SimpleNamespace(ci_head=None), worktree="/wt", pr=7,
+                            sha=known, outcome=CiOutcome(8, ["PHPUnit"], "t"),
+                            out_dir="/out", mode="live", fixture=None,
+                            run_started=time.time())
+    assert exc.value.prior_sha == known
+    assert exc.value.remote_sha == CHILD_SHA
+
+
+def test_every_restart_site_passes_prior_sha():
+    tree = ast.parse(inspect.getsource(runner))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, "id", "") == "_restart_for_stacked_child"]
+    assert calls
+    for c in calls:
+        value = {k.arg: ast.unparse(k.value) for k in c.keywords}.get("prior_sha", "")
+        assert value, f"runner.py:{c.lineno} passes no prior_sha"
+        assert "remote_sha" not in value and "stacked_child" not in value, value
+
+
 def test_second_move_after_restart_fails_closed(stacked):
     with pytest.raises(HarnessError) as exc:
         _before_arm(stacked, FakeGh(), stacked_restarts=1)
@@ -135,7 +162,7 @@ def test_second_move_after_restart_fails_closed(stacked):
 
 
 def test_record_stacked_child_fails_closed():
-    sc = runner.StackedChildAdopted("phase7", CHILD_SHA, (41,), "ev")
+    sc = runner.StackedChildAdopted("phase7", CHILD_SHA, (41,), "ev", SHA)
     res = types.SimpleNamespace()
     runner._record_stacked_child(res, sc)
     assert res.error_kind == "stacked-child-restart"
@@ -188,6 +215,7 @@ def test_ciwatch_stacked_child_restarts_review(stacked, monkeypatch, tmp_path):
     assert [kw["allow_stacked_child"] for kw in seen] == [True]
     assert gh.disarms == [7]
     assert "behind-bg" in stacked.reaped
+    assert exc.value.prior_sha == SHA
 
 
 def test_ciwatch_stacked_child_on_restart_pass_fails_closed(stacked, monkeypatch, tmp_path):

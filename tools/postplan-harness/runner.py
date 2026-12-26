@@ -1088,7 +1088,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                              verify_head=True,
                                              allow_stacked_child=(stacked_restarts == 0))
             if outcome.stacked_child is not None:
-                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True, kind=outcome.error_kind)
@@ -1711,12 +1711,13 @@ class StackedChildAdopted(Exception):
     outside the HarnessError tree, so no inner `except HarnessError` can swallow it;
     only run()'s outer handler catches it."""
 
-    def __init__(self, phase, remote_sha, child_prs, evidence):
+    def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
+        self.prior_sha = prior_sha  # branch head this run knew before the child merged
 
 
-def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
+def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
     """Disarm, stop the old-tree CI watch, drop the old-tree review marker, then raise."""
     if pr:
         gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
@@ -1730,7 +1731,7 @@ def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
     prs = ", ".join(f"#{n}" for n in r.child_prs)
     log(f"{phase}: stacked child PR(s) {prs} merged into this branch; auto-merge "
         f"disarmed; restarting review, CI and arming on {r.remote_sha[:8]}")
-    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence)
+    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence, prior_sha)
 
 
 def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_restarts,
@@ -1741,7 +1742,7 @@ def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_res
                                       gh_cmd=gh_cmd, run_git=run_git,
                                       allow_stacked_child=(stacked_restarts == 0))
     if r.action == "stacked-child":
-        _restart_for_stacked_child(gh, log, pr, phase, r, bg_ci=bg_ci)
+        _restart_for_stacked_child(gh, log, pr, phase, r, prior_sha=sha, bg_ci=bg_ci)
     return r
 
 
@@ -1850,7 +1851,7 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
         if outcome.stacked_child is not None:
-            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
@@ -2086,7 +2087,7 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     finally:
         ciwatch.reap_background_watch(bg)
     if outcome.stacked_child is not None:
-        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                    disarm=True, kind=outcome.error_kind)
@@ -2739,7 +2740,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     finally:
                         ciwatch.reap_background_watch(bg)
                     if outcome.stacked_child is not None:
-                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                                    disarm=True, kind=outcome.error_kind)

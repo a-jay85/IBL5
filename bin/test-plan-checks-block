@@ -635,6 +635,8 @@ cd ibl5 && rg -q "curl http://localhost/x" f
 printf x | grep -q "curl http://localhost/x"
 test "$(grep -c "curl http://localhost/x" f)" = 1
 test "`grep -c "curl http://localhost/x" f`" = 1
+find . -exec grep -q "curl http://localhost/x" {} \;
+find . -name x -exec test -f {} \; -exec grep -q "curl http://localhost/x" {} \;
 EOF
 for r in "${GP_SAME[@]}"; do
     chk "grep pattern unchanged: $r" eq "$(row_rewrite "$r")" "$r"
@@ -666,6 +668,12 @@ bin/pgrep "curl http://localhost/x"
 bin/pgrep "curl http://localhost:8080/x"
 grep -q x f; test "curl http://localhost/x" = y
 grep -q x f; test "curl http://localhost:8080/x" = y
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost/y" \;
+find . -exec grep -q x {} \; -exec sh -c "curl http://localhost:8080/y" \;
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost/y" ';'
+find . -exec grep -q x {} ';' -execdir sh -c "curl http://localhost:8080/y" ';'
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost/y' \;
+find . -exec grep -l x {} + -ok sh -c 'curl http://localhost:8080/y' \;
 EOF
 for ((i = 0; i < ${#GP_PAIR[@]}; i += 2)); do
     chk "still rewritten: ${GP_PAIR[i]}" eq "$(row_rewrite "${GP_PAIR[i]}")" "${GP_PAIR[i + 1]}"

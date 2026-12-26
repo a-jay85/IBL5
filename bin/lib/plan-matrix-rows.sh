@@ -1118,6 +1118,9 @@ _fetch_split() {
 # word must come before the first quote. grep may follow other words, as in
 # git grep, ! grep, LC_ALL=C grep or docker compose exec -T php grep.
 PLAN_ROW_GREP_OWNER_RE='^([^"'"'"']*[[:space:]])?(grep|egrep|fgrep|rg)[[:space:]]'
+# Each find -exec, -execdir, -ok or -okdir runs its own command. When one
+# precedes the quote, only the text after the last one names the owner.
+PLAN_ROW_FIND_EXEC_RE='^.*[[:space:]]-(exec|execdir|ok|okdir)[[:space:]]+(.*)$'
 
 # ci_row_rewrite <cmd> — what plan-checks-block ci runs on each row command and
 # mutation check field. It runs ci_host_rewrite only on the arguments of curl,
@@ -1144,6 +1147,7 @@ ci_row_rewrite() {
             # to the next separator or $(, which may start a real command.
             lit=""
             _bt_open "$out${_FS_PRE[$i]}"
+            [[ "$_BT_OWNER" =~ $PLAN_ROW_FIND_EXEC_RE ]] && _BT_OWNER="${BASH_REMATCH[2]}"
             if [[ "$_BT_OWNER" =~ $PLAN_ROW_GREP_OWNER_RE ]]; then
                 lit="${_FS_SEG[$i]%%[|;&)<>\`]*}"
                 lit="${lit%%"\$("*}"

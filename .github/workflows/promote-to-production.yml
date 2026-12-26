@@ -115,8 +115,12 @@ jobs:
           # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml) are the same
           # case: the cron and the dispatched updates run on master HEAD, test no
           # code, and only the push run can start a promotion.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR
+          # The five human-signoff.yml jobs (`human-signoff pending`,
+          # `human-signoff evaluate`, `human-signoff status`, `needs-a-human label`,
+          # `human-approved fingerprint`) run on workflow_run, so runs for other PRs
+          # land on master HEAD. They test no master code (backlog#2666).
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

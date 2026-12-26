@@ -57,12 +57,13 @@ Environment:
   SKIP_CHECKS           Passed to bin/check-master-ci-green (default:
                         "Promote master to production,Auto-promotion paused").
   IGNORE_PENDING_CHECKS Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). The settle workflow leaves
-                        this check-run on master HEAD; pending says nothing
-                        about master's health.
-  IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). Same reason, for a
-                        cancelled or failed run.
+                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,
+                        Hold overlapping PRs,Update overlapping PR,
+                        human-signoff pending,human-signoff evaluate,human-signoff status,
+                        needs-a-human label,human-approved fingerprint"). These
+                        check-runs land on master HEAD and test no master code.
+  IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default: the same
+                        list). Same reason, for a cancelled or failed run.
   GH_API_CMD            Override the API command (testing only).
 
 Fixed inputs (never read from the environment):
@@ -172,8 +173,8 @@ GATE_RC=0
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
-IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
-IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
+IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint}" \
+IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint}" \
 GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \
 GATING_RANGE_BASE="$PROD_SHA" \
 GATING_TIP_WORKFLOWS="PR meta checks" \

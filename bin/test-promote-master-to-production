@@ -13,6 +13,7 @@
 #           a cancelled or pending recheck passes; real reds and near-miss
 #           names (recheck-foo, rech) still block.
 #           The same holds for `recap` (sim-recap.yml): R6-R9.
+#   Part S  every human-signoff.yml job name is ignored by exact name (backlog#2666).
 #   Part B  bin/promote-master-to-production against a real local bare repo used
 #           as `origin`. Proves the fast-forward-only property by making the
 #           remote DIVERGE and asserting the ref is untouched afterwards.
@@ -842,10 +843,11 @@ R_SHA="$DSHA"
 R_PENDING="$(sed -n 's/^IGNORE_PENDING_CHECKS="\${IGNORE_PENDING_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 R_FAILED="$(sed -n 's/^IGNORE_FAILED_CHECKS="\${IGNORE_FAILED_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 # expect() compares exit codes with -eq, so the string defaults use a plain test.
-if [ "$R_PENDING" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-pending-default"
-else h_fail "R0-promote-pending-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_PENDING]"; fi
-if [ "$R_FAILED" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" ]; then h_pass "R0-promote-failed-default"
-else h_fail "R0-promote-failed-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR], got [$R_FAILED]"; fi
+R_WANT="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint"
+if [ "$R_PENDING" = "$R_WANT" ]; then h_pass "R0-promote-pending-default"
+else h_fail "R0-promote-pending-default" "want [$R_WANT], got [$R_PENDING]"; fi
+if [ "$R_FAILED" = "$R_WANT" ]; then h_pass "R0-promote-failed-default"
+else h_fail "R0-promote-failed-default" "want [$R_WANT], got [$R_FAILED]"; fi
 
 r_run() { # <fixture-file>; sets r_out and r_rc
   r_rc=0
@@ -853,6 +855,52 @@ r_run() { # <fixture-file>; sets r_out and r_rc
     MIN_REQUIRED_CHECKS=1 MAX_WALKBACK=0 GH_API_CMD="cat $1 #" \
     "$GREEN" "$R_SHA" 2>&1)" || r_rc=$?
 }
+
+# Part S: human-signoff.yml runs on workflow_run, so its check-runs for other
+# PRs land on master HEAD. Names come from the workflow file (backlog#2666).
+S_WF="$SCRIPT_DIR/../.github/workflows/human-signoff.yml"
+mapfile -t S_NAMES < <(awk '/^jobs:/{j=1;next} j && /^    name: /{sub(/^    name: /,""); sub(/[[:space:]]+$/,""); print}' "$S_WF")
+S_JOBS="$(awk '/^jobs:/{j=1;next} j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{n++} END{print n+0}' "$S_WF")"
+# A job with no name: reports its key as the check name, so counts must match.
+if [ "$S_JOBS" -gt 0 ] && [ "${#S_NAMES[@]}" -eq "$S_JOBS" ]; then h_pass "S0-every-signoff-job-named"
+else h_fail "S0-every-signoff-job-named" "jobs=$S_JOBS names=${#S_NAMES[@]}"; fi
+
+s_red=("phpunit:completed:failure")
+for s_name in "${S_NAMES[@]}"; do
+  s_red+=("$s_name:completed:cancelled")
+  for s_list in "$R_PENDING" "$R_FAILED"; do
+    case ",$s_list," in
+      *",$s_name,"*) h_pass "S1-listed-$s_name" ;;
+      *) h_fail "S1-listed-$s_name" "add it to both promoter defaults and the P10 siblings" ;;
+    esac
+  done
+  mkfixture "$TMP/S-cancelled.json" "phpunit:completed:success" "$s_name:completed:cancelled"
+  r_run "$TMP/S-cancelled.json"
+  expect     "S2-cancelled-passes-$s_name" 0 "$r_rc"
+  expect_out "S2-cancelled-log-$s_name"    "ignoring failed: $s_name (cancelled)" "$r_out"
+  mkfixture "$TMP/S-pending.json" "phpunit:completed:success" "$s_name:in_progress:null"
+  r_run "$TMP/S-pending.json"
+  expect     "S3-pending-passes-$s_name" 0 "$r_rc"
+  expect_out "S3-pending-log-$s_name"    "IGNORE_PENDING_CHECKS active — ignoring while pending: $s_name" "$r_out"
+done
+
+# S4. a real red still blocks while every signoff run is cancelled
+mkfixture "$TMP/S-real-red.json" "${s_red[@]}"
+r_run "$TMP/S-real-red.json"
+expect     "S4-real-red-blocks" 1 "$r_rc"
+expect_out "S4-real-red-detail" "checks failed: phpunit (failure)" "$r_out"
+
+# S5. near-miss names are not ignored, cancelled or pending
+for s_miss in "human-signoff" "human-signoff evaluate-foo" "Human-signoff evaluate" "needs-a-human" "human-approved fingerprints"; do
+  mkfixture "$TMP/S-miss.json" "phpunit:completed:success" "$s_miss:completed:cancelled"
+  r_run "$TMP/S-miss.json"
+  expect     "S5-near-miss-blocks-$s_miss" 1 "$r_rc"
+  expect_out "S5-near-miss-detail-$s_miss" "checks failed: $s_miss (cancelled)" "$r_out"
+  mkfixture "$TMP/S-miss.json" "phpunit:completed:success" "$s_miss:in_progress:null"
+  r_run "$TMP/S-miss.json"
+  expect     "S5-near-miss-pending-blocks-$s_miss" 1 "$r_rc"
+  expect_out "S5-near-miss-pending-detail-$s_miss" "checks still running" "$r_out"
+done
 
 # R1. recheck cancelled, real tests green -> passes
 printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-recheck-cancelled.json"

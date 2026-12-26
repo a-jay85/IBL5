@@ -2520,15 +2520,15 @@ run_between_plans_canary() {
     # .github/workflows/promote-to-production.yml `Promote master to
     # production`) are in flight on every just-merged master, so without this
     # the verdict is "pending" at every plan boundary and master health goes
-    # unchecked. They are ignored here ONLY while pending. A completed red
-    # `deploy` run still lands in "checks failed:" below and parks. Exact names.
+    # unchecked. This list ignores them ONLY while pending. The failed list
+    # below says which completed runs are ignored. Exact names.
     # IGNORE_FAILED_CHECKS lists helper workflows that test no code, whose
     # FAILURE must not park the queue. "Keep the merge-line head current"
     # (.github/workflows/update-behind-prs.yml) fails on transient GitHub API
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2559,10 +2559,15 @@ run_between_plans_canary() {
     # bin/promote-master-to-production exits 1 on any failing outcome, a GitHub
     # API error included, and it tests no code of its own. One HTTP 502 turned
     # it red on a healthy master and could park the queue (backlog#2419). The
-    # workflow failure alert still reports that red. A red `deploy` or any real
+    # workflow failure alert still reports that red. Any real
     # test job still parks. Exact names.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
+    # The five job names of .github/workflows/human-signoff.yml are in BOTH
+    # lists. It runs on workflow_run, so check-runs for other PRs land on
+    # master HEAD, pending or cancelled. They test no master code (backlog#2666).
+    # `deploy` (.github/workflows/pages-deploy.yml) is in both lists too. It
+    # publishes reports and tests no code, so a red one is ignored (backlog#2552).
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,deploy" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"

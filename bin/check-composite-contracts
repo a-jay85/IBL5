@@ -716,7 +716,8 @@ else
   # `reviewer-eval-grow` (reviewer-eval-grow.yml, weekly cron on master, tests no code) too.
   # `deploy` (pages-deploy.yml, dispatched with --ref master by e2e-tests.yml and vr-refresh.yml, tests no code) too.
   # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml, cron and dispatch on master, test no code) too.
-  p10_val="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"
+  # The five human-signoff.yml job names (workflow_run, lands on master HEAD, tests no code) too.
+  p10_val="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint"
   p10_bad=""
   for var in IGNORE_PENDING_CHECKS IGNORE_FAILED_CHECKS; do
     wf_val="$(sed -n "s/^ *${var}: *//p" "$pp_file" | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//')"

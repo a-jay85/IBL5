@@ -74,9 +74,10 @@ if [ "${SKIP_CI_CHECK:-0}" != "1" ]; then
     # "recheck" (.github/workflows/text-hold-recheck-run.yml) lands on master HEAD from PR body edits and tests no code; it is ignored the same way.
     # "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored the same way.
     # "deploy" (.github/workflows/pages-deploy.yml) lands on master HEAD when e2e-tests.yml or vr-refresh.yml dispatch it with --ref master and tests no code; it is ignored the same way.
+    # The five job names of .github/workflows/human-signoff.yml are ignored the same way: it runs on workflow_run, so runs for other PRs land on master HEAD and test no master code.
     SKIP_CHECKS="Promote master to production,Auto-promotion paused" \
-    IGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \
-    IGNORE_FAILED_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \
+    IGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint" \
+    IGNORE_FAILED_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint" \
         "$SCRIPT_ROOT/bin/check-master-ci-green" "$MASTER_SHA" || fail "master HEAD is not green on CI (set SKIP_CI_CHECK=1 to bypass)"
 fi
 

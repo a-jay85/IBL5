@@ -23,8 +23,8 @@
 # pending at every boundary, the canary passes
 # IGNORE_PENDING_CHECKS="deploy,Promote master to production" to the script.
 # That list drops a name ONLY while status != completed. A completed red
-# `deploy` run is still "checks failed:" and parks. A completed red promoter
-# run is dropped by the failed list (promoter cases P1-P4). Cases 12-15 pin the
+# `deploy` or promoter run is dropped by the failed list (case 14, promoter
+# cases P1-P4), and a red real job still parks. Cases 12-15 pin the
 # exact list the canary passes and drive the real script through the extracted
 # function for green / red / non-listed-pending.
 # The canary also passes IGNORE_FAILED_CHECKS="Keep the merge-line head
@@ -42,7 +42,7 @@
 # The failed list also carries `Promote master to production`. The promoter
 # exits 1 on a GitHub API error and tests no code. Promoter cases P1-P4 cover
 # promoter-red (green), beside a real red (parks), beside a red `deploy`
-# (parks), and a near-miss name (parks).
+# (both ignored, green), and a near-miss name (parks).
 # Both lists also carry `recheck`, the only job of
 # .github/workflows/text-hold-recheck-run.yml. Superseded PR body edits
 # cancel it on master HEAD, and it tests no code. Case 12 pins it; cases
@@ -68,6 +68,7 @@
 # Run: bin/test-automouse-canary  (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+SIGNOFF_WF="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.github/workflows/human-signoff.yml"
 set -u
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -421,8 +422,18 @@ fi
 setup_case "PASS: 3 check-run(s) all green" 0 0
 RC=0; run_between_plans_canary || RC=$?
 expect "ignore-list-stub-rc"         0 "$RC"
-same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env")"
-same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env-failed")"
+same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint" "$(cat "$SANDBOX/ci-env")"
+same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR,human-signoff pending,human-signoff evaluate,human-signoff status,needs-a-human label,human-approved fingerprint,deploy" "$(cat "$SANDBOX/ci-env-failed")"
+mapfile -t signoff_names < <(awk '/^jobs:/{j=1;next} j && /^    name: /{sub(/^    name: /,""); sub(/[[:space:]]+$/,""); print}' "$SIGNOFF_WF")
+[ "${#signoff_names[@]}" -gt 0 ] || h_fail "canary-signoff-names-found" "no job names in $SIGNOFF_WF"
+for s_name in "${signoff_names[@]}"; do
+  for envf in ci-env ci-env-failed; do
+    case ",$(cat "$SANDBOX/$envf")," in
+      *",$s_name,"*) h_pass "canary-ignores-$envf-$s_name" ;;
+      *) h_fail "canary-ignores-$envf-$s_name" "add it to both canary lists in bin/automouse/run" ;;
+    esac
+  done
+done
 
 # --- Cases 13-15: real script THROUGH the extracted canary function ----------
 # setup_case's stub is replaced by a wrapper that execs the real script against
@@ -448,12 +459,26 @@ expect "real-ignored-pending-is-green"      0 "$RC"
 want   "real-ignored-pending-logs-pass"     "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
 want   "real-ignored-pending-logs-ignore"   "$(cat "$LOG")" "IGNORE_PENDING_CHECKS active — ignoring while pending: Promote master to production, deploy"
 
-# 14. deploy completed failure -> "checks failed:" -> rc 1 (park)
+# 14. deploy completed failure, real tests green -> ignored (rc 0), backlog#2552
 setup_case "unused" 0 0
 real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-ignored-red-parks"             1 "$RC"
-want   "real-ignored-red-detail"            "$CANARY_DETAIL" "checks failed: deploy (failure)"
+expect "real-deploy-red-ignored"             0 "$RC"
+want   "real-deploy-red-logs-pass"           "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
+
+# 14b. deploy red AND phpunit red -> the real one still parks (rc 1)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-deploy-plus-real-red-parks"     1 "$RC"
+want   "real-deploy-plus-real-red-detail"    "$CANARY_DETAIL" "checks failed: phpunit (failure)"
+
+# 14c. near-miss name: a red `Deploy` (capital D) is NOT ignored -> parks (rc 1)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Deploy","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-deploy-near-miss-parks"         1 "$RC"
+want   "real-deploy-near-miss-detail"        "$CANARY_DETAIL" "checks failed: Deploy (failure)"
 
 # 15. a NON-listed check pending -> still "checks still running" -> rc 4 (proceed)
 setup_case "unused" 0 0
@@ -504,12 +529,12 @@ RC=0; run_between_plans_canary || RC=$?
 expect "real-promoter-plus-real-red-parks"   1 "$RC"
 want   "real-promoter-plus-real-red-detail"  "$CANARY_DETAIL" "checks failed: phpunit (failure)"
 
-# P3. promoter failure AND a deploy failure -> deploy still parks (rc 1)
+# P3. promoter failure AND a deploy failure -> both ignored, neither parks (rc 0)
 setup_case "unused" 0 0
 real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-09-06T10:00:00Z","started_at":"2026-09-06T09:00:00Z"},{"name":"Promote master to production","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:03:00Z","started_at":"2026-09-06T10:02:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-09-06T10:05:00Z","started_at":"2026-09-06T10:01:00Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-promoter-plus-deploy-red-parks" 1 "$RC"
-want   "real-promoter-plus-deploy-red-detail" "$CANARY_DETAIL" "checks failed: deploy (failure)"
+expect "real-promoter-plus-deploy-red-neither-parks" 0 "$RC"
+want   "real-promoter-plus-deploy-red-neither-logs-pass" "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
 
 # P4. a near-miss name is not ignored -> parks (exact-name match only)
 setup_case "unused" 0 0

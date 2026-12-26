@@ -43,15 +43,15 @@ SCORE_LINE_PREFIX = "llm-calls-eval"
 # ---------------------------------------------------------------------------
 
 _GIT_CONFIG = (("user.name", "eval"), ("user.email", "eval@example.invalid"),
-               ("core.hooksPath", "/dev/null"), ("commit.gpgsign", "false"),
+               ("commit.gpgsign", "false"),
                ("diff.noprefix", "false"), ("diff.mnemonicPrefix", "false"),
                ("diff.algorithm", "myers"), ("core.abbrev", "7"))
 
 
 def _git_env() -> dict:
-    # A git hook sets these, and they would point every call at the real repo.
+    # A git hook sets some of these, and they would point every call at the real repo.
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+           if not k.startswith("GIT_") or k == "GIT_EXEC_PATH"}
     env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -76,7 +76,7 @@ def _write_side(repo: Path, files: list, side: str) -> None:
 def build_classification(case: dict, repo_dir: Path) -> Classification:
     """Build a throwaway repo for the case and run the production classifier on it."""
     repo = Path(repo_dir)
-    _git(repo, "init", "-q")
+    _git(repo, "init", "-q", "--template=")  # an empty template: no hooks to run
     _git(repo, "symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")
     for key, value in _GIT_CONFIG:
         _git(repo, "config", key, value)

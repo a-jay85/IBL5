@@ -105,6 +105,21 @@ def test_validate_rejects_label_the_flags_cannot_decide():
             in _errors(corpus))
 
 
+def test_render_ignores_inherited_git_hooks_and_config(tmp_path, monkeypatch):
+    case = load_corpus(ev.CORPUS)["cases"][0]
+    want = ev._render_in_tempdir(case)[1]
+    hook = tmp_path / "template/hooks/pre-commit"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(tmp_path / "template"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "missing"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "diff.noprefix")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    assert ev._render_in_tempdir(case)[1] == want
+
+
 def test_prompt_never_contains_case_id(tmp_path):
     for index, case in enumerate(_corpus()["cases"]):
         repo = tmp_path / str(index)

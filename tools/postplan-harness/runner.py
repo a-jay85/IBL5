@@ -86,7 +86,7 @@ from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
-from harness import slim_review
+from harness import slim_reuse, slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -835,20 +835,38 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             except Exception:
                 own_id = ""   # fail closed: an unreadable own-change diff never carries
             reviewed_tree = git.head_tree()
-            try:
-                res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
-                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
-            except HarnessError as e:
-                # The run stops on a usage limit or an expired login. An earlier run's arm
-                # must not merge the commits Phase 2 just pushed, which no seat has read.
-                if e.kind in slim_review.TERMINAL_KINDS:
-                    try:
-                        gh.pr_disable_auto_merge(pr)
-                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
-                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
-                raise
+            anchors = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
+                       "own_id": own_id, "plan_hash": plan_hash}
+            harness_checks = jsb_proof.harness_section(res.jsb_proof)
+            # A refire with identical inputs reuses the earlier clean review (backlog#2239).
+            # Any doubt returns None and the seat runs.
+            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)
+            prior_review, no_reuse = slim_reuse.reusable(state.slim_review, pr, anchors,
+                                                         fingerprint)
+            if prior_review is not None:
+                res.slim_review = prior_review
+                log(f"slim-review: reused the clean review from {prior_review['reused_from']}; "
+                    "no seat call")
+            else:
+                log(f"slim-review: running the seat ({no_reuse})")
+                try:
+                    res.slim_review = slim_review.run(
+                        llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                        (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                        harness_checks=harness_checks)
+                except HarnessError as e:
+                    # The run stops on a usage limit or an expired login. An earlier run's arm
+                    # must not merge the commits Phase 2 just pushed, which no seat has read.
+                    if e.kind in slim_review.TERMINAL_KINDS:
+                        try:
+                            gh.pr_disable_auto_merge(pr)
+                        except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                            log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                    raise
+                # Snapshot before apply_hold and before any delta review edits the record.
+                # A held or degraded review stores None and clears the older entry.
+                fresh = slim_reuse.entry(res.slim_review, pr, anchors, fingerprint, out_dir)
+                state.slim_review = fresh
             # After the seat replied, so the seat cannot drop the finding.
             res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
@@ -859,8 +877,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.slim_review["head"] = git.head()
             except Exception as exc_:  # an unknown head makes every arm site hold
                 log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
-            res.slim_review["anchors"] = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
-                                          "own_id": own_id, "plan_hash": plan_hash}
+            res.slim_review["anchors"] = dict(anchors)
             state.checkpoint("slim_review", res)
             _write_slim_done_marker(pr, res.slim_review, log)
 

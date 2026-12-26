@@ -29,6 +29,7 @@ STATE_KEYS = (
     "arm",
     "sticky_comment_id",
     "ci",
+    "slim_review",
     "first_seen_at",
     "pause_edit_sid",
     "run_started_at",
@@ -80,6 +81,8 @@ class StateFile:
         except Exception:
             self.previous = {}
             log("state: previous file unreadable — rewriting")
+        # A clean seat review a later run may reuse (harness/slim_reuse.py), or None.
+        self.slim_review = self.previous.get("slim_review")
 
     def checkpoint(self, phase: str, res, *, review_gates=None, reviewed_head=None) -> None:
         """Write a state snapshot; never raises — failures are logged only."""
@@ -147,6 +150,7 @@ class StateFile:
                 "arm": arm,
                 "sticky_comment_id": res.sticky_comment_id,
                 "ci": ci,
+                "slim_review": self.slim_review,
                 "first_seen_at": self.previous.get("first_seen_at") or self.run_started_at,
                 # ADR-0143 addendum 2026-10-10: S whose interrupted edit awaits discard
                 "pause_edit_sid": getattr(res, "pause_edit_sid", None),

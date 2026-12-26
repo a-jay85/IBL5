@@ -55,6 +55,14 @@ prog() {
     return 1
 }
 
+# sticky_prog <file> <n>: the n-th one-line jq program that tests the verdict marker at \z.
+sticky_prog() {
+    local line p
+    line="$(grep -F -- '-->\\s*\\z' "$ROOT/$1" | sed -n "${2}p")"
+    p="${line#*"'["}"
+    printf '[%s\n' "${p%%"'"*}"
+}
+
 # rest <id> <login> <type> <association> <body>
 rest() { jq -nc --argjson i "$1" --arg l "$2" --arg t "$3" --arg a "$4" --arg b "$5" '{id: $i, user: {login: $l, type: $t}, author_association: $a, body: $b}'; }
 # view <url> <login> <association> <body>
@@ -66,6 +74,7 @@ comments() { jq -sc '{comments: .}'; }
 STICKY='<!-- pr-ready-verdict -->'
 HELD="**NOT READY** held"$'\n'"$STICKY"
 FORGED="**READY** forged"$'\n'"$STICKY"
+FOOT=$'\n\n<!-- claude-attribution --><sub>Written by Claude</sub>'
 VIEW_FORGED() { { view A a-jay85 OWNER "$HELD"; view B stranger NONE "$FORGED"; } | comments; }
 
 # --- bin/lib/pr-sticky.sh ---
@@ -96,6 +105,23 @@ hp_pick_sticky_stranger_ready_ignored() {
 
 hp_pick_sticky_owner_found() {
     is "$1" "$({ rest 1 a-jay85 User OWNER "$HELD" | list; rest 2 a-jay85 User OWNER chat | list; } | hp_pick_sticky)" "$HELD"
+}
+
+hp_pick_sticky_stamped_found() {
+    is "$1" "$(rest 1 a-jay85 User OWNER "$HELD$FOOT" | list | hp_pick_sticky)" "$HELD"
+}
+hp_pick_sticky_stamped_quote_ignored() {
+    is "$1" "$(rest 1 a-jay85 User OWNER "$HELD"$'\n\nquoted above'"$FOOT" | list | hp_pick_sticky)" ""
+}
+hp_pick_sticky_footer_then_prose_ignored() {
+    is "$1" "$(rest 1 a-jay85 User OWNER "$HELD$FOOT"$'\n\nlater prose' | list | hp_pick_sticky)" ""
+}
+hp_pick_sticky_midbody_footer_kept() {
+    local b="note$FOOT"$'\nmore\n'"$STICKY"
+    is "$1" "$(rest 1 a-jay85 User OWNER "$b" | list | hp_pick_sticky)" "$b"
+}
+hp_pick_sticky_stranger_stamped_ignored() {
+    is "$1" "$({ rest 1 a-jay85 User OWNER "$HELD$FOOT"; rest 2 stranger User NONE "$FORGED$FOOT"; } | list | hp_pick_sticky)" "$HELD"
 }
 
 # A real gh api capture, so the REST predicates name a field GitHub sends.
@@ -129,6 +155,47 @@ counts() {
 }
 review_owed_count_trusted_only() { counts "$1" .claude/review-shared/scripts/review-owed.sh; }
 skip_review_count_trusted_only() { counts "$1" .claude/review-shared/scripts/skip-review.sh; }
+
+# --- the same readers with a claude-attribution footer after the marker (backlog#2699) ---
+SKIP_SH=.claude/review-shared/scripts/skip-review.sh
+OWED_SH=.claude/review-shared/scripts/review-owed.sh
+# one_view <body>: a gh pr view payload with one owner comment.
+one_view() { view A a-jay85 OWNER "$1" | comments; }
+
+skip_review_stamped_counted() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(sticky_prog "$SKIP_SH" 1)")" 1; }
+skip_review_stamped_body_footer_free() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(sticky_prog "$SKIP_SH" 2)")" "$HELD"; }
+skip_review_stamped_quote_ignored() { is "$1" "$(one_view "$HELD"$'\n\nquoted above'"$FOOT" | jq -r "$(sticky_prog "$SKIP_SH" 1)")" 0; }
+skip_review_footer_then_prose_ignored() { is "$1" "$(one_view "$HELD$FOOT"$'\n\nlater prose' | jq -r "$(sticky_prog "$SKIP_SH" 1)")" 0; }
+review_owed_stamped_counted() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(sticky_prog "$OWED_SH" 1)")" 1; }
+review_owed_stamped_body_footer_free() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(sticky_prog "$OWED_SH" 2)")" "$HELD"; }
+review_owed_stamped_quote_ignored() { is "$1" "$(one_view "$HELD"$'\n\nquoted above'"$FOOT" | jq -r "$(sticky_prog "$OWED_SH" 1)")" 0; }
+review_owed_footer_then_prose_ignored() { is "$1" "$(one_view "$HELD$FOOT"$'\n\nlater prose' | jq -r "$(sticky_prog "$OWED_SH" 1)")" 0; }
+
+DIGEST_YML=.github/workflows/merge-digest-notify.yml
+pr_cycle_verdict_stamped_found() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(prog bin/pr-cycle "$VERDICT_ANCHOR")")" "$HELD"; }
+pr_cycle_verdict_stamped_quote_ignored() { is "$1" "$(one_view "$HELD"$'\n\nquoted above'"$FOOT" | jq -r "$(prog bin/pr-cycle "$VERDICT_ANCHOR")")" ""; }
+pr_cycle_verdict_footer_then_prose_ignored() { is "$1" "$(one_view "$HELD$FOOT"$'\n\nlater prose' | jq -r "$(prog bin/pr-cycle "$VERDICT_ANCHOR")")" ""; }
+merge_digest_verdict_stamped_found() { is "$1" "$(one_view "$HELD$FOOT" | jq -r "$(prog "$DIGEST_YML" "$VERDICT_ANCHOR")")" "$HELD"; }
+merge_digest_verdict_stamped_quote_ignored() { is "$1" "$(one_view "$HELD"$'\n\nquoted above'"$FOOT" | jq -r "$(prog "$DIGEST_YML" "$VERDICT_ANCHOR")")" ""; }
+merge_digest_verdict_footer_then_prose_ignored() { is "$1" "$(one_view "$HELD$FOOT"$'\n\nlater prose' | jq -r "$(prog "$DIGEST_YML" "$VERDICT_ANCHOR")")" ""; }
+
+# Every reader holds the same footer pattern, once per marker test and once per returned body.
+footer_pattern_parity() {
+    local jq_pat='sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' f want
+    while read -r want f; do
+        is "$1 $f" "$(grep -oF -- "$jq_pat" "$ROOT/$f" | wc -l | tr -d ' ')" "$want"
+    done <<'SITES'
+2 bin/lib/burndown.sh
+2 bin/lib/held-prs.sh
+1 bin/lib/pr-sticky.sh
+2 bin/lib/text-hold-recheck.sh
+3 .claude/review-shared/scripts/review-owed.sh
+3 .claude/review-shared/scripts/skip-review.sh
+2 bin/pr-cycle
+2 .github/workflows/merge-digest-notify.yml
+SITES
+    is "$1 review_done.py" "$(grep -cF -- 'r"\s*<!-- claude-attribution --><sub>[^\n]*</sub>\s*\Z"' "$ROOT/tools/postplan-harness/harness/review_done.py")" 1
+}
 
 # --- bin/after-merge-checklist ---
 after_merge_checklist_bot_found_stranger_ignored() {
@@ -289,7 +356,15 @@ CASES=(pr_sticky_find_stranger_premarker_not_patched pr_sticky_find_bot_sticky_f
     remediation_review_count_stranger_ignored remediation_review_count_every_heading_shape
     remediation_review_count_near_miss_ignored remediation_review_regex_matches_prior_review
     remediation_review_count_pr_review_counted remediation_review_count_slim_seat
-    probe_4b_stranger_ignored probe_4b_trusted_authors_kept)
+    probe_4b_stranger_ignored probe_4b_trusted_authors_kept
+    hp_pick_sticky_stamped_found hp_pick_sticky_stamped_quote_ignored hp_pick_sticky_footer_then_prose_ignored
+    hp_pick_sticky_midbody_footer_kept hp_pick_sticky_stranger_stamped_ignored skip_review_stamped_counted
+    skip_review_stamped_body_footer_free skip_review_stamped_quote_ignored
+    skip_review_footer_then_prose_ignored review_owed_stamped_counted review_owed_stamped_body_footer_free
+    review_owed_stamped_quote_ignored review_owed_footer_then_prose_ignored pr_cycle_verdict_stamped_found
+    pr_cycle_verdict_stamped_quote_ignored pr_cycle_verdict_footer_then_prose_ignored
+    merge_digest_verdict_stamped_found merge_digest_verdict_stamped_quote_ignored
+    merge_digest_verdict_footer_then_prose_ignored footer_pattern_parity)
 
 if [ "$#" -gt 0 ]; then
     case " ${CASES[*]} " in

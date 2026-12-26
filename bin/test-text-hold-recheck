@@ -25,6 +25,19 @@ MD_ONE='**Merge danger:** Door: one-way · Blast radius: localized · Why: the c
 BODY_FIXED=$(printf '## Summary\nx\n\n%s\n' "$MD_TWO")
 BODY_ONE_WAY=$(printf '## Summary\nx\n\n%s\n' "$MD_ONE")
 
+# --- one trailing claude-attribution footer (backlog#2699) --------------------------
+ATTR=$'\n\n<!-- claude-attribution --><sub>Written by Claude</sub>'
+READY_STICKY=$'READY\n'"$THR_STICKY_MARKER"
+# thr_pick_of <body> [login]: what the picker returns for one comment.
+thr_pick_of() {
+    jq -n --arg b "$1" --arg l "${2:-a-jay85}" '[{user: {login: $l}, body: $b}]' > "$TMP/stamped.json"
+    thr_pick_trusted_sticky "$TMP/stamped.json" a-jay85
+}
+expect stamped_sticky_picked "$(thr_pick_of "$READY_STICKY$ATTR")" "$READY_STICKY"
+expect stamped_quoted_marker_ignored "$(thr_pick_of "$READY_STICKY"$'\n\nquoted above'"$ATTR")" ""
+expect footer_then_prose_ignored "$(thr_pick_of "$READY_STICKY$ATTR"$'\n\nlater prose')" ""
+expect stamped_stranger_ignored "$(thr_pick_of "$READY_STICKY$ATTR" stranger)" ""
+
 # --- decision library (matrix rows 5-19) -------------------------------------------
 
 expect held20_is_not_a_text_hold \

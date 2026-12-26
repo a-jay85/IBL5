@@ -346,6 +346,14 @@ if should_run state_red; then
     watch_state
     h_eq "state: attempt 2 ($row) above a success is unsettled" "unsettled unsettled" "$(tests_state)"
   done
+  for row_end in timed_out startup_failure; do
+    state_newest "$(run_json 113 "$T" master completed "$row_end" 1 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+    watch_state
+    h_eq "state: attempt 1 $row_end above a success is unsettled" "unsettled unsettled" "$(tests_state)"
+  done
+  state_newest "$(run_json 113 "$T" master completed cancelled 1 "$REPO")" "$(run_json 112 "$T" master completed success 1 "$REPO")"
+  watch_state
+  h_eq "state: attempt 1 cancelled above a success is green" "green green" "$(tests_state)"
   state_newest "$(run_json 113 "$T" master completed success 2 "$REPO")" "$(run_json 112 "$T" master completed failure 2 "$REPO")"
   watch_state
   h_eq "state: a rerun that passed is green" "green green" "$(tests_state)"

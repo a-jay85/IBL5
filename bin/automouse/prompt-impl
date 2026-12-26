@@ -639,6 +639,19 @@ if [ -z "${PLAN_PATH:-}" ]; then
 fi
 PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
 GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefire-verify"
+"$GATE" --plan "$PLAN_PATH" --stage rehearse
+```
+```bash
+# Bash calls do not share variables, so rebuild the plan path from the queue entry
+NIGHTLY_DIR="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+# Queue entries are NNN-<slug>.md, so resolve the entry by slug, as the top of this prompt does
+if [ -z "${PLAN_PATH:-}" ]; then
+    source /Users/ajaynicolas/GitHub/IBL5/bin/lib/automouse-queue-order.sh
+    PLAN_ENTRY=$(queue_entry_for_slug "$NIGHTLY_DIR/queue" "$PLAN_FILE") && PLAN_PATH="$NIGHTLY_DIR/queue/$PLAN_ENTRY"
+fi
+PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
+GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefire-verify"
 XM_OUT="$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"
 "$GATE" --plan "$PLAN_PATH" --stage exec-mutations > "$XM_OUT" 2>&1; XM_RC=$?
 cat "$XM_OUT"; (exit "$XM_RC")
@@ -646,11 +659,11 @@ cat "$XM_OUT"; (exit "$XM_RC")
 
 Act on each exit code:
 
-- `0`: next stage. When all seven return 0, proceed to Step 7. Before Step 7, run
+- `0`: next stage. When all eight return 0, proceed to Step 7. Before Step 7, run
   `### Pre-fire code review (last)` below.
 - `1`: a check failed. The output names the matrix row or stage. Fix the production
   code or the test the plan asked for. Never edit the plan's Verification Matrix, and
-  never weaken an assertion. Commit a checkpoint and rerun all seven stages, because
+  never weaken an assertion. Commit a checkpoint and rerun all eight stages, because
   the fix changed the tree. A stage still at `1` never proceeds to Step 7. At the
   budget wall, take the Step 6.7 no-handoff STOP path.
 - A `WARN phases (advisory` line from `phases`: each `MISSING-PHASE: <n>` line above it
@@ -673,7 +686,7 @@ Act on each exit code:
   check timed out or could not start; rerun the stage once, and if a row is still UNDECIDED,
   go to Step 7 and add `"prefire_deferred": ["exec-mutations: <the UNDECIDED line>"]`.
   The fire point reruns the stage with larger limits (300 s per check run, 1800 s total).
-  When you stop with this stage still at `1` and the other six stages last returned `0`
+  When you stop with this stage still at `1` and the other seven stages last returned `0`
   (the Step 6.7 no-handoff STOP path or § Error Handling), add a `## Failing mutation rows`
   section to the skip report. Its body is exactly the output of this command, unchanged:
   `source "$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/plan-mutation-defect.sh" && pmd_failed_rows "$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"`.
@@ -699,11 +712,11 @@ Act on each exit code:
 - `2`: usage error. Use the Error Handling path in Step 8.
 
 Never pass `--bypass`; the gate refuses it under `CLAUDE_HEADLESS`. If there is no
-plan file, drop `--plan "$PLAN_PATH"`. The phases, matrix and exec-mutations stages then skip, and the phpunit, pytest, shell and static-guards stages still run.
+plan file, drop `--plan "$PLAN_PATH"`. The phases, matrix and exec-mutations stages then skip, and the phpunit, pytest, shell, static-guards and rehearse stages still run.
 
 ### Pre-fire code review (last)
 
-After all seven stages return 0, run post-plan's code review on the tree before you hand off.
+After all eight stages return 0, run post-plan's code review on the tree before you hand off.
 It runs the main checkout's reviewer, so a finding on a gate or harness script reaches you
 while you can still fix it. Every bash block in this step is its own shell, so this one
 rebuilds the plan path. Run it in the foreground with `timeout: 600000`:
@@ -727,7 +740,7 @@ Act on each exit code:
   (`bin/check-*`, `.github/workflows/**`, `.claude/rules/**`) count too. Write one disposition
   per printed finding to `"$(git rev-parse --git-path prefire-dispositions.json)"`. The file is a
   bare JSON list of `{"path", "line", "action", "reason"}`, where `action` is `fixed` or
-  `declined`. If the tree changed, commit a checkpoint and rerun all seven stages. Then run the
+  `declined`. If the tree changed, commit a checkpoint and rerun all eight stages. Then run the
   same block once more with `--stage review --dispositions <that file>`. Proceed to Step 7
   after that second review, whatever it prints. A later edit makes post-plan decline the
   carry and review in full, which is allowed. The stage refuses a third run.

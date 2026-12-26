@@ -1003,7 +1003,7 @@ case_shell_stage_rejects_unknown() {
     shell_case
     run_gate --stage shells
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'shells')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, rehearse, exec-mutations, local-mutations, review, or all (got 'shells')"
 }
 
 # write_plan <row-line>...  — each argument is a full table row.
@@ -2108,7 +2108,7 @@ test_all_never_invokes_infection() {
     chmod +x "$R/bin/mutation-diff" "$R/ibl5/bin/check-infection-excludes"
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
     want_cnt mutation 0
     want_cnt excludes 0
     [ ! -e "$D/mutation-diff-called" ] || note "bin/mutation-diff ran under --stage all"
@@ -2354,7 +2354,7 @@ assert_step_6_9_blocks_set_plan_path() { # <prompt-impl path>
         [ "$got" = "--plan $want --stage $stage" ] \
             || note "$stage block called the gate with '$got'"
     done
-    # The pre-fire code review block follows the six stage blocks; it is never part of all.
+    # The pre-fire code review block follows the eight stage blocks; it is never part of all.
     i=$((i + 1))
     if [ ! -f "$D/blocks/$i.sh" ]; then
         note "Step 6.9 has no bash block for review"
@@ -2568,7 +2568,7 @@ case_fire_point_skips_exec_mutations() {
     OUT=$(cd "$R" && PREFIRE_EXEC_MUTATIONS_LIB="$D/stubs/xmlib-sentinel" "$GATE" --base master --plan "$PLAN" --fire-point 2>&1); RC=$?
     want_rc 0
     refute_out "exec-mutations passed"
-    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
     [ ! -e "$D/xmlib-called" ] || note "plan-exec-mutations ran at the fire point"
 }
 
@@ -3042,7 +3042,7 @@ test_xm_bad_stage_rejected() {
     new_case
     run_gate --stage exec_mutations
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, rehearse, exec-mutations, local-mutations, review, or all"
 }
 
 # ---------------------------------------------------------------------------
@@ -3208,7 +3208,7 @@ test_all_runs_local_mutations() {
     lm_plan 'grep -qx a ibl5/tracked.txt'
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
     want_out "local-mutations passed"
 }
 
@@ -3226,7 +3226,7 @@ test_prompt_impl_runs_fire_point_stages() {
     OUT=$(cat "$REPO/bin/automouse/prompt-impl")
     want_out '--stage exec-mutations'
     want_out '--stage static-guards'
-    want_out 'When all seven return 0, proceed to Step 7.'
+    want_out 'When all eight return 0, proceed to Step 7.'
     want_out "Never edit a"
     want_out 'never delete a mutation block'
     want_out 'Never move a phase to `## Out of Scope`'
@@ -3991,7 +3991,7 @@ test_stage_rejects_unknown_name_lists_pytest() {
     new_case
     run_gate --stage pytests
     want_rc 2
-    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got 'pytests')"
+    want_out "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, rehearse, exec-mutations, local-mutations, review, or all (got 'pytests')"
 }
 
 test_pytest_all_includes_pytest_stage() {
@@ -4000,7 +4000,7 @@ test_pytest_all_includes_pytest_stage() {
     touch_file tools/postplan-harness/tests/test_unrelated.py
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
     want_cnt pytest 1
 }
 
@@ -4126,7 +4126,7 @@ case_review_not_in_all() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)"
+    want_out "all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
     [ ! -e "$CNT/review_argv" ] || note "--stage all ran the review harness"
     unset PREFIRE_REVIEW_HARNESS
 }
@@ -4206,7 +4206,7 @@ test_phases_all_order_runs_phases_first() {
     green_plan
     run_gate --plan "$PLAN"
     want_rc 0
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)'
 }
 
 # phases stage: a MISSING-PHASE item does not stop the all run
@@ -4218,7 +4218,7 @@ test_phases_missing_phase_all_still_passes() {
     export PREFIRE_PHASES_CMD=true
     want_rc 0
     want_out 'WARN phases (advisory'
-    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards local-mutations)'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell static-guards rehearse local-mutations)'
 }
 
 # phases_real_case: new_case plus a tracked src/a.txt, the real harness symlinked
@@ -5164,6 +5164,131 @@ case_stage_loop_5_then_env_3() {
     want_out 'phpunit prerequisite missing'
 }
 
+# rehearse_case: new_case plus two committed steps with no pmr-step line on master, then branch feat.
+rehearse_case() {
+    new_case
+    (
+        cd "$R" || exit 1
+        mkdir -p bin/post-merge-steps
+        for t in legacy legacy2; do printf '#!/usr/bin/env bash\necho legacy >> "$CNT/rehearse_runs"\n' > "bin/post-merge-steps/$t"; done
+        git add -A && git commit -q -m steps && git checkout -q -b feat
+    ) || { echo "HARNESS-SETUP: rehearse fixture failed" >&2; exit 2; }
+}
+# put_step <name> <line>...: writes an untracked step that records its arguments when it runs.
+put_step() {
+    local f="$R/bin/post-merge-steps/$1"; shift
+    printf '%s\n' '#!/usr/bin/env bash' "$1" 'echo "${0##*/}:$*" >> "$CNT/rehearse_runs"' "${@:2}" > "$f"
+}
+want_rehearsed() { # <expected rehearse_runs text>; empty means nothing ran
+    local got; got=$(cat "$CNT/rehearse_runs" 2>/dev/null)
+    [ "$got" = "$1" ] || note "rehearse runs expected '$1', got '$got'"
+}
+
+case_rehearse_no_step_change_skips() {
+    rehearse_case; run_gate --stage rehearse
+    want_rc 0; want_out "SKIP rehearse: no new or changed step"; want_rehearsed ""
+}
+case_rehearse_no_step_dir_skips_before_base() {
+    new_case; run_gate_nobase --stage rehearse
+    want_rc 0; want_out "SKIP rehearse: no bin/post-merge-steps directory"
+}
+case_rehearse_deleted_step_skips() {
+    rehearse_case; rm -f "$R/bin/post-merge-steps/legacy"; run_gate --stage rehearse
+    want_rc 0; want_out "SKIP rehearse: no new or changed step"
+}
+case_rehearse_untracked_step_needs_header() {
+    rehearse_case; put_step new 'x=--rehearse'; run_gate --stage rehearse
+    want_rc 1; want_out "bin/post-merge-steps/new needs exactly one header line"; want_rehearsed ""
+}
+case_rehearse_edited_legacy_needs_header() {
+    rehearse_case; printf '# edit\n' >> "$R/bin/post-merge-steps/legacy"; run_gate --stage rehearse
+    want_rc 1; want_out "bin/post-merge-steps/legacy needs exactly one header line"
+    refute_out "legacy2"; want_rehearsed ""
+}
+case_rehearse_header_near_misses_refused() {
+    local h
+    for h in '# pmr-step: checks' '# pmr-step: check 404 on prod' '#pmr-step: check' '# PMR-step: check' '# pmr-step:' $'# pmr-step: check\n# pmr-step: check'; do
+        rehearse_case; put_step new "$h" 'x=--rehearse'; run_gate --stage rehearse
+        [ "$RC" -eq 1 ] || note "header '$h' expected exit 1, got $RC"
+        want_out "needs exactly one header line"; want_rehearsed ""
+    done
+}
+case_rehearse_action_not_run() {
+    rehearse_case; put_step new '# pmr-step: action'; run_gate --stage rehearse
+    want_rc 0; want_out "is an action step"; want_rehearsed ""
+}
+case_rehearse_waiver_accepted_not_run() {
+    rehearse_case; put_step new '# pmr-step: check' '# pmr-rehearse-waiver: 123456789012345' 'x=--rehearse'
+    run_gate --stage rehearse
+    want_rc 0; want_out "rehearse waived: bin/post-merge-steps/new: 123456789012345"; want_rehearsed ""
+}
+case_rehearse_waiver_near_misses_refused() {
+    local w
+    for w in ' 12345678901234   ' ' <15+ chars>' '' $' first good reason here\n# pmr-rehearse-waiver: second good reason here'; do
+        rehearse_case; put_step new '# pmr-step: check' "# pmr-rehearse-waiver:$w" 'x=--rehearse'
+        run_gate --stage rehearse
+        [ "$RC" -eq 1 ] || note "waiver '$w' expected exit 1, got $RC"
+        want_out "needs one waiver line"; want_rehearsed ""
+    done
+}
+case_rehearse_check_without_flag_not_run() {
+    rehearse_case; put_step new '# pmr-step: check'; run_gate --stage rehearse
+    want_rc 1; want_out "with no --rehearse flag, so it was not run"; want_rehearsed ""
+}
+case_rehearse_flag_near_misses_not_run() {
+    rehearse_case; put_step new '# pmr-step: check' '# takes --rehearse' 'x=1 # --rehearse later' 'y=--rehearsed' 'z=--rehearse-all'
+    run_gate --stage rehearse
+    want_rc 1; want_out "so it was not run"; want_rehearsed ""
+}
+case_rehearse_check_green_runs() {
+    rehearse_case; put_step new '# pmr-step: check' '[ "$#" -eq 1 ] && [ "$1" = --rehearse ]'
+    run_gate --stage rehearse
+    want_rc 0; want_rehearsed "new:--rehearse"; want_out "rehearse passed (1 step(s))"
+}
+case_rehearse_check_red_fails_and_judges_the_rest() {
+    rehearse_case; put_step aaa '# pmr-step: check' '[ "$1" = --rehearse ] && exit 7'; put_step zzz 'x=1'
+    run_gate --stage rehearse
+    want_rc 1; want_out "aaa --rehearse exited 7"; want_out "zzz needs exactly one header line"; want_rehearsed "aaa:--rehearse"
+}
+case_rehearse_timeout_fails() {
+    rehearse_case; put_step new '# pmr-step: check' 'x=--rehearse'
+    mkdir "$D/slow"
+    for t in timeout gtimeout; do printf '#!/bin/sh\nexit 124\n' > "$D/slow/$t"; chmod +x "$D/slow/$t"; done
+    PATH="$D/slow:$PATH" run_gate --stage rehearse
+    want_rc 1; want_out "exited 124"
+}
+case_rehearse_no_timeout_binary_exits_3() {
+    rehearse_case; put_step new '# pmr-step: check' 'x=--rehearse'
+    local d; mkdir "$D/nt"
+    while IFS= read -r d; do [ -d "$d" ] && ln -s "$d"/* "$D/nt/" 2>/dev/null; done <<< "${PATH//:/$'\n'}"
+    rm -f "$D/nt/timeout" "$D/nt/gtimeout"
+    PATH="$D/nt" run_gate --stage rehearse
+    want_rc 3; want_out "rehearse prerequisite missing: gtimeout or timeout"; want_rehearsed ""
+}
+case_rehearse_stacked_base_ignores_parent_step() {
+    rehearse_case; put_step parent 'x=1'
+    ( cd "$R" && git checkout -q -b parent && git add -A && git commit -q -m parent \
+        && git checkout -q -b child && git config branch.child.iblBase parent )
+    run_gate_nobase --stage rehearse
+    want_rc 0; want_out "SKIP rehearse: no new or changed step"
+    run_gate_nobase --stage rehearse --base master
+    want_rc 1; want_out "bin/post-merge-steps/parent needs exactly one header line"
+}
+case_rehearse_bad_base_exits_3() {
+    rehearse_case; run_gate_nobase --stage rehearse --base no-such-ref
+    want_rc 3; want_out "rehearse cannot resolve base 'no-such-ref'"
+}
+case_rehearse_near_miss_stage_name_rejected() {
+    rehearse_case; run_gate --stage rehears
+    want_rc 2; want_out "static-guards, rehearse, exec-mutations"
+}
+case_rehearse_in_all() {
+    rehearse_case; put_step new 'x=1'; run_gate_nobase --base master
+    want_rc 1; want_out "bin/post-merge-steps/new needs exactly one header line"
+    put_step new '# pmr-step: action'; run_gate_nobase --base master
+    want_rc 0; want_out "(phases matrix phpunit pytest shell static-guards rehearse local-mutations)"
+}
+
 ALL_CASES="
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
@@ -5467,6 +5592,25 @@ case_guards_base_timeout_twice_refuses
 case_guards_base_run_gets_base_sha
 case_guards_missing_directory_is_red
 case_guards_in_all
+case_rehearse_no_step_change_skips
+case_rehearse_no_step_dir_skips_before_base
+case_rehearse_deleted_step_skips
+case_rehearse_untracked_step_needs_header
+case_rehearse_edited_legacy_needs_header
+case_rehearse_header_near_misses_refused
+case_rehearse_action_not_run
+case_rehearse_waiver_accepted_not_run
+case_rehearse_waiver_near_misses_refused
+case_rehearse_check_without_flag_not_run
+case_rehearse_flag_near_misses_not_run
+case_rehearse_check_green_runs
+case_rehearse_check_red_fails_and_judges_the_rest
+case_rehearse_timeout_fails
+case_rehearse_no_timeout_binary_exits_3
+case_rehearse_stacked_base_ignores_parent_step
+case_rehearse_bad_base_exits_3
+case_rehearse_near_miss_stage_name_rejected
+case_rehearse_in_all
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

@@ -239,6 +239,31 @@ def _plain_mark(node: ast.expr) -> bool:
     )
 
 
+# Python runs an annotation at import unless the file or the version turns that off.
+_ANNOTATION_NODES = (
+    ast.Name, ast.Attribute, ast.Constant, ast.Subscript, ast.Tuple, ast.List, ast.BinOp, ast.BitOr, ast.Load
+)
+
+
+def _annotations(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.expr]:
+    notes = [part.annotation for part in ast.walk(node.args) if isinstance(part, ast.arg)]
+    return [note for note in [*notes, node.returns] if note is not None]
+
+
+def _looked_up_names(node: ast.stmt) -> set[str]:
+    """Names that an annotation in this definition indexes. Indexing a defaultdict changes it."""
+    return {
+        name.id
+        for function in ast.walk(node)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for note in _annotations(function)
+        for part in ast.walk(note)
+        if isinstance(part, ast.Subscript)
+        for name in ast.walk(part.value)
+        if isinstance(name, ast.Name)
+    }
+
+
 def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     if isinstance(node, ast.ClassDef):
         return (
@@ -248,10 +273,8 @@ def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -
         )
     marks_only = all(_plain_mark(mark) for mark in node.decorator_list)
     has_defaults = bool(node.args.defaults or any(node.args.kw_defaults))
-    # Python runs an annotation at import unless the file or the version turns that off.
-    signature: list[ast.AST] = [node.args] if node.returns is None else [node.args, node.returns]
-    runs_code = any(isinstance(part, (ast.Call, ast.NamedExpr)) for top in signature for part in ast.walk(top))
-    return node.name.startswith("test") and marks_only and not has_defaults and not runs_code
+    plain_types = all(isinstance(part, _ANNOTATION_NODES) for note in _annotations(node) for part in ast.walk(note))
+    return node.name.startswith("test") and marks_only and not has_defaults and plain_types
 
 
 def _first_lost(base: list[ast.stmt], fix: list[ast.stmt]) -> ast.stmt | None:
@@ -267,6 +290,7 @@ def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.st
     The caller has already checked that every base statement is kept.
     """
     bound = _bound_names(base)
+    state = _bound_names([node for node in base if not isinstance(node, (*_DEFS, ast.Import, ast.ImportFrom))])
     old = [ast.dump(node) for node in base]
     unsafe: list[ast.stmt] = []
     for stmt in fix:
@@ -277,6 +301,7 @@ def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.st
             # pytest runs a file top down, so a new test above old code can change what
             # an old test reads. A star import can bind any name, the new one included.
             safe = not old and not {stmt.name, "*"} & bound and _safe_new_def(stmt)
+            safe = safe and not _looked_up_names(stmt) & state
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             safe = _safe_import(stmt, base, bound)
         else:

@@ -123,7 +123,7 @@ The planning run tried about 40 kinds of added code against the old gate. It acc
 - a new test above old code, because pytest runs a file top down and the new test can empty a shared list,
 - anything added to an existing class, because it can replace a test or a constant that a class inherits,
 - an old statement wrapped in triple quotes or moved,
-- a call in a mark argument or an annotation, because Python runs both at import,
+- a mark argument that is not a literal, and an annotation that is not a plain type, because Python runs both at import,
 - an import of a `test_` file, and a repeated import that undoes a later assignment.
 
 A file that defines one name twice used to be refused even when nobody changed it. The gate now accepts it, because all of its old code must still be there in its old order.

@@ -542,8 +542,16 @@ NEW_TEST = "def test_new():\n    pass\n"
         "def test_new() -> rows.clear():\n    pass\n",
         "def test_new() -> (rows := []):\n    pass\n",
         "class TestNew:\n    def test_n(self) -> rows.clear():\n        pass\n",
+        # These hold no call, but each one can use up an iterator or fill a defaultdict.
+        "def test_new() -> [*rows]:\n    pass\n",
+        "def test_new() -> [0 for _ in rows]:\n    pass\n",
+        "def test_new() -> rows[0]:\n    pass\n",
+        "class TestNew:\n    def test_n(self, x: rows[0]):\n        pass\n",
     ],
-    ids=["mark-call", "mark-walrus", "mark-method", "parameter", "return", "return-walrus", "method-return"],
+    ids=[
+        "mark-call", "mark-walrus", "mark-method", "parameter", "return", "return-walrus", "method-return",
+        "return-unpack", "return-loop", "return-lookup", "method-lookup",
+    ],
 )
 def test_new_python_test_running_code_at_import_refused(added: str) -> None:
     assert len(case_count.unsafe_additions("t.py", PY_OLD.encode(), f"{PY_OLD}\n\n{added}".encode())) == 1
@@ -573,7 +581,8 @@ def test_plain_marks_annotations_and_imports_accepted() -> None:
     added = (
         "\n\nimport pytest\nfrom harness.added_tests import go_additions\n\n\n"
         "@pytest.mark.slow\n@pytest.mark.timeout(5, method='signal')\n@pytest.mark.parametrize('n', [1, -1])\n"
-        "def test_new(n: int, capsys: pytest.CaptureFixture[str]) -> None:\n    assert go_additions\n"
+        "def test_new(n: int, capsys: pytest.CaptureFixture[str], x: dict[str, list[int]] | None) -> None:\n"
+        "    assert go_additions\n"
     )
 
     assert case_count.unsafe_additions("t.py", PY_OLD.encode(), (PY_OLD + added).encode()) == []

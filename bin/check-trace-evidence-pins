@@ -3,7 +3,9 @@
 """Check that engine/trace-evidence entries pin what they claim (backlog#2048).
 
 Always: a pinned capture with a hex-suffixed name exists and matches its sha256.
-Without --base, check 4 also runs on what the last commit and the working tree changed.
+Without --base, check 4 also runs on what the last commit and the working tree changed,
+and the OK line says so. Earlier commits on the branch are not read.
+With --base=SHA --push, check 4 runs on every commit of a push. SHA is the branch head before it.
 With --base=REF, on what the change touches:
   check 1  test_blob is the git blob hash of the test file       (entries added or edited)
   check 2  the named test loads the pinned capture name          (entries added or edited)
@@ -38,9 +40,9 @@ class GateError(Exception):
     """Input the gate cannot judge."""
 
 
-def git(root, *args):
+def git(root, *args, ok=(0,)):
     proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
-    if proc.returncode != 0:
+    if proc.returncode not in ok:
         raise GateError(f"git {' '.join(args)}: {proc.stderr.decode(errors='replace').strip()}")
     return proc.stdout
 
@@ -187,17 +189,27 @@ def frozen_findings(tree):
     return found
 
 
-def overwrite_findings(root, base):
+def pinned_bytes(test):
+    return capture_name(test), test["capture_sha256"]
+
+
+def overwrite_findings(root, base, current_only=False):
+    """Pinned bytes held at base and gone now, as {(entry, path, sha): line}.
+
+    current_only skips a pin the entry has since dropped, for a base inside a push."""
     old, new = Tree(root, base), Tree(root)
     pins = {}  # sha -> {pinned path: entry}. Any file can hold pinned bytes, such as the copy a refresh kept.
     for entry in old.entries():
         if new.read(entry) is None:
             continue  # the change retires this entry
+        current = {pinned_bytes(test) for test in new.tests(entry)} if current_only else None
         for test in old.tests(entry):
+            if current is not None and pinned_bytes(test) not in current:
+                continue
             pins.setdefault(test["capture_sha256"], {})[f"{CAPTURES}/{capture_name(test)}"] = entry
     held = {path: sha256(new.read(path)) for path in new.names(CAPTURES)}
     kept = {sha for path, sha in held.items() if HEX_NAME.match(PurePosixPath(path).name)}
-    found = []
+    found = {}
     for path in split_z(git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=MDT", base, "--", CAPTURES)):
         data = old.read(path)
         if new.read(path) == data:
@@ -214,7 +226,8 @@ def overwrite_findings(root, base):
             if held.get(pinned) == sha:
                 continue
             what = "which the entry pins" if pinned == path else f"the kept copy of the {pinned} bytes the entry pins"
-            found.append(f"{entry}: check 4 (overwritten capture): this change replaces or deletes {path}, {what}. {fix}")
+            found[entry, path, sha] = (
+                f"{entry}: check 4 (overwritten capture): this change replaces or deletes {path}, {what}. {fix}")
     return found
 
 
@@ -242,25 +255,61 @@ def last_commit_base(root):
     return None
 
 
+def push_base(root, before):
+    """The branch head before a push. Not a merge base: a force push can drop commits, and their bytes count."""
+    if not before.strip("0"):
+        raise GateError("the push has no commit before it (a new branch), so check 4 has no range. "
+                        "Run it by hand: bin/check-trace-evidence-pins --base=<the commit the branch started from> --push")
+    try:
+        base = git(root, "rev-parse", "--verify", before + "^{commit}").decode().strip()
+    except GateError as err:
+        raise GateError(f"the commit before the push, {before}, is not in this clone. Fetch it first ({err})") from err
+    shallow = git(root, "rev-parse", "--is-shallow-repository").strip() == b"true"
+    if shallow and git(root, "merge-base", "--all", base, "HEAD", ok=(0, 1)).decode().split() != [base]:
+        raise GateError(f"this shallow clone does not link {before} to HEAD, so the push range is unknown. "
+                        "Fetch the full history first")
+    return base
+
+
+def push_findings(root, base):
+    """Check 4 from the head before the push, then from each pushed commit, all against the tree now.
+
+    The later bases see a pin that one pushed commit adds and a later one overwrites."""
+    found = overwrite_findings(root, base)
+    commits = git(root, "rev-list", "--full-history", f"{base}..HEAD", "--", EVIDENCE, CAPTURES).decode().split()
+    for commit in commits:
+        for key, line in overwrite_findings(root, commit, current_only=True).items():
+            found.setdefault(key, line)
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check engine/trace-evidence pins.", allow_abbrev=False)
     parser.add_argument("--base", metavar="REF", help="also check what changed since REF")
+    parser.add_argument("--push", action="store_true", help="REF is the branch head before a push: run check 4 on it all")
     args = parser.parse_args()
     if args.base is not None and not args.base.strip():
         parser.error("--base needs a ref")
+    if args.push and args.base is None:
+        parser.error("--push needs --base")
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))
     found, entries = [], []
-    if args.base is not None:
+    if args.push:
+        base = push_base(root, args.base)
+        scope = f"check 4 read the push since {base[:10]}"
+    elif args.base is not None:
         ref = git(root, "rev-parse", "--verify", args.base + "^{commit}").decode().strip()
         base = git(root, "merge-base", ref, "HEAD").decode().strip()
+        scope = f"all checks read the change since {base[:10]}"
         content = Tree(root, content_ref(root, base))
         entries = changed_entries(root, base)
         for path in entries:
             found += entry_findings(content, path)
     else:
         base = last_commit_base(root)
+        scope = "check 4 read only the last commit and the working tree; pass --base for more"
     if base is not None:
-        found += overwrite_findings(root, base)
+        found += (push_findings if args.push else overwrite_findings)(root, base).values()
     found += [line for line in frozen_findings(Tree(root)) if line not in found]
     for line in found:
         print(line)
@@ -268,7 +317,7 @@ def main():
         print("For checks 1 to 3, fix the test or capture name, then re-record the entry: cd tools/postplan-harness && "
               "python3 -m harness.trace_pinned record --help")
         return 1
-    print(f"check-trace-evidence-pins: OK ({len(Tree(root).entries())} entries, {len(entries)} added or edited)")
+    print(f"check-trace-evidence-pins: OK ({len(Tree(root).entries())} entries, {len(entries)} added or edited; {scope})")
     return 0
 
 

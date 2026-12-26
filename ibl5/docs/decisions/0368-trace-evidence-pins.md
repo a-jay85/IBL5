@@ -21,7 +21,20 @@ An `engine/trace-evidence` entry names a test, a test file hash, a capture and a
 
 **Check 4.** It runs when a PR replaces or deletes a capture that an entry pins. The old bytes must stay under a `<stem>-<hex>.jsonl` name. The check looks bytes up by sha, so it also protects that kept copy, which no entry names. A later PR may delete or edit the copy only when the pinned path holds the bytes again, another hex-named copy does, or the PR retires the entry.
 
-**Every run.** A capture pinned under a hex name must exist and match its sha. A push run has no PR base, so it runs check 4 on the pushed commit against its first parent.
+**Every run.** A capture pinned under a hex name must exist and match its sha.
+
+**Which commits each run reads.**
+
+| Run | Range |
+|---|---|
+| Pull request, any base branch | `HEAD^1` of the merge commit to its tree, which is every commit of the PR |
+| Push after a squash merge | The old branch head to the new one, which is one commit |
+| Push after a rebase merge, or a direct push of several commits | The old branch head to the new one, which is every pushed commit |
+| Force push | The old branch head to the new one, so bytes that only a dropped commit held count as lost |
+| Push that creates a branch, or whose old head GitHub no longer has | No range exists, so the run fails with exit 2 and says why |
+| Run by hand with no `--base` | The last commit and the working tree. The OK line says so |
+
+A push run passes `--base=<old head> --push`. It runs check 4 and skips checks 1 to 3 on entries, because master may have moved the test file after the PR passed and the author cannot fix that. It compares the old head and each pushed commit with the new tree. That also catches a pin that one pushed commit adds and a later one overwrites.
 
 ## Alternatives Considered
 

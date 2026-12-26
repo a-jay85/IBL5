@@ -389,7 +389,8 @@ plain_copy_edited() {
   commit change
 }
 # push_run <setup fn> [arg]: the same change, judged the way a push to master runs the gate.
-push_run() { "$@"; ARGS=(); }
+push_run() { "$@"; ARGS=(--base=base --push); }
+last_commit_run() { "$@"; ARGS=(); }
 push_copy_kept() { push_run copy_kept; }
 push_deleted() { push_run deleted; }
 push_kept_deleted() { push_run kept_deleted; }
@@ -397,11 +398,69 @@ push_kept_edited() { push_run kept_edited; }
 push_kept_shared_sha() { push_run kept_shared_sha; }
 push_plain_copy_edited() { push_run plain_copy_edited; }
 push_root_commit() { push_run base_trio 0010; }
-push_shallow() {
-  kept_deleted
+bare_deleted() { last_commit_run deleted; }
+bare_root_commit() { last_commit_run base_trio 0010; }
+# in_clone <gate args>: run the gate in a clone that holds one commit.
+in_clone() {
   git clone -q --depth 1 "file://$R" "$R.shallow"
-  CMD=(git -C "$R.shallow" -c "alias.gate=!'$GATE'" gate)
+  CMD=(git -C "$R.shallow" -c "alias.gate=!'$GATE'" gate "$@")
 }
+bare_shallow() { kept_deleted; in_clone; }
+
+# A rebase merge pushes several commits at once: the overwrite, then an unrelated commit.
+unrelated() { printf '%s\n' "$1" > "$R/README"; commit "$1"; }
+two_commits() { base_trio 0010; capture pl-0010.jsonl 2; commit overwrite; unrelated later; }
+bare_two_commits() { last_commit_run two_commits; }
+push_two_commits() { push_run two_commits; }
+push_copy_in_later_commit() {
+  base_trio 0010
+  capture pl-0010.jsonl 2
+  commit overwrite
+  capture "$KEPT" 1
+  commit keep-copy
+  push_run unrelated later
+}
+# The pin and its overwrite are both inside the push, so the head before it holds no pin.
+push_pin_then_overwrite() {
+  readme_base
+  trio 0010
+  commit pin
+  capture pl-0010.jsonl 2
+  commit overwrite
+  push_run unrelated later
+}
+# The same, but the entry follows the capture, so the entry no longer names the first bytes.
+push_pin_then_rerecord() {
+  readme_base
+  trio 0010
+  commit pin
+  capture pl-0010.jsonl 2
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit re-record
+  push_run unrelated later
+}
+# Master moved the test file before the port landed. The author cannot fix that, so a push skips checks 1 to 3.
+push_stale_blob() { push_run occ_4697870450_blob; }
+# The pinned bytes are gone at the fork. The old head put them back, and a force push drops that commit.
+# A diff from the fork to the new head shows nothing.
+push_forced() {
+  trio 0010
+  capture pl-0010.jsonl 2
+  commit fork
+  capture pl-0010.jsonl 1
+  commit old-head
+  g tag base
+  g reset -q --hard HEAD^1
+  push_run unrelated new-head
+}
+push_new_branch() { base_trio 0010; ARGS=(--base="${ZEROS:0:40}" --push); }
+push_unknown_before() { base_trio 0010; ARGS=(--base="${ZEROS:0:39}1" --push); }
+push_shallow() {
+  two_commits
+  in_clone --base="$(g rev-parse base)" --push
+  git -C "$R.shallow" fetch -q --depth 1 origin "$(g rev-parse base)"  # shallow-ok: a scratch clone made at depth 1
+}
+push_without_base() { readme_base; ARGS=(--push); }
 
 refresh_stale_pin() {
   capture pl-0010.jsonl 1
@@ -489,7 +548,16 @@ bad_json() { readme_base; printf '{' > "$R/$EV/port-pl-0010.json"; commit change
 
 # The CI step as the pre-PR run on a laptop starts it (bin/lib/static-guards-local.py), where
 # GitHub's own variables are not set. It has to pass --base, or checks 1 to 4 do not run.
+# ci_step <clone> <event> <before>: the step as GitHub runs it, with its own env values.
+ci_step() {
+  step_script
+  CMD=(env PYTHONDONTWRITEBYTECODE=1 python3 "$R.py" "$REPO" "$1" "$2" "$3")
+}
 prefire_step() {
+  step_script
+  CMD=(env -u GITHUB_EVENT_NAME PYTHONDONTWRITEBYTECODE=1 python3 "$R.py" "$REPO" "$R")
+}
+step_script() {
   mkdir -p "$R/bin"
   printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$REPO/bin/check-trace-evidence-pins" > "$R/bin/check-trace-evidence-pins"
   chmod +x "$R/bin/check-trace-evidence-pins"
@@ -503,12 +571,30 @@ with open(os.path.join(repo, guards.WORKFLOW), encoding="utf-8") as fh:
     steps, _ = guards.select(guards.job_steps(fh.read()), "HEAD")
 step = [s for s in steps if "bin/check-trace-evidence-pins" in s["run"]]
 assert len(step) == 1, f"{len(step)} steps run the check"
+if len(sys.argv) > 3:
+    step[0]["env"] = {"EVENT_NAME": sys.argv[3], "PUSH_BEFORE": sys.argv[4]}
 rc, out = guards.run_step(step[0], clone, "HEAD", 60)[:2]
 print(out)
 sys.exit(rc)
 EOF
-  CMD=(env -u GITHUB_EVENT_NAME PYTHONDONTWRITEBYTECODE=1 python3 "$R.py" "$REPO" "$R")
 }
+# ci_push <setup fn>: the CI step on the depth-2 checkout of a push whose old head is the base tag.
+# The bin/ wrapper is not committed, so the clone gets its own copy.
+ci_push() {
+  "$1"
+  git clone -q --depth 2 "file://$R" "$R.ci"
+  g config uploadpack.allowAnySHA1InWant true
+  ci_step "$R.ci" push "${2-$(g rev-parse base)}"
+  cp -R "$R/bin" "$R.ci/bin"
+}
+ci_push_one() { ci_push deleted; }
+ci_push_one_clean() { ci_push copy_kept; }
+ci_push_three() { two_commits; ci_push "unrelated_again"; }
+unrelated_again() { unrelated again; }
+ci_push_stale_blob() { ci_push occ_4697870450_blob; }
+ci_push_forced() { ci_push push_forced; }
+ci_push_new_branch() { ci_push refresh_unpinned "${ZEROS:0:40}"; }
+ci_push_gone() { ci_push refresh_unpinned "${ZEROS:0:39}1"; }
 prefire_stale_blob() { occ_4697870450_blob; prefire_step; }
 prefire_clean() { refresh_unpinned; prefire_step; }
 
@@ -592,7 +678,26 @@ run_case push-kept-copy-edited                     push_kept_edited         1 't
 run_case push-kept-copy-shared-sha                 push_kept_shared_sha     1 'port-pl-0010.json: check 4'
 run_case push-plain-copy-edited                    push_plain_copy_edited   1 'the kept copy of'
 run_case push-root-commit                          push_root_commit         0 'OK'
-run_case push-shallow-clone                        push_shallow             2 'shallow clone'
+run_case push-range-two-commits                    push_two_commits         1 'check 4'
+run_case push-range-copy-in-later-commit           push_copy_in_later_commit 0 'OK'
+run_case push-inside-pin-then-overwrite            push_pin_then_overwrite  1 'check 4'
+run_case push-inside-pin-then-rerecord             push_pin_then_rerecord   0 'OK'
+run_case push-forced-drops-the-copy                push_forced              1 'check 4'
+run_case push-skips-checks-1-to-3                  push_stale_blob          0 'OK'
+run_case push-new-branch                           push_new_branch          2 'a new branch'
+run_case push-unknown-before                       push_unknown_before      2 'Fetch it first'
+run_case push-shallow-clone                        push_shallow             2 'the push range is unknown'
+run_case bare-pinned-deleted                       bare_deleted             1 'check 4'
+run_case bare-root-commit                          bare_root_commit         0 'OK'
+run_case bare-shallow-clone                        bare_shallow             2 'shallow clone'
+run_case bare-two-commits-says-last-only           bare_two_commits         0 'only the last commit'
+run_case ci-push-one-commit                        ci_push_one              1 'check 4'
+run_case ci-push-one-commit-clean                  ci_push_one_clean        0 'OK'
+run_case ci-push-three-commits                     ci_push_three            1 'check 4'
+run_case ci-push-skips-checks-1-to-3               ci_push_stale_blob       0 'OK'
+run_case ci-push-forced                            ci_push_forced           1 'check 4'
+run_case ci-push-new-branch                        ci_push_new_branch       2 'a new branch'
+run_case ci-push-old-head-gone                     ci_push_gone             2 'Fetch it first'
 run_case noblock-refresh-of-stale-pin              refresh_stale_pin        0 'OK'
 run_case noblock-refresh-unpinned                  refresh_unpinned         0 'OK'
 run_case noblock-retired-entry                     retired_entry            0 'OK'
@@ -607,6 +712,7 @@ run_case empty-range                               empty_range              0 'O
 run_case prefire-step-passes-the-base               prefire_stale_blob       1 'check 1'
 run_case prefire-step-clean-branch                  prefire_clean            0 'OK'
 run_case usage-unknown-flag                        unknown_flag             2 'unrecognized arguments'
+run_case usage-push-without-base                   push_without_base        2 '--push needs --base'
 run_case usage-empty-base                          empty_base               2 '--base needs a ref'
 run_case usage-bad-base                            bad_base                 2 'nope'
 run_case bad-json-entry                            bad_json                 2 'not a valid evidence entry'

@@ -28,7 +28,7 @@ import time
 import threading
 from typing import Mapping
 
-from .. import usage_pause
+from .. import public_cut, usage_pause
 from ..state import SUBPROCESS_TIMEOUT, HarnessError, LlmCallRecord, UsageLedger
 from ..usage_pause import UsagePause
 
@@ -89,6 +89,15 @@ def note_refusal(refused: bool, purpose: str, model: str) -> None:
             os.unlink(_REFUSAL_FILE)
     except OSError:
         pass
+
+
+def _cut_reply(text: str) -> str:
+    """The head of a CLI reply for an error detail. `keep` leaves the limit or auth
+    wording readable when the scan cannot run."""
+    keep = tuple(m.group(0) for rx in (_USAGE_LIMIT_RE, _AUTH_FAILURE_RE)
+                 for m in rx.finditer(text))
+    return public_cut.cut(text, 200, keep=keep).strip()
+
 
 MODEL_MAP = {
     "haiku": "claude-haiku-5-5",
@@ -421,9 +430,9 @@ class ClaudeCli:
                     self.ledger.add(rec)
                     self._usage_limit_pause(purpose)
                     raise HarnessError("llm-usage-limit",
-                                       f"{purpose}: {raw[:200].strip()}")
-                auth_reply = raw[:200].strip() if _is_auth_failure(raw) else ""
-                last_err = f"CLI non-JSON output (rc={proc.returncode}): {proc.stdout[:200]} {proc.stderr[:200]}"
+                                       f"{purpose}: {_cut_reply(raw)}")
+                auth_reply = _cut_reply(raw) if _is_auth_failure(raw) else ""
+                last_err = f"CLI non-JSON output (rc={proc.returncode}): {public_cut.cut(proc.stdout, 200)} {public_cut.cut(proc.stderr, 200)}"
                 rec.retries = attempt
                 continue
             u = envelope.get("usage") or {}
@@ -461,8 +470,8 @@ class ClaudeCli:
                     self.ledger.add(rec)
                     self._usage_limit_pause(purpose)
                     raise HarnessError("llm-usage-limit",
-                                       f"{purpose}: {result_text[:200].strip()}")
-                auth_reply = result_text[:200].strip() if _is_auth_failure(result_text) else ""
+                                       f"{purpose}: {_cut_reply(result_text)}")
+                auth_reply = _cut_reply(result_text) if _is_auth_failure(result_text) else ""
                 last_err = str(e)
                 attempt_prompt = (prompt + "\n\nYour previous reply was not valid per the "
                                   f"required JSON schema ({e}). Reply with ONLY the JSON.")
@@ -544,10 +553,10 @@ class ClaudeCli:
                     self.ledger.add(rec)
                     self._usage_limit_pause(purpose, cwd, pre=pre, can_write=can_write)
                     raise HarnessError("llm-usage-limit",
-                                       f"{purpose}: {raw[:200].strip()}")
-                auth_reply = raw[:200].strip() if _is_auth_failure(raw) else ""
+                                       f"{purpose}: {_cut_reply(raw)}")
+                auth_reply = _cut_reply(raw) if _is_auth_failure(raw) else ""
                 last_err = (f"CLI non-JSON output (rc={proc.returncode}): "
-                            f"{proc.stdout[:200]} {proc.stderr[:200]}")
+                            f"{public_cut.cut(proc.stdout, 200)} {public_cut.cut(proc.stderr, 200)}")
                 rec.retries = attempt
                 continue
             u = envelope.get("usage") or {}
@@ -577,11 +586,11 @@ class ClaudeCli:
                 self.ledger.add(rec)
                 self._usage_limit_pause(purpose, cwd, pre=pre, can_write=can_write)
                 raise HarnessError("llm-usage-limit",
-                                   f"{purpose}: {result_text[:200].strip()}")
+                                   f"{purpose}: {_cut_reply(result_text)}")
             if _is_auth_failure(result_text):
                 rec.ok = False
                 self.ledger.add(rec)
-                raise HarnessError("llm-auth-expired", f"{purpose}: auth-expired: {result_text[:200].strip()}")
+                raise HarnessError("llm-auth-expired", f"{purpose}: auth-expired: {_cut_reply(result_text)}")
             # Content failures are never re-asked: a reviewer that errored out mid-review
             # would only error again, and its partial text must not escape as a verdict.
             subtype = envelope.get("subtype")
@@ -592,7 +601,9 @@ class ClaudeCli:
                 # across three dead remediation rounds. `result` on an error envelope is
                 # the CLI's own explanation and is the only place the turn count or the
                 # denied tool appears, so carry a bounded slice of it.
-                why = " ".join(result_text.split())[:ENVELOPE_ERROR_TEXT_CAP]
+                # Mask before flattening: the mask rules are line-based.
+                why = public_cut.cut(" ".join(public_cut.mask(result_text).split()),
+                                     ENVELOPE_ERROR_TEXT_CAP)
                 raise HarnessError(
                     "llm-tooled-error",
                     f"{purpose}: envelope is_error={bool(envelope.get('is_error'))} "

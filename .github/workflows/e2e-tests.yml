@@ -777,8 +777,10 @@ jobs:
       # Gated on the gallery build succeeding: a failed build (allowed under
       # update-baselines) must keep the block an earlier run published
       # (ADR-0181 decision 3). The script also skips on a missing or empty gallery.
+      # Also gated on a deploy succeeding: the links point at pages that only exist
+      # after one, and a skipped splice keeps the earlier block.
       - name: Splice new-screen images into PR body
-        if: always() && env.VRCTX_PUBLISH == 'true' && steps.vr-gallery.outcome == 'success'
+        if: always() && env.VRCTX_PUBLISH == 'true' && steps.vr-gallery.outcome == 'success' && (steps.vr-pages.outcome == 'success' || steps.vr-pages-retry-1.outcome == 'success' || steps.vr-pages-retry-2.outcome == 'success')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -791,10 +793,11 @@ jobs:
             --head-sha="$VRCTX_HEAD_SHA"
 
       # Manual-row pictures beside the Manual Testing rows (ADR-0126, ADR-0181, ADR-0334).
-      # Runs after the per-SHA deploy, so the images it links are already published.
+      # Runs only after a per-SHA deploy succeeded: the links point at pages that only
+      # exist then, and a skipped splice keeps the block an earlier run published.
       # The rows file exists only when the extract step ran, so a label run skips it.
       - name: Splice manual-row screenshots into PR body
-        if: always() && env.VRCTX_PUBLISH == 'true' && hashFiles('ibl5/vr-manual-rows.json') != ''
+        if: always() && env.VRCTX_PUBLISH == 'true' && hashFiles('ibl5/vr-manual-rows.json') != '' && (steps.vr-pages.outcome == 'success' || steps.vr-pages-retry-1.outcome == 'success' || steps.vr-pages-retry-2.outcome == 'success')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -37,10 +37,13 @@ const GATED = [
 
 const CROP = 'Crop changed-screen pairs into gallery deploy tree';
 const SPLICE = 'Splice new-screen images into PR body';
+const MANUAL_SPLICE = 'Splice manual-row screenshots into PR body';
 const STAMP = 'Stamp VR gallery publish time';
 const DEPLOY = 'Deploy VR gallery to per-SHA GitHub Pages';
 const REGEN = 'Regenerate visual regression baselines';
 const MANUAL_COPY = 'Copy manual-row screenshots into gallery deploy tree';
+const DEPLOYED =
+  "(steps.vr-pages.outcome == 'success' || steps.vr-pages-retry-1.outcome == 'success' || steps.vr-pages-retry-2.outcome == 'success')";
 
 type Step = { name: string; index: number; ifLine: string; coe: string | null; body: string };
 
@@ -93,6 +96,12 @@ function publishStepViolations(yaml: string): string[] {
   for (const name of GATED) {
     const s = byName.get(name);
     if (!s || !s.ifLine.includes(LABEL_GUARD)) out.push(`ungated-manual: ${name}`);
+  }
+
+  // Both body splices link pages that exist only after a per-SHA deploy succeeded.
+  for (const name of [SPLICE, MANUAL_SPLICE]) {
+    const s = byName.get(name);
+    if (s && !s.ifLine.includes(`&& ${DEPLOYED}`)) out.push(`no-deploy-gate: ${name}`);
   }
 
   const at = (name: string) => byName.get(name)?.index ?? -1;
@@ -267,6 +276,11 @@ describe('publishStepViolations', () => {
   it('12l: removing the Stamp step is reported', () => {
     const [without] = cutStep(REAL, STAMP);
     expect(publishStepViolations(without)).toEqual([`missing: ${STAMP}`]);
+  });
+
+  it.each([SPLICE, MANUAL_SPLICE])('12m: removing the deploy-success condition from "%s" is reported', (name) => {
+    const mutant = mutateStep(REAL, name, (b) => b.replace(` && ${DEPLOYED}`, ''));
+    expect(publishStepViolations(mutant)).toEqual([`no-deploy-gate: ${name}`]);
   });
 });
 

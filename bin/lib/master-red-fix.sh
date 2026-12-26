@@ -68,6 +68,15 @@ mr_pr_of() {
     MR_PR=$(jq -c '[.[] | select(.isCrossRepository == false)] | (map(select(.state == "OPEN")) + .) | .[0] // empty' <<< "$out") || return 1
 }
 
+# mr_ship_paused <branch>: rc 0 while the usage gate holds the post-plan run of that branch.
+# A paused run has no PR and no launchd job until the usage window resets. The subshell keeps
+# the gate's functions out of the tick.
+mr_ship_paused() (
+    # shellcheck source=bin/lib/usage-gate.sh
+    . "$SELF_DIR/lib/usage-gate.sh" > /dev/null 2>&1 || return 1
+    usage_worktree_paused "$(wtlock_wt_for_branch "$1" "$(ew_main_dir)")"
+)
+
 # mr_next: set MR_ACT and MR_WHY. It only reads, so the dry run can call it too.
 mr_next() {
     local n branch ended verdict out head at merged
@@ -98,6 +107,7 @@ mr_next() {
             CLOSED) MR_ACT=giveup; MR_WHY="$(jq -r .url <<< "$MR_PR") was closed without a merge"; return 0 ;;
             "")
                 if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then MR_WHY="post-plan is shipping $branch"; return 0; fi
+                if mr_ship_paused "$branch"; then MR_WHY="the usage gate paused post-plan on $branch"; return 0; fi
                 if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then MR_WHY="waiting for the PR of $branch"; return 0; fi
                 if [[ "$verdict" == NEEDS_OWNER ]]; then MR_ACT=giveup; MR_WHY="the session needs the owner"; return 0; fi ;;
         esac
@@ -315,6 +325,7 @@ mr_finish() {
         "") if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then return 0; fi ;;
     esac
     if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then return 0; fi
+    if mr_ship_paused "$branch"; then return 0; fi
     mr_close
 }
 

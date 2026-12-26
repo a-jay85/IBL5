@@ -15,6 +15,7 @@ PY="$BIN/lib/master_red_fix.py"
 FIXTURE="$BIN/fixtures/master-red-fix/2026-12-22.tsv"
 T0=1798000000
 REAL_PATH="$PATH"
+REAL_TMPDIR="${TMPDIR:-}"
 GREEN_SHA=$(printf 'a%.0s' {1..40})
 RED_SHA=$(printf 'b%.0s' {1..40})
 RED2_SHA=$(printf 'c%.0s' {1..40})
@@ -22,6 +23,9 @@ CASE=""
 
 # ---- sandbox -----------------------------------------------------------------
 new_case() {
+    # Each case exports its own TMPDIR below. Start from the first one, or every ROOT sits
+    # inside the one before it and the path outgrows the macOS limit.
+    if [[ -n "$REAL_TMPDIR" ]]; then export TMPDIR="$REAL_TMPDIR"; else unset TMPDIR; fi
     h_tmp ROOT
     STATE="$ROOT/state"
     mkdir -p "$ROOT/stub" "$ROOT/gh" "$ROOT/jobs" "$ROOT/usage" "$ROOT/main" "$ROOT/tmp"
@@ -1594,6 +1598,61 @@ close_judge_error_keeps_period() {
     h_eq "close_judge_error_keeps_period: counted" 1 "$(text_of "$STATE/master-red/unread")"
 }
 
+# park_ship: what a usage-gate pause of bin/post-plan-now leaves behind. The fix worktree and
+# a marker, with no launchd job and no PR.
+park_ship() {
+    git -C "$REPO" worktree add -q -b "$BRANCH" "$ROOT/wt" "$FIX"
+    mkdir -p "$ROOT/wt/bin"
+    printf '#!/bin/sh\n' > "$ROOT/wt/bin/post-plan-now"
+    chmod +x "$ROOT/wt/bin/post-plan-now"
+    # shellcheck source=bin/lib/usage-gate.sh
+    ( . "$BIN/lib/usage-gate.sh" && usage_marker_write "$PARK_SID" post-plan-now "$ROOT/wt/bin/post-plan-now" usage-pause drain 95 seven_day "$((T0 + 90000))" )
+    MARKER="$ROOT/usage/markers/$PARK_SID.json"
+    h_eq "$CASE: the marker is there" 1 "$(files "$MARKER")"
+}
+PARK_SID=11111111-2222-4333-8444-555555555555
+
+paused_ship_holds() {
+    fix_scene
+    park_ship
+    later 7200; tick
+    h_eq "paused_ship_holds: no second try while post-plan is paused" 1 "$(jobs_n)"
+    h_eq "paused_ship_holds: does not give up" false "$(period '.gave_up')"
+    # A session that saw the pause may not call it fixed.
+    jq -c '.tries[-1].verdict = "NEEDS_OWNER"' "$STATE/master-red/period.json" > "$ROOT/p.json" && mv "$ROOT/p.json" "$STATE/master-red/period.json"
+    later 180; tick
+    h_eq "paused_ship_holds: holds for any verdict" false "$(period '.gave_up')"
+    jq -c '.tries[-1].verdict = "FIXED"' "$STATE/master-red/period.json" > "$ROOT/p.json" && mv "$ROOT/p.json" "$STATE/master-red/period.json"
+    rm "$MARKER"
+    later 180; tick
+    h_eq "paused_ship_holds: tries again once the pause is over with no PR" 2 "$(jobs_n)"
+}
+
+paused_ship_keeps_period() {
+    fix_scene
+    park_ship
+    turn_green
+    later 7200; tick
+    h_eq "paused_ship_keeps_period: green master waits for the paused run" 0 "$(closed_n)"
+    rm "$MARKER"
+    later 180; tick
+    h_eq "paused_ship_keeps_period: closes once the pause is over" 1 "$(closed_n)"
+}
+
+other_paused_ship_ignored() {
+    fix_scene
+    park_ship
+    git -C "$ROOT/wt" checkout -q --detach
+    later 7200; tick
+    h_eq "other_paused_ship_ignored: a pause in another worktree holds nothing" 2 "$(jobs_n)"
+}
+
+root_does_not_nest() {
+    local first="${ROOT%/*}"
+    new_case
+    h_eq "root_does_not_nest: the next case starts beside this one" "$first" "${ROOT%/*}"
+}
+
 close_waits_for_ship() {
     fix_scene
     turn_green
@@ -1719,7 +1778,7 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
-    close_waits_for_ship job_prefix_registered
+    close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)
 
 [[ $# -gt 0 ]] && cases=("$@")

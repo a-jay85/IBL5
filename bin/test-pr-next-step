@@ -566,11 +566,12 @@ eq "the job may arm" arm "$(field end)"
 # Facts 3 and 4: every one of these leaves the merge to the owner.
 setup owner_decides_merge
 stale
-PLAN_OVERRIDE="$FX/none.md"; step "a missing plan" ask; PLAN_OVERRIDE="$FX/plan.md"
-eq "the reason is printed" "could not read the plan at $FX/none.md" "$(field owner-decides)"
-printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"; step "auto_merge: false" ask
-printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
+# No plan is read (ADR-0364): a missing one and one with the retired flag both fire.
+PLAN_OVERRIDE="$FX/none.md"; step "a missing plan" fire
+printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"
+PLAN_OVERRIDE="$FX/plan.md"; step "an old plan flag" fire
 body; step "no Merge danger line" ask
+eq "the reason is printed" "could not read one Merge danger line in the PR body" "$(field owner-decides)"
 body "$two" "$two"; step "a doubled Merge danger line" ask
 body "${two/two-way/one-way}"; step "a one-way door" ask
 CI=PHPUnit; step "a job without a waiter" launch-no-waiter; CI=none
@@ -581,11 +582,10 @@ signoff missing; PNS_NOW=$(epoch 2026-01-04T00:10:00Z); step "human-signoff just
 PNS_NOW=$(epoch 2026-01-04T00:31:00Z); step "human-signoff missing for 31 minutes" ask
 CI=PHPUnit; signoff pending; PNS_NOW=$(epoch 2026-01-04T00:10:00Z); step "human-signoff pending before a job" launch-with-waiter
 
-setup plan_lookup_by_branch
+setup plan_by_branch_is_ignored
 stale; unset PLAN_OVERRIDE; mkdir -p "$HOME/claude-plans"
 printf '%s\n' '---' 'auto_merge: false' '---' > "$HOME/claude-plans/pr2.md"
-step "the plan is found by the PR branch" ask
-eq "it was read" "plan has auto_merge: false" "$(field owner-decides)"
+step "a flagged plan named after the PR branch" fire
 
 setup live_runs
 stale
@@ -871,7 +871,7 @@ step "a dead run adds no second id" launch-no-waiter "" --last-run in-pr
 eq "it covers the size alone" "[for: size:over]" "$(field covers)"
 
 big size_owner
-printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"
+body "${two/two-way/one-way}"
 step "the owner decides the merge first" tell "too big to review"
 eq "no job is offered" "|" "$(field covers)|$(field end)"
 eq "no label before the owner says yes" "" "$(field label)"

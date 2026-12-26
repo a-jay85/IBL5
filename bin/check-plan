@@ -1079,24 +1079,47 @@ done < <(awk '
 ' "$PLAN_FILE")
 
 # golden_change: post-plan copies the reason into the PR body. Absent passes.
+gc_keys="(impl_model|impl_minutes|manual_judge|stop_condition|evidence|auto_merge|hold_trigger)"
+gc_blank=$'[ \t]'
 while IFS= read -r fm_line; do
     gc_reason="${fm_line#golden_change:}"
-    # An old key crammed behind the reason is not part of it.
-    while [[ "$gc_reason" =~ ^(.*),[[:space:]]*(auto_merge|hold_trigger): ]]; do
+    gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
+    # The harness (planfile.py) reads a quoted reason first: up to the first closing
+    # quote that ends the line or stands before a second key or a comment. A key name
+    # inside the quotes is text.
+    gc_quoted=0
+    gc_quote="${gc_reason:0:1}"
+    if [ "$gc_quote" = '"' ] || [ "$gc_quote" = "'" ]; then
+        gc_head=""
+        gc_tail="${gc_reason:1}"
+        while [[ "$gc_tail" == *"$gc_quote"* ]]; do
+            gc_head="${gc_head}${gc_tail%%"$gc_quote"*}"
+            gc_tail="${gc_tail#*"$gc_quote"}"
+            if [[ "$gc_tail" =~ ^([[:space:]]*(,[[:space:]]*$gc_keys:.*)?|[[:space:]]+#.*)$ ]]; then
+                gc_quoted=1
+                gc_reason="$gc_head"
+                break
+            fi
+            gc_head="${gc_head}${gc_quote}"
+        done
+    fi
+    # Text from a second key name on does not count toward the length.
+    while [ "$gc_quoted" -eq 0 ] && [[ "$gc_reason" =~ ^(.*),[[:space:]]*$gc_keys: ]]; do
         gc_reason="${BASH_REMATCH[1]}"
     done
-    gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
-    gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
-    # The harness (planfile.py) drops one pair of quotes, trims again, and rejects a
-    # block marker.
-    case "$gc_reason" in
-        \"*\"|\'*\') [ "${#gc_reason}" -lt 2 ] || gc_reason="${gc_reason:1:${#gc_reason}-2}" ;;
-    esac
+    # An unquoted leading # makes the whole value a comment.
+    gc_comment=0
+    [ "$gc_quoted" -eq 1 ] || [[ "$gc_reason" != \#* ]] || gc_comment=1
+    # A # after a space or tab starts a comment, so it does not count either. PR#123 stays whole.
+    [ "$gc_quoted" -eq 1 ] || gc_reason="${gc_reason%%$gc_blank#*}"
     gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
     gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
     if [[ "$gc_reason" =~ ^[|\>][-+0-9]*([[:space:]]+#.*)?$ ]]; then
         viol "[13] golden_change must hold its reason on the same line; post-plan does not read a block value"
-    elif [ "${#gc_reason}" -lt 15 ]; then
+    elif [ "$gc_comment" -eq 1 ] || [[ "$gc_reason" =~ ^\<[^\>]*\>([[:space:]]+#.*)?$ ]]; then
+        viol "[13] golden_change holds a comment or the template text; write the real reason"
+    elif [ "$(printf '%s' "$gc_reason" | tr -d '\200-\277' | wc -c)" -lt 15 ]; then
+        # The tr drops UTF-8 continuation bytes, so an accented letter counts once.
         viol "[13] golden_change needs a reason of at least 15 characters; post-plan copies it into the PR body"
     fi
 done < <(awk '

@@ -1,6 +1,6 @@
 ---
 description: The plan-architect's full output contract, Read on demand from Step 3 of plan/SKILL.md — the MUST-produce list, the conditional-section catalogue, the agent-tiering labels to inject, and the delegation-packet format.
-last_verified: 2026-12-21
+last_verified: 2026-12-24
 ---
 
 ## Read budget: read this once, read nothing else
@@ -107,7 +107,7 @@ Conditionally: include a section **only when it applies**; never emit an empty h
 
 **Build the missing check.** Before you call a decision `irreducible` or let a verification gap / reversible schema tightening go unchecked, ask: *"What would I add so that no person has to check this by hand?"* If the honest answer is a buildable mechanical check (a lever-3 self-check, the Schema-safety guard, or the Security-surface assertion), **add that phase and its matrix rows**.
 
-Some checks stay manual: subjective UI/UX taste; an **irreducible** security surface (not a dischargeable shape under Security-surface mechanization above, or one whose invariant cannot be machine-asserted); an irreversibly-destructive or design-data-blocked change; a change to the merge-gate machinery itself; or a stated reason *why no mechanical check is buildable*. Name its category in the Approach section and stop. `_architect-contract-detail.md` § Why the check is built by the planner.
+Some checks stay manual: subjective UI/UX taste; an **irreducible** security surface (not a dischargeable shape under Security-surface mechanization above, or one whose invariant cannot be machine-asserted); an irreversibly-destructive or design-data-blocked change; a change to the rule that governs its own merge; or a stated reason *why no mechanical check is buildable*. Name its category in the Approach section and stop. `_architect-contract-detail.md` § Why the check is built by the planner.
 
 ## Mid-design exploration
 

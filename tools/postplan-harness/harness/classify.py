@@ -691,30 +691,6 @@ def render_manual_confirmation(justification: str) -> str:
     return "\n".join(parts)
 
 
-def decision_paragraphs(justification: str) -> str:
-    """Raw `**Decision:**` paragraph(s) of a hold justification body.
-
-    Byte-identical to `bin/lib/hold-check.sh::hold_decision_paragraphs` run on
-    the same plan (pinned by tests/test_decision_render_parity.py): blocks
-    joined by one empty line, no trailing newline, "" when there is none.
-    """
-    # Local import: keeps classify.py free of a module-level planfile import.
-    from harness.planfile import split_hold_justification
-    decision_block, _ = split_hold_justification(justification or "")
-    return decision_block.rstrip("\n")
-
-
-def manual_confirmation_text(justification: str) -> str:
-    """What the merger reads: the Decision paragraph(s), else the full text.
-
-    Category, `Discharged by matrix rows`, and the why-line are plan-gate
-    bookkeeping and never reach the PR body. A section with no Decision line
-    falls back to the whole justification so a held PR never loses its notice.
-    """
-    decision = decision_paragraphs(justification)
-    return decision if decision.strip() else (justification or "")
-
-
 def outcome_line_span(body: str) -> tuple[int, int] | None:
     """(start, end) of the outcome-line span, markers included, or None."""
     b = (body or "").find(OUTCOME_LINE_BEGIN)
@@ -875,18 +851,6 @@ def upsert_close_calls(body: str, block: str) -> str:
     if span:
         return _cc_join(body[:span[0]], block, body[span[0]:])
     return _cc_join(body, block)
-
-
-def upsert_hold_notice(body: str, justification: str) -> str:
-    """Phase 6 hold-notice composition, one call for the runner.
-
-    Upserts the Decision-only manual-confirmation block (positioned before
-    `## Manual Testing` by upsert_manual_confirmation), then clears any
-    `## Reviewer verification` block an earlier run left behind.
-    """
-    body = upsert_manual_confirmation(
-        body, render_manual_confirmation(manual_confirmation_text(justification)))
-    return upsert_reviewer_verification(body, "")
 
 
 def upsert_manual_confirmation(body: str, block: str) -> str:

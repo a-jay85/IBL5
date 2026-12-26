@@ -1972,7 +1972,7 @@ bd_fold_target() {
         [ -z "$dep_only" ] || continue
         # A hold mismatch or a full group blocks the fold. The ordering stays.
         can_fold=1
-        [ "$(po_plan_hold "$plan")" = "$(po_paths_hold "$paths")" ] || can_fold=""
+        [ "$(po_paths_hold "$(po_plan_files "$plan")")" = "$(po_paths_hold "$paths")" ] || can_fold=""
         n="$(awk '/^## /{s = ($0 == "## Backlog issues")} s && /^- (closes|refs) a-jay85\/IBL5-backlog#/{c++} END{print c+0}' "$plan")"
         [ "$((n + members))" -le "$PO_GROUP_CAP" ] || can_fold=""
         # A plan with no backlog lines has work the fold prompt cannot name,

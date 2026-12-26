@@ -93,7 +93,7 @@ MAX_LIVE=43200 MAX_SIGNOFF=1800 # seconds
 #   hold     no | yes | unread
 #   decision none | open | unread
 #   item     none | open (a problem in --needs-owner waits for the owner's answer)
-#   owner    clean | owner (the plan or the Merge danger line leaves the merge to the owner)
+#   owner    clean | owner (the Merge danger line leaves the merge to the owner)
 #   yes      no | yes
 #   merge    open (a READY verdict cannot newly merge the PR: it is armed or human-signoff fails) |
 #            waiting | late (human-signoff not settled, inside and past its wait) | other
@@ -495,8 +495,6 @@ main() {
   HARNESS_DIR="$ROOT/tools/postplan-harness"
   # shellcheck source=bin/lib/launchd-job.sh
   . "$here/lib/launchd-job.sh"
-  # shellcheck source=bin/lib/plan-resolve.sh
-  . "$here/lib/plan-resolve.sh"
   # shellcheck source=bin/lib/held-prs.sh
   . "$here/lib/held-prs.sh"
   # shellcheck source=bin/lib/pr-refire-facts.sh

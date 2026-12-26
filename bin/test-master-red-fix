@@ -252,6 +252,7 @@ judge_gate_path() {
         ibl5/tests/fixtures/votes.golden ibl5/tests/fixtures/votes.golden.html ibl5/tests/fixtures/votes.golden.json.gz \
         ibl5/tests/fixtures/votes.sha256 docker-compose.ci.yml ibl5/IBLbot/package.json ibl5/IBLbot/tsconfig.json \
         bin/css-var-fallback-setters.txt bin/orphan-css-routes.txt \
+        .shellcheckrc bin/lib/shellcheckrc .editorconfig ibl5/bunfig.toml pytest.ini tools/tox.ini setup.cfg pyproject.toml \
         bin/orphan-css-baseline.txt bin/regen-baselines ibl5/coverage-baseline.json ibl5/phpstan-baseline-counts.json \
         ibl5/phpstan-tests-baseline.neon ibl5/migrations/000_baseline_schema.sql ibl5/bin/check-baseline-drift \
         ibl5/config/schema-assertions.php \

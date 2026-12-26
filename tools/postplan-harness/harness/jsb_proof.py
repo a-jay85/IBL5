@@ -54,15 +54,23 @@ _HEADING_RE = re.compile(r"^## ", re.M)
 # IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
 _JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
 # An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
-# "not" or "never" directly before the verb turns the phrase into a read-only claim. So does
-# "nothing" before "edited there".
+# "not" or "never" directly before the verb turns the phrase into a read-only claim.
 _CHANGED_THERE_RE = re.compile(
     r"outside the IBL5 diff|not this diff"
     r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|new) "
     r"(?:in|to|on) (?:(?:the|a) )?(?:(?:private|separate|nested) )*jsb-native\b"
-    r"|(?<!not )(?<!never )(?<!nothing )(?<!nothing is )"
-    r"\b(?:edited|changed|created|modified|committed|extended|lands?) there\b",
+    r"|(?<!not )(?<!never )"
+    r"\b(?:added|written|lands?) (?:in|to|on) (?:(?:the|a|private|separate|nested) )*jsb-native\b"
+    r"|(?<!not )(?<!never )"
+    r"\b(?:edited|changed|created|modified|committed|extended|added|written|lands?) there\b",
     re.I)
+# So does a negation up to four words before the verb in the same clause: "nothing is changed
+# there". Punctuation or a joining word ends the clause, so "not in this PR but changed there"
+# still says the file changes.
+_CLAUSE_WORD = r"(?:\s+(?!(?:and|as|because|but|only|since|so|then|while|yet)\b)[\w'’-]+)"
+_NEGATED_RE = re.compile(
+    r"(?:\b(?:not|never|no)" + _CLAUSE_WORD + r"{1,4}"
+    r"|(?:\b(?:nothing|none)|n['’]t)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)
 # Marker words that say a file is only read. `context` alone does not say so.
 _READ_ONLY_WORD_RE = re.compile(
     r"\b(?:reference|read-?only|verif(?:y|ication)|template|no[- ]edit|no[- ]change|unchanged)\b")
@@ -240,10 +248,10 @@ def _unchanged_entry(note: str) -> bool:
     it still counts as work. So does a note that says the file changes in jsb-native.
     A note that names the jsb-native repo under "(context)" alone counts as work too, because it
     explains where the file lives and never says the file is only read. A note also counts as work
-    when it says the file is edited, changed, created, modified, committed, extended or new in
-    jsb-native.
+    when it says the file is edited, changed, created, modified, committed, extended, added,
+    written, landed or new in jsb-native, unless a negation comes just before the verb.
     """
-    if _CHANGED_THERE_RE.search(note):
+    if any(not _NEGATED_RE.search(note[:m.start()]) for m in _CHANGED_THERE_RE.finditer(note)):
         return False
     marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(note)]
     if not marks or any(m.startswith("(conditional") for m in marks):

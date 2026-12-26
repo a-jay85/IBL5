@@ -25,24 +25,6 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
     }
 
     /**
-     * @see ComparePlayersRepositoryInterface::getAllPlayerNames()
-     */
-    public function getAllPlayerNames(): array
-    {
-        $rows = $this->fetchAll(
-            "SELECT name FROM `ibl_plr` WHERE ordinal != 0 AND name != '(no starter)' ORDER BY name ASC, pid ASC"
-        );
-
-        $names = [];
-        foreach ($rows as $row) {
-            /** @var array{name: string} $row */
-            $names[] = $row['name'];
-        }
-
-        return $names;
-    }
-
-    /**
      * @see ComparePlayersRepositoryInterface::getListedPlayers()
      */
     public function getListedPlayers(): array

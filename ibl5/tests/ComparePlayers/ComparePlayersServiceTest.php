@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ComparePlayers;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ComparePlayers\ComparePlayersService;
 use ComparePlayers\Contracts\ComparePlayersRepositoryInterface;
@@ -259,11 +260,151 @@ class ComparePlayersServiceTest extends TestCase
         $this->assertEquals($player2Data['car_pts'], $result['player2']['car_pts']);
     }
 
+    public function testGetPlayerLabelsKeepsUniqueNamePlain(): void
+    {
+        $service = $this->serviceListing([self::listed(228, 'Clyde Drexler', 1, 36, 1)]);
+
+        self::assertSame(['Clyde Drexler'], $service->getPlayerLabels());
+    }
+
+    public function testGetPlayerLabelsMarksSharedNamesWithStatusAgeAndPid(): void
+    {
+        $service = $this->serviceListing([
+            self::listed(228, 'Clyde Drexler', 1, 36, 2),
+            self::listed(6321, 'Clyde Drexler', 0, 24, 2),
+        ]);
+
+        self::assertSame(
+            ['Clyde Drexler (retired, age 36, #228)', 'Clyde Drexler (active, age 24, #6321)'],
+            $service->getPlayerLabels()
+        );
+    }
+
+    public function testGetPlayerLabelsLeavesOutUnknownAge(): void
+    {
+        $service = $this->serviceListing([self::listed(10, 'Twin Name', 1, null, 2)]);
+
+        self::assertSame(['Twin Name (retired, #10)'], $service->getPlayerLabels());
+    }
+
+    public function testGetPlayerLabelsStayDistinctWhenStatusAndAgeMatch(): void
+    {
+        $service = $this->serviceListing([
+            self::listed(10, 'Gerald Henderson', 1, 40, 2),
+            self::listed(11, 'Gerald Henderson', 1, 40, 2),
+        ]);
+
+        $labels = $service->getPlayerLabels();
+
+        self::assertCount(2, $labels);
+        self::assertNotSame($labels[0], $labels[1]);
+    }
+
+    public function testComparePlayersResolvesLabelToPid(): void
+    {
+        $retired = ['pid' => 228, 'name' => 'Clyde Drexler'];
+        $other = ['pid' => 2, 'name' => 'Other Player'];
+
+        $mockRepo = $this->createMock(ComparePlayersRepositoryInterface::class);
+        $mockRepo->method('getPlayerByName')
+            ->willReturnCallback(static fn (string $name): ?array => $name === 'Other Player' ? $other : null);
+        $mockRepo->method('getListedPlayers')
+            ->willReturn([self::listed(228, 'Clyde Drexler', 1, 36, 2)]);
+        $mockRepo->expects($this->once())
+            ->method('getPlayerByPid')
+            ->with(228)
+            ->willReturn($retired);
+
+        $result = (new ComparePlayersService($mockRepo))
+            ->comparePlayers('Clyde Drexler (retired, age 36, #228)', 'Other Player');
+
+        self::assertNotNull($result);
+        self::assertSame($retired, $result['player1']);
+        self::assertSame($other, $result['player2']);
+    }
+
+    public function testComparePlayersKeepsNameLookupForPlainSharedName(): void
+    {
+        $mockRepo = $this->createMock(ComparePlayersRepositoryInterface::class);
+        $mockRepo->method('getPlayerByName')
+            ->willReturn(['pid' => 6321, 'name' => 'Clyde Drexler']);
+        $mockRepo->expects($this->never())->method('getListedPlayers');
+        $mockRepo->expects($this->never())->method('getPlayerByPid');
+
+        $result = (new ComparePlayersService($mockRepo))->comparePlayers('Clyde Drexler', 'Clyde Drexler');
+
+        self::assertNotNull($result);
+        self::assertSame(6321, $result['player1']['pid']);
+    }
+
+    #[DataProvider('nearMissLabels')]
+    public function testComparePlayersReturnsNullForNearMissLabel(string $text): void
+    {
+        $mockRepo = $this->createMock(ComparePlayersRepositoryInterface::class);
+        $mockRepo->method('getPlayerByName')->willReturn(null);
+        $mockRepo->method('getListedPlayers')
+            ->willReturn([self::listed(228, 'Clyde Drexler', 1, 36, 2)]);
+        $mockRepo->expects($this->never())->method('getPlayerByPid');
+
+        self::assertNull((new ComparePlayersService($mockRepo))->comparePlayers($text, $text));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function nearMissLabels(): array
+    {
+        return [
+            'age missing' => ['Clyde Drexler (retired)'],
+            'wrong pid' => ['Clyde Drexler (retired, age 36, #999)'],
+            'wrong status' => ['Clyde Drexler (active, age 36, #228)'],
+            'name and pid' => ['Clyde Drexler #228'],
+            'bare number' => ['#228'],
+        ];
+    }
+
+    public function testComparePlayersResolvesLabelOfNameWithBackslash(): void
+    {
+        $mockRepo = $this->createMock(ComparePlayersRepositoryInterface::class);
+        $mockRepo->method('getPlayerByName')->willReturn(null);
+        $mockRepo->method('getListedPlayers')->willReturn([
+            self::listed(10, "O\\'Twin", 1, 36, 2),
+            self::listed(11, "O\\'Twin", 0, 24, 2),
+        ]);
+        $mockRepo->expects($this->exactly(2))
+            ->method('getPlayerByPid')
+            ->with(10)
+            ->willReturn(['pid' => 10]);
+
+        $text = "O'Twin (retired, age 36, #10)";
+
+        self::assertNotNull((new ComparePlayersService($mockRepo))->comparePlayers($text, $text));
+    }
+
+    /**
+     * @return array{pid: int, name: string, retired: int, age: int|null, name_count: int}
+     */
+    private static function listed(int $pid, string $name, int $retired, ?int $age, int $nameCount): array
+    {
+        return ['pid' => $pid, 'name' => $name, 'retired' => $retired, 'age' => $age, 'name_count' => $nameCount];
+    }
+
+    /**
+     * @param list<array{pid: int, name: string, retired: int, age: int|null, name_count: int}> $rows
+     */
+    private function serviceListing(array $rows): ComparePlayersService
+    {
+        $repo = self::createStub(ComparePlayersRepositoryInterface::class);
+        $repo->method('getListedPlayers')->willReturn($rows);
+
+        return new ComparePlayersService($repo);
+    }
+
     private function createMockRepository(): ComparePlayersRepositoryInterface
     {
         $mock = $this->createMock(ComparePlayersRepositoryInterface::class);
-        $mock->method('getAllPlayerNames')
-            ->willReturn(['Michael Jordan', 'Kobe Bryant', 'Tim Duncan']);
+        $mock->method('getListedPlayers')
+            ->willReturn([]);
         $mock->method('getPlayerByName')
             ->willReturn(null);
 

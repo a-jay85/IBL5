@@ -6,7 +6,6 @@ namespace Tests\ComparePlayers;
 
 use Auth\Contracts\AuthServiceInterface;
 use ComparePlayers\ComparePlayersController;
-use ComparePlayers\Contracts\ComparePlayersRepositoryInterface;
 use ComparePlayers\Contracts\ComparePlayersServiceInterface;
 use ComparePlayers\Contracts\ComparePlayersViewInterface;
 use Tests\WideUnit\WideUnitTestCase;
@@ -17,7 +16,6 @@ use Utilities\NukeCompat;
  */
 final class ComparePlayersControllerTest extends WideUnitTestCase
 {
-    private ComparePlayersRepositoryInterface $stubRepository;
     private ComparePlayersViewInterface $stubView;
 
     /** @var array<string, mixed> */
@@ -43,9 +41,6 @@ final class ComparePlayersControllerTest extends WideUnitTestCase
         }
 
         $this->savedPost = $_POST;
-
-        $this->stubRepository = self::createStub(ComparePlayersRepositoryInterface::class);
-        $this->stubRepository->method('getAllPlayerNames')->willReturn([]);
 
         $this->stubView = self::createStub(ComparePlayersViewInterface::class);
         $this->stubView->method('renderSearchForm')->willReturn('SEARCH-FORM');
@@ -92,7 +87,6 @@ final class ComparePlayersControllerTest extends WideUnitTestCase
     ): ComparePlayersController {
         $nuke = $nukeCompat ?? self::createStub(NukeCompat::class);
         return new ComparePlayersController(
-            $this->stubRepository,
             $service,
             $this->stubView,
             $nuke,
@@ -115,6 +109,26 @@ final class ComparePlayersControllerTest extends WideUnitTestCase
 
         self::assertStringContainsString('SEARCH-FORM', $output);
         self::assertStringNotContainsString('COMPARISON-RESULTS', $output);
+    }
+
+    public function testSearchFormReceivesServiceLabels(): void
+    {
+        unset($_POST['Player1']);
+
+        $labels = ['Twin Name (retired, age 36, #228)'];
+        $stubService = self::createStub(ComparePlayersServiceInterface::class);
+        $stubService->method('getPlayerLabels')->willReturn($labels);
+
+        $mockView = self::createMock(ComparePlayersViewInterface::class);
+        $mockView->expects(self::once())
+            ->method('renderSearchForm')
+            ->with($labels)
+            ->willReturn('SEARCH-FORM');
+        $this->stubView = $mockView;
+
+        $output = $this->runMain($this->buildController($stubService));
+
+        self::assertStringContainsString('SEARCH-FORM', $output);
     }
 
     // -----------------------------------------------------------------------

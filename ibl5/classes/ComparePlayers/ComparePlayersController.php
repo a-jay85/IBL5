@@ -5,14 +5,12 @@ declare(strict_types=1);
 namespace ComparePlayers;
 
 use ComparePlayers\Contracts\ComparePlayersControllerInterface;
-use ComparePlayers\Contracts\ComparePlayersRepositoryInterface;
 use ComparePlayers\Contracts\ComparePlayersServiceInterface;
 use ComparePlayers\Contracts\ComparePlayersViewInterface;
 
 class ComparePlayersController implements ComparePlayersControllerInterface
 {
     public function __construct(
-        private ComparePlayersRepositoryInterface $repository,
         private ComparePlayersServiceInterface $service,
         private ComparePlayersViewInterface $view,
         private \Utilities\NukeCompat $nukeCompat,
@@ -30,10 +28,10 @@ class ComparePlayersController implements ComparePlayersControllerInterface
     {
         $responder = new \Api\Response\HtmlResponder();
         \PageLayout\PageLayout::header();
-        $playerNames = $this->repository->getAllPlayerNames();
+        $playerLabels = $this->service->getPlayerLabels();
 
         if (!isset($_POST['Player1'])) {
-            $responder->html($this->view->renderSearchForm($playerNames));
+            $responder->html($this->view->renderSearchForm($playerLabels));
         } else {
             $rawPlayer1 = $_POST['Player1'] ?? null;
             $rawPlayer2 = $_POST['Player2'] ?? null;
@@ -42,18 +40,18 @@ class ComparePlayersController implements ComparePlayersControllerInterface
 
             if (strlen($player1Name) > 100 || strlen($player2Name) > 100) {
                 $responder->html('<div class="ibl-empty-state"><p class="ibl-empty-state__text">Player names must be 100 characters or less.</p></div>');
-                $responder->html($this->view->renderSearchForm($playerNames));
+                $responder->html($this->view->renderSearchForm($playerLabels));
                 \PageLayout\PageLayout::footer();
                 return;
             }
 
             $comparison = $this->service->comparePlayers($player1Name, $player2Name);
             if ($comparison !== null) {
-                $responder->html($this->view->renderSearchForm($playerNames));
+                $responder->html($this->view->renderSearchForm($playerLabels));
                 $responder->html($this->view->renderComparisonResults($comparison));
             } else {
                 $responder->html('<div class="ibl-empty-state"><p class="ibl-empty-state__text">One or both players not found. Please check the player names and try again.</p></div>');
-                $responder->html($this->view->renderSearchForm($playerNames));
+                $responder->html($this->view->renderSearchForm($playerLabels));
             }
         }
 

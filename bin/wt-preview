@@ -191,6 +191,9 @@ if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
 fi
 
 before=$(docker inspect -f '{{.Id}}' "ibl5-php-$slug" 2>/dev/null | head -n 1)
+# A trapped signal keeps this shell alive when wt-up is interrupted, so the half-built stack
+# is still recorded. wt-up gets the default action back and dies as before.
+trap ':' INT TERM HUP
 "$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
 rc=$?
 # wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.

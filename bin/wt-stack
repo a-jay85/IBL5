@@ -126,10 +126,15 @@ cmd_start() {
     fi
   fi
   rm -f "$marker"
+  # A trapped signal keeps this shell alive when wt-up is interrupted, so the half-built stack
+  # is still recorded. wt-up gets the default action back and dies as before.
+  trap ':' INT TERM HUP
   "$BIN_DIR/wt-up" "$slug" "$@"
   rc=$?
   live=$(php_id "$slug")
-  if [ -n "$live" ]; then
+  # Own only a container this run made, or one the marker already named. A wt-up that built
+  # nothing leaves a stopped stack to its owner, so stop never removes it.
+  if [ -n "$live" ] && { [ "$live" != "$before" ] || [ "$live" = "$recorded" ]; }; then
     mkdir -p "$MARKER_DIR"
     printf '%s\n' "$live" > "$marker"
   fi

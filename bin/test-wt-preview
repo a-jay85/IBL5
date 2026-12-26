@@ -64,6 +64,8 @@ if [ "${STUB_WT_UP_SKIP:-}" != 1 ]; then
   echo "built-$n" > "$STATE/id-$s"
   echo running > "$STATE/st-$s"
 fi
+# Interrupt the caller and this stub, as a kill of the process group does.
+if [ "${STUB_WT_UP_SIGNAL:-}" = 1 ]; then kill -TERM "$PPID"; kill -TERM "$$"; fi
 exit "${STUB_WT_UP_RC:-0}"
 STUB
   cat > "$T/bin/wt-down" <<'STUB'
@@ -92,7 +94,7 @@ reset_case() {
   CASES=$((CASES + 1))
   rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
   mkdir -p "$T/state" "$T/home/queue" "$T/wts"
-  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP
+  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL
   write_stubs
   cp "$REPO/bin/wt-preview" "$T/bin/wt-preview"
   cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
@@ -291,6 +293,17 @@ case_bad_arg_keeps_good_stack() {
   want bad-arg "next run" "$OUT" "already up:"
 }
 
+case_interrupted_up_then_rerun_refused() {
+  reset_case
+  add_wt b
+  STUB_WT_UP_SIGNAL=1 run_wp b
+  expect_eq interrupted-up "exit" "$RC" 143
+  echo b > "$T/wts/b/.wt-slug"
+  run_wp b
+  expect_eq interrupted-up-rerun "exit" "$RC" 1
+  want interrupted-up-rerun "says why" "$ERR" "came from a failed start"
+}
+
 case_usage_errors() {
   reset_case
   run_wp
@@ -352,6 +365,7 @@ case_failed_up_stopped_refused
 case_fresh_skip_still_refused
 case_fresh_rebuild_clears
 case_bad_arg_keeps_good_stack
+case_interrupted_up_then_rerun_refused
 case_usage_errors
 
 if [ "$FAILS" -eq 0 ]; then

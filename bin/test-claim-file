@@ -368,6 +368,144 @@ else
     fail claim_dir_fresh_junk_stat "junk stat text judged stale"
 fi
 
+# ---- two clearers of one orphaned reclaim mutex (backlog#2620) ----
+# Three pauses, driven by overriding perl and rm in real bash processes. B judges the mutex
+# orphaned and stops. A clears it, takes it, judges the lock stale and stops. B resumes and,
+# without the guard, clears A's fresh mutex and judges the same dead lock stale: two owners.
+# A schedule with only the first pause passes on the unguarded code.
+export WTLOCK_LIB="$ROOT/bin/lib/worktree-lock.sh"
+cat > "$T/orphan-racer.sh" <<'RACER'
+#!/usr/bin/env bash
+# orphan-racer.sh <claim|wtlock> <guarded|unguarded> <A|B> <lockdir> <syncdir>
+set -u
+. "$WTLOCK_LIB"
+site=$1 mode=$2 id=$3 L=$4 S=$5
+if [ "$site" = claim ]; then M="$L.reclaim.lock"; else M="$L.reclaim"; fi
+if [ "$mode" = unguarded ]; then
+    claim_clear_orphan() { "$2" "$1" && rm -rf "$1"; }
+fi
+pid_dead() { local p; p=$(cat "$1/pid" 2>/dev/null) || p=""; [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; }
+wait_any() {
+    local i=0 f
+    while :; do
+        for f in "$@"; do [ -e "$S/$f" ] && return 0; done
+        i=$((i + 1))
+        if [ "$i" -gt 200 ]; then : > "$S/timeout.$id"; return 0; fi
+        sleep 0.05
+    done
+}
+# pause_once <flag> <wait-for...>: a file flag, because the guard runs in a subshell.
+pause_once() { local f=$1; shift; [ -e "$S/$f" ] && return 0; : > "$S/$f"; wait_any "$@"; }
+perl() { if [ "$id" = B ]; then pause_once judged.B holds.A done.A; fi; command perl "$@"; }
+rm() {
+    case "$id:${!#}" in
+        "B:$M") pause_once judged.B holds.A done.A ;;
+        "A:$L") pause_once holds.A holds.B done.B ;;
+        "B:$L") pause_once holds.B done.A ;;
+    esac
+    command rm "$@"
+}
+[ "$id" = A ] && wait_any judged.B done.B
+if [ "$site" = claim ]; then
+    if claim_reclaim "$L" pid pid_dead printf '%s\n' "$$"; then r=won; else r=lost; fi
+else
+    if wtlock_acquire "$L" "$$" >/dev/null; then r=won; else r=lost; fi
+fi
+echo "$r" > "$S/result.$id"
+: > "$S/done.$id"
+wait_any release
+RACER
+
+# race_orphan <claim|wtlock> <guarded|unguarded>: seed a dead lock under an orphaned mutex, run
+# A and B, print "<wins> <1 when the pid file names A> <1 when a barrier timed out>".
+race_orphan() {
+    local site=$1 mode=$2 R="$T/orphan-$1-$2" L M a_pid b_pid wins timeouts=0 owner_a=0 i=0
+    L="$R/lock"
+    if [ "$site" = claim ]; then M="$L.reclaim.lock"; else M="$L.reclaim"; fi
+    mkdir -p "$R/sync" "$L" "$M"
+    dead_pid > "$L/pid"
+    dead_pid > "$M/owner"
+    touch -t 202001010000 "$M"
+    bash "$T/orphan-racer.sh" "$site" "$mode" A "$L" "$R/sync" & a_pid=$!
+    bash "$T/orphan-racer.sh" "$site" "$mode" B "$L" "$R/sync" & b_pid=$!
+    while { [ ! -e "$R/sync/done.A" ] || [ ! -e "$R/sync/done.B" ]; } && [ "$i" -lt 600 ]; do
+        i=$((i + 1)); sleep 0.05
+    done
+    wins=$(cat "$R/sync/result.A" "$R/sync/result.B" 2>/dev/null | grep -c '^won$') || wins=0
+    if [ "$(cat "$L/pid" 2>/dev/null)" = "$a_pid" ]; then owner_a=1; fi
+    if [ -e "$R/sync/timeout.A" ] || [ -e "$R/sync/timeout.B" ]; then timeouts=1; fi
+    : > "$R/sync/release"
+    wait "$a_pid" "$b_pid" 2>/dev/null
+    printf '%s %s %s\n' "$wins" "$owner_a" "$timeouts"
+}
+
+# orphan_race_unguarded_double_owner_*: control. The schedule yields two owners without the guard.
+# orphan_race_one_owner_*: the shipped code yields one owner, racer A.
+for or_site in claim wtlock; do
+    or_got=$(race_orphan "$or_site" unguarded)
+    if [ "$or_got" = "2 0 0" ]; then
+        ok "orphan_race_unguarded_double_owner_$or_site"
+    else
+        fail "orphan_race_unguarded_double_owner_$or_site" "wins/ownerA/timeout=[$or_got], expected [2 0 0]"
+    fi
+    or_got=$(race_orphan "$or_site" guarded)
+    if [ "$or_got" = "1 1 0" ]; then
+        ok "orphan_race_one_owner_$or_site"
+    else
+        fail "orphan_race_one_owner_$or_site" "wins/ownerA/timeout=[$or_got], expected [1 1 0]"
+    fi
+done
+
+# orphan_clear_held_guard_refused: another process holds the flock on the parent dir, so the
+# orphan stays. The holder takes LOCK_SH, so a guard weakened to a shared lock fails here too.
+mkdir "$T/gd"
+L="$T/gd/lock"
+dp=$(dead_pid)
+mkdir "$L" "$L.reclaim.lock"
+printf '%s\n' "$dp" > "$L/pid"
+printf '%s\n' "$dp" > "$L.reclaim.lock/owner"
+exec 8<"$T/gd"
+perl -MFcntl=:flock -e 'open(my $f, "<&=", 8) or exit 2; exit(flock($f, LOCK_SH | LOCK_NB) ? 0 : 1)'; gd_hold=$?
+claim_reclaim "$L" pid t_pid_dead printf '%s\n' "$$"; gd_rc=$?
+gd_pid=$(cat "$L/pid" 2>/dev/null)
+gd_owner=$(cat "$L.reclaim.lock/owner" 2>/dev/null)
+exec 8<&-
+claim_reclaim "$L" pid t_pid_dead printf '%s\n' "$$"; gd_rc2=$?
+if [ "$gd_hold/$gd_rc/$gd_rc2" = 0/1/0 ] && [ "$gd_pid" = "$dp" ] && [ "$gd_owner" = "$dp" ] \
+    && [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] && [ ! -e "$L.reclaim.lock" ]; then
+    ok orphan_clear_held_guard_refused
+else
+    fail orphan_clear_held_guard_refused "hold/held/freed=[$gd_hold/$gd_rc/$gd_rc2] pid=[$gd_pid] owner=[$gd_owner]"
+fi
+
+# orphan_clear_no_perl_refused: no perl on PATH leaves the orphan in place and says so.
+mkdir "$T/noperl"
+for np_c in cat date stat mkdir rm dirname; do ln -s "$(command -v "$np_c")" "$T/noperl/$np_c"; done
+L="$T/rc-noperl"
+dp=$(dead_pid)
+mkdir "$L" "$L.reclaim.lock"
+printf '%s\n' "$dp" > "$L/pid"
+printf '%s\n' "$dp" > "$L.reclaim.lock/owner"
+# shellcheck disable=SC2123 # replacing PATH in this subshell is the point of the case
+np_out=$( PATH="$T/noperl"; claim_reclaim "$L" pid t_pid_dead printf '%s\n' "$$" 2>&1; echo "rc=$?" )
+np_want="claim_clear_orphan: perl not found, leaving $L.reclaim.lock in place
+rc=1"
+if [ "$np_out" = "$np_want" ] && [ "$(cat "$L.reclaim.lock/owner" 2>/dev/null)" = "$dp" ] \
+    && [ "$(cat "$L/pid" 2>/dev/null)" = "$dp" ]; then
+    ok orphan_clear_no_perl_refused
+else
+    fail orphan_clear_no_perl_refused "out=[$np_out]"
+fi
+
+# orphan_clear_sites_adopted: both sites use the guard and neither carries the old exemption.
+if grep -qF 'claim_clear_orphan "$m" _claim_reclaim_orphaned' "$ROOT/bin/lib/claim-file.sh" \
+    && grep -qF 'claim_clear_orphan "$m" wtlock_pidless_old' "$ROOT/bin/lib/worktree-lock.sh" \
+    && ! grep -qF 'inline-reclaim-ok: orphan clear' "$ROOT/bin/lib/claim-file.sh" "$ROOT/bin/lib/worktree-lock.sh"; then
+    ok orphan_clear_sites_adopted
+else
+    fail orphan_clear_sites_adopted "a site skips the guard or still carries the orphan-clear marker"
+fi
+
 # claim_reclaim_sites_adopted
 ad_missing=""
 while IFS='|' read -r ad_file ad_needle; do

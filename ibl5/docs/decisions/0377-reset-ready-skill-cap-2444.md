@@ -1,6 +1,6 @@
 ---
 description: bin/check-rules-byte-budget now fails when the reset-ready skill file passes 28,000 bytes, and bin/test-check-rules-byte-budget tests that check.
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 ---
 > This ADR was drafted by the post-plan harness for this PR. A human must review and approve it before merging.
 
@@ -20,6 +20,8 @@ last_verified: 2026-12-25
 
 `bin/check-rules-byte-budget` gets a fifth check. Its `CAPPED_FILES` list holds one `path|cap` row for each capped file outside `.claude/rules/`. The only row today sets 28,000 bytes for `.claude/skills/reset-ready/SKILL.md`. A file over its cap fails the gate, and the message gives the size, the cap and the overage. It tells the editor to cut old or duplicated wording and leave the cap alone. The check skips a listed file that does not exist, so test fixtures can leave it out.
 
+`bin/pre-commit-hook` and the post-plan stop message name the kind of file to trim: the skill, a rule, or both. The harness lets its fixers shrink a rule only when a rule is over its cap.
+
 This PR also cuts duplicated wording from the skill to bring it back under the cap. `bin/test-check-rules-byte-budget` runs the real gate in a throwaway git repo. It covers a missing file, a file of exactly 28,000 bytes and a file of 28,001 bytes. `.github/workflows/harness-legs.txt` runs the test in CI.
 
 ## Alternatives Considered
@@ -32,7 +34,7 @@ This PR also cuts duplicated wording from the skill to bring it back under the c
 ## Consequences
 
 - Positive: a PR that pushes the skill over 28,000 bytes fails CI.
-- Positive: capping another file takes one new row in `CAPPED_FILES`.
+- Positive: capping another file in CI takes one new row in `CAPPED_FILES`. The commit hook's path pattern and the gate's `--help` text name the file too, so they need the same edit.
 - Negative: anyone adding to the skill near the cap must cut something in the same change.
 - Negative: the gate's name still says rules, although it now measures a skill file too.
 - Negative: the check skips a missing file, so renaming or moving the skill turns the cap off with no failure until someone updates the row.

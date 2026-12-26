@@ -288,16 +288,47 @@ def test_classify_unrecognised_denials_are_unknown(detail):
     assert gitad.classify_local_gate_denial(detail) == "unknown"
 
 
-def test_byte_budget_marker_matches_what_the_pre_commit_hook_echoes():
-    """Reads the real hook, so rewording its byte-budget arm fails here."""
-    hook = os.path.join(os.path.dirname(__file__), "..", "..", "..", "bin", "pre-commit-hook")
-    with open(hook, encoding="utf-8") as fh:
-        text = fh.read()
-    arm = re.search(r'check-rules-byte-budget" 2>&1; then\n(.*?)exit 1', text, re.S)
-    assert arm, "byte-budget arm not found in bin/pre-commit-hook"
-    echoed = "\n".join(re.findall(r'echo "([^"]*)"', arm.group(1)))
-    assert gitad.classify_local_gate_denial(echoed) == "byte-budget"
-    assert any(m in echoed for m in gitad._LOCAL_GATE_MARKERS)
+RULE_FAIL = "FAIL  /wt/.claude/rules/x.md  9000 bytes  always-loaded (path-unscoped) tier  cap 5200"
+SKILL_FAIL = ("FAIL  .claude/skills/reset-ready/SKILL.md  28001 bytes  capped file  cap 28000  "
+              "over by 1")
+
+
+def hook_denial(root, *fail_lines):
+    """Commit output of the real bin/pre-commit-hook when the byte gate prints fail_lines."""
+    wt = os.path.join(str(root), "hook-wt")
+    os.makedirs(os.path.join(wt, "bin"))
+    os.makedirs(os.path.join(wt, ".claude/rules"))
+    subprocess.run(["git", "init", "-q", wt], check=True, capture_output=True)
+    gate_out = "".join(f"echo '{ln}'\n" for ln in (*fail_lines, "One or more checks failed:"))
+    for name, body in (("check-docs", ""), ("check-rules-byte-budget", gate_out + "exit 1\n")):
+        path = os.path.join(wt, "bin", name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n" + body)
+        os.chmod(path, 0o755)
+    with open(os.path.join(wt, ".claude/rules/x.md"), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+    subprocess.run(["git", "-C", wt, "add", ".claude"], check=True, capture_output=True)
+    hook = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "bin",
+                        "pre-commit-hook")
+    proc = subprocess.run([hook], cwd=wt, capture_output=True, text=True)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    return proc.stdout
+
+
+@pytest.mark.parametrize("fails,rule,skill", [
+    pytest.param((RULE_FAIL,), True, False, id="rule-only"),
+    pytest.param((SKILL_FAIL,), False, True, id="skill-only"),
+    pytest.param((RULE_FAIL, SKILL_FAIL), True, True, id="both"),
+    pytest.param((), True, False, id="no-fail-line"),
+])
+def test_pre_commit_hook_byte_budget_advice_matches_the_file_kind(tmp_path, fails, rule, skill):
+    """Runs the real hook, so rewording either guidance line fails here."""
+    out = hook_denial(tmp_path, *fails)
+    assert (gitad.RULE_OVER_MARKER in out) is rule
+    assert (gitad.SKILL_OVER_MARKER in out) is skill
+    assert gitad.classify_local_gate_denial(out) == "byte-budget"
+    guidance = out[out.index("Trim the "):]
+    assert any(m in guidance for m in gitad._LOCAL_GATE_MARKERS)
 
 
 def test_classify_precedence_is_fail_closed():

@@ -26,7 +26,7 @@ Checks run on every commit (gated on what is staged):
   - Enforce gofmt on staged Go files.
   - Validate doc frontmatter and references when .md files are staged.
   - Enforce on-touch last_verified bump for changed docs.
-  - Enforce rules byte budget.
+  - Enforce the byte caps on rules and on the reset-ready skill.
   - Scan staged ibl5/migrations/*.sql and *.php for destructive SQL (skips loudly without python3).
   - Check for a required ADR on this branch (scoped to branch commits + index).
 
@@ -113,12 +113,23 @@ fi
 # skill, is staged. Mirrors the check-docs gate above so a byte-budget overflow is
 # caught at commit time instead of surfacing only in CI (Static guards job).
 if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/.*|skills/reset-ready/SKILL)\.md$'; then
-    if ! "$REPO_ROOT/bin/check-rules-byte-budget" 2>&1; then
+    if ! budget_out=$("$REPO_ROOT/bin/check-rules-byte-budget" 2>&1); then
+        printf '%s\n' "$budget_out"
         echo ""
-        echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
-        echo "companion) before committing."
+        # Name the kind of file that failed: trimming a rule cannot clear a skill that
+        # is over its cap. gitad.py matches the start of both lines. The rule line is
+        # also the default when the gate printed no FAIL line.
+        budget_fails=$(grep '^FAIL  ' <<< "$budget_out")
+        if grep -q '  capped file  ' <<< "$budget_fails"; then
+            echo "Trim the skill file(s) above (cut old or duplicated wording) before committing."
+        fi
+        if grep -qv '  capped file  ' <<< "$budget_fails"; then
+            echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
+            echo "companion) before committing."
+        fi
         exit 1
     fi
+    printf '%s\n' "$budget_out"
 fi
 
 # Run shellcheck on staged shell scripts.

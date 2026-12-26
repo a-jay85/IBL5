@@ -97,7 +97,8 @@ from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, Run
                            UsageLedger)
 from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
+from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
+                                    ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -4600,21 +4601,51 @@ _GATE_REMEDY = {
     "adr": ("The harness's one ADR draft attempt did not clear the hook: write or fix "
             "the ADR for the decision-trigger surface by hand, then re-run "
             "bin/post-plan-now."),
-    "byte-budget": ("A rule or skill byte cap is exceeded and check-rules-byte-budget "
+    "byte-budget": ("The .claude/rules byte budget is over cap and check-rules-byte-budget "
                     "has no --fix flag: trim a rule (or move detail into a path-scoped "
                     "*-detail.md companion), then re-run bin/post-plan-now."),
     "doc-staleness": ("Auto-remediation ran and the gate still denied the commit: bump "
                       "last_verified by hand, then re-run bin/post-plan-now."),
     "unknown": "Clear the gate then re-run bin/post-plan-now.",
 }
+# "byte-budget" above covers a rule over its cap. These two cover a capped skill file.
+_SKILL_CAP_REMEDY = ("A skill file is over its byte cap and check-rules-byte-budget has no "
+                     "--fix flag: cut old or duplicated wording in that skill file, then "
+                     "re-run bin/post-plan-now.")
+_RULE_AND_SKILL_CAP_REMEDY = (
+    "A rule and a skill file are both over their byte caps and check-rules-byte-budget has "
+    "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
+    "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
+
+
+def _gate_text(res: RunResult) -> str:
+    """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
+    return f"{res.error or ''}\n{res.error_output_tail or ''}"
+
+
+def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
+    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
+    lines, which it echoes last, so the tail always holds them."""
+    text = _gate_text(res)
+    skill = SKILL_OVER_MARKER in text
+    return RULE_OVER_MARKER in text or not skill, skill
+
+
+def _gate_remedy(res: RunResult, gate_class: str) -> str:
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
+    if gate_class == "byte-budget":
+        rule, skill = _over_cap_kinds(res)
+        if skill:
+            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
+    return _GATE_REMEDY[gate_class]
 
 
 def _reported_gate_class(res: RunResult) -> str:
     """Gate class for REPORTING (verdict_line, human_block). Never use it to branch on remediation.
 
     `res.error` is `"local-gate: " + detail[:800]`, so a long byte-budget denial loses the
-    hook's trailing `Trim the rule(s) above` line and classifies `unknown`. `error_output_tail`
-    keeps the last 4000 chars. Upgrade ONLY `unknown` -> `byte-budget`: its _GATE_REMEDY text
+    hook's trailing `Trim the ... above` line and classifies `unknown`. `error_output_tail`
+    keeps the last 4000 chars. Upgrade ONLY `unknown` -> `byte-budget`: its remedy text
     claims no action the run took. The other remedies (doc-staleness, adr, stale-base) say
     "Auto-remediation ran" or "the harness's one ADR draft attempt", which is false when
     truncation hid the class from the behavior sites, so they are never upgraded here."""
@@ -4830,10 +4861,21 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        why = "A rule file or a capped skill file is over its size limit."
-        paths = _over_budget_paths(err)
-        steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it",
-                 "bin/check-rules-byte-budget"]
+        rule_over, skill_over = _over_cap_kinds(res)
+        # The capped-file check prints last, so the 800-char head can miss its FAIL line.
+        paths = _over_budget_paths(_gate_text(res))
+        trim_skill = "Cut old or duplicated wording in the skill file above"
+        if rule_over and skill_over:
+            why = "A rule file and a skill file are both over their size limits."
+            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
+                     "next to it", trim_skill]
+        elif skill_over:
+            why = "A skill file is over its size limit."
+            steps = [trim_skill]
+        else:
+            why = "A rule file under .claude/rules is over its size limit."
+            steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."
         paths = _stale_doc_paths(err)
@@ -5829,7 +5871,7 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                        "the branch for review." if res.adr_drafted else "")
             return (f"RESULT: post-plan BLOCKED — local pre-commit/pre-push gate denied "
                     f"the commit [class={gate_class}]; ERROR terminal=failed, no PR "
-                    f"opened. {detail}{drafted} {_GATE_REMEDY[gate_class]}")
+                    f"opened. {detail}{drafted} {_gate_remedy(res, gate_class)}")
         if res.error_kind == "llm-usage-limit":
             detail = _flat(res.error or "")
             return (f"RESULT: post-plan BLOCKED — Claude usage limit reached (environmental); "

@@ -17,6 +17,8 @@ import runner
 from harness.adapters.gitad import LiveGit
 from harness.state import HarnessError, RunResult, TerminalState
 
+from test_gitad_live import RULE_FAIL, SKILL_FAIL, hook_denial
+
 
 def _clean_stored_json(res):
     """What `_finish` writes for an unredacted result."""
@@ -322,7 +324,7 @@ def test_truncated_byte_budget_denial_blocked_ship_names_file_and_steps(tmp_path
     _assert_truncation_shape()
     text = _blocked_ship_text(_truncated_result(_BYTE_BUDGET_FULL), tmp_path)
     assert "/wt/IBL5/.claude/rules/x.md" in text
-    assert "A rule file or a capped skill file is over its size limit." in text
+    assert "A rule file under .claude/rules is over its size limit." in text
     assert "bin/check-rules-byte-budget" in text
     assert "A pre-commit or pre-push check refused the commit." not in text
 
@@ -360,21 +362,54 @@ def test_head_class_wins_over_byte_budget_tail():
     assert "[class=byte-budget]" not in line
 
 
-def test_capped_skill_denial_names_the_skill_and_does_not_blame_a_rule(tmp_path):
-    skill = ".claude/skills/reset-ready/SKILL.md"
-    full = ("On-touch doc check passed: README.md\n"
-            f"FAIL  {skill}  28001 bytes  capped file  cap 28000  over by 1\n"
-            "Trim the rule(s) above (or move detail into a path-scoped *-detail.md\n"
-            "companion) before committing.\n")
-    res = _failed("local-gate", "local-gate: " + full, error_output_tail=full,
-                  error_cmd="git commit")
-    text = _blocked_ship_text(res, tmp_path)
-    assert f"\n  {skill}\n" in text
-    assert "A rule file or a capped skill file is over its size limit." in text
-    assert "A rule file under .claude/rules" not in text
+_SKILL = ".claude/skills/reset-ready/SKILL.md"
+_RULE_ADVICE = ("trim a rule", "Trim the rule", "trim the rule", "Trim the file(s)", "*-detail.md",
+                "rule file", ".claude/rules")
+_SKILL_ADVICE = "ut old or duplicated wording in "
+
+
+def _byte_budget_messages(tmp_path, *fails, padding=""):
+    """(verdict line, blocked-ship text) for a commit the real pre-commit hook denied."""
+    res = _truncated_result(padding + hook_denial(tmp_path, *fails))
     line = runner.verdict_line(res, 3, "")
-    assert "[class=byte-budget]" in line
-    assert ".claude/rules byte budget" not in line
+    assert "[class=byte-budget]" in line and "\n" not in line
+    return line, _blocked_ship_text(res, tmp_path)
+
+
+def test_capped_skill_denial_names_the_skill_and_does_not_blame_a_rule(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL)
+    assert f"  {_SKILL}\n" in text
+    assert "A skill file is over its size limit." in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+        for advice in _RULE_ADVICE:
+            assert advice not in message
+
+
+def test_over_cap_rule_denial_keeps_the_rule_advice(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL)
+    assert runner._GATE_REMEDY["byte-budget"] in line
+    assert "A rule file under .claude/rules is over its size limit." in text
+    assert "Trim the file(s) above, or move detail into a *-detail.md file" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE not in message
+        assert "skill" not in message
+
+
+def test_rule_and_skill_denial_gives_both_actions(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL, SKILL_FAIL)
+    assert "trim the rule (or move detail" in line
+    assert "Trim the rule file(s) above, or move detail" in text
+    assert "/wt/.claude/rules/x.md" in text and f"  {_SKILL}\n" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+
+
+def test_skill_named_when_its_fail_line_is_past_the_kept_head(tmp_path):
+    padding = "On-touch doc check passed: README.md\n" * 30
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL, padding=padding)
+    assert _SKILL_ADVICE in line
+    assert f"  {_SKILL}\n" in text
 
 
 def test_fallback_names_stage_when_no_command():

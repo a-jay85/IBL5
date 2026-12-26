@@ -3,7 +3,8 @@
 #
 # bin/test-check-rules-byte-budget — regression test for the capped non-rule file
 # check in bin/check-rules-byte-budget: absent file skips, at the cap passes, one
-# byte over fails, and --print-caps lists the file.
+# byte over fails, and --print-caps lists the file. Also runs bin/pre-commit-hook on the
+# real gate's output to check it names the right kind of file to trim.
 #
 # Run: bin/test-check-rules-byte-budget  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -17,7 +18,7 @@ SKILL=.claude/skills/reset-ready/SKILL.md
 h_tmp TMP
 REPO="$TMP/repo"
 h_git_repo "$REPO"
-mkdir -p "$REPO/.claude/rules" "$REPO/${SKILL%/*}"
+mkdir -p "$REPO/bin" "$REPO/.claude/rules" "$REPO/${SKILL%/*}"
 
 # _rule <name> <stub...>: an always-loaded rule whose body names each stub, so
 # checks 1-4 pass on the fixture.
@@ -73,5 +74,40 @@ _commit "skill removed"
 _caps
 h_eq "print-caps exits 0 with the capped file absent" 0 "$CAPS_RC"
 h_eq "print-caps skips an absent capped file" "" "$CAPS_ROW"
+
+# The hook reads the gate's FAIL lines, so run the real pair together.
+cp "$GATE" "${GATE%/*}/pre-commit-hook" "$REPO/bin/"
+printf '#!/bin/sh\n' > "$REPO/bin/check-docs"
+chmod +x "$REPO/bin/check-docs"
+_hook() {
+    git -C "$REPO" add .claude
+    OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF bin/pre-commit-hook 2>&1)"
+    RC=$?
+}
+RULE_ADVICE="Trim the rule(s) above"
+SKILL_ADVICE="Trim the skill file(s) above"
+
+_skill_of 28001
+_hook
+h_eq "hook refuses a skill over its cap" 1 "$RC"
+h_contains "skill over: hook says trim the skill" "$OUT" "$SKILL_ADVICE"
+h_not_contains "skill over: hook does not say trim a rule" "$OUT" "$RULE_ADVICE"
+
+head -c 6000 /dev/zero | tr '\0' x >> "$REPO/.claude/rules/auto-commit.md"
+_hook
+h_eq "hook refuses a rule and a skill over their caps" 1 "$RC"
+h_contains "both over: hook says trim the skill" "$OUT" "$SKILL_ADVICE"
+h_contains "both over: hook says trim the rule" "$OUT" "$RULE_ADVICE"
+
+_skill_of 28000
+_hook
+h_eq "hook refuses a rule over its cap" 1 "$RC"
+h_contains "rule over: hook says trim the rule" "$OUT" "$RULE_ADVICE"
+h_not_contains "rule over: hook does not say trim the skill" "$OUT" "$SKILL_ADVICE"
+
+_rule auto-commit prose-style.md
+_hook
+h_eq "hook passes when every file fits" 0 "$RC"
 
 h_done

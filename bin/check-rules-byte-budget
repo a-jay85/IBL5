@@ -358,7 +358,7 @@ if (( fail )); then
   cat >&2 <<MSG
 
 One or more checks failed:
-  1.   A per-file cap was exceeded. Resident (path-unscoped) rules load into EVERY
+  1.   A rule's per-file cap was exceeded. Resident (path-unscoped) rules load into EVERY
        session and every sub-agent — trim, or move rationale into a path-scoped
        companion. Lazy (path-scoped) rules have a looser regrowth cap — compress
        the companion. Never raise a cap to make the gate pass.
@@ -368,7 +368,8 @@ One or more checks failed:
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
        unreachable). Restore the stub pointer in the always-on file.
-  5.   A capped non-rule file is over its cap. Cut old or duplicated wording.
+  5.   A file marked "capped file" above is over its cap. Cut old or duplicated
+       wording in that file. Trimming a rule does not clear it.
 MSG
   exit 1
 fi

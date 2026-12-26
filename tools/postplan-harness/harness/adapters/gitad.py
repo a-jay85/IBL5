@@ -57,11 +57,11 @@ _MERGE_TARGET_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 # Local gate denials (bin/pre-commit-hook, bin/pre-push-adr-hook) are deterministic:
 # re-running the harness hits the identical hook and cannot clear it
-# without a human writing an ADR, refreshing a doc, or trimming a rule file. A distinct
+# without a human writing an ADR, refreshing a doc, or trimming a rule or skill file. A distinct
 # kind lets exit_code_for() emit the fail-closed 3 sentinel, so the run stops for a
 # human instead of burning tokens on a guaranteed re-denial.
 # Markers are the hooks' own output: bin/pre-push-adr-hook's prefix and its base-check
-# line, the two guidance lines bin/pre-commit-hook echoes, and
+# line, the three guidance lines bin/pre-commit-hook echoes, and
 # bin/check-rules-byte-budget's summary line.
 _ZERO_SHA = "0" * 40
 
@@ -111,13 +111,19 @@ def _raise_if_plan_rows(out: str, cmd: str) -> None:
         raise HarnessError(PLAN_ROWS_KIND, f"git push: {out[:600]}", cmd=cmd, output=out)
 
 
+# bin/pre-commit-hook's byte-cap guidance, one per kind of file over its cap. It echoes
+# both when both kinds are over.
+RULE_OVER_MARKER = "Trim the rule(s) above"
+SKILL_OVER_MARKER = "Trim the skill file(s) above"
+
 _LOCAL_GATE_MARKERS = (
     "pre-push-adr-hook:",
     "pre-commit-adr-gate:",
     _STALE_BASE_MARKER,
     "One or more checks failed:",
     "Bump last_verified",
-    "Trim the rule(s) above",
+    RULE_OVER_MARKER,
+    SKILL_OVER_MARKER,
 )
 
 # Sub-classes of a local-gate denial, in SAFETY order (not frequency order). Only
@@ -131,7 +137,8 @@ _GATE_CLASSES = (
     ("stale-base", _STALE_BASE_MARKER),
     ("adr", "pre-push-adr-hook:"),
     ("adr", "pre-commit-adr-gate:"),
-    ("byte-budget", "Trim the rule(s) above"),
+    ("byte-budget", RULE_OVER_MARKER),
+    ("byte-budget", SKILL_OVER_MARKER),
     ("doc-staleness", "Bump last_verified"),
 )
 

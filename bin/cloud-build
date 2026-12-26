@@ -683,7 +683,8 @@ app_use() {  # <unit> [list intro]: sets USE to the first step that acts on the 
     local rest
     USE=""
     if [[ "$1" =~ $SITE_ACTION_RE ]]; then USE="acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
-    # A heading names a piece of work ("## Phase 2: Submit handler"), so it orders nothing.
+    # The check above reads headings too, since some name a real site action. The order rules
+    # below skip them: a heading ("## Phase 2: Submit handler") names a piece of work.
     if ! [[ "$1" =~ ^#+\  ]]; then
         swap_hits "$1" "$NOT_SITE_RE" ' ' || { USE=$UNREADABLE; return; }
         rest=$TEXT

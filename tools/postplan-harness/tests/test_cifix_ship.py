@@ -251,6 +251,7 @@ def test_stacked_child_at_cifix_rewatch_raises_adopted(monkeypatch, tmp_path):
              rewatch=[CiOutcome(-1, [], "ev", head_sha="c" * 40, stacked_child=child)])
     assert exc.value.phase == "phase7"
     assert exc.value.child_prs == (41,)
+    assert exc.value.prior_sha == "b" * 40
     assert gh.disarmed == [4242]
 
 

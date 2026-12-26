@@ -906,8 +906,8 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     Both markers present, BEGIN before END: replace BEGIN..END inclusive (empty
     `block` therefore REMOVES the block — a plan whose hold section was deleted
     must not leave a stale one behind). Neither present: insert immediately
-    before the first `^#{2,6}\\s*Manual\\s+Testing\\b` heading when one exists,
-    else append at the end. Exactly one marker, or END before BEGIN: insert a
+    before the first `^#{2,6}\\s*Manual\\s+Testing\\b` heading outside a fence or HTML
+    block when one exists, else append at the end. Exactly one marker, or END before BEGIN: insert a
     fresh block by the same rule and leave the orphan (mirrors
     the other upserts: never silently rewrite a half-corrupt body).
     Empty body: return `block`.
@@ -927,9 +927,9 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     if not block:
         return body
 
-    m = _MANUAL_HEADING_RE.search(body)
-    if m:
-        return body[:m.start()] + block + "\n\n" + body[m.start():]
+    span = _manual_testing_span(body)
+    if span:
+        return body[:span[0]] + block + "\n\n" + body[span[0]:]
     return body.rstrip() + "\n\n" + block + "\n"
 
 
@@ -955,7 +955,7 @@ def upsert_reviewer_verification(body: str, block: str) -> str:
     before the first `^#{2,6}\\s*\\S` heading strictly after `## Manual Testing`
     when one exists, else append at end. Exactly one marker, or END before
     BEGIN: insert a fresh block by the same rule and leave the orphan.
-    Empty body: return `block`.
+    Headings inside a fence or HTML block are ignored. Empty body: return `block`.
     """
     body = body or ""
     if not body.strip():
@@ -972,15 +972,9 @@ def upsert_reviewer_verification(body: str, block: str) -> str:
     if not block:
         return body
 
-    manual_m = _MANUAL_HEADING_RE.search(body)
-    if manual_m:
-        rest = body[manual_m.end():]
-        next_m = re.search(r"^#{2,6}\s*\S", rest, re.M)
-        if next_m:
-            insert_at = manual_m.end() + next_m.start()
-            return body[:insert_at] + block + "\n\n" + body[insert_at:]
-        # No following heading — append at end
-        return body.rstrip() + "\n\n" + block + "\n"
+    span = _manual_testing_span(body, _NEXT_SUBHEADING_RE)
+    if span and span[1] < len(body):
+        return body[:span[1]] + block + "\n\n" + body[span[1]:]
     return body.rstrip() + "\n\n" + block + "\n"
 
 
@@ -1211,6 +1205,8 @@ _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
 # manual_html.guard_section, which compares the rendered section before and
 # after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
+# End of the section for upsert_reviewer_verification: any heading of level 2 to 6.
+_NEXT_SUBHEADING_RE = re.compile(r"^#{2,6}\s*\S", re.M)
 
 
 def strip_manual_testing_section(body: str) -> tuple[str, bool]:
@@ -1497,9 +1493,11 @@ def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
             para = None
 
 
-def _manual_testing_span(body: str) -> tuple[int, int] | None:
+def _manual_testing_span(
+        body: str, end_re: re.Pattern[str] = _NEXT_SECTION_RE) -> tuple[int, int] | None:
     """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
-    outside a fence or HTML block, to the next such `^## ` line or EOF.
+    outside a fence or HTML block, to the next such `end_re` line (`^## ` by default) or
+    EOF. upsert_reviewer_verification passes its own `end_re`;
     strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
 
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
@@ -1515,7 +1513,7 @@ def _manual_testing_span(body: str) -> tuple[int, int] | None:
             return None
         if visible and start is None and _MANUAL_HEADING_RE.match(line):
             start = pos
-        elif visible and start is not None and _NEXT_SECTION_RE.match(line):
+        elif visible and start is not None and end_re.match(line):
             return start, pos
         pos += len(line)
     return None if start is None else (start, len(body))

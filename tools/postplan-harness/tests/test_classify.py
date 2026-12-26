@@ -1048,6 +1048,41 @@ def test_reviewer_verification_empty_block_removes_pair():
     assert "## Notes" in cleaned  # rest of body preserved
 
 
+# Each example holds a Manual Testing heading that GitHub does not render as one.
+_HIDDEN_MT = [
+    "```\n## Manual Testing\nexample\n```\n",
+    "~~~\n## Manual Testing\nexample\n~~~\n",
+    "````\n```\n## Manual Testing\n```\n````\n",
+    "```\n```text\n## Manual Testing\n```\n",  # an info string closes no fence
+    "<!--\n## Manual Testing\n-->\n",
+]
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_manual_confirmation_skips_hidden_manual_testing_heading(example):
+    head, tail = f"## Summary\n\n{example}\n", "## Manual Testing\n\n- [ ] real\n"
+    assert upsert_manual_confirmation(head + tail, "HOLD") == (
+        f"{head}HOLD\n\n{tail}")
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_manual_confirmation_appends_when_only_heading_is_hidden(example):
+    body = f"## Summary\n\n{example}"
+    assert upsert_manual_confirmation(body, "HOLD") == f"{body}\nHOLD\n"
+
+
+@pytest.mark.parametrize("example", _HIDDEN_MT)
+def test_reviewer_verification_skips_hidden_manual_testing_heading(example):
+    body = f"## Summary\n\n{example}\n## Manual Testing\n\n- [ ] real\n"
+    assert upsert_reviewer_verification(body, "RV") == f"{body}\nRV\n"
+
+
+def test_reviewer_verification_ends_section_at_unfenced_subheading():
+    section = "## Manual Testing\n\n- [ ] a\n\n```\n### fenced\n```\n\n- [ ] b\n\n"
+    assert upsert_reviewer_verification(section + "### Notes\n", "RV") == (
+        section + "RV\n\n### Notes\n")
+
+
 # ---------------------------------------------------------------------------
 # Phase 6: parity test — split_hold_justification vs. hold_check_section
 # ---------------------------------------------------------------------------

@@ -243,6 +243,24 @@ else
     fail driver_already_rearmed_noop "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
 fi
 
+# The local gh shim can append a footer after the marker (backlog#2699). A stamped sticky must keep
+# its own date: a newer re-arm comment spends the record, an older one does not.
+STAMPED_BODY="$STICKY_BODY"$'\n\n<!-- claude-attribution --><sub>Written by Claude Code</sub>'
+for rearm_at in 01 23; do
+    day=12; [ "$rearm_at" = 23 ] && day=11
+    jq -n --arg b "$STAMPED_BODY" --arg t "2026-11-${day}T${rearm_at}:00:00Z" \
+        '[{user:{login:"a-jay85"}, body:"Text-hold re-check: armed again.", created_at:$t},
+          {user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"}]' \
+        > "$TMP/sticky-comments.json"
+    run_driver "$TMP/ok.diff" --pr 4242 --event edited
+    if [ "$day" = 12 ]; then want_out="NOARM already-rearmed"; else want_out="ARM cleared=18:MISSING"; fi
+    if [ "$D_RC" = 0 ] && [ "$D_OUT" = "$want_out" ]; then
+        pass "driver_stamped_sticky_rearm_order[day $day]"
+    else
+        fail "driver_stamped_sticky_rearm_order[day $day]" "rc=$D_RC out=[$D_OUT] want=[$want_out]"
+    fi
+done
+
 # The repo is public: a re-arm comment from anyone but the owner must not spend the record.
 # a-jay85-bot kills a login test loosened to a prefix match.
 for who in mallory a-jay85-bot; do

@@ -43,9 +43,16 @@ PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
 _VERDICT_STICKY_RE = re.compile(r"(?:\A|\n)" + re.escape(PR_STICKY_MARKER) + r"\s*\Z")
 
 
+def _strip_footer(body: str | None) -> str:
+    """The body without the one attribution footer the local gh shim appends (backlog#2699)."""
+    return review_done.ATTRIBUTION_FOOTER_RE.sub("", body or "", count=1)
+
+
 def _is_verdict_sticky(body: str | None) -> bool:
-    """True when the body's last line is the verdict marker, so a quoted copy never counts."""
-    return bool(body) and _VERDICT_STICKY_RE.search(body) is not None
+    """True when the body's last line is the verdict marker, so a quoted copy never counts.
+
+    One trailing attribution footer is ignored."""
+    return _VERDICT_STICKY_RE.search(_strip_footer(body)) is not None
 
 
 # Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
@@ -777,7 +784,7 @@ class LiveGh(RecordingGh):
             return None
         self._code_review_seen[pr] = _last_code_review(data)
         try:
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("authorAssociation") in review_done.TRUSTED_ASSOCIATIONS]
         except (AttributeError, TypeError):
@@ -792,7 +799,7 @@ class LiveGh(RecordingGh):
         """
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("viewerDidAuthor") is True]
         except (HarnessError, ValueError, OSError, AttributeError, TypeError):

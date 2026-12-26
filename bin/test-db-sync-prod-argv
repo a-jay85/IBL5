@@ -771,6 +771,33 @@ assert_eq "RH2 exit 1" "1" "$RC"
 assert_eq "RH2 history keeps the narrowed list" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
 r_teardown
 
+# RH4: two migrations are pending and the first one fails once. The second must wait, or the
+# rerun would replay only the first and undo the second. The stub records what it runs.
+RH_LATER="201_widen_report_status.sql"
+r_fixture "$R_OK_BODY" "$RH_LATER" $'-- Re-runnable\nALTER TABLE ibl_bug_reports MODIFY status VARCHAR(40);\n'
+cat > "$MAIN/bin/db-migrate" <<'STUB'
+#!/usr/bin/env bash
+rc=0
+for f in "$2"/*.sql; do
+    b="${f##*/}"
+    if grep -qxF -- "$b" "$STUB_HIST"; then continue; fi
+    if [ "$b" = "${STUB_MIGRATE_FAIL:-}" ]; then rc=1; continue; fi
+    printf 'RAN %s\n' "$b" >> "$STUB_ARGV_LOG.migrate"
+    printf '%s\n' "$b" >> "$STUB_HIST"
+done
+exit "$rc"
+STUB
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_LATER" STUB_MIGRATE_FAIL="$R_198"
+assert_eq "RH4 exit 1" "1" "$RC"
+assert_eq "RH4 the later migration did not run" "" "$(cat "$STUB_ARGV_LOG.migrate")"
+assert_eq "RH4 history names neither" "$R_PRE" "$(cat "$TMP/hist")"
+assert_match "RH4 names the one that failed" "$R_198 failed, so the migrations after it did not run" "$ERR"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_LATER"
+assert_eq "RH4 rerun exits 0" "0" "$RC"
+assert_eq "RH4 rerun replays both in order" "RAN $R_198"$'\n'"RAN $RH_LATER" "$(cat "$STUB_ARGV_LOG.migrate")"
+r_teardown
+
 # RH3: the history DELETE itself fails, so the list still holds prod's rows and must be rewound.
 rh_fixture
 run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$RH_POST" STUB_DELETE_RC=1
@@ -850,6 +877,8 @@ assert_eq "PA6 exit 1" "1" "$RC"
 assert_match "PA6 says how to recover" \
     "The next sync would keep them empty. Recreate the container before you sync again." "$ERR"
 assert_match "PA6 puts the cheaper fix first" "drop those tables by hand, then sync again" "$ERR"
+assert_eq "PA6 recreating is only for a failed hand drop" "0" \
+    "$(grep -F 'Recreate the container' <<<"$ERR" | grep -vcF 'Only if you cannot drop them' || true)"
 
 # PA7: a good sync into a fresh container drops nothing.
 : > "$PA_TABLES"
@@ -927,6 +956,8 @@ printf '%s\n' "$R_PRE" > "$TMP/hist"
 run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_OTHER" STUB_MIGRATE_SIGNAL=1
 assert_eq "PA15 exit 143" "143" "$RC"
 assert_eq "PA15 history keeps the narrowed list" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+assert_match "PA15 says the replay was cut short" "interrupted during the preserved-table migration replay" "$ERR"
+sync_first PA15 1
 r_teardown
 
 # PA16: a shell above the harness names bin/db-sync-prod. The stub must signal the sync only.

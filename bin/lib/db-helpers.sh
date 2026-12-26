@@ -115,7 +115,8 @@ migration_is_rerunnable() {
 # Return 0: nothing pending, or every pending migration was replayed.
 # Return 1: history could not be read or changed, or a migration name is bad.
 #   schema_migrations still holds prod's list. The caller rewinds it.
-# Return 2: a pending migration is not re-runnable, or bin/db-migrate failed.
+# Return 2: a pending migration is not re-runnable, or bin/db-migrate failed. Migrations
+#   run in order, and none runs after the first failure.
 #   schema_migrations no longer names any pending migration that did not run,
 #   so it matches the local tables. The caller must not rewind it.
 # Sets REPLAY_HISTORY_SETTLED=1 once that edit is in, for a caller that is interrupted
@@ -176,8 +177,17 @@ replay_preserved_migrations() {
     local tmpdir _bin_dir rc=0
     _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     tmpdir="$(mktemp -d)"
-    while IFS= read -r v; do cp "$dir/$v" "$tmpdir/$v"; done <<<"$candidates"
-    "$_bin_dir/db-migrate" "$container" "$tmpdir" "$db" || rc=$?
+    # bin/db-migrate goes on after a failed file. Hand it one file at a time and stop at the
+    # first failure, or the rerun would replay an old migration on top of a newer one.
+    while IFS= read -r v <&3; do
+        cp "$dir/$v" "$tmpdir/$v"
+        "$_bin_dir/db-migrate" "$container" "$tmpdir" "$db" || rc=$?
+        rm -f "$tmpdir/$v"
+        if [ "$rc" -ne 0 ]; then
+            echo "ERROR: $v failed, so the migrations after it did not run." >&2
+            break
+        fi
+    done 3<<<"$candidates"
     rm -rf "$tmpdir"
     if [ "$rc" -ne 0 ]; then
         echo "ERROR: bin/db-migrate failed (exit $rc) while replaying $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')" >&2

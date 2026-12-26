@@ -374,8 +374,7 @@ drop_tables_this_run_created() {
     else
         printf 'ERROR: could not drop the preserved tables this run created: %s\n' "$list" >&2
         printf 'Check that the container runs and the database name is right, drop those tables by hand, then sync again.\n' >&2
-        printf 'If you cannot drop them, recreating is the last resort. It loses the local-only tables too.\n' >&2
-        printf 'The next sync would keep them empty. Recreate the container before you sync again.\n' >&2
+        printf 'Only if you cannot drop them: The next sync would keep them empty. Recreate the container before you sync again. That loses the local-only tables too.\n' >&2
     fi
     return 0
 }
@@ -561,7 +560,11 @@ sync_interrupted() {  # <exit-status>
     trap '' HUP INT TERM PIPE
     set +e
     # The replay has matched history to the local tables, so a rewind would be wrong.
-    if [ -n "${REPLAY_HISTORY_SETTLED:-}" ]; then SYNC_STAGE=""; fi
+    if [ -n "$SYNC_STAGE" ] && [ -n "${REPLAY_HISTORY_SETTLED:-}" ]; then
+        SYNC_STAGE=""
+        printf 'ERROR: the sync was interrupted during the preserved-table migration replay.\n' >&2
+        printf '  Some of those migrations may be pending. Please run the sync again before any bin/db-migrate.\n' >&2
+    fi
     if [ -n "$SYNC_STAGE" ]; then
         printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
         if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then

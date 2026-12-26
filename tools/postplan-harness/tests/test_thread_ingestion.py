@@ -209,7 +209,7 @@ def test_run_fix_commits_pushes_and_resolves(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "abc123",
-        push=lambda: "def456",
+        scan=lambda pre: "", push=lambda: "def456",
     )
 
     assert result["found"] == 1
@@ -247,7 +247,7 @@ def test_run_decline_resolves_without_commit(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=_no_commit,
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["declined"] == 1
@@ -276,7 +276,7 @@ def test_run_fix_touching_gate_path_is_dropped_not_pushed(tmp_path):
         out_dir=str(tmp_path),
         log=logs.append,
         commit=_gate_edit_commit(git, repo),
-        push=_push,
+        scan=lambda pre: "", push=_push,
     )
 
     assert result["skipped"] == 1
@@ -309,7 +309,7 @@ def test_dropped_thread_leaves_no_unreachable_sha_in_result(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "gate-sha",
-        push=lambda: "never-pushed",
+        scan=lambda pre: "", push=lambda: "never-pushed",
     )
 
     assert result["skipped"] == 1
@@ -340,7 +340,7 @@ def test_resolve_failed_skip_keeps_pushed_sha(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "abc123",
-        push=lambda: "def456",
+        scan=lambda pre: "", push=lambda: "def456",
     )
 
     assert result["skipped"] == 1                     # resolve failure still counts as skipped
@@ -384,7 +384,7 @@ def test_gate_thread_dropped_then_ordinary_thread_still_fixed_and_pushed(tmp_pat
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=_two_thread_commit(git, repo),
-        push=_push,
+        scan=lambda pre: "", push=_push,
     )
 
     assert result["found"] == 2
@@ -425,7 +425,7 @@ def test_dropped_gate_thread_stays_unresolved_and_holds_condition_11(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "some-sha",
-        push=lambda: "pushed-sha",
+        scan=lambda pre: "", push=lambda: "pushed-sha",
     )
 
     resolved = {a["comment_id"] for a in gh.actions() if a.get("action") == "pr_resolve_thread"}
@@ -482,7 +482,7 @@ def test_gate_drop_fails_closed_when_undo_does_not_land(tmp_path, git_cls, detai
             out_dir=str(tmp_path),
             log=lambda msg: None,
             commit=lambda m: "gate-sha",
-            push=_push,
+            scan=lambda pre: "", push=_push,
         )
 
     assert ei.value.kind == "gate-path-edit"             # same kind runner.py re-raises
@@ -510,7 +510,7 @@ def test_run_nonempty_snapshot_fetches_once_and_declines(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=_no_commit,
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert gh.trusted_calls == 1
@@ -531,7 +531,7 @@ def test_run_empty_snapshot_makes_zero_trusted_calls_and_no_llm_calls(tmp_path):
         out_dir=str(tmp_path),
         log=lambda m: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert gh.trusted_calls == 0
@@ -553,7 +553,7 @@ def test_run_empty_snapshot_skips_even_when_fetch_would_fail(tmp_path):
         out_dir=str(tmp_path),
         log=lambda m: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert gh.trusted_calls == 0
@@ -595,7 +595,7 @@ def test_run_failed_snapshot_skips_fetch(tmp_path, monkeypatch):
         out_dir=str(tmp_path),
         log=lambda m: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert snap == set()
@@ -617,7 +617,7 @@ def test_run_fix_with_no_edits_is_skipped_and_stays_open(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["skipped"] == 1
@@ -640,7 +640,7 @@ def test_run_decline_without_reason_is_skipped(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "abc",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["skipped"] == 1
@@ -664,7 +664,7 @@ def test_run_unparsable_verdict_is_skipped(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: commits.append(m) or "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["skipped"] == 1
@@ -685,7 +685,7 @@ def test_run_cap_skips_llm_entirely(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["reason"] == "cap-or-api-error"
@@ -703,7 +703,7 @@ def test_run_empty_snapshot_acts_on_nothing_and_writes_json(tmp_path):
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "",
-        push=lambda: "",
+        scan=lambda pre: "", push=lambda: "",
     )
 
     assert result["found"] == 0
@@ -743,7 +743,7 @@ def test_resolve_failure_after_fix_counts_as_skipped_and_loop_continues(tmp_path
         out_dir=str(tmp_path),
         log=lambda msg: None,
         commit=lambda m: "abc123",
-        push=lambda: "def456",
+        scan=lambda pre: "", push=lambda: "def456",
     )
 
     assert result["found"] == 2
@@ -797,7 +797,7 @@ def _three_thread_run(tmp_path, answers, log_path, log=None):
         gh, _SeqLlm(answers), ReplayGit({}), str(tmp_path), PR,
         pre_posting_ids={1, 2, 3}, out_dir=str(tmp_path),
         log=log or (lambda msg: None),
-        commit=lambda m: "abc123", push=lambda: "def456", **kwargs)
+        commit=lambda m: "abc123", scan=lambda pre: "", push=lambda: "def456", **kwargs)
 
 
 def test_thread_prompt_lists_decline_categories():
@@ -906,7 +906,7 @@ def test_run_thread_ingestion_per_thread_outcomes_are_known(tmp_path):
 
 def _run_kwargs(tmp_path):
     return dict(out_dir=str(tmp_path), log=lambda m: None,
-                commit=lambda m: "abc123", push=lambda: "def456")
+                commit=lambda m: "abc123", push=lambda: "def456", scan=lambda pre: "")
 
 
 def test_fetch_keep_filter_drops_rows_it_rejects(tmp_path):
@@ -1080,7 +1080,7 @@ def _disposition(tmp_path, answer, info):
         return "abc123"
 
     outcome = disposition_thread(THREAD_2340, _llm({PURPOSE: answer}), ReplayGit({}), str(tmp_path),
-                                 PR, gh, lambda m: None, commit=_commit, push=lambda: "def456",
+                                 PR, gh, lambda m: None, commit=_commit, scan=lambda pre: "", push=lambda: "def456",
                                  info=info)
     return outcome, gh, commits
 
@@ -1161,7 +1161,7 @@ def _ingest(tmp_path, thread, llm, gh=None, log=None, commit=None):
         gh, llm, ReplayGit({}), str(tmp_path), PR,
         pre_posting_ids={THREAD_2340["commentId"]}, out_dir=str(tmp_path),
         log=log or (lambda m: None), commit=commit or (lambda m: "abc123"),
-        push=lambda: "def456")
+        scan=lambda pre: "", push=lambda: "def456")
     return result, gh
 
 
@@ -1280,7 +1280,7 @@ def _dispose(tmp_path, thread, answer, commit=None, llm=None):
     gh = _gh(tmp_path)
     outcome = disposition_thread(thread, llm or _llm({PURPOSE: answer}), ReplayGit({}), str(tmp_path),
                                  PR, gh, lambda m: None, commit=commit or (lambda m: "abc123"),
-                                 push=lambda: "def456")
+                                 scan=lambda pre: "", push=lambda: "def456")
     return outcome, gh
 
 
@@ -1476,7 +1476,7 @@ def _run(tmp_path, threads, canned, *, include_outdated, commit=lambda m: "abc12
     result = run_thread_ingestion(
         gh, llm, ReplayGit({}), worktree or str(tmp_path), PR,
         pre_posting_ids=ids if ids is not None else {t["commentId"] for t in (threads or [])},
-        out_dir=str(tmp_path), log=lambda msg: None, commit=commit, push=push,
+        out_dir=str(tmp_path), log=lambda msg: None, commit=commit, scan=lambda pre: "", push=push,
         include_outdated=include_outdated)
     return gh, llm, result
 
@@ -1631,7 +1631,7 @@ def _frd(tmp_path, text, **kw):
     llm = _KwLlm(text)
     out = disposition_thread(
         THREAD_2340, llm, ReplayGit({}), str(tmp_path), PR, gh, lambda m: None,
-        commit=lambda m: "abc123", push=lambda: "def456", **kw)
+        commit=lambda m: "abc123", scan=lambda pre: "", push=lambda: "def456", **kw)
     return out, gh, llm
 
 
@@ -1692,7 +1692,7 @@ def _ingest_followup(tmp_path, answer, patch=None):
         patch(gh)
     logs: list[str] = []
     outcome = disposition_thread(THREAD_2340, _llm({PURPOSE: answer}), ReplayGit({}), str(tmp_path),
-                                 PR, gh, logs.append, commit=lambda m: "", push=lambda: "")
+                                 PR, gh, logs.append, commit=lambda m: "", scan=lambda pre: "", push=lambda: "")
     return outcome, gh, logs
 
 
@@ -1773,7 +1773,7 @@ def test_followup_not_filed_when_resolve_fails(tmp_path):
     gh.resolve_review_thread = boom
     with pytest.raises(HarnessError):
         disposition_thread(THREAD_2340, _llm({PURPOSE: _followup_answer()}), ReplayGit({}),
-                           str(tmp_path), PR, gh, lambda m: None, commit=lambda m: "", push=lambda: "")
+                           str(tmp_path), PR, gh, lambda m: None, commit=lambda m: "", scan=lambda pre: "", push=lambda: "")
     assert _filed(gh) == []
 
 
@@ -1782,7 +1782,7 @@ def test_followup_waits_in_defer_entry(tmp_path):
     defer: list[dict] = []
     outcome = disposition_thread(THREAD_2340, _llm({PURPOSE: _followup_answer()}), ReplayGit({}),
                                  str(tmp_path), PR, gh, lambda m: None, commit=lambda m: "",
-                                 push=lambda: "", defer=defer)
+                                 scan=lambda pre: "", push=lambda: "", defer=defer)
     assert outcome == "declined"
     assert _filed(gh) == []
     assert defer[0]["followup"]["harm"] == "wrong-value"
@@ -1812,7 +1812,7 @@ def _ingest_holding(tmp_path, thread, llm, hold=True):
     result = run_thread_ingestion(
         gh, llm, ReplayGit({}), str(tmp_path), PR,
         pre_posting_ids={THREAD_2340["commentId"]}, out_dir=str(tmp_path),
-        log=lambda m: None, commit=lambda m: "abc123", push=lambda: "def456",
+        log=lambda m: None, commit=lambda m: "abc123", scan=lambda pre: "", push=lambda: "def456",
         hold_important_declines=hold)
     return result, gh
 
@@ -1861,3 +1861,80 @@ def test_owner_held_thread_not_reprocessed(tmp_path):
     assert len(llm.tooled_argvs) == calls_after_run1
     assert _replies(gh2) == []
     assert result2["skipped"] == 1
+
+
+@pytest.mark.parametrize("problem", [
+    "secret scan found a secret",
+    "secret scan could not run (gitleaks not found)",
+])
+def test_fix_commit_with_scan_problem_is_dropped_and_not_pushed(tmp_path, problem):
+    repo = _live_repo(str(tmp_path / "repo"))
+    git = LiveGit(repo)
+    pre = git.head()
+    gh = _gh(tmp_path, {"trusted_threads": [THREAD_2340], "pr_number": PR})
+    llm = _llm({PURPOSE: '{"verdict":"FIX","reason":"Cached the lookup"}'})
+    scanned: list[str] = []
+    pushes: list[int] = []
+
+    def _commit(msg):
+        open(os.path.join(repo, "a.txt"), "w").write("fixed\n")
+        return git.commit_all(msg)
+
+    def _scan(base):
+        scanned.append(base)
+        return problem
+
+    result = run_thread_ingestion(
+        gh, llm, git, repo, PR, pre_posting_ids={THREAD_2340["commentId"]},
+        out_dir=str(tmp_path), log=lambda msg: None,
+        commit=_commit, scan=_scan, push=lambda: pushes.append(1) or "never-pushed")
+
+    assert scanned == [pre]
+    assert pushes == []
+    assert git.head() == pre
+    assert result["skipped"] == 1
+    assert result["fixed"] == 0
+    assert result["last_sha"] is None
+    assert _resolves(gh) == []
+    body = _replies(gh)[0]["body"]
+    assert body.startswith(GATE_HOLD_MARKER)
+    assert "dropped before push (" + problem + ")" in body
+    assert "gate paths" not in body
+
+
+def test_failed_undo_after_scan_problem_raises_push_failed(tmp_path):
+    class _UndoFails(ReplayGit):
+        def drop_commit(self, pre):
+            return "error: cannot reset"
+
+    gh = _gh(tmp_path, {"trusted_threads": [THREAD_2340], "pr_number": PR})
+    llm = _llm({PURPOSE: '{"verdict":"FIX","reason":"Cached the lookup"}'})
+
+    def _push():
+        raise AssertionError("push must never run after a failed scan undo")
+
+    with pytest.raises(HarnessError) as ei:
+        run_thread_ingestion(
+            gh, llm, _UndoFails({"head_sha": "pre-sha"}), str(tmp_path), PR,
+            pre_posting_ids={THREAD_2340["commentId"]}, out_dir=str(tmp_path),
+            log=lambda msg: None, commit=lambda m: "abc123",
+            scan=lambda base: "secret scan found a secret", push=_push)
+
+    assert ei.value.kind == "push-failed"
+    assert "undo to pre-sha" in ei.value.detail
+    assert "cannot reset" in ei.value.detail
+
+
+def test_reply_bodies_mask_model_written_reason():
+    from harness import thread_ingestion as ti
+
+    reason = "the literal MYSQL_PWD=hunter2hunter2 is a test fixture"
+    for body in (ti.declined_body(reason), ti.fixed_body("abc1234", reason), ti.gate_hold_body(reason),
+                 ti.dropped_fix_body(reason), ti.owner_hold_body(reason)):
+        assert "hunter2hunter2" not in body
+
+
+def test_public_reason_is_masked_when_runner_cannot_be_imported(monkeypatch):
+    from harness import thread_ingestion
+    monkeypatch.setitem(sys.modules, "runner", None)
+    assert thread_ingestion._public("plain reason") == "plain reason"

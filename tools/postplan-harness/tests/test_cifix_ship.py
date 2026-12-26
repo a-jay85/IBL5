@@ -203,14 +203,24 @@ def _trail_text(gh):
 # Characterization: today's Phase 7 commit and push failure paths
 # ---------------------------------------------------------------------------
 
-def test_char_commit_error_breaks_with_local_unpushed_log(monkeypatch, tmp_path):
+def test_secret_scan_stop_at_commit_ends_the_run(monkeypatch, tmp_path):
+    git, gh, llm = CiFixGit(), CiFixGh(), ScriptedLlm()
+    with pytest.raises(HarnessError) as exc:
+        _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"],
+             commit=(HarnessError("secret-scan", "the fixer edited .gitleaks.toml"),))
+    assert exc.value.kind == "secret-scan"
+    assert git.pushes == 0
+
+
+def test_char_commit_error_breaks_without_claiming_a_commit(monkeypatch, tmp_path):
     git, gh, llm = CiFixGit(), CiFixGh(), ScriptedLlm()
     r = _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"],
              commit=(HarnessError("local-gate", "pre-commit-hook: denied"),))
     assert len(llm.calls) == 1
     assert git.pushes == 0
     assert _has(r.lines, "outcome=error:local-gate")
-    assert _has(r.lines, "ci-fix commit is LOCAL and unpushed")
+    assert _has(r.lines, "ci-fix: no commit was made")
+    assert not _has(r.lines, "ci-fix commit is LOCAL")
     assert "attempt 1: error:local-gate" in _trail_text(gh)
 
 
@@ -1351,3 +1361,20 @@ def test_ci_fix_loop_prompt_names_full_log(monkeypatch, tmp_path):
         assert fh.read() == body
     with open(args[3]["PHPUnit"], encoding="utf-8") as fh:
         assert fh.read().startswith("(" + cifix.FINISHED_LOG_LABEL)
+
+
+def test_oversize_sentinel_quotes_placeholder():
+    out = cifix_ship.quote_proposal(cifix_ship._OVERSIZE, str)
+    assert out == cifix_ship.QUOTE_OVERSIZE
+    assert "\0" not in out
+
+
+def test_mask_public_raises_when_scan_unavailable():
+    from harness import secret_scan
+
+    def mask(text):
+        raise secret_scan.ScanUnavailable("no scan")
+
+    with pytest.raises(secret_scan.ScanUnavailable):
+        cifix_ship.mask_public("some text", str, mask)
+    assert cifix_ship.quote_proposal("some text", str, mask) == cifix_ship.QUOTE_WITHHELD

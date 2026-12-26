@@ -422,3 +422,20 @@ def test_thread_ingestion_remote_unreachable_propagates(tmp_path, monkeypatch):
         runner._run_thread_ingestion_phase(
             _gh(tmp_path), None, _git(), str(tmp_path), None, {111}, str(tmp_path), _log(), _res())
     assert ei.value.kind == "remote-unreachable"
+
+
+def test_phase45_passes_commit_scan(tmp_path, monkeypatch):
+    """Mutation caught: handing thread ingestion a scan that never looks at the commit."""
+    seen: dict = {}
+
+    def _spy(*args, **kwargs):
+        seen["scan"] = kwargs["scan"]
+        return {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None}
+
+    monkeypatch.setattr(runner, "run_thread_ingestion", _spy)
+    monkeypatch.setattr(runner, "LiveGit", ReplayGit)
+    monkeypatch.setattr(runner.secret_scan, "scan_commits", lambda worktree, base: "sentinel")
+    runner._run_thread_ingestion_phase(
+        _gh(tmp_path), None, _git(), str(tmp_path), None, {111}, str(tmp_path), _log(), _res())
+
+    assert seen["scan"]("abc") == "sentinel"

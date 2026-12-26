@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import pathlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runner
-from harness import gitutil, ciwatch
+from harness import gitutil, ciwatch, secret_scan
 from harness.state import HarnessError
 from harness.ciwatch import BackgroundWatch, _write_outcome
 
@@ -75,6 +76,8 @@ def _build_scenario(tmp_path):
     # CI runners have no global git identity.
     for key, val in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
         _sh("config", key, val, cwd=wt)
+    shutil.copy(secret_scan.DEFAULT_CONFIG, pathlib.Path(wt) / ".gitleaks.toml")   # the push scan reads it at HEAD
+    _sh("add", ".gitleaks.toml", cwd=wt)
     m_minus1 = _commit_file(wt, "root.txt", "root\n", "root")          # M-1
     m0 = _commit_file(wt, "m0.txt", "m0\n", "M0")                       # M0 (branch point)
     _sh("push", "-q", "origin", "master", cwd=wt)

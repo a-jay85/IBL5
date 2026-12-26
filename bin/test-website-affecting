@@ -8,7 +8,8 @@
 # Pins: the CI-meta exempt set (exit 1), the E2E/Lighthouse driver GUARD set
 # (exit 0 — the load-bearing anti-silent-skip proof), any-website-file-wins on a
 # mixed diff, and existing-behavior regressions (deny regex, app php, carve-out,
-# fail-safe empty diff).
+# fail-safe empty diff), and renames out of a rendered path, which run the
+# listing line taken from each consumer.
 #
 # Run: bin/test-website-affecting  (exit 0 = all pass, 1 = a case failed)
 
@@ -125,5 +126,86 @@ if [ "$empty_exit" -eq 0 ]; then
 else
     failcase "pin-empty-stdin — expected exit 0, got $empty_exit"
 fi
+
+# --- (f) Rename out of a rendered path (backlog 2446) ---
+# Rename detection makes a plain name listing print only the new name, so a move
+# out of a rendered path reads as a test-only diff. These cases eval the listing
+# line as it stands in each consumer. Dropping --no-renames from either consumer
+# turns them red.
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+LISTING_RE='^[[:space:]]*CHANGED=\$\(.*diff .*--name-only'
+
+# listing_line <file>: print the one CHANGED= listing line, or return 1 when the
+# file holds none or more than one.
+listing_line() {
+    local hits
+    hits="$(grep -E "$LISTING_RE" "$1")" || return 1
+    case "$hits" in *$'\n'*) return 1 ;; esac
+    printf '%s\n' "$hits"
+}
+
+# run_listing <consumer-file> <repo>: eval the consumer's listing line in <repo>.
+run_listing() {
+    local line
+    line="$(listing_line "$1")" || { printf 'no single CHANGED= listing line\n'; return 0; }
+    (
+        cd "$2" || exit 1
+        BASE="$(git rev-parse HEAD^1)"
+        WORKTREE_PATH="$2"
+        CHANGED=""
+        eval "$line"
+        printf '%s\n' "$CHANGED"
+    )
+}
+
+# mk_rename_repo <dir> <old> <new>: master holds <old>; topic moves it to <new>.
+# diff.renames is set in the repo, so a runner's global git config cannot hide the bug.
+mk_rename_repo() {
+    h_git_repo "$1"
+    git -C "$1" config diff.renames true
+    mkdir -p "$1/$(dirname "$2")" "$1/$(dirname "$3")"
+    printf '<?php\n\necho "rename fixture";\n' > "$1/$2"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m base
+    git -C "$1" checkout -q -b topic
+    git -C "$1" mv "$2" "$3"
+    git -C "$1" commit -q -m rename
+}
+
+RENAME_TMP=""
+h_tmp RENAME_TMP
+mk_rename_repo "$RENAME_TMP/out"    "ibl5/scripts/foo.php" "ibl5/tests/foo.php"
+mk_rename_repo "$RENAME_TMP/within" "ibl5/tests/old.php"   "ibl5/tests/new.php"
+h_eq "rename-out fixture is a detected rename" \
+    $'R100\tibl5/scripts/foo.php\tibl5/tests/foo.php' \
+    "$(git -C "$RENAME_TMP/out" diff --name-status master...HEAD)"
+
+for consumer in .github/workflows/e2e-tests.yml bin/wt-up; do
+    listed="$(run_listing "$REPO_ROOT/$consumer" "$RENAME_TMP/out")"
+    h_eq "rename-out lists both names: $consumer" \
+        $'ibl5/scripts/foo.php\nibl5/tests/foo.php' "$listed"
+    assert_exit "rename-out runs: $consumer" 0 "$listed"
+    listed="$(run_listing "$REPO_ROOT/$consumer" "$RENAME_TMP/within")"
+    h_eq "rename-within-tests lists both names: $consumer" \
+        $'ibl5/tests/new.php\nibl5/tests/old.php' "$listed"
+    assert_exit "rename-within-tests still skips: $consumer" 1 "$listed"
+done
+
+# Extractor near misses, one per file so each is judged alone: a comment, a
+# pipeline with no assignment, and another variable. Two real lines are ambiguous.
+reject_listing() {
+    local name="$1"; shift
+    printf '%s\n' "$@" > "$RENAME_TMP/reject"
+    if listing_line "$RENAME_TMP/reject" >/dev/null; then
+        failcase "extractor rejects $name"
+    else
+        pass "extractor rejects $name"
+    fi
+}
+reject_listing "a commented listing" '# CHANGED=$(git diff -z --name-only a b)'
+reject_listing "an unassigned pipeline" 'git diff -z --name-only "$X"...HEAD'
+reject_listing "another variable" 'UNCHANGED=$(git diff -z --name-only a b)'
+reject_listing "two listing lines" \
+    'CHANGED=$(git diff -z --name-only a b)' '  CHANGED=$(git diff -z --name-only c d)'
 
 h_done

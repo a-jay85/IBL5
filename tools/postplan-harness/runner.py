@@ -4861,9 +4861,9 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
                  "Commit them, or set them aside: git stash push --include-untracked"]
     elif key == gitutil.SYNC_FAILED_KIND:
         why = ("This branch moved on GitHub, and git could not update this folder to "
-               "match. Git's own message is below.")
+               "match. The cause is below.")
         steps = ["git status  (check the state of this folder)",
-                 "Fix what git's message reports"]
+                 "Fix the cause shown below"]
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]

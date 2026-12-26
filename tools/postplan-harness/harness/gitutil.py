@@ -337,7 +337,11 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
     except HarnessError:
         raise
     except (subprocess.TimeoutExpired, OSError) as e:
-        raise HarnessError("remote-head-diverged", f"sync failed: {e}") from e
+        # str(TimeoutExpired) holds the whole command; see "No cmd" above.
+        cause = (f"git did not finish within {e.timeout:g} seconds"
+                 if isinstance(e, subprocess.TimeoutExpired) else str(e))
+        raise HarnessError(SYNC_FAILED_KIND, f"could not update to origin/{branch}: {cause}",
+                           output=cause) from e
 
 
 def tracking_sha(branch, worktree, *, run_git=None, remote="origin") -> str:

@@ -131,7 +131,7 @@ make_repo() {
                  check-registry-trigger-rows check-numbering check-e2e-hygiene \
                  check-e2e-fa-offers-owner check-e2e-mutator-isolation \
                  check-hot-files test-check-missing-style adr-check refactor-flag \
-                 check-pr-collisions check-model-pins test-check-model-pins test-text-hold-recheck \
+                 check-pr-collisions check-model-pins test-check-model-pins \
                  check-engine-freeze test-check-engine-freeze \
                  check-pipefail-grep-q test-check-pipefail-grep-q check-exit-code-handling check-adr-append-only \
                  check-pipefail-assignment-guard test-check-pipefail-assignment-guard check-git-name-only-quoting \
@@ -788,7 +788,6 @@ PASS  test-check-design-system
 PASS  check-design-system
 PASS  test-check-design-kit
 PASS  check-design-kit
-PASS  test-text-hold-recheck
 SKIP  check-pr-manual-testing (no --body-file)
 SKIP  check-post-merge-recipe (no --body-file)
 PASS  check-numbering

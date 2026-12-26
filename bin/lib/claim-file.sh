@@ -70,21 +70,26 @@ claim_clear_orphan() {
     ) 9<"$(dirname "$m")"
 }
 
+# rc 0 = "<owner>" is a pid and that process is gone.
+_claim_owner_dead() {
+    local o="$1"
+    case "$o" in
+        ''|*[!0-9]*) ;;
+        *) kill -0 "$o" 2>/dev/null || return 0 ;;
+    esac
+    return 1
+}
+
 _claim_reclaim_orphaned() {
     local m="$1" o now age
     o=$(cat "$m/owner" 2>/dev/null) || o=""
-    case "$o" in
-        ''|*[!0-9]*) ;;
-        *)
-            if ! kill -0 "$o" 2>/dev/null; then
-                # The holder may have released and exited since the read above, and a new
-                # caller's mkdir (which skips the guard) may own <mutexdir> now. Orphaned
-                # only if the dead pid is still the one named there.
-                [ "$(cat "$m/owner" 2>/dev/null)" = "$o" ]
-                return
-            fi
-            ;;
-    esac
+    if _claim_owner_dead "$o"; then
+        # The holder may have released and exited since the read above, and a new caller's
+        # mkdir (which skips the guard) may own <mutexdir> now. Orphaned only if the dead
+        # pid is still the one named there.
+        [ "$(cat "$m/owner" 2>/dev/null)" = "$o" ]
+        return
+    fi
     now=$(date +%s)
     age=$(stat -c %Y "$m" 2>/dev/null || stat -f %m "$m" 2>/dev/null || echo "$now")
     # A dir that vanishes and returns between the two stat calls makes Linux "stat -f" print

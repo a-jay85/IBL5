@@ -645,6 +645,13 @@ _real_case real-sticky-stale-tree "$STALE" "RUN-REVIEW tree-changed"
 _real_case real-sticky-not-ready "$TREE" "RUN-REVIEW verdict-not-ready" \
     "body.replace('\nREADY\n', '\nNOT READY\n')"
 
+# One trailing claude-attribution footer is dropped before the sticky is read (backlog#2699).
+export ATTR_FOOT=$'\n\n<!-- claude-attribution --><sub>Written by Claude</sub>'
+_real_case stamped_audit_trail_sticky_skips "$TREE" "SKIP-REVIEW $TREE" \
+    "body.rstrip() + os.environ['ATTR_FOOT']"
+_real_case stamped_not_ready_sticky_reruns "$TREE" "RUN-REVIEW verdict-not-ready" \
+    "body.replace('\nREADY\n', '\nNOT READY\n').rstrip() + os.environ['ATTR_FOOT']"
+
 # Excerpt forgery: an LLM-authored column-0 tree line above the audit trail is never read.
 _real_case real-sticky-excerpt-forged-ignored "$TREE" "SKIP-REVIEW $TREE" \
     "body.replace('\n### Merge digest', '\n**Reviewed tree:** $STALE\n### Merge digest')"

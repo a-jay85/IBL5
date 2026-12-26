@@ -142,7 +142,7 @@ teardown_worktree() {
     wt_compose_export "$slug" "$wt_path"
 
     echo "Stopping environment: $slug (worktree: $wt_name, project: $project)..."
-    # --rmi local removes images built by compose (php, browsersync) while
+    # --rmi local removes images built by compose (php, tailwind) while
     # preserving pinned images like mariadb:10.11 shared across worktrees.
     wt_compose "$project" down -v --rmi local
 
@@ -223,7 +223,9 @@ if [ ! -d "$WORKTREE_PATH" ]; then
     for slug in "${slugs[@]}"; do
         php_container="ibl5-php-$slug"
         db_container="ibl5-db-$slug"
-        if docker inspect "$php_container" &>/dev/null || docker inspect "$db_container" &>/dev/null; then
+        tailwind_container="ibl5-tailwind-$slug"
+        if docker inspect "$php_container" &>/dev/null || docker inspect "$db_container" &>/dev/null \
+            || docker inspect "$tailwind_container" &>/dev/null; then
             found_orphan=true
             echo "Found orphaned containers for slug: $slug"
             # Get project name from container label
@@ -231,11 +233,12 @@ if [ ! -d "$WORKTREE_PATH" ]; then
             # "ibl5" is the main stack: its DB volume, network and ibl5-proxy carry that label.
             [ "$project" != ibl5 ] || project="ibl5-$slug"
             # Stop containers (no compose file, so use docker rm directly)
-            for c in "$php_container" "$db_container"; do
+            for c in "$php_container" "$db_container" "$tailwind_container"; do
                 if docker inspect "$c" &>/dev/null; then
                     echo "  Stopping $c..."
                     docker stop "$c" 2>/dev/null || true
-                    docker rm "$c" 2>/dev/null || true
+                    # -v drops only anonymous volumes (tailwind's node_modules).
+                    docker rm -v "$c" 2>/dev/null || true
                 fi
             done
             # Remove volumes
@@ -248,9 +251,9 @@ if [ ! -d "$WORKTREE_PATH" ]; then
             for net in $(owned_resources network default "$project"); do
                 docker network rm "$net" 2>/dev/null || true
             done
-            # Remove built images (php, browsersync) — mariadb is a pinned
-            # shared image and won't match these tags.
-            for img in "$project-php" "$project-browsersync"; do
+            # Remove built images (php, tailwind, and browsersync from older
+            # stacks) — mariadb is a pinned shared image and won't match these tags.
+            for img in "$project-php" "$project-tailwind" "$project-browsersync"; do
                 if docker image inspect "$img" &>/dev/null; then
                     echo "  Removing image: $img"
                     docker rmi "$img" 2>/dev/null || true

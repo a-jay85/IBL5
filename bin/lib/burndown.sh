@@ -1780,6 +1780,37 @@ bd_pick_ledger() {
     BD_LEDGER="$best"
 }
 
+# bd_plan_branches <slug>: branches automouse recorded for plan <slug>, one per line.
+# bin/automouse/branch-slug claim writes branch.<name>.automousePlan. git exits 1 when
+# nothing matches; any higher code is a failed probe and returns 1 here.
+bd_plan_branches() {
+    local slug="$1" records="" cfg_rc=0 rec_key rec_plan
+    records="$("$BD_GIT" -C "$BD_REPO_ROOT" config --get-regexp \
+        '^branch\..*\.automouseplan$' 2>/dev/null)" || cfg_rc=$?
+    [ "$cfg_rc" -le 1 ] || return 1
+    while IFS=' ' read -r rec_key rec_plan; do
+        [ "$rec_plan" = "$slug" ] || continue
+        rec_key="${rec_key#branch.}"
+        printf '%s\n' "${rec_key%.automouseplan}"
+    done <<< "$records"
+    return 0
+}
+
+# bd_prs_for_heads <branches>: one JSON array of the PRs opened from any of the
+# newline-separated branches. Returns 1 when gh fails or prints something else.
+bd_prs_for_heads() {
+    local head raw all='[]'
+    while IFS= read -r head; do
+        [ -n "$head" ] || continue
+        raw="$("$GH" pr list --repo "$BD_CODE_REPO" --head "$head" --state all \
+            --limit 5 --json url,state 2>/dev/null < /dev/null)" || return 1
+        all="$(jq -cn --argjson a "$all" --argjson b "$raw" \
+            'if ($b | type) == "array" then $a + $b else error("not an array") end' \
+            2>/dev/null)" || return 1
+    done <<< "$1"
+    printf '%s\n' "$all"
+}
+
 # bd_live_state <item-json> — prints "<state>\t<pr_url_or_empty>"
 bd_live_state() {
     local item="$1"
@@ -1797,10 +1828,23 @@ bd_live_state() {
         return
     fi
 
-    local pr_raw pr_rc=0
-    pr_raw="$("$GH" pr list --repo "$BD_CODE_REPO" --head "$slug" --state all \
-        --limit 5 --json url,state 2>/dev/null)" || pr_rc=$?
-    if [ "$pr_rc" -ne 0 ] || ! jq -e 'type=="array"' <<< "$pr_raw" >/dev/null 2>&1; then
+    # Automouse names its branch from the plan title, so a plan row's PR can sit on a
+    # branch the slug does not name. Records apply to plan rows only: a merged ad-hoc
+    # row closes issues, and a record must never drive that.
+    local branches="" pr_raw="[]" heads="$slug" pr_rc=0
+    if [ "$route" = "plan" ] && ! branches="$(bd_plan_branches "$slug")"; then
+        printf 'unknown (git config failed)\t\n'
+        return
+    fi
+    if [ -n "$branches" ]; then
+        heads="${branches//$'\n'/,}"
+        pr_raw="$(bd_prs_for_heads "$branches")" || pr_rc=1
+    fi
+    if [ "$pr_rc" -eq 0 ] && [ "$pr_raw" = "[]" ] && ! grep -qxF -- "$slug" <<< "$branches"; then
+        heads="$slug"
+        pr_raw="$(bd_prs_for_heads "$slug")" || pr_rc=1
+    fi
+    if [ "$pr_rc" -ne 0 ]; then
         printf 'unknown (gh failed)\t\n'
         return
     fi
@@ -1808,7 +1852,7 @@ bd_live_state() {
     local pr_count
     pr_count="$(jq 'length' <<< "$pr_raw")"
     if [ "$pr_count" -gt 1 ]; then
-        printf 'unknown (%s PRs for head %s)\t\n' "$pr_count" "$slug"
+        printf 'unknown (%s PRs for head %s)\t\n' "$pr_count" "$heads"
         return
     fi
 
@@ -1994,11 +2038,28 @@ bd_fold_target() {
     return 0
 }
 
+# bd_open_pr_closing <issue_num>: URLs of open code-repo PRs whose body closes the
+# issue, space-separated, empty when none. Returns 1 when the list cannot be read or
+# may be truncated. One list call serves the whole sweep.
+bd_open_pr_closing() {
+    local issue_num="$1" cache="$BD_TMP/sweep_open_prs.json" close_re
+    if [ ! -s "$cache" ]; then
+        "$GH" pr list --repo "$BD_CODE_REPO" --state open --limit 200 \
+            --json url,body > "$cache.part" 2>/dev/null || return 1
+        jq -e 'type == "array" and length < 200' "$cache.part" >/dev/null 2>&1 || return 1
+        mv "$cache.part" "$cache" || return 1
+    fi
+    close_re="(^|[^A-Za-z0-9_])(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+"
+    close_re="${close_re}${REPO}#${issue_num}([^0-9]|\$)"
+    jq -r --arg re "$close_re" \
+        '[.[] | select((.body // "") | test($re; "i")) | .url] | join(" ")' "$cache"
+}
+
 # bd_sweep_queued <ledger> <item> <issue_num> — flip a zombie queued plan item to skipped,
 # report a STALE-PLAN, or WAIT. Zombie: queued, slug set, no queue entry, ledger older than
-# 24h, no plan file (the caller has already seen zero PRs from a working gh).
+# 24h, no plan file, no open PR closing the issue. Returns 1 when that PR lookup fails.
 bd_sweep_queued() {
-    local ledger="$1" item="$2" issue_num="$3" slug status created
+    local ledger="$1" item="$2" issue_num="$3" slug status created pr_urls=""
     slug="$(jq -r '.slug // ""' <<< "$item")"
     status="$(jq -r '.status // ""' <<< "$item")"
     created="$(jq -r '.created // ""' "$ledger")"
@@ -2017,10 +2078,23 @@ bd_sweep_queued() {
                     '{"status":"skipped","cost":0,"reason":"sweep: stale plan, issue already closed"}'
                 printf 'RETIRED #%s %s -> skipped (stale plan, issue closed)\n' \
                     "$issue_num" "$slug"
-            else
-                printf 'STALE-PLAN #%s %s (plan file, no queue entry, no PR; not flipped)\n' \
-                    "$issue_num" "$slug"
+                return 0
             fi
+        fi
+        # Both lines below say "no PR", so look for one that closes the issue first.
+        if ! pr_urls="$(bd_open_pr_closing "$issue_num")"; then
+            printf 'PR-UNKNOWN #%s %s (open-PR lookup failed; not flipped)\n' \
+                "$issue_num" "$slug"
+            return 1
+        fi
+        if [ -n "$pr_urls" ]; then
+            printf 'OPEN-BY-ISSUE #%s %s %s (open PR closes the issue; not flipped)\n' \
+                "$issue_num" "$slug" "$pr_urls"
+            return 0
+        fi
+        if [ -e "$BD_PLANS_DIR/$slug.md" ]; then
+            printf 'STALE-PLAN #%s %s (plan file, no queue entry, no PR; not flipped)\n' \
+                "$issue_num" "$slug"
         else
             bd_record_apply "$ledger" "$issue_num" \
                 '{"status":"skipped","cost":0,"reason":"sweep: zombie queued item (no plan, no queue entry, no PR)"}'
@@ -2140,7 +2214,7 @@ bd_close_ledger() {
                     continue
                     ;;
                 queued)
-                    bd_sweep_queued "$ledger" "$item" "$issue_num"
+                    bd_sweep_queued "$ledger" "$item" "$issue_num" || any_fail=1
                     continue
                     ;;
                 unrouted)

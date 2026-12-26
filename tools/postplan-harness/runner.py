@@ -87,6 +87,7 @@ from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
 from harness import slim_review
+from harness import sticky_mask
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -1945,7 +1946,9 @@ def _phase7_stop(log, trail: list[str], attempt: int, sha, stage: str,
         f"outcome={last} stage={stage} sha={str(sha)[:8]}")
     log(f"phase7 ci-fix {stage}-time denial: {tail or '(no output captured)'}")
     trail.append(f"attempt {attempt}: {last} ({stage}-time): {tail or 'no output captured'}")
-    if stage in ("commit", "push"):
+    if stage == "commit":
+        log("ci-fix: no commit was made; the edits are uncommitted in the worktree")
+    elif stage == "push":
         log("ci-fix commit is LOCAL and unpushed; "
             "the next bin/post-plan-now run ships it"
             + (f" ({str(local_sha)[:12]})" if local_sha else ""))
@@ -2664,7 +2667,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     cifix.CI_FIX_COMMIT_MSG.format(n=attempt), log, phase="phase7",
                     llm=llm, res=res, ledger=True)
         except HarnessError as e:
-            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX):
+            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX, "secret-scan"):
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
@@ -3137,11 +3140,12 @@ def _write_sticky(gh, pr, body: str, log) -> str:
     Returns what `gh.pr_sticky_verdict` returned.
 
     The whole body is masked here, because callers add reasons and review text of any length.
+    The harness's own marker text is scanned and kept (harness/sticky_mask.py).
     When the scan cannot run, the token patterns are still masked and the rest is posted:
     withholding the body would drop the hold lines that keep a held PR from merging."""
-    body = public_cut.redact(body)
+    body = sticky_mask.redact(body)
     try:
-        body = secret_scan.mask_secrets(body)
+        body = sticky_mask.mask(body)
     except secret_scan.ScanUnavailable as exc:
         log(f"sticky: secret scan could not run for PR #{pr} ({exc}); token patterns masked only")
     result = gh.pr_sticky_verdict(pr, body)

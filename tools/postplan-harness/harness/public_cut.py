@@ -26,13 +26,15 @@ def redact(text: str) -> str:
 
 
 def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
-    """All of `text` with secrets masked. When the scan cannot run, a note plus each string
-    of `keep` that `text` holds: callers classify a failure by those fixed strings."""
+    """All of `text` with secrets masked. Callers classify a failure by the fixed strings of
+    `keep`, so no mask replaces them. When the scan cannot run, the result is a note plus
+    each string of `keep` that `text` holds."""
     from . import secret_scan
     if not text or not text.strip():
         return text or ""
     try:
-        return secret_scan.mask_secrets(redact(text))
+        fixed = re.compile("|".join(map(re.escape, keep)), re.I) if keep else None
+        return secret_scan.mask_secrets(redact(text), keep=fixed)
     except secret_scan.ScanUnavailable:
         lowered = text.lower()
         return " ".join([WITHHELD, *(k for k in keep if k.lower() in lowered)])

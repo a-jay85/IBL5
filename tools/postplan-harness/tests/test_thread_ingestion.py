@@ -1932,3 +1932,9 @@ def test_reply_bodies_mask_model_written_reason():
     for body in (ti.declined_body(reason), ti.fixed_body("abc1234", reason), ti.gate_hold_body(reason),
                  ti.dropped_fix_body(reason), ti.owner_hold_body(reason)):
         assert "hunter2hunter2" not in body
+
+
+def test_public_reason_is_masked_when_runner_cannot_be_imported(monkeypatch):
+    from harness import thread_ingestion
+    monkeypatch.setitem(sys.modules, "runner", None)
+    assert thread_ingestion._public("plain reason") == "plain reason"

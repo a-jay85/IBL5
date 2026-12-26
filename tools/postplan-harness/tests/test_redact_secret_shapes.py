@@ -364,6 +364,64 @@ def test_overlapping_secret_spans_are_merged():
 
 # -- the public_text CLI and the post-plan-now failure comment ------------------
 
+_PROSE_VALUES = ["Zq8vN" + "3xLw7", "Qwm" + "KdRtLp", "hunt" + "er2"]
+
+
+@pytest.mark.parametrize("template", [
+    "password: {}, then log in",
+    "password: {} and more words",
+    "password: {}, then {} again",
+    "DB password: `{}` is set",
+    "**DB password:** `{}`",
+    "| DB_PASSWORD | {} |",
+    "| `DB_PASSWORD` | `{}` |",
+    "| DB_PASSWORD | prod | {} | x |",
+    "sshpass -p {} ssh user@host",
+    "sshpass -p{} ssh user@host",
+    "sshpass -p '{}' ssh user@host",
+    "SSHPASS={} sshpass -e ssh host",
+])
+@pytest.mark.parametrize("value", _PROSE_VALUES, ids=["mixed", "letters", "word-digit"])
+def test_prose_table_and_sshpass_values_masked(template, value):
+    assert value not in secret_scan.mask_secrets(template.replace("{}", value))
+
+
+@pytest.mark.parametrize("text", [
+    'password: required, then retry the login',
+    'The password: must be long, with no spaces',
+    'the DB password: `DB_PASSWORD` comes from the env file',
+    'password: `hash_password()` is called first',
+    'password: `string`',
+    'password is hashed at rest, and tokens expire',
+    'The password is 12 characters or more',
+    '| password | varchar(255) | NO |',
+    '| password | required |',
+    '| `password` | `varchar(255)` | hashed |',
+    '| DB_PASSWORD | set in the env file |',
+    '| DB_PASSWORD | required |',
+    '| input tokens | 1234567 |',
+    '| MAX_OUTPUT_TOKENS | 1234567 |',
+    'sshpass -f /run/pw ssh -p 2222 host',
+    'use sshpass -p with a value',
+    'sshpass -p "$PW" ssh host',
+    'sshpass -p $PW ssh host',
+    'sshpass -p <password> ssh host',
+    '$password = password_hash($plain);',
+    'password = sha256(value)',
+    'we pass: runner2.py and others',
+    'password reset: PR #1234567 fixed it',
+    'Passwords: rotate them, then restart',
+    'GitHub Actions reads the password: GitHub hides it, then runs',
+])
+def test_password_prose_is_unchanged(text):
+    assert secret_scan.mask_secrets(text) == text
+
+
+def test_kept_text_survives_and_the_rest_of_an_overlapping_secret_is_masked():
+    out = secret_scan.mask_secrets("MYSQL_PWD=" + _PW + "\n", keep=re.compile(_PW[4:8]))
+    assert out == f"MYSQL_PWD=***{_PW[4:8]}***\n"
+
+
 def _cli(text, *args):
     return subprocess.run([sys.executable, "-m", "harness.public_text", *args],
                           input=text, capture_output=True, text=True, cwd=HARNESS_DIR)
@@ -792,3 +850,13 @@ def test_commit_gate_fix_refuses_a_scan_config_edit(monkeypatch):
         runner._commit_with_gate_fix(git, None, "feat: x", lambda m: None, res=_result())
     assert exc.value.kind == "secret-scan"
     assert commits == ["feat: x"]
+
+
+def test_public_text_cli_masks_when_runner_cannot_be_imported(tmp_path):
+    """The failure comment needs this helper most when runner itself is broken."""
+    (tmp_path / "sitecustomize.py").write_text("import sys\nsys.modules['runner'] = None\n")
+    proc = subprocess.run([sys.executable, "-m", "harness.public_text"], cwd=HARNESS_DIR,
+                          input=f"MYSQL_PWD={_PW}\nlast line\n".encode(), capture_output=True,
+                          env=dict(os.environ, PYTHONPATH=str(tmp_path)))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b"MYSQL_PWD=***\nlast line\n"

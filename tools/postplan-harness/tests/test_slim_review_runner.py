@@ -702,8 +702,32 @@ def test_write_sticky_masks_a_short_secret_and_keeps_machine_lines():
     assert _posted_sticky(out) == out   # a rewrite of a posted sticky changes nothing
 
 
+@pytest.mark.parametrize("value", ["slim", "important", "verdict", "degraded", "review", "held"])
+def test_a_found_value_cannot_rewrite_the_machine_lines(value):
+    keep = ["**NOT READY** · auto-merge held", "Auto-merge held: 2 important /pr-review finding(s) "
+            "not on a diff line", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    out = _posted_sticky("\n".join([*keep[:3], f'the diff has password = "{value}" in it',
+                                    *keep[3:]]) + "\n")
+    assert 'password = "***"' in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+
+
+def test_a_copied_marker_cannot_carry_a_secret():
+    secret = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    for line in (f"<!-- slim-review: v1 important={secret} degraded=0 -->",
+                 f"**Reviewed tree:** {secret}", f"Auto-merge held: {secret}",
+                 f"<!-- slim-review: v1 important=1 degraded=0 --> {secret}"):
+        assert secret not in _posted_sticky(f"MYSQL_PWD={secret}\n{line}\n")
+
+
+def test_a_token_word_before_a_marker_line_does_not_eat_it():
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    assert _posted_sticky(f"it sends Bearer\n{hold}\n") == f"it sends Bearer\n{hold}\n"
+
+
 def test_write_sticky_keeps_the_hold_when_the_scan_cannot_run(monkeypatch):
-    def no_scan(text):
+    def no_scan(text, **_kw):
         raise runner.secret_scan.ScanUnavailable("gitleaks not found")
     monkeypatch.setattr(runner.secret_scan, "mask_secrets", no_scan)
     token, hold, logs = "ghp_" + "a1B2c3D4e5" * 4, "<!-- slim-review: v1 important=1 degraded=0 -->", []

@@ -305,3 +305,10 @@ def test_probe_stderr_tail_is_masked(tmp_path, monkeypatch):
     ok, tail = live.run(["grep", "x"], 5)
     assert not ok
     _assert_clean(tail)
+
+
+def test_a_found_value_cannot_rewrite_a_classifier_phrase():
+    text = 'password = "rejected"\n! [remote rejected] main -> main'
+    assert public_cut.mask(text) == 'password = "***"\n! [remote ***] main -> main'
+    kept = public_cut.mask(text, keep=("remote rejected",))
+    assert kept == 'password = "***"\n! [remote rejected] main -> main'

@@ -56,10 +56,8 @@ REASON_WITHHELD = "reason withheld: the secret scan could not run"
 
 def _public(text: str) -> str:
     """Model-written text as it may appear on GitHub. Fails closed: no scan, no text."""
-    import runner  # lazy: runner imports this module
-
     try:
-        return cifix_ship.mask_public(text, runner._redact)
+        return cifix_ship.mask_public(text, public_cut.redact)
     except Exception:  # noqa: BLE001 - an unmasked post is worse than a missing reason
         return REASON_WITHHELD
 

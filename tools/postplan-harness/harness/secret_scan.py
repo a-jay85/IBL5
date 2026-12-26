@@ -40,6 +40,8 @@ _TABLE_HEADER = re.compile(r"\s*\[\[?\s*([A-Za-z0-9_. \t-]+?)\s*\]\]?\s*(?:#.*)?
 # An allowlist spelled as a key or a quoted table name, which the stripper cannot remove.
 _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
+_AFTER_VALUE = ",.;:)]*"
+_MIN_BARE = 6
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 SCAN_CONFIG_FILES = (".gitleaks.toml", ".gitleaksignore")
 
@@ -92,15 +94,32 @@ def _secrets(report_path: str) -> list[str]:
     return sorted(out, key=len, reverse=True)
 
 
-def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None) -> str:
+def _outside(start: int, end: int, holes: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of start..end that no hole covers. `holes` is sorted and disjoint."""
+    parts = []
+    for a, b in holes:
+        if b <= start or a >= end:
+            continue
+        if a > start:
+            parts.append((start, a))
+        start = b
+    if start < end:
+        parts.append((start, end))
+    return parts
+
+
+def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
+                keep: Optional[re.Pattern] = None) -> str:
     """Mask every occurrence of every secret. Overlapping occurrences share one mask.
-    `found_in` is a same-length copy of `text` to search, when the scan read that copy."""
+    `found_in` is a same-length copy of `text` to search, when the scan read that copy.
+    Text that `keep` matches stays as it is, also where a secret overlaps it."""
     haystack = text if found_in is None else found_in
+    holes = [m.span() for m in keep.finditer(text)] if keep else []
     spans = []
     for secret in secrets:
         at = haystack.find(secret)
         while at != -1:
-            spans.append((at, at + len(secret)))
+            spans += _outside(at, at + len(secret), holes)
             at = haystack.find(secret, at + 1)
     out, pos = [], 0
     for start, end in sorted(spans):
@@ -157,8 +176,11 @@ def _scan(text: str, *, binary, config, timeout, run, public: bool) -> list[str]
 
 
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
-                 timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run) -> str:
-    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value."""
+                 timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
+                 keep: Optional[re.Pattern] = None) -> str:
+    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value.
+    `keep` matches fixed text of the harness's own that machines read. It is scanned like
+    the rest and never replaced, so it must not match text a model can choose."""
     # Same length as `text`, so a span found in the copy is the same span in `text`.
     copy = _BUILTIN_GLOBAL_ALLOW.sub(
         lambda m: m[0][:-1] + ("X" if m[0][-1].isupper() else "x"), text)
@@ -168,7 +190,10 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     # which would hide a shorter secret that sits inside a longer one.
     if any(secret not in copy for secret in secrets):
         raise ScanUnavailable("gitleaks reported a secret that is not in the text")
-    return _mask_spans(text, secrets, found_in=copy)
+    # A value found with the comma or dot after it can stand elsewhere without it.
+    bare = {s.rstrip(_AFTER_VALUE) for s in secrets}
+    secrets = sorted({*secrets, *(b for b in bare if len(b) >= _MIN_BARE)}, key=len, reverse=True)
+    return _mask_spans(text, secrets, found_in=copy, keep=keep)
 
 
 def find_secrets(text: str) -> list[str]:

@@ -16,10 +16,10 @@ def main(argv=None) -> int:
                         help="print only the last N lines, cut after masking")
     args = parser.parse_args(argv)
     try:
-        import runner                       # late: runner imports the harness package
-        from harness import cifix_ship
+        # Never import runner here: this text explains a run whose runner may not load.
+        from harness import cifix_ship, public_cut
         text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        lines = cifix_ship.mask_public(text, runner._redact).splitlines()
+        lines = cifix_ship.mask_public(text, public_cut.redact).splitlines()
         if args.tail > 0:
             lines = lines[-args.tail:]
         payload = "".join(line + "\n" for line in lines).encode("utf-8", errors="replace")

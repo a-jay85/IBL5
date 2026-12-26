@@ -66,6 +66,43 @@ id = "public-post-bare-password"
 description = "Unquoted password: NAME=value with no spaces, or name: value ending the line"
 regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|(?:[\w-]*_)?pass)(?:[_-][\w-]*|[0-9]+)?(?:=(?:([^\s"'`$<>{}()|\\=&;,][^\s"'`()]{7,})(?:[\s"'`]|$)|([^\s"'`$<>{}()|\\=&;,][^\s"'`()]{6,}[0-9])\)|([^\s"'`$<>{}()|\\=&;,][^\s"'`]*[()][^\s"'`()][^\s"'`]{5,}))|["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[][^\s"'`]{7,})(?:[ \t\r]*$|[ \t]+#|`))'''
 
+# Prose gives no sign of where a value ends or whether it is one. These rules mask a word only
+# when it looks made up: 7 or more characters with a digit or symbol, or case that goes up
+# twice. A plain lower-case word reads the same as `password: required, then ...` and stays.
+[[rules]]
+id = "public-post-prose-password"
+description = "password: value, password = value or password is value, with more words after it"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?(?:[*_"'\]`]{0,4}[ \t]*(?:=>|:=|:|=)[*_]{0,2}|[*_`]{0,3}[ \t]+(?:is|was):?)[ \t]+\*{0,2}`{0,2}(?:([0-9][^\s"'`()]{6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&][^\s"'`()]{5,}|[^\s"'`()][0-9@#%^+~$&][^\s"'`()]{4,}|[^\s"'`()]{2}[0-9@#%^+~$&][^\s"'`()]{3,}|[^\s"'`()]{3}[0-9@#%^+~$&][^\s"'`()]{2,}|[^\s"'`()]{4}[0-9@#%^+~$&][^\s"'`()]+|[^\s"'`()]{5,}[0-9@#%^+~$&][^\s"'`()]*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`()]*[a-z][A-Z][^\s"'`()]*[a-z][A-Z][^\s"'`()]{2,}))[)\]]?|([^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`]*[()][^\s"'`]*[0-9][^\s"'`]*[^\s"'`(),.;:|]))[*`,.;:]*(?:[ \t\r]|$)'''
+
+# An upper-case name in the backticks is a reference, and so is a call. Both stay.
+[[rules]]
+id = "public-post-backtick-password"
+description = "password: value, with the value in backticks"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?[*_"'\]`]{0,4}[ \t]*(?:(?:=>|:=|:)[*_]{0,2}[ \t]*|=[ \t]+)\*{0,2}`{1,2}((?-i:[A-Z_]*[^A-Z_\s`$<{()\n][^`()\n]{6,}|[A-Z_]{6,}[^A-Z_`()\n][^`()\n]*))`'''
+
+[[rules]]
+id = "public-post-table-password"
+description = "Markdown table row: a password name, then its value in the next cell"
+regex = '''(?im)\|[^|\n]{0,60}\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?[ \t*`]*\|[ \t*`]*([0-9][^\s"'`()|]{6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&][^\s"'`()|]{5,}|[^\s"'`()|][0-9@#%^+~$&][^\s"'`()|]{4,}|[^\s"'`()|]{2}[0-9@#%^+~$&][^\s"'`()|]{3,}|[^\s"'`()|]{3}[0-9@#%^+~$&][^\s"'`()|]{2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|[^\s"'`()|]{5,}[0-9@#%^+~$&][^\s"'`()|]*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]{2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`|]*[()][^\s"'`|]*[0-9][^\s"'`|]*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+# Two rules, because one match holds one value and a row can show the old and the new one.
+[[rules]]
+id = "public-post-table-env"
+description = "Markdown table row: an upper-case secret name, then its value in a later cell"
+regex = '''(?im)\|[ \t*`]*(?-i:(?:[A-Z0-9_]*(?:PASSW(?:OR)?D|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|(?:API|ACCESS|PRIVATE|AUTH|SIGNING|ENCRYPTION)_?KEY)|(?:[A-Z0-9_]*_)?(?:PASS|PWD)|SSHPASS)(?:_[A-Z0-9_]+|[0-9]+)?)[ \t*`]*\|(?:[^|\n]*\|){0,4}?[ \t*`]*([0-9][^\s"'`()|]{6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&][^\s"'`()|]{5,}|[^\s"'`()|][0-9@#%^+~$&][^\s"'`()|]{4,}|[^\s"'`()|]{2}[0-9@#%^+~$&][^\s"'`()|]{3,}|[^\s"'`()|]{3}[0-9@#%^+~$&][^\s"'`()|]{2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|[^\s"'`()|]{5,}[0-9@#%^+~$&][^\s"'`()|]*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]{2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`|]*[()][^\s"'`|]*[0-9][^\s"'`|]*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+[[rules]]
+id = "public-post-table-env-last"
+description = "The same row, reading its last value"
+regex = '''(?im)\|[ \t*`]*(?-i:(?:[A-Z0-9_]*(?:PASSW(?:OR)?D|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|(?:API|ACCESS|PRIVATE|AUTH|SIGNING|ENCRYPTION)_?KEY)|(?:[A-Z0-9_]*_)?(?:PASS|PWD)|SSHPASS)(?:_[A-Z0-9_]+|[0-9]+)?)[ \t*`]*\|(?:[^|\n]*\|){0,4}[ \t*`]*([0-9][^\s"'`()|]{6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&][^\s"'`()|]{5,}|[^\s"'`()|][0-9@#%^+~$&][^\s"'`()|]{4,}|[^\s"'`()|]{2}[0-9@#%^+~$&][^\s"'`()|]{3,}|[^\s"'`()|]{3}[0-9@#%^+~$&][^\s"'`()|]{2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|[^\s"'`()|]{5,}[0-9@#%^+~$&][^\s"'`()|]*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]*[a-z][A-Z][^\s"'`()|]{2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`|]*[()][^\s"'`|]*[0-9][^\s"'`|]*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+# Only sshpass options may sit before -p, because `sshpass -f file ssh -p 2222` is a port. A
+# spaced bare word counts when a command, a backtick or the line end follows it.
+[[rules]]
+id = "public-post-sshpass"
+description = "sshpass password: -p value, glued, quoted or spaced, and SSHPASS=value"
+regex = '''(?m)\b(?:sshpass(?:[ \t]+(?:-v|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*)))*[ \t]+-v?p(?:[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')|([^\s"'`$<>{}()*-][^\s"'`]{3,})|[ \t]+([^\s"'`$<>{}()*-][^\s"'`]{3,})[ \t]+(?:\S*/)?(?:ssh|scp|sftp|rsync|sudo|env|-)|[ \t]+([^\s"'`$<>{}()*-][^\s"'`]{5,})(?:[ \t\r]*$|`)|[ \t]+([0-9][^\s"'`()]{6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&][^\s"'`()]{5,}|[^\s"'`()][0-9@#%^+~$&][^\s"'`()]{4,}|[^\s"'`()]{2}[0-9@#%^+~$&][^\s"'`()]{3,}|[^\s"'`()]{3}[0-9@#%^+~$&][^\s"'`()]{2,}|[^\s"'`()]{4}[0-9@#%^+~$&][^\s"'`()]+|[^\s"'`()]{5,}[0-9@#%^+~$&][^\s"'`()]*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-][^\s"'`()]*[a-z][A-Z][^\s"'`()]*[a-z][A-Z][^\s"'`()]{2,})))|SSHPASS=([^\s"'`$<>{}()|\\=&;,][^\s"'`]{3,}))'''
+
 [[rules]]
 id = "public-post-bare-env"
 description = "Unquoted environment assignment whose upper-case name says it is a secret"

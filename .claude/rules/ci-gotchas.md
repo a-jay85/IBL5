@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-12-12
+last_verified: 2026-12-25
 paths: ".github/workflows/**"
 ---
 
@@ -30,7 +30,7 @@ Only after confirming those three can you treat a failure as infrastructure nois
 
 ## Master failures: one automatic rerun, then an alert
 
-A failed `Tests and Analysis`, `E2E Tests` or `PR meta checks` run on a master push gets its failed jobs rerun once. A failed rerun posts `IBL5 master red:` to #errors. The 15-minute sweep posts `IBL5 master red 4h:` when the newest run stays red for 4 hours. Cancelled runs are left alone, since the newer push has its own run. Logic: `bin/master-red-watch`; tests: `bin/test-master-red-watch`.
+A failed `Tests and Analysis`, `E2E Tests` or `PR meta checks` run on a master push gets its failed jobs rerun once. A failed rerun posts `IBL5 master red:` to #errors, and the Mac starts a fix session (`.claude/rules/errors-watch.md`). The 15-minute sweep posts `IBL5 master red 4h:` when the newest run stays red for 4 hours. Logic: `bin/master-red-watch`; tests: `bin/test-master-red-watch`.
 
 ## Config example files are copied verbatim by CI
 

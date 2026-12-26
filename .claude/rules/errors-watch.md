@@ -1,10 +1,16 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
-last_verified: 2026-12-20
+last_verified: 2026-12-26
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
   - "bin/lib/errors_intake.py"
+  - "bin/lib/master-red-fix.sh"
+  - "bin/lib/master_red_fix.py"
+  - "bin/lib/master_red_literals.py"
+  - "bin/lib/master_red_loads.py"
+  - "bin/lib/master_red_shape.py"
+  - "bin/lib/master-red-fix-prompt.txt"
 ---
 
 # Errors-watch
@@ -32,6 +38,7 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `react.last` | when the owner last heard that Discord refused an emoji |
 | `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
 | `held/<key>` | ids of the posts another job held, so their start checks the problem again. Dropped when all of them leave the spool |
+| `master-red/` | `period.json` for the open red period with its tries, `closed/`, and `unread`, the count of failed steps in a row |
 | `gone.log` | one line per close of posts whose problem ended while they waited |
 | `jobs/`, `logs/`, `tick.lock` | submitted job scripts, their logs, the tick lock |
 
@@ -47,6 +54,8 @@ The first match wins. A post that opens with a known phrase keeps that key even 
 | `skip-fixer <slug>:`, `<slug> did not ship.` or `post-plan-now: run FAILED on branch <slug> (exit`, each also after a `Nobody re-ran it within N min, ...` prefix | `slug-<slug>` |
 | `Automouse run N skipped plans` | `automouse-run-N` |
 | `Production deploy FAILED at step: S` | `ci-deploy-S` |
+| `IBL5 master red: the automatic rerun step failed` | `ci-master-rerun` |
+| `IBL5 master red: ` or `IBL5 master red 4h: ` | `ci-master-red` |
 | `IBL5 smoke ` | `ci-smoke` |
 | `Weekly mutation testing` | `ci-mutation-weekly` |
 | `PR #N` or `/pull/N` anywhere | `pr-N` |
@@ -81,6 +90,18 @@ The bot keeps one emoji on each webhook post in #errors:
 - Posts a handler run caused go into that run's report, or to the owner after it ends. The watcher spots them by `handler-sends.tsv` and `owned/<key>`.
 - A post that arrives after a run's prompt is built was never read by Claude. The owner gets its link and text in #dev when the run ends, whatever the verdict.
 - The owner also hears about a failed job start, a run that never finished, the daily cap, a post waiting over 24 h, a blocked Claude CLI or login, and a failing tick.
+
+## Red master
+
+Every tick first runs `bin/master-red-watch --state`. When a gating workflow is red, meaning its newest master run failed on attempt 2 or later, the tick starts a fix session. That session has its own slot beside the 1-session limit below. Decision: `ibl5/docs/decisions/0370-master-red-auto-fix.md`.
+
+- A red period gets 2 sessions at most, 600 s apart. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
+- Nothing starts while our fix PR is open or shipping, a ready PR already carries `hotfix`, the newest master commit is under 10 minutes old with no result, or Claude is blocked. The owner hears once per period about a `hotfix` hold or a blocked Claude.
+- The tick judges the pushed head of our fix PR with `bin/lib/master_red_fix.py`, then adds `hotfix`. In an existing test file the check passes only comments, blank space and expected literals (`bin/lib/master_red_literals.py`). A library, class, Go file or data file passes only when production loads it (`bin/lib/master_red_loads.py`). It judges each new head again. A refused PR loses the label, becomes a draft and goes to the owner.
+- The owner hears about each start, a give-up, a PR open 90 minutes after its check, the third failed step in a row, and the return to green after a session ran. What the session said comes with the label message.
+- A red post gets an emoji and starts nothing. The 4 h post goes to the owner.
+- While the Mac sleeps or is offline nothing starts. The next tick reads the live state.
+- `bin/errors-watch --master-red-dry-run` prints the decision and the brief. Add `=<run id>` for a finished run. Harness: `bin/test-master-red-fix`.
 
 ## Limits
 

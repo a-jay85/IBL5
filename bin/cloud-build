@@ -187,6 +187,29 @@ first_hit() {  # <text> <ERE>...: prints the first rule's match, or UNREADABLE w
     done
 }
 
+# A step is short, so bash can match it without starting a grep per rule. A long plan has
+# hundreds of steps. bash matching is slow on a long text, so grep still reads that.
+SHORT_TEXT=4000
+find_hit() {  # <one line> <ERE>...: sets HIT as first_hit prints it, or to "" when no rule matches
+    local rc re text=$1
+    if [ "${#text}" -gt "$SHORT_TEXT" ]; then HIT=$(first_hit "$@") || HIT=$UNREADABLE; return; fi
+    shift
+    for re in "$@"; do
+        rc=0
+        # shellcheck disable=SC2319  # rc 2 means bash could not read the pattern
+        [[ "$text" =~ $re ]] || rc=$?
+        if [ "$rc" -gt 1 ]; then HIT=$UNREADABLE; return; fi
+        if [ "$rc" -eq 0 ] && [ -n "${BASH_REMATCH[0]}" ]; then HIT=${BASH_REMATCH[0]}; return; fi
+    done
+    HIT=""
+}
+
+swap_hits() {  # <one line> <ERE> <new text>: sets TEXT to the line with each match replaced; rc 1 when sed failed
+    TEXT=$1
+    if [ "${#1}" -le "$SHORT_TEXT" ] && ! [[ "$1" =~ $2 ]]; then return 0; fi
+    TEXT=$(sed -E "s~$2~$3~g" <<<"$1")
+}
+
 check_rule() {  # <reason> <ERE>
     local hit
     hit=$(first_hit "$FLAT" "$2") || hit=$UNREADABLE
@@ -204,6 +227,7 @@ plan_is_text() {
 }
 
 # Drops quoted text. It stays where a shell runs it: after -c or eval, or with a substitution.
+# Any program's -c counts, with other options around it, except in a search such as grep -c.
 run_text() {  # <command>
     awk '{
         out = ""
@@ -219,7 +243,9 @@ run_text() {  # <command>
             }
             if (i + n > length($0)) { out = out substr($0, i); break }
             q = substr($0, i + 1, n - 1); i += n
-            if (out ~ /(^|[^A-Za-z])((ba|z)?sh( +-[A-Za-z]+( +[a-z]+)?)* +-[A-Za-z]*c|eval|(python3?|node) +-[ce]) +$/) out = out "; " q
+            word = out; sub(/.*[;|&(]/, "", word)
+            if (out ~ /(^|[^A-Za-z])(eval|(python3?|node) +-e) +$/) out = out "; " q
+            else if (word ~ / -[A-Za-z]*c( +[-+][^ ]*)* *$/ && word !~ /(^|[^A-Za-z])([a-z]*grep|rg) /) out = out "; " q
             else if (c == "\042" && (index(q, "$(") || index(q, "`"))) out = out q
             else out = out "Q"
         }
@@ -455,6 +481,8 @@ ING_RE="($LEAD_RE|(^|[^A-Za-z])([Aa]fter|[Bb]efore|[Bb]y|[Ww]hen|[Oo]nce|[Tt]hat
 PAGE_VERB_RE='([Cc]heck|[Cc]onfirm|[Vv]erify|[Oo]pen|[Vv]isit|[Vv]iew|[Ll]ook at|[Tt]est|[Tt]ry|[Ii]nspect|[Bb]rowse|[Rr]eload|[Rr]efresh|[Ww]alk( through)?|[Cc]lick through|[Ee]xercise|[Ss]moke[- ]?(test|check))'
 PAGE_WORD_RE='[*_`]*([Pp]age|[Ss]creen|[Ff]low|[Tt]ab|[Mm]enu|[Mm]odal|[Dd]ialog|[Pp]anel)s?([^A-Za-z]|$)'
 PAGE_CHECK_RE="$LEAD_RE$PAGE_VERB_RE( (that|whether|how|on|in))?( (the|a|an|each|this|that|its|every|both))?( [*_\`]*[A-Za-z][A-Za-z'_-]*[*_\`]*){0,4} $PAGE_WORD_RE|$LEAD_RE${PAGE_VERB_RE}[^.;|]{0,60} on the ([A-Z][A-Za-z]* ){1,3}$PAGE_WORD_RE"
+# "Load FA admin page": "load the tab" can be code, so these verbs need a page or a screen.
+PAGE_CHECK_RE+="|$LEAD_RE([Ll]oad|[Gg]o to|[Nn]avigate to|[Ff]etch|[Rr]ender)( [*_\`]*[A-Za-z][A-Za-z'_-]*[*_\`]*){0,4} [*_\`]*([Pp]age|[Ss]creen)([^A-Za-z]|\$)"
 # Words that make "page" or "flow" mean code or a count.
 NOT_PAGE_RE='([Cc]ontrol|[Dd]ata|[Cc]ode)[- ]flows?|in the (local )?database (group|tests?)|[Pp]er[- ]page|[Ss]creen[- ]?readers?|([Pp]age|[Tt]ab|[Mm]enu|[Mm]odal|[Dd]ialog|[Pp]anel)s?('\''s)?[- ](class|code|template|file|controller|view|handler|object|component|renderer|service|module|number|size|count|param|limit|builder|layout|markup|source)(es|s)?'
 BY_HAND_RE="([Mm]anually|[Bb]y[- ]hand),? +(re-)?([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)([^A-Za-z]|\$)|$LEAD_RE([Cc]heck|[Vv]erify|[Cc]onfirm|[Tt]est)[^.;|]{0,60} (manually|by[- ]hand)([^A-Za-z]|\$)"
@@ -466,10 +494,10 @@ TEST_BY_PERSON_RE='[Tt]hen |[Mm]anual|[Vv]isual|[Ss]moke|[Ss]anity|[Ee]xplorator
 # the Roster page" is on the site, so "of", "for" and "from" count only after a word for code.
 PAGE_OF_CODE_RE=' ([Tt]ests?|[Ss]pecs?|[A-Za-z]+Test|([Cc]lass|[Mm]ethod|[Ff]unction|[Cc]ode|[Tt]emplate|[Cc]ontroller|[Hh]andler|[Cc]omponent|[Rr]enderer|[Ss]ervice|[Rr]epository|[Mm]arkup|[Qq]uery|[Ff]ile)(es|s)? (of|for|from)) '
 # Looking at the site without the word "page", and acting "in the UI" or "on the site".
-LOOK_RE="(^|[^A-Za-z])([Vv]isually|[Ee]yeball(s|ing)?|[Vv]isual (check|inspection|pass|review|confirmation|verification|QA)|[Mm]anual (test(ing)?|check(ing)?|QA|pass|smoke|verification|inspection|click(ing|through)?)|[Ss]pot[- ]check|[Cc]lick[- ]?through)([^A-Za-z]|\$)|${LEAD_RE}([Ss]moke|[Ss]anity)[- ]?(test|check) +(it|the|an?|each|every|both|all|this|that|on)([^A-Za-z]|\$)|${LEAD_RE}([Dd]o|[Mm]ake|[Pp]lay through|[Ww]alk through|[Pp]ropose|[Aa]ccept|[Rr]eject|[Ww]aive|[Dd]rop|[Ss]ign) (an?|one|the) ([a-z-]+ )?(trade|offer|player|free agent|waiver claim)([.,;]|\$| (and|then|with|as|between|for|to|on|in) )"
+LOOK_RE="(^|[^A-Za-z])([Vv]isually|[Ee]yeball(s|ing)?|[Vv]isual (check|inspection|pass|review|confirmation|verification|QA)|[Mm]anual (test(ing)?|check(ing)?|QA|pass|smoke|verification|inspection|click(ing|through)?)|[Ss]pot[- ]check|[Cc]lick[- ]?through)([^A-Za-z]|\$)|${LEAD_RE}(Manual|MANUAL)( ([Ss]teps?|[Tt]est|[Cc]heck|QA))?[*_]*( +\([^)]*\))?[*_]*:[*_]* +[^ ]|${LEAD_RE}([Ss]moke|[Ss]anity)[- ]?(test|check) +(it|the|an?|each|every|both|all|this|that|on)([^A-Za-z]|\$)|${LEAD_RE}([Dd]o|[Mm]ake|[Pp]lay through|[Ww]alk through|[Pp]ropose|[Aa]ccept|[Rr]eject|[Ww]aive|[Dd]rop|[Ss]ign) (an?|one|the) ([a-z-]+ )?(trade|offer|player|free agent|waiver claim)([.,;]|\$| (and|then|with|as|between|for|to|on|in) )"
 UI_PLACE_RE="${LEAD_RE}[A-Za-z]+ [^.;|]{0,80}(in|on|through|via|from|using|with|across) (the |our |your )?((live|local|running|worktree|web|real|admin|actual|deployed|league) )*(UI|GUI|[Ww]eb ?site|[Ss]ite|[Ww]eb ?app|[Bb]rowser|[Aa]dmin panel)([^A-Za-z-]|\$)"
 # "No manual testing needed" and the visual regression suite ask for no look.
-NOT_LOOK_RE='([Nn]o|[Nn]ot|[Nn]ever|[Ww]ithout|[Nn]othing|[Nn]either)( [A-Za-z]+){0,3} ([Mm]anual|[Vv]isual)[^.;|]*|[Vv]isual[- ]regression'
+NOT_LOOK_RE='[Mm]anual[^:.;|]{0,20}:[*_]* +([Nn]one|[Nn]o|[Nn]ot|[Nn]othing|[Nn]/?[Aa])([^A-Za-z]|$)[^.;|]*|([Nn]o|[Nn]ot|[Nn]ever|[Ww]ithout|[Nn]othing|[Nn]either)( [A-Za-z]+){0,3} ([Mm]anual|[Vv]isual)[^.;|]*|[Vv]isual[- ]regression'
 DB_READ_RE="$LEAD_RE([Qq]uery|[Ss]elect|[Cc]ount)[^.;|]{0,60}\`ibl_[A-Za-z0-9_]+|$LEAD_RE([Qq]uery|[Ss]elect|[Cc]ount|[Cc]heck|[Cc]onfirm|[Vv]erify|[Ii]nspect|[Rr]ead|[Ll]ook)[^.;|]{0,60} in the (local )?([Dd]atabase|DB)([^A-Za-z\`-]|\$)"
 # "Insert a row into ibl_plr". Words such as "add" and "update" also open code steps, so they need a row.
 DB_PLACE_RE='([`*_]*ibl_[A-Za-z0-9_]+|(in|into|from|to) (the )?(local |test |worktree )?([Dd]atabase|DB)([^A-Za-z`-]|$))'
@@ -610,81 +638,94 @@ drop_worktree_host() {  # stdin: the usual way to spell the worktree's own slug 
     sed -E 's#\$\(basename "?\$\(git rev-parse --show-toplevel\)"?\)#worktree#g'
 }
 
-order_use() {  # <unit>: prints a login, -ing action, page check or database use, with its reason
-    local s hit text plain pages page rest
-    text=$(awk '{ gsub(/[.;!?] +/, "&\n"); print }' <<<"$1") || { echo "$UNREADABLE"; return; }
+order_use() {  # <unit>: sets USE to a login, -ing action, page check or database use, with its reason
+    local s text=$1 plain pages page rest end
+    USE=""
+    if [ "${#text}" -gt "$SHORT_TEXT" ]; then
+        text=$(awk '{ gsub(/[.;!?] +/, "&\n"); print }' <<<"$1") || { USE=$UNREADABLE; return; }
+    else
+        for end in '.' ';' '!' '?'; do text=${text//"$end "/"$end"$' \n'}; done
+    fi
     while IFS= read -r s; do
-        hit=$(first_hit "$s" "$LOGIN_RE" "$ING_RE" "$SITE_VERB_RE")
-        [ -z "$hit" ] || { echo "acts on the site: ${hit:0:60}"; return; }
-        plain=$(sed -E "s~$NOT_PAGE_RE~ ~g" <<<"$s") || { echo "$UNREADABLE"; return; }
+        find_hit "$s" "$LOGIN_RE" "$ING_RE" "$SITE_VERB_RE"
+        [ -z "$HIT" ] || { USE="acts on the site: ${HIT:0:60}"; return; }
+        swap_hits "$s" "$NOT_PAGE_RE" ' ' || { USE=$UNREADABLE; return; }
+        plain=$TEXT
         if ! [[ "$s" =~ $CODE_SUBJECT_RE ]]; then
-            hit=$(first_hit "$plain" "$DB_READ_RE")
-            [ -z "$hit" ] || { echo "reads the local database: ${hit:0:60}"; return; }
+            find_hit "$plain" "$DB_READ_RE"
+            [ -z "$HIT" ] || { USE="reads the local database: ${HIT:0:60}"; return; }
         fi
         if ! [[ "$s" =~ $CODE_PLACE_RE ]] || [[ "$s" =~ [Tt]hen\  ]]; then
-            hit=$(first_hit "$s" "$DB_WRITE_RE")
-            [ -z "$hit" ] || { echo "writes the local database: ${hit:0:60}"; return; }
+            find_hit "$s" "$DB_WRITE_RE"
+            [ -z "$HIT" ] || { USE="writes the local database: ${HIT:0:60}"; return; }
         fi
         if [[ "$s" =~ $TEST_SUBJECT_RE ]] && ! [[ "$s" =~ $TEST_BY_PERSON_RE ]]; then continue; fi
-        plain=$(sed -E "s~$NOT_LOOK_RE~ ~g" <<<"$plain") || { echo "$UNREADABLE"; return; }
-        hit=$(first_hit "$plain" "$BY_HAND_RE" "$LOOK_RE" "$UI_PLACE_RE")
-        [ -z "$hit" ] || { echo "checks the site by hand: ${hit:0:60}"; return; }
-        hit=$(first_hit "$plain" "$PERSON_DOES_RE")
-        [ -z "$hit" ] || { echo "acts on the site: ${hit:0:60}"; return; }
-        pages=$(all_hits "$PAGE_CHECK_RE" "$plain") || { echo "$UNREADABLE"; return; }
+        swap_hits "$plain" "$NOT_LOOK_RE" ' ' || { USE=$UNREADABLE; return; }
+        plain=$TEXT
+        find_hit "$plain" "$BY_HAND_RE" "$LOOK_RE" "$UI_PLACE_RE"
+        [ -z "$HIT" ] || { USE="checks the site by hand: ${HIT:0:60}"; return; }
+        find_hit "$plain" "$PERSON_DOES_RE"
+        [ -z "$HIT" ] || { USE="acts on the site: ${HIT:0:60}"; return; }
+        find_hit "$plain" "$PAGE_CHECK_RE"
+        [ -n "$HIT" ] || continue
+        pages=$(all_hits "$PAGE_CHECK_RE" "$plain") || { USE=$UNREADABLE; return; }
         while IFS= read -r page; do
             [ -n "$page" ] || continue
             rest=$page
             # "Then test the Trading page": here "test" is the order, so only later words count.
             if [[ "$page" =~ ^($LEAD_RE)$PAGE_VERB_RE ]]; then rest=${page#"${BASH_REMATCH[0]}"}; fi
-            [[ "$rest" =~ $PAGE_OF_CODE_RE ]] || { echo "checks the site by hand: ${page:0:60}"; return; }
+            [[ "$rest" =~ $PAGE_OF_CODE_RE ]] || { USE="checks the site by hand: ${page:0:60}"; return; }
         done <<<"$pages"
     done <<<"$text"
 }
 
-app_use() {  # <unit> [list intro]: prints the first step that acts on the site or runs the app, with its reason
-    local hit rest named
-    if [[ "$1" =~ $SITE_ACTION_RE ]]; then echo "acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
+app_use() {  # <unit> [list intro]: sets USE to the first step that acts on the site or runs the app, with its reason
+    local rest
+    USE=""
+    if [[ "$1" =~ $SITE_ACTION_RE ]]; then USE="acts on the site: ${BASH_REMATCH[2]:0:60}"; return; fi
     # A heading names a piece of work ("## Phase 2: Submit handler"), so it orders nothing.
     if ! [[ "$1" =~ ^#+\  ]]; then
-        rest=$(sed -E "s~$NOT_SITE_RE~ ~g" <<<"$1") || { echo "$UNREADABLE"; return; }
-        if [[ "$rest" =~ $SITE_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[3]:0:60}"; return; fi
-        if [[ "$rest" =~ $PERSON_ORDER_RE ]]; then echo "acts on the site: ${BASH_REMATCH[5]:0:60}"; return; fi
-        hit=$(order_use "$rest")
-        [ -z "$hit" ] || { echo "$hit"; return; }
+        swap_hits "$1" "$NOT_SITE_RE" ' ' || { USE=$UNREADABLE; return; }
+        rest=$TEXT
+        if [[ "$rest" =~ $SITE_ORDER_RE ]]; then USE="acts on the site: ${BASH_REMATCH[3]:0:60}"; return; fi
+        if [[ "$rest" =~ $PERSON_ORDER_RE ]]; then USE="acts on the site: ${BASH_REMATCH[5]:0:60}"; return; fi
+        order_use "$rest"
+        [ -z "$USE" ] || return
     fi
     # The match can take the ";" before the next command, so put one back.
-    rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1") || { echo "$UNREADABLE"; return; }
-    hit=$(first_hit "$rest" "$APP_RUN_RE" "$SPAN_RUN_RE" "$RUN_LIST_RE" "$RUN_SPANS_RE" "$NESTED_RUN_RE" "$APP_URL_RE" "$PM_RUN_RE" "$SPAN_SUBJECT_RE")
-    if [ -z "$hit" ]; then
+    swap_hits "$1" "$SAFE_RUN_RE" ' ; ' || { USE=$UNREADABLE; return; }
+    rest=$TEXT
+    find_hit "$rest" "$APP_RUN_RE" "$SPAN_RUN_RE" "$RUN_LIST_RE" "$RUN_SPANS_RE" "$NESTED_RUN_RE" "$APP_URL_RE" "$PM_RUN_RE" "$SPAN_SUBJECT_RE"
+    if [ -z "$HIT" ]; then
         # "the change to" and then a quoted command names a file.
-        named=$(sed -E 's~(^|[^A-Za-z])(to|in|into|inside|of|from|[Ee]dit) +`~\1 ~g' <<<"$rest") \
-            || { echo "$UNREADABLE"; return; }
-        hit=$(first_hit "$named" "$NAMED_RUN_RE")
+        swap_hits "$rest" '(^|[^A-Za-z])(to|in|into|inside|of|from|[Ee]dit) +`' '\1 ' || { USE=$UNREADABLE; return; }
+        find_hit "$TEXT" "$NAMED_RUN_RE"
     fi
-    if [ -z "$hit" ]; then
+    if [ -z "$HIT" ]; then
         # A test file runs in a test runner, and "PHPStan on a.php" does not run a.php.
-        named=$(sed -E 's~[^ `;|&]*(Tests?\.php|tests/[^ `;|&]*)~ ~g
-            s~ (on|against|over|for|to|in|into|inside|of|from|with|and edit|then edit) +[*_`]*[^ `;|&]+\.(php|sql)~ ~g' <<<"$rest") \
-            || { echo "$UNREADABLE"; return; }
-        hit=$(first_hit "$named" "$FILE_RUN_RE")
+        swap_hits "$rest" '[^ `;|&]*(Tests?\.php|tests/[^ `;|&]*)' ' ' \
+            && swap_hits "$TEXT" ' (on|against|over|for|to|in|into|inside|of|from|with|and edit|then edit) +[*_`]*[^ `;|&]+\.(php|sql)' ' ' \
+            || { USE=$UNREADABLE; return; }
+        find_hit "$TEXT" "$FILE_RUN_RE"
     fi
     # A sentence that is only a command is a step too. A list item is judged below.
-    if [ -z "$hit" ] && ! [[ "$rest" =~ $PATH_ITEM_RE ]]; then hit=$(first_hit "$rest" "$SPAN_ALONE_RE"); fi
+    if [ -z "$HIT" ] && ! [[ "$rest" =~ $PATH_ITEM_RE ]]; then find_hit "$rest" "$SPAN_ALONE_RE"; fi
     # In doubt a bare command item is a step: only a list introduced as files passes.
-    if [ -z "$hit" ] && [[ "$rest" =~ $BARE_CMD_ITEM_RE || "$rest" =~ $PURPOSE_ITEM_RE ]]; then
+    if [ -z "$HIT" ] && [[ "$rest" =~ $BARE_CMD_ITEM_RE || "$rest" =~ $PURPOSE_ITEM_RE ]]; then
         if [[ "$1" =~ $ORDERED_ITEM_RE ]] || [[ "${2:-}" =~ $RUN_INTRO_RE ]] || ! [[ "${2:-}" =~ $FILE_INTRO_RE ]]; then
-            hit=$rest
+            HIT=$rest
         fi
     fi
-    [ -z "$hit" ] || echo "uses the app outside a test: ${hit:0:60}"
+    [ -z "$HIT" ] || USE="uses the app outside a test: ${HIT:0:60}"
 }
 
 other_stack_use() {  # <unit>: prints the first clause that does more than start, stop or test the stack
     local known=$STACK_WORDS text
     text=$(drop_worktree_host <<<"$1") || return 1
     if names_a_test "$1"; then known+=' command commands file files'; fi
-    sed -E "s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit|editing)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ead the output|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
+    # A fence can hold the cd on a line of its own, which only picks where the next command runs.
+    sed -E "s#\`cd [^\`;|&()<>]*\`# #g
+        s#phpunit\.xml|php container|DB_[A-Z]+|nonzero test count|[Bb]efore (the change|any edit|editing)|--filter[ =][^ ]+|[Pp]re-prod exercise path|[Pp]ost-change check|(PHPUnit|CLI|command) rows?|[Cc]reate the worktree|[Rr]ead the output|[Rr]ows? [0-9][0-9, -]*( and [0-9]+)?##g
         s%(\`(cd |BASE_URL=|bin/|composer |vendor/bin/|phpunit|npx |bunx |bun |npm |yarn |pnpm )[^\`#]*)[[:space:]]#([^\`]*)\`%\1\` . \3 %g
         s#\`(cd [^\`;|&]* && )?(BASE_URL=[^ \`;|&]* )?$STACK_CMD_RE( [^\`;|&]*)?\`# #g
         s#(^|[^A-Za-z/])$STACK_CMD_RE( [<a-z0-9-][^ .,;\`]*)?# #g
@@ -729,6 +770,7 @@ e2e_commands() {  # one line per spec run on stdin: the command, a tab, its argu
 e2e_runs_in_ci() {  # <unit>: rc 1 with STACK_WHY set when CI runs no such command
     local head cmd cmds word prev
     local -a words
+    [[ "$1" =~ $E2E_TEST_RE ]] || return 0
     cmds=$(e2e_commands <<<"$1") || { STACK_WHY=$UNREADABLE; return 1; }
     while IFS=$'\t' read -r head cmd; do
         case "$head" in
@@ -859,8 +901,8 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
             # CI runs the row's other cells through its test, so only the last cell can be a step.
             if ci_runs_row "$unit" && ! [[ "$unit" =~ $STACK_WORD_RE ]]; then unit=$(last_cell "$unit"); fi
         fi
-        hit=$(app_use "$unit" "$intro") || hit='could not read the step'
-        [ -z "$hit" ] || { STACK_WHY=$hit; return 1; }
+        app_use "$unit" "$intro"
+        [ -z "$USE" ] || { STACK_WHY=$USE; return 1; }
         # A row can ask for a step on the stack too.
         if [ "${kinds[i]}" = m ] && [[ "${units[i]}" =~ $STACK_WORD_RE ]]; then
             hit=$(row_steps "${units[i]}") && hit=$(other_stack_use "$hit") || hit='could not read the step'

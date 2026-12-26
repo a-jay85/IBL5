@@ -1369,6 +1369,17 @@ case_large_plan() {
     h_eq "large plan: read in under 30 s" yes "$([ $((SECONDS - began)) -lt 30 ] && echo yes || echo "no, $((SECONDS - began)) s")"
 }
 
+# Each step gets its own checks, so many steps must not start many programs each.
+case_many_steps() {
+    local start=$SECONDS i steps=""
+    for ((i = 1; i <= 400; i++)); do
+        steps+="- Edit the trade class so rule $i keeps its order. The new test reads row $i."$'\n'
+    done
+    tests_only_case 'many steps' "$STACK_DB_STEP$steps"
+    h_eq "many steps: read in under 60 s" yes "$([ $((SECONDS - start)) -lt 60 ] && echo yes || echo "no, $((SECONDS - start)) s")"
+    stack_blocked_case "$steps"'- Click Save on the Team screen.' 'acts on the site'
+}
+
 case_stack_blocked() {
     stack_nested_commands
     stack_unclosed_quoted_fence
@@ -1735,6 +1746,9 @@ case_stack_pw_flags() {
         'eval "bun run test:e2e"' '! grep -q "x" a.md \|\| bun run test:e2e' 'CI=1 bun --cwd ibl5 run test:e2e' \
         'test -n "$(bunx playwright test --list)"' 'timeout 600 npx playwright test a.spec.ts' \
         'BASE_URL="http://x" bunx playwright test' \
+        'bash --norc -c "bunx playwright test"' "bash -c -- 'bunx playwright test'" 'bash -c"bunx playwright test"' \
+        'bash --rcfile a.sh -c "bunx playwright test"' 'bash -o pipefail -ec "bunx playwright test"' \
+        'grep -c "x" a.md && bash --norc -c "bunx playwright test"' \
         'grep -q "id=\"save\"" ibl5/x.php && bunx playwright test a.spec.ts -g "x"' \
         'bash -c "grep -q \"x\" a.md && bunx playwright test"'; do
         new_env
@@ -1980,6 +1994,18 @@ case_stack_slips() {
         'Confirm the total from last season on the Roster page.'; do
         stack_blocked_case "$step" 'checks the site by hand'
     done
+    for step in '8. Manual: load FA admin page, run it, confirm browser lands on GET' \
+        'Manual: as admin, run FA day 3 twice; the second run must show the banner.' \
+        '**Manual:** the banner shows twice.' '- Manual test: the banner shows once.' \
+        'Manual (admin): the banner shows once.' 'Load FA admin page.' 'Then load Trading page.'; do
+        stack_blocked_case "$step" 'checks the site by hand'
+    done
+    for step in 'Manual: none.' '**Manual:** N/A' 'Manual testing: none, the spec covers it.' 'Manual test: not needed.' \
+        'Edit the user manual: add a line.' 'Load the trade class.'; do
+        tests_only_case "no manual step [$step]" "$STACK_DB_STEP$step"
+    done
+    tests_only_case 'cd on its own fence line' $'Start it with `bin/wt-up demo`.\n\n```bash\ncd ibl5\ncomposer test:db\n```'
+    stack_blocked_case $'```bash\ncd ibl5\nphp a.php\n```' 'may use the stack for more than tests: php:php a.php'
     for step in 'The new test checks the Standings page.' 'Check the template for the Roster page.' \
         'Confirm the method of the Roster page class returns 25.'; do
         tests_only_case "no hand check [$step]" "$STACK_DB_STEP$step"
@@ -2052,7 +2078,7 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

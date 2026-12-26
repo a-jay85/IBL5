@@ -28,8 +28,8 @@ async function comparedAges(page: Page, first: string, second: string): Promise<
   const rows = ratings.locator('tbody tr');
   await expect(rows).toHaveCount(2);
   const headers = (await ratings.locator('thead th').allTextContents()).map((text) => text.trim().toLowerCase());
+  expect(headers).toContain('age');
   const ageColumn = headers.indexOf('age');
-  expect(ageColumn).toBeGreaterThanOrEqual(0);
 
   const ages: string[] = [];
   for (const row of [0, 1]) {

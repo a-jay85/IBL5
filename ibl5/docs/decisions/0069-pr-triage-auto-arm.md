@@ -52,10 +52,10 @@ Three policies come with it.
 
 `bin/pr-triage` held a PR as `ui-awaiting-signoff` whenever a changed path was on the UI list and the `human-approved` label was missing. The `human-signoff` gate reads more than paths and can pass such a PR without the label. [PR #4715](https://github.com/a-jay85/IBL5/pull/4715) had a green `human-signoff` status, and the script still asked for the owner's sign-off ([backlog#2708](https://github.com/a-jay85/IBL5-backlog/issues/2708)).
 
-`ui_signoff_passed` in `bin/pr-triage` now clears that one hold. The head must read green for `human-signoff`, carry exactly one status with that name, and link it to a run of `.github/workflows/human-signoff.yml` on `master`. A pending, red, missing or unreadable status keeps the hold. `ui-classifier-error` is never cleared.
+`ui_signoff_passed` in `bin/pr-triage` now clears that one hold. The head must read green for `human-signoff`, carry exactly one status with that name, and link it to a run of `.github/workflows/human-signoff.yml` on `master`. The status must say `verdict: pass` or `verdict: drop`. A `keep` or `record` verdict rests on the `human-approved` label, and its status stays green for a moment after the owner removes that label, so it does not clear the hold. A pending, red, missing or unreadable status keeps the hold. `ui-classifier-error` is never cleared.
 
-`pr_ui_hold` in `bin/lib/pr-armable.sh` did not change, so post-plan Phase 6.5 still holds on the paths and the label alone.
+`pr_ui_hold` in `bin/lib/pr-armable.sh` did not change, so post-plan Phase 6.5 still judges the paths and the label alone. Post-plan lists that condition as an advisory note ([ADR-0328](0328-slim-pr-reviewer.md)), so it is not a second floor behind this change.
 
 A replay of the old and new script over 41 merged PRs cleared the UI hold on 2 and left 39 unchanged. Each cleared head had a green status.
 
-One gap stays open. A PR workflow that can write statuses could post a green `human-signoff` and link it to another PR's gate run. Branch protection accepts the same status. [backlog#1958](https://github.com/a-jay85/IBL5-backlog/issues/1958) tracks it.
+One gap stays open. A PR workflow that can write statuses could post a green `human-signoff` and link it to another PR's gate run. Branch protection accepts the same status. [backlog#1958](https://github.com/a-jay85/IBL5-backlog/issues/1958) describes it.

@@ -229,14 +229,14 @@ STATUS_EMPTY_JSON='{"state":"pending","statuses":[],"total_count":0}'
 # (backlog#2708, live case PR #4715). Every other status shape keeps the hold. ---
 UG_RUNS="https://github.com/a-jay85/IBL5-test/actions/runs"
 
-# ug_pr <num> <status-state> <target-url> [context]: fixtures for one unlabeled UI-path PR
+# ug_pr <num> <status-state> <target-url> [context] [description]: fixtures for one unlabeled UI-path PR
 # whose head has green Tests/E2E check runs and human-signoff only as a commit status.
 # Prints the PR object.
 ug_pr() {
     local sha; sha="$(printf '%040d' "$1")"
     checks_json success success success \
         | jq -c 'del(.check_runs[] | select(.name == "human-signoff"))' > "$FIX/checks-$sha.json"
-    status_json "$2" "${4:-human-signoff}" 1 "verdict: pass" \
+    status_json "$2" "${4:-human-signoff}" 1 "${5-verdict: pass}" \
         | jq --arg u "$3" '.statuses[0].target_url = $u' > "$FIX/status-$sha.json"
     echo '[[{"filename":"ibl5/classes/Standings/StandingsView.php","status":"modified"}]]' \
         > "$FIX/rest-files-$1.json"
@@ -277,6 +277,11 @@ ui_signoff_cases() {
         ug_pr 315 success "$UG_RUNS/9001"
         ug_pr 316 success "$UG_RUNS/9001"
         ug_pr 317 success "$UG_RUNS/9017"
+        # 319 and 320 rest on the human-approved label, which this PR no longer carries.
+        ug_pr 319 success "$UG_RUNS/9001" human-signoff "verdict: keep"
+        ug_pr 320 success "$UG_RUNS/9001" human-signoff "verdict: record"
+        ug_pr 321 success "$UG_RUNS/9001" human-signoff "verdict: drop"
+        ug_pr 322 success "$UG_RUNS/9001" human-signoff ""
     } | jq -s . > "$FIX/prs.json"
     # 311, 312, 316: a green human-signoff CHECK RUN, so only the status rule can hold them.
     for n in 311 312 316; do
@@ -296,11 +301,12 @@ ui_signoff_cases() {
     assert_match  "UG1 green gate status is ARMABLE"      '^ARMABLE$'                    "$(row_bucket "$OUT" 301)"
     assert_absent "UG1 no UI hold token"                  '^#301  .*ui-awaiting-signoff' "$OUT"
     assert_match  "UG2 dispatched gate run is ARMABLE"    '^ARMABLE$'                    "$(row_bucket "$OUT" 317)"
-    for n in 302 303 304 305 306 307 308 309 310 311 312 314 315 316; do
+    for n in 302 303 304 305 306 307 308 309 310 311 312 314 315 316 319 320 322; do
         assert_match "UG3 #$n keeps the UI hold" "^#$n  .*ui-awaiting-signoff" "$OUT"
     done
+    assert_match  "UG2 a drop verdict is ARMABLE"         '^ARMABLE$'                    "$(row_bucket "$OUT" 321)"
     assert_match  "UG4 classifier error is never cleared" '^#313  .*ui-classifier-error' "$OUT"
-    assert_match  "UG5 only 301 and 317 are armed"        '^301,317$' \
+    assert_match  "UG5 only 301, 317 and 321 are armed"   '^301,317,321$' \
         "$(awk '$1 == "pr" && $2 == "merge" { print $3 }' "$FIX/calls.log" | sort -n | paste -sd, -)"
     assert_status "UG exit 0" 0 "$ST"
 

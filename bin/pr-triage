@@ -59,6 +59,7 @@
 #                             clears it, so it is never armed
 #   9. FEAT-AWAITING-SIGNOFF  UI diff without the human-approved label, unless the
 #                             human-signoff gate's own run already passed this head
+#                             without relying on that label
 #  10. PAUSED                 post-plan paused by the usage gate (ADR-0143) in this PR's
 #                             worktree; the coordinator resumes it, so nothing to do and
 #                             --arm skips it
@@ -467,13 +468,16 @@ card_ui_verdict() {
 # also reads the VR gallery and the diff, which pr_ui_hold never sees.
 # state_of on the merged view owns the state: worst wins, so a pending or red status, or a
 # red check run of the same name, is never green. The status list supplies the link, and
-# exactly one status must carry the context. The linked run must be the gate workflow on
+# exactly one status must carry the context. Its verdict must be pass or drop, the two that
+# do not rest on the human-approved label: a keep or record status stays green for a moment
+# after the owner removes that label. The linked run must be the gate workflow on
 # master, which a status posted from a PR's own run is not. Anything unreadable exits 1 and
 # keeps the hold.
 ui_signoff_passed() {
     local url run meta
     [ "$(state_of "$1" human-signoff)" = "green" ] || return 1
     url="$(jq -r '[.[] | select(.context == "human-signoff")]
+        | if all(.[]; .description == "verdict: pass" or .description == "verdict: drop") then . else [] end
         | if length == 1 then (.[0].target_url // "") else "" end' <<< "$2" 2>/dev/null)" || return 1
     run="${url#"https://github.com/$SLUG/actions/runs/"}"
     case "$run" in ''|*[!0-9]*) return 1 ;; esac

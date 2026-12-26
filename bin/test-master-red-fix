@@ -237,6 +237,7 @@ judge_gate_path() {
         ibl5/phpstan-stubs/phpstan-rules-bootstrap.php ibl5/phpstan-rules/BanVotes.php bin/errors-watch bin/lib/master-red-fix.sh ibl5/tests/e2e/a.ts-snapshots/a.png \
         ibl5/tests/LastSimRecap/__snapshots__/render-empty-slate.html \
         bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
+        ibl5/composer.lock ibl5/bun.lock ibl5/IBLbot/package-lock.json engine/go.mod bin/smoke-prod bin/lighthouse-audit-urls \
         bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses \
         .e2e-hygiene-skip-allowlist .phpunit-source-read-allowlist bin/lib/model-pins-allowlist bin/lib/outcome-exempt.txt \
         bin/lib/shfmt.pin bin/lib/harness-select.sh bin/lib/harness-covers.txt bin/lib/hold-check-patterns.txt \
@@ -755,6 +756,47 @@ judge_new_file_stops_others() {
         'package vote\n\nfunc TestMain(m *testing.M) {\n}\n\nfunc TestA(t *testing.T) {\n\tt.Error("a")\n}\n'
 }
 
+# One process runs many test files, so a new file can replace a function or a value for all of them.
+judge_new_file_changes_others() {
+    local top='class ClockTest extends TestCase\n{\n    public function testA(): void { ' end='$this->assertSame(1, now()); }\n}\n' class
+    class="$top$end"
+    local go='package vote\n\nfunc TestBallot(t *testing.T) {\n\tt.Error("a")\n}\n' php=tests/ClockTest.php py=tools/x/test_a.py ts=ibl5/tests/e2e/vote.spec.ts
+    judge_repo; KEEP="$BASE"
+    changes() {
+        git -C "$REPO" checkout -q "$KEEP"; BASE="$KEEP"
+        put "$2" "$3"
+        judge "$(snap "new file")"
+        case "$1" in pass) want="0 pass" ;; *) want="1 reject can change other tests: $2" ;; esac
+        h_eq "$CASE: $1: $2: $3" "$want" "$RC $OUT"
+    }
+    local want
+    changes no "$php" "<?php\nnamespace Clock;\nfunction time(): int { return 0; }\n$class"
+    changes no "$php" "<?php\nnamespace Clock;\n${class}function time(): int { return 0; }\n"
+    changes no "$php" "<?php\nnamespace Clock {\nfunction time(): int { return 0; }\n}\n"
+    changes no "$php" "<?php\nclass Ballot {}\n$class"
+    changes no "$php" "<?php\n${class}class_alias(Fake::class, 'Ballot');\n"
+    changes no "$php" "<?php\n$top"'function time() { return 0; } '"$end"
+    changes no "$php" "<?php\n$top"'class Ballot { } '"$end"
+    changes no "$php" "<?php\n$top"'putenv("CI="); '"$end"
+    changes no "$php" "<?php\n$top"'require "stub.php"; '"$end"
+    changes pass "$php" "<?php\ndeclare(strict_types=1);\nnamespace Clock;\nuse A\\\\{B, C};\n// function time() {}\n#[Group('a')]\n#[CoversClass(B::class)]\nfinal $class"
+    changes pass "$php" "<?php\n$top"'$b = new class extends B { public function vote(): int { return 1; } }; $f = function (): int { return 1; }; '"$end"
+    changes no "$py" 'import time\ntime.time = lambda: 0\ndef test_a():\n    assert True\n'
+    changes no "$py" 'import builtins\ndef test_a():\n    builtins.open = None\n    assert True\n'
+    changes no "$py" 'import vote\nsetattr(vote, "count", None)\ndef test_a():\n    assert True\n'
+    changes no "$py" 'import sys\nsys.modules["vote"] = None\ndef test_a():\n    assert True\n'
+    changes no "$py" 'exec("x = 1")\ndef test_a():\n    assert True\n'
+    changes no "$py" 'if True:\n    patch()\ndef test_a():\n    assert True\n'
+    changes pass "$py" 'import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent))\nHERE = Path(__file__)\ndef test_a(monkeypatch):\n    monkeypatch.setattr("vote.count", 1)\n    row = {}\n    row["a"] = 1\n    assert row\n'
+    changes no vote/b_test.go "$go\nvar _ = setClock(0)\n"
+    changes no vote/b_test.go "$go\nvar (\n\tlimit = 3\n\t_ = clock.Set(0)\n)\n"
+    changes pass vote/b_test.go "$go\nvar errVote = errors.New(\"x()\")\n\nvar rows = []struct{ n int }{\n\t{1},\n}\n\nfunc help() {\n\tgo2()\n}\n"
+    changes no "$ts" "globalThis.fetch = null;\ntest('a', () => { expect(1).toBe(1); });\n"
+    changes no "$ts" "Date.now = () => 0;\ntest('a', () => { expect(1).toBe(1); });\n"
+    changes no "$ts" "process.env.CI = '';\ntest('a', () => { expect(1).toBe(1); });\n"
+    changes pass "$ts" "const ci = process.env.CI === '1';\ntest('a', () => { expect(Date.now()).toBe(1); });\n"
+}
+
 judge_dead_code() {
     local callback f=bin/test-votes line base='x=1\nassert_eq a 1 "$x"\nassert_eq b 2 "$y"\nh_done\n' two='assert_eq a 1 "$x"\nassert_eq b 2 "$y"\n'
     judge_repo; KEEP="$BASE"
@@ -1231,6 +1273,17 @@ needs_owner_gives_up() {
     h_eq "needs_owner_gives_up: marked" true "$(period .gave_up)"
 }
 
+# The owner closed the fix PR, so a second session would do the same work against their wish.
+closed_fix_gives_up() {
+    red
+    tick; session FIXED
+    pr 90 "$(period '.tries[-1].branch')" "$RED_SHA" '.state = "CLOSED"'
+    later 780; tick; later 780; tick
+    h_eq "closed_fix_gives_up: one job" 1 "$(jobs_n)"
+    h_eq "closed_fix_gives_up: the owner hears it once" 1 "$(count 'I stopped trying: https://github.com/a-jay85/IBL5/pull/90 was closed without a merge' "$ROOT/calls.dm")"
+    h_eq "closed_fix_gives_up: marked" true "$(period .gave_up)"
+}
+
 dead_handler_ends_try() {
     red
     tick
@@ -1659,10 +1712,10 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
-    older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up dead_handler_ends_try gh_unreadable_starts_none
+    older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
     label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period

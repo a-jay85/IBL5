@@ -40,8 +40,9 @@ GATE_PATH_RE = re.compile(
     r"|(?:^|/)testdata/[^/]*baseline[^/]*$|^ibl5/classes/(?:Cli|Maintenance)/[^/]*Baseline[^/]*\.php$|^ibl5/migrations/000_baseline_schema\.sql$"
     r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
-    r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lint-workflows|website-affecting|refactor-flag|reviewer-eval)$"
+    r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lighthouse-audit-urls|lint-workflows|website-affecting|refactor-flag|reviewer-eval|smoke-prod)$"
     r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:IBLbot/)?(?:composer|package|tsconfig)\.json$"
+    r"|(?:^|/)(?:composer\.lock|bun\.lockb?|package-lock\.json|go\.(?:mod|sum|work))$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
     # What the checks accept, and which files they skip.
@@ -175,6 +176,8 @@ def judge_file(status, path, old, new):
     # A new file loses no assertion of its own, but it can switch off the tests beside it.
     if stops and not found:
         found.append(f"can stop other tests: {path}")
+    if status == "A" and not found and RUNNER_RE.search(path) and shape.reaches_others(path, "\n".join(new)):
+        found.append(f"can change other tests: {path}")
     # The rules above name bad edits. An edit that none of them knows passes only when it is
     # one of the few that can not weaken a test.
     if not found and (is_test or SUPPORT_RE.search(path)):

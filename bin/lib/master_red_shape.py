@@ -782,6 +782,136 @@ def stops_others(path, old, new):
     return bool(sides[1] - sides[0])
 
 
+# ---- what a new test file does to the others ----------------------------------
+# PHPUnit, pytest, Go and Playwright run many test files in one process. So a new file may
+# hold its own tests, and nothing that replaces a name or a value the other files use.
+PHP_HEAD = r"(?:\s*<\?php\b)?(?:\s*(?:declare\s*\([^)]*\)|namespace\s+[\w\\]+|use\s[^;{}]+(?:\{[^{}]*\})?)\s*;)*\s*"
+PHP_REACH = re.compile(
+    r"(?<![$>:\w])(?:eval|class_alias|define|putenv|ini_set|set_include_path|date_default_timezone_set|spl_autoload_\w+|stream_wrapper_\w+)\s*\("
+    r"|(?<![$>:\w])(?:include|require)(?:_once)?\b")
+# A function or a class inside a method exists for every file once the method runs.
+PHP_NESTED = re.compile(
+    r"(?<!public )(?<!private )(?<!protected )(?<!static )(?<!final )\bfunction\s+&?\w+\s*\("
+    r"|(?<![$>:\w])(?:class|interface|trait|enum)\s+(?!extends\b|implements\b)\w+[^;(){}]*\{")
+JS_REACH = re.compile(
+    r"\b(?:globalThis|global)\b|\bprocess\s*\.\s*env\b[^=;\n]*(?<![=!<>])=(?!=)|\bprocess\s*\.\s*(?:exit|abort|kill|chdir)\b"
+    r"|\.\s*prototype\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)"
+    r"|(?<![\w$.])(?:Date|Math|JSON|Object|Array|String|Number|Promise|console|expect|test)\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)")
+GO_PURE = r"(?:append|byte|len|make|max|min|new|rune|string|u?int\d*|float\d+|errors\.New|fmt\.(?:Errorf|Sprintf)|regexp\.MustCompile|time\.(?:Date|Duration|Unix)|func)"
+GO_REACH = re.compile(rf"\}}\s*\(|(?<![\w.])(?!{GO_PURE}\s*\()[\w.]+\(")
+
+
+def php_reaches(path, text):
+    mask = mask_c(text, "php")[1]
+    name = re.escape(path.rsplit("/", 1)[-1][:-len(".php")])
+    head = re.match(rf"{PHP_HEAD}(?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*)*(?:(?:final|abstract|readonly)\s+)*class\s+{name}\b[^{{}}]*\{{", mask)
+    if not head:
+        return True
+    depth, at = 1, head.end()
+    while at < len(mask) and depth:
+        depth += {"{": 1, "}": -1}.get(mask[at], 0)
+        at += 1
+    body = re.sub(r"\s+", " ", mask[head.end():at])
+    if depth or mask[at:].strip():
+        return True
+    # A method of the class itself needs no keyword before `function`.
+    level, flat = 0, []
+    for char in body:
+        level -= char == "}"
+        flat.append(char if level else " ")
+        level += char == "{"
+    return bool(PHP_REACH.search(body) or PHP_NESTED.search("".join(flat)))
+
+
+def py_reaches(text):
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    modules = {"builtins"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            modules |= {(name.asname or name.name).split(".")[0] for name in node.names}
+
+    def root(node):
+        while isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
+            node = node.func if isinstance(node, ast.Call) else node.value
+        return node.id if isinstance(node, ast.Name) else ""
+
+    def writes(node):
+        targets = getattr(node, "targets", None) or [getattr(node, "target", None)]
+        targets = [part for item in targets if item is not None for part in ast.walk(item)]
+        return [part for part in targets if isinstance(part, (ast.Attribute, ast.Subscript)) and isinstance(part.ctx, (ast.Store, ast.Del))]
+
+    # A write to an imported module outlives the test that made it.
+    for node in ast.walk(tree):
+        if any(root(part) in modules for part in writes(node)):
+            return True
+        if isinstance(node, ast.Call):
+            called = ast.unparse(node.func)
+            if called in ("exec", "eval", "globals", "__import__"):
+                return True
+            if called in ("setattr", "delattr") and (not node.args or root(node.args[0]) in modules):
+                return True
+
+    # These lines run while pytest imports the file.
+    def runs(body):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                yield from runs(node.body)
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+                if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+                    continue
+                for part in ("body", "orelse", "finalbody"):
+                    yield from runs(getattr(node, part, []))
+                for handler in getattr(node, "handlers", []):
+                    yield from runs(handler.body)
+            else:
+                yield node
+
+    for node in runs(tree.body):
+        if writes(node):
+            return True
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) not in ("sys.path.insert", "sys.path.append"):
+            return True
+    return False
+
+
+def go_reaches(text):
+    mask = mask_c(text, "go")[1]
+    depth, top = 0, []
+    # Only the package level: what is inside a body runs with its own test.
+    for line in mask.split("\n"):
+        if depth or re.match(r"var\b", line):
+            top.append((line, depth))
+        depth += sum(line.count(char) for char in "{(") - sum(line.count(char) for char in "})")
+    inside = False
+    for line, level in top:
+        if not level:
+            inside = True
+        if inside and GO_REACH.search(line):
+            return True
+        if not level and line.count("{") + line.count("(") <= line.count("}") + line.count(")"):
+            inside = False
+        elif level and re.match(r"[)}]", line):
+            inside = False
+    return False
+
+
+def reaches_others(path, text):
+    """True when a new test file can change what the tests in other files see."""
+    try:
+        if path.endswith(".php"):
+            return php_reaches(path, text)
+        if path.endswith(".py"):
+            return py_reaches(text)
+        if path.endswith(".go"):
+            return go_reaches(text)
+        return path.endswith(JS_EXT) and bool(JS_REACH.search(mask_c(text, "js")[1]))
+    except ShapeError:
+        return True
+
+
 def marks_changed(path, old, new):
     if path.endswith(".php"):
         before, after = php_marks(old), php_marks(new)

@@ -1799,6 +1799,16 @@ red_post_kept_while_unread() {
     h_contains "red_post_kept_while_unread: says why" "$(text_of "$ROOT/calls.dm")" "master red post, and the Mac cannot read GitHub"
 }
 
+# The red period file is broken, and GitHub is fine.
+red_post_names_corrupt_period() {
+    mkdir -p "$STATE/master-red"
+    printf '{"id": "100", "tri' > "$STATE/master-red/period.json"
+    posts "$(plain "$T0" "IBL5 master red: Tests and Analysis failed twice at bbbbbbb")"
+    export EW_NOW=$((T0 + 1900)); tick
+    h_contains "red_post_names_corrupt_period: names the file" "$(text_of "$ROOT/calls.dm")" "period.json does not parse"
+    h_not_contains "red_post_names_corrupt_period: GitHub is not to blame" "$(text_of "$ROOT/calls.dm")" "cannot read GitHub"
+}
+
 red_post_kept_while_unsettled() {
     export FAKE_RED_STATE
     FAKE_RED_STATE=$(red_state unsettled)
@@ -1847,7 +1857,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env
     started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped
     emoji_dead_caused emoji_delete_400 emoji_put_rejected
-    red_post_no_generic_session red_4h_post_reaches_owner red_post_kept_while_unread red_post_kept_while_unsettled rerun_failure_gets_handler red_key_near_miss live_claude_roundtrip)
+    red_post_no_generic_session red_4h_post_reaches_owner red_post_kept_while_unread red_post_names_corrupt_period red_post_kept_while_unsettled rerun_failure_gets_handler red_key_near_miss live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")
 REAL_HOME="$HOME"

@@ -94,6 +94,8 @@ mr_next() {
                     MR_WHY="fix PR $(jq -r .url <<< "$MR_PR") merged, but $(jq -r '[.[].name] | join(", ")' <<< "$MR_RED") has no newer master run"
                     return 0
                 fi ;;
+            # Someone closed it without a merge. A second session would write the same fix again.
+            CLOSED) MR_ACT=giveup; MR_WHY="$(jq -r .url <<< "$MR_PR") was closed without a merge"; return 0 ;;
             "")
                 if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then MR_WHY="post-plan is shipping $branch"; return 0; fi
                 if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then MR_WHY="waiting for the PR of $branch"; return 0; fi
@@ -434,7 +436,8 @@ mr_post() {
         none) ew_close_gone ci-master-red "master is not red now" "$id" ;;
         *)
             if (( EW_NOW - ts >= 1800 )); then
-                if [[ "$MR_SEEN" == unsettled ]]; then why="no master run has settled since"; fi
+                if [[ "$MR_SEEN" == unsettled ]]; then why="no master run has settled since"
+                elif [[ -n "$MR_WHAT" && "$MR_WHAT" != *"from GitHub"* ]]; then why="$MR_WHAT"; fi
                 ew_owner_posts "master red post, and $why" "$id"
             fi ;;
     esac

@@ -104,6 +104,7 @@ $tradeConfig = [
 ?>
 <script>window.IBL_TRADE_CONFIG = <?= json_encode($tradeConfig, JSON_HEX_TAG | JSON_THROW_ON_ERROR) ?>;</script>
 <script src="jslib/trading-roster-tabs.js"></script>
+<script src="jslib/trade-preview-view.js"></script>
 <script src="jslib/trade-roster-preview.js"></script>
 <script src="jslib/trade-submit-guard.js"></script>
 <script src="jslib/contract-hint.js"></script>
@@ -343,6 +344,7 @@ $tradeConfig = [
         <button type="button" class="ibl-tab" data-display="per36mins" role="tab">Per 36</button>
         <button type="button" class="ibl-tab" data-display="contracts" role="tab">Contracts</button>
     </div>
+    <div class="trade-roster-preview__view"></div>
     <div class="table-scroll-wrapper">
         <div class="table-scroll-container" tabindex="0" role="region" aria-label="Trade roster preview">
             <div class="trade-roster-preview__empty">Select players to preview roster changes</div>

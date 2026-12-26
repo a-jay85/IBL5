@@ -510,4 +510,102 @@ final class TradeRosterPreviewApiCharacterizationTest extends DatabaseTestCase
         self::assertCount(1, $before);
         self::assertSame($before, $after);
     }
+
+    // ── Caption view dropdown (moved into the preview panel by the client) ──
+
+    /**
+     * Render one preview request and return its single view dropdown.
+     *
+     * @param array<string, string> $view
+     */
+    private function captionSelectFor(array $view): \DOMElement
+    {
+        $html = (string) ($this->invoke(['teamid' => (string) self::TEAM_ID] + $view)['html'] ?? '');
+        self::assertNotSame('', $html);
+
+        $document = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML('<?xml encoding="UTF-8">' . $html);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $xpath = new \DOMXPath($document);
+
+        $dropdowns = $xpath->query(
+            "//caption[contains(concat(' ', @class, ' '), ' team-table-caption ')]"
+            . "//div[contains(concat(' ', @class, ' '), ' ibl-view-dropdown ')]"
+        );
+        self::assertInstanceOf(\DOMNodeList::class, $dropdowns);
+        self::assertSame(1, $dropdowns->length);
+
+        $selects = $xpath->query(
+            ".//select[contains(concat(' ', @class, ' '), ' ibl-view-select ')]",
+            $dropdowns->item(0)
+        );
+        self::assertInstanceOf(\DOMNodeList::class, $selects);
+        self::assertSame(1, $selects->length);
+        $select = $selects->item(0);
+        self::assertInstanceOf(\DOMElement::class, $select);
+
+        return $select;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function optionValues(\DOMElement $select): array
+    {
+        $values = [];
+        foreach ($select->getElementsByTagName('option') as $option) {
+            $values[] = $option->getAttribute('value');
+        }
+
+        return $values;
+    }
+
+    private function selectedValue(\DOMElement $select): string
+    {
+        $selected = [];
+        foreach ($select->getElementsByTagName('option') as $option) {
+            if ($option->hasAttribute('selected')) {
+                $selected[] = $option->getAttribute('value');
+            }
+        }
+        self::assertCount(1, $selected);
+
+        return $selected[0];
+    }
+
+    public function testCaptionCarriesExactlyOneViewDropdown(): void
+    {
+        $values = $this->optionValues($this->captionSelectFor(['display' => 'ratings']));
+
+        foreach (['ratings', 'total_s', 'avg_s', 'per36mins', 'chunk', 'contracts'] as $expected) {
+            self::assertContains($expected, $values);
+        }
+        self::assertNotSame([], array_filter(
+            $values,
+            static fn (string $value): bool => str_starts_with($value, 'split:')
+        ));
+    }
+
+    public function testSplitRequestSelectsItsOwnOption(): void
+    {
+        $splits = array_values(array_filter(
+            $this->optionValues($this->captionSelectFor(['display' => 'ratings'])),
+            static fn (string $value): bool => str_starts_with($value, 'split:')
+        ));
+        self::assertNotSame([], $splits);
+        $key = substr($splits[0], strlen('split:'));
+
+        $select = $this->captionSelectFor(['display' => 'split', 'split' => $key]);
+
+        self::assertSame('split:' . $key, $this->selectedValue($select));
+    }
+
+    public function testInvalidSplitSelectsRatings(): void
+    {
+        $select = $this->captionSelectFor(['display' => 'split', 'split' => 'not-a-split']);
+
+        self::assertSame('ratings', $this->selectedValue($select));
+    }
 }

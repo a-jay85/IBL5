@@ -14,6 +14,7 @@
     'use strict';
 
     var configs = window.IBL_TRADE_REVIEW_CONFIGS;
+    var viewHelper = window.IBL_tradePreviewView;
     if (!configs) {
         return;
     }
@@ -40,6 +41,7 @@
 
             panelState[offerId] = {
                 panel: panel,
+                viewSlot: panel.querySelector('.trade-roster-preview__view'),
                 config: cfg,
                 currentTeamId: initialTeamId,
                 currentDisplay: 'ratings',
@@ -121,13 +123,20 @@
                     var display = this.getAttribute('data-display');
                     var st = panelState[oid];
                     if (display && display !== st.currentDisplay) {
-                        st.currentDisplay = display;
-                        updateActiveTab(oid);
+                        setDisplay(oid, display);
                         fetchRosterPreview(oid);
                     }
                 };
             }(offerId));
         }
+
+        // Dropdown picks
+        viewHelper.bind(state.viewSlot, function (view) {
+            if (view !== state.currentDisplay) {
+                setDisplay(offerId, view);
+                fetchRosterPreview(offerId);
+            }
+        });
     }
 
     /**
@@ -177,6 +186,14 @@
         }
     }
 
+    /** Single writer for a panel's view: state, tab highlight and dropdown. */
+    function setDisplay(offerId, view) {
+        var state = panelState[offerId];
+        state.currentDisplay = view;
+        updateActiveTab(offerId);
+        viewHelper.sync(state.viewSlot, view);
+    }
+
     /**
      * Fetch and render roster preview for a specific offer panel.
      */
@@ -212,7 +229,7 @@
             + '&teamid=' + encodeURIComponent(state.currentTeamId)
             + '&addPids=' + encodeURIComponent(addPids.join(','))
             + '&removePids=' + encodeURIComponent(removePids.join(','))
-            + '&display=' + encodeURIComponent(state.currentDisplay);
+            + viewHelper.buildParams(state.currentDisplay);
 
         // Add cash params for contracts view
         if (state.currentDisplay === 'contracts') {
@@ -222,15 +239,11 @@
                  + '&cashStartYear=' + encodeURIComponent(cfg.cashStartYear)
                  + '&cashEndYear=' + encodeURIComponent(cfg.cashEndYear);
 
+            // userCash is what userTeamId sends. The API flips the sides itself
+            // when the viewed team is the other one.
             for (var yr = cfg.cashStartYear; yr <= cfg.cashEndYear; yr++) {
-                // Map cash based on which team is being viewed
-                if (state.currentTeamId === cfg.fromTeamId) {
-                    url += '&userCash' + yr + '=' + (cfg.fromCash[yr] || 0);
-                    url += '&partnerCash' + yr + '=' + (cfg.toCash[yr] || 0);
-                } else {
-                    url += '&userCash' + yr + '=' + (cfg.toCash[yr] || 0);
-                    url += '&partnerCash' + yr + '=' + (cfg.fromCash[yr] || 0);
-                }
+                url += '&userCash' + yr + '=' + (cfg.fromCash[yr] || 0);
+                url += '&partnerCash' + yr + '=' + (cfg.toCash[yr] || 0);
             }
         }
 
@@ -251,6 +264,7 @@
                     }
 
                     container.innerHTML = data.html;
+                    viewHelper.adopt(state.viewSlot, container);
 
                     // Re-initialize sorting
                     if (typeof sorttable !== 'undefined') {

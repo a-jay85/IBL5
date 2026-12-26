@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/auth';
 import type { Page } from '../fixtures/base';
+import type { Locator } from '@playwright/test';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { gotoWithRetry } from '../helpers/navigation';
 import { navigateToTradeForm } from '../helpers/trading';
@@ -824,3 +825,409 @@ test.describe('Trading — mobile viewport', () => {
     await assertNoPhpErrors(page);
   });
 });
+
+// ===========================================================================
+// Trade roster preview: shared view dropdown
+// ===========================================================================
+
+type DropdownMockMode = 'ok' | 'error' | 'empty';
+
+interface DropdownMock {
+  /** Every preview request URL, oldest first. */
+  requests: URL[];
+  mode: DropdownMockMode;
+  /** Hold later responses until the returned function runs. */
+  hold: () => () => void;
+}
+
+const DROPDOWN_MOCK_OPTIONS = [
+  'ratings',
+  'total_s',
+  'avg_s',
+  'per36mins',
+  'chunk',
+  'playoffs',
+  'contracts',
+  'split:home',
+];
+
+/**
+ * Mock the preview API with the view dropdown caption the real API sends.
+ * The dropdown's color follows the requested team, so a test can tell which
+ * response the control on screen came from.
+ */
+async function mockPreviewApiWithDropdown(page: Page): Promise<DropdownMock> {
+  let gate: Promise<void> = Promise.resolve();
+  const mock: DropdownMock = {
+    requests: [],
+    mode: 'ok',
+    hold: () => {
+      let release: () => void = () => {};
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
+  };
+
+  await page.route('**/modules.php*op=roster-preview-api**', async (route) => {
+    const url = new URL(route.request().url(), 'http://localhost');
+    mock.requests.push(url);
+    const mode = mock.mode;
+    await gate;
+
+    if (mode === 'error') {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+      return;
+    }
+
+    const display = url.searchParams.get('display') || 'ratings';
+    const selected = display === 'split' ? `split:${url.searchParams.get('split')}` : display;
+    const color = String(Number(url.searchParams.get('teamid'))).padStart(6, '0');
+    const options = DROPDOWN_MOCK_OPTIONS.map(
+      (value) => `<option value="${value}"${value === selected ? ' selected' : ''}>${value}</option>`,
+    ).join('');
+    const caption =
+      '<caption class="team-table-caption">' +
+      `<div class="ibl-view-dropdown" style="--team-tab-bg-color: #${color};">` +
+      `<select class="ibl-view-select" data-ibl-change="view-dropdown" data-ibl-base-url="">${options}</select>` +
+      '</div></caption>';
+    const html =
+      `<table class="ibl-data-table sortable">${caption}<thead><tr><th>Name</th></tr></thead>` +
+      '<tbody><tr><td><a href="modules.php?name=Player&pa=showpage&pid=99999">Existing Player</a></td></tr></tbody></table>';
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ html: mode === 'empty' ? '' : html }),
+    });
+  });
+
+  return mock;
+}
+
+/** `display`, plus the split key when the request asked for a split. */
+function requestedView(mock: DropdownMock): string {
+  const url = mock.requests[mock.requests.length - 1];
+  if (url === undefined) {
+    return '';
+  }
+  const display = url.searchParams.get('display') ?? '';
+  const split = url.searchParams.get('split');
+  return split === null ? display : `${display}:${split}`;
+}
+
+/** Check the first player on each side of the offer form. */
+async function selectOnePlayerPerSide(page: Page): Promise<void> {
+  const rosterTables = page.locator('.trading-roster.team-table');
+  for (let i = 0; i < 2; i++) {
+    const checkbox = rosterTables.nth(i).locator('input[type="checkbox"]').first();
+    await expect(checkbox, 'trading roster checkbox must render for this team').toBeVisible();
+    await checkbox.check();
+  }
+}
+
+test.describe('trade preview view dropdown', () => {
+  test.describe('offer form', () => {
+    let mock: DropdownMock;
+
+    test.beforeEach(async ({ appState, page }) => {
+      await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+      mock = await mockPreviewApiWithDropdown(page);
+      await navigateToTradeForm(page);
+    });
+
+    test('offer preview: dropdown requests Sim Averages, Playoffs and a split', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await selectOnePlayerPerSide(page);
+      await expect(select).toBeVisible();
+      await expect(preview.locator('.ibl-view-dropdown')).toHaveCount(1);
+
+      for (const [value, request] of [
+        ['chunk', 'chunk'],
+        ['playoffs', 'playoffs'],
+        ['split:home', 'split:home'],
+      ]) {
+        await select.selectOption(value);
+        await expect.poll(() => requestedView(mock)).toBe(request);
+        await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+        await expect(select).toHaveValue(value);
+        await expect(preview.locator('.ibl-tab--active')).toHaveCount(0);
+      }
+    });
+
+    test('offer preview: chosen view survives team switch and player change', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await selectOnePlayerPerSide(page);
+      await select.selectOption('split:home');
+      await expect.poll(() => requestedView(mock)).toBe('split:home');
+
+      const beforeSwitch = mock.requests.length;
+      await preview.locator('.trade-roster-preview__logo').nth(1).click();
+      await expect.poll(() => mock.requests.length).toBeGreaterThan(beforeSwitch);
+      expect(requestedView(mock)).toBe('split:home');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+      await expect(select).toHaveValue('split:home');
+
+      const beforeCheck = mock.requests.length;
+      await page.locator('.trading-roster.team-table').first().locator('input[type="checkbox"]').nth(1).check();
+      await expect.poll(() => mock.requests.length).toBeGreaterThan(beforeCheck);
+      expect(requestedView(mock)).toBe('split:home');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+      await expect(select).toHaveValue('split:home');
+    });
+
+    test('offer preview: dropdown survives an error and an empty response', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await selectOnePlayerPerSide(page);
+      await expect(select).toBeVisible();
+
+      mock.mode = 'error';
+      await select.selectOption('chunk');
+      await expect(preview.getByText('Error loading roster preview')).toBeVisible();
+      await expect(select).toBeVisible();
+
+      mock.mode = 'ok';
+      await select.selectOption('avg_s');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+
+      mock.mode = 'empty';
+      await select.selectOption('per36mins');
+      await expect(preview.getByText('No data available')).toBeVisible();
+      await expect(select).toBeVisible();
+
+      mock.mode = 'ok';
+      await select.selectOption('avg_s');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+    });
+
+    test('offer preview: tabs and dropdown stay in sync', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await selectOnePlayerPerSide(page);
+      await expect(select).toHaveValue('ratings');
+
+      const release = mock.hold();
+      await preview.locator('.ibl-tab[data-display="total_s"]').click();
+      await expect(preview.locator('.trade-roster-preview__loading')).toBeVisible();
+      await expect(select).toHaveValue('total_s');
+      release();
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+
+      await select.selectOption('avg_s');
+      await expect(preview.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
+      await expect(preview.locator('.ibl-tab--active')).toHaveCount(1);
+    });
+
+    test('offer preview: cash-only trade shows contracts in the dropdown', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await page.locator('.trading-roster-details').first().locator('.ibl-tab[data-panel="cash"]').click();
+      const cashInput = page.locator('.trading-cash-exchange input[type="number"]').first();
+      await cashInput.fill('100');
+      await cashInput.dispatchEvent('input');
+
+      await expect(select).toHaveValue('contracts');
+
+      const beforePick = mock.requests.length;
+      await select.selectOption('chunk');
+      await expect.poll(() => mock.requests.length).toBeGreaterThan(beforePick);
+      expect(requestedView(mock)).toBe('contracts');
+      await expect(select).toHaveValue('contracts');
+    });
+
+    test('offer preview: picking a view never navigates or joins the form post', async ({ page }) => {
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+
+      await selectOnePlayerPerSide(page);
+      await expect(select).toBeVisible();
+      await expect(select).toHaveJSProperty('name', '');
+
+      // ui-actions.js only navigates when htmx is absent.
+      await page.evaluate(() => {
+        (window as unknown as Record<string, unknown>).htmx = undefined;
+      });
+      let navigations = 0;
+      page.on('request', (req) => {
+        if (req.isNavigationRequest()) {
+          navigations++;
+        }
+      });
+      const url = page.url();
+
+      await select.selectOption('chunk');
+      await expect.poll(() => requestedView(mock)).toBe('chunk');
+      await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+
+      expect(navigations).toBe(0);
+      expect(page.url()).toBe(url);
+    });
+
+    test('offer preview: dropdown works after a boosted navigation', async ({ page }) => {
+      await gotoWithRetry(page, 'modules.php?name=Trading');
+      const teamLink = page.locator('.trading-team-select a').first();
+      await expect(teamLink).toBeVisible();
+      const href = await teamLink.getAttribute('href');
+
+      await page.evaluate((target) => {
+        const win = window as unknown as { htmx: { process: (el: Element) => void }; boostMarker?: boolean };
+        const link = document.createElement('a');
+        link.id = 'boosted-trade-link';
+        link.href = target;
+        link.textContent = 'Boosted trade form';
+        document.getElementById('site-content')?.prepend(link);
+        win.htmx.process(link);
+        win.boostMarker = true;
+      }, href ?? '');
+      await page.locator('#boosted-trade-link').click();
+      await expect(page.locator('form[name="Trade_Offer"]')).toBeVisible();
+      // A full page load would drop the marker.
+      expect(await page.evaluate(() => (window as unknown as { boostMarker?: boolean }).boostMarker)).toBe(true);
+
+      const preview = page.locator('#trade-roster-preview');
+      const select = preview.locator('select.ibl-view-select');
+      await selectOnePlayerPerSide(page);
+      await expect(select).toBeVisible();
+      await select.selectOption('chunk');
+      await expect.poll(() => requestedView(mock)).toBe('chunk');
+      await expect(select).toHaveValue('chunk');
+    });
+  });
+
+  test('offer preview: real API serves Sim Averages', async ({ appState, page }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    await navigateToTradeForm(page);
+
+    const preview = page.locator('#trade-roster-preview');
+    const select = preview.locator('select.ibl-view-select');
+    await selectOnePlayerPerSide(page);
+    await expect(select).toBeVisible();
+
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('name=Trading') && r.url().includes('op=roster-preview-api') && r.url().includes('display=chunk'),
+      ),
+      select.selectOption('chunk'),
+    ]);
+
+    expect(response.status()).toBe(200);
+    expect(((await response.json()) as { html: string }).html).toContain('<table');
+    // Sim Averages has a points column; the ratings table it replaces does not.
+    await expect(preview.locator('table.ibl-data-table').getByRole('columnheader', { name: 'pts', exact: true })).toBeVisible();
+    await expect(select).toHaveValue('chunk');
+  });
+
+  test('preview dropdown fits a 375px viewport and follows team color', async ({ appState, page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    const mock = await mockPreviewApiWithDropdown(page);
+    await navigateToTradeForm(page);
+
+    const preview = page.locator('#trade-roster-preview');
+    const select = preview.locator('select.ibl-view-select');
+    const dropdown = preview.locator('.ibl-view-dropdown');
+    await selectOnePlayerPerSide(page);
+    await select.selectOption('split:home');
+    await expect.poll(() => requestedView(mock)).toBe('split:home');
+    await expect(preview.locator('table.ibl-data-table')).toBeVisible();
+    await expect(select).toBeVisible();
+
+    const selectBox = await select.boundingBox();
+    const panelBox = await preview.boundingBox();
+    if (selectBox === null || panelBox === null) {
+      throw new Error('dropdown and panel must both have a box');
+    }
+    expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+
+    const secondLogo = preview.locator('.trade-roster-preview__logo').nth(1);
+    const secondTeamId = await secondLogo.getAttribute('data-team-id');
+    const secondColor = `#${String(Number(secondTeamId)).padStart(6, '0')}`;
+    await secondLogo.click();
+    await expect
+      .poll(() =>
+        dropdown.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--team-tab-bg-color')),
+      )
+      .toBe(secondColor);
+  });
+
+  test.describe('review page', () => {
+    test.beforeEach(async ({ appState, page }) => {
+      await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+      await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    });
+
+    test('review preview: dropdown requests a split and keeps it across team switch', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+
+      await expect(select).toHaveValue('ratings');
+      await select.selectOption('split:home');
+      await expect.poll(() => requestedView(mock)).toBe('split:home');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(panel.locator('.ibl-tab--active')).toHaveCount(0);
+
+      const beforeSwitch = mock.requests.length;
+      await panel.locator('.trade-roster-preview__logo:not(.trade-roster-preview__logo--active)').click();
+      await expect.poll(() => mock.requests.length).toBeGreaterThan(beforeSwitch);
+      expect(requestedView(mock)).toBe('split:home');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(select).toHaveValue('split:home');
+      await expect(panel.locator('.ibl-view-dropdown')).toHaveCount(1);
+    });
+
+    test('review preview: dropdown survives an error response', async ({ page }) => {
+      const mock = await mockPreviewApiWithDropdown(page);
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+      await expect(select).toBeVisible();
+
+      mock.mode = 'error';
+      await select.selectOption('chunk');
+      await expect(panel.getByText('Error loading roster preview')).toBeVisible();
+      await expect(select).toBeVisible();
+
+      mock.mode = 'ok';
+      await select.selectOption('avg_s');
+      await expect(panel.locator('table.ibl-data-table')).toBeVisible();
+      await expect(panel.locator('.ibl-tab[data-display="avg_s"]')).toHaveClass(/ibl-tab--active/);
+    });
+
+    test('review preview: real API serves Sim Averages', async ({ page }) => {
+      const panel = await openFirstReviewPreview(page);
+      const select = panel.locator('select.ibl-view-select');
+      await expect(select).toBeVisible();
+
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes('name=Trading') && r.url().includes('op=roster-preview-api') && r.url().includes('display=chunk'),
+        ),
+        select.selectOption('chunk'),
+      ]);
+
+      expect(response.status()).toBe(200);
+      expect(((await response.json()) as { html: string }).html).toContain('<table');
+      // Sim Averages has a points column; the ratings table it replaces does not.
+      await expect(panel.locator('table.ibl-data-table').getByRole('columnheader', { name: 'pts', exact: true })).toBeVisible();
+      await expect(select).toHaveValue('chunk');
+    });
+  });
+});
+
+/** Open the preview panel of the first offer card on the review page. */
+async function openFirstReviewPreview(page: Page): Promise<Locator> {
+  const button = page.locator('[data-preview-offer]').first();
+  await expect(button, 'CI seed must provide trade offers').toBeVisible();
+  const offerId = await button.getAttribute('data-preview-offer');
+  await button.click();
+  return page.locator(`#trade-review-preview-${offerId}`);
+}

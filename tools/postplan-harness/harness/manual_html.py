@@ -147,9 +147,11 @@ class _Reader(HTMLParser):
                 self._await_strong = self._top_level_item()
             else:
                 self.open_boxes += 1  # checkbox
-        elif not self._window and tag == "input" \
-                and attr.get("type") == "checkbox" and "checked" not in attr:
-            self._count_outside(1)
+        elif not self._window and tag == "input" and attr.get("type") == "checkbox":
+            # The box took the line start, so a `[]` in the row's own text is not a second box.
+            self._li_pending = self._line_start = False
+            if "checked" not in attr:
+                self._count_outside(1)
         elif self._await_strong:
             if tag == "strong":
                 self.ticked_rows += 1

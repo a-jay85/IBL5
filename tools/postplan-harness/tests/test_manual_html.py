@@ -421,6 +421,23 @@ def test_open_box_before_the_section_holds():
     assert v(body) == ("HELD", "unchecked")
 
 
+def _ticked_then_brackets(order):
+    """The recorded render of a ticked row beside the section, with `[]` opening the row's text."""
+    section = "## Manual Testing\n\n- [x] **R1** done\n"
+    body = section + "\n## Notes\n\n- [x] shipped\n"
+    html = manual_html.render_markdown(body)
+    cut = html.index("<h2", 1)
+    parts = {"section": html[:cut], "notes": html[cut:].replace(" shipped", " [] return case handled")}
+    assert "> [] return" in parts["notes"]
+    return body, "\n".join(parts[name] for name in order)
+
+
+@pytest.mark.parametrize("order", [("notes", "section"), ("section", "notes")], ids=["before", "after"])
+def test_ticked_box_outside_the_section_with_brackets_in_its_text_does_not_hold(order):
+    body, html = _ticked_then_brackets(order)
+    assert verdict(inputs_for(body, html)) == ("CLEARED", "")
+
+
 def _corpus_body(case_id):
     cases = json.loads(CORPUS.read_text(encoding="utf-8"))
     return next(c["body"] for c in cases if c["id"] == case_id)

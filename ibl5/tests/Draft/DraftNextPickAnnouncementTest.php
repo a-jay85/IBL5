@@ -65,6 +65,45 @@ final class DraftNextPickAnnouncementTest extends TestCase
         );
     }
 
+    public function testNamesNextTeamWhenGmHasNoDiscordId(): void
+    {
+        $repository = $this->pickSavingRepository();
+        $repository->method('getCurrentDraftPick')->willReturn(self::NEXT_PICK);
+        $repository->method('getCurrentOwnerOfDraftPick')->willReturn('Metros');
+
+        self::assertSame('SUCCESS', $this->submitPick($repository, null));
+        self::assertSame(
+            [['createTeamOnTheClockMessage', self::BASE, 'Metros']],
+            $this->nextPickCalls
+        );
+    }
+
+    public function testMakesNoNextPickClaimWhenOwnerIsUnknown(): void
+    {
+        $repository = $this->pickSavingRepository();
+        $repository->method('getCurrentDraftPick')->willReturn(self::NEXT_PICK);
+        $repository->method('getCurrentOwnerOfDraftPick')->willReturn(null);
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())->method('warning')
+            ->with('Draft next-pick owner not found', ['round' => 1, 'teamid' => 7]);
+
+        self::assertSame('SUCCESS', $this->submitPick($repository, null, $logger));
+        self::assertSame([], $this->nextPickCalls);
+    }
+
+    public function testMakesNoNextPickClaimWhenLookupThrows(): void
+    {
+        $repository = $this->pickSavingRepository();
+        $repository->method('getCurrentDraftPick')
+            ->willThrowException(new \RuntimeException('lookup failed'));
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())->method('warning')
+            ->with('Draft next-pick lookup error', ['error' => 'lookup failed']);
+
+        self::assertSame('SUCCESS', $this->submitPick($repository, null, $logger));
+        self::assertSame([], $this->nextPickCalls);
+    }
+
     private function pickSavingRepository(): DraftRepositoryInterface&Stub
     {
         $repository = self::createStub(DraftRepositoryInterface::class);
@@ -95,6 +134,12 @@ final class DraftNextPickAnnouncementTest extends TestCase
             function (string $base, ?int $id, ?int $year): string {
                 $this->nextPickCalls[] = ['createNextTeamMessage', $base, $id, $year];
                 return 'NEXT TEAM MESSAGE';
+            }
+        );
+        $processor->method('createTeamOnTheClockMessage')->willReturnCallback(
+            function (string $base, string $teamName): string {
+                $this->nextPickCalls[] = ['createTeamOnTheClockMessage', $base, $teamName];
+                return 'TEAM ON THE CLOCK MESSAGE';
             }
         );
 

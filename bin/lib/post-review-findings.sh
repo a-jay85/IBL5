@@ -61,10 +61,11 @@ def prf_safe: gsub("<!--"; "<!\u200b--");
 def prf_bc: (.bug_class | if type == "string" then prf_safe else "" end);
 def prf_oi: (.other_instances | if type == "array" then map(select(type == "string") | prf_safe) else [] end);
 def prf_agent_line: ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "<!-- agent: " + . + " -->\n" else "" end);
-def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + "**" + prf_word + "**"
+def prf_headline: "**" + prf_word + "**"
   + (if (prf_bc | length) > 0 then " · bug class: `" + prf_bc + "`" else "" end)
   + (if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end)
   + "\n\n";
+def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + prf_headline;
 def prf_header: prf_header_with("");'
 
 # A finding is already in an open thread when path, line and bug class all match.
@@ -347,7 +348,7 @@ ${PRF_FOOTER}"
             if [ "$dup_count" -gt 0 ]; then
                 # No label or score marker here: the open thread is the record.
                 printf '**Already in an open review thread**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line | tostring | prf_safe)` — bug class: `\(.value | prf_bc)`\n\n" + (.value.body // "" | tostring | prf_safe) + "\n"' "$dup_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line | tostring | prf_safe)` — " + (.value|prf_headline) + (.value.body // "" | tostring | prf_safe) + "\n"' "$dup_file"
                 printf '\n'
             fi
             if [ "$low_count" -gt 0 ]; then

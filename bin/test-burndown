@@ -3,8 +3,14 @@
 #
 # bin/test-burndown — offline harness for bin/backlog burndown* subcommands.
 # Pass --plan-refs to run only the plan-ref matcher cases (a few seconds).
+# Pass --sweep-prs to run only the sweep PR-lookup cases (under 30 seconds).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
+
+case "${1:-}" in
+    ''|--plan-refs|--sweep-prs) ;;
+    *) printf 'test-burndown: unknown argument %s\n' "$1" >&2; exit 2 ;;
+esac
 
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
@@ -105,6 +111,11 @@ wt_key=""
 [ "${1:-}" = "-C" ] && wt_key="$(basename "${2:-}")"
 wt_fx="${GH_FX_DIR:-/dev/null}/wt/$wt_key"
 case "$*" in
+    *"config --get-regexp"*)
+        [ ! -e "${GH_FX_DIR:-/dev/null}/gitconfig.rc" ] || exit "$(cat "$GH_FX_DIR/gitconfig.rc")"
+        [ -e "${GH_FX_DIR:-/dev/null}/gitconfig" ] || exit 1
+        exec git config -f "$GH_FX_DIR/gitconfig" "${@:4}"
+        ;;
     *"worktree list --porcelain"*)
         cat "${GH_FX_DIR:-/dev/null}/worktrees.txt" 2>/dev/null || true
         ;;
@@ -165,6 +176,106 @@ bdf() {
     HOME="${FRZ_HOME:-$T/frz/home}" \
     "$SCRIPT" "$@"
 }
+
+# ── SWP: burndown-sweep finds a plan row's PR on a renamed branch (backlog#2728)
+# Rows: #700 plan with a plan file, #701 plan without one, #702 ad-hoc with an open PR.
+SWP="$T/swp"
+SWP_L="$SWP/home/claude-plans/_reports/burndown-batch-20260927T100000.json"
+SWP_U="https://github.com/a-jay85/IBL5/pull"
+swp_rec()  { git config -f "$SWP/fx/gitconfig" "branch.$1.automousePlan" "$2"; }
+swp_pr()   { printf '[{"url":"%s/%s","state":"%s"}]\n' "$SWP_U" "$2" "$3" > "$SWP/fx/pr-$1.json"; }
+swp_open() { jq -n --arg u "$SWP_U/$1" --arg b "$2" '[{url:$u,body:$b}]' > "$SWP/fx/prs-open.json"; }
+swp_item() { jq -r --argjson n "$1" --arg k "$2" '.items[] | select(.issue_num==$n) | .[$k]' "$SWP_L"; }
+swp_eq()   { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (got: $2, want: $3; out: $OUT)"; fi; }
+swp_no()   { if grep -qF -- "$2" <<< "$OUT"; then fail "$1 (found: $2)"; else ok "$1"; fi; }
+swp_same() { if cmp -s "$SWP/before.json" "$SWP_L"; then ok "$1"; else fail "$1"; fi; }
+swp_reset() {
+    rm -rf "$SWP"
+    mkdir -p "$SWP/fx" "$SWP/home/claude-plans/_reports" \
+        "$SWP/home/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/queue"
+    cat > "$SWP_L" <<'JSON'
+{"schema":1,"created":"2026-09-27T10:00:00","items":[
+{"issue_num":700,"also_closes":[],"issue_title":"Stale","rank":"P2","tier":"default","cost":1,"paths":["bin/a"],"route":"plan","slug":"stale-700","pr_url":"","status":"queued"},
+{"issue_num":701,"also_closes":[],"issue_title":"Zombie","rank":"P2","tier":"default","cost":1,"paths":["bin/b"],"route":"plan","slug":"zombie-701","pr_url":"","status":"queued"},
+{"issue_num":702,"also_closes":[],"issue_title":"Adhoc","rank":"P2","tier":"default","cost":1,"paths":["bin/c"],"route":"ad-hoc","slug":"fix-702","pr_url":"https://github.com/a-jay85/IBL5/pull/1702","status":"shipped"}
+],"skipped":[],"units_used":3,"budget":5}
+JSON
+    cp "$SWP_L" "$SWP/before.json"
+    touch "$SWP/home/claude-plans/stale-700.md" "$SWP/gh.log"
+    swp_pr fix-702 1702 OPEN
+}
+swp_run() {
+    OUT="$(GH_LOG="$SWP/gh.log" GH_FX_DIR="$SWP/fx" BACKLOG_GH="$T/gh" \
+        BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" HOME="$SWP/home" TZ=UTC \
+        BURNDOWN_NOW=1790726400 "$SCRIPT" burndown-sweep 2>&1)"; RC=$?
+}
+swp_cases() {
+    swp_reset; swp_run
+    swp_eq "SWP-BASE: exits 0" "$RC" 0
+    want "SWP-BASE: exact STALE-PLAN line" "$OUT" \
+        "STALE-PLAN #700 stale-700 (plan file, no queue entry, no PR; not flipped)"
+    want "SWP-BASE: exact ZOMBIE line" "$OUT" \
+        "ZOMBIE #701 zombie-701 -> skipped (no plan, no queue entry, no PR)"
+
+    swp_reset; swp_rec renamed.v2-branch stale-700; swp_pr renamed.v2-branch 1700 OPEN; swp_run
+    want "SWP-REC1: recorded branch's open PR reported" "$OUT" "OPEN #700 $SWP_U/1700 (pr_url recorded)"
+    swp_no "SWP-REC1: no STALE-PLAN" "STALE-PLAN #700"
+    swp_eq "SWP-REC1: pr_url in ledger" "$(swp_item 700 pr_url)" "$SWP_U/1700"
+
+    swp_reset; swp_rec renamed-700 stale-700; swp_pr renamed-700 1700 MERGED; swp_run
+    swp_eq "SWP-REC2: merged via record marks the row merged" "$(swp_item 700 status)" merged
+    if grep -qF 'issue close' "$SWP/gh.log"; then fail "SWP-REC2: closes no issue"
+    else ok "SWP-REC2: closes no issue"; fi
+
+    swp_reset; printf '128\n' > "$SWP/fx/gitconfig.rc"; swp_run
+    want "SWP-REC3: failed config probe is unknown" "$OUT" "SKIP #700 unknown (git config failed)"
+    swp_eq "SWP-REC3: exits 1" "$RC" 1
+    swp_same "SWP-REC3: ledger byte-identical"
+
+    swp_reset; swp_rec alpha-700 stale-700; swp_rec beta-700 stale-700; swp_pr alpha-700 1700 OPEN; swp_run
+    want "SWP-REC4a: every recorded branch is asked" "$OUT" "OPEN #700 $SWP_U/1700"
+    swp_reset; swp_rec alpha-700 stale-700; swp_rec beta-700 stale-700
+    swp_pr alpha-700 1700 OPEN; swp_pr beta-700 1701 OPEN; swp_run
+    want "SWP-REC4b: two PRs are ambiguous" "$OUT" "SKIP #700 unknown (2 PRs for head alpha-700,beta-700)"
+
+    swp_reset; swp_rec near-a stale-7001; swp_rec near-b old-stale-700
+    swp_pr near-a 1700 OPEN; swp_pr near-b 1701 OPEN; swp_run
+    want "SWP-REC5: a near-miss plan id is no match" "$OUT" "STALE-PLAN #700"
+
+    swp_reset; swp_rec renamed-700 stale-700; swp_pr stale-700 1706 OPEN; swp_run
+    want "SWP-REC6: falls back to the slug branch" "$OUT" "OPEN #700 $SWP_U/1706"
+
+    swp_reset; swp_rec other-702 fix-702; swp_pr other-702 1799 MERGED; swp_run
+    want "SWP-REC7: an ad-hoc row ignores records" "$OUT" "OPEN #702 $SWP_U/1702"
+    if grep -qF 'issue close' "$SWP/gh.log"; then fail "SWP-REC7: closes no issue"
+    else ok "SWP-REC7: closes no issue"; fi
+
+    swp_reset; swp_open 1710 $'Summary\n\nCloses a-jay85/IBL5-backlog#700'; swp_run
+    want "SWP-ISS1a: open PR closing the issue is reported" "$OUT" "OPEN-BY-ISSUE #700 stale-700 $SWP_U/1710"
+    swp_no "SWP-ISS1a: no STALE-PLAN" "STALE-PLAN #700"
+    swp_eq "SWP-ISS1a: pr_url not written" "$(swp_item 700 pr_url)" ""
+    swp_reset; swp_open 1711 'fixes: a-jay85/IBL5-backlog#701.'; swp_run
+    want "SWP-ISS1b: plan-less row is reported" "$OUT" "OPEN-BY-ISSUE #701 zombie-701 $SWP_U/1711"
+    swp_same "SWP-ISS1b: plan-less row is not flipped"
+
+    swp_reset; swp_open 1712 'Closes a-jay85/IBL5-backlog#7001 and closes a-jay85/IBL5-backlog#1700'; swp_run
+    want "SWP-ISS2a: a longer issue number is no match" "$OUT" "STALE-PLAN #700"
+    swp_reset; swp_open 1713 'Refs a-jay85/IBL5-backlog#700. Discloses a-jay85/IBL5-backlog#700. Closes checks 3 and 700.'; swp_run
+    want "SWP-ISS2b: a mention without a closing keyword is no match" "$OUT" "STALE-PLAN #700"
+
+    swp_reset; GH_FAIL_ON="--state open" swp_run
+    want "SWP-ISS3: failed lookup says so" "$OUT" "PR-UNKNOWN #700 stale-700 (open-PR lookup failed; not flipped)"
+    swp_no "SWP-ISS3: failed lookup never claims no PR" "no PR"
+    swp_same "SWP-ISS3: ledger byte-identical"
+    swp_eq "SWP-ISS3x: failed lookup exits 1" "$RC" 1
+
+    swp_reset; jq -n '[range(200) | {url:"u",body:""}]' > "$SWP/fx/prs-open.json"; swp_run
+    want "SWP-ISS4: a full page may be truncated" "$OUT" "PR-UNKNOWN #701"
+    swp_same "SWP-ISS4: ledger byte-identical"
+    rm -rf "$SWP"
+}
+[ "${1:-}" = "--plan-refs" ] || swp_cases
+if [ "${1:-}" = "--sweep-prs" ]; then h_done; fi
 
 # ── C1: --help lists new subcommands ──────────────────────────────────────────
 OUT="$("$SCRIPT" --help 2>&1)"; RC=$?
@@ -2505,6 +2616,7 @@ JSON
 }
 JSON
     touch "$SW/claude-plans/stale-193.md" "$SWQ/live-194.md"
+    printf '[]\n' > "$T/fx/prs-open.json"
     rm -f "$T/gh.log"
 }
 sw_item() { jq -r --argjson n "$2" --arg k "$3" '.items[] | select(.issue_num==$n) | .[$k]' "$1"; }

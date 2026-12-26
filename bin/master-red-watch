@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # bin/master-red-watch — rerun or alert on a red master gating run.
-# Usage: bin/master-red-watch (--on-run --run-id=N | --sweep --markers=DIR) [flags]
+# Usage: bin/master-red-watch (--on-run --run-id=N | --sweep --markers=DIR | --state) [flags]
 #
 # "Master is red" means the newest run of a gating workflow on master concluded
-# failure on run attempt 2 or later. A cancelled or in-progress run is unknown,
-# and nothing falls back past the newest run.
+# failure on run attempt 2 or later. A cancelled or in-progress run is never red.
+# --state then reads the newest run that passed or failed: green after a pass,
+# unsettled after a failure.
 #
 #   --on-run --run-id=N  one finished run (deploy-auto-retry.yml job master-gate):
 #                        rerun its failed jobs on attempt 1, alert after that.
 #   --sweep              the 4-hour check (all-checks-settled-sweep.yml): alert
 #                        once when red for 4 hours, and post a missed attempt-2
 #                        alert after 30 minutes. Needs --markers.
+#   --state              read only: print one JSON object with each gating workflow's
+#                        state (bin/errors-watch reads it on the Mac).
 #
 # Flags: --repo=OWNER/NAME --markers=DIR --msg-file=PATH --now=EPOCH --dry-run
 # Output: action=none|skip-stale|rerun|alert (on-run), alert=0|1 (sweep).
@@ -26,7 +29,7 @@ repo=${GITHUB_REPOSITORY:-}
 
 usage() {
   echo "master-red-watch: $1" >&2
-  echo 'usage: master-red-watch (--on-run --run-id=N | --sweep --markers=DIR) [--repo=OWNER/NAME] [--msg-file=PATH] [--now=EPOCH] [--dry-run]' >&2
+  echo 'usage: master-red-watch (--on-run --run-id=N | --sweep --markers=DIR | --state) [--repo=OWNER/NAME] [--msg-file=PATH] [--now=EPOCH] [--dry-run]' >&2
   exit 2
 }
 
@@ -44,8 +47,8 @@ now=""
 dry_run=0
 for arg in "$@"; do
   case "$arg" in
-    --on-run | --sweep)
-      [ -z "$mode" ] || usage 'give exactly one of --on-run or --sweep'
+    --on-run | --sweep | --state)
+      [ -z "$mode" ] || usage 'give exactly one of --on-run or --sweep or --state'
       mode="${arg#--}" ;;
     --run-id=*) run_id="${arg#*=}" ;;
     --repo=*) repo="${arg#*=}" ;;
@@ -58,7 +61,7 @@ for arg in "$@"; do
   esac
 done
 [ -n "$repo" ] || { echo 'master-red-watch: no repo (set GITHUB_REPOSITORY or --repo)' >&2; exit 2; }
-[ -n "$mode" ] || usage 'give exactly one of --on-run or --sweep'
+[ -n "$mode" ] || usage 'give exactly one of --on-run or --sweep or --state'
 [ -n "$now" ] || now=$(date +%s)
 
 emit() {
@@ -127,6 +130,33 @@ sweep() {
   fi
 }
 
+# state: red = the newest run failed on attempt 2 or later (same test as sweep and the brake).
+# green = the newest run that ended in success or failure is a success, and no newer run is on a
+# rerun without a result. Anything else is unsettled.
+state() {
+  local name file row
+  local rows=()
+  while IFS=$'\t' read -r name file <&3; do
+    row=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=50" | jq -ce --arg name "$name" --arg file "$file" ' # pipefail-ok: the last line of this statement falls back to api_fail
+      (.workflow_runs | if type == "array" then . else error("no run list") end) as $r
+      | ($r[0]) as $n
+      | ([$r[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure"))][0]) as $d
+      | ([$r[] | select(.status == "completed" and .conclusion == "success")][0]) as $g
+      | {name: $name, file: $file, run_id: $n.id, attempt: $n.run_attempt, sha: $n.head_sha, url: $n.html_url, created_at: $n.created_at,
+         green_run_id: $g.id, green_sha: $g.head_sha,
+         state: (if $n == null then "none"
+                 elif $n.status == "completed" and $n.conclusion == "failure"
+                   and (($n.run_attempt // 1) >= 2) then "red"
+                 # A rerun above the last result may still turn out red.
+                 elif any($r[]; .id > ($d.id // 0) and (.run_attempt // 1) >= 2) then "unsettled"
+                 elif $d.conclusion == "success" then "green"
+                 else "unsettled" end)}') || api_fail "state of $file"
+    rows+=("$row")
+  done 3<<<"$GATING_WORKFLOWS"
+  printf '%s\n' "${rows[@]}" | jq -sc '{state: (if any(.[]; .state == "red") then "red"
+    elif all(.[]; .state == "green" or .state == "none") then "green" else "unsettled" end), workflows: .}'
+}
+
 case "$mode" in
   on-run)
     case "$run_id" in '' | *[!0-9]*) usage '--on-run needs a numeric --run-id' ;; esac
@@ -134,4 +164,5 @@ case "$mode" in
   sweep)
     [ -n "$markers" ] || usage '--sweep needs --markers'
     sweep ;;
+  state) state ;;
 esac

@@ -1,6 +1,6 @@
 ---
 description: Companion to headless-marker-contract.md — attaches only when bin/plan-now or bin/test-plan-now is touched, never on a general bin/ edit. Contains the historical rationale for the headless marker rule and bin/plan-now draft-recovery fallback internals (Leg A and Leg B). Read when debugging a missing-marker failure or modifying bin/plan-now recovery logic.
-last_verified: 2026-12-22
+last_verified: 2026-12-26
 paths:
   - "bin/plan-now"
   - "bin/test-plan-now"
@@ -104,7 +104,10 @@ appear. The `RESULT no-plan` branch sits before recovery in the verdict chain, s
 halted run never has a draft adopted or queued, and it never runs `check-plan`.
 Its DM goes to #dev, because a post in #errors makes `bin/errors-watch` start a session
 that checks the same claim again. The DM also prints a `bin/backlog close` command
-when the `/plan` line is exactly `Resolve backlog#N`, or that plus the issue's live GitHub title
-in parentheses and an optional "Read the issue first" sentence. Any other wording, or a failed
-title lookup, prints no command (`run_backlog_issue`).
+when the first `/plan` line is `/plan <verb> [the] <ref>`. The verb is resolve, fix, close,
+implement, address, finish or ship. The ref is `[[a-jay85/]IBL5-]backlog[ issue][ ]#N`.
+After the ref comes nothing, a period, or the issue's live GitHub title in parentheses. After the
+title comes nothing, a period, `. Read it.` or `. Read the issue first.` (optionally naming the
+`gh issue view` command). Any other wording, or a failed title lookup, prints no command
+(`run_backlog_issue`).
 `bin/test-plan-now` pins it in its `NO_PLAN:` section.

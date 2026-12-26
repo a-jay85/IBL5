@@ -30,7 +30,9 @@ pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version pa
 usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
 harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
-tokens_runner_unparsed_record heredocs_bogus_rejected"
+tokens_runner_unparsed_record heredocs_bogus_rejected
+gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_heredocs
+gate_every_shape gate_batches gate_no_shfmt gate_parse_error"
 
 h_tmp T
 trap 'h_cleanup' EXIT
@@ -60,6 +62,18 @@ has() {
     else
         h_fail "$label" "missing row [$want] in [$OUT]"
     fi
+}
+
+# sg <python line...>: runs the lines with shell_gate imported. Sets OUT, ERR, RC.
+# In them, show(unit) names a unit by kind and first word, and units(file) reads one file.
+sg() {
+    RC=0
+    OUT="$(python3 -c "$(printf '%s\n' 'import os, sys' 'sys.dont_write_bytecode = True' \
+        "sys.path.insert(0, '$SCRIPT_DIR/lib')" "os.chdir('$T')" 'import shell_gate as g' \
+        'def show(u):' '    if u is None: return "-"' '    return u.kind + (":" + u.words[0].value if u.words else "")' \
+        'def units(name): return g.read_scripts([name], heredocs="parse")[0].units' \
+        'def cmds(name): return [u for u in units(name) if u.kind == "cmd"]' "$@")" 2> "$T/err")" || RC=$?
+    ERR="$(cat "$T/err")"
 }
 
 # seq_of: prints "kind:value" for each token row (no file, comment or end rows).
@@ -343,7 +357,7 @@ wf_missing_install() {
         /^[a-z_-]+:/ { injobs = ($0 ~ /^jobs:/) }
         injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { inst = 0; next }
         /bin\/install-shfmt/ { inst = 1; next }
-        /(check-claude-cli-invocation|check-pipefail-grep-q|test-shell-words|test-post-merge-agent-row|test-owner-approve)/ {
+        /(check-claude-cli-invocation|check-pipefail-grep-q|check-gh-list-limit|check-loop-stdin-consumed-by-child|check-pipe-without-pipefail|test-shell-words|test-post-merge-agent-row|test-owner-approve)/ {
             if ($0 ~ /^[[:space:]]*#/ || $0 ~ /name:/) next
             if (!inst) { print FILENAME ":" FNR ": " $0 }
         }
@@ -423,6 +437,117 @@ case_heredocs_bogus_rejected() {
     fx hz.sh 'echo hi'
     run --heredocs=bogus "$T/hz.sh"
     h_eq "heredocs_bogus_rejected: exit 2" 2 "$RC"
+}
+
+# The gate_* cases cover bin/lib/shell_gate.py, which groups the token stream into commands.
+case_gate_words() {
+    fx gw.sh 'gh pr "list"' 's\sh h' 'gh p"r" list' 'A=1 B="x y" run $z'
+    sg 'for u in cmds("gw.sh"): print(" ".join(w.value for w in u.words), u.line)'
+    h_eq "gate_words: quoted, escaped and split spellings decode" \
+        $'gh pr list 1\nssh h 2\ngh pr list 3\nrun $z 4' "$OUT"
+    sg 'u = cmds("gw.sh")[3]; print([a.partition("=")[0] for a in u.assigns], u.words[1].dynamic, u.words[0].dynamic)'
+    h_eq "gate_words: assignments stay out of the command word" "['A', 'B'] True False" "$OUT"
+}
+
+case_gate_two_line_string() {
+    fx gs.sh 'echo "run' 'gh pr list --state open"'
+    sg 'print([u.words[0].value for u in cmds("gs.sh")])'
+    h_eq "gate_two_line_string: quoted text is no command" "['echo']" "$OUT"
+}
+
+case_gate_loops() {
+    fx gl.sh 'while read -r a; do' '  ssh h' 'done < in.txt' 'git log | while read -r b; do echo "$b"; done' \
+        'until ok; do nap; done' 'for f in $(ls); do cat "$f"; done'
+    sg 'for u in units("gl.sh"):' \
+        '    if u.kind == "loop": print(u.keyword, u.redirs, u.piped_in, u.line, u.end_line)'
+    h_eq "gate_loops: keyword, redirect, pipe and range" \
+        $'while [\'<\'] False 1 3\nwhile [] True 4 4\nuntil [] False 5 5\nfor [] False 6 6' "$OUT"
+    sg 'print(" ".join(show(u) + "=" + u.region for u in cmds("gl.sh")))'
+    h_eq "gate_loops: test commands are cond, the rest body" \
+        "cmd:read=cond cmd:ssh=body cmd:git=body cmd:read=cond cmd:echo=body cmd:ok=cond cmd:nap=body cmd:ls=body cmd:cat=body" "$OUT"
+}
+
+case_gate_nesting() {
+    fx gn.sh 'git log | case x in x) a1 ;; *) a2 ;; esac' 'if [[ $(probe) ]]; then if t2; then b2; else c2; fi; fi' \
+        'x="$(gh pr list | jq .)"' 'done_with "$(inner "$(deep)")"'
+    sg 'for u in cmds("gn.sh"): print(show(u), show(u.parent), u.region)'
+    h_eq "gate_nesting: parent and region" "$(printf '%s\n' 'cmd:git - body' 'cmd:a1 case:x body' 'cmd:a2 case:x body' \
+        'cmd:probe subst body' 'cmd:t2 if cond' 'cmd:b2 if body' 'cmd:c2 if body' 'cmd - body' 'cmd:gh subst body' \
+        'cmd:jq subst body' 'cmd:done_with - body' 'cmd:inner subst body' 'cmd:deep subst body')" "$OUT"
+    sg 'print([u.piped_in for u in units("gn.sh") if u.kind == "case"])' \
+        'print([show(g.outer_statement(u)) for u in cmds("gn.sh") if show(u) in ("cmd:deep", "cmd:gh", "cmd:b2")])'
+    h_eq "gate_nesting: piped case, and the statement around a substitution" \
+        $'[True]\n[\'cmd:b2\', \'cmd\', \'cmd:done_with\']' "$OUT"
+}
+
+case_gate_stdin_fed() {
+    fx gf.sh 'cat list | ssh h run' 'ssh h 3< f' 'ssh h < f' 'ssh h 0< f' 'ssh h <<< x' 'ssh h > out 2>&1' 'cat a || ssh h' 'x |& ssh h'
+    sg 'print([g.stdin_fed(u) for u in cmds("gf.sh") if u.words[0].value == "ssh"])'
+    h_eq "gate_stdin_fed: piped yes, fd 3 no, < and 0< and <<< yes, output no, || no, |& yes" \
+        "[True, False, True, True, True, False, False, True]" "$OUT"
+}
+
+case_gate_lists() {
+    fx gi.sh 'one &&' '  two ||' '  three' 'four & five; six'
+    sg 'for u in cmds("gi.sh"): print(show(u), repr(u.prev_op), repr(u.next_op), show(u.following), u.list_start, u.list_end, u.last_in_parent)'
+    h_eq "gate_lists: operators, siblings and list range" "$(printf '%s\n' "cmd:one '' '&&' cmd:two 1 3 False" \
+        "cmd:two '&&' '||' cmd:three 1 3 False" "cmd:three '||' ';' cmd:four 1 3 False" "cmd:four ';' '&' cmd:five 4 4 False" \
+        "cmd:five '&' ';' cmd:six 4 4 False" "cmd:six ';' ';' - 4 4 True")" "$OUT"
+}
+
+case_gate_functions() {
+    fx gu.sh 'f() { b1; }' 'function g { b2; }' 'h() ( b3 )' 'after'
+    sg 'for u in cmds("gu.sh"): print(show(u), show(u.parent), show(u.parent.parent) if u.parent else "-")'
+    h_eq "gate_functions: three spellings hold their body" \
+        $'cmd:b1 brace func:f\ncmd:b2 brace func:g\ncmd:b3 paren func:h\ncmd:after - -' "$OUT"
+}
+
+case_gate_heredocs() {
+    fx gh.sh "bash <<'EOF'" 'gh pr list' 'EOF' 'cat <<X' 'it is $(date)' 'X'
+    sg 's = g.read_scripts(["gh.sh"], heredocs="parse")[0]' \
+        'print([(show(u), show(u.parent), u.line) for u in g.commands(s)], [w.value for w in s.heredoc_words])'
+    h_eq "gate_heredocs: a shell body is read" \
+        "[('cmd:bash', '-', 1), ('cmd:cat', '-', 4), ('cmd:gh', 'heredoc', 2), ('cmd:it', 'heredoc', 5), ('cmd:date', 'subst', 5)] ['EOF', 'X']" "$OUT"
+    sg 's = g.read_scripts(["gh.sh"])[0]' 'print([show(u) for u in g.commands(s)])'
+    h_eq "gate_heredocs: skipped by default" "['cmd:bash', 'cmd:cat']" "$OUT"
+}
+
+case_gate_every_shape() {
+    fx ge.sh '((n++)) || let n=1' '[[ -n $a && ( $b == x* || $c =~ ^[a-z]+$ ) ]] && y' 'arr=(a "$(m1)" c)' 'declare -A map=([k]=v)' \
+        'coproc CP { rd; }' 'time slow' '! neg' 'case "$x" in a|b) one ;& c) ;; esac' 'select s in a b; do pick; done' \
+        'for ((i=0; i<3; i++)); do step; done' 'diff <(left) >(right)' '{ grp; } 2>&1 | tail -1' 'while read -r l; do :; done < <(feed)' \
+        'x=`old`' 'if a; then b; elif c; then d; else e; fi' 'for w; do args; done' 'cmd1 | cmd2 |& cmd3 &' 'exec 3< f' "echo \$'a\\nb'"
+    sg 's = g.read_scripts(["ge.sh"], heredocs="parse")[0]' 'print(s.error)' 'print(" ".join(show(u)[4:] for u in g.commands(s)))'
+    h_eq "gate_every_shape: rc 0" 0 "$RC"
+    h_eq "gate_every_shape: each command found once" \
+        $'None\ny  m1 declare rd slow neg one pick step diff left right grp tail read : feed  old a b c d e args cmd1 cmd2 cmd3 exec echo' "$OUT"
+}
+
+case_gate_batches() {
+    mkdir -p "$T/many"
+    local i
+    for i in $(seq 0 119); do printf 'c%s\n' "$i" > "$T/many/$i.sh"; done
+    sg 'paths = ["many/%d.sh" % i for i in range(120)]' 'got = g.read_scripts(paths)' \
+        'print([s.path for s in got] == paths, [s.units[0].words[0].value for s in got] == ["c%d" % i for i in range(120)])'
+    h_eq "gate_batches: 120 files come back in order" "True True" "$OUT"
+    sg 'print(g.read_scripts([]))'
+    h_eq "gate_batches: no path, no walker" "[]" "$OUT"
+}
+
+case_gate_no_shfmt() {
+    fx gm.sh 'true'
+    mkdir -p "$T/gemptybin" "$T/ghome"
+    sg 'os.environ.update(PATH="'"$T"'/gemptybin", HOME="'"$T"'/ghome", XDG_CACHE_HOME="'"$T"'/ghome")' \
+        'try: g.read_scripts(["gm.sh"])' 'except g.GateError as e: print("GateError", e)'
+    h_contains "gate_no_shfmt: GateError" "$OUT" "GateError"
+    h_contains "gate_no_shfmt: names the installer" "$OUT" "bin/install-shfmt"
+}
+
+case_gate_parse_error() {
+    fx gp.sh 'if true; then'
+    fx gq.sh 'fine'
+    sg 'a, b = g.read_scripts(["gp.sh", "gq.sh"])' 'print(bool(a.error), b.error, show(b.units[0]))'
+    h_eq "gate_parse_error: set on the broken file only" "True None cmd:fine" "$OUT"
 }
 
 # --- dispatch -----------------------------------------------------------------------

@@ -1,7 +1,8 @@
 """shell-words: decode shell words and pipelines from the shfmt syntax tree.
 
-Both shell gates (bin/check-claude-cli-invocation and bin/check-pipefail-grep-q)
-read shell through this one walker, so a quoting spelling is decoded once.
+Five shell gates read shell through this one walker, so a quoting spelling is decoded
+once: bin/check-claude-cli-invocation, bin/check-pipefail-grep-q, bin/check-gh-list-limit,
+bin/check-pipe-without-pipefail and bin/check-loop-stdin-consumed-by-child.
 
 usage: python3 -I bin/lib/shell-words.py [--view=tokens|pipes] [--format=tsv|json]
            [--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...

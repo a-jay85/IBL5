@@ -786,11 +786,14 @@ _CC_MAX_CHARS = 300
 # GitHub turns a bare URL into a link before it pairs backticks, and the link runs to the
 # next whitespace or `<`. A code span glued to a URL loses its opening backtick to the link.
 _CC_GLUED_URL_RE = re.compile(
-    r"(`[^`]*`)|((?:https?://|ftp://|www\.)[^\s<`]*)(?=`)", re.I)
+    r"(`[^`]*`)|((?:https?://|ftp://|www\.)[^\s<`]*)(?<!\\)(?=`)", re.I)
 
 
 def _cc_unglue_urls(text: str) -> str:
-    """Put one space between a bare URL and the code span glued to it."""
+    """Put one space between a bare URL and the code span glued to it.
+
+    A backslash before the backtick already escapes it, so that pair is left alone.
+    """
     return _CC_GLUED_URL_RE.sub(lambda m: m[1] or m[2] + " ", text)
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
 # HTML entity matches first, so no zero-width space lands inside one. After a letter or a
@@ -824,6 +827,8 @@ def _cc_text(text: str) -> str:
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
+    # before the escaping: a URL would also swallow an escaped backtick and the `&lt;` after it
+    out = _cc_unglue_urls(out)
     # `&lt;` shows as written inside a code span, so a field with `<` keeps no spans
     escape_spans = "<" in out or "``" in out or "\\`" in out or out.count("`") % 2 == 1
     if escape_spans:
@@ -832,8 +837,6 @@ def _cc_text(text: str) -> str:
         # a lone backslash would escape the `&` of `&lt;` and show the entity as text
         out = re.sub(r"(\\+)<", r"\1\1<", out)
     out = out.replace("<", "&lt;")
-    if not escape_spans:  # escaped backticks open no span, and a space could revive one
-        out = _cc_unglue_urls(out)
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     if escape_spans:  # after the keyword pass, which needs the plain `#12`
         out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)

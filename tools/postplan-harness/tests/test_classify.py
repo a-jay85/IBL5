@@ -1571,6 +1571,9 @@ def test_render_close_calls_breaks_closing_keyword():
     ("ftp://x.com/`@name`", "ftp://x.com/ `@name`"),
     ("www.example.com/`@name`", "www.example.com/ `@name`"),
     ("`a`http://x.com/`b`", "`a`http://x.com/ `b`"),
+    # a `<` field escapes its backticks, and the URL must still stop before them
+    ("open http://x.localhost/ibl5/`<table>`",
+     "open http://x.localhost/ibl5/ \\`&lt;table>\\`"),
 ])
 def test_render_close_calls_splits_url_from_glued_code_span(field, want):
     block = render_close_calls([(field, "b", "c")])

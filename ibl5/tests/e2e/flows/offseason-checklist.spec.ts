@@ -8,10 +8,9 @@ import { setAward } from '../helpers/test-state';
 // Selectors mirror OffseasonChecklistView.php (li[data-step-key], .lcp-step-status[data-status],
 // .lcp-step-last-run, button[name=offseason_action], .ibl-alert flash).
 //
-// No test here runs a successful rollover or champion award: a success would move the seed's
-// 2026 picks and insert awards into the shared CI database other specs count. PHPUnit DB tests
-// own the success paths. Every row below exercises a state the POST leaves unchanged, or toggles
-// state through test-state.php and resets it in afterEach.
+// The success presses live in pick-rollover-press.spec.ts and champion-award-press.spec.ts, which
+// run in the mutators project. Every row below exercises a state the POST leaves unchanged, or
+// toggles state through test-state.php and resets it in afterEach.
 //
 // Seed facts (fixtures/ci-seed.sql): Current Season Ending Year = 2026, Current Season Phase =
 // Free Agency, ibl_draft has 4 rows for 2026 with player = '' (draft open), no

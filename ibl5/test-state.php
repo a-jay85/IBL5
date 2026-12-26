@@ -135,6 +135,7 @@ $knownActions = [
     'get-allstar-name',
     'get-awards',
     'get-google-sheet-connection',
+    'get-pick-rollover',
     'get-plr-snapshots',
     'get-retirees',
     'get-votes',
@@ -172,6 +173,7 @@ $knownActions = [
     'set-eoy-votes',
     'set-leaders-htm',
     'set-offseason-step-log',
+    'set-pick-rollover-fixture',
     'set-player-name',
     'set-stat-leader-files',
     'set-title-fixture',
@@ -1444,6 +1446,98 @@ if ($method === 'DELETE' && $action === 'set-offseason-step-log') {
         $stmt->close();
     }
     echo json_encode(['step_log' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// Draft pick rollover fixture for flows/pick-rollover-press.spec.ts.
+//   DELETE ?action=set-pick-rollover-fixture&present=1  plant a finished draft and five picks
+//   DELETE ?action=set-pick-rollover-fixture&present=0  remove them and every row the press wrote
+//   GET    ?action=get-pick-rollover                    read the pick, history and step log rows
+// The years are fixed here, so a request can never point the deletes at real picks.
+// present=1 clears first, so a run that crashed before its cleanup does no harm.
+if (($method === 'DELETE' && $action === 'set-pick-rollover-fixture') || ($method === 'GET' && $action === 'get-pick-rollover')) {
+    $year = 2044;
+    $otherYear = 2045;
+    $futureYear = 2050;
+    $stepKey = 'draft_pick_rollover';
+    $marker = '__e2e_rollover';
+    $present = (int)($_GET['present'] ?? -1);
+    if ($action === 'set-pick-rollover-fixture' && $present !== 0 && $present !== 1) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-pick-rollover-fixture requires present=0 or present=1']);
+        $db->close();
+        exit;
+    }
+    $run = static function (string $sql, string $types, int|string ...$params) use ($db): void {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $stmt->close();
+    };
+    $read = static function (string $sql, string $types, int|string ...$params) use ($db): array {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        return $rows;
+    };
+
+    try {
+        if ($action === 'get-pick-rollover') {
+            $columns = 'pickid, ownerofpick, owner_teamid, teampick, teampick_teamid, year, round, notes';
+            $response = [
+                'live' => $read("SELECT {$columns} FROM ibl_draft_picks WHERE year IN (?, ?, ?) ORDER BY pickid", 'iii', $year, $otherYear, $futureYear),
+                'history' => $read("SELECT {$columns} FROM ibl_draft_picks_history WHERE year IN (?, ?, ?) ORDER BY pickid", 'iii', $year, $otherYear, $futureYear),
+                'step_log' => $read('SELECT season_year, summary FROM ibl_offseason_step_log WHERE step_key = ? AND season_year = ? ORDER BY id', 'si', $stepKey, $year),
+                'real_team_ids' => array_column(
+                    $read('SELECT teamid FROM ibl_team_info WHERE teamid BETWEEN 1 AND ? ORDER BY teamid', 'i', \League\League::MAX_REAL_TEAMID),
+                    'teamid',
+                ),
+            ];
+        } else {
+            $db->begin_transaction();
+            foreach (['ibl_draft_picks', 'ibl_draft_picks_history'] as $table) {
+                $run("DELETE FROM {$table} WHERE year IN (?, ?, ?)", 'iii', $year, $otherYear, $futureYear);
+            }
+            $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_offseason_step_log WHERE step_key = ? AND season_year = ?', 'si', $stepKey, $year);
+
+            if ($present === 1) {
+                // One slot, already used, so the draft counts as finished.
+                $run("INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, 'E2E Rollover Pick', 1, 1)", 'is', $year, $marker);
+                // [owner teamid, original teamid, year, round]
+                $picks = [
+                    [2, 1, $year, 1],       // traded: team 2 owns team 1's pick
+                    [2, 2, $year, 1],
+                    [1, 1, $year, 2],
+                    [1, 1, $otherYear, 1],  // another year, must stay live
+                    [2, 1, $futureYear, 1], // already traded, must not be added again
+                ];
+                foreach ($picks as [$owner, $original, $pickYear, $round]) {
+                    $run(
+                        'INSERT INTO ibl_draft_picks (ownerofpick, owner_teamid, teampick, teampick_teamid, year, round, notes)
+                         SELECT o.team_name, o.teamid, t.team_name, t.teamid, ?, ?, ?
+                         FROM ibl_team_info o JOIN ibl_team_info t ON t.teamid = ? WHERE o.teamid = ?',
+                        'iisii',
+                        $pickYear,
+                        $round,
+                        $marker,
+                        $original,
+                        $owner,
+                    );
+                }
+            }
+            $db->commit();
+            $response = ['pick_rollover_fixture' => $present === 1 ? 'inserted' : 'removed'];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }

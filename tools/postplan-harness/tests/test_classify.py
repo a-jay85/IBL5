@@ -1599,6 +1599,21 @@ def test_render_close_calls_adds_no_space_before_escaped_backtick():
     assert "http://x.com/\\`&lt;b>" in block
 
 
+@pytest.mark.parametrize("field, want", [
+    # a stray backtick pairs with the glued one, so the field keeps no spans
+    ("it`s at http://x.com/`<table>`", "it\\`s at http://x.com/ \\`&lt;table>\\`"),
+    ("it`s at http://x.com/`b`", "it\\`s at http://x.com/ \\`b\\`"),
+    ("see `http://x.com/` <b>", "see \\`http://x.com/ \\` &lt;b>"),
+    ("see http://x.com/<b>", "see http://x.com/ &lt;b>"),
+    ("see http://x.com/\\<b>", "see http://x.com/\\ &lt;b>"),
+    ("see www.x.com<`b`", "see www.x.com &lt;\\`b\\`"),
+    ("use https://<host>/a", "use https://&lt;host>/a"),  # no host, so GitHub links nothing
+])
+def test_render_close_calls_escaped_field_ends_url_before_escape(field, want):
+    """A URL runs through an escaped backtick or `&lt;`, so a space ends it first."""
+    assert f"**Chose:** {want} **Other option:**" in render_close_calls([(field, "b", "c")])
+
+
 def test_render_close_calls_keeps_text_on_one_line():
     block = render_close_calls([("x\n## Manual Testing\n- [ ] y", "b", "c")])
     headings = [ln for ln in block.splitlines() if ln.startswith("#")]

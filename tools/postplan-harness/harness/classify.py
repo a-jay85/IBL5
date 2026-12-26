@@ -795,6 +795,14 @@ def _cc_unglue_urls(text: str) -> str:
     A backslash before the backtick already escapes it, so that pair is left alone.
     """
     return _CC_GLUED_URL_RE.sub(lambda m: m[1] or m[2] + " ", text)
+
+
+# In a field that keeps no code spans, a URL also runs through an escaped backtick or a
+# `&lt;`. So every backtick or `<` right after a URL gets the space, paired or not.
+_CC_URL_BEFORE_ESCAPE_RE = re.compile(
+    r"((?:https?://|ftp://|www\.)[^\s<`]+)(?=<|(?<!\\)`)", re.I)
+
+
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
 # HTML entity matches first, so no zero-width space lands inside one. After a letter or a
 # digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
@@ -832,6 +840,7 @@ def _cc_text(text: str) -> str:
     # `&lt;` shows as written inside a code span, so a field with `<` keeps no spans
     escape_spans = "<" in out or "``" in out or "\\`" in out or out.count("`") % 2 == 1
     if escape_spans:
+        out = _CC_URL_BEFORE_ESCAPE_RE.sub(r"\1 ", out)
         # an odd run of backslashes already escapes its backtick: leave it
         out = re.sub(r"(\\*)`", lambda m: m[0] if len(m[1]) % 2 else m[1] + "\\`", out)
         # a lone backslash would escape the `&` of `&lt;` and show the entity as text
@@ -910,7 +919,8 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     `block` therefore REMOVES the block — a plan whose hold section was deleted
     must not leave a stale one behind). Neither present: insert immediately
     before the first `^#{2,6}\\s*Manual\\s+Testing\\b` heading outside a fence or HTML
-    block when one exists, else append at the end. Exactly one marker, or END before BEGIN: insert a
+    block when one exists. Append at the end when there is none, or when
+    `_manual_testing_span` cannot tell what is fenced. Exactly one marker, or END before BEGIN: insert a
     fresh block by the same rule and leave the orphan (mirrors
     the other upserts: never silently rewrite a half-corrupt body).
     Empty body: return `block`.

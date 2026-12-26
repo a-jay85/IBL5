@@ -1656,7 +1656,28 @@ fi
 
 # Same class in bin/cleanup's own readers. A 141 here killed every wt-gc
 # sweep, so merged worktrees and their Docker stacks piled up.
-gbw_fn="$(sed -n '/^get_branch_for_worktree()/,/^}/p' "$CLEANUP")"
+gbw_fn="$(sed -n -e '/^get_branch_for_worktree()/,/^}/p' \
+    -e '/^list_live_worktrees()/,/^}/p' -e '/^worktree_records()/,/^}/p' "$CLEANUP")"
+
+# Two records for one path, the pruned one listed first: an --all dry run must
+# take the branch of the record a real run keeps.
+dupr_bin="$(mktemp -d)"
+cat > "$dupr_bin/git" <<'DUPR'
+#!/bin/bash
+printf 'worktree /tmp/dupr\nHEAD 0\nbranch refs/heads/dupr-pruned\n\n'
+printf 'worktree /tmp/dupr\nHEAD 0\nbranch refs/heads/dupr-live\n\n'
+DUPR
+chmod +x "$dupr_bin/git"
+dupr_out="$(PATH="$dupr_bin:$PATH" bash -c \
+    'set -euo pipefail; REPO_ROOT=/tmp; ALL=true; DRY_RUN=true; DUP_RECORD_REFS=" refs/heads/dupr-pruned"; eval "$1"; get_branch_for_worktree /tmp/dupr' \
+    _ "$gbw_fn")" || true
+if [ "$dupr_out" = "dupr-live" ]; then
+    pass "duplicate-record-dry-run-reads-live-branch"
+else
+    failcase "duplicate-record-dry-run-reads-live-branch (out=$dupr_out)"
+fi
+rm -rf "$dupr_bin"
+
 gbw_rc=0
 gbw_out="$(PATH="$gwp_bin:$PATH" bash -c \
     'set -euo pipefail; REPO_ROOT=/tmp; eval "$1"; get_branch_for_worktree /tmp/gwp-first' \

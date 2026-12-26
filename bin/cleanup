@@ -105,7 +105,7 @@ fi
 # Handles branches with slashes (e.g., refs/heads/feature/foo).
 get_branch_for_worktree() {
     local wt_path="$1"
-    git -C "$REPO_ROOT" worktree list --porcelain | awk -v wt="$wt_path" '
+    worktree_records | awk -v wt="$wt_path" '
         /^worktree / { cur = substr($0, 10) }
         /^branch / && cur == wt {
             # Strip refs/heads/ prefix
@@ -133,6 +133,17 @@ list_live_worktrees() {
                 }
                 /\nprunable/ { next }
                 { for (i = 1; i <= NF; i++) if ($i in dup) next; print }'
+    else
+        git -C "$REPO_ROOT" worktree list --porcelain
+    fi
+}
+
+# The records check_worktree reads one worktree's branch and lock from. --all
+# uses the live list, so a dry run never reads a record a real run would prune.
+# Named mode never prunes first, so it reads the raw list in both runs.
+worktree_records() {
+    if [ "${ALL:-false}" = true ]; then
+        list_live_worktrees
     else
         git -C "$REPO_ROOT" worktree list --porcelain
     fi
@@ -234,7 +245,7 @@ check_worktree() {
     # Check for git worktree lock. Claude Code agent worktrees are locked with
     # a reason containing the PID. If that PID is dead, the lock is stale.
     local lock_reason
-    lock_reason=$(git -C "$REPO_ROOT" worktree list --porcelain \
+    lock_reason=$(worktree_records \
         | awk -v wt="$wt_path" '
             /^worktree / { cur = substr($0, 10) }
             /^locked/ && cur == wt && !f { print substr($0, 8); f = 1 }

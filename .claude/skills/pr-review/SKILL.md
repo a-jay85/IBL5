@@ -1,12 +1,12 @@
 ---
 allowed-tools: Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr comment:*),
   Bash(gh issue view:*), Bash(gh search:*), Bash(gh pr list:*), Bash(gh api:*),
-  Bash(git log:*), Bash(git rev-parse:*), Bash(git show:*), Bash(source:*)
+  Bash(git log:*), Bash(git rev-parse:*), Bash(git show:*), Bash(source:*), Bash(tr:*)
 name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-23
+last_verified: 2026-12-25
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -34,14 +34,27 @@ gh pr diff --name-only
 
 ### 2c. Get the filtered diff and measure its size
 ```bash
-DIFF=$(gh pr diff)
+# gh exits 1 on a diff that holds terminal escape codes unless told to allow them.
+# An older gh lacks that flag. Any other gh failure keeps its stderr and exit code.
+fetch_pr_diff() {
+  local err rc=0
+  { err="$(gh pr diff --allow-escape-sequences 2>&1 1>&3 3>&-)" || rc=$?; } 3>&1
+  case "$err" in
+    *'unknown flag: --allow-escape-sequences'*) gh pr diff; return ;;
+  esac
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  return "$rc"
+}
+# tr deletes raw control bytes (tab, newline and CR stay) so none reaches a posted comment.
+DIFF=$(set -o pipefail; fetch_pr_diff | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177') \
+  || { echo "gh pr diff failed. Stop: do not review an empty or partial diff." >&2; exit 1; }
 # DIFF_FOR_SIZE excludes migration files from the byte count only — $DIFF stays unfiltered
 # so the reviewer sees the full diff; large migrations are excluded from the size measure
 # to prevent them from blowing the diff-chunking threshold.
 DIFF_FOR_SIZE=$(echo "$DIFF" | awk '/^diff --git/{if(/migrations\//){skip=1}else{skip=0}} skip==0{print}')
 DIFF_SIZE=$(echo "$DIFF_FOR_SIZE" | wc -c)
 echo "Diff size: $DIFF_SIZE bytes"
-echo "$DIFF"
+printf '%s\n' "$DIFF"  # not echo: zsh echo turns a literal \033 in the diff into a raw ESC byte
 ```
 
 Use `$DIFF` for all subsequent steps. Do NOT call `gh pr diff` again.

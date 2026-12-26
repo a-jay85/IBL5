@@ -333,7 +333,18 @@ def sync_to_remote(branch, worktree, *, run_git=None) -> str:
                                 f"could not update to origin/{branch}: {cause}",
                                 output=cause)
         head_r = _run(["rev-parse", "HEAD"], worktree)
-        return head_r.stdout.strip()
+        head = head_r.stdout.strip()
+        if head_r.returncode != 0 or not head:
+            # "" would read as synced to the caller, or as push disabled.
+            err = (head_r.stderr or "").strip()
+            why = (err.splitlines()[0] if err
+                   else f"git exited {head_r.returncode}" if head_r.returncode != 0
+                   else "git printed no commit id")
+            cause = f"could not read HEAD after the update: {why}"
+            raise HarnessError(SYNC_FAILED_KIND,
+                                f"could not update to origin/{branch}: {cause}",
+                                output=cause)
+        return head
     except HarnessError:
         raise
     except (subprocess.TimeoutExpired, OSError) as e:

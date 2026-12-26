@@ -60,6 +60,8 @@ interface DraftProcessorInterface
      * IMPORTANT BEHAVIORS:
      *  - If discord_id is not null: appends "**<@!DISCORD_ID>** is on the clock!" and module URL
      *  - If discord_id is null: appends completion message "The 2026 IBL Draft has officially concluded!"
+     *  - Pass null only when no pick remains. When the next team has no Discord ID,
+     *    call createTeamOnTheClockMessage() instead
      *  - Adds Markdown formatting (@mention for next owner, bold/emoji for completion)
      *  - Suitable for posting to #draft-picks Discord channel
      *  - Does NOT sanitize inputs – caller responsible for validation
@@ -80,6 +82,17 @@ interface DraftProcessorInterface
      *  // Returns: "With pick #5...John Smith!\n**🏁 __The 2026 IBL Draft has officially concluded!__ 🏁**"
      */
     public function createNextTeamMessage(string $baseMessage, ?int $discord_id, ?int $seasonYear): string;
+
+    /**
+     * Create the on-the-clock message for a team whose GM has no Discord ID
+     *
+     * Names the team without a Discord mention and links to the Draft module.
+     *
+     * @param string $baseMessage The base draft announcement (from createDraftAnnouncement)
+     * @param string $teamName The team that owns the next pick
+     * @return string The base message, the team on the clock and the module URL
+     */
+    public function createTeamOnTheClockMessage(string $baseMessage, string $teamName): string;
 
     /**
      * Get the success message HTML for display

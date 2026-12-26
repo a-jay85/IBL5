@@ -65,6 +65,7 @@ class LadderOutcome:
     resolved_files: tuple[str, ...]
     proof_out: str                    # full proof stdout of the final state
     trail: tuple[str, ...]            # one "<rung>: <reason>" per rung tried
+    refusal: Optional[HarnessError] = None  # a rung's model call was refused
 
 
 @dataclass(frozen=True)
@@ -206,6 +207,7 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
     current_proof = proof_out
     carried: list[str] = []
     trail: list[str] = []
+    refusal = None
 
     for name, fn in rungs:
         rung_ctx = dataclasses.replace(ctx, trail=tuple(trail))
@@ -213,9 +215,10 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
         try:
             attempt = fn(rung_ctx, current_proof)
         except HarnessError as exc:
-            if exc.kind == "llm-usage-limit":
-                trail.append(f"{name}: llm-usage-limit: {exc.detail}")
+            if exc.kind in ("llm-usage-limit", "llm-refusal"):
+                trail.append(f"{name}: {exc.kind}: {exc.detail}")
                 _reset(ctx, base_sha, untracked_before)
+                refusal = exc if exc.kind == "llm-refusal" else None
                 break
             trail.append(f"{name}: {exc.kind}: {exc.detail}")
             _reset(ctx, base_sha, untracked_before)
@@ -269,7 +272,7 @@ def run_ladder(ctx: LadderContext, proof_out: str, rungs) -> LadderOutcome:
             undo()
         _reset(ctx, base_sha, untracked_before)
 
-    return LadderOutcome("", (), current_proof, tuple(trail))
+    return LadderOutcome("", (), current_proof, tuple(trail), refusal)
 
 
 LADDER_TRAIL_CAP = 800

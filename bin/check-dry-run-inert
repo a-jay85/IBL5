@@ -17,7 +17,9 @@
 # What the gate flags, as <relpath>:<line>: <kind>: <snippet>:
 #   dry-run-write       an unguarded write in a file that names DRY_RUN: `>>` to a
 #                       target that is not a log, tmp, lock or /dev file, mkdir or tee
-#                       on such a target, or git fetch, git push, git update-ref.
+#                       on such a target, or git fetch, git push, git update-ref, or git
+#                       worktree prune without --dry-run (or its --dry prefix), -n, or a
+#                       short-flag cluster that holds n (-nv, -vn).
 #                       log, tmp, temp and lock count only as a whole name token
 #                       ($RUN_LOG, $TMPDIR, $logfile pass; $CATALOG, $ATTEMPTS_STATE
 #                       do not). A git command counts only by its subcommand, so
@@ -65,7 +67,7 @@ SCOPE_TOKEN = 'DRY_RUN'
 EXCLUDE_NAME_RE = re.compile(r'^test-')
 # git counts only when its subcommand (the first word after global options) writes, so
 # `git config --get fetch.prune` and `git help push` are reads.
-WRITE_CMD_RE = re.compile(r'(?<![\w-])(?:git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:fetch|push|update-ref)(?![\w.-])|mkdir\b|tee\b)')
+WRITE_CMD_RE = re.compile(r'(?<![\w-])(?:git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:fetch|push|update-ref|worktree\s+prune(?!.*\s(?:--dry(?:-r(?:un?)?)?|-[A-Za-z]*n[A-Za-z]*)(?![\w-])))(?![\w.-])|mkdir\b|tee\b)')
 APPEND_RE = re.compile(r'(?<![>&\d])>>\s*(\S+)')
 # log, tmp, temp and lock count only as a whole name token, so $CATALOG, $ATTEMPTS_STATE
 # and $HOME/templates are state targets. A trailing dir/file/f suffix ($TMPDIR, $logfile) still counts.

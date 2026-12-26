@@ -18,6 +18,12 @@
 # --min-idle-hours N: when N>0, suppress worktrees whose most-recently modified
 #   dirty/untracked file is newer than N hours (likely still in progress).
 #
+# A stale record (git marks it prunable: the folder is gone) gets no row.
+# `git worktree prune` drops it, and a deleted folder holds no work to report.
+#
+# WT_STATUS_RECORDS: `git worktree list --porcelain` text to classify instead of
+#   asking git. bin/cleanup passes the worktrees a real run would leave.
+#
 # NOTE: does NOT run `git fetch`. Relies on cached refs. Callers that need
 # freshness (e.g. bin/cleanup) fetch before calling this script.
 #
@@ -112,10 +118,15 @@ newest_dirty_mtime() {
     echo "$newest"
 }
 
+# The records to classify, without the stale ones. Read once, so the branch
+# lookup and the main loop always see the same worktrees.
+WT_RECORDS="$(awk 'BEGIN { RS = ""; ORS = "\n\n" } !/\nprunable/ { print }' \
+    <<< "${WT_STATUS_RECORDS:-$(git -C "$REPO_ROOT" worktree list --porcelain)}")"
+
 # get_branch_for_worktree <wt_path> — resolve branch name, strip refs/heads/.
 get_branch_for_worktree() {
     local wt_path="$1"
-    git -C "$REPO_ROOT" worktree list --porcelain | awk -v wt="$wt_path" '
+    awk -v wt="$wt_path" '
         /^worktree / { cur = substr($0, 10) }
         /^branch / && cur == wt {
             b = substr($0, 8)
@@ -123,7 +134,7 @@ get_branch_for_worktree() {
             print b
             exit
         }
-    '
+    ' <<< "$WT_RECORDS"
 }
 
 # classify_worktree <wt_path> — echoes "<CLASSIFICATION> <detail>" to stdout.
@@ -298,7 +309,7 @@ while IFS= read -r wt_path; do
     else
         printf "%-12s %-30s %s\n" "$classification" "$wt_name" "$detail_rest"
     fi
-done < <(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
+done < <(awk '/^worktree / { print substr($0, 10) }' <<< "$WT_RECORDS")
 
 if [ "$STALLED_ONLY" = true ] && [ "$HAS_UNSHIPPED" = true ]; then
     exit 1

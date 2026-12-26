@@ -237,6 +237,18 @@ def test_reviewer_call_raises_fails_closed(repo):
     _assert_restored(d, key, branch, pre)
 
 
+def test_reviewer_refusal_keeps_its_kind_and_stops(repo):
+    d, _master, key, branch = repo()
+    pre = _rev(d, "HEAD")
+    llm = _Llm(d, _merged(_ADAPTED), resolve_reply=_justification() + "\nRESOLVED",
+               adapt_reply=HarnessError("llm-refusal", "refused"))
+    with pytest.raises(HarnessError) as exc:
+        LiveGit(d, llm=llm).rebase_onto("origin/master")
+    assert exc.value.kind == "llm-refusal"
+    assert llm.purposes()[-1] == "conflict-adapt-review"  # no ladder rung after it
+    _assert_restored(d, key, branch, pre)
+
+
 def test_dropped_line_without_near_match_stays_lost(repo):
     d, _master, key, branch = repo()
     pre = _rev(d, "HEAD")

@@ -327,7 +327,7 @@ def test_mark_sticky_slim_held_marker_only_body():
     assert lines == [HOLD_LINE, fidelity.STICKY_MARKER]
 
 
-@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired", "llm-refusal"])
 def test_terminal_seat_error_disarms_before_the_stop(monkeypatch, tmp_path, kind):
     from harness.state import HarnessError
 

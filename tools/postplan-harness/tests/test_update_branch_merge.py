@@ -891,6 +891,26 @@ def test_sync_timeout_or_oserror_is_sync_failed(tmp_path, command, exc, says):
     assert "--keep" not in str(ei.value) and "'git'" not in str(ei.value)
 
 
+# An unread HEAD must not come back as "" (synced, or push disabled) (backlog#2803).
+@pytest.mark.parametrize("rc,out,err,says", [
+    (128, "", "fatal: bad object HEAD\nhint: advice\n", "fatal: bad object HEAD"),
+    (128, "", "", "git exited 128"),
+    (128, "HEAD\n", "", "git exited 128"),
+    (0, " \n", "", "git printed no commit id"),
+])
+def test_sync_unreadable_head_is_sync_failed(tmp_path, rc, out, err, says):
+    def run_git(args, cwd):
+        if args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, rc, out, err)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    assert str(ei.value) == ("sync-failed: could not update to origin/feat: "
+                             "could not read HEAD after the update: " + says)
+
+
 # Mutation: treat a failed `git status` as a clean tree.
 @pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
 def test_git_status_failure_declines_adopt(tmp_path, failure):

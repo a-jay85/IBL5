@@ -44,6 +44,8 @@ _CLASSES = {
     "rebase-conflict": ("rebase-conflict", "predicted by merge-tree probe vs origin/master: a.php, b.php", {}),
     "remote-head-diverged": ("remote-head-diverged", "phase4: head moved", {}),
     "uncommitted-edits": ("uncommitted-edits", "phase4: head moved; not synced", {}),
+    "unchecked-remote-head": ("unchecked-remote-head", "phase4: checked aaaaaaa1 but the sync "
+                              "reset to unchecked bbbbbbb2", {}),
     "llm-usage-limit": ("llm-usage-limit", "Claude usage limit reached", {}),
     "llm-auth-expired": ("llm-auth-expired", "manual-classify: auth-expired: Failed to authenticate", {}),
     "unknown": (None, "", {}),
@@ -167,6 +169,18 @@ def test_remote_diverged_block_gives_inspect_and_reset():
     assert "git reset --hard origin/feat/thing" in block
     with_pr = _block("remote-head-diverged", pr_number=42)
     assert with_pr.split("\n")[0] == "feat/thing did not ship. PR #42 was not updated."
+
+
+# The folder already holds the push, so a fetch, rebase or HEAD..origin log shows nothing.
+def test_unchecked_head_block_shows_the_range_that_was_pushed():
+    from harness import gitutil
+    res = _res(*_CLASSES["unchecked-remote-head"][:2])
+    for text in (_block("unchecked-remote-head"), runner.verdict_line(res, 3, "")):
+        assert "git log --oneline aaaaaaa1..bbbbbbb2" in text
+        assert "HEAD..origin" not in text and "rebase" not in text and "reset to it" not in text
+    # A record without the two commits still gets a command that works.
+    res = _res(gitutil.UNCHECKED_HEAD_KIND, "phase4: head moved")
+    assert "`git log --oneline -10`" in runner.verdict_line(res, 3, "")
 
 
 def test_usage_limit_block_says_wait():

@@ -240,6 +240,7 @@ class TradingController implements TradingControllerInterface
                 continue; // buildTradeData() reads these as 0
             }
 
+            /** @infection-ignore-all Equivalent: PHP compares a numeric string as a number, so the bounds below read the same without the cast. */
             $count = (float) $raw;
             if ($count > -1.0 && $count < self::MAX_TRADE_FORM_ROWS + 1) {
                 continue;

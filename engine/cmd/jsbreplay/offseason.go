@@ -107,6 +107,8 @@ type plrDiff struct {
 	LoadRolled []plrDiffEntry `json:"load_rolled"`
 	// JunkRatings lists the other differences that do not count as a miss: the
 	// junk turnover ratings Camp saves in empty slots. See splitJunkRatings.
+	// Their extra digits make JSB's rows longer, so JSB covers more of the old file.
+	// alignJunkWidth leaves those old bytes out too.
 	JunkRatings []plrDiffEntry `json:"junk_ratings"`
 }
 
@@ -190,7 +192,13 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 	// An exhausted run made no .plr, so it reports the draw miss alone.
 	entries, loadRolled, junk := make([]plrDiffEntry, 0), make([]plrDiffEntry, 0), make([]plrDiffEntry, 0)
 	if res.exhausted == nil {
-		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
+		engPLR := res.post.PLR
+		if phase == "camp" {
+			if engPLR, err = alignJunkWidth(pre.PLR, postPLR, engPLR); err != nil {
+				return err
+			}
+		}
+		if entries, err = diffPLR(postPLR, engPLR); err != nil {
 			return err
 		}
 		if entries, loadRolled, err = splitLoadRolled(pre.PLR, entries); err != nil {
@@ -202,7 +210,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		// An empty players list must mean the files match, byte for byte, outside the
 		// columns in the other two lists. A list of "line" entries alone must mean the
 		// same of the rows.
-		entries = addByteDiff(entries, postPLR, res.post.PLR, slices.Concat(loadRolled, junk))
+		entries = addByteDiff(entries, postPLR, engPLR, slices.Concat(loadRolled, junk))
 	}
 
 	// Write only after every check passed, so a refused run leaves no files.

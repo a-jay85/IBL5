@@ -43,6 +43,8 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
     private array $createdPids = [];
     /** @var list<int> */
     private array $createdOfferIds = [];
+    /** @var list<int> */
+    private array $createdPickIds = [];
 
     protected function setUp(): void
     {
@@ -66,6 +68,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
     }
 
@@ -79,9 +82,13 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $this->db->query("DELETE FROM nuke_stories WHERE sid > 2");
 
         foreach ($this->createdOfferIds as $offerId) {
+            $this->db->query("DELETE FROM ibl_trade_notes WHERE tradeofferid = $offerId");
             $this->db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = $offerId");
             $this->db->query("DELETE FROM ibl_trade_cash WHERE trade_offer_id = $offerId");
             $this->db->query("DELETE FROM ibl_trade_offers WHERE id = $offerId");
+        }
+        foreach ($this->createdPickIds as $pickId) {
+            $this->db->query("DELETE FROM ibl_draft_picks WHERE pickid = $pickId");
         }
         foreach ($this->createdPids as $pid) {
             $this->db->query("DELETE FROM ibl_plr WHERE pid = $pid");
@@ -191,25 +198,45 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
     }
 
-    public function testMovedPlayerAcceptReturns409AndLeavesOfferPending(): void
+    /** @return array<string, array{string, string}> SQL that ends the offer, and part of the reason */
+    public static function lostAssetProvider(): array
     {
-        $pidA = 200040066;
-        $pidB = 200040067;
-        $this->seedEqualSalaryPlayer($pidA, 'Moved A', 1, 'PG');
-        $this->seedEqualSalaryPlayer($pidB, 'Moved B', 2, 'SG');
+        return [
+            'moved player' => ['UPDATE ibl_plr SET teamid = 3 WHERE pid = 200040066', 'who is now on the Cougars'],
+            'waived player' => ['UPDATE ibl_plr SET ordinal = 1000 WHERE pid = 200040066', 'on waivers'],
+            'moved pick' => ["UPDATE ibl_draft_picks SET owner_teamid = 3, ownerofpick = 'Cougars' WHERE pickid = %d", 'which the Cougars now own'],
+        ];
+    }
 
-        $offerId = $this->seedPendingTrade([
-            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
-            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
-        ], 'Stars');
+    /** The asset leaves after the offer was sent, so a Discord Accept calls the offer off. */
+    #[DataProvider('lostAssetProvider')]
+    public function testDiscordAcceptOfALostAssetCallsTheOfferOffAndNotesEachTeam(string $loseAsset, string $reason): void
+    {
+        $offerId = $this->seedOfferWithPlayersAndPick();
+        $this->db->query(sprintf($loseAsset, $this->createdPickIds[0]));
 
-        // Another deal takes the Metros player after the offer was sent.
-        $stmt = $this->db->prepare("UPDATE ibl_plr SET teamid = ? WHERE pid = ?");
-        self::assertNotFalse($stmt);
-        $newTeamId = 3;
-        $stmt->bind_param('ii', $newTeamId, $pidA);
-        $stmt->execute();
-        $stmt->close();
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::once())
+            ->method('error')
+            ->with(409, 'trade_auto_rejected', self::stringContains($reason));
+        $responder->expects(self::never())->method('success');
+
+        $this->discordAcceptController(false)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        self::assertSame(2, $this->getPlayerTeamId(200040067), 'no player may move on a called-off offer');
+        self::assertSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
+        $notes = new \Trading\TradeNoteRepository($this->db);
+        self::assertTrue($notes->hasNote($offerId, 1));
+        self::assertTrue($notes->hasNote($offerId, 2));
+    }
+
+    /** The trade fails on an asset, but the dead-offer check finds every asset in place. */
+    public function testAssetFailureOnALiveOfferReturns409AndLeavesOfferPending(): void
+    {
+        $offerId = $this->seedOfferWithPlayersAndPick();
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => TradeProcessorInterface::ASSET_NOT_OWNED_ERROR]);
 
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects(self::once())
@@ -217,13 +244,26 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             ->with(409, 'trade_illegal', TradeProcessorInterface::ASSET_NOT_OWNED_ERROR);
         $responder->expects(self::never())->method('success');
 
-        $this->discordAcceptController(false)
+        $this->discordAcceptController(false, $processor)
             ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
 
-        self::assertSame(3, $this->getPlayerTeamId($pidA));
-        self::assertSame(2, $this->getPlayerTeamId($pidB), 'no player may move on a refused accept');
         $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
-        self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
+        self::assertSame(['Stars', 'Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
+        self::assertFalse((new \Trading\TradeNoteRepository($this->db))->hasNote($offerId, 1));
+    }
+
+    private function seedOfferWithPlayersAndPick(): int
+    {
+        $this->seedEqualSalaryPlayer(200040066, 'Moved A', 1, 'PG');
+        $this->seedEqualSalaryPlayer(200040067, 'Moved B', 2, 'SG');
+        $pickId = $this->insertDraftPickRow(1, 1, 2030, 1);
+        $this->createdPickIds[] = $pickId;
+
+        return $this->seedPendingTrade([
+            ['id' => 200040066, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => 200040067, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pickId, 'type' => TradeItemType::DraftPick->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ], 'Stars');
     }
 
     #[DataProvider('salaryBasisProvider')]
@@ -412,11 +452,12 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
     }
 
     /** The Discord accept controller over the real service, with the season phase forced. */
-    private function discordAcceptController(bool $offseason): TradeAcceptController
+    private function discordAcceptController(bool $offseason, ?TradeProcessorInterface $processor = null): TradeAcceptController
     {
         $teamIdentity = new TeamIdentityRepository($this->db);
         $offerRepo = new TradeOfferRepository($this->db);
@@ -425,12 +466,13 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
 
         $service = new TradeExecutionService(
             $offerRepo,
-            new TradeProcessor($this->db, $teamIdentity),
+            $processor ?? new TradeProcessor($this->db, $teamIdentity),
             new TradeValidator($this->db),
             new SalaryCapRepository($this->db),
             $teamIdentity,
             new TradeCashRepository($this->db),
             $season,
+            \Trading\TradeAutoRejectService::fromDb($this->db, $teamIdentity),
         );
 
         $gmLookup = self::createStub(TeamIdentityRepositoryInterface::class);
@@ -447,6 +489,31 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
 
         return new TradeAcceptController($gmLookup, $offerRepo, $service, $apiKeys);
+    }
+
+    /** A waived player on one side ends the offer, even when the trade would also break the cap. */
+    public function testAcceptingADeadOfferMovesNobodyAndWritesNotes(): void
+    {
+        $pidA = 200040072;
+        $pidB = 200040073;
+        $this->seedEqualSalaryPlayer($pidA, 'Dead A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Dead B', 2, 'SG');
+        $this->setSalaryInEveryYear($pidA, League::HARD_CAP_MAX);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ]);
+        $this->db->query("UPDATE ibl_plr SET ordinal = 1000 WHERE pid = $pidB");
+
+        $result = $this->service->validateAndExecute($offerId, 'Metros');
+
+        self::assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidA));
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+        self::assertSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
+        $notes = new \Trading\TradeNoteRepository($this->db);
+        self::assertTrue($notes->hasNote($offerId, 1));
+        self::assertTrue($notes->hasNote($offerId, 2));
     }
 
     private function setSalaryInEveryYear(int $pid, int $salary): void

@@ -24,15 +24,19 @@ class TradeDeclineController implements ControllerInterface
 
     private ServiceKeyGuard $serviceKeys;
 
+    private \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject;
+
     public function __construct(
         TeamIdentityRepositoryInterface $commonRepository,
         \Trading\Contracts\TradeOfferRepositoryInterface $offerRepository,
         ApiKeyRepository $apiKeys,
+        \Trading\Contracts\TradeAutoRejectServiceInterface $autoReject,
         ?\Psr\Log\LoggerInterface $logger = null
     ) {
         $this->commonRepository = $commonRepository;
         $this->offerRepository = $offerRepository;
         $this->serviceKeys = new ServiceKeyGuard($apiKeys);
+        $this->autoReject = $autoReject;
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('discord');
     }
 
@@ -102,6 +106,13 @@ class TradeDeclineController implements ControllerInterface
                 $responder->error(403, 'forbidden', 'You are not authorized to decline this trade.');
                 return;
             }
+        }
+
+        // No GM may decline a dead offer. The note replaces the decline message.
+        $reasons = $this->autoReject->rejectIfDead($offerId);
+        if ($reasons !== null) {
+            $responder->error(409, 'trade_auto_rejected', 'This trade offer was called off. ' . \Trading\TradeDiscordText::fit($reasons, ' '));
+            return;
         }
 
         // Another request may have accepted the offer since the read above.

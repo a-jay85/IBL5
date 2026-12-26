@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Trading;
 
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\Contracts\TradeOfferRepositoryInterface;
 use Trading\Contracts\TradeProcessorInterface;
@@ -19,8 +20,9 @@ use Season\Season;
  * The orchestrator that sits between the controller and the low-level
  * {@see TradeProcessor}. It owns the accept path's policy: who may execute an
  * offer (authz/IDOR gate) and whether the offer is legal for *every* party's
- * resulting roster (N-party cap + roster validation). The actual writes stay in
- * TradeProcessor::processTrade(), which owns the transaction boundary.
+ * resulting roster (N-party cap + roster validation). The trade's writes stay in
+ * TradeProcessor::processTrade(), which owns their transaction. A dead offer is
+ * removed instead, through TradeAutoRejectServiceInterface.
  *
  * The `Trade*` prefix (not `Trading*`) is correct per Trading/README.md: this is
  * a single-trade-scoped domain object, not a module-level entry point.
@@ -39,6 +41,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
         private readonly TeamIdentityRepositoryInterface $teamIdentityRepository,
         private readonly TradeCashRepositoryInterface $cashRepository,
         private readonly Season $season,
+        private readonly TradeAutoRejectServiceInterface $autoReject,
     ) {
     }
 
@@ -80,7 +83,12 @@ class TradeExecutionService implements TradeExecutionServiceInterface
     {
         // Authz / IDOR gate FIRST — the acting GM's team must be a party.
         if (!$this->assertActingTeamIsParty($offerId, $actingTeam)) {
-            return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
+            // A swept offer has no rows, so a stale tab lands here. The note is keyed to the acting team.
+            $error = $this->autoReject->hasNote($offerId, $actingTeam)
+                ? self::OFFER_AUTO_REJECTED_ERROR
+                : self::NOT_AUTHORIZED_ERROR;
+
+            return ['success' => false, 'error' => $error];
         }
 
         $rows = $this->pendingRows($offerId);
@@ -130,20 +138,62 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      * The only route to processTrade(): both accept entry points pass through here,
      * so neither can execute a trade that breaks a cap or roster limit.
      *
-     * processTrade() owns the begin_transaction/commit/rollback boundary; this
-     * service never opens its own transaction (its reads are read-only).
+     * processTrade() owns the trade's transaction. rejectIfDead() and
+     * sweepAfterTrade() open their own, before and after it, never inside it.
      *
      * @param list<TradeInfoRow> $rows pending rows only, non-empty
-     * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
+     * @return array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string}
      */
     private function validateThenProcess(int $offerId, array $rows): array
     {
+        // Before the cap check, so a dead offer is never reported as a cap problem.
+        $reasons = $this->autoReject->rejectIfDead($offerId);
+        if ($reasons !== null) {
+            return $this->autoRejectedResult($reasons);
+        }
+
         $capValidation = $this->validateParties($offerId, $rows);
         if ($capValidation['valid'] !== true) {
             return ['success' => false, 'errors' => $capValidation['errors']];
         }
 
-        return $this->processor->processTrade($offerId);
+        $result = $this->processor->processTrade($offerId);
+
+        // An asset moved between the check above and the trade.
+        $assetGoneErrors = [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR];
+        if (in_array($result['error'] ?? null, $assetGoneErrors, true)) {
+            $reasons = $this->autoReject->rejectIfDead($offerId);
+
+            return $reasons !== null ? $this->autoRejectedResult($reasons) : $result;
+        }
+
+        if ($result['success']) {
+            $this->sweepAfterTrade();
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param list<string> $reasons
+     * @return array{success: false, error: string, notice: string}
+     */
+    private function autoRejectedResult(array $reasons): array
+    {
+        return ['success' => false, 'error' => self::OFFER_AUTO_REJECTED_ERROR, 'notice' => TradeDiscordText::fit($reasons, ' ')];
+    }
+
+    /**
+     * Ends other offers that hold a player or pick this trade just moved. The
+     * trade has committed, so a failed sweep must not report a failed trade.
+     */
+    private function sweepAfterTrade(): void
+    {
+        try {
+            $this->autoReject->sweep();
+        } catch (\Throwable $e) {
+            \Logging\LoggerFactory::getChannel('trade')->error('Trade sweep after accepted trade failed', ['exception' => $e]);
+        }
     }
 
     /**

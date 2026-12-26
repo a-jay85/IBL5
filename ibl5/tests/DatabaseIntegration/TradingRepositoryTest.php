@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use Database\BaseMysqliRepository;
+use League\LeagueContext;
 use PHPUnit\Framework\Attributes\Group;
 
 use Trading\TradeCashRepository;
@@ -37,6 +39,7 @@ class TradingRepositoryTest extends DatabaseTestCase
 
     protected function tearDown(): void
     {
+        BaseMysqliRepository::clearSharedLeagueContext();
         unset($_SERVER['SERVER_NAME']);
         parent::tearDown();
     }
@@ -252,6 +255,18 @@ class TradingRepositoryTest extends DatabaseTestCase
 
         // Only the active player adds to the count
         self::assertSame($baseline + 1, $count);
+    }
+
+    public function testRosterReadsStayOnIblTablesInOlympicsContext(): void
+    {
+        $baseline = $this->formRepo->getTeamPlayerCount(3);
+        $this->insertTestPlayer(200030113, 'Trade IBL Only', ['teamid' => 3, 'ordinal' => 100]);
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+        BaseMysqliRepository::setSharedLeagueContext($context);
+
+        self::assertSame($baseline + 1, $this->formRepo->getTeamPlayerCount(3));
+        self::assertContains(200030113, array_column($this->formRepo->getTeamPlayersForTrading(3), 'pid'));
     }
 
     // ── Player existence check ──────────────────────────────────

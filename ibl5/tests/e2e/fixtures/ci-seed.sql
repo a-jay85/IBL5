@@ -1065,7 +1065,7 @@ INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to
   (5, 22, '1', 'Metros', 'Phoenixes', 'Metros'),
   -- Offer 6: Cougars Forward (pid=24) from Cougars to Metros
   (6, 24, '1', 'Cougars', 'Metros', 'Metros'),
-  (6, 10, '1', 'Metros', 'Cougars', 'Metros');
+  (6, 27, '1', 'Metros', 'Cougars', 'Metros');
 
 -- Offers 7-8 reserved for api-v1-rest.spec.ts (REST trade accept/decline happy paths).
 -- approval='test' bypasses the Discord-ID gate in TradeAcceptController / TradeDeclineController.
@@ -1078,6 +1078,12 @@ INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to
   (7, 44, '1', 'Flames',     'Spurs',     'test'),
   (8, 32, '1', 'Minutemen',  'Royals',    'test'),
   (8, 33, '1', 'Royals',     'Minutemen', 'test');
+
+-- One stored note for the Metros, so the review page shows a note card on every run.
+-- Its offer id matches no real offer, and no spec dismisses it.
+INSERT INTO `ibl_trade_notes` (`tradeofferid`, `teamid`, `note`)
+SELECT 900001, `teamid`, 'Trade offer #900001 with the Stars was called off.\nThe Stars put Sample Player on waivers.\nThe offer was:\nThe Stars send Sample Player to the Metros.'
+FROM `ibl_team_info` WHERE `team_name` = 'Metros';
 
 -- ============================================================
 -- Stories for search pagination (need >10 results for "the")

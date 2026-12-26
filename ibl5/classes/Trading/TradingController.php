@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Trading;
 
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Trading\Contracts\TradingControllerInterface;
 use Trading\Contracts\TradingServiceInterface;
 use Trading\Contracts\TradeOfferRepositoryInterface;
@@ -43,6 +44,8 @@ class TradingController implements TradingControllerInterface
     private \Psr\Log\LoggerInterface $tradeLogger;
     /** Optional. When null, self-wired from the collaborators above. */
     private TradeDecisionServiceInterface $decisionService;
+    /** Optional. When null, built from the database connection. */
+    private TradeAutoRejectServiceInterface $autoReject;
 
     public function __construct(
         TradingServiceInterface $service,
@@ -56,7 +59,8 @@ class TradingController implements TradingControllerInterface
         AuthServiceInterface $authService,
         ?\Psr\Log\LoggerInterface $auditLogger = null,
         ?\Psr\Log\LoggerInterface $tradeLogger = null,
-        ?TradeDecisionServiceInterface $decisionService = null
+        ?TradeDecisionServiceInterface $decisionService = null,
+        ?TradeAutoRejectServiceInterface $autoReject = null
     ) {
         $this->service = $service;
         $this->offerRepository = $offerRepository;
@@ -69,12 +73,14 @@ class TradingController implements TradingControllerInterface
         $this->authService = $authService;
         $this->auditLogger = $auditLogger ?? \Logging\LoggerFactory::getChannel('audit');
         $this->tradeLogger = $tradeLogger ?? \Logging\LoggerFactory::getChannel('trade');
+        $this->autoReject = $autoReject ?? TradeAutoRejectService::fromDb($db, $teamIdentityRepo);
         $this->decisionService = $decisionService ?? new TradeDecisionService(
             $this->offerRepository,
             $this->executionService,
             $this->teamIdentityRepo,
             $this->auditLogger,
-            $this->tradeLogger
+            $this->tradeLogger,
+            $this->autoReject
         );
     }
 
@@ -419,7 +425,7 @@ class TradingController implements TradingControllerInterface
         $tradeRows = $this->offerRepository->getTradesByOfferId($offerId);
 
         if ($tradeRows === []) {
-            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed');
+            \Utilities\HtmxHelper::redirect($this->missingOfferRedirectUrl($offerId, $this->resolveActingTeam()));
         }
 
         // Authz identity comes from the authenticated session, never POST. The execution
@@ -434,7 +440,7 @@ class TradingController implements TradingControllerInterface
                 EventLogger::setAction('trade_offer_accepted');
                 \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade&result=trade_accepted');
             } else {
-                \Utilities\HtmxHelper::redirect(self::acceptFailureRedirectUrl($result));
+                \Utilities\HtmxHelper::redirect($this->acceptFailureUrl($result, $offerId, $actingTeam));
             }
         } catch (\Exception $e) {
             $this->tradeLogger->error('Failed to process trade', ['error' => $e->getMessage()]);
@@ -443,14 +449,44 @@ class TradingController implements TradingControllerInterface
     }
 
     /**
+     * Redirect URL for an accept of an offer with no rows. A sweep may have removed it, in
+     * which case the acting team has a note explaining why.
+     */
+    public function missingOfferRedirectUrl(int $offerId, string $actingTeam): string
+    {
+        $result = $this->autoReject->hasNote($offerId, $actingTeam) ? 'auto_rejected' : 'already_processed';
+
+        return '/ibl5/modules.php?name=Trading&op=reviewtrade&result=' . $result;
+    }
+
+    /**
+     * A failed accept of an offer that is already gone goes where a missing offer goes, so the
+     * GM lands on the note when they have one. Other failures use acceptFailureRedirectUrl().
+     *
+     * @param array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string} $result
+     */
+    public function acceptFailureUrl(array $result, int $offerId, string $actingTeam): string
+    {
+        if (($result['error'] ?? null) === TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
+            return $this->missingOfferRedirectUrl($offerId, $actingTeam);
+        }
+
+        return self::acceptFailureRedirectUrl($result);
+    }
+
+    /**
      * Redirect URL for a failed accept. The empty-pending-rows error (the trade was
      * already processed, declined, or withdrawn) maps to the already_processed
      * alert; every other failure keeps the generic accept_error alert plus message.
      *
-     * @param array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string} $result
+     * @param array{success: bool, error?: string, errors?: list<string>, notice?: string, storytext?: string, storytitle?: string} $result
      */
     public static function acceptFailureRedirectUrl(array $result): string
     {
+        if (($result['error'] ?? null) === TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR) {
+            return '/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected';
+        }
+
         if (($result['error'] ?? null) === TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
             return '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed';
         }
@@ -497,15 +533,50 @@ class TradingController implements TradingControllerInterface
         \Utilities\HtmxHelper::redirect($verdict['redirect']);
     }
 
+    /**
+     * @see TradingControllerInterface::dismissTradeNote()
+     *
+     * @param array<string, mixed> $post
+     */
+    public function dismissTradeNote(mixed $user, array $post): void
+    {
+        if (!$this->nukeCompat->isUser($user)) {
+            $this->nukeCompat->loginBox();
+            return;
+        }
+
+        if (!\Security\CsrfGuard::validateSubmittedToken('trade_dismiss')) {
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&error=' . rawurlencode('Invalid or expired form submission. Please try again.'));
+        }
+
+        $offerRaw = $post['offer'] ?? null;
+
+        if (!is_numeric($offerRaw)) {
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=reviewtrade');
+        }
+
+        // The acting team comes from the session; no team name is read from the POST data.
+        $dismissed = $this->autoReject->dismiss((int) $offerRaw, $this->resolveActingTeam());
+
+        \Utilities\HtmxHelper::redirect(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&result=' . ($dismissed ? 'note_dismissed' : 'note_missing')
+        );
+    }
+
     private function renderTradeReview(string $username): void
     {
         $pageData = $this->service->getTradeReviewPageData($username);
-        $pageData['result'] = isset($_GET['result']) && is_string($_GET['result']) ? $_GET['result'] : null;
-        $pageData['error'] = isset($_GET['error']) && is_string($_GET['error']) ? $_GET['error'] : null;
+        $pageData['result'] = $this->queryString('result');
+        $pageData['error'] = $this->queryString('error');
         \PageLayout\PageLayout::header();
         $responder = new \Api\Response\HtmlResponder();
         $responder->html($this->view->renderTradeReview($pageData));
         \PageLayout\PageLayout::footer();
+    }
+
+    private function queryString(string $key): ?string
+    {
+        return isset($_GET[$key]) && is_string($_GET[$key]) ? $_GET[$key] : null;
     }
 
     private function renderTradeOffer(string $username, ?string $partner): void

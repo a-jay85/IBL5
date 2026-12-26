@@ -34,6 +34,13 @@ class TradeFormRepository extends BaseMysqliRepository implements TradeFormRepos
         parent::__construct($db);
     }
 
+    protected function rewriteTableNames(string $query): string
+    {
+        // Trades exist only in the IBL. An Olympics page or cookie must not send
+        // these reads to the Olympics tables.
+        return $query;
+    }
+
     /**
      * @see TradeFormRepositoryInterface::getTeamPlayersForTrading()
      */

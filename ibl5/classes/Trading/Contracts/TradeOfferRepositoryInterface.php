@@ -117,4 +117,14 @@ interface TradeOfferRepositoryInterface
      * @return bool True when the offer was deleted, false when it was already processed
      */
     public function deleteTradeOffer(int $offerId): bool;
+
+    /**
+     * Remove a dead offer and store one note per team, all in one locked transaction.
+     *
+     * @param int $offerId Trade offer ID
+     * @param \Closure(list<TradeInfoRow>): (array<int, string>|null) $buildNotes Gets the locked pending
+     *        rows. Returns notes keyed by team id, or null when the offer is live.
+     * @return bool true only for the one caller that removed the offer
+     */
+    public function autoRejectOffer(int $offerId, \Closure $buildNotes): bool;
 }

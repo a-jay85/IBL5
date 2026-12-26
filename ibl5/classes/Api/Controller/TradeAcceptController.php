@@ -14,7 +14,7 @@ use Trading\TestApproval;
 
 class TradeAcceptController implements ControllerInterface
 {
-    /** A player or pick in the offer already moved. A retry fails the same way until the GM rejects the offer. */
+    /** The trade failed on a player or pick, but the dead-offer check found nothing wrong, so the offer is still pending. */
     private const MOVED_ASSET_ERRORS = [
         \Trading\Contracts\TradeProcessorInterface::ASSET_NOT_OWNED_ERROR,
         \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
@@ -102,6 +102,10 @@ class TradeAcceptController implements ControllerInterface
         }
 
         if ($result['success'] !== true) {
+            if (($result['error'] ?? null) === \Trading\Contracts\TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR) {
+                $responder->error(409, 'trade_auto_rejected', 'This trade offer was called off. ' . ($result['notice'] ?? ''));
+                return;
+            }
             // Another accept or a reject committed after the pending-rows read above.
             if (($result['error'] ?? null) === \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
                 $responder->error(404, 'not_found', 'Trade offer not found or already processed.');

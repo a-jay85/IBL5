@@ -13,6 +13,7 @@ use Trading\Contracts\TradeOfferInterface;
 use Trading\Contracts\TradingViewInterface;
 use Trading\Contracts\TradeExecutionServiceInterface;
 use Trading\Contracts\TradeProcessorInterface;
+use Trading\Contracts\TradeAutoRejectServiceInterface;
 use Auth\Contracts\AuthServiceInterface;
 use Trading\TradingController;
 
@@ -36,6 +37,7 @@ class TradingControllerAcceptOfferTest extends TestCase
 
     private function buildController(
         ?TradeOfferRepositoryInterface $offerRepo = null,
+        ?TradeAutoRejectServiceInterface $autoReject = null,
     ): TradingController {
         return new TradingController(
             self::createStub(TradingServiceInterface::class),
@@ -47,6 +49,7 @@ class TradingControllerAcceptOfferTest extends TestCase
             $this->mockDb,
             self::createStub(TradeExecutionServiceInterface::class),
             self::createStub(AuthServiceInterface::class),
+            autoReject: $autoReject,
         );
     }
 
@@ -65,6 +68,79 @@ class TradingControllerAcceptOfferTest extends TestCase
 
         $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed', $url);
         $this->assertStringNotContainsString('accept_error', $url);
+    }
+
+    public function testAutoRejectedAcceptRedirectsToTheNote(): void
+    {
+        $url = TradingController::acceptFailureRedirectUrl([
+            'success' => false,
+            'error' => TradeExecutionServiceInterface::OFFER_AUTO_REJECTED_ERROR,
+            'notice' => 'The Stars put Al Ash on waivers.',
+        ]);
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected', $url);
+    }
+
+    public function testMissingOfferWithANoteRedirectsToTheNote(): void
+    {
+        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->once())->method('hasNote')->with(42, 'Metros')->willReturn(true);
+
+        $url = $this->buildController(autoReject: $autoReject)->missingOfferRedirectUrl(42, 'Metros');
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected', $url);
+    }
+
+    public function testMissingOfferWithoutANoteRedirectsToAlreadyProcessed(): void
+    {
+        $autoReject = self::createStub(TradeAutoRejectServiceInterface::class);
+        $autoReject->method('hasNote')->willReturn(false);
+
+        $url = $this->buildController(autoReject: $autoReject)->missingOfferRedirectUrl(42, 'Metros');
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed', $url);
+    }
+
+    public function testAcceptOfAVanishedOfferLandsOnTheNote(): void
+    {
+        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->once())->method('hasNote')->with(42, 'Metros')->willReturn(true);
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            42,
+            'Metros'
+        );
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=auto_rejected', $url);
+    }
+
+    public function testAcceptOfAVanishedOfferWithoutANoteIsAlreadyProcessed(): void
+    {
+        $autoReject = self::createStub(TradeAutoRejectServiceInterface::class);
+        $autoReject->method('hasNote')->willReturn(false);
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            42,
+            'Metros'
+        );
+
+        $this->assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed', $url);
+    }
+
+    public function testOtherAcceptFailuresDoNotLookForANote(): void
+    {
+        $autoReject = $this->createMock(TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->never())->method('hasNote');
+
+        $url = $this->buildController(autoReject: $autoReject)->acceptFailureUrl(
+            ['success' => false, 'error' => 'Over the hard cap'],
+            42,
+            'Metros'
+        );
+
+        $this->assertStringContainsString('result=accept_error', $url);
     }
 
     public function testAcceptFailureRedirectUrlKeepsAcceptErrorForOtherErrors(): void

@@ -55,6 +55,7 @@ class TradeExecutionServiceTest extends TestCase
         ?TradeCashRepositoryInterface $cashRepo = null,
         ?Season $season = null,
         ?TeamIdentityRepositoryInterface $teamIdentity = null,
+        ?\Trading\Contracts\TradeAutoRejectServiceInterface $autoReject = null,
     ): TradeExecutionService {
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn($tradeRows);
@@ -87,6 +88,7 @@ class TradeExecutionServiceTest extends TestCase
             $teamIdentity,
             $cashRepo,
             $season,
+            $autoReject ?? self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class),
         );
     }
 
@@ -1091,5 +1093,132 @@ class TradeExecutionServiceTest extends TestCase
         }
 
         return $names;
+    }
+
+    public function testDeadOfferIsAutoRejectedBeforeTheCapCheck(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($this->never())->method('processTrade');
+        $validator = $this->createMock(TradeValidatorInterface::class);
+        $validator->expects($this->never())->method('validateSalaryCapsForParties');
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(['The Stars put Al Ash on waivers.']);
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        $this->assertSame('The Stars put Al Ash on waivers.', $result['notice'] ?? null);
+        $this->assertFalse($result['success']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function assetGoneErrorProvider(): array
+    {
+        return [
+            'asset not owned' => [TradeProcessorInterface::ASSET_NOT_OWNED_ERROR],
+            'draft pick unavailable' => [TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR],
+        ];
+    }
+
+    #[DataProvider('assetGoneErrorProvider')]
+    public function testAssetLostDuringAcceptIsAutoRejected(string $error): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => $error]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = self::createStub(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturnOnConsecutiveCalls(null, ['gone']);
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(TradeExecutionService::OFFER_AUTO_REJECTED_ERROR, $result['error'] ?? null);
+        $this->assertSame('gone', $result['notice'] ?? null);
+    }
+
+    /** The dead-offer check finds nothing wrong, so the offer stays and the GM sees the error. */
+    #[DataProvider('assetGoneErrorProvider')]
+    public function testAssetErrorOnALiveOfferKeepsTheProcessorError(string $error): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => false, 'error' => $error]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->exactly(2))->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->never())->method('sweep');
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(['success' => false, 'error' => $error], $result);
+    }
+
+    public function testStaleAcceptOnAnAlreadyRejectedOfferReportsTheNote(): void
+    {
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('hasNote')->willReturn(true);
+        $autoReject->expects($this->never())->method('rejectIfDead');
+
+        $result = $this->buildService([], autoReject: $autoReject)->validateAndExecute(1, 'Metros');
+
+        $this->assertSame(['success' => false, 'error' => TradeExecutionService::OFFER_AUTO_REJECTED_ERROR], $result);
+    }
+
+    public function testNonPartyAcceptNeverTriggersAutoReject(): void
+    {
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->expects($this->never())->method('rejectIfDead');
+
+        $result = $this->buildService([$this->playerRow(101, 'Stars', 'Metros')], autoReject: $autoReject)
+            ->validateAndExecute(1, 'Heat');
+
+        $this->assertSame('You are not authorized to act on this trade.', $result['error'] ?? null);
+    }
+
+    #[DataProvider('sweepAfterTradeProvider')]
+    public function testOnlyACompletedTradeSweepsTheOtherOffers(bool $success, int $sweeps): void
+    {
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => $success]);
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $autoReject = $this->createMock(\Trading\Contracts\TradeAutoRejectServiceInterface::class);
+        $autoReject->method('rejectIfDead')->willReturn(null);
+        $autoReject->expects($this->exactly($sweeps))->method('sweep');
+
+        $result = $this->buildService(
+            [$this->playerRow(101, 'Stars', 'Metros')],
+            processor: $processor,
+            validator: $validator,
+            autoReject: $autoReject,
+        )->validateAndExecute(1, 'Metros');
+
+        $this->assertSame($success, $result['success']);
+    }
+
+    /**
+     * @return array<string, array{bool, int}>
+     */
+    public static function sweepAfterTradeProvider(): array
+    {
+        return ['trade completed' => [true, 1], 'trade failed' => [false, 0]];
     }
 }

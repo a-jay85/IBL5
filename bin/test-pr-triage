@@ -2389,6 +2389,22 @@ SZ_BEFORE="$(git -C "$SZ_REPO" status --porcelain)"
 SZ_BOTH="$(review_size_tree "$SZ_REPO" HEAD)"
 [ "$SZ_BOTH" -gt "$((SZ_EDIT + 1000))" ] && pass "SZ4 untracked file counts" || failcase "SZ4 untracked file counts - got $SZ_BOTH after $SZ_EDIT"
 assert_status "SZ4 status unchanged" "$SZ_BEFORE" "$(git -C "$SZ_REPO" status --porcelain)"
+# A same-size edit made in the second git wrote the index still counts. touch pins both mtimes, and
+# the two settings turn off the ctime and inode checks, which touch cannot set.
+SZ_RACE="$(mktemp -d -p "$TMP")"
+git init -q "$SZ_RACE"
+git -C "$SZ_RACE" config user.name t
+git -C "$SZ_RACE" config user.email t@example.com
+git -C "$SZ_RACE" config core.trustctime false
+git -C "$SZ_RACE" config core.checkStat minimal
+echo a > "$SZ_RACE/a"
+touch -t 202001010000 "$SZ_RACE/a"
+git -C "$SZ_RACE" add a
+git -C "$SZ_RACE" commit -qm base
+echo b > "$SZ_RACE/a"
+touch -t 202001010000 "$SZ_RACE/a" "$SZ_RACE/.git/index"
+SZ_SAME="$(review_size_tree "$SZ_RACE" HEAD)"
+[ "$SZ_SAME" -gt 0 ] && pass "SZ4 same-second edit counts" || failcase "SZ4 same-second edit counts - got $SZ_SAME"
 
 # SZ5: the commit measure equals git's own diff, and an absent commit returns 1.
 git -C "$SZ_REPO" add a new

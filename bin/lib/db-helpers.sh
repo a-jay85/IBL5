@@ -118,6 +118,8 @@ migration_is_rerunnable() {
 # Return 2: a pending migration is not re-runnable, or bin/db-migrate failed.
 #   schema_migrations no longer names any pending migration that did not run,
 #   so it matches the local tables. The caller must not rewind it.
+# Sets REPLAY_HISTORY_SETTLED=1 once that edit is in, for a caller that is interrupted
+# before this returns.
 #
 # Usage: replay_preserved_migrations <container> <db-name> <migrations-dir> \
 #            <pre-sync-versions> <table>...
@@ -168,6 +170,8 @@ replay_preserved_migrations() {
         echo "ERROR: could not un-mark the preserved-table migrations." >&2
         return 1
     fi
+    # shellcheck disable=SC2034  # read by the interrupt handler in bin/db-sync-prod
+    REPLAY_HISTORY_SETTLED=1
     [ "$norerun" -eq 0 ] || return 2
     local tmpdir _bin_dir rc=0
     _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

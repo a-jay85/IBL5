@@ -553,10 +553,15 @@ ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non
 #   loaded: the load finished, but schema_migrations is not settled yet.
 #   empty:  nothing to undo.
 # bash runs the trap once the current pipeline ends. Further signals are ignored so the
-# cleanup finishes. The EXIT trap still closes the tunnel.
+# cleanup finishes. A lost terminal or a dead `| tee` makes every message fail, so the
+# handler also ignores SIGPIPE and turns off `set -e`: a failed message must not stop the
+# cleanup. The EXIT trap still closes the tunnel.
 SYNC_STAGE=""
 sync_interrupted() {  # <exit-status>
-    trap '' HUP INT TERM
+    trap '' HUP INT TERM PIPE
+    set +e
+    # The replay has matched history to the local tables, so a rewind would be wrong.
+    if [ -n "${REPLAY_HISTORY_SETTLED:-}" ]; then SYNC_STAGE=""; fi
     if [ -n "$SYNC_STAGE" ]; then
         printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
         if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then
@@ -705,8 +710,9 @@ if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
 fi
 echo ""
 echo "Replaying migrations that touch preserved tables..."
-# From here the replay edits schema_migrations itself, so an interrupt must not rewind it.
-SYNC_STAGE=""
+# Until the replay edits schema_migrations, the table still holds prod's list and an
+# interrupt must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
+REPLAY_HISTORY_SETTLED=""
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 _replay_rc=0
 replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
@@ -722,6 +728,7 @@ if [ "$_replay_rc" -ne 0 ]; then
     fi
     exit 1
 fi
+SYNC_STAGE=""
 
 if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
     echo ""

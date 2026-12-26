@@ -1188,6 +1188,19 @@ perm_pass perm_glob_param_hash_clean 'x$#'
 perm_pass perm_glob_tilde_clean '~/x'
 perm_pass perm_glob_quoted_flag_clean '"--model=*.md"'
 perm_pass perm_glob_flag_quoted_value_clean '--model="*.md"'
+# A tool value given as the next word (backlog 2640). Every word of the list is checked.
+perm_hit perm_glob_allow_space_fail '--allowedTools Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_allow_kebab_space_fail '--allowed-tools Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_tools_space_fail '--tools Rea?' 'permission: argv expansion Rea? can carry'
+perm_hit perm_glob_allow_second_word_fail '--allowedTools Grep Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_allow_third_word_fail '--allowedTools Grep Glob Rea[d]' 'permission: argv expansion Rea[d] can carry'
+perm_hit perm_glob_allow_after_eq_fail '--allowedTools=Grep Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_pass perm_glob_allow_space_sq_clean "--allowedTools 'Read(*)'"
+perm_pass perm_glob_allow_space_dq_clean '--allowedTools "Read"'
+# A list of 2+ words also draws prompt-after-variadic, so only the permission class is checked.
+perm_fix glob_allow_space_list "--allowedTools \"Read\" 'Grep(*)' \"Glob(*)\""
+expect_no_class perm_glob_allow_space_list_clean "$T/perm_glob_allow_space_list.sh" permission
+perm_pass perm_glob_allow_space_escaped_clean '--allowedTools Read\(\*\)'
 # A quote or paren inside a substitution must not hide a glob that follows it.
 perm_hit perm_glob_after_quoted_rparen_fail '"$(echo ")")"*' 'can carry'
 perm_hit perm_glob_after_quoted_lparen_fail '"$(echo "(")"*' 'can carry'

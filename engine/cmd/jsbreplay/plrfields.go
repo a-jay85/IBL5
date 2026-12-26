@@ -414,6 +414,57 @@ func splitJunkRatings(entries []plrDiffEntry) (counted, junk []plrDiffEntry) {
 	return counted, junk
 }
 
+const (
+	// plrRows is how many rows JSB saves: one for each slot from 0 to 1600.
+	plrRows = 1601
+	// plrTVRWidth is the width of the ratingTVR column.
+	plrTVRWidth = 3
+)
+
+// rowsEnd returns the offset where the last row's line ends. It reports false for a
+// file with fewer rows than JSB saves.
+func rowsEnd(data []byte) (int, bool) {
+	lines := splitPLR(data)
+	if len(lines) < plrRows {
+		return 0, false
+	}
+	end := 0
+	for _, l := range lines[:plrRows] {
+		end += len(l.raw)
+	}
+	return end, true
+}
+
+// alignJunkWidth returns the engine file without the old bytes that JSB's junk
+// turnover ratings cover. JSB saves its rows over the old file, and each junk
+// number is longer than its column, so JSB's rows end later than the engine's and
+// overwrite more of the old file. The bytes come out only when the junk numbers
+// explain the whole gap and the engine kept the old file's bytes there. Otherwise
+// the engine file comes back whole, and the compare reports the lines.
+func alignJunkWidth(pre, jsb, eng []byte) ([]byte, error) {
+	entries, err := diffPLR(jsb, eng)
+	if err != nil {
+		return nil, err
+	}
+	_, junk := splitJunkRatings(entries)
+	extra := 0
+	for _, d := range junk {
+		extra += len(d.JSB) - plrTVRWidth
+	}
+	jsbEnd, jsbOK := rowsEnd(jsb)
+	engEnd, engOK := rowsEnd(eng)
+	if extra == 0 || !jsbOK || !engOK || jsbEnd > min(len(pre), len(eng)) {
+		return eng, nil
+	}
+	if jsbEnd-engEnd != extra {
+		return eng, nil
+	}
+	if !bytes.Equal(eng[engEnd:jsbEnd], pre[engEnd:jsbEnd]) {
+		return eng, nil
+	}
+	return slices.Concat(eng[:engEnd], eng[jsbEnd:]), nil
+}
+
 // byteDiff reports the first line whose bytes differ between the two files. It
 // leaves out the columns named in listed, the entries splitLoadRolled and
 // splitJunkRatings took out. diffPLR compares values, so it misses number

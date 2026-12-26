@@ -149,7 +149,18 @@ def shadowed_tests(label: str, base_source: bytes, fix_source: bytes) -> list[st
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 # Names pytest reads as settings or hooks, so binding one changes tests that already exist.
-_MAGIC_PREFIXES = ("__", "pytest", "setup", "teardown")
+_MAGIC_PREFIXES = ("__", "pytest", "setup", "setUp", "teardown", "tearDown")
+# Modules known to hold no pytest fixture. Importing a fixture replaces the one of that name for
+# every old test in the file, and a conftest or helper module does not show which names are fixtures.
+# Spelled out because `sys.stdlib_module_names` needs Python 3.10.
+_STDLIB = frozenset((
+    "__future__", "argparse", "ast", "base64", "builtins", "collections", "concurrent", "contextlib", "copy",
+    "dataclasses", "datetime", "decimal", "difflib", "enum", "errno", "fcntl", "functools", "glob", "hashlib",
+    "importlib", "inspect", "io", "itertools", "json", "logging", "math", "ntpath", "operator", "os", "pathlib",
+    "posixpath", "random", "re", "shlex", "shutil", "signal", "socket", "sqlite3", "stat", "string", "subprocess",
+    "sys", "tempfile", "textwrap", "threading", "time", "types", "typing", "unittest", "urllib", "uuid", "zoneinfo",
+))
+_FIXTURE_FREE = _STDLIB | {"harness", "pytest", "runner"}
 
 
 def _bound_names(body: list[ast.stmt]) -> set[str]:
@@ -166,14 +177,11 @@ def _bound_names(body: list[ast.stmt]) -> set[str]:
     return names
 
 
-def _header(node: ast.stmt) -> list[str]:
-    """Everything about a definition that runs or matters outside its body."""
-    parts: list[ast.AST] = list(getattr(node, "decorator_list", []))
-    if isinstance(node, ast.ClassDef):
-        parts += [*node.bases, *node.keywords]
-    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        parts.append(node.args)
-    return [type(node).__name__, *map(ast.dump, parts)]
+def _module_root(stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> str:
+    """The top package of an import, or "" for a relative one."""
+    if isinstance(stmt, ast.Import):
+        return alias.name.split(".")[0]
+    return "" if stmt.level else (stmt.module or "").split(".")[0]
 
 
 def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound: set[str]) -> bool:
@@ -184,15 +192,37 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
         if isinstance(old, (ast.Import, ast.ImportFrom))
         for a in old.names
     }
+    reassigned = {name for old in base for node in ast.walk(old) if isinstance(node, ast.Global) for name in node.names}
     for alias in stmt.names:
-        if (*origin, alias.name, alias.asname) in seen:
+        name = alias.asname or alias.name.split(".")[0]
+        if name != "*" and (*origin, alias.name, alias.asname) in seen:
+            # Repeating an import undoes a later rebind of the same name, also one by a star import or `global`.
+            if "*" in bound or name in reassigned or sum(name in _bound_names([old]) for old in base) > 1:
+                return False
             continue
         # The new tests may need pytest itself, which the magic prefix would refuse.
         if isinstance(stmt, ast.Import) and alias.name == "pytest" and alias.asname is None:
             continue
-        name = alias.asname or alias.name.split(".")[0]
-        if name == "*" or name in bound or name in dir(builtins) or name.startswith(_MAGIC_PREFIXES):
+        # The fixer can write any test file, and importing one runs its code before every old test.
+        path = [*(getattr(stmt, "module", None) or "").split("."), *alias.name.split(".")]
+        if any(part.startswith("test_") for part in path):
             return False
+        if _module_root(stmt, alias) not in _FIXTURE_FREE:
+            return False
+        # pytest collects an imported function whose name starts like a test, and runs it first.
+        if name.startswith((*_MAGIC_PREFIXES, "test", "Test")):
+            return False
+        # A star import on base can already bind this name.
+        if "*" in bound or name == "*" or name in bound or name in dir(builtins):
+            return False
+    return True
+
+
+def _is_literal(node: ast.expr) -> bool:
+    try:
+        ast.literal_eval(node)
+    except (ValueError, TypeError):
+        return False
     return True
 
 
@@ -202,9 +232,7 @@ def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bo
         return isinstance(stmt.value, ast.Constant)
     if not isinstance(stmt, ast.Assign):
         return False
-    try:
-        ast.literal_eval(stmt.value)
-    except (ValueError, TypeError):
+    if not _is_literal(stmt.value):
         return False
     read = {
         node.id if isinstance(node, ast.Name) else node.attr
@@ -222,6 +250,56 @@ def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bo
     )
 
 
+def _plain_mark(node: ast.expr) -> bool:
+    """`pytest.mark.<name>`, bare or called once on literals, so it runs no other code at import."""
+    values: list[ast.expr] = []
+    if isinstance(node, ast.Call):
+        values = [*node.args, *(keyword.value for keyword in node.keywords)]
+        node = node.func
+    return (
+        isinstance(node, ast.Attribute)
+        and ast.unparse(node.value) == "pytest.mark"
+        and all(_is_literal(value) for value in values)
+    )
+
+
+# Python runs an annotation at import unless the file or the version turns that off.
+_ANNOTATION_NODES = (
+    ast.Name, ast.Attribute, ast.Constant, ast.Subscript, ast.Tuple, ast.List, ast.BinOp, ast.BitOr, ast.Load
+)
+
+
+def _annotations(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.expr]:
+    notes = [part.annotation for part in ast.walk(node.args) if isinstance(part, ast.arg)]
+    return [note for note in [*notes, node.returns] if note is not None]
+
+
+def _looked_up_names(node: ast.stmt) -> set[str]:
+    """Names that an annotation in this definition indexes. Indexing a defaultdict changes it."""
+    return {
+        name.id
+        for function in ast.walk(node)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for note in _annotations(function)
+        for part in ast.walk(note)
+        if isinstance(part, ast.Subscript)
+        for name in ast.walk(part.value)
+        if isinstance(name, ast.Name)
+    }
+
+
+def _indexable_state(base: list[ast.stmt]) -> set[str]:
+    """Old names that can hold state: all but functions and imports of the standard library."""
+    state: set[str] = set()
+    for stmt in base:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            loose = [alias for alias in stmt.names if _module_root(stmt, alias) not in _STDLIB]
+            state |= {alias.asname or alias.name.split(".")[0] for alias in loose if alias.name != "pytest"}
+        elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            state |= _bound_names([stmt])
+    return state
+
+
 def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     if isinstance(node, ast.ClassDef):
         return (
@@ -229,74 +307,56 @@ def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -
             and not (node.decorator_list or node.bases or node.keywords)
             and not _unsafe_statements([], node.body)
         )
-    marks_only = all(ast.unparse(d).startswith("pytest.mark.") for d in node.decorator_list)
-    has_defaults = node.args.defaults or any(node.args.kw_defaults)
-    return node.name.startswith("test") and marks_only and not has_defaults
+    marks_only = all(_plain_mark(mark) for mark in node.decorator_list)
+    has_defaults = bool(node.args.defaults or any(node.args.kw_defaults))
+    plain_types = all(isinstance(part, _ANNOTATION_NODES) for note in _annotations(node) for part in ast.walk(note))
+    return node.name.startswith("test") and marks_only and not has_defaults and plain_types
 
 
-def _dump(value: object) -> object:
-    if isinstance(value, list):
-        return [_dump(item) for item in value]
-    return ast.dump(value) if isinstance(value, ast.AST) else value
-
-
-def _body_kept(old: list[ast.stmt], new: list[ast.stmt]) -> bool:
-    """True when every old statement still runs at its old level, in its old order."""
-    rest = iter(new)
-    return all(any(_grew(stmt, candidate) for candidate in rest) for stmt in old)
-
-
-def _grew(old: ast.stmt, new: ast.stmt) -> bool:
-    if ast.dump(old) == ast.dump(new):
-        return True
-    if type(old) is not type(new) or isinstance(old, _DEFS):
-        return False
-    for field, before in ast.iter_fields(old):
-        after = getattr(new, field)
-        if isinstance(before, list) and before and isinstance(before[0], ast.stmt):
-            if not _body_kept(before, after):
-                return False
-        elif _dump(before) != _dump(after):
-            return False
-    return True
+def _first_lost(base: list[ast.stmt], fix: list[ast.stmt]) -> ast.stmt | None:
+    """The first old statement that the fix no longer holds, unchanged and in its old order."""
+    # `in` reads the iterator up to the match, so each search starts below the last one.
+    rest = map(ast.dump, fix)
+    return next((old for old in base if ast.dump(old) not in rest), None)
 
 
 def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.stmt]:
-    """Return the fix statements that could change what an existing test does."""
+    """Return the added statements that could change what an existing test does.
+
+    The caller has already checked that every base statement is kept.
+    """
     bound = _bound_names(base)
-    old_defs = {node.name: node for node in base if isinstance(node, _DEFS)}
-    unchanged = Counter(ast.dump(node) for node in base if not isinstance(node, _DEFS))
+    state = _indexable_state(base)
+    old = [ast.dump(node) for node in base]
     unsafe: list[ast.stmt] = []
     for stmt in fix:
+        if old and ast.dump(stmt) == old[0]:
+            old.pop(0)
+            continue
         if isinstance(stmt, _DEFS):
-            old = old_defs.pop(stmt.name, None)
-            if old is None:
-                if stmt.name in bound or not _safe_new_def(stmt):
-                    unsafe.append(stmt)
-            elif _header(stmt) != _header(old):
-                unsafe.append(stmt)
-            elif isinstance(stmt, ast.ClassDef) and isinstance(old, ast.ClassDef):
-                unsafe.extend(_unsafe_statements(old.body, stmt.body))
-            # A test body may grow. A helper body may not.
-            elif ast.dump(stmt) != ast.dump(old) and not (
-                stmt.name.startswith("test") and _body_kept(old.body, stmt.body)
-            ):
-                unsafe.append(stmt)
-        elif unchanged[ast.dump(stmt)]:
-            unchanged[ast.dump(stmt)] -= 1
+            # pytest runs a file top down, so a new test above old code can change what
+            # an old test reads. A star import can bind any name, the new one included.
+            safe = not old and not {stmt.name, "*"} & bound and _safe_new_def(stmt)
+            safe = safe and not _looked_up_names(stmt) & state
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            if not _safe_import(stmt, base, bound):
-                unsafe.append(stmt)
-        elif not _safe_statement(stmt, base, bound):
+            safe = _safe_import(stmt, base, bound)
+        else:
+            safe = _safe_statement(stmt, base, bound)
+        if not safe:
             unsafe.append(stmt)
     return unsafe
 
 
 def unsafe_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
-    """An existing file may only gain new tests, longer test bodies, and harmless imports and constants."""
+    """An existing file keeps all its code and may only gain new tests, harmless imports and constants."""
+    base, fix = ast.parse(base_source).body, ast.parse(fix_source).body
+    # pytest does not report how far a body ran, so no existing body may change at all.
+    lost = _first_lost(base, fix)
+    if lost is not None:
+        return [f"{label}: old line {lost.lineno} is changed, hidden or moved, which can change an existing test"]
     return [
         f"{label}: line {stmt.lineno} adds code that can change an existing test"
-        for stmt in _unsafe_statements(ast.parse(base_source).body, ast.parse(fix_source).body)
+        for stmt in _unsafe_statements(base, fix)
     ]
 
 

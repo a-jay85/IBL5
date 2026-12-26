@@ -1,6 +1,6 @@
 ---
 description: Ingests externally-generated sim recap documents and queues them for the sim recap pipeline; RecapPhasePolicy gates generation to HEAT and Regular Season; SimRecapContextRepository precomputes roster context for generation; MentionMapBuilder builds the Discord mention map for the queue script; the Discord publisher classes build and track the drip that IBLbot posts, gated to Regular Season by PublishPhasePolicy.
-last_verified: 2026-12-02
+last_verified: 2026-12-25
 ---
 
 # SimRecap
@@ -41,7 +41,7 @@ When a sim reaches `done` in a Regular Season, prod hands it to IBLbot, which po
 | `PublishScriptBuilder` | Builds the ordered step list for a sim from the stored summary, the displayable game recaps, the window injuries, and the mention map. `assemble()` is pure and deterministic for unchanged data |
 | `PublishScriptUnavailable` | Thrown when the sim has no summary or no displayable game recap |
 | `PublishThreadTitle` | Thread name. A stored override wins. Otherwise `2008-09, SIM #3` (season, then the sim's number within the Regular Season) |
-| `InjuryLineFormatter` | Formats the `#injuries` lines and the day header |
+| `InjuryLineBuilder` | Formats the `#injuries` lines and the day header |
 | `PublishEnqueuer` | Enqueues a sim when the phase is publishable, then pokes IBLbot. A failed poke is logged as one fixed line and never undoes the enqueue |
 
 ### Progress table

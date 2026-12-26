@@ -12,11 +12,13 @@
 #   grow         append mined cases that pass the blame check
 #   compare      compare a run result with the committed baseline (exit 1 on a drop)
 #   weekly       grow, score and compare; pays for a run only when it adds cases
+#   seat <run|prompt|parse>  score the /pr-review A or E seat (`seat run` makes paid calls)
 #   exit 0 ok, 1 finding or failure, 2 usage, 3 stopped (usage limit or expired login)
 #
-# The logic lives in tools/postplan-harness/harness/reviewer_eval.py. This wrapper puts the
-# harness on PYTHONPATH. `run` spends one Opus call per case. The weekly workflow calls it
-# through `weekly`, only in a week that adds cases.
+# The logic lives in tools/postplan-harness/harness/reviewer_eval.py, and the `seat`
+# logic in pr_review_seats.py beside it. This wrapper puts the harness
+# on PYTHONPATH. `run` spends one Opus call per case. The weekly workflow calls it through
+# `weekly`, only in a week that adds cases.
 # Never reads a bare $HOME, so it runs under `env -i`.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -37,4 +39,8 @@ case "$1" in
 esac
 
 export PYTHONPATH="$ROOT/tools/postplan-harness${PYTHONPATH:+:$PYTHONPATH}"
+if [ "${1:-}" = "seat" ]; then
+    shift
+    exec python3 -m harness.pr_review_seats "$@"
+fi
 exec python3 -m harness.reviewer_eval "$@"

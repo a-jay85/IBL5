@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -82,3 +82,24 @@ The job does not wait for a second miss in a row. Waiting would need extra state
 ## Addendum 2026-12-26: weekly runs reuse saved case results
 
 The weekly job saves each scored review in `case-results.json` beside the corpus and commits it with the bot PR. The next run reuses an entry when the review surface, the eval code that builds the review input, and the case commit are all unchanged and the entry is at most 27 days old. Every case is therefore reviewed again on every fourth weekly run, which keeps the score-drop alert able to see model or CLI drift. Errored reviews are never saved. `bin/reviewer-eval run` never reads the file, because its score lines back claims in PR bodies.
+
+## Addendum 2026-12-26: scoring the /pr-review A and E seats
+
+`bin/reviewer-eval seat` now scores Agent A and Agent E offline. This supersedes the 2026-12-08 sentence that the `/pr-review` A and E seats are not scored.
+
+The route has three commands. `seat run --seat a|e` makes one paid Sonnet call per case, and `--case` smokes one. `seat prompt` prints the assembled prompt for free. `seat parse` reads a saved reply for free. A full run is a hand decision that no workflow makes.
+
+The runner builds each prompt at run time from `.claude/skills/pr-review/SKILL.md` and the agent files it names. A changed prompt table exits 2 before any paid call.
+
+A finding counts when it is new and important. `recall_any` also counts nits and pre-existing findings. No Haiku scoring runs, so `false_alarms` is neither an upper nor a lower bound on what `/pr-review` would post. The live scorer drops some important findings, and it posts a nit as Important when it gives a behavior finding 80 or more. The seats run without Bash or git history, so Agent A's Section 4 is off.
+
+A case the live skill would not launch the seat on is `skipped` and leaves the denominator. So does a bug that Agent E's prompt tells it not to report, because every expected place is outside shell, workflow and skill files. On 2026-12-26 Agent E would launch on 4 of the 15 confirmed bug cases. Two of those bugs are in PHP files, so Agent E is scored on 2 cases and its recall moves in 50% steps. Agent A ran on 14 of them. One of those, `table-dropdown-unencoded-param`, has a diff over the 100,000-byte cap. It counts as degraded and as a miss, so a full Agent A run exits 1.
+
+The slim seat's hash, score line, baseline and weekly run are unchanged. `check-claim` does not read a `pr-review-seat` line.
+
+These two lines are smoke runs of one case each, so they are not seat scores. Parser fixes landed after the runs, and the hash now also covers `_review-agents.md` for Agent E. Both move `v=`. Parsing the saved replies again gives the same recall.
+
+```
+pr-review-seat seat=e scope=cases v=a7aaced5fc7c c=9bb7ecc56b82 recall=0/1 recall_any=0/1 false_alarms=0 clean_flagged=0/0 skipped=0 degraded=0
+pr-review-seat seat=a scope=cases v=191cffe45395 c=9bb7ecc56b82 recall=1/1 recall_any=1/1 false_alarms=0 clean_flagged=0/0 skipped=0 degraded=0
+```

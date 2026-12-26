@@ -1,6 +1,6 @@
 ---
 description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
-last_verified: 2026-12-15
+last_verified: 2026-12-26
 ---
 
 # ADR-0328: One slim read-only PR reviewer
@@ -70,3 +70,13 @@ PR #4621 removed the fidelity reviewer, the digest's only producer, and every PR
 ## Addendum 2026-12-15: the required status enforces the slim hold
 
 The required `All checks settled` status now enforces the slim hold. A PR whose sticky holds stays pending with a `REVIEW-HOLD:` description, so arming it by hand does not merge it. See [ADR-0332](0332-arm-waits-for-pr-review.md) addendum 2026-12-15. The only overrule is `gh pr merge --admin`. `--admin` skips every other required check too, so look at CI first. The owner declined an override label and a hook on `--admin` (2026-12-15).
+
+## Addendum 2026-12-26: the seat loads no MCP connectors
+
+The slim seat now passes `minimal_context`, so its session starts with `--strict-mcp-config` and `--disable-slash-commands`. Before this, every seat session could load 114 claude.ai connector tools, about 130k tokens in a 200k window, and it never called one. Of 394 eval sessions, 173 carried the connector definitions and 3 of those died with "Autocompact is thrashing". None of the other 221 did (a-jay85/IBL5-backlog#2714).
+
+The seat's tools, prompt, verdict parsing and hold rules are unchanged. The scores below come from one full corpus run per side.
+
+Reviewer eval after: reviewer-eval v=4285cc07717e c=9bb7ecc56b82 recall=2/15 false_alarms=0 clean_flagged=0/14 degraded=0
+
+<!-- reviewer-eval-skip: the before run on master degraded from the backlog 2714 crash, so no valid before score exists -->

@@ -869,6 +869,21 @@ def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
     assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
+# A sync that times out says nothing about the remote head, so it must not be
+# reported as a divergence, which advises `git reset --hard` (backlog#2780).
+@pytest.mark.parametrize("command", ["fetch", "reset"])
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired("git", 1), OSError("boom")])
+def test_sync_timeout_or_oserror_is_sync_failed(tmp_path, command, exc):
+    def run_git(args, cwd):
+        if args[0] == command:
+            raise exc
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+
+
 # Mutation: treat a failed `git status` as a clean tree.
 @pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
 def test_git_status_failure_declines_adopt(tmp_path, failure):

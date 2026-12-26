@@ -276,7 +276,7 @@ test.describe('Trade submission: players-only (UI)', () => {
 
   test.afterAll(async ({ request }) => {
     for (const id of createdOfferIds) {
-      await rejectOfferSafe(request, id, '', '');
+      await rejectOfferSafe(request, id);
     }
   });
 });
@@ -320,7 +320,7 @@ test.describe('Trade submission: draft pick trade (API)', () => {
 
   test.afterAll(async ({ request }) => {
     for (const id of createdOfferIds) {
-      await rejectOfferSafe(request, id, '', '');
+      await rejectOfferSafe(request, id);
     }
   });
 });
@@ -358,7 +358,7 @@ test.describe('Trade submission: cash-only trade (API)', () => {
 
   test.afterAll(async ({ request }) => {
     for (const id of createdOfferIds) {
-      await rejectOfferSafe(request, id, '', '');
+      await rejectOfferSafe(request, id);
     }
   });
 });
@@ -414,7 +414,7 @@ test.describe('Trade submission: mixed trade (API)', () => {
 
   test.afterAll(async ({ request }) => {
     for (const id of createdOfferIds) {
-      await rejectOfferSafe(request, id, '', '');
+      await rejectOfferSafe(request, id);
     }
   });
 });
@@ -581,8 +581,6 @@ test.describe('Trade submission: validation errors', () => {
 test.describe('Trade submission: accept and reject', () => {
   let offerAId = 0;
   let offerBId = 0;
-  let offeringTeam = '';
-  let listeningTeam = '';
   let setupDone = false;
 
   test('create offers for accept/reject tests', async ({
@@ -600,9 +598,6 @@ test.describe('Trade submission: accept and reject', () => {
     );
 
     expect(fd, 'CI seed must provide a partner with 2+ tradeable players on each side').toBeTruthy();
-
-    offeringTeam = fd!.offeringTeam;
-    listeningTeam = fd!.listeningTeam;
 
     const tokenA = await getCsrfToken(page);
     const tradeFormUrl = page.url();
@@ -765,7 +760,7 @@ test.describe('Trade submission: accept and reject', () => {
 
     // Clean up offer A if it still exists
     if (setupDone && offerAId > 0) {
-      await rejectOfferSafe(request, offerAId, offeringTeam, listeningTeam);
+      await rejectOfferSafe(request, offerAId);
     }
   });
 });

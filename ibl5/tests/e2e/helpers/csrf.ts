@@ -53,8 +53,9 @@ export async function fetchToken(
   request: APIRequestContext,
   path: string,
   formName?: string,
+  headers?: Record<string, string>,
 ): Promise<string> {
-  const resp = await request.get(path);
+  const resp = await request.get(path, { headers });
   if (!resp.ok()) {
     throw new Error(`token fetch GET ${path} failed: ${resp.status()}`);
   }

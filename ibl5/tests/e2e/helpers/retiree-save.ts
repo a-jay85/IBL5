@@ -34,17 +34,19 @@ async function callTestState<T>(
 
 /**
  * Plant a save for season `year` that lists two made-up retirees. `hisYear` is
- * the last season the save has closed.
+ * the last season the save has closed. `listed` is 1 to leave the second retiree
+ * out of the .ret.
  */
 export async function plantRetireeSave(
   request: APIRequestContext,
   year: number,
   hisYear: number,
+  listed: 1 | 2 = 2,
 ): Promise<void> {
   await callTestState(
     request,
     'delete',
-    `plant-retiree-save&year=${year}&his_year=${hisYear}&present=1`,
+    `plant-retiree-save&year=${year}&his_year=${hisYear}&present=1&listed=${listed}`,
   );
 }
 

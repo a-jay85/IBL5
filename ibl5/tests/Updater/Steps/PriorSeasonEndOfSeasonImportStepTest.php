@@ -9,6 +9,7 @@ use JsbParser\DraFileParser;
 use JsbParser\HofFileParser;
 use JsbParser\JsbImportResult;
 use JsbParser\JsbImportService;
+use JsbParser\PlayerIdResolver;
 use JsbParser\RetFileParser;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -617,16 +618,215 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         return $repo;
     }
 
+    public function testDropInCurrentSaveRemovesRetireeWhenPriorSeasonAlreadyImported(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::once())->method('removeRetiredPlayer')->with(200000302, 2008)->willReturn(1);
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 removed', $result->messages);
+        self::assertContains(
+            'Removed retiree Dropped Ret (200000302) at 2008: this save no longer lists him',
+            $result->messages,
+        );
+    }
+
+    public function testCurrentSaveClosedAtLaterSeasonIsNotReadForPriorRetirees(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::never())->method('upsertRetiredPlayer');
+        $repo->expects(self::never())->method('removeRetiredPlayer');
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver([
+                'ret' => "Next Ret 200000401\nOther Ret 200000402\n",
+                'his' => self::hisEndingAt(self::PRIOR_YEAR + 1),
+            ]),
+        )->execute();
+
+        self::assertTrue($result->skipped);
+    }
+
+    public function testUnchangedCurrentSaveKeepsStepSkipped(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::exactly(2))->method('upsertRetiredPlayer')->willReturn(0);
+        $repo->expects(self::never())->method('removeRetiredPlayer');
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "Dropped Ret 200000302\n"]),
+        )->execute();
+
+        self::assertTrue($result->skipped);
+        self::assertSame('Prior-season imports already ran for 2008', $result->detail);
+    }
+
+    public function testChangedRetireeRowInCurrentSaveIsReported(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::exactly(2))->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000301 ? 2 : 0,
+        );
+
+        $this->assertCurrentSaveReportsOneUpdate($repo);
+    }
+
+    public function testRetiredFlagWriteAloneIsReported(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('getPlayerName')->willReturn('Known Player');
+        $repo->method('upsertRetiredPlayer')->willReturn(0);
+        $repo->expects(self::exactly(2))->method('markPlayerRetired')->willReturnCallback(
+            static fn (int $pid): int => $pid === 200000301 ? 1 : 0,
+        );
+
+        $this->assertCurrentSaveReportsOneUpdate($repo);
+    }
+
+    private function assertCurrentSaveReportsOneUpdate(JsbImportRepositoryInterface $repo): void
+    {
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "Dropped Ret 200000302\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 updated', $result->messages);
+    }
+
+    public function testEqualInsertAndRemovalCountsStillReportTheRun(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000303 ? 1 : 0,
+        );
+        $repo->expects(self::once())->method('removeRetiredPlayer')->with(200000302, 2008)->willReturn(1);
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "New Ret 200000303\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 inserted, 1 removed', $result->messages);
+    }
+
+    public function testEqualInsertAndUpdateCountsStillReportTheRun(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => match ($record['jsb_pid']) {
+                200000301 => 2,
+                200000303 => 1,
+                default => 0,
+            },
+        );
+        $repo->expects(self::never())->method('removeRetiredPlayer');
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver([
+                'ret' => self::RET_DATA . "Dropped Ret 200000302\nNew Ret 200000303\n",
+            ]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 inserted, 1 updated', $result->messages);
+    }
+
+    public function testEqualInsertAndErrorCountsStillReportTheRun(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000303 ? 1 : 0,
+        );
+        $repo->expects(self::once())->method('removeRetiredPlayer')->willThrowException(new \RuntimeException('delete boom'));
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "New Ret 200000303\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertSame(1, $result->messageErrorCount);
+        self::assertContains('ERROR: Retired player removal failed for Dropped Ret: delete boom', $result->messages);
+    }
+
+    public function testRefusedCurrentSaveListReportsError(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->expects(self::never())->method('removeRetiredPlayer');
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::EMPTY_RET_DATA]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertSame(1, $result->messageErrorCount);
+    }
+
+    /**
+     * Every prior-season part is done and two retirees are stored for the prior year.
+     *
+     * @return JsbImportRepositoryInterface&MockObject
+     */
+    private function storedRetireesRepo(): JsbImportRepositoryInterface&MockObject
+    {
+        $repo = self::createMock(JsbImportRepositoryInterface::class);
+        $repo->method('hasChampionForSeason')->willReturn(true);
+        $repo->method('hasDraftResultsForYear')->willReturn(true);
+        $repo->method('hasRetiredPlayersForYear')->willReturn(true);
+        $repo->method('hasHofInducteesForYear')->willReturn(true);
+        $repo->method('hasStatLeaderAwardsForYear')->willReturn(true);
+        $repo->method('getRetiredPlayersForYear')->willReturn([
+            200000301 => 'Prior Ret',
+            200000302 => 'Dropped Ret',
+        ]);
+
+        return $repo;
+    }
+
+    private function realService(JsbImportRepositoryInterface $repo): JsbImportService
+    {
+        return new JsbImportService($repo, self::createStub(PlayerIdResolver::class));
+    }
+
     private function buildStep(
         ?JsbImportRepositoryInterface $repo = null,
         ?JsbImportService $service = null,
         ?JsbSourceResolverInterface $resolver = null,
+        ?JsbSourceResolverInterface $currentResolver = null,
     ): PriorSeasonEndOfSeasonImportStep {
         return new PriorSeasonEndOfSeasonImportStep(
             $repo ?? $this->stubRepo,
             $service ?? $this->stubService,
             self::PRIOR_YEAR,
             $resolver ?? $this->stubResolver,
+            $currentResolver ?? self::createStub(JsbSourceResolverInterface::class),
         );
     }
 

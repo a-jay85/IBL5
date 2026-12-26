@@ -32,6 +32,8 @@ use Updater\StepResult;
  * done when the files are missing or nothing can be claimed.
  * The .dra, .ret and .hof imports read only a save whose .his ends at the
  * prior season (ClosedSeasonCheck); an earlier save waits for a later run.
+ * Once the prior season's retirees are stored, the .ret is re-read from the
+ * current season's save, so a retiree that a later save drops is removed.
  */
 final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
 {
@@ -40,6 +42,8 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
         private readonly JsbImportService $jsbService,
         private readonly int $priorYear,
         private readonly JsbSourceResolverInterface $priorSourceResolver,
+        /** The current season's save still lists the prior season's retirees until the current season closes. */
+        private readonly JsbSourceResolverInterface $currentSourceResolver,
     ) {
     }
 
@@ -114,12 +118,12 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
 
     /**
      * @param list<string> $messages
-     * @return bool True when the prior season's retirees are already stored, or the archived file lists no retirees
+     * @return bool True when the stored retirees already match the newest save, or the archived file lists no retirees
      */
     private function importRet(JsbImportResult $result, array &$messages): bool
     {
         if ($this->jsbRepo->hasRetiredPlayersForYear($this->priorYear)) {
-            return true;
+            return $this->reimportRetFromCurrentSave($result, $messages);
         }
 
         $data = $this->fetchClosedArchived('ret', $messages);
@@ -134,6 +138,32 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
         }
 
         $retResult = $this->jsbService->processRetData($data, $this->priorYear);
+        $result->merge($retResult);
+        array_push($messages, 'RET: ' . $retResult->summary(), ...$retResult->messages);
+
+        return false;
+    }
+
+    /**
+     * A save made after the season closed can drop a retiree that an earlier save listed.
+     * Until the current season closes, the current save's .ret still lists the prior
+     * season's retirees, so it is the newest list for that year.
+     *
+     * @param list<string> $messages
+     * @return bool True when the current save changed nothing
+     */
+    private function reimportRetFromCurrentSave(JsbImportResult $result, array &$messages): bool
+    {
+        $data = ClosedSeasonCheck::read($this->currentSourceResolver, 'ret', $this->priorYear)['contents'];
+        if ($data === null) {
+            return true;
+        }
+
+        $retResult = $this->jsbService->processRetData($data, $this->priorYear);
+        if ($retResult->inserted + $retResult->updated + $retResult->removed + $retResult->errors === 0) {
+            return true;
+        }
+
         $result->merge($retResult);
         array_push($messages, 'RET: ' . $retResult->summary(), ...$retResult->messages);
 

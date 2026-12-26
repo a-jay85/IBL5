@@ -416,6 +416,32 @@ chk_removed
 chk_log_absent '^ARGV (image inspect|rmi) ibl5-php$'
 case_end
 
+# The tailwind container and image go with the rest of the orphan stack (backlog#2541).
+new_fx
+STUB_PS_NAMES=$'ibl5-php-foo\nibl5-db-foo\nibl5-tailwind-foo\nibl5-tailwind-foo-v2' STUB_LABEL=ibl5-foo
+STUB_NETWORKS='ibl5-foo_default ibl5-foo'
+run_down foo
+case_begin "down: orphan removes tailwind container and image"
+chk_eq "exit code" 0 "$RC"
+chk_order "ARGV stop ibl5-tailwind-foo" "ARGV rm -v ibl5-tailwind-foo" \
+    "ARGV network rm ibl5-foo_default" "ARGV rmi ibl5-foo-tailwind"
+chk_log_absent '^ARGV (stop|rm)( -v)? ibl5-tailwind-foo-v2$'
+case_end
+
+# A tailwind container left on its own still marks the slug as orphaned.
+new_fx
+STUB_PS_NAMES=ibl5-tailwind-foo STUB_INSPECT_MISSING=1
+STUB_NETWORKS='ibl5-foo_default ibl5-foo'
+run_down foo
+case_begin "down: orphan lone tailwind container"
+chk_eq "exit code" 0 "$RC"
+chk_log_line "ARGV stop ibl5-tailwind-foo"
+chk_log_line "ARGV rm -v ibl5-tailwind-foo"
+chk_log_line "ARGV network rm ibl5-foo_default"
+chk_log_line "ARGV rmi ibl5-foo-tailwind"
+chk_log_absent '^ARGV (stop|rm)( -v)? ibl5-(php|db)-foo$'
+case_end
+
 # A missing absolute path names a directory, not a branch: its basename must not be looked
 # up as a PR branch, which would take another worktree's pr-NNN stack (backlog#2395).
 new_fx

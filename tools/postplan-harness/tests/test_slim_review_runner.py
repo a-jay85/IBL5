@@ -925,3 +925,48 @@ def test_plan_blind_refire_runs_seat_again(monkeypatch, tmp_path):
     anchors = results[1].slim_review["anchors"]
     assert results[0].slim_review["anchors"] == anchors
     assert [k for k, v in anchors.items() if not v] == ["plan_hash"]
+
+
+def _stored_review(tmp_path):
+    (path,) = (tmp_path / "state").glob("inline-phase6-test.json")
+    return json.loads(path.read_text())["slim_review"]
+
+
+def test_refire_with_identical_inputs_reuses_clean_review(monkeypatch, tmp_path):
+    marked = []
+    monkeypatch.setattr(runner, "_write_slim_done_marker",
+                        lambda pr, rec, log: marked.append(json.loads(json.dumps(rec))))
+    results, calls = _run_twice(monkeypatch, tmp_path)
+    assert calls == [1, 0]
+    first, second = (json.loads(json.dumps(r.slim_review)) for r in results)
+    assert second.pop("reused_from") == str(tmp_path / "out1")
+    assert second == first
+    assert slim_review.hold_line(second) == "<!-- slim-review: v1 important=0 degraded=0 -->"
+    assert [m.get("reused_from") for m in marked] == [None, str(tmp_path / "out1")]
+    assert marked[0] == first
+    # The sticky and the arm site read the reused record the way they read a fresh one.
+    assert results[0].terminal == results[1].terminal == TerminalState.SHIPPED_ARMED
+    stickies = [a for a in _actions(str(tmp_path / "out2")) if a["action"] == "pr_sticky_verdict"]
+    assert slim_review.hold_line(second) in stickies[-1]["body"]
+
+
+def test_reused_review_still_gets_this_runs_jsb_hold(monkeypatch, tmp_path):
+    def hold_from_now_on():
+        monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, _res: {
+            **rec, "verdict": "NOT READY", "important": [*rec["important"], "jsb hold"]})
+
+    results, calls = _run_twice(monkeypatch, tmp_path, before_second=hold_from_now_on)
+    assert calls == [1, 0]
+    assert results[1].slim_review["important"] == ["jsb hold"]
+    assert results[1].terminal == TerminalState.SHIPPED_HELD
+    assert _stored_review(tmp_path)["record"]["important"] == []
+
+
+def test_held_review_clears_stored_entry(monkeypatch, tmp_path):
+    stored = []
+    _results, calls = _run_twice(monkeypatch, tmp_path, replies=(NITS_REPLY, IMPORTANT_REPLY),
+                                 trees=("a" * 40, "b" * 40),
+                                 before_second=lambda: stored.append(_stored_review(tmp_path)))
+    assert calls == [1, 1]
+    assert stored[0]["record"]["verdict"] == "READY"
+    assert _stored_review(tmp_path) is None

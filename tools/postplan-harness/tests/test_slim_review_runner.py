@@ -20,11 +20,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 from harness import review_done, slim_review
+from harness.adapters.llm import FixtureLlm
 from harness.jsb_proof import StageResult
-from harness.state import TerminalState
+from harness.state import TerminalState, UsageLedger
 from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
-from test_runner_replay import _LiveShapedGit, _actions, _run_live_shaped_with
+from test_runner_replay import CANNED, _LiveShapedGit, _actions, _run_live_shaped_with
 
 IMPORTANT_REPLY = ("VERDICT: NOT READY\nIMPORTANT:\n- `ibl5/a.php:3` SQL built by concat\n"
                    "NITS:\n- `b.md:1` typo\n")
@@ -850,3 +851,77 @@ def test_delta_review_holds_when_the_file_list_fails(monkeypatch, tmp_path):
     out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
     assert out["degraded"] is True
     assert prompts == []
+
+
+# ---------------------------------------------------------------- refire on the same PR
+
+_OWN_DIFF = ("diff --git a/ibl5/x.php b/ibl5/x.php\n--- a/ibl5/x.php\n+++ b/ibl5/x.php\n"
+             "@@ -1,2 +1,2 @@\n <?php\n-echo 1;\n+echo 2;\n")
+
+
+def _run_twice(monkeypatch, tmp_path, replies=(NITS_REPLY, NITS_REPLY),
+               trees=("a" * 40, "a" * 40), plan_found=True, before_second=None):
+    """Two runs of one slug and PR on one state dir. Returns (results, seat calls per run)."""
+    from harness.adapters.probe import FixtureProbe
+
+    _dm_log(monkeypatch, tmp_path)
+    fx = _armable_fixture()
+    _live_stubs(monkeypatch, tmp_path, fx)
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: None)
+    plan_file = tmp_path / "plan.md"
+    plan_file.write_text(fx["plan_content"])
+    real_locate = runner.locate_plan
+
+    def locate(*a, **k):
+        plan = real_locate(*a, **k)
+        plan.found = plan_found
+        plan.path = str(plan_file) if plan_found else None
+        return plan
+
+    monkeypatch.setattr(runner, "locate_plan", locate)
+    results, calls = [], []
+    for i in range(2):
+        if i == 1 and before_second is not None:
+            before_second()
+
+        class _Git(_LiveShapedGit):
+            tree = trees[i]
+
+            def head_tree(self):
+                return self.tree
+
+            def own_change_diff(self, base="origin/master"):
+                return _OWN_DIFF
+
+        monkeypatch.setattr(runner, "ReplayGit", _Git)
+        llm = FixtureLlm(UsageLedger(), dict(CANNED, **{"slim-review": replies[i]}))
+        run_fx = json.loads(json.dumps(fx))
+        results.append(runner.run(run_fx, str(tmp_path / f"out{i + 1}"), llm, mode="replay",
+                                  headless=True, live=True, probe=FixtureProbe(run_fx),
+                                  state_dir=str(tmp_path / "state")))
+        calls.append(sum(1 for stage, _argv in llm.tooled_argvs if stage == slim_review.STAGE))
+    return results, calls
+
+
+def test_refire_on_changed_tree_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, trees=("a" * 40, "b" * 40))
+    assert calls == [1, 1]
+    # The tree is the only anchor that moved, so the tree alone decided it.
+    first, second = (r.slim_review["anchors"] for r in results)
+    assert all(first.values()) and all(second.values()), (first, second)
+    assert {k for k in first if first[k] != second[k]} == {"reviewed_tree"}
+
+
+def test_refire_on_held_record_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, replies=(IMPORTANT_REPLY,) * 2)
+    assert calls == [1, 1]
+    assert results[0].slim_review["anchors"] == results[1].slim_review["anchors"]
+    assert all(results[0].slim_review["anchors"].values())
+
+
+def test_plan_blind_refire_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, plan_found=False)
+    assert calls == [1, 1]
+    anchors = results[1].slim_review["anchors"]
+    assert results[0].slim_review["anchors"] == anchors
+    assert [k for k, v in anchors.items() if not v] == ["plan_hash"]

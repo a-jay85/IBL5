@@ -537,3 +537,125 @@ def test_replay_pr4834_green_clears_absent_holds(tmp_path):
 def test_replay_pr4839_green_clears_absent_holds(tmp_path):
     _replay(tmp_path, 4839, TESTS + "test_offseason_moves_real.py",
             "test_real_apply_twice_is_byte_stable_and_lands")
+
+
+CHANGED_NOTES = [
+    "(context: edited in the private jsb-native repo; the IBL5 diff stays empty)",
+    "(context: edited in the separate jsb-native repo, outside this diff)",
+    "(reference: committed to jsb-native main, outside this diff)",
+    "(context: separate jsb-native repo, Phase 4)",
+    "(context: jsb-native repo, committed there in Phases 4, 6, 7)",
+    "(reference — modified in the jsb-native repo)",
+    "(context — edited in the private jsb-native repo; the IBL5 diff stays empty)",
+    "(reference — edited in the private jsb-native repo)",
+    "(reference — gitignored nested repo, committed to jsb-native main, outside this diff)",
+    "(context — NEW in the jsb-native repo)",
+    "(context) — NEW in the jsb-native repo.",
+    "(context: separate jsb-native repo, Phase 4)",
+    "(context — jsb-native repo)",
+    "(context — jsb-native repo, conditional)",
+    "(context — edited in the separate jsb-native repo, outside this diff)",
+    "(context — jsb-native repo, committed there in Phases 4, 6, 7)",
+    "(no-edit): private repo; the Phase-2e note lands there under its own commit, never in the IBL5 diff.",
+    "(reference — extended in jsb-native main)",
+]
+READ_ONLY_NOTES = [
+    "(reference)",
+    "(read-only reference)",
+    "(read-only reference: run in Phase 4)",
+    "(reference) in the jsb-native repo; land protocol the driver reuses.",
+    "(read-only reference) — the 216.58 derivation; outside doc-freshness scope, not edited.",
+    "(read-only reference) — the source artifact for the formulas; NOT modified.",
+    "(read-only reference) — NOT modified in the private jsb-native repo.",
+    "(reference) — never edited in the private jsb-native repo.",
+    "(reference: new file in the jsb-native scratch clone)",
+    "(reference: edited only if an existing test needs the new entry)",
+    "(context — jsb-native repo, left unchanged)",
+]
+CONTEXT_NOTES = [
+    "(context: the session lock Phase 6 takes).",
+    "(context: the routine hook the site template copies its rand hook from, left unchanged).",
+    "(context)",
+]
+
+
+def _note_plan(note, outcome="Something works."):
+    return ("## Outcome\n" + outcome + "\n\n## Critical Files\n"
+            "- `jsb-native/tools/parity_loop/driver.py` " + note + "\n")
+
+
+def _answer(plan):
+    return jsb_proof.check(plan_text=plan, pr_body="", ibl5_root=Path("."), jsb_root=None).state
+
+
+@pytest.mark.parametrize("note", CHANGED_NOTES)
+def test_changed_there_note_counts_as_work(note):
+    assert _answer(_note_plan(note)) == "no-marker"
+
+
+@pytest.mark.parametrize("note", READ_ONLY_NOTES)
+def test_read_only_note_stays_neutral(note):
+    assert _answer(_note_plan(note)) == "none"
+
+
+@pytest.mark.parametrize("note", CONTEXT_NOTES)
+def test_context_note_without_the_repo_name_stays_neutral(note):
+    assert _answer(_note_plan(note)) == "none"
+
+
+@pytest.mark.parametrize("word", ["reference", "read-only", "read-only reference", "verify",
+                                  "verification", "template", "no-edit", "no-change", "unchanged"])
+def test_every_read_only_word_beats_the_repo_name(word):
+    assert _answer(_note_plan(f"({word}) in the jsb-native repo")) == "none"
+
+
+@pytest.mark.parametrize("note", CHANGED_NOTES + READ_ONLY_NOTES + CONTEXT_NOTES)
+def test_needs_commit_line_agrees_with_check(note):
+    plan = _note_plan(note)
+    assert jsb_proof.needs_commit_line(plan) == (_answer(plan) == "no-marker")
+
+
+def test_needs_commit_line_reads_only_the_outcome_section():
+    line = "**jsb-native commit:** pending"
+    assert not jsb_proof.needs_commit_line(_note_plan("(conditional)", line))
+    assert jsb_proof.needs_commit_line(_note_plan("(conditional)") + "\n## Approach\n" + line + "\n")
+    assert not jsb_proof.needs_commit_line("")
+
+
+def test_marker_lines_says_changed_for_an_edited_there_note():
+    assert jsb_proof.marker_lines(_note_plan(CHANGED_NOTES[0])) == "**jsb-native files:** changed"
+    assert jsb_proof.marker_lines(_note_plan(READ_ONLY_NOTES[1])) == \
+        "**jsb-native files:** reference only"
+
+
+IBL5_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _check_plan(tmp_path, plan_text, env=None):
+    plan = tmp_path / "jcl-fixture.md"
+    plan.write_text(plan_text, encoding="utf-8")
+    out = subprocess.run([str(IBL5_ROOT / "bin/check-plan"), str(plan)], cwd=IBL5_ROOT,
+                         env=env, capture_output=True, text=True, timeout=120)
+    return out.returncode, out.stdout + out.stderr
+
+
+def test_check_plan_wants_the_commit_line(tmp_path):
+    rc, out = _check_plan(tmp_path, _note_plan(CHANGED_NOTES[0]))
+    assert rc != 0
+    assert "[JCL] the plan shows jsb-native work" in out
+
+
+def test_check_plan_takes_pending_and_read_only_plans(tmp_path):
+    pending = _note_plan(CHANGED_NOTES[0], "**jsb-native commit:** pending")
+    assert "[JCL]" not in _check_plan(tmp_path, pending)[1]
+    assert "[JCL]" not in _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[3]))[1]
+
+
+def test_check_plan_reports_a_predicate_that_cannot_run(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "python3").write_text("#!/bin/sh\nexit 1\n")
+    (stub / "python3").chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}"}
+    _, out = _check_plan(tmp_path, _note_plan(READ_ONLY_NOTES[0]), env)
+    assert "[JCL] could not run" in out

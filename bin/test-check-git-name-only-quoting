@@ -40,6 +40,7 @@ CASES=(
     since_rename_quoted_filename
     since_rename_with_new_unsafe_line
     since_rename_changes_scan_kind
+    since_rename_symlink_skips_target
     since_move_out_of_excluded_path
     since_type_change_scans_whole
     since_type_change_to_symlink
@@ -507,8 +508,8 @@ case_since_type_change_scans_whole() {
     want_err "hits=1"
 }
 
-# A file turned into a symlink, or a retargeted symlink, holds no lines of its own. A
-# target that is missing or is a directory must not crash the gate.
+# A file turned into a symlink holds no lines of its own. A new target that is missing or
+# is a directory must not crash the gate.
 case_since_type_change_to_symlink() {
     local d
     d="$(casedir since_type_change_to_symlink)"
@@ -604,6 +605,35 @@ case_since_rename_skips_old_sites() {
     unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
     want_rc 0
     want_err "hits=0"
+}
+
+# A renamed symlink holds no lines of its own, so the old unsafe site in its target never
+# blocks. The second link gains a .sh name, which changes how the old blob is classified.
+# The regular file renamed and edited in the same commit is still caught.
+case_since_rename_symlink_skips_target() {
+    local d
+    d="$(casedir since_rename_symlink_skips_target)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/real.sh"
+    ln -s ../real.sh "$d/bin/mv-link"
+    ln -s ../real.sh "$d/bin/ext-link"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' >"$d/bin/old.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/mv-link bin/mv-link2
+    git -C "$d" mv bin/ext-link bin/ext-link.sh
+    commit_all "$d" rename-links
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    git -C "$d" mv bin/old.sh bin/new.sh
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/new.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:5:"
+    want_err "hits=1"
 }
 
 case_since_rename_quoted_filename() {

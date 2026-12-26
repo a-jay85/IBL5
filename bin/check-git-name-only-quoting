@@ -29,7 +29,7 @@
 # new, so it is scanned whole. An in-place edit that changes the scan kind, such as adding
 # a shebang to an extensionless file, is scanned whole too. So is a type change (a symlink
 # replaced by a real file). A path that is now a symlink to a directory or to nothing is
-# skipped, and so is a type change to any symlink.
+# skipped, and so is a rename or a type change to any symlink.
 #
 # FILE mode scans the given files whole. --since=<ref> diffs the working tree against the
 # merge-base with <ref>; the base is passed in and never derived from repo state.
@@ -145,10 +145,14 @@ else
         t=$((t + n))
         # Nothing to read: a symlink to a directory or to nothing, or a submodule.
         [ -f "$ROOT/$f" ] || continue
+        # A renamed or type-changed symlink holds no lines of its own. Reading it would
+        # scan the target's unchanged lines.
+        case "$st" in
+            R*|T) [ ! -L "$ROOT/$f" ] || continue ;;
+        esac
         SPECS=(":(literal)$f")
         hunks=""
         if [ "$st" = T ]; then
-            [ ! -L "$ROOT/$f" ] || continue  # a symlink holds no lines of its own
             hunks=ALL
         elif [ -n "$old" ]; then
             git -C "$ROOT" show "$MB:$old" >"$TMP/old.$i" || usage_error "git show failed: $old"

@@ -44,6 +44,8 @@ on:
 # silent-failure bug this withholding makes impossible).
 permissions:
   contents: read
+  actions: read
+  checks: read
 
 concurrency:
   group: promote-to-production
@@ -93,7 +95,10 @@ jobs:
           # run: body — an attacker-influenced field would be evaluated as shell.
           # Every untrusted value crosses into the script through env only.
           PROMOTE_SHA: ${{ github.event.workflow_run.head_sha }}
-          GH_TOKEN: ${{ secrets.CI_PAT }}
+          # Reads use the job token, which has its own API quota. A used-up
+          # CI_PAT quota stopped a promotion (backlog#2552). The checkout step
+          # keeps CI_PAT, because that credential does the push.
+          GH_TOKEN: ${{ github.token }}
           MIN_REQUIRED_CHECKS: '3'
           MAX_WALKBACK: '0'
           SKIP_CHECKS: Promote master to production,Auto-promotion paused

@@ -15,6 +15,7 @@
 #           The same holds for `recap` (sim-recap.yml): R6-R9.
 #   Part S  every human-signoff.yml job name is ignored by exact name (backlog#2666).
 #   Part T  the checker names the real GitHub error (backlog#2552).
+#   Part U  the promote job reads with its own token, read-only (backlog#2552).
 #   Part B  bin/promote-master-to-production against a real local bare repo used
 #           as `origin`. Proves the fast-forward-only property by making the
 #           remote DIVERGE and asserting the ref is untouched afterwards.
@@ -937,6 +938,17 @@ expect_out "T4-unreadable-text" "GitHub CLI is not authenticated." "$t_out"
 t_run ok fail
 expect     "T5-api-error-exit" 2 "$t_rc"
 expect_out "T5-api-error-text" "gh: API rate limit exceeded (HTTP 403)" "$t_out"
+
+# Part U: the promote job reads with its own token, read-only (backlog#2552).
+U_WF="$SCRIPT_DIR/../.github/workflows/promote-to-production.yml"
+u_perms="$(awk '/^permissions:/{p=1;next} p && /^[^ #]/{exit} p && /^  [a-z-]+:/{print $1 $2}' "$U_WF" | sort | paste -sd' ' -)"
+if [ "$u_perms" = "actions:read checks:read contents:read" ]; then h_pass "U1-permissions-exact"; else h_fail "U1-permissions-exact" "got [$u_perms]"; fi
+u_job="$(grep -cE '^    permissions:' "$U_WF" || true)"
+expect "U1-no-job-override" 0 "$u_job"
+u_token="$(grep -E '^ *GH_TOKEN:' "$U_WF" | sed 's/^ *//' | sort -u)"
+if [ "$u_token" = 'GH_TOKEN: ${{ github.token }}' ]; then h_pass "U2-gh-token-is-job-token"; else h_fail "U2-gh-token-is-job-token" "got [$u_token]"; fi
+u_push="$(grep -cE '^ *token: \$\{\{ secrets\.CI_PAT \}\}' "$U_WF" || true)"
+expect "U3-checkout-keeps-ci-pat" 1 "$u_push"
 
 # R1. recheck cancelled, real tests green -> passes
 printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-recheck-cancelled.json"

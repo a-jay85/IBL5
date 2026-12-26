@@ -66,7 +66,7 @@ thr_slim_held "$work/sticky.md" && { summary "NOARM slim-review-held"; exit 0; }
 # Only the owner's comments count, because anyone can comment on this public repo. The job posts
 # with secrets.CI_PAT, the owner's token. A CI_PAT from another account needs a new filter here.
 rearmed=$(jq -r --arg o "$OWNER" --arg m "$THR_STICKY_MARKER" --arg p "Text-hold re-check:" '
-    ([.[] | select(.user.login == $o) | select((.body // "") | rtrimstr("\n") | endswith($m))] | last
+    ([.[] | select(.user.login == $o) | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | rtrimstr("\n") | . == $m or endswith("\n" + $m))] | last
         | (.updated_at // .created_at // "")) as $s
     | [.[] | select(.user.login == $o) | select((.body // "") | startswith($p)) | select(.created_at > $s)] | length' \
     "$work/comments.json" 2>/dev/null) || rearmed=error

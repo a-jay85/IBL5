@@ -39,7 +39,7 @@ branch; it survives you closing Claude Code. Engine selection:
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten
   on GitHub), a **folder that could not follow the remote head** (`uncommitted-edits` or
-  `sync-failed`), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
+  `sync-failed`), a push that landed during that sync (`unchecked-remote-head`), a **local gate denial** (a `bin/pre-commit-hook` or `bin/pre-push-adr-hook`
   refusal), a **usage limit** (`llm-usage-limit`),
   an **expired login** (`llm-auth-expired`), and a **hung step**: `subprocess-timeout` (a
   bounded step past its timeout, git calls included) or `precommit-hang`

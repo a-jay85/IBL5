@@ -66,9 +66,9 @@ _CHANGED_THERE_RE = re.compile(
     re.I)
 # So does a negation up to four words before the verb in the same clause: "nothing is changed
 # there". Punctuation, a lone hyphen or a joining word ends the clause, so "not in this PR but
-# changed there" still says the file changes.
-_CLAUSE_WORD = (r"(?:\s+(?!(?:although|and|as|because|but|however|only|since|so|then|though"
-                r"|while|yet)\b)\w[\w'’-]*)")
+# changed there" and "a file not in IBL5 that is edited there" still say the file changes.
+_CLAUSE_WORD = (r"(?:\s+(?!(?:although|and|as|because|but|however|just|merely|only|since|so"
+                r"|that|then|though|where|which|while|who|whose|yet)\b)\w[\w'’-]*)")
 _NEGATED_RE = re.compile(
     r"(?:\b(?:not|never|no)" + _CLAUSE_WORD + r"{1,4}"
     r"|(?:\b(?:nothing|none)|n['’]t)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)

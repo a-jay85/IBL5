@@ -17,7 +17,8 @@
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
 # backfill, R10 replay rerun, R11 failed replay, I1-I16 import stages,
 # RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
-# PA8-PA20 an interrupted sync,
+# PA8-PA20 an interrupted sync, PA21 give-up drops this run's tables once,
+# W1-W12 prod schema moves mid-dump, X1 failed table-list query,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -173,10 +174,35 @@ chmod +x "$STUBBIN/docker" "$STUBBIN/stub-signal"
 # logs it, and exits 3 when STUB_FAIL_PASS names that pass.
 cat > "$STUBBIN/mariadb" <<'STUB'
 #!/usr/bin/env bash
+state="$STUB_ARGV_LOG.state"
+# STUB_LIST_FAIL is a piece of the SQL text whose query must fail.
+if [ -n "${STUB_LIST_FAIL:-}" ] && [[ "$*" == *"$STUB_LIST_FAIL"* ]]; then
+    echo "ERROR 2013 (HY000): stub list failure" >&2; exit 1
+fi
 case "$*" in
+    # STUB_STATES holds one word per schema-state call; the last word repeats.
+    # <col>/<mig> prints a column row and a migration row, and an empty half omits that row.
+    # FAIL exits 1. EMPTY prints nothing and exits 0.
+    *'/* schema-state */'*)
+        printf '%s\n' "$*" >> "$STUB_ARGV_LOG.statesql"
+        n=$(cat "$state" 2>/dev/null); n=$((${n:-0} + 1)); printf '%s\n' "$n" > "$state"
+        read -r -a words <<< "${STUB_STATES:-a/1}"
+        [ "$n" -le "${#words[@]}" ] || n=${#words[@]}
+        w="${words[n - 1]}"
+        case "$w" in
+            FAIL)  echo "ERROR 2013 (HY000): stub schema-state failure" >&2; exit 1 ;;
+            EMPTY) exit 0 ;;
+        esac
+        if [ -n "${w%%/*}" ]; then printf 'C\tibl_plr\t1\t%s\n' "${w%%/*}"; fi
+        if [ -n "${w#*/}" ]; then printf 'M\t%s.sql\n' "${w#*/}"; fi ;;
     *GENERATED*)            printf '%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
-    *'engine IS NOT NULL'*) printf 'ibl_plr\nibl_team_info\n%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
+    *'engine IS NOT NULL'*)
+        printf 'ibl_plr\nibl_team_info\n%s\n' "${STUB_GEN_TABLES-ibl_box_scores}"
+        # Call 3 is the second attempt's first probe, so the table shows up on the retry only.
+        n=$(cat "$state" 2>/dev/null)
+        if [ -n "${STUB_NEW_TABLE:-}" ] && [ "${n:-0}" -ge 3 ]; then printf '%s\n' "$STUB_NEW_TABLE"; fi ;;
 esac
+exit 0
 STUB
 cat > "$STUBBIN/mariadb-dump" <<'STUB'
 #!/usr/bin/env bash
@@ -187,13 +213,21 @@ case " $* " in
     *)                    p=data ;;
 esac
 printf '%s\n' "$p" >> "$STUB_ARGV_LOG.dump"
-printf -- '-- stub %s dump\n' "$p"
-if [ "$p" = "${STUB_FAIL_PASS:-}" ]; then
+printf '%s\n' "$*" >> "$STUB_ARGV_LOG.dumpargv"
+n=$(grep -cx -- "$p" "$STUB_ARGV_LOG.dump")   # which run of this pass it is
+printf -- '-- stub %s dump #%s\n' "$p" "$n"
+if [ "$p" = "${STUB_FAIL_PASS:-}" ] && [ "$n" -le "${STUB_FAIL_TIMES:-99}" ]; then
     echo "mariadb-dump: Error 2013: Lost connection to server during query" >&2
     exit 3
 fi
 STUB
 chmod +x "$STUBBIN/mariadb" "$STUBBIN/mariadb-dump"
+
+# Prod-path cases only: record the retry pause and return at once.
+PRODBIN="$TMP/prodbin"
+mkdir -p "$PRODBIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "$STUB_ARGV_LOG.sleep"\n' > "$PRODBIN/sleep"
+chmod +x "$PRODBIN/sleep"
 
 # Sandbox checkout so REPO_ROOT inside db-sync-prod resolves here and
 # worktrees_parent_dir sees a git repo.
@@ -228,14 +262,18 @@ printf 'REMOTE_HOST=prod.example\nREMOTE_USER=stub\nREMOTE_PASSWORD=stub\nREMOTE
 run_prod() {   # usage: run_prod [VAR=value ...], the prod path with host clients stubbed
     : > "$STUB_ARGV_LOG.docker"
     : > "$STUB_ARGV_LOG.dump"
+    local f; for f in dumpargv state statesql sleep; do : > "$STUB_ARGV_LOG.$f"; done
     set +e
-    OUT=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
+    OUT=$(cd "$TMP" && env -i PATH="$PRODBIN:$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
           STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HARNESS_PID=$$ "$@" "$MAIN/bin/db-sync-prod" 2>"$TMP/err")
     RC=$?
     set -e
     ERR=$(cat "$TMP/err")
     LOG=$(cat "$STUB_ARGV_LOG.docker")
     DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
+    DUMPARGV=$(cat "$STUB_ARGV_LOG.dumpargv")
+    STATESQL=$(cat "$STUB_ARGV_LOG.statesql")
+    SLEEPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.sleep")
 }
 # A failed sync leaves an old or empty migration list next to new data, so it must say to
 # sync again before bin/db-migrate. A good sync, or an abort before any load, must not.
@@ -243,7 +281,7 @@ sync_first() {  # <label> <want-count>
     assert_eq "$1 sync-before-db-migrate lines" "$2" "$(count_in 'run the sync again before any bin/db-migrate' "$ERR")"
 }
 prod_case() {  # <label> <want-rc> <want-complete 0|1> <want-dump-passes>
-    printf 'VERDICT %s rc=%s complete=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")"
+    printf 'VERDICT %s rc=%s complete=%s passes=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")" "$DUMPS"
     assert_eq "$1 exit code" "$2" "$RC"
     assert_eq "$1 Sync Complete printed" "$3" "$(count_in '=== Sync Complete ===' "$OUT")"
     assert_eq "$1 dump passes run" "$4" "$DUMPS"
@@ -636,6 +674,77 @@ run_prod STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
 assert_eq "G12 rerun exits 0" "0" "$RC"
 assert_match "G12 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
 r_teardown
+
+# W1-W12: prod's schema moves while the dump runs (backlog#2727). One attempt reads the
+# state twice, so STUB_STATES pairs up as before/after, before/after.
+W_ONE="schema data generated"
+W_1136="ERROR 1136 (21S01) at line 9: Column count doesn't match value count at row 1"
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_IMPORT_ERROR="$W_1136" STUB_IMPORT_ERROR_IF="stub schema dump #1"
+prod_case W1 0 1 "$W_ONE $W_ONE routines"                    # the reported failure
+assert_match "W1 says why it retries" "NOTE: prod's schema changed during dump attempt 1 of 3 (a deploy is probably running migrations). Dumping again in 15s." "$ERR"
+assert_eq "W1 pauses once" "15" "$SLEEPS"
+
+run_prod STUB_STATES="a/1 a/2 a/2 a/2" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W2 0 1 "$W_ONE $W_ONE routines"                    # load passes, only a migration row moved
+assert_eq "W2 preserve probes run once, before attempt 1" "7" \
+    "$(count_in 'SELECT COUNT(*) FROM information_schema.tables' "$LOG")"
+assert_eq "W2 both schema passes skip the preserved table" "2" "$(count_in '.ibl_api_keys' "$DUMPARGV")"
+assert_eq "W2 the migration list is checked and read once" "1 1" \
+    "$(count_in '/* history-probe */' "$LOG") $(count_in '/* pre-sync */' "$LOG")"
+assert_eq "W2 one backfill" "1" "$(count_in 'Backfilling schema_migrations' "$OUT")"
+assert_eq "W2 history untouched after a good retry" "0" "$(count_in "$G_INS" "$LOG")"
+
+run_prod STUB_STATES="a/1 b/1 b/1 b/1"                       # only a column moved
+prod_case W3 0 1 "$W_ONE $W_ONE routines"
+
+run_prod STUB_STATES="a/1 a/2 a/3 a/4 a/5 a/6" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W4 1 0 "$W_ONE $W_ONE $W_ONE"                      # never settles
+assert_match "W4 names the cause" "ERROR: prod's schema changed during each of 3 dump attempts. Wait for the deploy to finish." "$ERR"
+assert_eq "W4 pauses between attempts only" "15 15" "$SLEEPS"
+assert_eq "W4 history restored once" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "W4 no backfill" "0" "$(count_in 'Backfilling schema_migrations' "$OUT")"
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_FAIL_PASS=data STUB_FAIL_TIMES=1
+prod_case W5 0 1 "schema data $W_ONE routines"               # DDL breaks the dump itself (error 1412)
+
+run_prod STUB_STATES="a/1 FAIL" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W6 1 0 "$W_ONE"                                    # no second reading is not "unchanged"
+assert_match "W6 names the cause" "ERROR: could not read prod's schema state after the dump." "$ERR"
+assert_eq "W6 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+
+w_untouched() {  # <label> <STUB_STATES word>: a bad first reading stops the sync before any load
+    run_prod STUB_STATES="$2" STUB_PRE_VERSIONS="$R_PRE"
+    prod_case "$1" 1 0 ""
+    assert_match "$1 names the cause" "ERROR: could not read prod's schema state before the dump." "$ERR"
+    assert_match "$1 says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+    assert_eq "$1 no load" "0" "$(count_in ' --force ' "$LOG")"
+    assert_eq "$1 no history restore" "0" "$(count_in "$G_INS" "$LOG")"
+}
+w_untouched W7 FAIL
+w_untouched W8 EMPTY
+w_untouched W9 "a/"                                          # columns but no migration rows
+w_untouched W10 "/1"                                         # migration rows but no columns
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_NEW_TABLE=ibl_new_tbl
+prod_case W11 0 1 "$W_ONE $W_ONE routines"
+assert_eq "W11 the retry dumps the table the deploy created" "1" "$(count_in ' ibl_new_tbl' "$DUMPARGV")"
+
+run_prod
+prod_case W12 0 1 "$W_ONE routines"                          # prod holds still: one attempt
+assert_eq "W12 two state reads" "2" "$(count_in '/* schema-state */' "$STATESQL")"
+assert_eq "W12 reads every column" "2" "$(count_in 'FROM information_schema.columns' "$STATESQL")"
+assert_eq "W12 reads applied migrations" "2" \
+    "$(count_in "SELECT 'M', migration FROM migrations ORDER BY migration;" "$STATESQL")"
+assert_eq "W12 no pause" "" "$SLEEPS"
+
+# X1: either table-list query failing stops the sync before any dump pass.
+for q in GENERATED 'engine IS NOT NULL'; do
+    run_prod STUB_LIST_FAIL="$q"
+    assert_eq "X1 [$q] exit 1" "1" "$RC"
+    assert_eq "X1 [$q] no dump pass" "" "$DUMPS"
+    assert_match "X1 [$q] names the cause" "ERROR: could not read prod's table list." "$ERR"
+done
 
 # S2: the snapshot load fails. S3: the load passes and the backup replay after it fails.
 run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_PRE_VERSIONS="$R_PRE"
@@ -1051,6 +1160,13 @@ run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="SELECT 1;" bash -c '
     "$@"
     echo "outer shell alive, sync rc=$?"' /bin/db-sync-prod
 assert_match "PA16 only the sync is signalled" "outer shell alive, sync rc=143" "$OUT"
+
+# PA21: prod moves in every attempt. Giving up drops the tables this run created, once.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_STATES="a/1 a/2 a/3 a/4 a/5 a/6"
+assert_eq "PA21 exit 1" "1" "$RC"
+assert_eq "PA21 exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+assert_match "PA21 DROP names $PA_FIRST" "$PA_FIRST" "$(pa_drop)"
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
 I_BIN="$TMP/import-bin"

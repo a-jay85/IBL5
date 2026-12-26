@@ -109,11 +109,177 @@ pin_gen() {
   check "$1 matches the pin" same_as_expected "$1" "$TMP/pins/jobs/p101.txt"
 }
 
+# ---- review data, rendered by the real comment writer ----
+WRITER="$REPO/bin/lib/post-review-findings.sh"
+# shellcheck source=bin/lib/post-review-findings.sh
+JQ_LABEL=$(GH_CMD=false; . "$WRITER"; printf '%s' "$PRF_JQ_LABEL")
+# shellcheck source=bin/lib/post-review-findings.sh
+MARKER_LINE=$(GH_CMD=false; . "$WRITER"; prf_review_done_line "$(printf '%040d' 1)" 0 0 0)
+[ -n "$JQ_LABEL" ] && [ -n "$MARKER_LINE" ] || { echo "cannot load the comment writer: $WRITER" >&2; exit 1; }
+
+# at <minute> [second]: a GitHub timestamp.
+at() { printf '2026-12-01T00:%02d:%02dZ' "$1" "${2:-0}"; }
+# header <class> [label]: the body of one finding as the writer renders it. An empty class means none.
+header() {
+  jq -rn --arg c "$1" --arg l "${2:-important}" "$JQ_LABEL"'
+    {label: $l, score: 90, bug_class: (if $c == "" then null else $c end), body: "finding text"} | prf_header + .body'
+}
+# add_json <kind> <login> <created_at> <body> <in_reply_to_id or null>
+add_json() {
+  local f="$FX/$1.json"
+  [ -e "$f" ] || echo '[]' > "$f"
+  jq --arg l "$2" --arg t "$3" --arg b "$4" --argjson r "$5" \
+    '. += [{user: {login: $l}, in_reply_to_id: $r, created_at: $t, body: $b}]' "$f" > "$f.new" && mv "$f.new" "$f"
+}
+# add_inline <login> <created_at> <class> [label]
+add_inline() { add_json inline "$1" "$2" "$(header "$3" "${4:-important}")" null; }
+# add_issue <login> <created_at> <body file>
+add_issue() { add_json issue "$1" "$2" "$(cat "$3")" null; }
+# add_marker <created_at> [login]: the comment a finished review posts.
+add_marker() {
+  printf 'Review finished.\n\n%s\n' "$MARKER_LINE" > "$FX/marker.txt"
+  add_issue "${2:-owner-bot}" "$1" "$FX/marker.txt"
+}
+# find_own <minute> <class> [second]: an own important finding.
+find_own() { add_inline owner-bot "$(at "$1" "${3:-0}")" "$2"; }
+
+run_helper() {
+  python3 -I "$REPO/bin/lib/repeat-bug-classes.py" "$@" >"$FX/out" 2>"$FX/err"
+  RC=$?
+}
+out_is() { [ "$(cat "$FX/out")" = "$1" ]; }
+out_has_line() { grep -qxF -- "$1" "$FX/out"; }
+empty_f() { [ ! -s "$1" ]; }
+err_lines() { [ "$(wc -l < "$FX/err")" -eq "$1" ]; }
+row() { printf '%s\t%s\t%s\t%s\t%s' "$@"; }
+# helper_case <name>: a case whose reviews are readable.
+helper_case() { setup_case "$1"; echo owner-bot > "$FX/login"; }
+# want_out <expected stdout>: run the helper and compare all of it.
+want_out() {
+  run_helper 101
+  check "exits 0" is_rc 0
+  check "prints the expected rows" out_is "$1"
+}
+# burst_on_long_pr's data: gate-bypass 3 times in round 0, then one other class in each of 2 rounds.
+burst_long() {
+  find_own 1 gate-bypass; find_own 1 gate-bypass 1; find_own 1 gate-bypass 2
+  add_marker "$(at 2)"
+  find_own 3 other-a
+  add_marker "$(at 4)"
+  find_own 5 other-b
+  add_marker "$(at 6)"
+}
+
 # ---- pins: the three prompt shapes with no repeated class ----
 setup_case pinned_prompt
 pin_gen arm --end arm
 pin_gen simple --end arm --simple
 pin_gen split --end split
+
+# ---- helper cases ----
+helper_case class_in_three_rounds
+find_own 1 gate-bypass; add_marker "$(at 2)"
+find_own 3 gate-bypass; add_marker "$(at 4)"
+find_own 5 gate-bypass; add_marker "$(at 6)"
+want_out "$(row gate-bypass 3 3 3 stop)"
+
+helper_case twice_in_one_round
+find_own 1 gate-bypass; find_own 1 gate-bypass 1; add_marker "$(at 2)"
+want_out "$(row gate-bypass 1 2 1 ok)"
+
+helper_case burst_on_long_pr
+burst_long
+want_out "$(row gate-bypass 1 3 3 stop; echo; row other-a 1 1 3 ok; echo; row other-b 1 1 3 ok)"
+
+helper_case burst_on_short_pr
+find_own 1 gate-bypass; find_own 1 gate-bypass 1; find_own 1 gate-bypass 2
+add_marker "$(at 2)"
+find_own 3 other-a
+add_marker "$(at 4)"
+want_out "$(row gate-bypass 1 3 2 ok; echo; row other-a 1 1 2 ok)"
+
+helper_case marker_same_second
+find_own 1 gate-bypass; add_marker "$(at 1)"
+find_own 1 gate-bypass 1
+want_out "$(row gate-bypass 2 2 2 ok)"
+
+helper_case three_classes_same_second
+find_own 1 gate-bypass; find_own 1 gate-bypass 1; add_marker "$(at 1 1)"
+want_out "$(row gate-bypass 1 2 1 ok)"
+
+helper_case forged_inline
+for s in 1 2 3; do add_inline someone-else "$(at 1 "$s")" gate-bypass; done
+want_out ""
+
+helper_case forged_marker
+find_own 1 gate-bypass; add_marker "$(at 2)" someone-else
+find_own 3 gate-bypass
+want_out "$(row gate-bypass 1 2 1 ok)"
+
+helper_case quoted_marker
+find_own 1 gate-bypass
+printf 'The last run posted this:\n\n%s\n\nI have not rerun it.\n' "$MARKER_LINE" > "$FX/quote.txt"
+add_issue owner-bot "$(at 2)" "$FX/quote.txt"
+find_own 3 gate-bypass
+want_out "$(row gate-bypass 1 2 1 ok)"
+
+helper_case quoted_header
+add_json inline owner-bot "$(at 1)" "$(printf 'I think this finding was wrong:\n\n%s' "$(header gate-bypass)")" null
+want_out ""
+
+helper_case low_labels_and_replies
+add_inline owner-bot "$(at 1)" nit-class nit
+add_inline owner-bot "$(at 2)" old-class pre-existing
+add_json inline owner-bot "$(at 3)" "$(header reply-class)" 7
+add_inline owner-bot "$(at 4)" ""
+want_out ""
+check "writes nothing to stderr" empty_f "$FX/err"
+
+helper_case bad_slugs
+LONG64=$(printf 'a%.0s' {1..64}); LONG65=$(printf 'b%.0s' {1..65})
+find_own 1 'Bad Slug'; find_own 2 '../x'; find_own 3 "$LONG65"; find_own 4 'tick`slug'; find_own 5 "$LONG64"
+want_out "$(row "$LONG64" 1 1 1 ok)"
+check "writes exactly one stderr line" err_lines 1
+check "counts the dropped tags" has_f 'dropped 4 unreadable bug class tag(s)' "$FX/err"
+for s in 'Bad Slug' '../x' "$LONG65" 'tick`slug'; do check "keeps a rejected slug off stderr" lacks_f "$s" "$FX/err"; done
+
+helper_case summary_comment
+{
+  printf '### Code review\n\nFound 3 issue(s) not posted as inline threads:\n\n'
+  jq -rn "$JQ_LABEL"'
+    [{path: "a.sh", line: 3, label: "important", score: 90, bug_class: "off-diff-gap", body: "first"},
+     {path: "b.sh", line: 9, label: "important", score: 85, bug_class: "off-diff-gap", body: "second"},
+     {path: "c.sh", line: 1, label: "nit", score: 40, bug_class: "off-diff-gap", body: "third"}]
+    | to_entries[] | "\(.key + 1). `\(.value.path):\(.value.line)` — " + (.value | prf_header) + .value.body + "\n"'
+} > "$FX/summary.txt"
+add_issue owner-bot "$(at 1)" "$FX/summary.txt"
+want_out "$(row off-diff-gap 1 2 1 ok)"
+
+# gh_fails <label>: empty stdout, exit 0 and one stderr line.
+gh_fails() {
+  run_helper 101
+  check "$1: exits 0" is_rc 0
+  check "$1: empty stdout" empty_f "$FX/out"
+  check "$1: one stderr line" err_lines 1
+}
+setup_case gh_failures
+gh_fails "no login"
+echo owner-bot > "$FX/login"
+touch "$FX/inline-fail"; gh_fails "inline comments fail"; rm "$FX/inline-fail"
+touch "$FX/issue-fail"; gh_fails "issue comments fail"; rm "$FX/issue-fail"
+echo 'not json {' > "$FX/raw"; gh_fails "answer is no JSON"
+
+helper_case usage_errors
+# usage_error <label> [args...]
+usage_error() {
+  local label="$1"; shift
+  run_helper "$@"
+  check "$label: exits 2" is_rc 2
+  check "$label: empty stdout" empty_f "$FX/out"
+}
+usage_error "no argument"
+usage_error "not a number" abc
+usage_error "two arguments" 101 102
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import html
 import re
 import subprocess
 from collections.abc import Iterator
@@ -780,10 +781,21 @@ _CLOSE_CALLS_BLOCK_RE = re.compile(
     + r".*?" + re.escape(CLOSE_CALLS_END), re.S)
 _CC_CLOSING_KW_RE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
-    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
+    r"(?=\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#|GH-)\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
-# an @name or #12 that GitHub would link; a whole URL matches first and is left alone
-_CC_LIVE_REF_RE = re.compile(r"https?://[^\s`]+|@(?=\w)|#(?=\d)", re.I)
+# The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
+# HTML entity matches first, so no zero-width space lands inside one.
+_CC_LIVE_REF_RE = re.compile(
+    r"https?://[^\s`]+|(?<![^\s*_~(])www\.[^\s`]+"
+    r"|(?<!\\)\[(?:\\.|[^\\\[\]])*\]\([^\s()\\]*(?:\s+\"[^\"\\]*\")?\)"
+    r"|&#?\w+;"
+    r"|(?P<ref>@(?=\w)|#(?=\d)|(?<![A-Za-z0-9])GH-(?=\d))", re.I)
+
+
+def _cc_break_ref(m: re.Match[str]) -> str:
+    # GitHub decodes `&#64;who` to `@who` before it looks for names to link
+    live = m["ref"] or html.unescape(m[0]) in ("@", "#")
+    return m[0] + "\u200b" if live else m[0]
 
 
 def _cc_text(text: str) -> str:
@@ -795,7 +807,8 @@ def _cc_text(text: str) -> str:
     URL, a link title or a neighbor field can take a backtick, so this function cannot
     tell which spans GitHub will keep. A field with a `<`, or whose own backticks do not
     pair up, has its backticks escaped and shows them as plain characters. Text from a
-    code span is then live, so `@name` and `#12` get a zero-width space and link nothing.
+    code span is then live, so `@name`, `#12` and `GH-12` get a zero-width space and link
+    nothing.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
     Checkboxes are neutralized the way reviewer-verification bullets are.
     """
@@ -811,8 +824,7 @@ def _cc_text(text: str) -> str:
     out = out.replace("<", "&lt;")
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     if escape_spans:  # after the keyword pass, which needs the plain `#12`
-        out = _CC_LIVE_REF_RE.sub(
-            lambda m: m[0] + "\u200b" if m[0] in "@#" else m[0], out)
+        out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)
     out = _neutralize_checkboxes(out)
     return out
 

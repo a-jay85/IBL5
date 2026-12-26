@@ -1480,6 +1480,33 @@ def test_render_close_calls_links_nothing_from_an_escaped_code_span():
     assert "https://x.co/@me/a#12" in block  # a URL still works
 
 
+@pytest.mark.parametrize("ref,shown", [
+    ("closes GH-12", "closes ref GH-\u200b12"),
+    ("gh-12", "gh-\u200b12"),
+    ("&#64;who", "&#64;\u200bwho"),  # GitHub decodes the entity, then links the name
+    ("&num;12", "&num;\u200b12"),
+    ("\\[a](@who)", "\\[a](@\u200bwho)"),  # neither of these is a link, so the name is live
+    ("[a\\](@who)", "[a\\](@\u200bwho)"),
+    ("[a](@who\\)", "[a](@\u200bwho\\)"),
+    ("awww.x.co @who", "awww.x.co @\u200bwho"),
+])
+def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown):
+    assert f"\\`&lt;b>\\` {shown} **Other" in render_close_calls([(f"`<b>` {ref}", "b", "c")])
+
+
+@pytest.mark.parametrize("text", [
+    "www.npmjs.com/package/@types/node",
+    "(www.x.co/#12)",
+    "[doc](#3-setup)",
+    '[doc](#3-setup "part 3")',
+    "[@who](https://x.co/#12)",
+    "&#60;",
+    "HTTPS://x.co/@me",
+])
+def test_render_close_calls_leaves_links_and_entities_whole_in_an_escaped_field(text):
+    assert f"\\`&lt;b>\\` {text} **Other" in render_close_calls([(f"`<b>` {text}", "b", "c")])
+
+
 def test_render_close_calls_keeps_refs_when_spans_are_kept():
     block = render_close_calls([("run `@var` after #12", "b", "c")])
     assert "run `@var` after #12 **Other" in block
@@ -1490,6 +1517,7 @@ def test_render_close_calls_breaks_closing_keyword():
         [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
     assert "closes ref #12" in block
     assert "fixes ref a-jay85/IBL5-backlog#3" in block
+    assert "resolves ref GH-12" in render_close_calls([("a", "b", "resolves GH-12")])
     link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
     linked = render_close_calls([("a", "b", f"this closes {link}")])
     assert f"this closes ref {link}" in linked

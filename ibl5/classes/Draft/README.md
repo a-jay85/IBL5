@@ -230,7 +230,7 @@ vendor/bin/phpunit --testsuite "Draft Module Tests"
 
 ### Check Draft Status
 ```php
-$repository = new Draft\DraftRepository($db);
+$repository = new Draft\DraftRepository($db, $commonRepository);
 $currentPick = $repository->getCurrentDraftPick($season->endingYear);
 if ($currentPick === null) {
     echo "Draft is complete!";
@@ -241,7 +241,7 @@ if ($currentPick === null) {
 
 ### Display Draft Interface
 ```php
-$repository = new Draft\DraftRepository($db);
+$repository = new Draft\DraftRepository($db, $commonRepository);
 $view = new Draft\DraftView();
 
 $players = $repository->getAllDraftClassPlayers();
@@ -260,7 +260,8 @@ echo $html;
 
 ### Handle Draft Selection
 ```php
-$controller = new Draft\DraftController($db, $commonRepository, $season);
+$factory = \Module\ModuleServices::current()->factory(\Module\Factories\DraftFactory::class);
+$controller = $factory->controller();
 $html = $controller->submitSelection($_POST, $user);  // auth + CSRF + ownership + on-the-clock guarded
 echo $html;  // HTML response (success or error message)
 ```

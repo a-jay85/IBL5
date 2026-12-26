@@ -10,7 +10,8 @@
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
-CASES=(direct-sites helper-sites fleet-relay fleet-rc fleet-tree-list fleet-callsites)
+CASES=(direct-sites helper-sites fleet-relay fleet-rc fleet-tree-list fleet-callsites
+    automouse-run-function automouse-run-detached)
 LAUNCHD=0
 ONLY=""
 while [ "$#" -gt 0 ]; do
@@ -111,6 +112,8 @@ start_job() { # <script> <name>
         echo "$JOB_PID" > "$WORK/$2.jobpid"
     fi
 }
+# launchd force-kills a submitted job 5 s after its TERM (`launchctl print` shows
+# "exit timeout = 5"), so the emulated stop gives a relay trap the same 5 s.
 stop_job() { # <grace secs>
     local n
     if [ "$LAUNCHD" = 1 ]; then launchctl remove "$JOB_LABEL"; return 0; fi
@@ -273,7 +276,7 @@ case_fleet_relay() {
             echo 'run_timed 60 "$STUB_PPN"'
             echo 'true'
         } >> "$WORK/$name.sh"
-        stop_case "$name" 18 "fleet-relay (harness TERM: $mode)" &
+        stop_case "$name" 5 "fleet-relay (harness TERM: $mode)" &
     done
     wait
     report relay-exit relay-ignore
@@ -340,6 +343,52 @@ case_fleet_callsites() {
     else
         fail "fleet-callsites: wanted 4 run_timed calls and 0 bare timeout calls, got $relayed and $bare"
     fi
+}
+
+# ── automouse-run ────────────────────────────────────────────────────────────
+# bin/automouse/run defines its own timeout function twice, one per host shape.
+# The function takes no flags, so these cases pin that it keeps its command in
+# the job's process group.
+AUTOMOUSE_RUN="$REPO/bin/automouse/run"
+run_timeout_def() { # <definition number>
+    awk -v want="$1" '/^    timeout[(][)] [{]/ {seen++; if (seen == want) on = 1}
+        on {print} on && /^    [}]/ {exit}' "$AUTOMOUSE_RUN"
+}
+
+need_two_defs() { # <case>
+    local count
+    count="$(grep -cE '^    timeout\(\) \{' "$AUTOMOUSE_RUN" || true)"
+    [ "$count" = 2 ] && return 0
+    fail "$1: expected 2 timeout functions in bin/automouse/run, found $count"
+    return 1
+}
+
+automouse_job() { # <name> <definition number> <command> <grace> <label>
+    job_script "$1"
+    {
+        echo 'unset HARNESS_MODE'
+        run_timeout_def "$2"
+        printf '( cd /tmp && timeout 60 "%s" )\n' "$3"
+        echo 'true'
+    } >> "$WORK/$1.sh"
+    stop_case "$1" "$4" "$5" &
+}
+
+case_automouse_run_function() {
+    need_two_defs automouse-run-function || return 0
+    automouse_job amfn1 1 '$STUB' 2 'bin/automouse/run timeout function 1'
+    automouse_job amfn2 2 '$STUB' 2 'bin/automouse/run timeout function 2'
+    wait
+    report amfn1 amfn2
+}
+
+# The post-plan path: the function starts post-plan-now, and the harness's claude
+# sits in its own session.
+case_automouse_run_detached() {
+    need_two_defs automouse-run-detached || return 0
+    automouse_job amdet 1 '$STUB_PPN' 5 'bin/automouse/run detached post-plan'
+    wait
+    report amdet
 }
 
 for c in "${CASES[@]}"; do

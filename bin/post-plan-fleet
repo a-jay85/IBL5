@@ -870,7 +870,7 @@ _stop_runs() {
     local p n left tree=""
     for p in $(jobs -p); do tree="$tree $(_run_tree "$p")"; done
     for p in $(jobs -p); do kill -TERM "$p" 2>/dev/null || true; done
-    for ((n = 0; n < 12; n++)); do   # launchd kills this shell 20 s after its TERM
+    for ((n = 0; n < 3; n++)); do   # launchd force-kills this shell 5 s after its TERM
         left=0
         for p in $tree; do if kill -0 "$p" 2>/dev/null; then left=1; fi; done
         [ "$left" = 1 ] || break

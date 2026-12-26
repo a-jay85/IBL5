@@ -52,7 +52,7 @@ if [[ ! -d "$WORKTREE_PATH" ]]; then
 fi
 
 # --- Get changed files against master ---
-CHANGED_FILES=$(git -C "$WORKTREE_PATH" diff -z --name-only origin/master...HEAD 2>/dev/null | tr '\0' '\n' || true)
+CHANGED_FILES=$(git -C "$WORKTREE_PATH" diff -z --name-only --no-renames origin/master...HEAD 2>/dev/null | tr '\0' '\n' || true)
 
 if [[ -z "$CHANGED_FILES" ]]; then
     exit 0
@@ -114,8 +114,8 @@ while IFS= read -r file; do
         "$REPO_ROOT/bin/e2e-for-file" "$file" >> "$TEST_COLLECTOR" 2>/dev/null || true
     fi
 
-    # --- Changed E2E test files: include directly ---
-    if [[ "$file" =~ ^ibl5/tests/e2e/.*\.spec\.ts$ ]]; then
+    # --- Changed E2E test files: include directly (a deleted or renamed-away spec cannot run) ---
+    if [[ "$file" =~ ^ibl5/tests/e2e/.*\.spec\.ts$ ]] && [[ -f "$WORKTREE_PATH/$file" ]]; then
         echo "${file#ibl5/}" >> "$TEST_COLLECTOR"
     fi
 

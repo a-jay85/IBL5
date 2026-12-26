@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Regression test for backlog#2724: the changed-file listing in e2e-tests.yml, fed
+# to bin/vr-changed-coverage, must call a class moved into the tests a global
+# change. Needs bun. bin/test-no-renames-listings covers the listing without it.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+E2E_YML="$ROOT/.github/workflows/e2e-tests.yml"
+TMP="$(mktemp -d)" || exit 1
+trap 'rm -rf "$TMP"' EXIT
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+
+PASS=0; FAIL=0
+check() { # <label> <want> <got>
+    if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); echo "ok: $1"
+    else FAIL=$((FAIL + 1)); echo "FAIL: $1 (want '$2', got '$3')"; fi
+}
+die() { echo "FAIL: $1" >&2; exit 1; }
+for t in git jq bun; do command -v "$t" >/dev/null || die "$t not on PATH"; done
+
+n=$(grep -cF -- '"$VRCTX_BASE_SHA"...HEAD' "$E2E_YML")
+[ "$n" -eq 1 ] || die "VR coverage listing found $n times"
+VR_LIST=$(grep -F -- '"$VRCTX_BASE_SHA"...HEAD' "$E2E_YML" \
+    | sed -nE 's/^.*(git diff -z [^|]*[^| ]) *\|.*$/\1/p')
+[ -n "$VR_LIST" ] || die "VR coverage listing command"
+
+R="$TMP/vr"
+put() { # <path>; content differs per path so renames pair up by name
+    mkdir -p "$(dirname "$R/$1")"
+    printf 'probe for %s\nline two\nline three\n' "$1" > "$R/$1"
+}
+save() { git -C "$R" add -A && git -C "$R" commit -qm "$1"; }
+vr_global() {
+    local list
+    list=$(VRCTX_BASE_SHA=$(git -C "$R" rev-parse HEAD^); cd "$R" && eval "$VR_LIST" | tr '\0' '\n')
+    ( cd "$ROOT" && printf '%s\n' "$list" | bin/vr-changed-coverage | jq -r '.globalChange' )
+}
+
+git init -q -b master "$R" && git -C "$R" config diff.renames true
+put ibl5/classes/Navigation/Probe.php; put ibl5/tests/OldTest.php; save base
+git -C "$R" mv ibl5/classes/Navigation/Probe.php ibl5/tests/Probe.php; save m1
+check "vr-coverage: class moved into tests is a global change" true "$(vr_global)"
+git -C "$R" mv ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save m2
+check "vr-coverage: test renamed inside tests is not global" false "$(vr_global)"
+
+echo "passed=$PASS failed=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Regression test for backlog#2724: a file moved from a code path to a docs or test
+# path must still be listed under its old name by every listing that decides
+# whether a change is docs-only, test-only or narrow.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+SMOKE="$ROOT/.github/workflows/smoke-prod.yml"
+E2E_YML="$ROOT/.github/workflows/e2e-tests.yml"
+PP="$ROOT/bin/post-plan-now"
+TMP="$(mktemp -d)" || exit 1
+TMP="$(cd "$TMP" && pwd -P)" || exit 1
+trap 'rm -rf "$TMP"' EXIT
+. "$ROOT/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$TMP/usage" || exit 1
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+
+PASS=0; FAIL=0
+check() { # <label> <want> <got>
+    if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); echo "ok: $1"
+    else FAIL=$((FAIL + 1)); echo "FAIL: $1 (want '$2', got '$3')"; fi
+}
+die() { echo "FAIL: $1" >&2; exit 1; }
+command -v git >/dev/null || die "git not on PATH"
+
+# Print the only line of <file> that holds the fixed string <anchor>.
+one_line() {
+    local n
+    n=$(grep -cF -- "$2" "$1")
+    [ "$n" -eq 1 ] || { echo "anchor found $n times in $1: $2" >&2; return 1; }
+    grep -F -- "$2" "$1"
+}
+# Cut "git diff -z ..." out of stdin, up to the first pipe on the line.
+diff_cmd() { sed -nE 's/^.*(git diff -z [^|]*[^| ]) *\|.*$/\1/p'; }
+
+new_repo() { git init -q -b master "$1" && git -C "$1" config diff.renames true; }
+put() { # <repo> <path>; content differs per path so renames pair up by name
+    mkdir -p "$(dirname "$1/$2")"
+    printf 'probe for %s\nline two\nline three\n' "$2" > "$1/$2"
+}
+save() { git -C "$1" add -A && git -C "$1" commit -qm "$2"; }
+move() { mkdir -p "$(dirname "$1/$3")" && git -C "$1" mv "$2" "$3"; }
+names() { # <repo> <listing command>
+    ( cd "$1" && eval "$2" | tr '\0' '\n' )
+}
+
+CODE=ibl5/classes/Navigation/Probe.php
+
+# --- smoke-prod.yml: auto-revert skip for docs-only commits ---
+l=$(one_line "$SMOKE" 'CHANGED=$(set -o pipefail; git diff -z') || die "smoke-prod listing"
+SP_LIST=$(diff_cmd <<< "$l"); [ -n "$SP_LIST" ] || die "smoke-prod listing command"
+SP_FILTER=$(one_line "$SMOKE" 'NON_DOCS=$(') || die "smoke-prod filter"
+smoke_verdict() {
+    ( DIFF_BASE='HEAD^'; NON_DOCS=''
+      cd "$1" || exit 1
+      CHANGED=$(eval "$SP_LIST" | tr '\0' '\n')
+      eval "$SP_FILTER"
+      if [ -n "$NON_DOCS" ]; then echo code; else echo docs-only; fi )
+}
+R="$TMP/smoke"; new_repo "$R"; put "$R" "$CODE"; put "$R" ibl5/classes/Two.php
+put "$R" ibl5/docs/One.md; put "$R" NOTES.md; save "$R" base
+move "$R" "$CODE" ibl5/docs/Probe.md; save "$R" m1
+check "smoke-prod: code moved into ibl5/docs is code" code "$(smoke_verdict "$R")"
+move "$R" ibl5/classes/Two.php ibl5/classes/Two.md; save "$R" m2
+check "smoke-prod: code renamed to .md in place is code" code "$(smoke_verdict "$R")"
+move "$R" ibl5/docs/One.md ibl5/docs/Uno.md; save "$R" m3
+check "smoke-prod: docs renamed inside docs stays docs-only" docs-only "$(smoke_verdict "$R")"
+echo more >> "$R/NOTES.md"; save "$R" m4
+check "smoke-prod: docs edit stays docs-only" docs-only "$(smoke_verdict "$R")"
+
+# --- e2e-tests.yml: Compute VR coverage from changed files ---
+# Listing only, so this file runs in the Plan checks job, which has no bun for
+# this row. bin/test-no-renames-vr-coverage feeds the listing to the classifier.
+l=$(one_line "$E2E_YML" '"$VRCTX_BASE_SHA"...HEAD') || die "VR coverage listing"
+VR_LIST=$(diff_cmd <<< "$l"); [ -n "$VR_LIST" ] || die "VR coverage listing command"
+vr_names() {
+    ( VRCTX_BASE_SHA=$(git -C "$1" rev-parse HEAD^); names "$1" "$VR_LIST" | sort | tr '\n' ' ' )
+}
+R="$TMP/vr"; new_repo "$R"; put "$R" "$CODE"; put "$R" ibl5/tests/OldTest.php; save "$R" base
+move "$R" "$CODE" ibl5/tests/Probe.php; save "$R" m1
+check "vr-coverage: class moved into tests lists both names" "$CODE ibl5/tests/Probe.php " "$(vr_names "$R")"
+move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m2
+check "vr-coverage: test renamed inside tests lists only test paths" "ibl5/tests/NewTest.php ibl5/tests/OldTest.php " "$(vr_names "$R")"
+
+# --- e2e-tests.yml: Compute website-affecting (decides whether E2E and VR run) ---
+l=$(one_line "$E2E_YML" '"$BASE"...HEAD') || die "website-affecting listing"
+WA_LIST=$(diff_cmd <<< "$l"); [ -n "$WA_LIST" ] || die "website-affecting listing command"
+wa_verdict() {
+    ( BASE=$(git -C "$1" rev-parse HEAD^)
+      if names "$1" "$WA_LIST" | "$ROOT/bin/website-affecting" >/dev/null; then echo src; else echo skip; fi )
+}
+R="$TMP/wa"; new_repo "$R"; put "$R" "$CODE"; put "$R" ibl5/tests/OldTest.php; save "$R" base
+move "$R" "$CODE" ibl5/tests/Probe.php; save "$R" m1
+check "website-affecting: class moved into tests runs E2E" src "$(wa_verdict "$R")"
+move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m2
+check "website-affecting: test renamed inside tests still skips E2E" skip "$(wa_verdict "$R")"
+
+# --- bin/post-plan-now: "touches no production files" refusal ---
+PP_BLOCK=$(awk -v s='CHANGED=$( { git diff -z' -v e="| grep -v '^\$' || true)" '
+    index($0, s) { on = 1; n++ }
+    on { print }
+    on && index($0, e) { on = 0; d++ }
+    END { exit !(n == 1 && d == 1) }' "$PP") || die "post-plan-now block anchors"
+mapfile -t PP_CMDS < <(diff_cmd <<< "$PP_BLOCK")
+[ "${#PP_CMDS[@]}" -eq 3 ] || die "post-plan-now: want 3 listings, got ${#PP_CMDS[@]}"
+pp_verdict() {
+    ( cd "$1" || exit 1
+      CHANGED=''; PROD_FILES=''
+      eval "$PP_BLOCK"
+      if [ -n "$PROD_FILES" ]; then echo prod; else echo test-only; fi )
+}
+lists_code() { names "$1" "$2" | grep -cxF -- "$CODE"; }
+pp_repo() {
+    new_repo "$1"; put "$1" "$CODE"; put "$1" ibl5/tests/OldTest.php; save "$1" base
+    git -C "$1" update-ref refs/remotes/origin/master HEAD
+}
+R="$TMP/pp-range"; pp_repo "$R"; move "$R" "$CODE" ibl5/tests/Probe.php; save "$R" m1
+check "post-plan-now: range listing keeps the old name" 1 "$(lists_code "$R" "${PP_CMDS[0]}")"
+check "post-plan-now: committed move out of classes is production" prod "$(pp_verdict "$R")"
+R="$TMP/pp-staged"; pp_repo "$R"; move "$R" "$CODE" ibl5/tests/Probe.php
+check "post-plan-now: HEAD listing keeps the old name" 1 "$(lists_code "$R" "${PP_CMDS[1]}")"
+check "post-plan-now: --cached listing keeps the old name" 1 "$(lists_code "$R" "${PP_CMDS[2]}")"
+check "post-plan-now: staged move out of classes is production" prod "$(pp_verdict "$R")"
+R="$TMP/pp-tests"; pp_repo "$R"; move "$R" ibl5/tests/OldTest.php ibl5/tests/NewTest.php; save "$R" m1
+check "post-plan-now: test renamed inside tests stays test-only" test-only "$(pp_verdict "$R")"
+
+# --- bin/e2e-for-pr: run the real script in a sandbox main checkout ---
+MAIN="$TMP/sandbox/IBL5"; mkdir -p "$TMP/sandbox"; new_repo "$MAIN"
+mkdir -p "$MAIN/bin"
+cp "$ROOT/bin/e2e-for-pr" "$ROOT/bin/e2e-for-file" "$MAIN/bin/"
+cp -R "$ROOT/bin/lib" "$MAIN/bin/lib"
+put "$MAIN" "$CODE"; put "$MAIN" ibl5/tests/e2e/smoke/old-probe.spec.ts; put "$MAIN" ibl5/docs/One.md
+save "$MAIN" base
+git -C "$MAIN" update-ref refs/remotes/origin/master HEAD
+# shellcheck source=/dev/null
+WTP=$(. "$ROOT/bin/lib/git-helpers.sh"; worktrees_parent_dir "$MAIN") || die "worktrees_parent_dir"
+case "$WTP" in "$TMP"/*) ;; *) die "sandbox worktree parent escaped the temp dir: $WTP" ;; esac
+mkdir -p "$WTP"
+wt() { git -C "$MAIN" worktree add -q -b "$1" "$WTP/$1" master; }
+run_e2e() { OUT=$("$MAIN/bin/e2e-for-pr" "$1" 2>"$TMP/err"); RC=$?; }
+
+wt moved-class; move "$WTP/moved-class" "$CODE" ibl5/tests/Probe.php; save "$WTP/moved-class" m
+run_e2e moved-class
+check "e2e-for-pr: class moved out of Navigation runs the full suite" 2 "$RC"
+wt moved-spec
+move "$WTP/moved-spec" ibl5/tests/e2e/smoke/old-probe.spec.ts ibl5/tests/e2e/smoke/new-probe.spec.ts
+save "$WTP/moved-spec" m; run_e2e moved-spec
+check "e2e-for-pr: renamed spec lists only the new name" "0:tests/e2e/smoke/new-probe.spec.ts" "$RC:$OUT"
+wt gone-spec; git -C "$WTP/gone-spec" rm -q ibl5/tests/e2e/smoke/old-probe.spec.ts
+save "$WTP/gone-spec" m; run_e2e gone-spec
+check "e2e-for-pr: deleted spec lists nothing" "0:" "$RC:$OUT"
+wt docs-move; move "$WTP/docs-move" ibl5/docs/One.md ibl5/docs/Uno.md
+save "$WTP/docs-move" m; run_e2e docs-move
+check "e2e-for-pr: docs rename still skips E2E" "0:" "$RC:$OUT"
+
+echo "passed=$PASS failed=$FAIL"
+[ "$FAIL" -eq 0 ]

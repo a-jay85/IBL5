@@ -21,7 +21,7 @@ use EventLog\EventLogger;
 class TradingController implements TradingControllerInterface
 {
     /**
-     * Most rows (players plus picks, both teams) a posted trade offer may claim.
+     * Highest row counter (players plus picks, both teams) a posted trade offer may send.
      *
      * The form has no fixed row count. The two largest real teams draw 66 rows, and every draft
      * pick in the league plus two full rosters is under 400, so a real form never reaches this.
@@ -251,6 +251,8 @@ class TradingController implements TradingControllerInterface
                 'field' => $field,
             ]);
             $listeningTeam = is_string($post['listeningTeam'] ?? null) ? $post['listeningTeam'] : '';
+            // The partner goes into the redirect address, so it must be a real team first.
+            $this->requireKnownPartner($listeningTeam, $sessionTeam);
             \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=offertrade&partner=' . rawurlencode($listeningTeam) . '&error=' . rawurlencode('Your trade offer was not sent because the form data was not valid. Reload the trade page and try again.'));
         }
     }

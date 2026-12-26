@@ -407,12 +407,26 @@ class TradingControllerSubmitOfferCharacterizationTest extends TestCase
         );
     }
 
-    public function testRefusalWithAnUnusablePartnerRedirectsWithAnEmptyPartner(): void
+    #[DataProvider('unusablePartnerProvider')]
+    public function testRefusedCounterWithAnUnusablePartnerRedirectsToThePartnerList(mixed $partner): void
     {
-        self::assertStringContainsString(
-            '&op=offertrade&partner=&error=',
-            $this->captureRedirect($this->buildController(), ['listeningTeam' => ['Stars'], 'fieldsCounter' => '501'])
+        self::assertSame(
+            '/ibl5/modules.php?name=Trading&op=reviewtrade&error=That%20trade%20partner%20does%20not%20exist.%20Pick%20a%20team%20from%20the%20list.',
+            $this->captureRedirect($this->buildController(), ['listeningTeam' => $partner, 'fieldsCounter' => '501'])
         );
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public static function unusablePartnerProvider(): array
+    {
+        return [
+            'array' => [['Stars']],
+            'empty' => [''],
+            'made-up name' => ['No Such Team'],
+            'very long name' => [str_repeat('A', 10000)],
+        ];
     }
 
     public function testCreateTradeOfferExceptionIsLoggedToTradeLogger(): void

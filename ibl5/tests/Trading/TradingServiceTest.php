@@ -845,7 +845,7 @@ class TradingServiceTest extends TestCase
     {
         $db = new QueryAwareMockDatabase();
         $_SERVER['SERVER_NAME'] = 'localhost';
-        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo = $this->teamsHawksAndCeltics();
         $tradeOffer = new \Trading\TradeOffer($db, $commonRepo);
 
         // Team A sends Player 1 to Team B
@@ -891,7 +891,7 @@ class TradingServiceTest extends TestCase
     {
         $db = new QueryAwareMockDatabase();
         $_SERVER['SERVER_NAME'] = 'localhost';
-        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo = $this->teamsHawksAndCeltics();
         $tradeOffer = new \Trading\TradeOffer($db, $commonRepo);
 
         // Team A sends Player 1 + cash to Team B
@@ -944,7 +944,7 @@ class TradingServiceTest extends TestCase
     {
         $db = new QueryAwareMockDatabase();
         $_SERVER['SERVER_NAME'] = 'localhost';
-        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo = $this->teamsHawksAndCeltics();
         $tradeOffer = new \Trading\TradeOffer($db, $commonRepo);
 
         // Team A sends 2025 1st round pick to Team B
@@ -980,6 +980,21 @@ class TradingServiceTest extends TestCase
         }
 
         unset($_SERVER['SERVER_NAME']);
+    }
+
+    /** Atlanta is team 1 and Boston is team 2, matching the owners QueryAwareMockDatabase returns. */
+    private function teamsHawksAndCeltics(): TeamIdentityRepositoryInterface
+    {
+        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo->method('getTidFromTeamname')->willReturnCallback(
+            static fn (string $name): ?int => match ($name) {
+                'Atlanta Hawks' => 1,
+                'Boston Celtics' => 2,
+                default => null,
+            }
+        );
+
+        return $commonRepo;
     }
 
     public function testTradingServiceNoLongerHoldsExtractedRepositories(): void
@@ -1028,16 +1043,27 @@ class QueryAwareMockDatabase extends MockDatabase
             if (stripos($query, 'COUNT(*)') !== false) {
                 return new MockDatabaseResult([['cnt' => 10]]);
             }
-            // Return player data
+            // Return player data. Players 101 and 201 are on team 1, every other id on team 2.
             return new MockDatabaseResult([
-                ['name' => 'Test Player', 'pos' => 'PG']
+                [
+                    'name' => 'Test Player',
+                    'pos' => 'PG',
+                    'teamid' => preg_match('/\bpid\s*=\s*\'?(101|201)\b/', $query) === 1 ? 1 : 2,
+                    'ordinal' => 1,
+                ]
             ]);
         }
 
         if (stripos($query, 'ibl_draft_picks') !== false) {
-            // Return draft pick data
+            // Return draft pick data. Pick 501 is team 1's, every other pick is team 2's.
             return new MockDatabaseResult([
-                ['teampick' => 'Test Team', 'year' => 2025, 'round' => 1, 'notes' => '']
+                [
+                    'teampick' => 'Test Team',
+                    'year' => 2025,
+                    'round' => 1,
+                    'notes' => '',
+                    'owner_teamid' => preg_match('/\bpickid\s*=\s*\'?501\b/', $query) === 1 ? 1 : 2,
+                ]
             ]);
         }
 

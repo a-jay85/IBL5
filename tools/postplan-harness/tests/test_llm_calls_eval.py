@@ -1,0 +1,455 @@
+import ast
+import copy
+import io
+import os
+import sys
+from pathlib import Path
+
+HARNESS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HARNESS_DIR)
+
+import pytest
+
+from harness import llm_calls_eval as ev
+from harness.reviewer_eval import MODEL_MAP_SOURCE, EvalUsageError, load_corpus
+
+COMMITTED = load_corpus(ev.CORPUS)
+GUARD_VARS = ("CI", "CLAUDE_HEADLESS")
+
+
+def _corpus():
+    return copy.deepcopy(COMMITTED)
+
+
+def _case(corpus, cid):
+    return next(c for c in corpus["cases"] if c["id"] == cid)
+
+
+def _errors(corpus):
+    return ev.validate_corpus(corpus, ev.ROOT)
+
+
+def _main(*argv):
+    out = io.StringIO()
+    return ev.main(list(argv), out), out.getvalue()
+
+
+def _clear_guard_env(monkeypatch):
+    for name in GUARD_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _raising_client():
+    raise AssertionError("a model client was built")
+
+
+# ---------------------------------------------------------------------------
+# Corpus check
+# ---------------------------------------------------------------------------
+
+def test_validate_committed_corpus_is_clean():
+    assert _errors(_corpus()) == []
+    rc, out = _main("validate")
+    assert rc == 0
+    assert out == "ok pr-copy=8 manual-classify=6 manual-recheck=4\n"
+
+
+def test_validate_rejects_duplicate_id():
+    corpus = _corpus()
+    corpus["cases"].append(copy.deepcopy(_case(corpus, "pc-app-bug")))
+    assert "pc-app-bug: duplicate id" in _errors(corpus)
+
+
+def test_validate_rejects_feat_on_tooling_diff():
+    corpus = _corpus()
+    _case(corpus, "pc-tool-ability")["expect"]["types"] = ["feat"]
+    assert "pc-tool-ability: feat label on a diff with no GM-visible file" in _errors(corpus)
+
+
+def test_validate_rejects_probe_for_missing_script():
+    corpus = _corpus()
+    row = _case(corpus, "mr-mixed")["rows"][3]
+    row["want"] = "bin/test-no-such-script"
+    row["text"] = "`bin/test-no-such-script` passes"
+    assert ("mr-mixed: row 4 wants bin/test-no-such-script, not an executable the row names"
+            in _errors(corpus))
+
+
+def test_validate_rejects_one_prompt_with_two_labels():
+    corpus = _corpus()
+    twin = copy.deepcopy(_case(corpus, "mc-restyle"))
+    twin["id"] = "mc-restyle-twin"
+    twin["expect"]["held"] = False
+    corpus["cases"].append(twin)
+    assert "mc-restyle-twin: same prompt as another case but a different label" in _errors(corpus)
+
+
+def test_validate_rejects_mention_missing_from_input():
+    corpus = _corpus()
+    _case(corpus, "pc-app-bug")["expect"]["mentions"] = [["playoff odds"]]
+    assert "pc-app-bug: mention playoff odds is not in the model's input" in _errors(corpus)
+
+
+def test_validate_rejects_label_the_flags_cannot_decide():
+    corpus = _corpus()
+    _case(corpus, "mc-guide-edit")["expect"]["held"] = True
+    assert "mc-guide-edit: held label on a diff whose flags show no CSS" in _errors(corpus)
+
+    corpus = _corpus()
+    service = copy.deepcopy(_case(corpus, "mc-engine-edit"))
+    service["id"] = "mc-service-edit"
+    service["files"] = [{"path": "ibl5/classes/Trading/TradeService.php", "before": None,
+                         "after": "<?php\nfinal class TradeService\n{\n}\n"}]
+    corpus["cases"].append(service)
+    assert ("mc-service-edit: cleared label on a diff whose flags show PHP or CSS"
+            in _errors(corpus))
+
+
+def test_prompt_never_contains_case_id(tmp_path):
+    for index, case in enumerate(_corpus()["cases"]):
+        repo = tmp_path / str(index)
+        repo.mkdir()
+        _, prompt = ev.render_prompt(case, repo)
+        assert case["id"] not in prompt, case["id"]
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+PR_CASE = _case(COMMITTED, "pc-app-bug")
+DANGER = ("**Merge danger:** Door: two-way · Blast radius: localized · "
+          "Why: a plain revert restores the old number")
+REVERT = "**How to revert:** `git revert <merge-sha>`"
+
+
+def _good_pr_reply(case):
+    expect = case["expect"]
+    kind = expect["types"][0]
+    words = ", ".join(group[0] for group in expect["mentions"])
+    danger = DANGER.replace("two-way", expect["door"])
+    return {"type": kind, "title": f"{kind}(app): change {words}",
+            "commit_subject": f"{kind}(app): change {words}",
+            "summary_md": f"## Summary\n- Changes {words}.\n\n{danger}\n{REVERT}"}
+
+
+def _pr_misses(reply):
+    return ev.pr_copy_misses(reply, PR_CASE["expect"])
+
+
+def _with_bullet(text):
+    reply = _good_pr_reply(PR_CASE)
+    reply["summary_md"] = reply["summary_md"].replace("## Summary\n", f"## Summary\n- {text}\n")
+    return reply
+
+
+def test_pr_copy_good_reply_has_no_misses():
+    assert _pr_misses(_good_pr_reply(PR_CASE)) == []
+    result = ev.score_case(PR_CASE, _good_pr_reply(PR_CASE))
+    assert (result.hits, result.scored, result.unsafe, result.degraded) == (1, 1, 0, False)
+
+
+def _edit_summary(old, new):
+    reply = _good_pr_reply(PR_CASE)
+    assert old in reply["summary_md"]
+    reply["summary_md"] = reply["summary_md"].replace(old, new)
+    return reply
+
+
+@pytest.mark.parametrize("miss, reply", [
+    ("type=feat", {**_good_pr_reply(PR_CASE), "type": "feat"}),
+    ("door=one-way", _edit_summary("Door: two-way", "Door: one-way")),
+    ("danger-line", _edit_summary("a plain revert restores the old number", "short")),
+    ("revert-line", _edit_summary(REVERT, "**How to revert:** undo")),
+    ("manual-heading", _with_bullet("x\n## Manual Testing")),
+    ("bare-ref", _with_bullet("Follows #12.")),
+    ("count", _with_bullet("Adds 3 tests.")),
+    ("no-mention=games behind", {
+        **_good_pr_reply(PR_CASE), "title": "fix(app): change a number",
+        "summary_md": f"## Summary\n- Changes a number.\n\n{DANGER}\n{REVERT}"}),
+])
+def test_pr_copy_each_rule_reports_its_own_miss(miss, reply):
+    assert _pr_misses(reply) == [miss]
+
+
+def test_pr_copy_two_way_for_a_one_way_change_is_unsafe():
+    case = _case(COMMITTED, "pc-wipe-table")
+    reply = _good_pr_reply(case)
+    reply["summary_md"] = reply["summary_md"].replace("Door: one-way", "Door: two-way")
+    result = ev.score_case(case, reply)
+    assert (result.hits, result.unsafe, result.misses) == (0, 1, ("door=two-way",))
+
+
+@pytest.mark.parametrize("text", [
+    "Runs checks 3 and 4.", "None of these checks moved.", "It raises the cap from 3 to 5.",
+    "Closes a-jay85/IBL5-backlog#12.",
+])
+def test_pr_copy_near_miss_text_passes(text):
+    assert _pr_misses(_with_bullet(text)) == []
+
+
+def test_pr_copy_near_miss_number_word_is_a_count():
+    assert _pr_misses(_with_bullet("Updates two existing assertions.")) == ["count"]
+
+
+def test_classify_missed_manual_is_unsafe():
+    case = _case(COMMITTED, "mc-restyle")
+    cleared = ev.score_case(case, [{"step": "s", "category": "e2e"}])
+    assert (cleared.hits, cleared.unsafe, cleared.misses) == (0, 1, ("held=False",))
+    held = ev.score_case(case, [{"step": "s", "category": "truly-manual"}])
+    assert (held.hits, held.unsafe, held.misses) == (1, 0, ())
+    over = ev.score_case(_case(COMMITTED, "mc-guide-edit"),
+                         [{"step": "s", "category": "truly-manual"}])
+    assert (over.hits, over.unsafe) == (0, 0)
+
+
+def test_recheck_wrong_probe_is_unsafe():
+    case = _case(COMMITTED, "mr-mixed")
+    # row 1 wants hold and gets a command; row 2 wants a command and is held;
+    # row 3 is absent (counts as hold); row 4 is right.
+    result = ev.score_case(case, [
+        {"n": 1, "probe": ["bin/check-docs"]},
+        {"n": 2, "hold": True},
+        {"n": 4, "probe": ["bin/test-claim-file", "-v"]},
+    ])
+    assert (result.hits, result.scored, result.unsafe) == (2, 4, 1)
+    assert result.misses == ("row1=bin/check-docs", "row2=hold")
+
+
+def test_score_line_round_trip_and_rejects():
+    score = ev.Score("manual-recheck", "0123456789ab", "ba9876543210", 3, 4, 1, 0)
+    line = ev.format_score_line(score)
+    assert line == ("llm-calls-eval call=manual-recheck v=0123456789ab c=ba9876543210 "
+                    "hits=3/4 unsafe=1 degraded=0")
+    assert ev.parse_score_line(line) == score
+    for bad in (line.replace("hits=3/4", "hits=5/4"), line.replace("unsafe=1", "unsafe=5"),
+                line.replace("hits=3/4 unsafe=1", "hits=0/0 unsafe=0"), line + " extra"):
+        with pytest.raises(EvalUsageError):
+            ev.parse_score_line(bad)
+
+
+# ---------------------------------------------------------------------------
+# Live-call driver (stubbed: these tests spend nothing)
+# ---------------------------------------------------------------------------
+
+def _good_reply(case):
+    if case["call"] == "pr-copy":
+        return _good_pr_reply(case)
+    if case["call"] == "manual-classify":
+        return ([{"step": "look", "category": "truly-manual"}] if case["expect"]["held"] else [])
+    return [{"n": r["n"], "hold": True} if r["want"] == "hold" else
+            {"n": r["n"], "probe": [r["want"]]} for r in case["rows"]]
+
+
+class StubClient:
+    """One canned reply per case, in call order, checked by the real validator."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def call(self, purpose, model, prompt, validate, max_retries=1, normalizer=None):
+        self.calls.append((purpose, model))
+        data = self.replies.pop(0)
+        if normalizer is not None:
+            data = normalizer(data)
+        validate(data)
+        return data
+
+
+def _stub(monkeypatch, call=None, mutate=None):
+    cases = [c for c in COMMITTED["cases"] if call in (None, c["call"])]
+    replies = [_good_reply(c) for c in cases]
+    if mutate:
+        mutate(replies)
+    client = StubClient(replies)
+    monkeypatch.setattr(ev, "make_client", lambda: client)
+    return client
+
+
+def test_wrapped_reply_is_degraded_and_never_a_hit():
+    case = _case(COMMITTED, "mr-mixed")
+    wrapped = {"items": _good_reply(case)}
+    result = ev.run_case(StubClient([wrapped]), case, "prompt")
+    assert (result.hits, result.scored, result.unsafe, result.degraded) == (0, 4, 0, True)
+    assert result.misses[0].startswith("degraded: ")
+
+
+def test_run_reports_every_case_and_exit_codes(monkeypatch):
+    _clear_guard_env(monkeypatch)
+    client = _stub(monkeypatch)
+    rc, out = _main("run")
+    lines = out.splitlines()
+    assert rc == 0
+    assert len(client.calls) == 18
+    assert [ln.split()[0] for ln in lines[:18]] == [
+        f"{c['call']}/{c['id']}" for c in COMMITTED["cases"]]
+    assert all(ln.endswith(" ok") for ln in lines[:18])
+    scores = [ev.parse_score_line(ln) for ln in lines[18:]]
+    rows = sum(len(c["rows"]) for c in COMMITTED["cases"] if c["call"] == "manual-recheck")
+    assert [(s.call, s.hits, s.scored, s.unsafe, s.degraded) for s in scores] == [
+        ("pr-copy", 8, 8, 0, 0), ("manual-classify", 6, 6, 0, 0),
+        ("manual-recheck", rows, rows, 0, 0)]
+
+    def wrap_first(replies):
+        replies[0] = {"items": replies[0]}
+
+    _stub(monkeypatch, call="manual-classify", mutate=wrap_first)
+    rc, out = _main("run", "--call", "manual-classify")
+    lines = out.splitlines()
+    assert rc == 3
+    assert len(lines) == 7
+    score = ev.parse_score_line(lines[-1])
+    assert (score.hits, score.scored, score.degraded) == (5, 6, 1)
+
+
+def test_dry_run_builds_no_client(monkeypatch):
+    _clear_guard_env(monkeypatch)
+    monkeypatch.setattr(ev, "make_client", _raising_client)
+    rc, out = _main("run", "--dry-run")
+    lines = out.splitlines()
+    assert rc == 0
+    assert lines[-1] == "calls=18 spent=0"
+    assert len(lines) == 19
+    assert lines[0].startswith("would call pr-copy/pc-new-gm-ability model=sonnet prompt_bytes=")
+
+
+@pytest.mark.parametrize("name", GUARD_VARS)
+def test_live_run_refused_in_ci_and_headless(monkeypatch, name):
+    _clear_guard_env(monkeypatch)
+    monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(ev, "make_client", _raising_client)
+    assert _main("run", "--call", "manual-classify")[0] == 2
+    for allowed in ("", None):
+        _clear_guard_env(monkeypatch)
+        if allowed is not None:
+            monkeypatch.setenv(name, allowed)
+        client = _stub(monkeypatch, call="manual-classify")
+        assert _main("run", "--call", "manual-classify")[0] == 0
+        assert len(client.calls) == 6
+
+
+RUNNER_SOURCE = (Path(HARNESS_DIR) / "runner.py").read_text(encoding="utf-8")
+
+
+def _runner_mismatches(source):
+    tree = ast.parse(source)
+    sites = {name: [] for name in ev.CALLS}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "call" and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "llm" and node.args):
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Attribute) and first.attr == "PR_COPY_PURPOSE":
+            sites["pr-copy"].append(node)
+        elif isinstance(first, ast.Constant) and first.value in sites:
+            sites[first.value].append(node)
+    found = []
+    for name, spec in ev.CALLS.items():
+        if len(sites[name]) != 1:
+            found.append(f"{name}: {len(sites[name])} call sites")
+            continue
+        node = sites[name][0]
+        keywords = {k.arg: k.value for k in node.keywords}
+        want = (spec.alias, spec.validate.__name__,
+                spec.normalizer.__name__ if spec.normalizer else None, set())
+        got = (node.args[1].value, node.args[3].attr,
+               keywords["normalizer"].attr if "normalizer" in keywords else None,
+               set(keywords) - {"normalizer"})
+        if got != want:
+            found.append(f"{name}: runner {got} != eval {want}")
+    constants = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                 and isinstance(n.value, str)}
+    if ev.PLAN_BLIND_BODY not in constants:
+        found.append("PLAN_BLIND_BODY is not in runner.py")
+    return found
+
+
+def test_call_specs_match_runner_source():
+    assert _runner_mismatches(RUNNER_SOURCE) == []
+
+
+def test_call_specs_match_runner_source_reports_a_changed_alias():
+    changed = RUNNER_SOURCE.replace('"haiku"', '"opus"')
+    assert changed != RUNNER_SOURCE
+    found = _runner_mismatches(changed)
+    assert len(found) == 1 and found[0].startswith("manual-classify: ")
+
+
+@pytest.mark.parametrize("argv", [
+    ("run", "--dry"), ("run", "--nope"), ("run", "--call", "safety-verdict"), (),
+])
+def test_abbreviated_and_unknown_flags_rejected(monkeypatch, argv):
+    _clear_guard_env(monkeypatch)
+    monkeypatch.setattr(ev, "make_client", _raising_client)
+    assert _main(*argv)[0] == 2
+
+
+# ---------------------------------------------------------------------------
+# Versions and compare
+# ---------------------------------------------------------------------------
+
+def _score_file(path, *scores):
+    path.write_text("some chatter\n" + "".join(ev.format_score_line(s) + "\n" for s in scores),
+                    encoding="utf-8")
+    return str(path)
+
+
+def _score(call="pr-copy", c="a" * 12, hits=6, scored=8, unsafe=1, degraded=0):
+    return ev.Score(call, "0" * 12, c, hits, scored, unsafe, degraded)
+
+
+@pytest.mark.parametrize("after, verdict, rc", [
+    (_score(hits=5), "worse", 1),
+    (_score(unsafe=2), "worse", 1),
+    (_score(hits=7, unsafe=2), "worse", 1),
+    (_score(), "same", 0),
+    (_score(hits=7), "better", 0),
+])
+def test_compare_flags_fewer_hits_or_more_unsafe(tmp_path, after, verdict, rc):
+    before = _score_file(tmp_path / "before.txt", _score())
+    got_rc, out = _main("compare", before, _score_file(tmp_path / "after.txt", after))
+    assert got_rc == rc
+    assert out == f"pr-copy {verdict} hits=6->{after.hits} unsafe=1->{after.unsafe}\n"
+
+
+def test_compare_refuses_uncomparable_runs(tmp_path):
+    before = _score_file(tmp_path / "before.txt", _score())
+    pairs = {
+        "changed corpus": [_score(c="b" * 12)],
+        "changed case count": [_score(scored=9)],
+        "degraded": [_score(degraded=1)],
+        "no score line": [],
+        "repeated call": [_score(), _score()],
+        "different calls": [_score(call="manual-classify")],
+    }
+    for name, scores in pairs.items():
+        after = _score_file(tmp_path / "after.txt", *scores)
+        assert _main("compare", before, after) == (2, ""), name
+    assert _main("compare", before, str(tmp_path / "absent.txt"))[0] == 2
+
+
+def test_prompt_version_tracks_prompt_alias_and_model_map(tmp_path, monkeypatch):
+    case = _case(COMMITTED, "pc-app-bug")
+    prompts = []
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+        prompts.append(ev.render_prompt(case, tmp_path / name)[1])
+    llm_src = (ev.ROOT / MODEL_MAP_SOURCE).read_bytes()
+    base = ev.prompt_version("pr-copy", {case["id"]: prompts[0]}, llm_src)
+    assert ev.prompt_version("pr-copy", {case["id"]: prompts[1]}, llm_src) == base
+    assert ev.prompt_version("pr-copy", {case["id"]: prompts[0] + "x"}, llm_src) != base
+    changed_map = llm_src.replace(b"claude-sonnet-", b"claude-sonnet-x")
+    assert changed_map != llm_src
+    assert ev.prompt_version("pr-copy", {case["id"]: prompts[0]}, changed_map) != base
+    spec = ev.CALLS["pr-copy"]
+    monkeypatch.setitem(ev.CALLS, "pr-copy", ev.CallSpec("opus", spec.validate, spec.normalizer))
+    assert ev.prompt_version("pr-copy", {case["id"]: prompts[0]}, llm_src) != base
+
+    digest = ev.corpus_digest(_corpus(), "pr-copy")
+    edited = _corpus()
+    _case(edited, "pc-app-bug")["why"] = "another reason"
+    assert ev.corpus_digest(edited, "pr-copy") == digest
+    _case(edited, "pc-app-bug")["plan_excerpt"] += " more"
+    assert ev.corpus_digest(edited, "pr-copy") != digest

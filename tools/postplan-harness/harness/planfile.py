@@ -790,7 +790,7 @@ def _normalise_cf_path(path: str) -> str:
     return path
 
 
-def parse_critical_files(content: str) -> list[tuple]:
+def parse_critical_files(content: str, keep_code=None) -> list[tuple]:
     """[(path, annotation, exempt)] from `## Critical Files` — the Phase 5.0 awk port:
     primary backticked path per bullet; exempt iff the annotation (backticks stripped)
     contains a parenthesized group holding a canonical marker. Fenced code blocks are
@@ -799,7 +799,10 @@ def parse_critical_files(content: str) -> list[tuple]:
 
     Absolute paths of the form /…/IBL5/… or /…/IBL5-worktrees/<slug>/… are
     normalised to repo-relative form so in-flight plans authored before gate [F]
-    enforced relative paths still match `git diff --name-only` output."""
+    enforced relative paths still match `git diff --name-only` output.
+
+    `keep_code` is a compiled pattern. A backticked span after the path that it matches
+    keeps its text in the annotation, without the backticks. `exempt` never reads it."""
     lines = _strip_fenced(content)
     in_section = False
     out: list[tuple] = []
@@ -820,6 +823,10 @@ def parse_critical_files(content: str) -> list[tuple]:
         path = _normalise_cf_path(pm.group(1))
         rest = re.sub(r"`[^`]*`", "", line)
         exempt = bool(EXEMPT_RE.search(rest))
+        if keep_code:
+            rest = re.sub(r"`([^`]*)`",
+                          lambda m: m.group(1) if keep_code.search(m.group(1)) else "",
+                          line[:pm.start()] + line[pm.end():])
         out.append((path, rest.strip(" -—"), exempt))
     return out
 

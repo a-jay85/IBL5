@@ -149,10 +149,41 @@ if [ "$SKIP" = "1" ]; then
     exit 0
 fi
 
-if ! gh auth status >/dev/null 2>&1; then
-    echo "ERROR: GitHub CLI is not authenticated." >&2
-    echo "Run 'gh auth login' to authenticate, then retry." >&2
-    exit 2
+# gh auth status fails for a bad token and for a used-up quota, and blames the
+# token both times. GET /rate_limit costs no quota, so it separates the two
+# (backlog#2552). A token that still answers with quota left goes on to the real
+# reads, and each read exits 2 on its own failure. Returns 0 to go on, 1 to stop.
+explain_auth_failure() {
+    local rl left reset
+    printf 'gh auth status said: %s\n' "$1" >&2
+    if rl="$(gh api rate_limit)" \
+        && left="$(jq -r '.resources.core.remaining' <<< "$rl" 2>/dev/null)" \
+        && [[ "$left" =~ ^[0-9]+$ ]]; then
+        if [ "$left" -gt 0 ]; then
+            echo "WARNING: 'gh auth status' failed but the token still answers (requests left: $left). Reading anyway." >&2
+            return 0
+        fi
+        reset="$(jq -r '.resources.core.reset // 0 | todate' <<< "$rl" 2>/dev/null)" || reset="unknown"
+        echo "ERROR: GitHub API quota is used up (0 requests left, resets at $reset)." >&2
+    else
+        echo "ERROR: GitHub CLI is not authenticated." >&2
+        echo "Run 'gh auth login' to authenticate, then retry." >&2
+    fi
+    return 1
+}
+
+# gh_api_read <path>: one GitHub read. Prints gh's own stderr when it fails.
+gh_api_read() {
+    local err rc=0
+    err="$(mktemp)" || return 1
+    bash -c "$GH_API_CMD \"$1\"" 2>"$err" || rc=$?
+    [ "$rc" -eq 0 ] || sed 's/^/gh: /' "$err" >&2
+    rm -f "$err"
+    return "$rc"
+}
+
+if ! AUTH_TEXT="$(gh auth status 2>&1)"; then
+    explain_auth_failure "$AUTH_TEXT" || exit 2
 fi
 
 if [ -z "$SHA" ]; then
@@ -208,7 +239,7 @@ HIDDEN_SUITE_MAX=500
 fetch_check_runs() {
     local sha="$1" page=1 body n total all=""
     while :; do
-        body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-runs?per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        body="$(gh_api_read "repos/$REPO/commits/$sha/check-runs?per_page=100&page=$page")" || return 1
         n="$(jq '.check_runs | length' <<< "$body")" || return 1
         total="$(jq '.total_count // 0' <<< "$body")" || return 1
         all="$all$body"
@@ -235,7 +266,7 @@ fetch_check_runs() {
 # a red check in an old suite is never dropped without an exit 2.
 fetch_hidden_suite_runs() {
     local sha="$1" visible="$2" body s_total pages page=1 all="" listed vis ids count id runs=""
-    body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-suites?per_page=1\"" 2>/dev/null)" || return 1
+    body="$(gh_api_read "repos/$REPO/commits/$sha/check-suites?per_page=1")" || return 1
     s_total="$(jq '.total_count // 0' <<< "$body")" || return 1
     if [ "$s_total" -le "$SUITE_WINDOW" ]; then
         echo '{"check_runs":[]}'
@@ -243,7 +274,7 @@ fetch_hidden_suite_runs() {
     fi
     pages=$(( (s_total + 99) / 100 ))
     while [ "$page" -le "$pages" ]; do
-        body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-suites?per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        body="$(gh_api_read "repos/$REPO/commits/$sha/check-suites?per_page=100&page=$page")" || return 1
         all="$all$body"
         page=$((page + 1))
     done
@@ -261,7 +292,7 @@ fetch_hidden_suite_runs() {
     fi
     while IFS= read -r id; do
         [ -n "$id" ] || continue
-        body="$(bash -c "$GH_API_CMD \"repos/$REPO/check-suites/$id/check-runs?per_page=100\"" 2>/dev/null)" || return 1
+        body="$(gh_api_read "repos/$REPO/check-suites/$id/check-runs?per_page=100")" || return 1
         if [ "$(jq '.total_count // 0' <<< "$body")" -gt 100 ]; then
             echo "ERROR: hidden check suite $id on ${sha:0:11} has more than 100 runs" >&2
             return 1
@@ -279,7 +310,7 @@ fetch_hidden_suite_runs() {
 fetch_gating_runs() {
     local wf="$1" page=1 body n oldest all=""
     while :; do
-        body="$(bash -c "$GH_API_CMD \"repos/$REPO/actions/workflows/$wf/runs?branch=master&event=push&per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        body="$(gh_api_read "repos/$REPO/actions/workflows/$wf/runs?branch=master&event=push&per_page=100&page=$page")" || return 1
         n="$(jq '.workflow_runs | length' <<< "$body")" || return 1
         all="$all$body"
         if [ "$n" -lt 100 ]; then
@@ -400,7 +431,7 @@ fi
 # on the NEWEST commit of production..SHA that has one must be completed/success.
 # Never falls back past a red, cancelled or running run to an older green.
 if [ "$(jq 'length' <<< "$GATING_JSON")" -gt 0 ]; then
-    WF_LIST="$(bash -c "$GH_API_CMD \"repos/$REPO/actions/workflows?per_page=100\"" 2>/dev/null)" || {
+    WF_LIST="$(gh_api_read "repos/$REPO/actions/workflows?per_page=100")" || {
         echo "ERROR: GitHub API request failed (workflow list)" >&2
         exit 2
     }

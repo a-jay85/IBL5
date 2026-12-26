@@ -14,6 +14,7 @@
 #           names (recheck-foo, rech) still block.
 #           The same holds for `recap` (sim-recap.yml): R6-R9.
 #   Part S  every human-signoff.yml job name is ignored by exact name (backlog#2666).
+#   Part T  the checker names the real GitHub error (backlog#2552).
 #   Part B  bin/promote-master-to-production against a real local bare repo used
 #           as `origin`. Proves the fast-forward-only property by making the
 #           remote DIVERGE and asserting the ref is untouched afterwards.
@@ -901,6 +902,41 @@ for s_miss in "human-signoff" "human-signoff evaluate-foo" "Human-signoff evalua
   expect     "S5-near-miss-pending-blocks-$s_miss" 1 "$r_rc"
   expect_out "S5-near-miss-pending-detail-$s_miss" "checks still running" "$r_out"
 done
+
+# Part T: the checker names the real GitHub error (backlog#2552).
+mkdir -p "$TMP/T-bin"
+cat > "$TMP/T-bin/gh" <<'EOF_GH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "auth status") [ "$T_AUTH" = ok ] && exit 0; echo "The token in GH_TOKEN is invalid." >&2; exit 1 ;;
+  "api rate_limit") [ "$T_RATE" = fail ] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }; printf '%s\n' "$T_RATE" ;;
+  *) echo "API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;
+esac
+EOF_GH
+chmod +x "$TMP/T-bin/gh"
+t_run() { # <auth: ok|bad> <rate_limit JSON | fail>
+  t_rc=0
+  t_out="$(cd "$SCRIPT_DIR/.." && T_AUTH="$1" T_RATE="$2" PATH="$TMP/T-bin:$PATH" GH_API_CMD="gh api" \
+    GATING_WORKFLOWS="" "$SCRIPT_DIR/check-master-ci-green" HEAD 2>&1)" || t_rc=$?
+}
+t_run bad '{"resources":{"core":{"remaining":0,"reset":1798070400}}}'
+expect     "T1-quota-exit" 2 "$t_rc"
+expect_out "T1-quota-text" "GitHub API quota is used up (0 requests left, resets at 2026-12-24T00:00:00Z)" "$t_out"
+case "$t_out" in *"not authenticated"*) h_fail "T1-no-auth-claim" "$t_out" ;; *) h_pass "T1-no-auth-claim" ;; esac
+t_run bad '{"resources":{"core":{"remaining":1,"reset":1798070400}}}'
+expect     "T2-one-left-exit" 2 "$t_rc"
+expect_out "T2-one-left-text" "the token still answers (requests left: 1). Reading anyway." "$t_out"
+expect_out "T2-one-left-read" "gh: API rate limit exceeded (HTTP 403)" "$t_out"
+t_run bad fail
+expect     "T3-bad-token-exit" 2 "$t_rc"
+expect_out "T3-bad-token-text" "GitHub CLI is not authenticated." "$t_out"
+expect_out "T3-gh-text"        "HTTP 401: Bad credentials" "$t_out"
+t_run bad '{}'
+expect     "T4-unreadable-exit" 2 "$t_rc"
+expect_out "T4-unreadable-text" "GitHub CLI is not authenticated." "$t_out"
+t_run ok fail
+expect     "T5-api-error-exit" 2 "$t_rc"
+expect_out "T5-api-error-text" "gh: API rate limit exceeded (HTTP 403)" "$t_out"
 
 # R1. recheck cancelled, real tests green -> passes
 printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-recheck-cancelled.json"

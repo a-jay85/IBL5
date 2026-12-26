@@ -19,7 +19,10 @@ def main(argv=None) -> int:
         # Never import runner here: this text explains a run whose runner may not load.
         from harness import cifix_ship, public_cut
         text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        lines = cifix_ship.mask_public(text, public_cut.redact).splitlines()
+        # Not splitlines(): it also breaks on the carriage returns of a progress bar.
+        lines = cifix_ship.mask_public(text, public_cut.redact).split("\n")
+        if not lines[-1]:
+            lines.pop()
         if args.tail > 0:
             lines = lines[-args.tail:]
         payload = "".join(line + "\n" for line in lines).encode("utf-8", errors="replace")

@@ -1,8 +1,9 @@
 """Mask text before any cut, so a cut never leaves half a secret that no rule can match.
 
-Every length limit on process output goes through here. Text that fits is returned as it
-is, because the masks that run at each public post still see it whole. Never imports runner
-(circular), and loads the scanner late because `state` and `gitutil` sit below it.
+`public_text` uses `redact` from here. No other harness module calls this one yet, so length
+limits elsewhere still cut unmasked text. `cut` returns text that fits as it is, unmasked:
+the caller must mask it before a public post. Never imports runner (circular), and loads the
+scanner late because `state` and `gitutil` sit below it.
 """
 from __future__ import annotations
 

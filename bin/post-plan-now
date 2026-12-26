@@ -216,7 +216,7 @@ postplan_public_mask() {   # [--tail N]  stdin -> masked text; nonzero = withhol
 
 # shellcheck disable=SC2016
 postplan_failure_body() {   # <rc> <label> <started>
-    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha cause="" log_tail
+    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha cause="" log_tail fence='~~~'
     printf '%s\n' "$POSTPLAN_FAILURE_MARKER"
     if [ "$rc" = 75 ]; then
         printf '**post-plan paused for usage limit; auto-resumes after reset**\n\n'
@@ -245,8 +245,13 @@ postplan_failure_body() {   # <rc> <label> <started>
     [ -z "$label" ] || printf 'Launchd job: `%s`\n' "$label"
     [ -z "$log" ] || printf 'Log: `%s`\n' "$log"
     if [ "$rc" != stale ] && [ -n "$log" ] && [ -r "$log" ]; then
-        if log_tail="$(tail -n 200 "$log" 2>/dev/null | postplan_public_mask --tail 5)"; then
-            printf '\nLast log lines:\n\n~~~\n%s\n~~~\n' "$log_tail"
+        # Mask first, then keep 5 lines: a key that lost its BEGIN line matches no rule. The
+        # largest usual private key is about 13,000 bytes. gitleaks reads 100,000 at a time
+        # and can miss a secret that crosses two reads, so 80,000 fits in one.
+        if log_tail="$(tail -c 80000 "$log" 2>/dev/null | postplan_public_mask --tail 5)"; then
+            # A log line of tildes must not close the fence, so grow it past every run.
+            while [[ "$log_tail" == *"$fence"* ]]; do fence="${fence}~"; done
+            printf '\nLast log lines:\n\n%s\n%s\n%s\n' "$fence" "$log_tail" "$fence"
         else
             printf '\nLast log lines withheld: the secret scan could not run. Read them in the log file above.\n'
         fi

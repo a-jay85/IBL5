@@ -145,6 +145,7 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     with tempfile.TemporaryDirectory(prefix="postplan-gitleaks-") as tmp:
         report = os.path.join(tmp, "report.json")
         scan_config = os.path.join(tmp, "gitleaks.toml")
+        scan_input = os.path.join(tmp, "input")
         try:
             source = Path(config).read_text(encoding="utf-8")
             Path(scan_config).write_text(_strip_allowlists(source) + canary_rule,
@@ -154,10 +155,14 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
         argv = [binary, "stdin", "--no-banner", "--config", scan_config,
                 "--report-format", "json", "--report-path", report, "--log-level", "error"]
         try:
-            proc = run(argv, input=scan_text, text=True, capture_output=True, timeout=timeout)
+            Path(scan_input).write_bytes(scan_text.encode("utf-8"))
+            # A file, because a pipe hands gitleaks short reads and it cuts at each one.
+            with open(scan_input, "rb") as stdin:
+                proc = run(argv, stdin=stdin, encoding="utf-8", errors="replace",
+                           capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise ScanUnavailable("gitleaks timed out") from e
-        except OSError as e:
+        except (OSError, UnicodeError) as e:
             raise ScanUnavailable(f"gitleaks did not start: {type(e).__name__}") from e
         if proc.returncode not in _OK_EXITS:
             raise ScanUnavailable(f"gitleaks exited {proc.returncode}")

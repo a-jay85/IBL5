@@ -150,7 +150,7 @@ def _fake_run(returncode, report=None, exc=None, scanned=False):
         if report is not None:
             body = report
             if scanned:
-                canary = kw["input"].splitlines()[-1]
+                canary = kw["stdin"].read().decode().splitlines()[-1]
                 body = json.dumps(json.loads(report) + [{"Secret": canary}])
             path = argv[argv.index("--report-path") + 1]
             with open(path, "w", encoding="utf-8") as f:
@@ -235,6 +235,19 @@ def test_public_text_cli_masks_and_tails():
     assert r.stdout == "three\nMYSQL_PWD=" + secret_scan.MASK + "\n"
 
 
+def test_public_text_cli_tail_counts_newlines_only():
+    text = b"ERROR: the real cause\np 1\rp 2\rp 3\rp 4\rp 5\rp 6\n"
+    r = subprocess.run([sys.executable, "-m", "harness.public_text", "--tail", "5"],
+                       input=text, capture_output=True, cwd=HARNESS_DIR)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == text
+
+
+@pytest.mark.parametrize("text,expected", [("", ""), ("a", "a\n"), ("a\n\n", "a\n\n")])
+def test_public_text_cli_keeps_line_ends(text, expected):
+    assert _cli(text).stdout == expected
+
+
 def test_public_text_cli_withholds_when_scan_unavailable(monkeypatch, capsysbinary):
     monkeypatch.setattr(secret_scan, "resolve_gitleaks", lambda *a, **k: None)
     stdin = io.TextIOWrapper(io.BytesIO(b"MYSQL_PWD=" + _PW.encode()))
@@ -278,6 +291,32 @@ def test_failure_body_masks_log_tail(tmp_path):
     assert "Last log lines:" in out
 
 
+def _pem(line_count):
+    lines = [f"{i:04d}" + ("Zk4" + "Tq9") * 10 for i in range(line_count)]
+    return lines, "\n".join(["-----BEGIN " + "PRIVATE KEY-----", *lines,
+                             "-----END " + "PRIVATE KEY-----"]) + "\n"
+
+
+@pytest.mark.parametrize("lead", [0, 40_000, 200_000])
+def test_failure_body_masks_a_key_longer_than_200_lines(tmp_path, lead):
+    """The whole key must reach the scan, in one gitleaks read, whatever comes before it."""
+    lines, pem = _pem(210)
+    out = _failure_body(tmp_path, 1, log_text="a plain step\n" * (lead // 13) + pem)
+    assert "Last log lines:" in out
+    assert not [ln for ln in lines if ln in out]
+
+
+def test_failure_body_fence_outlasts_tildes_in_the_log(tmp_path):
+    out = _failure_body(tmp_path, 1, log_text="one\n~~~\n@someone\n~~~~~\nlast\n")
+    block = out.split("Last log lines:\n\n", 1)[1].split("\n\nRe-run", 1)[0].split("\n")
+    assert block[1:-1] == ["one", "~~~", "@someone", "~~~~~", "last"]
+    assert block[0] == block[-1] == "~" * 6
+
+
+def test_failure_body_fence_is_three_tildes_for_a_plain_log(tmp_path):
+    assert "\n~~~\nlast ~ line\n~~~\n" in _failure_body(tmp_path, 1, log_text="last ~ line\n")
+
+
 def test_failure_body_masks_harness_result(tmp_path):
     out = _failure_body(tmp_path, 3, result="RESULT: push denied MYSQL_PWD=" + _PW + " by hook")
     assert _PW not in out
@@ -287,7 +326,7 @@ def test_failure_body_masks_harness_result(tmp_path):
 def test_failure_body_masks_harness_result_before_cutting(tmp_path):
     head = "RESULT: " + "x" * 1170 + " MYSQL_PWD='"
     out = _failure_body(tmp_path, 3, result=head + _PW * 4 + "' by hook")
-    assert _PW not in out
+    assert _PW[:6] not in out      # a cut before the mask leaves only a part of the value
     assert "MYSQL_PWD=" in out
     assert "x" * 1170 in out
     assert "by hook" not in out

@@ -66,13 +66,14 @@ def no_ambient_usage_gate(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_ambient_run_log(monkeypatch):
-    """Keep a live run's log path out of the tests.
+    """Keep a live run's log path and `--closes` numbers out of the tests.
 
     bin/post-plan-now gives the harness POSTPLAN_LOG_PATH. A test that installs the real
     SIGTERM handler and inherits it appends a KILLED line to the live run log, and the
     wrapper then reports a usage pause as a kill. Tests that need a log path set their own.
     """
     monkeypatch.delenv("POSTPLAN_LOG_PATH", raising=False)
+    monkeypatch.delenv("POSTPLAN_CLOSES", raising=False)
     import runner
     monkeypatch.setattr(runner, "_claimed_log_path", None)
 

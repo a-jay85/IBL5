@@ -233,3 +233,17 @@ def test_existing_cases_take_precedence(tmp_path):
     gh = _fake_gh_api(tmp_path, {amended: [_merged(41, amended)]}, head_sha=amended)
     r = _reconcile(s, gh, allow_stacked_child=True)
     assert r.action == "synced"
+
+
+# backlog#2674: the stacked-child reset is --hard too.
+def test_stacked_child_declines_on_uncommitted_edit(tmp_path):
+    s = _build_scenario(tmp_path)
+    c1 = _child_commit(s, "k1")
+    gh = _fake_gh_api(tmp_path, {c1: [_merged(41, c1)]}, head_sha=c1)
+    edited = pathlib.Path(s["wt"]) / "a.txt"
+    edited.write_text("uncommitted edit\n")
+    r = _reconcile(s, gh, allow_stacked_child=True)
+    assert r.action == "diverged"
+    assert "uncommitted" in r.evidence
+    assert edited.read_text() == "uncommitted edit\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["expected"]

@@ -26,7 +26,10 @@
 # A renamed file is diffed against its old path with git diff -M, so its unchanged lines
 # never block, when the old file was scanned the same way (python, YAML or shell). A rename
 # that changes how the file is scanned, such as notes.txt to notes.sh, makes every line
-# new, so it is scanned whole.
+# new, so it is scanned whole. An in-place edit that changes the scan kind, such as adding
+# a shebang to an extensionless file, is scanned whole too. So is a type change (a symlink
+# replaced by a real file). A path that is now a symlink to a directory or to nothing is
+# skipped, and so is a rename or a type change to any symlink.
 #
 # FILE mode scans the given files whole. --since=<ref> diffs the working tree against the
 # merge-base with <ref>; the base is passed in and never derived from repo state.
@@ -110,7 +113,7 @@ else
         usage_error "--since=$SINCE does not resolve to a commit"
     fi
     MB="$(git -C "$ROOT" merge-base "$SINCE" HEAD)" || usage_error "git merge-base failed"
-    git -C "$ROOT" diff -z --name-status -M --diff-filter=ACMR "$MB" -- "${SCAN_PATHSPEC[@]}" \
+    git -C "$ROOT" diff -z --name-status -M --diff-filter=ACMRT "$MB" -- "${SCAN_PATHSPEC[@]}" \
         >"$TMP/names" || usage_error "git diff failed"
     mapfile -d '' -t TOKS <"$TMP/names"
     if [ "${#TOKS[@]}" -eq 0 ]; then
@@ -120,34 +123,53 @@ else
     # Each row is STATUS\0PATH\0, or STATUS\0OLD\0NEW\0 for a rename (R) or copy (C).
     # A rename is diffed with its old path too, so git -M pairs the two and only real
     # edits come back as hunks. That holds only when the matcher scanned the old file the
-    # same way; otherwise the new path is diffed alone and scanned whole. A copy is diffed by its new path alone and scanned whole.
+    # same way; otherwise the new file is scanned whole, and so is an M file whose scan kind
+    # changed. A copy is diffed by its new path alone and scanned whole. A type change (T)
+    # to a regular file is scanned whole.
     i=0
     t=0
     while [ "$t" -lt "${#TOKS[@]}" ]; do
         st="${TOKS[$t]}"
         case "$st" in
             R*|C*) n=3 ;;
-            A|M) n=2 ;;
+            A|M|T) n=2 ;;
             *) usage_error "unexpected git diff status: $st" ;;
         esac
         [ $((t + n)) -le "${#TOKS[@]}" ] || usage_error "truncated git diff output"
         f="${TOKS[$((t + n - 1))]}"
+        old=""
+        case "$st" in
+            R*) old="${TOKS[$((t + 1))]}" ;;
+            M) [ -L "$ROOT/$f" ] || old="$f" ;;
+        esac
+        t=$((t + n))
+        # Nothing to read: a symlink to a directory or to nothing, or a submodule.
+        [ -f "$ROOT/$f" ] || continue
+        # A renamed or type-changed symlink holds no lines of its own. Reading it would
+        # scan the target's unchanged lines.
+        case "$st" in
+            R*|T) [ ! -L "$ROOT/$f" ] || continue ;;
+        esac
         SPECS=(":(literal)$f")
-        if [ "${st:0:1}" = R ]; then
-            old="${TOKS[$((t + 1))]}"
+        hunks=""
+        if [ "$st" = T ]; then
+            hunks=ALL
+        elif [ -n "$old" ]; then
             git -C "$ROOT" show "$MB:$old" >"$TMP/old.$i" || usage_error "git show failed: $old"
             krc=0
             python3 -I "$LIB" --same-kind "$old" "$TMP/old.$i" "$f" "$ROOT/$f" || krc=$?
             case "$krc" in
-                0) SPECS=(":(literal)$old" ":(literal)$f") ;;
-                1) ;;  # the old file was not scanned the same way: scan the new one whole
-                *) usage_error "classifying the rename $old -> $f failed" ;;
+                0) [ "$old" = "$f" ] || SPECS=(":(literal)$old" ":(literal)$f") ;;
+                1) hunks=ALL ;;  # the old file was not scanned the same way
+                *) usage_error "classifying $old -> $f failed" ;;
             esac
         fi
-        git -C "$ROOT" diff -U0 -M --no-color --no-ext-diff "$MB" -- "${SPECS[@]}" >"$TMP/hunks.$i" || usage_error "git diff failed"
-        printf '%s\0%s\0%s\0' "$f" "$ROOT/$f" "$TMP/hunks.$i" >>"$TMP/manifest"
+        if [ -z "$hunks" ]; then
+            hunks="$TMP/hunks.$i"
+            git -C "$ROOT" diff -U0 -M --no-color --no-ext-diff "$MB" -- "${SPECS[@]}" >"$hunks" || usage_error "git diff failed"
+        fi
+        printf '%s\0%s\0%s\0' "$f" "$ROOT/$f" "$hunks" >>"$TMP/manifest"
         i=$((i + 1))
-        t=$((t + n))
     done
 fi
 

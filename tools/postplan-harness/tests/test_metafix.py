@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import metafix
+from harness.state import HarnessError
 
 # From tools/postplan-harness/out/live-owner-request-second-reviewer-20261115-113003-27226/
 # result.json, `meta_check_failures[0].output`.
@@ -386,6 +387,21 @@ def test_attempt_scope_violation_fails(env):
 
     out = _attempt(env, FakeLlm(env.repo, [edit]))
     assert (out["verdict"], out["reason"]) == ("failed", "scope")
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired", "llm-refusal"])
+def test_attempt_terminal_model_error_reraises(env, kind):
+    def boom(repo):
+        _bump_guide(repo)
+        raise HarnessError(kind, "x")
+
+    head = FakeGit(env.repo).head()
+    with pytest.raises(HarnessError) as ei:
+        _attempt(env, FakeLlm(env.repo, [boom]))
+    assert ei.value.kind == kind
+    assert FakeGit(env.repo).head() == head
+    # No revert: the re-raise leaves the seat's edit in the tree.
+    assert FakeGit(env.repo).is_dirty()
 
 
 def test_attempt_missing_gate_script_refuses(env):

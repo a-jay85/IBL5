@@ -69,7 +69,9 @@ if [[ "$url" == */reactions/* ]]; then
     [[ "$*" == *" -X PUT "* ]] && m=PUT || m=DELETE
     r="${url#*/messages/}"
     printf '%s %s\n' "$m" "${r%/@me}" >> "$STUB_ROOT/calls.react"
-    printf '%s' "${FAKE_REACT_CODE:-204}"
+    code="${FAKE_REACT_CODE:-204}"
+    [[ "$m" == DELETE ]] && code="${FAKE_DELETE_CODE:-$code}"
+    printf '%s' "$code"
     exit 0
 fi
 if [[ "$url" == *after=* ]]; then
@@ -131,7 +133,7 @@ STUB
     export CLAUDE_BIN="$ROOT/stub/claude" DISCORD_DM="$ROOT/stub/discord-dm"
     export EW_STATE_DIR="$STATE" EW_ENV_FILE="$ROOT/.env" EW_NOW="$T0" EW_TEST_SUBMIT_DIR="$ROOT/jobs" EW_REACT_GAP=0
     export EW_MAIN_DIR="$ROOT/main" IBL5_USAGE_GATE_STATE_DIR="$ROOT/usage"
-    export FAKE_CLAUDE_OUT="" FAKE_CLAUDE_EXIT=0 FAKE_DM_EXIT=0 FAKE_CLAUDE_SIDE_EFFECT="" FAKE_DM_KILLS_SENDER="" FAKE_REACT_CODE=204 FAKE_GH_STATE=OPEN FAKE_GH_EXIT=0 FAKE_FETCH="" FAKE_FETCH_SLOW_S=0
+    export FAKE_CLAUDE_OUT="" FAKE_CLAUDE_EXIT=0 FAKE_DM_EXIT=0 FAKE_CLAUDE_SIDE_EFFECT="" FAKE_DM_KILLS_SENDER="" FAKE_REACT_CODE=204 FAKE_DELETE_CODE="" FAKE_GH_STATE=OPEN FAKE_GH_EXIT=0 FAKE_FETCH="" FAKE_FETCH_SLOW_S=0
     unset EW_TIMEOUT EW_FETCH_BUDGET_S EW_DISCORD_API EW_TEST_CRASH_AT EW_PROMPT_FILE IBL5_ERRORS_HANDLER_RUN
 }
 
@@ -574,6 +576,23 @@ env_empty_defaults() {
     tick
     h_eq "env_empty_defaults: rc" 0 "$RC"
     h_exists "env_empty_defaults: default state dir" "$ROOT/home/.claude/errors-watch/cursor"
+}
+
+env_leading_zeros() {
+    local v post
+    post=$(plain "$((T0 - 100))" "PR #7 broke")
+    for v in 08:8 036:36 abc:5400; do
+        rm -rf "$STATE" "$ROOT/jobs"; mkdir -p "$ROOT/jobs"
+        posts "$post"
+        export EW_TIMEOUT="${v%:*}"
+        tick
+        h_eq "env_leading_zeros: EW_TIMEOUT=${v%:*}" "0 $((T0 + ${v#*:}))" "$RC $(jq -r .deadline "$STATE/keys/pr-7/pending.json" 2>/dev/null)"
+    done
+    rm -rf "$STATE" "$ROOT/jobs"; mkdir -p "$ROOT/jobs"
+    posts "$post"
+    export EW_TIMEOUT=60 EW_NOW="0$T0" EW_FETCH_BUDGET_S=090
+    tick
+    h_eq "env_leading_zeros: EW_NOW and EW_FETCH_BUDGET_S" "0 $((T0 + 60))" "$RC $(jq -r .deadline "$STATE/keys/pr-7/pending.json" 2>/dev/null)"
 }
 
 burst_one_session() {
@@ -1639,6 +1658,71 @@ emoji_pass_capped() {
     h_eq "emoji_pass_capped: the rest next tick" 30 "$(reacts | grep -c .)"
 }
 
+# A dead handler's caused posts must not keep the eyes until the reaper closes the run.
+emoji_dead_caused() {
+    local pj="$STATE/keys/pr-7/pending.json" sid
+    posts "$(plain "$((T0 - 200))" "PR #7 broke")"
+    tick
+    sid=$(sid_of pr-7)
+    printf '%s\t%s\t%s\n' "$((T0 - 90))" "$sid" "post-plan-now: shipping failed" > "$STATE/handler-sends.tsv"
+    more "$(plain "$((T0 - 80))" "post-plan-now: shipping failed")"
+    tick
+    h_eq "emoji_dead_caused: eyes while the run is open" "working 1" "$(mark_of "$((T0 - 80))")"
+    jq -c --argjson p "$(bash -c 'echo $$')" --argjson s "$T0" --argjson d "$((T0 + 5400))" \
+        '.started_at = $s | .deadline = $d | .handler_pid = $p' "$pj" > "$ROOT/pj"
+    cp "$ROOT/pj" "$pj"
+    export EW_NOW=$((T0 + 180)); tick
+    h_eq "emoji_dead_caused: flagged with the original post" "broken 1 broken 1" \
+        "$(mark_of "$((T0 - 200))") $(mark_of "$((T0 - 80))")"
+    export EW_NOW=$((T0 + 7000))
+    "$EW" --reap pr-7 "$sid" > "$ROOT/reap.out" 2> "$ROOT/reap.err"; RC=$?
+    h_eq "emoji_dead_caused: the reaper then hands the caused post to the owner" "0 broken 1 owner 1" \
+        "$RC $(mark_of "$((T0 - 200))") $(mark_of "$((T0 - 80))")"
+}
+
+# seed_marks <mark line> <epoch>...: unsynced mark files, with no posts to fetch.
+seed_marks() {
+    local line="$1" e
+    shift
+    mkdir -p "$STATE/marks"
+    printf '1\n' > "$STATE/cursor"
+    for e in "$@"; do printf '%s\n' "$line" > "$STATE/marks/$(snow "$e")"; done
+}
+
+emoji_delete_400() {
+    seed_marks "done 0 working" "$((T0 - 10))" "$((T0 - 5))"
+    export FAKE_DELETE_CODE=400
+    tick
+    h_eq "emoji_delete_400: a refused DELETE does not block the next post" 4 "$(reacts | grep -c .)"
+    h_eq "emoji_delete_400: both recorded as sent" "done 1 done 1" "$(mark_of "$((T0 - 10))") $(mark_of "$((T0 - 5))")"
+}
+
+emoji_put_rejected() {
+    local code a b
+    a=$(snow "$((T0 - 10))") b=$(snow "$((T0 - 5))")
+    for code in 400 404; do
+        new_case
+        seed_marks "done 0 working" "$((T0 - 10))" "$((T0 - 5))"
+        export FAKE_REACT_CODE="$code" FAKE_DELETE_CODE=204
+        tick
+        h_eq "emoji_put_rejected $code: the old eyes come off, then the next post" \
+            "PUT $a/reactions/%E2%9C%85"$'\n'"DELETE $a/reactions/%F0%9F%91%80"$'\n'"PUT $b/reactions/%E2%9C%85"$'\n'"DELETE $b/reactions/%F0%9F%91%80" \
+            "$(reacts)"
+        h_eq "emoji_put_rejected $code: the marks are dropped" 0 "$(files "$STATE"/marks/*)"
+        assert_common
+    done
+    new_case
+    seed_marks "done 0 working" "$((T0 - 10))" "$((T0 - 5))"
+    export FAKE_REACT_CODE=400 FAKE_DELETE_CODE=500
+    tick
+    h_eq "emoji_put_rejected: a failed DELETE ends the pass" 2 "$(reacts | grep -c .)"
+    h_eq "emoji_put_rejected: and keeps both marks" 2 "$(files "$STATE"/marks/*)"
+    export FAKE_DELETE_CODE=204
+    tick
+    h_eq "emoji_put_rejected: the next tick retries and drops them" "6 0" \
+        "$(reacts | grep -c .) $(files "$STATE"/marks/*)"
+}
+
 live_claude_roundtrip() {
     if [[ "${EW_LIVE_CLAUDE:-}" != 1 ]]; then
         echo "SKIP: live_claude_roundtrip needs EW_LIVE_CLAUDE=1"
@@ -1667,7 +1751,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     fetch_drop_retried fetch_outage_pages_third_tick fetch_good_tick_resets fetch_auth_pages_first_tick
     fetch_page_has_its_own_stamp fetch_bad_body_counts fetch_retry_after fetch_count_file_garbage fetch_seed_failure_counted
     fetch_dry_run fetch_budget_is_per_tick fetch_real_curl
-    unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
+    unknown_flag_rejected env_empty_defaults env_leading_zeros burst_one_session burst_across_ticks cooldown_coalesced
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
     pr_cycle_holds_its_pr pr_cycle_fleet_wide_starts pr_cycle_near_miss_starts prburndown_holds_its_pr prburndown_near_miss_starts
     jsb_port_job_holds_row port_lock_holds_row loop_lock_holds_pl loop_lock_hold_expires loop_lock_stale_starts loop_lock_dead_pid_starts
@@ -1678,7 +1762,8 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned foreign_job_not_owned
     reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env
-    started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped live_claude_roundtrip)
+    started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped
+    emoji_dead_caused emoji_delete_400 emoji_put_rejected live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")
 REAL_HOME="$HOME"

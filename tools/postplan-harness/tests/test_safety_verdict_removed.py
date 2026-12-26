@@ -10,7 +10,7 @@ import sys
 HARNESS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HARNESS_DIR)
 
-from harness import arming_replay_driver, llm_calls, schemas
+from harness import armable, arming_replay_driver, llm_calls, schemas
 from harness.armable import ArmInputs
 from harness.state import Classification, Finding
 
@@ -33,6 +33,10 @@ def test_arming_corpus_decodes_under_head_inputs():
 def test_safety_verdict_builder_and_validator_are_gone():
     assert not hasattr(llm_calls, "safety_verdict_prompt")
     assert not hasattr(schemas, "validate_safety_verdict")
+
+
+def test_deterministic_safety_holds_is_gone():
+    assert not hasattr(armable, "deterministic_safety_holds")
 
 
 def test_runner_never_names_safety_verdict_purpose():

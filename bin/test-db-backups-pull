@@ -175,5 +175,39 @@ if [ "$RC" -eq 0 ] && grep -q '<string>com.ibl5.db-backups-pull</string>' <<< "$
   ok "i print-schedule plist"
 else fail i "rc=$RC out=$OUT"; fi
 
+# (j) DB_BACKUP_MAX_AGE_HOURS reads as base 10; a non-number means the default 36.
+setup_case j1
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-14.sql.gz"   # 28.5h before NOW
+export DB_BACKUP_MAX_AGE_HOURS=08
+run
+if [ "$RC" -eq 1 ] && grep -qF '(limit 8h)' "$CASE/dm.log" 2>/dev/null; then
+  ok "j max age 08 -> 8h limit, stale DM"
+else fail j1 "rc=$RC out=$OUT"; fi
+
+setup_case j2
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-14.sql.gz"
+export DB_BACKUP_MAX_AGE_HOURS=036
+export DB_BACKUPS_PULL_NOW_EPOCH=$((NOW_EPOCH + 16200))   # dump is now 33h old
+run
+if [ "$RC" -eq 0 ] && [ ! -f "$CASE/dm.log" ]; then
+  ok "j max age 036 -> 36h limit, not octal 30"
+else fail j2 "rc=$RC out=$OUT"; fi
+
+setup_case j3
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-13.sql.gz"   # 52.5h before NOW
+export DB_BACKUP_MAX_AGE_HOURS=abc
+run
+if [ "$RC" -eq 1 ] && grep -qF '(limit 36h)' "$CASE/dm.log" 2>/dev/null; then
+  ok "j max age non-number -> default 36h"
+else fail j3 "rc=$RC out=$OUT"; fi
+
+setup_case j4
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-13.sql.gz"   # 52.5h before NOW
+export DB_BACKUPS_PULL_NOW_EPOCH="0$NOW_EPOCH"
+run
+if [ "$RC" -eq 1 ] && grep -qF '(limit 36h)' "$CASE/dm.log" 2>/dev/null; then
+  ok "j now epoch with a leading zero -> stale DM"
+else fail j4 "rc=$RC out=$OUT"; fi
+
 echo "---"
 h_done

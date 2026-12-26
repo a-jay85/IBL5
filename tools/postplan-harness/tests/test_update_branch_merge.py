@@ -19,7 +19,9 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import runner
 from harness import gitutil, ciwatch
+from harness.state import HarnessError
 from harness.ciwatch import BackgroundWatch, _write_outcome
 
 
@@ -93,10 +95,10 @@ def _force_push_peer_head(s):
     return _sh("rev-parse", "HEAD", cwd=s["peer"])
 
 
-def _reconcile(s, remote_sha, tmp_path):
+def _reconcile(s, remote_sha, tmp_path, run_git=None):
     gh_cmd = _fake_gh(tmp_path, [remote_sha])
     return gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "feat", s["wt"],
-                                         gh_cmd=gh_cmd)          # run_git=None → real git
+                                         gh_cmd=gh_cmd, run_git=run_git)   # None → real git
 
 
 def _update_branch_merge(s, *, message="Merge branch 'master' into feat"):
@@ -243,6 +245,7 @@ def test_evil_merge_stays_diverged(tmp_path):
            _sh("rev-parse", "HEAD", cwd=s["peer"])
     r = _reconcile(s, evil, tmp_path)
     _assert_diverged(s, r)
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
 
 
 # Arm 5 (merge-tree rc). Mutation: drop the `mt.returncode != 0` check.
@@ -721,3 +724,305 @@ def test_pre_push_with_local_commit_ahead_still_refuses_foreign_push(tmp_path):
                                       gh_cmd=_fake_gh(tmp_path, [foreign]))
     assert ei.value.kind == "remote-head-diverged"
     assert _sh("ls-remote", "origin", "refs/heads/feat", cwd=s["wt"]).split()[0] == foreign
+
+
+# ---------------------------------------------------------------------------
+# backlog#2674: uncommitted work in the worktree must survive the adopt.
+# ---------------------------------------------------------------------------
+
+# Mutation: drop the tracked_tree_is_clean check in _adopt.
+@pytest.mark.parametrize("staged", [False, True])
+def test_dirty_tracked_edit_declines_adopt(tmp_path, staged):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    edited = pathlib.Path(s["wt"]) / "a.txt"
+    edited.write_text("uncommitted edit\n")
+    if staged:
+        _sh("add", "a.txt", cwd=s["wt"])
+    r = _reconcile(s, remote, tmp_path)
+    assert r.action == "diverged"
+    assert r.remote_sha == remote
+    assert "uncommitted" in r.evidence
+    assert r.error_kind == "uncommitted-edits"
+    assert edited.read_text() == "uncommitted edit\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    # A later push must still lease on the old head, so it cannot overwrite the remote.
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
+
+
+def test_untracked_file_does_not_block_adopt(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    (pathlib.Path(s["wt"]) / "scratch.txt").write_text("untracked\n")
+    assert _reconcile(s, remote, tmp_path).action == "synced"
+
+
+# Mutation: sync_to_remote uses reset --hard, which overwrites the untracked file.
+def test_untracked_file_colliding_with_remote_is_not_overwritten(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    local_file = pathlib.Path(s["wt"]) / "m1.txt"     # the remote head tracks m1.txt
+    local_file.write_text("untracked local work\n")
+    r = _reconcile(s, remote, tmp_path)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
+    assert local_file.read_text() == "untracked local work\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
+
+
+# git words a modified tracked file as "not uptodate"; it is still local work.
+def test_sync_refused_by_modified_tracked_file_is_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    _update_branch_merge(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    changed = _sh("diff", "--name-only", "HEAD", "origin/feat", cwd=s["wt"]).splitlines()[0]
+    (pathlib.Path(s["wt"]) / changed).parent.mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(s["wt"]) / changed).write_text("local edit\n")
+    with pytest.raises(gitutil.HarnessError) as ei:
+        gitutil.sync_to_remote("feat", s["wt"])
+    assert ei.value.kind == "uncommitted-edits"
+
+
+# Mutation: drop "would lose untracked files" from _LOCAL_WORK_REFUSALS.
+def test_untracked_folder_where_remote_tracks_a_file_is_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    local_file = pathlib.Path(s["wt"]) / "m1.txt" / "notes.txt"   # the remote tracks a file m1.txt
+    local_file.parent.mkdir()
+    local_file.write_text("untracked local work\n")
+    r = _reconcile(s, remote, tmp_path)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
+    assert local_file.read_text() == "untracked local work\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# With no branch checked out, git names the branch "HEAD", and origin/HEAD is origin/master.
+@pytest.mark.parametrize("foreign", [False, True])
+def test_detached_head_leaves_origin_master_and_the_folder_alone(tmp_path, foreign):
+    s = _build_scenario(tmp_path)
+    if foreign:
+        _sh("fetch", "-q", "origin", cwd=s["peer"])
+        _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+        _commit_file(s["peer"], "foreign.txt", "foreign\n", "someone else's commit")
+        remote = _force_push_peer_head(s)
+    else:
+        remote = _update_branch_merge(s)
+    _sh("remote", "set-head", "origin", "master", cwd=s["wt"])
+    _sh("checkout", "-q", "--detach", cwd=s["wt"])
+
+    def reconcile():
+        return gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], None, s["wt"],
+                                             gh_cmd=_fake_gh(tmp_path, [remote]))
+
+    r = reconcile()
+    assert r.action == "diverged"
+    assert r.error_kind == ("remote-head-diverged" if foreign else "sync-failed")
+    assert _sh("rev-parse", "origin/master", cwd=s["wt"]) == s["m1"]
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# Callers pass git.branch(), which is the literal "HEAD" on a detached checkout.
+def test_detached_head_passed_as_branch_leaves_origin_master_alone(tmp_path):
+    s = _build_scenario(tmp_path)
+    _sh("fetch", "-q", "origin", cwd=s["peer"])
+    _sh("checkout", "-q", "-B", "feat", "origin/feat", cwd=s["peer"])
+    _commit_file(s["peer"], "foreign.txt", "foreign\n", "someone else's commit")
+    remote = _force_push_peer_head(s)
+    _sh("remote", "set-head", "origin", "master", cwd=s["wt"])
+    _sh("checkout", "-q", "--detach", cwd=s["wt"])
+    r = gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "HEAD", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert r.action == "diverged"
+    assert _sh("rev-parse", "origin/master", cwd=s["wt"]) == s["m1"]
+    assert _sh("rev-parse", "origin/HEAD", cwd=s["wt"]) == s["m1"]
+
+
+# Nothing to sync, so uncommitted edits are not a reason to refuse.
+def test_dirty_tree_already_at_remote_head_is_synced(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    _sh("fetch", "-q", "origin", cwd=s["wt"])
+    _sh("reset", "-q", "--hard", "origin/feat", cwd=s["wt"])
+    edited = pathlib.Path(s["wt"]) / "a.txt"
+    edited.write_text("uncommitted edit\n")
+    r = gitutil.reconcile_remote_head(42, s["old_head"], remote, "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]))
+    assert (r.action, r.remote_sha) == ("synced", remote)
+    assert edited.read_text() == "uncommitted edit\n"
+
+
+# A clean tree whose reset fails must not be reported as uncommitted edits.
+def test_stale_index_lock_is_sync_failed_with_gits_message(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    (pathlib.Path(s["wt"]) / ".git" / "index.lock").write_text("")
+
+    def run_git(args, cwd):
+        if args[0] == "status":   # the lock must reach the reset, not the status check
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "sync-failed")
+    assert "index.lock" in r.evidence and "File exists" in r.evidence
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+    assert _sh("rev-parse", "origin/feat", cwd=s["wt"]) == s["old_head"]
+
+
+# A sync that times out says nothing about the remote head, so it must not be
+# reported as a divergence, which advises `git reset --hard` (backlog#2780).
+@pytest.mark.parametrize("command", ["fetch", "reset"])
+@pytest.mark.parametrize("exc,says", [
+    (subprocess.TimeoutExpired(["git", "reset", "--keep", "origin/feat"], 120),
+     "git did not finish within 120 seconds"),
+    (OSError("boom"), "boom"),
+])
+def test_sync_timeout_or_oserror_is_sync_failed(tmp_path, command, exc, says):
+    def run_git(args, cwd):
+        if args[0] == command:
+            raise exc
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(HarnessError) as ei:
+        gitutil.sync_to_remote("feat", str(tmp_path), run_git=run_git)
+    assert ei.value.kind == "sync-failed"
+    # The owner reads this text, so it names the cause and never the command.
+    assert "could not update to origin/feat: " + says in str(ei.value)
+    assert "--keep" not in str(ei.value) and "'git'" not in str(ei.value)
+
+
+# Mutation: treat a failed `git status` as a clean tree.
+@pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
+def test_git_status_failure_declines_adopt(tmp_path, failure):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+
+    def run_git(args, cwd):
+        if args[0] == "status":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 1)
+            if failure == "oserror":
+                raise OSError("boom")
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return gitutil._default_run_git(args, cwd)
+
+    r = gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]), run_git=run_git)
+    assert r.action == "diverged"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+# A failed `git status` is not a divergence, so it must not get the reset advice.
+def test_failed_git_status_declines_as_uncommitted_edits(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+
+    def run_git(args, cwd):
+        if args[0] == "status":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: index file corrupt")
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
+
+
+# The kind survives each route from Reconcile to the raised error.
+def test_dirty_tree_kind_reaches_raise_log_and_ci_outcome(tmp_path, monkeypatch):
+    why = "remote head moved; not synced: tracked files have uncommitted edits"
+    declined = gitutil.Reconcile("diverged", "b" * 40, why, error_kind="uncommitted-edits")
+    monkeypatch.setattr(gitutil, "reconcile_remote_head", lambda *a, **k: declined)
+    bg = ciwatch.start_background_watch(str(tmp_path), 7, "a" * 40, str(tmp_path),
+                                        verify_head=True)
+    assert (bg.status, bg.error_kind) == ("diverged", "uncommitted-edits")
+    out = ciwatch.watch_or_reuse(str(tmp_path), 7, "a" * 40, str(tmp_path), None,
+                                 verify_head=True)
+    assert (out.diverged, out.error_kind) == (True, "uncommitted-edits")
+    logs = []
+    with pytest.raises(HarnessError) as ei:
+        runner._fail_closed_on_divergence(None, logs.append, None, "phase7", why,
+                                          disarm=False, kind=out.error_kind)
+    assert ei.value.kind == "uncommitted-edits"
+    assert "remote-head-diverged" not in logs[0]
+
+    logs.clear()
+    with pytest.raises(HarnessError) as ei:
+        runner._fail_closed_on_phase2_watch(logs.append, bg, "a" * 40)
+    assert ei.value.kind == "uncommitted-edits"
+    assert logs == [f"phase2: ERROR {why}; failing closed"]
+
+
+# The owner reads the stage from the error text, so every kind must name the phase.
+@pytest.mark.parametrize("kind", gitutil.REMOTE_HEAD_KINDS)
+def test_phase2_watch_error_names_the_phase(tmp_path, kind):
+    bg = BackgroundWatch(sha="a" * 40, pr=7, worktree=str(tmp_path), path="", started=0.0,
+                         remote_sha="b" * 40, error_kind=kind, evidence="remote head moved")
+    with pytest.raises(HarnessError) as ei:
+        runner._fail_closed_on_phase2_watch(lambda m: None, bg, "a" * 40)
+    assert ei.value.kind == kind
+    res = runner.RunResult(terminal=runner.TerminalState.FAILED)
+    res.slug, res.error_kind, res.error = "feat", kind, str(ei.value)
+    assert runner._stage_of(res) == "phase2"
+    assert "Stopped during: phase2" in runner.human_block(res, 3, "/w", "/l")
+    assert " at phase2" in runner.verdict_line(res, 3, "")
+
+
+# An armed PR must not stay armed when the pre-arm sync is refused: the remote head
+# may hold a merged stacked child this run never reviewed.
+@pytest.mark.parametrize("kind,disarms", [("uncommitted-edits", [7]), ("sync-failed", [7]),
+                                          ("remote-head-diverged", [])])
+def test_refused_sync_before_arm_disarms(monkeypatch, kind, disarms):
+    monkeypatch.setattr(gitutil, "reconcile_remote_head", lambda *a, **k: gitutil.Reconcile(
+        "diverged", "b" * 40, "remote head moved", error_kind=kind))
+    monkeypatch.setattr(ciwatch, "reap_background_watch", lambda bg: None)
+
+    class Git:
+        def head(self): return "a" * 40
+        def branch(self): return "feat"
+
+    class Gh:
+        calls = []
+        def pr_disable_auto_merge(self, pr): self.calls.append(pr)
+
+    Gh.calls = []
+    with pytest.raises(HarnessError) as ei:
+        runner._reconcile_before_arm(Git(), lambda m: None, Gh(), "/w", 7, "a" * 40, None, "/o")
+    assert ei.value.kind == kind
+    assert Gh.calls == disarms
+
+
+# reconcile_remote_head promises a verdict; a raw exception skips the caller's disarm.
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired("git", 1), OSError("boom")])
+def test_dirty_tree_with_unreadable_head_declines(tmp_path, exc):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    (pathlib.Path(s["wt"]) / "a.txt").write_text("uncommitted edit\n")
+
+    def run_git(args, cwd):
+        if args == ["rev-parse", "HEAD"]:
+            raise exc
+        return gitutil._default_run_git(args, cwd)
+
+    r = _reconcile(s, remote, tmp_path, run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "uncommitted-edits")
+
+
+# A branch name git could not read once is not asked for again: the second answer
+# can be "HEAD", which would reset the folder to origin/master.
+def test_unreadable_branch_name_is_sync_failed(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    _sh("remote", "set-head", "origin", "master", cwd=s["wt"])
+    _sh("checkout", "-q", "--detach", cwd=s["wt"])
+    asked = []
+
+    def run_git(args, cwd):
+        if args == ["rev-parse", "--abbrev-ref", "HEAD"]:
+            asked.append(1)
+            if len(asked) == 1:
+                raise subprocess.TimeoutExpired("git", 1)
+        return gitutil._default_run_git(args, cwd)
+
+    r = gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], None, s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]), run_git=run_git)
+    assert (r.action, r.error_kind) == ("diverged", "sync-failed")
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]

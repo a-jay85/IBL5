@@ -182,7 +182,7 @@ def test_run_degrades_on_seat_error(tmp_path):
     assert rec["degraded"] and rec["verdict"] == "NOT READY" and rec["important"] == []
 
 
-@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired", "llm-refusal"])
 def test_run_reraises_terminal_harness_errors(tmp_path, kind):
     from harness.state import HarnessError
 

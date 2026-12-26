@@ -7,6 +7,8 @@ last_verified: 2026-12-26
 
 This eval scores how a headless agent follows `.claude/skills/backlog/SKILL.md`. Each case sends one `/backlog` prompt to a model inside a throwaway workspace. The workspace's `gh` is a fake that keeps its own issues and PRs and logs every call. The scorer reads that log and the fake's final state.
 
+The fake keeps one store and never reads `--repo`, so the scorer checks it from the log. An issue write must name `a-jay85/IBL5-backlog`. A PR edit may leave the flag out, but it must not name any repo other than `a-jay85/IBL5`.
+
 ## What it measures
 
 - **`new-finding`.** The agent checks the PR's issues, searches, then files one issue with a valid body.

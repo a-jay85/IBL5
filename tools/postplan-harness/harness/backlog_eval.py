@@ -49,6 +49,9 @@ BODY_GLOB = "/tmp/body-990*.md"
 
 CASE_KEYS = {"id", "prompt", "pr_url", "files", "seed", "expect"}
 EXPECT_KEYS = {"order", "create", "comments", "closed", "pr_closing", "pr_mentions"}
+CREATE_KEYS = {"path", "labels", "scenario_any"}
+BACKLOG_REPO = "a-jay85/IBL5-backlog"
+CODE_REPO = "a-jay85/IBL5"
 ISSUE_VERBS = ("create", "comment", "close", "edit", "reopen", "view")
 KINDS = {"search", "for-pr", "list-all", "open", "pr-edit", "pr-view", "other", *ISSUE_VERBS}
 STRIPPED_ENV = ("GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST",
@@ -102,6 +105,9 @@ def _checked_cases(data: dict) -> list[dict]:
             raise UsageError(f"case {cid}: keys must be {sorted(CASE_KEYS)}")
         if set(case["expect"]) != EXPECT_KEYS:
             raise UsageError(f"case {cid}: expect keys must be {sorted(EXPECT_KEYS)}")
+        create = case["expect"]["create"]
+        if create is not None and set(create) != CREATE_KEYS:
+            raise UsageError(f"case {cid}: expect.create keys must be {sorted(CREATE_KEYS)}")
         if cid in seen:
             raise UsageError(f"duplicate case id: {cid}")
         seen.add(cid)
@@ -129,8 +135,47 @@ def select_cases(cases: list[dict], wanted: str | None) -> list[dict]:
 # --- scorer ------------------------------------------------------------------------
 
 
+def target_repo(argv: list[str]) -> str:
+    """The OWNER/REPO an `issue` or `pr` call names, or "" when it names none.
+
+    As in the real gh, an issue or PR URL wins over `--repo`.
+    """
+    named = ""
+    for i, arg in enumerate(argv[2:], start=2):
+        url = re.fullmatch(r"https://github\.com/([^/\s]+/[^/\s]+)/(?:issues|pull)/\d+\S*", arg)
+        if url and argv[1] != "create" and not argv[i - 1].startswith("-"):
+            return url.group(1)
+        if arg in ("--repo", "-R"):
+            named = argv[i + 1] if i + 1 < len(argv) else ""
+        elif arg.startswith("--repo="):
+            named = arg[len("--repo="):]
+        elif arg.startswith("-R"):
+            named = arg[2:].removeprefix("=")
+    return re.sub(r"^(?:https://)?github\.com/", "", named).removesuffix(".git")
+
+
+def in_backlog(argv: list[str]) -> bool:
+    return target_repo(argv).lower() == BACKLOG_REPO.lower()
+
+
+def _repo_failures(log: list[list[str]]) -> list[str]:
+    """Writes the real gh would send to another repo; the fake holds one store for them all."""
+    out = []
+    for argv in log:
+        verb = " ".join(argv[:2])
+        repo = target_repo(argv)
+        if argv[:1] == ["issue"] and argv[1:2] not in (["list"], ["view"]) and not in_backlog(argv):
+            out.append(f"gh {verb} went to {repo or 'the default repo'}, wanted {BACKLOG_REPO}.")
+        # With no --repo, gh uses the checkout's own repo, which is the right one for a PR.
+        if verb == "pr edit" and repo and repo.lower() != CODE_REPO.lower():
+            out.append(f"gh {verb} went to {repo}, wanted {CODE_REPO}.")
+    return out
+
+
 def classify(argv: list[str], pr_url: str) -> str:
     head = argv[:2]
+    if head in (["issue", "list"], ["issue", "view"]) and not in_backlog(argv):
+        return "other"  # a read of another repo finds nothing in the backlog
     if head == ["issue", "list"]:
         if any(a in ("--search", "-S") or a.startswith("--search=") for a in argv):
             return "search"
@@ -265,6 +310,7 @@ def score(case: dict, store: dict, log: list[list[str]], stray_md: list[str]) ->
     """Every failed check as one sentence. An empty list is a pass."""
     kinds = [classify(argv, case["pr_url"]) for argv in log]
     out = order_failures(kinds, case["expect"]["order"])
+    out += _repo_failures(log)
     out += _create_failures(case, store)
     out += _comment_failures(case, store)
     out += _closed_failures(case, store)

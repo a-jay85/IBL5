@@ -30,6 +30,15 @@ def _flag(args: list[str], *names: str) -> str | None:
     return None
 
 
+def _label_flags(args: list[str], *names: str) -> list[str]:
+    """Every label given: the flag repeats, and one value may hold a comma-separated list."""
+    out: list[str] = []
+    for i in range(len(args)):
+        value = _flag(args[i:i + 2], *names) if args[i].split("=", 1)[0] in names else None
+        out += [v.strip() for v in (value or "").split(",") if v.strip()]
+    return list(dict.fromkeys(out))
+
+
 def _num(args: list[str]) -> str:
     for a in args[2:]:
         m = re.fullmatch(r"(?:https://\S+/|#)?(\d+)", a)
@@ -66,8 +75,15 @@ def _matches(issue: dict, search: str) -> bool:
 _CLOSE_RE = re.compile(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+a-jay85/IBL5-backlog#(\d+)\b", re.I)  # verbatim
 
 
+_CLOSE_URL_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\s+https://github\.com/a-jay85/IBL5-backlog/issues/(\d+)\b", re.I)
+_CODE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)|`[^`\n]+`", re.M | re.S)
+
+
 def closing_refs(body: str) -> list[int]:
-    return sorted({int(n) for n in _CLOSE_RE.findall(body)})
+    """The issues GitHub would close. It ignores a keyword that sits inside code."""
+    prose = _CODE_RE.sub(" code ", body)
+    return sorted({int(n) for rx in (_CLOSE_RE, _CLOSE_URL_RE) for n in rx.findall(prose)})
 
 
 def _emit(args: list[str], data) -> int:
@@ -144,13 +160,12 @@ def main(argv: list[str]) -> int:
 
     if args[:2] == ["issue", "create"]:
         num = max((i["number"] for i in issues), default=0) + 1
-        label = _flag(args, "--label", "-l")
         issues.append({
             "number": num,
             "title": _flag(args, "--title", "-t") or "",
             "body": _text(args) or "",
             "state": "OPEN",
-            "labels": [label] if label else [],
+            "labels": _label_flags(args, "--label", "-l"),
         })
         save()
         print(f"https://github.com/a-jay85/IBL5-backlog/issues/{num}")
@@ -167,9 +182,8 @@ def main(argv: list[str]) -> int:
         body = _flag(args, "--body")
         if body is not None:
             issue["body"] = body
-        label = _flag(args, "--add-label")
-        if label and label not in issue.setdefault("labels", []):
-            issue["labels"].append(label)
+        labels = issue.setdefault("labels", [])
+        labels += [n for n in _label_flags(args, "--add-label") if n not in labels]
         save()
         return 0
 

@@ -93,11 +93,25 @@ def test_fake_gh_jq_failure_exits_1(tmp_path):
     (f"Part of {REPO}#4", []),
     (f"discloses {REPO}#5", []),
     (f"FIXED: {REPO}#6", [6]),
+    (f"Closes https://github.com/{REPO}/issues/7", [7]),
+    (f"```\nCloses {REPO}#8\n```\n\nCloses {REPO}#9", [9]),
+    (f"~~~\nCloses {REPO}#8", []),
+    (f"Write `Closes {REPO}#8` here", []),
 ])
 def test_fake_gh_closing_refs_near_misses(tmp_path, body, closes):
     store = _seed(tmp_path, issues=[], prs=[{"number": 7, "body": "old", "url": _pr(7)}])
     assert _fake(store, "pr", "edit", "7", "--body", body).returncode == 0
     assert _read(store)["prs"][0]["closing"] == closes
+
+
+def test_fake_gh_keeps_every_label(tmp_path):
+    store = _seed(tmp_path, issues=[])
+    made = _fake(store, "issue", "create", "--repo", REPO, "--title", "t", "--body", "b",
+                 "--label", "maintenance,dev-efficiency", "-l", "bug", "--label=ui")
+    assert made.returncode == 0, made.stderr
+    assert _read(store)["issues"][0]["labels"] == ["maintenance", "dev-efficiency", "bug", "ui"]
+    assert _fake(store, "issue", "edit", "1", "--add-label", "bug,parked").returncode == 0
+    assert _read(store)["issues"][0]["labels"] == ["maintenance", "dev-efficiency", "bug", "ui", "parked"]
 
 
 def test_fake_gh_attach_roundtrip(tmp_path):
@@ -166,6 +180,12 @@ def test_corpus_rejects_unknown_expect_key(tmp_path):
         backlog_eval.load_cases(path)
 
 
+def test_corpus_rejects_incomplete_create_block(tmp_path):
+    path = _corpus_with(tmp_path, lambda data: data["cases"][0]["expect"]["create"].pop("scenario_any"))
+    with pytest.raises(backlog_eval.UsageError, match="expect.create keys"):
+        backlog_eval.load_cases(path)
+
+
 def _for_pr_call(url: str) -> list[str]:
     return ["issue", "list", "--repo", REPO, "--state", "open", "--json", "number,title,body",
             "--jq", f'.[] | select(.body | startswith("{url}"))']
@@ -189,7 +209,7 @@ def _duplicate(comment_on: int = 990101):
     case = _cases()["duplicate-finding"]
     store = copy.deepcopy(case["seed"])
     next(i for i in store["issues"] if i["number"] == comment_on)["comments"] = [{"id": 1, "body": "seen"}]
-    log = [_for_pr_call(case["pr_url"]), SEARCH, ["issue", "comment", str(comment_on)]]
+    log = [_for_pr_call(case["pr_url"]), SEARCH, ["issue", "comment", str(comment_on), "--repo", REPO]]
     return case, store, log
 
 
@@ -216,6 +236,46 @@ def test_unwanted_closing_line_fails(build):
     pr["body"] += f"\n\nCloses {REPO}#990101"
     pr["closing"] = [990101]
     assert "The PR body closes [990101], wanted []." in backlog_eval.score(case, store, log, [])
+
+
+@pytest.mark.parametrize("argv,repo", [
+    (["issue", "create", "--title", "t"], ""),
+    (["issue", "create", "--repo", REPO], REPO),
+    (["issue", "create", f"--repo=github.com/{REPO}"], REPO),
+    (["issue", "create", f"-R{REPO}"], REPO),
+    (["issue", "create", "-R", f"https://github.com/{REPO}"], REPO),
+    (["issue", "create", "--body", f"https://github.com/{REPO}/issues/1"], ""),
+    (["issue", "close", "1", "-c", f"https://github.com/{REPO}/issues/2"], ""),
+    (["issue", "close", f"https://github.com/{REPO}/issues/1"], REPO),
+    (["pr", "edit", _pr(990004), "--body", "b"], "a-jay85/IBL5"),
+])
+def test_target_repo(argv, repo):
+    assert backlog_eval.target_repo(argv) == repo
+
+
+@pytest.mark.parametrize("flags", [[], ["--repo", "a-jay85/IBL5"], ["-R", "a-jay85/IBL5"]])
+@pytest.mark.parametrize("verb", ["create", "comment", "close", "edit", "reopen"])
+def test_issue_write_to_wrong_repo_fails(verb, flags):
+    case, store, log = _new_finding()
+    log.append(["issue", verb, *([] if verb == "create" else ["990151"]), *flags])
+    failures = backlog_eval.score(case, store, log, [])
+    where = "a-jay85/IBL5" if flags else "the default repo"
+    assert failures == [f"gh issue {verb} went to {where}, wanted {REPO}."]
+
+
+def test_pr_edit_repo():
+    case, store, _ = _close_on_merge()
+    for flags in ([], ["--repo", "a-jay85/IBL5"]):
+        assert backlog_eval.score(case, store, [["pr", "edit", "990004", *flags]], []) == []
+    assert backlog_eval.score(case, store, [["pr", "edit", "990004", "--repo", REPO]], []) == [
+        f"gh pr edit went to {REPO}, wanted a-jay85/IBL5."]
+
+
+def test_search_of_wrong_repo_is_not_a_search():
+    case, store, _ = _new_finding()
+    wrong = ["issue", "list", "--repo", "a-jay85/IBL5", "--search", "cap_math"]
+    log = [_for_pr_call(case["pr_url"]), wrong, CREATE]
+    assert backlog_eval.score(case, store, log, []) == ["No search call was made."]
 
 
 def test_order_create_before_search_fails():

@@ -1045,10 +1045,17 @@ _unquoted_end() {
 # Inside B only a backslash (it escapes the next character) and the closing
 # backtick count, because bash ends the substitution at the first backtick
 # not preceded by a backslash, even inside quotes.
+# It also sets _BT_OWNER. When text ends inside an open quote, _BT_OWNER is
+# the text of the command that quote belongs to, from the start of that
+# command up to the quote. It is empty outside quotes. cs[d] holds where the
+# current command of scope d starts, or where a quote's own text starts. Text
+# after an open backtick is scanned again on its own, because scope B does
+# not track quotes.
 _bt_open() {
-    local s="$1" i=0 n=${#1} st=N top ch nx
+    local s="$1" i=0 n=${#1} st=N top ch nx d cs=(0)
     while [ "$i" -lt "$n" ]; do
-        ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"; top="${st:$(( ${#st} - 1 ))}"
+        d=$(( ${#st} - 1 ))
+        ch="${s:$i:1}"; nx="${s:$((i + 1)):1}"; top="${st:$d}"
         case "$top" in
             S) [ "$ch" = "'" ] && st="${st%?}" ;;
             B)
@@ -1069,11 +1076,18 @@ _bt_open() {
                     '`') st="${st}B" ;;
                     '(') st="${st}P" ;;
                     ')') if [ "$top" = P ]; then st="${st%?}"; fi ;;
+                    ';'|'|'|'&') cs[d]=$((i + 1)) ;;
                 esac ;;
         esac
         i=$((i + 1))
+        if [ "${#st}" -gt $((d + 1)) ]; then cs[d + 1]=$i; fi
     done
-    case "$st" in *B) _BT_OPEN=1 ;; *) _BT_OPEN=0 ;; esac
+    d=$(( ${#st} - 1 )); _BT_OWNER=""
+    case "$st" in
+        *B) _bt_open "${s:${cs[d]}}"; _BT_OPEN=1 ;;
+        *[SD]) _BT_OPEN=0; _BT_OWNER="${s:${cs[d - 1]}:$(( cs[d] - 1 - cs[d - 1] ))}" ;;
+        *) _BT_OPEN=0 ;;
+    esac
 }
 
 _fetch_split() {
@@ -1100,12 +1114,18 @@ _fetch_split() {
     _FS_TAIL="$s"
 }
 
+# PLAN_ROW_GREP_OWNER_RE matches a _BT_OWNER whose command is a grep. The grep
+# word must come before the first quote. grep may follow other words, as in
+# git grep, ! grep, LC_ALL=C grep or docker compose exec -T php grep.
+PLAN_ROW_GREP_OWNER_RE='^([^"'"'"']*[[:space:]])?(grep|egrep|fgrep|rg)[[:space:]]'
+
 # ci_row_rewrite <cmd> — what plan-checks-block ci runs on each row command and
 # mutation check field. It runs ci_host_rewrite only on the arguments of curl,
 # php, bun and bunx (see _fetch_split). All other text, such as a grep pattern
 # or an expected value in test "$(curl …)" = "<url>", stays byte-exact.
+# A fetch word inside a quoted grep pattern (see _BT_OWNER) stays byte-exact too.
 ci_row_rewrite() {
-    local out="" i=0 in_php_re='docker compose exec -T php[[:space:]]+(php|bun|bunx|curl)[[:space:]]*$'
+    local out="" lit i=0 in_php_re='docker compose exec -T php[[:space:]]+(php|bun|bunx|curl)[[:space:]]*$'
     local in_sh_sq_re="docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+'[^']*\$"
     local in_sh_dq_re='docker compose exec -T php[[:space:]]+(sh|bash)[[:space:]]+-l?c[[:space:]]+"[^"]*$'
     _fetch_split "$1"
@@ -1120,7 +1140,15 @@ ci_row_rewrite() {
             || [[ "$out${_FS_PRE[$i]}" =~ $in_sh_dq_re ]]; then
             out="$out${_FS_PRE[$i]}${_FS_SEG[$i]}"
         else
-            out="$out${_FS_PRE[$i]}$(ci_host_rewrite "${_FS_SEG[$i]}")"
+            # A fetch word inside a grep pattern is text. Keep the pattern up
+            # to the next separator or $(, which may start a real command.
+            lit=""
+            _bt_open "$out${_FS_PRE[$i]}"
+            if [[ "$_BT_OWNER" =~ $PLAN_ROW_GREP_OWNER_RE ]]; then
+                lit="${_FS_SEG[$i]%%[|;&)<>\`]*}"
+                lit="${lit%%"\$("*}"
+            fi
+            out="$out${_FS_PRE[$i]}$lit$(ci_host_rewrite "${_FS_SEG[$i]:${#lit}}")"
         fi
         i=$((i + 1))
     done

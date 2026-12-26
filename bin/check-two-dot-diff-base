@@ -68,7 +68,7 @@ ROOT=""
 for arg in "$@"; do
     case "$arg" in
         -h|--help)
-            sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'
+            awk '/^# Usage:/ { p = 1 } p && !/^#/ { exit } p { sub(/^# ?/, ""); print }' "$0"
             exit 0 ;;
         --root=*)
             ROOT="${arg#--root=}"

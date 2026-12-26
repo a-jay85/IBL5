@@ -125,7 +125,10 @@ The planning run tried about 40 kinds of added code against the old gate. It acc
 - an old statement wrapped in triple quotes or moved,
 - a mark argument that is not a literal, and an annotation that is not a plain type, because Python runs both at import,
 - an import of a `test_` file, and a repeated import that undoes a later assignment,
-- an import under a name that starts with `test` or `Test`, because pytest runs the imported function before the old tests.
+- an import under a name that starts with `test` or `Test`, because pytest runs the imported function before the old tests,
+- an import under a unittest hook name such as `setUpModule`, because pytest calls it before the old tests,
+- an import from anywhere but the standard library, `pytest`, `harness` or `runner`, because a helper file can hold a fixture that replaces the one an old test asks for,
+- an annotation that indexes an old class or a value imported from outside the standard library, because the lookup can change it.
 
 A file that defines one name twice used to be refused even when nobody changed it. The gate now accepts it, because all of its old code must still be there in its old order.
 

@@ -558,6 +558,12 @@ def test_new_python_test_running_code_at_import_refused(added: str) -> None:
 
 
 REBOUND = "from os.path import join\n\njoin = str.join\n\n\ndef test_old():\n    assert join\n"
+REPEAT_STAR = "from posixpath import join\nfrom ntpath import *\n\n\ndef test_old():\n    assert join\n"
+REPEAT_GLOBAL = (
+    "from os.path import join\n\n\ndef swap():\n    global join\n    join = str.join\n\n\n"
+    "swap()\n\n\ndef test_old():\n    assert join\n"
+)
+PY_FIXTURE = "def test_old(rows):\n    for row in rows:\n        assert row\n"
 
 
 @pytest.mark.parametrize(
@@ -565,20 +571,54 @@ REBOUND = "from os.path import join\n\njoin = str.join\n\n\ndef test_old():\n   
     [
         (PY_OLD, "import test_evil\n"),
         (PY_OLD, "from tests.test_evil import thing\n"),
+        (PY_OLD, "from harness.test_evil import thing\n"),
         (PY_OLD, "from . import test_evil\n"),
         (PY_OLD, "class TestNew:\n    import test_evil\n"),
         # pytest collects a name that starts like a test and runs it before the old ones.
-        (PY_OLD, "from shared_state import reset as test_reset\n"),
-        (PY_OLD, "from shared_state import Reset as TestReset\n"),
+        (PY_OLD, "from harness.steps import reset as test_reset\n"),
+        (PY_OLD, "from harness.steps import Reset as TestReset\n"),
+        # pytest calls these unittest names before and after the old tests.
+        (PY_OLD, "from harness.steps import wipe as setUpModule\n"),
+        (PY_OLD, "from harness.steps import wipe as tearDownModule\n"),
+        # A helper file can hold a fixture, which replaces the one an old test asks for.
+        (PY_FIXTURE, "from helpers import nothing as rows\n"),
+        (PY_FIXTURE, "from conftest import nothing\n"),
+        (PY_FIXTURE, "from .helpers import nothing\n"),
+        (PY_FIXTURE, "import helpers\n"),
         (REBOUND, "from os.path import join\n"),
         (STAR, "from os.path import *\n"),
         (STAR, "from os import getcwd as join\n"),
+        (REPEAT_STAR, "from posixpath import join\n"),
+        (REPEAT_GLOBAL, "from os.path import join\n"),
     ],
-    ids=["module", "from-module", "relative", "in-class", "test-alias", "class-alias",
-         "repeat-undoes-rebind", "repeat-star", "beside-star"],
+    ids=["module", "from-module", "from-harness-module", "relative", "in-class", "test-alias", "class-alias",
+         "module-setup", "module-teardown", "fixture-alias", "fixture", "relative-fixture", "helper-module",
+         "repeat-undoes-rebind", "repeat-star", "beside-star", "repeat-undoes-star", "repeat-undoes-global"],
 )
 def test_python_import_that_can_change_an_old_test_refused(base: str, added: str) -> None:
     assert len(case_count.unsafe_additions("t.py", base.encode(), f"{base}\n\n{added}".encode())) == 1
+
+
+LOOKUP_CLASS = "from collections import defaultdict\n\n\nclass TestOld:\n    seen = defaultdict(list)\n"
+LOOKUP_IMPORT = "from harness.steps import REGISTRY\n\n\ndef test_old():\n    assert not REGISTRY\n"
+
+
+@pytest.mark.parametrize(
+    ("base", "note"),
+    [(LOOKUP_CLASS, "TestOld.seen['a']"), (LOOKUP_IMPORT, "REGISTRY['a']")],
+    ids=["class-attribute", "imported"],
+)
+def test_annotation_lookup_in_old_state_refused(base: str, note: str) -> None:
+    fix = f"{base}\n\ndef test_new() -> {note}:\n    pass\n"
+
+    assert len(case_count.unsafe_additions("t.py", base.encode(), fix.encode())) == 1
+
+
+def test_annotation_lookup_in_standard_import_accepted() -> None:
+    base = "from collections.abc import Callable\nimport subprocess\n\n\ndef test_old():\n    pass\n"
+    fix = f"{base}\n\ndef test_new(a: Callable[[], int], b: subprocess.CompletedProcess[str]) -> None:\n    pass\n"
+
+    assert case_count.unsafe_additions("t.py", base.encode(), fix.encode()) == []
 
 
 def test_plain_marks_annotations_and_imports_accepted() -> None:

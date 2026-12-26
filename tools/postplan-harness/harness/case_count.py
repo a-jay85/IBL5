@@ -149,7 +149,18 @@ def shadowed_tests(label: str, base_source: bytes, fix_source: bytes) -> list[st
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 # Names pytest reads as settings or hooks, so binding one changes tests that already exist.
-_MAGIC_PREFIXES = ("__", "pytest", "setup", "teardown")
+_MAGIC_PREFIXES = ("__", "pytest", "setup", "setUp", "teardown", "tearDown")
+# Modules known to hold no pytest fixture. Importing a fixture replaces the one of that name for
+# every old test in the file, and a conftest or helper module does not show which names are fixtures.
+# Spelled out because `sys.stdlib_module_names` needs Python 3.10.
+_STDLIB = frozenset((
+    "__future__", "argparse", "ast", "base64", "builtins", "collections", "concurrent", "contextlib", "copy",
+    "dataclasses", "datetime", "decimal", "difflib", "enum", "errno", "fcntl", "functools", "glob", "hashlib",
+    "importlib", "inspect", "io", "itertools", "json", "logging", "math", "ntpath", "operator", "os", "pathlib",
+    "posixpath", "random", "re", "shlex", "shutil", "signal", "socket", "sqlite3", "stat", "string", "subprocess",
+    "sys", "tempfile", "textwrap", "threading", "time", "types", "typing", "unittest", "urllib", "uuid", "zoneinfo",
+))
+_FIXTURE_FREE = _STDLIB | {"harness", "pytest", "runner"}
 
 
 def _bound_names(body: list[ast.stmt]) -> set[str]:
@@ -166,6 +177,13 @@ def _bound_names(body: list[ast.stmt]) -> set[str]:
     return names
 
 
+def _module_root(stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> str:
+    """The top package of an import, or "" for a relative one."""
+    if isinstance(stmt, ast.Import):
+        return alias.name.split(".")[0]
+    return "" if stmt.level else (stmt.module or "").split(".")[0]
+
+
 def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound: set[str]) -> bool:
     origin = (type(stmt), getattr(stmt, "module", None), getattr(stmt, "level", 0))
     seen = {
@@ -174,11 +192,12 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
         if isinstance(old, (ast.Import, ast.ImportFrom))
         for a in old.names
     }
+    reassigned = {name for old in base for node in ast.walk(old) if isinstance(node, ast.Global) for name in node.names}
     for alias in stmt.names:
         name = alias.asname or alias.name.split(".")[0]
         if name != "*" and (*origin, alias.name, alias.asname) in seen:
-            # Repeating an import undoes a later rebind of the same name.
-            if sum(name in _bound_names([old]) for old in base) > 1:
+            # Repeating an import undoes a later rebind of the same name, also one by a star import or `global`.
+            if "*" in bound or name in reassigned or sum(name in _bound_names([old]) for old in base) > 1:
                 return False
             continue
         # The new tests may need pytest itself, which the magic prefix would refuse.
@@ -187,6 +206,8 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
         # The fixer can write any test file, and importing one runs its code before every old test.
         path = [*(getattr(stmt, "module", None) or "").split("."), *alias.name.split(".")]
         if any(part.startswith("test_") for part in path):
+            return False
+        if _module_root(stmt, alias) not in _FIXTURE_FREE:
             return False
         # pytest collects an imported function whose name starts like a test, and runs it first.
         if name.startswith((*_MAGIC_PREFIXES, "test", "Test")):
@@ -267,6 +288,18 @@ def _looked_up_names(node: ast.stmt) -> set[str]:
     }
 
 
+def _indexable_state(base: list[ast.stmt]) -> set[str]:
+    """Old names that can hold state: all but functions and imports of the standard library."""
+    state: set[str] = set()
+    for stmt in base:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            loose = [alias for alias in stmt.names if _module_root(stmt, alias) not in _STDLIB]
+            state |= {alias.asname or alias.name.split(".")[0] for alias in loose if alias.name != "pytest"}
+        elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            state |= _bound_names([stmt])
+    return state
+
+
 def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     if isinstance(node, ast.ClassDef):
         return (
@@ -293,7 +326,7 @@ def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.st
     The caller has already checked that every base statement is kept.
     """
     bound = _bound_names(base)
-    state = _bound_names([node for node in base if not isinstance(node, (*_DEFS, ast.Import, ast.ImportFrom))])
+    state = _indexable_state(base)
     old = [ast.dump(node) for node in base]
     unsafe: list[ast.stmt] = []
     for stmt in fix:

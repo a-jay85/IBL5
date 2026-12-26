@@ -144,6 +144,22 @@ def test_corpus_rejects_low_number(tmp_path):
         backlog_eval.load_cases(_corpus_with(tmp_path, set_number(989999)))
 
 
+@pytest.mark.parametrize("text", [
+    "{not json", "[]", '{"schema_version": 1, "cases": []}', '{"schema_version": 1, "cases": ["x"]}'])
+def test_bad_case_file_exits_2(evalrun, tmp_path, monkeypatch, capsys, text):
+    path = tmp_path / "bad-cases.json"
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(backlog_eval, "CASES_PATH", path)
+    assert backlog_eval.main(["--dry-run"]) == 2
+    assert capsys.readouterr().err.startswith("backlog-eval: ")
+
+
+def test_seeded_issue_without_number_exits_2(evalrun, tmp_path, monkeypatch):
+    path = _corpus_with(tmp_path, lambda data: data["cases"][4]["seed"]["issues"][0].pop("number"))
+    monkeypatch.setattr(backlog_eval, "CASES_PATH", path)
+    assert backlog_eval.main(["--dry-run"]) == 2
+
+
 def test_corpus_rejects_unknown_expect_key(tmp_path):
     path = _corpus_with(tmp_path, lambda data: data["cases"][0]["expect"].update(extra=1))
     with pytest.raises(backlog_eval.UsageError, match="expect keys"):
@@ -191,6 +207,15 @@ def _close_on_merge(extra: str = "", closing=(990104, 990105), keep_seed=True):
 def test_passing_store_scores_clean(build):
     case, store, log = build()
     assert backlog_eval.score(case, store, log, []) == []
+
+
+@pytest.mark.parametrize("build", [_new_finding, _duplicate])
+def test_unwanted_closing_line_fails(build):
+    case, store, log = build()
+    pr = next(p for p in store["prs"] if p["url"] == case["pr_url"])
+    pr["body"] += f"\n\nCloses {REPO}#990101"
+    pr["closing"] = [990101]
+    assert "The PR body closes [990101], wanted []." in backlog_eval.score(case, store, log, [])
 
 
 def test_order_create_before_search_fails():
@@ -317,6 +342,18 @@ def test_probe_mismatch_stops_before_any_case(evalrun, monkeypatch, capsys):
     assert "GH_TOKEN" in err
     for value in ("gho_real", "eval-dead-token"):
         assert value not in err
+
+
+def test_probe_that_never_ran_names_the_launch(evalrun, monkeypatch, capsys):
+    failing = evalrun.standin_gh.parent / "claude-fails"
+    failing.write_text('#!/bin/sh\necho \'{"type": "result", "result": "Please log in"}\'\nexit 7\n',
+                       encoding="utf-8")
+    failing.chmod(0o755)
+    monkeypatch.setenv("BACKLOG_EVAL_CLAUDE", str(failing))
+    assert backlog_eval.main([]) == 3
+    err = capsys.readouterr().err
+    assert "probe.sh never ran: claude exited 7 and said 'Please log in'" in err
+    assert "different environment" not in err
 
 
 def test_argv_is_contained():

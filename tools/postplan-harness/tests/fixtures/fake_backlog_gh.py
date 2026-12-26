@@ -126,7 +126,7 @@ def main(argv: list[str]) -> int:
             print("HTTP 502", file=sys.stderr)
             return 1
         rows = issues
-        if _flag(args, "--state") == "open":
+        if _flag(args, "--state", "-s") == "open":
             rows = [i for i in issues if i.get("state", "OPEN") == "OPEN"]
         search = _flag(args, "--search", "-S")
         if search is not None:

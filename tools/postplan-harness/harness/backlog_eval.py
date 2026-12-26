@@ -80,10 +80,21 @@ class ContainmentError(RuntimeError):
 
 
 def load_cases(path: Path) -> list[dict]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """The checked cases. Every bad case file raises UsageError, so `main` exits 2."""
+    try:
+        return _checked_cases(json.loads(Path(path).read_text(encoding="utf-8")))
+    except UsageError:
+        raise
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        raise UsageError(f"bad case file: {type(exc).__name__}: {exc}") from exc
+
+
+def _checked_cases(data: dict) -> list[dict]:
     if data.get("schema_version") != 1:
         raise UsageError("corpus schema_version must be 1")
     cases = data.get("cases") or []
+    if not cases:
+        raise UsageError("the case file holds no cases")
     seen: set[str] = set()
     for case in cases:
         cid = case.get("id", "?")
@@ -398,9 +409,13 @@ def check_probe(model: str) -> None:
     with sandbox(None) as sb:
         env = build_env(sb)
         check_static(sb, env)
-        _launch(PROBE_PROMPT, model, sb, env, PROBE_TIMEOUT)
+        out, exit_code, timed_out = _launch(PROBE_PROMPT, model, sb, env, PROBE_TIMEOUT)
         probe = sb.work / "probe.txt"
-        probe_seen = probe.read_text(encoding="utf-8").splitlines() if probe.exists() else []
+        if not probe.exists():
+            how = f"timed out after {PROBE_TIMEOUT}s" if timed_out else f"exited {exit_code}"
+            said = str((result_event(out) or {}).get("result") or "")[:200]
+            raise ContainmentError(f"probe.sh never ran: claude {how}" + (f" and said {said!r}" if said else ""))
+        probe_seen = probe.read_text(encoding="utf-8").splitlines()
         probe_want = [str(sb.ghbin / "gh"), env["BACKLOG_GH"], env["GH_TOKEN"], env["GH_CONFIG_DIR"],
                       env["PYTHONSAFEPATH"]]
         if probe_seen != probe_want:
@@ -423,7 +438,7 @@ def result_event(out: str) -> dict | None:
 
 
 def _clear_body_files() -> None:
-    """The skill's recipe writes the issue body to /tmp; a leftover would leak into the next run."""
+    """The agent may write an issue body to /tmp/body-990*.md; a leftover would leak into the next run."""
     for path in glob.glob(BODY_GLOB):
         with contextlib.suppress(OSError):
             os.remove(path)

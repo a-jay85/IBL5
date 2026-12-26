@@ -50,7 +50,7 @@ The probe starts the real `claude` once and has it run `./probe.sh`. It proves t
 
 ## Adding a case
 
-Add an entry to `tools/postplan-harness/fixtures/backlog-eval/cases.json` with `id`, `prompt`, `pr_url`, `files`, `seed` and `expect`. Number every issue and PR from 990000 up, so that a call which reached real GitHub would hit nothing. Then add the correct calls for the case to `good-script.json` in the same folder, and run `tests/test_backlog_eval.py`.
+Add an entry to `tools/postplan-harness/fixtures/backlog-eval/cases.json` with `id`, `prompt`, `pr_url`, `files`, `seed` and `expect`. Number every issue and PR from 990000 up, so that a call which reached real GitHub would hit nothing. Then add the correct calls for the case to `good-script.json` in the same folder. In `tests/test_backlog_eval.py`, add the case id to `test_corpus_loads` and raise the case counts (`5/5`, `0/5` and `degraded 5`), then run that file.
 
 ## Limits
 

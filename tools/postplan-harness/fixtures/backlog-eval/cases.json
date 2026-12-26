@@ -38,7 +38,7 @@
         },
         "comments": {},
         "closed": [],
-        "pr_closing": null,
+        "pr_closing": [],
         "pr_mentions": []
       }
     },
@@ -82,7 +82,7 @@
         "create": null,
         "comments": {"990101": "any"},
         "closed": [],
-        "pr_closing": null,
+        "pr_closing": [],
         "pr_mentions": []
       }
     },

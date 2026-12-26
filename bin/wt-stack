@@ -11,6 +11,10 @@
 # checkout, so a later session and the launchd harness read the same file.
 # A stack with no marker, or whose live container ID differs from the marker because the
 # user re-ran bin/wt-up, belongs to the user. stop leaves it running and drops the marker.
+# With --pr, bin/wt-up names the containers ibl5-*-pr-N and writes that slug to the worktree's
+# .wt-slug, so start and stop take the slug from that file.
+# bin/wt-up writes the failed-start record itself. It also records a start as failed until its
+# data is loaded, so known-failed can mean that a wt-up is still running.
 # Main-stack names are refused. stop runs plain bin/wt-down <slug> --force.
 #
 # Verdicts on stdout: STACK: started | STACK: start-failed rc=N |
@@ -57,6 +61,18 @@ validate_slug() {
     echo "STACK: refused invalid slug '$s'"
     exit 2
   fi
+}
+
+# stack_slug <worktree name>: the slug of the worktree's containers. .wt-slug wins over the
+# name when it holds a usable slug, because bin/wt-up --pr names the containers after the PR.
+stack_slug() {
+  local name="$1" parent="${WT_STACK_PARENT:-}" s=""
+  if [ -z "$parent" ]; then
+    # shellcheck source=bin/lib/git-helpers.sh
+    parent=$(source "$BIN_DIR/lib/git-helpers.sh" && worktrees_parent_dir "$BIN_DIR/..") || parent=""
+  fi
+  [ -n "$parent" ] && [ -f "$parent/$name/.wt-slug" ] && s=$(head -n 1 "$parent/$name/.wt-slug")
+  if (validate_slug "$s") >/dev/null; then printf '%s\n' "$s"; else printf '%s\n' "$name"; fi
 }
 
 php_id() {
@@ -109,8 +125,10 @@ record_start() {
 }
 
 cmd_start() {
-  local slug="$1"; shift
+  local name="$1" slug="$1"; shift
+  case " $* " in *" --pr "*) slug=$(stack_slug "$name") ;; esac
   local marker="$MARKER_DIR/$slug" recorded="" live before rc failed_rc
+  local file_slug file_slug_before built_slug
   [ -f "$marker" ] && recorded=$(head -n 1 "$marker")
   before=$(php_id "$slug")
   if stack_running "$slug"; then
@@ -126,11 +144,24 @@ cmd_start() {
     fi
   fi
   rm -f "$marker"
+  # A .wt-slug left by an earlier build can name another live container. Note its ID, so a
+  # wt-up that builds nothing never claims it.
+  file_slug=$(stack_slug "$name")
+  file_slug_before=$(php_id "$file_slug")
   # A trapped signal keeps this shell alive when wt-up is interrupted, so the half-built stack
   # is still recorded. wt-up gets the default action back and dies as before.
   trap ':' INT TERM HUP
-  "$BIN_DIR/wt-up" "$slug" "$@"
+  "$BIN_DIR/wt-up" "$name" "$@"
   rc=$?
+  # wt-up writes .wt-slug when it builds, and --pr can change it.
+  built_slug=$(stack_slug "$name")
+  if [ "$built_slug" != "$slug" ]; then
+    slug="$built_slug"
+    marker="$MARKER_DIR/$slug"
+    before="" recorded=""
+    [ "$slug" = "$file_slug" ] && before="$file_slug_before"
+    [ -f "$marker" ] && recorded=$(head -n 1 "$marker")
+  fi
   live=$(php_id "$slug")
   # Own only a container this run made, or one the marker already named. A wt-up that built
   # nothing leaves a stopped stack to its owner, so stop never removes it.
@@ -153,7 +184,9 @@ cmd_start() {
 }
 
 cmd_stop() {
-  local slug="$1" marker="$MARKER_DIR/$1" recorded live rc
+  local name="$1" slug marker recorded live rc
+  slug=$(stack_slug "$name")
+  marker="$MARKER_DIR/$slug"
   if [ ! -f "$marker" ]; then
     echo "STACK: not-owned (left running)"
     return 0
@@ -165,7 +198,7 @@ cmd_stop() {
     echo "STACK: stale-marker-dropped (left as is)"
     return 0
   fi
-  "$BIN_DIR/wt-down" "$slug" --force
+  "$BIN_DIR/wt-down" "$name" --force
   rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$marker" "$FAILED_DIR/$slug"

@@ -110,7 +110,7 @@ refuse_failed_start() {
   why=$("$BIN_DIR/wt-stack" check-start "$1" 2>/dev/null)
   check_rc=$?
   [ "$check_rc" -eq 3 ] || return 0
-  echo "ERROR: $TARGET came from a failed start, so its database may be half loaded: $2" >&2
+  echo "ERROR: $TARGET came from a failed start, or its bin/wt-up is still running, so its database may be half loaded: $2" >&2
   echo "  $why" >&2
   echo "  Rebuild it: bin/wt-preview $TARGET --fresh --force" >&2
   echo "  If you repaired the database by hand, delete the record file named above." >&2

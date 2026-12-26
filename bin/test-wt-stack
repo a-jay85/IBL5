@@ -43,7 +43,12 @@ STUB
 n=$(( $(cat "$STATE/counter" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$STATE/counter"
 echo "wt-up $*" >> "$STATE/calls"
-[ "${STUB_WT_UP_NO_CONTAINER:-}" = 1 ] || echo "cid$n" > "$STATE/id-$1"
+slug=$1
+case " $* " in *" --pr "*) slug=pr-7 ;; esac
+if [ "${STUB_WT_UP_NO_CONTAINER:-}" != 1 ]; then
+  echo "cid$n" > "$STATE/id-$slug"
+  mkdir -p "$WT_STACK_PARENT/$1"; echo "$slug" > "$WT_STACK_PARENT/$1/.wt-slug"
+fi
 # Interrupt the caller and this stub, as a kill of the process group does.
 if [ "${STUB_WT_UP_SIGNAL:-}" = 1 ]; then kill -TERM "$PPID"; kill -TERM "$$"; fi
 exit "${STUB_WT_UP_RC:-0}"
@@ -51,7 +56,8 @@ STUB
   cat > "$T/bin/wt-down" <<'STUB'
 #!/usr/bin/env bash
 echo "wt-down $*" >> "$STATE/calls"
-[ "${STUB_WT_DOWN_RC:-0}" = 0 ] && rm -f "$STATE/id-$1"
+slug=$(cat "$WT_STACK_PARENT/$1/.wt-slug" 2>/dev/null) || slug=$1
+[ "${STUB_WT_DOWN_RC:-0}" = 0 ] && rm -f "$STATE/id-$slug" "$WT_STACK_PARENT/$1/.wt-slug"
 exit "${STUB_WT_DOWN_RC:-0}"
 STUB
   chmod +x "$T/stub/docker" "$T/bin/wt-up" "$T/bin/wt-down"
@@ -59,8 +65,8 @@ STUB
 
 reset_case() {
   CASES=$((CASES + 1))
-  rm -rf "${T:?}/state" "${T:?}/home"
-  mkdir -p "$T/state" "$T/home"
+  rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
+  mkdir -p "$T/state" "$T/home" "$T/wts"
   unset STUB_WT_UP_RC STUB_WT_UP_NO_CONTAINER STUB_WT_DOWN_RC STUB_WT_UP_SIGNAL
   write_stubs
   cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
@@ -72,7 +78,7 @@ MARKER_DIR() { echo "$T/home/.cache/ibl5-wt-stack"; }
 # run_ws <args...>: sets OUT (stdout), ERR (stderr), RC (exit code).
 run_ws() {
   RC=0
-  OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+  OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" WT_STACK_PARENT="$T/wts" \
     "$T/bin/wt-stack" "$@" 2>"$T/err") || RC=$?
   ERR=$(cat "$T/err")
 }
@@ -100,6 +106,50 @@ case_started_then_stopped() {
   expect_eq started-then-stopped "stop stdout" "$OUT" "STACK: stopped"
   expect_eq started-then-stopped "marker after stop" "$(marker_of s1)" ABSENT
   expect_eq started-then-stopped "calls" "$(calls)" "$(printf 'wt-up s1 --seed\nwt-down s1 --force')"
+}
+
+case_pr_start_uses_pr_slug() {
+  reset_case
+  STUB_WT_UP_RC=1 run_ws start p1 --seed --pr
+  expect_eq pr-start "failed start stdout" "$OUT" "STACK: start-failed rc=1"
+  expect_eq pr-start "record" "$(record_of pr-7)" "$(printf 'cid1\n1')"
+  expect_eq pr-start "marker" "$(marker_of pr-7)" cid1
+  expect_eq pr-start "no marker under the name" "$(marker_of p1)" ABSENT
+  run_ws check-start pr-7
+  expect_eq pr-start "check-start exit" "$RC" 3
+  run_ws start p1 --seed --pr
+  expect_eq pr-start "rebuild stdout" "$OUT" "STACK: started"
+  expect_eq pr-start "record after rebuild" "$(record_of pr-7)" ABSENT
+  run_ws stop p1
+  expect_eq pr-start "stop stdout" "$OUT" "STACK: stopped"
+  expect_eq pr-start "marker after stop" "$(marker_of pr-7)" ABSENT
+  [ ! -f "$T/state/id-pr-7" ] || fail pr-start "the PR stack is still up"
+}
+
+# The user built the PR stack by hand, then an agent's start builds nothing.
+case_pr_stack_of_user_not_claimed() {
+  reset_case
+  set_running pr-7 user1
+  mkdir -p "$T/wts/p2"; echo pr-7 > "$T/wts/p2/.wt-slug"
+  STUB_WT_UP_NO_CONTAINER=1 run_ws start p2 --seed
+  expect_eq pr-user-stack "marker" "$(marker_of pr-7)" ABSENT
+  run_ws stop p2
+  expect_eq pr-user-stack "stop stdout" "$OUT" "STACK: not-owned (left running)"
+  run_ws start p2 --pr
+  expect_eq pr-user-stack "start --pr stdout" "$OUT" "STACK: already-up user-owned (left as is)"
+}
+
+# A .wt-slug that names the main stack or a path is ignored.
+case_bad_slug_file_ignored() {
+  reset_case
+  local bad
+  mkdir -p "$T/wts/p3"
+  for bad in mariadb '../x' ''; do
+    set_running p3 c3; set_marker p3 c3
+    printf '%s\n' "$bad" > "$T/wts/p3/.wt-slug"
+    run_ws stop p3
+    expect_eq bad-slug-file "stop with '$bad'" "$OUT" "STACK: stopped"
+  done
 }
 
 case_preexisting_left_running() {
@@ -387,6 +437,9 @@ case_good_rebuild_clears_record
 case_user_owned_known_failed
 case_record_bad_input
 case_interrupted_start_is_recorded
+case_pr_start_uses_pr_slug
+case_pr_stack_of_user_not_claimed
+case_bad_slug_file_ignored
 case_skip_on_stopped_stack_not_owned
 case_surface_lint
 case_surface_lint_fixtures

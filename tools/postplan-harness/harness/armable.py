@@ -110,8 +110,11 @@ DESTRUCTIVE_SQL = re.compile(
 )
 
 
-def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[str, bool]:
-    """(clearance, render_failed) from one render of the body.
+def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[str, bool, int]:
+    """(clearance, render_failed, open_outside) from one render of the body.
+
+    `open_outside` counts the open boxes before the first section, or every open box when
+    the body has no section.
 
     The clearance is CLEARED / HELD / UNKNOWN from the rendered Manual Testing section,
     ticked rows ignored. `manual_html` renders the body with GitHub and reads every
@@ -124,7 +127,7 @@ def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[
     inp = manual_html.inputs_for(body)
     no_ticks = dataclasses.replace(inp, ticked_rows=0,
                                    sections=tuple((0, sentinel) for _, sentinel in inp.sections))
-    return manual_html.verdict(no_ticks, changed_files)[0], not inp.render_ok
+    return manual_html.verdict(no_ticks, changed_files)[0], not inp.render_ok, inp.open_before
 
 
 def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:

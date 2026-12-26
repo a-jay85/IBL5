@@ -732,7 +732,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
-        clearance, render_failed = manual_testing_state(body)
+        clearance, render_failed, open_outside = manual_testing_state(body)
         # A failed render reads HELD. When the raw body has no Manual Testing heading,
         # Phase 6 still writes the section so the plan's manual rows reach the PR, and
         # the state stays HELD: nothing clears on a body GitHub did not render.
@@ -779,6 +779,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     body += f"\n\n## Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
                     clearance = "CLEARED"
                 log(f"phase6 (plan-blind): {len(manual)} truly-manual steps -> {clearance}")
+            # The section just written says nothing about a box the author left open
+            # elsewhere, whatever heading it sits under. The posted body reads HELD too.
+            if open_outside and clearance == "CLEARED":
+                clearance = "HELD"
+                log(f"phase6: {open_outside} open box(es) outside Manual Testing — state kept HELD")
             if render_failed:
                 clearance = "HELD"
                 log("phase6: render failed — Manual Testing section written, state kept HELD")

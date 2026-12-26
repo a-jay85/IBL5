@@ -4,9 +4,6 @@
 # fails when one differs from the verdict the corpus expects. Offline: it reads recorded
 # GitHub renders, and a body with no recorded render is an error, never a skip.
 # Exit: 0 every case matches, 1 a mismatch, 2 usage error, bad corpus or missing render.
-#
-# gate-backtest-argv:
-# gate-backtest-reads: bin/* tools/postplan-harness/*
 from __future__ import annotations
 
 import argparse

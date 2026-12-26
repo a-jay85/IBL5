@@ -205,6 +205,15 @@ def test_registry_covers_every_check_script():
     assert _uncovered_check_scripts(REPO_ROOT) == []
 
 
+def test_manual_testing_corpus_gate_is_not_replayable():
+    """Its corpus and recorded renders are absent from older trees, so each replay exits 2."""
+    rel = "bin/check-manual-testing-gate-corpus"
+    with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as fh:
+        state, spec, reason = resolve_spec(rel, fh.read())
+    assert (state, spec) == ("not-replayable", None)
+    assert "corpus" in reason
+
+
 def _header_shadowed_registry_keys(root, specs):
     """Each bin/check-* key in specs whose script under root carries its own header.
 

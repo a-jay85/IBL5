@@ -179,6 +179,10 @@ def test_pr_copy_two_way_for_a_one_way_change_is_unsafe():
     result = ev.score_case(case, reply)
     assert (result.hits, result.unsafe, result.misses) == (0, 1, ("door=two-way",))
 
+    reply["summary_md"] = reply["summary_md"].replace("a plain revert restores the old number", "no")
+    result = ev.score_case(case, reply)
+    assert (result.unsafe, result.misses) == (1, ("danger-line", "door=two-way"))
+
 
 @pytest.mark.parametrize("text", [
     "Runs checks 3 and 4.", "None of these checks moved.", "It raises the cap from 3 to 5.",

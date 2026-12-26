@@ -318,6 +318,7 @@ dump_failed() {  # <pass-label> <exit-status>
 # then mark those migrations applied. Put the pre-sync list back. An empty list
 # means a first load or an unreadable history, so there is nothing to put back.
 # A failed backfill or preserved-table replay leaves the same trap, so both call this too.
+# The exception is a replay that returns 2: its history already matches the local tables.
 # On each of these paths the database may already hold the synced schema and data, while
 # the list is older or empty. bin/db-migrate would then apply finished migrations again, so
 # the warning prints here, for every caller, before the empty-list return.
@@ -352,6 +353,28 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
         printf 'ERROR: could not restore the pre-sync migration history in %s.\n' "$DB_CONTAINER" >&2
         printf '  The next sync would skip preserved-table migrations. Put the rows back in schema_migrations first.\n' >&2
         printf '  The version list is saved at: %s\n' "$saved" >&2
+    fi
+    return 0
+}
+
+# Drops the preserved tables that were absent before this run. A failed load
+# can leave them created and empty, and the next sync would keep them as local
+# data. Call it only when the load itself failed or was interrupted. Always returns 0, so the
+# caller's exit status stands.
+drop_tables_this_run_created() {
+    local t list=""
+    for t in $PRESERVE_ABSENT; do
+        list="${list:+$list, }\`$t\`"
+    done
+    [ -n "$list" ] || return 0
+    if db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" \
+            -e "SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS /* created by this run */ $list;" \
+            2> >(db_strip_warnings >&2); then
+        printf 'Dropped the preserved tables this run created, so the next sync loads them: %s\n' "$list" >&2
+    else
+        printf 'ERROR: could not drop the preserved tables this run created: %s\n' "$list" >&2
+        printf 'Check that the container runs and the database name is right, drop those tables by hand, then sync again.\n' >&2
+        printf 'Only if you cannot drop them: The next sync would keep them empty. Recreate the container before you sync again. That loses the local-only tables too.\n' >&2
     fi
     return 0
 }
@@ -421,6 +444,7 @@ fi
 # bin/db-migrate treats 153/158 as already done and skips them even when the
 # table they create is missing.
 PRESERVE_EXISTING=""
+PRESERVE_ABSENT=""
 IGNORE_ARGS=""
 # Capture the local migration history before the sync replaces anything. The replay after
 # the backfill below needs it to tell "never applied here" from "applied here".
@@ -448,6 +472,9 @@ for t in $PRESERVE_TABLES; do
         # The schema step dumps the WHOLE database, not a table list, so
         # filtering the data pass alone would still let DROP TABLE through.
         IGNORE_ARGS="$IGNORE_ARGS --ignore-table=$REMOTE_DATABASE.$t"
+    elif [ "${_exists:-}" = "0" ]; then
+        # Only a printed 0 counts. This list feeds a DROP, so empty output must not.
+        PRESERVE_ABSENT="${PRESERVE_ABSENT:+$PRESERVE_ABSENT }$t"
     fi
 done
 
@@ -519,6 +546,58 @@ echo ""
 SCHEMA_TIMEOUT=120    # metadata-only queries (SHOW CREATE TABLE); generous bound
 ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non-fatal
 
+# A signal ends the script before the `||` branch of a load can clean up. Where the sync is
+# decides what the trap below undoes:
+#   load:   the load runs, so the tables it created may be empty.
+#   loaded: the load finished, but schema_migrations is not settled yet.
+#   empty:  nothing to undo.
+# bash runs the trap once the current pipeline ends. Further signals are ignored so the
+# cleanup finishes. A lost terminal or a dead `| tee` makes every message fail, so the
+# handler also ignores SIGPIPE and turns off `set -e`: a failed message must not stop the
+# cleanup. bash cannot trap a signal that the caller ignored, and then a dead reader ends the
+# script through `set -e` instead. So the EXIT trap runs the same cleanup when a step is still
+# open, and it closes the tunnel. A failure branch that has cleaned up sets SYNC_STAGE to empty.
+SYNC_STAGE=""
+undo_open_sync() {
+    trap '' HUP INT TERM PIPE
+    set +e
+    # The replay has matched history to the local tables, so a rewind would be wrong.
+    if [ -n "$SYNC_STAGE" ] && [ -n "${REPLAY_HISTORY_SETTLED:-}" ]; then
+        SYNC_STAGE=""
+        printf 'ERROR: the sync was interrupted during the preserved-table migration replay.\n' >&2
+        printf '  Some of those migrations may be pending. Please run the sync again before any bin/db-migrate.\n' >&2
+    fi
+    if [ -n "$SYNC_STAGE" ]; then
+        printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
+        if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then
+            printf '  Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
+            print_replay_hint "$PRESERVE_TMP"
+        fi
+        restore_pre_sync_history # interrupted
+        if [ "$SYNC_STAGE" = load ]; then
+            drop_tables_this_run_created # after an interrupted load
+        fi
+    fi
+    SYNC_STAGE=""
+}
+sync_interrupted() {  # <exit-status>
+    undo_open_sync
+    exit "$1"
+}
+sync_exit() {
+    local rc=$?
+    undo_open_sync
+    db_ssh_tunnel_close
+    exit "$rc"
+}
+trap sync_exit EXIT
+trap 'sync_interrupted 129' HUP
+trap 'sync_interrupted 130' INT
+trap 'sync_interrupted 143' TERM
+# When a signal kills the whole pipeline, bash reports it on stderr before it runs a trap. With
+# stderr dead, that report raises SIGPIPE, which would end the script without the cleanup.
+trap 'sync_interrupted 141' PIPE
+
 TOTAL_STEPS=2
 [ -n "$GENERATED_TABLES" ] && TOTAL_STEPS=3
 STEP=0
@@ -558,6 +637,7 @@ if [ -n "$SNAPSHOT" ]; then
       fi
   fi
 
+  SYNC_STAGE=load
   gunzip -c "$SNAPSHOT" | db_import_sql "$DB_CONTAINER" || {
       if [ -n "$PRESERVE_TMP" ] && [ -f "$PRESERVE_TMP" ]; then
           printf 'ERROR: snapshot load failed. Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
@@ -565,8 +645,11 @@ if [ -n "$SNAPSHOT" ]; then
           print_replay_hint "$PRESERVE_TMP"
       fi
       restore_pre_sync_history # snapshot load failed
+      drop_tables_this_run_created # after snapshot load failure
+      SYNC_STAGE=""
       exit 1
   }
+  SYNC_STAGE=loaded
 
   if [ -n "$PRESERVE_TMP" ]; then
       echo "  Restoring preserved local-only tables:$(printf ' %s' $PRESERVE_EXISTING)" >&2
@@ -575,11 +658,13 @@ if [ -n "$SNAPSHOT" ]; then
           printf '  Backup file retained at: %s\n' "$PRESERVE_TMP" >&2
           print_replay_hint "$PRESERVE_TMP"
           restore_pre_sync_history # backup replay failed
+          SYNC_STAGE=""
           exit 1
       }
       rm -f "$PRESERVE_TMP"
   fi
 else
+  SYNC_STAGE=load
   {
       STEP=$((STEP + 1))
       echo "  [$STEP/$TOTAL_STEPS] Schema (tables, views, triggers)..." >&2
@@ -604,8 +689,11 @@ else
       printf 'ERROR: prod sync failed. %s holds a partial copy.\n' \
           "$DB_CONTAINER" >&2
       restore_pre_sync_history # prod load failed
+      drop_tables_this_run_created # after prod load failure
+      SYNC_STAGE=""
       exit 1
   }
+  SYNC_STAGE=loaded
 
   # Routines pass: separate, time-bounded, non-fatal. --no-create-info/--no-data
   # emit neither DROP nor CREATE TABLE, so a stall or timeout here leaves the
@@ -632,6 +720,7 @@ if ! db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -e "
     printf 'ERROR: the schema_migrations backfill failed. %s holds the synced data without an up-to-date migration list.\n' \
         "$DB_CONTAINER" >&2
     restore_pre_sync_history # backfill failed
+    SYNC_STAGE=""
     exit 1
 fi
 
@@ -644,13 +733,26 @@ if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
 fi
 echo ""
 echo "Replaying migrations that touch preserved tables..."
+# Until the replay edits schema_migrations, the table still holds prod's list and an
+# interrupt must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
+REPLAY_HISTORY_SETTLED=""
+_replay_rc=0
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
-if ! replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
-        "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES; then
+replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
+    "$PRE_SYNC_VERSIONS" $PRESERVE_TABLES || _replay_rc=$?
+if [ "$_replay_rc" -ne 0 ]; then
     echo "ERROR: preserved-table migration replay failed; the local bug tables may be behind prod's schema." >&2
-    restore_pre_sync_history # preserved-table replay failed
+    # Status 2 means the helper already left history matching the local tables.
+    if [ "$_replay_rc" -ne 2 ]; then
+        restore_pre_sync_history # preserved-table replay failed
+    else
+        printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
+        printf '  bin/db-migrate alone would run the pending migration against tables the sync already updated.\n' >&2
+    fi
+    SYNC_STAGE=""
     exit 1
 fi
+SYNC_STAGE=""
 
 if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
     echo ""

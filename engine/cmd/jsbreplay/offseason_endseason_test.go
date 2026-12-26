@@ -107,10 +107,7 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 // group. A group with no differences is left out. Lower a pin when a port closes
 // differences; never raise one. No row differs. The height and weight that JSB
 // rolls while it opens the file are listed in LoadRolled instead.
-var wantEndSeasonDiffGroups = map[string]int{
-	// The engine does not write the lines after the last row the way JSB does. See the follow-up to a-jay85/IBL5-backlog#2504.
-	"line outside the rows": 1,
-}
+var wantEndSeasonDiffGroups = map[string]int{}
 
 // TestOffseasonEndSeasonLoadRolledRows checks that the fields left out of the
 // compare are the height and weight of the 15 rolled rows, and nothing else.

@@ -153,6 +153,9 @@ type line struct{ data []byte }
 type roster struct {
 	lines []line
 	slot  [maxSlot + 1]*record
+	// old is the file the rows came from, when it goes on after the row of slot
+	// maxSlot. It is nil for a shorter file. It is read only.
+	old []byte
 }
 
 // at returns the record in a slot, or nil when the file has none.
@@ -187,10 +190,18 @@ var checkedFields = append([]field{
 }, seasonFields...)
 
 // parseRoster splits a .plr into lines and indexes the player records. The
-// input is copied, so patches never reach the caller's buffer.
+// input is copied, so patches never reach the caller's buffer. The lines after
+// the row of slot maxSlot are kept as bytes.
 func parseRoster(plr []byte) (*roster, error) {
 	ro := &roster{}
-	for i, raw := range bytes.Split(plr, []byte("\r\n")) {
+	pieces := bytes.Split(plr, []byte("\r\n"))
+	// JSB saves one row per slot, 0 to maxSlot, over the old file. What follows is
+	// left from older saves and may hold part of an old row, so it is not parsed.
+	if len(pieces) > maxSlot+1 {
+		ro.old = plr
+		pieces = pieces[:maxSlot+1]
+	}
+	for i, raw := range pieces {
 		data := bytes.Clone(raw)
 		ro.lines = append(ro.lines, line{data: data})
 		n := len(data)
@@ -236,11 +247,20 @@ func parseRoster(plr []byte) (*roster, error) {
 	return ro, nil
 }
 
-// bytes joins the lines back.
+// bytes gives the file JSB would save: the rows, written over the old file from
+// its start. JSB does not cut the old file, so bytes past the new rows stay.
 func (ro *roster) bytes() []byte {
 	out := make([][]byte, 0, len(ro.lines))
 	for _, l := range ro.lines {
 		out = append(out, l.data)
 	}
-	return bytes.Join(out, []byte("\r\n"))
+	rows := bytes.Join(out, []byte("\r\n"))
+	if ro.old == nil {
+		return rows
+	}
+	rows = append(rows, "\r\n"...)
+	if len(rows) < len(ro.old) {
+		rows = append(rows, ro.old[len(rows):]...)
+	}
+	return rows
 }

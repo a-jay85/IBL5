@@ -115,7 +115,15 @@ TEST_FILE_RE = re.compile(r"\.(?:spec|test)\.[cm]?[jt]sx?(?::\d+)?$")
 SUITE_SCRIPT_RE = re.compile(r"(?:^|/)test-[A-Za-z0-9_-]+$")
 SUITE_NAME_IN_TEXT_RE = re.compile(r"(?:^|[\s/'\"=(])test-[a-z*]")
 REDIRECT_RE = re.compile(r"^\d*(?:>>?|<)(.*)$", re.DOTALL)
-REPO_RUNNERS = {"test", "e2e-wt", "e2e-local", "db-test-up"}
+REPO_RUNNERS = {"test", "e2e-wt", "e2e-local", "db-test-up", "visual-regression", "mutation-diff"}
+# The engine/Makefile targets that run every Go test or a whole mutation pass.
+MAKE_SUITE_TARGETS = {"test", "cover", "mutation", "mutation-diff"}
+MAKE_VALUE_OPTS = {
+    "-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile", "--include-dir",
+    "--old-file", "--assume-old", "--new-file", "--assume-new", "--what-if", "--eval",
+}
+# -n, -q, -t, -h and -v, alone or after flags that take no value (`make -sn test`).
+MAKE_NO_RUN_RE = re.compile(r"-[bBdeikLmprRsSw]*[nqthv]")
 SYSTEM_BIN_DIRS = {"/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"}
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MAX_TEST_FILES = 3  # more test files than this counts as a whole suite
@@ -124,7 +132,8 @@ SUITE_MESSAGE = (
     "review-time-guard: a review does not run whole test suites. CI runs them on "
     "this PR; read the result with `gh pr checks <N>`. To check one suspicion, run "
     "the changed script on a small input, or one test by name "
-    "(`bin/test-x <case>` when that script takes a case, `pytest path/test_x.py -k name`, `phpunit --filter name`)."
+        "(`bin/test-x <case>` when that script takes a case, `pytest path/test_x.py -k name`, `phpunit --filter name`, "
+    "`go test ./internal/x -run Name`)."
 )
 CUTOFF_MESSAGE = (
     "review-time-guard: review time is up (%d of %d minutes used), so no more tool "
@@ -353,8 +362,8 @@ def repo_runner_runs_suite(name, args):
     """bin/test and the scripts it hands off to."""
     if has_option(args, "--help", "-h", "--dry-run", "-n", "--no-run"):
         return False
-    if name == "db-test-up":
-        return True  # it takes no filter
+    if name in ("db-test-up", "mutation-diff"):
+        return True  # neither takes a filter
     if name == "test":
         kind, args = (args[0], args[1:]) if args[:1] and not args[0].startswith("-") else ("unit", args)
         if kind != "e2e":
@@ -362,6 +371,22 @@ def repo_runner_runs_suite(name, args):
     if name == "e2e-wt":
         args = args[1:]  # the worktree name
     return is_whole_js(["playwright", "test"] + args)
+
+
+def is_whole_make(args):
+    """A make call that builds one of the suite targets. `make -n` only prints."""
+    if any(MAKE_NO_RUN_RE.match(a) for a in args):
+        return False
+    if has_option(args, "--dry-run", "--just-print", "--recon", "--question", "--touch", "--help", "--version"):
+        return False
+    return any(t in MAKE_SUITE_TARGETS for t in operands(args, MAKE_VALUE_OPTS))
+
+
+def is_whole_infection(args):
+    """Infection runs the whole PHPUnit suite first, so only a --filter narrows it."""
+    if args[:1] in (["describe"], ["list"], ["help"]):
+        return False
+    return not has_option(args, "--filter", "--help", "-h", "--version", "-V")
 
 
 def reads_variable(path, names):
@@ -450,6 +475,10 @@ def argv_runs_suite(argv, text, parser):
         return is_whole_js(args)
     if name == "playwright":
         return is_whole_js(["playwright"] + args)
+    if name in ("make", "gmake"):
+        return is_whole_make(args)
+    if name == "infection":
+        return is_whole_infection(args)
     if name == "go":
         return args[:1] == ["test"] and is_whole_go_test(args[1:])
     return False

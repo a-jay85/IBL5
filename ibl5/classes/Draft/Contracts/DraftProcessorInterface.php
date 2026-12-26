@@ -18,9 +18,9 @@ interface DraftProcessorInterface
      * Create a draft announcement message
      *
      * Formats the announcement for a player being drafted. Used in both
-     * Discord notifications and HTML success messages.
+     * Discord notifications and the HTML success message.
      *
-     * @param int $draftPick The overall pick number (1-indexed across all rounds)
+     * @param int $draftPick The pick number within the round (restarts at 1 each round)
      * @param int $draftRound The round number
      * @param int $seasonYear The year of the draft (e.g., 2026)
      * @param string $teamName The name of the team making the selection
@@ -30,7 +30,7 @@ interface DraftProcessorInterface
      * IMPORTANT BEHAVIORS:
      *  - Creates message like "With pick #X in round Y of the 2026 IBL Draft, the **Team** select **Player!**"
      *  - Uses Markdown formatting (**bold** for team and player names)
-     *  - Suitable for both Discord and HTML display
+     *  - Not HTML-safe: names are not escaped, and HTML shows the ** literally
      *  - Does NOT include next team information or draft completion notices
      *  - All input parameters are used as-is (no sanitization – caller responsible)
      *  - NEVER throws exceptions

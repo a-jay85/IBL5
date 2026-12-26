@@ -25,6 +25,22 @@ MD_ONE='**Merge danger:** Door: one-way · Blast radius: localized · Why: the c
 BODY_FIXED=$(printf '## Summary\nx\n\n%s\n' "$MD_TWO")
 BODY_ONE_WAY=$(printf '## Summary\nx\n\n%s\n' "$MD_ONE")
 
+# --- one trailing claude-attribution footer (backlog#2699) --------------------------
+ATTR=$'\n\n<!-- claude-attribution --><sub>Written by Claude</sub>'
+READY_STICKY=$'READY\n'"$THR_STICKY_MARKER"
+# thr_pick_of <body> [login]: what the picker returns for one comment.
+thr_pick_of() {
+    jq -n --arg b "$1" --arg l "${2:-a-jay85}" '[{user: {login: $l}, body: $b}]' > "$TMP/stamped.json"
+    thr_pick_trusted_sticky "$TMP/stamped.json" a-jay85
+}
+expect stamped_sticky_picked "$(thr_pick_of "$READY_STICKY$ATTR")" "$READY_STICKY"
+expect stamped_quoted_marker_ignored "$(thr_pick_of "$READY_STICKY"$'\n\nquoted above'"$ATTR")" ""
+expect quoted_last_marker_ignored "$(thr_pick_of $'READY\n> '"$THR_STICKY_MARKER")" ""
+expect stamped_quoted_last_marker_ignored "$(thr_pick_of $'READY\n> '"$THR_STICKY_MARKER$ATTR")" ""
+expect marker_only_comment_picked "$(thr_pick_of "$THR_STICKY_MARKER")" "$THR_STICKY_MARKER"
+expect footer_then_prose_ignored "$(thr_pick_of "$READY_STICKY$ATTR"$'\n\nlater prose')" ""
+expect stamped_stranger_ignored "$(thr_pick_of "$READY_STICKY$ATTR" stranger)" ""
+
 # --- decision library (matrix rows 5-19) -------------------------------------------
 
 expect held20_is_not_a_text_hold \
@@ -228,6 +244,37 @@ if [ "$D_RC" = 0 ] && [ "$D_OUT" = "NOARM already-rearmed" ] && [ ! -s "$TMP/gh.
     pass driver_already_rearmed_noop
 else
     fail driver_already_rearmed_noop "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")]"
+fi
+
+# The local gh shim can append a footer after the marker (backlog#2699). A stamped sticky must keep
+# its own date: a newer re-arm comment spends the record, an older one does not.
+STAMPED_BODY="$STICKY_BODY"$'\n\n<!-- claude-attribution --><sub>Written by Claude Code</sub>'
+for rearm_at in 01 23; do
+    day=12; [ "$rearm_at" = 23 ] && day=11
+    jq -n --arg b "$STAMPED_BODY" --arg t "2026-11-${day}T${rearm_at}:00:00Z" \
+        '[{user:{login:"a-jay85"}, body:"Text-hold re-check: armed again.", created_at:$t},
+          {user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"}]' \
+        > "$TMP/sticky-comments.json"
+    run_driver "$TMP/ok.diff" --pr 4242 --event edited
+    if [ "$day" = 12 ]; then want_out="NOARM already-rearmed"; else want_out="ARM cleared=18:MISSING"; fi
+    if [ "$D_RC" = 0 ] && [ "$D_OUT" = "$want_out" ]; then
+        pass "driver_stamped_sticky_rearm_order[day $day]"
+    else
+        fail "driver_stamped_sticky_rearm_order[day $day]" "rc=$D_RC out=[$D_OUT] want=[$want_out]"
+    fi
+done
+
+# A later owner comment that ends in a quoted marker is no sticky, so the record stays spent.
+jq -n --arg b "$STAMPED_BODY" --arg q $'as it said:\n> '"$THR_STICKY_MARKER" \
+    '[{user:{login:"a-jay85"}, body:$b, created_at:"2026-11-12T00:00:00Z"},
+      {user:{login:"a-jay85"}, body:"Text-hold re-check: armed again.", created_at:"2026-11-12T01:00:00Z"},
+      {user:{login:"a-jay85"}, body:$q, created_at:"2026-11-12T02:00:00Z"}]' \
+    > "$TMP/sticky-comments.json"
+run_driver "$TMP/ok.diff" --pr 4242 --event edited
+if [ "$D_RC" = 0 ] && [ "$D_OUT" = "NOARM already-rearmed" ]; then
+    pass "driver_quoted_marker_keeps_record_spent"
+else
+    fail "driver_quoted_marker_keeps_record_spent" "rc=$D_RC out=[$D_OUT]"
 fi
 
 # The repo is public: a re-arm comment from anyone but the owner must not spend the record.

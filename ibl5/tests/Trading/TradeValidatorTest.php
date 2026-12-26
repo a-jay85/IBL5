@@ -848,6 +848,21 @@ class TradeValidatorTest extends TestCase
         );
     }
 
+    public function testRosterPreviewSharesTheCashMaximum(): void
+    {
+        $paramValidator = new \Trading\TradeRosterPreviewParamValidator();
+
+        try {
+            $_GET['userCash1'] = '2000';
+            $this->assertSame(2000, $paramValidator->validateCashAmount('userCash1'));
+
+            $_GET['userCash1'] = '2001';
+            $this->assertSame(0, $paramValidator->validateCashAmount('userCash1'));
+        } finally {
+            unset($_GET['userCash1']);
+        }
+    }
+
     // ============================================
     // DATA PROVIDER TESTS
     // ============================================

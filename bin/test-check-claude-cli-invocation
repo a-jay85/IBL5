@@ -917,6 +917,14 @@ expect_class flagword_ws_newline_text_run "$T/flagword_ws_newline_1.sh" unknown-
 need flagword_ws_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-permissions \n'
 printf '#!/bin/bash\ntimeout 600 claude -p "- \nfix this too"\ntimeout 600 claude -p "--fix this \ntoo"\ntimeout 600 claude -p "--fix this =1"\n' > "$T/flagword_ws_newline_prompt.sh"
 expect flagword_ws_newline_prompt "$T/flagword_ws_newline_prompt.sh" 0
+# A report that echoes a raw argv word stays on one line.
+cat > "$T/flagname_newline_hit.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--verbose
+$PROMPT"
+FIX
+expect_class flagname_newline_hit "$T/flagname_newline_hit.sh" permission 2
+need flagname_newline_one_line_text 'flag name is not a static literal: "--verbose\n$PROMPT" [perm-key: flagname]'
 cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
 #!/bin/bash
 timeout 600 claude -p "- fix this

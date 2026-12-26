@@ -153,12 +153,14 @@ def test_python_hidden_assertion_refused(fix: str) -> None:
     assert len(unsafe_additions("t.py", PY.encode(), fix.encode())) == 1
 
 
-def test_python_longer_body_accepted() -> None:
+def test_python_longer_body_refused() -> None:
     fix = PY.replace("    x = 3\n", "    x = 3\n    assert x\n").replace(
         "        assert x == 2\n", "        assert x == 2\n        assert x > 1\n"
     )
 
-    assert unsafe_additions("t.py", PY.encode(), (fix + "    assert x < 9\n").encode()) == []
+    reasons = unsafe_additions("t.py", PY.encode(), (fix + "    assert x < 9\n").encode())
+
+    assert reasons == ["t.py: old line 1 is changed, hidden or moved, which can change an existing test"]
 
 
 def _git(repo: Path, *args: str) -> str:

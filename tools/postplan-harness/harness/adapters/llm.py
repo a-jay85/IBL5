@@ -317,7 +317,8 @@ def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
     if append_system_prompt:
         argv += ["--append-system-prompt", append_system_prompt]
     if minimal_context:
-        # Verifier-only: no MCP servers, no skills listing. Hooks stay (setting sources unchanged).
+        # No MCP servers, no skills listing. Hooks stay (setting sources unchanged).
+        # The slim review seat passes this.
         argv += ["--strict-mcp-config", "--disable-slash-commands"]
     return argv
 

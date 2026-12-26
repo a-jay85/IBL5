@@ -49,13 +49,15 @@ _EVIDENCE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
 # Another key on the `golden_change:` line is not part of the reason. A key name inside a
-# quoted reason is only text, and a comment after the closing quote is dropped.
+# quoted reason is only text, and a comment after the closing quote is dropped. In an
+# unquoted reason, a `#` at the start or after a space or tab starts a comment, as in YAML.
 # The golden_change check in bin/check-plan [13] reads the reason the same way. Its
-# two-keys-on-one-line check ignores quotes, so it still rejects a quoted `, evidence:`
+# two-keys-on-one-line check ignores quotes and comments, so it still rejects a quoted `, evidence:`
 # when the frontmatter has no `evidence:` line of its own.
 _GOLDEN_NEXT_KEY = (r",\s*(?:impl_model|impl_minutes|manual_judge|stop_condition|evidence"
                     r"|auto_merge|hold_trigger):")
 _GOLDEN_QUOTED_RE = re.compile(rf"""(["'])(.*?)\1(?:\s*(?:{_GOLDEN_NEXT_KEY}.*)?|\s+#.*)""")
+_GOLDEN_UNQUOTED_END_RE = re.compile(rf"{_GOLDEN_NEXT_KEY}|(?:^|[ \t])#")
 
 
 def frontmatter_golden_change(content: str) -> str:
@@ -75,7 +77,7 @@ def frontmatter_golden_change(content: str) -> str:
             quoted = _GOLDEN_QUOTED_RE.fullmatch(m.group(1))
             if quoted:
                 return quoted.group(2).strip()
-            return re.split(_GOLDEN_NEXT_KEY, m.group(1))[0].strip()
+            return _GOLDEN_UNQUOTED_END_RE.split(m.group(1), maxsplit=1)[0].strip()
     return ""
 
 

@@ -2154,6 +2154,53 @@ assert_msg "golden-unclosed-quote-before-old-key-fails" 1 "[13] golden_change ne
 impl_model: sonnet
 golden_change: "x, auto_merge: false and more text
 ---'"$M"
+
+# A trailing comment never reaches the PR body, so it does not count toward the length.
+# test_planfile.py reads the same values through the harness.
+assert_msg "golden-short-padded-by-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short # this comment pads it out
+---'"$M"
+
+assert_msg "golden-short-padded-after-tab-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short	# this comment pads it out
+---'"$M"
+
+assert_msg "golden-short-before-key-in-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: short # this comment pads it out, auto_merge: false
+---'"$M"
+
+assert_msg "golden-template-before-padding-comment-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: <why the baseline moved> # see, auto_merge: false
+---'"$M"
+
+assert_msg "golden-comment-without-space-fails" 1 "[13] golden_change holds a comment or the template text" "" '---
+impl_model: sonnet
+golden_change: #this comment is the whole value
+---'"$M"
+
+assert_msg "golden-long-reason-with-comment-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: parity fixtures regenerate # note
+---'"$M"
+
+assert_msg "golden-hash-without-space-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: see PR#123 for it
+---'"$M"
+
+assert_msg "golden-hash-without-space-then-comment-fails" 1 "[13] golden_change needs a reason of at least 15 characters" "" '---
+impl_model: sonnet
+golden_change: PR#123 # this comment pads it out
+---'"$M"
+
+assert_msg "golden-quoted-hash-inside-passes" 0 "" "[13]" '---
+impl_model: sonnet
+golden_change: "row # 4 moved up"
+---'"$M"
 [ "$TCP_ONLY" != gateH ] || h_done
 
 # ---------------------------------------------------------------------------

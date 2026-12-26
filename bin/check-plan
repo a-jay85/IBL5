@@ -1080,6 +1080,7 @@ done < <(awk '
 
 # golden_change: post-plan copies the reason into the PR body. Absent passes.
 gc_keys="(impl_model|impl_minutes|manual_judge|stop_condition|evidence|auto_merge|hold_trigger)"
+gc_blank=$'[ \t]'
 while IFS= read -r fm_line; do
     gc_reason="${fm_line#golden_change:}"
     gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
@@ -1106,9 +1107,11 @@ while IFS= read -r fm_line; do
     while [ "$gc_quoted" -eq 0 ] && [[ "$gc_reason" =~ ^(.*),[[:space:]]*$gc_keys: ]]; do
         gc_reason="${BASH_REMATCH[1]}"
     done
-    # Only an unquoted leading # is a comment.
+    # An unquoted leading # makes the whole value a comment.
     gc_comment=0
     [ "$gc_quoted" -eq 1 ] || [[ "$gc_reason" != \#* ]] || gc_comment=1
+    # A # after a space or tab starts a comment, so it does not count either. PR#123 stays whole.
+    [ "$gc_quoted" -eq 1 ] || gc_reason="${gc_reason%%$gc_blank#*}"
     gc_reason="${gc_reason#"${gc_reason%%[![:space:]]*}"}"
     gc_reason="${gc_reason%"${gc_reason##*[![:space:]]}"}"
     if [[ "$gc_reason" =~ ^[|\>][-+0-9]*([[:space:]]+#.*)?$ ]]; then

@@ -51,6 +51,7 @@ def test_untagged_truly_manual_row_stays_manual():
     assert [r.number for r in manual] == ["29"]
     assert post_merge == []
     assert manual[0].post_merge_reason == ""
+    assert manual[0].tag == ""
 
 
 def test_tagged_row_inside_fence_is_ignored():
@@ -85,6 +86,7 @@ def test_normalize_after_merge_flag_prints_only_tagged_rows(tmp_path, capsys):
     ]
     assert "Row 29" not in out
     assert "[ ]" not in out
+    assert out.startswith("- **Row 28** [manual] — the operator reads")
 
 
 def test_normalize_after_merge_without_tagged_rows_prints_nothing(tmp_path, capsys):
@@ -224,6 +226,38 @@ def test_after_merge_section_stops_at_next_heading():
     rows = parse_after_merge_section(
         "## After merge\n\n- **Row 1** [manual] — in\n\n## Other\n\n- **Row 2** [manual] — out\n")
     assert [r.number for r in rows] == ["1"]
+
+
+# --- Matrix Truly-manual rows go out tagged [manual] (backlog#2294) ---------------------
+
+
+def test_matrix_post_merge_row_renders_manual_tag():
+    _, _, post_merge = parse_matrix(HDR + TAGGED)
+    block = render_after_merge_block(post_merge)
+    assert "- **Row 28** [manual] — the operator reads" in block
+    assert "bin/post-merge-run" not in block
+
+
+def test_matrix_post_merge_row_is_not_agent_row_in_bash(tmp_path):
+    _, _, post_merge = parse_matrix(HDR + TAGGED)
+    f = tmp_path / "body.md"
+    f.write_text(render_after_merge_block(post_merge) + "\n")
+    script = ('source bin/lib/post-merge-rows.sh; pmr_rows "$1" | while IFS= read -r l; do '
+              'pmr_parse_row "$l"; echo "$PMR_KIND $PMR_VALID"; done; '
+              'pmr_parse_row "$2"; echo "$PMR_KIND $PMR_VALID"')
+    out = subprocess.run(["bash", "-c", script, "_", str(f), "- **Row 1** [manual] — control"],
+                         cwd=REPO_ROOT, capture_output=True, text=True, check=True
+                         ).stdout.splitlines()
+    assert len(out) == 2
+    assert out[0] == out[1]
+    assert "auto:mac" not in out[0]
+
+
+def test_empty_post_merge_reason_stays_untagged():
+    row = "| 6 | read the listing | Truly-manual | post-impl | post-merge: |\n"
+    _, manual, post_merge = parse_matrix(HDR + row)
+    assert [(r.number, r.tag) for r in manual] == [("6", "")]
+    assert post_merge == []
 
 
 # --- Parser parity: planfile.py and bin/lib/post-merge-rows.sh read the same rows ------

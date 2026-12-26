@@ -23,6 +23,8 @@ LOGIN = re.compile(r"[A-Za-z0-9-]+")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 MARKER = re.compile(r"<!-- pr-review-done: v1 tree=[0-9a-f]{40} important=[0-9]+ unanchored=[0-9]+ "
                     r"degraded=[01](?: fp=[0-9a-f]{40})? -->")
+# The footer the gh shim appends below a posted comment.
+FOOTER = re.compile(r"<!-- claude-attribution --><sub>.*</sub>\s*")
 HEADER = (r"<!-- label: important -->\n<!-- score: [^\n]* -->\n"
           r"(?:<!-- agent: [A-Za-z0-9_-]{1,32} -->\n)?"
           r"\*\*Important\*\*(?: \u00b7 bug class: `([^\n]*?)`(?= \u00b7 other instances: |\n|$))?")
@@ -44,6 +46,8 @@ def fetch(path):
 
 def is_marker(body):
     lines = [line for line in body.split("\n") if line.strip()]
+    if lines and FOOTER.fullmatch(lines[-1]):
+        lines.pop()
     return bool(lines) and MARKER.fullmatch(lines[-1]) is not None
 
 

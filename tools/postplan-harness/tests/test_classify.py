@@ -535,6 +535,35 @@ def test_strip_manual_testing_subsection_strips_only_up_to_next_heading():
     assert "Conclusion" in new_body
 
 
+_STRIP_HEAD = "## Summary\n\nA.\n\n"
+_STRIP_MT = "## Manual Testing\n\n- [ ] x\n\n"
+
+
+@pytest.mark.parametrize("tail", [
+    "## Other\n\nB.\n",
+    "# Title\n\nB.\n",
+    "### Notes\n\nB.\n",
+    "##\n\nB.\n",
+    "## Manual Testing\n\n- [ ] second\n",
+    "",
+], ids=["h2", "h1", "h3", "bare-hashes", "second-section", "eof"])
+def test_strip_unfenced_section_ends_at_next_heading(tail):
+    assert strip_manual_testing_section(_STRIP_HEAD + _STRIP_MT + tail) == (
+        _STRIP_HEAD + tail, True)
+
+
+@pytest.mark.parametrize("line", ["#2738 is fixed", "####### seven", " ## indented"])
+def test_strip_near_miss_line_does_not_end_section(line):
+    body = f"{_STRIP_HEAD}{_STRIP_MT}{line}\n\n## Other\n"
+    assert strip_manual_testing_section(body) == (_STRIP_HEAD + "## Other\n", True)
+
+
+def test_strip_unfenced_crlf_body():
+    body = (_STRIP_HEAD + _STRIP_MT + "## Other\n").replace("\n", "\r\n")
+    assert strip_manual_testing_section(body) == (
+        (_STRIP_HEAD + "## Other\n").replace("\n", "\r\n"), True)
+
+
 # ---------------------------------------------------------------------------
 # restore_manual_testing_section: a fidelity fixer never keeps an edit to it
 # ---------------------------------------------------------------------------

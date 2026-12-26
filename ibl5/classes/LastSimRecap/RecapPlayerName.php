@@ -11,7 +11,7 @@ final class RecapPlayerName
 {
     private const GENERATIONAL_SUFFIX = '/^(?:Jr|Sr|I|II|III|IV|V)\.?$/i';
 
-    /** Words that belong to the surname after them, as in "Van Exel". */
+    /** Words that belong to the surname after them, as in "Van Exel". All ASCII, so strtolower() is enough. */
     private const SURNAME_PARTICLES = [
         'van', 'von', 'der', 'den', 'de', 'del', 'della', 'di', 'da', 'dos', 'la', 'san', 'santa', 'st', 'st.',
     ];
@@ -34,7 +34,7 @@ final class RecapPlayerName
         if ($start > 1 && preg_match(self::GENERATIONAL_SUFFIX, $parts[$start]) === 1) {
             $start--;
         }
-        while ($start > 1 && in_array(mb_strtolower($parts[$start - 1]), self::SURNAME_PARTICLES, true)) {
+        while ($start > 1 && in_array(strtolower($parts[$start - 1]), self::SURNAME_PARTICLES, true)) {
             $start--;
         }
 

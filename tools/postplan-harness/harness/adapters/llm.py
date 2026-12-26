@@ -179,6 +179,28 @@ def _group_gone(pgid: int, deadline: float) -> bool:
         time.sleep(0.01)
 
 
+@contextlib.contextmanager
+def _sigterm_deferred():
+    """Hold a SIGTERM until the block ends, then deliver it to the installed handler.
+
+    Between Popen's fork and the _LIVE_PGIDS add, the handler cannot see the new child,
+    and its os._exit would leave that child running. Python runs signal handlers on the
+    main thread and only lets that thread swap them, so a worker's spawn is not covered.
+    """
+    prev = signal.getsignal(signal.SIGTERM)
+    if threading.current_thread() is not threading.main_thread() or not callable(prev):
+        yield
+        return
+    pending = []
+    signal.signal(signal.SIGTERM, lambda signum, frame: pending.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+        if pending:
+            signal.raise_signal(signal.SIGTERM)
+
+
 def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     """Run argv with its own process group, always reaping the group on exit.
 
@@ -188,12 +210,13 @@ def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     text=False returns bytes unchanged, for callers that write output back verbatim.
     """
     started = time.time()
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
-    )
-    _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
-    _LIVE_PGIDS.add(proc.pid)
+    with _sigterm_deferred():
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
+        )
+        _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
+        _LIVE_PGIDS.add(proc.pid)
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout)
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)

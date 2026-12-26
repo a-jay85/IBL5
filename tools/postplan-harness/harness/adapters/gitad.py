@@ -16,6 +16,7 @@ from .. import netretry, public_cut, usage_pause
 from ..mutations import JOURNAL_DIRNAME
 from ..state import MUTATION_JOURNAL_PENDING, PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError
 from ..conflict import classify, parse_unmerged
+from ..secret_scan import SCAN_CONFIG_FILES
 from .llm import run_bounded
 
 COMMIT_HOOK_TIMEOUT = 300   # seconds for `git commit` incl. bin/pre-commit-hook
@@ -1971,6 +1972,11 @@ class LiveGit:
         count = self._run("rev-list", "--count", f"{mb}..{pre_sha}").strip()
         if linear and int(count or "0") < 2:
             return "", "", False
+        # The squash keeps only the first commit's subject. The push scan reads the subject to
+        # tell an agent's change to its config from a person's, so that commit must stay.
+        if self._run("rev-list", "--full-history", f"{mb}..{pre_sha}", "--not", "--remotes",
+                     "--", *SCAN_CONFIG_FILES).strip():
+            return "", "squash skipped: an unpushed commit changes the secret-scan config", False
         tree = self._run("rev-parse", f"{pre_sha}^{{tree}}").strip()
 
         # --first-parent keeps a master commit that arrived via a merge out of the pick.

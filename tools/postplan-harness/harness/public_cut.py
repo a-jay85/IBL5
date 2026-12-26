@@ -40,6 +40,16 @@ def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
         return " ".join([WITHHELD, *(k for k in keep if k.lower() in lowered)])
 
 
+def mask_lines(lines: list[str]) -> list[str]:
+    """Each of `lines` with secrets masked, read as one text so that a key over many lines is
+    found. When the scan cannot run, every line is the note."""
+    if not lines:
+        return []
+    masked = mask("\n".join(lines), keep=("\n",))
+    out = masked.split("\n")
+    return [WITHHELD] * len(lines) if masked.startswith(WITHHELD) or len(out) != len(lines) else out
+
+
 def cut(text: str | None, limit: int, *, tail: bool = False, keep: tuple[str, ...] = ()) -> str:
     """The first `limit` characters of `text` (the last ones with `tail`), masked first."""
     text = text or ""

@@ -302,7 +302,7 @@ def _fake_run(returncode, report=None, exc=None, scanned=False):
         if report is not None:
             body = report
             if scanned:
-                canary = kw["input"].splitlines()[-1]
+                canary = kw["stdin"].read().decode().splitlines()[-1]
                 body = json.dumps(json.loads(report) + [{"Secret": canary}])
             path = argv[argv.index("--report-path") + 1]
             with open(path, "w", encoding="utf-8") as f:
@@ -588,12 +588,17 @@ def _git(repo, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
+with open(os.path.join(REPO_DIR, ".gitleaks.toml"), encoding="utf-8") as _f:
+    _CONFIG = _f.read()
+
+
 def _repo_with_commit(tmp_path, *, path="f.txt", base_text="one\n", new_text="one\ntwo\n",
                       message="change"):
     """A repo with a base commit and one commit on top. Returns (repo, base sha)."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
+    (repo / ".gitleaks.toml").write_text(_CONFIG)
     (repo / path).write_text(base_text)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "base")
@@ -687,7 +692,7 @@ def _scan_push(repo):
                  id="secret_under_a_clean_commit"),
     pytest.param([(".gitleaks.toml", b"# x\n", _AGENT)], "commit changes the secret-scan config",
                  id="agent_config_change"),
-    pytest.param([(".gitleaks.toml", b"# x\n", "chore: allow a fixture")], "",
+    pytest.param([(".gitleaks.toml", (_CONFIG + "# x\n").encode(), "chore: allow a fixture")], "",
                  id="person_config_change"),
 ])
 def test_push_scan_reads_every_unpublished_commit(tmp_path, commits, expected):
@@ -695,6 +700,135 @@ def test_push_scan_reads_every_unpublished_commit(tmp_path, commits, expected):
     for commit in commits:
         _commit(repo, *commit)
     assert _scan_push(repo) == expected
+
+
+_ALLOW = _CONFIG.replace("\nregexes = [", "\nregexes = [\n  '''" + _STRIPE + "''',", 1).encode()
+
+
+@pytest.mark.parametrize("subject,expected", [
+    ("test: add a fixture", ""), (_AGENT, "commit changes the secret-scan config"),
+], ids=["person", "agent"])
+def test_push_scan_uses_the_allowlist_committed_at_head(tmp_path, subject, expected):
+    """The harness's own checkout is master, which does not hold the branch's new entry."""
+    repo = _published_repo(tmp_path)
+    _commit(repo, "fixture", _LEAK, "test: add a fixture")
+    _commit(repo, ".gitleaks.toml", _ALLOW, subject)
+    assert _scan_push(repo) == expected
+
+
+def test_push_scan_ignores_an_uncommitted_config(tmp_path):
+    repo = _published_repo(tmp_path)
+    _commit(repo, "fixture", _LEAK, "x")
+    with open(os.path.join(repo, ".gitleaks.toml"), "wb") as f:
+        f.write(_ALLOW)
+    assert _scan_push(repo) == "secret scan found a secret"
+
+
+@pytest.mark.parametrize("config,why", [
+    pytest.param(None, "no gitleaks config at HEAD", id="missing"),
+    pytest.param(b"[allowlist\n", "gitleaks config at HEAD is not valid TOML", id="malformed"),
+    pytest.param(b"# \xff\n", "gitleaks config at HEAD is not valid UTF-8", id="undecodable"),
+    pytest.param(b'[Extend]\nPath = "other.toml"\n', "gitleaks config at HEAD extends another file",
+                 id="extends_a_file"),
+])
+def test_scans_refuse_a_head_config_they_cannot_read(tmp_path, config, why):
+    repo = _published_repo(tmp_path)
+    if config is None:
+        _git(repo, "rm", "-q", ".gitleaks.toml")
+        _git(repo, "commit", "-qm", "chore: drop it")
+    else:
+        _commit(repo, ".gitleaks.toml", config, "chore: change it")
+    base = _git(repo, "rev-parse", "HEAD")
+    assert _scan_push(repo) == f"secret scan could not run ({why})"
+    _commit(repo, "a", b"clean\n", "x")
+    assert secret_scan.scan_commits(repo, base) == f"secret scan could not run ({why})"
+
+
+# -- large pushes ----------------------------------------------------------------
+
+_FILLER = b"plain words on one line\n" * 2500          # 60,000 bytes: one file per chunk
+_PEM = "\n".join(["-----BEGIN RSA PRIVATE " + "KEY-----", *[("Zk4" + "Tq9w") * 9] * 12,
+                  "-----END RSA PRIVATE " + "KEY-----"]).encode() + b"\n"
+
+
+def _commit_files(repo, files):
+    for name, data in files.items():
+        with open(os.path.join(repo, name), "wb") as f:
+            f.write(data)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "chore: many files")
+
+
+@pytest.mark.parametrize("last,expected", [
+    pytest.param(b"clean\n", "", id="clean"),
+    pytest.param(_LEAK, "secret scan found a secret", id="secret"),
+    pytest.param(_PEM, "secret scan found a secret", id="multi_line_key"),
+])
+def test_push_scan_reads_every_chunk(tmp_path, monkeypatch, last, expected):
+    repo = _published_repo(tmp_path)
+    _commit_files(repo, {**{f"f{i}": _FILLER for i in range(4)}, "z": _FILLER + last})
+    chunks = []
+    real = secret_scan._scan_chunk
+    monkeypatch.setattr(secret_scan, "_scan_chunk",
+                        lambda body, *a: chunks.append(body) or real(body, *a))
+    assert _scan_push(repo) == expected
+    assert len(chunks) == 5
+    assert max(len(c.encode()) for c in chunks) <= secret_scan._PIECE_BYTES
+
+
+@pytest.mark.parametrize("at", [44_990, 89_500, 89_990, 120_000, 163_800],
+                         ids=lambda n: f"at_{n}")
+@pytest.mark.parametrize("line", [b"plain words on one line\n", b"plain words, "],
+                         ids=["lines", "one_long_line"])
+def test_push_scan_reads_a_file_larger_than_a_chunk(tmp_path, line, at):
+    """The key sits on or near a cut, so only the overlap keeps it whole."""
+    repo = _published_repo(tmp_path)
+    fill = line * (200_000 // len(line))
+    _commit_files(repo, {"big": fill[:at] + b"\n" + _PEM + fill[at:]})
+    assert _scan_push(repo) == "secret scan found a secret"
+
+
+@pytest.mark.parametrize("end", ["\n", " "], ids=["lines", "one_long_line"])
+def test_large_file_windows_overlap_and_lose_nothing(end):
+    data = "".join(f"é{i}{end}" for i in range(40_000))
+    parts = secret_scan._windows(data.encode())
+    assert len(parts) > 3
+    reached = 0
+    for part in parts:
+        at = data.index(part)
+        shared = data[at:reached].encode()
+        assert at == 0 or len(shared) >= secret_scan._OVERLAP_BYTES
+        assert len(part.encode()) <= secret_scan._PIECE_BYTES
+        reached = at + len(part)
+    assert reached == len(data)
+
+
+@pytest.mark.parametrize("error", ["timeout", "skipped"])
+def test_push_scan_refuses_when_one_chunk_fails(tmp_path, monkeypatch, error):
+    repo = _published_repo(tmp_path)
+    _commit_files(repo, {**{f"f{i}": _FILLER for i in range(4)}, "z": b"last file\n" + _FILLER})
+    real = subprocess.run
+
+    def run(argv, **kw):
+        if "stdin" not in argv:
+            return real(argv, **kw)
+        failing = b"last file" in kw["stdin"].read()
+        kw["stdin"].seek(0)
+        if failing and error == "timeout":
+            raise subprocess.TimeoutExpired(argv, 30)
+        if failing:   # exit 0 and no finding, not even the canary
+            return _fake_run(0, report="[]")(argv, **kw)
+        return real(argv, **kw)
+    monkeypatch.setattr(secret_scan.subprocess, "run", run)
+    assert _scan_push(repo).startswith("secret scan could not run (gitleaks ")
+
+
+@pytest.mark.parametrize("at", range(80_000, 125_000, 6_100))
+def test_mask_reads_text_of_any_size(at):
+    """gitleaks can miss a value where one of its own reads ends."""
+    fill = "plain words, " * 12_000
+    out = secret_scan.mask_secrets(fill[:at] + "\nMYSQL_PWD=" + _PW + "\n" + fill[at:])
+    assert out == fill[:at] + "\nMYSQL_PWD=***\n" + fill[at:]
 
 
 def test_push_scan_passes_a_rebased_commit_whose_secret_is_already_public(tmp_path):

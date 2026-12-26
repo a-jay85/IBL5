@@ -12,6 +12,7 @@ from typing import Callable, Mapping, Optional, NoReturn
 
 from . import public_cut
 from .adaptations import RESOLVER_ADAPTATION_INSTRUCTIONS, parse_justifications
+from .secret_scan import SCAN_CONFIG_FILES
 
 # ── Conflict marker pattern (exact: 7-char leader + space or EOL, not >=7) ───
 import re as _re
@@ -22,6 +23,7 @@ _CONFLICT_MARKER_PAT = _re.compile(
 # ── Unresolvable class labels ─────────────────────────────────────────────────
 UNRESOLVABLE_MIGRATION = "migration file"
 UNRESOLVABLE_LOCKFILE  = "lockfile"
+UNRESOLVABLE_SCAN_CONFIG = "secret-scan config"
 UNRESOLVABLE_STAGES    = "incomplete merge stages (add/add, no base)"
 UNRESOLVABLE_EMPTY     = "no unmerged paths reported"
 
@@ -109,6 +111,9 @@ def classify(path: str, stages: set[int], *, regen_lockfiles: bool = False) -> O
     """Return None when resolvable; reason string when not. Checked in fixed order."""
     if path.startswith("ibl5/migrations/") and path.endswith(".sql"):
         return f"{UNRESOLVABLE_MIGRATION}: {path}"
+    # The push scan trusts this file at HEAD, and a resolution keeps the person's subject.
+    if path in SCAN_CONFIG_FILES:
+        return f"{UNRESOLVABLE_SCAN_CONFIG}: {path}"
     if regen_lockfiles and _regen_lockfile_ok(path, stages):
         return None
     if (os.path.basename(path) in {"composer.lock", "package-lock.json"}

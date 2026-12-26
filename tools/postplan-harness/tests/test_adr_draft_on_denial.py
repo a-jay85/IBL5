@@ -27,7 +27,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import adr_draft
+from harness import adr_draft, secret_scan
 from harness.adapters import gitad
 from harness.adapters.gitad import (
     LiveGit,
@@ -126,6 +126,7 @@ def repo(tmp_path):
         (adr_dir / name).write_text(f"# {name}\nstub content\n")
     (wt / "bin").mkdir()
     (wt / "bin" / ".keep").write_text("")
+    shutil.copy(secret_scan.DEFAULT_CONFIG, wt / ".gitleaks.toml")   # the push scan reads it at HEAD
 
     subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(wt), "commit", "-m", "init"],

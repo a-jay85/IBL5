@@ -17,7 +17,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
@@ -46,9 +48,15 @@ _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
 _AFTER_VALUE = ",.;:)]*"
 _MIN_BARE = 6
-# gitleaks reads stdin in chunks of this many bytes. Past the first one, the columns it
-# reports can be wrong, while the line numbers stay right.
+# gitleaks reads stdin in chunks of this many bytes. It can miss a secret at the end of one,
+# and past the first one the columns it reports can be wrong.
 _CHUNK_BYTES = 100_000
+# The most text one gitleaks run gets. It leaves room in a chunk for the pad and the canary.
+_PIECE_BYTES = 90_000
+# How much of a too-large file two neighbouring runs share. A 16384-bit private key is
+# about 13,000 bytes.
+_OVERLAP_BYTES = 16_000
+_SCAN_WORKERS = 4
 # Blank lines put before the text. A magic number at a fixed offset hides the text from
 # gitleaks, so a scan that missed the canary is tried once more with the text moved.
 _PADS = (1, 700)
@@ -208,51 +216,116 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
     return "".join(out)
 
 
-def _scan(text: str, *, binary, config, timeout, run, public: bool) -> tuple[str, list[_Finding]]:
-    """The copy of `text` that gitleaks read, and every secret it found there. The copy has
-    the length of `text`. `public` drops the config's allowlists and adds the public-post
-    rules. Raises ScanUnavailable unless the scan is known to have run."""
+def _windows(data: bytes) -> list[str]:
+    """`data` in pieces of at most `_PIECE_BYTES`. Neighbours share at least `_OVERLAP_BYTES`,
+    so a secret at a cut is whole in one of them. A cut falls on a line end where it can."""
+    out, start = [], 0
+    while len(data) - start > _PIECE_BYTES:
+        end = start + _PIECE_BYTES
+        line_end = data.rfind(b"\n", start + _PIECE_BYTES // 2, end) + 1
+        end = line_end or _char_start(data, end)
+        out.append(data[start:end].decode("utf-8", "replace"))
+        back = end - _OVERLAP_BYTES
+        start = data.rfind(b"\n", back - _OVERLAP_BYTES, back) + 1 or _char_start(data, back)
+    out.append(data[start:].decode("utf-8", "replace"))
+    return out
+
+
+def _char_start(data: bytes, at: int) -> int:
+    """The start of the UTF-8 character that holds byte `at`."""
+    while data[at] & 0xC0 == 0x80:
+        at -= 1
+    return at
+
+
+def _chunks(pieces: list[str]) -> list[str]:
+    """`pieces` joined by newlines into texts that gitleaks reads in one go. Cuts fall between
+    pieces, except inside a piece that is too large by itself."""
+    out, held, size = [], [], 0
+    for piece in pieces:
+        data = piece.encode("utf-8", "replace")
+        if held and size + len(data) > _PIECE_BYTES:
+            out.append("\n".join(held))
+            held, size = [], 0
+        if len(data) > _PIECE_BYTES:
+            out += _windows(data)
+        else:
+            held.append(piece)
+            size += len(data) + 1
+    if held:
+        out.append("\n".join(held))
+    return out
+
+
+def _scan_copy(text: str) -> str:
+    """`text` with the words broken that make gitleaks skip a line. The length stays."""
+    copy = _BUILTIN_LINE_ALLOW.sub(lambda m: m[0][:-1] + "_", _INLINE_ALLOW.sub("gitleaks-allow", text))
+    # A lone surrogate cannot be sent to a process. It becomes one "?".
+    return copy.encode("utf-8", "replace").decode("utf-8")
+
+
+def _scan(pieces: list[str], *, binary, source: str, timeout, run) -> list[tuple[str, list[_Finding]]]:
+    """Each chunk of `pieces` with the secrets found in it, under the config text `source`.
+    Every chunk is a gitleaks run with its own canary and its own timeout. Raises
+    ScanUnavailable unless every one of them is known to have run."""
     binary = binary or resolve_gitleaks()
     if not binary or not os.access(binary, os.X_OK):
         raise ScanUnavailable("gitleaks not found")
-    config = str(config or DEFAULT_CONFIG)
-    if not os.path.isfile(config):
-        raise ScanUnavailable("gitleaks config not found")
+
+    def one(chunk: str) -> tuple[str, list[_Finding]]:
+        return chunk, _scan_chunk(_scan_copy(chunk), binary, source, timeout, run)
+
+    pool = ThreadPoolExecutor(_SCAN_WORKERS)
+    try:
+        return list(pool.map(one, _chunks(pieces)))
+    finally:
+        pool.shutdown(cancel_futures=True)   # one failed chunk settles the answer
+
+
+def _scan_chunk(body: str, binary: str, source: str, timeout, run) -> list[_Finding]:
+    """Every secret gitleaks finds in `body`, which fits in one of its reads."""
     # gitleaks skips input whose bytes look like a binary file, and still reports success.
     # The canary, which has its own rule in the scan config, shows whether it read the text.
     canary = f"postplan-canary-{uuid.uuid4().hex}"
     canary_rule = f"\n[[rules]]\nid = \"postplan-canary\"\nregex = '''{canary}'''\n"
-    body = _BUILTIN_LINE_ALLOW.sub(lambda m: m[0][:-1] + "_", _INLINE_ALLOW.sub("gitleaks-allow", text))
-    # A lone surrogate cannot be sent to a process. It becomes one "?".
-    body = body.encode("utf-8", "replace").decode("utf-8")
     with tempfile.TemporaryDirectory(prefix="postplan-gitleaks-") as tmp:
         report = os.path.join(tmp, "report.json")
         scan_config = os.path.join(tmp, "gitleaks.toml")
-        try:
-            source = Path(config).read_text(encoding="utf-8")
-            if public:
-                extra = PUBLIC_RULES.read_text(encoding="utf-8")
-                source = _strip_allowlists(source + "\n" + extra)
-            Path(scan_config).write_text(source + canary_rule, encoding="utf-8")
-        except (OSError, UnicodeError) as e:
-            raise ScanUnavailable(f"gitleaks config not copied: {type(e).__name__}") from e
+        scan_input = os.path.join(tmp, "input")
         argv = [binary, "stdin", "--no-banner", "--config", scan_config,
                 "--report-format", "json", "--report-path", report, "--log-level", "error"]
         for pad in _PADS:
             scan_text = "\n" * pad + f"{body}\n{canary}\n"
             try:
-                proc = run(argv, input=scan_text, encoding="utf-8", errors="replace",
-                           capture_output=True, timeout=timeout)
+                Path(scan_config).write_text(source + canary_rule, encoding="utf-8")
+                Path(scan_input).write_bytes(scan_text.encode("utf-8"))
+                # A file, because a pipe hands gitleaks short reads and it cuts at each one.
+                with open(scan_input, "rb") as stdin:
+                    proc = run(argv, stdin=stdin, encoding="utf-8", errors="replace",
+                               capture_output=True, timeout=timeout)
             except subprocess.TimeoutExpired as e:
                 raise ScanUnavailable("gitleaks timed out") from e
-            except OSError as e:
+            except (OSError, UnicodeError) as e:
                 raise ScanUnavailable(f"gitleaks did not start: {type(e).__name__}") from e
             if proc.returncode not in _OK_EXITS:
                 raise ScanUnavailable(f"gitleaks exited {proc.returncode}")
             found = _report(report)
             if any(f["Secret"] == canary for f in found):
-                return body, _locate([f for f in found if f["Secret"] != canary], body, scan_text)
+                return _locate([f for f in found if f["Secret"] != canary], body, scan_text)
     raise ScanUnavailable("gitleaks did not scan the text")
+
+
+def _public_config(config: Optional[str]) -> str:
+    """The harness's own config without its allowlists, plus the public-post rules."""
+    path = Path(config or DEFAULT_CONFIG)
+    if not path.is_file():
+        raise ScanUnavailable("gitleaks config not found")
+    try:
+        source = path.read_text(encoding="utf-8")
+        extra = PUBLIC_RULES.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        raise ScanUnavailable(f"gitleaks config not read: {type(e).__name__}") from e
+    return _strip_allowlists(source + "\n" + extra)
 
 
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
@@ -266,7 +339,8 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     other findings masked in it, when a finding matches no place in the text."""
     copy = _BUILTIN_GLOBAL_ALLOW.sub(
         lambda m: m[0][:-1] + ("X" if m[0][-1].isupper() else "x"), text)
-    copy, found = _scan(copy, binary=binary, config=config, timeout=timeout, run=run, public=True)
+    scanned = _scan([copy], binary=binary, source=_public_config(config), timeout=timeout, run=run)
+    copy, found = _scan_copy(copy), [f for _, chunk_found in scanned for f in chunk_found]
     secrets = {s for f in found for s in f.spellings}
     # A value found with the comma or dot after it can stand elsewhere without it.
     bare = {s.rstrip(_AFTER_VALUE) for s in secrets}
@@ -277,9 +351,12 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     return masked
 
 
-def find_secrets(text: str) -> list[str]:
-    """Secrets under the repo's own .gitleaks.toml, for text about to be pushed. Each one is
-    spelled as `text` spells it, so a decoded value comes back as its encoded original.
+def find_secrets(pieces: list[str], config: str) -> list[str]:
+    """Secrets in text about to be pushed, under the gitleaks config text `config`. Each one
+    is spelled as its piece spells it, so a decoded value comes back as its encoded original.
+
+    `config` is the one committed at the scanned HEAD, so a person's allowlist entry counts
+    in the push that adds it. The callers refuse an agent's change to that file first.
 
     It uses the rules and the content allowlists of the CI secret scan, and it is stricter
     in three ways. An inline allow comment (`_INLINE_ALLOW`) and the line words gitleaks
@@ -287,28 +364,31 @@ def find_secrets(text: str) -> list[str]:
     has no file paths, so no path allowlist applies. .gitleaksignore is not used either. A
     commit that passes CI only through one of these is refused here, and a person must push
     it by hand."""
-    copy, found = _scan(text, binary=None, config=None, timeout=SCAN_TIMEOUT,
-                        run=subprocess.run, public=False)
     out = []
-    for f in found:
-        for s in (*f.spellings, *(() if f.placed else (f.secret,))):
-            at = copy.find(s)
-            out.append(s if at == -1 else text[at:at + len(s)])
+    for chunk, found in _scan(pieces, binary=None, source=config, timeout=SCAN_TIMEOUT,
+                              run=subprocess.run):
+        copy = _scan_copy(chunk)
+        for f in found:
+            for s in (*f.spellings, *(() if f.placed else (f.secret,))):
+                at = copy.find(s)
+                out.append(s if at == -1 else chunk[at:at + len(s)])
     return out
 
 
-def _added_lines(diff: str) -> str:
-    """Added lines of a --unified=0 diff. Every line inside a hunk starts with + - or a
-    backslash, so `diff --git` and `@@` at column 0 are always headers."""
-    out, in_hunk = [], False
+def _added_lines(diff: str) -> list[str]:
+    """Added lines of a --unified=0 diff, one text per file. Every line inside a hunk starts
+    with + - or a backslash, so `diff --git` and `@@` at column 0 are always headers."""
+    files, out, in_hunk = [], [], False
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
             in_hunk = False
+            out = []
+            files.append(out)
         elif line.startswith("@@ "):
             in_hunk = True
         elif in_hunk and line.startswith("+"):
             out.append(line[1:])
-    return "\n".join(out)
+    return ["\n".join(lines) for lines in files if lines]
 
 
 def _run_git_keep_cr(args: list[str], cwd: str) -> subprocess.CompletedProcess:
@@ -335,15 +415,36 @@ def _git_out(run, args: list[str], worktree: str) -> str:
     return proc.stdout or ""
 
 
-def _commit_text(run, worktree: str, revs: list[str]) -> str:
-    """Messages plus the added lines of each commit in `revs`. Commit by commit, because a
-    push publishes the whole history: a secret that a later commit removes still leaks."""
+def _commit_text(run, worktree: str, revs: list[str]) -> list[str]:
+    """Messages, then the added lines of each file in each commit of `revs`. Commit by commit,
+    because a push publishes the whole history: a secret that a later commit removes still
+    leaks. Empty when `revs` holds no commit."""
     messages = _git_out(run, ["log", "--format=%B", *revs, "--"], worktree)
     if not messages.strip():
-        return ""
+        return []
     patches = _git_out(run, [*_LOG_PATCH, *revs, "--"], worktree)
     # gitleaks skips input that looks binary, and a committed image is full of NULs.
-    return (messages + "\n" + _added_lines(patches)).replace("\0", "")
+    return [piece.replace("\0", "") for piece in (messages, *_added_lines(patches))]
+
+
+def _head_config(run, worktree: str) -> str:
+    """The gitleaks config committed at HEAD. Never the file in the working tree, which can
+    hold an edit that no commit guard has seen."""
+    try:
+        text = _git_out(run, ["show", f"HEAD:{SCAN_CONFIG_FILES[0]}"], worktree)
+    except _GitFailed as e:
+        raise ScanUnavailable("no gitleaks config at HEAD") from e
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ScanUnavailable("gitleaks config at HEAD is not valid TOML") from e
+    if "\ufffd" in text:
+        raise ScanUnavailable("gitleaks config at HEAD is not valid UTF-8")
+    # gitleaks reads its keys in any case. The other file would not come from this commit.
+    if any(k.lower() == "extend" and isinstance(v, dict) and any(n.lower() == "path" for n in v)
+           for k, v in parsed.items()):
+        raise ScanUnavailable("gitleaks config at HEAD extends another file")
+    return text
 
 
 def scan_commits(worktree: str, base: str, *, run_git=None, find=find_secrets) -> str:
@@ -362,9 +463,11 @@ def scan_commits(worktree: str, base: str, *, run_git=None, find=find_secrets) -
     if config.strip():
         return "commit changes the secret-scan config"
     try:
-        found = find(text)
+        found = find(text, _head_config(run, worktree))
     except ScanUnavailable as e:
         return f"secret scan could not run ({e})"
+    except (OSError, subprocess.SubprocessError, UnicodeError) as e:
+        return f"secret scan could not run ({type(e).__name__})"
     return "secret scan found a secret" if found else ""
 
 
@@ -387,11 +490,11 @@ def scan_unpublished(worktree: str, branch: str, *, remote: str = "origin",
         config = _git_out(run, ["log", "--format=%s", *new, "--", *SCAN_CONFIG_FILES], worktree)
         if agent_subject and any(agent_subject.match(s) for s in config.splitlines()):
             return "commit changes the secret-scan config"
-        found = find(text)
+        found = find(text, _head_config(run, worktree))
         if found:
             own = [f"refs/remotes/{remote}/{branch}", "--not", f"refs/remotes/{remote}/master"]
             known = run(["rev-parse", "--verify", "--quiet", own[0]], worktree).returncode == 0
-            published = _commit_text(run, worktree, own) if known else ""
+            published = "\n".join(_commit_text(run, worktree, own)) if known else ""
             found = [s for s in found if s not in published]
     except (OSError, subprocess.SubprocessError, UnicodeError) as e:
         return f"secret scan could not run ({type(e).__name__})"

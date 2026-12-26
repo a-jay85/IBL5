@@ -4,6 +4,8 @@ import subprocess
 import sys
 import uuid
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -360,6 +362,54 @@ def test_total_truncation_shows_count():
     out = _section(_rec(files=[fl.path for fl in losses]), losses)
     assert out.count("- (master) ") == 120
     assert "... and 40 more lines not shown (40 lost in this file)" in out
+
+
+_KEY = ["-----BEGIN RSA PRIVATE " + "KEY-----",
+        *[f"{i:02d}" + ("Zk4" + "Tq9w") * 9 for i in range(60)],
+        "-----END RSA PRIVATE " + "KEY-----"]
+
+
+_SHORT_KEY = [*_KEY[:9], _KEY[-1]]
+
+
+def _key_shown(out):
+    return [ln for ln in _KEY[1:-1] if ln[:14] in out]
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param(["one", *_SHORT_KEY, "two"], id="all_lines_shown"),
+    pytest.param(["one", *_KEY, "two"], id="ends_past_the_shown_lines"),
+])
+def test_lost_key_is_masked_as_one_block(lines):
+    fl = cr.FileLoss(path="a.sh", master_lost=lines, branch_lost=["kept branch line"],
+                     moved=[("kept moved line", "b.sh")])
+    block, used = cr._detail_block(fl, 120)
+    out = "\n".join(block)
+    assert not _key_shown(out)
+    assert "- (master) one" in out
+    shown = [ln for ln in block if ln.startswith("- (")]
+    assert used == len(shown) == min(cr.PER_FILE_LINES, len(lines) + 2)
+    if len(shown) == len(lines) + 2:
+        assert shown[-3:] == ["- (master) two", "- (branch) kept branch line",
+                              "- (moved to b.sh) kept moved line"]
+
+
+@pytest.mark.parametrize("moved_to_other", [False, True], ids=["lost", "moved"])
+def test_lost_key_body_is_masked_when_its_first_and_last_lines_were_kept(tmp_path, moved_to_other):
+    """The lost lines alone show no sign of a key. Only the whole file does."""
+    whole = "top line\n" + "\n".join(_SHORT_KEY) + "\nplain lost line\n"
+    resolved = {"a.sh": f"top line\n{_KEY[0]}\n{_KEY[-1]}\n"}
+    if moved_to_other:
+        resolved["b.sh"] = "\n".join(_SHORT_KEY[1:-1]) + "\n"
+    repo = _build_repo(tmp_path, base={"a.sh": "top line\n", "b.sh": "bee line\n"},
+                       master={"a.sh": whole}, branch={"a.sh": "top line\nbranch line\n"},
+                       resolved=resolved)
+    rec = _record_for(tmp_path, repo, "feature", ["a.sh"])
+    loss = cr.file_loss(repo["repo"], rec, "a.sh", repo["head"])
+    assert "plain lost line" in loss.master_lost
+    assert len(loss.master_lost) + len(loss.moved) == 9
+    assert bool(loss.moved) is moved_to_other
+    assert not _key_shown("\n".join(cr._detail_block(loss, 120)[0]))
 
 
 def test_hostile_sticky_marker_line_neutralized():

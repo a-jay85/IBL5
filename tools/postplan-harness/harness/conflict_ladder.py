@@ -20,6 +20,7 @@ from typing import Callable, Mapping, Optional
 
 from .state import HarnessError
 from . import public_cut, snapshot_regen
+from .secret_scan import SCAN_CONFIG_FILES
 
 RUNG_REGEN = "regen"          # Phase 3
 RUNG_OPUS = "opus-retry"      # Phase 4
@@ -142,6 +143,10 @@ def amend_merge(ctx: LadderContext, touched) -> str:
     rc, _ = ctx.run_out("diff", "--cached", "--quiet")
     if rc == 0:
         return "rung made no change"
+    # The amended commit keeps a person's subject, so the push scan would trust the edit.
+    rc, _ = ctx.run_out("diff", "--cached", "--quiet", "--", *SCAN_CONFIG_FILES)
+    if rc != 0:
+        return "rung changed the secret-scan config"
     env = {**os.environ, "GIT_EDITOR": "true"}
     proc = subprocess.run(
         ["git", "-C", ctx.worktree, "-c", "core.editor=true",

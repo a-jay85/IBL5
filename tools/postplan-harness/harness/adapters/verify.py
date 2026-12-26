@@ -64,8 +64,9 @@ def fail_log_lines(tracks: list[TrackResult]) -> list[str]:
     for t in tracks:
         if t.status != "fail":
             continue
-        tail = [ln for ln in t.evidence.strip().splitlines() if ln.strip()]
-        lines.append(f"phase5 FAIL {t.name}: {public_cut.cut(tail[-1], 200) if tail else '(no output)'}")
+        # Masked before the pick: the last line alone can be the end of a key.
+        tail = [ln for ln in public_cut.mask(t.evidence).splitlines() if ln.strip()]
+        lines.append(f"phase5 FAIL {t.name}: {tail[-1].strip()[:200] if tail else '(no output)'}")
     return lines
 
 

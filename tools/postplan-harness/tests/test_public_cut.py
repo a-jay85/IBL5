@@ -70,6 +70,19 @@ def test_cut_of_plain_text_is_the_plain_slice(tail):
     assert public_cut.cut(text, 100, tail=tail) == (text[-100:] if tail else text[:100])
 
 
+def test_mask_lines_masks_a_key_over_many_lines():
+    key = ["-----BEGIN RSA PRIVATE " + "KEY-----", *[("Zk4" + "Tq9w") * 9] * 6,
+           "-----END RSA PRIVATE " + "KEY-----"]
+    out = public_cut.mask_lines(["before", *key, "after"])
+    assert (len(out), out[0], out[-1]) == (10, "before", "after")
+    assert not [ln for ln in key if ln in out]
+    assert public_cut.mask_lines([]) == []
+
+
+def test_mask_lines_without_a_scan_withholds_each_line(no_scan):
+    assert public_cut.mask_lines(["a", "b"]) == [public_cut.WITHHELD] * 2
+
+
 def test_cut_without_a_scan_withholds_but_keeps_markers(no_scan):
     out = public_cut.cut(_head(200, _MARKER), 200, keep=(_MARKER, "absent"))
     assert out == f"{public_cut.WITHHELD} {_MARKER}"

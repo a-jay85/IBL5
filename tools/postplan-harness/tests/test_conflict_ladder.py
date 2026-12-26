@@ -298,6 +298,27 @@ def test_guard_rejects_surviving_markers(tmp_path, key):
     assert _head(d) == merge
 
 
+@pytest.mark.parametrize("reported", [True, False])
+def test_ladder_drops_a_rung_that_changes_the_scan_config(tmp_path, key, reported):
+    """The amended merge keeps a person's subject, so the push scan would trust the edit."""
+    d = tmp_path / "repo"
+    pre, master, merge = _build_merge_repo(
+        d, {"a.txt": "base\n", ".gitleaks.toml": "# a\n"}, {"a.txt": "feature\nkeep-me\n"},
+        {"a.txt": "master\n"}, {"a.txt": "master\n"})
+    ctx = _ctx(d, key, pre, master, ("a.txt",), _keepme_prove(d))
+
+    def loosen(c, p):
+        (Path(c.worktree) / ".gitleaks.toml").write_text("# b\n")
+        attempt = _write_keepme(c, p)
+        return RungAttempt(True, (*attempt.touched, ".gitleaks.toml")) if reported else attempt
+
+    out = run_ladder(ctx, _KEEPME_PROOF, (("loosen", loosen),))
+    assert out.rung == ""
+    assert out.trail == ("loosen: rung changed the secret-scan config",)
+    assert _head(d) == merge
+    assert (d / ".gitleaks.toml").read_text() == "# a\n"
+
+
 def test_guard_rejects_rewritten_parents(tmp_path, key):
     d, pre, master, merge = _a_repo(tmp_path)
     ctx = _ctx(d, key, pre, master, ("a.txt",), _keepme_prove(d))

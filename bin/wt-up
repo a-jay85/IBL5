@@ -116,6 +116,10 @@ if [ "$FORCE" = false ]; then
             echo "No website-affecting changes vs master — skipping preview." >&2
             echo "  (docs / .claude / host bin / utility-only diff)" >&2
             echo "  Pass --force to build anyway." >&2
+            # bin/wt-preview passes a file here to tell this skip from a build.
+            if [ -n "${WT_UP_SKIP_MARKER:-}" ]; then
+                echo skipped > "$WT_UP_SKIP_MARKER" || true
+            fi
             exit 0
         fi
     fi

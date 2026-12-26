@@ -19,6 +19,9 @@
 #      - already running: left as is;
 #      - stopped containers exist: docker start them (same DB as before);
 #      - otherwise, or with --fresh or any wt-up args: bin/wt-up (fresh DB).
+#        bin/wt-up builds nothing when the branch has no website-affecting change;
+#        that is reported with no URL, and --force (passed to wt-up) builds anyway.
+#        wt-up signals the skip by writing the file named in WT_UP_SKIP_MARKER.
 #
 # Exit: 0 ok or --help; 2 usage error; otherwise the docker start or wt-up exit code.
 # A failed stop of another stack is reported and does not block the switch.
@@ -174,9 +177,14 @@ if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
   fi
 fi
 
-"$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
+skip_marker=$(mktemp) || exit 1
+trap 'rm -f "$skip_marker"' EXIT
+WT_UP_SKIP_MARKER="$skip_marker" "$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
 rc=$?
-if [ "$rc" -eq 0 ]; then
+if [ "$rc" -eq 0 ] && [ -s "$skip_marker" ]; then
+  echo "nothing built for $TARGET: no website-affecting changes vs master"
+  echo "to build anyway: bin/wt-preview $TARGET --force"
+elif [ "$rc" -eq 0 ]; then
   # wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
   slug=$(slug_of "$TARGET_WT")
   url="http://$slug.localhost/ibl5/"

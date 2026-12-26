@@ -224,6 +224,38 @@ case_wt_up_fails() {
   ! grep -qF started <<< "$OUT" || fail wt-up-fails "printed started on failure"
 }
 
+# Runs the real bin/wt-up on a docs-only branch, so both sides of the skip signal are
+# covered. wt-up finds worktrees in <root>/../IBL5-worktrees; the docker stub stays
+# on PATH, so a build attempt fails without touching a real container.
+case_wt_up_skip_not_reported_started() {
+  reset_case
+  rm "$T/stub/git"
+  local root="$T/real" wts="$T/IBL5-worktrees" wt="$T/IBL5-worktrees/b"
+  rm -rf "$root" "$wts"
+  mkdir -p "$root/bin" "$wt/docs"
+  cp "$REPO/bin/wt-preview" "$REPO/bin/wt-up" "$REPO/bin/website-affecting" "$root/bin/"
+  cp -R "$REPO/bin/lib" "$root/bin/lib"
+  local g=(env HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 git -C "$wt" -c user.name=t -c user.email=t@example.invalid)
+  "${g[@]}" init -q
+  "${g[@]}" symbolic-ref HEAD refs/heads/master
+  "${g[@]}" commit -q --allow-empty -m base
+  "${g[@]}" checkout -q -b docs-only
+  echo note > "$wt/docs/note.md"
+  "${g[@]}" add docs/note.md
+  "${g[@]}" commit -q -m docs
+  RC=0
+  OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+    WT_PREVIEW_PARENT="$wts" WT_PREVIEW_QUEUE_DIR="$T/home/queue" \
+    WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
+    "$root/bin/wt-preview" b 2>"$T/err") || RC=$?
+  ERR=$(cat "$T/err")
+  expect_eq wt-up-skip "exit" "$RC" 0
+  want wt-up-skip "wt-up skipped" "$ERR" "skipping preview"
+  want wt-up-skip "says nothing built" "$OUT" "nothing built for b"
+  want wt-up-skip "names --force" "$OUT" "bin/wt-preview b --force"
+  ! grep -qE 'started|http://' <<< "$OUT" || fail wt-up-skip "claims a running stack: $OUT"
+}
+
 case_usage_errors() {
   reset_case
   run_wp
@@ -280,6 +312,7 @@ case_fresh_and_args_run_wt_up
 case_pr_slug_and_pool
 case_docker_start_fails
 case_wt_up_fails
+case_wt_up_skip_not_reported_started
 case_usage_errors
 
 if [ "$FAILS" -eq 0 ]; then

@@ -456,6 +456,29 @@ for or_site in claim wtlock; do
     fi
 done
 
+# orphan_clear_retaken_mutex_spared: the mutex changes hands between the owner read and
+# kill -0 (the old holder released and exited, a new run ran mkdir). The kill override makes
+# that swap. The new holder has either written its pid or not yet.
+for rt_new in "$$" ""; do
+    rt_case="orphan_clear_retaken_mutex_spared_${rt_new:+claimed}"
+    [ -n "$rt_new" ] || rt_case="${rt_case}unclaimed"
+    M="$T/rt-${rt_new:-empty}.reclaim.lock"
+    mkdir "$M" && dead_pid > "$M/owner"
+    (
+        kill() {
+            command rm -rf "$M" && command mkdir "$M" || return 1
+            [ -z "$rt_new" ] || printf '%s\n' "$rt_new" > "$M/owner"
+            return 1
+        }
+        claim_clear_orphan "$M" _claim_reclaim_orphaned
+    ); rt_rc=$?
+    if [ "$rt_rc" = 1 ] && [ -d "$M" ] && [ "$(cat "$M/owner" 2>/dev/null)" = "$rt_new" ]; then
+        ok "$rt_case"
+    else
+        fail "$rt_case" "rc=$rt_rc mutex=$([ -e "$M" ] && echo present || echo absent)"
+    fi
+done
+
 # orphan_clear_held_guard_refused: another process holds the flock on the parent dir, so the
 # orphan stays. The holder takes LOCK_SH, so a guard weakened to a shared lock fails here too.
 mkdir "$T/gd"

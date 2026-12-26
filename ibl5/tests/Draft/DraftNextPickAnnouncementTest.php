@@ -9,6 +9,7 @@ use Draft\Contracts\DraftRepositoryInterface;
 use Draft\Contracts\DraftServiceInterface;
 use Draft\Contracts\DraftViewInterface;
 use Draft\DraftController;
+use Draft\DraftProcessor;
 use Draft\DraftValidator;
 use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
@@ -52,6 +53,15 @@ final class DraftNextPickAnnouncementTest extends TestCase
         self::assertSame(
             [['createNextTeamMessage', self::BASE, 123456789, self::SEASON_YEAR]],
             $this->nextPickCalls
+        );
+    }
+
+    public function testNamesTeamWithoutMentionOrConclusion(): void
+    {
+        self::assertSame(
+            self::BASE . "\n    The **Metros** are on the clock!\n"
+                . 'https://www.iblhoops.net/ibl5/modules.php?name=Draft',
+            (new DraftProcessor())->createTeamOnTheClockMessage(self::BASE, 'Metros')
         );
     }
 

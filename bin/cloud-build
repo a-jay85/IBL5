@@ -290,11 +290,17 @@ check_home_files() {
 # has no other backtick on its opening line, so a code span that starts a line opens nothing. Only
 # a line with a mark of the same kind, at least as long and nothing else, closes it.
 # An opening mark can also follow a list marker or a quote mark: "- ```bash". A fence that opens
-# in a quote has the quote mark on its other lines too, so those lose it.
+# in a quote has the quote mark on its other lines too, so those lose it. The quote
+# and its fence end at a blank line, or at a line without the mark once an earlier one had it. A
+# plan that marks only the opening line still reads as one fence, and a bare closing mark still closes.
 # shellcheck disable=SC2016 # awk reads the $0, not the shell
 FENCE_AWK='
     function fence_line(    line, mark, rest) {
         line = $0
+        if (fence != "" && quoted) {
+            if (line ~ /^[ \t]*>/) quoted = 2
+            else if (line ~ /^[ \t]*$/ || (quoted == 2 && line !~ /^[ \t]*(```+|~~~+)[ \t]*$/)) fence = ""
+        }
         if (fence == "") {
             if (match(line, /^[ \t]*(([-*+]|[0-9]+[.)])[ \t]+|>[ \t]*)+/)) {
                 quoted = (substr(line, 1, RLENGTH) ~ />/)
@@ -474,8 +480,9 @@ CODE_PLACE_RE='^[^A-Za-z`]*([Ii]n|[Ii]nside|[Tt]he|[Aa]) [^,.;]{0,60}(Repository
 CODE_SUBJECT_RE='(Repository|Service|[Cc]lass|[Mm]ethod|[Ff]unction|[Mm]igration|\.php|\.sql).*([Qq]uery|[Ss]elect|[Cc]ount|[Cc]heck|[Cc]onfirm|[Vv]erify|[Rr]ead)'
 # Running the app or its database outside a test. Read in every paragraph too.
 # A name after "run", "with" and so on is a command. Elsewhere it may only be a file to edit.
-# What may stand between "run" and the command: a cd, a wrapper such as sudo, a variable.
-CMD_PRE_RE='(cd [^`;|&]* && )?((sudo|time|nohup|nice|exec|command|env|timeout [0-9]+[smh]?|[A-Z_][A-Z0-9_]*=[^ `;|&]*) +)*'
+# What may stand between "run" and the command: a cd, a wrapper such as sudo, a variable, a shell
+# word such as "if" or "do".
+CMD_PRE_RE='(cd [^`;|&]* && )?((sudo|time|nohup|nice|exec|command|env|if|elif|then|else|while|until|do|!|\{|timeout [0-9]+[smh]?|[A-Z_][A-Z0-9_]*=[^ `;|&]*) +)*'
 CMD_LEAD_RE='([Rr](e-?)?un(s|ning)?:?|[Ee]xecutes?|[Ii]nvokes?|[Tt]hen|[Ww]ith|[Vv]ia|[Uu]s(e|ing)|[Tt]hrough|;|&&|\|) +(the )?[*_]*`?'"$CMD_PRE_RE"
 # An interpreter counts only with a script file, and not with -n (syntax check) or -m.
 SCRIPT_RUN_RE="(bash|sh|zsh|python3?|node|perl|ruby|bun) (-[a-lo-zA-Z]+ )*[^ \`;|&-]([^ \`;|&]*/[^ \`;|&]*|[^ \`;|&]*\.(sh|bash|py|js|mjs|cjs|ts|pl|rb|php))"
@@ -484,6 +491,11 @@ BIN_OR_SCRIPT_RE="((\./|ibl5/)?bin/[a-z0-9-]+|$SCRIPT_RUN_RE|[^ \`;|&]*/[^ \`;|&
 SPAN_RUN_RE="\`${CMD_PRE_RE}$SCRIPT_RUN_RE|\`([^\`]*[|;&] *)?${CMD_PRE_RE}([^ \`;|&]*/)?(mysql|mariadb) +[A-Za-z_\$\"{]"
 # "Run A and B", where app_use has already put " ; " in place of the safe A.
 RUN_LIST_RE="[Rr]un(s|ning)?:? ?([ ,\`]|and|then|or|plus)*;([^A-Za-z.\`]*\`?([ ,;]|and|then|or|plus)*)+\`?${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}"
+# "Run `A x` and `B`", and "Run A x and B" once app_use has put " ; " in place of the safe A.
+RUN_JOIN_RE='([ ,]|and|then|or|plus|also)'
+RUN_SPANS_RE="[Rr]un(s|ning)?:? +(the )?\`[^\`]*\`($RUN_JOIN_RE*\`[^\`]*\`)*$RUN_JOIN_RE+\`${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}|[Rr]un(s|ning)?:? *;( +[^ \`;|&,.]+){1,4}(,|,? +(and|then|or|plus))$RUN_JOIN_RE* +${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}"
+# A command inside $( ) or a subshell, one that xargs or find -exec starts, and php on a variable.
+NESTED_RUN_RE="([\$<]\(|\`\() *${CMD_PRE_RE}${BIN_OR_SCRIPT_RE}|(xargs( +-[^ \`;|&]*( +([0-9]+|\{\}|%|'[^']*'))?)*|-exec(dir)?) +${CMD_PRE_RE}(${BIN_OR_SCRIPT_RE}|(php|bash|sh|zsh|python3?|node|perl|ruby|bun|mysql|mariadb)( +(-[a-lo-zA-Z]|[{\"\$+;|&])| *[\`;|&]| *\$))|(^|[^A-Za-z0-9_./-])php +\"?\\\$[A-Za-z_{]"
 APP_RUN_RE="(^|[^A-Za-z0-9_./-])(php (-|[^ \`;|&]*[/.])[^ \`;|&]*|([^ \`;|&]*/)?(mysql|mariadb) ([-<][^ \`]*|[A-Za-z0-9_\$\"{}-]+ +(-[A-Za-z-][^ \`]*|<))|wget [^ \`]+)|${CMD_LEAD_RE}${BIN_OR_SCRIPT_RE}"
 # A package script or a make target. SAFE_RUN_RE drops the known test, lint and build ones first.
 PM_RUN_RE="(\`|(^|[^A-Za-z])([Rr](e-?)?un(s|ning)?|[Ee]xecutes?|[Ii]nvokes?|[Uu]s(e|ing)|[Vv]ia|[Ww]ith):? +(the )?\`?|(;|&&|\|) *)${CMD_PRE_RE}((composer|npm|yarn|pnpm|bun)$PM_FLAGS_RE +(run|run-script|exec|x|dlx) +[a-z@]|(composer|yarn|pnpm|bun)$PM_FLAGS_RE +[a-z]+[:-][a-z]|(composer|npm|yarn|pnpm|bun)$PM_FLAGS_RE +seed|(make|just) +[a-z][a-z0-9_:-]*([^a-z0-9_: -]|\$))|[Rr]un make +[a-z]"
@@ -544,8 +556,16 @@ plan_units() {
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
         fence == "" && /^ *(([-*+]|[0-9]+[.)]) +|> *)+(```|~~~)/ { flush() }
-        fence_line() { u = u " ; "; blank = 0; next }
-        x && /^[ -]*(row|file|match|replace|check):/ { next }  # check_mutations reads these
+        { was = fence }
+        fence_line() { u = u " ; "; blank = cont = 0; next }
+        was != "" && fence == "" { u = u " ; " }
+        # The gate runs a check line, so it is a step of its own.
+        x && /^[ -]*check:/ {
+            sub(/^[ -]*check: */, ""); gsub(/`/, ""); flush()
+            if ($0 != "") print (s + 0) "\tp\tRun `" $0 "`."
+            next
+        }
+        x && /^[ -]*(row|file|match|replace):/ { next }
         fence {  # one code span per command; a trailing \ continues it
             gsub(/`/, ""); sub(/^ *([$] +)?/, ""); more = sub(/\\ *$/, "")
             if (!cont && !more && $0 ~ /^ *$/) next  # an inner mark or a blank line is no command
@@ -620,7 +640,7 @@ app_use() {  # <unit> [list intro]: prints the first step that acts on the site 
     fi
     # The match can take the ";" before the next command, so put one back.
     rest=$(sed -E "s~$SAFE_RUN_RE~ ; ~g" <<<"$1") || { echo "$UNREADABLE"; return; }
-    hit=$(first_hit "$rest" "$APP_RUN_RE" "$SPAN_RUN_RE" "$RUN_LIST_RE" "$APP_URL_RE" "$PM_RUN_RE" "$SPAN_SUBJECT_RE")
+    hit=$(first_hit "$rest" "$APP_RUN_RE" "$SPAN_RUN_RE" "$RUN_LIST_RE" "$RUN_SPANS_RE" "$NESTED_RUN_RE" "$APP_URL_RE" "$PM_RUN_RE" "$SPAN_SUBJECT_RE")
     if [ -z "$hit" ]; then
         # "the change to" and then a quoted command names a file.
         named=$(sed -E 's~(^|[^A-Za-z])(to|in|into|inside|of|from|[Ee]dit) +`~\1 ~g' <<<"$rest") \
@@ -836,7 +856,7 @@ check_text() {
     FLAT=""
     # Phrases wrap across lines in real plans, so the rules read one long line.
     if ! plan_is_text || ! PLAN_TEXT=$(plan_text) \
-        || ! FLAT=$(tr -s '[:space:]' ' ' <<<"$PLAN_TEXT") || [ -z "${FLAT// /}" ]; then
+        || ! FLAT=$(tr -s '[:space:]' ' ' <<<"$PLAN_TEXT") || [[ "$FLAT" != *[![:space:]]* ]]; then
         REFUSALS+=('is not clean UTF-8 text, or a text tool failed, so it could not be checked')
         return 0
     fi

@@ -1293,7 +1293,72 @@ stack_gate_shapes() {
     done
 }
 
+# A command can also sit after a shell word, inside $( ), behind xargs, late in a list of runs,
+# or on a mutation check line.
+stack_nested_commands() {
+    local step fence=$'Next:\n```bash\n' start
+    for step in 'if bin/db-migrate; then echo ok; fi' 'OUT=$(bin/db-migrate)' 'echo "$(bin/db-migrate)"' \
+        'for f in a b; do bin/db-migrate; done' 'while ! bin/db-migrate; do sleep 1; done' '(bin/db-migrate)' \
+        'ls ibl5/scripts | xargs -n1 php' 'ls ibl5/scripts | xargs -I {} php {}' 'ls a | xargs bash -x' 'ls a | xargs bin/db-migrate' \
+        'find ibl5/scripts -name "a*" -exec php {} \;' 'for f in a b; do php "$f"; done'; do
+        stack_blocked_case "$fence$step"$'\n```' 'uses the app outside a test'
+    done
+    for step in 'if bin/check-docs; then echo ok; fi' 'OUT=$(bin/check-docs)' 'for f in a b; do php -l "$f"; done' \
+        'ls ibl5/classes | xargs -n1 php -l' 'ls bin | xargs bash -n' 'ls ibl5 | xargs -n1 grep -l bin/load.sh'; do
+        tests_only_case "nested safe command [$step]" "$STACK_DB_STEP$fence$step"$'\n```'
+    done
+
+    for step in 'Run `bin/wt-db-test demo` and `bin/db-migrate`.' \
+        'Run `git status` and `bin/db-migrate`.' 'Run `git status`, `bin/check-docs a b`, then `python3 scripts/load.py`.' \
+        'Run bin/wt-db-test demo and bin/db-migrate.'; do
+        stack_blocked_case "$step" 'uses the app outside a test'
+    done
+    # `bin/test db` breaks a second rule, so this plan has two reasons.
+    new_env
+    mk_plan "$STACK_DB_STEP"'Run `bin/test db` and `bin/db-migrate`.'
+    run_cb demo --dry-run
+    h_contains 'blocked after bin/test db' "$OUT" 'starts a local stack: bin/wt-stack start (uses the app outside a test'
+    for step in 'Run `bin/wt-db-test demo` and edit `bin/db-migrate`.' 'Run `git status` and `bin/check-docs a`.' \
+        'Run `bin/wt-db-test demo`. Edit `bin/db-migrate`.' 'Run bin/wt-db-test demo and edit bin/db-migrate.'; do
+        tests_only_case "safe list of runs [$step]" "$STACK_DB_STEP$step"
+    done
+
+    start=$'\n\n## Executable Mutations\n\n- file: a.php\n  check: '
+    for step in 'bin/db-migrate' 'php scripts/rebuild.php' '`bin/db-migrate`' 'cd ibl5 && php scripts/rebuild.php'; do
+        stack_blocked_case "$start$step" 'uses the app outside a test'
+    done
+    for step in 'grep -q x ibl5/a.php' '! grep -q x bin/db-migrate' 'bash bin/test-cloud-build rules' \
+        'cd ibl5 && vendor/bin/phpunit --filter FooTest' 'python3 -m pytest tests/test_a.py' 'php -l ibl5/a.php'; do
+        tests_only_case "safe check line [$step]" "$STACK_DB_STEP$start$step"
+    done
+}
+
+# A quote that ends takes its open fence with it, so the text below is read as prose.
+stack_unclosed_quoted_fence() {
+    local after
+    for after in $'\n\nClick Save on the roster.' $'\nClick Save on the roster.' \
+        $'\n\nClick Save on the roster.\n\n```bash\nbin/check-docs\n```'; do
+        stack_blocked_case $'> ```bash\n> bin/check-docs'"$after" 'acts on the site'
+    done
+    stack_blocked_case $'> ```bash\nbin/check-docs\n\nClick Save on the roster.\n\n```bash\nbin/check-docs\n```' 'acts on the site'
+    tests_only_case 'quote ends an open fence' "$STACK_DB_STEP"$'> ```bash\n> bin/check-docs\n\nEdit the roster class.\n\n```bash\nbin/check-docs\n```'
+    stack_blocked_case $'> ```bash\n> bin/check-docs\n\n```bash\nbin/check-docs\n\nEdit the roster class.' 'a code fence on line'
+}
+
+# The blank-text check must not slow down with the square of the plan size.
+case_large_plan() {
+    local body began
+    body=$(awk 'BEGIN { for (i = 0; i < 20000; i++) print "Edit the roster class and keep its name as it is now." }')
+    new_env
+    mk_plan "$body"
+    began=$SECONDS
+    LC_ALL=C.UTF-8 run_cb demo --dry-run  # the old check was slowest on multibyte text
+    h_eq "large plan: read in under 30 s" yes "$([ $((SECONDS - began)) -lt 30 ] && echo yes || echo "no, $((SECONDS - began)) s")"
+}
+
 case_stack_blocked() {
+    stack_nested_commands
+    stack_unclosed_quoted_fence
     stack_blocked_case 'Then fetch `http://demo.localhost/ibl5/modules.php?name=Team`.' 'opens a page on the local stack'
     stack_blocked_case 'Then open the trade page.' 'opens a page on the local stack'
     # No phase holds a spec run command, and the red run is still asked for.
@@ -1958,7 +2023,7 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-label-job-gate — regression test for the label-job gate.
+# The historical case drops the gremlins-full if: line (PR #4643, backlog#2413) from
+# a copy of the real mutation.yml. The other cases write throwaway workflows and
+# assert the check's exit code and what it printed.
+#
+# Run: bin/test-check-workflow-label-job-gate  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-label-job-gate"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+MUT="$REPO/.github/workflows/mutation.yml"
+h_tmp TMP
+
+# write_wf <body>  → echoes the path of a fresh file holding <body>. Uses mktemp
+# (not a counter): this runs in a $(...) subshell, so a counter would not persist.
+write_wf() {
+  local f
+  f="$(mktemp "$TMP/wf.XXXXXX")"
+  printf '%s\n' "$1" > "$f"
+  printf '%s' "$f"
+}
+
+expect() { # name want-exit got-exit
+  if [ "$3" -eq "$2" ]; then
+    h_pass "$1 (exit $3)"
+  else
+    h_fail "$1" "expected exit $2, got $3: $out"
+  fi
+}
+
+# run_case <name> <want-exit> [check args ...]  → sets $out (stdout and stderr).
+run_case() {
+  local name="$1" want="$2" rc
+  shift 2
+  out="$("$CHECK" "$@" 2>&1)"
+  rc=$?
+  expect "$name" "$want" "$rc"
+}
+
+# run_in <name> <want-exit> <dir>  → runs the default mode from <dir>.
+run_in() {
+  local rc
+  out="$(cd "$3" && "$CHECK" 2>&1)"
+  rc=$?
+  expect "$1" "$2" "$rc"
+}
+
+has() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_pass "$1 prints [$2]"
+  else
+    h_fail "$1" "output lacks [$2]: $out"
+  fi
+}
+
+lacks() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_fail "$1" "output holds [$2]: $out"
+  else
+    h_pass "$1 omits [$2]"
+  fi
+}
+
+ON_L='on:
+  pull_request:
+    types: [labeled]'
+
+# j <id> [if-line] [needs-line]  → one job; either line may be empty.
+j() {
+  printf '  %s:\n' "$1"
+  [ -z "${2:-}" ] || printf '    %s\n' "$2"
+  [ -z "${3:-}" ] || printf '    %s\n' "$3"
+  printf '    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n'
+}
+# jobs_case <name> <want-exit> <token> <on-block> <jobs>
+jobs_case() {
+  run_case "$1" "$2" "$(write_wf "$4
+jobs:
+$5")"
+  has "$1" "$3"
+}
+G="$(j g "if: github.event.label.name == 'x'")"
+
+# --- historical occurrence (PR #4643, both review threads): gremlins-full with no if: ---
+HIST_IF="    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+grep -vxF -- "$HIST_IF" "$MUT" > "$TMP/mutation.yml"
+removed=$(( $(wc -l < "$MUT") - $(wc -l < "$TMP/mutation.yml") ))
+if [ "$removed" -eq 1 ]; then h_pass hist-drops-one-line
+else h_fail hist-drops-one-line "dropped $removed lines from mutation.yml, want 1; update HIST_IF"; fi
+run_case hist-gremlins-full 1 "$TMP/mutation.yml"
+has hist-gremlins-full 'job gremlins-full: FAIL (no job-level if:'
+has hist-gremlins-full 'job coverage: pass (needs mirror-ready)'
+
+# --- own if: ---------------------------------------------------------------------
+jobs_case own-label 0 'job g: pass (own if)' "$ON_L" "$G"
+jobs_case own-not-pr 0 'job a: pass (own if)' "$ON_L" "$(j a "if: github.event_name != 'pull_request'")"
+jobs_case pr-event-only 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event_name == 'pull_request' && github.actor != 'x'")"
+jobs_case pr-labels-near-miss 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: contains(github.event.pull_request.labels.*.name, 'x')")"
+jobs_case own-label-not-equal 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event.label.name != 'x'")"
+jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: >-
+      github.actor != 'y' &&
+      github.event.label.name == 'x'")"
+jobs_case step-if-is-not-job-if 1 'job a: FAIL (no job-level if:' "$ON_L" \
+  "$(j a)
+      - if: github.event.label.name == 'x'
+        run: true"
+
+# --- needs: chain ----------------------------------------------------------------
+jobs_case chain-transitive 0 'job b: pass (needs a)' "$ON_L" "$(j b '' 'needs: a')
+$(j a '' 'needs: [g]')
+$G"
+jobs_case chain-block-list 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a '' 'needs:
+      - g')"
+jobs_case chain-to-ungated 1 'job a: FAIL' "$ON_L" "$(j u)
+$(j a '' 'needs: u')"
+jobs_case chain-failure-only 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a 'if: failure()' 'needs: g')"
+jobs_case chain-always 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a 'if: always()' 'needs: g')"
+jobs_case chain-not-cancelled 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a 'if: ${{ !cancelled() }}' 'needs: g')"
+jobs_case chain-success-or 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: success() || github.actor == 'x'" 'needs: g')"
+
+# --- needs results ---------------------------------------------------------------
+jobs_case result-gated 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && needs.g.result == 'success'" 'needs: g')"
+jobs_case result-star 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && contains(needs.*.result, 'failure')" 'needs: g')"
+jobs_case result-star-negated 1 'job a: FAIL' "$ON_L" "$G
+$(j a "if: always() && !contains(needs.*.result, 'failure')" 'needs: g')"
+jobs_case result-of-ungated 1 'job a: FAIL' "$ON_L" "$G
+$(j u)
+$(j a "if: always() && needs.u.result == 'success'" 'needs: [g, u]')"
+jobs_case result-not-success 1 'job a: FAIL' "$ON_L" "$G
+$(j a "if: always() && needs.g.result != 'success'" 'needs: g')"
+
+# --- scope -----------------------------------------------------------------------
+jobs_case scope-block-list 1 'job a: FAIL' 'on:
+  pull_request:
+    types:
+      - opened
+      - labeled' "$(j a)"
+jobs_case scope-target 1 'job a: FAIL' 'on:
+  pull_request_target:
+    types: [labeled]' "$(j a)"
+jobs_case scope-unlabeled-only 0 '0 jobs in 0 labeled workflows' 'on:
+  pull_request:
+    types: [unlabeled]  # labeled is left out' "$(j a)"
+jobs_case scope-issues-labeled 0 '0 jobs in 0 labeled workflows' 'on:
+  issues:
+    types: [labeled]
+  pull_request:' "$(j a)"
+
+# --- unreadable YAML fails -------------------------------------------------------
+jobs_case flow-job 1 'FAIL (unparseable' "$ON_L" "$G
+  a: {runs-on: ubuntu-26.04, steps: [{run: 'true'}]}"
+jobs_case flow-job-out-of-scope 0 '0 jobs in 0 labeled workflows' 'on: push' \
+  "  a: {runs-on: ubuntu-26.04, steps: [{run: 'true'}]}"
+
+# --- allowlist: green before and after PR #5049 ----------------------------------
+mkdir "$TMP/pre" "$TMP/post"
+printf '%s\njobs:\n%s\n' "$ON_L" "$(j trigger)" > "$TMP/pre/human-signoff-trigger.yml"
+printf '%s\njobs:\n%s\n' "$ON_L" "$(j trigger "if: github.event.label.name == null || github.event.label.name == 'human-approved'")" \
+  > "$TMP/post/human-signoff-trigger.yml"
+run_case allow-pre-5049 0 "$TMP/pre/human-signoff-trigger.yml"
+has allow-pre-5049 'job trigger: allowlisted'
+run_case allow-post-5049 0 "$TMP/post/human-signoff-trigger.yml"
+has allow-post-5049 'job trigger: pass (own if)'
+lacks allow-post-5049 'allowlisted'
+jobs_case allow-other-file 1 'job trigger: FAIL' "$ON_L" "$(j trigger)"
+
+# --- usage ----------------------------------------------------------------------
+run_case unknown-flag-exits-2 2 --bogus
+has unknown-flag-exits-2 'unknown option'
+run_case missing-file-exits-2 2 "$TMP/does-not-exist.yml"
+mkdir "$TMP/empty"
+run_in no-workflows-exits-2 2 "$TMP/empty"
+has no-workflows-exits-2 'no workflow files found'
+
+# --- the real tree --------------------------------------------------------------
+run_in real-tree 0 "$REPO"
+has real-tree 'mutation.yml: job coverage: pass (needs mirror-ready)'
+has real-tree 'mutation.yml: job aggregate: pass (result of gated needs)'
+has real-tree 'human-signoff-trigger.yml: job trigger: '
+
+h_done

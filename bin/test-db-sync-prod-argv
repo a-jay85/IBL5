@@ -19,7 +19,7 @@
 # RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
 # PA8-PA20 an interrupted sync, PA21 give-up drops this run's tables once,
 # W1-W12 prod schema moves mid-dump, X1 failed table-list query,
-# Y1-Y10 a signal during the sync,
+# Y1-Y16 a signal during the sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -56,6 +56,7 @@ case "$1" in
         case "$*" in
             *'# stop-clients'*) : ;;
             *'/* restore-history */'*)
+                stub-hold restore
                 if [ "${STUB_RESTORE_RC:-0}" -ne 0 ]; then
                     echo "ERROR 2002 (HY000): stub restore failure" >&2
                     exit "$STUB_RESTORE_RC"
@@ -230,7 +231,7 @@ fi
 STUB
 chmod +x "$STUBBIN/mariadb" "$STUBBIN/mariadb-dump"
 
-# STUB_HOLD lists the points where a stub stops: load, backfill, replay, state, sleep, migrate.
+# STUB_HOLD lists the points where a stub stops: load, backfill, replay, restore, state, sleep, migrate.
 # The stub marks the point held and waits for its go file, so a signal lands at a known step.
 # /bin/sleep by path, because the prod cases put a `sleep` stub first on PATH.
 cat > "$STUBBIN/stub-hold" <<'STUB'
@@ -1357,7 +1358,7 @@ OUT="$(t_run "$T_BASE" STUB_SSH_RIVAL="$T_BASE" 2>/dev/null)"
 kill "$(cat "$STUB_SSH_LOG.rival")" 2>/dev/null || true
 assert_eq "T5 never adopts another process's listener" "0 $((T_BASE + 1)) no" "$OUT"
 
-# Y1-Y13: a signal during the sync (backlog#2779). y_start puts the sync in its own process
+# Y1-Y16: a signal during the sync (backlog#2779). y_start puts the sync in its own process
 # group (set -m), so a Ctrl-C can be sent to all of it. perl puts the four signals back to
 # their defaults first. A runner that starts this harness as a background job hands down an
 # ignored SIGINT, and bash cannot trap a signal that was ignored when it started. Every kill
@@ -1527,6 +1528,35 @@ y_repaired Y13 0 0
 assert_eq "Y13 un-marks 198" "1" "$(count_in "$R_DEL" "$LOG")"
 assert_eq "Y13 never says it was replayed" "0" "$(count_in 'Replayed ' "$OUT")"
 rm -rf "$TMP/killbin"
+
+# Y14-Y15: the script alone is signalled while the last db-migrate runs. Nothing is left to
+# replay, so the only db-migrate call is the one after the history settled.
+y_late_signal() {  # <label> <signal> <want-rc>
+    r_fixture "$R_OK_BODY"
+    printf '#!/usr/bin/env bash\nstub-hold migrate\necho ended >> "$STUB_ARGV_LOG.migrate"\n' > "$MAIN/bin/db-migrate"
+    y_start migrate prod STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_PRE"
+    y_held "$1" migrate
+    kill "-$2" "$Y_PID" 2>/dev/null || true
+    sleep 0.3   # time for a script that does not wait for its child to end early
+    y_go migrate
+    y_end "$1" "$3"
+    y_repaired "$1" 0 0
+    assert_eq "$1 waits for db-migrate" "ended" "$(cat "$STUB_ARGV_LOG.migrate")"
+    assert_match "$1 says the data is in place" "interrupted after the data was loaded" "$ERR"
+    assert_eq "$1 never says nothing changed" "0" "$(count_in 'Nothing was changed' "$ERR")"
+}
+y_late_signal Y14 INT 130
+y_late_signal Y15 TERM 143
+
+# Y16: the replay failed, and Ctrl-C kills the restore that follows. The restore runs again.
+r_fixture "$R_OK_BODY"
+printf '%s\n' "$R_PRE" > "$TMP/y16.hist"
+y_start restore prod STUB_HIST="$TMP/y16.hist" STUB_POST_VERSIONS="$R_POST" STUB_DELETE_RC=1
+y_held Y16 restore
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_go restore
+y_end Y16 130
+assert_eq "Y16 the history is back" "$R_PRE" "$(cat "$TMP/y16.hist")"
 r_teardown
 
 # Y9: SIGKILL runs no trap. The list file is what is left, and stderr named it.

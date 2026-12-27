@@ -158,11 +158,11 @@ function brace_end(s, p,    len, i, c, d) {
 function command_position(pre,    seg) {
     sub(/[ \t]+$/, "", pre)
     if (pre == "" || pre ~ /(;|\)|\{|&&|\|\|)$/) return 1
-    if (pre ~ /(^|[ \t;])(then|do|else)$/) return 1
+    if (pre ~ /(^|[ \t;])(then|do|else|if|elif|while|until|!)$/) return 1
     seg = pre
     sub(/^.*(;|\)|\{|\(|&&|\|\|)/, "", seg)
     sub(/^[ \t]+/, "", seg)
-    sub(/^(then|do|else)[ \t]+/, "", seg)
+    while (sub(/^(then|do|else|if|elif|while|until|!)[ \t]+/, "", seg)) { }
     return seg ~ /^(local|declare|readonly|export|typeset)([ \t]|$)/
 }
 
@@ -285,8 +285,8 @@ function mask_text(s,    len, i, c, q, out, prev) {
 # rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
 # patterns, so a leading zero takes the same path as a non-number. Arms after
 # the start of a nested case belong to that case, so the scan stops there.
-function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
-    body = mask_text(body)
+function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early) {
+    body = mask_text(body); early = 0
     k = split(body, arms, /;;&?|;&/)
     for (i = 1; i <= k; i++) {
         a = arms[i]
@@ -298,8 +298,10 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
             gsub(/[ \t\n]/, "", alts[j])
             if (alts[j] == "*[!0-9]*") nondigit = 1
             if (alts[j] == "0*") zero = 1
+            # An arm above the reject that a padded value can match takes it first.
+            if (alts[j] ~ /^(0.*|[*?].*|\[.*)[]*?]/ && alts[j] !~ /^(\*\[!0-9\]\*|0\*|\[1-9\].*)$/) early = 1
         }
-        if (nondigit && zero) return 1
+        if (nondigit && zero) return !early
         if (a ~ /(^|[ \t\n;&|(){}])case[ \t]/) return 0
     }
     return 0
@@ -310,9 +312,48 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
 # a name set in two places, such as a local in two functions, holds two values.
 function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) || values[v] > 1 }
 
+# guarded: the command after pre on line i runs only when an earlier one in the
+# same list allows it, as in [ -n "$2" ] && case, or && { case. The list operator
+# may also end the line above.
+function guarded(pre, i,    up) {
+    pre = mask_text(pre)
+    sub(/(^|[ \t;])if[ \t]+$/, " ", pre)
+    if (pre ~ /^[ \t]*$/ && i > 1) {
+        up = mask_text(code[i - 1])
+        sub(/__$/, "", up)
+        pre = up
+        return pre ~ /(&&|\|)[ \t]*(\{[ \t]*)?$/
+    }
+    return pre ~ /(&&|\|)[ \t]*(\{[^}]*)?$/
+}
+
+# always_exits: a top-level command of body is exit, return, continue or die.
+# One inside a block, a subshell or a list may not run, so none of those count.
+function always_exits(body,    cmds, k, j, c, t, after_op) {
+    k = split(body, cmds, /[;\n]/)
+    after_op = 0
+    for (j = 1; j <= k; j++) {
+        c = cmds[j]
+        sub(/^[ \t]+/, "", c); sub(/[ \t]+$/, "", c)
+        while (sub(/^then([ \t]+|$)/, "", c)) { }
+        if (c == "") continue
+        t = c
+        if (gsub(/[({]/, "", t) != gsub(/[)}]/, "", t)) return 0
+        if (c ~ /^(if|case|for|while|until|select)([ \t]|$)/) return 0
+        if (!after_op && c ~ /^(exit|return|continue|die)([ \t]|$)/) {
+            # In a pipeline or the background the exit ends only a subshell.
+            gsub(/[<>]&|&>|\|\||&&/, "", c)
+            return c !~ /[|&]/
+        }
+        after_op = (c ~ /(&&|\|)$/)
+    }
+    return 0
+}
+
 # test_rejects: the [[ ]] test between pre and rest sends a match out of the code
 # that follows: [[ ]] && exit, [[ ]] && { ...; exit; }, or if [[ ]]; then ... exit.
 function test_rejects(pre, rest, i,    j, stop) {
+    if (guarded(pre, i)) return 0
     pre = mask_text(pre); rest = mask_text(rest)
     if (pre ~ /(^|[ \t;])if[ \t]+$/) {
         if (rest !~ /^[ \t]*(;[ \t]*then([ \t]|$)|;?[ \t]*$)/) return 0
@@ -326,17 +367,18 @@ function test_rejects(pre, rest, i,    j, stop) {
         if (!match(rest, stop)) return 0
         rest = substr(rest, 1, RSTART - 1)
     }
-    # An exit inside an inner block or a list may not run.
-    if (rest ~ /(^|[ \t\n;])(if|case|for|while|until)[ \t]/ || rest ~ /(\|\||&&).*&&/) return 0
-    return rest ~ /(^|[;{\n]|&&|[ \t\n;]then)[ \t]*(exit|return|continue|die)([ \t\n;]|$)/
+    sub(/^[ \t]*&&[ \t]*(\{[ \t]*)?/, "", rest)
+    return always_exits(rest)
 }
 
-function case_checks(i,    s, v, win, j, t, head) {
-    s = code[i]
+function case_checks(i,    s, v, win, j, t, head, pre, at) {
+    s = code[i]; at = 0
     while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-=?][^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
         v = substr(s, RSTART, RLENGTH)
         win = substr(s, RSTART)
         head = RLENGTH
+        pre = substr(code[i], 1, at + RSTART - (substr(s, RSTART, 4) == "case"))
+        at += RSTART + RLENGTH - 1
         s = substr(s, RSTART + RLENGTH)
         sub(/^[^$]*\$\{?/, "", v)
         match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
@@ -346,7 +388,7 @@ function case_checks(i,    s, v, win, j, t, head) {
         sub(/[ \t;]esac([ \t;)].*)?$/, "", win)
         if (index(win, "[!0-9]")) validated[v] = 1
         if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
-        if (rebound(v)) continue
+        if (rebound(v) || guarded(pre, i)) continue
         # A positional means something else in each function, so 0* clears one
         # only in a file that defines no function.
         if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) fixed[v] = 1

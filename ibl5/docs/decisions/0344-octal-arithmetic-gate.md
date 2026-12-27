@@ -125,7 +125,11 @@ ibl5/bin/flake-ledger-report:79: THRESHOLD reaches bash arithmetic without 10# (
 [backlog#2354](https://github.com/a-jay85/IBL5-backlog/issues/2354) reported two misses and one false report.
 
 - The gate now reads every comparison in a `[[ ]]` test. A comparison after the first one can mark a name as digit-checked. It cannot clear a name on its own. A test joined only by `||` clears a name that it compares with both `*[!0-9]*` and `0*`, because a leading zero then goes the same way as a non-number. That way must leave the code with `exit`, `return`, `continue` or `die`, either after `&&` or in the body of an `if`. A test that only prints a note clears nothing.
-- `${2:?msg}` and `${2?msg}` count as outside values, the same as `${2:-x}`.
+- `${2:?msg}` and `${2?msg}` count as outside values, the same as `${2:-x}`. So do `${2:=5}` and `${2=5}`.
 - A `case` arm that lists both `*[!0-9]*` and `0*` as whole patterns counts as rejecting a leading zero. A `0*` in its own arm does not count, because that arm may accept the value. For a positional such as `$1`, either form counts only in a file that defines no function and has no `shift` or `set --`. Neither form counts for `OPTARG`, because `getopts` gives it a new value on each pass. Neither form counts for a name that the file sets in two places, such as a `local n` in two functions, because the check covers only one of the values. A default that is a plain number, such as `n=14`, is not a second value.
+
+The reject has to run every time. An exit that sits in an inner block, a subshell, a pipeline or a `&&` or `||` list does not count. A `case` or a test that itself follows `&&` or `||` does not count either. An arm above the reject that a padded value can match, such as `[0-9]*[0-9])`, takes that value first, so the reject arm does not count. An assignment in an `if` or `while` condition counts as a second value.
+
+The gate does not track blocks that span lines. A check inside an `if` or a function that may not run still clears the name.
 
 One false negative comes with the third change. An arm that lists both patterns and then goes on to use the value is treated as a reject.

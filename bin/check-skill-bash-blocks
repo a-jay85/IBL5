@@ -17,9 +17,12 @@
 # command whose own arguments contain one of those openers.
 # Rule D: a variable set to one scratch directory in a bash block and to another
 # in a later block of the same file. A scratch directory is a path under /tmp,
-# /private/tmp, /var/tmp or $TMPDIR, or a `mktemp -d` call. Placeholders
-# (`D=<D>`), re-reads (`d="${D:?...}"`), files (`/tmp/x.json`), one-command
-# prefixes (`D=/tmp/x cmd`) and two values inside one block do not count.
+# /private/tmp, /var/tmp or $TMPDIR, or a `mktemp -d` call. Values that start
+# with a placeholder (`D=<D>`, not `D=/tmp/x/<D>`), re-reads (`d="${D:?...}"`),
+# files with an extension (`/tmp/x.json`), one-command prefixes (`D=/tmp/x cmd`)
+# and two values inside one block do not count. Values are compared as text, so
+# the same `D=$(mktemp -d)` or `D=/tmp/x.$$` in two blocks passes although each
+# run makes a new directory.
 #
 # Fix pattern for new blocks: write a literal `<placeholder>` for a value the
 # model fills in, or guard the variable as `${VAR:?set VAR first}`. Both pass
@@ -92,7 +95,7 @@ BRACED_NAME_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 SCRATCH_ROOT_RE = re.compile(r"(?:/(?:private/)?(?:var/)?tmp|\$TMPDIR|\$\{TMPDIR[^}]*\})(?=/|$)")
 MKTEMP_DIR_RE = re.compile(r"(?:\$\(|`)\s*mktemp(?:\s+[^\s)`]+)*?\s+(?:-[A-Za-z]*d[A-Za-z]*|--directory)(?=[\s)`]|$)")
 # `/tmp/x.json` names a file. `/tmp/x.$N` and `/tmp/x.<N>` do not match.
-FILE_SUFFIX_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}$")
+FILE_SUFFIX_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 
 FIX_HINT = (
     "fix: assign the variable inside the same block, write a literal <placeholder>,\n"
@@ -100,7 +103,7 @@ FIX_HINT = (
     "paste the value, without $(...), backticks or <(...). Each fenced bash block\n"
     "runs in its own shell (.claude/rules/shell-portability.md).\n"
     "For two scratch directories, give the second one its own variable name, or\n"
-    "refer back to the first with a <placeholder>."
+    "write the whole value as a <placeholder> for the first."
 )
 
 BASELINE = """\
@@ -505,6 +508,9 @@ def scratch_dir(raw):
     """The scratch directory an assigned value names, in one spelling, or None."""
     value = re.sub(r"\s+", " ", raw.replace('"', "").replace("'", ""))
     value = BRACED_NAME_RE.sub(r"$\1", value)
+    # In `(cd /x && D=/tmp/a)` the last `)` closes the subshell.
+    while value.endswith(")") and value.count(")") > value.count("("):
+        value = value[:-1]
     if MKTEMP_DIR_RE.match(value):
         return value
     value = value.rstrip("/")

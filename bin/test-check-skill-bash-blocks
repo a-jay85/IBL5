@@ -20,7 +20,7 @@ CASES=(F1 F2 F3 F4 F5 F6
        R1 R2
        H1 H2 H3 H4 H5 H6 H7
        P1
-       D1 D2 D3 D4 D5 D6 D7 D8 D9
+       D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12
        M1 M2 M3 M4 M5 M6 M7 M8
        Z1 Z2
        U1 U2)
@@ -955,6 +955,61 @@ D=/tmp/b; D=/tmp/c
 
 ~~~bash
 D=/tmp/b
+~~~
+FIXTURE_END
+}
+
+# The `)` that closes a subshell is not part of the value.
+case_D10() {
+  expect_hits D10a "" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a; OUT=/tmp/a.json; T=$(mktemp -d)
+~~~
+
+~~~bash
+(cd /x && D=/tmp/a)
+(cd /x && OUT=/tmp/b.json)
+(cd /x && T=$(mktemp -d))
+~~~
+FIXTURE_END
+  expect_hits D10b "$(hit D D 1)" <<'FIXTURE_END'
+~~~bash
+D=/tmp/a
+~~~
+
+~~~bash
+(cd /x && D=/tmp/b)
+~~~
+FIXTURE_END
+}
+
+# A longer file extension still names a file.
+case_D11() {
+  expect_hits D11 "" <<'FIXTURE_END'
+~~~bash
+E=/tmp/a.stderr; L=/tmp/a.ndjson; M=/tmp/a.markdown
+~~~
+
+~~~bash
+E=/tmp/b.stderr; L=/tmp/b.ndjson; M=/tmp/b.markdown
+~~~
+FIXTURE_END
+}
+
+# Limits the header states: values are compared as text, and a placeholder counts
+# as a reference back only when the value starts with it.
+case_D12() {
+  expect_hits D12 "$(hit D T 1)" <<'FIXTURE_END'
+~~~bash
+D=$(mktemp -d); P=/tmp/x.$$; T=/tmp/x/$(date +%s)
+~~~
+
+~~~bash
+D=$(mktemp -d); P=/tmp/x.$$; T="/tmp/x/<stamp>"
+~~~
+
+~~~bash
+T="<T>"
 ~~~
 FIXTURE_END
 }

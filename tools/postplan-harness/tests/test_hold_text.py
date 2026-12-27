@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 
 import pytest
 
@@ -242,6 +243,114 @@ def test_ui_review_floor_caps_file_list():
     assert hold_text.plain_hold(c) == (
         "This PR changes files that build pages league GMs see ("
         + ", ".join(files[:5]) + " and 2 more), so it needs your OK. " + UI_ASK)
+
+
+UI_TOOL = "bin/vr-build-gallery"
+
+
+def test_ui_review_floor_tooling_only():
+    c = ConditionResult(8, "ui-review-floor", True,
+                        f"{UI_PREFIX}: {UI_TOOL}, .github/workflows/e2e-tests.yml")
+    assert hold_text.plain_hold(c) == (
+        "This PR changes the screenshot-review tooling "
+        f"({UI_TOOL}, .github/workflows/e2e-tests.yml), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
+
+
+@pytest.mark.parametrize("path", [
+    "ibl5/package.json", "ibl5/bun.lock", "ibl5/bun.lockb", "ibl5/bunfig.toml",
+    "ibl5/.npmrc", "ibl5/composer.json", "ibl5/composer.lock"])
+def test_ui_review_floor_dependency_files(path):
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {path}")
+    assert hold_text.plain_hold(c) == (
+        f"This PR changes dependency files the live site builds from ({path}), "
+        "which could change how pages look, so it needs your OK. " + UI_ASK)
+
+
+def test_ui_review_floor_mixed_list_caps_each_group():
+    app = [f"ibl5/classes/M{i}/M{i}View.php" for i in range(7)]
+    tool = [f"ibl5/tests/e2e/helpers/h{i}.ts" for i in range(6)]
+    mixed = [f for pair in zip(app, tool) for f in pair] + app[6:]
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: " + ", ".join(mixed))
+    assert hold_text.plain_hold(c) == (
+        "This PR changes files that build pages league GMs see ("
+        + ", ".join(app[:5]) + " and 2 more), and the screenshot-review tooling ("
+        + ", ".join(tool[:5]) + " and 1 more), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
+
+
+# UI_PATH_RE alternatives that are screenshot-review tooling: the hold note names
+# them as tooling because hold_text matches them with neither of its two regexes.
+_TOOLING_ALTERNATIVES = (
+    r"^\.github/workflows/e2e-tests\.yml$",
+    r"^\.github/actions/setup-docker-e2e/",
+    r"^bin/vr-build-gallery$",
+    r"^bin/vr-review-comment$",
+    r"^bin/vr-changed-coverage$",
+    r"^bin/playwright-image-tag$",
+    r"^ibl5/bin/run-migrations-ci$",
+    r"^ibl5/tests/e2e/vr-[^/]*\.ts$",
+    r"^ibl5/playwright[^/]*\.config\.ts$",
+    r"^ibl5/tests/e2e/visual/",
+    r"^ibl5/tests/e2e/.*visual-regression\.spec\.ts$",
+    r"^ibl5/tests/e2e/.*manual-rows\.spec\.ts$",
+    r"^ibl5/tests/e2e/(fixtures|helpers)/",
+    r"^ibl5/tests/e2e/.*\.setup\.ts$",
+    r"^ibl5/tests/e2e/vr-recorder/",
+    r"^ibl5/tsconfig\.json$",
+    r"^docker-compose\.ci\.yml$",
+    r"^Dockerfile$",
+    r"^docker/",
+)
+
+
+def _top_level_alternatives(regex):
+    """Split a regex on the `|` outside every group and bracket expression."""
+    parts, current, depth = [], "", 0
+    for token in re.findall(r"\\.|\[\^?\]?[^\]]*\]|.", regex):
+        depth += {"(": 1, ")": -1}.get(token, 0)
+        if token == "|" and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += token
+    return parts + [current]
+
+
+def test_ui_app_path_list_matches_classifier():
+    """Every UI_PATH_RE alternative is page-building, dependency, or listed tooling."""
+    # bash evaluates every UI_PATH_RE= and UI_PATH_RE+= line, comments in between included.
+    regex = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf %s "$UI_PATH_RE"', "bash",
+         str(REPO / "bin/lib/ui-change-classifier.sh")],
+        check=True, capture_output=True, text=True).stdout
+    classifier = set(_top_level_alternatives(regex))
+    groups = [*_top_level_alternatives(hold_text._UI_APP_PATH_RE),
+              *_top_level_alternatives(hold_text._UI_DEPENDENCY_PATH_RE),
+              *_TOOLING_ALTERNATIVES]
+    assert sorted(classifier - set(groups)) == [], (
+        "New UI_PATH_RE alternative. Add it to hold_text._UI_APP_PATH_RE (builds pages), "
+        "hold_text._UI_DEPENDENCY_PATH_RE (dependency file), or _TOOLING_ALTERNATIVES "
+        "in this test (screenshot-review tooling).")
+    assert sorted(set(groups) - classifier) == [], (
+        "UI_PATH_RE no longer holds these. Remove them from hold_text._UI_APP_PATH_RE, "
+        "hold_text._UI_DEPENDENCY_PATH_RE, or _TOOLING_ALTERNATIVES.")
+    assert sorted(g for g in set(groups) if groups.count(g) > 1) == [], (
+        "These alternatives sit in more than one group.")
+    for path in ("ibl5/design/input.css", "ibl5/classes/UI/Table.php", UI_VIEW, UI_RENDERER,
+                 "ibl5/classes/Player/PlayerFormatter.php", "ibl5/index.php",
+                 "ibl5/favicon.ico"):
+        text = hold_text.plain_hold(
+            ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {path}"))
+        assert "pages league GMs see" in text and "tooling" not in text, path
+
+
+def test_ui_review_floor_screenshot_baseline_builds_no_page():
+    png = "ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/a.png"
+    c = ConditionResult(8, "ui-review-floor", True, f"{UI_PREFIX}: {png}")
+    assert hold_text.plain_hold(c) == (
+        f"This PR changes screenshot baselines ({png}), which could hide a screen change, "
+        "so it needs your OK. " + UI_ASK)
 
 
 @pytest.mark.parametrize("reason", ["ui classifier error", "ui classifier unavailable"])

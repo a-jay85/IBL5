@@ -1,0 +1,728 @@
+#!/usr/bin/env bash
+# Fixtures for bin/check-trace-evidence-pins (backlog#2048).
+# Usage: bin/test-check-trace-evidence-pins [case-name-substring]
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO/bin/check-trace-evidence-pins"
+FILTER="${1:-}"
+CAP=engine/testdata/jsb-captures
+EV=engine/trace-evidence
+SIM=engine/internal/sim
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+ran=0
+failed=0
+
+g() { git -C "$R" "$@"; }
+commit() { g add -A && g commit -q -m "$1"; }
+capture() { printf '{"seq":%s}\n' "$2" > "$R/$CAP/$1"; }   # <name> <number>
+go_test() {                                                  # <file> <Test> <loaded name>
+  printf 'package sim\n\nfunc %s(t *testing.T) {\n\tc := jsbtrace.MustLoad(t, "%s")\n\t_ = c\n}\n' \
+    "$2" "$3" > "$R/$SIM/$1"
+}
+# entry <entry.json> <go file> <Test> <capture name>
+# Writes correct values. BLOB=... or SHA=... in front of the call overrides one.
+entry() {
+  local blob sha
+  blob="${BLOB:-$(g hash-object "$SIM/$2")}"
+  sha="${SHA:-$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$R/$CAP/$4")}"
+  cat > "$R/$EV/$1" <<EOF
+{
+  "branch": "port",
+  "schema": 2,
+  "tests": [
+    {
+      "capture": "$CAP/$4",
+      "capture_sha256": "$sha",
+      "file": "$SIM/$2",
+      "package": "./internal/sim",
+      "ported_files": ["$SIM/gameloop.go"],
+      "test": "$3",
+      "test_blob": "$blob"
+    }
+  ],
+  "token": "trace-pinned"
+}
+EOF
+}
+# trio <number> — capture pl-<number>.jsonl, a test that loads it, and a correct entry.
+trio() {
+  capture "pl-$1.jsonl" 1
+  go_test "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+  entry "port-pl-$1.json" "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+}
+# base_state — commit what is in the tree and tag it as the diff base.
+base_state() { commit base && g tag base; }
+readme_base() { printf 'fixture\n' > "$R/README"; base_state; }
+base_trio() { trio "$1"; base_state; }
+
+ZEROS=0000000000000000000000000000000000000000000000000000000000000000
+STALE_BLOB=0000000000000000000000000000000000000000
+
+# Review thread r4690371294: the entry records an older blob of its test file.
+occ_4690371294_thread() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  local old
+  old="$(g hash-object "$SIM/pl0010_test.go")"
+  printf '// remediation removed a subtest\n' >> "$R/$SIM/pl0010_test.go"
+  BLOB="$old" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+occ_4690371294_overwrite() { base_trio 0010; capture pl-0010.jsonl 2; commit change; }
+
+# Review thread r4697870450: a re-trace overwrites a pinned plain-named capture.
+occ_4697870450_thread() { base_trio 0025; capture pl-0025.jsonl 2; commit change; }
+occ_4697870450_blob() {
+  capture pl-0025.jsonl 1
+  go_test pl0025_test.go TestPl0025 pl-0025.jsonl
+  readme_base
+  entry port-pl-0025.json pl0025_test.go TestPl0025 pl-0025.jsonl
+  printf '// edited after the entry was recorded\n' >> "$R/$SIM/pl0025_test.go"
+  commit change
+}
+
+# Review thread r4712510841: one record appended to a pinned plain-named capture.
+occ_4712510841_thread() {
+  base_trio 0025
+  printf '{"seq":2}\n' >> "$R/$CAP/pl-0025.jsonl"
+  commit change
+}
+occ_4712510841_sha() {
+  capture pl-0025.jsonl 1
+  go_test pl0025_test.go TestPl0025 pl-0025.jsonl
+  readme_base
+  SHA="$ZEROS" entry port-pl-0025.json pl0025_test.go TestPl0025 pl-0025.jsonl
+  commit change
+}
+
+other_name() {                                               # <number> <hex>
+  capture "pl-$1.jsonl" 1
+  capture "pl-$1-$2.jsonl" 2
+  go_test "pl$1_test.go" "TestPl$1" "pl-$1.jsonl"
+  readme_base
+  entry "port-pl-$1.json" "pl$1_test.go" "TestPl$1" "pl-$1-$2.jsonl"
+  commit change
+}
+occ_pl0028() { other_name 0028 2ba5afc; }
+occ_pl0010() { other_name 0010 d322a86; }
+
+test_file_missing() {
+  readme_base
+  trio 0010
+  rm "$R/$SIM/pl0010_test.go"
+  commit change
+}
+comment_near_miss() {
+  capture pl-0010.jsonl 1
+  capture pl-0011.jsonl 2
+  printf 'package sim\n\nfunc TestPl0010(t *testing.T) {\n\t// was jsbtrace.MustLoad(t, "pl-0010.jsonl")\n\tc := jsbtrace.MustLoad(t, "pl-0011.jsonl")\n\t_ = c\n}\n' \
+    > "$R/$SIM/pl0010_test.go"
+  readme_base
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+variable_load() {
+  capture pl-0010.jsonl 1
+  printf 'package sim\n\nvar pins = []string{"pl-0010.jsonl"}\n\nfunc TestPl0010(t *testing.T) {\n\tfor _, name := range pins {\n\t\t_ = jsbtrace.MustLoad(t, name)\n\t}\n}\n' \
+    > "$R/$SIM/pl0010_test.go"
+  readme_base
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit change
+}
+helper_load() {                                             # <entry capture number>
+  capture pl-0007.jsonl 1
+  capture pl-0045.jsonl 2
+  capture pl-0046.jsonl 3
+  printf 'package sim\n\nfunc load(t *testing.T) { _ = jsbtrace.MustLoad(t, "pl-0045.jsonl") }\n\nfunc setup(t *testing.T) {\n\tload(t)\n}\n\nfunc unused(t *testing.T) {\n\t_ = jsbtrace.MustLoad(t, "pl-0046.jsonl")\n}\n\nfunc TestPl0045(t *testing.T) {\n\t_ = jsbtrace.MustLoad(t, "pl-0007.jsonl")\n\tsetup(t)\n}\n' \
+    > "$R/$SIM/pl0045_test.go"
+  readme_base
+  entry port-pl-0045.json pl0045_test.go TestPl0045 "pl-$1.jsonl"
+  commit change
+}
+helper_called() { helper_load 0045; }
+helper_uncalled() { helper_load 0046; }
+
+# One file: a const, a grouped var and a helper reach captures. The tests use them differently.
+const_load() {                                              # <Test> <entry capture name>
+  capture pl-0007-8567f51.jsonl 1
+  capture pl-0031.jsonl 2
+  capture pl-0032.jsonl 3
+  cat > "$R/$SIM/pl0031_test.go" <<'EOF'
+package sim
+
+const playerCapture = "pl-0007-8567f51.jsonl"
+
+var (
+	unusedCount = 1
+	groupPins   = []string{
+		"pl-0032.jsonl",
+	}
+)
+
+func load(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, playerCapture)
+}
+
+func TestConst(t *testing.T) {
+	load(t)
+	_ = jsbtrace.MustLoad(t, "pl-0031.jsonl")
+}
+
+func TestGroup(t *testing.T) {
+	_ = groupPins
+}
+
+func TestHelperOnly(t *testing.T) {
+	load(t)
+}
+
+func TestHelperByName(t *testing.T) {
+	t.Run("by name", load)
+}
+
+func TestLoadsNothing(t *testing.T) {
+	t.Log("groupPins", unusedCount)
+}
+EOF
+  readme_base
+  entry port-pl-0031.json pl0031_test.go "$1" "$2"
+  commit change
+}
+const_in_helper() { const_load TestConst pl-0007-8567f51.jsonl; }
+helper_by_name() { const_load TestHelperByName pl-0007-8567f51.jsonl; }
+grouped_var() { const_load TestGroup pl-0032.jsonl; }
+sibling_capture() { const_load TestHelperOnly pl-0031.jsonl; }
+loads_nothing() { const_load TestLoadsNothing pl-0032.jsonl; }
+
+# One file: a method shares the helper's name, and two tests sit on one line each.
+one_line_load() {                                           # <Test> <entry capture name>
+  capture pl-0001.jsonl 1
+  capture pl-0002.jsonl 2
+  cat > "$R/$SIM/pl0001_test.go" <<'EOF'
+package sim
+
+func load(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func (s stub) load() int {
+	return 1
+}
+
+func TestShared(t *testing.T) {
+	load(t)
+}
+
+func TestOneLine(t *testing.T) { load(t) }
+
+func TestOneLineComment(t *testing.T) { load(t) } // one line
+
+func TestNext(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0002.jsonl")
+}
+EOF
+  readme_base
+  entry port-pl-0001.json pl0001_test.go "$1" "$2"
+  commit change
+}
+shared_name() { one_line_load TestShared pl-0001.jsonl; }
+one_line_test() { one_line_load TestOneLine pl-0001.jsonl; }
+one_line_next() { one_line_load TestOneLine pl-0002.jsonl; }
+one_line_comment() { one_line_load TestOneLineComment pl-0002.jsonl; }
+
+# One file: braces, quotes and code-like lines sit inside raw strings, strings, runes and comments.
+# Tests that load pl-0001.jsonl do so after that text. Only quoted text ever names pl-0002.jsonl.
+token_load() {                                              # <Test> <entry capture name>
+  capture pl-0001.jsonl 1
+  capture pl-0002.jsonl 2
+  capture pl-0003.jsonl 3
+  cat > "$R/$SIM/pl0001_test.go" <<'EOF'
+package sim
+
+var rawVar = []string{`
+text {
+`, "pl-0001.jsonl"}
+
+var ( // grouped
+	rawGroup = []string{`
+)
+	other = 1
+`, "pl-0001.jsonl"}
+)
+
+var codeInRaw = `
+var hidden = "pl-0002.jsonl"
+func TestHidden(t *testing.T) {
+	jsbtrace.MustLoad(t, "pl-0002.jsonl")
+}
+`
+
+func TestControl(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRawClose(t *testing.T) {
+	want := `{
+	"a": 1
+}
+`
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRawOpen(t *testing.T) {
+	_ = `{{(`
+}
+
+func TestStringBrace(t *testing.T) {
+	_, _ = "}\"}`", "{"
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestStringOpen(t *testing.T) {
+	_ = "{("
+}
+
+func TestRune(t *testing.T) {
+	_ = []rune{'}', '`', '"', '\'', '}'}
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestRuneOpen(t *testing.T) {
+	_ = '{'
+}
+
+func TestComment(t *testing.T) {
+	// don't close } or open ` or "
+	/*
+}
+	*/
+	_ = jsbtrace.MustLoad(t, "pl-0001.jsonl")
+}
+
+func TestCommentOpen(t *testing.T) {
+	// {
+	/* { */
+}
+
+func TestRawVar(t *testing.T) {
+	_ = rawVar
+}
+
+func TestRawGroup(t *testing.T) {
+	_ = rawGroup
+}
+
+func TestCodeInRaw(t *testing.T) {
+	_ = hidden
+}
+
+func TestNameInRaw(t *testing.T) {
+	_ = `{"capture": "pl-0002.jsonl"}`
+}
+
+func TestOneLineRaw(t *testing.T) { _ = `
+` }
+
+func TestNext(t *testing.T) {
+	_ = jsbtrace.MustLoad(t, "pl-0003.jsonl")
+}
+EOF
+  readme_base
+  entry port-pl-0001.json pl0001_test.go "$1" "$2"
+  commit change
+}
+token_raw_string_control() { token_load TestControl pl-0001.jsonl; }
+token_raw_string_closing_brace() { token_load TestRawClose pl-0001.jsonl; }
+token_raw_string_open_brace() { token_load TestRawOpen pl-0001.jsonl; }
+token_string_brace() { token_load TestStringBrace pl-0001.jsonl; }
+token_string_open_brace() { token_load TestStringOpen pl-0001.jsonl; }
+token_rune_brace() { token_load TestRune pl-0001.jsonl; }
+token_rune_open_brace() { token_load TestRuneOpen pl-0001.jsonl; }
+token_comment_brace() { token_load TestComment pl-0001.jsonl; }
+token_comment_open_brace() { token_load TestCommentOpen pl-0001.jsonl; }
+token_raw_string_in_var() { token_load TestRawVar pl-0001.jsonl; }
+token_raw_string_in_grouped_var() { token_load TestRawGroup pl-0001.jsonl; }
+token_raw_string_hides_var() { token_load TestCodeInRaw pl-0002.jsonl; }
+token_raw_string_hides_func() { token_load TestHidden pl-0002.jsonl; }
+token_raw_string_quotes_name() { token_load TestNameInRaw pl-0002.jsonl; }
+token_raw_string_one_line_test() { token_load TestOneLineRaw pl-0003.jsonl; }
+
+capture_missing() {
+  readme_base
+  trio 0010
+  rm "$R/$CAP/pl-0010.jsonl"
+  commit change
+}
+
+overwrite_keeping() {                                        # <copy name>
+  base_trio 0010
+  cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/$1"
+  capture pl-0010.jsonl 2
+  commit change
+}
+copy_kept() { overwrite_keeping pl-0010-abcdef1.jsonl; }
+copy_near_miss() { overwrite_keeping pl-0010-draws.jsonl; }
+deleted() { base_trio 0010; rm "$R/$CAP/pl-0010.jsonl"; commit change; }
+
+# A refresh keeps the pinned bytes as pl-0010-abcdef1.jsonl. That commit is the base, and no
+# entry names the copy. The callers below then change the copy in a later commit.
+KEPT=pl-0010-abcdef1.jsonl
+refreshed() { base_trio 0010; cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/$KEPT"; capture pl-0010.jsonl 2; commit refresh; g tag -f base >/dev/null; }
+kept_deleted() { refreshed; g rm -q "$CAP/$KEPT"; commit change; }
+kept_edited() { refreshed; capture "$KEPT" 3; commit change; }
+kept_renamed_plain() { refreshed; g mv "$CAP/$KEPT" "$CAP/pl-0010-draws.jsonl"; commit change; }
+kept_renamed_hex() { refreshed; g mv "$CAP/$KEPT" "$CAP/pl-0010-1234567.jsonl"; commit change; }
+kept_restored() { refreshed; g mv -f "$CAP/$KEPT" "$CAP/pl-0010.jsonl"; commit change; }
+kept_retired() { refreshed; g rm -q "$CAP/$KEPT" "$EV/port-pl-0010.json"; commit change; }
+# A second entry pins the same bytes at a path that still holds them. The first pin still needs the copy.
+kept_shared_sha() { trio 0011; kept_deleted; }
+# The only copy left has a plain name, as a capture from before this check can.
+plain_copy_edited() {
+  trio 0010
+  cp "$R/$CAP/pl-0010.jsonl" "$R/$CAP/pl-0010-draws.jsonl"
+  capture pl-0010.jsonl 2
+  base_state
+  capture pl-0010-draws.jsonl 3
+  commit change
+}
+# push_run <setup fn> [arg]: the same change, judged the way a push to master runs the gate.
+push_run() { "$@"; ARGS=(--base=base --push); }
+last_commit_run() { "$@"; ARGS=(); }
+push_copy_kept() { push_run copy_kept; }
+push_deleted() { push_run deleted; }
+push_kept_deleted() { push_run kept_deleted; }
+push_kept_edited() { push_run kept_edited; }
+push_kept_shared_sha() { push_run kept_shared_sha; }
+push_plain_copy_edited() { push_run plain_copy_edited; }
+push_root_commit() { push_run base_trio 0010; }
+bare_deleted() { last_commit_run deleted; }
+bare_root_commit() { last_commit_run base_trio 0010; }
+# in_clone <gate args>: run the gate in a clone that holds one commit.
+in_clone() {
+  git clone -q --depth 1 "file://$R" "$R.shallow"
+  CMD=(git -C "$R.shallow" -c "alias.gate=!'$GATE'" gate "$@")
+}
+bare_shallow() { kept_deleted; in_clone; }
+
+# A rebase merge pushes several commits at once: the overwrite, then an unrelated commit.
+unrelated() { printf '%s\n' "$1" > "$R/README"; commit "$1"; }
+two_commits() { base_trio 0010; capture pl-0010.jsonl 2; commit overwrite; unrelated later; }
+bare_two_commits() { last_commit_run two_commits; }
+push_two_commits() { push_run two_commits; }
+push_copy_in_later_commit() {
+  base_trio 0010
+  capture pl-0010.jsonl 2
+  commit overwrite
+  capture "$KEPT" 1
+  commit keep-copy
+  push_run unrelated later
+}
+# The pin and its overwrite are both inside the push, so the head before it holds no pin.
+push_pin_then_overwrite() {
+  readme_base
+  trio 0010
+  commit pin
+  capture pl-0010.jsonl 2
+  commit overwrite
+  push_run unrelated later
+}
+# The same, but the entry follows the capture, so the entry no longer names the first bytes.
+push_pin_then_rerecord() {
+  readme_base
+  trio 0010
+  commit pin
+  capture pl-0010.jsonl 2
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit re-record
+  push_run unrelated later
+}
+# Master moved the test file before the port landed. The author cannot fix that, so a push skips checks 1 to 3.
+push_stale_blob() { push_run occ_4697870450_blob; }
+# The pinned bytes are gone at the fork. The old head put them back, and a force push drops that commit.
+# A diff from the fork to the new head shows nothing.
+push_forced() {
+  trio 0010
+  capture pl-0010.jsonl 2
+  commit fork
+  capture pl-0010.jsonl 1
+  commit old-head
+  g tag base
+  g reset -q --hard HEAD^1
+  push_run unrelated new-head
+}
+push_new_branch() { base_trio 0010; ARGS=(--base="${ZEROS:0:40}" --push); }
+push_unknown_before() { base_trio 0010; ARGS=(--base="${ZEROS:0:39}1" --push); }
+push_shallow() {
+  two_commits
+  in_clone --base="$(g rev-parse base)" --push
+  git -C "$R.shallow" fetch -q --depth 1 origin "$(g rev-parse base)"  # shallow-ok: a scratch clone made at depth 1
+}
+push_without_base() { readme_base; ARGS=(--push); }
+
+refresh_stale_pin() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  SHA="$ZEROS" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  capture pl-0010.jsonl 2
+  commit change
+}
+refresh_unpinned() { capture pl-0010.jsonl 1; base_state; capture pl-0010.jsonl 2; commit change; }
+retired_entry() {
+  base_trio 0010
+  rm "$R/$EV/port-pl-0010.json"
+  capture pl-0010.jsonl 2
+  commit change
+}
+stale_base_entry() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  BLOB="$STALE_BLOB" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+}
+old_entry_stale() { stale_base_entry; trio 0011; commit change; }
+port_plain_pin() {
+  capture pl-0051.jsonl 1
+  readme_base
+  go_test pl0051_test.go TestPl0051 pl-0051.jsonl
+  entry port-pl-0051.json pl0051_test.go TestPl0051 pl-0051.jsonl
+  commit change
+}
+
+merge_commit() {                                             # SHA=... breaks the port entry
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  g checkout -q -b port
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+  commit port
+  g checkout -q master
+  printf '// master moved on\n' >> "$R/$SIM/pl0010_test.go"
+  capture pl-0010.jsonl 2
+  commit master-moves
+  g merge -q --no-ff --no-edit port
+  ARGS=(--base=HEAD^1)
+}
+merge_bad_entry() { SHA="$ZEROS" merge_commit; }
+untracked_entry() {
+  capture pl-0010.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010.jsonl
+  base_state
+  SHA="$ZEROS" entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010.jsonl
+}
+hex_capture_edited() {
+  capture pl-0010-d322a86.jsonl 1
+  go_test pl0010_test.go TestPl0010 pl-0010-d322a86.jsonl
+  entry port-pl-0010.json pl0010_test.go TestPl0010 pl-0010-d322a86.jsonl
+  base_state
+  capture pl-0010-d322a86.jsonl 2
+  commit change
+  ARGS=()
+}
+hex_capture_edited_in_pr() { hex_capture_edited; ARGS=(--base=base); }
+stacked() {
+  g checkout -q -b parent
+  capture pl-0012.jsonl 1
+  go_test pl0012_test.go TestPl0012 pl-0012.jsonl
+  BLOB="$STALE_BLOB" entry port-pl-0012.json pl0012_test.go TestPl0012 pl-0012.jsonl
+  trio 0010
+  commit parent
+  g checkout -q -b child
+  trio 0011
+  commit child
+  g checkout -q parent
+  entry port-pl-0012.json pl0012_test.go TestPl0012 pl-0012.jsonl
+  capture pl-0010.jsonl 2
+  commit parent-moves
+  g checkout -q child
+  ARGS=(--base=parent)
+}
+empty_range() { stale_base_entry; ARGS=(--base=HEAD); }
+unknown_flag() { readme_base; ARGS=(--bse=HEAD); }
+empty_base() { readme_base; ARGS=(--base=); }
+bad_base() { readme_base; ARGS=(--base=nope); }
+bad_json() { readme_base; printf '{' > "$R/$EV/port-pl-0010.json"; commit change; }
+
+# The CI step as the pre-PR run on a laptop starts it (bin/lib/static-guards-local.py), where
+# GitHub's own variables are not set. It has to pass --base, or checks 1 to 4 do not run.
+# ci_step <clone> <event> <before>: the step as GitHub runs it, with its own env values.
+ci_step() {
+  step_script
+  CMD=(env PYTHONDONTWRITEBYTECODE=1 python3 "$R.py" "$REPO" "$1" "$2" "$3")
+}
+prefire_step() {
+  step_script
+  CMD=(env -u GITHUB_EVENT_NAME PYTHONDONTWRITEBYTECODE=1 python3 "$R.py" "$REPO" "$R")
+}
+step_script() {
+  mkdir -p "$R/bin"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$REPO/bin/check-trace-evidence-pins" > "$R/bin/check-trace-evidence-pins"
+  chmod +x "$R/bin/check-trace-evidence-pins"
+  cat > "$R.py" <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+repo, clone = sys.argv[1:3]
+loader = importlib.machinery.SourceFileLoader("guards", os.path.join(repo, "bin/lib/static-guards-local.py"))
+guards = importlib.util.module_from_spec(importlib.util.spec_from_loader("guards", loader))
+loader.exec_module(guards)
+with open(os.path.join(repo, guards.WORKFLOW), encoding="utf-8") as fh:
+    steps, _ = guards.select(guards.job_steps(fh.read()), "HEAD")
+step = [s for s in steps if "bin/check-trace-evidence-pins" in s["run"]]
+assert len(step) == 1, f"{len(step)} steps run the check"
+if len(sys.argv) > 3:
+    step[0]["env"] = {"EVENT_NAME": sys.argv[3], "PUSH_BEFORE": sys.argv[4]}
+rc, out = guards.run_step(step[0], clone, "HEAD", 60)[:2]
+print(out)
+sys.exit(rc)
+EOF
+}
+# ci_push <setup fn>: the CI step on the depth-2 checkout of a push whose old head is the base tag.
+# The bin/ wrapper is not committed, so the clone gets its own copy.
+ci_push() {
+  "$1"
+  git clone -q --depth 2 "file://$R" "$R.ci"
+  g config uploadpack.allowAnySHA1InWant true
+  ci_step "$R.ci" push "${2-$(g rev-parse base)}"
+  cp -R "$R/bin" "$R.ci/bin"
+}
+ci_push_one() { ci_push deleted; }
+ci_push_one_clean() { ci_push copy_kept; }
+ci_push_three() { two_commits; ci_push "unrelated_again"; }
+unrelated_again() { unrelated again; }
+ci_push_stale_blob() { ci_push occ_4697870450_blob; }
+ci_push_forced() { ci_push push_forced; }
+ci_push_new_branch() { ci_push refresh_unpinned "${ZEROS:0:40}"; }
+ci_push_gone() { ci_push refresh_unpinned "${ZEROS:0:39}1"; }
+prefire_stale_blob() { occ_4697870450_blob; prefire_step; }
+prefire_clean() { refresh_unpinned; prefire_step; }
+
+run_case() {                                                 # <name> <setup fn> <want rc> <want text>
+  case "$1" in *"$FILTER"*) ;; *) return 0 ;; esac
+  ran=$((ran + 1))
+  R="$TMP/$1"
+  ARGS=(--base=base)
+  CMD=()
+  git init -q -b master "$R"
+  g config user.name t; g config user.email t@example.com; g config commit.gpgsign false
+  g config core.hooksPath /dev/null
+  mkdir -p "$R/$CAP" "$R/$EV" "$R/$SIM"
+  "$2"
+  local out rc
+  [ "${#CMD[@]}" -gt 0 ] || CMD=("$GATE" "${ARGS[@]+"${ARGS[@]}"}")
+  out="$(cd "$R" && "${CMD[@]}" 2>&1)"; rc=$?
+  if [ "$rc" -ne "$3" ] || [[ "$out" != *"$4"* ]]; then
+    failed=$((failed + 1))
+    printf 'FAIL %s: rc=%s want %s, want text: %s\n%s\n' "$1" "$rc" "$3" "$4" "$out"
+  fi
+}
+
+# The three "occ-...-r469.../r471..." threads were re-read while building. The first case of
+# each keeps the plan's name and carries the fault the thread reports. The -check sibling
+# keeps one failing fixture for the other check under the same filter string.
+run_case occ-4242-r4690371294-plain-overwritten    occ_4690371294_thread    1 'check 1'
+run_case occ-4242-r4690371294-overwrite-check4     occ_4690371294_overwrite 1 'check 4'
+run_case occ-4244-r4691704144-pl0028-other-name    occ_pl0028               1 'check 2'
+run_case occ-4244-r4697870450-stale-blob           occ_4697870450_thread    1 'check 4'
+run_case occ-4244-r4697870450-blob-check1          occ_4697870450_blob      1 'check 1'
+run_case occ-4244-r4706166502-pl0010-other-name    occ_pl0010               1 'check 2'
+run_case occ-4244-r4712510841-wrong-sha            occ_4712510841_thread    1 'check 4'
+run_case occ-4244-r4712510841-sha-check3           occ_4712510841_sha       1 'check 3'
+run_case check1-test-file-missing                  test_file_missing        1 'check 1'
+run_case check2-comment-near-miss                  comment_near_miss        1 'check 2'
+run_case check2-variable-load                      variable_load            0 'OK'
+run_case check2-helper-load                        helper_called            0 'OK'
+run_case check2-uncalled-helper                    helper_uncalled          1 'check 2'
+run_case check2-const-in-helper                    const_in_helper          0 'OK'
+run_case check2-helper-passed-by-name              helper_by_name           0 'OK'
+run_case check2-grouped-var                        grouped_var              0 'OK'
+run_case check2-sibling-test-capture               sibling_capture          1 'check 2'
+run_case check2-loads-nothing                      loads_nothing            1 'check 2'
+run_case check2-method-shares-helper-name          shared_name              0 'OK'
+run_case check2-one-line-test                      one_line_test            0 'OK'
+run_case check2-one-line-test-stops-there          one_line_next            1 'check 2'
+run_case check2-one-line-test-with-comment         one_line_comment         1 'check 2'
+run_case check2-raw-string-control                 token_raw_string_control 0 'OK'
+run_case check2-raw-string-closing-brace           token_raw_string_closing_brace 0 'OK'
+run_case check2-raw-string-open-brace              token_raw_string_open_brace 1 'check 2'
+run_case check2-string-brace                       token_string_brace       0 'OK'
+run_case check2-string-open-brace                  token_string_open_brace  1 'check 2'
+run_case check2-rune-brace                         token_rune_brace         0 'OK'
+run_case check2-rune-open-brace                    token_rune_open_brace    1 'check 2'
+run_case check2-comment-brace                      token_comment_brace      0 'OK'
+run_case check2-comment-open-brace                 token_comment_open_brace 1 'check 2'
+run_case check2-raw-string-in-var                  token_raw_string_in_var  0 'OK'
+run_case check2-raw-string-in-grouped-var          token_raw_string_in_grouped_var 0 'OK'
+run_case check2-raw-string-hides-var               token_raw_string_hides_var 1 'check 2'
+run_case check2-raw-string-hides-func              token_raw_string_hides_func 1 'check 2'
+run_case check2-raw-string-quotes-name             token_raw_string_quotes_name 1 'check 2'
+run_case check2-raw-string-one-line-test           token_raw_string_one_line_test 1 'check 2'
+run_case check3-capture-missing                    capture_missing          1 'check 3'
+run_case check4-copy-kept                          copy_kept                0 'OK'
+run_case check4-copy-near-miss-name                copy_near_miss           1 'check 4'
+run_case check4-hex-name-says-restore              hex_capture_edited_in_pr 1 'Restore it: git checkout'
+run_case check4-deleted                            deleted                  1 'check 4'
+run_case check4-kept-copy-deleted                  kept_deleted             1 'the kept copy of'
+run_case check4-kept-copy-edited                   kept_edited              1 'the kept copy of'
+run_case check4-kept-copy-renamed-plain            kept_renamed_plain       1 'the kept copy of'
+run_case check4-kept-copy-shared-sha               kept_shared_sha          1 'port-pl-0010.json: check 4'
+run_case check4-plain-copy-edited                  plain_copy_edited        1 'the kept copy of'
+run_case noblock-kept-copy-renamed-hex             kept_renamed_hex         0 'OK'
+run_case noblock-kept-copy-restored                kept_restored            0 'OK'
+run_case noblock-kept-copy-entry-retired           kept_retired             0 'OK'
+run_case push-copy-kept                            push_copy_kept           0 'OK'
+run_case push-pinned-deleted                       push_deleted             1 'check 4'
+run_case push-kept-copy-deleted                    push_kept_deleted        1 'the kept copy of'
+run_case push-kept-copy-edited                     push_kept_edited         1 'the kept copy of'
+run_case push-kept-copy-shared-sha                 push_kept_shared_sha     1 'port-pl-0010.json: check 4'
+run_case push-plain-copy-edited                    push_plain_copy_edited   1 'the kept copy of'
+run_case push-root-commit                          push_root_commit         0 'OK'
+run_case push-range-two-commits                    push_two_commits         1 'check 4'
+run_case push-range-copy-in-later-commit           push_copy_in_later_commit 0 'OK'
+run_case push-inside-pin-then-overwrite            push_pin_then_overwrite  1 'check 4'
+run_case push-inside-pin-then-rerecord             push_pin_then_rerecord   0 'OK'
+run_case push-forced-drops-the-copy                push_forced              1 'check 4'
+run_case push-skips-checks-1-to-3                  push_stale_blob          0 'OK'
+run_case push-new-branch                           push_new_branch          2 'a new branch'
+run_case push-unknown-before                       push_unknown_before      2 'Fetch it first'
+run_case push-shallow-clone                        push_shallow             2 'the push range is unknown'
+run_case bare-pinned-deleted                       bare_deleted             1 'check 4'
+run_case bare-root-commit                          bare_root_commit         0 'OK'
+run_case bare-shallow-clone                        bare_shallow             2 'shallow clone'
+run_case bare-two-commits-says-last-only           bare_two_commits         0 'only the last commit'
+run_case ci-push-one-commit                        ci_push_one              1 'check 4'
+run_case ci-push-one-commit-clean                  ci_push_one_clean        0 'OK'
+run_case ci-push-three-commits                     ci_push_three            1 'check 4'
+run_case ci-push-skips-checks-1-to-3               ci_push_stale_blob       0 'OK'
+run_case ci-push-forced                            ci_push_forced           1 'check 4'
+run_case ci-push-new-branch                        ci_push_new_branch       2 'a new branch'
+run_case ci-push-old-head-gone                     ci_push_gone             2 'Fetch it first'
+run_case noblock-refresh-of-stale-pin              refresh_stale_pin        0 'OK'
+run_case noblock-refresh-unpinned                  refresh_unpinned         0 'OK'
+run_case noblock-retired-entry                     retired_entry            0 'OK'
+run_case noblock-old-entry-stale                   old_entry_stale          0 'OK'
+run_case noblock-port-plain-pin                    port_plain_pin           0 'OK'
+run_case merge-reads-pr-head                       merge_commit             0 'OK'
+run_case merge-bad-entry                           merge_bad_entry          1 'check 3'
+run_case untracked-entry                           untracked_entry          1 'check 3'
+run_case wholetree-hex-capture-edited              hex_capture_edited       1 'check 3'
+run_case stacked-base-moved-on                     stacked                  0 'OK'
+run_case empty-range                               empty_range              0 'OK'
+run_case prefire-step-passes-the-base               prefire_stale_blob       1 'check 1'
+run_case prefire-step-clean-branch                  prefire_clean            0 'OK'
+run_case usage-unknown-flag                        unknown_flag             2 'unrecognized arguments'
+run_case usage-push-without-base                   push_without_base        2 '--push needs --base'
+run_case usage-empty-base                          empty_base               2 '--base needs a ref'
+run_case usage-bad-base                            bad_base                 2 'nope'
+run_case bad-json-entry                            bad_json                 2 'not a valid evidence entry'
+
+if [ "$ran" -eq 0 ]; then
+  printf 'no case matches: %s\n' "$FILTER" >&2
+  exit 2
+fi
+if [ "$failed" -gt 0 ]; then
+  printf '%s of %s cases failed\n' "$failed" "$ran"
+  exit 1
+fi
+printf '%s cases passed\n' "$ran"

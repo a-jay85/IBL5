@@ -42,7 +42,8 @@ source "$SCRIPT_DIR/lib/git-helpers.sh"
 DISCORD_DM="$(dm_bin "$SCRIPT_DIR" DISCORD_DM_BIN)"
 RSYNC_BIN="${DB_BACKUPS_PULL_RSYNC_BIN:-rsync}"
 LOCAL_DIR="${IBL5_DB_BACKUP_DIR:-$HOME/Backups/ibl5-db}"
-MAX_AGE_HOURS="${DB_BACKUP_MAX_AGE_HOURS:-36}"
+MAX_AGE_HOURS="${DB_BACKUP_MAX_AGE_HOURS:-}"
+case "$MAX_AGE_HOURS" in ''|*[!0-9]*) MAX_AGE_HOURS=36 ;; *) MAX_AGE_HOURS=$((10#$MAX_AGE_HOURS)) ;; esac
 REMOTE_RSYNC="bin/rsync"
 KEEP_DAILY=30
 KEEP_PREDEPLOY=20
@@ -162,7 +163,8 @@ SSH_CMD="ssh"
 [ -n "$SSH_PORT" ] && SSH_CMD="$SSH_CMD -p $SSH_PORT"
 [ -n "$SSH_KEY" ] && SSH_CMD="$SSH_CMD -i $SSH_KEY"
 
-NOW="${DB_BACKUPS_PULL_NOW_EPOCH:-$(date +%s)}"
+NOW="${DB_BACKUPS_PULL_NOW_EPOCH:-}"
+case "$NOW" in ''|*[!0-9]*) NOW="$(date +%s)" ;; *) NOW=$((10#$NOW)) ;; esac
 
 send_dm() {
   if printf '%s\n' "$1" | DM_CMD="$DISCORD_DM" dm_error - --chunk; then

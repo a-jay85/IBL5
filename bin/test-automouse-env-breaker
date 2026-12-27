@@ -391,6 +391,63 @@ rm -rf "$OH_DIR"
 LAUNCH_SRC="$(awk '/^launch_skip_fixers\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
 want "contract-owner-hold: launcher checks it" "$LAUNCH_SRC" 'skip_report_is_owner_hold'
 
+# ── model refusal: impl ladder arm, call-site guards, judge verdict ──────────
+refusal_region() { awk -v n="$1" 'index($0, "# " n ": end") { c = 0 } c { print } index($0, "# " n ": begin") { c = 1 }' "$2"; }
+MRI_SRC="$(refusal_region model-refusal-impl "$RUNNER")"
+if [ -z "$MRI_SRC" ]; then fail "refusal-impl-region: extracted (empty)"; else
+    ok "refusal-impl-region: extracted"
+    mri_run() {  # <IMPL_REFUSED> → dispose calls
+        (
+            dispose_refused_plan() { echo "dispose $3"; }
+            IMPL_REFUSED=$1; PLAN_NAME=p.md; REFUSAL_FILE="$TMP/mri.ref"; IMPL_REPORT_FILE="$TMP/mri.rep"
+            eval "if false; then :
+$MRI_SRC
+fi"
+        )
+    }
+    assert_eq "refusal-impl-arm: refused disposes once" "$(mri_run 1)" "dispose impl"
+    assert_eq "refusal-impl-arm: not refused disposes nothing" "$(mri_run 0)" ""
+    # The arm deletes the agent's report, so the skipped report must hold a copy first.
+    mri_report() {
+        (
+            dispose_refused_plan() { :; }
+            eval "$(awk '/^save_problem_report\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+            NIGHTLY_DIR="$TMP/mri-night"; PLAN_NAME=p.md; IMPL_REFUSED=1
+            REFUSAL_FILE="$TMP/mri.ref"; IMPL_REPORT_FILE="$TMP/mri.rep"
+            printf 'agent evidence line\n' > "$IMPL_REPORT_FILE"
+            eval "if false; then :
+$MRI_SRC
+fi"
+            cat "$NIGHTLY_DIR"/reports/*-skipped-p.md 2>/dev/null | grep -c '^agent evidence line$'
+            [ -e "$IMPL_REPORT_FILE" ] || echo removed
+        )
+    }
+    assert_eq "refusal-impl-arm: agent report saved before removal" "$(mri_report)" "1
+removed"
+fi
+MR_RUNNER_SRC="$(cat "$RUNNER")"
+want "refusal-guard: env stop" "$MR_RUNNER_SRC" 'if [ "$IMPL_REFUSED" -eq 0 ] && should_impl_env_stop "$IMPL_HANDOFF"'
+want "refusal-guard: cap refund" "$MR_RUNNER_SRC" 'if [ "$IMPL_REFUSED" -eq 0 ] && [ "$IMPL_REPORT_OWNS" -eq 0 ] && should_refund_cap_timeout'
+sed '/# model-refusal-impl: begin/,/# model-refusal-impl: end/d' "$RUNNER" > "$TMP/run-no-arm"
+assert_eq "refusal-impl-region: empty when the arm is deleted" "$(refusal_region model-refusal-impl "$TMP/run-no-arm")" ""
+
+MRJ_SRC="$(refusal_region model-refusal-judge "$RUNNER")"
+if [ -z "$MRJ_SRC" ]; then fail "refusal-judge-region: extracted (empty)"; else
+    ok "refusal-judge-region: extracted"
+    eval "$(awk '/^model_refusal_present\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+    printf 'automouse-model-refusal: v1\nsignal=result\n' > "$TMP/mrj.ref"
+    mrj_run() {  # <verdict> <side-file> → resulting verdict
+        ( JUDGE_VERDICT=$1; JUDGE_REFUSAL_FILE=$2; eval "$MRJ_SRC"; echo "$JUDGE_VERDICT" )
+    }
+    assert_eq "refusal-judge: missing + marker" "$(mrj_run missing "$TMP/mrj.ref")" "refused"
+    assert_eq "refusal-judge: pass stays pass" "$(mrj_run pass "$TMP/mrj.ref")" "pass"
+    assert_eq "refusal-judge: fail stays fail" "$(mrj_run fail "$TMP/mrj.ref")" "fail"
+    assert_eq "refusal-judge: missing, no file" "$(mrj_run missing "$TMP/mrj.none")" "missing"
+fi
+MRJ_FN="$(awk '/^run_manual_judge\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+want "refusal-judge: filter gets the side file" "$MRJ_FN" 'judge "" "${JUDGE_REFUSAL_FILE:-}"'
+want "refusal-judge: disposes the plan" "$MR_RUNNER_SRC" 'dispose_refused_plan "$PLAN_NAME" "$JUDGE_REFUSAL_FILE" judge'
+
 if [ "$EB_ONLY" = pure ]; then h_done; fi
 
 # ── Section 2: run-loop wt-fail cases (macOS-only — requires caffeinate) ─────
@@ -607,6 +664,16 @@ case "\${STUB_MODE:-}" in
         . "$GATE_LIB"
         usage_marker_write "\$sid" automouse "$E2_RUNNER" usage-pause drain 94 five_hour ""
         exit 0 ;;
+    refusal|refusal-exit1|refusal-handoff)
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        if [ "\$STUB_MODE" = refusal-handoff ]; then
+            printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+                "$E2_PP_WT" "\$plan" > "\$NDIR/handoff/\$plan.json"
+        fi
+        printf '%s impl\n' "\$plan" >> "\$TRACE"
+        printf '{"type":"result","subtype":"success","stop_reason":"refusal","is_error":false,"num_turns":1,"duration_ms":100,"total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+        [ "\$STUB_MODE" = refusal-exit1 ] && exit 1
+        exit 0 ;;
     limit) echo "You've hit your weekly limit" >&2; echo "You've hit your weekly limit"; exit 1 ;;
     auth)  echo "API Error: 401" >&2; echo "API Error: 401"; exit 1 ;;
     pfmarker)
@@ -753,6 +820,35 @@ assert_absent  "W3: stale sentinel cleared by 3b (rm before attempt)" \
 run_e2_mode() { # $1 = STUB_MODE
     STUB_MODE="$1" run_e2 > /dev/null 2>&1
 }
+
+# ── MR1-MR3: a model refusal skips the plan in one step ──────────────────────
+for mr_mode in refusal refusal-exit1; do
+    echo ""
+    echo "# $mr_mode: both plans skipped after one try, queue goes on"
+    reset_e2
+    rm -rf "$E2_NDIR/skipped"/* "$E2_NDIR/reports"/*
+    write_e2_plan "refa"
+    write_e2_plan "refb"
+    run_e2_mode "$mr_mode"
+    for mr_p in refa refb; do
+        assert_present "$mr_mode: skipped/$mr_p.md" "$E2_NDIR/skipped/$mr_p.md"
+        assert_eq "$mr_mode: $mr_p ran once" "$(grep -c "$mr_p.md impl" "$E2_TRACE")" "1"
+        want "$mr_mode: $mr_p report names the refusal" \
+             "$(cat "$E2_NDIR/reports/"*-skipped-"$mr_p".md 2>/dev/null)" "# Model refused: $mr_p"
+    done
+    assert_eq "$mr_mode: no env-stop report" \
+        "$(find "$E2_NDIR/reports" -name '*env-stop*' | wc -l | tr -d ' ')" "0"
+done
+
+echo ""
+echo "# refusal-handoff: finished work wins over a refusal"
+reset_e2
+rm -rf "$E2_NDIR/skipped"/* "$E2_NDIR/reports"/*
+write_e2_plan "refh"
+run_e2_mode refusal-handoff
+assert_absent "refusal-handoff: not skipped" "$E2_NDIR/skipped/refh.md"
+want "refusal-handoff: counted as success" "$(e2_logtxt)" "Handoff file created — impl succeeded."
+rm -f "$E2_NDIR/handoff"/*.json "$E2_ROOT/postplan.marker"
 
 # ── H1/H2: a handoff saved as <slug>.json (2026-11-01 wt-gc-reap-safe-classes) ──
 echo ""

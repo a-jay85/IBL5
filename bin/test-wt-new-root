@@ -533,5 +533,16 @@ assert_eq "base-records-tip: iblBaseTip is the new worktree HEAD" \
 assert_eq "base-records-tip: master case records iblBase" "master" "$(key_of "$ENVT/IBL5" branch.slug-m.iblBase)"
 assert_eq "base-records-tip: master case has no tip key" "unset" "$(key_of "$ENVT/IBL5" branch.slug-m.iblBaseTip)"
 
+echo "== case new-branch-drops-closes: a reused branch name starts with no closing list"
+ENVX="$(new_env_base_branch)"
+git -C "$ENVX/IBL5" config branch.slug-x.postplan-closes 42
+"$ENVX/IBL5/bin/wt-new" slug-x >/dev/null 2>&1
+assert_eq "new-branch-drops-closes: stale list gone" "unset" "$(key_of "$ENVX/IBL5" branch.slug-x.postplan-closes)"
+
+echo "== case existing-keeps-closes: --existing keeps the branch's closing list"
+git -C "$ENVX/IBL5" config branch.feature-a.postplan-closes 42
+"$ENVX/IBL5/bin/wt-new" --existing feature-a >/dev/null 2>&1
+assert_eq "existing-keeps-closes: list unchanged" "42" "$(key_of "$ENVX/IBL5" branch.feature-a.postplan-closes)"
+
 echo "----"
 h_done

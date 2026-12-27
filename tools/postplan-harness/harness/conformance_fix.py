@@ -308,8 +308,8 @@ def remediate_missing(llm, gitad, plan, worktree: str, out_dir: str, items: list
     """Run at most one fixer round. Returns the record stored on RunResult.conformance_fix.
 
     Fail-closed: every outcome except `committed` leaves the tree as found. Only
-    `llm-usage-limit` / `llm-auth-expired` propagate from the spawn, and a post-commit
-    gate-path hit raises `gate-path-edit` like the Phase 5.5 remediation.
+    `llm-usage-limit` / `llm-auth-expired` / `llm-refusal` propagate from the spawn, and
+    a post-commit gate-path hit raises `gate-path-edit` like the Phase 5.5 remediation.
     """
     log = log or _noop_log
     t0 = time.monotonic()
@@ -395,7 +395,7 @@ def remediate_missing(llm, gitad, plan, worktree: str, out_dir: str, items: list
                         add_dirs=(packet_dir,))
     except HarnessError as e:
         _revert()
-        if e.kind in ("llm-usage-limit", "llm-auth-expired"):
+        if e.kind in ("llm-usage-limit", "llm-auth-expired", "llm-refusal"):
             log(f"phase5.0-fix: crashed {e.kind} - tree reverted, re-raising")
             raise
         return _done("crashed", e.kind)
@@ -451,7 +451,7 @@ def remediate_missing(llm, gitad, plan, worktree: str, out_dir: str, items: list
         sha = commit(COMMIT_MSG)
     except HarnessError as e:
         _revert_staged()
-        if e.kind in ("llm-usage-limit", "llm-auth-expired"):
+        if e.kind in ("llm-usage-limit", "llm-auth-expired", "llm-refusal"):
             log(f"phase5.0-fix: commit failed {e.kind} - tree reverted, re-raising")
             raise
         return _done("rejected", f"commit-denied ({e.kind})")

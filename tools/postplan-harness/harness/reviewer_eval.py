@@ -805,6 +805,12 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
             findings, degraded = run_case(root, case, llm, log, err=err)
         except EvalUsageError as e:
             findings, degraded = [], f"error: {e}"
+        except HarnessError as e:
+            # A refusal is about this case's input, so a re-run would stop here again. A usage
+            # limit or an expired login hits every case and still ends the run.
+            if e.kind != "llm-refusal":
+                raise
+            findings, degraded = [], e.kind
         if degraded:
             errored.append((case["id"], degraded))
         return findings, degraded

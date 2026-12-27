@@ -11,7 +11,7 @@ Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
    If the rebase conflicts, follow the conflict notes above first. A trivial keep-both needs no note. On any conflict the notes do not cover or do not settle, run git rebase --abort, write "blocked: rebase conflict with master, head <PR head sha>" to @@RESULT@@, name each conflicted file on the next line, and stop.
 3. Chores:
 @@CHORES@@
-   Do all of this for each review finding, in every round:
+@@REPEAT_STOP@@   Do all of this for each review finding, in every round:
    a. Before you edit, name the cause behind the finding in one sentence.
    b. Search the code for every place the same cause can bite: other readers, writers, callers, input shapes and end states. The finding's "other instances" line is a starting point and may be incomplete.
    c. Fix every place that this PR causes, makes reachable or makes worse, in this same round. Where the file can be tested, add a test for each distinct case and see it fail without the fix.

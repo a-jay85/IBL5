@@ -437,12 +437,13 @@ def test_crash_reverts_tree_and_records_crashed(tmp_path):
     assert git.commit_messages == []
 
 
-def test_usage_limit_crash_reverts_then_reraises(tmp_path):
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-refusal"])
+def test_usage_limit_crash_reverts_then_reraises(tmp_path, kind):
     wt, git, llm = _setup(tmp_path, writes={PROMISED: "<?php // partial\n"},
-                          raise_kind="llm-usage-limit")
+                          raise_kind=kind)
     with pytest.raises(HarnessError) as exc:
         _remediate(tmp_path, [ITEM_PATH], wt, git, llm)
-    assert exc.value.kind == "llm-usage-limit"
+    assert exc.value.kind == kind
     assert not (wt / PROMISED).exists()
     assert git.commit_messages == []
 

@@ -3,7 +3,7 @@ description: Lighthouse CI runs after merge only (master-push baseline plus week
 paths:
   - ".github/workflows/lighthouse*"
   - "ibl5/.lighthouserc.json"
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 ---
 
 # Lighthouse CI (post-merge)
@@ -13,7 +13,7 @@ last_verified: 2026-12-22
 Lighthouse runs after merge only. PRs get no Lighthouse check and no sticky comment.
 
 - `.github/workflows/lighthouse-baseline.yml` runs on master push. It collects the **full** site set with `lhci collect`, applies no assertions, and uploads the `lighthouse-baseline-manifest` artifact. An artifact-age gate skips the run when a fresh baseline already exists.
-- `.github/workflows/lighthouse-audit.yml` runs weekly (Sunday 03:00 UTC) and on `workflow_dispatch`. It audits the full set against `ibl5/.lighthouserc.json` and opens or closes the `lighthouse-audit` issue. When the newest baseline artifact is at most 7 days old, the audit reuses that manifest and skips its own collection. The issue footer's `Commit:` then names the commit the baseline run audited, which `bin/lighthouse-audit-report --baseline-artifacts` reads from the download action's artifact metadata. When the audit collects its own results, the footer names the audit run's commit.
+- `.github/workflows/lighthouse-audit.yml` runs weekly (Sunday 03:00 UTC) and on `workflow_dispatch`. It reports on the full set and opens or closes the `lighthouse-audit` issue. The report takes its floors and limits from `Cli\LighthouseThresholds`. The `assert` block in `ibl5/.lighthouserc.json` has no effect on it. When the newest baseline artifact is at most 7 days old, the audit reuses that manifest and skips its own collection. The issue footer's `Commit:` then names the commit the baseline run audited, which `bin/lighthouse-audit-report --baseline-artifacts` reads from the download action's artifact metadata. The baseline run collected that manifest with the collect settings in `ibl5/.lighthouserc.json`, overriding `url` and `numberOfRuns`. When the audit collects its own results, its collect settings come from the "Generate Lighthouse config" step in `lighthouse-audit.yml`, and the footer names the audit run's commit.
 
 ## Why there is no PR run
 
@@ -34,9 +34,10 @@ The PR workflow was removed on 2026-09-29 to free runner slots for the four requ
   `lighthouse-audit.yml`) before any audit runs. A new param-required module is
   caught the first time either workflow runs.
 - The representative fallback set is mirrored in `ibl5/.lighthouserc.json` `collect.url`
-  (pinned equal to `REPRESENTATIVE_PATHS` by a `LighthouseUrlsTest` unit test); both
-  workflows `jq`-override `.ci.collect.url`, so the static array is only the
-  human-readable default for a bare local `autorun`.
+  (pinned equal to `REPRESENTATIVE_PATHS` by a `LighthouseUrlsTest` unit test). The
+  baseline workflow `jq`-overrides `.ci.collect.url` and the weekly audit writes its
+  own config, so the static array is only the human-readable default for a bare local
+  `autorun`.
 - Change thresholds: score floors live in `Cli\LighthouseThresholds::THRESHOLDS`. The LCP, TBT and page-weight limits live in `Cli\LighthouseThresholds::METRIC_LIMITS`. The weekly audit report reads both. `ibl5/.lighthouserc.json` `assert.assertions` repeats them for a local `autorun`, so edit both places. `LighthouseThresholdsTest` fails when they differ (ADR-0345).
 - Changing the selection logic or thresholds (mechanical-enforcement surface) requires an ADR.
 

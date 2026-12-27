@@ -300,7 +300,7 @@ class LastSimRecapService implements LastSimRecapServiceInterface
             $starters[] = new RecapStarter(
                 pos: $pos,
                 youPid: $yourPid,
-                youName: $this->shortName($yourLookup !== '' ? $yourLookup : ($yourLine['name'] ?? '')),
+                youName: RecapPlayerName::shorten($yourLookup !== '' ? $yourLookup : ($yourLine['name'] ?? '')),
                 youPts: $yourLine['pts'] ?? 0,
                 youReb: $yourLine['reb'] ?? 0,
                 youAst: $yourLine['ast'] ?? 0,
@@ -308,7 +308,7 @@ class LastSimRecapService implements LastSimRecapServiceInterface
                 youBlk: $yourLine['blk'] ?? 0,
                 youHurt: $hurtPids[$yourPid] ?? false,
                 oppPid: $oppPid,
-                oppName: $this->shortName($oppLookup !== '' ? $oppLookup : ($oppLine['name'] ?? '')),
+                oppName: RecapPlayerName::shorten($oppLookup !== '' ? $oppLookup : ($oppLine['name'] ?? '')),
                 oppPts: $oppLine['pts'] ?? 0,
                 oppReb: $oppLine['reb'] ?? 0,
                 oppAst: $oppLine['ast'] ?? 0,
@@ -330,7 +330,7 @@ class LastSimRecapService implements LastSimRecapServiceInterface
         foreach ($rows as $r) {
             $out[] = new RecapInjury(
                 pid: $r['pid'],
-                name: $this->shortName($r['name']),
+                name: RecapPlayerName::shorten($r['name']),
                 pos: $r['pos'],
                 description: $r['injuryDescription'],
                 gamesMissed: $r['injuryGamesMissed'],
@@ -349,24 +349,6 @@ class LastSimRecapService implements LastSimRecapServiceInterface
         }
         $player = $this->playerLookup->getPlayerByID($pid);
         return is_string($player['name'] ?? null) ? $player['name'] : '';
-    }
-
-    /**
-     * "First Last" → "F. Last". Empty or single-token input is returned unchanged.
-     */
-    private function shortName(string $full): string
-    {
-        $trim = trim($full);
-        if ($trim === '') {
-            return '';
-        }
-        $parts = preg_split('/\s+/', $trim);
-        if ($parts === false || count($parts) < 2) {
-            return $trim;
-        }
-        $first = $parts[0];
-        $last = (string) end($parts);
-        return mb_strtoupper(mb_substr($first, 0, 1)) . '. ' . $last;
     }
 
     private function formatMarginLabel(RecapGame $g): string

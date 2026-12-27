@@ -1938,6 +1938,33 @@ grep -qF 'runner exited rc=' "$_DM_CAPTURE" \
 end_case dm-links-pr-and-title-and-bail-fix
 fi
 
+# --- case 51b2: dm-bail-skips-closes-notes -------------------------------------------------
+# The --closes notes are information, so they must not crowd the real error out of Fix:.
+if should_run "dm-bail-skips-closes-notes"; then
+begin_case
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+_cs51b2="$SCRATCH/.local/bin/dm-cs-51b2"
+cat > "$_cs51b2" <<'STUB'
+#!/usr/bin/env bash
+echo "post-plan-now: this PR will close backlog issue(s): 2576"
+echo "post-plan-now: this run writes no PR body, so it adds no Closes line for: 2576"
+echo "post-plan-now: no --closes given and no plan found, so the PR body will close no backlog issue."
+echo "fatal: unable to access the remote: Could not resolve host"
+exit 3
+STUB
+chmod +x "$_cs51b2"
+POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
+    POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_cs51b2" \
+    run_dm_driver --go >/dev/null 2>&1
+HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
+_dm=$(cat "$_DM_CAPTURE" 2>/dev/null || true)
+grep -qF 'Could not resolve host' <<< "$_dm" \
+    || fail "dm-bail-skips-closes-notes: fatal line missing from Fix: ($_dm)"
+! grep -qE 'close backlog issue|no --closes given|adds no Closes line' <<< "$_dm" \
+    || fail "dm-bail-skips-closes-notes: a closes note leaked into Fix: ($_dm)"
+end_case dm-bail-skips-closes-notes
+fi
+
 # --- case 51c: dm-rc9-names-prefire-fail-check -------------------------------------------
 # A pre-fire refusal (rc=9): the DM leads its Fix: block with the first
 # "prefire-verify: FAIL" line (cut to 200 chars), ahead of post-plan-now's own lines.

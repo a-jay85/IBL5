@@ -42,11 +42,13 @@ abstract class RecapTestCase extends TestCase
         int $youStl = 2,
         int $youBlk = 0,
         bool $youHurt = false,
+        string $youName = 'D. Garland',
+        string $oppName = 'C. Cunningham',
     ): RecapStarter {
         return new RecapStarter(
             pos: $pos,
             youPid: 1,
-            youName: 'D. Garland',
+            youName: $youName,
             youPts: $youPts,
             youReb: $youReb,
             youAst: $youAst,
@@ -54,7 +56,7 @@ abstract class RecapTestCase extends TestCase
             youBlk: $youBlk,
             youHurt: $youHurt,
             oppPid: 2,
-            oppName: 'C. Cunningham',
+            oppName: $oppName,
             oppPts: 24,
             oppReb: 8,
             oppAst: 4,

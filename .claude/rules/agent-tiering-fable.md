@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-12-22
+last_verified: 2026-12-26
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -31,8 +31,8 @@ Every measurement in this file ran on Opus 5.5, Sonnet 5.5 or Fable 5.1. Opus 5.
 - `bin/plan-now`: `--effort high` on the orchestrator.
 - `bin/post-plan-now`: no `--effort`. [PR #4241](https://github.com/a-jay85/IBL5/pull/4241) retired the Sonnet 5.5 skill engine, so there is nothing left to compare.
 - The three architect defs: `effort: high` frontmatter.
-- The post-plan slim review seat: runs at `medium`. The harness spawns it with `--agent pr-slim-reviewer` and passes no `--effort`, so the seat gets the CLI default for Opus 5.6, which is `medium` (it was also `medium` on Opus 5.5, where the captures below ran). The user `effortLevel` in `~/.claude/settings.json` did not change it. The `effort: high` frontmatter in `.claude/agents/pr-slim-reviewer.md` has no effect on this path. Stub-server captures on CLI 2.1.346 (review of PR #4791) showed `output_config.effort: "medium"` on that argv with `effortLevel` set to `low`, `high` and `xhigh`. The value changed only with `--effort high`, `--settings '{"effortLevel":"low"}'` or `CLAUDE_CODE_EFFORT_LEVEL=low`. Without `--agent`, Opus 5.5 and Sonnet 5.5 also ignored `low` and `high` in the file, while Opus 4.6 followed it. These were API-key runs; an OAuth login was not tested.
-- Other post-plan harness model calls: no flag. They take the CLI default for their model, which is `medium` for Opus 5.6 and Sonnet 5.6 (not captured per call). The 2026-11-04 run on the 5.5 models found no loss from `medium` on agent A (§ Medium vs high below).
+- The post-plan slim review seat: the harness spawns it with `--agent pr-slim-reviewer` and passes no `--effort`, so the seat gets the CLI default for its model. That default was `medium` on Opus 5.5, where the captures below ran. It is unconfirmed on Opus 5.6. On 5.5 the user `effortLevel` in `~/.claude/settings.json` did not change it, and the `effort: high` frontmatter in `.claude/agents/pr-slim-reviewer.md` had no effect on this path. Both behaviours are unconfirmed on 5.6. Stub-server captures on CLI 2.1.346 (review of PR #4791) showed `output_config.effort: "medium"` on that argv with `effortLevel` set to `low`, `high` and `xhigh`. The value changed only with `--effort high`, `--settings '{"effortLevel":"low"}'` or `CLAUDE_CODE_EFFORT_LEVEL=low`. Without `--agent`, Opus 5.5 and Sonnet 5.5 also ignored `low` and `high` in the file, while Opus 4.6 followed it. These were API-key runs; an OAuth login was not tested.
+- Other post-plan harness model calls: no flag. They take the CLI default for their model. That default is unconfirmed for Opus 5.6 and Sonnet 5.6. The captures ran on the 5.5 models and did not check these calls one by one. The 2026-11-04 run on the 5.5 models found no loss from `medium` on agent A (§ Medium vs high below).
 
 The measurement covers one toolless code-review seat. Planning surfaces (`bin/plan-now`, the architect defs) stay at `high` by judgment, because no planning corpus exists.
 
@@ -40,7 +40,7 @@ Re-tune trigger: a new measurement in which `opus-max` beats `opus-high` under t
 
 ## Review-seat measurement table
 
-These cells measure one toolless review seat (agent A) on the 8-case code-review subset, at explicit `--effort`. The `fable-high` cell ran Fable 5.1. Fable 5.2 has not been measured here. The production slim seat is a different seat, with tools, at the CLI-default `medium`, so no cell in this 2026-10 table equals current production behavior. § Medium vs high below has the `medium` cells. Agents B and D, the security seat and the verifier seats were not measured.
+These cells measure one toolless review seat (agent A) on the 8-case code-review subset, at explicit `--effort`. The `fable-high` cell ran Fable 5.1. Fable 5.2 has not been measured here. The production slim seat is a different seat, with tools, at the CLI default (`medium` on Opus 5.5, unconfirmed on 5.6), so no cell in this 2026-10 table equals current production behavior. § Medium vs high below has the `medium` cells. Agents B and D, the security seat and the verifier seats were not measured.
 
 - **R1.** Sonnet high tied Opus high on review (H 0.42 vs 0.33, S 2/6 each) at 2.1× lower cost per call.
 - **R6.** Opus 5.5 is 2.0× Sonnet 5.5 per token (claude-api skill); `bin/measure-delegate-cost` measures about 1.63 to 1.7× effective; agent A measured 2.1× per call.

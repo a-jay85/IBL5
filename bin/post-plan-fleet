@@ -1141,6 +1141,9 @@ _pick_bail_lines() {
         -e '^post-plan-now: wt-sync --only: ' \
         -e '^post-plan-now: foreground mode on branch ' \
         -e '^post-plan-now: plan: ' \
+        -e '^post-plan-now: this PR will close ' \
+        -e '^post-plan-now: this run writes no PR body' \
+        -e '^post-plan-now: no --closes given ' \
         -e '^post-plan-now: warn .* no plan at ' \
         -e '^post-plan-now: no worktree has ' \
         -e '^post-plan-now: CLAUDE_HEADLESS=1 with IBL5_BURNDOWN_LOOP=1 ' \

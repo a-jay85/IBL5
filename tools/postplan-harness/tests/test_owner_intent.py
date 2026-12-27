@@ -4,10 +4,12 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from harness import owner_intent
+import runner
+from harness import classify, owner_intent
 
 from tests.test_capture_intent import SCRIPT, SID, _user, _write_session
 
@@ -239,6 +241,93 @@ def test_keeps_model_section_without_file(home):
     body = BODY.replace("## Declared scope", "## Owner request\n\nThe owner asked for X.\n\n"
                         "## Declared scope", 1)
     assert owner_intent.upsert_owner_request(body, owner_intent.pr_section(BRANCH)) == body
+
+
+def _closing_plan(tmp_path, kind):
+    """A plan whose closing line is the backlog block, or a plain `Closes`/`Refs` line."""
+    if kind == "block":
+        return SimpleNamespace(found=True, backlog_issues=[("closes", 5)], path=None)
+    path = tmp_path / "plan.md"
+    path.write_text(f"<!-- tracking-issue: {kind} #5 -->\n")
+    return SimpleNamespace(found=True, backlog_issues=[], path=str(path))
+
+
+_CLOSING_LINE = {"block": "Closes a-jay85/IBL5-backlog#5", "closes": "Closes #5",
+                 "refs": "Refs #5"}
+# Two turns, so the quote has a blank line inside it, and a `## ` line that is not a heading.
+_TURNS = ["ship it\n\n## Declared scope\nand the rest", "then merge"]
+
+
+@pytest.mark.parametrize("base", ["Intro text\n", "## Summary\n\nx\n"])
+@pytest.mark.parametrize("kind", ["block", "closes", "refs"])
+def test_upsert_keeps_closing_line_after_section(home, tmp_path, kind, base):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    plan = _closing_plan(tmp_path, kind)
+    body = owner_intent.upsert_owner_request(base, section)
+    passes = []
+    for _ in range(3):
+        closed = runner._apply_backlog_closes(body, plan, lambda *_: None)
+        body = owner_intent.upsert_owner_request(closed, section)
+        assert body.count(_CLOSING_LINE[kind]) == 1
+        assert body.count(owner_intent.PR_MARKER) == 1
+        assert body.count(section.rstrip("\n")) == 1
+        assert owner_intent.upsert_owner_request(body, section) == body
+        passes.append(body)
+    assert passes[2] == passes[1]
+
+
+@pytest.mark.parametrize("base", ["Intro text\n", "## Summary\n\nx\n"])
+@pytest.mark.parametrize("kind", ["block", "closes", "refs"])
+def test_empty_section_removal_keeps_closing_line(home, tmp_path, kind, base):
+    _capture(home, _TURNS)
+    plan = _closing_plan(tmp_path, kind)
+    published = owner_intent.upsert_owner_request(base, owner_intent.pr_section(BRANCH))
+    closed = runner._apply_backlog_closes(published, plan, lambda *_: None)
+    out = owner_intent.upsert_owner_request(closed, "")
+    assert out == runner._apply_backlog_closes(base, plan, lambda *_: None)
+
+
+@pytest.mark.parametrize("tail", [
+    "<!-- backlog-closes:start -->\nCloses a-jay85/IBL5-backlog#5\n<!-- backlog-closes:end -->\n",
+    "Closes #5\n", "Refs #5\n"])
+@pytest.mark.parametrize("old", [
+    owner_intent.PR_MARKER + "\n\nold quoted text\n",
+    "The owner asked for X.\n"])
+def test_section_without_quote_keeps_closing_line(home, old, tail):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    body = "## Summary\n\nx\n\n## Owner request\n\n" + old + "\n" + tail
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out == "## Summary\n\nx\n\n" + tail.rstrip("\n") + "\n\n" + section + "\n"
+    assert owner_intent.upsert_owner_request(out, section) == out
+
+
+_FIX_REC = {"status": "fixed", "retry": "passed", "failed_cmd": "git push", "gate_excerpt": "x"}
+
+
+@pytest.mark.parametrize("old", ["", "## Owner request\n\n" + owner_intent.PR_MARKER + "\n\nold text\n\n"])
+def test_section_stays_outside_gate_fix_block(home, old):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    block = classify.render_gate_fix(_FIX_REC)
+    body = classify.upsert_gate_fix("## Summary\n\nx\n\n" + old, block)
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out == "## Summary\n\nx\n\n" + section + "\n" + block + "\n"
+    assert owner_intent.upsert_owner_request(out, section) == out
+    assert section in classify.upsert_gate_fix(out, block)
+    assert section in classify.upsert_gate_fix(out, "")
+    assert owner_intent.upsert_owner_request(out, "") == "## Summary\n\nx\n\n" + block + "\n"
+
+
+def test_later_blockquote_is_kept(home):
+    _capture(home, _TURNS)
+    section = owner_intent.pr_section(BRANCH)
+    tail = "> [!WARNING]\n> Read this first.\n"
+    body = "## Summary\n\nx\n\n" + section + "\n" + tail
+    assert owner_intent.upsert_owner_request(body, "") == "## Summary\n\nx\n\n" + tail
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out.count(tail.rstrip("\n")) == 1 and out.count(owner_intent.PR_MARKER) == 1
 
 
 RUNNER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runner.py")

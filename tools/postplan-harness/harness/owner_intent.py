@@ -29,6 +29,16 @@ HEADING = "## Owner request"
 _HEADING_RE = re.compile(r"^## Owner request[ \t]*$", re.M)
 _SUMMARY_RE = re.compile(r"^## Summary[ \t]*$", re.M)
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
+# The begin marker of a harness-written block, right above the heading it opens.
+_BLOCK_BEGIN_RE = re.compile(r"^<!-- [\w-]+:begin -->\s*\Z", re.M)
+# The shape `pr_section` writes: heading, marker, one provenance line, then one quote per
+# turn. Each quote opens with its `Message at` line, so any other blockquote ends the section.
+_WRITTEN_RE = re.compile(
+    r"## Owner request[ \t]*\n\n" + re.escape(PR_MARKER) + r"\n\n[^\n]+\n(?:\n+> \*\*Message at [^\n]*(?:\n>[^\n]*)*)+\n?")
+# Closing lines that other harness steps append to the end of the body. They end a
+# section of any other shape.
+_CLOSING_RE = re.compile(
+    r"^(?:<!-- backlog-closes:start -->|(?:Closes|Refs) (?:[\w.-]+/[\w.-]+)?#[0-9]+[ \t]*$)", re.M)
 
 
 def intent_path(branch: str) -> str:
@@ -172,27 +182,41 @@ def pr_section(branch: str) -> str:
     return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n" + "\n\n".join(quoted) + "\n"
 
 
+def _next_section(body: str, pos: int) -> int:
+    """Where the next `## ` section starts, begin marker included; the body's end if none."""
+    nxt = _NEXT_SECTION_RE.search(body, pos)
+    if not nxt:
+        return len(body)
+    begin = _BLOCK_BEGIN_RE.search(body[:nxt.start()], pos)
+    return begin.start() if begin else nxt.start()
+
+
 def upsert_owner_request(body: str, section: str) -> str:
     """Place `section` at the end of `## Summary`, replacing any harness-written copy.
 
     With an empty `section`, a marked (harness-written) section is removed and an unmarked
     one is kept as it is. A second call with the same arguments returns the same body.
+    Removal takes only what `pr_section` wrote. A section of any other shape runs to the
+    next heading or the first closing line.
     """
     m = _HEADING_RE.search(body)
     if m:
-        nxt = _NEXT_SECTION_RE.search(body, m.end())
-        end = nxt.start() if nxt else len(body)
+        end = _next_section(body, m.end())
         existing = body[m.start():end]
         if section or PR_MARKER in existing:
-            if nxt:
-                body = body[:m.start()] + body[end:]
+            own = _WRITTEN_RE.match(body, m.start()) or _CLOSING_RE.search(body, m.end(), end)
+            if own:
+                end = own.end() if own.re is _WRITTEN_RE else own.start()
+            rest = body[end:].lstrip("\n")
+            head = body[:m.start()].rstrip("\n")
+            if rest:
+                body = head + "\n\n" + rest if head else rest
             else:
-                body = body[:m.start()].rstrip("\n") + "\n"
+                body = head + "\n"
     if not section:
         return body
     s = _SUMMARY_RE.search(body)
-    nxt = _NEXT_SECTION_RE.search(body, s.end()) if s else None
-    cut = nxt.start() if nxt else len(body)
+    cut = _next_section(body, s.end()) if s else len(body)
     pre = body[:cut].rstrip("\n") + "\n\n" if body[:cut].strip() else ""
     body = pre + body[cut:]
     cut = len(pre)

@@ -8,6 +8,7 @@ use LastSimRecap\Contracts\LastSimRecapRepositoryInterface;
 use LastSimRecap\Dto\RecapGame;
 use LastSimRecap\Dto\RecapStarter;
 use LastSimRecap\LastSimRecapService;
+use LastSimRecap\RecapBattlesRenderer;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Repositories\Contracts\PlayerLookupRepositoryInterface;
@@ -626,6 +627,49 @@ class LastSimRecapServiceTest extends TestCase
         self::assertSame('J. West', $game->starters[0]->oppName);
     }
 
+    public function testFullNamesReachTheCardWithWholeSurname(): void
+    {
+        $lookup = self::createStub(PlayerLookupRepositoryInterface::class);
+        $lookup->method('getPlayerByID')->willReturnCallback(
+            static fn (int $pid): ?array => $pid === 10 ? ['name' => 'Kevin Porter Jr'] : null,
+        );
+        $game = $this->onlyGame(
+            $this->buildRepo(
+                games: [$this->makeGameRow(schedId: 845, date: '2030-09-15', visitor: 1, vScore: 100, home: 2, hScore: 90)],
+                quarterLines: [845 => $this->makeLines()],
+                lastSimStarters: [
+                    1 => ['PG' => 10, 'SG' => 0, 'SF' => 0, 'PF' => 0, 'C' => 0],
+                    2 => ['PG' => 20, 'SG' => 0, 'SF' => 0, 'PF' => 0, 'C' => 0],
+                ],
+                playerLines: [
+                    '10|845' => $this->makePlayerLine(10, 'Kevin Porter Jr'),
+                    '20|845' => $this->makePlayerLine(20, 'Nick Van Exel'),
+                ],
+            ),
+            $lookup,
+        );
+
+        self::assertSame('K. Porter Jr', $game->starters[0]->youName);
+        self::assertSame('N. Van Exel', $game->starters[0]->oppName);
+
+        $html = (new RecapBattlesRenderer())->render($game);
+        self::assertStringContainsString('>Porter Jr</a>', $html);
+        self::assertStringContainsString('>Van Exel</a>', $html);
+    }
+
+    public function testInjuryNameKeepsSuffix(): void
+    {
+        $d = '2030-09-16';
+        $game = $this->onlyGame($this->buildRepo(
+            games: [$this->makeGameRow(schedId: 846, date: $d, visitor: 1, vScore: 100, home: 2, hScore: 90)],
+            quarterLines: [846 => $this->makeLines()],
+            rosterByTid: [1 => [10]],
+            injuriesByPidAndDate: ['10|' . $d => [['name' => 'Jaren Jackson Jr'] + $this->makeInjury(10, $d, true)]],
+        ));
+
+        self::assertSame('J. Jackson Jr', $game->yourInjuries[0]->name);
+    }
+
     public function testHurtFlagOnlyForNewInjuriesOnYourRoster(): void
     {
         $d = '2030-09-11';
@@ -669,6 +713,33 @@ class LastSimRecapServiceTest extends TestCase
         return [
             'uppercase' => ['Álex Smith'],
             'lowercase' => ['álex Smith'],
+        ];
+    }
+
+    #[DataProvider('ordinaryNameProvider')]
+    public function testOrdinaryNamesKeepTheirShortForm(string $fullName, string $expected): void
+    {
+        $d = '2030-09-14';
+        $game = $this->onlyGame($this->buildRepo(
+            games: [$this->makeGameRow(schedId: 844, date: $d, visitor: 1, vScore: 100, home: 2, hScore: 90)],
+            quarterLines: [844 => $this->makeLines()],
+            rosterByTid: [1 => [10]],
+            injuriesByPidAndDate: ['10|' . $d => [['name' => $fullName] + $this->makeInjury(10, $d, true)]],
+        ));
+
+        self::assertSame($expected, $game->yourInjuries[0]->name);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function ordinaryNameProvider(): array
+    {
+        return [
+            'two words'      => ['Bob Cousy', 'B. Cousy'],
+            'one word'       => ['Nene', 'Nene'],
+            'middle name'    => ['Joe Barry Carroll', 'J. Carroll'],
+            'middle initial' => ['Michael J. Smith', 'M. Smith'],
+            'nickname'       => ['Hot Rod Williams', 'H. Williams'],
+            'double surname' => ['Tani Cohen Mintz', 'T. Mintz'],
         ];
     }
 

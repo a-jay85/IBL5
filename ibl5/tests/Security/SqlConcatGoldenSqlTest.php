@@ -426,7 +426,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
         . 'bs.game_date), 1) as gamePTSavg FROM ibl_box_scores bs JOIN ibl_plr p ON bs.pid = '
         . 'p.pid JOIN ibl_standings opp_s ON opp_s.teamid = CASE WHEN bs.home_teamid = 5 THEN '
         . 'bs.visitor_teamid ELSE bs.home_teamid END WHERE bs.season_year = 2026 AND '
-        . '(bs.home_teamid = 5 OR bs.visitor_teamid = 5) AND bs.game_min > 0 AND p.teamid = 5 '
+        . '(bs.home_teamid = 5 OR bs.visitor_teamid = 5) AND bs.game_min > 0 AND p.teamid = 5 AND bs.teamid = p.teamid '
         . 'AND p.retired = 0 AND bs.game_type = 1 AND ';
 
     private const SPLIT_STATS_EXECUTED_TAIL = ' GROUP BY p.name, bs.pos, bs.pid ORDER BY p.name ASC';
@@ -490,7 +490,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
         . 'SUM(bs.game_2gm)) + SUM(bs.game_ftm) + (3 * SUM(bs.game_3gm)))/COUNT(DISTINCT '
         . 'bs.game_date) , 1) as gamePTSavg FROM `ibl_box_scores` bs JOIN `ibl_plr` p ON '
         . 'bs.pid = p.pid WHERE bs.game_date BETWEEN ? AND ? AND ( bs.home_teamid = ? OR '
-        . 'bs.visitor_teamid = ? ) AND bs.game_min > 0 AND p.teamid = ? AND p.retired = 0 ';
+        . 'bs.visitor_teamid = ? ) AND bs.game_min > 0 AND p.teamid = ? AND bs.teamid = p.teamid AND p.retired = 0 ';
 
     /**
      * @return array<string, int|string>
@@ -751,7 +751,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
             [
                 self::SPLIT_STATS_PREPARED_HEAD
                     . 'WHERE bs.season_year = ? AND (bs.home_teamid = ? OR bs.visitor_teamid = ?) AND '
-                    . 'bs.game_min > 0 AND p.teamid = ? AND p.retired = 0 AND bs.game_type = 1 AND '
+                    . 'bs.game_min > 0 AND p.teamid = ? AND bs.teamid = p.teamid AND p.retired = 0 AND bs.game_type = 1 AND '
                     . 'bs.home_teamid = ?'
                     . self::SPLIT_STATS_PREPARED_TAIL,
             ],
@@ -768,7 +768,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
                     . 'bs.home_teamid AND sch.visitor_teamid = bs.visitor_teamid) OR (sch.home_teamid = '
                     . 'bs.visitor_teamid AND sch.visitor_teamid = bs.home_teamid)) WHERE bs.season_year = '
                     . '? AND (bs.home_teamid = ? OR bs.visitor_teamid = ?) AND bs.game_min > 0 AND '
-                    . 'p.teamid = ? AND p.retired = 0 AND bs.game_type = 1 AND ((sch.home_teamid = ? AND '
+                    . 'p.teamid = ? AND bs.teamid = p.teamid AND p.retired = 0 AND bs.game_type = 1 AND ((sch.home_teamid = ? AND '
                     . 'sch.home_score > sch.visitor_score) OR (sch.visitor_teamid = ? AND '
                     . 'sch.visitor_score > sch.home_score))'
                     . self::SPLIT_STATS_PREPARED_TAIL,
@@ -783,7 +783,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
             [
                 self::SPLIT_STATS_PREPARED_HEAD
                     . 'WHERE bs.season_year = ? AND (bs.home_teamid = ? OR bs.visitor_teamid = ?) AND '
-                    . 'bs.game_min > 0 AND p.teamid = ? AND p.retired = 0 AND bs.game_type = 1 AND CASE '
+                    . 'bs.game_min > 0 AND p.teamid = ? AND bs.teamid = p.teamid AND p.retired = 0 AND bs.game_type = 1 AND CASE '
                     . 'WHEN bs.home_teamid = ? THEN bs.visitor_teamid ELSE bs.home_teamid END = ?'
                     . self::SPLIT_STATS_PREPARED_TAIL,
             ],
@@ -797,7 +797,7 @@ final class SqlConcatGoldenSqlTest extends TestCase
             [
                 self::SPLIT_STATS_PREPARED_HEAD
                     . 'WHERE bs.season_year = ? AND (bs.home_teamid = ? OR bs.visitor_teamid = ?) AND '
-                    . 'bs.game_min > 0 AND p.teamid = ? AND p.retired = 0 AND bs.game_type = 1'
+                    . 'bs.game_min > 0 AND p.teamid = ? AND bs.teamid = p.teamid AND p.retired = 0 AND bs.game_type = 1'
                     . self::SPLIT_STATS_PREPARED_TAIL,
             ],
             [2026, 5, 5, 5],

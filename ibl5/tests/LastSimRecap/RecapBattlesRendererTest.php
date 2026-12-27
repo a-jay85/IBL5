@@ -52,6 +52,29 @@ final class RecapBattlesRendererTest extends RecapTestCase
         $this->assertStringNotContainsString('last-sim-recap__injdot', $html);
     }
 
+    public function testStarterLabelKeepsWholeSurname(): void
+    {
+        $renderer = new RecapBattlesRenderer();
+
+        $html = $renderer->render($this->makeGame(starters: [$this->makeStarter(youName: 'K. Porter Jr', oppName: 'N. Van Exel')]));
+        self::assertStringContainsString('last-sim-recap__player-name">Porter Jr</a>', $html);
+        self::assertStringContainsString('last-sim-recap__player-name">Van Exel</a>', $html);
+
+        $html = $renderer->render($this->makeGame(starters: [$this->makeStarter(youName: 'Nene', oppName: '')]));
+        self::assertStringContainsString('last-sim-recap__player-name">Nene</a>', $html);
+        self::assertStringContainsString('last-sim-recap__player-name"></a>', $html);
+    }
+
+    public function testStarterLabelIsEscaped(): void
+    {
+        $html = (new RecapBattlesRenderer())->render(
+            $this->makeGame(starters: [$this->makeStarter(youName: 'X. <b>Bold</b> Jr')]),
+        );
+
+        self::assertStringContainsString('&lt;b&gt;Bold', $html);
+        self::assertStringNotContainsString('<b>Bold', $html);
+    }
+
     public function testRebAtBoundaryIncluded(): void
     {
         $game = $this->makeGame(starters: [$this->makeStarter(youReb: 5)]);

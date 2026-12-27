@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from harness import reviewer_eval as re_
+from harness.state import HarnessError
 from tests.test_reviewer_eval import DAY, NOW, _bug, _clean, _commit, _mk_repo, _vcorpus
 
 DEF_TEXT = "---\nname: pr-slim-reviewer\n---\nseat def under test\n"
@@ -233,3 +234,37 @@ def test_run_eval_errored_case_leaves_case_hits(tmp_path, monkeypatch):
     assert result["unscored"] == []
     assert sorted(result["case_hits"]) == ["b1", "b3"]
     assert "errored b2: error: boom" in err.getvalue()
+
+
+def _raising_reply(kind):
+    """The second case raises; the others get a clean verdict."""
+    calls = []
+
+    def reply(cwd):
+        calls.append(cwd)
+        if len(calls) == 2:
+            raise HarnessError(kind, "stopped")
+        return _reply()
+    return reply
+
+
+def test_run_eval_refused_case_is_errored_and_the_rest_are_scored(tmp_path):
+    r = _repo(tmp_path)
+    result, err = {}, io.StringIO()
+    llm = _Llm(_raising_reply("llm-refusal"))
+    rc = re_.run_eval(r["root"], _three(r), llm, io.StringIO(), None, err=err, result=result)
+    assert rc == 1
+    assert len(llm.calls) == 3
+    assert result["errored"] == ["b2"]
+    assert sorted(result["case_hits"]) == ["b1", "b3"]
+    assert "errored b2: llm-refusal" in err.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+def test_run_eval_limit_or_expired_login_stops_the_run(tmp_path, kind):
+    r = _repo(tmp_path)
+    llm = _Llm(_raising_reply(kind))
+    with pytest.raises(HarnessError) as exc:
+        re_.run_eval(r["root"], _three(r), llm, io.StringIO(), None, err=io.StringIO())
+    assert exc.value.kind == kind
+    assert len(llm.calls) == 2

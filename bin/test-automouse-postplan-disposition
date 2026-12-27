@@ -2017,11 +2017,11 @@ else
     FAILED=1
 fi
 
-# classify_case <label> <status> <dur>: evals the classifier region in a subshell and prints
+# classify_case <label> <status> <dur> [<refused PR state>]: evals the classifier region in a subshell and prints
 # the call log, one word per call. The fixture is the 2026-11-04 attempt: handoff present,
 # MIN_VIABLE_SECS=60, the harness rc from 2026-11-04-8163.log.
 classify_case() {
-    local label="$1" status="$2" dur="$3" calls
+    local label="$1" status="$2" dur="$3" refused_pr="${4:-}" calls
     calls=$(mktemp)
     (
         # shellcheck disable=SC2034  # these vars are read by the eval'd region
@@ -2039,6 +2039,11 @@ classify_case() {
         phase_stalled() { return 1; }
         postplan_no_worktree_dispose_if_merged() { return 1; }
         usage_marker_find() { return 1; }
+        model_refusal_present() { [ -n "$refused_pr" ]; }
+        plan_still_queued() { return 0; }
+        automouse_pr_state() { AUTOMOUSE_PR_HIT="$refused_pr https://example.invalid/pr/1"; echo "$AUTOMOUSE_PR_HIT"; }
+        write_refusal_report() { echo refusal_report >> "$calls"; }
+        PP_REFUSAL_FILE="$calls.refusal"
         automouse_branch_for_plan() { :; }
         # shellcheck disable=SC2043  # one-pass loop gives the region's `break` a target
         for _once in 1; do
@@ -2082,6 +2087,32 @@ if grep -qF 'refund' <<< "$CLASSIFY_OUT" && grep -qF 'note_stop' <<< "$CLASSIFY_
     echo "ok: c3-rc76-95s-env-stop"
 else
     echo "FAIL: c3-rc76-95s-env-stop — $CLASSIFY_OUT"
+    FAILED=1
+fi
+
+# c4: a refused ship step that already has a PR is an outcome, even in under a minute with
+# the handoff still there. The breaker must not refund it and stop the run.
+classify_case c4 1 20 OPEN
+if [ "$CLASSIFY_OUT" = "refusal_report note_failure fellthrough " ]; then
+    echo "ok: c4-refused-open-pr-20s-keeps-running"
+else
+    echo "FAIL: c4-refused-open-pr-20s-keeps-running — $CLASSIFY_OUT"
+    FAILED=1
+fi
+classify_case c4 1 20 MERGED
+if [ "$CLASSIFY_OUT" = "fellthrough " ]; then
+    echo "ok: c4-refused-merged-pr-20s-keeps-running"
+else
+    echo "FAIL: c4-refused-merged-pr-20s-keeps-running — $CLASSIFY_OUT"
+    FAILED=1
+fi
+
+# c5: the same 20 s exit with no refusal still trips the breaker.
+classify_case c5 1 20
+if grep -qF 'env_stop' <<< "$CLASSIFY_OUT" && ! grep -qF 'fellthrough' <<< "$CLASSIFY_OUT"; then
+    echo "ok: c5-rc1-20s-not-refused-env-stop"
+else
+    echo "FAIL: c5-rc1-20s-not-refused-env-stop — $CLASSIFY_OUT"
     FAILED=1
 fi
 
@@ -2257,6 +2288,148 @@ if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl"
 else
     echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
 fi
+
+# ---------------------------------------------------------------------------
+# Group r: the post-plan arm for a refused ship step (backlog#2421)
+# ---------------------------------------------------------------------------
+PR_REGION=$(awk '/# postplan-refusal: begin/ {c=1; next} /# postplan-refusal: end/ {c=0} c' "$RUNNER")
+if [ -z "$PR_REGION" ]; then
+    echo "FAIL: r0-postplan-refusal-region-empty"; FAILED=1
+else
+    echo "ok: r0-postplan-refusal-region"
+fi
+PR_MRP=$(extract_fn model_refusal_present)
+[ -n "$PR_MRP" ] || { echo "FAIL: r0-model_refusal_present-extract"; FAILED=1; }
+
+# pr_case <label> <PP_STATUS> <marker yes|no> <gh mode> <want disposes> <want PP_TERMINAL> [<want open-PR reports>]
+pr_case() {
+    local label=$1 status=$2 marker=$3 mode=$4 want_calls=$5 want_term=$6 want_reports=${7:-0} d out rep
+    d=$(make_fixture)
+    rep="$d/reports/$(date +%Y-%m-%d)-skipped-p.md"
+    printf 'blocked report\n' > "$rep"
+    [ "$marker" = no ] || printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$d/.refusal"
+    out=$(
+        eval "$PR_MRP"
+        NIGHTLY_DIR=$d; QUEUE_DIR=$d/queue; HANDOFF_DIR=$d/handoff; LOG=$d/run.log
+        PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=$status; PP_TERMINAL=0; PP_LOG_BEFORE=0
+        PP_REFUSAL_FILE=$d/.refusal
+        export STUB_MODE=$mode
+        plan_still_queued() { return 0; }
+        dispose_refused_plan() { printf '%s\n' "$*" >> "$d/disposed"; }
+        write_refusal_report() { printf '%s\n' "$*" >> "$d/reported"; }
+        note_failure() { printf '%s\n' "$*" >> "$d/noted"; }
+        set -euo pipefail
+        eval "$PR_REGION"
+        printf '%s' "$PP_TERMINAL"
+    ) || out="rc=$?"
+    local calls=0
+    [ ! -f "$d/disposed" ] || calls=$(grep -c '^p.md .* postplan 0$' "$d/disposed" || true)
+    if [ "$out" = "$want_term" ] && [ "$calls" -eq "$want_calls" ] && [ ! -e "$d/.refusal" ]; then
+        echo "ok: $label"
+    else
+        echo "FAIL: $label (terminal=$out disposes=$calls)"; FAILED=1
+    fi
+    local reports=0 notes=0 url_reports=0
+    if [ -f "$d/reported" ]; then
+        reports=$(grep -c . "$d/reported" || true)
+        url_reports=$(grep -cF ' https://example.invalid/pr/1' "$d/reported" || true)
+    fi
+    [ ! -f "$d/noted" ] || notes=$(grep -c . "$d/noted" || true)
+    if [ "$reports" -eq "$want_reports" ] && [ "$url_reports" -eq "$want_reports" ] \
+       && [ "$notes" -eq "$want_reports" ]; then
+        echo "ok: $label-open-pr-report"
+    else
+        echo "FAIL: $label-open-pr-report (reports=$reports with-url=$url_reports notes=$notes)"; FAILED=1
+    fi
+    if [ "$status" -eq 3 ]; then
+        if grep -qF 'ship step was refused' "$rep"; then
+            echo "ok: $label-report-line"
+        else
+            echo "FAIL: $label-report-line"; FAILED=1
+        fi
+    fi
+    rm -rf "$d"
+}
+pr_case r1-status1-refused-no-pr 1 yes none 1 1
+pr_case r2-status1-refused-open-pr 1 yes open 0 1 1
+pr_case r3-status1-no-file 1 no none 0 0
+pr_case r4-status0-refused 0 yes none 0 0
+pr_case r5-status3-refused 3 yes none 0 0
+pr_case r7-status1-refused-gh-error 1 yes error 0 0
+pr_case r8-status1-refused-merged-pr 1 yes merged 0 1
+# r10: the PR is found once and every later lookup fails. The refusal is still reported.
+R10_REAL=$(extract_fn automouse_pr_state)
+automouse_pr_state() {
+    if [ -e "$NIGHTLY_DIR/.looked-up" ]; then AUTOMOUSE_PR_LOOKUP_FAILED=1; return 1; fi
+    : > "$NIGHTLY_DIR/.looked-up"
+    AUTOMOUSE_PR_LOOKUP_FAILED=0
+    AUTOMOUSE_PR_HIT="OPEN https://example.invalid/pr/1"
+    printf '%s\n' "$AUTOMOUSE_PR_HIT"
+}
+pr_case r10-status1-refused-open-pr-later-lookups-fail 1 yes open 0 1 1
+eval "$R10_REAL"
+
+# r6: the real disposal writes a held report that quotes the RESULT line.
+D=$(make_fixture)
+printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$D/.refusal"
+printf 'RESULT: example line\n' > "$D/run.log"
+(
+    for fn in model_refusal_present refusal_worktrees write_refusal_report dispose_refused_plan problem_hold_marker; do
+        eval "$(extract_fn "$fn")"
+    done
+    NIGHTLY_DIR=$D; QUEUE_DIR=$D/queue; HANDOFF_DIR=$D/handoff; LOG=$D/run.log; REPO=$D/IBL5
+    PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=1; PP_TERMINAL=0; PP_LOG_BEFORE=0
+    PP_REFUSAL_FILE=$D/.refusal
+    ATTEMPT_FILE=$D/queue/p.md.attempts; FAILURE_FILE=$D/queue/p.md.failure
+    CAP_REFUND_FILE=$D/queue/p.md.cap-refunds; PREFIRE_REFUND_FILE=$D/x1
+    PLAN_DEFECT_FILE=$D/x2; ENV_REPORT_FILE=$D/x3
+    PLANS_DIR=$D/plans; WORKTREES_ROOT=$D/worktrees
+    export STUB_MODE=none
+    plan_still_queued() { return 0; }
+    note_skip() { :; }
+    reap_empty_worktree() { :; }
+    set -euo pipefail
+    eval "$PR_REGION"
+) || { echo "FAIL: r6-real-dispose-rc"; FAILED=1; }
+PR_REP="$(report_of_skip() { local f; for f in "$D"/reports/*-skipped-p.md; do printf '%s' "$f"; return 0; done; }; report_of_skip)"
+if [ -e "$D/skipped/p.md" ] && [ ! -e "$D/handoff/p.md.json" ] \
+   && grep -qF 'Result line: RESULT: example line' "$PR_REP" \
+   && grep -qxF 'automouse-hold: task-report' "$PR_REP"; then
+    echo "ok: r6-real-dispose-report"
+else
+    echo "FAIL: r6-real-dispose-report"; cat "$PR_REP" 2>/dev/null; FAILED=1
+fi
+rm -rf "$D"
+
+# r9: with an open PR the real functions report the refusal and skip nothing.
+D=$(make_fixture)
+printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$D/.refusal"
+(
+    for fn in model_refusal_present refusal_worktrees write_refusal_report dispose_refused_plan problem_hold_marker; do
+        eval "$(extract_fn "$fn")"
+    done
+    NIGHTLY_DIR=$D; QUEUE_DIR=$D/queue; HANDOFF_DIR=$D/handoff; LOG=$D/run.log; REPO=$D/IBL5
+    PLANS_DIR=$D/plans; WORKTREES_ROOT=$D/worktrees
+    PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=1; PP_TERMINAL=0; PP_LOG_BEFORE=0
+    PP_REFUSAL_FILE=$D/.refusal
+    export STUB_MODE=open
+    plan_still_queued() { return 0; }
+    note_failure() { :; }
+    set -euo pipefail
+    eval "$PR_REGION"
+) || { echo "FAIL: r9-open-pr-rc"; FAILED=1; }
+PR_REP=""
+for f in "$D"/reports/*-refused-p.md; do [ ! -f "$f" ] || PR_REP=$f; done
+if [ -e "$D/queue/010-p.md" ] && [ -n "$PR_REP" ] \
+   && grep -qF 'https://example.invalid/pr/1' "$PR_REP" \
+   && grep -qF 'may be unreviewed' "$PR_REP" \
+   && ! grep -qF 'The plan was skipped' "$PR_REP" \
+   && ! compgen -G "$D/skipped/*" > /dev/null; then
+    echo "ok: r9-open-pr-report"
+else
+    echo "FAIL: r9-open-pr-report"; [ -z "$PR_REP" ] || cat "$PR_REP"; FAILED=1
+fi
+rm -rf "$D"
 
 # ---------------------------------------------------------------------------
 # Group own — claim-time PR ownership (backlog#2528). Keep it last: it sets

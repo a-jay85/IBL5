@@ -17,6 +17,8 @@ import runner
 from harness.adapters.gitad import LiveGit
 from harness.state import HarnessError, RunResult, TerminalState
 
+from test_gitad_live import RULE_FAIL, SKILL_FAIL, hook_denial
+
 
 def _clean_stored_json(res):
     """What `_finish` writes for an unredacted result."""
@@ -217,6 +219,8 @@ def test_stage_of_prefers_phase_then_kind():
                 "with different content")
     assert runner._stage_of(_stage_res("remote-head-diverged", diverged)) == "phase7"
     assert runner._stage_of(_stage_res("local-gate", "local-gate: phase5.5: x")) == "phase5.5"
+    assert runner._stage_of(_stage_res(
+        "uncommitted-edits", "uncommitted-edits: rebase-only: not synced")) == "rebase-only"
     assert runner._stage_of(_stage_res("git", "boom")) == "git"
     assert runner._stage_of(_stage_res(None, None)) == "unrecorded"
 
@@ -356,6 +360,97 @@ def test_head_class_wins_over_byte_budget_tail():
     line = runner.verdict_line(res, 3, "")
     assert "[class=adr]" in line
     assert "[class=byte-budget]" not in line
+
+
+_SKILL = ".claude/skills/reset-ready/SKILL.md"
+_RULE_ADVICE = ("trim a rule", "Trim the rule", "trim the rule", "Trim the file(s)", "*-detail.md",
+                "rule file", ".claude/rules")
+_SKILL_ADVICE = "ut old or duplicated wording in "
+
+
+def _byte_budget_messages(tmp_path, *fails, padding=""):
+    """(verdict line, blocked-ship text) for a commit the real pre-commit hook denied."""
+    res = _truncated_result(padding + hook_denial(tmp_path, *fails))
+    line = runner.verdict_line(res, 3, "")
+    assert "[class=byte-budget]" in line and "\n" not in line
+    return line, _blocked_ship_text(res, tmp_path)
+
+
+def test_capped_skill_denial_names_the_skill_and_does_not_blame_a_rule(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL)
+    assert f"  {_SKILL}\n" in text
+    assert "A skill file is over its size limit." in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+        for advice in _RULE_ADVICE:
+            assert advice not in message
+
+
+def test_over_cap_rule_denial_keeps_the_rule_advice(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL)
+    assert runner._GATE_REMEDY["byte-budget"] in line
+    assert "A rule file under .claude/rules is over its size limit." in text
+    assert "Trim the file(s) above, or move detail into a *-detail.md file" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE not in message
+        assert "skill" not in message
+
+
+def test_rule_and_skill_denial_gives_both_actions(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL, SKILL_FAIL)
+    assert "trim the rule (or move detail" in line
+    assert "Trim the rule file(s) above, or move detail" in text
+    assert "/wt/.claude/rules/x.md" in text and f"  {_SKILL}\n" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE in message
+
+
+def test_skill_named_when_its_fail_line_is_past_the_kept_head(tmp_path):
+    padding = "On-touch doc check passed: README.md\n" * 30
+    line, text = _byte_budget_messages(tmp_path, SKILL_FAIL, padding=padding)
+    assert _SKILL_ADVICE in line
+    assert f"  {_SKILL}\n" in text
+
+
+DEAD_GLOB_FAIL = "FAIL  zz-dead.md  paths: glob matches no tracked file: no/such/dir/**"
+STUB_FAIL = ("FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no longer "
+             "names it — payload unreachable")
+UNLISTED_FAIL = ("FAIL  always-loaded rule NOT in allowlist (add a paths: key to scope it, or "
+                 "extend ALLOWLIST with justification):")
+MISSING_FAIL = "FAIL  allowlisted always-loaded rule missing or newly path-scoped:"
+AGGREGATE_FAIL = "FAIL  aggregate path-unscoped rules: 16000 bytes  (total budget 15500)"
+
+
+@pytest.mark.parametrize("fail,action,why,step", [
+    pytest.param(DEAD_GLOB_FAIL, "fix or remove each dead paths: glob",
+                 "A rule's paths: glob matches no tracked file.",
+                 "Fix or remove each dead paths: glob", id="dead-glob"),
+    pytest.param(STUB_FAIL, "restore each missing stub pointer",
+                 "no longer names a path-scoped rule", "Name each unreachable file", id="stub"),
+    pytest.param(UNLISTED_FAIL, "add a paths: key to each unlisted rule",
+                 "is not on the allowlist.", "Add a paths: key", id="unlisted"),
+    pytest.param(MISSING_FAIL, "restore each missing allowlisted rule",
+                 "is missing or now has a paths: key.", "Restore each rule", id="missing"),
+])
+def test_non_cap_denial_names_its_own_action(tmp_path, fail, action, why, step):
+    line, text = _byte_budget_messages(tmp_path, fail)
+    assert action in line
+    assert why in text and step in text
+    for message in (line, text):
+        for advice in ("trim a rule", "Trim the", "trim the", "over its size limit",
+                       "over cap", _SKILL_ADVICE):
+            assert advice not in message
+
+
+def test_mixed_denial_gives_every_action(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, AGGREGATE_FAIL, DEAD_GLOB_FAIL, STUB_FAIL)
+    assert "trim the rule (or move detail" in line
+    assert "dead paths: glob" in line and "stub pointer" in line
+    assert "Trim the rule file(s) above" in text
+    assert "Fix or remove each dead paths: glob" in text
+    assert "Name each unreachable file" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE not in message
 
 
 def test_fallback_names_stage_when_no_command():

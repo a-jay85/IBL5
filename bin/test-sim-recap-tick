@@ -1159,7 +1159,7 @@ if ($localClassesDir !== false) {
         if (file_exists($path)) {
             require_once $path;
         }
-    });
+    }, true, true);
 }
 $json = (string) stream_get_contents(STDIN);
 try {

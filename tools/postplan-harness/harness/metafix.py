@@ -195,7 +195,7 @@ def attempt_meta_fix(*, git, llm, repo: str, argv: list[str], commit, log,
                             denied_tools=prosefix.PROSE_FIX_DENIED_TOOLS,
                             timeout=max(1, int(remaining)))
         except HarnessError as e:
-            if e.kind in ("llm-usage-limit", "llm-auth-expired"):
+            if e.kind in ("llm-usage-limit", "llm-auth-expired", "llm-refusal"):
                 raise
             edited = git.is_dirty() or git.head() != head_before
             return _out("failed" if edited else "refused", f"model-error:{e.kind}", checks)

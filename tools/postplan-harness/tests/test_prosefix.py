@@ -350,17 +350,18 @@ def test_dirty_tree_skips(prose_repo):
     assert scratch.exists()
 
 
-def test_usage_limit_propagates(prose_repo):
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-refusal"])
+def test_usage_limit_propagates(prose_repo, kind):
     e = prose_repo
     head_before = e.git.head()
 
     def boom(cwd):
         _edit("The pool starts small.", "The pool starts tiny.")(cwd)
-        raise HarnessError("llm-usage-limit", "cap")
+        raise HarnessError(kind, "cap")
 
     with pytest.raises(HarnessError) as ei:
         _run_fix(e, FakeToolLlm([boom]))
-    assert ei.value.kind == "llm-usage-limit"
+    assert ei.value.kind == kind
     assert e.git.head() == head_before
     assert e.git.is_dirty() is False
 
@@ -586,16 +587,17 @@ def test_run_passes_llm_to_meta_checks(monkeypatch):
     assert recorded.get("llm") is llm
 
 
-def test_runner_usage_limit_propagates(prose_repo):
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-refusal"])
+def test_runner_usage_limit_propagates(prose_repo, kind):
     e = prose_repo
     head_before = e.git.head()
 
     def boom(cwd):
-        raise HarnessError("llm-usage-limit", "cap")
+        raise HarnessError(kind, "cap")
 
     with pytest.raises(HarnessError) as ei:
         _meta(e, FakeToolLlm([boom]))
-    assert ei.value.kind == "llm-usage-limit"
+    assert ei.value.kind == kind
     assert e.git.is_dirty() is False
     assert e.git.head() == head_before
 

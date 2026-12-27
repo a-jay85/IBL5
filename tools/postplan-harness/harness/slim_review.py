@@ -43,9 +43,9 @@ DIFF_FILE_CAP = 250_000
 # Lines per ranged Read of the diff file: about 28 KB, under the Read tool's per-call cap.
 DIFF_READ_LINES = 800
 DIFF_DIR_PREFIX = "slim-review-diff-"
-# A usage limit or an expired login propagates, so the run exits 3 and says to re-run,
-# instead of reading as a degraded verdict that holds the PR.
-TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired")
+# A usage limit or an expired login ends the run with exit 3 (re-run). A refusal ends it
+# with exit 1. None of them may read as a degraded verdict that holds the PR.
+TERMINAL_KINDS = ("llm-usage-limit", "llm-auth-expired", "llm-refusal")
 
 SECURITY_CHECKLIST = (
     "SQL built without `?` placeholders and `bind_param` (SQL binding).",
@@ -365,9 +365,12 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
         if len(prompt.encode()) > MAX_PROMPT_BYTES:
             # The adapter would cut the tail, and the seat would review a partial prompt.
             return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")
+        # minimal_context: the owner's claude.ai connectors add about 130k tokens of tool
+        # definitions the seat cannot call, and big cases then die in autocompact.
         reply = llm.call_tooled(STAGE, "opus", prompt, cwd=worktree, agent=AGENT,
                                 allowed_tools=ALLOWED_TOOLS,
-                                denied_tools=DENIED_TOOLS, **tool_kw)
+                                denied_tools=DENIED_TOOLS,
+                                minimal_context=True, **tool_kw)
     except Exception as e:  # noqa: BLE001 - any other seat failure is a degraded verdict
         reason = getattr(e, "kind", "") or type(e).__name__
         if reason in TERMINAL_KINDS:

@@ -1,6 +1,6 @@
 ---
 description: Store VR gallery before/after/diff PNGs once in a shared _vr-blobs/ store at the gh-pages root so the Pages artifact stops growing with PR volume.
-last_verified: 2026-10-26
+last_verified: 2026-12-26
 ---
 
 # ADR-0211: Shared blob store for VR gallery images

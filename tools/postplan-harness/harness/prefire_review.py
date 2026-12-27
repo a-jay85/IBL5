@@ -55,7 +55,9 @@ def synth_commit(worktree: str) -> str:
     os.close(fd)
     try:
         if os.path.exists(index):
-            shutil.copyfile(index, tmp_index)
+            # copy2 keeps the mtime: git re-reads a file edited in the index's own second only
+            # while the index is not newer than that edit.
+            shutil.copy2(index, tmp_index)
         else:
             os.remove(tmp_index)
         env = dict(os.environ)

@@ -1,6 +1,6 @@
 ---
 description: "PR body authoring rules: version/baseline citations must name their source file; external-state claims must carry a link or command output; negative-claim bullets must be re-read after every commit; coordinate citations (file:line, backlog row IDs) must be re-verified after every commit; Summary sentences about a touched file must be re-read; measured values must update the body in the same phase; test counts must come from a measurement and name their unit; departures from plan-exact content must be declared; backlog closing keywords come from the plan via the shared normalizer snippet; every body carries one Merge danger line whose Door is mechanically derived and never lowered below that floor, with a Self-governing segment for arming-path and gate-removed changes; an advisory How to revert line follows it; pr-copy writes no exact count its packet does not show; a body names edited items and never tallies them by hand; an Unplanned change reasons section gives each unplanned path a one-line reason and never declares scope; a step the owner takes after merge is a ## After merge row, never prose, copied from the plan verbatim through the end marker."
-last_verified: 2026-12-21
+last_verified: 2026-12-26
 ---
 
 # PR Body Claims
@@ -187,7 +187,7 @@ A backup table plus an undo script does not make a change two-way when reverting
 
 Either of these triggers adds the Self-governing segment and leaves the Door alone:
 
-- Self-governing merge machinery. A diff touching a path in `_ARMING_PATHS` in `harness/gate_backtest.py`. The tuple names the files that decide or perform auto-merge arming: the arming conditions (`harness/armable.py`, `bin/lib/pr-armable.sh`, `harness/labels.py`), the second-review seat, the plan parsers, the two signoff classifiers, the merge-danger floor and its helpers (`harness/merge_danger.py`, `harness/workflow_scope.py`, `harness/external_scope.py`, `harness/sql_comments.py`, `harness/rebuildable.py`, `harness/arming_replay.py`, `harness/gate_backtest.py`), and the re-arm path (`bin/text-hold-recheck` and its two workflows). `tests/test_arming_paths_drift.py` fails when `armable.py` or `merge_danger.py` imports a harness module missing from both the tuple and its helper allowlist. This is the bootstrap hazard.
+- Self-governing merge machinery. A diff touching a path in `_ARMING_PATHS` in `harness/gate_backtest.py`. The tuple names the files that decide or perform auto-merge arming: the arming conditions (`harness/armable.py`, `bin/lib/pr-armable.sh`, `harness/labels.py`), the second-review seat, the plan parsers, the two signoff classifiers, and the merge-danger floor and its helpers (`harness/merge_danger.py`, `harness/workflow_scope.py`, `harness/external_scope.py`, `harness/sql_comments.py`, `harness/rebuildable.py`, `harness/arming_replay.py`, `harness/gate_backtest.py`). `tests/test_arming_paths_drift.py` fails when `armable.py` or `merge_danger.py` imports a harness module missing from both the tuple and its helper allowlist. This is the bootstrap hazard.
   When every arming-path trigger is a Python file under `harness/`, the arming replay (ADR-0246) drops the segment if no corpus decision loosens, and the Why leads with `replay cleared arming-path (…)`, `replay kept arming-path (…)`, or `replay not run (…)`.
 - Gate removal. Any `detect_gate_changes` result whose state is `removed`: a deleted `bin/check-*`, lib gate, CI workflow, or arming path.
 
@@ -226,7 +226,9 @@ Use bare `#N` only for IBL5 PRs and issues.
 
 ### Closing keywords
 
-The plan's backlog bullets decide which backlog issues this PR closes. Post-plan collects them
+The plan's backlog bullets, plus any `bin/post-plan-now --closes <n>` numbers, decide which
+backlog issues this PR closes. A plan's `refs` bullet beats a `--closes` for the same issue.
+Post-plan collects the bullets
 from the whole plan outside fenced code blocks, so a bullet counts in the `## Backlog issues`
 section or in any phase body, including a bookkeeping-only phase. Only a bullet that starts with
 `closes` or `refs` and names the full `a-jay85/IBL5-backlog` path counts. A mention in prose, an
@@ -238,7 +240,9 @@ keyword. When one issue appears as both kinds, `closes` wins.
 Do not hand-write these lines. Write the composed body to a file, then run the snippet below
 before every `gh pr create --body-file` and every `gh pr edit --body-file`. It calls the same
 functions the post-plan harness runs (`parse_backlog_issues` and `normalize_backlog_closes`
-under `tools/postplan-harness/harness/`), so your lines match the harness's.
+under `tools/postplan-harness/harness/`, and `_backlog_issue_lists` in `runner.py`), so your lines
+match the harness's. It reads the `--closes` numbers from `POSTPLAN_CLOSES`, else from the list
+stored for the branch. It drops a malformed stored list whole, as the launcher does.
 
 <!-- backlog-closes-snippet:start -->
 ```bash
@@ -246,16 +250,28 @@ BODY_FILE="${BODY_FILE:?set BODY_FILE to the composed PR body file}"
 PLAN="${PLAN:-$(bash -c 'source "$(git rev-parse --show-toplevel)/bin/lib/plan-resolve.sh"; resolve_plan_file; printf %s "$PLAN_FILE"')}"
 PYTHONPATH="$(git rev-parse --show-toplevel)/tools/postplan-harness" \
   python3 - "$PLAN" "$BODY_FILE" <<'PY'
-import os, sys
+import os, re, subprocess, sys
+from types import SimpleNamespace
 from harness.planfile import parse_backlog_issues
 from harness.classify import normalize_backlog_closes
+from runner import _backlog_issue_lists
 plan, body_path = sys.argv[1], sys.argv[2]
 content = open(plan).read() if os.path.exists(plan) else ""
-issues = parse_backlog_issues(content)
+plan_info = SimpleNamespace(found=True, backlog_issues=parse_backlog_issues(content))
 with open(body_path) as fh:
     body = fh.read()
-out = normalize_backlog_closes(body, [n for k, n in issues if k == "closes"],
-                               [n for k, n in issues if k == "refs"])
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout.rstrip("\n")
+if not os.environ.get("POSTPLAN_CLOSES"):
+    branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    key = f"branch.{branch}.postplan-closes"
+    stored = git("config", "--get", key)
+    if re.fullmatch(r"[1-9][0-9]{0,6}( [1-9][0-9]{0,6})*", stored):
+        os.environ["POSTPLAN_CLOSES"] = stored
+    elif stored:
+        print(f"WARN ignoring malformed git config {key} {stored!r}", file=sys.stderr)
+closes, refs = _backlog_issue_lists(plan_info, lambda m: print(m, file=sys.stderr))
+out = normalize_backlog_closes(body, closes, refs)
 with open(body_path, "w") as fh:
     fh.write(out)
 PY
@@ -264,8 +280,8 @@ PY
 
 What the snippet guarantees:
 
-- **No plan record.** With no plan file, or a plan with no backlog bullets, the body stays byte-for-byte
-  as written. A `Closes a-jay85/IBL5-backlog#N` line already in the body (carried from a commit
+- **No record.** With no `--closes` number, and no plan file or a plan with no backlog bullets, the body
+  stays byte-for-byte as written. A `Closes a-jay85/IBL5-backlog#N` line already in the body (carried from a commit
   message) stays, and nothing new is added. Close an issue only when something names it.
 - **Partial work.** A closing keyword (`Closes`, `Fixes`, `Resolves`, in any tense) in front of a
   `refs` issue is removed, leaving the plain link.

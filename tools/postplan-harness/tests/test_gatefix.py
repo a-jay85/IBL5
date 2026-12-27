@@ -87,7 +87,7 @@ def home(tmp_path):
     return h
 
 
-def make_run(budget_rc=0, post_rc=0):
+def make_run(budget_rc=0, post_rc=0, budget_err="boom"):
     """A `run` that fakes the repo's bin/check-* scripts and passes git through."""
     calls = []
 
@@ -98,7 +98,8 @@ def make_run(budget_rc=0, post_rc=0):
             rc = budget_rc if is_budget else post_rc
             if is_budget and calls.count(list(argv)) > 1:
                 rc = post_rc
-            return types.SimpleNamespace(returncode=rc, stdout="", stderr="boom")
+            return types.SimpleNamespace(returncode=rc, stdout="",
+                                         stderr=budget_err if is_budget else "boom")
         return subprocess.run(argv, **kw)
 
     _run.calls = calls
@@ -229,6 +230,30 @@ def test_rules_carveout_denies_growth_delete_and_outside_diff(repo, home, case):
 
     verdict, *_ = _guard(repo, home, mutate, run=make_run(budget_rc=1))
     assert not verdict.ok
+
+
+_RULE_FAIL = "FAIL  /wt/.claude/rules/big.md  9000 bytes  lazy (path-scoped) tier  cap 8000\n"
+_SKILL_FAIL = "FAIL  .claude/skills/reset-ready/SKILL.md  28001 bytes  capped file  cap 28000\n"
+
+
+@pytest.mark.parametrize("err,active", [
+    pytest.param(_SKILL_FAIL, False, id="skill-only"),
+    pytest.param(_RULE_FAIL, True, id="rule-only"),
+    pytest.param(_RULE_FAIL + _SKILL_FAIL, True, id="both"),
+])
+def test_rules_carveout_needs_a_rules_file_over_its_cap(repo, home, err, active):
+    """Both probes: a skill over its cap must not offer the fixer a rule to shrink."""
+    (repo / ".claude/rules/big.md").write_text("grown rule\n" * 60)
+    snap = _snap(repo, home, make_run(budget_rc=1, budget_err=err))
+    assert snap.carveout.active is active
+    prompt = gatefix.gate_fix_prompt("denied", "git commit", snap.carveout)
+    assert ("MAY shrink these rules files" in prompt) is active
+
+    git = types.SimpleNamespace(changed_files=lambda base: [".claude/rules/big.md"])
+    carveout = rules_budget_carveout.snapshot(
+        [rules_budget_carveout.BUDGET_CHECK_NAME], git, repo,
+        run=make_run(budget_rc=1, budget_err=err))
+    assert carveout.active is active
 
 
 def test_rules_carveout_inactive_when_budget_passes(repo, home):

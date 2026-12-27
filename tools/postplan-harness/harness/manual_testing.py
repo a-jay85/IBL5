@@ -371,6 +371,9 @@ def write_ticked_sentinel(
         rows = pending_rows(fresh)
         if not rows or any(not is_ticked for _rid, _text, is_ticked in rows):
             return "skipped:not-all-ticked"
+        from harness.classify import _manual_testing_span
+        if _manual_testing_span(fresh) is None:
+            return "skipped:section-not-found"
         return "skipped:already-present"
     current_tree = head_tree()
     if current_tree and probed_tree and current_tree != probed_tree:

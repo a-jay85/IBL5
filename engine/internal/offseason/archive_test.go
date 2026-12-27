@@ -59,13 +59,16 @@ func zipFile(t *testing.T, path, ext string) []byte {
 func TestArchiveRosterRoundTrip(t *testing.T) {
 	plr := zipFile(t, zipEnv(t, envPre), ".plr")
 	ro := mustParse(t, plr)
-	// Parsing re-reads each row that is one byte longer than a record. Every
-	// other line comes back as it was.
-	in, out := bytes.Split(plr, []byte("\r\n")), bytes.Split(ro.bytes(), []byte("\r\n"))
-	if len(in) != len(out) {
-		t.Fatalf("an untouched round trip turned %d lines into %d", len(in), len(out))
+	// Parsing re-reads each row that is one byte longer than a record. Every other
+	// row comes back as it was, and so does the old file past the end of the rows.
+	saved := ro.bytes()
+	in, out := bytes.Split(plr, []byte("\r\n")), bytes.Split(saved, []byte("\r\n"))
+	if len(in) <= maxSlot || len(out) <= maxSlot {
+		t.Fatalf("%d lines in and %d out, want more than %d", len(in), len(out), maxSlot)
 	}
-	for i, l := range in {
+	end := 0
+	for i, l := range in[:maxSlot+1] {
+		end += len(out[i]) + 2
 		if len(l) == recordLen+1 {
 			if len(out[i]) != recordLen {
 				t.Errorf("line %d is %d bytes after the re-read, want %d", i+1, len(out[i]), recordLen)
@@ -73,6 +76,9 @@ func TestArchiveRosterRoundTrip(t *testing.T) {
 		} else if !bytes.Equal(out[i], l) {
 			t.Errorf("line %d changed on an untouched round trip", i+1)
 		}
+	}
+	if len(saved) != len(plr) || !bytes.Equal(saved[end:], plr[end:]) {
+		t.Errorf("%d bytes in and %d out, or the bytes after the rows changed", len(plr), len(saved))
 	}
 	parsed := bytes.Clone(ro.bytes())
 	for slot := range ro.slot {

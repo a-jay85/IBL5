@@ -21,15 +21,14 @@ require $documentRoot . '/ibl5/vendor/autoload.php';
 // and every PSR-4 lookup fails with "Class not found". This fallback
 // avoids that trap because $_SERVER['DOCUMENT_ROOT'] is computed from the
 // top-level script's __DIR__, which PHP does not realpath-resolve on
-// direct invocation, so it stays /var/www/html. Registered after
-// composer's loader, so it only fires on the misses, leaving normal
-// host-side execution unchanged.
+// direct invocation, so it stays /var/www/html. Prepended so this tree's
+// classes also win over composer's when vendor/ symlinks to another checkout.
 spl_autoload_register(static function (string $class) use ($documentRoot): void {
     $path = $documentRoot . '/ibl5/classes/' . str_replace('\\', '/', $class) . '.php';
     if (is_file($path)) {
         require_once $path;
     }
-});
+}, true, true);
 
 include $documentRoot . '/ibl5/config.php';
 

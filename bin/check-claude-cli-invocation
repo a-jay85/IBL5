@@ -494,11 +494,15 @@ function perm_range_hi(e,    k) {
 
 # report: print one finding. During pass 2 of the permission check (perm_pass2 = 1) a line
 # already printed for this file and line is dropped, so a quoted flag that pass 1 also saw
-# prints once.
+# prints once. A newline in detail (from an echoed argv word) prints as \n, so each finding
+# stays on one line; the dedupe key keeps the unescaped text.
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
+    gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
+    gsub(/\n/, "\\n", detail)
+    gsub(/[\001-\010\013-\037\177]/, "?", detail)   # ESC and backspace can erase the prefix too; tab stays
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -956,6 +960,8 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
                 # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
                 if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
                 a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
+                # A value word of its own can glob too. Pass 1 reports it, so pass 2 does not.
+                if (!perm_pass2 && perm_glob(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
             }
             continue
         }
@@ -1059,8 +1065,8 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
             # among the dashes and blanks before a lone name. A prompt such as "- fix\n..." has none
             # of these shapes.
             w = avv[a]
-            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
-            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx) }
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx)
+            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx)
             continue
         }
         sub(/=.*/, "", flag)
@@ -1380,7 +1386,8 @@ main() {
     if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
-    awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
+    # LC_ALL=C: awk reads bytes. macOS awk in a UTF-8 locale dies on a non-ASCII finding.
+    LC_ALL=C awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \

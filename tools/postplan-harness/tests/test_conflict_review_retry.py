@@ -138,6 +138,14 @@ def test_auth_expired_error_is_not_retried(tmp_path, key):
     assert retries == {}
 
 
+def test_refusal_error_is_not_retried(tmp_path, key):
+    llm = _TooledLlm([HarnessError("llm-refusal", "x")])
+    retries = {}
+    assert _review(llm, tmp_path, key, retries) == VERDICT_ABSENT
+    assert len(llm.calls) == 1
+    assert retries == {}
+
+
 def test_real_verdict_leaves_retries_empty(tmp_path, key):
     llm = _TooledLlm([_CLEAN])
     retries = {}

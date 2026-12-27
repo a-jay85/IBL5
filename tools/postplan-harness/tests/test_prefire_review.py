@@ -77,6 +77,23 @@ def test_synth_commit_leaves_worktree_untouched(tmp_path):
     assert _snapshot(repo) == before
 
 
+def test_synth_commit_index_copy_keeps_mtime(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    index = repo / ".git" / "index"
+    os.utime(index, (1_000_000_000, 1_000_000_000))
+    seen = []
+    real = pr._git
+
+    def spy(worktree, args, env=None):
+        if args[0] == "add":
+            seen.append(os.path.getmtime(env["GIT_INDEX_FILE"]))
+        return real(worktree, args, env)
+
+    monkeypatch.setattr(pr, "_git", spy)
+    pr.synth_commit(str(repo))
+    assert seen == [1_000_000_000]
+
+
 def test_diff_vs_base_default_unchanged(tmp_path):
     repo = _repo(tmp_path)
     (repo / "a.txt").write_text("one\ntwo\nthree\ndirty\n")

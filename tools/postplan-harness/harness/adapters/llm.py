@@ -60,6 +60,36 @@ def _is_auth_failure(text: str) -> bool:
     """An expired-login reply from the CLI: short, and naming the auth failure."""
     return len(text.strip()) < _AUTH_REPLY_MAX and bool(_AUTH_FAILURE_RE.search(text))
 
+
+# Popped at import so the gate and test subprocesses this harness starts do not inherit it.
+_REFUSAL_FILE = os.environ.pop("POSTPLAN_REFUSAL_FILE", "")
+_REFUSAL_MARKER = "automouse-model-refusal: v1"
+
+
+def refusal_in(stdout: str) -> bool:
+    """True when the CLI envelope itself says the model refused. Reply text never counts."""
+    try:
+        envelope = json.loads(stdout)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    return envelope.get("stop_reason") == "refusal" or envelope.get("subtype") == "model_refusal_no_fallback"
+
+
+def note_refusal(refused: bool, purpose: str, model: str) -> None:
+    """Record whether the LATEST model call was refused, for bin/automouse/run to read."""
+    if not _REFUSAL_FILE:
+        return
+    try:
+        if refused:
+            with open(_REFUSAL_FILE, "w", encoding="utf-8") as fh:
+                fh.write(f"{_REFUSAL_MARKER}\nsignal=harness\npurpose={purpose}\nmodel={model}\n")
+        else:
+            os.unlink(_REFUSAL_FILE)
+    except OSError:
+        pass
+
 MODEL_MAP = {
     "haiku": "claude-haiku-5-5",
     "sonnet": "claude-sonnet-5-6",
@@ -149,6 +179,28 @@ def _group_gone(pgid: int, deadline: float) -> bool:
         time.sleep(0.01)
 
 
+@contextlib.contextmanager
+def _sigterm_deferred():
+    """Hold a SIGTERM until the block ends, then deliver it to the installed handler.
+
+    Between Popen's fork and the _LIVE_PGIDS add, the handler cannot see the new child,
+    and its os._exit would leave that child running. Python runs signal handlers on the
+    main thread and only lets that thread swap them, so a worker's spawn is not covered.
+    """
+    prev = signal.getsignal(signal.SIGTERM)
+    if threading.current_thread() is not threading.main_thread() or not callable(prev):
+        yield
+        return
+    pending = []
+    signal.signal(signal.SIGTERM, lambda signum, frame: pending.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+        if pending:
+            signal.raise_signal(signal.SIGTERM)
+
+
 def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     """Run argv with its own process group, always reaping the group on exit.
 
@@ -158,12 +210,13 @@ def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     text=False returns bytes unchanged, for callers that write output back verbatim.
     """
     started = time.time()
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
-    )
-    _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
-    _LIVE_PGIDS.add(proc.pid)
+    with _sigterm_deferred():
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
+        )
+        _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
+        _LIVE_PGIDS.add(proc.pid)
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout)
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
@@ -264,7 +317,8 @@ def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
     if append_system_prompt:
         argv += ["--append-system-prompt", append_system_prompt]
     if minimal_context:
-        # Verifier-only: no MCP servers, no skills listing. Hooks stay (setting sources unchanged).
+        # No MCP servers, no skills listing. Hooks stay (setting sources unchanged).
+        # The slim review seat passes this.
         argv += ["--strict-mcp-config", "--disable-slash-commands"]
     return argv
 
@@ -371,6 +425,8 @@ class ClaudeCli:
                     attempt_prompt, DEFAULT_TIMEOUT, self.workdir,
                     self._child_env({**os.environ, "CLAUDE_HEADLESS": "1"}, model_id),
                 )
+                refused = refusal_in(proc.stdout)
+                note_refusal(refused, purpose, model)
                 if self.paused.is_set():
                     raise UsagePause(purpose)   # a sibling paused while this ran: discard
             except subprocess.TimeoutExpired:
@@ -402,6 +458,12 @@ class ClaudeCli:
             rec.cost_usd += envelope.get("total_cost_usd", 0.0) or 0.0
             result_text = envelope.get("result", "") or ""
             self._persist_raw(purpose, attempt, result_text)
+            if refused:
+                rec.ok = False
+                rec.retries = attempt
+                self.ledger.add(rec)
+                raise HarnessError("llm-refusal",
+                                   f"{purpose}: the model refused the request; it was not asked again")
             try:
                 data = _extractor_for(purpose)(result_text)
                 if normalizer is not None:
@@ -482,6 +544,8 @@ class ClaudeCli:
                                                _tooled_env(allowed_tools, denied_tools),
                                                extra_env),
                                            MODEL_MAP[model]))
+                    refused = refusal_in(proc.stdout)
+                    note_refusal(refused, purpose, model)
                 if self.gate is not None and usage_pause.marker_exists(self.gate):
                     self.paused.set()   # the hook paused this child (marker keyed on S)
                 if self.paused.is_set():
@@ -519,6 +583,11 @@ class ClaudeCli:
             result_text = envelope.get("result", "") or ""
             self._persist_raw(purpose, attempt, result_text)
             rec.retries = attempt
+            if refused:
+                rec.ok = False
+                self.ledger.add(rec)
+                raise HarnessError("llm-refusal",
+                                   f"{purpose}: the model refused the request; it was not asked again")
             # Detect usage limits before any other classification.
             # Error envelopes: result_text is the CLI's own error explanation (always
             # short — match unconditionally).  Success envelopes: only match when the

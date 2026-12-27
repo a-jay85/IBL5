@@ -162,6 +162,12 @@ func TestTracePinnedPl0011PlayOutcome(t *testing.T) {
 		}
 		floorRedraws += len(floors)
 
+		// JSB's one caller never passes play kind 5 here, so production passes
+		// noThree=false (rejectOutcome). A 5 in a new capture breaks that claim.
+		if in.PlayType < 1 || in.PlayType > 3 {
+			t.Fatalf("record %d: play kind %d reached the selector, want 1 to 3", i, in.PlayType)
+		}
+
 		sel := outcomeInputs{
 			twoPtWeight:    w.W2pt,
 			threePtWeight:  w.W3pt,

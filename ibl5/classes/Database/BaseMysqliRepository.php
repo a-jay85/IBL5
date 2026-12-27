@@ -297,8 +297,8 @@ abstract class BaseMysqliRepository
         } catch (\mysqli_sql_exception $e) {
             if ($e->getCode() === StatementTimeout::ER_STATEMENT_TIMEOUT) {
                 $this->logError('Statement timed out (max_statement_time): ' . $e->getMessage(), $query);
-                $stmt->close();
             }
+            $stmt->close(); // for every error code, so cleanup does not depend on refcounting
             throw $e;
         }
         if ($executed === false) {
@@ -632,8 +632,8 @@ abstract class BaseMysqliRepository
      *
      * MariaDB reports a SELECT that exceeds max_statement_time when the result is
      * fetched, not at execute(), so fetchOne()/fetchAll() need this as well as
-     * executeQuery(). Only code 1969 is logged; the original exception is always
-     * rethrown.
+     * executeQuery(). Only code 1969 is logged. The statement is closed for every
+     * code, and the original exception is always rethrown.
      *
      * @param \mysqli_stmt $stmt
      * @return \mysqli_result|false
@@ -647,8 +647,8 @@ abstract class BaseMysqliRepository
         } catch (\mysqli_sql_exception $e) {
             if ($e->getCode() === StatementTimeout::ER_STATEMENT_TIMEOUT) {
                 $this->logError('Statement timed out (max_statement_time): ' . $e->getMessage(), $query);
-                $stmt->close();
             }
+            $stmt->close(); // the trace in $e holds $stmt as an argument, so PHP cannot free it yet
             throw $e;
         }
     }

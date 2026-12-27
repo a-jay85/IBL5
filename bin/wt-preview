@@ -14,6 +14,7 @@
 #      - a com.ibl5.* launchd label ends in -<name> or .<name> (name or slug),
 #        or is com.ibl5.postplan-now-<name>-<number>. A short name can match an
 #        unrelated label; that only keeps a stack up.
+#    So does a stack that bin/wt-down cannot show to be this checkout's (exit 3).
 #    _pool-* slots are left alone.
 # 2. Brings <worktree-name> up; a stack from a failed start is refused, running or stopped;
 #    --fresh rebuilds it:
@@ -167,11 +168,14 @@ for slug_file in "$WT_PARENT"/*/.wt-slug; do
     echo "kept    $name: $why"
     continue
   fi
-  if "$BIN_DIR/wt-down" "$name" --stop >/dev/null 2>&1; then
-    echo "stopped $name (data kept)"
-  else
-    echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2
-  fi
+  down_rc=0
+  down_err=$("$BIN_DIR/wt-down" "$name" --stop 2>&1 >/dev/null) || down_rc=$?
+  case "$down_rc" in
+    0) echo "stopped $name (data kept)" ;;
+    # 3 = wt-down refused: the stack is not shown to be this checkout's.
+    3) echo "kept    $name: $(grep -m1 '^REFUSED: ' <<< "$down_err" || echo "bin/wt-down refused it")" ;;
+    *) echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2 ;;
+  esac
 done
 
 # ── 2. Bring the target up ────────────────────────────────────────────────────

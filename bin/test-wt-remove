@@ -9,7 +9,7 @@
 # aborted worktree empty, so it is safe to remove?". Each case builds a real
 # worktree in a throwaway origin/master pair under mktemp and runs the real
 # bin/wt-remove (copied with bin/lib/ and bin/wt-down) against it. The stack
-# cases (S1-S10, backlog#2366) put a logging docker stub and a gh stub first on PATH.
+# cases (S1-S13, backlog#2366) put a logging docker stub and a gh stub first on PATH.
 #
 # The test never sets or reads HOME, so the empty-environment run
 # (env -i PATH=/usr/bin:/bin /bin/bash bin/test-wt-remove) exercises
@@ -304,6 +304,20 @@ stack_cases() {
     h_eq "case S12: rc 0" 0 "$RC"
     h_contains "case S12: kept line" "$OUT" "wt-remove: kept"
     h_exists "case S12: dir kept" "$WTS/s11-dir"
+
+    echo "== case S13: without --force, uncommitted changes stop the removal"
+    mkstack s13-dir s13-br
+    echo edit >> "$WTS/s13-dir/tracked.txt"
+    h_contains "case S13: setup has a tracked change" "$(git -C "$WTS/s13-dir" status --porcelain)" " M tracked.txt"
+    run_stub_rm "$WTS/s13-dir"
+    h_eq "case S13: rc 1" 1 "$RC"
+    h_contains "case S13: says it was not removed" "$OUT" "'s13-dir' not removed: bin/wt-down failed (exit 1)"
+    h_exists "case S13: dir kept" "$WTS/s13-dir"
+    h_eq "case S13: edit kept" edit "$(tail -n 1 "$WTS/s13-dir/tracked.txt" 2>/dev/null)"
+    h_not_contains "case S13: no down" "$LOG" "down -v"
+    run_stub_rm "$WTS/s13-dir" --force
+    h_eq "case S13: --force rc 0" 0 "$RC"
+    h_absent "case S13: --force removes it" "$WTS/s13-dir"
 }
 if [ "${WT_REMOVE_TEST_ONLY:-}" = nested ]; then nested_cases; echo "----"; h_done; exit $?; fi
 if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi

@@ -34,6 +34,8 @@ Options:
               prints one "kept" line and exits 0. Also deletes the local
               branch when it has no origin/<branch> and sits on origin/master.
 Exit status 3: bin/wt-down refused the Docker stack; nothing was removed.
+Without --force, any other bin/wt-down failure (such as uncommitted changes)
+also keeps the worktree and exits 1.
 EOF
     exit 0
 fi
@@ -149,11 +151,18 @@ if [ -f "$WT_PATH/.wt-slug" ]; then
     # shellcheck disable=SC2086
     "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || down_rc=$?
     # 3 = wt-down could not show the stack is this checkout's. Keep the worktree, with
-    # or without --force. Any other failure is ignored, as before.
+    # or without --force.
     if [ "$down_rc" -eq 3 ]; then
         [ "$IF_EMPTY" = true ] && keep "its Docker stack is not shown to be this checkout's"
         echo "Error: '$NAME' not removed: its Docker stack is not shown to be this checkout's" >&2
         exit 3
+    fi
+    # wt-down exits 1 when tracked files have uncommitted changes, and prints them.
+    # Only --force may go on from here: the removal below would delete those changes.
+    if [ "$down_rc" -ne 0 ] && [ "$FORCE" != true ]; then
+        [ "$IF_EMPTY" = true ] && keep "bin/wt-down failed (exit $down_rc)"
+        echo "Error: '$NAME' not removed: bin/wt-down failed (exit $down_rc). Use --force to remove anyway." >&2
+        exit 1
     fi
 fi
 

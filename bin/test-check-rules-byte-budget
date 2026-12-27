@@ -31,9 +31,9 @@ _rule auto-commit prose-style.md
 _rule work-triage work-triage-detail.md
 _rule workflow-continuity worktree-hostname.md linear-history-squash-merge.md workflow-continuity-detail.md
 
-# _run: run the gate in the fixture; sets OUT and RC.
+# _run [subdir]: run the gate in the fixture, from its root or <subdir>; sets OUT and RC.
 _run() {
-    OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
+    OUT="$(cd "$REPO/${1:-}" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
         -u GITHUB_ACTIONS -u GITHUB_BASE_REF "$GATE" 2>&1)"
     RC=$?
 }
@@ -130,6 +130,13 @@ _dead_rule() { printf '%s\n' '---' 'paths: "no/such/dir/**"' '---' '# dead' > "$
 
 _dead_rule
 _other "dead glob" "paths: glob matches no tracked file: no/such/dir/**" "$DEAD_ADVICE"
+
+# Check 3 must see the changed set from a subdirectory too, not only from the root.
+mkdir -p "$REPO/ibl5"
+_run ibl5
+h_eq "dead glob from a subdirectory: gate fails" 1 "$RC"
+h_contains "dead glob from a subdirectory: gate prints its FAIL line" "$OUT" \
+    "paths: glob matches no tracked file: no/such/dir/**"
 
 _rule auto-commit
 _hook

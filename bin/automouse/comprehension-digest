@@ -19,8 +19,8 @@
 # A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
 # ibl5/docs/, ibl5/bin/ and *.md. Those PRs go first in the model data (feat PRs too),
 # so the 100000-byte cap trims the tooling PRs first. Over the cap, the tooling PRs' bodies
-# shrink before any PR is dropped. If the data is still cut, the script puts a WARNING with the
-# count of cut-off PRs in the saved report and the posted brief.
+# shrink before any PR is dropped. If the data is still cut, the script puts a WARNING in
+# the saved report and the posted brief, with the count of cut-off PRs when there are any.
 # The posted brief shows only the week (human-readable dates) and the merge counts. The PR
 # lists (GM-visible, by type, governance surfaces) go to the model and --dry-run, never the post.
 # The brief leads with "What a GM would notice", grouped by area, and flags any PR that
@@ -326,7 +326,7 @@ if [ "$(printf '%s' "$DATA" | wc -c)" -gt 100000 ]; then
   if [ "$CUT_PRS" -gt 0 ]; then
     TRUNC_WARNING=$'\n'"WARNING: PR data was cut at 100000 bytes, so this brief may miss PRs. PRs cut off before the model saw their full title: ${CUT_PRS}."
   else
-    TRUNC_WARNING=$'\n'"WARNING: PR data was cut at 100000 bytes. Every PR title reached the model, but some PR details at the end of the data were cut."
+    TRUNC_WARNING=$'\n'"WARNING: PR data was cut at 100000 bytes. Every PR title in the data reached the model, but the end of the data was cut."
   fi
 fi
 

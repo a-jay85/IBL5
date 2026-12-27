@@ -340,7 +340,7 @@ case_over_cap_cuts_details_only() {
   assert_eq "details cut: exit" 0 "$rc"
   assert_contains "details cut: model told" "(data truncated at 100000 bytes)" "$(cat "$T/claude.stdin")"
   assert_eq "details cut: every title kept" 149 "$(grep -c '^#2[0-9]* \[direct-merge\] fix: gm [0-9]* END$' "$T/claude.stdin")"
-  want="WARNING: PR data was cut at 100000 bytes. Every PR title reached the model, but some PR details at the end of the data were cut."
+  want="WARNING: PR data was cut at 100000 bytes. Every PR title in the data reached the model, but the end of the data was cut."
   assert_contains "details cut: DM warning" "$want" "$(cat "$T/dm.out")"
   assert_contains "details cut: report warning" "$want" "$(cat "$report" 2>/dev/null)"
   assert_not_contains "details cut: DM has no zero count" "full title: 0" "$(cat "$T/dm.out")"

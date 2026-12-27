@@ -1469,6 +1469,10 @@ def test_render_close_calls_links_nothing_from_an_escaped_code_span():
     ("awww.x.co @who", "awww.x.co @\u200bwho"),
     ("_@who_", "_@\u200bwho_"),
     ("(@who)", "(@\u200bwho)"),
+    # GitHub links no `ftp://` URL, so a ref inside one is live
+    ("ftp://user@host.com/a#1", "ftp://user@host.com/a#\u200b1"),
+    ("FTP://host.com/@me/#12", "FTP://host.com/@\u200bme/#\u200b12"),
+    ("sftp://x.co/@octocat", "sftp://x.co/@\u200boctocat"),
 ])
 def test_render_close_calls_breaks_every_ref_form_in_an_escaped_field(ref, shown):
     assert f"\\`&lt;b>\\` {shown} **Other" in render_close_calls([(f"`<b>` {ref}", "b", "c")])

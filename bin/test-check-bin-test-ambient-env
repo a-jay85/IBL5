@@ -130,6 +130,29 @@ echo "set IBL5_FOO=1 first"  # ambient-env-ok: fine
 EOF
 expect waiver_too_short 1 '[set] IBL5_FOO'
 
+# A declaration exempts its own words only. Later commands on the line still count.
+tree decl_then_set <<'EOF'
+f() { :; }
+    local rc=0; IBL5_B=1 bin/x || rc=$?
+EOF
+expect decl_then_set 1 'bin/test-x:2: [set] IBL5_B'
+tree decl_subst <<'EOF'
+    local out=$(IBL5_A=1 bin/x)
+EOF
+expect decl_subst 1 'bin/test-x:1: [set] IBL5_A'
+tree decl_quoted_subst <<'EOF'
+    local out="got $(IBL5_A=1 bin/x)"
+EOF
+expect decl_quoted_subst 1 'bin/test-x:1: [set] IBL5_A'
+tree decl_array <<'EOF'
+    local -a envs=(IBL5_C=1)
+EOF
+expect decl_array 1 'bin/test-x:1: [set] IBL5_C'
+tree decl_words <<'EOF'
+    local IBL5_D=1 other="x y"
+EOF
+expect decl_words 0 'OK (1 harnesses'
+
 # Baseline: a listed hit passes, a line with no hit fails, a malformed line is a usage error.
 printf 'test-x set IBL5_FOO\n' >"$T/listed"
 printf 'test-x set IBL5_FOO\ntest-x set IBL5_GONE\n' >"$T/stale"

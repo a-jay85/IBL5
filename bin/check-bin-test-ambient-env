@@ -130,7 +130,12 @@ THEN_CMD = r"(?=\s+[^\s#;&|)])"
 SET_CMD = re.compile(BEFORE + "(" + NAME + ")=" + VALUE + THEN_CMD)
 ARRAY = re.compile(r"\w+\+?=\(([^)]*)\)?")
 IN_ARRAY = re.compile(r"(?<![\w$])(" + NAME + ")=")
-DECL = re.compile(r"^\s*(?:export|local|declare|readonly|typeset)\b")
+# The plain words of a declaration. A value that runs a command stays scanned, and so
+# does anything after ; && or |.
+DECL = re.compile(
+    r"^\s*(?:export|local|declare|readonly|typeset)\b(?:\s+-\w+)*"
+    r"""(?:\s+\w+(?:\+?=(?!\(|\$\(|"(?:[^"\\]|\\.)*\$\()""" + VALUE + r""")?(?=\s|$|[;&|]))*"""
+)
 FAKE_HOME = re.compile(BEFORE + "HOME=" + VALUE + THEN_CMD + r"|\bexport\s+HOME=")
 HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
 PATH_TOKEN = re.compile(r"[\w$./{}-]*/([\w.-]+)")
@@ -173,8 +178,9 @@ def covered(body, name):
 def set_hits(stmts, body):
     hits = {}
     for n, stmt in stmts:
-        if WAIVER.search(stmt) or "env -i" in stmt or DECL.match(stmt):
+        if WAIVER.search(stmt) or "env -i" in stmt:
             continue
+        stmt = DECL.sub("", stmt)
         names = SET_CMD.findall(stmt)
         for arr in ARRAY.findall(stmt):
             names += IN_ARRAY.findall(arr)

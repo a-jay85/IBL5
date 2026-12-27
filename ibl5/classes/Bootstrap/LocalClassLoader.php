@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Cli;
+namespace Bootstrap;
 
 /**
  * Makes a CLI script load classes from its own checkout. In a git worktree

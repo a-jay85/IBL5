@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Cli;
 
-use Cli\LocalClassLoader;
+use Bootstrap\LocalClassLoader;
 use PHPUnit\Framework\TestCase;
 
 /**

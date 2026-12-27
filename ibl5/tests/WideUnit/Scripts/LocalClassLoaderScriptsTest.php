@@ -34,9 +34,9 @@ final class LocalClassLoaderScriptsTest extends TestCase
     {
         $this->copyIntoTree($script);
         $this->writeTreeFile('vendor/autoload.php', "<?php\n");
-        $this->writeTreeFile('classes/Cli/LocalClassLoader.php', <<<'PHP'
+        $this->writeTreeFile('classes/Bootstrap/LocalClassLoader.php', <<<'PHP'
             <?php
-            namespace Cli;
+            namespace Bootstrap;
             final class LocalClassLoader
             {
                 public static function register(string $classesDir): void
@@ -91,7 +91,7 @@ final class LocalClassLoaderScriptsTest extends TestCase
     {
         $script = 'scripts/plrAdvanceBirdYears.php';
         $this->copyIntoTree($script);
-        $this->copyIntoTree('classes/Cli/LocalClassLoader.php');
+        $this->copyIntoTree('classes/Bootstrap/LocalClassLoader.php');
         $vendor = realpath(dirname(__DIR__, 3) . '/vendor');
         self::assertIsString($vendor);
         self::assertTrue(symlink($vendor, $this->tmp . '/ibl5/vendor'));

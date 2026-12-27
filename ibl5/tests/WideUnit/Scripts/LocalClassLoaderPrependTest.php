@@ -66,7 +66,7 @@ final class LocalClassLoaderPrependTest extends TestCase
         self::assertSame(
             [],
             $offenders,
-            'After vendor/autoload.php, require classes/Cli/LocalClassLoader.php and call \Cli\LocalClassLoader::register().',
+            'After vendor/autoload.php, require classes/Bootstrap/LocalClassLoader.php and call \Bootstrap\LocalClassLoader::register().',
         );
     }
 
@@ -86,11 +86,11 @@ final class LocalClassLoaderPrependTest extends TestCase
         return [
             'require with no loader' => ['missing', $require],
             'loader named only in a comment' => ['missing', $require . '// spl_autoload_register($l, true, true)'],
-            'helper class named but register not called' => ['missing', $require . '\Cli\LocalClassLoader::class;'],
+            'helper class named but register not called' => ['missing', $require . '\Bootstrap\LocalClassLoader::class;'],
             'path held in a variable' => ['missing', "<?php\n\$a = \$d . '/vendor/autoload.php';\nrequire \$a;"],
             'path in an interpolated string' => ['missing', "<?php\nrequire \"\$d/vendor/autoload.php\";"],
             'raw loader after the require' => ['ok', $require . 'spl_autoload_register($l, true, true);'],
-            'shared helper after the require' => ['ok', $require . "\\Cli\\LocalClassLoader::register(__DIR__ . '/../classes');"],
+            'shared helper after the require' => ['ok', $require . "\\Bootstrap\\LocalClassLoader::register(__DIR__ . '/../classes');"],
             'loader before the require' => [
                 'registered-before-autoload',
                 "<?php\nspl_autoload_register(\$l, true, true);\nrequire __DIR__ . '/../vendor/autoload.php';",
@@ -102,8 +102,8 @@ final class LocalClassLoaderPrependTest extends TestCase
     }
 
     /**
-     * Every file under the script directories. Only files that call
-     * spl_autoload_register contribute, whatever path they build for classes/.
+     * Every file under the script directories, whatever path each one builds
+     * for classes/. The callers decide which files count.
      *
      * @return iterable<string, string> repo-relative path => source
      */
@@ -151,7 +151,7 @@ final class LocalClassLoaderPrependTest extends TestCase
             }
             $name = ltrim($token->text, '\\');
             if ($name === 'spl_autoload_register'
-                || (in_array($name, ['Cli\LocalClassLoader', 'LocalClassLoader'], true)
+                || (in_array($name, ['Bootstrap\LocalClassLoader', 'LocalClassLoader'], true)
                     && $next === '::' && ($tokens[$index + 2]->text ?? '') === 'register')) {
                 $loaderAt = $index;
             }

@@ -824,6 +824,14 @@ h_contains "impl-step-anchor-mutation-caught: duplicate anchor fails loudly" "$O
 
 STEP68="$(awk '/^## Step 6\.8:/{f=1} /^## Step 7:/{f=0} f' "$PROMPT_IMPL")"
 h_contains "impl-step-mentions-rubric-and-complement: rubric" "$STEP68" "_review-rubric.md"
-h_contains "impl-step-mentions-rubric-and-complement: complement" "$STEP68" "never replaces it"
+h_contains "impl-step-names-slim-seat" "$STEP68" "one slim review seat (ADR-0328)"
+h_contains "impl-step-says-no-later-hold" "$STEP68" "A deleted-guard result never holds the PR later"
+h_contains "impl-step-reasons-go-in-commit" "$STEP68" "put each key and its reason in the message of a commit"
+h_contains "impl-step-unrun-check-is-reported" "$STEP68" "so the message must say it did not run"
+# ADR-0328 deleted the later checks these phrases describe (backlog#2429).
+PROMPT_IMPL_TEXT="$(cat "$PROMPT_IMPL")"
+for dead in "condition (20)" "Phase 4 review" "runs its full review" "nothing ships unchecked" "\`## Removed guards\` block"; do
+    h_not_contains "impl-step-no-dead-claim: $dead" "$PROMPT_IMPL_TEXT" "$dead"
+done
 
 h_done

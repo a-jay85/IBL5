@@ -1,6 +1,6 @@
 ---
 description: A pull_request edited job dispatches a master-only workflow_dispatch run that re-arms auto-merge after a PR body edit when the last post-plan run held the PR only on body-text conditions and those now pass.
-last_verified: 2026-12-06
+last_verified: 2026-12-26
 ---
 
 # ADR-0245: CI re-arms auto-merge after a body edit clears a text-only hold
@@ -46,3 +46,9 @@ Post-plan writes one machine-read line into the audit trail of a held sticky: `<
 - `bin/lib/pr-armable.sh` (`pr_removed_guards_hold`, `pr_merge_danger_hold`, `pr_ui_hold`)
 - `bin/lib/pr-cycle-watch.sh` (`pcw_patch_id`)
 - `.github/workflows/dependabot-auto-merge.yml` (the `CI_PAT` arming pattern)
+
+## Update 2026-12-26: retired
+
+Backlog #2261 removes the re-check. ADR-0323 lets CI decide merges, so post-plan arms a PR even when its merge-danger line is missing or malformed, and a text hold no longer leaves a PR unarmed. The last re-arm was on PR #4524 at 2026-12-03T06:07Z. The re-check also skipped the verdict and the `/pr-review` marker, so it could arm a PR that post-plan had left waiting.
+
+This change deletes the script, its lib, its test and both workflows. The harness no longer writes the `pr-ready-holds` record. The promote callers no longer ignore a check named `recheck`, because nothing creates one. Stickies posted earlier keep their record, and the harness still strips it when it declines an arm.

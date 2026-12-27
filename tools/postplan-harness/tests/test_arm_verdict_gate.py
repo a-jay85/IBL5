@@ -576,7 +576,15 @@ def _passing_sticky_with_record(tmp_path):
     inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
     body = sticky_shapes.render_sticky(inputs)
     assert "· auto-merge armed" in body
-    assert "<!-- pr-ready-holds:" in body
+    legacy = f"<!-- pr-ready-holds: v1 diff={'a' * 40} held=8 -->"
+    assert "<!-- pr-ready-holds:" not in body
+    # The old writer put the record in the audit trail, under the reviewed-tree line. The
+    # verdict reader needs the terminal line to stay next to the marker.
+    lines = body.splitlines()
+    at = next(i for i, ln in enumerate(lines) if ln.startswith("**Reviewed tree:**"))
+    lines.insert(at + 1, legacy)
+    body = "\n".join(lines) + "\n"
+    assert legacy in body.splitlines()
     return body
 
 
@@ -599,15 +607,14 @@ def test_decline_leaves_non_passing_sticky_untouched(tmp_path):
         assert ok is False and gh.stickies == []
 
 
-def test_compose_sticky_holds_record_only_on_passing_verdict(tmp_path):
-    for i, (selected, want) in enumerate((("READY", True), ("NOT READY", False),
-                                          (None, False))):
+def test_no_sticky_writes_a_hold_record(tmp_path):
+    for i, selected in enumerate(("READY", "NOT READY", None)):
         d = tmp_path / str(i)
         d.mkdir()
         inputs = sticky_shapes.pr3267_inputs(d, v1="READY", v2=None)
         inputs["fid"]["selected"] = selected
         body = sticky_shapes.render_sticky(inputs)
-        assert ("<!-- pr-ready-holds:" in body) is want, selected
+        assert "<!-- pr-ready-holds:" not in body, selected
 
 
 def test_compose_sticky_banner_held_on_not_ready(tmp_path):

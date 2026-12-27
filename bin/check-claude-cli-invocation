@@ -55,14 +55,18 @@
 # printf: the text it writes is read as the runner script it emits. The format is decoded the
 # way printf decodes it (\n, \t, octal, \xHH, %%), each argument fills its slot (%s, %b, %c, %q,
 # with width and precision), and the format repeats while arguments remain. A slot filled by
-# "$CLAUDE_BIN" or $(command -v claude) reads as claude. A slot filled by any other lone variable
-# or command substitution stays as written. printf -v is read too, and a format held in a
-# variable is read as '%s\n'.
+# a variable with claude in its name ("$CLAUDE_BIN") or $(command -v claude) reads as claude. A slot
+# filled by any other lone variable stays as written, and any other expansion inside an argument
+# ("$HOME/m") reads as %s, since the shell expands it before printf writes the text. printf -v is
+# read too, and a format held in a variable is read as '%s\n'. A call that a reused format
+# repeats is one site.
 # A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
 # reads it, directly, behind a wrapper prefix (timeout 600 bash, env A=1 bash) or as a later
 # pipe stage (cat <<EOF | bash); one that names claude and does not parse is a
 # runner-unparsed finding.
-# Comments, usage strings, other heredoc bodies and other quoted text are never call sites.
+# Comments, usage strings, other heredoc bodies and other quoted text are never call sites. Log text
+# that printf writes is read like a runner, so a log line that spells a claude -p call needs a
+# claude-cli-ok marker.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the
 # perl `alarm shift; exec @ARGV` idiom) or an expansion named like TMO or TIMEOUT. For
@@ -320,7 +324,7 @@ function ptok_ok(k,    t) {
     if (t in fn_def) return 1
     if (t ~ /^-/) return 1
     if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
-    if (t ~ /^%[sd]$/) return 1
+    if (t ~ /^%[sd]$/ || t ~ /^%s\/|\/%s$/) return 1   # an unfilled printf slot, alone or as part of a path
     return 0
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
@@ -509,6 +513,7 @@ function perm_range_hi(e,    k) {
 # stays on one line; the dedupe key keeps the unescaped text.
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
+    if (pf_once) { if (key in pf_seen) return; pf_seen[key] = 1 }
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
     gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
@@ -1141,6 +1146,8 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         if (k == 0) continue
         npf++
         pf_text[npf] = t; pf_line[npf] = tl[k]
+        t = tolower(tx[k]); gsub(PF_SPLIT_RE, "", t)
+        pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
@@ -1188,9 +1195,9 @@ function pf_quote(v,    out, i, c) {
 # conversions always do. The format repeats while arguments remain. A missing argument is empty.
 # Padding stops at 64 columns, because a longer run of blanks splits words the same way.
 function pf_expand(f, na,    out, run, n, i, c, a, used, cv, spec, wd, pr, hasp, v, kn, left, rest) {
-    out = ""; a = 0; n = length(f); pf_stop = 0
+    out = ""; a = 0; n = length(f); pf_stop = 0; pf_rounds = 0
     do {
-        used = 0; run = ""
+        used = 0; run = ""; pf_rounds++
         for (i = 1; i <= n; i++) {
             c = substr(f, i, 1)
             if (c == "\\" && i < n && substr(f, i + 1, 1) != "%") { run = run substr(f, i, 2); i++; continue }
@@ -1229,43 +1236,85 @@ function pf_expand(f, na,    out, run, n, i, c, a, used, cv, spec, wd, pr, hasp,
     } while (used && a < na)
     return out
 }
-# pf_dq: the text of a double-quoted body t, with each $(...) and backtick substitution replaced by %s.
-# The main pass already reads the commands inside those. pf_ok is 0 when t is not one plain body.
-function pf_dq(t,    out, i, j, n, c, d) {
-    out = ""; n = length(t); pf_ok = 1
+# pf_exp_end: the last character of the expansion that starts at t[i] ($(...), ${...}, `...`, $name or
+# $1), or 0 when t[i] starts none. dq is 1 inside double quotes.
+function pf_exp_end(t, i, dq,    n, j, c, d) {
+    n = length(t); c = substr(t, i, 1)
+    if (c == "`") {
+        for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "\\") j++; else if (c == "`") return j }
+        return 0
+    }
+    if (c != "$") return 0
+    c = substr(t, i + 1, 1)
+    if (c == "{") { j = perm_sub_end(t, i + 1, dq ? 3 : 0); return j ? j : perm_dq_brace_end(t, i + 1) }
+    if (c == "(") {
+        if (j = perm_sub_end(t, i + 1)) return j
+        d = 0   # a substitution perm_sub_end does not model: count its parentheses
+        for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "(") d++; else if (c == ")" && --d == 0) return j }
+        return 0
+    }
+    if (c ~ /[0-9@*#?!$-]/) return i + 1
+    if (match(substr(t, i + 1), /^[A-Za-z_][A-Za-z0-9_]*/)) return i + RLENGTH
+    return 0
+}
+# pf_slot: the text that stands for the unknown value of expansion e. A name the checks read keeps its
+# meaning (timeout, claude, a print flag); any other value is %s, like an unfilled slot.
+function pf_slot(e,    v) {
+    v = exp_name(e)
+    if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "timeout"
+    if (claude_value(tolower(e)) || index(tolower(v), "claude") || claude_alias_word(e)) return "claude"
+    if (v != "" && (index(tolower(v), "print") || (v in pvar))) return "-p"
+    return "%s"
+}
+# pf_dq: the text of word t once the shell has removed its quotes, with each expansion replaced. As an
+# argument (f = 0) an expansion becomes its pf_slot text. In a format (f = 1) it stays as written with %
+# doubled, because printf never reads that % as a conversion. pf_ok is 0 when t holds no expansion.
+function pf_dq(t, f,    out, i, j, n, c, d, q) {
+    out = ""; n = length(t); pf_ok = 0; q = ""
     for (i = 1; i <= n; i++) {
-        c = substr(t, i, 1)
-        if (c == "\\") { d = substr(t, i + 1, 1); if (d == "\n") { i++; continue } if (d != "" && index("\\\"$`", d) > 0) { out = out d; i++; continue } }
-        if (c == "\"") { pf_ok = 0; return "" }
-        if (c == "`") { j = index(substr(t, i + 1), "`"); if (j == 0) { pf_ok = 0; return "" } out = out "%s"; i += j; continue }
-        if (c == "$" && substr(t, i + 1, 1) == "(") {
-            d = 0
-            for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "(") d++; else if (c == ")" && --d == 0) break }
-            if (j > n) { pf_ok = 0; return "" }
-            out = out "%s"; i = j; continue
+        c = substr(t, i, 1); d = substr(t, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; else out = out c; continue }
+        if (c == "\\") {
+            if (d == "\n") { i++; continue }
+            if (d != "" && (q == "" || index("\\\"$`", d) > 0)) { out = out d; i++; continue }
         }
-        out = out c
+        if (c == "\"") { q = (q == "") ? c : ""; continue }
+        if (c == sq && q == "") { q = sq; continue }
+        if (c == "$" && q == "" && d == "\"") continue
+        if (c == "$" && q == "" && d == sq) {
+            for (j = i + 2; j <= n && substr(t, j, 1) != sq; j++) if (substr(t, j, 1) == "\\") j++
+            out = out pf_decode(substr(t, i + 2, j - i - 2), 0); i = j; continue
+        }
+        j = pf_exp_end(t, i, q != "")
+        if (!j) { out = out c; continue }
+        pf_ok = 1; d = substr(t, i, j - i + 1)
+        if (f) { gsub(/%/, "%%", d); out = out d; i = j; continue }
+        if ((d = pf_slot(d)) != "%s") { out = out d; i = j; continue }
+        out = out "%s"; i = j; continue
     }
     return out
 }
 # pf_fill: the text argument word j puts in its slot. A word that names the claude binary reads as
 # "claude". Any other lone variable is unknown (pf_known = 0).
 function pf_fill(j,    t, r) {
-    pf_known = 1; t = tx[j]; pf_ok = 0
+    pf_known = 1; t = tx[j]
     if (tt[j] == "X" && t ~ PF_LONE_RE) { if (is_claude_word(j)) return "claude"; pf_known = 0; return "" }
-    if (length(t) > 1 && t ~ /^"/ && t ~ /"$/) r = pf_dq(substr(t, 2, length(t) - 2))
-    else if (t ~ /^(\$\(|`)/) r = pf_dq(t)
+    r = pf_dq(t, 0)
     if (!pf_ok) return tv[j]
-    if (r == "%s" && tv[j] != "%s" && claude_value(tolower(tv[j]))) return "claude"
     return r
 }
 # pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
-# none. A format held in a variable or a command substitution is read as '%s\n'.
-function pf_read(i,    j, n, w, na, k) {
+# none. A format held in variables or command substitutions is read as '%s\n'.
+function pf_read(i,    j, n, w, na, k, r, owns) {
     n = 0; pf_fk = 0
     for (j = i + 1; j <= ntk; j++) {
         if (tt[j] == "(") { j = skip_nested(j); continue }
-        if (tt[j] == "R") { j += redir_owns(j); continue }
+        if (tt[j] == "R") {   # the substitutions in a target come before the target word
+            owns = (tx[j] ~ /[<>|&]$/)
+            while (owns && tt[j + 1] == "(") j = skip_nested(j + 1)
+            if (owns && (tt[j + 1] == "W" || tt[j + 1] == "X")) j++
+            continue
+        }
         if (tt[j] != "W" && tt[j] != "X") break
         pw[++n] = j
     }
@@ -1278,7 +1327,10 @@ function pf_read(i,    j, n, w, na, k) {
     k = pw[w]; na = 0
     for (w++; w <= n; w++) { na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known }
     pf_fk = k
-    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != "%s" && pf_fill(k) == "%s")) return pf_expand("%s\\n", na)
+    r = pf_fill(k)
+    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != r && r ~ /^(%s|\\n)+$/)) return pf_expand("%s\\n", na)
+    r = pf_dq(tx[k], 1)
+    if (pf_ok) return pf_expand(r, na)
     return pf_expand(tv[k], na)
 }
 
@@ -1384,9 +1436,13 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
         perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
         nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
+        # A reused format writes the same call once per round: report and count that call once.
+        ncalls = calls; nesc = escaped; pf_once = (pf_reps[p] > 1); split("", pf_seen)
         force_ln = pf_line[p]
         analyze(cur, 1)
-        force_ln = 0
+        force_ln = 0; pf_once = 0
+        calls = ncalls + int((calls - ncalls + pf_reps[p] - 1) / pf_reps[p])
+        escaped = nesc + int((escaped - nesc + pf_reps[p] - 1) / pf_reps[p])
     }
 }
 

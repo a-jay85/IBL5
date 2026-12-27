@@ -26,7 +26,9 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   assign (value NAME= or NAME+=), arr_open, arr_close, op (; & && || | |& !),
   redir (value = fd + operator, followed by its target word), kw (reserved
   words, grouping, test operators; a case pattern's closing paren is 'pat)'),
-  subst_open, subst_close. A $(...) inside a
+  subst_open, subst_close, glued (value = the next word's text when its
+  expansions are empty; emitted only when that text starts with '-' and the
+  word's own value does not). A $(...) inside a
   word emits subst_open, the inner tokens, subst_close, then the enclosing word.
   A parse_error record (with --parse-errors=record) carries the message in value.
   --heredocs=runner (delimiter naming 'runner', or a body fed to bash, sh, zsh
@@ -274,6 +276,37 @@ def decode_word(src, word):
     return value, slice_node(src, word), dyn, ansi
 
 
+# empty_text: a word's text when each expansion in it is empty. "$e"--add-dir gives --add-dir.
+# ${x:-W} gives W. An expansion that cannot be empty ($((..)), <(..), $#, $$, $?, ${#x},
+# ${x:?}) gives "0", so nothing after it can start a flag. Once a --name= is complete, later
+# expansions stay as written, so a reader still sees that the value is dynamic.
+FLAG_EQ = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*=")
+PE_HEAD = r"\$\{(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_@*]*\])?|[0-9]+|[@*])"
+PE_NEVER_EMPTY = re.compile(PE_HEAD + r":\?|\$\{#|\$[$?#]|\$\{[$?]\}")
+PE_DEFAULT = re.compile(PE_HEAD + r":[-=]")
+
+
+def empty_text(src, parts, in_dq, out=""):
+    for p in parts:
+        t = p.get("Type")
+        if t == "DblQuoted":
+            out = empty_text(src, p.get("Parts", []), True, out)
+        elif t not in DYN_PARTS:
+            out += decode_parts(src, [p], in_dq)[0]
+        elif t == "ExtGlob" or FLAG_EQ.match(out):
+            out += slice_node(src, p)
+        elif t in ("ArithmExp", "ProcSubst"):
+            out += "0"
+        elif t == "ParamExp":
+            s = slice_node(src, p)
+            if PE_NEVER_EMPTY.match(s):
+                out += "0"
+            elif PE_DEFAULT.match(s):
+                word = (p.get("Exp") or {}).get("Word") or {}
+                out = empty_text(src, word.get("Parts", []), in_dq, out)
+    return out
+
+
 def collect_comments(node, found):
     if isinstance(node, dict):
         if "Hash" in node and "Text" in node:
@@ -312,6 +345,10 @@ class Tokens:
         value, raw, dyn, ansi = decode_word(self.src, w)
         if dyn:
             self.substs(w.get("Parts", []))
+            if not value.startswith("-"):
+                bare = empty_text(self.src, w.get("Parts", []), False)
+                if bare.startswith("-"):
+                    self.add(w["End"]["Offset"], 1, "glued", w["Pos"]["Line"], bare)
         self.add(w["End"]["Offset"], 1, "word", w["Pos"]["Line"], value, raw, dyn, ansi)
 
     def substs(self, node):

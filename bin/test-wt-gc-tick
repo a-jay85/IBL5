@@ -3994,6 +3994,20 @@ st_nodestruct
 finish_case
 fi
 
+# Any other non-zero wt-down exit is still a failed stop and fails the step.
+if should_run ST22-failed-stop-reported; then
+fx ST22-failed-stop-reported
+mk_wt s22 s22-br; dk_stack s22 s22 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=1 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s22" ] || note_err "wt-down argv != '--stop s22'"
+log_has 'stack stop failed s22' || note_err "no 'stack stop failed s22' line"
+! log_has 'stack kept s22: ' || note_err "failure logged as a kept stack"
+! log_has 'stack stopped s22' || note_err "failed stop logged as stopped"
+chk_rc "failed stop" 1
+st_nodestruct
+finish_case
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 # LD — low-disk bypass of the idle gate (previews kept)
 # ══════════════════════════════════════════════════════════════════════════════

@@ -1461,7 +1461,7 @@ stop_idle_stacks() {
         log "docker daemon unreachable — skipped"
         return 0
     fi
-    local parent slug_file wt name slug fmt running started up_epoch now age branch lw rc=0
+    local parent slug_file wt name slug fmt running started up_epoch now age branch lw down_rc rc=0
     parent="$(_gc_wt_parent)"
     [ -d "$parent" ] || return 0
     now="$(date +%s)"
@@ -1494,11 +1494,13 @@ stop_idle_stacks() {
             log "stack kept $name: live work (probe rc=$lw)"
             continue
         fi
-        if _gc_do "$WT_GC_REPO_ROOT/bin/wt-down" --stop "$name"; then
-            log "stack stopped $name up=$(( age / 3600 ))h"
-        else
-            log "stack stop failed $name"; rc=1
-        fi
+        down_rc=0
+        _gc_do "$WT_GC_REPO_ROOT/bin/wt-down" --stop "$name" || down_rc=$?
+        case "$down_rc" in
+            0) log "stack stopped $name up=$(( age / 3600 ))h" ;;
+            3) log "stack kept $name: bin/wt-down refused it, not shown to be this checkout's" ;;
+            *) log "stack stop failed $name"; rc=1 ;;
+        esac
     done
     return "$rc"
 }

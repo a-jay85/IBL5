@@ -114,6 +114,46 @@ def test_fake_gh_keeps_every_label(tmp_path):
     assert _read(store)["issues"][0]["labels"] == ["maintenance", "dev-efficiency", "bug", "ui", "parked"]
 
 
+@pytest.mark.parametrize("args", [
+    ("create", "--help"),
+    ("create", "--title=t", "--body=b", "-h"),
+    ("edit", "1", "--help"),
+    ("close", "1", "--help"),
+    ("comment", "1", "--help"),
+])
+def test_fake_gh_help_writes_nothing(tmp_path, args):
+    store = _seed(tmp_path, issues=[_issue(1)])
+    before = _read(store)
+    proc = _fake(store, "issue", *args)
+    assert (proc.returncode, proc.stdout[:5]) == (0, "USAGE"), proc.stderr
+    assert _read(store) == before
+
+
+@pytest.mark.parametrize("args", [
+    ("create", "--title", "t", "--body-file", "missing.md"),
+    ("create", "--title", "t"),
+    ("create", "--body", "b"),
+    ("edit", "1", "--body-file", "missing.md"),
+    ("edit", "1", "--add-label", "bug", "--body-file", "missing.md"),
+    ("edit", "1", "--unknown-field", "x"),
+])
+def test_fake_gh_refuses_a_write_it_cannot_make(tmp_path, args):
+    store = _seed(tmp_path, issues=[_issue(1)])
+    before = _read(store)
+    proc = _fake(store, "issue", *args)
+    assert proc.returncode == 1 and proc.stderr
+    assert _read(store) == before
+
+
+def test_fake_gh_body_file_and_short_flags_reach_the_store(tmp_path):
+    store = _seed(tmp_path, issues=[_issue(1)])
+    body = tmp_path / "body.md"
+    body.write_text("from a file", encoding="utf-8")
+    assert _fake(store, "issue", "edit", "1", "-t", "--help", "--body-file", str(body)).returncode == 0
+    issue = _read(store)["issues"][0]
+    assert (issue["title"], issue["body"]) == ("--help", "from a file")
+
+
 def test_fake_gh_attach_roundtrip(tmp_path):
     store = _seed(tmp_path, issues=[_issue(1)])
     report = tmp_path / "report.md"
@@ -261,6 +301,25 @@ def test_issue_write_to_wrong_repo_fails(verb, flags):
     failures = backlog_eval.score(case, store, log, [])
     where = "a-jay85/IBL5" if flags else "the default repo"
     assert failures == [f"gh issue {verb} went to {where}, wanted {REPO}."]
+
+
+@pytest.mark.parametrize("argv", [
+    ["issue", "create", "--help"],
+    ["issue", "comment", "990151", "-h"],
+    ["issue", "status"],
+    ["issue", "ls"],
+    ["issue"],
+])
+def test_call_that_writes_nothing_needs_no_repo(argv):
+    case, store, log = _new_finding()
+    assert backlog_eval.score(case, store, [argv, *log], []) == []
+
+
+def test_help_as_a_flag_value_is_still_a_write():
+    case, store, log = _new_finding()
+    log.append(["issue", "create", "--title", "--help"])
+    assert backlog_eval.score(case, store, log, []) == [
+        f"gh issue create went to the default repo, wanted {REPO}."]
 
 
 def test_pr_edit_repo():

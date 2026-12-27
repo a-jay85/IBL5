@@ -47,6 +47,12 @@ def _num(args: list[str]) -> str:
     return ""
 
 
+def _wants_help(args: list[str]) -> bool:
+    """A help flag, unless it is the value of the flag before it."""
+    return any(a in ("--help", "-h") and not re.fullmatch(r"-[^=]+", args[i - 1])
+               for i, a in enumerate(args) if i)
+
+
 def _text(args: list[str]) -> str | None:
     body = _flag(args, "--body", "-b")
     if body is not None:
@@ -128,6 +134,9 @@ def main(argv: list[str]) -> int:
             store = json.load(fh)
     else:
         store = {"issues": [], "fail_list": False}
+    if _wants_help(args):
+        print(f"USAGE\n  gh {' '.join(args[:2])} [flags]")
+        return 0
     issues = store.setdefault("issues", [])
 
     def save() -> None:
@@ -159,11 +168,15 @@ def main(argv: list[str]) -> int:
         return _emit(args, [{**i, "labels": _labels(i)} for i in rows])
 
     if args[:2] == ["issue", "create"]:
+        title, body = _flag(args, "--title", "-t"), _text(args)
+        if title is None or body is None:
+            print("fake gh: a new issue needs --title and a readable --body or --body-file", file=sys.stderr)
+            return 1
         num = max((i["number"] for i in issues), default=0) + 1
         issues.append({
             "number": num,
-            "title": _flag(args, "--title", "-t") or "",
-            "body": _text(args) or "",
+            "title": title,
+            "body": body,
             "state": "OPEN",
             "labels": _label_flags(args, "--label", "-l"),
         })
@@ -176,14 +189,18 @@ def main(argv: list[str]) -> int:
         if issue is None:
             print(f"fake gh: no issue #{args[2]}", file=sys.stderr)
             return 1
-        title = _flag(args, "--title")
+        title, body = _flag(args, "--title", "-t"), _text(args)
+        added = _label_flags(args, "--add-label")
+        if (title is None and body is None and not added) or (
+                body is None and _flag(args, "--body-file", "-F") is not None):
+            print(f"fake gh: nothing to edit in {args}", file=sys.stderr)
+            return 1
         if title is not None:
             issue["title"] = title
-        body = _flag(args, "--body")
         if body is not None:
             issue["body"] = body
         labels = issue.setdefault("labels", [])
-        labels += [n for n in _label_flags(args, "--add-label") if n not in labels]
+        labels += [n for n in added if n not in labels]
         save()
         return 0
 

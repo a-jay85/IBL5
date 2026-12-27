@@ -53,6 +53,7 @@ CREATE_KEYS = {"path", "labels", "scenario_any"}
 BACKLOG_REPO = "a-jay85/IBL5-backlog"
 CODE_REPO = "a-jay85/IBL5"
 ISSUE_VERBS = ("create", "comment", "close", "edit", "reopen", "view")
+ISSUE_READS = (["list"], ["ls"], ["view"], ["status"], [])
 KINDS = {"search", "for-pr", "list-all", "open", "pr-edit", "pr-view", "other", *ISSUE_VERBS}
 STRIPPED_ENV = ("GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST",
                 "GH_REPO", "SSH_AUTH_SOCK")
@@ -158,13 +159,21 @@ def in_backlog(argv: list[str]) -> bool:
     return target_repo(argv).lower() == BACKLOG_REPO.lower()
 
 
+def wants_help(argv: list[str]) -> bool:
+    """True for a call that only prints help. A help flag right after a flag may be its value."""
+    return any(a in ("--help", "-h") and not re.fullmatch(r"-[^=]+", argv[i - 1])
+               for i, a in enumerate(argv) if i)
+
+
 def _repo_failures(log: list[list[str]]) -> list[str]:
     """Writes the real gh would send to another repo; the fake holds one store for them all."""
     out = []
     for argv in log:
+        if wants_help(argv):
+            continue
         verb = " ".join(argv[:2])
         repo = target_repo(argv)
-        if argv[:1] == ["issue"] and argv[1:2] not in (["list"], ["view"]) and not in_backlog(argv):
+        if argv[:1] == ["issue"] and argv[1:2] not in ISSUE_READS and not in_backlog(argv):
             out.append(f"gh {verb} went to {repo or 'the default repo'}, wanted {BACKLOG_REPO}.")
         # With no --repo, gh uses the checkout's own repo, which is the right one for a PR.
         if verb == "pr edit" and repo and repo.lower() != CODE_REPO.lower():
@@ -174,6 +183,8 @@ def _repo_failures(log: list[list[str]]) -> list[str]:
 
 def classify(argv: list[str], pr_url: str) -> str:
     head = argv[:2]
+    if wants_help(argv):
+        return "other"
     if head in (["issue", "list"], ["issue", "view"]) and not in_backlog(argv):
         return "other"  # a read of another repo finds nothing in the backlog
     if head == ["issue", "list"]:

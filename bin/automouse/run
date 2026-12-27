@@ -4161,13 +4161,18 @@ fi
                 PP_STATUS=1
             fi
         else
+            # postplan-spawn: begin
+            # --allow-test-only: an open PR whose working set is test-only would make
+            # post-plan-now exit 5 and tell a person to commit and push by hand. No person
+            # is here, and a retry never clears it (backlog#2761).
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
             NIGHTLY_CMDPID_FILE="$CMDPID_FILE" \
             POSTPLAN_FIRED_BY=automouse \
             timeout "$REMAINING_SECS" \
-                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3"' _ \
+                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3" --allow-test-only' _ \
                     "$PP_WORKTREE" "$SELF_DIR/../post-plan-now" "$PLANS_DIR/$PLAN_NAME" \
                 >> "$LOG" 2>&1 || PP_STATUS=$?
+            # postplan-spawn: end
         fi
         unset POSTPLAN_REFUSAL_FILE
 

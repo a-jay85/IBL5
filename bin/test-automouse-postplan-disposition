@@ -267,6 +267,69 @@ grep -rqE '(exit|return)[ (]*13([^0-9]|$)' --include='*.py' \
 nts_check "no harness module uses exit code 13" "$NTS_GREP_RC" 1
 [ "$NTS_FAIL" -eq 0 ] || exit 1
 # nothing-to-ship (post-plan-now rc=13, backlog#2594): end
+
+# post-plan refusals (rc=5 and rc=14, backlog#2761): begin
+NTS_PPN="${NTS_RUN%/automouse/run}/post-plan-now"
+# refusal_spawn <child-rc>: runs the shipped spawn block against a post-plan-now stub that
+# records its argv. Leaves $NTS_T/argv and $NTS_T/status.
+refusal_spawn() {
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/bin/automouse" "$NTS_T/wt" "$NTS_T/plans"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/argv"\nexit %s\n' "$NTS_T" "$1" > "$NTS_T/bin/post-plan-now"
+    chmod +x "$NTS_T/bin/post-plan-now"
+    {
+        printf 'set -euo pipefail\n'
+        printf 'SELF_DIR=%q\nPP_WORKTREE=%q\nPLANS_DIR=%q\n' "$NTS_T/bin/automouse" "$NTS_T/wt" "$NTS_T/plans"
+        printf 'PLAN_NAME=p1.md\nLOG=%q\nCMDPID_FILE=%q\nREMAINING_SECS=20\nPP_STATUS=0\n' "$NTS_T/run.log" "$NTS_T/cmdpid"
+        nts_block postplan-spawn
+        printf 'echo "$PP_STATUS" > %q\n' "$NTS_T/status"
+    } > "$NTS_T/drive.sh"
+    bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts spawn driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+}
+
+# Case: spawn passes --allow-test-only.
+nts_check "spawn: block extracted" "$([ -n "$(nts_block postplan-spawn)" ] && echo yes || echo no)" yes
+refusal_spawn 0
+nts_check "spawn passes --allow-test-only" "$(cat "$NTS_T/argv" 2>/dev/null || true)" \
+    "$(printf '%s\n' --foreground --plan "$NTS_T/plans/p1.md" --allow-test-only)"
+nts_check "spawn: clean child leaves status 0" "$(cat "$NTS_T/status" 2>/dev/null || true)" 0
+rm -rf "$NTS_T"
+
+# Case: spawn keeps the child's exit code.
+refusal_spawn 14
+nts_check "spawn keeps the child's exit code" "$(cat "$NTS_T/status" 2>/dev/null || true)" 14
+rm -rf "$NTS_T"
+
+# Case: the real test-only guard refuses without the flag and proceeds with it.
+NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+mkdir -p "$NTS_T/shim" "$NTS_T/repo/ibl5/tests"
+printf '#!/bin/sh\necho 77\n' > "$NTS_T/shim/gh"; chmod +x "$NTS_T/shim/gh"
+nts_git init -q -b feat "$NTS_T/repo"
+nts_git -C "$NTS_T/repo" commit -q --allow-empty -m base
+nts_git -C "$NTS_T/repo" update-ref refs/remotes/origin/master HEAD
+: > "$NTS_T/repo/ibl5/tests/FooTest.php"
+nts_git -C "$NTS_T/repo" add ibl5/tests/FooTest.php
+nts_git -C "$NTS_T/repo" commit -q -m "test only"
+{
+    printf 'set -euo pipefail\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\n'
+    sed -n '/^# A PR already exists and nothing production-facing changed?/,/^# Owner-request auto-capture (ADR-0339)\./p' "$NTS_PPN"
+} > "$NTS_T/guard.sh"
+nts_check "guard: block extracted" "$(nts_text "$NTS_T/guard.sh" 'exit 5')" yes
+refusal_guard() { # <allow-test-only>: sets NTS_GUARD_RC, writes $NTS_T/guard.err
+    NTS_GUARD_RC=0
+    (cd "$NTS_T/repo" && PATH="$NTS_T/shim:$PATH" FORCE=0 ALLOW_TEST_ONLY="$1" bash "$NTS_T/guard.sh") \
+        > /dev/null 2> "$NTS_T/guard.err" || NTS_GUARD_RC=$?
+}
+refusal_guard 0
+nts_check "test-only guard: refuses without the flag" "$NTS_GUARD_RC" 5
+refusal_guard 1
+nts_check "test-only guard: proceeds with the flag" "$NTS_GUARD_RC" 0
+nts_check "test-only guard: says it proceeds" "$(nts_text "$NTS_T/guard.err" 'working set is test-only; proceeding')" yes
+rm -rf "$NTS_T"
+
+[ "$NTS_FAIL" -eq 0 ] || exit 1
+# post-plan refusals (rc=5 and rc=14, backlog#2761): end
 set -u
 _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 [ -n "$(trap -p EXIT)" ] || trap 'rm -rf "$_USAGE_TMP"' EXIT

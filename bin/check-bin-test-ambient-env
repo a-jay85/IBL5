@@ -13,6 +13,10 @@
 # NAME must start with IBL5_, IBL_, AUTOMOUSE_, POSTPLAN_, CLAUDE_ or PLAN_.
 # Known limits: text matching only. It reads heredoc bodies and quoted prose as code,
 # it misses env "NAME=v", and an unset anywhere in the file clears the set rule.
+# It misses an array entry on a later line than the "(", or after a $(...) in the array,
+# and a HOME=v that is the last argument of a helper function.
+# BASELINE is keyed by harness, rule and NAME, so a new case that repeats a listed key
+# passes.
 # Waive one statement with a trailing "# ambient-env-ok: <reason of 15+ chars>".
 # BASELINE holds the hits that existed when the gate landed. Delete lines from it as
 # harnesses get fixed. A line that no longer matches a hit fails the gate.
@@ -59,8 +63,6 @@ test-burndown-loop set IBL5_BURNDOWN_REEXEC_FUTURE
 test-check-claude-cli-invocation home AUTOMOUSE_STATE_DIR
 test-check-claude-cli-invocation set CLAUDE_HEADLESS
 test-cloud-session set CLAUDE_PROJECT_DIR
-test-discord-dm home AUTOMOUSE_DIR
-test-discord-dm home AUTOMOUSE_STATE_DIR
 test-docfix-poll set IBL5_MAIN
 test-docfix-run home PLAN_FILE
 test-docfix-run set CLAUDE_HEADLESS
@@ -90,30 +92,22 @@ test-plan-now set PLAN_NOW_TEST_JUDGE_ARGV
 test-plan-tier-hint home AUTOMOUSE_STATE_DIR
 test-plan-tier-hint set PLAN_TIER_HINT_TIMEOUT
 test-plans-dir home AUTOMOUSE_STATE_DIR
-test-plans-dir home IBL5_USAGE_GATE_STATE_DIR
 test-post-merge-agent-row set CLAUDE_HEADLESS
 test-post-merge-hook set IBL5_POST_MERGE_DRY_RUN
 test-post-merge-run set CLAUDE_HEADLESS
 test-post-plan-fail-dm set POSTPLAN_FAILDM_OWNER
-test-post-plan-fleet home AUTOMOUSE_STATE_DIR
 test-post-plan-fleet home IBL5_USAGE_CLAUDE_PROJECTS
 test-post-plan-fleet set CLAUDE_HEADLESS
-test-post-plan-now-intent-capture home AUTOMOUSE_STATE_DIR
-test-post-plan-now-pr-creates-worktree home AUTOMOUSE_STATE_DIR
 test-post-plan-now-pr-creates-worktree home IBL5_USAGE_CLAUDE_PROJECTS
 test-post-plan-now-pr-creates-worktree set CLAUDE_HEADLESS
-test-post-plan-now-untracked-only home AUTOMOUSE_STATE_DIR
-test-post-plan-now-worktree-lock home AUTOMOUSE_STATE_DIR
 test-pr-cycle-tick home AUTOMOUSE_STATE_DIR
 test-pr-cycle-tick set IBL5_USAGE_GATE_STATE_DIR
 test-pr-refire-after-job set PLAN_DIR
 test-pr-triage home IBL5_USAGE_CLAUDE_PROJECTS
-test-prefire-verify home AUTOMOUSE_STATE_DIR
 test-prefire-verify home IBL5_SHFMT_CACHE
 test-prefire-verify home IBL5_USAGE_CLAUDE_PROJECTS
 test-review-late-push-starter set IBL5_GH_RETRY_DELAYS
 test-review-time-guard set CLAUDE_PROJECT_DIR
-test-update-baselines-push home AUTOMOUSE_STATE_DIR
 test-usage-gate home AUTOMOUSE_STATE_DIR
 test-usage-gate home IBL5_USAGE_CLAUDE_PROJECTS
 test-usage-gate home IBL5_USAGE_GATE_STATE_DIR
@@ -136,9 +130,18 @@ DECL = re.compile(
     r"^\s*(?:export|local|declare|readonly|typeset)\b(?:\s+-\w+)*"
     r"""(?:\s+\w+(?:\+?=(?!\(|\$\(|"(?:[^"\\]|\\.)*\$\()""" + VALUE + r""")?(?=\s|$|[;&|]))*"""
 )
-FAKE_HOME = re.compile(BEFORE + "HOME=" + VALUE + THEN_CMD + r"|\bexport\s+HOME=")
+# HOME=v before a command, as a statement of its own, in a declaration, or in an array.
+# HOME is already exported, so a bare HOME=v fakes it for every later command.
+FAKE_HOME = re.compile(
+    BEFORE + "HOME=" + VALUE + THEN_CMD
+    + r"|(?:^|[;&|({]|\b(?:then|do|else)\s)\s*(?:\w+=" + VALUE + r"\s+)*HOME="
+    + r"|\b(?:export|local|declare)\s(?:[^;&|\n]*\s)?HOME="
+    + r"|\w\+?=\((?:[^)]*\s)?HOME="
+)
 HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
-PATH_TOKEN = re.compile(r"[\w$./{}-]*/([\w.-]+)")
+PATH_TOKEN = re.compile(r"[\w$./{}-]*/[\w.-]+")
+# A tail with a quote in it may be string text, so it stays.
+TRAILING_COMMENT = re.compile(r"""\s#\s[^"'\n]*$""", re.M)
 WAIVER = re.compile(r"#\s*ambient-env-ok:\s*\S.{14,}")
 
 
@@ -165,12 +168,17 @@ def statements(text):
     return out
 
 
+def word_of(command, name):
+    """Match NAME as a word of its own after command. A read such as $NAME is no match."""
+    return rf"\b{command}\b(?:[^;&|\n]*[ \t])?(?<=[ \t])[\"']?{name}\b"
+
+
 def covered(body, name):
     patterns = (
-        rf"\bunset\b[^;&|\n]*\b{name}\b",
+        word_of("unset", name),
         rf"(?<!\w)-u[ =]?{name}\b",
         rf"--unset={name}\b",
-        rf"\bexport\b[^;&|\n]*\b{name}\b",
+        word_of("export", name),
     )
     return any(re.search(p, body) for p in patterns)
 
@@ -205,9 +213,16 @@ def home_readers(bin_dir):
     return readers
 
 
+def mentions(tokens, path):
+    """True when a path token names this script. A one-word name such as run also needs its folder."""
+    generic = re.fullmatch(r"[a-z]+", path.name)
+    tail = f"/{path.parent.name}/{path.name}" if generic else f"/{path.name}"
+    return any(("/" + t).endswith(tail) for t in tokens)
+
+
 def home_hits(stmts, body, text, readers):
-    mentioned = set(PATH_TOKEN.findall(text))
-    names = [n for n, by_file in readers.items() if mentioned & set(by_file)]
+    tokens = set(PATH_TOKEN.findall(text))
+    names = [n for n, by_file in readers.items() if any(mentions(tokens, p) for p in by_file.values())]
     hits = {}
     for n, stmt in stmts:
         if WAIVER.search(stmt) or "env -i" in stmt or not FAKE_HOME.search(stmt):
@@ -215,16 +230,16 @@ def home_hits(stmts, body, text, readers):
         for name in names:
             if re.search(rf"\b{name}\b", stmt):
                 continue
-            if re.search(rf"(?m)^(?:unset|export)\b[^;&|\n]*\b{name}\b", body):
+            if re.search("(?m)^" + word_of("(?:unset|export)", name), body):
                 continue
             hits.setdefault(name, n)
     return hits
 
 
 def scan(path, readers):
-    text = path.read_text(errors="replace")
-    stmts = statements(text)
+    stmts = statements(path.read_text(errors="replace"))
     body = "\n".join(s for _, s in stmts)
+    text = TRAILING_COMMENT.sub("", body)
     found = [("set", name, n) for name, n in set_hits(stmts, body).items()]
     found += [("home", name, n) for name, n in home_hits(stmts, body, text, readers).items()]
     return found

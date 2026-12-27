@@ -82,6 +82,50 @@ HOME="$T/b" bin/other
 EOF
 expect home_unrelated_script 0 'OK (1 harnesses'
 
+# A script with a one-word name is matched with its folder, not by the bare word.
+tree home_generic_name <<'EOF'
+HOME="$T/h" "$T/harness/run"
+EOF
+mkdir -p "$T/home_generic_name/bin/automouse"
+printf '%s\n' 'd="${AUTOMOUSE_STATE_DIR:-$HOME/.x}"' >"$T/home_generic_name/bin/automouse/run"
+expect home_generic_name 0 'OK (1 harnesses'
+tree home_generic_path <<'EOF'
+HOME="$T/h" bin/automouse/run
+EOF
+mkdir -p "$T/home_generic_path/bin/automouse"
+cp "$T/home_generic_name/bin/automouse/run" "$T/home_generic_path/bin/automouse/run"
+expect home_generic_path 1 '[home] HOME is faked, but the caller'"'"'s AUTOMOUSE_STATE_DIR'
+
+# A script named only in a comment is not run by the harness.
+tree home_comment_only <<'EOF'
+# unrelated to bin/install-shfmt
+HOME="$T/h" bin/other  # not bin/install-shfmt
+EOF
+expect home_comment_only 0 'OK (1 harnesses'
+
+# Every way to fake HOME counts, not only a prefix on the command itself.
+home_form() {
+    printf '%s\n' "$2" 'bin/install-shfmt' | tree "$1"
+    expect "$1" 1 'bin/test-x:1: [home]'
+}
+home_form home_bare 'HOME="$T/nohome"'
+home_form home_subshell '(HOME="$T/nohome"; bin/install-shfmt)'
+home_form home_export_list 'export GIT_AUTHOR_NAME=t HOME="$T/h"'
+home_form home_array 'envs=(HOME="$T/h")'
+home_form home_array_later 'envs+=(A=1 HOME="$T/h")'
+tree home_other_name <<'EOF'
+MY_HOME="$T/h"
+bin/install-shfmt "$HOME"
+EOF
+expect home_other_name 0 'OK (1 harnesses'
+
+# Reading NAME on an export or unset line clears nothing.
+tree home_export_reads <<'EOF'
+export OUT="$IBL5_SHFMT_CACHE"
+HOME="$T/h" bin/install-shfmt
+EOF
+expect home_export_reads 1 'bin/test-x:2: [home]'
+
 tree continuation <<'EOF'
 env -u IBL5_SHFMT_CACHE \
     HOME="$T/h" bin/install-shfmt
@@ -108,6 +152,24 @@ export IBL5_FOO=1
 IBL5_FOO=2 bin/x
 EOF
 expect export_covers 0 'OK (1 harnesses'
+
+tree export_reads <<'EOF'
+export OUT="$IBL5_FOO"
+export PATH="${IBL5_FOO}/bin:$PATH"
+unset "$IBL5_FOO"
+IBL5_FOO=1 bin/x
+EOF
+expect export_reads 1 'bin/test-x:4: [set] IBL5_FOO'
+tree unset_next_line <<'EOF'
+unset OTHER
+IBL5_FOO=1 bin/x
+EOF
+expect unset_next_line 1 'bin/test-x:2: [set] IBL5_FOO'
+tree unset_list <<'EOF'
+unset -v OTHER IBL5_FOO
+IBL5_FOO=1 bin/x
+EOF
+expect unset_list 0 'OK (1 harnesses'
 
 # Clearing a longer name does not clear the shorter one.
 tree longer_name <<'EOF'

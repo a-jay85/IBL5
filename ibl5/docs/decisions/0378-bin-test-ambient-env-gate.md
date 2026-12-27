@@ -17,7 +17,7 @@ PR 4463 and PR 4601 each fixed a harness case that read the caller's environment
 
 `bin/check-bin-test-ambient-env` (Python 3, standard library) scans every top-level `bin/test-*` file and runs in the `static-guards` job of `.github/workflows/tests.yml`. It has two rules. The `set` rule flags a variable that a command sets while nothing in the file unsets, drops or exports it. The `home` rule flags a command that fakes `HOME` while the file names a `bin/` script that reads `${NAME:-$HOME...}`, unless the command names `NAME` or the file unsets or exports it at column 0. Both rules cover only names with the repo's own prefixes.
 
-The hits that existed when the gate landed sit in a `BASELINE` block inside the script. A baseline line that no longer matches a hit fails the gate. A trailing `# ambient-env-ok: <reason, 15+ chars>` waives one statement. A new case must clear each variable it depends on.
+The hits that existed when the gate landed sit in a `BASELINE` block inside the script. A baseline line that no longer matches a hit fails the gate. A trailing `# ambient-env-ok: <reason, 15+ chars>` waives one statement. A new case must clear each variable it depends on. The gate does not check a new case whose harness, rule and variable are already in the baseline.
 
 ## Alternatives Considered
 
@@ -35,6 +35,8 @@ Measured over 236 `bin/test-*` files on 2026-12-25.
 - Positive: the gate prints how many baseline hits are left. [backlog#2877](https://github.com/a-jay85/IBL5-backlog/issues/2877) tracks them.
 - Negative: the gate matches text, so quoted prose and heredoc bodies can trip it.
 - Negative: a line added to the baseline by hand is caught only in review.
+- Negative: a baseline line names a harness, a rule and a variable. A new unclean case that repeats all three passes until that line is deleted.
+- Negative: an array entry on a later line than its opening bracket is missed.
 - Negative: an arm that sets nothing and fakes nothing is not covered.
 
 ## References

@@ -52,9 +52,9 @@ Post-plan arms every PR it opens, so a parity day PR no longer holds for owner r
 
 ## Update 2026-12-27: a port after a landed route earns the row another route
 
-A row is exhausted when it has three or more ports and its last port changed no engine logic. The loop asks for a route plan for such a row. It used to park the row whenever its last route had closed at the current miss.
+A row is exhausted when it has three or more ports, and its last port changed no engine logic and named no missing capture field. The loop asks for a route plan for such a row. It used to park the row whenever its last route had closed at the current miss.
 
-The loop now also compares port counts.
+The loop now also compares port counts. It still hands the row to an upstream owner, or holds it for a same-run capture, before it applies this rule.
 If the route landed and the row has ported since, the loop routes the same row again.
 The failed port is evidence that the earlier route did not have. A row with no port since that route still parks until the miss moves, so each port earns at most one more route.
 

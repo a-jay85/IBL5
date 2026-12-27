@@ -848,7 +848,7 @@ class TradeOfferTest extends TestCase
         $subject = new TradeOfferCapPinDouble(null, self::createStub(Season::class), self::createStub(TradeValidator::class));
 
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('TradeOffer needs a salary cap repository or a cap calculator');
+        $this->expectExceptionMessageIs('TradeOffer needs a salary cap repository or a cap calculator');
 
         $subject->exposeCalculateSalaryCapData($this->makeTradeData());
     }

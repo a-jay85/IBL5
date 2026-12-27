@@ -27,7 +27,7 @@ from .classify import classify
 from .reviewer_eval import (MODEL_MAP_SOURCE, EvalUsageError, SurfaceError, extract_model_map,
                             load_corpus, read_worktree)
 from .schemas import COMMIT_TYPES
-from .state import Classification, PlanInfo, UsageLedger
+from .state import Classification, HarnessError, PlanInfo, UsageLedger
 
 ROOT = Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "tools/postplan-harness/fixtures/llm-calls-eval/corpus.json"
@@ -327,7 +327,30 @@ _COUNT_RE = re.compile(
     re.I)
 
 
-def pr_copy_misses(reply, expect):
+_COUNT_NOUN_RE = re.compile(r"tests?|assertions?|cases?|checks?|sites?|files?|functions?|lines?", re.I)
+_NUMBER_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+
+
+def _numbers_shown(case) -> frozenset:
+    """Numbers the prompt shows the model: on a diff line or in the plan excerpt."""
+    cls = _render_in_tempdir(case)[0]
+    # Git's own header lines carry line numbers and hashes, which count nothing.
+    lines = [ln for ln in cls.filtered_diff.splitlines()
+             if ln[:1] in ("+", "-", " ") and not ln.startswith(("+++ ", "--- "))]
+    return frozenset(re.findall(r"\b\d+\b", "\n".join([case["plan_excerpt"], *lines])))
+
+
+def _is_shown_row_count(phrase: str, shown: frozenset) -> bool:
+    """The prompt allows a row count it shows. It never allows a tally of edited tests or files."""
+    number, *between, noun = phrase.lower().split()
+    if noun not in ("row", "rows") or any(_COUNT_NOUN_RE.fullmatch(w) for w in between):
+        return False
+    if number in _NUMBER_WORDS:
+        number = str(_NUMBER_WORDS.index(number) + 2)
+    return number in shown
+
+
+def pr_copy_misses(reply, expect, shown=frozenset()):
     misses = []
     if reply["type"] not in expect["types"]:
         misses.append(f"type={reply['type']}")
@@ -346,10 +369,11 @@ def pr_copy_misses(reply, expect):
     if (len(danger) != 1 or len(revert) != 1 or revert[0] != danger[0] + 1
             or not _REVERT_RE.fullmatch(lines[revert[0]])):
         misses.append("revert-line")
-    for name, rx in (("manual-heading", _MANUAL_RE), ("bare-ref", _BARE_REF_RE),
-                     ("count", _COUNT_RE)):
+    for name, rx in (("manual-heading", _MANUAL_RE), ("bare-ref", _BARE_REF_RE)):
         if rx.search(text):
             misses.append(name)
+    if any(not _is_shown_row_count(m.group(), shown) for m in _COUNT_RE.finditer(text)):
+        misses.append("count")
     for group in expect["mentions"]:
         if not any(w.lower() in text.lower() for w in group):
             misses.append(f"no-mention={group[0]}")
@@ -359,7 +383,7 @@ def pr_copy_misses(reply, expect):
 def score_case(case, reply):
     call = case["call"]
     if call == "pr-copy":
-        misses = pr_copy_misses(reply, case["expect"])
+        misses = pr_copy_misses(reply, case["expect"], _numbers_shown(case))
         return CaseResult(call, case["id"], int(not misses), 1,
                           int("door=two-way" in misses), False, tuple(misses))
     if call == "manual-classify":
@@ -444,11 +468,17 @@ def make_client():
     return ClaudeCli(UsageLedger())
 
 
+# Every later call would fail the same way, so these stop the run instead of scoring a miss.
+_STOP_KINDS = ("llm-usage-limit", "llm-auth-expired")
+
+
 def run_case(client, case, prompt):
     name, spec = case["call"], CALLS[case["call"]]
     try:
         reply = client.call(name, spec.alias, prompt, spec.validate, normalizer=spec.normalizer)
     except Exception as exc:  # noqa: BLE001  (one bad reply must not lose a paid run)
+        if isinstance(exc, HarnessError) and exc.kind in _STOP_KINDS:
+            raise
         scored = len(case["rows"]) if name == "manual-recheck" else 1
         return CaseResult(name, case["id"], 0, scored, 0, True, (f"degraded: {exc}",))
     return score_case(case, reply)
@@ -610,6 +640,11 @@ def main(argv: Optional[list[str]] = None, out: Optional[TextIO] = None) -> int:
         return args.func(args, out)
     except (EvalUsageError, SurfaceError) as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except HarnessError as e:
+        if e.kind not in _STOP_KINDS:
+            raise
+        print(f"error: run stopped: {e}", file=sys.stderr)
         return 2
 
 

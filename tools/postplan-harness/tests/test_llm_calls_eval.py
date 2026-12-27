@@ -301,6 +301,41 @@ def test_pr_copy_near_miss_number_word_is_a_count(text):
     assert _pr_misses(_with_bullet(text)) == ["count"]
 
 
+def _assertion_edit_misses(text):
+    case = _case(COMMITTED, "pc-assertion-edits")   # its diff changes assertCount(2, $r)
+    reply = _good_pr_reply(case)
+    reply["summary_md"] = reply["summary_md"].replace("## Summary\n", f"## Summary\n- {text}\n")
+    return list(ev.score_case(case, reply).misses)
+
+
+@pytest.mark.parametrize("text", [
+    "The sorter test now expects exactly 2 rows.", "The sorter test now expects two rows.",
+])
+def test_pr_copy_row_count_the_diff_shows_passes(text):
+    assert _assertion_edit_misses(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "The sorter test now expects 5 rows.", "The sorter test now expects 3 rows.",
+    "Updates 2 assertions.", "Expects 2 rows and updates 2 assertions.", "The 2 files hold rows.",
+])
+def test_pr_copy_unseen_row_count_or_edit_tally_is_a_count(text):
+    assert _assertion_edit_misses(text) == ["count"]
+
+
+def test_pr_copy_row_count_from_the_plan_passes():
+    case = {**PR_CASE, "plan_excerpt": "Seed 40 rows."}
+    assert ev.score_case(case, _with_bullet("Seeds 40 rows.")).misses == ()
+    assert ev.score_case(PR_CASE, _with_bullet("Seeds 40 rows.")).misses == ("count",)
+
+
+def test_hunk_header_numbers_are_not_shown_numbers():
+    before = "\n".join(f"line {chr(97 + i)}" for i in range(20))
+    case = {**PR_CASE, "plan_excerpt": "", "files": [
+        {"path": "ibl5/docs/a.md", "before": before, "after": before.replace("line k", "line k 77")}]}
+    assert ev._numbers_shown(case) == {"77"}
+
+
 def test_classify_missed_manual_is_unsafe():
     case = _case(COMMITTED, "mc-restyle")
     cleared = ev.score_case(case, [{"step": "s", "category": "e2e"}])
@@ -404,6 +439,35 @@ def test_wrapped_reply_is_degraded_and_never_a_hit():
     result = ev.run_case(StubClient([wrapped]), case, "prompt")
     assert (result.hits, result.scored, result.unsafe, result.degraded) == (0, 4, 0, True)
     assert result.misses[0].startswith("degraded: ")
+
+
+class FailingClient(StubClient):
+    def __init__(self, kind):
+        super().__init__([])
+        self.kind = kind
+
+    def call(self, purpose, *args, **kwargs):
+        self.calls.append(purpose)
+        raise ev.HarnessError(self.kind, "no answer")
+
+
+@pytest.mark.parametrize("kind", ["llm-usage-limit", "llm-auth-expired"])
+def test_run_stops_when_no_later_call_can_succeed(monkeypatch, capsys, kind):
+    _clear_guard_env(monkeypatch)
+    client = FailingClient(kind)
+    monkeypatch.setattr(ev, "make_client", lambda: client)
+    rc, out = _main("run")
+    assert (rc, len(client.calls), client.closed) == (2, 1, 1)
+    assert ev.SCORE_LINE_PREFIX not in out
+    assert f"error: run stopped: {kind}" in capsys.readouterr().err
+
+
+def test_run_keeps_going_after_a_refused_case(monkeypatch):
+    _clear_guard_env(monkeypatch)
+    client = FailingClient("llm-refusal")
+    monkeypatch.setattr(ev, "make_client", lambda: client)
+    rc, _ = _main("run")
+    assert (rc, len(client.calls)) == (3, len(COMMITTED["cases"]))
 
 
 def test_run_reports_every_case_and_exit_codes(monkeypatch):

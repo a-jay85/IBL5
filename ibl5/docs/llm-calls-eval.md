@@ -39,7 +39,7 @@ python3 -m harness.llm_calls_eval compare <before-file> <after-file>
 
 `validate` checks the corpus and spends nothing. `run --dry-run` lists the calls and spends nothing. `run` makes one paid model call per corpus case, plus one for each rejected reply, so CI and headless sessions refuse it. Required CI runs only the offline tests in `tools/postplan-harness/tests/test_llm_calls_eval.py`.
 
-`run` exits 3 when any reply is degraded. `compare` exits 1 when any call got worse, and 2 when the two files cannot be compared.
+`run` exits 3 when any reply is degraded. It stops with exit 2 and prints no score line when the model call reports a usage limit or an expired login. `compare` exits 1 when any call got worse, and 2 when the two files cannot be compared.
 
 ## How to check a prompt change
 
@@ -71,10 +71,9 @@ The safety-verdict call was deleted in [PR 4793](https://github.com/a-jay85/IBL5
 - The corpus uses small handwritten diffs.
 - The harness runs `manual-classify` only on branches with no plan.
 - `manual-classify` sees only counts and flags. A PHP-only diff has no label the model could work out, so the corpus leaves those out.
+- `pr-copy` accepts a row count when the diff or the plan excerpt shows the number. Any other count of tests, files, functions or lines is a miss, even one the diff shows.
 - `pr-copy` never sees migration SQL, so each `one-way` case rests on its plan excerpt.
 - The runner can raise `two-way` to `one-way` after the model answers. `unsafe` measures the model alone and may overstate what ships.
-
-The collision check removed no case pair.
 
 ## Recorded scores
 

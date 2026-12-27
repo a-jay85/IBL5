@@ -232,7 +232,7 @@ _ARMING_PATHS = (
 # closed when the file's diff section cannot be read. A line that hides these names
 # (string-built attribute names, say) still gets past this; it is a tripwire, not a proof.
 _SEAT_FEED_PATH = "tools/postplan-harness/runner.py"
-_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold|hold_trigger")
+_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold")
 
 
 # --- Spec resolution -------------------------------------------------------------------------

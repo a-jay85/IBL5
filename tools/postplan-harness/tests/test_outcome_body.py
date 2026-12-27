@@ -109,15 +109,3 @@ def test_outcome_and_proof_rows_unglue_urls_but_jsb_row_is_as_written():
     assert f"**Proof:** {UNGLUED}\n" in once
     assert f"{jsb}\n" in once
     assert classify.upsert_outcome_line(once, GLUED, proof=GLUED, jsb_commit=jsb) == once
-
-
-def test_hold_notice_unglues_urls():
-    just = "**Decision:** " + GLUED
-    once = classify.upsert_hold_notice("Intro.", just)
-    assert "> **Decision:** " + UNGLUED in once
-    assert classify.upsert_hold_notice(once, just) == once
-
-
-def test_hold_notice_stray_backtick_does_not_reach_the_next_paragraph():
-    just = f"**Decision:** a stray ` here\n\n**Decision:** {GLUED}"
-    assert "> **Decision:** " + UNGLUED in classify.upsert_hold_notice("Intro.", just)

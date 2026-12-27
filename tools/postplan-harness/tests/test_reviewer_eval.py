@@ -1068,4 +1068,15 @@ def test_gh_body_loader_drops_inherited_git_dir(tmp_path, monkeypatch):
     gh.write_text('#!/bin/sh\nprintf "%s" "${GIT_DIR-unset}"\n')
     gh.chmod(0o755)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
-    assert re_._gh_body_loader(str(gh), "1")() == "unset"
+    assert re_._gh_body_loader(str(gh), "1", tmp_path)() == "unset"
+
+
+def test_gh_body_loader_runs_in_the_target_repo(tmp_path, monkeypatch):
+    # gh picks the repo from its working directory, so --repo must decide it, not the caller's.
+    gh, repo, caller = tmp_path / "gh", tmp_path / "repo", tmp_path / "caller"
+    gh.write_text('#!/bin/sh\npwd -P\n')
+    gh.chmod(0o755)
+    repo.mkdir()
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    assert re_._gh_body_loader(str(gh), "1", repo)().strip() == str(repo.resolve())

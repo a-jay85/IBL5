@@ -1245,11 +1245,12 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
     return 0
 
 
-def _gh_body_loader(gh: str, pr: str) -> Callable[[], str]:
+def _gh_body_loader(gh: str, pr: str, root: Path) -> Callable[[], str]:
     def load() -> str:
         try:
             r = subprocess.run([gh, "pr", "view", pr, "--json", "body", "-q", ".body"],
-                               capture_output=True, text=True, check=False, env=_base_env())
+                               cwd=root, capture_output=True, text=True, check=False,
+                               env=_base_env())
         except OSError as e:
             raise EvalUsageError(f"gh failed for PR {pr}: {e}") from e
         if r.returncode != 0:
@@ -1305,7 +1306,7 @@ def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable
 
 def _cmd_check_claim(args: argparse.Namespace) -> int:
     root = _repo_root(args.repo)
-    loader = _gh_body_loader(args.gh, args.pr) if args.pr else _file_body_loader(args.body_file)
+    loader = _gh_body_loader(args.gh, args.pr, root) if args.pr else _file_body_loader(args.body_file)
     if args.advisory:
         return check_claim_advisory(root, args.base, args.head, loader,
                                     summary_path=os.environ.get("GITHUB_STEP_SUMMARY") or None)

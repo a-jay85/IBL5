@@ -915,8 +915,23 @@ for fw in '--dangerously-skip-permissions \n' '--dangerously-skip-permissions\t\
 done
 expect_class flagword_ws_newline_text_run "$T/flagword_ws_newline_1.sh" unknown-flag 2
 need flagword_ws_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-permissions \n'
+# A finding never holds a raw CR byte: it prints as backslash-r. Line 3 holds a literal CR byte
+# and takes the permission path, which prints through a different caller.
+printf '#!/bin/bash\ntimeout 600 claude -p x $%s\ntimeout 600 claude -p x --permission-mode "auto\r"\n' "'--verbose\\r'" > "$T/flagword_cr_hit.sh"
+expect_class flagword_cr_hit "$T/flagword_cr_hit.sh" unknown-flag 2
+case "$OUT" in *$'\r'*) fail "flagword_cr_no_raw_byte (output: $(cat -v <<< "$OUT"))" ;; *) pass flagword_cr_no_raw_byte ;; esac
+need flagword_cr_escaped_text 'unknown-flag: whitespace after the flag name: [--verbose\r]'
+need flagword_cr_permission_escaped_text 'auto\r'
 printf '#!/bin/bash\ntimeout 600 claude -p "- \nfix this too"\ntimeout 600 claude -p "--fix this \ntoo"\ntimeout 600 claude -p "--fix this =1"\n' > "$T/flagword_ws_newline_prompt.sh"
 expect flagword_ws_newline_prompt "$T/flagword_ws_newline_prompt.sh" 0
+# A report that echoes a raw argv word stays on one line.
+cat > "$T/flagname_newline_hit.sh" <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--verbose
+$PROMPT"
+FIX
+expect_class flagname_newline_hit "$T/flagname_newline_hit.sh" permission 2
+need flagname_newline_one_line_text 'flag name is not a static literal: "--verbose\n$PROMPT" [perm-key: flagname]'
 cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
 #!/bin/bash
 timeout 600 claude -p "- fix this
@@ -1188,6 +1203,19 @@ perm_pass perm_glob_param_hash_clean 'x$#'
 perm_pass perm_glob_tilde_clean '~/x'
 perm_pass perm_glob_quoted_flag_clean '"--model=*.md"'
 perm_pass perm_glob_flag_quoted_value_clean '--model="*.md"'
+# A tool value given as the next word (backlog 2640). Every word of the list is checked.
+perm_hit perm_glob_allow_space_fail '--allowedTools Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_allow_kebab_space_fail '--allowed-tools Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_tools_space_fail '--tools Rea?' 'permission: argv expansion Rea? can carry'
+perm_hit perm_glob_allow_second_word_fail '--allowedTools Grep Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_hit perm_glob_allow_third_word_fail '--allowedTools Grep Glob Rea[d]' 'permission: argv expansion Rea[d] can carry'
+perm_hit perm_glob_allow_after_eq_fail '--allowedTools=Grep Read\(*' 'permission: argv expansion Read\(* can carry'
+perm_pass perm_glob_allow_space_sq_clean "--allowedTools 'Read(*)'"
+perm_pass perm_glob_allow_space_dq_clean '--allowedTools "Read"'
+# A list of 2+ words also draws prompt-after-variadic, so only the permission class is checked.
+perm_fix glob_allow_space_list "--allowedTools \"Read\" 'Grep(*)' \"Glob(*)\""
+expect_no_class perm_glob_allow_space_list_clean "$T/perm_glob_allow_space_list.sh" permission
+perm_pass perm_glob_allow_space_escaped_clean '--allowedTools Read\(\*\)'
 # A quote or paren inside a substitution must not hide a glob that follows it.
 perm_hit perm_glob_after_quoted_rparen_fail '"$(echo ")")"*' 'can carry'
 perm_hit perm_glob_after_quoted_lparen_fail '"$(echo "(")"*' 'can carry'

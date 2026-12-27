@@ -1,6 +1,6 @@
 ---
 description: The plan-architect's full output contract, Read on demand from Step 3 of plan/SKILL.md — the MUST-produce list, the conditional-section catalogue, the agent-tiering labels to inject, and the delegation-packet format.
-last_verified: 2026-12-21
+last_verified: 2026-12-26
 ---
 
 ## Read budget: read this once, read nothing else
@@ -19,7 +19,7 @@ For the codebase, the orchestrator's findings are authoritative, confirmations c
 - A full Verification Matrix in the exact `$VERIFICATION_RULE` format and a `## Executable Mutations` section
 - File path of every test written or modified
 - A **Reuse** note in each implementation step that should call existing code: name the exact helper/service/repository method to use (from Step 2 findings). Omit only for new infrastructure.
-- **Name the parser tool.** A phase that parses shell command text, parses CLI argv or flags, or detects or redacts secrets names its off-the-shelf tool on a line opening `**Parser tool:** <tool>`, or says why none fits on a line opening `**No standard tool:** <reason ≥ 15 chars>`. A phase that patches an existing hand-rolled lexer, scanner or detector counts too. Tools that fit: Python `shlex` for shell words, `getopt` or `argparse` for flags, `gitleaks` for secrets, and a real bash parser (`shfmt --tojson`, `bashlex`) for full shell syntax. `shfmt` is installed neither locally nor in CI, so a plan naming it also plans the install. JSB binary parsers such as `PlrParser` sit outside the rule. Gate `[PT]` warns on a phase whose prose matches the trigger and names no tool. `_architect-contract-detail.md` § Parser tool naming.
+- **Name the parser tool.** A phase that parses shell command text, parses CLI argv or flags, or detects or redacts secrets names its off-the-shelf tool on a line opening `**Parser tool:** <tool>`, or says why none fits on a line opening `**No standard tool:** <reason ≥ 15 chars>`. A phase that patches an existing hand-rolled lexer, scanner or detector counts too. Tools that fit: Python `shlex` for shell words, `getopt` or `argparse` for flags, `gitleaks` for secrets, and a real bash parser (`shfmt --tojson`, `bashlex`) for full shell syntax. `shfmt` is installed neither locally nor in CI, so a plan naming it also plans the install. JSB binary parsers such as `PlrParser` sit outside the rule. Gate `[PT]` fails a phase that names no tool and mentions a shell, argv or flag lexer, tokenizer or splitter, an option or flag parser, dequoting, quote removal, quoting gaps, xargs forms, or a secret detector, scanner or redactor. It warns on the wider triggers. `_architect-contract-detail.md` § Parser tool naming.
 - An **exact edit anchor** for every step that modifies an existing file: quote the unique surrounding snippet (the exact line(s) the edit lands on or next to) so the impl agent's first `Edit` matches unambiguously. `_architect-contract-detail.md` § Why edit anchors are quoted, not summarized. <!-- slop-ok -->
 - **DB literals cite a column type.** Each one in a recipe carries `literal-check: <literal-or-range> -> <table>.<column> <sqltype> (per ibl5/docs/schema/current-schema.sql)` on its line. The literal must fit `<sqltype>` from the dump; gate `[L]` checks it. `_architect-contract-detail.md` § Column-bound literal citations. <!-- slop-ok -->
 - For every behavior-changing step, at least one **negative-path, boundary, or failure-case** matrix row, e.g. "rejects over-cap trade" or "empty roster".
@@ -107,7 +107,7 @@ Conditionally: include a section **only when it applies**; never emit an empty h
 
 **Build the missing check.** Before you call a decision `irreducible` or let a verification gap / reversible schema tightening go unchecked, ask: *"What would I add so that no person has to check this by hand?"* If the honest answer is a buildable mechanical check (a lever-3 self-check, the Schema-safety guard, or the Security-surface assertion), **add that phase and its matrix rows**.
 
-Some checks stay manual: subjective UI/UX taste; an **irreducible** security surface (not a dischargeable shape under Security-surface mechanization above, or one whose invariant cannot be machine-asserted); an irreversibly-destructive or design-data-blocked change; a change to the merge-gate machinery itself; or a stated reason *why no mechanical check is buildable*. Name its category in the Approach section and stop. `_architect-contract-detail.md` § Why the check is built by the planner.
+Some checks stay manual: subjective UI/UX taste; an **irreducible** security surface (not a dischargeable shape under Security-surface mechanization above, or one whose invariant cannot be machine-asserted); an irreversibly-destructive or design-data-blocked change; a change to the rule that governs its own merge; or a stated reason *why no mechanical check is buildable*. Name its category in the Approach section and stop. `_architect-contract-detail.md` § Why the check is built by the planner.
 
 ## Mid-design exploration
 

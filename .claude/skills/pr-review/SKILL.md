@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -51,8 +51,8 @@ DIFF=$(set -o pipefail; fetch_pr_diff | LC_ALL=C tr -d '\000-\010\013\014\016-\0
 # DIFF_FOR_SIZE excludes migration files from the byte count only — $DIFF stays unfiltered
 # so the reviewer sees the full diff; large migrations are excluded from the size measure
 # to prevent them from blowing the diff-chunking threshold.
-DIFF_FOR_SIZE=$(echo "$DIFF" | awk '/^diff --git/{if(/migrations\//){skip=1}else{skip=0}} skip==0{print}')
-DIFF_SIZE=$(echo "$DIFF_FOR_SIZE" | wc -c)
+DIFF_FOR_SIZE=$(printf '%s\n' "$DIFF" | awk '/^diff --git/{if(/migrations\//){skip=1}else{skip=0}} skip==0{print}')
+DIFF_SIZE=$(printf '%s\n' "$DIFF_FOR_SIZE" | wc -c)
 echo "Diff size: $DIFF_SIZE bytes"
 printf '%s\n' "$DIFF"  # not echo: zsh echo turns a literal \033 in the diff into a raw ESC byte
 ```
@@ -92,6 +92,7 @@ Launch applicable agents in parallel. Each agent receives:
 - The filtered diff from Step 2c (not Agent C, which takes the file list only)
 - The file list from Step 2b
 - Directory-specific CLAUDE.md content(s) from Step 2d (if any)
+- This line: `Run a scratch or probe script only from its own scratch folder, in a subshell: (cd <scratch dir> && bash <script>).`
 
 **Model tiers** (see `agent-tiering.md` for rationale):
 - Agent A (Architecture + Bug detection + DB performance + Git history + Code comments): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip only when there are no code files and no code comments in the diff. Omit Sections 1 to 3 on an engine-only diff, the DB section if no PHP, the git-history section if there is no PHP or 50 or fewer PHP lines changed, and the code-comments section if the diff has no code comments.
@@ -180,6 +181,7 @@ See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads
 ### Notes:
 - Do not check build signal or attempt to build or typecheck the app. These will run separately.
 - Never check out the PR in the session's starting directory. `bin/pr-review-now` starts this session in the main checkout, and other jobs read `master` from it. Read a file at the PR head with `git show <headRefOid>:<path>`. To run a script or test against the PR's code, run it in the PR's own worktree. Find it with `git worktree list | grep <headRefName>` and run `(cd <path> && <cmd>)`. With no worktree, make a throwaway one: `git fetch origin pull/<N>/head && git worktree add --detach /tmp/pr-<N> FETCH_HEAD`, then `git worktree remove --force /tmp/pr-<N>` when done. `~/.claude/hooks/bash-guard.sh` Check 26 denies `gh pr checkout` and `git checkout`/`git switch` off `master` in the main checkout.
+- Run a scratch or probe script only from its own scratch folder, in a subshell: `(cd <scratch dir> && bash <script>)`. This also applies when you re-run a sub-agent's probe. An absolute script path run from the starting directory still writes its relative-name outputs into the main checkout.
 - Use `gh` to interact with GitHub, not web fetch.
 - Make a todo list first.
 - You must cite and link each bug (e.g. if referring to a project rule, you must link its `.claude/rules/*.md` file).

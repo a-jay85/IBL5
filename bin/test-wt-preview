@@ -33,7 +33,7 @@ case "$1" in
     [ -f "$STATE/st-$s" ] || exit 1
     case "$fmt" in
       *Running*) [ "$(cat "$STATE/st-$s")" = running ] && echo true || echo false ;;
-      *Id*) echo "cid-$s" ;;
+      *Id*) cat "$STATE/id-$s" 2>/dev/null || echo "cid-$s" ;;
       *Labels*) echo "ibl5-$s" ;;
     esac
     exit 0 ;;
@@ -58,7 +58,14 @@ STUB
 #!/usr/bin/env bash
 echo "wt-up $*" >> "$STATE/calls"
 s=$(head -n 1 "$WT_PREVIEW_PARENT/$1/.wt-slug" 2>/dev/null || echo "$1")
-echo running > "$STATE/st-$s"
+if [ "${STUB_WT_UP_SKIP:-}" != 1 ]; then
+  n=$(( $(cat "$STATE/counter" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$STATE/counter"
+  echo "built-$n" > "$STATE/id-$s"
+  echo running > "$STATE/st-$s"
+fi
+# Interrupt the caller and this stub, as a kill of the process group does.
+if [ "${STUB_WT_UP_SIGNAL:-}" = 1 ]; then kill -TERM "$PPID"; kill -TERM "$$"; fi
 exit "${STUB_WT_UP_RC:-0}"
 STUB
   cat > "$T/bin/wt-down" <<'STUB'
@@ -87,10 +94,11 @@ reset_case() {
   CASES=$((CASES + 1))
   rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
   mkdir -p "$T/state" "$T/home/queue" "$T/wts"
-  unset STUB_START_RC STUB_WT_UP_RC
+  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL
   write_stubs
   cp "$REPO/bin/wt-preview" "$T/bin/wt-preview"
-  chmod +x "$T/bin/wt-preview"
+  cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
+  chmod +x "$T/bin/wt-preview" "$T/bin/wt-stack"
 }
 
 # add_wt <name> [slug] [state]: a worktree dir; with a state, its stack exists.
@@ -224,6 +232,159 @@ case_wt_up_fails() {
   ! grep -qF started <<< "$OUT" || fail wt-up-fails "printed started on failure"
 }
 
+FAILED_REC() { echo "$T/home/.cache/ibl5-wt-stack-failed/$1"; }
+# set_failed <slug>: a failed start on record for the stub's default container ID.
+set_failed() {
+  mkdir -p "$(dirname "$(FAILED_REC "$1")")"
+  printf 'cid-%s\n1\n' "$1" > "$(FAILED_REC "$1")"
+}
+
+case_failed_up_then_rerun_refused() {
+  reset_case
+  add_wt b
+  STUB_WT_UP_RC=1 run_wp b
+  expect_eq failed-up "exit" "$RC" 1
+  echo b > "$T/wts/b/.wt-slug"
+  run_wp b
+  expect_eq failed-up-rerun "exit" "$RC" 1
+  want failed-up-rerun "says why" "$ERR" "came from a failed start"
+  want failed-up-rerun "rebuild hint" "$ERR" "bin/wt-preview b --fresh --force"
+  ! grep -qF 'already up:' <<< "$OUT" || fail failed-up-rerun "printed already up: $OUT"
+}
+
+# The hint keeps the caller's flags, adds --pr for a PR-named stack, and says what data a
+# rebuild loads when no flag named it.
+case_rebuild_hint_flags() {
+  reset_case
+  add_wt b pr-7 running
+  set_failed pr-7
+  run_wp b
+  expect_eq hint-pr "exit" "$RC" 1
+  want hint-pr "hint" "$ERR" "Rebuild it: bin/wt-preview b --fresh --force --pr"
+  want hint-pr "data note" "$ERR" "loads production data; add --seed"
+  STUB_WT_UP_SKIP=1 run_wp b --seed --pr
+  expect_eq hint-flags "exit" "$RC" 1
+  want hint-flags "hint" "$ERR" "Rebuild it: bin/wt-preview b --fresh --force --seed --pr"
+  ! grep -qE -e '--pr.*--pr|production data' <<< "$ERR" || fail hint-flags "extra text: $ERR"
+  reset_case
+  add_wt b b running
+  set_failed b
+  STUB_WT_UP_SKIP=1 run_wp b --force --snapshot "my file.sql.gz"
+  want hint-quoted "hint" "$ERR" 'Rebuild it: bin/wt-preview b --fresh --force --snapshot my\ file.sql.gz'
+  ! grep -qE -e '--pr|--force.*--force|production data' <<< "$ERR" || fail hint-quoted "extra text: $ERR"
+}
+
+# No WT_PREVIEW_PARENT: the worktrees folder is found from a main checkout.
+case_worktrees_folder_resolved() {
+  reset_case
+  rm -rf "${T:?}/checkouts"
+  local dir="$T/checkouts/IBL5"
+  mkdir -p "$dir/.git" "$dir/bin/lib" "$T/checkouts/IBL5-worktrees/b"
+  cp "$T/bin/wt-preview" "$T/bin/wt-stack" "$dir/bin/"
+  cp "$REPO/bin/lib/git-helpers.sh" "$dir/bin/lib/"
+  echo b > "$T/checkouts/IBL5-worktrees/b/.wt-slug"
+  echo running > "$T/state/st-b"
+  RC=0
+  OUT=$(env -u WT_PREVIEW_PARENT HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+    WT_PREVIEW_QUEUE_DIR="$T/home/queue" WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
+    "$dir/bin/wt-preview" b 2>"$T/err") || RC=$?
+  expect_eq worktrees-folder "exit" "$RC" 0
+  want worktrees-folder "stdout" "$OUT" "already up:"
+}
+
+case_failed_up_stopped_refused() {
+  reset_case
+  add_wt b b stopped
+  set_failed b
+  run_wp b
+  expect_eq failed-stopped "exit" "$RC" 1
+  ! grep -qF resumed <<< "$OUT" || fail failed-stopped "printed resumed: $OUT"
+  expect_eq failed-stopped "no docker start" "$(calls)" NONE
+}
+
+case_fresh_skip_still_refused() {
+  reset_case
+  add_wt b b running
+  set_failed b
+  STUB_WT_UP_SKIP=1 run_wp b --fresh
+  expect_eq fresh-skip "exit" "$RC" 1
+  ! grep -qF '(fresh DB)' <<< "$OUT" || fail fresh-skip "printed fresh DB: $OUT"
+}
+
+case_fresh_rebuild_clears() {
+  reset_case
+  add_wt b b running
+  set_failed b
+  run_wp b --fresh
+  expect_eq fresh-rebuild "exit" "$RC" 0
+  want fresh-rebuild "started line" "$OUT" "started b (fresh DB)"
+  [ ! -f "$(FAILED_REC b)" ] || fail fresh-rebuild "record file still there"
+  run_wp b
+  want fresh-rebuild "next run" "$OUT" "already up:"
+}
+
+case_bad_arg_keeps_good_stack() {
+  reset_case
+  add_wt b b running
+  STUB_WT_UP_RC=1 STUB_WT_UP_SKIP=1 run_wp b --bogus
+  expect_eq bad-arg "exit" "$RC" 1
+  run_wp b
+  expect_eq bad-arg "next exit" "$RC" 0
+  want bad-arg "next run" "$OUT" "already up:"
+}
+
+case_interrupted_up_then_rerun_refused() {
+  reset_case
+  add_wt b
+  STUB_WT_UP_SIGNAL=1 run_wp b
+  expect_eq interrupted-up "exit" "$RC" 143
+  echo b > "$T/wts/b/.wt-slug"
+  run_wp b
+  expect_eq interrupted-up-rerun "exit" "$RC" 1
+  want interrupted-up-rerun "says why" "$ERR" "came from a failed start"
+}
+
+# Runs the real bin/wt-up on a docs-only branch, so both sides of the skip signal are
+# covered. wt-up finds worktrees in <root>/../IBL5-worktrees; the docker stub stays
+# on PATH, so a build attempt fails without touching a real container.
+case_wt_up_skip_not_reported_started() {
+  reset_case
+  rm "$T/stub/git"
+  local root="$T/real" wts="$T/IBL5-worktrees" wt="$T/IBL5-worktrees/b"
+  # An exported GIT_DIR would beat git -C and point the setup below at the caller's repo.
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+  rm -rf "$root" "$wts"
+  mkdir -p "$root/bin" "$wt/docs"
+  cp "$REPO/bin/wt-preview" "$REPO/bin/wt-up" "$REPO/bin/wt-stack" "$REPO/bin/website-affecting" "$root/bin/"
+  cp -R "$REPO/bin/lib" "$root/bin/lib"
+  local g=(env HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 git -C "$wt" -c user.name=t -c user.email=t@example.invalid)
+  "${g[@]}" init -q
+  "${g[@]}" symbolic-ref HEAD refs/heads/master
+  "${g[@]}" commit -q --allow-empty -m base
+  "${g[@]}" checkout -q -b docs-only
+  echo note > "$wt/docs/note.md"
+  "${g[@]}" add docs/note.md
+  "${g[@]}" commit -q -m docs
+  run_real() {
+    RC=0
+    OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+      WT_PREVIEW_PARENT="$wts" WT_PREVIEW_QUEUE_DIR="$T/home/queue" \
+      WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
+      "$root/bin/wt-preview" b "$@" 2>"$T/err") || RC=$?
+    ERR=$(cat "$T/err")
+  }
+  run_real
+  expect_eq wt-up-skip "exit" "$RC" 0
+  want wt-up-skip "wt-up skipped" "$ERR" "skipping preview"
+  want wt-up-skip "says nothing built" "$OUT" "nothing built for b"
+  want wt-up-skip "names --force" "$OUT" "bin/wt-preview b --force"
+  ! grep -qE 'started|http://' <<< "$OUT" || fail wt-up-skip "claims a running stack: $OUT"
+  # The hint repeats the caller's flags, so pasting it asks for the same data and slug.
+  run_real --seed --pr
+  expect_eq wt-up-skip "exit with flags" "$RC" 0
+  want wt-up-skip "hint keeps the caller's flags" "$OUT" "bin/wt-preview b --seed --pr --force"
+}
+
 case_usage_errors() {
   reset_case
   run_wp
@@ -280,6 +441,15 @@ case_fresh_and_args_run_wt_up
 case_pr_slug_and_pool
 case_docker_start_fails
 case_wt_up_fails
+case_failed_up_then_rerun_refused
+case_rebuild_hint_flags
+case_worktrees_folder_resolved
+case_failed_up_stopped_refused
+case_fresh_skip_still_refused
+case_fresh_rebuild_clears
+case_bad_arg_keeps_good_stack
+case_interrupted_up_then_rerun_refused
+case_wt_up_skip_not_reported_started
 case_usage_errors
 
 if [ "$FAILS" -eq 0 ]; then

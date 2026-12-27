@@ -150,4 +150,12 @@ git -C "$REPO" add bin
 _other "allowlisted rule newly scoped" "allowlisted always-loaded rule missing" \
     "Restore the allowlisted rule(s) above"
 
+# Taking a deleted rule off ALLOWLIST leaves its STUB_REFS rows naming a missing file.
+rm "$REPO/.claude/rules/auto-commit.md"
+sed 's/^\(ALLOWLIST=.*\)auto-commit\.md/\1/; s/^ *auto-commit\.md *$//' \
+    "$REPO/bin/check-rules-byte-budget" > "$REPO/gate.tmp"
+cat "$REPO/gate.tmp" > "$REPO/bin/check-rules-byte-budget"
+_other "deleted referrer" "auto-commit.md no longer names it: that file is missing" "$STUB_ADVICE"
+h_contains "deleted referrer: hook names the STUB_REFS rows" "$OUT" "STUB_REFS rows"
+
 h_done

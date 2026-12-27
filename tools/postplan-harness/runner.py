@@ -4645,7 +4645,8 @@ _BUDGET_KINDS = {
         "restore each missing stub pointer in its always-on file",
         "An always-on rule no longer names a path-scoped rule it has to point to.",
         "Name each unreachable file that bin/check-rules-byte-budget lists in the body of "
-        "the always-on file listed with it"),
+        "the always-on file listed with it. If that always-on file was removed, use another "
+        "one and update the STUB_REFS rows in that script"),
     "unlisted": (
         UNLISTED_RULE_MARKER,
         "add a paths: key to each unlisted rule, or add it to ALLOWLIST in "
@@ -4656,10 +4657,11 @@ _BUDGET_KINDS = {
     "missing": (
         MISSING_RULE_MARKER,
         "restore each missing allowlisted rule with no paths: key, or remove it from "
-        "ALLOWLIST in bin/check-rules-byte-budget with a reason",
+        "ALLOWLIST in bin/check-rules-byte-budget with a reason and update its STUB_REFS rows",
         "An allowlisted rule is missing or now has a paths: key.",
         "Restore each rule that bin/check-rules-byte-budget lists as missing, with no paths: "
-        "key, or remove it from ALLOWLIST in that script with a reason"),
+        "key, or remove it from ALLOWLIST in that script with a reason and point its "
+        "STUB_REFS rows at another always-on file"),
 }
 
 

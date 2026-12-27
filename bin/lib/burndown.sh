@@ -1824,6 +1824,18 @@ bd_branch_recorded() {
     return 1
 }
 
+# bd_slug_was_taken <slug> <branches>: 0 when a recorded branch is a numbered form of <slug>.
+# bin/automouse/branch-slug pick adds -2 to -9 only when the plain name was already in use,
+# so a PR on the plain name came before this plan. The name is cut the same way as in pick.
+bd_slug_was_taken() {
+    local base="${1:0:47}" name
+    base="${base%-}"
+    while IFS= read -r name; do
+        case "$name" in "$base"-[2-9]) return 0 ;; esac
+    done <<< "$2"
+    return 1
+}
+
 # bd_prs_for_heads <branches>: one JSON array of the PRs opened from any of the
 # newline-separated branches. Returns 1 when gh fails or prints something else.
 bd_prs_for_heads() {
@@ -1874,8 +1886,10 @@ bd_live_state() {
     fi
     if [ "$pr_rc" -eq 0 ] && [ "$pr_raw" = "[]" ] && ! grep -qxF -- "$slug" <<< "$branches"; then
         # A record here gives the slug branch to another plan, whose PR is not this row's.
+        # A numbered record means the slug branch was in use before this plan ran.
         local rec_rc=1
         if [ "$route" = "plan" ]; then rec_rc=0; bd_branch_recorded "$slug" || rec_rc=$?; fi
+        if [ "$rec_rc" -eq 1 ] && bd_slug_was_taken "$slug" "$branches"; then rec_rc=0; fi
         case "$rec_rc" in
             0) ;;
             1) heads="$slug"; pr_raw="$(bd_prs_for_heads "$slug")" || pr_rc=1 ;;

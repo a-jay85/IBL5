@@ -204,6 +204,8 @@ JSON
     cp "$SWP_L" "$SWP/before.json"
     touch "$SWP/home/claude-plans/stale-700.md" "$SWP/gh.log"
     swp_pr fix-702 1702 OPEN
+    # Issues are open, so a row that takes the closing path really logs "issue close".
+    printf '{"state":"OPEN"}\n' | tee "$SWP/fx/issue-700.json" > "$SWP/fx/issue-702.json"
 }
 swp_run() {
     OUT="$(GH_LOG="$SWP/gh.log" GH_FX_DIR="$SWP/fx" BACKLOG_GH="$T/gh" \
@@ -261,6 +263,12 @@ swp_cases() {
     want "SWP-OWN2: the live branch record rules it out too" "$OUT" "STALE-PLAN #700"
     swp_reset; swp_claim fix-702 other-plan; swp_run
     want "SWP-OWN3: an ad-hoc row still uses its slug branch" "$OUT" "OPEN #702 $SWP_U/1702"
+    # A numbered record means the plain name was in use first, so its unrecorded PR is not ours.
+    swp_reset; swp_rec stale-700-2 stale-700; swp_pr stale-700 1706 MERGED; swp_run
+    want "SWP-OWN4: an older PR on the plain name is not this row's PR" "$OUT" "STALE-PLAN #700"
+    swp_eq "SWP-OWN4: row is not marked merged" "$(swp_item 700 status)" queued
+    swp_reset; swp_claim stale-700-2 stale-700; swp_pr stale-700-2 1707 CLOSED; swp_pr stale-700 1706 MERGED; swp_run
+    want "SWP-OWN5: nor does it replace this row's closed PR" "$OUT" "CLOSED #700 $SWP_U/1707"
 
     # A closed first attempt does not hide the retry.
     swp_reset; swp_claim stale-700 stale-700; swp_claim stale-700-2 stale-700

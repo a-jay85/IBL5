@@ -124,3 +124,18 @@ def test_remove_merge_digest_round_trip():
 def test_remove_merge_digest_orphan_marker_untouched(body):
     assert remove_merge_digest(body) == body
     assert remove_merge_digest(None) == ""
+
+
+QUOTED_MARKERS = [
+    f"The `{MERGE_DIGEST_BEGIN}` marker\n\nkeep me\n\nand `{MERGE_DIGEST_END}` too.\n",
+    f"```html\n{MERGE_DIGEST_BEGIN}\nkeep me\n{MERGE_DIGEST_END}\n```\n\n## Next\ny\n",
+]
+
+
+@pytest.mark.parametrize("body", QUOTED_MARKERS, ids=["inline-code", "fence"])
+def test_quoted_markers_are_body_text(body):
+    block = render_merge_digest(ROWS)
+    assert remove_merge_digest(body) == body
+    assert upsert_merge_digest(body, block) == block + "\n\n" + body
+    assert remove_merge_digest(block + "\n\n" + body) == body
+    assert remove_merge_digest(body + "\n" + block + "\n") == body

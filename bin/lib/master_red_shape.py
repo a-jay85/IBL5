@@ -329,6 +329,7 @@ class ShellMask:
         self.t = text
         self.code, self.mask = list(text), list(text)
         self.docs = []
+        self.hashes = set()  # where a `#` goes on with a word, so it opens no comment
         self.run(0, "")
 
     def blank(self, a, b):
@@ -412,7 +413,7 @@ class ShellMask:
         return min(i, len(self.t))
 
     def run(self, i, closer):
-        t, depth, brackets, cases = self.t, 0, False, 0
+        t, depth, brackets, cases, word_end = self.t, 0, False, 0, -1
         while i < len(t):
             c = t[i]
             before = t[i - 1] if i else "\n"
@@ -421,7 +422,11 @@ class ShellMask:
                     self.code[i:i + 2] = self.mask[i:i + 2] = "  "
                 else:
                     self.hide(i, min(i + 2, len(t)))
+                    word_end = i + 2
                 i += 2
+            elif c == "#" and i == word_end:
+                self.hashes.add(i)
+                i += 1
             elif c == "#" and before in " \t\n;&|()":
                 end = t.find("\n", i)
                 end = len(t) if end < 0 else end
@@ -438,7 +443,7 @@ class ShellMask:
             elif c in "$`":
                 end = self.dollar(i)
                 self.hide(i, end)
-                i = end
+                i = word_end = end
             elif t.startswith("((", i) and re.search(r"(?:^|[\n;&|!]|\b(?:for|if|while|until|then|do|else))\s*$", t[max(0, i - 40):i]) and (
                     m := re.compile(r"\(\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\)").match(t, i)):
                 self.hide(i, m.end())
@@ -446,7 +451,7 @@ class ShellMask:
             elif (c == "(" and before == "=") or t.startswith(("<(", ">("), i):
                 end = self.run(i + (1 if c == "(" else 2), ")")
                 self.hide(i, end)
-                i = end
+                i = word_end = end
             elif t.startswith("<<<", i):
                 self.hide(i, i + 3)
                 i += 3

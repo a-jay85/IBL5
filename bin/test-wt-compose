@@ -255,8 +255,11 @@ new_unit() {
 }
 
 # mk_wt <name> — a worktree dir that wt-up's config safety nets skip.
+# The dir is a registered worktree of the fixture repo: wt-down asks git which repo
+# a directory belongs to before it touches that directory's stack.
 mk_wt() {
     local wt="$BASE/IBL5-worktrees/$1"
+    git_q -C "$ROOT" worktree add -q --detach "$wt" >/dev/null 2>&1
     mkdir -p "$wt/ibl5/themes/IBL/style"
     echo x > "$wt/ibl5/config.php"
     echo x > "$wt/ibl5/config.local.php"
@@ -520,7 +523,6 @@ case_end
 
 new_fx
 mk_wt beta; echo beta > "$BASE/IBL5-worktrees/beta/.wt-slug"
-git_q init -q "$BASE/IBL5-worktrees/beta" >/dev/null 2>&1
 echo one > "$BASE/IBL5-worktrees/beta/tracked.txt"
 git_q -C "$BASE/IBL5-worktrees/beta" add tracked.txt >/dev/null 2>&1
 git_q -C "$BASE/IBL5-worktrees/beta" commit -qm init >/dev/null 2>&1
@@ -533,6 +535,156 @@ case_begin "stop: dirty worktree still stopped"
 chk_eq "control (no --stop) exit code" 1 "$control_rc"
 chk_eq "exit code" 0 "$RC"
 chk_log_line "ARGV compose -f $ROOT/$COMPOSE_FILE_REL -p ibl5-beta stop"
+case_end
+
+# ---------------------------------------------------------------------------
+# wt-down ownership (backlog#2718)
+# ---------------------------------------------------------------------------
+# Two clones share one IBL5-worktrees parent. theirs is a worktree of IBL5-b;
+# mine and linked are worktrees of IBL5.
+own="$TMP/own"
+mkdir -p "$own/IBL5-worktrees" "$own/stub"
+cp -R "$TEMPLATE" "$own/seed"
+git_q init -q "$own/seed" >/dev/null 2>&1
+git_q -C "$own/seed" add -A >/dev/null 2>&1
+git_q -C "$own/seed" commit -qm init >/dev/null 2>&1
+git_q clone -q --bare "$own/seed" "$own/origin.git" >/dev/null 2>&1
+git_q clone -q "$own/origin.git" "$own/IBL5" >/dev/null 2>&1
+git_q clone -q "$own/origin.git" "$own/IBL5-b" >/dev/null 2>&1
+own_main="$(cd "$own/IBL5" && pwd -P)"
+own_other="$(cd "$own/IBL5-b" && pwd -P)"
+own_wts="$(cd "$own/IBL5-worktrees" && pwd -P)"
+git_q -C "$own_other" worktree add -q --detach "$own_wts/theirs" >/dev/null 2>&1
+git_q -C "$own_main" worktree add -q --detach "$own_wts/mine" >/dev/null 2>&1
+git_q -C "$own_main" worktree add -q --detach "$own_wts/linked" >/dev/null 2>&1
+
+# This stub answers the ownership lookup; OWN_ROWS lines end in |.
+cat > "$own/stub/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$OWN_LOG"
+case "$*" in
+  *project.working_dir*) [ "${OWN_PS_RC:-0}" -eq 0 ] || exit 1
+                         [ -z "${OWN_ROWS:-}" ] || printf '%s\n' "$OWN_ROWS" ;;
+  *.Config.Labels*)      [ -n "${OWN_LABEL:-}" ] || exit 1; printf '%s\n' "$OWN_LABEL" ;;
+  inspect*)              exit "${OWN_INSPECT_RC:-1}" ;;
+  "volume ls"*)          [ -z "${OWN_VOLS:-}" ] || printf '%s\n' "$OWN_VOLS" ;;
+esac
+exit 0
+EOF
+printf '#!/usr/bin/env bash\nexit 1\n' > "$own/stub/gh"
+chmod +x "$own/stub/docker" "$own/stub/gh"
+
+# own_reset: fresh slugs, records, log and stub knobs.
+own_reset() {
+    local n
+    for n in theirs mine linked; do echo "$n" > "$own_wts/$n/.wt-slug"; done
+    rm -rf "$own/records"
+    OWN_LOG="$own/docker.log"; : > "$OWN_LOG"
+    DOCKER_LOG="$OWN_LOG"
+    OWN_ROWS="" OWN_PS_RC="" OWN_LABEL="" OWN_INSPECT_RC="" OWN_VOLS=""
+    export OWN_LOG DOCKER_LOG OWN_ROWS OWN_PS_RC OWN_LABEL OWN_INSPECT_RC OWN_VOLS
+}
+# own_record_for <project> <checkout>
+own_record_for() {
+    mkdir -p "$own/records"
+    printf '%s\n' "$2" > "$own/records/$1"
+}
+# own_run <wt-down path> <args...>: sets OUT and RC.
+own_run() {
+    local bin="$1"
+    shift
+    OUT="$(cd "$own_main" && PATH="$own/stub:$PATH" IBL5_STACK_RECORD_DIR="$own/records" \
+        "$bin" "$@" 2>&1)" && RC=$? || RC=$?
+}
+OWN_DOWN="$own_main/bin/wt-down"
+OWN_REMOVALS='^(rm|volume rm|network rm|rmi) '
+
+own_reset
+own_run "$OWN_DOWN" theirs --force
+case_begin "down-foreign-dir"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent 'down -v'
+[ -f "$own_wts/theirs/.wt-slug" ] || note_fail ".wt-slug deleted"
+case_end
+
+own_reset
+own_run "$OWN_DOWN" --stop "$own_wts/theirs"
+case_begin "stop-foreign-dir"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent ' stop'
+case_end
+
+own_reset
+own_record_for ibl5-mine "$own_other"
+own_run "$OWN_DOWN" mine --force
+case_begin "down-foreign-record"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent 'down -v'
+case_end
+
+own_reset
+OWN_ROWS="$own_main/docker|"$'\n'"$own_other/docker|"
+own_run "$OWN_DOWN" mine --force
+case_begin "down-mixed"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent 'down -v'
+case_end
+
+own_reset
+own_run "$OWN_DOWN" --all --force
+case_begin "all-skips-foreign"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "-p ibl5-mine down -v"
+chk_log_absent '-p ibl5-theirs down'
+chk_match "says which was refused" 'REFUSED: theirs' "$OUT"
+case_end
+
+own_reset
+OWN_ROWS="$own_other/docker|" OWN_INSPECT_RC=0
+own_run "$OWN_DOWN" gone --force
+case_begin "orphan-foreign"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent "$OWN_REMOVALS"
+case_end
+
+own_reset
+OWN_INSPECT_RC=0
+own_run "$OWN_DOWN" gone --force
+case_begin "orphan-unknown"
+chk_eq "exit code" 3 "$RC"
+chk_log_absent "$OWN_REMOVALS"
+case_end
+
+# Characterization: our own stacks are still torn down.
+own_reset
+OWN_ROWS="$own_main/docker|"
+own_run "$own_wts/linked/bin/wt-down" mine --force
+case_begin "down-own-from-worktree-bin"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "-p ibl5-mine down -v"
+case_end
+
+own_reset
+OWN_ROWS="$own_wts/linked/docker|"
+own_run "$OWN_DOWN" mine --force
+case_begin "down-own-linked-workdir"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "-p ibl5-mine down -v"
+case_end
+
+own_reset
+OWN_ROWS="$own_main/docker|" OWN_INSPECT_RC=0 OWN_VOLS="ibl5-gone_db-data ibl5-gone"
+own_run "$OWN_DOWN" gone --force
+case_begin "orphan-own"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "volume rm ibl5-gone_db-data"
+case_end
+
+own_reset
+own_run "$OWN_DOWN" mine --force
+case_begin "down-never-started"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "-p ibl5-mine down -v"
 case_end
 
 # ---------------------------------------------------------------------------

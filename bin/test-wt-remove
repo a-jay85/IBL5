@@ -32,6 +32,8 @@ trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "$TMP" 2>/dev/null' EXIT
 
 # Keep has_live_postplan_run off the real launchd job list.
 export LAUNCHCTL_CMD=true
+# Keep wt-down's stack-owner lookup off the real record dir.
+export IBL5_STACK_RECORD_DIR="$TMP/stack-records"
 
 git_q() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=master "$@"; }
 
@@ -284,6 +286,24 @@ stack_cases() {
     h_contains "case S10: basename in orphan message" "$OUT" "No orphaned containers found for 's10-gone'."
     h_contains "case S10: slug is the basename" "$LOG" "inspect ibl5-php-s10-gone"
     h_not_contains "case S10: no path reaches docker" "$LOG" "$WTS"
+
+    echo "== case S11: wt-remove keeps a worktree whose stack another checkout started (backlog#2718)"
+    mkstack s11-dir s11-br
+    git_q init -q "$TMP/other-repo" >/dev/null 2>&1
+    # shellcheck source=bin/lib/wt-compose.sh
+    ( . "$SCRIPT_DIR/lib/wt-compose.sh"; wt_stack_record ibl5-s11-dir "$TMP/other-repo" ) \
+        || h_fail "setup: stack record"
+    run_stub_rm "$WTS/s11-dir" --force --volumes
+    h_eq "case S11: rc 3" 3 "$RC"
+    h_exists "case S11: dir kept" "$WTS/s11-dir"
+    h_exists "case S11: .wt-slug kept" "$WTS/s11-dir/.wt-slug"
+    h_not_contains "case S11: no down" "$LOG" "down -v"
+
+    echo "== case S12: wt-remove --if-empty keeps it and exits 0 (backlog#2718)"
+    run_stub_rm "$WTS/s11-dir" --if-empty
+    h_eq "case S12: rc 0" 0 "$RC"
+    h_contains "case S12: kept line" "$OUT" "wt-remove: kept"
+    h_exists "case S12: dir kept" "$WTS/s11-dir"
 }
 if [ "${WT_REMOVE_TEST_ONLY:-}" = nested ]; then nested_cases; echo "----"; h_done; exit $?; fi
 if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi

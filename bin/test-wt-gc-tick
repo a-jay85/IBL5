@@ -3979,6 +3979,21 @@ log_has 'DRY-RUN would: .*/bin/wt-down --stop s20' || note_err "no dry-run would
 finish_case
 fi
 
+# wt-down exit 3 means it refused a stack it cannot show is ours (backlog#2718).
+# The tick reports the stack as kept and does not count the step as failed.
+if should_run ST21-refused-stack-kept; then
+fx ST21-refused-stack-kept
+mk_wt s21 s21-br; dk_stack s21 s21 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=3 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s21" ] || note_err "wt-down argv != '--stop s21'"
+log_has 'stack kept s21: ' || note_err "no 'stack kept s21: ' line"
+! log_has 'stack stop failed s21' || note_err "refusal logged as a failed stop"
+! log_has 'stack stopped s21' || note_err "refused stack logged as stopped"
+chk_rc "refused stack" 0
+st_nodestruct
+finish_case
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 # LD — low-disk bypass of the idle gate (previews kept)
 # ══════════════════════════════════════════════════════════════════════════════

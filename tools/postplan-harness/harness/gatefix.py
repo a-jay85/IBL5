@@ -146,7 +146,7 @@ def _carveout_of(worktree, tree: str, *, run) -> rules_budget_carveout.Carveout:
         if not rules_budget_carveout.has_size_cap_failure(budget):
             return rules_budget_carveout.Carveout(
                 False, rules_budget_carveout.NO_SIZE_CAP_REASON, frozenset())
-        names =_git(worktree, "diff-tree", "-z", "-r", "--no-renames", "--name-only",
+        names = _git(worktree, "diff-tree", "-z", "-r", "--no-renames", "--name-only",
                      "origin/master", tree, run=run).split("\0")
         in_diff = frozenset(n for n in names if rules_budget_carveout._is_rules_md(n))
         if not in_diff:

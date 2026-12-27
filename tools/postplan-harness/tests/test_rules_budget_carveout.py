@@ -99,7 +99,9 @@ def test_matched_text_tracks_the_real_gate_script(tmp_path):
     script = tmp_path / "gate"
     shutil.copy(REAL_SCRIPT, script)
     env = {**os.environ, "RULES_RESIDENT_BUDGET": "10", "RULES_LAZY_BUDGET": "10",
-           "RULES_TOTAL_BUDGET": "10"}
+           "RULES_TOTAL_BUDGET": "10",
+           # CI sets this to the PR's base, which this repo has no ref for.
+           "GITHUB_BASE_REF": "master"}
     proc = subprocess.run([str(script)], cwd=tmp_path, env=env,
                           capture_output=True, text=True)
 

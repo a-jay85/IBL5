@@ -175,6 +175,11 @@ if want_group straightline; then
     add_after "$R/$SUT" "$LAST_DB_CASE" '    wrap G'
     run_gate --root="$R"
     expect "straightline wrapper" 1 "UNRESOLVED"
+
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" '    echo "$((TOTAL++))"'
+    run_gate --root="$R"
+    expect "straightline counter bumped in a string" 1 "TOTAL is changed by an unsupported form"
 fi
 
 if want_group ignored; then
@@ -182,6 +187,12 @@ if want_group ignored; then
     add_after "$R/$SUT" "$LAST_DB_CASE" $'    # run_case G\n    cat <<NOTE\nrun_case H\nNOTE'
     run_gate --root="$R"
     expect "ignored comment and heredoc" 0 "OK 1 workflow and 2 harness pins match"
+
+    # A counter name after "let" or "read" in plain text is not a counter change.
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    # let the reader know TOTAL is printed below\n    echo "read TOTAL" \'unset TOTAL\'\n    cat <<NOTE\nexport TOTAL\nNOTE'
+    run_gate --root="$R"
+    expect "ignored counter name in text" 0 "OK 1 workflow and 2 harness pins match"
 fi
 
 if want_group nearmiss; then

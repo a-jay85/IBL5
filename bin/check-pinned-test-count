@@ -94,6 +94,29 @@ class Script:
     def words(self, call):
         return [self.text(w) for w in call.node.get("Args") or []]
 
+    def code(self):
+        """Return the source with comments, quoted text and heredoc text blanked."""
+        out = bytearray(self.data)
+
+        def walk(node, quoted):
+            if isinstance(node, list):
+                for item in node:
+                    walk(item, quoted)
+                return
+            if not isinstance(node, dict):
+                return
+            kind = node.get("Type")
+            if "Hash" in node or kind == "SglQuoted" or (kind == "Lit" and quoted):
+                start, end = node["Pos"].get("Offset", 0), node["End"]["Offset"]
+                out[start:end] = re.sub(rb"[^\n]", b" ", out[start:end])
+                return
+            inside = quoted if kind is None else kind == "DblQuoted"
+            for key, val in node.items():
+                walk(val, inside or key == "Hdoc")
+
+        walk(self.tree, False)
+        return out.decode()
+
 
 def summary_count(script, label):
     """Count the cases that run before the 'ALL $VAR<label>PASSED' line."""
@@ -105,7 +128,7 @@ def summary_count(script, label):
     echo, var = hits[0]
     if echo.func or any(key == "Do" for _, key in echo.trail):
         raise Unresolved(f"the summary at line {echo.line} sits in a function or loop")
-    source = script.data.decode()
+    source = script.code()
     odd = re.search(rf"\b{var}\s*(?:\+\+|--|\+=|-=)|(?:\+\+|--){var}\b"
                     rf"|\b(?:local|declare|typeset|let|read|export|unset)\b[^\n#]*\b{var}\b",
                     source)

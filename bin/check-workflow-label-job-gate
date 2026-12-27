@@ -179,6 +179,9 @@ END {
   for (i = 1; i <= nb; i++) { printf "%s: %s\n", FILENAME, msg[i]; f = 1 }
   for (i = 1; i <= nj; i++) {
     j = jobs[i]
+    # gawk 5.3 aborts when an array element that was never set is a function argument.
+    if (!(j in iff)) iff[j] = ""
+    if (!(j in need)) need[j] = ""
     gsub(/[][,"']/, " ", need[j])
     if (owngate(iff[j])) { gated[j] = 1; why[j] = "own if" }
   }

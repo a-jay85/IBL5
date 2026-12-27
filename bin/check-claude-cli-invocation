@@ -539,6 +539,7 @@ function report(f, ln, cls, detail,    key) {
     rseen[key] = 1
     gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
     gsub(/\n/, "\\n", detail)
+    gsub(/[\001-\010\013-\037\177]/, "?", detail)   # ESC and backspace can erase the prefix too; tab stays
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }

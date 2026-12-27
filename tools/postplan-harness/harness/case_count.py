@@ -3,20 +3,21 @@ from __future__ import annotations
 
 import argparse
 import ast
-import builtins
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from harness.added_tests import go_additions, php_additions
+from harness.added_tests import go_additions, php_additions, php_declared_tests, php_new_file
+from harness.py_additions import declared_tests, new_file_additions, unsafe_additions
 
 RUN_TIMEOUT_S = 600
 CASE_ACTIONS = ("pass", "fail", "skip")
@@ -147,219 +148,6 @@ def shadowed_tests(label: str, base_source: bytes, fix_source: bytes) -> list[st
     ]
 
 
-_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-# Names pytest reads as settings or hooks, so binding one changes tests that already exist.
-_MAGIC_PREFIXES = ("__", "pytest", "setup", "setUp", "teardown", "tearDown")
-# Modules known to hold no pytest fixture. Importing a fixture replaces the one of that name for
-# every old test in the file, and a conftest or helper module does not show which names are fixtures.
-# Spelled out because `sys.stdlib_module_names` needs Python 3.10.
-_STDLIB = frozenset((
-    "__future__", "argparse", "ast", "base64", "builtins", "collections", "concurrent", "contextlib", "copy",
-    "dataclasses", "datetime", "decimal", "difflib", "enum", "errno", "fcntl", "functools", "glob", "hashlib",
-    "importlib", "inspect", "io", "itertools", "json", "logging", "math", "ntpath", "operator", "os", "pathlib",
-    "posixpath", "random", "re", "shlex", "shutil", "signal", "socket", "sqlite3", "stat", "string", "subprocess",
-    "sys", "tempfile", "textwrap", "threading", "time", "types", "typing", "unittest", "urllib", "uuid", "zoneinfo",
-))
-_FIXTURE_FREE = _STDLIB | {"harness", "pytest", "runner"}
-
-
-def _bound_names(body: list[ast.stmt]) -> set[str]:
-    names: set[str] = set()
-    for stmt in body:
-        if isinstance(stmt, _DEFS):
-            names.add(stmt.name)
-            continue
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                names.add(node.id)
-            elif isinstance(node, ast.alias):
-                names.add(node.asname or node.name.split(".")[0])
-    return names
-
-
-def _module_root(stmt: ast.Import | ast.ImportFrom, alias: ast.alias) -> str:
-    """The top package of an import, or "" for a relative one."""
-    if isinstance(stmt, ast.Import):
-        return alias.name.split(".")[0]
-    return "" if stmt.level else (stmt.module or "").split(".")[0]
-
-
-def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound: set[str]) -> bool:
-    origin = (type(stmt), getattr(stmt, "module", None), getattr(stmt, "level", 0))
-    seen = {
-        (type(old), getattr(old, "module", None), getattr(old, "level", 0), a.name, a.asname)
-        for old in base
-        if isinstance(old, (ast.Import, ast.ImportFrom))
-        for a in old.names
-    }
-    reassigned = {name for old in base for node in ast.walk(old) if isinstance(node, ast.Global) for name in node.names}
-    for alias in stmt.names:
-        name = alias.asname or alias.name.split(".")[0]
-        if name != "*" and (*origin, alias.name, alias.asname) in seen:
-            # Repeating an import undoes a later rebind of the same name, also one by a star import or `global`.
-            if "*" in bound or name in reassigned or sum(name in _bound_names([old]) for old in base) > 1:
-                return False
-            continue
-        # The new tests may need pytest itself, which the magic prefix would refuse.
-        if isinstance(stmt, ast.Import) and alias.name == "pytest" and alias.asname is None:
-            continue
-        # The fixer can write any test file, and importing one runs its code before every old test.
-        path = [*(getattr(stmt, "module", None) or "").split("."), *alias.name.split(".")]
-        if any(part.startswith("test_") for part in path):
-            return False
-        if _module_root(stmt, alias) not in _FIXTURE_FREE:
-            return False
-        # pytest collects an imported function whose name starts like a test, and runs it first.
-        if name.startswith((*_MAGIC_PREFIXES, "test", "Test")):
-            return False
-        # A star import on base can already bind this name.
-        if "*" in bound or name == "*" or name in bound or name in dir(builtins):
-            return False
-    return True
-
-
-def _is_literal(node: ast.expr) -> bool:
-    try:
-        ast.literal_eval(node)
-    except (ValueError, TypeError):
-        return False
-    return True
-
-
-def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bool:
-    """A docstring, or a literal bound to a name the existing code never binds or reads."""
-    if isinstance(stmt, ast.Expr):
-        return isinstance(stmt.value, ast.Constant)
-    if not isinstance(stmt, ast.Assign):
-        return False
-    if not _is_literal(stmt.value):
-        return False
-    read = {
-        node.id if isinstance(node, ast.Name) else node.attr
-        for old in base
-        for node in ast.walk(old)
-        if isinstance(node, (ast.Name, ast.Attribute))
-    }
-    taken = bound | read | set(dir(builtins))
-    # A star import can bind any name, so nothing is provably new beside one.
-    return "*" not in bound and all(
-        isinstance(target, ast.Name)
-        and target.id not in taken
-        and not target.id.startswith((*_MAGIC_PREFIXES, "test", "Test"))
-        for target in stmt.targets
-    )
-
-
-def _plain_mark(node: ast.expr) -> bool:
-    """`pytest.mark.<name>`, bare or called once on literals, so it runs no other code at import."""
-    values: list[ast.expr] = []
-    if isinstance(node, ast.Call):
-        values = [*node.args, *(keyword.value for keyword in node.keywords)]
-        node = node.func
-    return (
-        isinstance(node, ast.Attribute)
-        and ast.unparse(node.value) == "pytest.mark"
-        and all(_is_literal(value) for value in values)
-    )
-
-
-# Python runs an annotation at import unless the file or the version turns that off.
-_ANNOTATION_NODES = (
-    ast.Name, ast.Attribute, ast.Constant, ast.Subscript, ast.Tuple, ast.List, ast.BinOp, ast.BitOr, ast.Load
-)
-
-
-def _annotations(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.expr]:
-    notes = [part.annotation for part in ast.walk(node.args) if isinstance(part, ast.arg)]
-    return [note for note in [*notes, node.returns] if note is not None]
-
-
-def _looked_up_names(node: ast.stmt) -> set[str]:
-    """Names that an annotation in this definition indexes. Indexing a defaultdict changes it."""
-    return {
-        name.id
-        for function in ast.walk(node)
-        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for note in _annotations(function)
-        for part in ast.walk(note)
-        if isinstance(part, ast.Subscript)
-        for name in ast.walk(part.value)
-        if isinstance(name, ast.Name)
-    }
-
-
-def _indexable_state(base: list[ast.stmt]) -> set[str]:
-    """Old names that can hold state: all but functions and imports of the standard library."""
-    state: set[str] = set()
-    for stmt in base:
-        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            loose = [alias for alias in stmt.names if _module_root(stmt, alias) not in _STDLIB]
-            state |= {alias.asname or alias.name.split(".")[0] for alias in loose if alias.name != "pytest"}
-        elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            state |= _bound_names([stmt])
-    return state
-
-
-def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
-    if isinstance(node, ast.ClassDef):
-        return (
-            node.name.startswith("Test")
-            and not (node.decorator_list or node.bases or node.keywords)
-            and not _unsafe_statements([], node.body)
-        )
-    marks_only = all(_plain_mark(mark) for mark in node.decorator_list)
-    has_defaults = bool(node.args.defaults or any(node.args.kw_defaults))
-    plain_types = all(isinstance(part, _ANNOTATION_NODES) for note in _annotations(node) for part in ast.walk(note))
-    return node.name.startswith("test") and marks_only and not has_defaults and plain_types
-
-
-def _first_lost(base: list[ast.stmt], fix: list[ast.stmt]) -> ast.stmt | None:
-    """The first old statement that the fix no longer holds, unchanged and in its old order."""
-    # `in` reads the iterator up to the match, so each search starts below the last one.
-    rest = map(ast.dump, fix)
-    return next((old for old in base if ast.dump(old) not in rest), None)
-
-
-def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.stmt]:
-    """Return the added statements that could change what an existing test does.
-
-    The caller has already checked that every base statement is kept.
-    """
-    bound = _bound_names(base)
-    state = _indexable_state(base)
-    old = [ast.dump(node) for node in base]
-    unsafe: list[ast.stmt] = []
-    for stmt in fix:
-        if old and ast.dump(stmt) == old[0]:
-            old.pop(0)
-            continue
-        if isinstance(stmt, _DEFS):
-            # pytest runs a file top down, so a new test above old code can change what
-            # an old test reads. A star import can bind any name, the new one included.
-            safe = not old and not {stmt.name, "*"} & bound and _safe_new_def(stmt)
-            safe = safe and not _looked_up_names(stmt) & state
-        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            safe = _safe_import(stmt, base, bound)
-        else:
-            safe = _safe_statement(stmt, base, bound)
-        if not safe:
-            unsafe.append(stmt)
-    return unsafe
-
-
-def unsafe_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
-    """An existing file keeps all its code and may only gain new tests, harmless imports and constants."""
-    base, fix = ast.parse(base_source).body, ast.parse(fix_source).body
-    # pytest does not report how far a body ran, so no existing body may change at all.
-    lost = _first_lost(base, fix)
-    if lost is not None:
-        return [f"{label}: old line {lost.lineno} is changed, hidden or moved, which can change an existing test"]
-    return [
-        f"{label}: line {stmt.lineno} adds code that can change an existing test"
-        for stmt in _unsafe_statements(base, fix)
-    ]
-
-
 COMMANDS: dict[str, Callable[[Path, list[str]], list[str]]] = {
     "php": lambda result, targets: [
         "vendor/bin/phpunit", "--do-not-cache-result", "--log-junit", str(result), *targets
@@ -402,6 +190,40 @@ def classify(path: str) -> str | None:
 
 def _git(worktree: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True).stdout
+
+
+# Settings that could make `git status` skip a changed file.
+HONEST = (
+    "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.trustctime=true",
+    "-c", "core.checkStat=default", "-c", "core.fileMode=true",
+)
+
+
+def _absent_or_unedited(worktree: Path, name: str) -> bool:
+    """True if a hidden file is missing, or still has the kind, mode and bytes the index records."""
+    try:
+        mode = os.lstat(worktree / name).st_mode
+    except FileNotFoundError:
+        return True
+    if not stat.S_ISREG(mode):
+        return False
+    kind = b"100755" if mode & stat.S_IXUSR else b"100644"
+    blob = _git(worktree, "hash-object", "--no-filters", "--", name).strip()
+    return _git(worktree, "ls-files", "-s", "-z", "--", name).startswith(b"%s %s 0\t" % (kind, blob))
+
+
+def worktree_changes(worktree: Path) -> str | None:
+    """The first changed or hidden path. skip-worktree and assume-unchanged hide edits from git status."""
+    for line in _git(worktree, "ls-files", "-v", "-z").split(b"\0"):
+        # bin/wt-new hides docker-compose.yml in every worktree and deletes it. A rebase can bring it back.
+        if line == b"S docker-compose.yml" and _absent_or_unedited(worktree, "docker-compose.yml"):
+            continue
+        if line and not line.startswith(b"H "):
+            return f"index flag on {os.fsdecode(line[2:])}"
+    status = _git(
+        worktree, *HONEST, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"
+    )
+    return os.fsdecode(status.splitlines()[0]) if status else None
 
 
 def _names(worktree: Path, base: str, *flags: str) -> list[str]:
@@ -490,6 +312,66 @@ def uncompiled_go_tests(worktree: Path, paths: list[str]) -> list[str]:
     return reasons
 
 
+def static_reasons(
+    path: str, before: bytes | None, after: bytes, ran: set[str], package: Path | None = None
+) -> list[str]:
+    """before is None for a file the fix creates. ran names the PHP tests that ran on base.
+
+    package is the directory of a Go file.
+    """
+    kind = classify(path)
+    if kind == "go":
+        return go_additions(path, before or b"", after, package)
+    if kind == "php":
+        return php_new_file(path, after) if before is None else php_additions(path, before, after, ran)
+    reasons = shadowed_tests(path, before or b"", after)
+    if before is None:
+        return reasons + new_file_additions(path, after)
+    return reasons + unsafe_additions(path, before, after)
+
+
+def _py_ran(cases: dict[str, Case], stem: str) -> set[tuple[tuple[str, ...], str]]:
+    ran = set()
+    for case_id in cases:
+        owner, _, name = case_id.partition("::")
+        scope = f".{owner}.".rpartition(f".{stem}.")[2]
+        ran.add((tuple(part for part in scope.split(".") if part), name.split("[", 1)[0]))
+    return ran
+
+
+def _php_ran(cases: dict[str, Case]) -> set[str]:
+    """PHPUnit method names, without the data set suffix."""
+    return {case_id.split("::", 1)[1].split(" ", 1)[0] for case_id in cases}
+
+
+def uncollected(
+    unit: Unit, before: bytes | None, after: bytes, base_cases: dict[str, Case], fix_cases: dict[str, Case]
+) -> list[str]:
+    """Every test the fix declares must run. The runner decides what it collects, so ask its report."""
+    # go test runs every TestXxx it compiles, and the Go checks refuse other new names.
+    if unit.kind == "go":
+        return []
+    if unit.kind == "php":
+        old = Counter() if before is None else php_declared_tests(before)
+        ran_names = {name.lower() for name in _php_ran(fix_cases)}
+        return [
+            f"{unit.label}: new test {name} never ran"
+            for name in php_declared_tests(after) - old
+            if name not in ran_names
+        ]
+    new = declared_tests(after) - declared_tests(before or b"")
+    stem = PurePosixPath(unit.label).stem
+    ran, inherited = _py_ran(fix_cases, stem), _py_ran(base_cases, stem)
+    reasons = []
+    for key in new:
+        name = ".".join((*key[0], key[1]))
+        if key not in ran:
+            reasons.append(f"{unit.label}: new test {name} never ran")
+        if key in inherited:
+            reasons.append(f"{unit.label}: new test {name} replaces an inherited test")
+    return reasons
+
+
 def run_gate(
     worktree: Path,
     base: str,
@@ -497,7 +379,13 @@ def run_gate(
     commands: dict[str, Callable[[Path, list[str]], list[str]]] = COMMANDS,
 ) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
+    # Sources are read from this commit, so test code cannot rewrite them before the check reads them.
+    head = _git(worktree, "rev-parse", "HEAD").decode().strip()
     changed = _names(worktree, base)
+    # This comes before the early return, because the wrapper's own `git status` cannot see a hidden edit.
+    if (dirty := worktree_changes(worktree)) is not None:
+        print(f"TEST_COUNT=refused: worktree dirty before the gate: {dirty}")
+        return 1
     if not changed:
         print("no test file changed; nothing to count")
         print("TEST_COUNT=ok")
@@ -506,9 +394,6 @@ def run_gate(
         if classify(path) is None:
             print(f"TEST_COUNT=refused: not a test file the gate can run: {path}")
             return 1
-    if _git(worktree, "status", "--porcelain"):
-        print("TEST_COUNT=refused: worktree dirty before the gate")
-        return 1
 
     added = set(_names(worktree, base, "--diff-filter=A"))
     units = _build_units(worktree, base, changed, added)
@@ -531,8 +416,8 @@ def run_gate(
         _git(worktree, "checkout", "HEAD", "--", *changed)
         shutil.rmtree(aside, ignore_errors=True)
 
-    if _git(worktree, "status", "--porcelain"):
-        print("TEST_COUNT=error: the base swap did not restore the worktree")
+    if (dirty := worktree_changes(worktree)) is not None:
+        print(f"TEST_COUNT=error: the base swap did not restore the worktree: {dirty}")
         return 2
 
     reasons = uncompiled_go_tests(worktree, changed)
@@ -540,21 +425,19 @@ def run_gate(
     for path in changed:
         # Every file of a Go package runs together, so a new file can change an old test.
         if os.path.dirname(path) in old_packages and (worktree / path).is_file():
-            before = b"" if path in added else _git(worktree, "show", f"{base}:{path}")
-            reasons.extend(go_additions(path, before, (worktree / path).read_bytes()))
+            before = None if path in added else _git(worktree, "show", f"{base}:{path}")
+            after = _git(worktree, "show", f"{head}:{path}")
+            reasons.extend(static_reasons(path, before, after, set(), (worktree / path).parent))
     for index, unit in enumerate(units):
         base_cases, base_reason = base_sides.get(index, ({}, None))
-        if unit.kind == "py":
-            before = _git(worktree, "show", f"{base}:{unit.label}") if unit.on_base else b""
-            after = (worktree / unit.label).read_bytes()
-            reasons.extend(shadowed_tests(unit.label, before, after))
-            # A new file holds no existing test to change.
-            if unit.on_base:
-                reasons.extend(unsafe_additions(unit.label, before, after))
-        if unit.kind == "php" and unit.on_base:
-            before = _git(worktree, "show", f"{base}:{unit.label}")
-            ran = {case_id.split("::", 1)[1].split(" ", 1)[0] for case_id in base_cases}
-            reasons.extend(php_additions(unit.label, before, (worktree / unit.label).read_bytes(), ran))
+        before, after = None, b""
+        if unit.kind != "go":
+            before = _git(worktree, "show", f"{base}:{unit.label}") if unit.on_base else None
+            after = _git(worktree, "show", f"{head}:{unit.label}")
+            ran: set[str] = set()
+            if unit.kind == "php":
+                ran = _php_ran(base_cases)
+            reasons.extend(static_reasons(unit.label, before, after, ran))
         if base_reason is not None:
             reasons.append(f"base run unusable: {base_reason}")
         fix_run = run_unit(unit, f"fix-{index}", worktree, run_dir, commands)
@@ -565,7 +448,12 @@ def run_gate(
             reasons.append(f"{unit.label}: fix run exit {fix_run.exit_code}")
         if base_reason is None and fix_reason is None:
             reasons.extend(compare(unit.kind, unit.label, base_cases, fix_cases))
+            reasons.extend(uncollected(unit, before, after, base_cases, fix_cases))
 
+    if (dirty := worktree_changes(worktree)) is not None:
+        reasons.append(f"test code changed the worktree: {dirty}")
+    if _git(worktree, "rev-parse", "HEAD").decode().strip() != head:
+        reasons.append("test code moved HEAD")
     for reason in reasons:
         print(reason)
     if reasons:

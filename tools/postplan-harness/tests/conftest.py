@@ -3,7 +3,7 @@
 Opt in per module with `pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")`.
 `pid_reap_witness` is opt-in the same way. Autouse fixtures: `no_real_pr_review_now`, `stub_prefire_gate`, `_reset_netretry_latch`,
 `_private_slim_done_dir`, `_private_verdict_files`, `_private_log_dir`, `no_ambient_usage_gate`,
-`no_ambient_run_log`, and `_fresh_live_watch_registry`.
+`no_ambient_run_log`, `no_ambient_git_location`, and `_fresh_live_watch_registry`.
 """
 from __future__ import annotations
 
@@ -48,6 +48,14 @@ def no_real_pr_review_now(monkeypatch):
     assert on the fire still set their own logging stub, which overrides this default.
     """
     monkeypatch.setenv("REVIEW_OWED_PR_REVIEW_NOW", "/usr/bin/true")
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_git_location(monkeypatch):
+    """A git hook exports these; inherited, a test's `git init` can re-init the caller's repo."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                 "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,87 @@
+"""Renumber tolerance for `ibl5/scripts/undo/NNN_<slug>.sql` (backlog#2796).
+
+`test_guard_*` hold before and after the change. Each docstring names the mutation it kills.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness.conformance import _resolve, check, phase_omission_items
+from harness.planfile import parse_phases
+from harness.state import PlanInfo
+
+_UNDO = "ibl5/scripts/undo/"
+_MIG = "ibl5/migrations/"
+
+
+def _plan_with_critical(*paths: str) -> PlanInfo:
+    return PlanInfo(found=True, has_matrix=True,
+                    critical_files=[(p, "", False) for p in paths])
+
+
+def _missing(items, needle):
+    return any("MISSING-FILE" in i and needle in i for i in items)
+
+
+def test_guard_undo_different_suffix_stays_missing():
+    """Mutation caught: drop the suffix comparison in `_renumbered_undo`."""
+    items = check(_plan_with_critical(_UNDO + "NNN_add_thing.sql"), [_UNDO + "250_other_thing.sql"])
+    assert _missing(items, "NNN_add_thing.sql")
+
+
+def test_guard_undo_two_same_suffix_hits_stays_missing():
+    """Mutation caught: `undo_hits[0] if undo_hits else None`."""
+    items = check(_plan_with_critical(_UNDO + "NNN_add_thing.sql"),
+                  [_UNDO + "250_add_thing.sql", _UNDO + "251_add_thing.sql"])
+    assert _missing(items, "NNN_add_thing.sql")
+
+
+def test_guard_undo_token_ignores_same_suffix_migration():
+    """Mutation caught: `_UNDO_RENUMBER` widened to the migrations directory."""
+    for tok in ("NNN_add_thing.sql", "249_add_thing.sql"):
+        items = check(_plan_with_critical(_UNDO + tok), [_MIG + "250_add_thing.sql"])
+        assert _missing(items, tok)
+
+
+def test_guard_migration_token_ignores_same_suffix_undo():
+    """Mutation caught: `_UNDO_TOKEN` widened to the migrations directory."""
+    for tok in ("NNN_add_thing.sql", "249_add_thing.sql"):
+        items = check(_plan_with_critical(_MIG + tok), [_UNDO + "250_add_thing.sql"])
+        assert _missing(items, tok)
+
+
+def test_guard_other_scripts_directory_gets_no_tolerance():
+    """Mutation caught: `_UNDO_TOKEN` prefix widened to `ibl5/scripts/[^/]+/`."""
+    tok = "ibl5/scripts/redo/249_add_thing.sql"
+    assert _resolve(tok, ["ibl5/scripts/redo/250_add_thing.sql"]) is None
+    assert _resolve(tok, [_UNDO + "250_add_thing.sql"]) is None
+    assert _resolve("ibl5/scripts/249_add_thing.sql", ["ibl5/scripts/250_add_thing.sql"]) is None
+
+
+def test_guard_undo_only_exact_nnn_literal():
+    """Mutation caught: `[Nn]{3,4}` in `_UNDO_TOKEN`."""
+    for tok in ("nnn_add_thing.sql", "NNNN_add_thing.sql", "NNNNN_add_thing.sql"):
+        items = check(_plan_with_critical(_UNDO + tok), [_UNDO + "250_add_thing.sql"])
+        assert _missing(items, tok)
+
+
+def test_guard_undo_committed_placeholder_file_stays_missing():
+    """Mutation caught: `_UNDO_RENUMBER` accepting the literal `NNN`."""
+    items = check(_plan_with_critical(_UNDO + "249_add_thing.sql"), [_UNDO + "NNN_add_thing.sql"])
+    assert _missing(items, "249_add_thing.sql")
+
+
+def test_guard_undo_dash_separator_near_miss_stays_missing():
+    """Mutation caught: separator `[_-]` in `_UNDO_TOKEN`."""
+    items = check(_plan_with_critical(_UNDO + "249-add_thing.sql"), [_UNDO + "250_add_thing.sql"])
+    assert _missing(items, "249-add_thing.sql")
+
+
+def test_guard_same_basename_migration_still_satisfies_undo_token():
+    """Characterization of an existing false clean, outside backlog#2796.
+
+    The basename tier accepts a migration for an undo token when both share the full
+    name. The follow-up issue that tightens the tier flips this assertion.
+    """
+    assert _resolve(_UNDO + "250_add_thing.sql", [_MIG + "250_add_thing.sql"]) == _MIG + "250_add_thing.sql"

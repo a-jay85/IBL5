@@ -166,4 +166,17 @@ _other "deleted referrer" "auto-commit.md no longer names it: that file is missi
 h_contains "deleted referrer: hook names the STUB_REFS rows" "$OUT" "STUB_REFS rows"
 h_not_contains "deleted referrer: the rule is off ALLOWLIST" "$OUT" "allowlisted always-loaded rule missing"
 
+# A referrer that gains paths: and leaves ALLOWLIST still names the file, but no
+# longer loads in every session.
+printf '%s\n' '---' 'paths: "bin/**"' '---' '# scoped' prose-style.md > "$REPO/.claude/rules/auto-commit.md"
+_other "path-scoped referrer" \
+    "FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no longer names it in every session: .claude/rules/auto-commit.md is now path-scoped, so the pointer is not visible to every session" \
+    "$STUB_ADVICE"
+h_not_contains "path-scoped referrer: the rule is off ALLOWLIST" "$OUT" "allowlisted always-loaded rule missing"
+
+# A resident referrer passes: a paths: line in its body is not frontmatter.
+_rule auto-commit prose-style.md 'paths: "bin/**"'
+_run
+h_eq "resident referrer passes" 0 "$RC"
+
 h_done

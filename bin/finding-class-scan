@@ -344,7 +344,8 @@ init_work() {
 
 with_timeout() { # secs cmd...
     local secs="$1"; shift
-    "$TIMEOUT_BIN" "$secs" "$@"
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    "$TIMEOUT_BIN" --foreground "$secs" "$@"
 }
 
 new_nonce() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }

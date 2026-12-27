@@ -361,6 +361,160 @@ echo $(( n + 1 ))
 SH
 expect ten_star_flagged "$T/ten_star.sh" 1 4
 
+# A nested case on another name says nothing about the outer one.
+cat > "$T/zero_nested_case_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*) case "$2" in ''|*[!0-9]*) exit 3 ;; *[!0-9]*|0*) exit 4 ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_nested_case_flagged "$T/zero_nested_case_flagged.sh" 1 6
+
+# The outer arm still counts when a nested case follows it.
+cat > "$T/zero_arm_before_nested_case_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    *) case "$2" in x) exit 3 ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_before_nested_case_passes "$T/zero_arm_before_nested_case_passes.sh" 0
+
+# A ) in a trailing comment is not the end of a pattern list.
+cat > "$T/zero_arm_after_comment_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    all) echo all ;; # every row (slow)
+    ''|*[!0-9]*|0*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_after_comment_passes "$T/zero_arm_after_comment_passes.sh" 0
+
+# After shift, $1 is another value.
+cat > "$T/zero_shifted_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+shift
+case "$1" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+expect zero_shifted_positional_flagged "$T/zero_shifted_positional_flagged.sh" 1 5
+
+# set -- replaces every positional.
+cat > "$T/zero_set_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+set -- "$3"
+echo $(( $1 + 1 ))
+SH
+expect zero_set_positional_flagged "$T/zero_set_positional_flagged.sh" 1 4
+
+# A function that does not start its line has its own $1.
+cat > "$T/zero_inline_function_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+[ -n "$2" ] && later() { echo $(( $1 * 60 )); }
+later "$2"
+SH
+expect zero_inline_function_flagged "$T/zero_inline_function_flagged.sh" 1 3
+
+# getopts gives OPTARG a new value on each pass.
+cat > "$T/zero_optarg_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+while getopts a:b: o; do
+    case "$o" in
+        a) case "$OPTARG" in ''|*[!0-9]*|0*) exit 2 ;; esac ;;
+        b) echo $(( OPTARG + 1 )) ;;
+    esac
+done
+SH
+expect zero_optarg_flagged "$T/zero_optarg_flagged.sh" 1 5
+
+# The [[ ]] form of the same rejection.
+cat > "$T/zero_or_test_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ -z "$n" || "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_or_test_passes "$T/zero_or_test_passes.sh" 0
+
+# With && in the test, a padded number can pass.
+cat > "$T/zero_and_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$n" == 0* && -n "$2" ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_and_test_flagged "$T/zero_and_test_flagged.sh" 1 4
+
+# 0* on another name clears nothing.
+cat > "$T/zero_other_name_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$2" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_other_name_flagged "$T/zero_other_name_flagged.sh" 1 4
+
+# A quoted 0* is the literal text.
+cat > "$T/zero_quoted_star_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$n" == "0*" ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_quoted_star_flagged "$T/zero_quoted_star_flagged.sh" 1 4
+
+# A negated 0* accepts the padded value.
+cat > "$T/zero_negated_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || ! "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_negated_test_flagged "$T/zero_negated_test_flagged.sh" 1 4
+
+# Two tests may take two paths.
+cat > "$T/zero_separate_tests_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* ]] && exit 2; [[ "$n" == 0* ]] && echo padded
+echo $(( n + 1 ))
+SH
+expect zero_separate_tests_flagged "$T/zero_separate_tests_flagged.sh" 1 4
+
+# The [[ ]] form follows the same positional rule.
+cat > "$T/zero_or_positional_shift_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == *[!0-9]* || "$1" == 0* ]] && exit 2
+shift
+echo $(( $1 + 1 ))
+SH
+expect zero_or_positional_shift_flagged "$T/zero_or_positional_shift_flagged.sh" 1 4
+
+# ${N:=5} and ${N=5} are outside values too.
+cat > "$T/assign_default_case_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "${N:=5}" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( ${N:=5} + 1 ))
+SH
+expect assign_default_case_flagged "$T/assign_default_case_flagged.sh" 1 3
+
+# The same, in a [[ ]] test.
+cat > "$T/assign_default_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "${N=5}" =~ ^[0-9]+$ ]] || exit 2
+echo $(( ${N=5} + 1 ))
+SH
+expect assign_default_test_flagged "$T/assign_default_test_flagged.sh" 1 3
+
 # A UTF-8 locale must not crash the scan on non-ASCII text. macOS awk exits 2
 # with "multibyte conversion failure" on an em-dash glued to name=$VAR (the
 # bin/test-merge-line-select shape). A crash also hides the hit on line 4.

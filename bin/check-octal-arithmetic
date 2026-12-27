@@ -186,7 +186,7 @@ function reads_base10(r, v,    p, k) {
     if (p && substr(r, p + length(k), 1) !~ /[A-Za-z0-9_]/) return 1
     k = safe_prefix "${" v
     p = index(r, k)
-    return p && substr(r, p + length(k), 1) ~ /[}:?-]/
+    return p && substr(r, p + length(k), 1) ~ /[}:?=-]/
 }
 
 function note_assignment(v, r,    x) {
@@ -203,6 +203,8 @@ function scan_assignments(s,    p, st, len, last_end, pre, v, e, gap) {
         st = p + RSTART - 1; len = RLENGTH
         p = st + len
         if (st > 1 && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
+        # ${V=word} only supplies a default, so V still comes from outside.
+        if (st > 2 && substr(s, st - 2, 2) == "${") continue
         pre = substr(s, 1, st - 1)
         gap = last_end ? substr(s, last_end, st - last_end) : "x"
         if (gap !~ /^[ \t]*$/ && !command_position(pre)) continue
@@ -256,8 +258,10 @@ function command_words(s,    k, i, seg, c, nc) {
 }
 
 # rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
-# patterns, so a leading zero takes the same path as a non-number.
+# patterns, so a leading zero takes the same path as a non-number. Arms after
+# the start of a nested case belong to that case, so the scan stops there.
 function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
+    gsub(/(^|[ \t\n])#[^\n]*/, " ", body)
     k = split(body, arms, /;;&?|;&/)
     for (i = 1; i <= k; i++) {
         a = arms[i]
@@ -271,13 +275,18 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
             if (alts[j] == "0*") zero = 1
         }
         if (nondigit && zero) return 1
+        if (a ~ /(^|[ \t\n;&|(){}])case[ \t]/) return 0
     }
     return 0
 }
 
+# rebound: v can hold another value later in the file, so one 0* check does not
+# cover it. getopts resets OPTARG; shift, set and an inline function move positionals.
+function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) }
+
 function case_checks(i,    s, v, win, j, t, head) {
     s = code[i]
-    while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-?][^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
+    while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-=?][^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
         v = substr(s, RSTART, RLENGTH)
         win = substr(s, RSTART)
         head = RLENGTH
@@ -290,6 +299,7 @@ function case_checks(i,    s, v, win, j, t, head) {
         sub(/[ \t;]esac([ \t;)].*)?$/, "", win)
         if (index(win, "[!0-9]")) validated[v] = 1
         if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+        if (rebound(v)) continue
         # A positional means something else in each function, so 0* clears one
         # only in a file that defines no function.
         if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) fixed[v] = 1
@@ -309,14 +319,18 @@ function test_word_end(s, p,    e, len) {
 }
 
 # note_test: record what one [[ LEFT OP RIGHT ]] comparison says about LEFT.
-# lead is 1 only for the first comparison. A later one can add a digit check and
-# never a fix, so widening the scan clears no name that was reported before.
+# lead is 1 only for the first comparison. A later one cannot clear a name by
+# itself. nd_seen and zero_seen collect the two patterns test_checks looks for.
 function note_test(left, op, rhs, lead,    v) {
-    if (left !~ /^"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-?][^}]*)?\}?"?$/) return
+    if (left !~ /^"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-=?][^}]*)?\}?"?$/) return
     v = left
     sub(/^"?\$\{?/, "", v)
     match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
     v = substr(v, 1, RLENGTH)
+    if (op == "==" || op == "=") {
+        if (rhs == "*[!0-9]*") nd_seen[v] = 1
+        if (rhs == "0*") zero_seen[v] = 1
+    }
     gsub(/["\047]/, "", rhs)
     if (op == "=~") {
         if (index(rhs, digits_tok) == 1) validated[v] = 1
@@ -326,12 +340,15 @@ function note_test(left, op, rhs, lead,    v) {
 }
 
 # test_checks: walk the words of every [[ ]] on the line, up to its own ]] word.
-function test_checks(s,    p, st, e, len, w, two, left, op, lead) {
+# A test joined only by || that compares a name with both *[!0-9]* and 0* sends a
+# leading zero the same way as a non-number, like one case arm with both.
+function test_checks(s,    p, st, e, len, w, two, left, op, lead, only_or, v) {
     len = length(s); p = 1
     while (match(substr(s, p), /\[\[[ \t]/)) {
         st = p + RSTART + 1
         p = st
-        left = ""; op = ""; lead = 1
+        left = ""; op = ""; lead = 1; only_or = 1
+        split("", nd_seen); split("", zero_seen)
         while (st <= len) {
             if (substr(s, st, 1) ~ /[ \t]/) { st++; continue }
             if (op != "") {
@@ -341,12 +358,18 @@ function test_checks(s,    p, st, e, len, w, two, left, op, lead) {
                 continue
             }
             two = substr(s, st, 2)
+            if (two == "&&") only_or = 0
             if (two == "&&" || two == "||") { left = ""; lead = 0; st += 2; continue }
-            if (substr(s, st, 1) == "(") { left = ""; lead = 0; st++; continue }
+            if (substr(s, st, 1) == "(") { left = ""; lead = 0; only_or = 0; st++; continue }
             e = word_end(s, st)
             if (e == st) { st++; continue }
             w = substr(s, st, e - st)
-            if (w == "]]") break
+            if (w == "]]") {
+                for (v in nd_seen)
+                    if (only_or && (v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) fixed[v] = 1
+                break
+            }
+            if (w == "!") only_or = 0
             if (w == "=~" || w == "==" || w == "!=" || w == "=") op = w
             else left = w
             st = e
@@ -392,7 +415,7 @@ function scan_arith(s,    len, i, c, rest, e, inner, v, tail) {
                 inner = substr(s, i + 2, e - i - 2)
                 if (match(inner, /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+)/)) {
                     v = substr(inner, 1, RLENGTH); tail = substr(inner, RLENGTH + 1)
-                    if (tail == "" || tail ~ /^:?[-?]/) add_operand(v, substr(s, 1, i - 1))
+                    if (tail == "" || tail ~ /^:?[-=?]/) add_operand(v, substr(s, 1, i - 1))
                 }
                 i = e + 1
             } else if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) {
@@ -508,6 +531,8 @@ END {
     # Pass 1a: function bodies.
     for (i = 1; i <= n; i++) {
         line = code[i]
+        if (line ~ /(^|[ \t;&|(){}])(shift([ \t;&|)]|$)|set[ \t]+("|\$|([^;&|]*[ \t])?--([ \t;]|$)))/ ||
+            line ~ /[ \t;&|(){}](function[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/) moves_pos = 1
         if (!match(line, /^[ \t]*(function[ \t]+[A-Za-z_][A-Za-z0-9_:-]*|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/)) continue
         f = substr(line, RSTART, RLENGTH)
         sub(/^[ \t]*(function[ \t]+)?/, "", f)

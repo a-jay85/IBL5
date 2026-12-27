@@ -30,7 +30,6 @@ When `bin/plan-now` queues a plan from a `--kick` call, or a JSB parity port pla
 | `prompt-skip-fixer` | The prompt text the skip fixer's Opus session reads. |
 | `fixtures/` | Test inputs for the skip classifier (`skip-reports/`). |
 | `prompt-impl` | The implementation-phase prompt text fed to `claude -p`. |
-| `prompt-postplan` | The post-plan-phase prompt text (no longer invoked directly by the runner — `bin/post-plan-now --foreground` is invoked instead). |
 
 `bin/test-automouse-*` (still in `bin/`, NOT here) are the test harnesses for these
 scripts — they are tests, not operational pipeline members, and CI references them
@@ -45,7 +44,7 @@ disposition itself: move the plan symlink `queue/` → `done/`, delete the hando
 clear the `.attempts` / `.failure` / `.cap-refunds` sidecars, and write
 `reports/YYYY-MM-DD-done-<slug>.md` if none exists.
 
-**An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
+**An open PR counts as done.** The compiled post-plan harness (`tools/postplan-harness`, started by `bin/post-plan-now --foreground`) always opens the PR. It arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
 the plan in `queue/`, where it was re-claimed and re-post-planned on every iteration.
 Creating the handoff seeds the attempt counter at 1, so the impl run's post-plan is
 attempt 1 and a plan whose post-plan keeps failing gets at most `MAX_ATTEMPTS`
@@ -71,8 +70,7 @@ re-read as "done". The disposition check runs strictly after the breaker's `brea
 and `bin/test-automouse-postplan-disposition` asserts that ordering statically so the
 guarantee cannot be refactored away.
 
-Locked by `bin/test-automouse-postplan-disposition`. That test also checks the text of
-`bin/automouse/prompt-postplan`, a prompt the runner no longer invokes.
+Locked by `bin/test-automouse-postplan-disposition`.
 
 ## launchd PATH: Homebrew bash first
 

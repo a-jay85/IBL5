@@ -4143,7 +4143,7 @@ fi
         # shell (see the impl-phase comment above for why the ceiling cannot); that
         # is what bash-guard.sh check 17 is for.
         # bin/automouse/run is cd'd to $REPO (master) and post-plan-now hard-refuses master,
-        # so the worktree cd that prompt-postplan Step 2 used to do must happen here. The
+        # so this spawn must cd into the worktree first. The
         # path is the "worktree" key bin/automouse/prompt-impl Step 7 writes into the handoff.
         # Sibling-relative, never $REPO/bin: a worktree copy of `run` must invoke its own
         # checkout's post-plan-now, matching append_cost_row's pricer resolution. HARNESS is

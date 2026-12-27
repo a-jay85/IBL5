@@ -602,6 +602,23 @@ CHANGED_NOTES = [
     "(reference) edited in the [jsb-native](https://example.com) repo",
     "(reference) nothing except the driver is edited in jsb-native",
     "(reference) nothing other than the driver is changed there",
+    "(reference) nothing in IBL5 gets edited in jsb-native",
+    "(reference) none in this PR, changed there",
+    "(reference) nothing in this diff is changed there",
+    "(reference) edited in a-jay85/jsb-native",
+    "(reference) edited in ~/GitHub/jsb-native",
+    "(reference) edited in `~/GitHub/jsb-native`",
+    "(reference) edited in the private, gitignored jsb-native repo",
+    "(reference) edited in the (private) jsb-native repo",
+    "(reference) edited in the nested repo (jsb-native)",
+    "(reference) edited in the nested repo (jsb-native repo)",
+    "(reference) file added in Phase 3 to jsb-native",
+    "(reference) edited by Phase 4 in jsb-native",
+    "(reference) committed in Phases 4, 6 and 7 to jsb-native main",
+    "(reference) edited in Phase 4 there",
+    "(reference) edited only in jsb-native",
+    "(reference) outside the IBL5 diff",
+    "(reference) not this diff",
 ]
 READ_ONLY_NOTES = [
     "(reference)",
@@ -635,6 +652,13 @@ READ_ONLY_NOTES = [
     "(reference) the gate is added in IBL5 for jsb-native plans.",
     "(reference) the caller is edited in this PR; jsb-native only reads it.",
     "(reference) the caller changed in this PR like jsb-native did.",
+    "(reference) not edited by Phase 4 in jsb-native.",
+    "(reference) never edited in a-jay85/jsb-native.",
+    "(reference) nothing is edited in the (private) jsb-native repo.",
+    "(reference) the gate is added in Phase 3 of this plan, jsb-native only runs it.",
+    "(reference) the caller is edited in this checkout, the jsb-native driver reads it.",
+    "(reference) the caller is edited in IBL5 (jsb-native only reads it).",
+    "(reference) the hook is edited in bin/jsb-native-sync.",
 ]
 CONTEXT_NOTES = [
     "(context: the session lock Phase 6 takes).",
@@ -687,6 +711,13 @@ def test_variable_path_entry_is_found_by_its_backticked_repo_name():
                                                     "(conditional; `jsb-native` file)"))
 
 
+def test_ibl5_variable_path_beside_the_repo_name_is_no_jsb_entry():
+    plan = _note_plan("(modify) mirrors `jsb-native/tools/x.py`").replace(
+        "`jsb-native/tools/parity_loop/driver.py`", "`$IBL5/bin/foo`")
+    assert not jsb_proof.needs_commit_line(plan)
+    assert jsb_proof.needs_commit_line(plan.replace("$IBL5/", "$JW/"))
+
+
 def test_needs_commit_line_reads_only_the_outcome_section():
     line = "**jsb-native commit:** pending"
     assert not jsb_proof.needs_commit_line(_note_plan("(conditional)", line))
@@ -728,7 +759,8 @@ def test_check_plan_gives_a_remedy_that_clears_the_entry(tmp_path):
     note = "(read-only reference: the helper added in jsb-native by an earlier PR)"
     _, out = _check_plan(tmp_path, _note_plan(note))
     assert "[JCL]" in out
-    assert "drop any wording that says the file is edited, added or new in jsb-native" in out
+    assert "drop any wording that says the file is edited, added, new, changed" in out
+    assert "outside the IBL5 diff or not this diff" in out
     reworded = "(read-only reference: the helper an earlier jsb-native PR brought in)"
     assert "[JCL]" not in _check_plan(tmp_path, _note_plan(reworded))[1]
 

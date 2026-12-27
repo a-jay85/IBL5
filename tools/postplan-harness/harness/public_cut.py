@@ -29,20 +29,26 @@ def redact(text: str) -> str:
     return text
 
 
+def _mask(text: str | None, keep: tuple[str, ...]) -> tuple[str, bool]:
+    """`mask`'s result, and whether the scan ran. Callers need the flag because `text` itself
+    can start with WITHHELD, when an earlier step already withheld part of it."""
+    from . import secret_scan
+    if not text or not text.strip():
+        return text or "", True
+    try:
+        fixed = re.compile("|".join(map(re.escape, keep)), re.I) if keep else None
+        # The scan comes first: `redact` rewrites words such as `token` that gitleaks needs.
+        return redact(secret_scan.mask_secrets(text, keep=fixed)), True
+    except secret_scan.ScanUnavailable:
+        lowered = text.lower()
+        return " ".join([WITHHELD, *(k for k in keep if k.lower() in lowered)]), False
+
+
 def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
     """All of `text` with secrets masked. Callers classify a failure by the fixed strings of
     `keep`, so no mask replaces them. When the scan cannot run, the result is a note plus
     each string of `keep` that `text` holds."""
-    from . import secret_scan
-    if not text or not text.strip():
-        return text or ""
-    try:
-        fixed = re.compile("|".join(map(re.escape, keep)), re.I) if keep else None
-        # The scan comes first: `redact` rewrites words such as `token` that gitleaks needs.
-        return redact(secret_scan.mask_secrets(text, keep=fixed))
-    except secret_scan.ScanUnavailable:
-        lowered = text.lower()
-        return " ".join([WITHHELD, *(k for k in keep if k.lower() in lowered)])
+    return _mask(text, keep)[0]
 
 
 def mask_lines(lines: list[str]) -> list[str]:
@@ -50,9 +56,9 @@ def mask_lines(lines: list[str]) -> list[str]:
     found. When the scan cannot run, every line is the note."""
     if not lines:
         return []
-    masked = mask("\n".join(lines), keep=("\n",))
+    masked, scanned = _mask("\n".join(lines), ("\n",))
     out = masked.split("\n")
-    return [WITHHELD] * len(lines) if masked.startswith(WITHHELD) or len(out) != len(lines) else out
+    return out if scanned and len(out) == len(lines) else [WITHHELD] * len(lines)
 
 
 def cut(text: str | None, limit: int, *, tail: bool = False, keep: tuple[str, ...] = ()) -> str:
@@ -60,7 +66,7 @@ def cut(text: str | None, limit: int, *, tail: bool = False, keep: tuple[str, ..
     text = text or ""
     if len(text) <= limit:
         return text
-    masked = mask(text, keep=keep)
-    if masked.startswith(WITHHELD):
+    masked, scanned = _mask(text, keep)
+    if not scanned:
         return masked              # short fixed strings, and a cut could drop a kept one
     return masked[-limit:] if tail and limit else masked[:limit]     # [-0:] is all of it

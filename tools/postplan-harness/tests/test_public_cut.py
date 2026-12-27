@@ -104,6 +104,18 @@ def test_cut_without_a_scan_withholds_but_keeps_markers(no_scan):
     assert out == f"{public_cut.WITHHELD} {_MARKER}"
 
 
+@pytest.mark.parametrize("tail", [False, True])
+def test_cut_still_cuts_text_that_starts_with_the_note(tail):
+    """An earlier step can leave the note at the top of text that scans fine."""
+    text = public_cut.WITHHELD + "\n" + "ordinary words " * 40
+    assert public_cut.cut(text, 100, tail=tail) == (text[-100:] if tail else text[:100])
+
+
+def test_mask_lines_keeps_lines_after_one_that_is_the_note():
+    lines = [public_cut.WITHHELD, "plain line"]
+    assert public_cut.mask_lines(lines) == lines
+
+
 def test_a_found_value_cannot_rewrite_a_classifier_phrase():
     text = f"{_ASSIGN}{_VALUE}'\n! [remote {_VALUE}] main -> main"
     assert public_cut.mask(text) == f"{_ASSIGN}***'\n! [remote ***] main -> main"

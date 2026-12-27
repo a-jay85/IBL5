@@ -27,8 +27,8 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   redir (value = fd + operator, followed by its target word), kw (reserved
   words, grouping, test operators; a case pattern's closing paren is 'pat)'),
   subst_open, subst_close, glued (value = the next word's text when its
-  expansions are empty; emitted only when that text starts with '-' and the
-  word's own value does not). A $(...) inside a
+  expansions are empty; emitted only when that text starts with '-' and
+  differs from the word's own value). A $(...) inside a
   word emits subst_open, the inner tokens, subst_close, then the enclosing word.
   A parse_error record (with --parse-errors=record) carries the message in value.
   --heredocs=runner (delimiter naming 'runner', or a body fed to bash, sh, zsh
@@ -281,9 +281,16 @@ def decode_word(src, word):
 # ${x:?}) gives "0", so nothing after it can start a flag. Once a --name= is complete, later
 # expansions stay as written, so a reader still sees that the value is dynamic.
 FLAG_EQ = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*=")
-PE_HEAD = r"\$\{(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_@*]*\])?|[0-9]+|[@*])"
-PE_NEVER_EMPTY = re.compile(PE_HEAD + r":\?|\$\{#|\$[$?#]|\$\{[$?]\}")
-PE_DEFAULT = re.compile(PE_HEAD + r":[-=]")
+
+
+# never_empty: 1 for a parameter expansion that always gives text. It reads shfmt's own fields,
+# so any subscript (${a[$i]:?}) or indirect name (${!x:?}) counts like a plain name.
+def never_empty(p):
+    if p.get("Length") or (p.get("Exp") or {}).get("Op") == ":?":
+        return True
+    if p.get("Excl") or (p.get("Param") or {}).get("Value") not in ("$", "?", "#"):
+        return False
+    return not any(p.get(k) for k in ("Slice", "Repl", "Exp"))
 
 
 def empty_text(src, parts, in_dq, out=""):
@@ -298,11 +305,11 @@ def empty_text(src, parts, in_dq, out=""):
         elif t in ("ArithmExp", "ProcSubst"):
             out += "0"
         elif t == "ParamExp":
-            s = slice_node(src, p)
-            if PE_NEVER_EMPTY.match(s):
+            exp = p.get("Exp") or {}
+            if never_empty(p):
                 out += "0"
-            elif PE_DEFAULT.match(s):
-                word = (p.get("Exp") or {}).get("Word") or {}
+            elif exp.get("Op") in (":-", ":="):
+                word = exp.get("Word") or {}
                 out = empty_text(src, word.get("Parts", []), in_dq, out)
     return out
 
@@ -345,10 +352,9 @@ class Tokens:
         value, raw, dyn, ansi = decode_word(self.src, w)
         if dyn:
             self.substs(w.get("Parts", []))
-            if not value.startswith("-"):
-                bare = empty_text(self.src, w.get("Parts", []), False)
-                if bare.startswith("-"):
-                    self.add(w["End"]["Offset"], 1, "glued", w["Pos"]["Line"], bare)
+            bare = empty_text(self.src, w.get("Parts", []), False)
+            if bare.startswith("-") and bare != value:
+                self.add(w["End"]["Offset"], 1, "glued", w["Pos"]["Line"], bare)
         self.add(w["End"]["Offset"], 1, "word", w["Pos"]["Line"], value, raw, dyn, ansi)
 
     def substs(self, node):

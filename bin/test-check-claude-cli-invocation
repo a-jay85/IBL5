@@ -589,6 +589,8 @@ glue_pass() {
 }
 
 ADD='permission: --add-dir widens file access past the working directory'
+glue_hit perm_g_subscript_hit '"${a[i+9]:---add-dir}"' --add-dir x "$ADD"
+perm_hit perm_g_indirect_hit '"${!x:---add-dir}"' "$ADD"
 glue_hit perm_g_cmdsub_hit '"$(:)"--add-dir' --add-dir x "$ADD"
 glue_hit perm_g_var_hit '"$e"--add-dir' --add-dir x "$ADD"
 glue_hit perm_g_braced_hit '"${e}"--add-dir' --add-dir x "$ADD"
@@ -624,6 +626,13 @@ expect_class perm_g_array_hit "$T/perm_g_array_hit.sh" permission
 UNREC='unrecognized-call: claude runs in a form the gate cannot check'
 perm_hit_line perm_g_keep_unrecognized_dashdash_hit 'timeout 600 claude "$e"-p x -- claude -p y' "$UNREC"
 perm_hit_line perm_g_keep_unrecognized_shell_hit 'timeout 600 claude "$e"-p bash -c "claude -p y"' "$UNREC"
+# The word already starts with a dash, and the empty expansion sits inside the flag name.
+for w in '-"$e"-print' '-"$e"p' '--pr"$e"int' '-p"$e"'; do
+    perm_hit_line "perm_g_dash_first_print_hit $w" "timeout 600 claude $w \"\$p\" --dangerously-skip-permissions" "$SKIPMSG"
+done
+for w in '"$e"-p' '-"$e"-print' '"$e"--print'; do
+    perm_hit_line "perm_g_find_exec_hit $w" "find . -exec claude $w x \\;" "$UNREC"
+done
 # Findings the gate printed before must survive the glued pass.
 perm_hit perm_g_keep_tool_value_hit '"--allowedTools" "$e"--model' '--allowedTools value is not a static literal'
 perm_hit perm_g_keep_variadic_hit '--allowedTools Read "$e"--model "$q"' 'prompt-after-variadic'
@@ -661,7 +670,9 @@ mask_mutant glue_m_variadic perm_g_variadic_hit \
 mask_mutant glue_m_unknown perm_g_unknown_hit \
     'flag = glue_flag(a)' 'flag = ""' 'unknown-flag: --bogus'
 mask_mutant glue_m_print perm_g_print_hit \
-    'print_exp(k) || tg[k]' 'print_exp(k) || 0 && tg[k]' 'skips every permission check'
+    'print_exp(k) || glue_print(k)' 'print_exp(k) || 0' 'skips every permission check'
+mask_mutant glue_m_fallback 'perm_g_find_exec_hit "$e"-p' \
+    'brace_print(j) || glue_print(j)' 'brace_print(j)' 'unrecognized-call'
 mask_mutant glue_m_sited perm_g_keep_unrecognized_dashdash_hit \
     'has_print(i + 1, 1)' 'has_print(i + 1)' 'unrecognized-call'
 mask_mutant glue_m_order perm_g_keep_tool_value_hit \

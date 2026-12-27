@@ -380,6 +380,18 @@ def test_weekly_all_new_errored_still_flags_a_drop(tmp_path, monkeypatch):
     assert r["baseline"].read_bytes() == baseline
 
 
+def test_weekly_lists_a_lost_case_when_a_gained_case_offsets_it(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    # The mined case is already in the baseline as a miss, so its hit offsets b1's loss.
+    r["baseline"].write_text(re_.dump_baseline(
+        re_.baseline_doc(None, {"b1": True, "bug-pr101-x": False})))
+    rc, _, outcome = _week(r, tmp_path, _Run(misses=["b1"]))
+    assert rc == 0
+    assert (outcome["drop"], outcome["lost"], outcome["ran"]) == (False, ["b1"], True)
+    # The commit path records the loss as a miss, so next week cannot list it again.
+    assert json.loads(r["baseline"].read_text())["cases"]["b1"] == {"hit": False}
+
+
 def test_weekly_unscored_shared_case_not_lost(tmp_path, monkeypatch):
     r = _weekly_repo(tmp_path, monkeypatch, [_valid])
     r["baseline"].write_text(re_.dump_baseline(re_.baseline_doc(None, {"b1": True})))

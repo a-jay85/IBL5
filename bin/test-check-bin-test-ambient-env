@@ -236,10 +236,8 @@ expect iso_call 1 'bin/test-x:2: [home] HOME is faked, but the caller'"'"'s IBL5
 expect iso_call 0 'test-x home IBL5_OTHER_DIR' --print-hits
 printf 'test-x home IBL5_OTHER_DIR\n' >"$T/iso_other"
 expect iso_call 0 '1 baseline hits left' --baseline "$T/iso_other"
-iso_tree iso_harness_lib <<'EOF'
-. "$REPO/bin/lib/harness.sh"
-HOME="$T/h" bin/iso-reader
-EOF
+# Printed, not a heredoc: bin/test-harness-lib takes a line that sources the library for a real use.
+iso_tree iso_harness_lib < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'HOME="$T/h" bin/iso-reader')
 expect iso_harness_lib 0 '1 baseline hits left' --baseline "$T/iso_other"
 iso_tree iso_in_function <<'EOF'
 f() {

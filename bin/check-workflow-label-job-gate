@@ -9,7 +9,7 @@
 #
 # A job is gated when one of these holds:
 #   own if:  its if: names github.event.label.name (a != test does not count) or
-#            github.event.action, or tests
+#            github.event.action (a != test counts only against 'labeled'), or tests
 #            github.event_name without admitting every pull_request event.
 #   needs:   it needs a gated job, and its if: cannot run after a skipped need.
 #   results: its if: does run after a skipped need (always(), !cancelled()), and every
@@ -67,6 +67,9 @@ function hasword(s, w) { return (" " s " ") ~ ("[^A-Za-z0-9_-]" w "[^A-Za-z0-9_-
 function owngate(s) {
   # A != test on the label name admits nearly every label event, so it gates nothing.
   gsub(/github\.event\.label\.name *!= *('[^']*'|null)/, "", s)
+  # Same for an action test, except != 'labeled', which does keep label events out.
+  gsub(/github\.event\.action *!= *'+labeled'/, "github.event.action-excludes-labeled", s)
+  gsub(/github\.event\.action *!= *('[^']*'|null)/, "", s)
   if (s ~ /github\.event\.label\.name/) return 1
   if (s ~ /github\.event\.action/) return 1
   if (s ~ /github\.event_name *!= *'+pull_request(_target)?'/) return 1

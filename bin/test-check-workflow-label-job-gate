@@ -107,6 +107,12 @@ jobs_case pr-labels-near-miss 1 'job a: FAIL (its if: names no' "$ON_L" \
   "$(j a "if: contains(github.event.pull_request.labels.*.name, 'x')")"
 jobs_case own-label-not-equal 1 'job a: FAIL (its if: names no' "$ON_L" \
   "$(j a "if: github.event.label.name != 'x'")"
+jobs_case own-action 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: github.event.action == 'opened'")"
+jobs_case own-action-not-labeled 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: github.event.action != 'labeled'")"
+jobs_case own-action-not-other 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event.action != 'closed'")"
 jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \
   "$(j a "if: >-
       github.actor != 'y' &&

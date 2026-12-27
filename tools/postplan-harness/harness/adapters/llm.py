@@ -261,9 +261,22 @@ def run_bounded(argv, *, step, timeout, cwd=None, stdin_text=None, env=None, err
 PERSIST_TOOLS = ("Write", "Edit", "NotebookEdit", "Bash")
 
 
+# Inherited, these point a child's git at the caller's repo instead of its cwd. Twin of
+# backlog_eval.GIT_LOCATION_ENV, which this module cannot import (backlog_eval leads back here).
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
+
+
+def _inherited_env() -> dict:
+    """The parent env a claude child starts from: headless, minus the git location variables."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+    env["CLAUDE_HEADLESS"] = "1"
+    return env
+
+
 def _tooled_env(allowed_tools, denied_tools) -> dict:
     """Subprocess env for a tooled call. Write-less calls opt out of the persist gate."""
-    env = {**os.environ, "CLAUDE_HEADLESS": "1"}
+    env = _inherited_env()
     usable = set(allowed_tools) - set(denied_tools or ())
     if usable.isdisjoint(PERSIST_TOOLS):
         env["PERSIST_GATE_SKIP"] = "1"
@@ -423,7 +436,7 @@ class ClaudeCli:
                     ["claude", "-p", "--model", model_id, "--output-format", "json",
                      "--max-turns", "1", "--tools", ""],
                     attempt_prompt, DEFAULT_TIMEOUT, self.workdir,
-                    self._child_env({**os.environ, "CLAUDE_HEADLESS": "1"}, model_id),
+                    self._child_env(_inherited_env(), model_id),
                 )
                 refused = refusal_in(proc.stdout)
                 note_refusal(refused, purpose, model)

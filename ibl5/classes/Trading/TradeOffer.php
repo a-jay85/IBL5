@@ -10,6 +10,7 @@ use Trading\Contracts\TradeAssetRepositoryInterface;
 use Trading\Contracts\TradeCashRepositoryInterface;
 use Trading\Contracts\BuyoutLedgerRepositoryInterface;
 use Trading\Contracts\TradeCapCalculatorInterface;
+use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Season\Season;
 use Discord\Discord;
@@ -53,6 +54,8 @@ class TradeOffer implements TradeOfferInterface
     protected CashTransactionHandler $cashHandler;
     protected TradeValidator $validator;
     protected ?TradeCapCalculatorInterface $tradeCapCalculator = null;
+    /** Required unless a calculator is injected. */
+    protected ?SalaryCapRepositoryInterface $salaryCapRepository = null;
     /** Null only in test doubles that skip the constructor. */
     protected ?TradeOfferTransaction $offerTransaction = null;
     protected ?Discord $discord;
@@ -67,7 +70,8 @@ class TradeOffer implements TradeOfferInterface
         ?Season $season = null,
         ?TradeValidator $validator = null,
         ?\Psr\Log\LoggerInterface $logger = null,
-        ?TradeCapCalculatorInterface $tradeCapCalculator = null
+        ?TradeCapCalculatorInterface $tradeCapCalculator = null,
+        ?SalaryCapRepositoryInterface $salaryCapRepository = null
     ) {
         $this->db = $db;
         $this->offerTransaction = new TradeOfferTransaction($db);
@@ -80,12 +84,8 @@ class TradeOffer implements TradeOfferInterface
         $this->cashHandler = new CashTransactionHandler($db, $this->commonRepository, $this->cashConsiderationRepository, $this->cashRepository);
         $this->validator = $validator ?? new TradeValidator($db);
         $this->logger = $logger ?? \Logging\LoggerFactory::getChannel('trade');
-        $this->tradeCapCalculator = $tradeCapCalculator ?? new TradeCapCalculator(
-            $this->commonRepository,
-            $this->cashConsiderationRepository,
-            $this->season,
-            $this->validator
-        );
+        $this->tradeCapCalculator = $tradeCapCalculator;
+        $this->salaryCapRepository = $salaryCapRepository;
 
         // Initialize Discord with error handling (may fail if column doesn't exist)
         try {
@@ -305,8 +305,7 @@ class TradeOffer implements TradeOfferInterface
         // Fallback-safe: constructor-skipping test doubles never set $tradeCapCalculator,
         // so we guard with isset-safe ?? rather than accessing the typed property directly.
         return ($this->tradeCapCalculator ?? new TradeCapCalculator(
-            $this->commonRepository,
-            $this->cashConsiderationRepository,
+            $this->salaryCapRepository ?? throw new \LogicException('TradeOffer needs a salary cap repository or a cap calculator'),
             $this->season,
             $this->validator
         ))->calculateSalaryCapData($tradeData);

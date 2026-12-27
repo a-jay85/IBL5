@@ -4,16 +4,15 @@ declare(strict_types=1);
 
 namespace Trading;
 
-use Repositories\Contracts\TeamIdentityRepositoryInterface;
-use Trading\Contracts\BuyoutLedgerRepositoryInterface;
+use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Trading\Contracts\TradeCapCalculatorInterface;
 use Season\Season;
 
 /**
  * TradeCapCalculator - Salary-cap arithmetic for trade offers
  *
- * Holds the cap math extracted from {@see TradeOffer::calculateSalaryCapData()}
- * and {@see TradeOffer::sumCashRecordSalaries()}, following the established
+ * Holds the cap math extracted from {@see TradeOffer::calculateSalaryCapData()},
+ * following the established
  * calculator-collaborator pattern of {@see \Team\TeamCapCalculator} and
  * {@see \FreeAgency\FreeAgencyCapCalculator} (ADR-0028).
  *
@@ -23,33 +22,11 @@ use Season\Season;
  */
 class TradeCapCalculator implements TradeCapCalculatorInterface
 {
-    private TeamIdentityRepositoryInterface $commonRepository;
-    private BuyoutLedgerRepositoryInterface $cashConsiderationRepository;
-    private Season $season;
-    private TradeValidator $validator;
-
-    /**
-     * @param TeamIdentityRepositoryInterface $commonRepository Team identity repository (required)
-     * @param BuyoutLedgerRepositoryInterface|null $cashConsiderationRepository Cash consideration repository (created from $db if not provided)
-     * @param Season|null $season Season entity (created from $db if not provided)
-     * @param TradeValidator|null $validator Trade validator (created from $db if not provided)
-     * @param \mysqli|null $db Database connection — only needed when any of the above is null
-     */
     public function __construct(
-        TeamIdentityRepositoryInterface $commonRepository,
-        ?BuyoutLedgerRepositoryInterface $cashConsiderationRepository = null,
-        ?Season $season = null,
-        ?TradeValidator $validator = null,
-        ?\mysqli $db = null
+        private readonly SalaryCapRepositoryInterface $salaryCapRepository,
+        private readonly Season $season,
+        private readonly TradeValidator $validator,
     ) {
-        $this->commonRepository = $commonRepository;
-        // TradeOffer always injects all four collaborators; $db is only needed for standalone fallback-construct.
-        $this->cashConsiderationRepository = $cashConsiderationRepository
-            ?? ($db !== null ? new BuyoutLedgerRepository($db) : throw new \LogicException('$db required when $cashConsiderationRepository is not provided'));
-        $this->season = $season
-            ?? ($db !== null ? \Season\SharedSeason::get($db) : throw new \LogicException('$db required when $season is not provided'));
-        $this->validator = $validator
-            ?? ($db !== null ? new TradeValidator($db) : throw new \LogicException('$db required when $validator is not provided'));
     }
 
     /**
@@ -60,43 +37,42 @@ class TradeCapCalculator implements TradeCapCalculatorInterface
      */
     public function calculateSalaryCapData(array $tradeData): array
     {
-        $userCurrentSeasonCapTotal = 0;
-        $partnerCurrentSeasonCapTotal = 0;
+        // Salaries come from the database, on the same basis Accept uses in
+        // TradeExecutionService. The posted contract fields are browser input and are ignored.
+        // vw_current_salary already includes the team's stored cash rows, so they are not added again.
+        $useNextYearBasis = $this->season->advancesContractYears();
+        $userCurrentSeasonCapTotal = $this->teamSalary($tradeData['offeringTeam'], $useNextYearBasis);
+        $partnerCurrentSeasonCapTotal = $this->teamSalary($tradeData['listeningTeam'], $useNextYearBasis);
         $userCapSentToPartner = 0;
         $partnerCapSentToUser = 0;
 
-        // Calculate user team salary data from form
-        $switchCounter = $tradeData['switchCounter'];
-        for ($j = 0; $j < $switchCounter; $j++) {
-            $isChecked = $tradeData['check'][$j] ?? null;
-            $salaryAmount = (int) ($tradeData['contract'][$j] ?? '0');
-            $userCurrentSeasonCapTotal += $salaryAmount;
-
-            if ($isChecked === "on") {
-                $userCapSentToPartner += $salaryAmount;
+        // Walk the posted rows, so a huge posted counter cannot drive extra salary lookups.
+        // A player listed twice on one side is counted once, so repeats cannot lower a total.
+        $counted = [];
+        foreach ($tradeData['check'] as $row => $state) {
+            if ($state !== 'on' || $row < 0) {
+                continue;
+            }
+            if (TradeItemType::tryFrom($tradeData['type'][$row] ?? '0') !== TradeItemType::Player) {
+                continue;
+            }
+            $isOfferingSide = $row < $tradeData['switchCounter'];
+            if (!$isOfferingSide && $row >= $tradeData['fieldsCounter']) {
+                continue;
+            }
+            $playerId = (int) ($tradeData['index'][$row] ?? '0');
+            $key = ($isOfferingSide ? 'offering' : 'listening') . ':' . $playerId;
+            if (isset($counted[$key])) {
+                continue;
+            }
+            $counted[$key] = true;
+            $salary = $this->playerSalary($playerId, $useNextYearBasis);
+            if ($isOfferingSide) {
+                $userCapSentToPartner += $salary;
+            } else {
+                $partnerCapSentToUser += $salary;
             }
         }
-
-        // Calculate partner team salary data from form
-        $fieldsCounter = $tradeData['fieldsCounter'];
-        for ($j = $switchCounter; $j < $fieldsCounter; $j++) {
-            $isChecked = $tradeData['check'][$j] ?? null;
-            $salaryAmount = (int) ($tradeData['contract'][$j] ?? '0');
-            $partnerCurrentSeasonCapTotal += $salaryAmount;
-
-            if ($isChecked === "on") {
-                $partnerCapSentToUser += $salaryAmount;
-            }
-        }
-
-        // Include existing cash transaction records (e.g. "Cash from Heat")
-        // which are stored as player records with names starting with '|'
-        // but excluded from the form's hidden contract fields
-        $userTeamId = $this->commonRepository->getTidFromTeamname($tradeData['offeringTeam']) ?? 0;
-        $partnerTeamId = $this->commonRepository->getTidFromTeamname($tradeData['listeningTeam']) ?? 0;
-
-        $userCurrentSeasonCapTotal += $this->sumCashRecordSalaries($userTeamId);
-        $partnerCurrentSeasonCapTotal += $this->sumCashRecordSalaries($partnerTeamId);
 
         // Add new cash considerations from this trade offer
         $cashConsiderations = $this->validator->getCurrentSeasonCashConsiderations(
@@ -124,25 +100,17 @@ class TradeCapCalculator implements TradeCapCalculatorInterface
         ];
     }
 
-    /**
-     * Sum current-season salary from cash consideration records for a team.
-     *
-     * Cash entries (trades, buyouts) are excluded from form hidden fields
-     * but still affect the team's salary cap. This computes their current-year
-     * impact using the same contract-year logic as the form.
-     *
-     * Playoffs counts as offseason for trade cap math (contract years have
-     * effectively rolled over), unlike the FA cap calculation.
-     *
-     * @param int $teamId Team ID
-     * @return int Sum of cash record salaries for the current season (may be negative)
-     */
-    private function sumCashRecordSalaries(int $teamId): int
+    private function teamSalary(string $teamName, bool $useNextYearBasis): int
     {
-        $cashRecords = $this->cashConsiderationRepository->getTeamCashForSalary($teamId);
+        return $useNextYearBasis
+            ? $this->salaryCapRepository->getTeamNextYearSalary($teamName)
+            : $this->salaryCapRepository->getTeamTotalSalary($teamName);
+    }
 
-        $isOffseason = $this->season->advancesContractYears();
-
-        return BuyoutLedgerRepository::sumCurrentSeasonSalaryFromRows($cashRecords, $isOffseason);
+    private function playerSalary(int $playerId, bool $useNextYearBasis): int
+    {
+        return $useNextYearBasis
+            ? $this->salaryCapRepository->getPlayerNextYearSalary($playerId)
+            : $this->salaryCapRepository->getPlayerCurrentSalary($playerId);
     }
 }

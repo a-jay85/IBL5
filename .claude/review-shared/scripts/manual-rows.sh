@@ -18,7 +18,7 @@ emit_row() {
 
 # Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
 # GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
-# The harness does the parsing, so this script and pending_rows agree on every line.
+# The harness does the parsing, so this script and pending_rows hide the same lines.
 # The harness sets both variables to its own copy. The defaults are for a run by hand.
 mark_hidden_lines() {
   (cd "${POSTPLAN_HARNESS_DIR:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" &&
@@ -28,9 +28,11 @@ mark_hidden_lines() {
 # Fetch body fresh
 BODY=$(gh pr view "$1" --json body --jq '.body') || { echo "STOP: gh pr view failed for PR #$1"; exit 1; }
 
-# Extract Manual Testing section (range includes the closing ## heading; checkbox grep filters it)
+# Extract the Manual Testing section. The next other ## heading ends it for good, as in pending_rows.
 MARKED=$(printf '%s\n' "$BODY" | mark_hidden_lines) || { echo "STOP: could not tell example rows from real ones"; exit 1; }
-SECTION=$(printf '%s\n' "$MARKED" | sed -n 's/^V//p' | sed -n '/^## Manual Testing/,/^## /p')
+SECTION=$(printf '%s\n' "$MARKED" | sed -n 's/^V//p' | awk '
+  /^## / { if (/^## Manual Testing/ && !ended) inside = 1; else if (inside) { ended = 1; inside = 0 }; next }
+  inside')
 
 while IFS= read -r row; do
   # Only process checkbox rows (both unticked and already-ticked)

@@ -31,7 +31,7 @@ fi
 
 # Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
 # GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
-# The harness does the parsing, so this script and pending_rows agree on every line.
+# The harness does the parsing, so this script and pending_rows hide the same lines.
 # The harness sets both variables to its own copy. The defaults are for a run by hand.
 mark_hidden_lines() {
   (cd "${POSTPLAN_HARNESS_DIR:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" &&

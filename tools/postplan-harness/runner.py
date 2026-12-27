@@ -71,7 +71,8 @@ from harness.classify import (BACKLOG_REPO,
                               qualify_backlog_refs,
                               render_gate_fix, render_merge_digest,
                               render_residual_phases,
-                              extract_scope_reasons, indent_example_manual_headings,
+                              extract_scope_reasons, first_unhidden,
+                              indent_example_manual_headings,
                               numstat_counts,
                               render_scope_notes,
                               strip_change_blocks, upsert_manual_confirmation,
@@ -738,11 +739,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
         clearance, render_failed = manual_testing_state(body)
-        # A failed render reads HELD. When the raw body has no Manual Testing heading,
+        # A failed render reads HELD. When the raw body has no Manual Testing heading
+        # outside a fence or HTML block,
         # Phase 6 still writes the section so the plan's manual rows reach the PR, and
         # the state stays HELD: nothing clears on a body GitHub did not render.
         write_section = clearance == "UNKNOWN" or (
-            render_failed and not manual_html.RAW_HEADING_RE.search(body))
+            render_failed and not first_unhidden(manual_html.RAW_HEADING_RE, body))
         if write_section:
             if plan.found and not plan.truly_manual_rows:
                 # Zero executable rows is a static-only plan: claiming automated coverage

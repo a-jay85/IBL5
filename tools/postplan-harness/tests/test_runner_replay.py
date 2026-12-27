@@ -730,6 +730,19 @@ def test_phase6_failed_render_still_writes_the_manual_rows(monkeypatch):
     assert "already carries clearance state" not in audit
 
 
+@pytest.mark.parametrize("example", [
+    "```markdown\n## Manual Testing\n- [ ] **Row 9** — example\n```\n",
+    "```markdown\n ## Manual Testing\n- [ ] **Row 9** — example\n```\n",
+    "<!-- example\nManual Testing\n---\n-->\n",
+])
+def test_phase6_failed_render_writes_the_rows_after_an_example_heading(monkeypatch, example):
+    """A heading in a fence or HTML block is not the section, so the plan's rows still go in."""
+    out = _run_inline_body(monkeypatch, "Summary of the change.\n\n" + example, render_ok=False)
+    body = _phase6_body(out)
+    assert "Eyeball the widget" in body and "Confirm the page loads" in body
+    assert "render failed — Manual Testing section written, state kept HELD" in _audit(out)
+
+
 def test_phase6_failed_render_keeps_an_existing_section(monkeypatch):
     """A body that already has a Manual Testing heading gets no second section."""
     start = "Summary.\n\n## Manual Testing\n\n- [ ] **Check it** by hand\n"

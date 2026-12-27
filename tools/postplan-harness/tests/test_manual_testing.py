@@ -359,6 +359,16 @@ def test_a_fence_before_the_section_does_not_hide_its_rows(tmp_path, before):
     assert edited == body.replace("[ ] **Row 1**", "[x] **Row 1**")
 
 
+@pytest.mark.parametrize("between,ids", [("## Notes\n\n", ["Row 1"]), ("", ["Row 1", "Row 2"])])
+def test_a_second_section_reads_the_same_in_both(tmp_path, between, ids):
+    """Another heading ends the section for good. A repeated heading right after it does not."""
+    section = "## Manual Testing\n\n- [ ] **Row %d** — /ibl5/index.php loads\n\n"
+    body = section % 1 + between + section % 2
+    assert [r[0] for r in mt.pending_rows(body)] == ids
+    out, _ = _run_row_script(tmp_path, "manual-rows.sh", body)
+    assert out.splitlines() == [f"ROW {i} PASS" for i in ids] + ["MANUAL-ROWS-COMPLETE"]
+
+
 @pytest.mark.parametrize("name", ["manual-rows.sh", "tick-rows.sh"])
 def test_a_row_script_stops_when_it_cannot_parse_the_body(tmp_path, monkeypatch, name):
     monkeypatch.setattr(mt, "HARNESS_DIR", str(tmp_path / "absent"))

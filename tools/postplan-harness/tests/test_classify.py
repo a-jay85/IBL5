@@ -31,7 +31,7 @@ from harness.classify import (_manual_testing_span, _top_level_lines, classify, 
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
                                SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
                                render_close_calls, upsert_after_merge, upsert_close_calls,
-                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
+                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END, _cc_join)
 from tests.arming_scenarios import php_review_fixture
 from harness.manual_testing import upsert_ticked_sentinel
 from harness.planfile import parse_close_calls
@@ -1734,6 +1734,52 @@ def test_upsert_close_calls_leaves_orphan_marker():
     twice = upsert_close_calls(once, block)
     assert "tail text" in twice
     assert twice == once
+
+
+def _heading_renders(out: str, heading: str) -> bool:
+    """True when `heading` is outside every code fence. A run indented 4+ columns opens none."""
+    fence = ""
+    for raw in out.splitlines():
+        line = raw.expandtabs(4)
+        m = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+        elif m and not (m[1][0] == "`" and "`" in m[2]):
+            fence = m[1]
+        elif line == heading:
+            return True
+    return False
+
+
+_INDENTED_FIRST_LINE = ["    ```\n    code\n\n", "\t~~~\n\tcode\n\n", "\n \t\n    ```\n    code\n\n"]
+
+
+@pytest.mark.parametrize("before", _INDENTED_FIRST_LINE)
+def test_upsert_close_calls_keeps_first_line_indent(before):
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(before + "## Manual Testing\n- x\n", block)
+    assert _heading_renders(out, "## Close calls")
+    assert _heading_renders(out, "## Manual Testing")
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("before", _INDENTED_FIRST_LINE)
+def test_upsert_close_calls_with_indented_first_line_is_idempotent(before):
+    block = render_close_calls(_CC_ITEMS)
+    once = upsert_close_calls(before + "## Manual Testing\n- x\n", block)
+    assert upsert_close_calls(once, block) == once
+
+
+def test_cc_join_strips_only_edge_blank_lines():
+    assert _cc_join("\n \t\n  a\n\n", "", " \n", "b\n") == "  a\n\nb\n"
+    assert _cc_join("\r\n  a\r\n") == "  a\n"
+    assert _cc_join("", " \n") == ""
+
+
+def test_heading_renders_rejects_a_fenced_heading():
+    assert not _heading_renders("```\ncode\n\n## Manual Testing\n", "## Manual Testing")
+    assert _heading_renders("```\ncode\n```\n\n## Manual Testing\n", "## Manual Testing")
 
 
 def test_close_calls_plan_with_one_close_call_yields_section():

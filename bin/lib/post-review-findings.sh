@@ -1,6 +1,7 @@
-# Shared posting helper for code-review & security-audit findings — converts a
-# JSON findings array into resolvable inline GitHub review threads (important
-# findings on a diff line) and one plain issue comment for every other finding.
+# Shared posting helper for code-review & security-audit findings. Converts a JSON
+# findings array into resolvable inline GitHub review threads (important findings on a
+# diff line), replies on earlier threads (important /pr-review findings that repeat an
+# answered class), and one plain issue comment for every other finding.
 # Sourced by /pr-review Step 7 and /security-audit Step 7 to post findings.
 # The post-plan harness (tools/postplan-harness/harness/adapters/ghad.py) sources
 # it only for review threads: prf_review_threads, list_trusted_open_threads,
@@ -11,12 +12,17 @@
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #
 # Public API:
-#   post_review_findings     PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
-#   post_review_summary      PR_NUMBER REVIEW_TITLE BODY [HEAD_SHA]
+#   post_review_findings      PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
+#   post_review_summary       PR_NUMBER REVIEW_TITLE BODY [HEAD_SHA]
+#   prf_review_threads        PR_NUMBER
+#   prf_review_history        PR_NUMBER
 #   list_open_review_findings PR_NUMBER
-#   resolve_review_finding   PR_NUMBER COMMENT_ID BODY
+#   list_trusted_open_threads PR_NUMBER [--include-outdated]
+#   reply_review_thread       PR_NUMBER COMMENT_ID BODY
+#   resolve_review_finding    PR_NUMBER COMMENT_ID BODY
 #
-# The last two are the DISPOSITION half of the lifecycle: a finding posted as an
+# list_open_review_findings and resolve_review_finding are the DISPOSITION half of the
+# lifecycle: a finding posted as an
 # inline thread stays open forever unless something replies in-thread and calls
 # the resolveReviewThread mutation.  A top-level `gh pr comment` announcing the
 # fix does NOT close the thread — GitHub never associates the two.
@@ -61,10 +67,10 @@ def prf_safe: gsub("<!--"; "<!\u200b--");
 def prf_bc: (.bug_class | if type == "string" then prf_safe else "" end);
 def prf_oi: (.other_instances | if type == "array" then map(select(type == "string") | prf_safe) else [] end);
 def prf_agent_line: ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "<!-- agent: " + . + " -->\n" else "" end);
+def prf_others: if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end;
 def prf_headline: "**" + prf_word + "**"
   + (if (prf_bc | length) > 0 then " · bug class: `" + prf_bc + "`" else "" end)
-  + (if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end)
-  + "\n\n";
+  + prf_others + "\n\n";
 def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + prf_headline;
 def prf_header: prf_header_with("");'
 
@@ -157,6 +163,70 @@ _prf_split_open_dups() {
     jq '[.[] | select(._dup | not) | del(._dup)]' "$dup.marked" > "$inline"
 }
 
+# Roll-up decision. Adds rollup_to (the newest earlier thread's comment id, or null) to each
+# finding. Null means "post as usual". Every branch that is unsure answers null.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+PRF_JQ_ROLLUP='def prf_sq: gsub("\\s+"; " ");
+def prf_same_file($path): type == "string" and startswith($path + ":")
+  and (.[($path | length) + 1:] | test("\\A[0-9]+(-[0-9]+)?\\z"));
+($hist[0] // {}) as $h
+| [.[] | . as $f
+   | (if $h.complete != true then null
+      elif prf_label != "important" then null
+      elif ($f.rollup | type) != "object" then null
+      elif $f.rollup.earlier_fix_broken != false then null
+      elif ($f.bug_class | type) != "string" then null
+      elif $f.other_instances != null and ($f.other_instances | type) != "array" then null
+      elif ($f.rollup.answer_quote | type) != "string" then null
+      elif ($f.rollup.answer_quote | prf_sq | length) < 20 then null
+      elif any(($f.other_instances // [])[]; prf_same_file($f.path) | not) then null
+      else ($f.rollup.answer_quote | prf_sq) as $q
+        | [$h.threads[] | select(.label == "important")
+           | select(.bugClass == $f.bug_class)
+           | select(.path == $f.path)] as $t
+        | if ([$t[].reviewId | numbers] | unique | length) < 2 then null
+          elif any($t[]; .isResolved != true) then null
+          elif any($t[]; (.answers | length) == 0) then null
+          elif (any($t[].answers[]; .evidence | prf_sq | contains($q)) | not) then null
+          else ([$t[].commentId] | max) end
+      end) as $to
+   | . + {rollup_to: $to}]'
+
+# _prf_roll_up PR HEAD FINDINGS_FILE DIR
+#   Replies one roll-up note per earlier thread and writes DIR/kept.json (the findings still
+#   to post) and DIR/rolled.count. Returns 1 when nothing was decided: post every finding.
+#   A finding whose note fails to post goes back into kept.json.
+_prf_roll_up() {
+    local pr="$1" head="$2" src="$3" dir="$4" cid note rolled=0
+    jq -e 'any(.[]; (.rollup | type) == "object")' "$src" >/dev/null 2>&1 || return 1
+    if ! prf_review_history "$pr" > "$dir/history.json"; then
+        echo "post_review_findings: no review history for PR #${pr}; nothing rolled up" >&2
+        return 1
+    fi
+    jq --slurpfile hist "$dir/history.json" "$PRF_JQ_LABEL$PRF_JQ_ROLLUP" "$src" > "$dir/marked.json" || return 1
+    jq '[.[] | select(.rollup_to == null)]' "$dir/marked.json" > "$dir/kept.json" || return 1
+    jq -r '[.[].rollup_to | numbers] | unique[]' "$dir/marked.json" > "$dir/cids.txt" || return 1
+    while IFS= read -r cid; do
+        note="$(jq -r --argjson cid "$cid" --arg head "$head" "$PRF_JQ_LABEL"'
+            [.[] | select(.rollup_to == $cid)]
+            | "<!-- review-rollup: v1 class=" + .[0].bug_class + " head=" + $head + " -->\n"
+              + "**Roll-up** · bug class: `" + .[0].bug_class + "`\n\n"
+              + "This review found \(length) more finding(s) in a class that earlier rounds raised and this PR answered. They do not hold the PR.\n\n"
+              + (map("`\(.path | tostring | prf_safe):\(.line | tostring | prf_safe)` (score \(prf_score))\(prf_others)\n\n" + ((.body // "") | tostring | prf_safe)
+                     + "\n\nEarlier answer: \"" + (.rollup.answer_quote | prf_safe) + "\"") | join("\n\n---\n\n"))' \
+            "$dir/marked.json")" || note=""
+        if [ -n "$note" ] && reply_review_thread "$pr" "$cid" "$note" </dev/null; then
+            rolled=$(( rolled + $(jq --argjson cid "$cid" '[.[] | select(.rollup_to == $cid)] | length' "$dir/marked.json") ))
+        else
+            jq --argjson cid "$cid" --slurpfile kept "$dir/kept.json" \
+                '$kept[0] + [.[] | select(.rollup_to == $cid)]' "$dir/marked.json" > "$dir/kept.new" \
+                && mv "$dir/kept.new" "$dir/kept.json" || return 1
+        fi
+    done < "$dir/cids.txt"
+    printf '%s\n' "$rolled" > "$dir/rolled.count"
+    [ "$rolled" -eq 0 ] || echo "post_review_findings: rolled up ${rolled} finding(s) into earlier threads" >&2
+}
+
 # post_review_findings PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
 #   Partitions findings by label and by whether path:line is in the PR diff.
 #   Important and on-diff → one atomic batch review POST (inline threads).
@@ -165,6 +235,9 @@ _prf_split_open_dups() {
 #     plain gh pr comment naming the file for every entry (only the nit cap
 #     drops findings, and nothing is anchored by guess).
 #   Empty findings array → no-op.
+#   A "Code review" finding may carry "rollup": {"earlier_fix_broken": false,
+#   "answer_quote": "<text>"}. When every PRF_JQ_ROLLUP check passes it becomes a reply
+#   on its newest earlier thread and leaves every count. Otherwise it posts as usual.
 post_review_findings() {
     local prf_imp=0 prf_unanch=0 _prf_in_findings=1
     local pr="$1" head_sha="$2" title="$3" findings_file="$4"
@@ -181,6 +254,20 @@ post_review_findings() {
         trap "rm -rf '$tmp'" EXIT
     else
         trap "rm -rf '$tmp'" RETURN
+    fi
+
+    # Security-audit findings never roll up: only the "Code review" title qualifies.
+    if [ "$title" = "Code review" ] && _prf_roll_up "$pr" "$head_sha" "$findings_file" "$tmp"; then
+        findings_file="$tmp/kept.json"
+        local prf_rolled; prf_rolled="$(cat "$tmp/rolled.count")"
+        if [ "$prf_rolled" -gt 0 ] && [ "$(jq 'length' "$findings_file")" -eq 0 ]; then
+            # Nothing is left to post, so the summary path writes the pr-review-done marker.
+            unset _prf_in_findings
+            rm -rf "$tmp"
+            post_review_summary "$pr" "$title" \
+                "No new issues found. ${prf_rolled} finding(s) repeat a class this PR already answered, and each is a reply on its earlier thread." "$head_sha"
+            return
+        fi
     fi
 
     local count
@@ -400,7 +487,7 @@ post_review_summary() {
         printf '<!-- reviewed-head: %s -->\n' "$head" >> "$out"
     fi
     "$GH_CMD" pr comment "$pr" --body-file "$out" || return 1
-    # Called from post_review_findings, that function posts the run's one marker.
+    # post_review_findings posts the run's one marker itself while it sets _prf_in_findings.
     if [ "$title" = "Code review" ] && [ -z "${_prf_in_findings:-}" ]; then
         prf_post_review_done "$pr" "$head" 0 0 0 || return 1
     fi
@@ -498,8 +585,9 @@ _prf_done_maybe() {
 #   `authorLogin` / `authorType` describe the FIRST comment's author (the thread
 #   root): GraphQL `author.login` and `author.__typename` (`User`, `Bot`, ...).
 #   Both are "" when the root comment or its author is gone. list_trusted_open_threads
-#   is the only consumer that keys on them. The trust rule is written three times:
-#   there, and in the `score` and `agent` filters below. Change all three together.
+#   is the only consumer that keys on them. The trust rule is written four times:
+#   there, in the `score` and `agent` filters below, and in `prf_trusted`. Change all four
+#   together.
 #   `lastBody` / `lastAuthorLogin` / `lastAuthorType` describe the thread's LATEST
 #   comment (GraphQL `comments(last:1)`), which is the root on a single-comment
 #   thread. All three are "" when absent. The post-plan harness reads them to
@@ -548,6 +636,50 @@ prf_review_threads() {
                  lastBody: (.lastComment.nodes[0].body // ""),
                  lastAuthorLogin: (.lastComment.nodes[0].author.login // ""),
                  lastAuthorType: (.lastComment.nodes[0].author.__typename // "")}'
+}
+
+# prf_review_history PR_NUMBER
+#   One JSON object on stdout: {"complete":bool,"threads":[{commentId, reviewId, path,
+#   line, isResolved, label, bugClass, body, answers:[{kind, ref, evidence}]}]}.
+#   Only threads with a trusted root author are listed, and only trusted replies count as
+#   answers. An answer opens with "Fixed in <sha>" or "Deferred to a-jay85/IBL5-backlog#N".
+#   `evidence` is the text a roll-up may quote: what follows the sha or the item number.
+#   complete is false when GitHub holds more threads or replies than this read returned.
+#   Returns 1 and prints nothing when the read fails.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+PRF_JQ_HISTORY='def prf_trusted: (.author.login // "") as $l
+  | $l == "a-jay85" or (.author.__typename // "") == "Bot" or ($l | endswith("[bot]"));
+def prf_root: [(.body // "") | capture("\\A<!-- label: (?<label>[a-z-]+) -->\\r?\\n<!-- score: [0-9.]+ -->\\r?\\n(?:<!-- agent: [A-Za-z0-9_-]{1,32} -->\\r?\\n)?(?<word>\\*\\*[^\\n]*)")] | first;
+def prf_class: [capture("\\A\\*\\*Important\\*\\* · bug class: `(?<c>[a-z0-9]+(?:-[a-z0-9]+)*)`") | .c] | first;
+def prf_answer: (.body // "") as $b
+  | ([$b | capture("\\AFixed in `?(?<ref>[0-9a-f]{7,40})`?(?![0-9A-Za-z-])(?<rest>[\\s\\S]*)\\z")] | first) as $fx
+  | ([$b | capture("\\ADeferred to \\[?a-jay85/IBL5-backlog#(?<ref>[0-9]+)(?![0-9A-Za-z])(?:\\]\\([^()\\s]*\\))?(?<rest>[\\s\\S]*)\\z")] | first) as $df
+  | if $fx then {kind: "fixed", ref: $fx.ref, evidence: $fx.rest}
+    elif $df then {kind: "deferred", ref: $df.ref, evidence: $df.rest}
+    else empty end;
+.data.repository.pullRequest.reviewThreads as $rt
+| {complete: ($rt.pageInfo.hasNextPage == false
+              and all($rt.nodes[]; .comments.pageInfo.hasNextPage == false)),
+   threads: [$rt.nodes[] | . as $t | (.comments.nodes[0] // {}) as $c
+     | select($c.databaseId != null) | select($c | prf_trusted)
+     | ($c | prf_root) as $r
+     | {commentId: $c.databaseId, reviewId: $c.pullRequestReview.databaseId,
+        path: $t.path, line: $t.line, isResolved: $t.isResolved,
+        label: $r.label, bugClass: (($r.word // "") | prf_class), body: ($c.body // ""),
+        answers: [$t.comments.nodes[1:][] | select(prf_trusted) | prf_answer]}]}'
+prf_review_history() {
+    local pr="$1" raw
+    local owner="${REPO_SLUG%%/*}" repo="${REPO_SLUG##*/}"
+    raw="$("$GH_CMD" api graphql -F owner="$owner" -F repo="$repo" -F pr="$pr" -f query='
+        query reviewHistory($owner:String!, $repo:String!, $pr:Int!) {
+          repository(owner:$owner, name:$repo) { pullRequest(number:$pr) {
+            reviewThreads(first:100) { pageInfo { hasNextPage } nodes {
+              isResolved path line
+              comments(first:50) { pageInfo { hasNextPage } nodes {
+                databaseId body author { login __typename } pullRequestReview { databaseId }
+              } } } } } } }')" || return 1
+    [ -n "$raw" ] || return 1
+    printf '%s\n' "$raw" | jq -c "$PRF_JQ_HISTORY"
 }
 
 # list_open_review_findings PR_NUMBER

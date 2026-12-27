@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-12-24
+last_verified: 2026-12-28
 paths: ".github/workflows/**"
 ---
 
@@ -56,7 +56,7 @@ The protection toggle `required_conversation_resolution` makes GitHub refuse any
 
 Master is meant to run with it on so that a thread posted after arming by a standalone `/pr-review`, a `/security-audit`, or a burndown pass cannot merge unanswered once checks go green. Post-plan posts its findings as a plain comment and opens no thread. Auto-merge has no bypass for the toggle, so the tooling keeps open threads near zero and names any that remain:
 
-- Post-plan Phase 4.5 and 4.5b (`tools/postplan-harness/harness/thread_ingestion.py`) reply to and resolve every trusted thread they can: Important, nit, and pre-existing alike. A reply reads `Fixed in <sha> - <reason>` or `Declined: <reason>`. A nit or pre-existing decline closes the thread only for a category in `WONT_FIX_CATEGORIES`. A gate-path decline, a failed fixer call, and an untrusted author's thread stay open for a human.
+- Post-plan Phase 4.5 (`tools/postplan-harness/harness/thread_ingestion.py`) replies to and resolves every trusted thread it can: Important, nit, and pre-existing alike. A reply reads `Fixed in <sha> - <reason>` or `Declined: <reason>`. A nit or pre-existing decline closes the thread only for a category in `WONT_FIX_CATEGORIES`. A gate-path decline, a failed fixer call, and an untrusted author's thread stay open for a human.
 - `bin/pr-triage` puts an armed PR with any open thread, and an unarmed PR held only by an open nit or pre-existing thread, in the `OPEN-THREAD` bucket, which `--arm` never arms. GitHub shows such a PR as `BLOCKED`, the same state as one waiting on checks, so the bucket is where it gets named.
 - `bin/pr-cycle-tick` lists armed PRs with open threads in its stuck DM every tick. `bin/pr-cycle` ranks `OPEN-THREAD` first in its your-turn DM.
 

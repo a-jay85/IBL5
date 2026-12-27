@@ -1,7 +1,7 @@
 """Phase 7 ci-fix carve-out for the .claude/rules byte budget (ADR-0184; see tools/postplan-harness/README.md).
 
 When the only failing CI check is `Static guards` and `bin/check-rules-byte-budget`
-fails locally, the ci-fix fixer may shrink rules files the PR already changes and may
+fails a rules-file size cap locally, the ci-fix fixer may shrink rules files the PR already changes and may
 add one `*-detail.md` companion that carries a `paths:` list. Every decision comes from
 git or a `bin/check-*` exit code; the fixer's own claims never enter the verdict.
 
@@ -35,6 +35,8 @@ class Carveout:
 
 
 ONLY_CAPPED_REASON = "no rules file is over its cap"
+NO_SIZE_CAP_REASON = ("byte budget fails, but on no rules-file size cap; "
+                      "shrinking rule text cannot clear it")
 INACTIVE = Carveout(False, "not evaluated", frozenset())
 
 _TRIM_HINT = (
@@ -45,6 +47,13 @@ _TRIM_HINT = (
 BUDGET_TRIM_HINT = _TRIM_HINT.replace("{script}", BUDGET_SCRIPT)
 _UNPLANNED_TAG_RE = re.compile(r"\[unplanned-scope\]")
 _CAPPED_PATH_RE = re.compile(r"\.claude/[\w./-]+\.md\b")
+
+# The BUDGET_SCRIPT FAIL lines that shrinking rule text can clear: the lazy-tier cap,
+# the always-loaded-tier cap and the aggregate path-unscoped budget. An allow list, so a
+# FAIL line this module has never seen does not activate the carve-out.
+_SIZE_CAP_FAIL_RE = re.compile(
+    r"^FAIL  (?:.+  \d+ bytes  (?:lazy \(path-scoped\)|always-loaded \(path-unscoped\)) tier  cap "
+    r"|aggregate path-unscoped rules: \d+ bytes )")
 
 _SCALAR_RE = re.compile(r"^paths:[ \t]*(\S.*)$")
 _BARE_RE = re.compile(r"^paths:[ \t]*$")
@@ -102,11 +111,20 @@ def frontmatter_paths(text: str) -> list[str]:
     return [g for g in cleaned if g]
 
 
+def _fail_lines(proc) -> list[str]:
+    text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return [ln for ln in text.splitlines() if ln.startswith("FAIL  ")]
+
+
+def has_size_cap_failure(proc) -> bool:
+    """True when at least one FAIL line of a BUDGET_SCRIPT run is a rules-file size cap."""
+    return any(_SIZE_CAP_FAIL_RE.match(ln) for ln in _fail_lines(proc))
+
+
 def only_capped_files_over(proc) -> bool:
     """True when every FAIL line of a BUDGET_SCRIPT run names a capped non-rule file.
     Shrinking a rule cannot clear that failure, so the carve-out has nothing to allow."""
-    text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-    fails = [ln for ln in text.splitlines() if ln.startswith("FAIL  ")]
+    fails = _fail_lines(proc)
     return bool(fails) and all("  capped file  " in ln for ln in fails)
 
 
@@ -125,6 +143,8 @@ def snapshot(names, git, worktree, *, run=subprocess.run) -> Carveout:
         return Carveout(False, "local byte budget passes", frozenset())
     if only_capped_files_over(budget):
         return Carveout(False, ONLY_CAPPED_REASON, frozenset())
+    if not has_size_cap_failure(budget):
+        return Carveout(False, NO_SIZE_CAP_REASON, frozenset())
     try:
         in_diff = frozenset(p for p in git.changed_files("origin/master")
                             if _is_rules_md(p))

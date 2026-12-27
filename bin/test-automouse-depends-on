@@ -70,7 +70,10 @@ setup() {
 
 # make_jsb <rc>: stub bin/jsb-native-wt. Logs its arguments and exits <rc>, where
 # 1 means the plan's branch still holds unmerged jsb-native commits.
+# A claims repo of its own keeps this checkout's automouseclaim records out.
 export AUTOMOUSE_JSB_NATIVE_WT="$TMP/stub/jsb" WORKTREES_ROOT="$TMP/wts"
+export AUTOMOUSE_CLAIMS_REPO="$TMP/claims"
+git init -q "$AUTOMOUSE_CLAIMS_REPO"
 make_jsb() {
     cat > "$TMP/stub/jsb" <<STUB
 #!/usr/bin/env bash
@@ -391,6 +394,37 @@ assert_eq "case 29: handoff branch + unmerged jsb-native work → unmet" "$(eval
 assert_eq "case 29: judges the handoff branch's worktree" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" \
     "--check-merged $TMP/wts/title-slug"
 rm -rf "$TMP/wts"
+
+# Case 30 — no handoff, but the plan claimed another branch, and only that one holds
+# unmerged work → unmet. Another plan's claim is not judged.
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"
+cat > "$TMP/stub/jsb" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/stub/jsb.args"
+[ "\$2" != claimed-slug ]
+STUB
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.claimed-slug.plan alpha
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.other-slug.plan alpha-2
+write_plan "p30" "depends_on: alpha"
+assert_eq "case 30: claimed branch + unmerged jsb-native work → unmet" "$(evaluate p30)" "unmet:alpha"
+assert_eq "case 30: judges the slug's and the claimed branch" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" \
+    "$(printf '%s\n' '--check-branch alpha' '--check-branch claimed-slug')"
+make_jsb 0
+assert_eq "case 30: every branch landed → met" "$(evaluate p30)" "met"
+
+# Case 31 — the claim names the slug itself → judged once
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"
+git -C "$AUTOMOUSE_CLAIMS_REPO" config --unset automouseclaim.claimed-slug.plan
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.alpha.plan alpha
+write_plan "p31" "depends_on: alpha"
+assert_eq "case 31: a claim on the slug itself → met" "$(evaluate p31)" "met"
+assert_eq "case 31: the branch is judged once" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" "--check-branch alpha"
+
+# Case 32 — git cannot read the claims → the plan is not passed
+printf '[broken\n' > "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+assert_eq "case 32: unreadable claims → unmet" "$(evaluate p31)" "unmet:alpha"
+rm -f "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+git init -q "$AUTOMOUSE_CLAIMS_REPO"
 
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 

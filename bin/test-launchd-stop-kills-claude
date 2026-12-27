@@ -228,7 +228,7 @@ case_direct_sites() {
         job_script "direct$i"
         {
             echo 'caff="caffeinate -s"'
-            echo 'SIM_RECAP_CLAUDE_TIMEOUT=60 CLAUDE_TIMEOUT=60 HUNTER_TIMEOUT_SECS=60 CLAUDE_TIMEOUT_S=60'
+            echo 'SIM_RECAP_CLAUDE_TIMEOUT=60 CLAUDE_TIMEOUT=60 HUNTER_TIMEOUT_SECS=60 CLAUDE_TIMEOUT_S=60'  # ambient-env-ok: text written into a job script
             [ "$shape" = trap ] && echo "trap 'exit 143' TERM"
             printf '( cd /tmp && %s "$STUB" )\n' "$found"
             echo 'true'

@@ -219,6 +219,40 @@ tree decl_words <<'EOF'
 EOF
 expect decl_words 0 'OK (1 harnesses'
 
+# The usage isolation library clears the names it exports or unsets, for both rules.
+iso_tree() {
+    tree "$1"
+    mkdir -p "$T/$1/bin/lib"
+    printf '%s\n' 'echo "${IBL5_ISO_DIR:-$HOME/.x}" "${IBL5_OTHER_DIR:-$HOME/.y}"' >"$T/$1/bin/iso-reader"
+    printf '%s\n' 'usage_test_isolate() {' '    unset IBL5_ISO_PCT IBL5_ISO_STOP' \
+        '    export IBL5_ISO_DIR="$1/state"' '}' >"$T/$1/bin/lib/usage-test-isolation.sh"
+}
+iso_tree iso_call <<'EOF'
+usage_test_isolate "$T/usage" || exit 1
+HOME="$T/h" bin/iso-reader
+IBL5_ISO_STOP=5 bin/iso-reader
+EOF
+expect iso_call 1 'bin/test-x:2: [home] HOME is faked, but the caller'"'"'s IBL5_OTHER_DIR'
+expect iso_call 0 'test-x home IBL5_OTHER_DIR' --print-hits
+printf 'test-x home IBL5_OTHER_DIR\n' >"$T/iso_other"
+expect iso_call 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_harness_lib <<'EOF'
+. "$REPO/bin/lib/harness.sh"
+HOME="$T/h" bin/iso-reader
+EOF
+expect iso_harness_lib 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_in_function <<'EOF'
+f() {
+    usage_test_isolate "$T/usage"
+}
+HOME="$T/h" bin/iso-reader
+EOF
+expect iso_in_function 1 'IBL5_ISO_DIR'
+iso_tree iso_absent <<'EOF'
+HOME="$T/h" bin/iso-reader
+EOF
+expect iso_absent 1 'IBL5_ISO_DIR'
+
 # Baseline: a listed hit passes, a line with no hit fails, a malformed line is a usage error.
 printf 'test-x set IBL5_FOO\n' >"$T/listed"
 printf 'test-x set IBL5_FOO\ntest-x set IBL5_GONE\n' >"$T/stale"

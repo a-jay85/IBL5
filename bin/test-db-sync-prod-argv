@@ -765,6 +765,7 @@ assert_eq "RH1 no db-migrate call" "0" "$(count_in 'CALL' "$(cat "$STUB_ARGV_LOG
 assert_match "RH1 lists every pending file in number order" "    $R_198"$'\n'"    $RH_BAD" "$ERR"
 assert_eq "RH1 does not list the unrelated file" "0" "$(count_in "$RH_OTHER" "$ERR")"
 assert_match "RH1 says to apply them all in order" "Apply every one by hand against the local DB, in that order" "$ERR"
+assert_match "RH1 says to run only the preserved-table statements" "run only the statements that change a table listed in bin/db-sync-preserve-tables.txt" "$ERR"
 r_teardown
 
 # RH2: bin/db-migrate fails. The extra post name tells a narrowed history from a rewind.

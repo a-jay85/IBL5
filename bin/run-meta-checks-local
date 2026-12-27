@@ -596,6 +596,7 @@ run_group_end() {
 # only lowers the hit rate); a missing input can replay a stale pass.
 META_INPUTS_test_check_model_pins="bin/test-check-model-pins bin/check-model-pins bin/lib/current-models bin/lib/model-pins-allowlist bin/lib/harness.sh bin/lib/usage-test-isolation.sh"
 META_INPUTS_test_check_engine_freeze="bin/test-check-engine-freeze bin/check-engine-freeze"
+META_INPUTS_test_check_claude_cli_printf_slots="bin/test-check-claude-cli-printf-slots bin/check-claude-cli-invocation bin/lib/shell-words.py bin/lib/shfmt.pin bin/lib/usage-test-isolation.sh"
 META_INPUTS_test_check_pipefail_grep_q="bin/test-check-pipefail-grep-q bin/check-pipefail-grep-q bin/lib/shell-words.py bin/lib/shfmt.pin"
 META_INPUTS_test_check_pipefail_assignment_guard="bin/test-check-pipefail-assignment-guard bin/check-pipefail-assignment-guard"
 
@@ -616,6 +617,7 @@ if [ "$STAGE" = "pre-push" ]; then
     queue_step "test-check-model-pins"         hard "$BIN/test-check-model-pins"
     queue_step "test-check-engine-freeze"      hard "$BIN/test-check-engine-freeze"
     queue_step "check-engine-freeze"           hard "$BIN/check-engine-freeze" "--since=$BASE"
+    queue_step "test-check-claude-cli-printf-slots" hard "$BIN/test-check-claude-cli-printf-slots"
     queue_step "test-check-pipefail-grep-q"    hard "$BIN/test-check-pipefail-grep-q"
     queue_step "check-pipefail-grep-q"         hard "$BIN/check-pipefail-grep-q" "--since=$BASE"
     queue_step "test-check-pipefail-assignment-guard" hard "$BIN/test-check-pipefail-assignment-guard"

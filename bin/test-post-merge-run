@@ -482,6 +482,8 @@ alive() {
     local s; s="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
     case "$s" in ''|*Z*) return 1 ;; esac
 }
+# group_alive <pgid>: live pids in the group; zombies do not count here either.
+group_alive() { ps -A -o pid= -o pgid= -o stat= | awk -v g="$1" '$2 == g && $3 !~ /Z/ { print $1 }'; }
 # stop_case <name> <group|parent|pid> <signal> <plain|deaf>
 #   group  signal the runner's process group
 #   parent the runner is a child of a trap-less shell, as under bin/pr-cycle-tick
@@ -522,7 +524,7 @@ stop_case() {
     h_eq "$name: runner exited" 0 "$(alive "$runner" && echo 1 || echo 0)"
     h_eq "$name: lock never released while the step child lived" 0 "$early"
     h_absent "$name: lock released" "$STATE/lock"
-    h_eq "$name: nothing left in the runner's group (watchdog gone)" "" "$(pgrep -g "$job" || true)"
+    h_eq "$name: nothing left in the runner's group (watchdog gone)" "" "$(group_alive "$job")"
     h_absent "$name: stopped row has no done marker" "$STATE/done/16.row1"
     h_eq "$name: the next row did not run" "" "$(calls)"
     h_eq "$name: a stop sends no DM" "" "$(dms)"

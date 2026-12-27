@@ -146,24 +146,26 @@ stop_watchdog() {
     # Stop the watchdog before its sleep: killing the sleep first lets the watchdog run on to write the marker and send TERM.
     # Read the sleep's pid first, since it is orphaned (ppid 1) once the watchdog dies.
     kids="$(pgrep -P "$STEP_WD" 2>/dev/null || true)"
-    kill "$STEP_WD" 2>/dev/null; wait "$STEP_WD" 2>/dev/null
+    kill "$STEP_WD" 2>/dev/null
+    # In the stop handler, poll instead of `wait`. A group stop also kills the watchdog, and once bash
+    # has reaped it a nested `wait` can block until the step ends, so the step would never be killed.
+    if [ "${1:-}" = stopping ]; then poll_gone "$STEP_WD"; else wait "$STEP_WD" 2>/dev/null; fi
     for kid in $kids; do kill "$kid" 2>/dev/null; done
     STEP_WD=""
 }
-wait_step_group() {   # poll until the step group is empty or the grace runs out
+poll_gone() {         # <pid | -pgid>: poll until it is gone or the grace runs out
     local i=0
-    while [ "$i" -lt "$STOP_GRACE_TICKS" ] && kill -0 -- "-$STEP_PID" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    while [ "$i" -lt "$STOP_GRACE_TICKS" ] && kill -0 -- "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
 }
 on_stop() {           # <exit code>; the EXIT trap then releases the lock
     trap '' TERM INT HUP
-    stop_watchdog
+    stop_watchdog stopping
     if [ -n "$STEP_PID" ]; then
         # The plain pid covers a step that has not reached setpgrp yet.
         kill -TERM -- "-$STEP_PID" 2>/dev/null || kill -TERM "$STEP_PID" 2>/dev/null
-        wait_step_group
+        poll_gone "-$STEP_PID"
         kill -KILL -- "-$STEP_PID" 2>/dev/null
-        wait "$STEP_PID" 2>/dev/null
-        wait_step_group
+        poll_gone "-$STEP_PID"
         log "stopped; killed the running step group $STEP_PID"
     fi
     exit "$1"

@@ -517,4 +517,21 @@ h_contains "prompt_step26: no worktree means no check" "$CM_S26" 'When the direc
 h_eq "prompt_step26: no worktree still checks the plan's branch before dispose done" yes \
     "$(before "$CM_S26" '/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-branch <slug>' 'dispose "${PLAN_FILE%.md}" done')"
 
+# Step 2.6 runs before Step 4 picks <slug>, so it must look the plan's branch up. Run its own block.
+CM_LOOKUP="$(awk '/^```/ { if (inb && index(blk, "automouseclaim")) printf "%s", blk; inb = !inb; blk = ""; next }
+    inb { blk = blk $0 "\n" }' <<< "$CM_S26")"
+CM_CLAIMS="$TMP/claims"
+setup git_q init -q "$CM_CLAIMS"
+setup git_q -C "$CM_CLAIMS" config automouseclaim.title-slug.plan foo-2783
+setup git_q -C "$CM_CLAIMS" config automouseclaim.near-miss.plan foo-27831
+CM_LOOKUP="${CM_LOOKUP//\/Users\/ajaynicolas\/GitHub\/IBL5/$CM_CLAIMS}"
+CM_FILL='<the PLAN_FILE value from the end of this prompt>'
+h_eq "prompt_step26: the lookup prints the branch this plan claimed" title-slug \
+    "$(bash -c "${CM_LOOKUP//"$CM_FILL"/foo-2783.md}" 2>&1)"
+h_eq "prompt_step26: a plan with no claim prints nothing" "" \
+    "$(bash -c "${CM_LOOKUP//"$CM_FILL"/bar-1.md}" 2>&1)"
+h_eq "prompt_step26: the lookup comes before the check" yes \
+    "$(before "$CM_S26" 'automouseclaim' "$CM_CMD")"
+h_contains "prompt_step26: the merged PR's own branch is judged too" "$CM_S26" '--json headRefName'
+
 h_done

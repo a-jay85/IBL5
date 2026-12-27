@@ -210,14 +210,16 @@ merged_pr_url() {
     skipped_plan_merged_pr "$AUTOMOUSE_GH" "$SKIPPED_DIR" "$NIGHTLY_DIR/handoff" "$1"
 }
 
-# jsb_native_landed <slug>: return 0 when the plan leaves no unmerged jsb-native
-# work. Prints the check's verdict. Any failure to run the check returns non-zero.
-jsb_native_landed() {
-    if [ -d "$WORKTREES_ROOT/$1" ]; then
-        "$AUTOMOUSE_JSB_NATIVE_WT" --check-merged "$WORKTREES_ROOT/$1" 2>&1
-    else
-        "$AUTOMOUSE_JSB_NATIVE_WT" --check-branch "$1" 2>&1
-    fi
+# jsb_hold_line <check output>: print the line that names the unlanded work. The
+# check prints one line per branch, and a merged branch can come first.
+jsb_hold_line() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in ''|'jsb-native merged:'*) continue ;; esac
+        printf '%s\n' "$line"
+        return 0
+    done <<< "$1"
+    printf '%s\n' "${1%%$'\n'*}"
 }
 
 # Remove .heartbeat-<pid>-<label> and .cmdpid-<pid>-<label> files whose run pid
@@ -287,8 +289,8 @@ for f in "$SKIPPED_DIR"/*.md; do
     # reason was. The one exception is unmerged jsb-native work: the IBL5 PR
     # says nothing about that repo, so the plan stays held until it lands.
     if pr_url="$(merged_pr_url "$name")"; then
-        if ! jsb_note="$(jsb_native_landed "${name%.md}")"; then
-            echo "held in skipped/: $name (merged PR $pr_url, but ${jsb_note%%$'\n'*})"
+        if ! jsb_note="$(skipped_plan_jsb_landed "$NIGHTLY_DIR/handoff" "$name")"; then
+            echo "held in skipped/: $name (merged PR $pr_url, but $(jsb_hold_line "$jsb_note"))"
             continue
         fi
         if [ "$DRY_RUN" -eq 1 ]; then

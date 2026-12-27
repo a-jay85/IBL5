@@ -203,6 +203,16 @@ gh pr list --state merged --limit 10 --search "$SLUG_WORDS in:title" \
 
 Read the candidate PRs and JUDGE: does a merged PR clearly implement THIS plan's deliverables? This is a SEMANTIC match, not a string match — a renamed or renumbered artifact still counts (PR #895 shipped with different pids and dropped a phase, but it WAS this plan). If you are unsure, do NOT skip on this gate alone — let implementation proceed and rely on the Step 6.5 empty-diff backstop, which is the certain check.
 
+If a merged PR clearly implements this plan, find the branch names it used before you check for jsb-native work. Step 4 has not set `<slug>` yet, and a branch name often differs from the plan's file name. List the branches this plan claimed in earlier attempts:
+
+```bash
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+git -C /Users/ajaynicolas/GitHub/IBL5 config --get-regexp '^automouseclaim\..*\.plan$' \
+    | awk -v p="${PLAN_FILE%.md}" '$2 == p { sub(/^automouseclaim\./, "", $1); sub(/\.plan$/, "", $1); print $1 }'
+```
+
+Add the merged PR's own branch: `gh pr view <number> --repo a-jay85/IBL5 --json headRefName --jq .headRefName`. If either command prints an error, follow the **jsb-native hold** in Step 6.5 and STOP. No output from the first one means the plan claimed no branch, which is fine. Run the check below once for each distinct name, with that name as `<slug>`.
+
 If a merged PR clearly implements this plan and `/Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>` exists from an earlier attempt, first run `/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-merged /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>` as one command. On any non-zero exit, follow the **jsb-native hold** in Step 6.5 and STOP. When the directory does not exist, skip this check. Run `/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-branch <slug>` in its place, as one command, and hold the same way on any non-zero exit. The plan's jsb-native branch outlives its worktree.
 
 If a merged PR clearly implements this plan, take the already-merged disposition (the plan's work shipped — it is DONE, not skipped, so it lands in `done/`):

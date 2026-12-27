@@ -117,6 +117,7 @@ cat > "$TMP/stub-jsb" <<'JSB_EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${STUB_JSB_LOG:-/dev/null}"
 case "$2" in
+  *jsbmixed*) printf 'jsb-native merged: no nested checkout\njsb-native unmerged: branch y holds commits\nabc123\n'; exit 1 ;;
   *jsbheld*) printf 'jsb-native unmerged: branch x holds commits\nabc123\n'; exit 1 ;;
 esac
 echo "jsb-native merged: no branch"
@@ -372,6 +373,26 @@ rm -f "$TMP/jsb.log"
 STUB_JSB_LOG="$TMP/jsb.log" run_heal >/dev/null 2>&1
 h_eq "row16 worktree left: checks the worktree" "--check-merged $TMP/wts/plan-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
 assert_present "row16 worktree hold stays in skipped/" "$NDIR/skipped/plan-merged-jsbheld.md"
+
+# Row 17: the handoff names another branch, so that branch is the one judged.
+setup
+mkplan plan-otherbranch.md
+ln -s "$PDIR/plan-otherbranch.md" "$NDIR/skipped/plan-otherbranch.md"
+mkdir -p "$NDIR/handoff"
+printf '{"branch":"title-merged-jsbheld"}\n' > "$NDIR/handoff/plan-otherbranch.md.json"
+rm -f "$TMP/jsb.log"
+STUB_JSB_LOG="$TMP/jsb.log" run_heal >/dev/null 2>&1
+h_eq "row17 judges the handoff branch" "--check-branch title-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+assert_present "row17 stays in skipped/" "$NDIR/skipped/plan-otherbranch.md"
+assert_gone "row17 not in done/" "$NDIR/done/plan-otherbranch.md"
+
+# Row 18: a "merged" line for the nested checkout comes first → the hold names the reason.
+setup
+mkplan plan-merged-jsbmixed.md
+ln -s "$PDIR/plan-merged-jsbmixed.md" "$NDIR/skipped/plan-merged-jsbmixed.md"
+out=$(run_heal 2>&1)
+h_contains "row18 names the unmerged part" "$out" "but jsb-native unmerged: branch y holds commits)"
+assert_present "row18 stays in skipped/" "$NDIR/skipped/plan-merged-jsbmixed.md"
 
 # Row 14: no merged PR → no move; tombstone is reaped without a gh call.
 setup

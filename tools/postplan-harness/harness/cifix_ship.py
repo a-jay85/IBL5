@@ -176,12 +176,13 @@ def _fence_for(body: str) -> str:
     return "~" * max(3, longest + 1)
 
 
-QUOTE_WITHHELD = "(Proposal withheld: the gitleaks secret scan could not run.)"
+QUOTE_WITHHELD = "(Proposal withheld: the gitleaks secret scan did not clear it.)"
 QUOTE_OVERSIZE = "(Proposal not quoted: it is over the size limit.)"
 
 
 def mask_public(text: str, redact, mask=secret_scan.mask_secrets) -> str:
     """`text` with credentials masked and harness markers defanged, ready to post in public.
+    `mask` also drops invisible characters, so nothing after it can join a secret or a marker.
     Raises secret_scan.ScanUnavailable when the scan cannot run: the caller withholds the text.
     The scan comes before `redact`, which rewrites words such as `token` that gitleaks needs."""
     return _defang_markers(redact(mask(text or "")))

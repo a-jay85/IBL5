@@ -19,6 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import visible_text
+
 MASK = "***"
 SCAN_TIMEOUT = 30
 # The launchd PATH is minimal, so fall back to the usual Homebrew locations.
@@ -36,7 +38,7 @@ _TABLE_HEADER = re.compile(r"\s*\[\[?\s*([A-Za-z0-9_. \t-]+?)\s*\]\]?\s*(?:#.*)?
 _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
 # gitleaks reports a fixed length of a GitHub token, so a longer one would keep its tail.
-_GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+")
+_GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
 
@@ -131,9 +133,28 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
                  timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
                  keep: Optional[re.Pattern] = None) -> str:
-    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value.
+    """Return `visible_text.plain(text)` with every gitleaks finding replaced by `MASK`, so
+    no later step can drop a character and join a secret. Never logs a value.
     `keep` matches fixed text of the harness's own that machines read. It is scanned like
     the rest and never replaced, so it must not match text a model can choose."""
+    scan = {"binary": binary, "config": config, "timeout": timeout, "run": run}
+    plain, spaced = visible_text.plain(text), visible_text.spaced(text)
+    secrets = _find_secrets(plain, **scan)
+    if spaced != plain:
+        for secret in _find_secrets(spaced, **scan):
+            # A finding over several words can hold a space that `plain` lacks. Its short
+            # words would mask ordinary text.
+            secrets += [secret] if secret in plain else [w for w in secret.split() if len(w) > 3]
+    # gitleaks reports some values in a spelling `plain` lacks (decoded, or rewritten in the
+    # scan copy), so nothing can mask them.
+    if any(secret not in plain for secret in secrets):
+        raise ScanUnavailable("gitleaks reported a secret that is not in the text")
+    return _mask_spans(plain, secrets, keep=keep)
+
+
+def _find_secrets(text: str, *, binary: Optional[str], config: Optional[str], timeout: float,
+                  run: Callable) -> list[str]:
+    """Every secret gitleaks reports in `text`."""
     binary = binary or resolve_gitleaks()
     if not binary or not os.access(binary, os.X_OK):
         raise ScanUnavailable("gitleaks not found")
@@ -174,9 +195,4 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
         secrets = _secrets(report)
     if canary not in secrets:
         raise ScanUnavailable("gitleaks did not scan the text")
-    secrets = [s for s in secrets if s != canary]
-    # gitleaks reports some values in a spelling `text` lacks (decoded, or rewritten in the
-    # scan copy), so nothing can mask them.
-    if any(secret not in text for secret in secrets):
-        raise ScanUnavailable("gitleaks reported a secret that is not in the text")
-    return _mask_spans(text, secrets, keep=keep)
+    return [s for s in secrets if s != canary]

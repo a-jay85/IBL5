@@ -13,6 +13,7 @@ import re
 import string
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -105,6 +106,63 @@ def test_public_mask_of_text_the_runner_already_redacted(line):
 ])
 def test_bearer_rule(redact, text, expected):
     assert redact(text) == expected
+
+
+_WRAPPERS = ["{}", '"{}"', "'{}'", "`{}`", "<{}>", "[{}]", "({})", "{{{}}}", '\\"{}\\"', "\"'{}'\""]
+_LETTERS = "".join(random.Random(5231).choices(string.ascii_letters, k=40))
+
+
+@_REDACTORS
+@pytest.mark.parametrize("value", [_RAND40, _LETTERS], ids=["digits", "letters"])
+@pytest.mark.parametrize("word", ["bearer", "Bearer", "BEARER", "bearer token", "Bearer Token",
+                                  "BEARER TOKEN", "bearer_token", "bearerToken", "bearer tokens"])
+def test_bearer_rule_masks_every_wrapped_value(redact, value, word):
+    for sep in (" ", ":", "=", ": ", " : ", " = ", " => ", "\n", "\\n", "\\u003d"):
+        for wrapper in _WRAPPERS:
+            text = "bad " + word + sep + wrapper.format(value) + " end"
+            out = redact(text)
+            _assert_gone(value, out)
+            assert out.startswith("bad " + word), text      # gitleaks needs the word `token`
+            assert out.endswith(" end"), text
+
+
+@_REDACTORS
+@pytest.mark.parametrize("text", [
+    '{{"bearer token": "{}"}}', '{{\\"bearer token\\": \\"{}\\"}}', "h['bearer token'] = '{}'",
+    "bearer token: &quot;{}&quot;", 'say\\nBearer "{}"', "Bearer{}",
+])
+def test_bearer_rule_other_spellings(redact, text):
+    _assert_gone(_RAND40, redact(text.format(_RAND40)))
+
+
+@_REDACTORS
+@pytest.mark.parametrize("wrapper", _WRAPPERS + ["\\n{}\\n", "x{}"])
+def test_the_other_rules_mask_every_wrapped_value(redact, wrapper):
+    for prefix in ("gh" + "p_", "gh" + "s_", "github" + "_pat_"):
+        _assert_gone(_RAND40, redact("see " + wrapper.format(prefix + _RAND40)))
+    _assert_gone(_RAND40, redact(wrapper.format("https://me:" + _RAND40 + "@host/x")))
+    _assert_gone(_RAND40, redact(wrapper.format("https:\\/\\/me:" + _RAND40 + "@host")))
+    _assert_gone(_RAND40, redact(wrapper.format("https://me:p@" + _RAND40 + "@host/x")))
+
+
+@_REDACTORS
+def test_redact_masks_a_server_token_with_dots(redact):
+    token = "gh" + "s_12345_" + "eyJh" + "." + _RAND40 + "." + _LETTERS
+    out = redact("see " + token + " end")
+    assert out == "see *** end"
+    assert cifix_ship.mask_public("see " + token + " end", redact) == "see *** end"
+
+
+@_REDACTORS
+@pytest.mark.parametrize("unit", [
+    "a", "a.", "bearer", "bearer ", "bearer token ", "bearer token:", "bearer=token=", "bearer]", " ",
+    ":", "=", "=>", "] ", "\\/", "://", "://a", "://@", "gh" + "p_", '"', "z@"])
+@pytest.mark.parametrize("lead", ["", "bearer", "bearer token", "bearer token ", "://"])
+def test_redact_is_fast_on_a_long_line(redact, unit, lead):
+    text = lead + unit * (80_000 // len(unit))
+    start = time.process_time()
+    redact(text)
+    assert time.process_time() - start < 2
 
 
 def test_the_two_redact_copies_are_equal():
@@ -384,11 +442,11 @@ def _failure_body(tmp_path, rc, *, log_text="", result="", harness_dir=HARNESS_D
                  for name in ("postplan_public_mask", "postplan_failure_body")]
     (tmp_path / "fn.sh").write_text("\n".join(functions) + "\n")
     log = tmp_path / "run.log"
-    log.write_text(log_text)
+    log.write_bytes(log_text if isinstance(log_text, bytes) else log_text.encode())
     env = dict(os.environ, POSTPLAN_HARNESS_DIR=str(harness_dir), POSTPLAN_LOG_FILE=str(log),
                POSTPLAN_FAILURE_MARKER="<!-- marker -->", POSTPLAN_RUNNING_LABEL="running",
                HARNESS_RESULT=result)
-    r = subprocess.run(["bash", "-c", '. "$1"; postplan_failure_body "$2" lbl now', "_",
+    r = subprocess.run(["/bin/bash", "-c", '. "$1"; postplan_failure_body "$2" lbl now', "_",
                         str(tmp_path / "fn.sh"), str(rc)],
                        capture_output=True, text=True, env=env, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
@@ -451,6 +509,99 @@ def test_failure_body_fence_outlasts_tildes_in_the_log(tmp_path):
 
 def test_failure_body_fence_is_three_tildes_for_a_plain_log(tmp_path):
     assert "\n~~~\nlast ~ line\n~~~\n" in _failure_body(tmp_path, 1, log_text="last ~ line\n")
+
+
+def _between(part):
+    """The assignment with `part` after every character, so no rule matches the raw text."""
+    return part.join("MYSQL_PWD=" + _PW) + part
+
+
+_HIDDEN_SHAPES = {
+    "nul": _between("\0").encode(),
+    "one-nul": ("MYSQL_PWD=" + _PW[:6] + "\0" + _PW[6:]).encode(),
+    "nul-before": ("x\0MYSQL_PWD=" + _PW).encode(),
+    "nul-around-token": ("x\0" + _STRIPE + "\0y").encode(),
+    "utf-16-le-bom": b"\xff\xfe" + ("MYSQL_PWD=" + _PW).encode("utf-16-le"),
+    "utf-16-be-bom": b"\xfe\xff" + ("MYSQL_PWD=" + _PW).encode("utf-16-be"),
+    "utf-8-bom": _between("\ufeff").encode(),
+    "bad-utf-8": b"\xff".join(bytes([b]) for b in ("MYSQL_PWD=" + _PW).encode()),
+    "control-1": _between("\x01").encode(),
+    "delete": _between("\x7f").encode(),
+    "c1": _between("\x85").encode(),
+    "form-feed": _between("\f").encode(),
+    "zero-width-space": _between("\u200b").encode(),
+    "word-joiner": _between("\u2060").encode(),
+    "soft-hyphen": _between("\u00ad").encode(),
+    "bidi": _between("\u202e").encode(),
+    "variation-selector": _between("\ufe0f").encode(),
+    "tag": _between("\U000e0041").encode(),
+    "hangul-filler": _between("\u3164").encode(),
+    "color": _between("\x1b[0;31m").encode(),
+    "color-c1": _between("\x9b0m").encode(),
+    "color-with-nuls": _between("\0\x1b\0[\0" + "0\0m\0").encode(),
+    "link": _between("\x1b]8;;http://x\x07").encode(),
+    "backspace": _between("\b").encode(),
+    "bold": "".join(c + "\b" + c for c in "MYSQL_PWD=" + _PW).encode(),
+    "underline": "".join("_\b" + c for c in "MYSQL_PWD=" + _PW).encode(),
+    "erased-key-name": ("MYSQL_PWD=" + "\b" * 10 + _PW).encode(),
+    "no-break-space": ("pass" + "word\u00a0=\u00a0" + _RAND40).encode(),
+}
+
+
+@pytest.mark.parametrize("shape", _HIDDEN_SHAPES)
+def test_failure_body_masks_a_secret_with_hidden_characters(tmp_path, shape):
+    """bash drops a NUL and a browser hides the rest, so the reader gets the bare value."""
+    out = _failure_body(tmp_path, 1, log_text=b"start\n" + _HIDDEN_SHAPES[shape] + b"\nlast line\n")
+    assert "last line" in out
+    seen = re.sub(r"\x1b\[[0-9;]*m|\x9b0m|\x1b\]8;;http://x\x07|[^!-~\n]", "", out)
+    for value in (_PW, _STRIPE, _RAND40):
+        _assert_gone(value, seen)
+        _assert_gone(value, out)
+
+
+@pytest.mark.parametrize("shape", [s for s in _HIDDEN_SHAPES if "nul" not in s and "utf-16" not in s])
+def test_failure_body_masks_a_result_with_hidden_characters(tmp_path, shape):
+    """An environment variable cannot hold a NUL, so those shapes cannot come this way."""
+    result = os.fsdecode(b"RESULT: denied " + _HIDDEN_SHAPES[shape])
+    out = _failure_body(tmp_path, 3, result=result)
+    assert "RESULT: denied" in out
+    seen = re.sub(r"\x1b\[[0-9;]*m|\x9b0m|\x1b\]8;;http://x\x07|[^!-~\n]", "", out)
+    _assert_gone(_PW, seen)
+    _assert_gone(_RAND40, seen)
+
+
+def test_public_mask_of_a_hidden_value_the_runner_already_redacted():
+    """The runner redacts the RESULT line first, and an escape there hid the value."""
+    once = runner._redact('bad bearer token \x1b[1m"' + _RAND40 + '"\x1b[0m')
+    _assert_gone(_RAND40, cifix_ship.mask_public(once, public_cut.redact))
+
+
+def test_failure_body_cannot_rebuild_a_marker(tmp_path):
+    """bash would drop the NUL after the marker check and post a working marker."""
+    out = _failure_body(tmp_path, 1, log_text=b"<\0!-- pr-ready-verdict -->\n")
+    assert "< !-- pr-ready-verdict -->" in out
+
+
+def test_failure_body_drops_the_line_that_lost_its_start(tmp_path):
+    """The cut takes the key name off, and dropped NULs bring that line into the posted part."""
+    tail = _PW.encode() + b"\0" * (80_000 - len(_PW) - len(b"\nlast line\n")) + b"\nlast line\n"
+    out = _failure_body(tmp_path, 1, log_text=b"MYSQL_PWD=" + tail)
+    assert "last line" in out
+    _assert_gone(_PW, out)
+
+
+def test_public_text_cli_max_bytes_keeps_a_whole_first_line():
+    assert _cli("one\ntwo\nthree\n", "--max-bytes", "10").stdout == "two\nthree\n"
+    assert _cli("one\ntwo\nthree\n", "--max-bytes", "9").stdout == "three\n"
+    assert _cli("one\ntwo\n", "--max-bytes", "8").stdout == "one\ntwo\n"
+
+
+def test_mask_secrets_finds_a_value_only_visible_with_a_blank(monkeypatch):
+    """Two scans: one joins the parts, one keeps them apart. A finding of either is masked."""
+    reports = iter([[], ["abcd1234"], [], ["-----BEGIN KEY abcd1234"]])
+    monkeypatch.setattr(secret_scan, "_find_secrets", lambda t, **k: next(reports))
+    assert secret_scan.mask_secrets("a\0abcd1234") == "a***"
+    assert secret_scan.mask_secrets("-----BEGIN KEY\0abcd1234") == "*** KEY***"
 
 
 def test_failure_body_masks_harness_result(tmp_path):

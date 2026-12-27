@@ -207,7 +207,7 @@ POSTPLAN_STICKY_LIB="${POSTPLAN_STICKY_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")
 # shellcheck source=/dev/null
 [ -r "$POSTPLAN_STICKY_LIB" ] && source "$POSTPLAN_STICKY_LIB"
 
-postplan_public_mask() {   # [--tail N] [--max-chars N]  stdin -> masked text; nonzero = withhold the text
+postplan_public_mask() {   # [--tail N] [--max-chars N] [--max-bytes N]  stdin -> masked text; nonzero = withhold the text
     # Runs inside the detached job (shipped by `declare -f`) and in bin/automouse/run, which
     # sources this file. Neither can resolve a script path. Default: main checkout (ADR-0092).
     local root="${POSTPLAN_HARNESS_DIR:-${HARNESS:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}}"
@@ -228,7 +228,7 @@ postplan_failure_body() {   # <rc> <label> <started>
     fi
     if [ "$rc" = 3 ] && [ -n "${HARNESS_RESULT:-}" ]; then
         cause="$(printf '%s' "$HARNESS_RESULT" | postplan_public_mask)" \
-            || cause="(withheld: the secret scan could not run; see the log)"
+            || cause="(withheld: the secret scan did not clear it; see the log)"
         cause="${cause:0:1200}"   # cut after masking: a cut secret matches no rule
     fi
     if [ "$rc" != stale ]; then
@@ -247,15 +247,17 @@ postplan_failure_body() {   # <rc> <label> <started>
     if [ "$rc" != stale ] && [ -n "$log" ] && [ -r "$log" ]; then
         # Mask first, then keep 5 lines: a key that lost its BEGIN line matches no rule. The
         # largest usual private key is about 13,000 bytes. gitleaks reads 100,000 at a time
-        # and can miss a secret that crosses two reads, so 80,000 fits in one.
+        # and can miss a secret that crosses two reads, so 80,000 fits in one. The one byte
+        # more tells the helper that the log was cut, so it drops the line that lost its start.
         # --max-chars cuts after the mask too: GitHub rejects a comment over 65,536 characters,
         # and `|| true` on the post would hide that. The fence can add 8,001 more on each side.
-        if log_tail="$(tail -c 80000 "$log" 2>/dev/null | postplan_public_mask --tail 5 --max-chars 8000)"; then
+        if log_tail="$(tail -c 80001 "$log" 2>/dev/null \
+            | postplan_public_mask --max-bytes 80000 --tail 5 --max-chars 8000)"; then
             # A log line of tildes must not close the fence, so grow it past every run.
             while [[ "$log_tail" == *"$fence"* ]]; do fence="${fence}~"; done
             printf '\nLast log lines:\n\n%s\n%s\n%s\n' "$fence" "$log_tail" "$fence"
         else
-            printf '\nLast log lines withheld: the secret scan could not run. Read them in the log file above.\n'
+            printf '\nLast log lines withheld: the secret scan did not clear them. Read them in the log file above.\n'
         fi
     fi
     [ "$rc" = 75 ] || printf '\nRe-run with `bin/post-plan-now --auto` once the cause is addressed.\n'

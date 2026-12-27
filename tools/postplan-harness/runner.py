@@ -93,6 +93,7 @@ from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
+from harness import visible_text
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
@@ -4812,20 +4813,29 @@ _TAIL_LINE_LEN = 160
 _TAIL_MAX = 300
 _CMD_MAX = 160
 
+# A character of a value after `bearer`, and what may stand between the two.
+_VALUE = r"""(?:[^\s"'`<>\[\](){}\\,]|\\/)"""
+_GLUE = r"""(?:\\(?:u[0-9a-f]{4}|[nrt])|[\s:\\"'`<\[({]|=>?|[\])}](?=\s*[:=]))"""
+
+# No rule starts with a word edge: in JSON a line break is `\n`, so an `n` stands before the
+# secret. `*` counts as a part of a value, so one the scan masked only in part goes whole.
 _REDACT_RULES = (
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), r"\1***@"),
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "***"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
-    # The value may follow the word `token`, which must stay: gitleaks needs it as a key name.
-    # `*` is in the class so that a value the scan masked only in part goes whole.
-    (re.compile(r"""(?i)\b(bearer\s+(?:token["']?(?:\s*[:=]\s*["']?|\s+(?=[a-z._~+/=*-]*\d)))?)"""
-                r"[A-Za-z0-9._~+/=*-]+"), r"\1***"),
+    (re.compile(r"(:(?:\\?/){2})[^/\s]+@"), r"\1***@"),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
+    (re.compile(r"github_pat_[A-Za-z0-9_*]{20,}"), "***"),
+    # The word `token` stays when a value follows it: gitleaks needs it as a key name. After
+    # only blanks, the next word counts as a value if it has a digit or 20 characters.
+    (re.compile(rf"""(?i)(bearer(?:(?:{_GLUE}+|[_-]?)tokens?(?:\s*(?!\s){_GLUE}+"""
+                rf"""|\s+(?={_VALUE}*\d|{_VALUE}{{20}}))|{_GLUE}+"""
+                rf"""|(?={_VALUE}{{0,30}}\d)(?={_VALUE}{{20}}))){_VALUE}+"""), r"\1***"),
 )
 _STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
 def _redact(text: str) -> str:
-    """Strip credentials from text that is about to reach the RESULT line, block, or DM."""
+    """Strip credentials from text that is about to reach the RESULT line, block, or DM.
+    Invisible characters go first, because a rule cannot see a value past one."""
+    text = visible_text.plain(text)
     for pattern, repl in _REDACT_RULES:
         text = pattern.sub(repl, text)
     return text

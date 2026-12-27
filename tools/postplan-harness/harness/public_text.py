@@ -16,14 +16,21 @@ def main(argv=None) -> int:
                         help="print only the last N lines, cut after masking")
     parser.add_argument("--max-chars", type=int, default=0, metavar="N",
                         help="print a note and only the last N characters, cut after masking")
+    parser.add_argument("--max-bytes", type=int, default=0, metavar="N",
+                        help="read only the last N bytes, without the line that this cuts")
     args = parser.parse_args(argv)
     try:
         # Never import runner here: this text explains a run whose runner may not load.
         from harness import cifix_ship, public_cut
-        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-        # A replaced byte takes three bytes in UTF-8. A log of binary bytes would then outgrow
-        # the one gitleaks read that the caller sized it for, so give each back one byte.
-        text = text.replace("\ufffd", "?")
+        raw = sys.stdin.buffer.read()
+        if 0 < args.max_bytes < len(raw):
+            raw, before = raw[-args.max_bytes:], raw[-args.max_bytes - 1:-args.max_bytes]
+            # The cut can take the key name off a value, and the bare value matches no rule.
+            if before != b"\n":
+                raw = raw.partition(b"\n")[2] or raw
+        # A byte that is not UTF-8 becomes a NUL, which the mask drops like the rest that no
+        # reader sees. A "?" would stay between the characters of a value and hide it.
+        text = raw.decode("utf-8", errors="replace").replace("\ufffd", "\0")
         # Not splitlines(): it also breaks on the carriage returns of a progress bar.
         lines = cifix_ship.mask_public(text, public_cut.redact).split("\n")
         if not lines[-1]:

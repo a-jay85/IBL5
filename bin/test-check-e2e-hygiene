@@ -165,9 +165,8 @@ chmod +x "$TMP/noperl/perl"
 PATH="$TMP/noperl:$PATH" run_case strip-perl-failure-exit2 2 'cannot strip comments from' "$SPEC" 'const a = 1;'
 if [ -n "$CASE_FILTER" ]; then
     [ "$CASES_RUN" -gt 0 ] || { echo "no comment case matches: $CASE_FILTER" >&2; exit 2; }
-    h_done
-    exit $?
 fi
+if [ -n "$CASE_FILTER" ]; then h_done; fi
 
 # --- Blocking patterns ---
 run_case blocking-body-length 1 "$(hit_re 'body\.length')" "$SPEC" \

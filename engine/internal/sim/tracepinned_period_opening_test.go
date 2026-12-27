@@ -30,6 +30,7 @@ type openingGame struct {
 	start   int         // index of the tip-off trip
 	winner  int         // side JSB recorded as the opener when the tip trip returned
 	openers map[int]int // period -> offense at entry of its first trip after the tip
+	last    int         // period of the latest trip read
 }
 
 // loadOpeningTrips reads the capture in file order. A missing file or a missing
@@ -53,8 +54,10 @@ func loadOpeningTrips(t *testing.T) []openingTrip {
 }
 
 // splitOpeningGames cuts the capture at each tip-off and returns an error when it is
-// too thin to pin the alternation: under 2 games, no opener for a period up to 4, or
-// only one side ever winning the tip.
+// too thin to pin the alternation: under 2 games, no opener for a period up to 5, a
+// period that goes down with no tip-off, or only one side ever winning the tip. No
+// captured trip starts in period 5, so its opener is the offense that the last trip
+// of period 4 returned.
 func splitOpeningGames(trips []openingTrip) ([]openingGame, error) {
 	var games []openingGame
 	for i, tr := range trips {
@@ -67,9 +70,16 @@ func splitOpeningGames(trips []openingTrip) ([]openingGame, error) {
 		if len(games) == 0 {
 			return nil, fmt.Errorf("trip %d comes before any tip-off", i)
 		}
-		g := games[len(games)-1]
+		g := &games[len(games)-1]
 		if _, seen := g.openers[tr.In.Period]; !seen {
 			g.openers[tr.In.Period] = tr.In.Offense
+		}
+		if tr.In.Period < g.last {
+			return nil, fmt.Errorf("trip %d goes back to period %d with no tip-off", i, tr.In.Period)
+		}
+		g.last = tr.In.Period
+		if tr.In.Period == 4 && tr.Out.Period == 5 {
+			g.openers[5] = tr.Out.Offense
 		}
 	}
 	if len(games) < 2 {
@@ -87,6 +97,9 @@ func splitOpeningGames(trips []openingTrip) ([]openingGame, error) {
 			if _, ok := g.openers[p]; !ok {
 				return nil, fmt.Errorf("game %d has no opener for period %d", i, p)
 			}
+		}
+		if _, ok := g.openers[5]; !ok {
+			return nil, fmt.Errorf("game %d has no opener for period 5", i)
 		}
 		tipWins[g.winner] = true
 	}
@@ -136,6 +149,8 @@ func TestPeriodOpeningCaptureRejectsThin(t *testing.T) {
 	}{
 		{"single_game", "want at least 2 games", first},
 		{"missing_period_four", "no opener for period 4", append(short, rest...)},
+		{"missing_period_five", "no opener for period 5", append(append([]openingTrip{}, first[:len(first)-1]...), rest...)},
+		{"missing_tip_off", "goes back to period 1 with no tip-off", append(append([]openingTrip{}, first...), rest[1:]...)},
 		{"one_tip_side", "want both sides as tip winner", append(append([]openingTrip{}, first...), first...)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

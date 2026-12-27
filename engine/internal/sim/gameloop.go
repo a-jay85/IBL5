@@ -364,9 +364,12 @@ func periodOpeningOutcome(period int) possOutcome {
 // its elapsed step is at least one second, so every period that starts gets one
 // flip. Odd periods, overtime included, open with the tip winner and even
 // periods with the tip loser. The capture
-// engine/testdata/jsb-captures/period-opening-offense.jsonl pins this rule:
+// engine/testdata/jsb-captures/period-opening-offense.jsonl pins this rule
+// for periods 1 to 4 and for the advance into period 5:
 // TestTracePinnedPeriodOpeningOffense compares it with the offense side JSB
-// held at the first trip of each period.
+// held at the first trip of each period, and with the side it held when the
+// last trip of period 4 returned. No captured trip starts in overtime, so
+// later overtime periods rest on the static read.
 func periodOpeningOffense(period int, tipWinner, tipLoser *teamState) (offense, defense *teamState) {
 	if period%2 == 1 {
 		return tipWinner, tipLoser

@@ -252,6 +252,46 @@ case_failed_up_then_rerun_refused() {
   ! grep -qF 'already up:' <<< "$OUT" || fail failed-up-rerun "printed already up: $OUT"
 }
 
+# The hint keeps the caller's flags, adds --pr for a PR-named stack, and says what data a
+# rebuild loads when no flag named it.
+case_rebuild_hint_flags() {
+  reset_case
+  add_wt b pr-7 running
+  set_failed pr-7
+  run_wp b
+  expect_eq hint-pr "exit" "$RC" 1
+  want hint-pr "hint" "$ERR" "Rebuild it: bin/wt-preview b --fresh --force --pr"
+  want hint-pr "data note" "$ERR" "loads production data; add --seed"
+  STUB_WT_UP_SKIP=1 run_wp b --seed --pr
+  expect_eq hint-flags "exit" "$RC" 1
+  want hint-flags "hint" "$ERR" "Rebuild it: bin/wt-preview b --fresh --force --seed --pr"
+  ! grep -qE -e '--pr.*--pr|production data' <<< "$ERR" || fail hint-flags "extra text: $ERR"
+  reset_case
+  add_wt b b running
+  set_failed b
+  STUB_WT_UP_SKIP=1 run_wp b --force --snapshot "my file.sql.gz"
+  want hint-quoted "hint" "$ERR" 'Rebuild it: bin/wt-preview b --fresh --force --snapshot my\ file.sql.gz'
+  ! grep -qE -e '--pr|--force.*--force|production data' <<< "$ERR" || fail hint-quoted "extra text: $ERR"
+}
+
+# No WT_PREVIEW_PARENT: the worktrees folder is found from a main checkout.
+case_worktrees_folder_resolved() {
+  reset_case
+  rm -rf "${T:?}/checkouts"
+  local dir="$T/checkouts/IBL5"
+  mkdir -p "$dir/.git" "$dir/bin/lib" "$T/checkouts/IBL5-worktrees/b"
+  cp "$T/bin/wt-preview" "$T/bin/wt-stack" "$dir/bin/"
+  cp "$REPO/bin/lib/git-helpers.sh" "$dir/bin/lib/"
+  echo b > "$T/checkouts/IBL5-worktrees/b/.wt-slug"
+  echo running > "$T/state/st-b"
+  RC=0
+  OUT=$(env -u WT_PREVIEW_PARENT HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+    WT_PREVIEW_QUEUE_DIR="$T/home/queue" WT_PREVIEW_LAUNCHCTL="$T/stub/launchctl" \
+    "$dir/bin/wt-preview" b 2>"$T/err") || RC=$?
+  expect_eq worktrees-folder "exit" "$RC" 0
+  want worktrees-folder "stdout" "$OUT" "already up:"
+}
+
 case_failed_up_stopped_refused() {
   reset_case
   add_wt b b stopped
@@ -402,6 +442,8 @@ case_pr_slug_and_pool
 case_docker_start_fails
 case_wt_up_fails
 case_failed_up_then_rerun_refused
+case_rebuild_hint_flags
+case_worktrees_folder_resolved
 case_failed_up_stopped_refused
 case_fresh_skip_still_refused
 case_fresh_rebuild_clears

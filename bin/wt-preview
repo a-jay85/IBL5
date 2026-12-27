@@ -51,7 +51,7 @@ if [ -n "${WT_PREVIEW_PARENT:-}" ]; then
 else
   # shellcheck source=bin/lib/git-helpers.sh
   source "$BIN_DIR/lib/git-helpers.sh"
-  WT_PARENT="$(worktrees_parent_dir "$BIN_DIR/..")"
+  WT_PARENT="$(worktrees_parent_dir "$(cd "$BIN_DIR/.." && pwd)")"
 fi
 
 [ "$#" -ge 1 ] || usage
@@ -109,13 +109,22 @@ stack_running() {
 # refuse_failed_start <slug> <url>: exits 1 when bin/wt-stack has a failed start on record for
 # the container that exists now. A running and a stopped container both keep their ID.
 refuse_failed_start() {
-  local why check_rc
+  local why check_rc a hint="bin/wt-preview $TARGET --fresh --force"
   why=$("$BIN_DIR/wt-stack" check-start "$1" 2>/dev/null)
   check_rc=$?
   [ "$check_rc" -eq 3 ] || return 0
   echo "ERROR: $TARGET came from a failed start, or its bin/wt-up is still running, so its database may be half loaded: $2" >&2
   echo "  $why" >&2
-  echo "  Rebuild it: bin/wt-preview $TARGET --fresh --force" >&2
+  # Repeat the caller's flags, or the pasted line builds with other data or another slug.
+  for a in ${UP_ARGS[@]+"${UP_ARGS[@]}"}; do
+    [ "$a" = --force ] || hint+=" $(printf '%q' "$a")"
+  done
+  # With no flags, only the slug tells how the stack was built.
+  if [ "${#UP_ARGS[@]}" -eq 0 ] && [ "$1" != "$TARGET" ] && [[ "$1" =~ ^pr-[0-9]+$ ]]; then hint+=" --pr"; fi
+  echo "  Rebuild it: $hint" >&2
+  if [ "${#UP_ARGS[@]}" -eq 0 ]; then
+    echo "  That loads production data; add --seed, --no-data or --snapshot <file> if the stack was built with it." >&2
+  fi
   echo "  If you repaired the database by hand, delete the record file named above." >&2
   exit 1
 }

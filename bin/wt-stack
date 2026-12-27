@@ -69,7 +69,7 @@ stack_slug() {
   local name="$1" parent="${WT_STACK_PARENT:-}" s=""
   if [ -z "$parent" ]; then
     # shellcheck source=bin/lib/git-helpers.sh
-    parent=$(source "$BIN_DIR/lib/git-helpers.sh" && worktrees_parent_dir "$BIN_DIR/..") || parent=""
+    parent=$(source "$BIN_DIR/lib/git-helpers.sh" && worktrees_parent_dir "$(cd "$BIN_DIR/.." && pwd)") || parent=""
   fi
   [ -n "$parent" ] && [ -f "$parent/$name/.wt-slug" ] && s=$(head -n 1 "$parent/$name/.wt-slug")
   if (validate_slug "$s") >/dev/null; then printf '%s\n' "$s"; else printf '%s\n' "$name"; fi

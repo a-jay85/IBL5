@@ -47,7 +47,8 @@ slug=$1
 case " $* " in *" --pr "*) slug=pr-7 ;; esac
 if [ "${STUB_WT_UP_NO_CONTAINER:-}" != 1 ]; then
   echo "cid$n" > "$STATE/id-$slug"
-  mkdir -p "$WT_STACK_PARENT/$1"; echo "$slug" > "$WT_STACK_PARENT/$1/.wt-slug"
+  wts="${STUB_WTS:-${WT_STACK_PARENT:-}}"
+  mkdir -p "$wts/$1"; echo "$slug" > "$wts/$1/.wt-slug"
 fi
 # Interrupt the caller and this stub, as a kill of the process group does.
 if [ "${STUB_WT_UP_SIGNAL:-}" = 1 ]; then kill -TERM "$PPID"; kill -TERM "$$"; fi
@@ -124,6 +125,27 @@ case_pr_start_uses_pr_slug() {
   expect_eq pr-start "stop stdout" "$OUT" "STACK: stopped"
   expect_eq pr-start "marker after stop" "$(marker_of pr-7)" ABSENT
   [ ! -f "$T/state/id-pr-7" ] || fail pr-start "the PR stack is still up"
+}
+
+# No WT_STACK_PARENT: the helper finds the worktrees folder itself, from a main checkout and
+# from a linked worktree.
+case_worktrees_folder_resolved() {
+  local root dir
+  for root in IBL5 IBL5-worktrees/helper; do
+    reset_case
+    rm -rf "${T:?}/checkouts"
+    dir="$T/checkouts/$root"
+    mkdir -p "$dir/bin/lib" "$T/checkouts/IBL5/.git/worktrees/helper"
+    [ "$root" = IBL5 ] || echo "gitdir: $T/checkouts/IBL5/.git/worktrees/helper" > "$dir/.git"
+    cp "$T/bin/wt-stack" "$T/bin/wt-up" "$T/bin/wt-down" "$dir/bin/"
+    cp "$REPO/bin/lib/git-helpers.sh" "$dir/bin/lib/"
+    RC=0
+    OUT=$(env -u WT_STACK_PARENT HOME="$T/home" STATE="$T/state" PATH="$T/stub:$PATH" \
+      STUB_WTS="$T/checkouts/IBL5-worktrees" "$dir/bin/wt-stack" start p1 --seed --pr 2>"$T/err") || RC=$?
+    expect_eq "worktrees-folder ($root)" "start exit" "$RC" 0
+    expect_eq "worktrees-folder ($root)" "start stdout" "$OUT" "STACK: started"
+    expect_eq "worktrees-folder ($root)" "marker" "$(marker_of pr-7)" cid1
+  done
 }
 
 # The user built the PR stack by hand, then an agent's start builds nothing.
@@ -438,6 +460,7 @@ case_user_owned_known_failed
 case_record_bad_input
 case_interrupted_start_is_recorded
 case_pr_start_uses_pr_slug
+case_worktrees_folder_resolved
 case_pr_stack_of_user_not_claimed
 case_bad_slug_file_ignored
 case_skip_on_stopped_stack_not_owned

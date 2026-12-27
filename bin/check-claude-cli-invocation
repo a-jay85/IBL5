@@ -43,7 +43,7 @@
 #                           ("*.md", '*.md', \*.md) passes
 #                         Deny-list values are never read, but a word after a deny flag that
 #                         matches the argv expansion or the backtick and glob item is a finding.
-#   printf-unparsed       a printf format that names claude before a flag decodes to text
+#   printf-unparsed       a printf that names claude before a flag writes text
 #                         shfmt cannot parse, so its runner cannot be checked. Write
 #                         the runner as a file.
 #
@@ -52,8 +52,12 @@
 # (such as -pc) before any "--", at a real command position: the start of a
 # simple command, after timeout/caffeinate/env/exec/nohup/command/nice/perl wrappers,
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
-# printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
-# \xHH, %%) and read as the runner script it emits.
+# printf: the text it writes is read as the runner script it emits. The format is decoded the
+# way printf decodes it (\n, \t, octal, \xHH, %%), each argument fills its slot (%s, %b, %c, %q,
+# with width and precision), and the format repeats while arguments remain. A slot filled by
+# "$CLAUDE_BIN" or $(command -v claude) reads as claude. A slot filled by any other lone variable
+# or command substitution stays as written. printf -v is read too, and a format held in a
+# variable is read as '%s\n'.
 # A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
 # reads it, directly, behind a wrapper prefix (timeout 600 bash, env A=1 bash) or as a later
 # pipe stage (cat <<EOF | bash); one that names claude and does not parse is a
@@ -81,6 +85,9 @@
 # Not traced (each can still widen a call; reviewers must catch these by hand):
 #   - a command held in a string and run later, such as CMD="claude -p"; $CMD x,
 #     env -S 'claude -p', bash -c "$S" or bash <<< 'claude -p'
+#   - a printf slot filled by a variable that neither spells claude nor is assigned from a
+#     claude value, such as printf '%s -p x' "$bin"
+#   - a printf argument that expands to several words ("$@", "${A[@]}"), read as one slot
 #   - flags appended to an array after its literal, such as CMD+=(--agents "$J")
 #   - flags that arrive only through "$@" (bin/burndown-loop passes --disallowedTools
 #     to bl_run_session), and the body of a function that execs an array
@@ -390,11 +397,15 @@ function print_exp(k,    v) {
     v = exp_name(tx[k])
     return (v != "" && (index(tolower(v), "print") > 0 || (v in pvar)))
 }
+# claude_value: lowercased text that resolves to the claude binary, by name, through a CLAUDE-named
+# variable, or by a lookup with a redirect or fallback: $(command -v claude 2>/dev/null || true)
+function claude_value(lv) {
+    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) return 1
+    return (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/)
+}
 function note_assign(p, v,    nm, lv) {
     nm = p; sub(/\+?=$/, "", nm); sub(/\[.*$/, "", nm); lv = tolower(v)
-    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
-    # a lookup with a redirect or fallback after the name: $(command -v claude 2>/dev/null || true)
-    if (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/) calias[nm] = 1
+    if (claude_value(lv)) calias[nm] = 1
     if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
 }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
@@ -1120,20 +1131,16 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         }
     }
     if (inner) return
-    # printf emitters: every quoted format is read as the runner it writes; analyze() decides whether it holds a call site
+    # printf emitters: the text each printf writes, with its slots filled, is read as the runner it writes; analyze() decides whether it holds a call site
     for (i = 1; i <= ntk; i++) {
         if (tt[i] != "W" || tx[i] != "printf") continue
         s = stmt_start(i); ok = 1
         for (j = s; j < i; j++) if (!ptok_ok(j)) { ok = 0; break }
         if (!ok) continue
-        k = i + 1
-        while (tt[k] == "W" && tx[k] ~ /^-/) k++
-        if (tt[k] != "X") continue
-        t = tx[k]
-        if (substr(t, 1, 1) != sq && substr(t, 1, 1) != "\"") continue
-        if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
+        t = pf_read(i); k = pf_fk
+        if (k == 0) continue
         npf++
-        pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]; pf_q[npf] = substr(t, 1, 1)
+        pf_text[npf] = t; pf_line[npf] = tl[k]
         site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
@@ -1141,30 +1148,19 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
     }
 }
 
-# pf_decode: the text printf writes for format s, read from a shell word quoted with q.
-# A "..." word first loses the backslash before \ " $ and ` (bash double-quote rules).
-# printf then decodes \\ \a \b \e \E \f \n \r \t \v \" \' \?, octal \NNN, \xHH,
-# \uHHHH, \UHHHHHHHH and %%. An escape for NUL or a code point above 127 stays as
-# written, since it cannot spell an ASCII flag character. Any other escape stays as written.
-function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
-    hex = "0123456789abcdef"
-    if (q == "\"") {
-        out = ""; n = length(s)
-        for (i = 1; i <= n; i++) {
-            c = substr(s, i, 1); nx = substr(s, i + 1, 1)
-            if (c == "\\" && nx != "" && index("\\\"$`", nx) > 0) { out = out nx; i++; continue }
-            out = out c
-        }
-        s = out
-    }
-    out = ""; n = length(s)
+# pf_decode: the backslash escapes in s, decoded as printf decodes a format (b = 0) or a %b argument
+# (b = 1): \\ \a \b \e \E \f \n \r \t \v, octal \NNN, \xHH, \uHHHH and \UHHHHHHHH. A format also decodes
+# \" \' \?. A %b argument keeps those three, reads \0NNN, and \c ends all output (pf_stop). An escape
+# for NUL or a code point above 127 stays as written, since it cannot spell an ASCII flag character.
+function pf_decode(s, b,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
+    hex = "0123456789abcdef"; out = ""; n = length(s)
     for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
-        if (c == "%" && substr(s, i + 1, 1) == "%") { out = out "%"; i++; continue }
         if (c != "\\" || i == n) { out = out c; continue }
         nx = substr(s, i + 1, 1)
-        if (nx in PF_ESC) { out = out PF_ESC[nx]; i++; continue }
-        if (nx ~ /[0-7]/) { base = 8; mx = 3; j = i + 1 }
+        if (b && nx == "c") { pf_stop = 1; return out }
+        if ((nx in PF_ESC) && !(b && index("\"?" sq, nx) > 0)) { out = out PF_ESC[nx]; i++; continue }
+        if (nx ~ /[0-7]/) { base = 8; mx = 3; j = i + 1; if (b && nx == "0") j++ }
         else if (nx == "x") { base = 16; mx = 2; j = i + 2 }
         else if (nx == "u") { base = 16; mx = 4; j = i + 2 }
         else if (nx == "U") { base = 16; mx = 8; j = i + 2 }
@@ -1179,6 +1175,111 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
         out = out sprintf("%c", v); i = j - 1
     }
     return out
+}
+# pf_quote: v as one shell word, for %q and %Q.
+function pf_quote(v,    out, i, c) {
+    if (v ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/) return v
+    out = sq
+    for (i = 1; i <= length(v); i++) { c = substr(v, i, 1); out = out (c == sq ? sq "\\" sq sq : c) }
+    return out sq
+}
+# pf_expand: the text printf writes for format f and arguments pa[1..na]. pk[i] is 0 when the value of
+# argument i is unknown; its conversion then stays in the text as written, as number and date
+# conversions always do. The format repeats while arguments remain. A missing argument is empty.
+# Padding stops at 64 columns, because a longer run of blanks splits words the same way.
+function pf_expand(f, na,    out, run, n, i, c, a, used, cv, spec, wd, pr, hasp, v, kn, left, rest) {
+    out = ""; a = 0; n = length(f); pf_stop = 0
+    do {
+        used = 0; run = ""
+        for (i = 1; i <= n; i++) {
+            c = substr(f, i, 1)
+            if (c == "\\" && i < n && substr(f, i + 1, 1) != "%") { run = run substr(f, i, 2); i++; continue }
+            if (c != "%") { run = run c; continue }
+            if (substr(f, i + 1, 1) == "%") { out = out pf_decode(run, 0) "%"; run = ""; i++; continue }
+            rest = substr(f, i)
+            if (match(rest, /^%[-+ #0]*[0-9]*\([^)]*\)T/)) { out = out pf_decode(run, 0) substr(rest, 1, RLENGTH); run = ""; i += RLENGTH - 1; a++; used = 1; continue }
+            if (!match(rest, /^%[-+ #0]*([*]|[0-9]+)?([.]([*]|-?[0-9]+)?)?[hjlLtz]*[A-Za-z]/)) { run = run c; continue }
+            spec = substr(rest, 1, RLENGTH); i += RLENGTH - 1; cv = substr(spec, RLENGTH, 1)
+            out = out pf_decode(run, 0); run = ""; used = 1
+            wd = 0; pr = -1; hasp = index(spec, "."); left = (spec ~ /^%[+ #0]*-/)
+            v = hasp ? substr(spec, 1, hasp - 1) : spec
+            if (index(v, "*")) { a++; if (a <= na && pk[a] && pa[a] ~ /^-?[0-9]+$/) wd = pa[a] + 0; if (wd < 0) { left = 1; wd = -wd } }
+            else if (match(v, /[1-9][0-9]*/)) wd = substr(v, RSTART, RLENGTH) + 0
+            if (hasp) {
+                v = substr(spec, hasp + 1)
+                if (substr(v, 1, 1) == "*") { a++; if (a > na) pr = 0; else if (pk[a] && pa[a] ~ /^[0-9]+$/) pr = pa[a] + 0 }
+                else if (v !~ /^-/) pr = v + 0
+            }
+            a++
+            if (cv !~ /[sbcqQn]/) { out = out spec; continue }
+            if (cv == "n") continue
+            if (a > na) { v = ""; kn = 1 } else { v = pa[a]; kn = pk[a] }
+            if (!kn) { out = out spec; continue }
+            if (cv == "b") v = pf_decode(v, 1)
+            if (cv == "c") v = substr(v, 1, 1)
+            if (cv == "Q" && pr >= 0) v = substr(v, 1, pr)
+            if (cv == "q" || cv == "Q") v = pf_quote(v)
+            else if (cv != "c" && pr >= 0) v = substr(v, 1, pr)
+            if (wd > 64) wd = 64
+            while (length(v) < wd) v = left ? v " " : " " v
+            out = out v
+            if (pf_stop) return out
+        }
+        out = out pf_decode(run, 0)
+    } while (used && a < na)
+    return out
+}
+# pf_dq: the text of a double-quoted body t, with each $(...) and backtick substitution replaced by %s.
+# The main pass already reads the commands inside those. pf_ok is 0 when t is not one plain body.
+function pf_dq(t,    out, i, j, n, c, d) {
+    out = ""; n = length(t); pf_ok = 1
+    for (i = 1; i <= n; i++) {
+        c = substr(t, i, 1)
+        if (c == "\\") { d = substr(t, i + 1, 1); if (d == "\n") { i++; continue } if (d != "" && index("\\\"$`", d) > 0) { out = out d; i++; continue } }
+        if (c == "\"") { pf_ok = 0; return "" }
+        if (c == "`") { j = index(substr(t, i + 1), "`"); if (j == 0) { pf_ok = 0; return "" } out = out "%s"; i += j; continue }
+        if (c == "$" && substr(t, i + 1, 1) == "(") {
+            d = 0
+            for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "(") d++; else if (c == ")" && --d == 0) break }
+            if (j > n) { pf_ok = 0; return "" }
+            out = out "%s"; i = j; continue
+        }
+        out = out c
+    }
+    return out
+}
+# pf_fill: the text argument word j puts in its slot. A word that names the claude binary reads as
+# "claude". Any other lone variable is unknown (pf_known = 0).
+function pf_fill(j,    t, r) {
+    pf_known = 1; t = tx[j]; pf_ok = 0
+    if (tt[j] == "X" && t ~ PF_LONE_RE) { if (is_claude_word(j)) return "claude"; pf_known = 0; return "" }
+    if (length(t) > 1 && t ~ /^"/ && t ~ /"$/) r = pf_dq(substr(t, 2, length(t) - 2))
+    else if (t ~ /^(\$\(|`)/) r = pf_dq(t)
+    if (!pf_ok) return tv[j]
+    if (r == "%s" && tv[j] != "%s" && claude_value(tolower(tv[j]))) return "claude"
+    return r
+}
+# pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
+# none. A format held in a variable or a command substitution is read as '%s\n'.
+function pf_read(i,    j, n, w, na, k) {
+    n = 0; pf_fk = 0
+    for (j = i + 1; j <= ntk; j++) {
+        if (tt[j] == "(") { j = skip_nested(j); continue }
+        if (tt[j] == "R") { j += redir_owns(j); continue }
+        if (tt[j] != "W" && tt[j] != "X") break
+        pw[++n] = j
+    }
+    w = 1
+    while (w <= n && tt[pw[w]] == "W" && tx[pw[w]] ~ /^-/) {
+        if (tx[pw[w]] == "--") { w++; break }
+        w += (tx[pw[w]] == "-v") ? 2 : 1
+    }
+    if (w > n) return ""
+    k = pw[w]; na = 0
+    for (w++; w <= n; w++) { na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known }
+    pf_fk = k
+    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != "%s" && pf_fill(k) == "%s")) return pf_expand("%s\\n", na)
+    return pf_expand(tv[k], na)
 }
 
 # The fail-closed pass: a claude call the strict pass did not turn into a site.
@@ -1253,7 +1354,7 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
     fallback_scan(cur)
     for (p = 1; p <= nhb; p++) if (!cli_ok_line(hdoc_bad[p])) report(cur, hdoc_bad[p], "runner-unparsed", "a runner heredoc that names claude is not parseable shell; fix its syntax or write the runner as a file")
     for (p = 1; p <= npf; p++) {
-        txt = pf_decode(pf_text[p], pf_q[p])
+        txt = pf_text[p]
         # Skip a payload that cannot name claude: drop quotes, backslashes, $ and newlines (which can split the word) and look for it.
         # One walker spawn per printf cost ~0.05s each, about 150s over bin/.
         joined = txt; gsub(PF_SPLIT_RE, "", joined)
@@ -1293,6 +1394,8 @@ BEGIN {
     sq = sprintf("%c", 39)
     RE_SPECIAL = "[" sq "\"$\\\\]"
     # An unparseable printf payload is a runner only when claude is followed by a flag; a log line naming claude is prose.
+    # one variable and nothing else: $x, "$x", "${x:-y}", "${x:-${y}}"
+    PF_LONE_RE = "^\"?\\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|\\{([^{}]|\\{[^{}]*\\})*\\})\"?$"
     PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
     PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+-"   # matched against the lowercased payload
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1

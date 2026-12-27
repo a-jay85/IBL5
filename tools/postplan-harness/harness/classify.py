@@ -1335,15 +1335,15 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     up to (not including) the next heading of any level, or EOF.
     Returns `(new_body, stripped)`. A heading inside a fence or an HTML comment
     neither starts nor ends the section, so a fenced example stays whole
-    (backlog#2738). When `_top_level_lines` cannot tell what is fenced, the cut
-    ignores fences: a section left in a PR body can clear the manual-testing hold.
+    (backlog#2738). Past the point where `_top_level_lines` cannot tell what is fenced,
+    any heading counts: a section left in a PR body can clear the manual-testing hold.
     """
     span = _manual_testing_span(body, _NEXT_HEADING_RE)
     if span is None:
-        m = _MANUAL_HEADING_RE.search(body)
-        if not m or all(visible is not None for _, visible in _top_level_lines(body)):
+        m = first_unhidden(_MANUAL_HEADING_RE, body)
+        if not m:
             return body, False
-        n = _NEXT_HEADING_RE.search(body, m.end())
+        n = first_unhidden(_NEXT_HEADING_RE, body, m.end())
         span = m.start(), n.start() if n else len(body)
     return body[:span[0]] + body[span[1]:], True
 
@@ -1621,6 +1621,26 @@ def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
             para = None
 
 
+def hidden_line_starts(body: str) -> set[int]:
+    """Start offsets of the lines `_top_level_lines` is sure are in a fence or HTML block."""
+    hidden: set[int] = set()
+    pos = 0
+    for line, visible in _top_level_lines(body):
+        if visible is False:
+            hidden.add(pos)
+        pos += len(line)
+    return hidden
+
+
+def first_unhidden(pattern: re.Pattern[str], body: str, pos: int = 0) -> re.Match[str] | None:
+    """The first match of a `^`-anchored heading pattern at or after `pos` that does not
+    start on a line known to be inside a fence or HTML block. A line the scanner cannot
+    judge counts, so a real heading is never missed.
+    """
+    hidden = hidden_line_starts(body)
+    return next((m for m in pattern.finditer(body, pos) if m.start() not in hidden), None)
+
+
 def _manual_testing_span(
         body: str, end_re: re.Pattern[str] = _NEXT_SECTION_RE) -> tuple[int, int] | None:
     """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
@@ -1631,8 +1651,9 @@ def _manual_testing_span(
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
     from fixer edits. None when there is no such heading, and also when
     `_top_level_lines` cannot tell what is fenced: callers then append at the end or
-    leave the body alone, so no edit splits a code block. An append after a fence that
-    never closes still lands inside that fence.
+    leave the body alone, so no edit splits a code block. The strip is the exception: it
+    falls back to `first_unhidden`. An append after a fence that never closes still lands
+    inside that fence.
     """
     start = None
     pos = 0

@@ -64,15 +64,25 @@ class ManualTestingResult:
 
 
 def pending_rows(body: str) -> list[tuple[str, str, bool]]:
-    """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section."""
-    lines = (body or "").splitlines()
+    """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section.
+
+    A heading inside a fence or HTML block neither starts nor ends the section.
+    """
+    from harness.classify import hidden_line_starts
+
+    body = body or ""
+    hidden = hidden_line_starts(body)
     section: list[str] = []
     in_sec = False
-    for line in lines:
-        if re.match(r"^## Manual Testing", line):
+    pos = 0
+    for raw in body.splitlines(keepends=True):
+        line = raw.rstrip("\r\n")
+        is_heading = line.startswith("## ") and pos not in hidden
+        pos += len(raw)
+        if is_heading and line.startswith("## Manual Testing"):
             in_sec = True
             continue
-        if in_sec and re.match(r"^## ", line):
+        if in_sec and is_heading:
             break
         if in_sec:
             section.append(line)

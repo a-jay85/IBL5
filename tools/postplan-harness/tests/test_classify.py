@@ -611,6 +611,17 @@ def test_strip_unclosed_fence_hides_heading_to_eof():
     assert strip_manual_testing_section(body) == (body, False)
 
 
+def test_strip_unknown_fence_state_still_keeps_a_known_fenced_example():
+    # The fence is certain, the indented one after it is not. Only the real section goes.
+    example = "```markdown\n## Manual Testing\n\n- [ ] **Row 9** example\n```\n\n"
+    unknown = "Text\n2. a\n\n  ```\n  b\n  ```\n\n"
+    real = "## Manual Testing\n\n- [ ] **Row 1** real\n\n"
+    body = example + unknown + real + "## Notes\n\nkeep\n"
+    assert any(visible is None for _, visible in _top_level_lines(body))
+    assert strip_manual_testing_section(body) == (example + unknown + "## Notes\n\nkeep\n", True)
+    assert strip_manual_testing_section(example + unknown) == (example + unknown, False)
+
+
 # `_top_level_lines` gives up on a fence indented under a list-like line. The strip
 # must still cut: a section left in the body can clear the manual-testing hold.
 @pytest.mark.parametrize("tail", ["## Other\n", ""], ids=["next-heading", "eof"])

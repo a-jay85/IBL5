@@ -256,6 +256,23 @@ def test_pending_rows():
     assert len([r for r in rows if "bin/test-foo" in r[0]]) == 0
 
 
+def test_pending_rows_skips_a_fenced_example():
+    example = "```markdown\n## Manual Testing\n\n- [ ] **Row 9** — example\n\n## Notes\n```\n\n"
+    real = "## Manual Testing\n\n- [ ] **Row 1** — real\n"
+    assert [r[0] for r in mt.pending_rows(example + real)] == ["Row 1"]
+    assert mt.pending_rows(example) == []
+
+
+def test_pending_rows_fenced_heading_does_not_end_the_section():
+    body = "## Manual Testing\n\n```\n## Notes\n```\n\n- [ ] **Row 1** — real\n\n## Notes\n- [ ] **Row 2** — no\n"
+    assert [r[0] for r in mt.pending_rows(body)] == ["Row 1"]
+
+
+def test_pending_rows_still_found_when_fence_state_is_unknown():
+    body = "Text\n2. a\n\n  ```\n  b\n  ```\n\n## Manual Testing\n\n- [ ] **Row 1** — real\n"
+    assert [r[0] for r in mt.pending_rows(body)] == ["Row 1"]
+
+
 # ---------------------------------------------------------------------------
 # resolve_slug
 # ---------------------------------------------------------------------------

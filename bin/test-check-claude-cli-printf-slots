@@ -151,33 +151,33 @@ same() {
     # shellcheck disable=SC2059
     want="$(printf -- "$f" "$@" 2> /dev/null; echo .)"
     got="$(env "${e[@]}" awk -f "$EXP" 2>&1; echo .)"
-    if [ "$got" = "$want" ]; then pass "bash_$name"; else fail "bash_$name (want $(printf '%q' "$want"), got $(printf '%q' "$got"))"; fi
+    if [ "$got" = "$want" ]; then pass "$name"; else fail "$name (want $(printf '%q' "$want"), got $(printf '%q' "$got"))"; fi
 }
-same reuse '%s\n' a b c
-same reuse_partial '%s-%s\n' a b c
-same percent '%%s %s' x
-same b_escapes '%b' 'a\tb\x41\0101\101'
-same s_keeps_escapes '%s' 'a\tb'
-same b_stop '%b|%s' 'x\cy' z
-same b_dquote '%b' 'a\"b'
-same b_squote '%b' "a\\'b"
-same b_question '%b' 'a\?b'
-same format_quotes 'a\"b\?c'
-same width '[%5s][%-5s]' ab cd
-same precision '%.3s' abcdef
-same star_width '%*s|' 6 ab
-same star_left '%-*s|' 6 ab
-same star_negative '%*s|' -6 ab
-same star_precision '%.*s|' 2 abcd
-same zero_precision '%.0s-' 1 2 3
-same escaped_percent '\x25s' q
-same backslash_percent 'a\%s' q
-same double_backslash '\\n%s' x
-same chars '%c%c' xyz pq
-same no_slot 'none' a b
-same no_args '%s %s'
-same q_plain '%q' plain
-same format_c '%s\c%s' a b
+same bash_reuse '%s\n' a b c
+same bash_reuse_partial '%s-%s\n' a b c
+same bash_percent '%%s %s' x
+same bash_b_escapes '%b' 'a\tb\x41\0101\101'
+same bash_s_keeps_escapes '%s' 'a\tb'
+same bash_b_stop '%b|%s' 'x\cy' z
+same bash_b_dquote '%b' 'a\"b'
+same bash_b_squote '%b' "a\\'b"
+same bash_b_question '%b' 'a\?b'
+same bash_format_quotes 'a\"b\?c'
+same bash_width '[%5s][%-5s]' ab cd
+same bash_precision '%.3s' abcdef
+same bash_star_width '%*s|' 6 ab
+same bash_star_left '%-*s|' 6 ab
+same bash_star_negative '%*s|' -6 ab
+same bash_star_precision '%.*s|' 2 abcd
+same bash_zero_precision '%.0s-' 1 2 3
+same bash_escaped_percent '\x25s' q
+same bash_backslash_percent 'a\%s' q
+same bash_double_backslash '\\n%s' x
+same bash_chars '%c%c' xyz pq
+same bash_no_slot 'none' a b
+same bash_no_args '%s %s'
+same bash_q_plain '%q' plain
+same bash_format_c '%s\c%s' a b
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

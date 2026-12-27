@@ -2102,7 +2102,70 @@ case_cloud_notes() {
     h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
+case_gh_words() {  # which words belong to a gh call: shell quoting, nesting and comments
+    local body
+    read -r -d '' body <<'PLAN' || true
+Run `grep -n "gh pr list" f; bash -c "git -C /x status"` now.
+PLAN
+    tests_only_case 'gh-words: a search string is no call' "$body"
+    # With the space, a call read past the closing quote keeps the verb "list" and picks up -C.
+    tests_only_case 'gh-words: a search string ends at its quote' "${body/pr list\"/pr list \"}"
+    tests_only_case 'gh-words: plain prose is no call' 'The words "gh pr list" and "git -C /x" in plain prose'
+    rule_case 'gh-words: flag inside bash -c' 'Run `bash -c "gh pr list -C x --json number"`.' \
+        'uses a gh pr list flag the cloud lacks: -C'
+    read -r -d '' body <<'PLAN' || true
+Run `bash -c "gh pr list --search \"a -C b\" -Z"; git -C /x` now.
+PLAN
+    new_env
+    mk_plan "$body"
+    run_cb demo --dry-run
+    h_eq "gh-words: nested quotes: exit 3" 3 "$RC"
+    h_contains "gh-words: a flag after the escaped quotes is read" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: -Z'
+    h_not_contains "gh-words: a flag inside the escaped quotes is no flag" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: -C'
+    read -r -d '' body <<'PLAN' || true
+Don't run it.
+Run `gh pr list -Q` now.
+PLAN
+    rule_case 'gh-words: a prose apostrophe opens no quote' "$body" 'uses a gh pr list flag the cloud lacks: -Q'
+
+    read -r -d '' body <<'PLAN' || true
+```bash
+# don't gh pr view 1 -Q
+gh pr list -R x --bogus y
+```
+PLAN
+    new_env
+    mk_plan "$body"
+    run_cb demo --dry-run
+    h_eq "gh-words: a fence comment: exit 3" 3 "$RC"
+    h_contains "gh-words: the call in a comment is still read" "$OUT" \
+        'refuse: uses a gh pr view flag the cloud lacks: -Q'
+    h_contains "gh-words: a comment apostrophe hides nothing below it" "$OUT" \
+        'refuse: uses a gh pr list flag the cloud lacks: --bogus'
+
+    read -r -d '' body <<'PLAN' || true
+```bash
+gh pr create --title "a -b" \
+  --body "one
+two -x" --draft
+```
+PLAN
+    tests_only_case 'gh-words: a multi-line quoted body holds no flag' "$body"
+    read -r -d '' body <<'PLAN' || true
+```bash
+red="$(gh pr view "$pr_num" --json statusCheckRollup \
+  --jq .x)"
+```
+PLAN
+    rule_case 'gh-words: call inside a quoted substitution' "$body" \
+        'reads a PR field the cloud lacks: statusCheckRollup'
+    rule_case 'gh-words: substitution behind env' 'Run `x="$(env -u A gh pr view "$n" --json mergeCommit)^"` now.' \
+        'reads a PR field the cloud lacks: mergeCommit'
+}
+
+ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

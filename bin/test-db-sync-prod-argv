@@ -47,7 +47,8 @@ cat > "$STUBBIN/docker" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$STUB_ARGV_LOG.docker"
 case "$1" in
-    ps)   printf 'ibl5-mariadb\n'; exit 0 ;;
+    ps)   printf 'ibl5-mariadb\nibl5-db-wtx\n'; exit 0 ;;
+    inspect) echo cid-wtx; exit 0 ;;
     exec)
         case "$*" in
             *'/* restore-history */'*)
@@ -194,6 +195,7 @@ mkdir -p "$MAIN/bin/lib"
 cp "$REPO_ROOT/bin/lib/db-helpers.sh"  "$MAIN/bin/lib/db-helpers.sh"
 cp "$REPO_ROOT/bin/lib/git-helpers.sh" "$MAIN/bin/lib/git-helpers.sh"
 cp "$REPO_ROOT/bin/db-sync-prod"       "$MAIN/bin/db-sync-prod"
+cp "$REPO_ROOT/bin/wt-stack"           "$MAIN/bin/wt-stack"
 cp "$REPO_ROOT/bin/db-sync-preserve-tables.txt" "$MAIN/bin/db-sync-preserve-tables.txt"
 chmod +x "$MAIN/bin/db-sync-prod"
 h_git_repo "$MAIN" --no-commit
@@ -294,6 +296,29 @@ assert_eq "O1 password not echoed" "0" "$(grep -c sekret99 <<<"$OUT$ERR" || true
 run_sync DB_NAME=other
 assert_default_argv "N1"
 assert_eq "N1 ambient name absent from argv" "0" "$(count_in 'other' "$LOG")"
+
+# W1-W3: a sync that loads a worktree stack clears its failed-start record; a failed sync, or
+# one of the main stack, leaves it.
+mkdir -p "$TMP/IBL5-worktrees/x"
+echo wtx > "$TMP/IBL5-worktrees/x/.wt-slug"
+W_REC="$TMP/.cache/ibl5-wt-stack-failed/wtx"
+w_sync() {  # <args...>: a snapshot sync with a failed start on record for ibl5-php-wtx
+    mkdir -p "${W_REC%/*}"
+    printf 'cid-wtx\n1\n' > "$W_REC"
+    set +e
+    ERR=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
+          STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HARNESS_PID=$$ ${W_ENV:+"$W_ENV"} \
+          "$MAIN/bin/db-sync-prod" "$@" --snapshot "$TMP/snap.sql.gz" 2>&1 >/dev/null)
+    RC=$?
+    set -e
+}
+w_record() { if [ -f "$W_REC" ]; then echo kept; else echo cleared; fi; }
+W_ENV="" w_sync x
+assert_eq "W1 worktree sync exit, record" "0 cleared" "$RC $(w_record)"
+W_ENV="STUB_IMPORT_RC=1" w_sync x
+assert_eq "W2 failed sync exit, record" "1 kept" "$RC $(w_record)"
+W_ENV="" w_sync
+assert_eq "W3 main stack sync exit, record" "0 kept" "$RC $(w_record)"
 
 # F1: fail-closed probe. A probe error aborts the sync and its cause stays on stderr.
 run_sync STUB_PROBE_RC=1

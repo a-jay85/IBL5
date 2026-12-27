@@ -922,6 +922,12 @@ expect_class flagword_cr_hit "$T/flagword_cr_hit.sh" unknown-flag 2
 case "$OUT" in *$'\r'*) fail "flagword_cr_no_raw_byte (output: $(cat -v <<< "$OUT"))" ;; *) pass flagword_cr_no_raw_byte ;; esac
 need flagword_cr_escaped_text 'unknown-flag: whitespace after the flag name: [--verbose\r]'
 need flagword_cr_permission_escaped_text 'auto\r'
+# ESC and backspace can erase the file:line prefix too: each prints as "?". UTF-8 is kept.
+printf '#!/bin/bash\ntimeout --foreground 600 claude -p x --permission-mode "auto\033[2K\033[1Gok\b\177 \303\251"\n' > "$T/flagword_esc_hit.sh"
+expect_class flagword_esc_hit "$T/flagword_esc_hit.sh" permission 2
+ctl=$(printf '%s' "$OUT" | LC_ALL=C tr -cd '\001-\010\013-\037\177' | wc -c)
+if [ "$ctl" -eq 0 ]; then pass flagword_esc_no_raw_byte; else fail "flagword_esc_no_raw_byte (output: $(cat -v <<< "$OUT"))"; fi
+need flagword_esc_replaced_text 'auto?[2K?[1Gok?? é'
 printf '#!/bin/bash\ntimeout --foreground 600 claude -p "- \nfix this too"\ntimeout --foreground 600 claude -p "--fix this \ntoo"\ntimeout --foreground 600 claude -p "--fix this =1"\n' > "$T/flagword_ws_newline_prompt.sh"
 expect flagword_ws_newline_prompt "$T/flagword_ws_newline_prompt.sh" 0
 # A report that echoes a raw argv word stays on one line.

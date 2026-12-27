@@ -85,3 +85,24 @@ def test_guard_same_basename_migration_still_satisfies_undo_token():
     name. The follow-up issue that tightens the tier flips this assertion.
     """
     assert _resolve(_UNDO + "250_add_thing.sql", [_MIG + "250_add_thing.sql"]) == _MIG + "250_add_thing.sql"
+
+
+def test_undo_nnn_placeholder_resolves_to_numbered_file():
+    """Mutation caught: drop `_renumbered_undo` from the last line of `_resolve`."""
+    f = _UNDO + "250_add_thing.sql"
+    assert _resolve(_UNDO + "NNN_add_thing.sql", [f]) == f
+
+
+def test_undo_numbered_token_resolves_after_renumber():
+    """Mutation caught: `_UNDO_TOKEN` accepting only the literal `NNN`."""
+    f = _UNDO + "250_add_thing.sql"
+    assert _resolve(_UNDO + "249_add_thing.sql", [f]) == f
+
+
+def test_undo_and_migration_pair_each_resolve_in_their_own_directory():
+    """The issue's shape: one PR ships a migration and its undo script, both renumbered."""
+    files = [_MIG + "250_add_thing.sql", _UNDO + "250_add_thing.sql"]
+    assert _resolve(_MIG + "NNN_add_thing.sql", files) == files[0]
+    assert _resolve(_UNDO + "NNN_add_thing.sql", files) == files[1]
+    items = check(_plan_with_critical(_MIG + "NNN_add_thing.sql", _UNDO + "NNN_add_thing.sql"), files)
+    assert not [i for i in items if i.startswith("MISSING-FILE")]

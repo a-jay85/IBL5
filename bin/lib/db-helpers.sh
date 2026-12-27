@@ -199,6 +199,7 @@ replay_preserved_migrations() {
         echo "ERROR: $n preserved-table migration(s) are pending (re-runnable ones included), in number order:" >&2
         while IFS= read -r v; do echo "    $v" >&2; done <<<"$candidates"
         echo "Apply every one by hand against the local DB, in that order. After each, add its name to the local schema_migrations table. Then rerun the sync." >&2
+        echo "In each file, run only the statements that change a table listed in bin/db-sync-preserve-tables.txt. The sync already reloaded every other table, so rerunning a statement on one of those can fail and skip the rest of the file. Record the file name even if you skipped statements." >&2
         return 2
     fi
     local tmpdir _bin_dir rc=0

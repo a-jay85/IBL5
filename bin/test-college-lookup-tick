@@ -97,6 +97,7 @@ cat > "$STUB/timeout" <<'EOF'
 #!/usr/bin/env bash
 # timeout stub: exit 124 without running the command when $CLT_FIX/timeout_124
 # exists; else log and drop the duration and run the command.
+[ "${1:-}" = --foreground ] && shift
 printf '%s\n' "$1" >> "$CLT_FIX/timeout.log"
 [ -f "$CLT_FIX/timeout_124" ] && exit 124
 shift

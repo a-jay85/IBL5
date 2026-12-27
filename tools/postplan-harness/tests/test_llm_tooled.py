@@ -470,3 +470,39 @@ def test_extra_env_fixture_records_overlay():
     fx.call_tooled("p", "opus", "x", cwd=".", allowed_tools=("Read",),
                    extra_env={"GH_TOKEN": None})
     assert fx.tooled_extra_envs == [("p", {"GH_TOKEN": None})]
+
+
+# --- git location variables ---------------------------------------------------
+
+_GIT_LOCATION = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                 "GIT_OBJECT_DIRECTORY")
+
+
+def test_tooled_child_drops_inherited_git_location(tmp_path, monkeypatch):
+    for name in _GIT_LOCATION:
+        monkeypatch.setenv(name, "/tmp/other-repo")
+    _argv, env = _captured_env(tmp_path, monkeypatch)
+    assert not set(_GIT_LOCATION) & set(env)
+
+
+def test_toolless_child_drops_inherited_git_location(tmp_path, monkeypatch):
+    import types
+
+    from harness.adapters import llm as llm_mod
+    seen = []
+
+    def fake_run(argv, stdin_text, timeout, cwd, env, *a, **k):
+        seen.append(dict(env))
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"result": "{}"}), stderr="")
+
+    monkeypatch.setattr(llm_mod, "_run_reaped", fake_run)
+    for name in _GIT_LOCATION:
+        monkeypatch.setenv(name, "/tmp/other-repo")
+    _cli(tmp_path).call("p", "sonnet", "x", lambda data: None, max_retries=0)
+    assert not set(_GIT_LOCATION) & set(seen[0])
+
+
+def test_extra_env_can_set_git_location_on_purpose(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", "/tmp/inherited")
+    _argv, env = _captured_env(tmp_path, monkeypatch, extra_env={"GIT_DIR": "/tmp/chosen"})
+    assert env["GIT_DIR"] == "/tmp/chosen"

@@ -247,7 +247,7 @@ setup_ppn() {
     printf '#!/bin/sh\nexit 0\n' > "$PPN/shims/launchctl"
     # Stub harness: the far side runs `caffeinate -s "$HARNESS/run" ...`, never the real harness.
     mkdir -p "$PPN/harness"
-    printf '#!/bin/sh\n[ -z "${FAKE_HARNESS_MARK:-}" ] || : > "$FAKE_HARNESS_MARK"\nsleep "${FAKE_HARNESS_SLEEP:-0}"\n' > "$PPN/harness/run"
+    printf '#!/bin/sh\n[ -z "${FAKE_HARNESS_MARK:-}" ] || : > "$FAKE_HARNESS_MARK"\nsleep "${FAKE_HARNESS_SLEEP:-0}"\nexit "${FAKE_HARNESS_RC:-0}"\n' > "$PPN/harness/run"
     # caffeinate is macOS-only; Linux CI has none (exit 127). Drop its -s flag, run the rest.
     printf '#!/usr/bin/env bash\n[ "${1:-}" = -s ] && shift\nprintf "%%s\\n" "$*" >> "${CAFF_LOG:-/dev/null}"\nexec "$@"\n' > "$PPN/.local/bin/caffeinate"
     chmod +x "$PPN/shims/security" "$PPN/shims/launchctl" "$PPN/harness/run" "$PPN/.local/bin/caffeinate"
@@ -307,6 +307,17 @@ if should_run force-steal; then
     if [ "$PRC" = 6 ]; then fail "force-steal: --force still refused (exit 6)"; else pass "force-steal: exit is not 6 (got $PRC)"; fi
     h_not_contains "force-steal: no lock refusal text" "$POUT" "holds the worktree lock"
     reset_ppn
+fi
+
+if should_run fg-status; then
+    for want in 1 75; do
+        setup_ppn; dirty_wt; reset_ppn
+        export FAKE_HARNESS_RC=$want
+        run_ppn --foreground
+        h_eq "fg-status: engine exit $want comes back" "$want" "$PRC"
+        h_absent "fg-status: lock released" "$PL"
+    done
+    unset FAKE_HARNESS_RC
 fi
 
 if should_run release-exit; then

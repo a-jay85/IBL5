@@ -468,7 +468,14 @@ if [ "$1" = "status" ]; then
         elif grep -qs '^started=1$' "$SKIPPED_DIR/${name}.cloud-shipped"; then
             status_line skipped "$slug" "nothing; a cloud session built it and post-plan has its PR"
         elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
-            status_line skipped "$slug" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait $slug"
+            cloud_pid=$(sed -n 's/^pid=//p' "$SKIPPED_DIR/${name}.cloud-shipped")
+            if cloud_build_pid "$cloud_pid"; then
+                status_line skipped "$slug" "nothing; post-plan is running on its cloud PR"
+            elif grep -qs '^paused=1$' "$SKIPPED_DIR/${name}.cloud-shipped"; then
+                status_line skipped "$slug" "post-plan paused for the usage limit and resumes by itself; if its PR shows no post-plan comment after that, run bin/cloud-build --wait $slug"
+            else
+                status_line skipped "$slug" "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait $slug"
+            fi
         elif cloud_send_running "$SKIPPED_DIR" "$name"; then
             status_line skipped "$slug" "bin/cloud-build is sending it now; wait a minute, then run bin/automouse/queue status"
         elif [ -e "$SKIPPED_DIR/${name}.cloud" ]; then

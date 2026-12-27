@@ -1286,7 +1286,7 @@ require_sent() {
     if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
     pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
     if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
-        refuse_now 'another wait job is starting post-plan now'
+        refuse_now 'post-plan is running on its PR now'
     fi
     # The job that claimed the PR died before post-plan started, so its claim is void.
     rm -f "$SHIPPED"
@@ -1378,9 +1378,13 @@ poll_and_ship() {
     printf 'pid=%s\n' "$$" >> "$SHIPPED"
     echo "PR $prs found. Running post-plan."
     # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
-    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --auto --pr "$prs" ) || rc=$?
+    # --foreground: this job stays until post-plan ends, so its claim holds for the whole
+    # run and a crash comes back as a non-zero status.
+    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --foreground --auto --pr "$prs" ) || rc=$?
     if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
-        mark_started
+        # An owner who queued the plan again already cleared the claim.
+        # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        [ ! -e "$SHIPPED" ] || printf 'paused=1\n' >> "$SHIPPED"
         echo "post-plan is paused for the usage limit and resumes by itself."
         exit 0
     fi

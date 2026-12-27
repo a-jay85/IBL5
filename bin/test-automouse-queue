@@ -1980,6 +1980,27 @@ printf 'pr=7\nstarted=1\n' > "$NDIR/skipped/plan-c1.md.cloud-shipped"
 out=$(run_queue status 2>&1); rc=$?
 st_check "row-status-cloud-shipped" "$rc" "$out" '^skipped +plan-c1 +next: nothing; a cloud session built it'
 
+# A claim with no started=1 reads by whether its wait job still runs.
+claim_status() {  # <label> <claim text> <next: text>
+    printf '%b' "$2" > "$NDIR/skipped/plan-c1.md.cloud-shipped"
+    out=$(run_queue status 2>&1); rc=$?
+    h_eq "$1: exit 0" 0 "$rc"
+    h_contains "$1: line" "$out" "plan-c1  next: $3"
+}
+mkdir -p "$NDIR/cloud-build-script/bin"
+printf 'sleep 60 & echo $! > "$1"; wait\n' > "$NDIR/cloud-build-script/bin/cloud-build"
+bash "$NDIR/cloud-build-script/bin/cloud-build" "$NDIR/child" &
+_pid=$!
+until [ -s "$NDIR/child" ]; do sleep 0.1; done
+claim_status "row-status-cloud-running" "pr=7\npid=$_pid\n" \
+    "nothing; post-plan is running on its cloud PR"
+kill "$(cat "$NDIR/child")" "$_pid" 2>/dev/null
+wait "$_pid" 2>/dev/null
+claim_status "row-status-cloud-paused" "pr=7\npid=$_pid\npaused=1\n" \
+    "post-plan paused for the usage limit and resumes by itself; if its PR shows no post-plan comment after that, run bin/cloud-build --wait plan-c1"
+claim_status "row-status-cloud-stopped" "pr=7\npid=$_pid\n" \
+    "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait plan-c1"
+
 setup
 mkplan plan-s3.md
 ln -s "$PDIR/plan-s3.md" "$NDIR/skipped/plan-s3.md"

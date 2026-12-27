@@ -94,6 +94,10 @@ EOF
     write_stub "$M/bin/post-plan-now" <<'EOF'
 printf '%s|headless=%s|pwd=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" >> "$T/logs/postplan.log"
 printf '%s' "$PLANS_DIR" > "$T/logs/postplan.plans"
+# The claim as it stands while post-plan runs.
+cat "$T/nightly/skipped/demo.md.cloud-shipped" > "$T/logs/claim.during" 2>/dev/null || :
+# Like the real one: a detached run returns 0 at once; --foreground hands back its status.
+case " $* " in *' --foreground '*) ;; *) exit 0 ;; esac
 [ ! -f "$T/pp.rc" ] || exit "$(cat "$T/pp.rc")"
 EOF
 }
@@ -852,7 +856,11 @@ case_poll_ship() {
     h_eq "poll-ship: exit 0" 0 "$RC"
     h_eq "poll-ship: post-plan once" 1 "$(calls postplan.log)"
     log=$(slurp "$L/postplan.log")
-    h_eq "poll-ship: args, env and dir" "--allow-test-only --auto --pr 77|headless=unset|pwd=$M" "$log"
+    h_eq "poll-ship: args, env and dir" "--allow-test-only --foreground --auto --pr 77|headless=unset|pwd=$M" "$log"
+    # The claim holds while post-plan runs, and records the end only after it.
+    h_contains "claim holds while post-plan runs: pid" "$(slurp "$L/claim.during")" "pid="
+    h_not_contains "claim holds while post-plan runs: not ended" "$(slurp "$L/claim.during")" "started=1"
+    h_contains "post-plan end is recorded" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "started=1"
     status_next "poll-ship: status" "nothing; a cloud session built it"
     h_eq "poll-ship: four looks" 4 "$(calls gh.argv)"
     poll_cb
@@ -1033,6 +1041,7 @@ case_poll_fail() {
     h_contains "poll-fail: DM gives the command" "$(slurp "$L/dm.msg")" "PR 77. Fix the cause, then run: bin/cloud-build --wait demo"
     h_contains "poll-fail: DM says where to put a fix" "$(slurp "$L/dm.msg")" "in the PR's worktree on this laptop"
     h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
+    h_contains "poll-fail: marker says failed" "$(slurp "$N/skipped/demo.md.cloud")" "state=failed"
     status_next "poll-fail: status" "post-plan did not start"
     rm "$T/pp.rc"
     run_cb --wait demo
@@ -1052,7 +1061,7 @@ EOF
     { poll_cb; } 2>/dev/null
     h_eq "poll-killed: killed" 137 "$RC"
     h_exists "poll-killed: claim left behind" "$N/skipped/demo.md.cloud-shipped"
-    status_next "poll-killed: status" "post-plan is starting on its cloud PR; if this line stays, run bin/cloud-build --wait demo"
+    status_next "poll-killed: status" "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait demo"
     run_cb --wait demo
     h_eq "poll-killed: wait again" 0 "$RC"
     h_absent "poll-killed: dead claim cleared" "$N/skipped/demo.md.cloud-shipped"
@@ -1074,8 +1083,12 @@ case_poll_paused() {
     poll_cb
     h_eq "poll-paused: exit 0" 0 "$RC"
     h_contains "poll-paused: says it resumes" "$OUT" "resumes by itself"
-    status_next "poll-paused: status" "nothing; a cloud session built it"
+    h_contains "poll-paused: claim says paused" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
+    h_not_contains "poll-paused: claim is not an end" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "started=1"
+    status_next "poll-paused: status" "post-plan paused for the usage limit and resumes by itself; if its PR shows no post-plan comment after that, run bin/cloud-build --wait demo"
     h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
+    run_cb --wait demo
+    h_eq "poll-paused: wait accepted once the job is gone" 0 "$RC"
 }
 
 case_poll_env() {

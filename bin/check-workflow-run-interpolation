@@ -23,6 +23,12 @@
 # run:, env:, name:, a comment or a block scalar. Write the character another way.
 # actionlint flags part of this list, in workflow files only.
 #
+# Decoded pass (ADR-0188 addendum, backlog#2393): bin/lib/workflow-run-bodies.py composes
+# each file with PyYAML, and awk pass 3 judges every run: and script: value after YAML
+# decoding. It also rejects explicit tags, a lone carriage return, U+0085, U+2028, U+2029,
+# a byte-order mark, non-UTF-8 text, an expression in a mapping key and a local action
+# outside .github/. It needs a python3 with PyYAML, and exits 2 when the decoder cannot run.
+#
 # Strict mode: a workflow whose top-level on: block names pull_request_target runs
 # with a write token on PR-author-controlled event data, so there ANY ${{ }} inside
 # a run: body fails, github.*, steps.* and needs.* included (ADR-0188 addendum).
@@ -32,7 +38,7 @@
 # repos (ADR-0223 addendum of 2026-11-09). Strict mode stays as defence in depth.
 #
 # Usage: bin/check-workflow-run-interpolation [file ...]
-#   default: .github/workflows/*.yml and .github/actions/*/action.yml
+#   default: .github/workflows/*.yml and *.yaml, and every action.yml or action.yaml under .github/
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -eu
 
@@ -50,9 +56,10 @@ Any line with a YAML escape for $ or {, or ending in $\ or ${\, fails.
 
 Arguments:
   [file ...]   workflow or action files to check
-               (default: .github/workflows/*.yml, .github/actions/*/action.yml)
+               (default: .github/workflows/*.yml and *.yaml, and every action.yml
+               or action.yaml under .github/)
 
-Exit codes: 0 = clean, 1 = violation found, 2 = bad usage
+Exit codes: 0 = clean, 1 = violation found, 2 = bad usage or the YAML decoder could not run
 EOF
     exit 0
 fi

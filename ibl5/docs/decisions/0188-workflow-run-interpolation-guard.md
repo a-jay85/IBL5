@@ -1,6 +1,6 @@
 ---
 description: ADR-0188. Ban env.* and string-typed inputs.* expressions inside workflow run bodies, and every expression in a pull_request_target workflow's run bodies, enforced by bin/check-workflow-run-interpolation in Static guards.
-last_verified: 2026-12-02
+last_verified: 2026-12-27
 ---
 
 # ADR-0188: Ban env and string-input expressions inside workflow run: bodies
@@ -65,3 +65,23 @@ actionlint in `bin/lint-workflows` already flags its own list in workflow files.
 `steps.*.outputs.*` and `needs.*.outputs.*` still pass. Expressions outside `run:` and `script:` bodies stay out of scope.
 
 The gate has one known gap. It looks for a literal `${{` opener. A double-quoted YAML value can spell the opener with an escape such as `${{`, and YAML decodes that to `$` before GitHub reads expressions. The gate never sees an expression there, so the backslash rule never runs. The harness has no case for this shape. A follow-up backlog issue covers closing it.
+
+## Addendum 2026-12-27: decoded-body pass
+
+The gate read `run:` keys only at the start of a line. Aliases, explicit keys, anchors, tags, folded quoted values and unusual line breaks could each hide a body (backlog issue 2393).
+
+`bin/lib/workflow-run-bodies.py` now composes each file with PyYAML, and the same awk `check()` judges the decoded text. The line rules still run, and a report from either pass fails the file.
+
+The gate rejects these shapes outright:
+
+- an explicit YAML tag
+- a lone carriage return, U+0085, U+2028, U+2029 or a byte-order mark
+- text that is not UTF-8
+- an expression in a mapping key
+- a local action outside `.github/`
+
+The gate also reads `pull_request_target` and typed inputs from the parsed tree. A name counts as typed only when every trigger types it.
+
+A parse error fails the file with exit 1. A missing PyYAML or a decoder crash exits 2.
+
+Nobody measured GitHub's own YAML parser. The rejected shapes are the ones where parsers are known or likely to differ.

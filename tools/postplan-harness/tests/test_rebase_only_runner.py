@@ -572,7 +572,8 @@ def ro_arm(monkeypatch):
             raise subprocess.CalledProcessError(128, ["git", "merge-base"])
         return st.overlap
 
-    def fake_slim(llm, worktree, diff, plan, pr, title, body, branch, log, master_context=""):
+    def fake_slim(llm, worktree, diff, plan, pr, title, body, branch, log, master_context="",
+                  harness_checks=""):
         st.review_calls.append({"diff": diff, "master_context": master_context})
         return {"verdict": "", "important": [""] * st.important, "nits": [],
                 "degraded": "x" if st.degraded else None}

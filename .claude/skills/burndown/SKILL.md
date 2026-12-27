@@ -56,6 +56,7 @@ When the issue is already closed, the sweep retires the row to skipped and print
 in place of `STALE-PLAN`. A failed issue lookup keeps the `STALE-PLAN` line.
 A queued item whose recorded PR was closed unmerged is also retired with a `RETIRED` line once
 its issue is closed and it has no queue entry; otherwise the `CLOSED` line stays.
+A grouped item is retired only when every issue in its group is closed.
 An `OPEN-BY-ISSUE` line names a queued item whose issue an open PR closes from a branch
 automouse did not record. A `PR-UNKNOWN` line means the open-PR lookup failed, and the
 sweep exits 1. Neither line changes the ledger.

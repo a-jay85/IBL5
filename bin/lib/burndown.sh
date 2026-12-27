@@ -2141,15 +2141,22 @@ bd_open_pr_closing() {
 }
 
 # bd_retire_if_closed <ledger> <issue_num> <slug> <label> <reason>: flip the row to skipped
-# and print RETIRED when the issue is closed. Returns 1, row untouched, on an open issue
-# or a gh failure.
+# and print RETIRED when the issue and every also_closes issue on the row are closed: a
+# grouped issue still open must keep its plan row visible. Returns 1, row untouched, on an
+# open issue, a gh failure, or a failed ledger write.
 bd_retire_if_closed() {
-    local ledger="$1" issue_num="$2" slug="$3" label="$4" reason="$5" view_raw istate
-    view_raw="$("$GH" issue view "$issue_num" --repo "$REPO" --json state 2>/dev/null)" || return 1
-    istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || return 1
-    [ "$istate" = "CLOSED" ] || return 1
+    local ledger="$1" issue_num="$2" slug="$3" label="$4" reason="$5"
+    local group inum view_raw istate
+    group="$(jq -r --argjson n "$issue_num" \
+        '.items[] | select(.issue_num == $n) | .issue_num, (.also_closes // [])[]' "$ledger")" || return 1
+    [ -n "$group" ] || return 1
+    while IFS= read -r inum; do
+        view_raw="$("$GH" issue view "$inum" --repo "$REPO" --json state 2>/dev/null </dev/null)" || return 1
+        istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || return 1
+        [ "$istate" = "CLOSED" ] || return 1
+    done <<< "$group"
     bd_record_apply "$ledger" "$issue_num" \
-        "$(jq -cn --arg r "$reason" '{status:"skipped",cost:0,reason:$r}')"
+        "$(jq -cn --arg r "$reason" '{status:"skipped",cost:0,reason:$r}')" || return 1
     printf 'RETIRED #%s %s -> skipped (%s)\n' "$issue_num" "$slug" "$label"
 }
 

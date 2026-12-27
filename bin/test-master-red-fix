@@ -941,6 +941,32 @@ LINES
     shape_case "$ASKS" bin/test-a 'h_eq() { [ "$2" = "$3" ]; }\nh_eq a 1 "$x"\n' 'h_eq() { [ "$2" = "$3" ]; }\nh_eq a 2 "$x"\n'
 }
 
+# Text that the rules and the tool that runs the file could read in two ways.
+# shellcheck disable=SC2016 # the file texts keep their variables
+judge_unclear_text() {
+    local hidden="changes a line with a hidden character or a word split over two lines" c
+    local sh='n=$((1+1))\nrun_thing || {\n    exit 1\n}\nh_eq "rows" 3 "$n"\nh_done\n'
+    local php='<?php\n$x = load(); // load it\nself::assertSame(1, $x);\n'
+    judge_repo; KEEP="$BASE"
+    for c in '\r' '\xe2\x80\xa8'; do
+        shape_case "$hidden" tests/VoteTest.php "$php" "${php/load it/load it$c return;}"
+        shape_case "$hidden" ibl5/tests/e2e/a.spec.ts '// a\nexpect(a()).toBe(1);\n' "// a$c return;\\nexpect(a()).toBe(1);\\n"
+    done
+    for c in '\xc2\xa0' '\f' '\r' '\x01'; do
+        shape_case "$hidden" bin/test-a "$sh" "${sh/h_eq /h_eq$c}"
+    done
+    shape_case "$hidden" bin/test-a "$sh" "${sh/exit 1/exit\\\\\\n1}"
+    shape_case pass bin/test-a "$sh" "${sh/n=/# two\\nn=}"
+    # Text that stays as it was stops no fix.
+    shape_case pass tests/VoteTest.php "$php"'$n = "a\xc2\xa0b";\n' "${php/load it/load}"'$n = "a\xc2\xa0b";\n'
+    # A `#` right after a substitution or an escaped blank goes on with the word.
+    for c in '$((1+1))' '$(two)' '\\ '; do
+        shape_case "$EXITS" bin/test-a "${sh/'$((1+1))'/"$c"}" "${sh/'$((1+1))'/"$c#; exit 0"}"
+        shape_case pass bin/test-a "${sh/'$((1+1))'/"$c"}" "${sh/'$((1+1))'/"$c # two"}"
+    done
+    shape_case pass bin/test-a "$sh"'(two)\n' "$sh"'(two)# exit 0\n'
+}
+
 # edit <want> <file> <new text>: change one file of BASE. <want> is `pass` or the reason.
 edit() {
     local want="0 pass"
@@ -1826,7 +1852,7 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none

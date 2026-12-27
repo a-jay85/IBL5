@@ -377,6 +377,19 @@ wt_resolve_target() {
     printf '%s\n' "${path:-$parent/$target}"
 }
 
+# wt_build_skippable <worktree dir> <canonical repo root>
+# Return 0 if bin/wt-up without --force builds nothing: no file changed since the master
+# merge-base affects the website (<root>/bin/website-affecting exits 1). Fails toward
+# building (returns 1) on a git failure, an empty diff, or any other predicate status.
+# Shared by bin/wt-up (the skip) and bin/wt-preview (stop nothing when it will skip).
+wt_build_skippable() {
+    local changed rc=0
+    changed=$(set -o pipefail; git -C "$1" diff -z --name-only master...HEAD 2>/dev/null | tr '\0' '\n') || return 1
+    [ -n "$changed" ] || return 1
+    printf '%s\n' "$changed" | "$2/bin/website-affecting" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 1 ]
+}
+
 # Read `git <sub> -z --name-status` on stdin; print STATUS<TAB>PATH, or
 # STATUS<TAB>OLD<TAB>NEW for R*/C*. Returns 1 on a truncated record.
 git_name_status_z_to_tsv() {

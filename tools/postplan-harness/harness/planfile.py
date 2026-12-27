@@ -118,7 +118,9 @@ def legacy_golden_token(content: str) -> str:
             return ""
         m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
         if m:
-            tokens = {t.strip().lower() for t in _strip_yaml_comment(m.group(1)).split(",")}
+            # a quoted value or a `[a, b]` list names the same tokens as the bare form
+            tokens = {t.strip(" \t[]\"'").lower()
+                      for t in _strip_yaml_comment(m.group(1)).split(",")}
             for token in LEGACY_GOLDEN_TOKENS:
                 if token in tokens:
                     return token

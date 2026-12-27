@@ -143,7 +143,7 @@ run_case strip-allow-comment-still-read 0 'PASS: 0 blocking hits' "$SPEC" \
 run_case strip-glob-string-is-code 1 "$(at_re count-no-retry 2)" "$SPEC" \
     $'const g = \'ibl5/themes/**\';\nexpect(await rows.count()).toBe(1);\nconst h = \'**/x\';'
 run_case strip-url-string-is-code 1 "$(at_re test-only 1)" "$SPEC" \
-    "const u = \"https://x.test/\"; $ONLY"
+    'const u = "https://x.test/"; '"$ONLY"
 run_case strip-regex-slashes-are-code 1 "$(at_re test-only 1)" "$SPEC" \
     "const re = /https?:\\/\\/['\"/*]/; $ONLY"
 run_case strip-regex-after-if-paren 1 "$(at_re test-only 1)" "$SPEC" \

@@ -37,7 +37,7 @@
 # --all scans every tracked file under SCAN_PATHSPEC whole (the tests.yml static-guards run).
 #
 # gate-backtest-argv: --since={base}
-# gate-backtest-reads: bin ibl5/bin .claude/review-shared/scripts .github/workflows tools
+# gate-backtest-reads: bin/* ibl5/bin/* .claude/review-shared/scripts/* .github/workflows/* tools/*
 #
 # Bash 4+ (see .claude/rules/shell-portability.md). The matcher is bin/lib/git-name-only-quoting.py.
 #

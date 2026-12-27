@@ -565,8 +565,11 @@ END {
 
     # Pass 0: blank comment lines and quoted-heredoc bodies.
     hd = ""
+    # Every code[] element gets a value: gawk 5.2 can crash when an unset element
+    # is passed to a function that changes its parameter.
     for (i = 1; i <= n; i++) {
         line = L[i]
+        code[i] = ""
         if (hd != "") {
             t = line
             if (hd_dash) sub(/^\t+/, "", t)

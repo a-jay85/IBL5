@@ -691,6 +691,32 @@ else
     fail "utf8_locale_non_ascii_scanned (rc=$RC, want 1 with bytes.sh:4: ; output: $OUT)"
 fi
 
+# A comment line inside a [[ ]] if body must not crash gawk, the awk on the CI
+# runners. The gate exited 2 on this shape (bin/check-registry-trigger-rows).
+# Other awks pass either way, so gawk is used when it is installed.
+cat > "$T/comment_in_if_body.sh" <<'SH'
+line2="| 2026-09-16 | #9999 | class: foo | routed to: (section: Some Section, anchor: \"\"): text |"
+rest2="${line2#*, anchor: \"}"
+anchor2="${rest2%%\"*}"
+if [[ -n "$anchor2" ]]; then
+    echo "SELF-TEST FAIL: empty anchor should be empty string, got '$anchor2'" >&2
+section3="${head_part3##*(section: }"
+    # section3 changed means (section: was found
+    echo "SELF-TEST FAIL: absent (section: should leave section unchanged, got '$section3'" >&2
+SH
+if command -v gawk >/dev/null 2>&1; then
+    mkdir "$T/gawk-bin"
+    ln -s "$(command -v gawk)" "$T/gawk-bin/awk"
+    set +e; OUT=$(PATH="$T/gawk-bin:$PATH" "$SCRIPT" "$T/comment_in_if_body.sh" 2>&1); RC=$?; set -e
+    if [ "$RC" -eq 0 ]; then
+        pass comment_in_if_body_gawk
+    else
+        fail "comment_in_if_body_gawk (rc=$RC, want 0; output: $OUT)"
+    fi
+else
+    expect comment_in_if_body "$T/comment_in_if_body.sh" 0
+fi
+
 run_gate --bogus
 if [ "$RC" -eq 2 ]; then
     pass bogus_flag_exits_2

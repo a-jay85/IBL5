@@ -401,6 +401,90 @@ setup git_q -C "$LANDER" push -q origin HEAD:main
 run_helper --check-merged "$WT"
 h_eq "check_squashed_then_main_moved_elsewhere: exit 0" 0 "$RC"
 
+# The branch then only dedents a landed line and is not pushed. git cherry ignores whitespace.
+mknest cm-dedent
+printf 'if x:\n    a()\n    b()\n' > "$DEST/cm-dedent.py"
+setup git_q -C "$DEST" add -f cm-dedent.py
+setup git_q -C "$DEST" commit -qm "add indented b"
+land cm-dedent
+printf 'if x:\n    a()\nb()\n' > "$DEST/cm-dedent.py"
+setup git_q -C "$DEST" commit -qam "dedent b"
+run_helper --check-merged "$WT"
+h_eq "check_dedent_after_squash: exit 1" 1 "$RC"
+
+# Both sides add the same binary file with different bytes. The patch text reads the same
+# ("Binary files differ"), so the patch comparison must also look at the blobs.
+mknest cm-binary
+printf 'a\0branch' > "$DEST/cm-binary.bin"
+setup git_q -C "$DEST" add -f cm-binary.bin
+setup git_q -C "$DEST" commit -qm "branch binary"
+LANDER="$TMP/lander-binary"
+setup git_q clone -q "$ORIGIN" "$LANDER"
+printf 'a\0main' > "$LANDER/cm-binary.bin"
+setup git_q -C "$LANDER" add -f cm-binary.bin
+setup git_q -C "$LANDER" commit -qm "other binary"
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_binary_differs: exit 1" 1 "$RC"
+
+# The plan's own branch in the main jsb-native repo is judged too, whatever the nested HEAD is.
+# plan_branch <name>: a nested checkout on a branch named after the worktree, one unmerged commit.
+plan_branch() {
+    mkwt "$1"
+    setup git_q -C "$JSB" fetch -q origin main
+    setup git_q -C "$JSB" worktree add -q -b "$1" "$DEST" origin/main
+    add_commit "$DEST" "$1.txt" one
+    PB_SHA="$(git -C "$DEST" rev-parse HEAD)"
+}
+plan_branch cm-pb-detached
+setup git_q -C "$DEST" checkout -q --detach origin/main
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_detached: exit 1" 1 "$RC"
+h_contains "check_plan_branch_detached: names the commit" "$OUT" "$PB_SHA"
+
+plan_branch cm-pb-other
+setup git_q -C "$DEST" checkout -q -b cm-pb-elsewhere origin/main
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_other: exit 1" 1 "$RC"
+h_contains "check_plan_branch_other: names the branch" "$OUT" "jsb-native unmerged: branch cm-pb-other in "
+
+plan_branch cm-pb-gone
+setup git_q -C "$JSB" worktree remove "$DEST"
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_gone: exit 1" 1 "$RC"
+h_contains "check_plan_branch_gone: names the commit" "$OUT" "$PB_SHA"
+run_helper --check-branch cm-pb-gone
+h_eq "check_branch_unmerged: exit 1" 1 "$RC"
+h_contains "check_branch_unmerged: names the commit" "$OUT" "$PB_SHA"
+land_ref=cm-pb-gone
+LANDER="$TMP/lander-pb"
+setup git_q clone -q "$ORIGIN" "$LANDER"
+setup git_q -C "$LANDER" fetch -q "$JSB" "$land_ref"
+setup git_q -C "$LANDER" merge --squash FETCH_HEAD
+setup git_q -C "$LANDER" commit -qm "squash $land_ref"
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-branch cm-pb-gone
+h_eq "check_branch_landed: exit 0" 0 "$RC"
+run_helper --check-merged "$WT"
+h_eq "check_plan_branch_gone_landed: exit 0" 0 "$RC"
+
+run_helper --check-branch no-such-plan
+h_eq "check_branch_none: exit 0" 0 "$RC"
+h_contains "check_branch_none: says why" "$OUT" "no branch no-such-plan"
+run_helper --check-branch
+h_eq "check_branch_usage: no branch" 2 "$RC"
+run_helper --check-branch --check-merged "$WT"
+h_eq "check_branch_usage: both modes refused" 2 "$RC"
+mv "$JSB/.git" "$JSB/.git-away"
+run_helper --check-branch no-such-plan
+RC_AWAY=$RC
+mkdir "$JSB/.git"
+run_helper --check-branch no-such-plan
+rmdir "$JSB/.git"
+mv "$JSB/.git-away" "$JSB/.git"
+h_eq "check_branch_no_repo: exit 0" 0 "$RC_AWAY"
+h_eq "check_branch_hollow_repo: exit 1" 1 "$RC"
+
 # prompt-impl must run the check before it removes the worktree or files the plan as done.
 CM_PROMPT="$SCRIPT_DIR/automouse/prompt-impl"
 CM_CMD='/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-merged /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>'
@@ -415,8 +499,11 @@ before() {
 CM_S65="$(awk '/^## Step 6\.5: Empty-Diff Backstop/ { on = 1 } /^## Step 6\.6:/ { on = 0 } on' "$CM_PROMPT")"
 h_eq "prompt_step65: check runs before the worktree is removed" yes \
     "$(before "$CM_S65" "$CM_CMD" 'bin/wt-remove /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>')"
-h_eq "prompt_step65: a failed check files the plan as skipped before the done path" yes \
-    "$(before "$CM_S65" 'dispose "${PLAN_FILE%.md}" skipped' 'dispose "${PLAN_FILE%.md}" done')"
+# Only the hold's own text counts. Step 6.5 also disposes a plan as skipped for a kept worktree.
+CM_HOLD="$(awk '/^\*\*jsb-native hold / { on = 1 } /^Exit 0 means / { on = 0 } on' <<< "$CM_S65")"
+h_contains "prompt_step65: a failed check files the plan as skipped" "$CM_HOLD" 'dispose "${PLAN_FILE%.md}" skipped'
+h_eq "prompt_step65: the hold comes before the done path" yes \
+    "$(before "$CM_S65" '**jsb-native hold' 'dispose "${PLAN_FILE%.md}" done')"
 h_contains "prompt_step65: every non-zero exit holds" "$CM_S65" '**jsb-native hold (any non-zero exit).**'
 h_eq "prompt_step65: near miss, a reversed order is rejected" "no (2,1)" "$(before $'b\na' a b)"
 h_eq "prompt_step65: a missing check is rejected" "no (0,1)" "$(before 'b' a b)"
@@ -427,5 +514,7 @@ CM_S26="$(awk '/^## Step 2\.6:/ { on = 1 } /^## Step 3:/ { on = 0 } on' "$CM_PRO
 h_eq "prompt_step26: check comes before dispose done" yes \
     "$(before "$CM_S26" "$CM_CMD" 'dispose "${PLAN_FILE%.md}" done')"
 h_contains "prompt_step26: no worktree means no check" "$CM_S26" 'When the directory does not exist, skip this check.'
+h_eq "prompt_step26: no worktree still checks the plan's branch before dispose done" yes \
+    "$(before "$CM_S26" '/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-branch <slug>' 'dispose "${PLAN_FILE%.md}" done')"
 
 h_done

@@ -87,6 +87,7 @@ run_heal() {
         AUTOMOUSE_CHECK_PLAN=/usr/bin/true \
         AUTOMOUSE_ORPHAN_ARGV_RE="${HB_ARGV_RE:-__no_process_argv_matches_this__}" \
         AUTOMOUSE_ORPHAN_PPID="${HB_ORPHAN_PPID:-1}" \
+        AUTOMOUSE_JSB_NATIVE_WT="$TMP/stub-jsb" WORKTREES_ROOT="$TMP/wts" \
         AUTOMOUSE_GH="$TMP/stub-gh" "$SCRIPT" "$@"
 }
 
@@ -109,6 +110,18 @@ esac
 exit 0
 GH_EOF
 chmod +x "$TMP/stub-gh"
+
+# Stub bin/jsb-native-wt: logs its arguments, and reports unmerged work (exit 1)
+# when the branch or worktree name contains "jsbheld".
+cat > "$TMP/stub-jsb" <<'JSB_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_JSB_LOG:-/dev/null}"
+case "$2" in
+  *jsbheld*) printf 'jsb-native unmerged: branch x holds commits\nabc123\n'; exit 1 ;;
+esac
+echo "jsb-native merged: no branch"
+JSB_EOF
+chmod +x "$TMP/stub-jsb"
 
 # Create fixture plans carrying a valid impl_model:, which bin/automouse/queue add
 # now requires. Use for plans the heal path is expected to requeue successfully.
@@ -340,6 +353,25 @@ ln -s "$PDIR/plan-oldmerged.md" "$NDIR/skipped/plan-oldmerged.md"
 run_heal >/dev/null 2>&1
 assert_present "row15 older merged PR stays in skipped/" "$NDIR/skipped/plan-oldmerged.md"
 assert_gone "row15 not in done/" "$NDIR/done/plan-oldmerged.md"
+
+# Row 16: merged IBL5 PR, but the plan's jsb-native branch is unmerged → stays held,
+# even when the staleness guard would requeue it.
+setup
+mkplan plan-merged-jsbheld.md
+ln -s "$PDIR/plan-merged-jsbheld.md" "$NDIR/skipped/plan-merged-jsbheld.md"
+touch "$NDIR/skipped/plan-merged-jsbheld.md.staleness"
+rm -f "$TMP/jsb.log"
+out=$(STUB_JSB_LOG="$TMP/jsb.log" run_heal 2>&1)
+assert_present "row16 jsb-native hold stays in skipped/" "$NDIR/skipped/plan-merged-jsbheld.md"
+assert_gone "row16 not in done/" "$NDIR/done/plan-merged-jsbheld.md"
+assert_not_queued "row16 not requeued" plan-merged-jsbheld
+h_contains "row16 says why" "$out" "held in skipped/: plan-merged-jsbheld.md (merged PR https://example.invalid/pull/9, but jsb-native unmerged: branch x holds commits)"
+h_eq "row16 no worktree: checks the branch" "--check-branch plan-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+mkdir -p "$TMP/wts/plan-merged-jsbheld"
+rm -f "$TMP/jsb.log"
+STUB_JSB_LOG="$TMP/jsb.log" run_heal >/dev/null 2>&1
+h_eq "row16 worktree left: checks the worktree" "--check-merged $TMP/wts/plan-merged-jsbheld" "$(cat "$TMP/jsb.log" 2>/dev/null)"
+assert_present "row16 worktree hold stays in skipped/" "$NDIR/skipped/plan-merged-jsbheld.md"
 
 # Row 14: no merged PR → no move; tombstone is reaped without a gh call.
 setup

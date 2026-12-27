@@ -356,20 +356,23 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
     # A command inside a quoted string, such as bash -c "gh pr list", ends at the closing quote.
     # \001 marks a fenced block and \002 the end of a line in it.
     LC_ALL=C awk "$FENCE_AWK"'
-        function flush() { if (seg != "") print seg; seg = "" }
+        function flush() { if (have) printf "\n"; have = 0 }
         { was = (fence != "") }
-        fence_line() { flush(); if (fence != "") seg = "\001"; next }
+        fence_line() { flush(); if (fence != "") { printf "\001"; have = 1 } next }
         was && !fence { flush() }  # a quoted fence can end without a closing line
         !fence && /^[ \t]*($|#|[-*+] |[0-9]+[.)] )/ { flush() }
-        { more = sub(/\\$/, ""); seg = seg $0 (fence && !more ? "\002" : " ") }
+        { more = sub(/\\$/, ""); printf "%s%s", $0, (fence && !more ? "\002" : " "); have = 1 }
         END { flush() }' "$PLAN" \
         | LC_ALL=C tr -s '[:blank:]' ' ' \
         | LC_ALL=C awk '
+        function at_gh(i) {  # is there a gh pr call at character i
+            return ch[i] == "g" && ch[i+1] == "h" && (ch[i] ch[i+1] ch[i+2] ch[i+3] ch[i+4] ch[i+5] ch[i+6] ch[i+7] ch[i+8] ch[i+9] ch[i+10] ch[i+11]) ~ GH
+        }
         function command(i, outer,    out, quote, depth, c, esc) {  # prints one command; returns where it ended
             for (; i <= n; i++) {
-                c = substr($0, i, 1)
-                if (c == "g" && substr($0, i, 12) ~ GH) break
-                esc = (c == "\\" && outer != "" && substr($0, i + 1, 1) == outer)
+                c = ch[i]
+                if (at_gh(i)) break
+                esc = (c == "\\" && outer != "" && ch[i+1] == outer)
                 if (esc) { i++; c = outer }
                 if (outer != "" && c == outer && !esc) break
                 if (quote != "") { if (c == quote) quote = ""; else if (c != " " && c != "\002") out = out c; continue }
@@ -386,11 +389,12 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
         }
         BEGIN { GH = "^gh pr (list|view|create)" }
         {
-            n = length($0); q = ""; hash = 0; top = 0; i = 1
-            code = (substr($0, 1, 1) == "\001") ? 2 : 0  # 0 prose, 1 code span, 2 fence
+            if ($0 !~ /gh pr (list|view|create)/) next
+            split("", ch); n = split($0, ch, ""); q = ""; hash = 0; top = 0; i = 1
+            code = (ch[1] == "\001") ? 2 : 0  # 0 prose, 1 code span, 2 fence
             while (i <= n) {
-                c = substr($0, i, 1); p = (i > 1) ? substr($0, i - 1, 1) : " "
-                if (c == "g" && substr($0, i, 12) ~ GH) {
+                c = ch[i]; p = (i > 1) ? ch[i-1] : " "
+                if (at_gh(i)) {
                     # An apostrophe in prose is no quote, so there only one right before gh counts.
                     i = command(i + 6, code ? (p == "`" ? "" : q) : ((p == "\047" || p == "\042") ? p : ""))
                     continue
@@ -399,10 +403,10 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 else if (c == "\002") { q = ""; hash = 0; top = 0 }
                 else if (!code || hash) { }
                 # "$( )" starts a fresh quoting context, so a command inside it is not inside the outer quote.
-                else if (c == "$" && q != "\047" && substr($0, i + 1, 1) == "(") { sq[++top] = q; par[top] = 0; q = ""; i++ }
+                else if (c == "$" && q != "\047" && ch[i+1] == "(") { sq[++top] = q; par[top] = 0; q = ""; i++ }
                 else if (top && q == "" && c == "(") par[top]++
                 else if (top && q == "" && c == ")") { if (par[top]) par[top]--; else q = sq[top--] }
-                else if (c == "\\" && q != "\047" && index("\047\042\\", substr($0, i + 1, 1))) i++
+                else if (c == "\\" && q != "\047" && index("\047\042\\", ch[i+1])) i++
                 else if (q != "") { if (c == q) q = "" }
                 else if (c == "\047" || c == "\042") q = c
                 else if (c == "#" && index(" \001\002", p)) hash = 1

@@ -21,6 +21,8 @@
 #      must match at least one tracked file (out-of-repo globs are SKIPped, not
 #      FAILed). Untouched files are swept repo-wide by --report-mode instead —
 #      nightly, not per-PR. See Check 3 below.
+#   3b. Paths coverage: a source file this change edits and a touched path-scoped
+#      rule newly names must match one of that rule's globs (opt-out: paths-ok)
 #   4. Resident stub references: every path-scoped rule must be named by some
 #      always-on file, so its payload is reachable without a prior Read
 #   5. Capped non-rule files: each file in CAPPED_FILES stays within its own cap
@@ -48,6 +50,7 @@ Checks:
                    lazy (has paths:)    <= RULES_LAZY_BUDGET (default 16000 B).
   2. Aggregate cap: total path-unscoped bytes <= RULES_TOTAL_BUDGET (default 15500 B).
   3. Glob reachability: every paths: glob in a touched rules file matches a tracked file.
+  3b. Paths coverage: a changed file newly named by a touched path-scoped rule matches its paths:.
   4. Resident stub references: every path-scoped rule is named by an always-on file.
   5. Capped non-rule files: .claude/skills/reset-ready/SKILL.md <= 28000 B (skipped when absent).
 
@@ -315,6 +318,89 @@ for f in "$RULES_DIR"/*.md; do
 done
 (( glob_fail )) && fail=1 || true
 
+# ─── Check 3b: paths coverage (CHANGESET-SCOPED) ───────────────────────────────
+# A path-scoped rule that describes a file none of its globs match never loads
+# when that file is edited. Flags a file when this change edits it, the rule body
+# names it in a code span, the base version of the rule did not name it, and no
+# paths: glob matches it. "New to the doc" stands in for "on an added line". Uses
+# Check 3's _DIFF_BASE, so both read one changeset. Untracked files count.
+#
+# _named_files <doc>: one TAB row per distinct path-like word inside a code span
+# of the body, outside fenced blocks: word, first line number, ok|no. "ok" means a
+# line naming the word carries a paths-ok marker with a reason of 15+ characters.
+_named_files() {
+  awk '
+    /^---$/ && fm < 2 { fm++; next }
+    fm < 2 { next }
+    match($0, /^[[:space:]]*(```+|~~~+)/) {
+      run = substr($0, RSTART, RLENGTH); gsub(/[[:space:]]/, "", run)
+      if (open == "") { open = run; next }
+      rest = substr($0, RSTART + RLENGTH)
+      if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
+      next
+    }
+    open != "" { next }
+    {
+      ok = 0
+      if (match($0, /<!-- paths-ok:[^>]*-->/)) {
+        why = substr($0, RSTART + 14, RLENGTH - 17)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", why)
+        ok = (length(why) >= 15)
+      }
+      n = split($0, seg, "`")
+      for (i = 2; i < n; i += 2) {
+        gsub(/[^A-Za-z0-9_.\/@+-]+/, " ", seg[i])
+        m = split(seg[i], word, " ")
+        for (j = 1; j <= m; j++) {
+          w = word[j]; sub(/[.]+$/, "", w)
+          if (w == "" || w ~ /[.]md$/) continue
+          if (!(w in line)) { line[w] = FNR; order[++total] = w }
+          if (ok) exempt[w] = 1
+        }
+      }
+    }
+    END { for (k = 1; k <= total; k++) { w = order[k]; printf "%s\t%d\t%s\n", w, line[w], (w in exempt) ? "ok" : "no" } }
+  ' "$1"
+}
+
+cov_fail=0
+if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter=AMT "$_DIFF_BASE" -- 2>/dev/null | tr '\0' '\n')"; then
+  _cov_new="$(git -C "$ROOT" ls-files -z --others --exclude-standard | tr '\0' '\n')" || _cov_new=''
+  _cov_changed="$_cov_changed"$'\n'"$_cov_new"
+  while IFS= read -r _rel; do
+    [[ "$_rel" =~ ^\.claude/rules/[^/]+\.md$ ]] || continue
+    _globs="$(_rule_globs "$ROOT/$_rel")"
+    [ -n "$_globs" ] || continue
+    _specs=()
+    while IFS= read -r g; do
+      case "$g" in ""|"~"*|/*) continue ;; esac
+      _specs+=(":(glob)$g")
+    done <<< "$_globs"
+    # An empty pathspec list would make ls-files print the whole repo.
+    _covered=''
+    if (( ${#_specs[@]} )); then
+      _covered="$(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${_specs[@]}" | tr '\0' '\n')" || _covered=''
+    fi
+    # Empty for a rule that is new in this change: every file it names is new to it.
+    _base_words="$(git -C "$ROOT" show "$_DIFF_BASE:$_rel" 2>/dev/null | tr -c 'A-Za-z0-9_./@+-' '\n' | sed 's/[.]*$//')" || _base_words=''
+    while IFS=$'\t' read -r _word _line _exempt; do
+      [ "$_exempt" = no ] || continue
+      grep -qxF -- "$_word" <<< "$_cov_changed" || continue
+      if grep -qxF -- "$_word" <<< "$_base_words"; then continue; fi
+      if grep -qxF -- "$_word" <<< "$_covered"; then continue; fi
+      printf 'FAIL  %s:%s  now names %s, which this change also edits, but no paths: glob matches it\n' \
+        "$_rel" "$_line" "$_word" >&2
+      cov_fail=1
+    done <<< "$(_named_files "$ROOT/$_rel")"
+  done <<< "$_cov_changed"
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+  printf 'FAIL  paths coverage: cannot diff against %s\n' "$_DIFF_BASE" >&2
+  cov_fail=1
+else
+  printf 'NOTE: skipped paths coverage, cannot diff against %s\n' "$_DIFF_BASE"
+fi
+(( cov_fail )) && fail=1 || true
+
 # ─── Check 4: resident stub references ─────────────────────────────────────────
 # Left: a path-scoped rule. Right: the always-on file that MUST still name it, so
 # the payload stays exactly one Read away from any session. Deleting a pointer
@@ -372,6 +458,9 @@ One or more checks failed:
        Override only deliberately, and only to diagnose:
        RULES_RESIDENT_BUDGET=<n> RULES_LAZY_BUDGET=<n> RULES_TOTAL_BUDGET=<n>
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
+  3b.  A rule describes a changed file that its paths: globs miss, so editing that file
+       never loads the rule. Add the file or its directory to paths:. For a passing
+       mention, end the line with <!-- paths-ok: <reason, 15+ characters> -->
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
        unreachable). Restore the stub pointer in the always-on file.
   5.   A file marked "capped file" above is over its cap. Cut old or duplicated

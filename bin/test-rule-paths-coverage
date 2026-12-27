@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-rule-paths-coverage: regression test for Check 3b (paths coverage) in
+# bin/check-rules-byte-budget. Cases pr4712 and pr4657 rebuild the two misses
+# reported in a-jay85/IBL5-backlog#2407.
+#
+# Run: bin/test-rule-paths-coverage [case ...]   (exit 0 pass, 1 fail, 2 unknown case)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-rules-byte-budget"
+CI_YML=.github/workflows/tests.yml
+
+h_tmp TMP
+REPO="$TMP/repo"
+h_git_repo "$REPO"
+
+g() { git -C "$REPO" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+# _doc <name> <line...>: write a rules file from its lines.
+_doc() { local n="$1"; shift; printf '%s\n' "$@" > "$REPO/.claude/rules/$n.md"; }
+_add() { local n="$1"; shift; printf '%s\n' "$@" >> "$REPO/.claude/rules/$n.md"; }
+_edit() { printf 'edited\n' >> "$REPO/$1"; }
+
+mkdir -p "$REPO/.claude/rules" "$REPO/.github/workflows" "$REPO/bin" "$REPO/ibl5/design" "$REPO/ibl5/tests/e2e"
+# Always-loaded rules whose bodies name each stub, so Checks 1-4 pass.
+_doc agent-tiering --- 'description: f' --- agent-tiering-detail.md agent-tiering-fable.md agent-tiering-bounded-checklist.md
+_doc auto-commit --- 'description: f' --- prose-style.md
+_doc work-triage --- 'description: f' --- work-triage-detail.md
+_doc workflow-continuity --- 'description: f' --- worktree-hostname.md linear-history-squash-merge.md workflow-continuity-detail.md
+# Scalar paths: form, and list form.
+_doc shell-pipefail-grep --- 'description: f' 'paths: "bin/**"' --- '# Grep' 'See .github/workflows/e2e.yml.'
+_doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-now`.'
+for f in "$CI_YML" .github/workflows/e2e.yml bin/plan bin/plan-now bin/notes.md ibl5/design/a.css; do
+    printf 'base\n' > "$REPO/$f"
+done
+g add -A
+g commit -q -m base
+BASE="$(g rev-parse HEAD)"
+
+_reset() {
+    g reset -q --hard "$BASE"
+    g clean -fdq
+    mkdir -p "$REPO/ibl5/tests/e2e"
+    g update-ref refs/remotes/origin/master "$BASE"
+}
+# _run [VAR=value ...]: run the gate in the fixture; sets OUT and RC.
+_run() {
+    OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF "$@" "$GATE" 2>&1)"
+    RC=$?
+}
+# _flagged <label> <doc> <file>: exit 1 and one finding for that doc and file.
+_flagged() {
+    local hit
+    hit="$(grep -F "now names $3, which this change also edits" <<< "$OUT")"
+    if [ "$RC" = 1 ] && [[ "$hit" == "FAIL  .claude/rules/$2.md:"* ]]; then h_pass "$1"
+    else h_fail "$1" "rc=$RC out=$OUT"; fi
+}
+_clean() {
+    if [ "$RC" = 0 ] && ! grep -qF 'now names' <<< "$OUT"; then h_pass "$1"
+    else h_fail "$1" "rc=$RC out=$OUT"; fi
+}
+
+case_pr4712() {
+    _add shell-pipefail-grep 'The `static-guards` job in `.github/workflows/tests.yml` runs it.'
+    _edit "$CI_YML"; _run
+    _flagged "PR 4712: scalar bin/** misses tests.yml" shell-pipefail-grep "$CI_YML"
+    if grep -qF 'shell-pipefail-grep.md:7  ' <<< "$OUT"; then h_pass "finding names line 7"
+    else h_fail "finding names line 7" "$OUT"; fi
+}
+case_pr4657() {
+    _add visual-review-prs '## Compare page' '`ibl5/tests/e2e/vr-compare-page.ts` builds it.'
+    printf 'new\n' > "$REPO/ibl5/tests/e2e/vr-compare-page.ts"; _run
+    _flagged "PR 4657: untracked new file" visual-review-prs ibl5/tests/e2e/vr-compare-page.ts
+}
+case_glob_fix() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' '  - ".github/workflows/*.yml"' --- "\`$CI_YML\`"
+    _edit "$CI_YML"; _run
+    _clean "a matching glob clears the finding"
+}
+case_unchanged_file() { _add visual-review-prs "\`$CI_YML\`"; _run; _clean "file the change leaves alone"; }
+case_named_before() {
+    _add shell-pipefail-grep '`.github/workflows/e2e.yml:12` runs it.'
+    _edit .github/workflows/e2e.yml; _run
+    _clean "base doc already names the file"
+}
+case_prefix_name() {
+    _add visual-review-prs '`bin/plan`'; _edit bin/plan; _run
+    _flagged "bin/plan-now in the base does not count as bin/plan" visual-review-prs bin/plan
+}
+case_opt_out() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fifteen char ok -->"; _edit "$CI_YML"; _run
+    _clean "marker with a 15-character reason"
+}
+case_short_reason() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fourteen chars -->"; _edit "$CI_YML"; _run
+    _flagged "marker with a 14-character reason" visual-review-prs "$CI_YML"
+}
+case_fence_skip() {
+    _add visual-review-prs '````' '```' "\`$CI_YML\`" '```' '````'; _edit "$CI_YML"; _run
+    _clean "nested fenced block is skipped"
+}
+case_fence_close() {
+    _add visual-review-prs '```bash' 'x' '```' "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "line after a closed fence is read" visual-review-prs "$CI_YML"
+}
+case_md_file() { _add visual-review-prs '`bin/notes.md`'; _edit bin/notes.md; _run; _clean "markdown target is skipped"; }
+case_resident_rule() { _add auto-commit "\`$CI_YML\`"; _edit "$CI_YML"; _run; _clean "always-loaded rule is skipped"; }
+case_plain_prose() {
+    _add visual-review-prs "Edit $CI_YML by hand." "an unclosed \`$CI_YML"; _edit "$CI_YML"; _run
+    _clean "path outside a closed code span"
+}
+case_outside_glob() {
+    _doc home-only --- 'description: f' 'paths: "~/.claude/hooks/x.sh"' --- '`bin/plan`'; _edit bin/plan; _run
+    _flagged "new doc with only an out-of-repo glob" home-only bin/plan
+}
+case_missing_base_ci() {
+    g update-ref -d refs/remotes/origin/master; _run GITHUB_ACTIONS=true
+    if [ "$RC" = 1 ] && grep -qF 'FAIL  paths coverage: cannot diff against origin/master' <<< "$OUT"; then
+        h_pass "CI fails without a base"
+    else h_fail "CI fails without a base" "rc=$RC out=$OUT"; fi
+}
+case_missing_base_local() {
+    local v
+    g update-ref -d refs/remotes/origin/master
+    for v in X=unset GITHUB_ACTIONS=; do
+        _run "$v"
+        _clean "local run passes without a base ($v)"
+        if grep -qF 'NOTE: skipped paths coverage' <<< "$OUT"; then h_pass "local skip is printed ($v)"
+        else h_fail "local skip is printed ($v)" "$OUT"; fi
+    done
+}
+case_base_ref() {
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
+    g commit -q -am parent
+    g update-ref refs/remotes/origin/parent HEAD
+    _run GITHUB_BASE_REF=parent; _clean "stacked branch, empty range against its own base"
+    _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
+}
+
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before prefix_name opt_out short_reason fence_skip
+    fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local base_ref)
+if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
+for c in "${CASES[@]}"; do
+    [[ " ${ALL[*]} " == *" $c "* ]] || { echo "unknown case: $c" >&2; exit 2; }
+    _reset
+    "case_$c"
+done
+h_done

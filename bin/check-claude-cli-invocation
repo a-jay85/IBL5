@@ -500,6 +500,7 @@ function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
+    gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
     gsub(/\n/, "\\n", detail)
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++

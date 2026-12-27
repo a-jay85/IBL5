@@ -1798,7 +1798,8 @@ dispose_plan_postplan_detached_head() {
         printf 'Uncommitted files: %s\n\n' "$dirty"
         if [ -n "$held" ]; then printf '%s\n\n' "$held"; fi
         printf 'The worktree was kept. No PR was opened by this run.\n\n'
-        printf 'Fix:\n  1. cd %s\n  2. If a rebase is open, finish it with git rebase --continue, or drop it with git rebase --abort\n  3. Make sure the branch is checked out and holds the commits\n  4. bin/post-plan-now\n\n' "$wt"
+        # --plan is needed because the branch name can differ from the plan file name.
+        printf 'Fix:\n  1. cd %s\n  2. If a rebase is open, finish it with git rebase --continue, or drop it with git rebase --abort\n  3. Make sure the branch is checked out and holds the commits\n  4. bin/post-plan-now --plan %s\n\n' "$wt" "$PLANS_DIR/$plan_name"
         printf '## Post-plan log tail\n\n```\n'
         sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
         printf '\n```\n'
@@ -1833,8 +1834,8 @@ dispose_plan_postplan_blocked() {
         /^=== end blocked ship ===$/       { if (inb) exit }
         inb' || true)
     if [ -z "$pp_block" ]; then
-        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
-            "$plan_slug" "${PP_WORKTREE:-unknown}" "$LOG" "$REPO" "$plan_slug")
+        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now --plan %s\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
+            "$plan_slug" "${PP_WORKTREE:-unknown}" "$PLANS_DIR/$plan_name" "$LOG" "$REPO" "$plan_slug")
     fi
     printf '[%s] %s postplan terminal (rc=3) — moving to skipped/\n' \
         "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"

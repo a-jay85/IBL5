@@ -373,6 +373,7 @@ write_env_stop_report() { :; }
 phase_env_error() { return 1; }
 phase_stalled() { return 1; }
 REPO="$T"; NIGHTLY_DIR="$T/night"; HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"; WORKTREES_ROOT="$T/wts"
+PLANS_DIR="$T/plans"
 ATTEMPT_FILE="$T/a"; FAILURE_FILE="$T/f"; CAP_REFUND_FILE="$T/c"; PREFIRE_REFUND_FILE="$T/p"
 PP_WORKTREE="$T/wts/p1"; PP_START_MARKER="$T/start"; CURRENT_LOCK="$T/lock"
 PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1; PP_STATUS=14; PP_TERMINAL=0
@@ -413,6 +414,7 @@ nts_check "rc14: report names the branch" "$(nts_line "$NTS_REPORT" 'Branch: p1'
 nts_check "rc14: report names the sha" "$(nts_line "$NTS_REPORT" "HEAD sha: $NTS_SHA")" yes
 nts_check "rc14: report counts commits ahead" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/master: 1')" yes
 nts_check "rc14: report counts uncommitted files" "$(nts_line "$NTS_REPORT" 'Uncommitted files: 1')" yes
+nts_check "rc14: re-run step names the plan file" "$(nts_line "$NTS_REPORT" "  4. bin/post-plan-now --plan $NTS_T/plans/p1.md")" yes
 nts_check "rc14: no rebase line without a rebase" "$(nts_text "$NTS_REPORT" 'A rebase is in progress.')" no
 rm -rf "$NTS_T"
 

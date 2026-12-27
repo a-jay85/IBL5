@@ -159,8 +159,8 @@ ppn_pause_result() {
 # print it as is. `-s` treats an empty file (a failed write) like a missing one and prints
 # a generic block of the same shape instead. The file is emitted with cat, never eval'd,
 # so its text stays inert. Shipped into the detached job via `declare -f`.
-# bin/automouse/run carries a copy of the generic block; keep the two in
-# step (both pinned by tests).
+# bin/automouse/run carries a copy of the generic block, with --plan added to
+# step 3 because it knows the plan file; keep the rest in step (both pinned by tests).
 blocked_ship_block() {
     local f="$1/blocked-ship.txt"
     if [ -s "$f" ]; then

@@ -69,6 +69,31 @@ HEREDOC_PHP = re.compile(r"<<<[ \t]*(['\"]?)(\w+)\1\r?\n")
 REGEX_JS = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/\w*")
 
 
+REGEX_WORDS = re.compile(
+    r"(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|throw|new|instanceof|await|yield|default)$")
+CONDITION_WORDS = re.compile(r"(?<![\w$.])(?:if|while|for|with|for\s+await)$")
+
+
+def regex_opens(before):
+    """Whether a JS `/` after this masked code opens a regex. After a value it divides."""
+    before = before.rstrip()
+    if not before:
+        return True
+    if before.endswith(("++", "--")):
+        return False
+    if before[-1] in "(,=:[!&|?{};>+-*%^~":
+        return True
+    if before[-1] != ")":
+        return bool(REGEX_WORDS.search(before[-12:]))
+    # `if (x) /re/` holds a regex, `(x) / 2` a division.
+    depth = 0
+    for i in range(len(before) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(before[i], 0)
+        if not depth:
+            return bool(CONDITION_WORDS.search(before[:i].rstrip()))
+    return False
+
+
 def template_end(text, i):
     """The end of the template string that opens at i; `${...}` may hold another one."""
     i += 1
@@ -79,6 +104,7 @@ def template_end(text, i):
             return i + 1
         elif text.startswith("${", i):
             depth, i = 1, i + 2
+            start = i
             while i < len(text) and depth:
                 if text[i] in "'\"":
                     i = quote_end(text, i)
@@ -86,7 +112,7 @@ def template_end(text, i):
                 if text[i] == "`":
                     i = template_end(text, i)
                     continue
-                if text[i] == "/" and text[:i].rstrip()[-1:] in tuple("(,=:[!&|?{};>+") and (m := REGEX_JS.match(text, i)):
+                if text[i] == "/" and regex_opens(text[start:i]) and (m := REGEX_JS.match(text, i)):
                     i = m.end()
                     continue
                 depth += {"{": 1, "}": -1}.get(text[i], 0)
@@ -120,7 +146,6 @@ def mask_c(text, lang):
         mask.append("_" * len(part) if kept else blank)
         i = end
 
-    last = ""
     while i < len(text):
         c = text[i]
         if text.startswith("//", i) or (lang == "php" and c == "#" and not text.startswith("#[", i)):
@@ -145,15 +170,16 @@ def mask_c(text, lang):
             if not end:
                 raise ShapeError("open raw string")
             put(end, True)
-        elif (lang == "js" and c == "/" and (not last or last in "(,=:[!&|?{};>+" or re.search(r"\breturn\s*$", "".join(mask[-12:])))
+        elif (lang == "js" and c == "/" and regex_opens("".join(mask))
               and (rx := REGEX_JS.match(text, i))):
             put(rx.end(), True)
+        elif lang == "js" and c == "\\" and text[i + 1:i + 2] != "u":
+            # Valid code holds a backslash only in a name, so this is a regex that was read as a division.
+            raise ShapeError("stray backslash")
         else:
             code.append(c)
             mask.append(c)
             i += 1
-        if not c.isspace():
-            last = c
     return "".join(code), "".join(mask)
 
 

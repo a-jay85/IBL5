@@ -421,12 +421,13 @@ def job_lines(folder, run):
 
 
 def commit_lines(folder, run):
+    """The newest commit comes last, because `fit` keeps the end of a block."""
     data = read_json(os.path.join(folder, f"compare-{run}.json"))
     commits = data.get("commits") if isinstance(data, dict) else None
     if not isinstance(commits, list):
         return [missing("commits since the last green run", run)]
     out = []
-    for row in commits[-COMMIT_CAP:][::-1]:
+    for row in commits[-COMMIT_CAP:]:
         if isinstance(row, dict):
             message = str((row.get("commit") or {}).get("message") or "")
             out.append(f"{str(row.get('sha'))[:7]} {message.split(chr(10), 1)[0]}")
@@ -508,7 +509,7 @@ def brief(args):
         print(f"- {clean(row.get('name'))}: run {run}, attempt {attempt}, red at {sha}, last green {green}, "
               f"https://github.com/{REPO}/actions/runs/{run}")
         runs.append([[f"== run {run} ==", *job_lines(args.dir, run)],
-                     ["commits since the last green run, newest first:", *commit_lines(args.dir, run)],
+                     ["commits since the last green run, newest last:", *commit_lines(args.dir, run)],
                      *log_lines(args.dir, run)])
     print(f"<<<BEGIN UNTRUSTED {nonce}>>>")
     runs = [[safe_lines(block, nonce) for block in blocks] for blocks in runs]

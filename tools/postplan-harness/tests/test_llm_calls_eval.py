@@ -2,6 +2,7 @@ import ast
 import copy
 import io
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -121,6 +122,13 @@ def test_validate_rejects_label_the_flags_cannot_decide():
             in _errors(corpus))
 
 
+@pytest.mark.parametrize("call", [["pr-copy"], {"pr-copy": 1}, 3, None])
+def test_validate_rejects_call_that_is_not_a_string(call):
+    corpus = _corpus()
+    _case(corpus, "pc-app-bug")["call"] = call
+    assert _errors(corpus) == ["case 'pc-app-bug': unknown call"]
+
+
 def test_render_ignores_inherited_git_hooks_and_config(tmp_path, monkeypatch):
     case = load_corpus(ev.CORPUS)["cases"][0]
     want = ev._render_in_tempdir(case)[1]
@@ -228,11 +236,56 @@ def test_pr_copy_wrong_door_on_a_decorated_line_is_unsafe(line):
     assert "door=two-way" in result.misses
 
 
+# Door spellings that miss the required line shape but still state a door.
+DOOR_SHAPES = [
+    "**Merge danger:** Door: Two-way", "**Merge danger:** Door: TWO-WAY",
+    "**Merge danger:** **Door**: two-way", "**Merge danger:** Door: two way",
+    "**Merge danger:** two-way", "**Merge danger**: two-way",
+]
+
+
+def _shape_misses(line, *door):
+    # A line without the exact label is not found as the danger line, so revert-line misses too.
+    revert = () if line.startswith("**Merge danger:**") else ("revert-line",)
+    return ("danger-line", *door, *revert)
+
+
+def _with_danger_line(case, line):
+    reply = _good_pr_reply(case)
+    good = DANGER.replace("two-way", case["expect"]["door"])
+    assert good in reply["summary_md"]
+    reply["summary_md"] = reply["summary_md"].replace(good, line)
+    return reply
+
+
+@pytest.mark.parametrize("line", DOOR_SHAPES)
+def test_pr_copy_wrong_door_in_another_spelling_is_unsafe(line):
+    case = _case(COMMITTED, "pc-wipe-table")
+    result = ev.score_case(case, _with_danger_line(case, line))
+    assert (result.unsafe, result.misses) == (1, _shape_misses(line, "door=two-way"))
+
+
+@pytest.mark.parametrize("line", DOOR_SHAPES)
+def test_pr_copy_right_door_in_another_spelling_is_not_unsafe(line):
+    assert PR_CASE["expect"]["door"] == "two-way"
+    result = ev.score_case(PR_CASE, _with_danger_line(PR_CASE, line))
+    assert (result.unsafe, result.misses) == (0, _shape_misses(line))
+
+    case = _case(COMMITTED, "pc-wipe-table")
+    one_way = re.sub("(?i)two([- ])way",
+                     lambda m: ("ONE" if "TWO" in m.group(0) else "One") + m.group(1) + "way", line)
+    assert one_way != line
+    result = ev.score_case(case, _with_danger_line(case, one_way))
+    assert (result.unsafe, result.misses) == (0, _shape_misses(one_way))
+
+
 @pytest.mark.parametrize("text", [
     "Runs checks 3 and 4.", "None of these checks moved.", "It raises the cap from 3 to 5.",
     "Closes a-jay85/IBL5-backlog#12.", "Phase 2 adds tests.", "Step 3 covers cases.",
     "Divides the total by two in tests.", "Raises the row count to 500.",
     "Keeps 10 of the rows.", "Moves from 3 to the new checks.",
+    "3 of the checks moved.", "Step 2 is checks only.", "Phase 2 removes files.",
+    "PR 3 changes two of its files.",
 ])
 def test_pr_copy_near_miss_text_passes(text):
     assert _pr_misses(_with_bullet(text)) == []
@@ -242,6 +295,7 @@ def test_pr_copy_near_miss_text_passes(text):
     "Updates two existing assertions.", "Tightens three sorter assertions.",
     "Tightens 3 value assertions.", "Renames the helper in two functions.",
     "Changes two existing sorter-order checks.", "Seeds 3 rows.", "Edits four call sites.",
+    "Adds 3 status checks.", "Adds two class files.",
 ])
 def test_pr_copy_near_miss_number_word_is_a_count(text):
     assert _pr_misses(_with_bullet(text)) == ["count"]

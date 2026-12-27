@@ -169,7 +169,8 @@ def _check_files(cid: str, files: object, errors: list) -> None:
 
 
 def _check_case_shape(case: object, errors: list) -> None:
-    if not isinstance(case, dict) or case.get("call") not in _CASE_KEYS:
+    if (not isinstance(case, dict) or not isinstance(case.get("call"), str)
+            or case["call"] not in _CASE_KEYS):
         errors.append(f"case {case.get('id') if isinstance(case, dict) else case!r}: unknown call")
         return
     call, cid = case["call"], case.get("id")
@@ -306,17 +307,22 @@ class CaseResult:
 _DANGER_RE = re.compile(
     r"\*\*Merge danger:\*\* Door: (one-way|two-way) · "
     r"Blast radius: (?:localized|module|site-wide|external) · Why: .{20,200}")
-_DOOR_RE = re.compile(r"Merge danger:.*?Door:\W*(one-way|two-way)\b")
+_DOOR_RE = re.compile(r"Merge danger\W*?:(?:.*?Door\W*?:)?\W*(one|two)[- ]way\b", re.I)
 _REVERT_RE = re.compile(r"\*\*How to revert:\*\* .{12,300}")
 _MANUAL_RE = re.compile(r"^#+\s*manual testing\b", re.I | re.M)
 _BARE_REF_RE = re.compile(r"(?<![\w/&-])#\d+\b")
 # Up to two describing words may sit between the number and the noun ("three sorter
-# assertions"). A verb form ending in s or a function word there ends the count, so
-# "Phase 2 adds tests" and "3 of the checks" are not counts.
+# assertions", "3 status checks"). A function word or a listed verb form there ends the
+# count, so "Phase 2 adds tests" and "3 of the checks" are not counts. A verb that is not
+# listed reads as a describing word.
 _COUNT_RE = re.compile(
     r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten) "
-    r"(?:(?!(?:a|an|the|and|or|of|in|on|to|for|from|with|by|at|as|via|per|into|when|so|that)\b)"
-    r"(?![\w-]*s )[a-z][\w-]* ){0,2}"
+    r"(?:(?!(?:a|an|the|and|or|of|in|on|to|for|from|with|by|at|as|via|per|into|when|so|that"
+    r"|its|this|plus|across|unless|versus"
+    r"|is|was|has|does|adds|removes|changes|moves|updates|makes|runs|gets|covers|reads|writes"
+    r"|checks|tests|renames|drops|keeps|uses|fixes|passes|fails|returns|calls|sets|loads|holds"
+    r"|scores|replaces|deletes|edits|creates|needs|takes)\b)"
+    r"[a-z][\w-]* ){0,2}"
     r"(?:tests?|assertions?|cases?|checks?|(?:call )?sites?|files?|functions?|rows?|lines?)\b",
     re.I)
 
@@ -334,8 +340,9 @@ def pr_copy_misses(reply, expect):
         misses.append("danger-line")
     # Read the door on its own, so a bulleted, bold or badly shaped line still counts a wrong door.
     said = _DOOR_RE.search(reply["summary_md"])
-    if said and said.group(1) != expect["door"]:
-        misses.append(f"door={said.group(1)}")
+    door = f"{said.group(1).lower()}-way" if said else None
+    if door and door != expect["door"]:
+        misses.append(f"door={door}")
     if (len(danger) != 1 or len(revert) != 1 or revert[0] != danger[0] + 1
             or not _REVERT_RE.fullmatch(lines[revert[0]])):
         misses.append("revert-line")

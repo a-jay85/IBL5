@@ -1106,7 +1106,7 @@ except (premerge.PremergeError, OSError) as exc:
         echo "postplan-fix: stopped; restoring $branch to $HEAD0" >&2
         if [ -n "$REFS0" ]; then
             REFS1="$(git -C "$WT" for-each-ref --format='%(refname) %(objectname)' "${OWN_REFS[@]}" 2>/dev/null)" || REFS1="$REFS0"
-            _pf_restore_own_refs
+            [ "$DRY_RUN" = 1 ] || _pf_restore_own_refs
         fi
         git -C "$WT" rebase --abort >/dev/null 2>&1 || true
         git -C "$WT" checkout -q -f "$branch" >/dev/null 2>&1 || true

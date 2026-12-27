@@ -1,0 +1,16 @@
+## Phase 1: x
+~~~
+## Verification Matrix
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 9 | check 9 | CLI-executable | post-impl | `false` |
+~~~
+
+## Verification Matrix
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |
+```
+## Notes
+```
+| 2 | check 2 | CLI-executable | post-impl | `true` |

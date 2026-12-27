@@ -80,7 +80,7 @@ The gate rejects these shapes outright:
 - an expression in a mapping key
 - a local action outside `.github/`
 
-The gate also reads `pull_request_target` and typed inputs from the parsed tree. A name counts as typed only when every trigger types it.
+The gate also reads `pull_request_target` and typed inputs from the parsed tree. A name counts as typed when every trigger that declares it types it boolean or number.
 
 A parse error fails the file with exit 1. That includes an escape past U+10FFFF, which PyYAML reports as a plain Python error. The other files are still judged. A missing PyYAML or a decoder crash exits 2.
 

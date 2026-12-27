@@ -95,6 +95,28 @@ step_case plain-control 1 "$D" $'      - run: echo ${{ github.head_ref }}'
 n=$(grep -cF -- "$D" <<< "$out")
 if [ "$n" -eq 1 ]; then h_pass "plain violation reported once"; else h_fail "plain violation reported once" "got $n"; fi
 
+# --- a report names the source line of the expression, once ---
+lines_case() { # name want-lines steps
+  local got
+  printf '%s\n' "$H$3" > "$TMP/c.yml"
+  out="$("$CHECK" "$TMP/c.yml" 2>/dev/null)"
+  got="$(sed -n 's/^[^:]*c\.yml:\([0-9]*\):.*/\1/p' <<< "$out" | sort -n | tr '\n' ' ')"
+  if [ "${got% }" = "$2" ]; then h_pass "$1 (lines $2)"; else h_fail "$1" "want lines $2, got ${got% }"; fi
+}
+E='${{ github.head_ref }}'
+lines_case folded-third-line 10 $'      - run: >\n          a\n          b\n          '"$E"
+lines_case folded-two-hits '9 11' $'      - run: >-\n          a\n          '"$E"$'\n\n          '"$E"
+lines_case folded-more-indented '8 9' $'      - run: >\n          '"$E"$'\n            '"$E"
+lines_case folded-split-expression 9 $'      - run: >\n          a\n          ${{ github\n          .head_ref }}'
+lines_case plain-second-line 8 $'      - run: echo\n          '"$E"
+lines_case plain-two-hits '7 9' "      - run: echo $E"$'\n          b\n          '"$E"
+lines_case quoted-second-line 8 $'      - run: "echo\n          '"$E"'"'
+lines_case anchor-then-literal 10 $'      - run: &z\n          |\n          a\n          '"$E"
+lines_case anchor-comment-folded 11 $'      - run: &z # ${{ x }}\n          > # ${{ y }}\n          a\n          b\n          '"$E"
+lines_case literal-third-line 10 $'      - run: |\n          a\n\n          '"$E"
+lines_case literal-in-flow-key 9 $'      - ? run\n        : |\n          '"$E"
+lines_case folded-in-explicit-key 10 $'      - ? run\n        : >\n          a\n          '"$E"
+
 # --- the decoder must run, and run to the end ---
 mkdir -p "$TMP/noyaml" "$TMP/stub"
 printf 'raise ImportError("blocked by test")\n' > "$TMP/noyaml/yaml.py"

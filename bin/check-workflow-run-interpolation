@@ -338,7 +338,8 @@ pass == 2 {
 
 # Pass 3 reads the walker's records: kind TAB line TAB text. It judges the text GitHub
 # sees after YAML decoding, with the same check() as pass 2. Its typed[] comes from the
-# parsed on: block alone, so a name typed in one trigger only is a string here.
+# parsed on: block alone. A name counts as typed when every trigger that declares it
+# types it boolean or number.
 pass == 3 {
   kind = substr($0, 1, 1)
   rest = substr($0, 3)

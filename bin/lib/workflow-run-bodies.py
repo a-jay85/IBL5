@@ -9,6 +9,7 @@ about expressions. This file only finds the bodies. It exits non-zero when it ca
 """
 import os
 import posixpath
+import re
 import sys
 
 try:
@@ -61,6 +62,29 @@ def line_of(n):
     return n.start_mark.line + 1
 
 
+def body_lines(n, text):
+    """Yield (source line, decoded text) for a body, splitting it before each opener."""
+    raw = text[n.start_mark.index:n.end_mark.index]
+    # An anchor and comments can sit before the body, on lines of their own.
+    skip = re.match(r"(?:&\S+)?(?:\s|#[^\n]*)*", raw).end()
+    if n.style in ("|", ">"):
+        skip = raw.find("\n", skip) + 1 or len(raw)
+    first = n.start_mark.line + 1 + raw.count("\n", 0, skip)
+    if n.style == "|":
+        yield from enumerate(n.value.split("\n"), first)
+        return
+    # Decoding joins lines here, so pair each opener with the same one in the source.
+    at = [first + raw.count("\n", skip, m.start()) for m in re.finditer(r"\$\{\{", raw) if m.start() >= skip]
+    if len(at) != n.value.count("${{"):
+        at = []
+    line = first
+    for part in n.value.split("\n"):
+        for piece in re.split(r"(?=\$\{\{)", part):
+            if at and piece.startswith("${{"):
+                line = at.pop(0)
+            yield line, piece
+
+
 def trigger_and_types(doc, out, types):
     for on in get(doc, "on"):
         if is_scalar(on):
@@ -81,7 +105,7 @@ def trigger_and_types(doc, out, types):
                         types.setdefault(k.value.lower(), []).append((k.value, ok))
 
 
-def bodies(docs, out, reject):
+def bodies(docs, text, out, reject):
     # (node, is-env-map) pairs: one anchored map can be env: here and a step there.
     seen = set()
     stack = [(d, False) for d in reversed(docs)]
@@ -100,11 +124,8 @@ def bodies(docs, out, reject):
                 if not posixpath.normpath(v.value.strip()).startswith(".github/"):
                     reject(line_of(v), "local action outside .github/ is never scanned by this gate; move it under .github/actions/")
             if name in ("run", "script") and not env and is_scalar(v):
-                start = line_of(v)
-                block = v.style in ("|", ">")
-                out.append(f"B\t{start}\t{name}")
-                for i, text in enumerate(v.value.split("\n")):
-                    out.append(f"L\t{start + 1 + i if block else start}\t{clean(text)}")
+                out.append(f"B\t{line_of(v)}\t{name}")
+                out += [f"L\t{line}\t{clean(part)}" for line, part in body_lines(v, text)]
             stack.append((k, False))
             stack.append((v, name == "env"))
 
@@ -143,7 +164,7 @@ def scan(raw):
         for decls in types.values():
             if all(ok for _, ok in decls):
                 out += [f"T\t0\t{clean(name)}" for name, _ in decls]
-        bodies(docs, out, reject)
+        bodies(docs, text, out, reject)
     except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as e:
         # PyYAML raises a plain ValueError or OverflowError for an escape past U+10FFFF.
         mark = getattr(e, "problem_mark", None)

@@ -1836,28 +1836,47 @@ bd_slug_was_taken() {
     return 1
 }
 
-# bd_prs_for_heads <branches>: one JSON array of the PRs opened from any of the
-# newline-separated branches. Returns 1 when gh fails or prints something else.
+# bd_ledger_epoch <ledger>: the ledger's .created (local time) as Unix epoch seconds, or
+# nothing when it is missing or unreadable. BSD date first: GNU date rejects -j.
+bd_ledger_epoch() {
+    local created
+    created="$(jq -r '.created // ""' "$1")"
+    [ -n "$created" ] || return 0
+    date -j -f '%Y-%m-%dT%H:%M:%S' "$created" +%s 2>/dev/null \
+        || date -d "$created" +%s 2>/dev/null || true
+}
+
+# bd_prs_for_heads <branches> [since-epoch]: one JSON array of the PRs opened from any of
+# the newline-separated branches, less those merged or closed before <since-epoch>.
+# Returns 1 when gh fails or prints something else.
 bd_prs_for_heads() {
     local head raw all='[]'
     while IFS= read -r head; do
         [ -n "$head" ] || continue
         raw="$("$GH" pr list --repo "$BD_CODE_REPO" --head "$head" --state all \
-            --limit 5 --json url,state 2>/dev/null < /dev/null)" || return 1
+            --limit 5 --json url,state,closedAt 2>/dev/null < /dev/null)" || return 1
         all="$(jq -cn --argjson a "$all" --argjson b "$raw" \
             'if ($b | type) == "array" then $a + $b else error("not an array") end' \
             2>/dev/null)" || return 1
     done <<< "$1"
+    if [ -n "${2:-}" ]; then
+        all="$(jq -c --argjson since "$2" \
+            'map(select((.closedAt // "") as $c | $c == "" or ($c | fromdateiso8601) >= $since))' \
+            <<< "$all" 2>/dev/null)" || return 1
+    fi
     printf '%s\n' "$all"
 }
 
-# bd_live_state <item-json> — prints "<state>\t<pr_url_or_empty>"
+# bd_live_state <item-json> [ledger-epoch] — prints "<state>\t<pr_url_or_empty>".
+# A plan can be queued again after an earlier run, and that run's branch record stays. So a
+# plan row ignores a PR that was merged or closed before its ledger was written.
 bd_live_state() {
-    local item="$1"
+    local item="$1" since="${2:-}"
     local slug status route
     slug="$(jq -r '.slug // ""' <<< "$item")"
     status="$(jq -r '.status' <<< "$item")"
     route="$(jq -r '.route // ""' <<< "$item")"
+    [ "$route" = "plan" ] || since=""
 
     if [ -z "$slug" ]; then
         if [ "$status" = "picked" ]; then
@@ -1878,7 +1897,7 @@ bd_live_state() {
     fi
     if [ -n "$branches" ]; then
         heads="${branches//$'\n'/,}"
-        pr_raw="$(bd_prs_for_heads "$branches")" || pr_rc=1
+        pr_raw="$(bd_prs_for_heads "$branches" "$since")" || pr_rc=1
         # Closed attempts alone do not settle it: set them aside and ask the slug branch.
         if [ "$pr_rc" -eq 0 ] && jq -e 'all(.[]; .state == "CLOSED")' <<< "$pr_raw" > /dev/null 2>&1; then
             closed_raw="$pr_raw"; pr_raw="[]"
@@ -1892,7 +1911,7 @@ bd_live_state() {
         if [ "$rec_rc" -eq 1 ] && bd_slug_was_taken "$slug" "$branches"; then rec_rc=0; fi
         case "$rec_rc" in
             0) ;;
-            1) heads="$slug"; pr_raw="$(bd_prs_for_heads "$slug")" || pr_rc=1 ;;
+            1) heads="$slug"; pr_raw="$(bd_prs_for_heads "$slug" "$since")" || pr_rc=1 ;;
             *) printf 'unknown (git config failed)\t\n'; return ;;
         esac
     fi
@@ -1954,7 +1973,8 @@ bd_cmd_status() {
     printf 'batch %s  units %s/%s\n' "$basename" "$units_used" "$budget"
 
     local n=0 merged_count=0 open_count=0 queued_count=0 unknown_count=0
-    local item_count
+    local item_count ledger_epoch
+    ledger_epoch="$(bd_ledger_epoch "$ledger")"
     item_count="$(jq '.items | length' "$ledger")"
     while [ "$n" -lt "$item_count" ]; do
         local item issue_num route ledger_status slug also_str
@@ -1966,7 +1986,7 @@ bd_cmd_status() {
         slug="$(jq -r '.slug // ""' <<< "$item")"
 
         local live_line live_state live_pr
-        live_line="$(bd_live_state "$item")"
+        live_line="$(bd_live_state "$item" "$ledger_epoch")"
         live_state="$(printf '%s' "$live_line" | cut -f1)"
         live_pr="$(printf '%s' "$live_line" | cut -f2)"
 
@@ -2231,7 +2251,8 @@ bd_held_item() {
 bd_close_ledger() {
     local ledger="$1" caller="$2" mode="$3"
 
-    local n=0 item_count any_fail=0
+    local n=0 item_count any_fail=0 ledger_epoch
+    ledger_epoch="$(bd_ledger_epoch "$ledger")"
     item_count="$(jq '.items | length' "$ledger")"
     while [ "$n" -lt "$item_count" ]; do
         local item issue_num ledger_status route
@@ -2247,7 +2268,7 @@ bd_close_ledger() {
         case "$ledger_status" in merged|closed-fixed|skipped) continue ;; esac
 
         local live_line live_state live_pr
-        live_line="$(bd_live_state "$item")"
+        live_line="$(bd_live_state "$item" "$ledger_epoch")"
         live_state="$(printf '%s' "$live_line" | cut -f1)"
         live_pr="$(printf '%s' "$live_line" | cut -f2)"
 

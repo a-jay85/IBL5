@@ -185,6 +185,7 @@ SWP_U="https://github.com/a-jay85/IBL5/pull"
 swp_rec()  { git config -f "$SWP/fx/gitconfig" "branch.$1.automousePlan" "$2"; }
 swp_claim() { git config -f "$SWP/fx/gitconfig" "automouseclaim.$1.plan" "$2"; }
 swp_pr()   { printf '[{"url":"%s/%s","state":"%s"}]\n' "$SWP_U" "$2" "$3" > "$SWP/fx/pr-$1.json"; }
+swp_at()   { jq -n --arg u "$SWP_U/$2" --arg s "$3" --arg c "$4" '[{url:$u,state:$s,closedAt:$c}]' > "$SWP/fx/pr-$1.json"; }
 swp_open() { jq -n --arg u "$SWP_U/$1" --arg b "$2" '[{url:$u,body:$b}]' > "$SWP/fx/prs-open.json"; }
 swp_item() { jq -r --argjson n "$1" --arg k "$2" '.items[] | select(.issue_num==$n) | .[$k]' "$SWP_L"; }
 swp_eq()   { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (got: $2, want: $3; out: $OUT)"; fi; }
@@ -209,7 +210,7 @@ JSON
 }
 swp_run() {
     OUT="$(GH_LOG="$SWP/gh.log" GH_FX_DIR="$SWP/fx" BACKLOG_GH="$T/gh" \
-        BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" HOME="$SWP/home" TZ=UTC \
+        BURNDOWN_GIT="$T/git" BURNDOWN_TIER_HINT="$T/tier" HOME="$SWP/home" TZ="${SWP_TZ:-UTC}" \
         BURNDOWN_NOW=1790726400 "$SCRIPT" burndown-sweep 2>&1)"; RC=$?
 }
 swp_cases() {
@@ -294,6 +295,28 @@ swp_cases() {
     want "SWP-RETRY8: a lone closed PR is still named" "$OUT" "CLOSED #700 $SWP_U/1707"
     swp_claim stale-700 other-plan; swp_pr stale-700 1706 MERGED; cp "$SWP/before.json" "$SWP_L"; swp_run
     want "SWP-RETRY9: another plan's PR does not replace the closed one" "$OUT" "CLOSED #700 $SWP_U/1707"
+
+    # A plan queued again keeps the record of its first run (ledger .created is 10:00 local).
+    swp_reset; swp_claim old-700 stale-700; swp_at old-700 1700 MERGED 2026-09-27T09:59:59Z; swp_run
+    swp_eq "SWP-OLD1: a PR merged before the ledger does not finish the row" "$(swp_item 700 status)" queued
+    want "SWP-OLD1: the row is judged as if it had no PR" "$OUT" "STALE-PLAN #700"
+    swp_claim new-700 stale-700; swp_pr new-700 1711 OPEN; swp_run
+    want "SWP-OLD2: the new run's PR is not ambiguous with the old one" "$OUT" "OPEN #700 $SWP_U/1711"
+    swp_reset; swp_claim old-700 stale-700; swp_at old-700 1700 MERGED 2026-09-27T10:00:00Z; swp_run
+    swp_eq "SWP-OLD3: a PR merged as the ledger was written counts" "$(swp_item 700 status)" merged
+    # 10:00 in New York is 14:00 UTC.
+    swp_reset; swp_claim old-700 stale-700; swp_at old-700 1700 MERGED 2026-09-27T13:59:59Z
+    SWP_TZ=America/New_York swp_run
+    swp_eq "SWP-OLD4: the ledger's local time is converted" "$(swp_item 700 status)" queued
+    swp_at old-700 1700 MERGED 2026-09-27T14:00:00Z; SWP_TZ=America/New_York swp_run
+    swp_eq "SWP-OLD5: a merge after the local ledger time counts" "$(swp_item 700 status)" merged
+    swp_reset; swp_at stale-700 1706 MERGED 2026-09-20T10:00:00Z; swp_run
+    want "SWP-OLD6: an old PR on the slug branch does not count" "$OUT" "STALE-PLAN #700"
+    swp_reset; swp_at stale-700 1706 MERGED 2026-09-20T10:00:00Z
+    jq 'del(.created)' "$SWP/before.json" > "$SWP_L"; swp_run
+    swp_eq "SWP-OLD7: a ledger without a time ignores no PR" "$(swp_item 700 status)" merged
+    swp_reset; swp_at fix-702 1702 MERGED 2026-09-20T10:00:00Z; swp_run
+    swp_eq "SWP-OLD8: an ad-hoc row keeps an earlier merge" "$(swp_item 702 status)" merged
 
     swp_reset; swp_rec other-702 fix-702; swp_pr other-702 1799 MERGED; swp_run
     want "SWP-REC7: an ad-hoc row ignores records" "$OUT" "OPEN #702 $SWP_U/1702"

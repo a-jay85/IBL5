@@ -30,6 +30,9 @@ LITERAL_SH = re.compile(rf"(?P<number>{NUMBER})|(?P<text>'[^']+'|\"[^\"$`\\]+\"|
 # A tool may read these in a comment: `@dataProvider`, `//go:embed`, `# shellcheck source=`, `# pragma: no cover`.
 # A `?>` ends PHP even in a line comment, and `# coding:` changes how Python reads the file.
 DIRECTIVE = re.compile(r"@\w|\?>|\bcoding\b|\b[a-z][\w-]*[:=]\S|\+build|\bpragma\b|\bshellcheck\b|\b(?:es|style)lint\b|\bprettier\b|\bistanbul\b|\bc8\b|\bv8\b|///")
+# Go runs an `Example` function only when its last comment opens with this. The lines after it are the
+# expected output, and a later comment or a blank line between them can switch the function off.
+OUTPUT_GO = re.compile(r"(?im)(?:^|//|/\*)\s*(?:unordered )?output:")
 ASSERT_PHP = re.compile(r"(?:->|::)\s*(assertSame|assertCount)\s*\(")
 EXPECT_JS = re.compile(r"(?<![\w$.])expect\s*\(")
 EXACT_JS = re.compile(r"\s*\.\s*(toBe|toEqual|toStrictEqual|toHaveLength|toHaveCount)\s*\(")
@@ -191,6 +194,8 @@ def normal(path, text):
         if kind := kind_of(code[a:b], rx):
             # The marker is no valid code in any of the languages, so no file can hold it.
             code, mask = f"{code[:a]}\0{kind}\0{code[b:]}", f"{mask[:a]}\0{kind}\0{mask[b:]}"
+    if path.endswith(".go") and OUTPUT_GO.search(comments):
+        return tidy(code, mask), [line.strip() for line in comments.split("\n")]
     return tidy(code, mask), directives(comments)
 
 

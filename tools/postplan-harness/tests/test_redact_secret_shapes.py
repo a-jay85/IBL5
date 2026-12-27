@@ -462,6 +462,13 @@ def test_failure_body_masks_log_tail(tmp_path):
     assert "Last log lines:" in out
 
 
+def test_failure_body_masks_a_key_that_the_log_cuts_off(tmp_path):
+    lines, pem = _pem(20)
+    out = _failure_body(tmp_path, 1, log_text="starting\n" + pem.split("-----END")[0])
+    assert "Last log lines:" in out
+    assert not [ln for ln in lines if ln in out]
+
+
 def _pem(line_count):
     lines = [f"{i:04d}" + ("Zk4" + "Tq9") * 10 for i in range(line_count)]
     return lines, "\n".join(["-----BEGIN " + "PRIVATE KEY-----", *lines,

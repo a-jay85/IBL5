@@ -73,6 +73,23 @@ def test_mask_lines_masks_a_key_over_many_lines():
     assert public_cut.mask_lines([]) == []
 
 
+_BEGIN, _END = ("-----%s RSA PRIVATE " % w + "KEY-----" for w in ("BEGIN", "END"))
+
+
+@pytest.mark.parametrize("last", [[], [_END[:20]]])
+def test_mask_lines_masks_a_key_without_its_last_line(last):
+    lines = [("Zk4" + "Tq9w") * 9] * 6
+    out = public_cut.mask_lines(["before", _BEGIN, *lines, *last])
+    assert (len(out), out[0]) == (8 + len(last), "before")
+    assert not [ln for ln in (_BEGIN, *lines, *last) if ln in out]
+
+
+def test_mask_hides_a_whole_key_after_a_cut_one():
+    cut, whole = [("Zk4" + "Tq9w") * 9] * 6, [("Xb7" + "Lm2v") * 9] * 6
+    out = public_cut.mask("\n".join(["before", _BEGIN, *cut, _BEGIN, *whole, _END, "after"]))
+    assert out == "before\n***\nafter"
+
+
 def test_mask_lines_without_a_scan_withholds_each_line(no_scan):
     assert public_cut.mask_lines(["a", "b"]) == [public_cut.WITHHELD] * 2
 

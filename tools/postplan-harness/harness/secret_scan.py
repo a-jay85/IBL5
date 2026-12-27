@@ -1,7 +1,8 @@
 """Mask secrets with gitleaks before post-plan quotes agent text in public (backlog#2078).
 
-gitleaks finds the secrets and this module replaces each finding's `Secret` value. The
-only secret shape kept here is `_GITHUB_TOKEN`, which widens a finding and never makes one.
+gitleaks finds the secrets and this module replaces each finding's `Secret` value. Two
+secret shapes are kept here: `_GITHUB_TOKEN`, which widens a finding and never makes one, and
+`_PRIVATE_KEY`, which finds the keys that gitleaks cannot.
 Every failure raises `ScanUnavailable`, and the caller then withholds the text: a quote that
 was never scanned is never posted.
 
@@ -39,6 +40,12 @@ _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
 # gitleaks reports a fixed length of a GitHub token, so a longer one would keep its tail.
 _GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
+# gitleaks needs a key's last line, and a log that stops partway through a key has none. Such
+# a key runs to the end of the text here. When a whole key follows a cut one, gitleaks stops
+# at the second BEGIN line, so this reads on to the END line.
+_PRIVATE_KEY_NAME = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
+_PRIVATE_KEY = re.compile(
+    rf"(?i)-----BEGIN{_PRIVATE_KEY_NAME}(?:[\s\S]*?-----END{_PRIVATE_KEY_NAME}|[\s\S]*)")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
 
@@ -133,8 +140,9 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
                  timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
                  keep: Optional[re.Pattern] = None) -> str:
-    """Return `visible_text.plain(text)` with every gitleaks finding replaced by `MASK`, so
-    no later step can drop a character and join a secret. Never logs a value.
+    """Return `visible_text.plain(text)` with every gitleaks finding and every private key,
+    also one without its last line, replaced by `MASK`, so no later step can drop a character
+    and join a secret. Never logs a value.
     `keep` matches fixed text of the harness's own that machines read. It is scanned like
     the rest and never replaced, so it must not match text a model can choose."""
     scan = {"binary": binary, "config": config, "timeout": timeout, "run": run}
@@ -149,7 +157,7 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     # scan copy), so nothing can mask them.
     if any(secret not in plain for secret in secrets):
         raise ScanUnavailable("gitleaks reported a secret that is not in the text")
-    return _mask_spans(plain, secrets, keep=keep)
+    return _mask_spans(plain, secrets + _PRIVATE_KEY.findall(plain), keep=keep)
 
 
 def _find_secrets(text: str, *, binary: Optional[str], config: Optional[str], timeout: float,

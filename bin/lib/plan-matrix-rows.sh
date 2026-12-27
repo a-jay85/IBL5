@@ -38,6 +38,9 @@ matrix_split() {
 # plan_matrix_visible <plan-file | -> prints the plan without its fenced lines.
 # Closer rule is gate T's (_FENCE_STRIP_AWK in bin/check-plan), for ``` and ~~~:
 # a bare run of the opener's character, at least as long as the opener.
+# Opener rule is FENCE_AWK's in bin/cloud-build: an opener may follow list or
+# quote marks, a backtick opener has no other backtick on its line, and a fence
+# opened in a quote ends with that quote.
 # Returns 3, with one reason line on stderr, when a fence hides a real row:
 #   - a fence that hides a matrix row never closes, holds another opener of its
 #     own kind, or runs over the heading that follows the matrix;
@@ -58,10 +61,23 @@ _PMR_VISIBLE_AWK='
     function is_row(s) { return s ~ /^[ \t]*\|[ \t]*[^-:|# \t]/ && !is_matrix_header(s) }
     function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden } }
     {
-        n = fence_run($0)
+        text = $0
+        if (in_fence && quoted) {
+            if (text ~ /^[ \t]*>/) { quoted = 2; sub(/^[ \t]*>([ \t]*>)*/, "", text) }
+            else if (text ~ /^[ \t]*$/ || (quoted == 2 && text !~ /^[ \t]*(```+|~~~+)[ \t]*$/)) { judge(); in_fence = 0 }
+        }
+        if (!in_fence) {
+            quoted = 0
+            if (match(text, /^[ \t]*(([-*+]|[0-9]+[.)])[ \t]+|>[ \t]*)+/)) {
+                quoted = (substr(text, 1, RLENGTH) ~ />/)
+                text = substr(text, RLENGTH + 1)
+            }
+        }
+        n = fence_run(text)
+        if (!in_fence && run_char == "`" && text ~ /^[ \t]*`+[^`]+`/) n = 0  # a code span
         if (in_fence) {
             if (run_char == open_char && n >= fence_len) {
-                if ($0 ~ /^[ \t]*(`+|~+)[ \t]*$/) { judge(); in_fence = 0; next }
+                if (text ~ /^[ \t]*(`+|~+)[ \t]*$/) { judge(); in_fence = 0; next }
                 broken = 1  # an opener inside an open fence
             }
             if (is_matrix_heading($0) || is_matrix_header($0)) f_tab = 1

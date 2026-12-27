@@ -1,0 +1,13 @@
+- ```bash
+  bin/check-docs
+  ```
+
+1. ~~~
+   bin/check-docs
+   ~~~
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |

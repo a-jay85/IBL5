@@ -1,0 +1,7 @@
+```bin/test unit``` is the check.
+
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |

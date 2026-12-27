@@ -226,6 +226,26 @@ echo "$SLUG" > "$WORKTREE_PATH/.wt-slug"
 # Export vars so Docker Compose interpolates them in the static compose file
 wt_compose_export "$SLUG" "$WORKTREE_PATH"
 
+# Failed-start record: bin/wt-stack and bin/wt-preview read it so a stack with a half-loaded
+# database is never reported as up. wt-up writes it itself, so a direct run counts too.
+PHP_ID_BEFORE="$(docker inspect -f '{{.Id}}' "ibl5-php-$SLUG" 2>/dev/null)" || PHP_ID_BEFORE=""
+START_COMPLETE=false
+
+# record_start_result <rc>: 0 clears the record, anything else writes it. Never fatal.
+record_start_result() {
+    "$REPO_ROOT/bin/wt-stack" record-start "$SLUG" "$1" "$PHP_ID_BEFORE" >/dev/null 2>&1 \
+        || echo "WARN: could not record the start result for ibl5-$SLUG" >&2
+}
+
+record_unfinished_start() {
+    local rc="$1"
+    if [ "$START_COMPLETE" = true ]; then return 0; fi
+    # A signal can arrive here with status 0.
+    if [ "$rc" -eq 0 ]; then rc=1; fi
+    record_start_result "$rc"
+}
+trap 'record_unfinished_start "$?"' EXIT
+
 echo "Starting environment for '$WORKTREE_NAME' (slug: $SLUG)..."
 
 # Always tear down existing containers and purge the DB volume so each wt-up
@@ -243,6 +263,10 @@ if ! wt_stack_record "ibl5-$SLUG" "$REPO_ROOT"; then
 fi
 
 wt_compose "ibl5-$SLUG" up -d --build
+
+# The stack counts as failed until the data is loaded. A check made while this run is still
+# loading, or after a SIGKILL that skips the EXIT trap, then sees an unfinished start.
+record_start_result 1
 
 # Wait for MariaDB to be healthy
 echo "Waiting for MariaDB (db-$SLUG) to be ready..."
@@ -353,6 +377,8 @@ echo "  URL:     http://$SLUG.localhost/ibl5/"
 echo "  Adminer: http://localhost:8082 (server: ibl5-db-$SLUG)"
 echo "  DB CLI:  docker exec -it $DB_CONTAINER $DB_CMD"
 echo ""
+START_COMPLETE=true
+record_start_result 0
 
 # Safari warning
 if [ "$(uname)" = "Darwin" ]; then

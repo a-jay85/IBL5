@@ -487,6 +487,19 @@ def test_replay_clone_hides_future_history(tmp_path):
         assert (rc.plans_dir / ".drafts").is_dir()
 
 
+def test_replay_clone_ignores_inherited_git_dir(tmp_path, monkeypatch):
+    repo, a, b, c = _abc_repo(tmp_path)
+    _git_out(repo, "worktree", "add", "-q", "-b", "caller", str(tmp_path / "wt"), c)
+    refs = _git_out(repo, "for-each-ref")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git" / "worktrees" / "wt"))
+    try:
+        with pe.ReplayClone(repo, b) as rc:
+            pass
+    finally:
+        monkeypatch.delenv("GIT_DIR")
+        assert _git_out(repo, "for-each-ref") == refs
+
+
 def test_replay_clone_prunes_future_objects(tmp_path):
     repo, a, b, c = _abc_repo(tmp_path)
     subprocess.run(["git", "-C", str(repo), "gc", "-q"], check=True)

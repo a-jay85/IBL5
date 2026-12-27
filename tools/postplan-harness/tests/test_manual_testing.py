@@ -1,5 +1,6 @@
 """Tests for harness.manual_testing — Phase 6.7 execution logic."""
 import os
+import re
 import sys
 import types
 
@@ -334,6 +335,38 @@ def test_bringup_states_failed(monkeypatch):
                         lambda *a, **kw: (0, "BRINGUP: FAILED\nBRINGUP-COMPLETE\n", ""))
     result = mt.bring_up(_FAKE_PATH, 1, "slug", "/worktree")
     assert result == "FAILED"
+
+
+# Every BRINGUP line wt-bring-up.sh can print, mapped to "do the manual rows run".
+_BRINGUP_CORPUS = {
+    "BRINGUP: UP http://${SLUG}.localhost/ibl5/": True,
+    "BRINGUP: ALREADY-UP": True,
+    "BRINGUP: SKIP peer-dirty": False,
+    "BRINGUP: NOT-READY": False,
+    "BRINGUP: FAILED containers did not start": False,
+    "BRINGUP: FAILED stack start exited rc=${start_rc}; the database may be partly seeded": False,
+    "BRINGUP: FAILED running stack came from a failed start (${why})": False,
+}
+
+
+def test_bringup_corpus_maps_every_line(monkeypatch):
+    script = _Path(__file__).resolve().parents[3] / ".claude/review-shared/scripts/wt-bring-up.sh"
+    literals = set(re.findall(r'echo "(BRINGUP: [^"]+)"', script.read_text()))
+    assert literals == set(_BRINGUP_CORPUS)
+
+    def state_of(stdout):
+        monkeypatch.setattr(mt, "_run_script", lambda *a, **kw: (0, stdout, ""))
+        return mt.bring_up(_FAKE_PATH, 1, "slug", "/worktree")
+
+    for literal, usable in _BRINGUP_CORPUS.items():
+        line = re.sub(r"\$\{[^}]+\}", "sample", literal)
+        state = state_of(f"{line}\nBRINGUP-COMPLETE\n")
+        assert (state in ("UP", "ALREADY-UP")) is usable, f"{literal} -> {state}"
+        if literal.startswith("BRINGUP: FAILED"):
+            assert state == "FAILED", f"{literal} -> {state}"
+
+    near_miss = state_of("STACK: start-failed rc=1\nBRINGUP-COMPLETE\n")
+    assert near_miss not in ("UP", "ALREADY-UP")
 
 
 def test_bringup_states_timeout(monkeypatch):

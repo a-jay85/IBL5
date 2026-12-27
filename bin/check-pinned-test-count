@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# gate-backtest-argv:
 """Fail when a pinned test count differs from the count its script defines.
 
 Two pin families:

@@ -1,6 +1,6 @@
 ---
 description: How to set up and run an IBL5 Claude cloud session, the rules that session follows, and what stays on the laptop.
-last_verified: 2026-12-22
+last_verified: 2026-12-25
 ---
 
 # Cloud Sessions
@@ -21,6 +21,7 @@ Pick the IBL5 repo. In T3 Code, ask Claude to start the cloud session instead. P
 
 - Edit the clone in place. Create the named branch with `git switch -c <slug>`. Never commit on master. If the push of that branch is refused, use the branch the session started on and say so.
 - Run `bin/cloud-session test <test file>` for database tests and add `--group default` for unit tests. A test class with its own group tag needs that group, such as `--group cli` for `tests/Cli`. PHPStan and E2E run in CI.
+- A plan may start a local stack only to run tests. Skip the steps that start, seed or stop it. Where the plan runs `bin/db-test-up`, `bin/wt-db-test`, `bin/test db` or `composer test:db`, run `bin/cloud-session test` with the same test files and `--filter`. Write paths from `ibl5/`. CI runs the E2E specs on the PR, so leave Playwright runs out and list each one under "Skipped steps".
 - Commit, then push, as two separate commands.
 - Open the PR with exactly this command, after writing the body to a file:
 
@@ -115,8 +116,10 @@ bin/cloud-build --wait <slug>
 
 - The wait lasts 3 hours. It survives closing the terminal and ends at a reboot. `bin/cloud-build --wait <slug>` starts it again, and an older wait for the same plan then stops by itself.
 - The script refuses a plan that has a laptop step. That includes a phase step, a mutation check or a Verification Matrix row that needs a local stack, because the laptop runs those rows before it ships the PR. It also includes a plan that names a file only the laptop has, such as one under `~/.claude/` or `~/claude-plans/_reports/`. The repo folders, the plan's own file and `<program>-shared-context.md` files do not count, because the cloud gets those.
+- A phase step may start a stack when the plan uses it only for database tests or for E2E specs that CI runs. The script passes such a plan when a test is named next to each stack step and nothing else uses the stack. It still refuses a plan that opens a page, uses real data (`--prod` and `--snapshot` count), reads the local database, or needs a local E2E run to fail first. It also refuses a plan that says to submit, click or press something on the site, or to log in. It refuses a step that uses the app outside a test, such as one that runs a PHP script, `bin/db-migrate` or a `bin/` script it does not know, a `make` target or a package script that is not a test, lint or build. A step that requests an `/ibl5/` URL or writes rows to the local database is refused too. For the run-first check it reads the whole `## ` phase around the run, the headings above it, and every other paragraph that mentions a spec. A paragraph that names the stack, or sits under a heading that does, may only start it, stop it, or run and describe tests. One unknown word there refuses the plan, and the refusal prints that word. When it cannot tell, it refuses. The mutation check and matrix rows follow the older rule, so a stack there is always refused.
 - The script refuses a plan with no Verification Matrix, because post-plan stops on its PR.
-- The checks match fixed phrases. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
+- The script refuses a plan it cannot read as clean UTF-8 text, and one where a text tool such as `grep` or `sed` fails.
+- The checks match fixed phrases, so they do not cover every wording. A step worded differently can pass them, and the cloud session then lists it under "Skipped steps".
 
 ## Check the first session
 

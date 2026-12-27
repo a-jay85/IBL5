@@ -124,7 +124,7 @@ def pipefail_switch(cmd):
     state = set_pipefail(values[at + 1:])
     if state:
         always = cmd.parent is scope_of(cmd) and cmd.prev_op in ("", ";", "&")
-        in_shell = cmd.next_op != "&" and cmd.next_op not in NEXT_STAGE_OPS
+        in_shell = cmd.next_op not in ("&",) + NEXT_STAGE_OPS and not cmd.coproc
         return True if at == 0 and always and in_shell else None
     return state
 

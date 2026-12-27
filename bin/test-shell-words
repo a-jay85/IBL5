@@ -30,10 +30,10 @@ pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version pa
 usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
 harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
-tokens_runner_unparsed_record tokens_parse_live_substs heredocs_bogus_rejected
+tokens_runner_unparsed_record tokens_parse_live_substs tokens_live_subst_escapes tokens_index_substs heredocs_bogus_rejected
 gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_function_in_case gate_statement_lines gate_heredocs
 gate_every_shape gate_batches gate_no_shfmt gate_parse_error
-gate_expressions gate_workflow_scripts gate_workflow_errors"
+gate_expressions gate_workflow_scripts gate_workflow_errors gate_coproc gate_index_substs"
 
 h_tmp T
 trap 'h_cleanup' EXIT
@@ -523,6 +523,26 @@ case_tokens_parse_live_substs() {
     h_eq "tokens_parse_live_substs: runner mode is unchanged" 0 "$(grep -c 'subst_open' <<< "$OUT" || true)"
 }
 
+# Bash strips a backslash only in the text around a $( ), so the body and the file's
+# tree must agree on the command inside it.
+case_tokens_live_subst_escapes() {
+    fx le.sh 'cat <<EOF' '$(aa \$x | bb)' 'EOF' 'cat <<EOF' '\$(ee) `cc "\$y"` ${z:-$(dd \$x)}' 'EOF' # pipefail-ok: quoted fixture text, never run here
+    run --view=tokens --heredocs=parse "$T/le.sh"
+    h_eq "tokens_live_subst_escapes: rc 0" 0 "$RC"
+    h_eq "tokens_live_subst_escapes: each substitution once" "aa:2 bb:2 ee:5 cc:5 dd:5 " \
+        "$(awk -F'\t' '$1 == "word" && $4 ~ /^(aa|bb|cc|dd|ee)$/ { printf "%s:%s ", $4, $2 }' <<< "$OUT")"
+}
+
+case_tokens_index_substs() {
+    fx ix.sh 'x[$(aa | bb)]=1' 'y=([$(cc)]=1 [`dd`]=2)' 'declare z[$(ee)]=1' 'declare w[$(ff)]' 'x[i + $(gg)]+=' 'x[1]=$(hh)'
+    run --view=tokens "$T/ix.sh"
+    h_eq "tokens_index_substs: rc 0" 0 "$RC"
+    h_eq "tokens_index_substs: each index substitution once" "aa:1 bb:1 cc:2 dd:2 ee:3 ff:4 gg:5 hh:6 " \
+        "$(awk -F'\t' '$1 == "word" && $4 ~ /^(aa|bb|cc|dd|ee|ff|gg|hh)$/ { printf "%s:%s ", $4, $2 }' <<< "$OUT")"
+    # A reader pairs an assign record with the word record after it.
+    h_contains "tokens_index_substs: the value follows its assignment" "$OUT" $'assign\t1\t-\tx=\t1\nword\t1\t-\t1\t1'
+}
+
 case_gate_statement_lines() {
     fx gsl.sh 'for x in $(aa); do' ' :' 'done' 'case "$(bb)" in' ' x) : ;;' 'esac' \
         'while :; do' ' :' 'done <<< "$(cc)"' 'v=$(' ' dd' ')' 'for y in $(ee) \' ' z; do' ' :' 'done'
@@ -612,6 +632,20 @@ case_gate_workflow_errors() {
     wf w2.yml '      - run: ok' '      - shell: bash' '        run: |' '          fine' '          if true; then'
     sg 'try: g.read_workflows([("wf/w2.yml", open("w2.yml").read())])' 'except g.GateError as e: print(e)'
     h_contains "gate_workflow_errors: a bash step that does not parse names the file and line" "$OUT" "wf/w2.yml:8: the run step does not parse"
+}
+
+case_gate_coproc() {
+    fx co.sh 'coproc one a; two' 'coproc N { three; }' 'four | five'
+    sg 'print([(show(u), u.coproc) for u in units("co.sh") if u.kind in ("cmd", "brace")])'
+    h_eq "gate_coproc: only the command after coproc carries it" \
+        "[('cmd:one', True), ('cmd:two', False), ('brace', True), ('cmd:three', False), ('cmd:four', False), ('cmd:five', False)]" "$OUT"
+}
+
+case_gate_index_substs() {
+    fx gi.sh 'x[$(aa)]=1' 'y=([$(bb)]=v)' 'declare z[$(dd)]=1'
+    sg 'print([(show(u), show(u.parent.parent) if u.parent else "-", u.parent.parent.assigns if u.parent else u.assigns) for u in units("gi.sh") if u.kind == "cmd" and u.words])'
+    h_eq "gate_index_substs: the substitution belongs to the assigning command" \
+        "[('cmd:aa', 'cmd', ['x=']), ('cmd:bb', 'cmd', ['y=']), ('cmd:declare', '-', ['z=']), ('cmd:dd', 'cmd:declare', ['z='])]" "$OUT"
 }
 
 # --- dispatch -----------------------------------------------------------------------

@@ -373,6 +373,12 @@ class Tokens:
 
     def assign(self, a):
         name = a.get("Name", {}).get("Value", "")
+        at = a["Pos"]["Offset"]
+        if "Index" in a:
+            # The records of a $( ) in the index come first, so that a value still
+            # follows its assignment directly.
+            self.substs(a["Index"])
+            at = a["Index"]["End"]["Offset"]
         if a.get("Naked"):
             if "Value" in a:
                 self.word(a["Value"])
@@ -381,13 +387,14 @@ class Tokens:
                 self.add(nm["End"]["Offset"], 1, "word", nm["Pos"]["Line"], name, name)
             return
         suffix = "+=" if a.get("Append") else "="
-        self.add(a["Pos"]["Offset"], 0, "assign", a["Pos"]["Line"], name + suffix, "1" if "Value" in a else "")
+        self.add(at, 0, "assign", a["Pos"]["Line"], name + suffix, "1" if "Value" in a else "")
         if "Value" in a:
             self.word(a["Value"])
         arr = a.get("Array")
         if arr:
             self.add(arr["Lparen"]["Offset"], 0, "arr_open", arr["Lparen"]["Line"], "(")
             for e in arr.get("Elems", []):
+                self.substs(e.get("Index"))
                 if "Value" in e:
                     self.word(e["Value"])
             self.add(arr["Rparen"]["Offset"], 4, "arr_close", arr["Rparen"]["Line"], ")")
@@ -622,6 +629,29 @@ def producer_infos(src, st, info):
 HEREDOC_ESC = re.compile(rb"\\([$`\\])")
 
 
+def subst_nodes(node):
+    """The outermost $( ), backtick and process substitution nodes under node."""
+    if isinstance(node, dict):
+        if node.get("Type") in ("CmdSubst", "ProcSubst"):
+            return [node]
+        node = list(node.values())
+    if isinstance(node, list):
+        return [found for v in node for found in subst_nodes(v)]
+    return []
+
+
+def unescape_heredoc(body, hd):
+    """What bash writes out for an unquoted body. It keeps the text inside a
+    substitution as it is, for the shell that runs the command."""
+    base = hd["Pos"]["Offset"]
+    out, at = [], 0
+    for node in subst_nodes(hd.get("Parts", [])):
+        start, end = node["Pos"]["Offset"] - base, node["End"]["Offset"] - base
+        out += [HEREDOC_ESC.sub(rb"\1", body[at:start]), body[start:end]]
+        at = end
+    return b"".join(out) + HEREDOC_ESC.sub(rb"\1", body[at:])
+
+
 class PipeWalker:
     def __init__(self, src, shfmt, heredocs, line_off, heredoc_flag, out):
         self.src = src
@@ -692,7 +722,7 @@ def heredoc_body_tree(src, hd, delim, shfmt):
     if not quoted:
         # Parse what bash writes out. The raw body stays as a second try,
         # for prose where an unescaped backtick no longer pairs up.
-        texts.insert(0, HEREDOC_ESC.sub(rb"\1", body))
+        texts.insert(0, unescape_heredoc(body, hd))
     line_off = hd["Pos"]["Line"] - 1
     for text_ in texts:
         try:
@@ -784,21 +814,8 @@ def heredoc_redirs(src, node, found, fed=""):
 def live_substs(src, hd, line_off):
     """Token records, on file lines, for each $( ) that bash runs in an unquoted
     heredoc body: one list per substitution, read from the tree of the file."""
-    nodes = []
-
-    def walk(node):
-        if isinstance(node, dict):
-            if node.get("Type") in ("CmdSubst", "ProcSubst"):
-                nodes.append(node)
-                return
-            node = list(node.values())
-        if isinstance(node, list):
-            for v in node:
-                walk(v)
-
-    walk(hd.get("Parts", []))
     runs = []
-    for node in nodes:
+    for node in subst_nodes(hd.get("Parts", [])):
         tk = Tokens(src)
         tk.subst(node)
         runs.append([(r[0], r[1] + line_off) + r[2:] for r in tk.finish()])

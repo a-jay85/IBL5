@@ -383,6 +383,26 @@ expect heredoc_hash 1 "FLAG $W:7 no-pipefail"
 step ok_heredoc_quoted_prose '' "cat <<'EOF'" 'Build log (last 40 lines):' "\$(make $P $TL -40)" 'EOF'
 expect_silent ok_heredoc_quoted_prose
 
+# The escape inside a $( ) stays, so the command is one site and not two.
+step heredoc_escaped_subst '' 'cat <<EOF' "\$(make \\\$x $P $TL -1)" 'EOF'
+expect heredoc_escaped_subst 1 "FLAG $W:7 no-pipefail"
+cases=$((cases + 1))
+sites="$("$GATE" --root "$T/heredoc_escaped_subst" --explain 2>&1 | grep -c "^FLAG $W:7 ")" || true
+if [ "$sites" != 1 ]; then
+    echo "FAIL heredoc_escaped_subst_once: $sites sites, want 1"
+    fail=1
+fi
+
+# Bash runs a $( ) in an array index too.
+step index_subst '' "x[\$(make $P $TL -1)]=1"
+expect index_subst 1 "FLAG $W:6 no-pipefail"
+step index_subst_element '' "y=([\$(make $P $TL -1)]=1)"
+expect index_subst_element 1 "FLAG $W:6 no-pipefail"
+
+# coproc runs its command in a subshell, so the step itself keeps pipefail off.
+step coproc_set '' 'coproc set -o pipefail' "make build $P $TL -5"
+expect coproc_set 1 "FLAG $W:7 no-pipefail"
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

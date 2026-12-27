@@ -39,7 +39,8 @@
 # (`docker exec c grep -i x`) is a false positive; add </dev/null or the marker.
 #
 # Scan: the whole tree. With no file arguments it reads every shell script under bin/
-# and every .github/workflows/*.yml. See bin/lib/prefire-verify for the fixed forms and
+# and the `run:` steps of every .github/workflows/*.yml. Shell in any other workflow key
+# (such as `script:` of an ssh action) is not read. See bin/lib/prefire-verify for the fixed forms and
 # bin/check-shell-portability for the sibling whole-tree gate.
 #
 # Usage: bin/check-loop-stdin-consumed-by-child [--stats] [file ...]

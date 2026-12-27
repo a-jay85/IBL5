@@ -78,6 +78,7 @@ class Unit:
     arrays    the element words of each array assignment, one list per array
     redirs    fd and operator of each redirect, such as "<", "0<&", "2>"
     piped_in  the operator before it is | or |&
+    coproc    the coproc keyword is before it, so it runs in a subshell
     """
 
     def __init__(self, kind, line, parent, region, prev_op="", keyword=""):
@@ -94,6 +95,7 @@ class Unit:
         self.prev_op = prev_op
         self.next_op = ""
         self.following = None
+        self.coproc = False
         self.list_start = line
         self.list_end = line
         self.last_in_parent = True
@@ -168,6 +170,7 @@ class _Grouper:
         if frame.cur is not None:
             self.bad(f"unexpected {keyword or kind}", line)
         unit = Unit(kind, line, frame.unit, frame.region, frame.prev_op, keyword)
+        unit.coproc = frame.coproc
         if frame.last is not None:
             frame.last.last_in_parent = False
             if not frame.fresh:

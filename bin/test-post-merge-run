@@ -475,6 +475,69 @@ run_exec --step-timeout 1
 h_contains "cap_hung: a hung agent-row step still times out" "$(dms)" "Row 1 [auto:mac agent-row]: timeout"
 unset PMR_USAGE_ZONE
 
+# --- 21c: a stopped runner takes its step with it, then drops the lock -------------
+# A launchd stop signals the job's process group, and the step runs in its own group.
+# alive <pid>: a zombie counts as dead.
+alive() {
+    local s; s="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
+    case "$s" in ''|*Z*) return 1 ;; esac
+}
+# stop_case <name> <group|parent|pid> <signal> <plain|deaf>
+#   group  signal the runner's process group
+#   parent the runner is a child of a trap-less shell, as under bin/pr-cycle-tick
+#   pid    signal the runner alone, so only its own trap can reach the step and watchdog
+#   deaf   the step ignores the signals, so the runner must escalate to KILL
+stop_case() {
+    local name="$1" how="$2" sig="$3" deaf="" job child="" runner="" sgrp="" early=0 rc=0 _i
+    local cmd
+    [ "$4" = deaf ] && deaf="trap '' TERM INT HUP"
+    mk_case "$name"; set_since 0
+    printf '#!/bin/bash\n%s\nsleep 60 &\necho $! > "$HOME/stop.tmp" && mv "$HOME/stop.tmp" "$HOME/stop.pid"\nwait\n' "$deaf" > "$T/bin/post-merge-steps/slow-step"
+    mk_prs 16 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac slow-step] — x' '- **Row 2** [auto:mac ok-step] — x')"
+    cmd=("$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json")
+    # shellcheck disable=SC2016  # expanded by the parent shell; the `; :` stops it from exec'ing the runner
+    [ "$how" != parent ] || cmd=("$BASH" -c '"$@"; :' parent "${cmd[@]}")
+    HOME="$T/home" perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or exit 127' "${cmd[@]}" > "$T/run.out" 2>&1 &
+    job=$!
+    for _i in $(seq 1 100); do [ -s "$T/home/stop.pid" ] && break; sleep 0.1; done
+    child="$(cat "$T/home/stop.pid" 2>/dev/null || true)"
+    runner="$(cat "$STATE/lock/pid" 2>/dev/null || true)"
+    if [ -z "$child" ] || [ -z "$runner" ]; then
+        h_fail "$name: the step never started: $(cat "$T/run.out")"
+        kill -KILL -- "-$job" 2>/dev/null; wait "$job" 2>/dev/null; return 0
+    fi
+    sgrp="$(ps -o pgid= -p "$child" | tr -d ' ')"
+    case "$how" in
+        group) kill -"$sig" -- "-$job" ;;
+        parent) kill -"$sig" "$job"; kill -"$sig" -- "-$job" ;;
+        pid) kill -"$sig" "$runner" ;;
+    esac
+    # Read the lock first, then the child: a gone lock with a live child is an early release.
+    for _i in $(seq 1 100); do
+        if [ ! -e "$STATE/lock" ] && alive "$child"; then early=1; fi
+        if ! alive "$runner" && ! alive "$child"; then break; fi
+        sleep 0.05
+    done
+    h_eq "$name: step child is dead" 0 "$(alive "$child" && echo 1 || echo 0)"
+    h_eq "$name: runner exited" 0 "$(alive "$runner" && echo 1 || echo 0)"
+    h_eq "$name: lock never released while the step child lived" 0 "$early"
+    h_absent "$name: lock released" "$STATE/lock"
+    h_eq "$name: nothing left in the runner's group (watchdog gone)" "" "$(pgrep -g "$job" || true)"
+    h_absent "$name: stopped row has no done marker" "$STATE/done/16.row1"
+    h_eq "$name: the next row did not run" "" "$(calls)"
+    h_eq "$name: a stop sends no DM" "" "$(dms)"
+    kill -KILL -- "-$sgrp" 2>/dev/null; kill -KILL -- "-$job" 2>/dev/null
+    wait "$job" 2>/dev/null || rc=$?
+    # Under `parent` the status belongs to the parent shell, not the runner.
+    [ "$how" = parent ] || h_eq "$name: runner exit status" "$((128 + $(kill -l "$sig")))" "$rc"
+}
+stop_case stop_group group TERM plain
+stop_case stop_group_deaf group TERM deaf
+stop_case stop_parent parent TERM deaf
+stop_case stop_pid_term pid TERM plain
+stop_case stop_pid_int pid INT plain
+stop_case stop_pid_hup pid HUP plain
+
 mk_case lock_live; set_since 0
 mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"
 sleep 30 & HOLDER=$!

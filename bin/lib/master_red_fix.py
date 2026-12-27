@@ -122,6 +122,9 @@ C_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*")
 PHP_COMMENT_RE = re.compile(rf"(?P<keep>{QUOTED})|/\*(?s:.*?)\*/|//[^\n]*|#(?!\[)[^\n]*")
 PY_COMMENT_RE = re.compile(rf"'''(?s:.*?)'''|\"\"\"(?s:.*?)\"\"\"|(?P<keep>{QUOTED})|#[^\n]*")
 SH_COMMENT_RE = re.compile(rf"(?P<keep>\\.|{QUOTED})|(?<![^\s;&|()])#[^\n]*")
+# Tools disagree on these: a CR ends a JS or PHP line comment, Python's `\s` takes a no-break
+# space, bash drops a NUL. The rules below read none of them the way every tool does.
+HIDDEN_RE = re.compile(r"[^\S \t\n]|[\x00-\x08\x0e-\x1f\x7f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 
@@ -160,8 +163,22 @@ def code_lines(path, lines):
     elif path.endswith((".go", *shape.JS_EXT)):
         rx = C_COMMENT_RE
     else:
-        rx = SH_COMMENT_RE
+        text = "\n".join(lines)
+        try:
+            words = shape.ShellMask(text).hashes
+        except shape.ShapeError:
+            words = ()
+        return SH_COMMENT_RE.sub(lambda m: m["keep"] or m[0] * (m.start() in words), text).split("\n")
     return rx.sub(lambda m: m["keep"] or "\n" * m[0].count("\n"), "\n".join(lines)).split("\n")
+
+
+def unclear_lines(path, lines):
+    """What the rules can read in another way than the tool that runs the file."""
+    found = Counter(line for line in lines if HIDDEN_RE.search(line))
+    if is_shell(path):
+        # Bash joins the two words around a backslash at the end of a line; the rules part them.
+        found.update(pair for pair in zip(lines, lines[1:]) if re.search(r"[^\s\\](?:\\\\)*\\$|^\\$", pair[0]) and pair[1][:1].strip())
+    return found
 
 
 def shell_helpers(*sides):
@@ -188,6 +205,8 @@ def judge_file(status, path, old, new):
     added = Counter(new) - Counter(old)
     if any(SKIP_RE.search(line) for line in added):
         found.append(f"adds a skip or ignore marker: {path}")
+    if (is_test or SUPPORT_RE.search(path)) and status != "D" and unclear_lines(path, old) != unclear_lines(path, new):
+        found.append(f"changes a line with a hidden character or a word split over two lines: {path}")
     # A new file with a build tag is code that no lint or test run sees.
     if path.endswith(".go") and status != "D" and shape.build_lines(old) != shape.build_lines(new):
         found.append(f"{shape.MARK_REASON}: {path}")

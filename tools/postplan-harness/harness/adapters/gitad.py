@@ -61,7 +61,7 @@ _MERGE_TARGET_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]*")
 # kind lets exit_code_for() emit the fail-closed 3 sentinel, so the run stops for a
 # human instead of burning tokens on a guaranteed re-denial.
 # Markers are the hooks' own output: bin/pre-push-adr-hook's prefix and its base-check
-# line, the three guidance lines bin/pre-commit-hook echoes, and
+# line, the guidance lines bin/pre-commit-hook echoes, and
 # bin/check-rules-byte-budget's summary line.
 _ZERO_SHA = "0" * 40
 

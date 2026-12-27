@@ -1246,6 +1246,13 @@ ew_tick() {
     ew_seed_cursor && exit 0
     ew_fetch_pages
     if ew_have_work; then ew_dispatch; fi
+    # Dispatch can add a post to a run whose handler is already dead. Flag it before any emoji goes out.
+    local f key
+    for f in "$EW_STATE"/keys/*/pending.json; do
+        [[ -e "$f" ]] || continue
+        key="${f%/pending.json}"
+        ew_mark_dead "${key##*/}"
+    done
     # Called with ||, so a Discord problem here never counts as a failed tick.
     ew_sync_marks || true
 }

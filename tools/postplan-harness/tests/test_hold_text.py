@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 
 import pytest
 
@@ -278,11 +279,64 @@ def test_ui_review_floor_mixed_list_caps_each_group():
         "so it needs your OK. " + UI_ASK)
 
 
+# UI_PATH_RE alternatives that are screenshot-review tooling: the hold note names
+# them as tooling because hold_text matches them with neither of its two regexes.
+_TOOLING_ALTERNATIVES = (
+    r"^\.github/workflows/e2e-tests\.yml$",
+    r"^\.github/actions/setup-docker-e2e/",
+    r"^bin/vr-build-gallery$",
+    r"^bin/vr-review-comment$",
+    r"^bin/vr-changed-coverage$",
+    r"^bin/playwright-image-tag$",
+    r"^ibl5/bin/run-migrations-ci$",
+    r"^ibl5/tests/e2e/vr-[^/]*\.ts$",
+    r"^ibl5/playwright[^/]*\.config\.ts$",
+    r"^ibl5/tests/e2e/visual/",
+    r"^ibl5/tests/e2e/.*visual-regression\.spec\.ts$",
+    r"^ibl5/tests/e2e/.*manual-rows\.spec\.ts$",
+    r"^ibl5/tests/e2e/(fixtures|helpers)/",
+    r"^ibl5/tests/e2e/.*\.setup\.ts$",
+    r"^ibl5/tests/e2e/vr-recorder/",
+    r"^ibl5/tsconfig\.json$",
+    r"^docker-compose\.ci\.yml$",
+    r"^Dockerfile$",
+    r"^docker/",
+)
+
+
+def _top_level_alternatives(regex):
+    """Split a regex on the `|` outside every group and bracket expression."""
+    parts, current, depth = [], "", 0
+    for token in re.findall(r"\\.|\[\^?\]?[^\]]*\]|.", regex):
+        depth += {"(": 1, ")": -1}.get(token, 0)
+        if token == "|" and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += token
+    return parts + [current]
+
+
 def test_ui_app_path_list_matches_classifier():
-    """hold_text's page-building list is the first UI_PATH_RE block of the classifier."""
-    src = (REPO / "bin/lib/ui-change-classifier.sh").read_text(encoding="utf-8")
-    block = re.search(r"^UI_PATH_RE='[^\n]*'\n(?:UI_PATH_RE\+='[^\n]*'\n)*", src, re.M)
-    assert "".join(re.findall(r"'([^\n]*)'", block.group(0))) == hold_text._UI_APP_PATH_RE
+    """Every UI_PATH_RE alternative is page-building, dependency, or listed tooling."""
+    # bash evaluates every UI_PATH_RE= and UI_PATH_RE+= line, comments in between included.
+    regex = subprocess.run(
+        ["bash", "-c", 'source "$1" && printf %s "$UI_PATH_RE"', "bash",
+         str(REPO / "bin/lib/ui-change-classifier.sh")],
+        check=True, capture_output=True, text=True).stdout
+    classifier = set(_top_level_alternatives(regex))
+    groups = [*_top_level_alternatives(hold_text._UI_APP_PATH_RE),
+              *_top_level_alternatives(hold_text._UI_DEPENDENCY_PATH_RE),
+              *_TOOLING_ALTERNATIVES]
+    assert sorted(classifier - set(groups)) == [], (
+        "New UI_PATH_RE alternative. Add it to hold_text._UI_APP_PATH_RE (builds pages), "
+        "hold_text._UI_DEPENDENCY_PATH_RE (dependency file), or _TOOLING_ALTERNATIVES "
+        "in this test (screenshot-review tooling).")
+    assert sorted(set(groups) - classifier) == [], (
+        "UI_PATH_RE no longer holds these. Remove them from hold_text._UI_APP_PATH_RE, "
+        "hold_text._UI_DEPENDENCY_PATH_RE, or _TOOLING_ALTERNATIVES.")
+    assert sorted(g for g in set(groups) if groups.count(g) > 1) == [], (
+        "These alternatives sit in more than one group.")
     for path in ("ibl5/design/input.css", "ibl5/classes/UI/Table.php", UI_VIEW, UI_RENDERER,
                  "ibl5/classes/Player/PlayerFormatter.php", "ibl5/index.php",
                  "ibl5/favicon.ico"):

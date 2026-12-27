@@ -111,6 +111,9 @@ check_fetched() { # LABEL WANT-FILE
         h_fail "$1: no ESC byte in \$DIFF" "\$DIFF was never written"
     fi
     h_eq "$1: no ESC byte in the block's output" 0 "$(esc_count "$OUT")"
+    # The fixture holds a literal \c, where zsh echo stops printing.
+    h_eq "$1: reported size covers the whole diff" "$(wc -c <"$2" | tr -d ' ')" \
+        "$(sed -n 's/^Diff size: *\([0-9]*\) bytes$/\1/p' "$OUT")"
 }
 
 check_failed() { # LABEL WANT-STDERR

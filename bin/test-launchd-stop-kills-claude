@@ -78,10 +78,20 @@ EOS
 # Runs claude the way tools/postplan-harness/harness/adapters/llm.py does: its own
 # session, killed in finally.
 cat > "$WORK/stub-harness.py" <<'EOS'
-import os, signal, subprocess, sys
+import os, signal, subprocess, sys, time
 child = subprocess.Popen([os.environ["STUB"]], start_new_session=True)
+
+def slow_cleanup(*_):
+    """Like runner.py's SIGTERM handler: kill claude first, then clean up for a while."""
+    os.killpg(child.pid, signal.SIGKILL)
+    time.sleep(7)
+    open(os.environ["PIDFILE"] + ".cleaned", "w").close()
+    os._exit(143)
+
 if os.environ.get("HARNESS_MODE") == "ignore":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+elif os.environ.get("HARNESS_MODE") == "slow":
+    signal.signal(signal.SIGTERM, slow_cleanup)
 else:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 try:
@@ -273,12 +283,13 @@ need_relay() { # <case>
 
 case_fleet_relay() {
     need_relay fleet-relay || return 0
-    local mode name
-    for mode in exit ignore; do
+    local mode name n
+    for mode in exit ignore slow; do
         name="relay-$mode"
         job_script "$name"
         {
-            [ "$mode" = ignore ] && echo 'export HARNESS_MODE=ignore'
+            printf 'export HARNESS_MODE=%q\n' "$mode"
+            [ "$mode" = ignore ] && echo 'export FLEET_STOP_CLEANUP_SECS=6'
             echo 'set -euo pipefail'
             relay_block
             echo 'run_timed 60 "$STUB_PPN"'
@@ -287,7 +298,17 @@ case_fleet_relay() {
         stop_case "$name" 5 "fleet-relay (harness TERM: $mode)" &
     done
     wait
-    report relay-exit relay-ignore
+    report relay-exit relay-ignore relay-slow
+    # The slow harness cleans up for 7 s, past launchd's 5 s force-kill of the runner.
+    for ((n = 0; n < DEATH_WAIT_SECS; n++)); do
+        [ -e "$WORK/relay-slow.pid.cleaned" ] && break
+        sleep 1
+    done
+    if [ -e "$WORK/relay-slow.pid.cleaned" ]; then
+        pass "fleet-relay: a slow harness cleanup finishes after the stop"
+    else
+        fail "fleet-relay: the harness was killed before its cleanup finished"
+    fi
 }
 
 case_fleet_rc() {

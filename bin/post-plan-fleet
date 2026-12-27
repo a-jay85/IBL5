@@ -306,9 +306,9 @@ fi
 # or an error exit (procps rejects BSD-only flags with exit 2), reads as ALIVE — so a slot is
 # never freed, and a live session is never killed, on the strength of a broken probe.
 # Two patterns cover the chain: (1) the runner bash (blocks while its child runs), (2) the
-# timeout child (argv contains "post-plan-now --pr <pr>"). Both are checked because a SIGTERM
-# sent to the runner bash does not propagate to timeout's subtree; the child pattern proves
-# the run is still live after the runner exits but timeout has not yet.
+# timeout child (argv contains "post-plan-now --pr <pr>"). Both are checked because a SIGKILL
+# of the runner bash skips its stop relay and leaves timeout's subtree running; the child
+# pattern proves the run is still live after the runner exits but timeout has not yet.
 _label_alive() {
     local label="$1"
     local pr="${label#com.ibl5.post-plan-fleet-}"
@@ -853,6 +853,9 @@ fi
 # launchd signals this shell and its process group. timeout puts its command in another
 # group, and the post-plan harness puts claude in another session, so the trap stops the
 # whole tree. bash holds a trap back until a foreground child ends, hence the wait.
+# The harness's own TERM cleanup (rebase abort, then up to 90 s of red-CI rescue cleanup)
+# outlasts the 5 s launchd gives this shell. So a helper in its own process group waits for
+# the tree and force-kills only what is left after FLEET_STOP_CLEANUP_SECS.
 _run_tree() { # <pid>: prints the pid and every live descendant
     ps -axo pid=,ppid= | awk -v root="$1" '
         { kid[$2] = kid[$2] " " $1 }
@@ -870,13 +873,18 @@ _stop_runs() {
     local p n left tree=""
     for p in $(jobs -p); do tree="$tree $(_run_tree "$p")"; done
     for p in $(jobs -p); do kill -TERM "$p" 2>/dev/null || true; done
-    for ((n = 0; n < 3; n++)); do   # launchd force-kills this shell 5 s after its TERM
-        left=0
-        for p in $tree; do if kill -0 "$p" 2>/dev/null; then left=1; fi; done
-        [ "$left" = 1 ] || break
-        sleep 1
-    done
-    for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
+    set -m   # job control gives the helper its own process group
+    (
+        for ((n = 0; n < ${FLEET_STOP_CLEANUP_SECS:-150}; n++)); do
+            left=""   # drop each dead pid at once, so a reused pid is never killed later
+            for p in $tree; do if kill -0 "$p" 2>/dev/null; then left="$left $p"; fi; done
+            tree="$left"
+            [ -n "$tree" ] || break
+            sleep 1
+        done
+        for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
+    ) </dev/null >/dev/null 2>&1 &
+    wait "$!" || true
     exit 143
 }
 trap _stop_runs TERM INT HUP

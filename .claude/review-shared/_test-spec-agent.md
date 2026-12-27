@@ -1,6 +1,6 @@
 ---
-description: Shared E2E spec reviewer agent used by /post-plan Phase 4B Agent D.
-last_verified: 2026-12-21
+description: Shared E2E spec reviewer agent (Agent D). No runner starts it today.
+last_verified: 2026-12-24
 ---
 
 # Agent D: E2E Spec Reviewer (Sonnet 5.6, `subagent_type: "sonnet-5-6"`, omit `model`)

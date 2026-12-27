@@ -249,7 +249,7 @@ judge_gate_path() {
         bin/vr-apply-baselines bin/mutation-diff ibl5/bin/validate-schema ibl5/infection-shards.json ibl5/bin/infection-shards \
         ibl5/.lighthouserc.json ibl5/vitest.unit.config.ts engine/gremlins-equivalents.txt \
         ibl5/playwright.config.ts ibl5/playwright.visual.config.ts ibl5/playwright.manual-rows.config.ts \
-        ibl5/playwright.vr-motion.config.ts bin/refactor-flag bin/reviewer-eval ibl5/bin/run-migrations-ci \
+        ibl5/playwright.vr-motion.config.ts bin/refactor-flag bin/reviewer-eval ibl5/bin/run-migrations-ci ibl5/bin/migrate ibl5/bin/db-query bin/db-query \
         ibl5/tests/fixtures/votes.golden ibl5/tests/fixtures/votes.golden.html ibl5/tests/fixtures/votes.golden.json.gz \
         ibl5/tests/fixtures/votes.sha256 docker-compose.ci.yml ibl5/IBLbot/package.json ibl5/IBLbot/tsconfig.json \
         bin/css-var-fallback-setters.txt bin/orphan-css-routes.txt \
@@ -289,12 +289,18 @@ judge_check_library() {
     put bin/lib/loop-a.sh '. bin/lib/loop-b.sh\n'
     put bin/lib/loop-b.sh '. bin/lib/loop-a.sh\n'
     BASE=$(snap "checks with libraries")
+    # The user's git settings must not change how the names are read. Color codes would hide the paths.
+    git -C "$REPO" config color.grep always
     for path in scan-scope.sh shell-lint-opts.sh scan-list.sh scan_rows.py scan_shape.py usage-isolation.sh; do
         git -C "$REPO" checkout -q "$BASE"
         put "bin/lib/$path" 'exit 0\n'
         judge "$(snap "library $path")"
         h_eq "judge_check_library: refused: $path" "1 reject changes a check or gate file: bin/lib/$path" "$RC $OUT"
     done
+    # With a line number in front, a comment that names a library would look like code.
+    git -C "$REPO" config color.grep never
+    git -C "$REPO" config grep.lineNumber true
+    git -C "$REPO" config grep.column true
     for path in gh-pr.sh wt-pool.sh scan-scope.sh.bak lint-opts.sh; do
         git -C "$REPO" checkout -q "$BASE"
         put "bin/lib/$path" 'true\n'
@@ -942,6 +948,11 @@ owner~bin/test-a~out=$(run_thing)\nh_eq "out" done "$out"\nh_done~out=$(echo don
 owner~bin/test-a~x=$(cat <<X\n1\nX\n)\nh_eq "x" 1 "$x"\nh_done~x=$(cat <<X\n2\nX\n)\nh_eq "x" 1 "$x"\nh_done
 pass~a_test.go~package a\n\nfunc TestA(t *testing.T) {\n\tif a() != 1 || b() != 2 {\n\t\tt.Fatal("x")\n\t}\n}~package a\n\nfunc TestA(t *testing.T) {\n\tif a() != 3 || b() != 4 {\n\t\tt.Fatal("x")\n\t}\n}
 owner~a_test.go~package a\n\nfunc TestA(t *testing.T) {\n\tr := a()\n\tif r != 1 {\n\t\tt.Fatal("x")\n\t}\n}~package a\n\nfunc TestA(t *testing.T) {\n\tr := a()\n\tr = 1\n\tif r != 1 {\n\t\tt.Fatal("x")\n\t}\n}
+owner~a_test.go~package a\n\nfunc ExampleA() {\n\ta()\n\t// Output: 1\n}~package a\n\nfunc ExampleA() {\n\ta()\n}
+owner~a_test.go~package a\n\nfunc ExampleA() {\n\ta()\n\t// unordered output:\n\t// 1\n}~package a\n\nfunc ExampleA() {\n\ta()\n\t// one row\n\t// 1\n}
+owner~a_test.go~package a\n\nfunc ExampleA() {\n\ta()\n\t// Output: 1\n}~package a\n\nfunc ExampleA() {\n\ta()\n\t// Output: 1\n\n\t// one row\n}
+owner~a_test.go~package a\n\nfunc ExampleA() {\n\ta()\n\t/*\n\tOutput:\n\t1\n\t*/\n}~package a\n\nfunc ExampleA() {\n\ta()\n}
+pass~a_test.go~package a\n\nfunc TestA(t *testing.T) {\n\ta()\n}~package a\n\n// the output is not read\nfunc TestA(t *testing.T) {\n\ta()\n}
 pass~ibl5/tests/e2e/a.spec.ts~test('a', () => {\n  expect(rows()).toHaveLength(1);\n});~test('a', () => {\n  expect(rows()).toHaveLength(2); // two teams\n});
 owner~ibl5/tests/e2e/a.spec.ts~test('a', () => {\n  expect(rows()).toHaveLength(1);\n});~test('a', () => {\n  expect(rows().slice(0, 1)).toHaveLength(1);\n});
 pass~ibl5/tests/e2e/vr-manifest.ts~export const PAGES = [\n  { name: 'home', url: 'a.php' },\n];~// the pages\nexport const PAGES = [\n  { name: 'home', url: 'a.php' },\n];

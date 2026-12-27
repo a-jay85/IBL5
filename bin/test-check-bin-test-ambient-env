@@ -7,6 +7,10 @@ set -uo pipefail
 GATE="$(cd "$(dirname "$0")" && pwd)/check-bin-test-ambient-env"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# The fixtures name real entry points and `env -i`, so bin/test-harness-lib wants
+# the usage gate isolated here. The second line stops the run if that failed.
+. "$(dirname "$GATE")/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+: "${IBL5_USAGE_GATE_STATE_DIR:?usage gate is not isolated}"
 pass=0
 fails=0
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import time
@@ -63,7 +64,35 @@ def remote_head_matches(pr_number, local_sha, *, gh_cmd=None,
     return (False, remote)
 
 
-def content_equivalent(local_sha, remote_sha, worktree, *, run_git=None) -> bool:
+def _note_not_compared(errors, helper: str, why) -> None:
+    """Record that a comparison could not run. The helper still returns its fail-closed
+    value; that value with nothing recorded means it compared and the answer was no."""
+    if errors is not None:
+        errors.append(f"{helper}: {why}")
+
+
+def _noting_failures(run, errors, helper: str):
+    """`run`, with every git command that broke recorded in `errors`. Exit 1 is an answer
+    from merge-base, and from merge-tree when it printed the conflicted tree. Any other
+    failure (missing object, full disk) means nothing was compared."""
+    def call(args, cwd):
+        r = run(args, cwd)
+        answered = r.returncode == 1 and (
+            args[0] == "merge-base" or (args[0] == "merge-tree" and r.stdout.strip()))
+        if r.returncode != 0 and not answered:
+            first = ((getattr(r, "stderr", "") or "").strip().splitlines() or [""])[0]
+            _note_not_compared(errors, helper, f"git {args[0]} exited {r.returncode}"
+                               + (f": {first}" if first else ""))
+        return r
+    return call
+
+
+def _fetch_failure(r) -> str:
+    err = (getattr(r, "stderr", "") or "").strip()
+    return "git fetch origin failed: " + (err.splitlines()[0] if err else f"git exited {r.returncode}")
+
+
+def content_equivalent(local_sha, remote_sha, worktree, *, run_git=None, errors=None) -> bool:
     """True iff the two commits have identical tree hashes (exact tree equality)."""
     if not local_sha or not remote_sha:
         return False
@@ -74,14 +103,17 @@ def content_equivalent(local_sha, remote_sha, worktree, *, run_git=None) -> bool
         fetch_r = netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
         if fetch_r.returncode != 0:
             log.warning("content_equivalent: git fetch failed — treating as not equivalent")
+            _note_not_compared(errors, "content_equivalent", _fetch_failure(fetch_r))
             return False
+        _run = _noting_failures(_run, errors, "content_equivalent")
         t_l = _run(["rev-parse", "--verify", f"{local_sha}^{{tree}}"], worktree)
         t_r = _run(["rev-parse", "--verify", f"{remote_sha}^{{tree}}"], worktree)
         if (t_l.returncode != 0 or not t_l.stdout.strip() or
                 t_r.returncode != 0 or not t_r.stdout.strip()):
             return False
         return t_l.stdout.strip() == t_r.stdout.strip()
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "content_equivalent", e)
         return False
 
 
@@ -112,7 +144,7 @@ def _series_all_equal(pairs, expected_count: int) -> bool:
 
 
 def patch_series_equivalent(local_sha, remote_sha, worktree, *, run_git=None,
-                            master_ref="origin/master") -> bool:
+                            master_ref="origin/master", errors=None) -> bool:
     """True iff remote_sha is the same patch series as local_sha rebased onto a newer
     master. Every arm fails closed: any git rc != 0, unparseable output, timeout or
     OSError returns False.
@@ -125,6 +157,9 @@ def patch_series_equivalent(local_sha, remote_sha, worktree, *, run_git=None,
       4. git range-diff bl..local br..remote pairs every commit '=' in position
          (same patch, same message, same order). '!', '<', '>' or a cross-position
          pairing all fail.
+
+    Not proof of equal content: range-diff prints '=' for two different edits of one
+    binary file. A caller that adopts remote_sha also needs _same_tree_on_remote_base.
     """
     if not local_sha or not remote_sha:
         return False
@@ -134,10 +169,12 @@ def patch_series_equivalent(local_sha, remote_sha, worktree, *, run_git=None,
         return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else ""
 
     try:
-        if netretry.call_rc(lambda: _run(["fetch", "origin"], worktree),
-                            label="git fetch origin").returncode != 0:
+        fetch_r = netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
+        if fetch_r.returncode != 0:
             log.warning("patch_series_equivalent: git fetch failed — treating as not equivalent")
+            _note_not_compared(errors, "patch_series_equivalent", _fetch_failure(fetch_r))
             return False
+        _run = _noting_failures(_run, errors, "patch_series_equivalent")
         bl = _text(_run(["merge-base", local_sha, master_ref], worktree))
         br = _text(_run(["merge-base", remote_sha, master_ref], worktree))
         if not bl or not br:
@@ -158,7 +195,8 @@ def patch_series_equivalent(local_sha, remote_sha, worktree, *, run_git=None,
         if rd.returncode != 0:
             return False
         return _series_all_equal(_parse_range_diff(rd.stdout), n)
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "patch_series_equivalent", e)
         return False
 
 
@@ -169,7 +207,7 @@ UPDATE_BRANCH_MERGE_CHAIN_CAP = 10
 
 
 def update_branch_merge_equivalent(expected_sha, remote_sha, worktree, *, run_git=None,
-                                   master_ref="origin/master") -> bool:
+                                   master_ref="origin/master", errors=None) -> bool:
     """True iff remote_sha is a stack of 1..UPDATE_BRANCH_MERGE_CHAIN_CAP GitHub
     "Update branch" merges of master sitting on expected_sha (what
     .github/workflows/update-behind-prs.yml and the PR-page button produce; a cron
@@ -201,10 +239,12 @@ def update_branch_merge_equivalent(expected_sha, remote_sha, worktree, *, run_gi
         return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else ""
 
     try:
-        if netretry.call_rc(lambda: _run(["fetch", "origin"], worktree),
-                            label="git fetch origin").returncode != 0:
+        fetch_r = netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
+        if fetch_r.returncode != 0:
             log.warning("update_branch_merge_equivalent: git fetch failed — treating as not equivalent")
+            _note_not_compared(errors, "update_branch_merge_equivalent", _fetch_failure(fetch_r))
             return False
+        _run = _noting_failures(_run, errors, "update_branch_merge_equivalent")
         current = remote_sha
         for depth in range(1, UPDATE_BRANCH_MERGE_CHAIN_CAP + 1):
             parts = _text(_run(["rev-list", "--parents", "-n", "1", current], worktree)).split()
@@ -229,7 +269,8 @@ def update_branch_merge_equivalent(expected_sha, remote_sha, worktree, *, run_gi
                     " without reaching expected sha — treating as not equivalent",
                     UPDATE_BRANCH_MERGE_CHAIN_CAP)
         return False
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "update_branch_merge_equivalent", e)
         return False
 
 
@@ -265,7 +306,7 @@ def _merged_child_pr(sha, branch, worktree, *, gh_cmd=None):
 
 
 def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, worktree, *,
-                                   run_git=None, gh_cmd=None) -> tuple[int, ...]:
+                                   run_git=None, gh_cmd=None, errors=None) -> tuple[int, ...]:
     """PR numbers when remote_sha is expected_sha plus 1..STACKED_CHILD_CHAIN_CAP
     commits, each the merge commit of a MERGED PR whose base is branch (a stacked
     child PR merged into this PR's branch). Empty tuple = not this case.
@@ -277,10 +318,12 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
         return ()
     _run = run_git or _default_run_git
     try:
-        if netretry.call_rc(lambda: _run(["fetch", "origin"], worktree),
-                            label="git fetch origin").returncode != 0:
+        fetch_r = netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")
+        if fetch_r.returncode != 0:
             log.warning("stacked_child_merge_equivalent: git fetch failed — treating as not equivalent")
+            _note_not_compared(errors, "stacked_child_merge_equivalent", _fetch_failure(fetch_r))
             return ()
+        _run = _noting_failures(_run, errors, "stacked_child_merge_equivalent")
         if _run(["merge-base", "--is-ancestor", expected_sha, remote_sha], worktree).returncode != 0:
             return ()
         rl = _run(["rev-list", "--reverse", f"{expected_sha}..{remote_sha}"], worktree)
@@ -289,7 +332,8 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
         commits = rl.stdout.split()
         if not commits or len(commits) > STACKED_CHILD_CHAIN_CAP:
             return ()
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "stacked_child_merge_equivalent", e)
         return ()
     prs = []
     for c in commits:
@@ -302,7 +346,7 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
 
 REMOTE_DIVERGED_KIND = "remote-head-diverged"   # the remote holds content this folder does not
 UNCOMMITTED_KIND = "uncommitted-edits"          # sync refused to protect work in the folder
-SYNC_FAILED_KIND = "sync-failed"                # git could not update the folder, for another reason
+SYNC_FAILED_KIND = "sync-failed"                # git could not compare or update the folder
 UNCHECKED_HEAD_KIND = "unchecked-remote-head"   # the folder was moved to a pushed commit nobody checked
 REMOTE_HEAD_KINDS = (REMOTE_DIVERGED_KIND, UNCOMMITTED_KIND, SYNC_FAILED_KIND, UNCHECKED_HEAD_KIND)
 
@@ -403,24 +447,33 @@ def probe_remote_tip(remote, branch, worktree, *, run_git=None) -> tuple[bool, s
         return False, ""
 
 
-def owned_remote_tip(lease_sha, local_sha, remote_sha, worktree, *, run_git=None) -> str:
+def _rebased_unchanged(local_sha, remote_sha, worktree, *, run_git=None, errors=None) -> bool:
+    """True iff remote_sha is local_sha's patch series on newer master with the content
+    that a clean merge gives, binary files included."""
+    return (patch_series_equivalent(local_sha, remote_sha, worktree, run_git=run_git, errors=errors)
+            and _same_tree_on_remote_base(local_sha, remote_sha, worktree, run_git=run_git,
+                                          errors=errors))
+
+
+def owned_remote_tip(lease_sha, local_sha, remote_sha, worktree, *, run_git=None,
+                     errors=None) -> str:
     """Why remote_sha carries no work this worktree lacks, or "" when it might.
     local_sha must be the PRE-rebase HEAD. origin/master must already be fresh:
     the patch-series and update-branch arms read it. lease_sha "" (no tracking
     ref) skips the lease arms. Every arm is the existing fail-closed helper."""
     if not remote_sha:
         return ""
-    if content_equivalent(local_sha, remote_sha, worktree, run_git=run_git):
+    if content_equivalent(local_sha, remote_sha, worktree, run_git=run_git, errors=errors):
         return "tree-equivalent to local HEAD"
-    if patch_series_equivalent(local_sha, remote_sha, worktree, run_git=run_git):
+    if _rebased_unchanged(local_sha, remote_sha, worktree, run_git=run_git, errors=errors):
         return "local HEAD's patch series rebased onto newer master"
     if lease_sha:
-        if content_equivalent(lease_sha, remote_sha, worktree, run_git=run_git):
+        if content_equivalent(lease_sha, remote_sha, worktree, run_git=run_git, errors=errors):
             return "tree-equivalent to the lease"
-        if patch_series_equivalent(lease_sha, remote_sha, worktree, run_git=run_git):
+        if _rebased_unchanged(lease_sha, remote_sha, worktree, run_git=run_git, errors=errors):
             return "the lease's patch series rebased onto newer master"
         if update_branch_merge_equivalent(lease_sha, remote_sha, worktree,
-                                          run_git=run_git):
+                                          run_git=run_git, errors=errors):
             return "update-branch merge of master onto the lease"
     return ""
 
@@ -465,7 +518,7 @@ class Reconcile:
     error_kind: str = "remote-head-diverged"   # HarnessError kind to raise when "diverged"
 
 
-def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=None) -> bool:
+def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=None, errors=None) -> bool:
     """True iff local_sha equals expected_sha or is an ancestor of it, so the
     worktree holds no commit the last pushed head lacks. Any git error, timeout
     or OSError returns False (assume local work exists)."""
@@ -473,11 +526,12 @@ def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=Non
         return False
     if local_sha == expected_sha:
         return True
-    _run = run_git or _default_run_git
+    _run = _noting_failures(run_git or _default_run_git, errors, "local_has_nothing_unpushed")
     try:
         return _run(["merge-base", "--is-ancestor", local_sha, expected_sha],
                     worktree).returncode == 0
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "local_has_nothing_unpushed", e)
         return False
 
 
@@ -493,20 +547,113 @@ def tracked_tree_is_clean(worktree, *, run_git=None) -> bool:
     return r.returncode == 0 and not r.stdout.strip()
 
 
+def _same_tree_on_remote_base(expected_sha, remote_sha, worktree, *, run_git=None,
+                              master_ref="origin/master", errors=None) -> bool:
+    """True iff remote_sha's tree is the clean mechanical merge of expected_sha with the
+    master commit remote_sha sits on. range-diff prints "=" for two different edits of
+    one binary file, so patch_series_equivalent alone cannot prove the content matches.
+    The caller has already fetched. Any git failure or conflict returns False."""
+    _run = _noting_failures(run_git or _default_run_git, errors, "_same_tree_on_remote_base")
+    try:
+        base = _run(["merge-base", remote_sha, master_ref], worktree)
+        if base.returncode != 0 or not base.stdout.strip():
+            return False
+        mt = _run(["merge-tree", "--write-tree", base.stdout.strip(), expected_sha], worktree)
+        tree = _run(["rev-parse", f"{remote_sha}^{{tree}}"], worktree)
+        if mt.returncode != 0 or not mt.stdout.strip() or tree.returncode != 0:
+            return False
+        return mt.stdout.splitlines()[0].strip() == tree.stdout.strip()
+    except (subprocess.TimeoutExpired, OSError) as e:
+        _note_not_compared(errors, "_same_tree_on_remote_base", e)
+        return False
+
+
+@dataclass(frozen=True)
+class PriorHeads:
+    """The heads this run can vouch for while reconcile_remote_head moves the folder and
+    the tracking ref. Until the move is proven, both may sit on a commit nobody checked."""
+    local: str           # worktree HEAD
+    pushed: str          # branch head on the remote
+    open: bool = True    # False: a sync finished on a checked head; HEAD can be trusted
+
+
+_prior_heads: dict[str, PriorHeads] = {}   # by real worktree path; the SIGTERM cleanup reads it
+
+
+def _prior_key(worktree) -> str:
+    return os.path.realpath(worktree or ".")
+
+
+def prior_heads(worktree) -> PriorHeads | None:
+    """The heads from before an unproven move of this folder, or None when HEAD and the
+    tracking ref can be trusted."""
+    p = _prior_heads.get(_prior_key(worktree))
+    return p if p is not None and p.open else None
+
+
+def forget_prior_heads(worktree) -> None:
+    _prior_heads.pop(_prior_key(worktree), None)
+
+
+def _open_prior_heads(worktree, local_sha, expected_sha) -> None:
+    """Record the heads before the first fetch. A record left open by an earlier call stays
+    when HEAD has moved since: HEAD then sits on a commit nobody checked. After a finished
+    sync, that sync's head is the pushed one, even if the caller still passes the older sha."""
+    key = _prior_key(worktree)
+    old = _prior_heads.get(key)
+    if old is not None and old.open and old.local != local_sha:
+        return
+    synced = old is not None and not old.open and old.local == local_sha
+    _prior_heads[key] = PriorHeads(local_sha or expected_sha,
+                                   local_sha if synced else expected_sha)
+
+
+def hold_prior_heads(worktree, local_sha, pushed_sha, *, run_git=None) -> PriorHeads | None:
+    """Record HEAD and the last pushed head before an ownership check whose fetch may move
+    the tracking ref to a tip nobody checked. local_sha stands in when HEAD cannot be read.
+    Returns the record it replaced, for settle_prior_heads once the ref can be trusted."""
+    _run = run_git or _default_run_git
+    key = _prior_key(worktree)
+    old = _prior_heads.get(key)
+    try:
+        r = _run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], worktree)
+        head = r.stdout.strip() if r.returncode == 0 else ""
+    except (subprocess.TimeoutExpired, OSError):
+        head = ""
+    if old is None or not old.open:   # an open record already names older, checked heads
+        head = head or local_sha
+        _prior_heads[key] = PriorHeads(head, pushed_sha or head)
+    return old
+
+
+def settle_prior_heads(worktree, old: PriorHeads | None) -> None:
+    """The tracking ref is back on a checked commit: put back the record hold_prior_heads
+    replaced. An exit before this call leaves the hold in place on purpose."""
+    if old is None:
+        forget_prior_heads(worktree)
+    else:
+        _prior_heads[_prior_key(worktree)] = old
+
+
 def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                           gh_cmd=None, run_git=None, sleep=None,
                           allow_stacked_child=False) -> Reconcile:
     """Single decision function. Every guarded site calls this one function.
 
     match   — remote head equals expected_sha; no mutation.
-    synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
+    synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed, or is expected_sha's series rebased onto newer master while local only stacks update-branch merges on expected_sha; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content, the sync reset to a commit other than the checked head (error_kind is UNCHECKED_HEAD_KIND), an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), or git refused or failed the sync (error_kind from sync_to_remote); caller must fail closed with r.error_kind.
+    diverged — remote head has different content, the sync reset to a commit other than the checked head (error_kind is UNCHECKED_HEAD_KIND), an adopt was declined because tracked files have uncommitted edits (or `git status` failed; then error_kind is UNCOMMITTED_KIND), git refused or failed the sync (error_kind from sync_to_remote), or a comparison could not run and no arm proved equivalence (SYNC_FAILED_KIND); caller must fail closed with r.error_kind.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
+    def _match(sha: str) -> Reconcile:
+        if local_sha == expected_sha:   # folder and remote agree: no earlier move is pending
+            forget_prior_heads(worktree)
+        return Reconcile("match", sha, "")
+
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
     if ok:
-        return Reconcile("match", remote or expected_sha, "")
+        return _match(remote or expected_sha)
 
     # Remote head has moved. Check the ls-remote tie-breaker first: gh pr view can
     # lag right after a push and briefly report the previous head. If ls-remote says
@@ -532,9 +679,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             if ls.returncode == 0 and ls.stdout.strip():
                 ls_sha = ls.stdout.strip().split()[0]
                 if ls_sha == expected_sha:
-                    return Reconcile("match", expected_sha, "")
+                    return _match(expected_sha)
         except (subprocess.TimeoutExpired, OSError):
             pass
+
+    _open_prior_heads(worktree, local_sha, expected_sha)   # before the first fetch
 
     # The equivalence checks fetch, which moves the tracking ref to a head we have
     # not synced. A later push would lease on it and overwrite that head's work.
@@ -577,7 +726,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         log.error("reconcile_remote_head: %s", why)
         return Reconcile("diverged", remote, why, error_kind=UNCHECKED_HEAD_KIND)
 
+    def _settle_heads(is_open: bool) -> None:
+        _prior_heads[_prior_key(worktree)] = PriorHeads(remote, remote, is_open)
+
     def _adopt(kind: str) -> Reconcile:
+        _settle_heads(True)    # remote is proven to hold this run's work; HEAD is not there yet
         if not tracked_tree_is_clean(worktree, run_git=run_git):
             try:
                 head = _run(["rev-parse", "HEAD"], worktree)
@@ -586,6 +739,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             if head.returncode != 0 or head.stdout.strip() != remote:
                 return _decline()
             # Already at the remote head: nothing to sync, so the edits are not at risk.
+            _settle_heads(False)
             return Reconcile(
                 "synced", remote,
                 f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; "
@@ -596,36 +750,57 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
             return _refused(e)
         if new_sha != remote:
             return _unchecked(new_sha)
+        _settle_heads(False)
         return Reconcile(
             "synced", new_sha,
             f"remote head moved {expected_sha[:8]} -> {remote[:8]}; {kind}; synced"
         )
 
+    # Why a comparison could not run. Any arm that proves equivalence still adopts; only
+    # when none does do these turn "different content" into "could not check".
+    errors: list[str] = []
+
     # Matching local is not enough: a commit made and pushed from this worktree during
     # the watch makes local and remote agree on work that expected_sha never had.
+    expected_series_rebased = False
     carries_expected = (local_sha == expected_sha
-                        or content_equivalent(expected_sha, remote, worktree, run_git=run_git)
-                        or patch_series_equivalent(expected_sha, remote, worktree, run_git=run_git))
-    if carries_expected and content_equivalent(local_sha, remote, worktree, run_git=run_git):
+                        or content_equivalent(expected_sha, remote, worktree, run_git=run_git, errors=errors))
+    if not carries_expected:
+        expected_series_rebased = patch_series_equivalent(expected_sha, remote, worktree, run_git=run_git, errors=errors)
+        carries_expected = expected_series_rebased and _same_tree_on_remote_base(
+            expected_sha, remote, worktree, run_git=run_git, errors=errors)
+    if carries_expected and content_equivalent(local_sha, remote, worktree, run_git=run_git, errors=errors):
         return _adopt("tree-equivalent")
-    if carries_expected and patch_series_equivalent(local_sha, remote, worktree, run_git=run_git):
-        log.info("reconcile_remote_head: remote %s is the same patch series as %s rebased "
-                 "onto newer master; adopting", remote[:8], local_sha[:8])
-        return _adopt("patch-series-equivalent (rebased onto newer master)")
+    if carries_expected and patch_series_equivalent(local_sha, remote, worktree, run_git=run_git, errors=errors):
+        if _same_tree_on_remote_base(local_sha, remote, worktree, run_git=run_git, errors=errors):
+            log.info("reconcile_remote_head: remote %s is the same patch series as %s rebased "
+                     "onto newer master; adopting", remote[:8], local_sha[:8])
+            return _adopt("patch-series-equivalent (rebased onto newer master)")
     # The update-branch arm proves the remote adds only master on top of expected_sha.
     # It says nothing about local commits past expected_sha, and _adopt resets them away,
     # so it applies only when the remote already holds every local commit (backlog#2036).
     # Compare local with remote, not expected_sha: an earlier call (start_background_watch)
     # may have moved the worktree to an earlier merge while the caller still passes the old
     # expected_sha. The predicate runs first because it fetches the remote head.
-    if (update_branch_merge_equivalent(expected_sha, remote, worktree, run_git=run_git)
-            and local_has_nothing_unpushed(local_sha, remote, worktree, run_git=run_git)):
+    if (update_branch_merge_equivalent(expected_sha, remote, worktree, run_git=run_git, errors=errors)
+            and local_has_nothing_unpushed(local_sha, remote, worktree, run_git=run_git, errors=errors)):
         log.info("reconcile_remote_head: remote %s is an update-branch merge of master onto "
                  "%s; adopting", remote[:8], expected_sha[:8])
         return _adopt("update-branch merge of master")
+    # An earlier call (start_background_watch) may have moved this folder to an update-branch
+    # merge. If the remote was then rebased, the local merge matches no arm above. Adopting
+    # drops only merges of master: each is a clean merge whose tree git reproduces, stacked
+    # on expected_sha, and the remote holds the whole expected series (backlog#2677).
+    if (expected_series_rebased
+            and update_branch_merge_equivalent(expected_sha, local_sha, worktree, run_git=run_git, errors=errors)
+            and _same_tree_on_remote_base(expected_sha, remote, worktree, run_git=run_git, errors=errors)):
+        log.info("reconcile_remote_head: remote %s is %s rebased onto newer master, and local %s "
+                 "only adds update-branch merges; adopting", remote[:8], expected_sha[:8], local_sha[:8])
+        return _adopt("reviewed series rebased onto newer master; local only added update-branch merges")
     if allow_stacked_child:  # opt-in: only post-review call sites restart on this
         child_prs = stacked_child_merge_equivalent(expected_sha, local_sha, remote, _branch,
-                                                   worktree, run_git=run_git, gh_cmd=gh_cmd)
+                                                   worktree, run_git=run_git, gh_cmd=gh_cmd,
+                                                   errors=errors)
         if child_prs:
             if not tracked_tree_is_clean(worktree, run_git=run_git):
                 return _decline()
@@ -643,6 +818,11 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                 f"remote head moved {expected_sha[:8]} -> {remote[:8]}; merged stacked "
                 f"child PR(s) {names}; synced", child_prs=child_prs)
     _keep_lease()
+    if errors:
+        why = (f"could not check remote head {remote[:8]} against {expected_sha[:8]}: "
+               f"{errors[0]}")
+        log.error("reconcile_remote_head: %s", why)
+        return Reconcile("diverged", remote, why, error_kind=SYNC_FAILED_KIND)
     log.error(
         "reconcile_remote_head: remote head %s diverged from %s with different content",
         remote[:8] if remote else "?", expected_sha[:8] if expected_sha else "?"

@@ -305,3 +305,16 @@ def test_sync_failed_block_and_result_quote_git_and_claim_no_edits():
         assert "index.lock': File exists." in text
         assert "uncommitted" not in text and "stash" not in text
         assert "git reset" not in text and "rebase" not in text
+
+
+def test_sync_failed_text_does_not_credit_git_with_a_harness_cause():
+    cause = ("could not update this folder: no branch is checked out, "
+             "so its remote branch is unknown")
+    res = _res("sync-failed", "sync-failed: " + cause)
+    block = runner.human_block(res, 3, WT, LOG)
+    line = runner.verdict_line(res, runner.exit_code_for(res), "")
+    for text in (block, line):
+        assert "no branch is checked out" in text
+        for claim in ("git could not", "Git's own message", "git's message", "git reports"):
+            assert claim not in text
+    assert "The cause is below." in block and "git switch <branch>" in block

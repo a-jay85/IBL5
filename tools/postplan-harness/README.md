@@ -208,17 +208,6 @@ older hold records until slice 5 of that ADR.
 
 Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-### Text-hold re-check on body edit
-
-A held sticky carries one audit-trail line, `<!-- pr-ready-holds: v1 diff=<patch-id> held=<n>[:<STATE>],... -->`,
-written by the harness above the verdict marker. `THR_RECORD_RE` in
-`bin/lib/text-hold-recheck.sh` parses it, so the two change together. On a PR body edit,
-`.github/workflows/text-hold-recheck.yml` dispatches `.github/workflows/text-hold-recheck-run.yml`
-on master, which runs `bin/text-hold-recheck` with `CI_PAT`. It arms only when every recorded
-hold is (20) or (18) in state `MISSING` or `MALFORMED`, the patch-id still equals `diff=`, the UI
-floor passes, and both body checks now pass. A push never re-arms here. A push that changes the
-diff changes its patch-id, and `bin/pr-cycle` re-runs full post-plan instead (ADR-0245).
-
 ## Rebase-only mode
 
 `bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the

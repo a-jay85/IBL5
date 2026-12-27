@@ -57,11 +57,11 @@ Environment:
   SKIP_CHECKS           Passed to bin/check-master-ci-green (default:
                         "Promote master to production,Auto-promotion paused").
   IGNORE_PENDING_CHECKS Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). The settle workflow leaves
+                        "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). The settle workflow leaves
                         this check-run on master HEAD; pending says nothing
                         about master's health.
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). Same reason, for a
+                        "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"). Same reason, for a
                         cancelled or failed run.
   GH_API_CMD            Override the API command (testing only).
 
@@ -166,14 +166,14 @@ fi
 # GATING_TIP_WORKFLOWS is fixed too: PR meta checks runs on every master push, so
 # no run of it on the tip means the tip's own push runs have not started, and
 # the tip must not ride an older commit's green runs.
-# "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored like "recheck".
+# "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored by exact name.
 # "deploy" (.github/workflows/pages-deploy.yml) lands on master HEAD because e2e-tests.yml and vr-refresh.yml dispatch it with --ref master; it publishes reports and tests no code, so it is ignored like "recap".
 GATE_RC=0
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
-IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
-IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
+IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
+IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR}" \
 GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \
 GATING_RANGE_BASE="$PROD_SHA" \
 GATING_TIP_WORKFLOWS="PR meta checks" \

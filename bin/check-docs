@@ -103,6 +103,19 @@ const REFERENCE_ALLOWLIST = [
     'bin/bug-pipeline-ci-autofix-prompt',  // retired 2026-12-13 by ADR-0346; frozen ADR-0099 Decision text still cites it
 ];
 
+// Retired paths excused in one named doc only. Any other doc or source comment
+// that cites them still fails.
+const RETIRED_REFERENCES_BY_DOC = [
+    // retired 2026-12-26; the frozen ADR-0245 body still cites them
+    'ibl5/docs/decisions/0245-ci-text-hold-rearm.md' => [
+        'bin/text-hold-recheck',
+        'bin/lib/text-hold-recheck.sh',
+        'bin/test-text-hold-recheck',
+        '.github/workflows/text-hold-recheck.yml',
+        '.github/workflows/text-hold-recheck-run.yml',
+    ],
+];
+
 // Figures that a dated correction retired. The observed failure mode (PRs #1620,
 // #1622, #1626) is a superseded number re-surfacing in a doc that the correction
 // sweep missed — a string check, not judgment. Each entry fails the full scan when
@@ -574,7 +587,13 @@ function checkFile(string $path, string $repoRoot, \DateTimeImmutable $today, bo
         }
     }
 
-    foreach (scanReferences($content, $repoRoot) as $deadRef) {
+    $excused = [];
+    foreach (RETIRED_REFERENCES_BY_DOC as $doc => $paths) {
+        if (str_ends_with($path, $doc)) {
+            $excused = $paths;
+        }
+    }
+    foreach (array_diff(scanReferences($content, $repoRoot), $excused) as $deadRef) {
         $issues[] = sprintf('dead reference: `%s`', $deadRef);
     }
 

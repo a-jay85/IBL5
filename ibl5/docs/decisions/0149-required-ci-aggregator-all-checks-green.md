@@ -1,6 +1,6 @@
 ---
 description: A required aggregator blocks auto-merge on any red check on the PR head; the 2026-10-21 addendum replaces the polling All checks green job with the All checks settled commit status. Condition (15) demotes to a warning only while protection lists the aggregator. A 2026-10-22 addendum retries the settle job's API reads and closes an empty-body fail-open. A second 2026-10-22 addendum lets a frozen run whose latest-attempt jobs all finished green settle after a 600 s grace, and a 15-minute cron sweep re-dispatches stale pending statuses.
-last_verified: 2026-12-15
+last_verified: 2026-12-29
 owner: ajaynicolas
 ---
 
@@ -292,3 +292,11 @@ The job stays fail-closed. An exhausted read still exits 2 and writes no status.
 The job `if:` stays as the second guard, and contract A3 still pins it. Contract A1 in `bin/check-composite-contracts` now requires the filter line exactly once and fails any other key under `workflow_run:` besides `workflows` and `types`. A `branches:` filter stays banned, because it would drop every PR whose head branch is not `master`.
 
 A PR whose head branch is itself named `master`, including a fork PR opened from the fork's `master`, never starts a settle. Its required status stays missing, so the PR cannot merge. Settle it by hand with `gh workflow run all-checks-settled.yml -f pr_number=N`. On 2026-12-15 `gh pr list --state all --limit 3000` found no such PR.
+
+## Addendum 2026-12-26: a green recheck run ends a stale E2E red
+
+An `E2E Tests` push run that failed twice stayed the newest push run when the fix touched only files outside the workflow's `paths:` list. Master then read red until the next merge inside the list (backlog 2767).
+
+`bin/master-red-watch --sweep` now starts `e2e-tests.yml` on master when the newest push run is red and the head has moved. It starts at most two runs per head and never a second one while one is active. A run still unfinished after 3 hours counts as cancelled, so a ghost run cannot block the next start. The run has its own concurrency group, so it cannot cancel a push run. `bin/lib/master-red-recheck.sh` holds the rule that both the watcher and the merge brake read: only a finished, successful run on a later commit ends the red.
+
+Deleting the `paths:` list was rejected. Every docs merge on a red master would start a new run, and the brake and the 4-hour clock would reset while that run was still going. The production range rule in `bin/check-master-ci-green` still reads push runs only, so a passing recheck does not release a promotion. The sweep posts `IBL5 promotion held 4h:` once when that lasts 4 hours. `bin/errors-watch` sends that post to the owner and starts no session. The post waits for a sweep that has no `IBL5 master red` line, because one post has one route. `bin/master-red-watch --state` reads the same rule.

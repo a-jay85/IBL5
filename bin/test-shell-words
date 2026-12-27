@@ -31,7 +31,7 @@ usage pin install_bad_flag install_checksum_mismatch install_cached_no_network w
 harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
 tokens_runner_unparsed_record heredocs_bogus_rejected
-gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_heredocs
+gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_function_in_case gate_statement_lines gate_heredocs
 gate_every_shape gate_batches gate_no_shfmt gate_parse_error
 gate_expressions gate_workflow_scripts gate_workflow_errors"
 
@@ -503,6 +503,23 @@ case_gate_functions() {
         $'cmd:b1 brace func:f\ncmd:b2 brace func:g\ncmd:b3 paren func:h\ncmd:after - -' "$OUT"
 }
 
+case_gate_function_in_case() {
+    local body
+    for body in 'f() { :; }' 'f() (:)' 'function f { :; }'; do
+        fx gfc.sh "case \$x in a) $body;; b) after;; esac"
+        sg 's = g.read_scripts(["gfc.sh"])[0]' 'print(s.error, [show(u.parent) for u in cmds("gfc.sh") if show(u) == "cmd:after"])'
+        h_eq "gate_function_in_case: ;; closes $body" "None ['case:\$x']" "$OUT"
+    done
+}
+
+case_gate_statement_lines() {
+    fx gsl.sh 'for x in $(aa); do' ' :' 'done' 'case "$(bb)" in' ' x) : ;;' 'esac' \
+        'while :; do' ' :' 'done <<< "$(cc)"' 'v=$(' ' dd' ')' 'for y in $(ee) \' ' z; do' ' :' 'done'
+    sg 'print([(show(u), g.statement_lines(u)) for u in cmds("gsl.sh") if len(show(u)) == 6])'
+    h_eq "gate_statement_lines: a compound head or redirect keeps its own lines" \
+        "[('cmd:aa', (1, 1)), ('cmd:bb', (4, 4)), ('cmd:cc', (9, 9)), ('cmd:dd', (10, 12)), ('cmd:ee', (13, 14))]" "$OUT"
+}
+
 case_gate_heredocs() {
     fx gh.sh "bash <<'EOF'" 'gh pr list' 'EOF' 'cat <<X' 'it is $(date)' 'X'
     sg 's = g.read_scripts(["gh.sh"], heredocs="parse")[0]' \
@@ -538,7 +555,7 @@ case_gate_batches() {
 case_gate_no_shfmt() {
     fx gm.sh 'true'
     mkdir -p "$T/gemptybin" "$T/ghome"
-    sg 'os.environ.update(PATH="'"$T"'/gemptybin", HOME="'"$T"'/ghome", XDG_CACHE_HOME="'"$T"'/ghome")' \
+    sg 'os.environ.update(PATH="'"$T"'/gemptybin", HOME="'"$T"'/ghome", XDG_CACHE_HOME="'"$T"'/ghome", IBL5_SHFMT_CACHE="'"$T"'/ghome")' \
         'try: g.read_scripts(["gm.sh"])' 'except g.GateError as e: print("GateError", e)'
     h_contains "gate_no_shfmt: GateError" "$OUT" "GateError"
     h_contains "gate_no_shfmt: names the installer" "$OUT" "bin/install-shfmt"

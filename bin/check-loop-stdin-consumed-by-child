@@ -24,11 +24,12 @@
 #     count: bash expands the substitution first, so it still reads the loop;
 #   - it is a form that cannot read stdin: ssh -n, mysql -e, bash -n, an assignment
 #     eval, docker with no exec/run plus -i/-it/-ti/--interactive in its words;
-#   - its line, or the line that closes the $( ) around it, ends with
+#   - its line, the first line of its && / || list (the line a hit names), or the line
+#     that closes the $( ) around it, ends with
 #     `# loop-stdin-ok: <reason>` (the reason must be non-empty).
 #
 # Scope: loops fed on descriptor 0 (`done <`, `done <<<`, `done < <(...)`, a pipe into
-# `while`, or either one on the ( ) or { } around the loop), within one file. An unfed `while read` reads the script's own stdin
+# `while`, or either one on a ( ), { }, if, case or loop around it), within one file. An unfed `while read` reads the script's own stdin
 # and is not flagged. Readers reached through a function call are not traced. The
 # options of sudo/env/time/exec/command/nohup are skipped to reach the wrapped command;
 # a reader behind any other wrapper (for example `timeout 5 bash x`) is missed. A
@@ -100,6 +101,8 @@ LOOKUP_RE = re.compile(r"-[A-Za-z]*[vV]")
 SSH_VALUE_OPTS = "BbcDEeFIiJLlmOopPQRSWw"
 SHELL_VALUE_OPTS = "oO"
 ASSIGN_EVAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_${}]*=")
+# Compound commands that hand their own stdin to the commands inside them.
+GROUPS = ("paren", "brace", "case", "if", "loop")
 INTERACTIVE = ("-i", "-it", "-ti", "--interactive")
 
 
@@ -202,11 +205,12 @@ def scan_script(script):
 
     def is_fed(unit):
         """Its own pipe or redirect feeds it. A read loop also reads what feeds the
-        ( ) or { } around it: `(while read -r f; do ...; done) < list`."""
+        compound commands around it: `(while read -r f; do ...; done) < list`. The climb
+        stops at an outer read loop, which draining_loop judges on its own."""
         group = unit
         while is_read_loop(unit) and not shell_gate.stdin_fed(group):
             group = group.parent
-            if group is None or group.kind not in ("paren", "brace"):
+            if group is None or group.kind not in GROUPS or is_read_loop(group):
                 return False
         return shell_gate.stdin_fed(group)
 
@@ -231,8 +235,9 @@ def scan_script(script):
         return None
 
     def is_marked(cmd):
-        """A marker sits on the command's first or last line, or closes its $( )."""
-        lines, unit = {cmd.line, cmd.end_line}, cmd
+        """A marker sits on the line the hit names, on the command's first or last line,
+        or closes its $( )."""
+        lines, unit = {cmd.list_start, cmd.line, cmd.end_line}, cmd
         while unit.parent is not None and unit.parent.kind == "subst":
             lines.add(unit.parent.end_line)
             unit = unit.parent.parent

@@ -274,6 +274,20 @@ expect run_quoted_comment 1 "FLAG $W:4 no-pipefail"
 wf run_single_quoted_comment 'jobs:' '  build:' '    steps:' "      - run: 'make build $P $TL -5' # build"
 expect run_single_quoted_comment 1 "FLAG $W:4 no-pipefail"
 
+# In the head or a redirect of a compound command, the marker goes on the line that
+# holds the $( ), not on the far done or esac.
+M='# pipefail-ok: the status is not needed here'
+step ok_marker_for_head '' "for x in \$(ls $P $HD -3); do $M" ' :' 'done'
+expect ok_marker_for_head 0 "OK $W:6 marker"
+step ok_marker_case_head '' "case \"\$(ls $P $HD -1)\" in $M" ' x) : ;;' 'esac'
+expect ok_marker_case_head 0 "OK $W:6 marker"
+step ok_marker_above_done '' 'while read -r x; do' ' :' "$M" "done <<< \"\$(ls $P $HD -1)\""
+expect ok_marker_above_done 0 "OK $W:9 marker"
+step marker_far_done '' "for x in \$(ls $P $HD -3); do" ' :' "done $M"
+expect marker_far_done 1 "FLAG $W:6 no-pipefail"
+step marker_far_esac '' "case \"\$(ls $P $HD -1)\" in" ' x) : ;;' "esac $M"
+expect marker_far_esac 1 "FLAG $W:6 no-pipefail"
+
 # A marker after a quoted one-line value, or alone above a one-line run key, counts.
 wf ok_run_quoted_marker 'jobs:' '  build:' '    steps:' \
     "      - run: \"make build $P $TL -5\" # pipefail-ok: tail exit status is the signal here"

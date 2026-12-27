@@ -173,8 +173,7 @@ def scan_step(step, path):
             states[scope] = (switch, False)
         if not is_site(cmd) or in_process_substitution(cmd):
             continue
-        outer = shell_gate.outer_statement(cmd)
-        first, last = outer.list_start, outer.list_end
+        first, last = shell_gate.statement_lines(cmd)
         # A heredoc body is its own shell scope, and it starts with pipefail off.
         state, by_shell = states.get(scope, (False, False))
         if step.verdict == "skip":

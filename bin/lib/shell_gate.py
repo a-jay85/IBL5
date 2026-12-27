@@ -269,13 +269,14 @@ class _Grouper:
         if value == "!":
             self.prefix(line)
             return
+        # An operator, `;;` included, ends a function whose body is complete.
+        while self.top.unit is not None and self.top.unit.kind == "func":
+            self.close("func", max(line, self.top.cur.end_line if self.top.cur else line))
         if value in CASE_ARM_OPS:
             if self.top.unit is None or self.top.unit.kind != "case":
                 self.bad(f"unexpected {value}", line)
             self.section("cond", head=True)
             return
-        while self.top.unit is not None and self.top.unit.kind == "func":
-            self.close("func", max(line, self.top.cur.end_line if self.top.cur else line))
         frame = self.top
         if frame.cur is not None:
             frame.cur.next_op = value
@@ -488,6 +489,25 @@ def outer_statement(unit):
     while unit.parent is not None and unit.parent.kind == "subst":
         unit = unit.parent.parent
     return unit
+
+
+def statement_lines(unit):
+    """(first, last) line of the statement that holds this command.
+
+    Climbs like outer_statement, but a $( ) in the head or a redirect of a compound
+    command stays on its own lines: `for x in $(ls); do` ends at the head, not at the
+    far `done`.
+    """
+    while unit.parent is not None and unit.parent.kind == "subst":
+        subst, unit = unit.parent, unit.parent.parent
+        if unit.kind in ("cmd", "test"):
+            continue
+        first, last = subst.line, subst.end_line
+        if unit.keyword in ("for", "select") and subst.region == "cond":
+            first = unit.line
+            last = max([last] + [word.end_line for word in unit.words])
+        return first, last
+    return unit.list_start, unit.list_end
 
 
 # -- workflow run steps

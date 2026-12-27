@@ -904,6 +904,61 @@ cat > "$T/c198.sh" <<'FIX'
 FIX
 expect c198-group-other-descriptor "$T/c198.sh" 0
 
+# Any compound command around the loop hands it the same stdin.
+cat > "$T/c199.sh" <<'FIX'
+#!/usr/bin/env bash
+cat l | case x in x) while read -r a; do
+ssh h true
+done ;; esac
+FIX
+expect c199-piped-case "$T/c199.sh" 1 3
+cat > "$T/c200.sh" <<'FIX'
+#!/usr/bin/env bash
+if true; then while read -r a; do
+ssh h true
+done; fi < l
+FIX
+expect c200-redirected-if "$T/c200.sh" 1 3
+cat > "$T/c201.sh" <<'FIX'
+#!/usr/bin/env bash
+for i in 1; do while read -r a; do
+ssh h true
+done; done < l
+FIX
+expect c201-redirected-for "$T/c201.sh" 1 3
+cat > "$T/c202.sh" <<'FIX'
+#!/usr/bin/env bash
+cat l | while :; do while read -r a; do
+ssh h true
+done; done
+FIX
+expect c202-piped-while-true "$T/c202.sh" 1 3
+cat > "$T/c203.sh" <<'FIX'
+#!/usr/bin/env bash
+case x in x) while read -r a; do
+ssh h true
+done ;; esac
+FIX
+expect c203-unfed-case "$T/c203.sh" 0
+
+# A marker on the line that a hit names counts.
+cat > "$T/c204.sh" <<'FIX'
+#!/usr/bin/env bash
+while read -r h; do
+true && # loop-stdin-ok: h reads nothing
+ssh "$h" true
+done < l
+FIX
+expect c204-marker-on-list-start "$T/c204.sh" 0
+cat > "$T/c205.sh" <<'FIX'
+#!/usr/bin/env bash
+while read -r h; do
+true && # note
+ssh "$h" true
+done < l
+FIX
+expect c205-no-marker-on-list-start "$T/c205.sh" 1 3
+
 # The gate fails closed: no verdict on a script it cannot parse, or with no parser.
 printf '#!/usr/bin/env bash\nif true\necho x\n' > "$T/c194-broken.sh"
 run_gate "$T/c194-broken.sh"

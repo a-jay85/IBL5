@@ -1061,10 +1061,35 @@ check_remote() {
     fi
 }
 
+stack_instructions() {  # <file>: each place that tells the reader to start a local stack
+    local start='(bin/wt-stack start|bin/wt-up)( |`|$)' verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute)' re
+    # \001 marks a line from a code fence, where the command itself is the instruction.
+    re="^"$'\001'"([A-Z_]+=[^ ]* )*(cd [^&;]+ && )?(\./)?$start.{0,60}"
+    re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Aa]nd )[*]{0,2}"
+    re+="$verb(( [a-z]+){0,4}:? ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?(cd [^&;\`]+ && )?(\./)?$start.{0,60}"
+    LC_ALL=C awk '
+        # Quoted text is background: a "..." string, or a code span that does not start with a command.
+        function flush(    part, k, i, s) {
+            k = split(seg, part, "`")
+            for (i = 1; i <= k; i++) {
+                if (i % 2 == 0 && i < k && part[i] !~ /^(cd [^&;]+&& )?(\.\/)?bin\/(wt-up|wt-stack start)/) part[i] = ""
+                s = s (i > 1 ? "`" : "") part[i]
+            }
+            gsub(/"[^"]*"/, "\"\"", s)
+            if (seg != "") print s
+            seg = ""
+        }
+        /^[ \t]*(```|~~~)/ { flush(); fence = !fence; next }
+        fence { sub(/^[ \t]*(\$ )?/, ""); print "\001" $0; next }
+        /^[ \t]*($|#|\||[-*+] |[0-9]+[.)] )/ { flush() }
+        { seg = seg $0 " " }
+        END { flush() }' "$1" | LC_ALL=C tr -s '[:blank:]' ' ' | LC_ALL=C grep -aoE -- "$re" | tr -d '\001'
+}
+
 # One unit of a split plan names its program's file, <program>-shared-context.md, so
 # this sends every shared context file the plan names, plus the plan's own.
 gather_context() {  # writes $WORK/context
-    local names name own="$SLUG-shared-context.md"
+    local names name hit own="$SLUG-shared-context.md"
     names=$(all_hits '[a-z0-9][a-z0-9._-]*-shared-context\.md' "$FLAT") || REFUSALS+=("$UNREADABLE")
     [ ! -f "$PLANS_DIR/$own" ] || names=$(printf '%s\n%s\n' "$names" "$own" | sort -u)
     : > "$WORK/context"
@@ -1074,6 +1099,8 @@ gather_context() {  # writes $WORK/context
             REFUSALS+=("names a shared context file that is missing: $name")
             continue
         fi
+        hit=$(stack_instructions "$PLANS_DIR/$name" | sed -n 1p) || true
+        [ -z "$hit" ] || REFUSALS+=("a shared context file starts a local stack: $name: ${hit:0:60}")
         [ ! -s "$WORK/context" ] || printf '\n\n' >> "$WORK/context"  # dry-run-ok: this run's temp dir
         # dry-run-ok: writes only to this run's temp dir, which on_exit removes
         cat "$PLANS_DIR/$name" >> "$WORK/context" || usage_error "cannot read $PLANS_DIR/$name"

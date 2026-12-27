@@ -2165,8 +2165,53 @@ PLAN
         'reads a PR field the cloud lacks: mergeCommit'
 }
 
+case_shared_stack() {  # a shared context file that tells the reader to start a local stack is refused
+    local body
+    for body in 'Run `bin/wt-up foo` before the tests.' \
+        '- First, start the stack with `bin/wt-stack start foo`.' \
+        $'```bash\n$ bin/wt-up foo --seed\n```' \
+        $'Before each E2E pass, run\n`bin/wt-up foo` and wait.' \
+        '- Run specs with `bin/e2e-wt <slug>` after `bin/wt-up <slug> --seed`.' \
+        '4. Corpus diff: run the export before and after the change on a worktree stack (`bin/wt-stack start <slug>`).' \
+        'Set "seed" data, then run `bin/wt-up foo`.'; do
+        new_env
+        mk_plan 'Add one test.'
+        printf '%s\n' "$body" > "$P/demo-shared-context.md"
+        run_cb demo --dry-run
+        assert_refused "shared-stack [$body]" 'a shared context file starts a local stack: demo-shared-context.md: '
+    done
+    for body in 'automouse runs `bin/wt-up` itself.' \
+        'Do not run `bin/wt-up` here.' \
+        'Never run `bin/wt-stack start` in the cloud.' \
+        '`bin/wt-up` starts the containers.' \
+        'See bin/wt-up:120 and run the unit tests.' \
+        'The old doc said to run `bin/wt-up` by hand.' \
+        $'```\nbin/wt-up:30: echo hi\n```' \
+        $'| step | note |\n|---|---|\n| 1 | Run `bin/wt-up x` |' \
+        '`doc.md:43` says "Run `bin/wt-up --seed` as direct Bash calls".' \
+        'job.out ends in `FAIL DB unreachable. Start the worktree stack (bin/wt-stack start <slug>)`.' \
+        'Do not run specs after `bin/wt-up` here.'; do
+        new_env
+        mk_plan 'Add one test.'
+        printf '%s\n' "$body" > "$P/demo-shared-context.md"
+        run_cb demo --dry-run
+        # "text checks: pass" prints before the shared file is read, so check the refusal list too.
+        h_eq "shared-stack background [$body]: exit 0" 0 "$RC"
+        h_not_contains "shared-stack background [$body]: no refusal" "$OUT" 'refuse:'
+    done
+    new_env
+    mk_creds
+    mk_plan 'Add one test.'
+    printf 'Run `bin/wt-up foo` before the tests.\n' > "$P/demo-shared-context.md"
+    run_cb demo
+    h_eq "shared-stack real run: exit 3" 3 "$RC"
+    h_eq "shared-stack real run: no send" 0 "$(calls curl.argv)"
+    h_eq "shared-stack real run: no marker" "" "$(ls -A "$N/skipped")"
+    h_exists "shared-stack real run: still queued" "$N/queue/010-demo.md"
+}
+
 ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
-    model state state-gh dry-run creds payload fire secret
+    model state state-gh dry-run creds payload shared-stack fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)

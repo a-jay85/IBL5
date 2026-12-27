@@ -83,8 +83,12 @@ cat "$STATE/pr-$3"
 STUB
   cat > "$T/stub/git" <<'STUB'
 #!/usr/bin/env bash
-# git -C <wt> diff ...: the paths in $STATE/diff-<name>, NUL-separated; none by default.
-if [ "${3:-}" = diff ]; then
+# git -C <wt> [-c <setting>] diff ...: the paths in $STATE/diff-<name>, NUL-separated;
+# none by default. git -C <wt> ls-files: nothing untracked.
+cmd="${3:-}"
+[ "$cmd" = -c ] && cmd="${5:-}"
+[ "$cmd" = ls-files ] && exit 0
+if [ "$cmd" = diff ]; then
   [ -f "$STATE/diff-${2##*/}" ] && tr '\n' '\0' < "$STATE/diff-${2##*/}"
   exit "${STUB_GIT_DIFF_RC:-0}"
 fi
@@ -466,6 +470,33 @@ case_wt_up_skip_not_reported_started() {
   run_real --seed --pr
   expect_eq wt-up-skip "exit with flags" "$RC" 0
   want wt-up-skip "hint keeps the caller's flags" "$OUT" "bin/wt-preview b --seed --pr --force"
+
+  # Uncommitted website work counts too, in wt-up and wt-preview alike.
+  skips() { (. "$root/bin/lib/git-helpers.sh"; HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 wt_build_skippable "$wt" "$root"); }
+  skips || fail wt-up-skip "a clean docs-only branch is not skippable"
+  echo more >> "$wt/docs/note.md"
+  skips || fail wt-up-skip "an uncommitted docs edit is not skippable"
+  mkdir -p "$wt/ibl5/classes"
+  echo a > "$wt/ibl5/classes/A.php"
+  ! skips || fail wt-up-skip "skipped with an untracked website file"
+  run_real
+  ! grep -qF 'skipping preview' <<< "$ERR" || fail wt-up-skip "wt-up skipped with an untracked website file"
+  want wt-up-skip "other preview stopped for uncommitted work" "$ERR" "could not stop a"
+  "${g[@]}" add ibl5/classes/A.php
+  ! skips || fail wt-up-skip "skipped with a staged website file"
+  # On master the file is tracked, and the branch moves it out of the website.
+  "${g[@]}" commit -q -am website
+  "${g[@]}" branch -f master
+  mkdir -p "$wt/ibl5/tests"
+  "${g[@]}" mv ibl5/classes/A.php ibl5/tests/A.php
+  "${g[@]}" commit -q -m move
+  ! skips || fail wt-up-skip "skipped a move out of the website"
+  "${g[@]}" checkout -q -B edit master
+  echo x >> "$wt/docs/note.md"
+  "${g[@]}" commit -q -am docs
+  skips || fail wt-up-skip "a docs-only branch is not skippable"
+  echo b >> "$wt/ibl5/classes/A.php"
+  ! skips || fail wt-up-skip "skipped with an unstaged website edit"
 }
 
 case_usage_errors() {

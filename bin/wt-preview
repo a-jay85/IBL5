@@ -44,6 +44,7 @@ source "$BIN_DIR/lib/git-helpers.sh"
 print_usage() {
   echo "usage: bin/wt-preview <worktree-name | PR number> [--fresh] [bin/wt-up args...]"
   echo "  Stops the other worktree previews (data kept) and brings this one up."
+  echo "  Stops nothing when bin/wt-up will build nothing, such as on a docs-only branch."
   echo "  --fresh  rebuild with bin/wt-up (fresh DB) instead of restarting stopped containers"
 }
 usage() { print_usage >&2; exit 2; }

@@ -1466,9 +1466,9 @@ class LiveGit:
         error), a branch with a recorded parent uses its recorded tip instead
         (backlog#2537). The recorded tip also wins when the resolver's base is its
         ancestor: a parent that amended its last commit moves the merge-base below
-        commits that are still the parent's. Neither wins over a parent that dropped the
-        commit: those changes merge with this branch, so the base is then the PR's own
-        merge-base with origin/<parent> (backlog#2747). Unstacked or no usable record:
+        commits that are still the parent's. Neither wins when HEAD holds origin/<parent>
+        and the parent dropped the commit: those changes merge with this branch, so the
+        base is then origin/<parent> (backlog#2747). Unstacked or no usable record:
         the resolver's answer."""
         rb = self._stacked_base(for_copy=True)
         rec = self._recorded_parent_base()
@@ -1487,28 +1487,29 @@ class LiveGit:
             return base  # the ownership check failed: keep the answer from before it
 
     def _dropped_parent_base(self, ref: str, parent: str) -> ReviewBase | None:
-        """The PR's own base, merge-base(HEAD, origin/<parent>), when the parent no longer
-        has the changes up to `ref`, so they merge with this branch (backlog#2747). None
-        when the parent still has them: on origin (also amended or rebased), or only in the
-        local parent branch because it has not pushed them yet. A commit origin once held
-        and lost counts as dropped even while a stale local parent still holds it. Offline."""
+        """The PR's own base, origin/<parent>, when the parent no longer has the changes
+        up to `ref`, so they merge with this branch (backlog#2747). None when HEAD does not
+        hold origin/<parent>: the run then restacks the branch and replays only its own
+        commits, so the dropped ones never reach the PR. None also when the parent still
+        has the changes, on origin or only in the local parent branch because it has not
+        pushed them yet. A commit origin once held and lost counts as dropped even while a
+        stale local parent still holds it. Offline."""
         if not parent:
             return None
         remote = f"refs/remotes/origin/{parent}"
         tip = self._run("rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}",
                         check=False).strip()
-        if not tip or self._holds_changes(tip, ref):
+        if not tip or not self._is_ancestor(tip, "HEAD") or self._holds_changes(tip, ref):
             return None
         if not self._was_published(remote, ref):
             local = self._run("rev-parse", "--verify", "--quiet",
                               f"refs/heads/{parent}^{{commit}}", check=False).strip()
             if local and self._holds_changes(local, ref):
                 return None  # the parent has not pushed it yet
-        mb = self._run("merge-base", "HEAD", tip).strip()
         master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
-        if mb == master_mb or not self._is_ancestor(master_mb, mb):
+        if tip == master_mb or not self._is_ancestor(master_mb, tip):
             return MASTER_REVIEW_BASE  # nothing of the parent is left below this branch
-        return ReviewBase(mb, parent)
+        return ReviewBase(tip, parent)
 
     def _holds_changes(self, tip: str, ref: str) -> bool:
         """True when `tip` changed every file that `ref` changed since the two forked. A tip

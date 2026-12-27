@@ -129,7 +129,7 @@ def dropped_elsewhere_first_reflog_entry(s):
 
 
 def dropped_then_new_commit(s): s.published(); s.drop(); s.commit("F.txt"); s.push()
-def dropped_to_master_fork(s): s.published(); s.drop(2); s.commit("F.txt"); s.push()
+def dropped_to_master_fork(s): s.published(); s.drop(2); s.push()
 def dropped_after_later_push(s): s.unpushed(); s.commit("F.txt"); s.push(); s.git("branch", "keep"); s.drop(2); s.push(); s.git("reset", "-q", "--hard", "keep")
 def dropped_unpushed_locally(s): s.unpushed(); s.drop()
 
@@ -148,18 +148,17 @@ KEPT = {f.__name__: (f, ["B.txt"]) for f in (
     pushed_parent, parent_advanced, parent_reverts, amended, amended_no_local_parent, amended_mode_only,
     rewritten,
     rewritten_no_local_parent, unpushed_at_tip, unpushed_advanced, unpushed_amended,
-    unpushed_advanced_no_reflog, parent_ref_gone, landed_parent, unstacked)}
+    unpushed_advanced_no_reflog, parent_ref_gone, landed_parent, unstacked,
+    # HEAD does not hold origin/parent: the restack replays only B
+    dropped_then_new_commit, dropped_middle_commit, amended_file_removed)}
 DROPPED = {f.__name__: (f, files) for f, files in (
     (dropped, ["B.txt", "E.txt"]),
     (dropped_no_reflog, ["B.txt", "E.txt"]),
     (dropped_elsewhere, ["B.txt", "E.txt"]),
     (dropped_elsewhere_first_reflog_entry, ["B.txt", "E.txt"]),
-    (dropped_then_new_commit, ["B.txt", "E.txt"]),
     (dropped_to_master_fork, ["A.txt", "B.txt", "E.txt"]),
     (dropped_after_later_push, ["B.txt", "E.txt"]),
-    (dropped_unpushed_locally, ["B.txt", "E.txt"]),
-    (dropped_middle_commit, ["B.txt", "E.txt", "G.txt"]),
-    (amended_file_removed, ["B.txt", "E.txt", "X.txt"]))}
+    (dropped_unpushed_locally, ["B.txt", "E.txt"]))}
 
 
 def child_git(root, build):
@@ -195,7 +194,7 @@ def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
 
 
-def test_rebased_parent_that_dropped_a_later_edit_lists_it(tmp_path):
+def test_rebased_parent_that_dropped_a_later_edit_does_not_hold_it(tmp_path):
     """The parent keeps A.txt, so the file names alone look unchanged."""
     def build(s):
         (s.repo / "A.txt").write_text("edited\n")
@@ -206,7 +205,10 @@ def test_rebased_parent_that_dropped_a_later_edit_lists_it(tmp_path):
         s.git("rebase", "-q", "master")
         s.push()
 
-    assert writer_files(tmp_path, build) == ["A.txt", "B.txt"]
+    git = child_git(tmp_path, build)
+    recorded = git._run("config", "--get", "branch.child.iblBaseTip").strip()
+    assert not git._holds_changes("origin/parent", recorded)
+    assert git.changed_files(git.copy_base().ref) == ["B.txt"]  # the restack drops the edit
 
 
 def test_ownership_check_error_keeps_recorded_tip(tmp_path, monkeypatch):

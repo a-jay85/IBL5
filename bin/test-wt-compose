@@ -687,6 +687,51 @@ chk_eq "exit code" 0 "$RC"
 chk_log_has "-p ibl5-mine down -v"
 case_end
 
+# own_verdict <dir arg or empty>: call the verdict directly from the main clone,
+# with the stack name ibl5-mine. Sets OUT to "rc=<n> root=<REPO_ROOT after>".
+own_verdict() {
+    # shellcheck disable=SC2034,SC1090,SC1091
+    OUT="$( cd "$own_main" && set -u && PATH="$own/stub:$PATH" \
+        && IBL5_STACK_RECORD_DIR="$own/records" && REPO_ROOT=sentinel \
+        && . "$SCRIPT_DIR/lib/git-helpers.sh" && . "$LIB_SRC" \
+        && { rc=0; wt_stack_teardown_ok ibl5-mine "$own_main" ${1:+"$1"} || rc=$?; } \
+        && echo "rc=$rc root=$REPO_ROOT" )"
+}
+
+own_reset
+OWN_ROWS="/docker|"
+own_verdict ""
+case_begin "verdict-empty-root"
+chk_eq "verdict without a dir" "rc=2 root=sentinel" "$OUT"
+own_verdict "$own_wts/mine"
+chk_eq "verdict with our dir" "rc=2 root=sentinel" "$OUT"
+case_end
+
+own_reset
+own_record_for ibl5-mine "$own/deleted-checkout"
+own_verdict "$own_wts/mine"
+case_begin "verdict-gone-root"
+chk_eq "verdict" "rc=2 root=sentinel" "$OUT"
+case_end
+
+mkdir -p "$own_wts/broken"
+printf 'gitdir: %s/nowhere\n' "$own" > "$own_wts/broken/.git"
+own_reset
+own_verdict "$own_wts/broken"
+case_begin "verdict-broken-git-dir"
+chk_eq "no containers, no record" "rc=1 root=sentinel" "$OUT"
+own_record_for ibl5-mine "$own_main"
+own_verdict "$own_wts/broken"
+chk_eq "record naming the main clone" "rc=0 root=sentinel" "$OUT"
+case_end
+rm -rf "$own_wts/broken"
+
+own_reset
+own_verdict "$own_wts/mine"
+case_begin "verdict-restores-root"
+chk_eq "allowed, root unchanged" "rc=0 root=sentinel" "$OUT"
+case_end
+
 # ---------------------------------------------------------------------------
 # (b) wt-up
 # ---------------------------------------------------------------------------

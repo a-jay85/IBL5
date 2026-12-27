@@ -1257,7 +1257,7 @@ shell_estimate() { # <legs line>; prints "<seconds>", or "<seconds> unfinished" 
 }
 
 stage_shell() {
-    local list log rc key="" line est mark start dur spent=0 ran=0 over=0
+    local list log rc key="" line est mark start dur how spent=0 ran=0 over=0
     local budget="${PREFIRE_SHELL_BUDGET:-$SHELL_BUDGET_DEFAULT}"
     local -a lines argv
     lines=()
@@ -1287,7 +1287,10 @@ stage_shell() {
         if [ $((spent + est)) -gt "$budget" ]; then # shell-budget
             say "shell deferred to CI: $line would pass the local budget (estimate ${est} s, spent ${spent} s of ${budget} s)"
             if [ -n "$mark" ]; then
-                say "shell note: an earlier run here started $line and never recorded a finish. CI runs it. To run it locally, set PREFIRE_SHELL_BUDGET to $((spent + est)) or more, or delete its started row from $SHELL_DURATIONS"
+                # The budget check rejects a number past 9999, so never suggest one.
+                how="set PREFIRE_SHELL_BUDGET to $((spent + est)) or more, or delete"
+                if [ $((spent + est)) -gt 9999 ]; then how="delete"; fi
+                say "shell note: an earlier run here started $line and never recorded a finish. CI runs it. To run it locally, $how its started row from $SHELL_DURATIONS"
             fi
             over=$((over + 1)); continue
         fi

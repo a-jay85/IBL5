@@ -45,6 +45,6 @@ On 2026-11-14 one function changed in `bin/lib/usage-gate.sh`. An agent then ran
 
 The stage recorded a duration only after a harness returned. When a tool-call time cap killed the whole gate, nothing was recorded, so the next run used the same low estimate and was killed again (backlog issue 2787). Recorded runs of `CHECK_PLAN_SHARD=0/3 bin/test-check-plan` reach 1105 s against a 600 s cap.
 
-The stage now appends `started:<budget>` for a line before it starts and the measured seconds after it returns. When the marker is the last row for a line, its estimate is that budget plus one second, so the line defers to CI until a run brings a bigger budget or someone deletes the row. The deferral prints both ways out. The stage still never kills a harness. A run interrupted for an unrelated reason, such as Ctrl-C, also defers its line until then, and CI remains the check for it.
+The stage now appends `started:<budget>` for a line before it starts and the measured seconds after it returns. When the marker is the last row for a line, its estimate is that budget plus one second, so the line defers to CI until a run brings a bigger budget or someone deletes the row. The deferral prints both ways out, or only the row deletion when the budget would pass the 9999 s limit. The stage still never kills a harness. A run interrupted for an unrelated reason, such as Ctrl-C, also defers its line until then, and CI remains the check for it.
 
 A fresh worktree still starts from the 120 s default, so it can lose one run per slow line before the markers take over.

@@ -865,6 +865,29 @@ case_shell_started_row_near_misses() {
     done
 }
 
+# The note names a budget only when the budget check would take it (1 to 9999).
+case_shell_note_budget_in_range() {
+    local d
+    shell_case
+    d=$(state_dir); mkdir -p "$d"
+    edit_bin bin/slow-a bin/slow-b
+    printf 'started:9998\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, set PREFIRE_SHELL_BUDGET to 9999 or more, or delete its started row from "
+    printf 'started:9999\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, delete its started row from "
+    refute_out "set PREFIRE_SHELL_BUDGET to"
+    # Seconds spent on an earlier harness can push the sum past the limit too.
+    printf 'started:9998\tbin/test-slow-b\n' > "$d/shell-durations.tsv"
+    STUB_SLOW_A_SLEEP=2 run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, delete its started row from "
+    refute_out "set PREFIRE_SHELL_BUDGET to"
+}
+
 case_shell_red_records_finish() {
     shell_case
     edit_bin bin/red
@@ -5672,6 +5695,7 @@ case_shell_budget_default_estimate
 case_shell_killed_run_defers_next
 case_shell_started_row_recovers
 case_shell_started_row_near_misses
+case_shell_note_budget_in_range
 case_shell_red_records_finish
 case_shell_pass_record_reuse
 case_shell_red_fails_closed

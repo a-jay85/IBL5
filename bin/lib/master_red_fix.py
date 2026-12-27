@@ -49,11 +49,29 @@ GATE_PATH_RE = re.compile(
     r"|(?:^|/)(?:\.?shellcheckrc|\.editorconfig|\.?bunfig\.toml|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml)$"
     # What the checks accept, and which files they skip.
     r"|^bin/(?:css-var-fallback-setters|orphan-css-routes)\.txt$|^ibl5/config/schema-assertions\.php$"
-    r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config")
-# A library is part of a check when a check, a workflow or a gate library names it, or when
-# another such library does. `git grep` reads the base.
+    r"|(?:allowlist|-exempt\.txt|-equivalents\.txt|\.pin)$|infection-shards\.json$|/\.lighthouserc|(?:^|/)docker-compose\.ci\.yml$|vitest[^/]*\.config"
+    # A recipe starts checks and holds their limits. make reads GNUmakefile before Makefile.
+    r"|(?:^|/)(?:GNU)?[Mm]akefile(?:\.[^/]+)?$|\.mk$"
+    # Checks read diffs, and `-diff` or `binary` here blanks them.
+    r"|(?:^|/)\.gitattributes$"
+    # The image, the PHP settings and the config file that CI runs its tests with.
+    r"|(?:^|/)(?:Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|\.dockerignore)$|^docker/|^ibl5/config(?:\.local)?\.php\.example$"
+    # Scripts that a workflow, a check or a git hook runs, and the classes that hold a check's rule.
+    r"|^bin/(?:ci-image-mirror|db-test-up|gate-backtest|generate-codebase-map|install-git-hooks|lighthouse-audit-report|merge-line-select"
+    r"|outcome-verdict|playwright-image-tag|post-plan-now|pre-push-adr-hook|regen-schema-dump|rehearsal-[^/]+|run-meta-checks-local)$"
+    r"|^ibl5/bin/(?:flake-ledger-report|migrate-seed)$"
+    r"|^ibl5/classes/(?:Migration/Schema(?:Validator|Assertion|ValidationResult)|Maintenance/Coverage\w+"
+    r"|Cli/Lighthouse\w+)\.php$"
+    # A record that a check compares with.
+    r"|^ibl5/docs/retrospective-class-registry\.md$"
+    # More settings a tool finds by itself.
+    r"|(?:^|/)(?:vite(?:st)?\.(?:config|workspace)\.\w+|[jt]sconfig[^/]*\.json|\.npmrc|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.coveragerc"
+    r"|\.?phpcs\.xml[^/]*|\.?phpstan[^/]*\.php|\.stylelintrc[^/]*|stylelint\.config\.\w+|\.(?:eslint|stylelint|prettier)ignore"
+    r"|\.?codecov\.ya?ml|\.pre-commit-config\.yaml|\.gremlins\.ya?ml|\.infection[^/]*|infection\.json5?[^/]*)$")
+# A library is part of a check when a gate file names it, or when another such library does.
+# `git grep` reads the base.
 LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
-LIB_USERS = ("bin/check-*", "bin/run-shell-harnesses", "bin/ci-memo", "bin/settle-pr-status", "ibl5/bin/check-*", ".github/")
+LIB_USERS = ("bin", "ibl5/bin", ".github", "tools/postplan-harness/harness")
 TEST_PATH_RE = re.compile(
     r"(?:^|/)tests?/|(?:^|/)bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
 # What tests read or load. No assertion shows what a change here does to them.
@@ -70,7 +88,22 @@ SKIP_RE = re.compile(
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
     r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->)"
     # The reason after an `-allow` marker is what a check reads. `access-control-allow-origin:` is a header.
-    r"|(?://|#|/\*|<!--)\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*-allow(?:-[a-z0-9]+)*:")
+    r"|(?://|#|/\*|<!--)\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*-allow(?:-[a-z0-9]+)*:"
+    # What else each tool in CI reads: Infection, gitleaks, phpcs, ESLint, coverage, staticcheck and golangci-lint, CodeQL, shellcheck.
+    r"|@infection-ignore-all\b|\bgitleaks:allow\b|phpcs:set\b|@codingStandards(?:Ignore|ChangeSetting)|/\*\s*eslint\s"
+    r"|\b(?:istanbul|v8|c8)\s+ignore\b|//\s*lint:(?:file-)?ignore\b|#\s*nosec\b|(?://|#|/\*)\s*Code generated\b.*\bDO NOT EDIT\b"
+    r"|(?://|#|/\*)\s*(?:codeql|lgtm)\s*\[|#\s*shellcheck\s.*\b(?:disable|extended-analysis)=|#\s*pragma:\s*no\s*cover\b|#\s*(?:ruff|flake8):\s*noqa"
+    # PHPUnit annotations and attributes that skip a test, its coverage or its errors.
+    r"|@(?:coversNothing|doesNotPerformAssertions)\b|#\[.*\b(?:CoversNothing|DoesNotPerformAssertions|WithoutErrorHandler|CodeCoverageIgnore"
+    r"|Ignore(?:Class|Method|Function)ForCodeCoverage|Ignore(?:Phpunit)?(?:Deprecations|Warnings))\b"
+    # Chained and rarer forms of the skip calls above.
+    r"|\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|only|fixme|todo)\b|\bmode:\s*['\"]skip\b|\btestInfo\.fail\(|\b(?:b|f|tb)\.Skip(?:Now|f)?\("
+    # The repo's own markers that do not end in `-ok`.
+    r"|\bRETIRED-OK\b|\b(?:no-adr|rollback-incompatible|check-column-rename):|\bdestructive-migration(?:\[[^\]]*\])?:|\bmerge-line-skip\b|`\s*\(example\)")
+# An edit to a test gets these from the shape rules. Here they count in every other file.
+REQUIRES_RE = re.compile(
+    r"@requires\b|#\[.*\bRequires(?:Php|Operating|Function|Method|Setting|Environment|Package)\w*\b"
+    r"|\bunittest\.expectedFailure\b|^\s*@(?:skip(?:If|Unless)?|expectedFailure)\b")
 DECL_RE = re.compile(
     r"^\s*(?:(?:final|public|static)\s+)*function\s+test\w*\s*\(|^\s*#\[Test\]|^\s*(?:it|test)\("
     r"|^func\s+(?:Test|Fuzz)\w+\(|^\s*(?:async\s+)?def\s+test_\w*\(")
@@ -155,7 +188,8 @@ def judge_file(status, path, old, new):
     added = Counter(new) - Counter(old)
     if any(SKIP_RE.search(line) for line in added):
         found.append(f"adds a skip or ignore marker: {path}")
-    if path.endswith(".go") and status == "M" and shape.build_lines(old) != shape.build_lines(new):
+    # A new file with a build tag is code that no lint or test run sees.
+    if path.endswith(".go") and status != "D" and shape.build_lines(old) != shape.build_lines(new):
         found.append(f"{shape.MARK_REASON}: {path}")
     stops = (is_test or path.endswith("conftest.py")) and status != "D" and shape.stops_others(path, "\n".join(old), "\n".join(new))
     if is_test and status not in "AD":
@@ -175,6 +209,8 @@ def judge_file(status, path, old, new):
         if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
             reasons = shape.compare(path, *raw, helper)
             found += [f"{reason}: {path}" for reason in reasons]
+    if not found and any(REQUIRES_RE.search(line) for line in added):
+        found.append(f"adds a skip or ignore marker: {path}")
     # A new file loses no assertion of its own, but it can switch off the tests beside it.
     if stops and not found:
         found.append(f"can stop other tests: {path}")
@@ -204,19 +240,34 @@ def patch_id(repo, old, new):
     return fields[0].decode() if fields else ""
 
 
+def undone(repo, base, commit, parent):
+    """The tree that `git revert <commit>` gives on the base, or None when it conflicts."""
+    try:
+        done = subprocess.run(["git", "-C", repo, "merge-tree", "--write-tree", "--no-messages", f"--merge-base={commit}", base, parent],
+                              capture_output=True, check=False)
+    except OSError as error:
+        raise GitError(str(error)) from error
+    if done.returncode > 1:
+        raise GitError("git merge-tree: " + done.stderr.decode("utf-8", "replace").strip()[:300])
+    return None if done.returncode else done.stdout.decode().strip()
+
+
 def reverted_commit(repo, base, head, ranges):
     """The commit whose exact inverse this PR is, or None."""
     numstat = git(repo, "diff", "--numstat", "--no-renames", base, head).decode("utf-8", "replace")
     if any(line.startswith("-\t-\t") for line in numstat.split("\n")):
         return None
     pr_id = patch_id(repo, base, head)
+    head_tree = git(repo, "rev-parse", f"{head}^{{tree}}").decode().strip()
     for span in ranges:
         for commit in git(repo, "rev-list", f"--max-count={REVERT_CAP}", span).decode().split():
             parents = git(repo, "rev-list", "--parents", "-n", "1", commit).decode().split()[1:]
             if not parents:
                 continue
             inverse_id = patch_id(repo, commit, parents[0])
-            if inverse_id and inverse_id == pr_id:
+            # A patch id drops the line numbers, so the same lines at another place match too. The
+            # trees show whether the PR undid the commit where it was made.
+            if inverse_id and inverse_id == pr_id and undone(repo, base, commit, parents[0]) == head_tree:
                 return commit
     return None
 
@@ -243,7 +294,8 @@ def named_by_check(repo, base, path):
         if not lib:
             continue
         name = re.escape(lib[1])
-        if files_naming(repo, base, f"lib/{lib[1]}", re.compile(rf"^(?!\s*#).*\blib/{name}(?![\w-])"), LIB_USERS):
+        named = files_naming(repo, base, f"lib/{lib[1]}", re.compile(rf"^(?!\s*#).*\blib/{name}(?![\w-])"), LIB_USERS)
+        if any(GATE_PATH_RE.search(user) for user in named):
             return True
         # Libraries sit side by side, so one names another without its folder, or imports it.
         users = files_naming(repo, base, lib[1], re.compile(rf"^(?!\s*#).*(?<![\w.-]){name}(?![\w-])"), ["bin/lib"])

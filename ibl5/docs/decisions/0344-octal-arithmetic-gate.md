@@ -1,6 +1,6 @@
 ---
 description: ADR-0344. A CI lint gate, bin/check-octal-arithmetic, fails a shell script that checks an outside value as digits and then does bash arithmetic on it without forcing base 10, because bash reads 010 as octal 8 and fails on 08.
-last_verified: 2026-12-12
+last_verified: 2026-12-26
 ---
 
 # ADR-0344: CI gate for digit-checked values that reach bash arithmetic as octal
@@ -119,3 +119,13 @@ ibl5/bin/flake-ledger-report:79: THRESHOLD reaches bash arithmetic without 10# (
 - `bin/check-octal-arithmetic`
 - `bin/test-check-octal-arithmetic`
 - `.github/workflows/tests.yml`
+
+## Addendum 2026-12-26: three shapes from backlog#2354
+
+[backlog#2354](https://github.com/a-jay85/IBL5-backlog/issues/2354) reported two misses and one false report.
+
+- The gate now reads every comparison in a `[[ ]]` test. A comparison after the first one can mark a name as digit-checked. It cannot clear a name.
+- `${2:?msg}` and `${2?msg}` count as outside values, the same as `${2:-x}`.
+- A `case` arm that lists both `*[!0-9]*` and `0*` as whole patterns counts as rejecting a leading zero. A `0*` in its own arm does not count, because that arm may accept the value. For a positional such as `$1`, the arm counts only in a file that defines no function.
+
+One false negative comes with the third change. An arm that lists both patterns and then goes on to use the value is treated as a reject.

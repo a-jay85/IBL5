@@ -255,11 +255,32 @@ function command_words(s,    k, i, seg, c, nc) {
     return nc
 }
 
-function case_checks(i,    s, v, win, j, t) {
+# rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
+# patterns, so a leading zero takes the same path as a non-number.
+function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
+    k = split(body, arms, /;;&?|;&/)
+    for (i = 1; i <= k; i++) {
+        a = arms[i]
+        sub(/^[ \t\n]*\(?/, "", a)
+        if (!match(a, /\)/)) continue
+        m = split(substr(a, 1, RSTART - 1), alts, /\|/)
+        nondigit = 0; zero = 0
+        for (j = 1; j <= m; j++) {
+            gsub(/[ \t\n]/, "", alts[j])
+            if (alts[j] == "*[!0-9]*") nondigit = 1
+            if (alts[j] == "0*") zero = 1
+        }
+        if (nondigit && zero) return 1
+    }
+    return 0
+}
+
+function case_checks(i,    s, v, win, j, t, head) {
     s = code[i]
     while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?[-?][^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
         v = substr(s, RSTART, RLENGTH)
         win = substr(s, RSTART)
+        head = RLENGTH
         s = substr(s, RSTART + RLENGTH)
         sub(/^.*\$\{?/, "", v)
         match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
@@ -269,6 +290,9 @@ function case_checks(i,    s, v, win, j, t) {
         sub(/[ \t;]esac([ \t;)].*)?$/, "", win)
         if (index(win, "[!0-9]")) validated[v] = 1
         if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+        # A positional means something else in each function, so 0* clears one
+        # only in a file that defines no function.
+        if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) fixed[v] = 1
     }
 }
 

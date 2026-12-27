@@ -372,6 +372,17 @@ expect nbsp_word 1 "FLAG $W:7 no-pipefail"
 step ok_nbsp_then_set '' $'echo hi\xc2\xa0there; set -o pipefail' "make build $P $TL -5"
 expect ok_nbsp_then_set 0 "OK $W:7 pipefail-set"
 
+# Bash runs a $( ) in an unquoted heredoc, whether or not the prose around it
+# reads as shell.
+step heredoc_prose_unparsed '' 'cat <<EOF' 'Build log (last 40 lines):' "\$(make 2>&1 $P $TL -40)" 'EOF'
+expect heredoc_prose_unparsed 1 "FLAG $W:8 no-pipefail"
+step heredoc_apostrophe '' 'cat <<EOF' "It's done" "\$(make $P $TL -1)" "It isn't" 'EOF'
+expect heredoc_apostrophe 1 "FLAG $W:8 no-pipefail"
+step heredoc_hash '' 'cat <<EOF' "# \$(make $P $TL -1)" 'EOF'
+expect heredoc_hash 1 "FLAG $W:7 no-pipefail"
+step ok_heredoc_quoted_prose '' "cat <<'EOF'" 'Build log (last 40 lines):' "\$(make $P $TL -40)" 'EOF'
+expect_silent ok_heredoc_quoted_prose
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

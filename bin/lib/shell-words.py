@@ -34,7 +34,9 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   or dash) and --heredocs=parse (every heredoc) re-parse the bodies and add,
   before end_file, hdoc_open (value = delimiter), the body records on file
   lines, then hdoc_close. A body shfmt cannot parse gives one hdoc_unparsed
-  record instead, with flags 'c' when it names claude.
+  record instead, with flags 'c' when it names claude. With parse, each $(...)
+  that bash runs in an unquoted body but the re-parse missed follows in its own
+  hdoc_open and hdoc_close pair.
 
 pipes view, TSV, per file: 'file TAB path', then for every pipeline
   'pipe TAB line TAB end_line TAB nstages TAB heredoc' followed by nstages lines
@@ -359,7 +361,9 @@ class Tokens:
             end = st["End"]
             lines = [it[1][1] for it in self.items[start:]]
             line = max(lines) if lines else end["Line"]
-            self.add(end["Offset"], 3, "op", line, "&" if st.get("Background") else ";")
+            # A written ; or & sits before End, where the next statement can start.
+            at = st.get("Semicolon", end)
+            self.add(at["Offset"], 3, "op", line, "&" if st.get("Background") else ";")
 
     def redir(self, r):
         n = r.get("N", {}).get("Value", "")
@@ -777,6 +781,34 @@ def heredoc_redirs(src, node, found, fed=""):
             heredoc_redirs(src, v, found, fed)
 
 
+def live_substs(src, hd, line_off):
+    """Token records, on file lines, for each $( ) that bash runs in an unquoted
+    heredoc body: one list per substitution, read from the tree of the file."""
+    nodes = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("Type") in ("CmdSubst", "ProcSubst"):
+                nodes.append(node)
+                return
+            node = list(node.values())
+        if isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(hd.get("Parts", []))
+    runs = []
+    for node in nodes:
+        tk = Tokens(src)
+        tk.subst(node)
+        runs.append([(r[0], r[1] + line_off) + r[2:] for r in tk.finish()])
+    return runs
+
+
+def has_run(recs, run):
+    return any(recs[i:i + len(run)] == run for i in range(len(recs) - len(run) + 1))
+
+
 def heredoc_records(src, tree, shfmt, heredocs, line_off):
     """Token records for the heredoc bodies under tree, on file lines. A heredoc
     inside a selected body is walked too."""
@@ -795,16 +827,27 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
         body, sub, off = got
         opener = r["OpPos"]["Line"] + line_off
         off += line_off
+        last = off + body.rstrip(b"\n").count(b"\n") + 1
+        start = len(out)
         if sub is None:
             flag = "c" if b"claude" in body.lower() else "-"
             out.append(("hdoc_unparsed", opener, delim, "-", flag, False))
+        else:
+            out.append(("hdoc_open", opener, delim, "-", False, False))
+            for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):
+                out.append((kind, line + off, value, raw, dyn, ansi))  # map body lines to file lines
+            out.extend(heredoc_records(body, sub, shfmt, heredocs, off))
+            out.append(("hdoc_close", last, "-", "-", False, False))
+        if heredocs != "parse":
             continue
-        last = off + body.rstrip(b"\n").count(b"\n") + 1
-        out.append(("hdoc_open", opener, delim, "-", False, False))
-        for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):
-            out.append((kind, line + off, value, raw, dyn, ansi))  # map body lines to file lines
-        out.extend(heredoc_records(body, sub, shfmt, heredocs, off))
-        out.append(("hdoc_close", last, "-", "-", False, False))
+        # Prose can fail to parse, or parse with a $( ) hidden behind an apostrophe
+        # or a #. Bash runs that $( ) either way, so it is added from the file's tree.
+        missed = [run for run in live_substs(src, r["Hdoc"], line_off) if not has_run(out[start:], run)]
+        if missed:
+            out.append(("hdoc_open", opener, delim, "-", False, False))
+            for run in missed:
+                out.extend(run)
+            out.append(("hdoc_close", last, "-", "-", False, False))
     return out
 
 

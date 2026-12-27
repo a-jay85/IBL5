@@ -974,6 +974,20 @@ case "$RC:$OUT" in
     *) fail "c195-missing-shfmt (rc=$RC; output: $OUT)" ;;
 esac
 
+# A ; or & with no space after it still ends its statement.
+printf '%s\n' 'while read -r h; do' '  true;LC_ALL=C ssh "$h" uptime' 'done < hosts' > "$T/c197.sh"
+run_gate "$T/c197.sh"
+case "$RC:$OUT" in
+    1:*"c197.sh:2: 'ssh' reads stdin"*) pass c197-semicolon-no-space ;;
+    *) fail "c197-semicolon-no-space (rc=$RC; output: $OUT)" ;;
+esac
+printf '%s\n' 'true;if true; then :; fi' 'true&while :; do break; done' '{ a;};(b;)' > "$T/c198.sh"
+run_gate "$T/c198.sh"
+case "$RC" in
+    0) pass c198-keyword-after-semicolon ;;
+    *) fail "c198-keyword-after-semicolon (rc=$RC; output: $OUT)" ;;
+esac
+
 # A missing library is an error, not a finding.
 mkdir -p "$T/nolib"
 cp "$SCRIPT" "$T/nolib/gate"

@@ -30,7 +30,7 @@ pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version pa
 usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
 harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
-tokens_runner_unparsed_record heredocs_bogus_rejected
+tokens_runner_unparsed_record tokens_parse_live_substs heredocs_bogus_rejected
 gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_function_in_case gate_statement_lines gate_heredocs
 gate_every_shape gate_batches gate_no_shfmt gate_parse_error
 gate_expressions gate_workflow_scripts gate_workflow_errors"
@@ -510,6 +510,17 @@ case_gate_function_in_case() {
         sg 's = g.read_scripts(["gfc.sh"])[0]' 'print(s.error, [show(u.parent) for u in cmds("gfc.sh") if show(u) == "cmd:after"])'
         h_eq "gate_function_in_case: ;; closes $body" "None ['case:\$x']" "$OUT"
     done
+}
+
+case_tokens_parse_live_substs() {
+    fx tl.sh 'cat <<EOF' 'Log (last):' '$(aa | bb)' 'EOF' 'cat <<EOF' "it's" '$(cc)' "isn't" 'EOF' \
+        'cat <<EOF' 'x $(dd)' 'EOF' "cat <<'EOF'" 'Log (last):' '$(ee)' 'EOF'
+    run --view=tokens --heredocs=parse "$T/tl.sh"
+    h_eq "tokens_parse_live_substs: rc 0" 0 "$RC"
+    h_eq "tokens_parse_live_substs: each live substitution once, none from a quoted body" "aa:3 bb:3 cc:7 dd:11 " \
+        "$(awk -F'\t' '$1 == "word" && $4 ~ /^(aa|bb|cc|dd|ee)$/ { printf "%s:%s ", $4, $2 }' <<< "$OUT")"
+    run --view=tokens --heredocs=runner "$T/tl.sh"
+    h_eq "tokens_parse_live_substs: runner mode is unchanged" 0 "$(grep -c 'subst_open' <<< "$OUT" || true)"
 }
 
 case_gate_statement_lines() {

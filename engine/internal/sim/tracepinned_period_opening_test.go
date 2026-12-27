@@ -29,7 +29,7 @@ type openingTrip struct{ In, Out periodTripState }
 type openingGame struct {
 	start   int         // index of the tip-off trip
 	winner  int         // side JSB recorded as the opener when the tip trip returned
-	openers map[int]int // period (2 and up) -> offense at entry of its first trip
+	openers map[int]int // period -> offense at entry of its first trip after the tip
 }
 
 // loadOpeningTrips reads the capture in file order. A missing file or a missing
@@ -68,7 +68,7 @@ func splitOpeningGames(trips []openingTrip) ([]openingGame, error) {
 			return nil, fmt.Errorf("trip %d comes before any tip-off", i)
 		}
 		g := games[len(games)-1]
-		if _, seen := g.openers[tr.In.Period]; tr.In.Period >= 2 && !seen {
+		if _, seen := g.openers[tr.In.Period]; !seen {
 			g.openers[tr.In.Period] = tr.In.Offense
 		}
 	}
@@ -79,6 +79,9 @@ func splitOpeningGames(trips []openingTrip) ([]openingGame, error) {
 	for i, g := range games {
 		if g.winner != 1 && g.winner != 2 {
 			return nil, fmt.Errorf("game %d has tip winner %d", i, g.winner)
+		}
+		if _, ok := g.openers[1]; !ok {
+			return nil, fmt.Errorf("game %d has no opener for period 1", i)
 		}
 		for p := 2; p <= 4; p++ {
 			if _, ok := g.openers[p]; !ok {
@@ -107,9 +110,6 @@ func TestTracePinnedPeriodOpeningOffense(t *testing.T) {
 					i, period, g.winner, want)
 			}
 		}
-		// Period 1 has no trip that starts after the tip and before play, so its
-		// expected opener is the side JSB stored at +0x48 on the tip trip.
-		check(1, g.winner)
 		for period, want := range g.openers {
 			check(period, want)
 		}

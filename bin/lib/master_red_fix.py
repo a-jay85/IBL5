@@ -59,7 +59,7 @@ GATE_PATH_RE = re.compile(
     # Scripts that a workflow, a check or a git hook runs, and the classes that hold a check's rule.
     r"|^bin/(?:ci-image-mirror|db-test-up|gate-backtest|generate-codebase-map|install-git-hooks|lighthouse-audit-report|merge-line-select"
     r"|outcome-verdict|playwright-image-tag|post-plan-now|pre-push-adr-hook|regen-schema-dump|rehearsal-[^/]+|run-meta-checks-local)$"
-    r"|^ibl5/bin/(?:flake-ledger-report|migrate-seed)$"
+    r"|^ibl5/bin/(?:db-query|flake-ledger-report|migrate|migrate-seed)$|^bin/db-query$"
     r"|^ibl5/classes/(?:Migration/Schema(?:Validator|Assertion|ValidationResult)|Maintenance/Coverage\w+"
     r"|Cli/Lighthouse\w+)\.php$"
     # A record that a check compares with.
@@ -295,7 +295,8 @@ def files_naming(repo, base, text, name, paths):
     """The files of the base under these paths with a line that holds the text and matches the name."""
     # No match exits 1, as does no file, so --quiet stays off and the text decides.
     try:
-        done = subprocess.run(["git", "-C", repo, "grep", "-zF", "-e", text, base, "--", *paths],
+        # The user's settings can put a line number or a color code in front of the line.
+        done = subprocess.run(["git", "-C", repo, "grep", "--no-line-number", "--no-column", "--color=never", "-zF", "-e", text, base, "--", *paths],
                               capture_output=True, check=False)
     except OSError as error:
         raise GitError(str(error)) from error

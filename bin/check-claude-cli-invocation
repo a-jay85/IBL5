@@ -502,6 +502,7 @@ function report(f, ln, cls, detail,    key) {
     rseen[key] = 1
     gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
     gsub(/\n/, "\\n", detail)
+    gsub(/[\001-\010\013-\037\177]/, "?", detail)   # ESC and backspace can erase the prefix too; tab stays
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -1385,7 +1386,8 @@ main() {
     if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
-    awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
+    # LC_ALL=C: awk reads bytes. macOS awk in a UTF-8 locale dies on a non-ASCII finding.
+    LC_ALL=C awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \

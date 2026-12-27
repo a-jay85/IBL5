@@ -761,6 +761,10 @@ assert_match "RH1 un-marks the refused one" "'$RH_BAD'" "$RH_DEL"
 assert_eq "RH1 keeps the unrelated one out of the DELETE" "0" "$(count_in "$RH_OTHER" "$RH_DEL")"
 assert_eq "RH1 history names what the local tables have" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
 assert_eq "RH1 no db-migrate call" "0" "$(count_in 'CALL' "$(cat "$STUB_ARGV_LOG.migrate")")"
+# Applying only the refused file would let the rerun replay 198 on top of it.
+assert_match "RH1 lists every pending file in number order" "    $R_198"$'\n'"    $RH_BAD" "$ERR"
+assert_eq "RH1 does not list the unrelated file" "0" "$(count_in "$RH_OTHER" "$ERR")"
+assert_match "RH1 says to apply them all in order" "Apply every one by hand against the local DB, in that order" "$ERR"
 r_teardown
 
 # RH2: bin/db-migrate fails. The extra post name tells a narrowed history from a rewind.

@@ -18,6 +18,8 @@ NOW = 1_790_000_000
 DAY = 86400
 SHA_A = "a" * 40
 SHA_B = "b" * 40
+_GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                      "GIT_OBJECT_DIRECTORY")
 
 
 # ---------------------------------------------------------------------------
@@ -498,6 +500,25 @@ def test_replay_clone_ignores_inherited_git_dir(tmp_path, monkeypatch):
     finally:
         monkeypatch.delenv("GIT_DIR")
         assert _git_out(repo, "for-each-ref") == refs
+
+
+def test_launch_worker_drops_inherited_git_location(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeProc:
+        pid = 4242
+
+        def __init__(self, argv, **kw):
+            seen.update(kw["env"])
+
+    for name in _GIT_LOCATION_VARS:
+        monkeypatch.setenv(name, str(tmp_path / "caller"))
+    monkeypatch.setattr(pe.subprocess, "Popen", FakeProc)
+    spec = {"case_id": "c1", "run": 1, "cache_dir": str(tmp_path), "corpus": "c.json",
+            "repo": str(tmp_path), "model": "m", "timeout": 1, "source_root": str(tmp_path)}
+    assert pe.launch_worker(spec) == 4242
+    assert seen["PYTHONPATH"].startswith(str(pe.HARNESS_DIR))
+    assert not set(_GIT_LOCATION_VARS) & set(seen)
 
 
 def test_replay_clone_prunes_future_objects(tmp_path):

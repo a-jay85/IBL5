@@ -294,6 +294,17 @@ def test_scratch_remove_then_overlay_restores_file(tmp_path):
         assert os.access(target, os.X_OK)
 
 
+def test_scratch_tree_leaves_inherited_git_index_alone(tmp_path, monkeypatch):
+    """A git hook in a linked worktree exports GIT_INDEX_FILE; staged changes must survive."""
+    repo, shas = build_repo(tmp_path)
+    (repo / "staged.txt").write_text("keep\n")
+    sh(repo, "add", "staged.txt")
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git" / "index"))
+    with ScratchTree(str(repo), shas[0]) as scratch:
+        scratch.checkout(shas[1])
+    assert sh(repo, "diff", "--cached", "--name-only") == "staged.txt"
+
+
 def test_base_replay_pre_existing_on_same_checkout(tmp_path):
     repo, shas = build_repo(tmp_path)
     results = run(repo, shas, tmp_path, base_overlay=base(BASE_FLAG_GATE))

@@ -223,4 +223,121 @@ run_helper "$WT" b-blob
 h_eq "missing_pattern_blob: nonzero exit" yes "$([ "$RC" -ne 0 ] && echo yes || echo no)"
 nothing_made "missing_pattern_blob" b-blob
 
+# --check-merged (backlog#2783).
+# mknest <name>: IBL5 worktree with a nested jsb-native worktree on branch b-<name>.
+# Plain git, because the case above left t3.json pointing at a missing file.
+mknest() {
+    mkwt "$1"
+    setup git_q -C "$JSB" fetch -q origin main
+    setup git_q -C "$JSB" worktree add -q -b "b-$1" "$DEST" origin/main
+}
+# add_commit <dir> <file> <text>
+add_commit() {
+    printf '%s\n' "$3" > "$1/$2"
+    setup git_q -C "$1" add -f "$2"
+    setup git_q -C "$1" commit -qm "edit $2"
+}
+# land <name> [extra-file]: squash b-<name> onto origin main from a second clone.
+land() {
+    LANDER="$TMP/lander-$1"
+    setup git_q clone -q "$ORIGIN" "$LANDER"
+    setup git_q -C "$LANDER" fetch -q "$JSB" "b-$1"
+    setup git_q -C "$LANDER" merge --squash FETCH_HEAD
+    if [ -n "${2:-}" ]; then
+        echo extra > "$LANDER/$2"
+        setup git_q -C "$LANDER" add -f "$2"
+    fi
+    setup git_q -C "$LANDER" commit -qm "squash b-$1"
+    setup git_q -C "$LANDER" push -q origin HEAD:main
+}
+
+mkwt cm-none
+run_helper --check-merged "$WT"
+h_eq "check_none: exit 0" 0 "$RC"
+h_contains "check_none: says why" "$OUT" "jsb-native merged: no nested checkout"
+
+mknest cm-even
+run_helper --check-merged "$WT"
+h_eq "check_even: exit 0" 0 "$RC"
+
+mknest cm-open
+add_commit "$DEST" cm-open-1.txt one
+CM_SHA1="$(git -C "$DEST" rev-parse HEAD)"
+add_commit "$DEST" cm-open-2.txt two
+CM_SHA2="$(git -C "$DEST" rev-parse HEAD)"
+CM_REFS="$(git -C "$JSB" for-each-ref refs/heads)"
+run_helper --check-merged "$WT"
+h_eq "check_unmerged: exit 1" 1 "$RC"
+h_contains "check_unmerged: names the branch" "$OUT" "jsb-native unmerged: branch b-cm-open in "
+h_contains "check_unmerged: names commit 1" "$OUT" "$CM_SHA1"
+h_contains "check_unmerged: names commit 2" "$OUT" "$CM_SHA2"
+h_eq "check_unmerged: no local branch changed" "$CM_REFS" "$(git -C "$JSB" for-each-ref refs/heads)"
+h_exists "check_unmerged: checkout is still there" "$DEST/cm-open-2.txt"
+
+# The squash also adds a file, so its patch differs. Only the merge-tree test can pass it.
+mknest cm-extra
+add_commit "$DEST" cm-extra-1.txt one
+add_commit "$DEST" cm-extra-2.txt two
+land cm-extra cm-extra-3.txt
+run_helper --check-merged "$WT"
+h_eq "check_squashed_extra: exit 0" 0 "$RC"
+
+# Main then rewrites the same file, so merge-tree conflicts. Only the patch test can pass it.
+mknest cm-moved
+add_commit "$DEST" cm-moved-1.txt one
+add_commit "$DEST" cm-moved-2.txt two
+land cm-moved
+add_commit "$LANDER" cm-moved-1.txt rewritten
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_squashed_moved: exit 0" 0 "$RC"
+
+mknest cm-part
+add_commit "$DEST" cm-part-1.txt one
+land cm-part
+add_commit "$DEST" cm-part-2.txt two
+run_helper --check-merged "$WT"
+h_eq "check_commit_after_squash: exit 1" 1 "$RC"
+h_contains "check_commit_after_squash: names the new commit" "$OUT" "$(git -C "$DEST" rev-parse HEAD)"
+
+mknest cm-detached
+setup git_q -C "$DEST" checkout -q --detach
+add_commit "$DEST" cm-detached.txt one
+run_helper --check-merged "$WT"
+h_eq "check_detached: exit 1" 1 "$RC"
+h_contains "check_detached: says so" "$OUT" "branch (detached HEAD)"
+
+mknest cm-offline
+setup git_q -C "$JSB" remote set-url origin "$TMP/nowhere.git"
+run_helper --check-merged "$WT"
+setup git_q -C "$JSB" remote set-url origin "$ORIGIN"
+h_eq "check_fetch_fails: exit 1" 1 "$RC"
+h_contains "check_fetch_fails: unverified" "$OUT" "jsb-native unverified: fetch of origin main failed"
+
+mkwt cm-files
+mkdir "$DEST"; echo x > "$DEST/x"
+run_helper --check-merged "$WT"
+h_eq "check_not_git: exit 1" 1 "$RC"
+h_contains "check_not_git: unverified" "$OUT" "holds files but is not a git checkout"
+
+mkwt cm-hollow
+mkdir -p "$DEST/.git"
+run_helper --check-merged "$WT"
+h_eq "check_hollow_git: exit 1" 1 "$RC"
+h_contains "check_hollow_git: unverified" "$OUT" "is not its own git checkout"
+
+mkwt cm-link
+ln -s "$JSB" "$DEST"
+run_helper --check-merged "$WT"
+h_eq "check_symlink: exit 0" 0 "$RC"
+
+run_helper --check-merged
+h_eq "check_usage: no worktree" 2 "$RC"
+run_helper --check-merged "$WT" some-branch
+h_eq "check_usage: branch argument refused" 2 "$RC"
+run_helper --check-merged --with-recordings "$WT"
+h_eq "check_usage: --with-recordings refused" 2 "$RC"
+run_helper --check-mergd "$WT"
+h_eq "check_usage: unknown flag refused" 2 "$RC"
+
 h_done

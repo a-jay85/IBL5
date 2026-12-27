@@ -332,6 +332,12 @@ prose-style.md|.claude/rules/auto-commit.md"
 stub_fail=0
 while IFS='|' read -r scoped referrer; do
   [ -n "$scoped" ] || continue
+  if [ ! -f "$ROOT/$referrer" ]; then
+    printf 'FAIL  %s is path-scoped but %s no longer names it: that file is missing\n' \
+      "$scoped" "$referrer" >&2
+    stub_fail=1
+    continue
+  fi
   # Skip frontmatter — check only the rule body, not the description field.
   body="$(awk '/^---$/{c++; if(c>=2){found=1;next}} found{print}' "$ROOT/$referrer")"
   if ! grep -qF "$scoped" <<< "$body"; then

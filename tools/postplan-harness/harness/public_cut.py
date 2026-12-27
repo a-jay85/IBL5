@@ -15,7 +15,10 @@ _REDACT_RULES = (
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), r"\1***@"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "***"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
+    # The value may follow the word `token`, which must stay: gitleaks needs it as a key name.
+    # `*` is in the class so that a value the scan masked only in part goes whole.
+    (re.compile(r"""(?i)\b(bearer\s+(?:token["']?(?:\s*[:=]\s*["']?|\s+(?=[a-z._~+/=*-]*\d)))?)"""
+                r"[A-Za-z0-9._~+/=*-]+"), r"\1***"),
 )
 
 
@@ -35,7 +38,8 @@ def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
         return text or ""
     try:
         fixed = re.compile("|".join(map(re.escape, keep)), re.I) if keep else None
-        return secret_scan.mask_secrets(redact(text), keep=fixed)
+        # The scan comes first: `redact` rewrites words such as `token` that gitleaks needs.
+        return redact(secret_scan.mask_secrets(text, keep=fixed))
     except secret_scan.ScanUnavailable:
         lowered = text.lower()
         return " ".join([WITHHELD, *(k for k in keep if k.lower() in lowered)])
@@ -59,4 +63,4 @@ def cut(text: str | None, limit: int, *, tail: bool = False, keep: tuple[str, ..
     masked = mask(text, keep=keep)
     if masked.startswith(WITHHELD):
         return masked              # short fixed strings, and a cut could drop a kept one
-    return masked[-limit:] if tail else masked[:limit]
+    return masked[-limit:] if tail and limit else masked[:limit]     # [-0:] is all of it

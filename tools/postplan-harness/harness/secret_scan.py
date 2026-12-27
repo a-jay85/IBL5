@@ -1,8 +1,9 @@
 """Mask secrets with gitleaks before post-plan quotes agent text in public (backlog#2078).
 
 gitleaks finds the secrets and this module replaces each finding's `Secret` value. The
-harness keeps no secret regexes of its own. Every failure raises `ScanUnavailable`, and
-the caller then withholds the text: a quote that was never scanned is never posted.
+only secret shape kept here is `_GITHUB_TOKEN`, which widens a finding and never makes one.
+Every failure raises `ScanUnavailable`, and the caller then withholds the text: a quote that
+was never scanned is never posted.
 
 Pure helper. Never imports runner (circular).
 """
@@ -34,6 +35,8 @@ _TABLE_HEADER = re.compile(r"\s*\[\[?\s*([A-Za-z0-9_. \t-]+?)\s*\]\]?\s*(?:#.*)?
 # An allowlist spelled as a key or a quoted table name, which the stripper cannot remove.
 _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
+# gitleaks reports a fixed length of a GitHub token, so a longer one would keep its tail.
+_GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_]+")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
 
@@ -110,7 +113,9 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
     for secret in secrets:
         at = haystack.find(secret)
         while at != -1:
-            spans += _outside(at, at + len(secret), holes)
+            token = _GITHUB_TOKEN.match(haystack, at)
+            end = max(at + len(secret), token.end() if token else 0)
+            spans += _outside(at, end, holes)
             at = haystack.find(secret, at + 1)
     out, pos = [], 0
     for start, end in sorted(spans):

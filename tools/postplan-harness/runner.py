@@ -4816,7 +4816,10 @@ _REDACT_RULES = (
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), r"\1***@"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "***"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
+    # The value may follow the word `token`, which must stay: gitleaks needs it as a key name.
+    # `*` is in the class so that a value the scan masked only in part goes whole.
+    (re.compile(r"""(?i)\b(bearer\s+(?:token["']?(?:\s*[:=]\s*["']?|\s+(?=[a-z._~+/=*-]*\d)))?)"""
+                r"[A-Za-z0-9._~+/=*-]+"), r"\1***"),
 )
 _STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 

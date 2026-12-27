@@ -5,6 +5,8 @@ and the CI secret scan stays green. Like test_redact_secret_shapes.py, these run
 gitleaks binary.
 """
 import os
+import random
+import string
 import sys
 
 import pytest
@@ -16,6 +18,8 @@ from harness import public_cut, secret_scan  # noqa: E402
 _VALUE = "Xk29fj" + "QpL0zR7wNb" + "Tq8vYc3mHs" + "6dGa1eJu4K" + "oP5iB"
 _ASSIGN = "pass" + "word='"
 _MARKER = "pre-push-adr-hook:"
+# Seeded, so no draw can hold one of gitleaks' stop words on one run and not the next.
+_RAND40 = "".join(random.Random(2078).choices(string.ascii_letters + string.digits, k=40))
 
 
 def _head(limit, lead=""):
@@ -71,6 +75,28 @@ def test_mask_lines_masks_a_key_over_many_lines():
 
 def test_mask_lines_without_a_scan_withholds_each_line(no_scan):
     assert public_cut.mask_lines(["a", "b"]) == [public_cut.WITHHELD] * 2
+
+
+def test_mask_scans_before_it_redacts(monkeypatch):
+    """The bearer rule once ate the word `token`, which gitleaks needs to see."""
+    text, seen = "error: invalid bearer token: " + _RAND40, []
+    monkeypatch.setattr(secret_scan, "mask_secrets", lambda t, keep=None: seen.append(t) or t)
+    public_cut.mask(text)
+    assert seen == [text]
+
+
+@pytest.mark.parametrize("lead,trail", [
+    pytest.param("error: invalid bearer token: ", "", id="error-line"),
+    pytest.param("Bearer token='", "'", id="quoted-assignment"),
+])
+def test_mask_hides_a_value_after_bearer_token(lead, trail):
+    out = public_cut.mask(lead + _RAND40 + trail)
+    assert not [i for i in range(35) if _RAND40[i:i + 6] in out]
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_cut_to_nothing_returns_nothing(tail):
+    assert public_cut.cut("some ordinary output", 0, tail=tail) == ""
 
 
 def test_cut_without_a_scan_withholds_but_keeps_markers(no_scan):

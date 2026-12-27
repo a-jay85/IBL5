@@ -8,7 +8,9 @@ in this file and the CI secret scan stays green.
 import io
 import json
 import os
+import random
 import re
+import string
 import subprocess
 import sys
 
@@ -17,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner  # noqa: E402
-from harness import cifix_ship, public_text, secret_scan  # noqa: E402
+from harness import cifix_ship, public_cut, public_text, secret_scan  # noqa: E402
 
 HARNESS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DIR = os.path.dirname(os.path.dirname(HARNESS_DIR))
@@ -47,6 +49,88 @@ def test_quote_masks_gitleaks_findings(text, secret):
     assert secret not in out
     assert secret_scan.MASK in out
     assert out.startswith("~~~\n")
+
+
+# Seeded, so no draw can hold one of gitleaks' stop words on one run and not the next.
+_RAND40 = "".join(random.Random(2078).choices(string.ascii_letters + string.digits, k=40))
+
+
+_REDACTORS = pytest.mark.parametrize("redact", [runner._redact, public_cut.redact],
+                                     ids=["runner", "public_cut"])
+_AFTER_BEARER_TOKEN = pytest.mark.parametrize("line", [
+    pytest.param("error: invalid bearer token: {}", id="error-line"),
+    pytest.param("Bearer token='{}'", id="quoted-assignment"),
+    pytest.param("bearer token={} rejected", id="bare-assignment"),
+    pytest.param('{{"bearer token": "{}"}}', id="json"),
+    pytest.param("bearer token:\n{}", id="next-line"),
+    pytest.param("bad bearer token {}", id="no-separator"),
+])
+
+
+def _assert_gone(value, out):
+    left = [value[i:i + 6] for i in range(len(value) - 5) if value[i:i + 6] in out]
+    assert not left, f"fragments survived: {left[:3]}"
+
+
+@_REDACTORS
+@_AFTER_BEARER_TOKEN
+def test_mask_public_masks_a_value_after_bearer_token(redact, line):
+    _assert_gone(_RAND40, cifix_ship.mask_public(line.format(_RAND40), redact))
+
+
+@_REDACTORS
+def test_mask_public_scans_before_it_redacts(redact):
+    """Pins the order by itself: the bearer rule alone would also hide the values above."""
+    text, seen = "invalid bearer token: " + _RAND40, []
+    cifix_ship.mask_public(text, redact, mask=lambda t: seen.append(t) or t)
+    assert seen == [text]
+
+
+@_AFTER_BEARER_TOKEN
+def test_public_mask_of_text_the_runner_already_redacted(line):
+    """The RESULT line goes through runner._redact before the public mask reads it."""
+    once = runner._redact(line.format(_RAND40))
+    _assert_gone(_RAND40, cifix_ship.mask_public(once, public_cut.redact))
+    _assert_gone(_RAND40, public_cut.mask(once))
+
+
+@_REDACTORS
+@pytest.mark.parametrize("text,expected", [
+    ("Bearer a", "Bearer ***"),
+    ("Authorization: Bearer abc.def-ghi", "Authorization: Bearer ***"),
+    ("Bearer token", "Bearer ***"),
+    ("bearer token: a1", "bearer token: ***"),
+    ("bearer token=a1", "bearer token=***"),
+    ("the bearer token expired", "the bearer *** expired"),
+])
+def test_bearer_rule(redact, text, expected):
+    assert redact(text) == expected
+
+
+def test_the_two_redact_copies_are_equal():
+    """runner imports many modules, so public_cut keeps its own copy of the rules."""
+    def spelled(rules):
+        return [(p.pattern, p.flags, repl) for p, repl in rules]
+    assert spelled(runner._REDACT_RULES) == spelled(public_cut._REDACT_RULES)
+
+
+@_REDACTORS
+@pytest.mark.parametrize("prefix", ["gh" + "p_", "gh" + "s_", "github" + "_pat_"])
+def test_mask_public_masks_all_of_an_overlong_github_token(redact, prefix):
+    """gitleaks finds a fixed length, and the rest then has no prefix for `redact` to match."""
+    value = _RAND40 * 3
+    out = cifix_ship.mask_public("see " + prefix + value + " end", redact)
+    assert out == "see *** end"
+
+
+@_REDACTORS
+def test_mask_public_masks_the_rest_of_a_partly_found_bearer_token(redact):
+    """gitleaks finds only the fixed-length key at the front of the longer token."""
+    key = "AK" + "IA" + "".join(random.Random(2127).choices("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", k=16))
+    rest = _RAND40[:16]
+    out = cifix_ship.mask_public("Authorization: Bearer " + key + "~" + rest, redact)
+    assert key not in out
+    assert rest not in out
 
 
 def test_quote_keeps_text_without_secrets():
@@ -235,6 +319,35 @@ def test_public_text_cli_masks_and_tails():
     assert r.stdout == "three\nMYSQL_PWD=" + secret_scan.MASK + "\n"
 
 
+def test_public_text_cli_max_chars_cuts_after_the_mask():
+    """A cut through the value would leave a part no rule matches."""
+    # The last 500 characters of the input start 6 characters before the value ends.
+    text = "MYSQL_PWD=" + _PW + " " + "y" * (500 - 6 - 2) + "\n"
+    r = _cli(text, "--tail", "5", "--max-chars", "500")
+    assert r.returncode == 0, r.stderr
+    note, kept = r.stdout.split("\n", 1)
+    assert note == "(shortened to the last 500 characters)"
+    assert len(kept) == 500
+    _assert_gone(_PW, r.stdout)
+    assert kept.endswith("yyy\n")
+
+
+def test_public_text_cli_max_chars_leaves_text_that_fits():
+    assert _cli("é" * 9 + "\n", "--max-chars", "10").stdout == "é" * 9 + "\n"
+
+
+def test_public_text_cli_binary_bytes_do_not_grow_the_scanned_text(monkeypatch, capsysbinary):
+    """Each bad byte would become three, past the one gitleaks read the caller sized for."""
+    sizes, scan = [], secret_scan.mask_secrets
+    monkeypatch.setattr(cifix_ship, "mask_public",
+                        lambda t, redact: sizes.append(len(t.encode())) or redact(scan(t)))
+    raw = b"\xff" * 70_000 + b"\nMYSQL_PWD=" + _PW.encode() + b"\n"
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert public_text.main(["--tail", "1"]) == 0
+    assert sizes == [len(raw)]
+    assert capsysbinary.readouterr().out == b"MYSQL_PWD=***\n"
+
+
 def test_public_text_cli_tail_counts_newlines_only():
     text = b"ERROR: the real cause\np 1\rp 2\rp 3\rp 4\rp 5\rp 6\n"
     r = subprocess.run([sys.executable, "-m", "harness.public_text", "--tail", "5"],
@@ -304,6 +417,29 @@ def test_failure_body_masks_a_key_longer_than_200_lines(tmp_path, lead):
     out = _failure_body(tmp_path, 1, log_text="a plain step\n" * (lead // 13) + pem)
     assert "Last log lines:" in out
     assert not [ln for ln in lines if ln in out]
+
+
+@pytest.mark.parametrize("filler", ["z", "~", "é"])
+def test_failure_body_fits_in_one_comment(tmp_path, filler):
+    """GitHub rejects a comment over 65,536 characters, and the script hides that failure."""
+    head, end = '{"out": "', ' the deciding words"}\n'
+    width = len(filler.encode())
+    line = head + filler * ((80_001 - len(head) - len(end)) // width)
+    line += "." * (80_001 - len((line + end).encode())) + end
+    assert len(line.encode()) == 80_001
+    out = _failure_body(tmp_path, 1, log_text=line)
+    assert len(out) < 60_000
+    assert end in out
+    assert "(shortened to the last 8,000 characters)" in out
+    assert "Re-run with" in out
+
+
+def test_failure_body_masks_a_secret_across_the_size_cap(tmp_path):
+    # The last 8,000 characters of the log start 6 characters before the value ends.
+    text = "MYSQL_PWD=" + _PW + " " + "y" * (8_000 - 6 - 2) + "\n"
+    out = _failure_body(tmp_path, 1, log_text=text)
+    assert "yyy\n" in out
+    _assert_gone(_PW, out)
 
 
 def test_failure_body_fence_outlasts_tildes_in_the_log(tmp_path):

@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Fixture harness for the gate that stops bin/ harness cases inheriting caller env vars.
+# Occurrences A and B are the pre-fix lines from PR 4463 and PR 4601.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-bin-test-ambient-env"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+pass=0
+fails=0
+
+# tree <case>: the harness body comes on stdin.
+tree() {
+    mkdir -p "$T/$1/bin"
+    cat >"$T/$1/bin/test-x"
+    printf '%s\n' 'cache="${IBL5_SHFMT_CACHE:-$HOME/.cache/ibl5}"' >"$T/$1/bin/install-shfmt"
+}
+
+# expect <case> <exit code> <token in output> [gate args...]
+expect() {
+    local name=$1 want_rc=$2 token=$3 out rc
+    shift 3
+    out=$("$GATE" --root "$T/$name" "$@" 2>&1)
+    rc=$?
+    if [ "$rc" -eq "$want_rc" ] && grep -qF -- "$token" <<<"$out"; then
+        pass=$((pass + 1))
+    else
+        fails=$((fails + 1))
+        printf 'FAIL %s: want rc=%s and "%s", got rc=%s:\n%s\n' "$name" "$want_rc" "$token" "$rc" "$out"
+    fi
+}
+
+# Occurrence A: the unset arm passes nothing, so the caller's value leaks in.
+tree occurrence_a <<'EOF'
+case "$MODE" in
+    unset) ;;
+    *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
+esac
+env "${envs[@]}" "$SCRIPT"
+EOF
+expect occurrence_a 1 'bin/test-x:3: [set] AUTOMOUSE_SKIP_FIXER'
+
+tree occurrence_a_fixed <<'EOF'
+case "$MODE" in
+    unset) drop=(-u AUTOMOUSE_SKIP_FIXER) ;;
+    *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
+esac
+env "${drop[@]}" "${envs[@]}" "$SCRIPT"
+EOF
+expect occurrence_a_fixed 0 'OK (1 harnesses'
+
+# Occurrence B: HOME is faked to hide shfmt, and the caller's cache path survives.
+tree occurrence_b <<'EOF'
+SCRIPT=bin/install-shfmt
+run_gate_noshfmt() { OUT=$(PATH="$(noshfmt_path)" HOME="$T/nohome" "$SCRIPT" "$@" 2>&1); RC=$?; }
+EOF
+expect occurrence_b 1 'bin/test-x:2: [home] HOME is faked'
+expect occurrence_b 1 'IBL5_SHFMT_CACHE still overrides the path (read in bin/install-shfmt)'
+
+tree occurrence_b_fixed <<'EOF'
+SCRIPT=bin/install-shfmt
+run_gate_noshfmt() { OUT=$(env -u IBL5_SHFMT_CACHE PATH="$(noshfmt_path)" HOME="$T/nohome" "$SCRIPT" "$@" 2>&1); RC=$?; }
+EOF
+expect occurrence_b_fixed 0 'OK (1 harnesses'
+
+# A second arm is judged on its own, even when another arm clears the var.
+tree home_second_arm <<'EOF'
+good() { env -u IBL5_SHFMT_CACHE HOME="$T/a" bin/install-shfmt; }
+bad() { HOME="$T/b" bin/install-shfmt; }
+EOF
+expect home_second_arm 1 'bin/test-x:2: [home]'
+
+tree home_top_unset <<'EOF'
+unset IBL5_SHFMT_CACHE
+HOME="$T/b" bin/install-shfmt
+EOF
+expect home_top_unset 0 'OK (1 harnesses'
+
+tree home_unrelated_script <<'EOF'
+HOME="$T/b" bin/other
+EOF
+expect home_unrelated_script 0 'OK (1 harnesses'
+
+tree continuation <<'EOF'
+env -u IBL5_SHFMT_CACHE \
+    HOME="$T/h" bin/install-shfmt
+EOF
+expect continuation 0 'OK (1 harnesses'
+
+tree set_prefix <<'EOF'
+IBL5_FOO=1 bin/x
+EOF
+expect set_prefix 1 'bin/test-x:1: [set] IBL5_FOO'
+
+# Near misses that must pass.
+tree near_misses <<'EOF'
+# IBL5_FOO=1 bin/x
+IBL5_FOO=1
+MY_IBL5_FOO=1 bin/x
+IBL5_FOO=1 && bin/x
+env -i IBL5_FOO=1 bin/x
+EOF
+expect near_misses 0 'OK (1 harnesses'
+
+tree export_covers <<'EOF'
+export IBL5_FOO=1
+IBL5_FOO=2 bin/x
+EOF
+expect export_covers 0 'OK (1 harnesses'
+
+# Clearing a longer name does not clear the shorter one.
+tree longer_name <<'EOF'
+env -u IBL5_FOO_BAR bin/x
+IBL5_FOO=1 bin/x
+EOF
+expect longer_name 1 '[set] IBL5_FOO is set'
+
+# Quoted prose reads as code. That is a known limit, and the waiver is the way out.
+tree prose <<'EOF'
+echo "set IBL5_FOO=1 first"
+EOF
+expect prose 1 '[set] IBL5_FOO'
+tree waived <<'EOF'
+echo "set IBL5_FOO=1 first"  # ambient-env-ok: printed text, nothing runs
+EOF
+expect waived 0 'OK (1 harnesses'
+tree waiver_too_short <<'EOF'
+echo "set IBL5_FOO=1 first"  # ambient-env-ok: fine
+EOF
+expect waiver_too_short 1 '[set] IBL5_FOO'
+
+# Baseline: a listed hit passes, a line with no hit fails, a malformed line is a usage error.
+printf 'test-x set IBL5_FOO\n' >"$T/listed"
+printf 'test-x set IBL5_FOO\ntest-x set IBL5_GONE\n' >"$T/stale"
+printf 'test-x IBL5_FOO\n' >"$T/malformed"
+expect set_prefix 0 '1 baseline hits left' --baseline "$T/listed"
+expect set_prefix 1 'stale baseline line, delete it from BASELINE: test-x set IBL5_GONE' --baseline "$T/stale"
+expect set_prefix 2 'bad baseline line' --baseline "$T/malformed"
+expect set_prefix 2 'cannot read baseline' --baseline "$T/missing"
+expect set_prefix 0 'test-x set IBL5_FOO' --print-hits
+
+# Usage errors.
+expect set_prefix 2 'unrecognized arguments' --bogus
+mkdir -p "$T/empty/bin"
+expect empty 2 'no test-* files under'
+
+echo "test-check-bin-test-ambient-env: $pass passed, $fails failed"
+[ "$fails" -eq 0 ]

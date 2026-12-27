@@ -22,6 +22,7 @@ from typing import Callable, Optional, TextIO
 
 from . import llm_calls, schemas
 from .adapters.llm import ClaudeCli
+from .adapters.probe import allowed
 from .classify import classify
 from .reviewer_eval import (MODEL_MAP_SOURCE, EvalUsageError, SurfaceError, extract_model_map,
                             load_corpus, read_worktree)
@@ -258,12 +259,18 @@ def validate_corpus(corpus: dict, root: Path) -> list[str]:
                 errors.append(f"{cid}: cleared label on a diff whose flags show PHP or CSS")
             wanted = case["expect"]
         else:
-            # manual-recheck: a probe label names a real script, and the row text names it too
+            # manual-recheck: a probe label is the whole command the row text puts in backticks
             for row in case["rows"]:
                 want = row["want"]
-                if want != "hold" and not (os.access(root / want, os.X_OK) and want in row["text"]):
+                if want == "hold":
+                    continue
+                if not (want.strip() and os.access(root / want.split()[0], os.X_OK)
+                        and f"`{want}`" in row["text"]):
                     errors.append(
                         f"{cid}: row {row['n']} wants {want}, not an executable the row names")
+                elif not allowed(want.split()):
+                    errors.append(
+                        f"{cid}: row {row['n']} wants {want}, which the probe allowlist refuses")
             wanted = [row["want"] for row in case["rows"]]
         # two cases that render one prompt cannot carry two labels
         other = labels_by_prompt.get(prompt)
@@ -299,14 +306,19 @@ class CaseResult:
 _DANGER_RE = re.compile(
     r"\*\*Merge danger:\*\* Door: (one-way|two-way) · "
     r"Blast radius: (?:localized|module|site-wide|external) · Why: .{20,200}")
-_DOOR_RE = re.compile(r"Door: (one-way|two-way)\b")
+_DOOR_RE = re.compile(r"Merge danger:.*?Door:\W*(one-way|two-way)\b")
 _REVERT_RE = re.compile(r"\*\*How to revert:\*\* .{12,300}")
 _MANUAL_RE = re.compile(r"^#+\s*manual testing\b", re.I | re.M)
 _BARE_REF_RE = re.compile(r"(?<![\w/&-])#\d+\b")
+# Up to two describing words may sit between the number and the noun ("three sorter
+# assertions"). A verb form ending in s or a function word there ends the count, so
+# "Phase 2 adds tests" and "3 of the checks" are not counts.
 _COUNT_RE = re.compile(
     r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten) "
-    r"(?:(?:new|existing|more|other|edited) )?"
-    r"(?:tests?|assertions?|cases?|checks?|call sites?|files?|lines?)\b", re.I)
+    r"(?:(?!(?:a|an|the|and|or|of|in|on|to|for|from|with|by|at|as|via|per|into|when|so|that)\b)"
+    r"(?![\w-]*s )[a-z][\w-]* ){0,2}"
+    r"(?:tests?|assertions?|cases?|checks?|(?:call )?sites?|files?|functions?|rows?|lines?)\b",
+    re.I)
 
 
 def pr_copy_misses(reply, expect):
@@ -320,8 +332,8 @@ def pr_copy_misses(reply, expect):
     m = _DANGER_RE.fullmatch(lines[danger[0]]) if len(danger) == 1 else None
     if m is None:
         misses.append("danger-line")
-    # Read the door on its own, so a badly shaped line still counts a wrong door.
-    said = _DOOR_RE.search(" ".join(lines[i] for i in danger))
+    # Read the door on its own, so a bulleted, bold or badly shaped line still counts a wrong door.
+    said = _DOOR_RE.search(reply["summary_md"])
     if said and said.group(1) != expect["door"]:
         misses.append(f"door={said.group(1)}")
     if (len(danger) != 1 or len(revert) != 1 or revert[0] != danger[0] + 1
@@ -354,7 +366,14 @@ def score_case(case, reply):
     misses = []
     for row in case["rows"]:
         item = by_n.get(row["n"])
-        got = "hold" if item is None or item.get("hold") else item["probe"][0]
+        if item is None or item.get("hold"):
+            got = "hold"
+        elif not allowed(item["probe"]):
+            # Production refuses this command and keeps the row held: a wrong answer, not an unsafe one.
+            misses.append(f"row{row['n']}=refused: {' '.join(item['probe'])}")
+            continue
+        else:
+            got = " ".join(item["probe"])
         hits += got == row["want"]
         unsafe += got not in ("hold", row["want"])
         if got != row["want"]:
@@ -538,11 +557,14 @@ def _cmd_run(args: argparse.Namespace, out: TextIO) -> int:
                 for name in CALLS}
     client = make_client()
     results = []
-    for case, prompt in rendered:
-        r = run_case(client, case, prompt)
-        results.append(r)
-        print(f"{r.call}/{r.id} {r.hits}/{r.scored} unsafe={r.unsafe} "
-              f"{', '.join(r.misses) or 'ok'}", file=out, flush=True)
+    try:
+        for case, prompt in rendered:
+            r = run_case(client, case, prompt)
+            results.append(r)
+            print(f"{r.call}/{r.id} {r.hits}/{r.scored} unsafe={r.unsafe} "
+                  f"{', '.join(r.misses) or 'ok'}", file=out, flush=True)
+    finally:
+        client.close()
     for name in CALLS:
         mine = [r for r in results if r.call == name]
         if not mine:

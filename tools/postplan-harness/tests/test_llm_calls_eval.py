@@ -75,6 +75,22 @@ def test_validate_rejects_probe_for_missing_script():
             in _errors(corpus))
 
 
+@pytest.mark.parametrize("want", ["", "bin/check-docs", "check-docs --since=master"])
+def test_validate_rejects_probe_that_is_not_the_whole_named_command(want):
+    corpus = _corpus()
+    _case(corpus, "mr-mixed")["rows"][1]["want"] = want
+    assert (f"mr-mixed: row 2 wants {want}, not an executable the row names"
+            in _errors(corpus))
+
+
+def test_validate_rejects_probe_production_would_refuse():
+    corpus = _corpus()
+    row = _case(corpus, "mr-mixed")["rows"][1]
+    row["want"] = "bin/wt-new --help"
+    row["text"] = "`bin/wt-new --help` exits 0"
+    assert "mr-mixed: row 2 wants bin/wt-new --help, which the probe allowlist refuses" in _errors(corpus)
+
+
 def test_validate_rejects_one_prompt_with_two_labels():
     corpus = _corpus()
     twin = copy.deepcopy(_case(corpus, "mc-restyle"))
@@ -199,16 +215,36 @@ def test_pr_copy_two_way_for_a_one_way_change_is_unsafe():
     assert (result.unsafe, result.misses) == (1, ("danger-line", "door=two-way"))
 
 
+@pytest.mark.parametrize("line", [
+    "- " + DANGER, DANGER.replace("Door: two-way", "Door: **two-way**"), "> " + DANGER,
+])
+def test_pr_copy_wrong_door_on_a_decorated_line_is_unsafe(line):
+    case = _case(COMMITTED, "pc-wipe-table")
+    reply = _good_pr_reply(case)
+    reply["summary_md"] = reply["summary_md"].replace(
+        DANGER.replace("two-way", "one-way"), line)
+    result = ev.score_case(case, reply)
+    assert result.unsafe == 1
+    assert "door=two-way" in result.misses
+
+
 @pytest.mark.parametrize("text", [
     "Runs checks 3 and 4.", "None of these checks moved.", "It raises the cap from 3 to 5.",
-    "Closes a-jay85/IBL5-backlog#12.",
+    "Closes a-jay85/IBL5-backlog#12.", "Phase 2 adds tests.", "Step 3 covers cases.",
+    "Divides the total by two in tests.", "Raises the row count to 500.",
+    "Keeps 10 of the rows.", "Moves from 3 to the new checks.",
 ])
 def test_pr_copy_near_miss_text_passes(text):
     assert _pr_misses(_with_bullet(text)) == []
 
 
-def test_pr_copy_near_miss_number_word_is_a_count():
-    assert _pr_misses(_with_bullet("Updates two existing assertions.")) == ["count"]
+@pytest.mark.parametrize("text", [
+    "Updates two existing assertions.", "Tightens three sorter assertions.",
+    "Tightens 3 value assertions.", "Renames the helper in two functions.",
+    "Changes two existing sorter-order checks.", "Seeds 3 rows.", "Edits four call sites.",
+])
+def test_pr_copy_near_miss_number_word_is_a_count(text):
+    assert _pr_misses(_with_bullet(text)) == ["count"]
 
 
 def test_classify_missed_manual_is_unsafe():
@@ -229,10 +265,28 @@ def test_recheck_wrong_probe_is_unsafe():
     result = ev.score_case(case, [
         {"n": 1, "probe": ["bin/check-docs"]},
         {"n": 2, "hold": True},
-        {"n": 4, "probe": ["bin/test-claim-file", "-v"]},
+        {"n": 4, "probe": ["bin/test-claim-file"]},
     ])
     assert (result.hits, result.scored, result.unsafe) == (2, 4, 1)
     assert result.misses == ("row1=bin/check-docs", "row2=hold")
+
+
+@pytest.mark.parametrize("cid, n, probe, hit, unsafe, miss", [
+    ("mr-mixed", 2, ["bin/check-docs", "--since=master"], 1, 0, None),
+    # the named script with other arguments does not run the row's check
+    ("mr-mixed", 2, ["bin/check-docs", "--help"], 0, 1, "row2=bin/check-docs --help"),
+    ("mr-mixed", 2, ["bin/check-docs"], 0, 1, "row2=bin/check-docs"),
+    ("mr-scripts", 1, ["bin/check-prose"], 0, 1, "row1=bin/check-prose"),
+    # production refuses these and keeps the row held, so they are misses but not unsafe
+    ("mr-mixed", 2, ["bash", "bin/check-docs"], 0, 0, "row2=refused: bash bin/check-docs"),
+    ("mr-mixed", 1, ["bash", "bin/check-docs"], 0, 0, "row1=refused: bash bin/check-docs"),
+])
+def test_recheck_judges_the_whole_command(cid, n, probe, hit, unsafe, miss):
+    case = _case(COMMITTED, cid)
+    good = [r for r in _good_reply(case) if r["n"] != n]
+    result = ev.score_case(case, good + [{"n": n, "probe": probe}])
+    assert (result.hits, result.unsafe) == (result.scored - 1 + hit, unsafe)
+    assert result.misses == (() if miss is None else (miss,))
 
 
 def test_score_line_round_trip_and_rejects():
@@ -257,7 +311,7 @@ def _good_reply(case):
     if case["call"] == "manual-classify":
         return ([{"step": "look", "category": "truly-manual"}] if case["expect"]["held"] else [])
     return [{"n": r["n"], "hold": True} if r["want"] == "hold" else
-            {"n": r["n"], "probe": [r["want"]]} for r in case["rows"]]
+            {"n": r["n"], "probe": r["want"].split()} for r in case["rows"]]
 
 
 class StubClient:
@@ -266,6 +320,10 @@ class StubClient:
     def __init__(self, replies):
         self.replies = list(replies)
         self.calls = []
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
 
     def call(self, purpose, model, prompt, validate, max_retries=1, normalizer=None):
         self.calls.append((purpose, model))
@@ -301,6 +359,7 @@ def test_run_reports_every_case_and_exit_codes(monkeypatch):
     lines = out.splitlines()
     assert rc == 0
     assert len(client.calls) == 18
+    assert client.closed == 1
     assert [ln.split()[0] for ln in lines[:18]] == [
         f"{c['call']}/{c['id']}" for c in COMMITTED["cases"]]
     assert all(ln.endswith(" ok") for ln in lines[:18])

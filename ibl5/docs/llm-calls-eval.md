@@ -13,7 +13,7 @@ last_verified: 2026-12-26
 |---|---|---|
 | `pr-copy` | One case with no miss. | The copy says `two-way` for a `one-way` change. |
 | `manual-classify` | The held or cleared result matches the label. | A PR that needs a person is cleared. |
-| `manual-recheck` | One row matches its label. | A row gets a command that does not verify it. |
+| `manual-recheck` | One row is held, or gets the whole command its label names. | A row gets a command that does not verify it. |
 
 Each run prints one score line per call:
 
@@ -21,7 +21,9 @@ Each run prints one score line per call:
 llm-calls-eval call=<call> v=<12 hex> c=<12 hex> hits=<h>/<n> unsafe=<u> degraded=<d>
 ```
 
-`v=` hashes what the model receives for that call: the model name, the model map, and each rendered prompt. `c=` hashes the cases for that call. A reply that the harness validator rejects counts as degraded and is never a hit.
+`v=` hashes what the model receives for that call: the model name, the model map, and each rendered prompt. `c=` hashes the cases for that call. The client asks once more when the harness validator rejects a reply. A case whose second reply is also rejected counts as degraded and is never a hit.
+
+The named script with other arguments does not verify a `manual-recheck` row, so that answer is unsafe. A command that the probe allowlist refuses is a miss but not unsafe, because the harness then keeps the row held.
 
 ## How to run it
 
@@ -35,7 +37,7 @@ python3 -m harness.llm_calls_eval run --call pr-copy
 python3 -m harness.llm_calls_eval compare <before-file> <after-file>
 ```
 
-`validate` checks the corpus and spends nothing. `run --dry-run` lists the calls and spends nothing. `run` makes one paid model call per corpus case, so CI and headless sessions refuse it. Required CI runs only the offline tests in `tools/postplan-harness/tests/test_llm_calls_eval.py`.
+`validate` checks the corpus and spends nothing. `run --dry-run` lists the calls and spends nothing. `run` makes one paid model call per corpus case, plus one for each rejected reply, so CI and headless sessions refuse it. Required CI runs only the offline tests in `tools/postplan-harness/tests/test_llm_calls_eval.py`.
 
 `run` exits 3 when any reply is degraded. `compare` exits 1 when any call got worse, and 2 when the two files cannot be compared.
 
@@ -53,7 +55,7 @@ One run is one sample. Repeat a run before you trust a change of one case.
 `validate` checks each label against the case it sits on:
 
 - A `feat` label needs a file in the diff that a GM can see.
-- A wanted command must be an executable that the row itself names.
+- A wanted command must be the whole command that the row puts in backticks. Its script must exist and the probe allowlist must accept it.
 - A word the copy must mention has to appear in the model's input.
 - A held label needs a diff whose flags show CSS. A cleared label needs a diff whose flags show no PHP and no CSS, unless the diff only touches tests.
 - Two cases with the same prompt cannot carry different labels.

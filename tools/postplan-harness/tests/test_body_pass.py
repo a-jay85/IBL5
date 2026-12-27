@@ -118,12 +118,14 @@ def test_body_pass_uses_pr_body_fresh_on_clean_rerun():
     fx = _fixture(clean_tree=True, head_subject="feat: widget")
     fx["pr_meta"] = dict(fx["pr_meta"], title="feat: widget")
 
-    orig_gh = runner.RecordingGh
+    # The merge-digest write reads the body too. Stub it so the count covers the body pass alone.
+    orig_gh, orig_digest = runner.RecordingGh, runner._upsert_pr_body_digest
     try:
         runner.RecordingGh = _TrackingGh
+        runner._upsert_pr_body_digest = lambda *_a, **_k: "skipped"
         res = runner.run(fx, out, FixtureLlm(UsageLedger(), canned), mode="replay")
     finally:
-        runner.RecordingGh = orig_gh
+        runner.RecordingGh, runner._upsert_pr_body_digest = orig_gh, orig_digest
 
     assert res.terminal != TerminalState.FAILED, res.error
     assert body_reads.count("fresh") == 1, (

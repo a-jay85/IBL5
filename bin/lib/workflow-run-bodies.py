@@ -168,7 +168,9 @@ def scan(raw):
     except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as e:
         # PyYAML raises a plain ValueError or OverflowError for an escape past U+10FFFF.
         mark = getattr(e, "problem_mark", None)
-        why = clean(str(getattr(e, "problem", None) or type(e).__name__))
+        # For a redefined anchor PyYAML names the anchor only in `context`.
+        parts = [getattr(e, "context", None), getattr(e, "problem", None)]
+        why = clean(": ".join(p for p in parts if p) or type(e).__name__)
         if isinstance(e, yaml.reader.ReaderError):
             at = text.count("\n", 0, e.position) + 1
             why = f"U+{ord(text[e.position]):04X} character is not allowed in YAML"

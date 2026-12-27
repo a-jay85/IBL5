@@ -329,6 +329,28 @@ def test_pr_copy_row_count_from_the_plan_passes():
     assert ev.score_case(PR_CASE, _with_bullet("Seeds 40 rows.")).misses == ("count",)
 
 
+@pytest.mark.parametrize("excerpt, shown", [
+    ("Use 0.7 here.", set()), ("Version 1.12.3 ships.", set()),
+    ("It clears 7 rows.", {"7"}), ("The rows number 7.", {"7"}),
+])
+def test_part_of_a_decimal_is_not_a_shown_number(excerpt, shown):
+    case = copy.deepcopy(_case(_corpus(), "pc-guide-edit"))
+    case["plan_excerpt"] = excerpt
+    assert ev._numbers_shown(case) == shown
+
+
+@pytest.mark.parametrize("summary, named", [
+    ("Renames the private win-percentage comparator.", True),
+    ("Renames the private helper that sorts the standings.", True),
+    ("Renames `cmp` to `byWinPct`.", True),
+    ("Renames a private helper.", False),
+])
+def test_rename_case_accepts_any_plain_name_for_the_helper(summary, named):
+    expect = _case(_corpus(), "pc-app-rename")["expect"]
+    reply = {"type": "refactor", "title": "refactor: rename a helper", "summary_md": summary}
+    assert ("no-mention=bywinpct" not in ev.pr_copy_misses(reply, expect)) is named
+
+
 def test_hunk_header_numbers_are_not_shown_numbers():
     before = "\n".join(f"line {chr(97 + i)}" for i in range(20))
     case = {**PR_CASE, "plan_excerpt": "", "files": [

@@ -121,7 +121,8 @@ def _render_in_tempdir(case: dict):
 
 
 # ---------------------------------------------------------------------------
-# Corpus check: every label must be right without a model
+# Corpus check: catch the wrong labels that the diff, the plan excerpt or the row text can show.
+# Not checked, so the author must get them right: the door, a type list without feat, a hold row.
 # ---------------------------------------------------------------------------
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -332,12 +333,12 @@ _NUMBER_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine"
 
 
 def _numbers_shown(case) -> frozenset:
-    """Numbers the prompt shows the model: on a diff line or in the plan excerpt."""
+    """Whole numbers the prompt shows the model: on a diff line or in the plan excerpt."""
     cls = _render_in_tempdir(case)[0]
     # Git's own header lines carry line numbers and hashes, which count nothing.
     lines = [ln for ln in cls.filtered_diff.splitlines()
              if ln[:1] in ("+", "-", " ") and not ln.startswith(("+++ ", "--- "))]
-    return frozenset(re.findall(r"\b\d+\b", "\n".join([case["plan_excerpt"], *lines])))
+    return frozenset(re.findall(r"(?<!\d\.)\b\d+\b(?!\.\d)", "\n".join([case["plan_excerpt"], *lines])))
 
 
 def _is_shown_row_count(phrase: str, shown: frozenset) -> bool:

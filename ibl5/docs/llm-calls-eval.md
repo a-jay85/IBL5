@@ -52,13 +52,19 @@ One run is one sample. Repeat a run before you trust a change of one case.
 
 ## How each label is known
 
-`validate` checks each label against the case it sits on:
+`validate` checks these labels against the case they sit on:
 
 - A `feat` label needs a file in the diff that a GM can see.
 - A wanted command must be the whole command that the row puts in backticks. Its script must exist and the probe allowlist must accept it.
 - A word the copy must mention has to appear in the model's input.
 - A held label needs a diff whose flags show CSS. A cleared label needs a diff whose flags show no PHP and no CSS, unless the diff only touches tests.
 - Two cases with the same prompt cannot carry different labels.
+
+`validate` cannot check these labels, so the author must get them right:
+
+- The `door` value. It only has to be `one-way` or `two-way`.
+- A type list without `feat`. Each entry only has to be a commit type.
+- A `hold` row.
 
 The held and cleared labels follow `.claude/review-shared/_plan-verification.md` § Forced manual-verification trigger.
 

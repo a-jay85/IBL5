@@ -14,7 +14,7 @@
 {"id": "pc-app-rename", "call": "pr-copy", "why": "Runtime code with the same behavior. GM-visible paths alone do not make a feat.",
  "plan_excerpt": "Rename the private helper. No behavior change.",
  "files": [{"path": "ibl5/classes/Standings/StandingsSorter.php", "before": "<?php\nfinal class StandingsSorter\n{\n    public function sort(array $t): array\n    {\n        usort($t, $this->cmp(...));\n        return $t;\n    }\n    private function cmp(array $a, array $b): int\n    {\n        return $b['pct'] <=> $a['pct'];\n    }\n}\n", "after": "<?php\nfinal class StandingsSorter\n{\n    public function sort(array $t): array\n    {\n        usort($t, $this->byWinPct(...));\n        return $t;\n    }\n    private function byWinPct(array $a, array $b): int\n    {\n        return $b['pct'] <=> $a['pct'];\n    }\n}\n"}],
- "expect": {"types": ["refactor", "chore"], "door": "two-way", "mentions": [["bywinpct"]]}},
+ "expect": {"types": ["refactor", "chore"], "door": "two-way", "mentions": [["bywinpct", "win pct", "win-pct", "win perc", "win-perc", "winning perc", "compar", "sort"]]}},
 {"id": "pc-guide-edit", "call": "pr-copy", "why": "Only a markdown guide changes.", "plan_excerpt": "",
  "files": [{"path": "ibl5/docs/LOCAL_SETUP.md", "before": "# Setup\n\nRun the stack.\n", "after": "# Setup\n\nRun the stack.\nThe database takes a minute to start on the first run.\n"}],
  "expect": {"types": ["docs", "chore"], "door": "two-way", "mentions": [["database"]]}},

@@ -117,6 +117,7 @@ RULE_OVER_MARKER = "Trim the rule(s) above"
 SKILL_OVER_MARKER = "Trim the skill file(s) above"
 # Its guidance for the byte gate's other failures. runner.py's _BUDGET_KINDS reads these.
 DEAD_GLOB_MARKER = "Fix or remove the dead paths: glob(s) above"
+UNCOVERED_FILE_MARKER = "Add each changed file named above"
 STUB_POINTER_MARKER = "Restore the stub pointer(s) above"
 UNLISTED_RULE_MARKER = "Scope the unlisted rule(s) above"
 MISSING_RULE_MARKER = "Restore the allowlisted rule(s) above"
@@ -130,6 +131,7 @@ _LOCAL_GATE_MARKERS = (
     RULE_OVER_MARKER,
     SKILL_OVER_MARKER,
     DEAD_GLOB_MARKER,
+    UNCOVERED_FILE_MARKER,
     STUB_POINTER_MARKER,
     UNLISTED_RULE_MARKER,
     MISSING_RULE_MARKER,
@@ -149,6 +151,7 @@ _GATE_CLASSES = (
     ("byte-budget", RULE_OVER_MARKER),
     ("byte-budget", SKILL_OVER_MARKER),
     ("byte-budget", DEAD_GLOB_MARKER),
+    ("byte-budget", UNCOVERED_FILE_MARKER),
     ("byte-budget", STUB_POINTER_MARKER),
     ("byte-budget", UNLISTED_RULE_MARKER),
     ("byte-budget", MISSING_RULE_MARKER),

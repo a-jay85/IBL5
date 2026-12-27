@@ -194,6 +194,8 @@ function note_assignment(v, r,    x) {
     x = copy_source(r)
     if (x == v) return
     assigned[v] = 1
+    # A plain number with no leading zero cannot undo a 0* check.
+    if (unquote(r) !~ /^(0|[1-9][0-9]*)?$/) values[v]++
     if (x != "") { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
 }
 
@@ -221,22 +223,22 @@ function scan_builtins(s,    t, k, i, w, v) {
     if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]+"\$@"/)) {
         t = substr(s, RSTART, RLENGTH)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        seam[t] = 1
+        seam[t] = 1; values[t]++
     } else if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)/)) {
         t = substr(s, RSTART, RLENGTH)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        assigned[t] = 1
+        assigned[t] = 1; values[t]++
     }
     if (match(s, /(^|[ \t;])read[ \t]+/)) {
         t = substr(s, RSTART + RLENGTH)
         sub(/(;|<|>|&|\||\)).*$/, "", t)
         k = split(t, w, /[ \t]+/)
-        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) assigned[w[i]] = 1
+        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { assigned[w[i]] = 1; values[w[i]]++ }
     }
     if (match(s, /(^|[ \t;])(printf[ \t]+-v|getopts[ \t]+[^ \t]+)[ \t]+"?[A-Za-z_][A-Za-z0-9_]*/)) {
         v = substr(s, RSTART, RLENGTH)
         sub(/^.*[ \t"]/, "", v)
-        assigned[v] = 1
+        assigned[v] = 1; values[v]++
     }
 }
 
@@ -257,11 +259,34 @@ function command_words(s,    k, i, seg, c, nc) {
     return nc
 }
 
+# mask_text: s with comments dropped and quoted text replaced by _, so that only
+# characters the shell acts on are left.
+function mask_text(s,    len, i, c, q, out, prev) {
+    len = length(s); q = ""; out = ""; prev = "\n"
+    for (i = 1; i <= len; i++) {
+        c = substr(s, i, 1)
+        if (q != "") {
+            if (c == q) { q = ""; out = out c }
+            else {
+                if (c == "\\" && q == "\"") i++
+                out = out "_"
+            }
+        } else if (c == "\\") { out = out "__"; i++; c = "_" }
+        else if (c == "\"" || c == "\047") { q = c; out = out c }
+        else if (c == "#" && prev ~ /[ \t\n;&|()]/) {
+            while (i < len && substr(s, i + 1, 1) != "\n") i++
+            c = " "
+        } else out = out c
+        prev = c
+    }
+    return out
+}
+
 # rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
 # patterns, so a leading zero takes the same path as a non-number. Arms after
 # the start of a nested case belong to that case, so the scan stops there.
 function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
-    gsub(/(^|[ \t\n])#[^\n]*/, " ", body)
+    body = mask_text(body)
     k = split(body, arms, /;;&?|;&/)
     for (i = 1; i <= k; i++) {
         a = arms[i]
@@ -280,9 +305,31 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero) {
     return 0
 }
 
-# rebound: v can hold another value later in the file, so one 0* check does not
-# cover it. getopts resets OPTARG; shift, set and an inline function move positionals.
-function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) }
+# rebound: v can hold another value elsewhere in the file, so one 0* check does not
+# cover it. getopts resets OPTARG; shift, set and an inline function move positionals;
+# a name set in two places, such as a local in two functions, holds two values.
+function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) || values[v] > 1 }
+
+# test_rejects: the [[ ]] test between pre and rest sends a match out of the code
+# that follows: [[ ]] && exit, [[ ]] && { ...; exit; }, or if [[ ]]; then ... exit.
+function test_rejects(pre, rest, i,    j, stop) {
+    pre = mask_text(pre); rest = mask_text(rest)
+    if (pre ~ /(^|[ \t;])if[ \t]+$/) {
+        if (rest !~ /^[ \t]*(;[ \t]*then([ \t]|$)|;?[ \t]*$)/) return 0
+        stop = "(^|[ \t\n;])(fi|else|elif)([ \t\n;]|$)"
+    } else if (pre ~ /(^|[;{]|(^|[ \t;])(then|do|else)[ \t])[ \t]*$/ && rest ~ /^[ \t]*&&[ \t]*[^ \t]/) {
+        if (rest !~ /^[ \t]*&&[ \t]*\{([ \t]|$)/) sub(/(;|\|\|).*$/, "", rest)
+        else stop = "(^|[ \t\n;])\\}"
+    } else return 0
+    if (stop != "") {
+        for (j = i + 1; j <= n && rest !~ stop; j++) rest = rest "\n" mask_text(code[j])
+        if (!match(rest, stop)) return 0
+        rest = substr(rest, 1, RSTART - 1)
+    }
+    # An exit inside an inner block or a list may not run.
+    if (rest ~ /(^|[ \t\n;])(if|case|for|while|until)[ \t]/ || rest ~ /(\|\||&&).*&&/) return 0
+    return rest ~ /(^|[;{\n]|&&|[ \t\n;]then)[ \t]*(exit|return|continue|die)([ \t\n;]|$)/
+}
 
 function case_checks(i,    s, v, win, j, t, head) {
     s = code[i]
@@ -291,7 +338,7 @@ function case_checks(i,    s, v, win, j, t, head) {
         win = substr(s, RSTART)
         head = RLENGTH
         s = substr(s, RSTART + RLENGTH)
-        sub(/^.*\$\{?/, "", v)
+        sub(/^[^$]*\$\{?/, "", v)
         match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
         v = substr(v, 1, RLENGTH)
         t = win
@@ -341,11 +388,13 @@ function note_test(left, op, rhs, lead,    v) {
 
 # test_checks: walk the words of every [[ ]] on the line, up to its own ]] word.
 # A test joined only by || that compares a name with both *[!0-9]* and 0* sends a
-# leading zero the same way as a non-number, like one case arm with both.
-function test_checks(s,    p, st, e, len, w, two, left, op, lead, only_or, v) {
-    len = length(s); p = 1
+# leading zero the same way as a non-number, like one case arm with both. It
+# clears the name only when that way leaves the code, as test_rejects decides.
+function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, only_or, v) {
+    s = code[i]; len = length(s); p = 1
     while (match(substr(s, p), /\[\[[ \t]/)) {
         st = p + RSTART + 1
+        open_at = st - 2
         p = st
         left = ""; op = ""; lead = 1; only_or = 1
         split("", nd_seen); split("", zero_seen)
@@ -365,8 +414,10 @@ function test_checks(s,    p, st, e, len, w, two, left, op, lead, only_or, v) {
             if (e == st) { st++; continue }
             w = substr(s, st, e - st)
             if (w == "]]") {
+                if (!only_or) break
+                if (!test_rejects(substr(s, 1, open_at - 1), substr(s, e), i)) break
                 for (v in nd_seen)
-                    if (only_or && (v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) fixed[v] = 1
+                    if ((v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) fixed[v] = 1
                 break
             }
             if (w == "!") only_or = 0
@@ -531,7 +582,7 @@ END {
     # Pass 1a: function bodies.
     for (i = 1; i <= n; i++) {
         line = code[i]
-        if (line ~ /(^|[ \t;&|(){}])(shift([ \t;&|)]|$)|set[ \t]+("|\$|([^;&|]*[ \t])?--([ \t;]|$)))/ ||
+        if (line ~ /(^|[ \t;&|(){}])(shift([ \t;&|)]|$)|set[ \t]+([-+][A-Za-z]*[ \t]+)*("|\$|([^;&|]*[ \t])?--([ \t;]|$)))/ ||
             line ~ /[ \t;&|(){}](function[ \t]+[A-Za-z_]|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/) moves_pos = 1
         if (!match(line, /^[ \t]*(function[ \t]+[A-Za-z_][A-Za-z0-9_:-]*|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/)) continue
         f = substr(line, RSTART, RLENGTH)
@@ -553,13 +604,18 @@ END {
         }
     }
 
-    # Pass 1b: validations, assignments, and validator calls.
+    # Pass 1b: assignments. Pass 1c needs the full count of values per name.
+    for (i = 1; i <= n; i++) {
+        if (code[i] == "") continue
+        scan_assignments(code[i])
+        scan_builtins(code[i])
+    }
+
+    # Pass 1c: validations and validator calls.
     for (i = 1; i <= n; i++) {
         if (code[i] == "") continue
         case_checks(i)
-        test_checks(code[i])
-        scan_assignments(code[i])
-        scan_builtins(code[i])
+        test_checks(i)
         nc = command_words(code[i])
         for (k = 1; k <= nc; k++) {
             f = cmd_name[k]

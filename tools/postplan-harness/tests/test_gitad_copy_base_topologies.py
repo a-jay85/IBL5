@@ -139,6 +139,18 @@ def dropped_middle_commit(s):
     s.git("rebase", "-q", "--onto", "HEAD~2", "HEAD~1"); s.push()
 
 
+def dropped_then_new_commit_unpushed(s):
+    """Origin has the drop but not yet F, so HEAD still holds origin/parent."""
+    dropped(s); s.commit("F.txt")
+
+
+def dropped_middle_commit_unpushed(s):
+    """Origin went back to A. The rebuilt G is still only in the local parent."""
+    s.commit("E.txt"); s.commit("G.txt"); s.push(); s.child()
+    s.git("rebase", "-q", "--onto", "HEAD~2", "HEAD~1")
+    s.git("push", "-q", "--force", "origin", "HEAD~1:parent")
+
+
 def amended_file_removed(s):
     s.commit("E.txt", "X.txt"); s.push(); s.child()
     s.git("rm", "-q", "X.txt"); s.git("commit", "-q", "--amend", "--no-edit"); s.push()
@@ -158,7 +170,9 @@ DROPPED = {f.__name__: (f, files) for f, files in (
     (dropped_elsewhere_first_reflog_entry, ["B.txt", "E.txt"]),
     (dropped_to_master_fork, ["A.txt", "B.txt", "E.txt"]),
     (dropped_after_later_push, ["B.txt", "E.txt"]),
-    (dropped_unpushed_locally, ["B.txt", "E.txt"]))}
+    (dropped_unpushed_locally, ["B.txt", "E.txt"]),
+    (dropped_then_new_commit_unpushed, ["B.txt", "E.txt"]),
+    (dropped_middle_commit_unpushed, ["B.txt", "E.txt", "G.txt"]))}
 
 
 def child_git(root, build):
@@ -209,6 +223,13 @@ def test_rebased_parent_that_dropped_a_later_edit_does_not_hold_it(tmp_path):
     recorded = git._run("config", "--get", "branch.child.iblBaseTip").strip()
     assert not git._holds_changes("origin/parent", recorded)
     assert git.changed_files(git.copy_base().ref) == ["B.txt"]  # the restack drops the edit
+
+
+def test_amended_file_removed_does_not_hold_it(tmp_path):
+    """The amend keeps E.txt and drops X.txt. One shared file is not enough."""
+    git = child_git(tmp_path, amended_file_removed)
+    recorded = git._run("config", "--get", "branch.child.iblBaseTip").strip()
+    assert not git._holds_changes("origin/parent", recorded)
 
 
 def test_ownership_check_error_keeps_recorded_tip(tmp_path, monkeypatch):

@@ -73,10 +73,11 @@ from harness.classify import (BACKLOG_REPO,
                               render_residual_phases,
                               extract_scope_reasons, numstat_counts,
                               render_scope_notes,
-                              strip_change_blocks,
+                              strip_change_blocks, upsert_manual_confirmation,
+                              upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_merge_digest,
+                              upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -785,12 +786,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
-        # Hold notice: carries only the plan's Decision paragraph(s) and is
-        # positioned ahead of `## Manual Testing` — appending it after would
-        # truncate manual_testing_clearance's scan window. The order of upserts
-        # that follows (strip_change_blocks, gate_backtest) and the
-        # single pr_edit_body call are unchanged.
-        body = upsert_hold_notice(body, plan.hold_justification)
+        # The upserts that follow (strip_change_blocks, gate_backtest) share one
+        # pr_edit_body call.
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
                                    plan.proof_line if plan.found else None,
                                    jsb_proof.marker_lines(_slim_plan_text(plan))
@@ -802,7 +799,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             body, render_after_merge_block(
                 plan.post_merge_rows,
                 steps_dir=os.path.join(worktree or ".", "bin", "post-merge-steps")) if plan.found else "")
-        # Remove files-changed/tests-changed blocks left by older harness runs.
+        # Remove blocks left by older harness runs: the plan's merge question,
+        # reviewer-verification, and files-changed/tests-changed.
+        body = upsert_manual_confirmation(body, "")
+        body = upsert_reviewer_verification(body, "")
         body = strip_change_blocks(body)
         _gb = gate_backtest_result(worktree or ".", diff, pr=pr, live=live,
                                    fixture=fixture, log=log)

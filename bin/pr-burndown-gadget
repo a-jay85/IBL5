@@ -288,11 +288,16 @@ def bad(where: str, why: str) -> None:
     die(f"judgment: {where}: {why}")
 
 
-def check_text(value: object, where: str, allow_empty: bool = False) -> None:
+def check_string(value: object, where: str, allow_empty: bool = False) -> None:
     if not isinstance(value, str):
         bad(where, "must be a string")
     if not allow_empty and not value.strip():
         bad(where, "must be a non-empty string")
+
+
+def check_text(value: object, where: str, allow_empty: bool = False) -> None:
+    """Card wording: a string that also holds no hold code."""
+    check_string(value, where, allow_empty)
     if CODE_IN_TEXT_RE.search(value):
         bad(where, "holds a hold code such as (7); write plain words")
 
@@ -388,7 +393,7 @@ def check_entry_fields(entry: dict, where: str) -> None:
         for i, item in enumerate(entry["media"]):
             check_object(item, f"{where}.media[{i}]", ("path", "caption"))
             check_text(item["caption"], f"{where}.media[{i}].caption")
-            check_text(item["path"], f"{where}.media[{i}].path")
+            check_string(item["path"], f"{where}.media[{i}].path")
             check_media_file(item["path"], f"{where}.media[{i}].path")
     if "risks" in entry:
         check_list(entry["risks"], f"{where}.risks", allow_empty=True)

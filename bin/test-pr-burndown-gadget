@@ -1034,6 +1034,22 @@ case_media_wrong_type_refused() {
         "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/a.txt\", \"caption\": \"Text\"}]")"
 }
 
+# A file name is never card wording, so "(1)" in it is not a hold code.
+case_media_path_with_parens_renders() {
+    cp "$TMP/close.png" "$TMP/shot (1).png"
+    renders_judgment parenpath "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/shot (1).png\", \"caption\": \"Close up\"}]")"
+}
+
+case_media_bad_path_refused() {
+    local bad
+    for bad in '7:must be a string' '"":must be a non-empty string'; do
+        rejects_judgment badpath "media[0].path: ${bad#*:}" \
+            "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": ${bad%%:*}, \"caption\": \"Close up\"}]")" || return 1
+    done
+    rejects_judgment nopath 'media[0].path: required' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"caption\": \"Close up\"}]")"
+}
+
 case_media_in_collapsed_card() {
     local doc
     renders_judgment media "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/close.png\", \"caption\": \"Today on top\"}, {\"path\": \"$TMP/load.mp4\", \"caption\": \"Slow load\"}]")" || return 1
@@ -1644,7 +1660,7 @@ CASES=(
     options_require_merges merges_must_be_bool
     screenshot_description_missing screenshot_description_stale_key
     visual_change_needs_media no_picture_reason_shown no_picture_refused_with_visuals media_too_big_refused media_missing_file_refused
-    media_wrong_type_refused media_in_collapsed_card
+    media_wrong_type_refused media_in_collapsed_card media_path_with_parens_renders media_bad_path_refused
     png_renders_inline_image gallery_anchor_png_stays_link
     ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
     card_without_failing_tests_renders held_row_fix_first_renders

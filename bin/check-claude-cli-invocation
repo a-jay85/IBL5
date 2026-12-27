@@ -494,11 +494,13 @@ function perm_range_hi(e,    k) {
 
 # report: print one finding. During pass 2 of the permission check (perm_pass2 = 1) a line
 # already printed for this file and line is dropped, so a quoted flag that pass 1 also saw
-# prints once.
+# prints once. A newline in detail (from an echoed argv word) prints as \n, so each finding
+# stays on one line; the dedupe key keeps the unescaped text.
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
+    gsub(/\n/, "\\n", detail)
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -1061,8 +1063,8 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
             # among the dashes and blanks before a lone name. A prompt such as "- fix\n..." has none
             # of these shapes.
             w = avv[a]
-            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
-            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx) }
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx)
+            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx)
             continue
         }
         sub(/=.*/, "", flag)

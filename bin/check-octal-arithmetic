@@ -260,7 +260,8 @@ function command_words(s,    k, i, seg, c, nc) {
 }
 
 # mask_text: s with comments dropped and quoted text replaced by _, so that only
-# characters the shell acts on are left.
+# characters the shell acts on are left. Quoted digits and $ stay, because an arm
+# such as *"8" or "$x" can still match a number.
 function mask_text(s,    len, i, c, q, out, prev) {
     len = length(s); q = ""; out = ""; prev = "\n"
     for (i = 1; i <= len; i++) {
@@ -268,8 +269,8 @@ function mask_text(s,    len, i, c, q, out, prev) {
         if (q != "") {
             if (c == q) { q = ""; out = out c }
             else {
-                if (c == "\\" && q == "\"") i++
-                out = out "_"
+                if (c == "\\" && q == "\"") { i++; c = "_" }
+                out = out (c ~ /[0-9$]/ ? c : "_")
             }
         } else if (c == "\\") { out = out "__"; i++; c = "_" }
         else if (c == "\"" || c == "\047") { q = c; out = out c }
@@ -282,10 +283,20 @@ function mask_text(s,    len, i, c, q, out, prev) {
     return out
 }
 
+# takes_padded: the case pattern can match a number with a leading zero. One with a
+# literal non-digit cannot. An expansion or an extended glob might, so it counts.
+function takes_padded(a) {
+    if (a == "*[!0-9]*" || a ~ /^\[1-9\]/) return 0
+    gsub(/["\047]/, "", a)
+    if (a ~ /[$(]/) return 1
+    gsub(/\[(\[:[a-z]+:\]|[^]])*\]/, "?", a)
+    return a ~ /^[0-9*?]+$/ && a ~ /^(0.|[*?])/
+}
+
 # rejects_zero: one arm of the case body lists both *[!0-9]* and 0* as whole
 # patterns, so a leading zero takes the same path as a non-number. Arms after
 # the start of a nested case belong to that case, so the scan stops there.
-function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early) {
+function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early, takes) {
     body = mask_text(body); early = 0
     k = split(body, arms, /;;&?|;&/)
     for (i = 1; i <= k; i++) {
@@ -293,15 +304,16 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early)
         sub(/^[ \t\n]*\(?/, "", a)
         if (!match(a, /\)/)) continue
         m = split(substr(a, 1, RSTART - 1), alts, /\|/)
-        nondigit = 0; zero = 0
+        nondigit = 0; zero = 0; takes = 0
         for (j = 1; j <= m; j++) {
             gsub(/[ \t\n]/, "", alts[j])
             if (alts[j] == "*[!0-9]*") nondigit = 1
             if (alts[j] == "0*") zero = 1
-            # An arm above the reject that a padded value can match takes it first.
-            if (alts[j] ~ /^(0.*|[*?].*|\[.*)[]*?]/ && alts[j] !~ /^(\*\[!0-9\]\*|0\*|\[1-9\].*)$/) early = 1
+            if (takes_padded(alts[j])) takes = 1
         }
+        # An arm above the reject that a padded value can match takes it first.
         if (nondigit && zero) return !early
+        if (takes) early = 1
         if (a ~ /(^|[ \t\n;&|(){}])case[ \t]/) return 0
     }
     return 0
@@ -317,6 +329,8 @@ function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) || value
 # may also end the line above.
 function guarded(pre, i,    up) {
     pre = mask_text(pre)
+    # The } of a ${...} does not close the block.
+    gsub(/\$\{[^{}]*\}/, "_", pre)
     sub(/(^|[ \t;])if[ \t]+$/, " ", pre)
     if (pre ~ /^[ \t]*$/ && i > 1) {
         up = mask_text(code[i - 1])
@@ -330,6 +344,8 @@ function guarded(pre, i,    up) {
 # always_exits: a top-level command of body is exit, return, continue or die.
 # One inside a block, a subshell or a list may not run, so none of those count.
 function always_exits(body,    cmds, k, j, c, t, after_op) {
+    # A line that ends in a backslash goes on into the next one.
+    gsub(/__\n/, " ", body)
     k = split(body, cmds, /[;\n]/)
     after_op = 0
     for (j = 1; j <= k; j++) {
@@ -343,7 +359,7 @@ function always_exits(body,    cmds, k, j, c, t, after_op) {
         if (!after_op && c ~ /^(exit|return|continue|die)([ \t]|$)/) {
             # In a pipeline or the background the exit ends only a subshell.
             gsub(/[<>]&|&>|\|\||&&/, "", c)
-            return c !~ /[|&]/
+            return c !~ /[|&]|__$/
         }
         after_op = (c ~ /(&&|\|)$/)
     }

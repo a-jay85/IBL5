@@ -798,6 +798,60 @@ case "$n" in 0|[1-9]*[1-9]) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
 echo $(( n + 1 ))
 SH
 
+flagged_body guarded_brace_with_expansion_flagged 4 <<'SH'
+[ -n "$2" ] && { m=${3}; [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; }
+echo $(( n + 1 ))
+SH
+
+# A command split with a trailing backslash is still one command.
+flagged_body if_body_continued_exit_flagged 7 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    [ -n "$2" ] && \
+        exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_continued_pipe_flagged 7 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2 \
+        | cat
+fi
+echo $(( n + 1 ))
+SH
+
+passing_body if_body_continued_message_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    echo "bad value" \
+        "for N" >&2
+    exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+# An arm above the reject that a padded number can match, whatever its shape.
+while IFS='~' read -r name arm; do
+    flagged_body "$name" 4 <<SH
+case "\$n" in $arm) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo \$(( n + 1 ))
+SH
+done <<'ARMS'
+literal_end_arm_flagged~*8
+literal_zero_end_arm_flagged~*0
+literal_padded_arm_flagged~08
+quoted_digit_arm_flagged~*"8"
+quoted_zero_glob_arm_flagged~"0"*
+zero_glob_arm_flagged~0*
+digit_class_arm_flagged~[[:digit:]]*
+extended_glob_arm_flagged~+([0-9])
+expansion_arm_flagged~"$2"
+ARMS
+
+passing_body non_number_arms_before_reject_pass <<'SH'
+case "$n" in ''|0|-h|--help|*.txt|"all"|[1-9]) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
 # A UTF-8 locale must not crash the scan on non-ASCII text. macOS awk exits 2
 # with "multibyte conversion failure" on an em-dash glued to name=$VAR (the
 # bin/test-merge-line-select shape). A crash also hides the hit on line 4.

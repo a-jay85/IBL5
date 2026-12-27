@@ -47,7 +47,10 @@
 # ref only when a letter, a digit, an underscore or a $ substitution comes next.
 # So a two-dot diff passes when a backtick substitution follows the quote or the
 # backslash, when two or more backslashes come first, or when Python joins the
-# ref with +, as in "origin/"+base.
+# ref with +, as in "origin/"+base. It also passes when a $(...) after the quote
+# or the backslash holds parentheses nested two or more levels deep or a quoted
+# parenthesis, when $@ or $* follows the quote, or when the backslash
+# is followed by a plain letter, as in origin/\main.
 # ---
 # The bin rule wrongly flags a correct three-dot diff, which takes the marker,
 # when the ref holds: parentheses nested two or more levels deep; a parenthesis

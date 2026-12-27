@@ -33,7 +33,7 @@ set -euo pipefail
 #   FCS_STATE_DIR=$HOME/.local/state/ibl5-finding-class-scan
 #   FCS_MIN_OCCURRENCES=2    FCS_MAX_BUDGET_USD=3.00
 #   FCS_CLASSIFY_TIMEOUT=1500    FCS_VERIFY_TIMEOUT=1800
-#   FCS_MAX_BATCHES=10       Classifier batches (60 threads each) per run; the
+#   FCS_MAX_BATCHES=40       Classifier batches (60 threads each) per run; the
 #                            rest wait for the next run.
 # Test seams: GH_CMD, REPO_SLUG, BACKLOG_SLUG, FCS_CLAUDE_BIN, FCS_DM_BIN,
 #   FCS_LAUNCHCTL_BIN.
@@ -68,7 +68,7 @@ HOTSPOT_MIN_SHARE_PCT=80
 FCS_MAX_BUDGET_USD="${FCS_MAX_BUDGET_USD:-3.00}"
 FCS_CLASSIFY_TIMEOUT="${FCS_CLASSIFY_TIMEOUT:-1500}"
 FCS_VERIFY_TIMEOUT="${FCS_VERIFY_TIMEOUT:-1800}"
-FCS_MAX_BATCHES="${FCS_MAX_BATCHES:-10}"
+FCS_MAX_BATCHES="${FCS_MAX_BATCHES:-40}"
 TABLE_ROW_CAP=200
 
 PLIST_LABEL="com.ibl5.finding-class-scan"
@@ -900,7 +900,9 @@ render_hotspot_body() {
 # on existing issue titles, so strip any copies before adding exactly one.
 issue_title() {
     local t
-    t="$(clean_inline "$(jq -r .title <<< "$1")" 200)"
+    t="$(jq -r .title <<< "$1")"
+    # clean_inline drops pipes, which would cut the operator out of a title.
+    t="$(clean_inline "${t//"||"/OR}" 200)"
     shopt -s nocasematch
     while [[ "$t" =~ ^[[:space:]]*class-scan:[[:space:]]*(.*)$ ]]; do t="${BASH_REMATCH[1]}"; done
     shopt -u nocasematch

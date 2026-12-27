@@ -1,6 +1,6 @@
 ---
 description: Weekly scheduled scan that clusters recurring PR review findings and files one backlog issue per class proposing a static check.
-last_verified: 2026-12-20
+last_verified: 2026-12-27
 ---
 
 # ADR-0205: Weekly scan of recurring PR review finding classes
@@ -37,7 +37,7 @@ Class identity lives in a key marker on the backlog issue, read from open and cl
 
 - Positive: recurring classes reach burndown as executable issues that name a check to build.
 - Positive: the key marker and the evidence marker keep a class from being filed twice, even after local state is lost.
-- Negative: weekly Sonnet spend, capped by `--max-budget-usd` per batch and by `FCS_MAX_BATCHES` batches per run. The default ceiling is 10 batches times the per-batch budget.
+- Negative: weekly Sonnet spend, capped by `--max-budget-usd` per batch and by `FCS_MAX_BATCHES` batches per run. The default ceiling is 40 batches times the per-batch budget.
 - Negative: a class the model re-keys can still duplicate once.
 - Negative: `bin/launchd-health-check` alerts on the new expected job until the post-merge install runs.
 - Negative: the process runs under the owner's account and inherits the ambient `gh` login. The classifier has no tools, which limits what an injected comment can do.
@@ -61,3 +61,7 @@ A class with new evidence on an issue closed as completed now reopens the issue 
 ## Addendum 2026-12-20: a thread the check already fails does not reopen
 
 The 2026-12-20 run reopened 8 issues closed as completed. Two of them, backlog issues 1607 and 1717, came back on threads where the reviewer reported that a `bin/check-*` gate already failed the PR. The shipped check had caught the problem, so nothing had come back. A thread now does not count toward a reopen when its body names a `bin/check-*` gate in backticks and says it "fails at this head" or that a check or job "is red". The issue still gets the comment. One other new thread opened after the close still reopens it. A hotspot issue ignores this rule, because there the failing script can be the defect. A reviewer who words it another way gets the 2026-12-13 behavior, which is a reopen. This narrows the 2026-12-13 addendum and leaves the rest in place.
+
+## Addendum 2026-12-27: the batch cap goes from 10 to 40
+
+The 2026-12-27 run found 828 new threads and stopped at the old cap of 600, so 228 threads waited a week and the watermark stayed put. A second busy week would have pushed the wait further out. `FCS_MAX_BATCHES` now defaults to 40, which covers 2,400 threads. The cap stays only to stop a runaway fetch. The owner said on 2026-12-14 that these runs need no cost limit.

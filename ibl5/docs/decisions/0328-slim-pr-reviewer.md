@@ -80,3 +80,11 @@ The seat's tools, prompt, verdict parsing and hold rules are unchanged. The scor
 Reviewer eval after: reviewer-eval v=4285cc07717e c=9bb7ecc56b82 recall=2/15 false_alarms=0 clean_flagged=0/14 degraded=0
 
 <!-- reviewer-eval-skip: the before run on master degraded from the backlog 2714 crash, so no valid before score exists -->
+
+## Addendum 2026-12-26: malformed and stale merge digests
+
+A malformed digest block no longer reaches the verdict parse. `split_digest` drops the marker lines, the label lines and the paragraph under each label. It keeps every verdict line, list header and bullet, so a reply with two verdict lines still holds the PR.
+
+Delta and rebase-overlap reviews discard the digest, so their prompt now tells the seat to skip it.
+
+When the seat returns no usable digest, or the after-merge prose gate rejects it, the runner removes the block an earlier head left in the PR body. The sticky comment still says why the digest is missing.

@@ -356,6 +356,23 @@ def upsert_merge_digest(body: str, block: str) -> str:
     return block + "\n\n" + body.lstrip("\n")
 
 
+def remove_merge_digest(body: str | None) -> str:
+    """Cut the merge-digest block from a PR body. The inverse of `upsert_merge_digest`.
+
+    A missing marker, or END before BEGIN, returns the body unchanged.
+    """
+    body = body or ""
+    begin_idx = body.find(MERGE_DIGEST_BEGIN)
+    end_idx = body.find(MERGE_DIGEST_END)
+    if begin_idx == -1 or end_idx == -1 or end_idx < begin_idx:
+        return body
+    head = body[:begin_idx].rstrip("\n")
+    tail = body[end_idx + len(MERGE_DIGEST_END):].lstrip("\n")
+    if head and tail:
+        return head + "\n\n" + tail
+    return head + "\n" if head else tail
+
+
 def render_residual_phases(items: list[str]) -> str:
     """The `## Residual Phases` block for a PR body, or "" when there are no items.
 

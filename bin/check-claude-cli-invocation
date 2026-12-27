@@ -93,6 +93,8 @@
 #   - a name that neither spells claude nor is assigned from a claude value, such as
 #     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
+#   - a print flag split out of an array element that is itself an unquoted variable
+#     (F="-p --verbose"; A=($F); claude "${A[@]}" x)
 #   - an unrecognized call (find -exec, a sourced function) whose print flag comes after a
 #     plain word that is no flag's value, such as fn claude "$q" -p
 #   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
@@ -399,12 +401,25 @@ function note_assign(p, v,    nm, lv) {
 }
 # note_print: record that the variable or array nm holds a print flag. pvar: the value v is one
 # as it stands. psplit: v holds one among other words, so only an unquoted $nm, which bash
-# splits, passes it. A value with a command substitution is not split: its words are not argv.
+# splits, passes it. Words inside a command substitution are not argv, so it is masked first.
 function note_print(nm, v,    n, i, w) {
     if (print_flag(v)) { pvar[nm] = 1; return }
-    if (v ~ /\$\(|`/) return
-    n = split(v, w, /[ \t\n]+/)
+    n = split(sub_mask(v), w, /[ \t\n]+/)
     for (i = 1; i <= n && w[i] != "--"; i++) if (print_flag(w[i])) { psplit[nm] = 1; return }
+}
+# sub_mask: v with each $(...) and backtick span replaced by the plain word x. From a span
+# whose end cannot be found, the text stays as it is, so a print flag after it still counts.
+function sub_mask(v,    i, e, out) {
+    out = ""
+    for (i = 1; i <= length(v); i++) {
+        e = 0
+        if (substr(v, i, 2) == "$(") e = perm_sub_end(v, i + 1)
+        else if (substr(v, i, 1) == "`") e = perm_bt_end(v, i)
+        else { out = out substr(v, i, 1); continue }
+        if (!e) return out substr(v, i)
+        out = out "x"; i = e
+    }
+    return out
 }
 # print_flag: 1 when w is a print_word, -p or a cluster of claude short flags holding p (-pc).
 function print_flag(w) { return (print_word(w) || w ~ /^-[cdhnrvw]*p[cdhnprvw]*$/) }

@@ -412,14 +412,16 @@ function note_assign(p, v,    nm, lv) {
 function redir_owns(k) { return (tx[k] ~ /[<>|&]$/ && (tt[k + 1] == "W" || tt[k + 1] == "X")) }
 # has_print: 1 when the words from k on hold --print, -p or a short-flag cluster holding p
 # (-pc) before a "--". Redirects with their targets and $(...)/<(...) groups are skipped.
-function has_print(k,    w) {
+# With plain set, a print flag behind an expansion does not count. Only a plain print flag
+# marks the statement as sited, so the unrecognized-call scan still reads a glued-only one.
+function has_print(k, plain,    w) {
     while (k <= ntk) {
         if (tt[k] == "(") { k = skip_nested(k) + 1; continue }
         if (tt[k] == "R") { k += redir_owns(k) ? 2 : 1; continue }
         if (tt[k] != "W" && tt[k] != "X") return 0
         w = tv[k]
         if (w == "--") return 0
-        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k) || tg[k] ~ /^(-p|--print(=.*)?)$/) return 1
+        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k) || tg[k] ~ /^(-p|--print(=.*)?)$/ && !plain) return 1
         k++
     }
     return 0
@@ -1147,14 +1149,14 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
                 if (!inner) mk_range(tl[ks], range_hi(ke), perm_range_hi(ke))
             }
             if (!hasexec) hast = hast
-            if (!inner) sited[i] = 1
+            if (!inner && has_print(i + 1, 1)) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         } else {
             s = stmt_start(i); e = stmt_end(i)
             gather(i + 1)
             if (!inner) mk_range(tl[s], range_hi(e), perm_range_hi(e))
             mrg = (tc[i] && merge_scan(s, e)) ? 1 : 0
-            if (!inner) sited[i] = 1
+            if (!inner && has_print(i + 1, 1)) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         }
     }

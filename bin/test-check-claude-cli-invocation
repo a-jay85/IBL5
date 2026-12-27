@@ -617,6 +617,10 @@ CMD=(timeout 600 claude -p "$p" "$e"--add-dir x)
 "${CMD[@]}"
 FIX
 expect_class perm_g_array_hit "$T/perm_g_array_hit.sh" permission
+# A glued -p must not mark the statement as read, or the second claude in it goes unreported.
+UNREC='unrecognized-call: claude runs in a form the gate cannot check'
+perm_hit_line perm_g_keep_unrecognized_dashdash_hit 'timeout 600 claude "$e"-p x -- claude -p y' "$UNREC"
+perm_hit_line perm_g_keep_unrecognized_shell_hit 'timeout 600 claude "$e"-p bash -c "claude -p y"' "$UNREC"
 # Findings the gate printed before must survive the glued pass.
 perm_hit perm_g_keep_tool_value_hit '"--allowedTools" "$e"--model' '--allowedTools value is not a static literal'
 perm_hit perm_g_keep_variadic_hit '--allowedTools Read "$e"--model "$q"' 'prompt-after-variadic'
@@ -655,6 +659,8 @@ mask_mutant glue_m_unknown perm_g_unknown_hit \
     'flag = glue_flag(a)' 'flag = ""' 'unknown-flag: --bogus'
 mask_mutant glue_m_print perm_g_print_hit \
     'print_exp(k) || tg[k]' 'print_exp(k) || 0 && tg[k]' 'skips every permission check'
+mask_mutant glue_m_sited perm_g_keep_unrecognized_dashdash_hit \
+    'has_print(i + 1, 1)' 'has_print(i + 1)' 'unrecognized-call'
 mask_mutant glue_m_order perm_g_keep_tool_value_hit \
     '        if (u !~ /^-/) continue' '        if (u !~ /^-/) { if ((u = glue_flag(a)) == "") continue }' \
     'value is not a static literal'

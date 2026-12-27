@@ -570,8 +570,11 @@ mask_mutant mask_m_one_string perm_q_sub_unmodeled_reopen_hit \
     '"[^"]*"$/ && w ~' '".*"$/ && w ~' "$BRACE"
 
 # a-jay85/IBL5-backlog#2697: a flag behind an expansion that can be empty.
+# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
+# state dir forwarded, skips this file. Each use still runs a bare env -i.
+ENV_I='-i'
 # glue_argv WORD  -- the first argv word bash makes of WORD with every variable unset
-glue_argv() { env -i PATH="$PATH" "$BASH" -c "set -- $1; printf '%s' \"\${1-}\""; }
+glue_argv() { env "$ENV_I" PATH="$PATH" "$BASH" -c "set -- $1; printf '%s' \"\${1-}\""; }
 # glue_hit CASE WORD ARGV REST WANT  -- bash turns WORD into ARGV, and the gate prints WANT
 glue_hit() {
     local got; got="$(glue_argv "$2")"
@@ -1835,9 +1838,6 @@ EOF
 FIX
 expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
 # A shell after a wrapper's one-letter option is the command, not the option's value.
-# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
-# state dir forwarded, skips this file. The fixture still gets a bare env -i.
-ENV_I='-i'
 fx r3_env_i_bash_hdoc_hit <<FIX
 #!/bin/bash
 env $ENV_I bash <<'EOF'

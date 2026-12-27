@@ -372,6 +372,16 @@ setup git_q -C "$LANDER" push -q origin HEAD:main
 run_helper --check-merged "$WT"
 h_eq "check_reverted_on_main: exit 1" 1 "$RC"
 
+# Main reverts the squash and then rewrites the file, so the merge conflicts.
+mknest cm-undone
+add_commit "$DEST" cm-undone.txt one
+land cm-undone
+setup git_q -C "$LANDER" revert --no-edit HEAD
+add_commit "$LANDER" cm-undone.txt other
+setup git_q -C "$LANDER" push -q origin HEAD:main
+run_helper --check-merged "$WT"
+h_eq "check_reverted_then_rewritten: exit 1" 1 "$RC"
+
 # A conflict sends this one to the patch test, which must not pass the unlanded commit.
 mknest cm-partmoved
 add_commit "$DEST" cm-partmoved-1.txt one

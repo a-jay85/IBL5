@@ -15,7 +15,7 @@ die() { echo "jsb-native-wt: $*" >&2; exit 1; }
 # lacks, else 1. Ancestry alone cannot answer: a squash-merged branch stays ahead of main for
 # good. Anything git cannot prove merged counts as unmerged.
 check_merged() {
-    local nested="${1%/}/jsb-native" entries top dirt branch shas main_tree out rc base squash try_patch=1
+    local nested="${1%/}/jsb-native" entries top dirt branch shas main_tree out rc base squash undo back try_patch=1
     merged() { echo "jsb-native merged: $1"; exit 0; }
     unverified() { echo "jsb-native unverified: $1"; exit 1; }
     # A symlink is the shared checkout, so its branch is not this worktree's work.
@@ -66,7 +66,12 @@ check_merged() {
         && squash="$(git -C "$nested" -c user.name=jsb-native-wt -c user.email=jsb-native-wt@localhost \
             commit-tree 'HEAD^{tree}' -p "$base" -m squash 2>/dev/null)" \
         && out="$(git -C "$nested" cherry origin/main "$squash" 2>/dev/null)" \
-        && [ "${out:0:1}" = "-" ]; then
+        && [ "${out:0:1}" = "-" ] \
+        && undo="$(git -C "$nested" -c user.name=jsb-native-wt -c user.email=jsb-native-wt@localhost \
+            commit-tree "$base^{tree}" -p "$squash" -m undo 2>/dev/null)" \
+        && back="$(git -C "$nested" cherry origin/main "$undo" "$squash" 2>/dev/null)" \
+        && [ "${back:0:1}" = "+" ]; then
+        # The "+" means no commit on main has the opposite patch, so nobody reverted it.
         merged "a squash commit on origin/main has the same patch"
     fi
     branch="$(git -C "$nested" symbolic-ref --quiet --short HEAD 2>/dev/null)" || branch="(detached HEAD)"

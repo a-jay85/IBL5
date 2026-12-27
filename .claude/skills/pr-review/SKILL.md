@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -51,8 +51,8 @@ DIFF=$(set -o pipefail; fetch_pr_diff | LC_ALL=C tr -d '\000-\010\013\014\016-\0
 # DIFF_FOR_SIZE excludes migration files from the byte count only — $DIFF stays unfiltered
 # so the reviewer sees the full diff; large migrations are excluded from the size measure
 # to prevent them from blowing the diff-chunking threshold.
-DIFF_FOR_SIZE=$(echo "$DIFF" | awk '/^diff --git/{if(/migrations\//){skip=1}else{skip=0}} skip==0{print}')
-DIFF_SIZE=$(echo "$DIFF_FOR_SIZE" | wc -c)
+DIFF_FOR_SIZE=$(printf '%s\n' "$DIFF" | awk '/^diff --git/{if(/migrations\//){skip=1}else{skip=0}} skip==0{print}')
+DIFF_SIZE=$(printf '%s\n' "$DIFF_FOR_SIZE" | wc -c)
 echo "Diff size: $DIFF_SIZE bytes"
 printf '%s\n' "$DIFF"  # not echo: zsh echo turns a literal \033 in the diff into a raw ESC byte
 ```

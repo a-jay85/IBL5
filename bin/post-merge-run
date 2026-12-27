@@ -23,6 +23,8 @@
 # never row text. bin/post-merge-steps/agent-row reads its own row from the merged PR body as
 # data (ADR-0198 Update 2026-11-28). Manual and unparseable rows are skipped here because the
 # merge digest already lists them as manual.
+# A stop or a step timeout signals the step's process group only. A step must not wrap a command
+# in plain `timeout`, which moves it to a new group that outlives the stop; use `timeout --foreground`.
 # A step may print PMR-REASON: <text> lines. A failing row's DM line carries the last one, cut to 200 characters with @ removed.
 #
 # An agent-row row starts a Claude session, so it runs only when PMR_USAGE_ZONE is `normal`.

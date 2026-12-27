@@ -536,6 +536,15 @@ stop_case() {
     # Under `parent` the status belongs to the parent shell, not the runner.
     [ "$how" = parent ] || h_eq "$name: runner exit status" "$((128 + $(kill -l "$sig")))" "$rc"
 }
+# A plain `timeout` puts its command in a new process group, which the stop never signals.
+# bare_timeouts <file>...: calls without --foreground; comments and sqlite's `.timeout` do not count.
+bare_timeouts() {
+    grep -nE '(^|[^[:alnum:]_.-])g?timeout[[:space:]]+(-[^[:space:]]+[[:space:]]+)*[0-9"$]' "$@" /dev/null \
+        | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--foreground'
+}
+printf 'timeout 600 python3 x\nx="$(cd y && gtimeout -k 5 "$N" z)"\ntimeout --foreground 9 a\n# timeout 5 b\nq -cmd ".timeout 5000"\n' > "$SCRATCH/bare-timeouts"
+h_eq "bare_timeouts: finds the two plain calls only" 2 "$(bare_timeouts "$SCRATCH/bare-timeouts" | wc -l | tr -d ' ')"
+h_eq "no post-merge step hides a command from a stop behind plain timeout" "" "$(bare_timeouts "$SCRIPT_DIR"/post-merge-steps/*)"
 stop_case stop_group group TERM plain
 stop_case stop_group_deaf group TERM deaf
 stop_case stop_parent parent TERM deaf

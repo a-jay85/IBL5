@@ -152,7 +152,8 @@ step_g() {
 
 step_h() {
     local out status
-    out="$(cd "$JSBN" && timeout 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
+    # --foreground keeps the replay in this step's process group, so a stop of the runner kills it.
+    out="$(cd "$JSBN" && timeout --foreground 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
     status="$(printf '%s' "$out" | jq -rs '.[-1].status // empty')" || return 1
     case "$status" in
         ''|waiting|blocked) log "begin dry run status: ${status:-none}"; return 1 ;;

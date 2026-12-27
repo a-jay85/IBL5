@@ -1994,6 +1994,27 @@ done <<'CASES'
 --model $(cat $(mkdir -p x) -p m) --verbose
 --model `mkdir -p x` --verbose
 CASES
+# A non-ASCII character inside the substitution. macOS awk crashes on it under a UTF-8 locale;
+# Linux awks do not, so the stub awk below also checks the locale the gate hands to awk.
+printf '#!/bin/bash\nF="--model $(echo \303\251\342\200\224x) -p"\nclaude $F x\n' > "$T/print_sub_utf8_hit.sh"
+expect_class print_sub_utf8_hit "$T/print_sub_utf8_hit.sh" no-timeout 3
+mkdir "$T/awkstub"
+cat > "$T/awkstub/awk" <<'STUB'
+#!/bin/sh
+printf '%s\n' "${LC_ALL:-unset}" >> "$AWK_LOCALE_LOG"
+exec "$REAL_AWK" "$@"
+STUB
+chmod +x "$T/awkstub/awk"
+real_awk="$(command -v awk)"
+rc=0
+LC_ALL=en_US.UTF-8 REAL_AWK="$real_awk" AWK_LOCALE_LOG="$T/awk_locale.log" PATH="$T/awkstub:$PATH" \
+    "$SCRIPT" "$T/print_sub_utf8_hit.sh" > /dev/null 2>&1 || rc=$?
+awk_locale="$(sort -u "$T/awk_locale.log" 2>/dev/null || true)"
+if [ "$rc" -eq 1 ] && [ "$awk_locale" = "C" ]; then
+    pass awk_runs_in_c_locale
+else
+    fail "awk_runs_in_c_locale (rc=$rc, want 1; awk ran with LC_ALL=$awk_locale, want C)"
+fi
 # A whole cluster held in a variable or an array literal.
 printf '#!/bin/bash\nF="-pc"\nclaude "$F" x\n' > "$T/print_cluster_var_hit.sh"
 expect_class print_cluster_var_hit "$T/print_cluster_var_hit.sh" no-timeout 3

@@ -408,7 +408,8 @@ function note_print(nm, v,    n, i, w) {
     for (i = 1; i <= n && w[i] != "--"; i++) if (print_flag(w[i])) { psplit[nm] = 1; return }
 }
 # sub_mask: v with each $(...) and backtick span replaced by the plain word x. From a span
-# whose end cannot be found, the text stays as it is, so a print flag after it still counts.
+# whose end cannot be found, the text stays as it is, so a print flag after it still counts
+# unless that text holds a "--" word, which ends the scan in note_print.
 function sub_mask(v,    i, e, out) {
     out = ""
     for (i = 1; i <= length(v); i++) {
@@ -1416,7 +1417,9 @@ main() {
     if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
-    awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
+    # LC_ALL=C: the program matches regexes on single bytes. Under a UTF-8 locale, macOS awk
+    # exits on half of a multibyte character (towc: multibyte conversion failure).
+    LC_ALL=C awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \

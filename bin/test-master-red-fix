@@ -213,6 +213,7 @@ test.skip("vote", run);
 t.Skip("later")
 @pytest.mark.skip
 /** @phpstan-ignore return.type */
+/** @infection-ignore-all */
 // eslint-disable-next-line
 x=1 # shellcheck disable=SC2086
 git stash # portability-ok: later
@@ -242,7 +243,7 @@ judge_gate_path() {
         ibl5/tests/LastSimRecap/__snapshots__/render-empty-slate.html \
         bin/lib/harness.sh bin/ci-memo ibl5/composer.json ibl5/package.json ibl5/tsconfig.json ibl5/bin/check-coverage \
         ibl5/composer.lock ibl5/bun.lock ibl5/IBLbot/package-lock.json engine/go.mod bin/smoke-prod bin/lighthouse-audit-urls \
-        bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses \
+        bin/lib/ui-change-classifier.sh bin/adr-check bin/lint-workflows bin/website-affecting bin/run-shell-harnesses engine/Makefile \
         .e2e-hygiene-skip-allowlist .phpunit-source-read-allowlist bin/lib/model-pins-allowlist bin/lib/outcome-exempt.txt \
         bin/lib/shfmt.pin bin/lib/harness-select.sh bin/lib/harness-covers.txt bin/lib/hold-check-patterns.txt \
         bin/vr-apply-baselines bin/mutation-diff ibl5/bin/validate-schema ibl5/infection-shards.json ibl5/bin/infection-shards \
@@ -785,6 +786,15 @@ judge_new_file_changes_others() {
     changes no "$php" "<?php\n$top"'class Ballot { } '"$end"
     changes no "$php" "<?php\n$top"'putenv("CI="); '"$end"
     changes no "$php" "<?php\n$top"'require "stub.php"; '"$end"
+    changes no "$php" "<?php\n$top"'$GLOBALS["db"] = null; '"$end"
+    changes no "$php" "<?php\n$top"'$_SESSION["a"][$k[0]] ??= 1; '"$end"
+    changes no "$php" "<?php\n$top"'$_SERVER["n"]++; '"$end"
+    changes no "$php" "<?php\n$top"'unset($a, $_POST["a"]); '"$end"
+    changes no "$php" "<?php\n$top"'global $db; '"$end"
+    changes no "$php" "<?php\n$top"'Ballot::$count = 1; '"$end"
+    changes no "$php" "<?php\n$top"'self::$inherited = 1; '"$end"
+    changes pass "$php" "<?php\n$top"'$a = $_SERVER["n"] === 1; $b = [$_GET["a"] => 2]; $c = Ballot::$count == 1; unset($a); '"$end"
+    changes pass "$php" "<?php\nclass ClockTest extends TestCase\n{\n    private static ?int \$n = null;\n    public function testA(): void { self::\$n = 1; $end"
     changes pass "$php" "<?php\ndeclare(strict_types=1);\nnamespace Clock;\nuse A\\\\{B, C};\n// function time() {}\n#[Group('a')]\n#[CoversClass(B::class)]\nfinal $class"
     changes pass "$php" "<?php\n$top"'$b = new class extends B { public function vote(): int { return 1; } }; $f = function (): int { return 1; }; '"$end"
     changes no "$py" 'import time\ntime.time = lambda: 0\ndef test_a():\n    assert True\n'
@@ -1048,6 +1058,23 @@ judge_revert() {
     judge "$(snap "one extra line")" "$green..$broke"
     h_eq "judge_revert: one extra line loses the exemption" 1 "$RC"
     h_contains "judge_revert: the normal rules apply again" "$OUT" "reject deletes a test file: tests/NewTest.php"
+    # Two tests with the same lines around the skip. A patch id does not tell them apart.
+    local body='{\n    $a = 1;\n    $b = 2;\n    $c = 3;\n' skip='    $this->markTestSkipped();\n' rest='    $d = 4;\n    $e = 5;\n    $this->assertTrue(no());\n}\n'
+    judge_repo
+    put tests/TwoTest.php "<?php\npublic function testOne()\n$body$skip${rest}public function testTwo()\n$body$rest"
+    green=$(snap "one test is skipped")
+    put tests/TwoTest.php "<?php\npublic function testOne()\n$body${rest}public function testTwo()\n$body$rest"
+    broke=$(snap "run it again")
+    BASE="$broke"
+    put tests/TwoTest.php "<?php\npublic function testOne()\n$body${rest}public function testTwo()\n$body$skip$rest"
+    judge "$(snap "skip the other test")" "$green..$broke"
+    h_eq "judge_revert: the same lines at another place are no revert" "1 reject adds a skip or ignore marker: tests/TwoTest.php" "$RC $OUT"
+    git -C "$REPO" checkout -q "$broke"
+    put tests/TwoTest.php "// moved\n// down\n<?php\npublic function testOne()\n$body${rest}public function testTwo()\n$body$rest"
+    BASE=$(snap "lines above moved")
+    git -C "$REPO" revert --no-edit "$broke" > /dev/null
+    judge "$(git -C "$REPO" rev-parse HEAD)" "$green..$BASE"
+    h_eq "judge_revert: a revert below moved lines still passes" "0 pass revert $broke" "$RC $OUT"
 }
 
 judge_near_miss() {

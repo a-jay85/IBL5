@@ -1328,7 +1328,7 @@ OUT="$(t_run "$T_BASE" STUB_SSH_RIVAL="$T_BASE" 2>/dev/null)"
 kill "$(cat "$STUB_SSH_LOG.rival")" 2>/dev/null || true
 assert_eq "T5 never adopts another process's listener" "0 $((T_BASE + 1)) no" "$OUT"
 
-# Y1-Y10: a signal during the sync (backlog#2779). y_start puts the sync in its own process
+# Y1-Y13: a signal during the sync (backlog#2779). y_start puts the sync in its own process
 # group (set -m), so a Ctrl-C can be sent to all of it. perl puts the four signals back to
 # their defaults first. A runner that starts this harness as a background job hands down an
 # ignored SIGINT, and bash cannot trap a signal that was ignored when it started. Every kill
@@ -1457,6 +1457,47 @@ y_held Y8 migrate
 kill -INT -- "-$Y_PID" 2>/dev/null || true
 y_end Y8 1
 y_repaired Y8 0 0
+
+# Y11-Y13: Ctrl-C kills the child that a replay step waits for, and the script goes on. A dead
+# child must not read as "nothing to replay". y_kill_tool puts a stand-in on PATH that holds at
+# the call whose arguments contain <text>, so the group signal lands on exactly that call.
+y_kill_tool() {  # <tool> <text in its arguments>
+    local real
+    real="$(PATH=/usr/bin:/bin command -v "$1")"
+    rm -rf "$TMP/killbin"; mkdir -p "$TMP/killbin"
+    # shellcheck disable=SC2016  # the stand-in expands these
+    printf '#!/usr/bin/env bash\ncase "$*" in *%q*) stub-hold tool || exit 130 ;; esac\nexec %q "$@"\n' \
+        "$2" "$real" > "$TMP/killbin/$1"
+    chmod +x "$TMP/killbin/$1"
+}
+y_killed_scan() {  # <label> <tool> <text>: the history goes back to the pre-sync list
+    r_fixture "$R_OK_BODY"
+    y_kill_tool "$2" "$3"
+    Y_PATH="$TMP/killbin:" y_start tool prod "${Y_REPLAY[@]}"
+    y_held "$1" tool
+    kill -INT -- "-$Y_PID" 2>/dev/null || true
+    y_end "$1" 1
+    y_repaired "$1" 1 0
+    assert_eq "$1 un-marks nothing" "0" "$(count_in "$R_DEL" "$LOG")"
+    assert_eq "$1 never says the history matches" "0" "$(count_in 'the migration history match' "$ERR")"
+    assert_eq "$1 never says there is nothing to replay" "0" "$(count_in 'No preserved-table migrations' "$OUT")"
+}
+y_killed_scan Y11 grep "$R_198"
+assert_match "Y11 names the scan" "scan for preserved-table migrations did not finish" "$ERR"
+y_killed_scan Y12 grep "not[[:space:]]+re-?runnable"
+assert_match "Y12 names the check" "re-runnable check of $R_198 did not finish" "$ERR"
+
+# Y13: 198 is un-marked by now, so a dead copy must not count as a replayed migration.
+r_fixture "$R_OK_BODY"
+y_kill_tool cp "$R_198"
+Y_PATH="$TMP/killbin:" y_start tool prod "${Y_REPLAY[@]}"
+y_held Y13 tool
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y13 1
+y_repaired Y13 0 0
+assert_eq "Y13 un-marks 198" "1" "$(count_in "$R_DEL" "$LOG")"
+assert_eq "Y13 never says it was replayed" "0" "$(count_in 'Replayed ' "$OUT")"
+rm -rf "$TMP/killbin"
 r_teardown
 
 # Y9: SIGKILL runs no trap. The list file is what is left, and stderr named it.

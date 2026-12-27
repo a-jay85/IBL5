@@ -598,18 +598,36 @@ ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non
 SYNC_MAX_ATTEMPTS=3   # full dump + load attempts when prod's schema moves mid-dump
 SYNC_RETRY_WAIT=15    # seconds between attempts, so the deploy can finish its migrations
 
+# Ctrl-C ends `docker exec` on this side only. The client in the container keeps running
+# the SQL it already read, which would undo the cleanup. So it is killed first: the load's
+# client, and the backfill's.
+stop_target_clients() {
+    # shellcheck disable=SC2016  # the container's shell expands these
+    docker exec "$DB_CONTAINER" sh -c '# stop-clients
+        for p in /proc/[0-9]*; do
+            cmd="$(tr "\0" " " < "$p/cmdline" 2>/dev/null)" || continue
+            case "$cmd" in
+                "mariadb --force "*|"mariadb "*"INSERT IGNORE INTO schema_migrations"*) kill -9 "${p#/proc/}" ;;
+            esac
+        done' >/dev/null 2>&1 || true
+}
+
 # A signal ends the script before the `||` branch of a load can clean up. Where the sync is
 # decides what the trap below undoes:
-#   load:   the load runs, so the tables it created may be empty.
+#   empty:  no load has started, so the target is untouched.
+#   load:   a load runs or is about to run again, so the tables it created may be empty.
 #   loaded: the load finished, but schema_migrations is not settled yet.
-#   empty:  nothing to undo.
+#   replay: the replay edits schema_migrations itself. Leaving halfway could keep prod's list
+#           without the replayed migration, so the signal is recorded and the replay goes on.
 # bash runs the trap once the current pipeline ends. Further signals are ignored so the
 # cleanup finishes. A lost terminal or a dead `| tee` makes every message fail, so the
 # handler also ignores SIGPIPE and turns off `set -e`: a failed message must not stop the
 # cleanup. bash cannot trap a signal that the caller ignored, and then a dead reader ends the
 # script through `set -e` instead. So the EXIT trap runs the same cleanup when a step is still
 # open, and it closes the tunnel. A failure branch that has cleaned up sets SYNC_STAGE to empty.
-SYNC_STAGE=""
+SYNC_STAGE=""         # empty until a load starts
+SYNC_SIGNAL=0         # exit status of a signal that arrived during the replay
+PRE_SYNC_FILE=""      # the pre-sync migration list on disk, for a kill no trap can catch
 undo_open_sync() {
     trap '' HUP INT TERM PIPE
     set +e
@@ -621,6 +639,7 @@ undo_open_sync() {
     fi
     if [ -n "$SYNC_STAGE" ]; then
         printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
+        stop_target_clients
         if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then
             printf '  Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
             print_replay_hint "$PRESERVE_TMP"
@@ -633,13 +652,23 @@ undo_open_sync() {
     SYNC_STAGE=""
 }
 sync_interrupted() {  # <exit-status>
+    if [ "$SYNC_STAGE" = replay ]; then
+        SYNC_SIGNAL="$1"
+        return 0
+    fi
+    if [ -z "$SYNC_STAGE" ]; then
+        trap '' HUP INT TERM PIPE
+        set +e
+        printf 'ERROR: the sync was interrupted before the first load. Nothing was changed in %s.\n' "$DB_CONTAINER" >&2
+    fi
     undo_open_sync
     exit "$1"
 }
 sync_exit() {
     local rc=$?
     undo_open_sync
-    db_ssh_tunnel_close
+    db_ssh_tunnel_close # on every exit
+    [ -z "$PRE_SYNC_FILE" ] || rm -f "$PRE_SYNC_FILE"
     exit "$rc"
 }
 trap sync_exit EXIT
@@ -649,6 +678,11 @@ trap 'sync_interrupted 143' TERM
 # When a signal kills the whole pipeline, bash reports it on stderr before it runs a trap. With
 # stderr dead, that report raises SIGPIPE, which would end the script without the cleanup.
 trap 'sync_interrupted 141' PIPE
+if [ -n "$PRE_SYNC_VERSIONS" ]; then
+    PRE_SYNC_FILE="$(mktemp)"
+    printf '%s\n' "$PRE_SYNC_VERSIONS" > "$PRE_SYNC_FILE"
+    printf '  Pre-sync migration list kept at %s until this run ends.\n' "$PRE_SYNC_FILE" >&2
+fi
 
 STEP=0
 
@@ -800,6 +834,8 @@ echo "Replaying migrations that touch preserved tables..."
 # Until the replay edits schema_migrations, the table still holds prod's list and an
 # interrupt must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
 REPLAY_HISTORY_SETTLED=""
+# The replay edits schema_migrations itself, so a signal waits until it is done.
+SYNC_STAGE=replay
 _replay_rc=0
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
@@ -816,7 +852,13 @@ if [ "$_replay_rc" -ne 0 ]; then
     SYNC_STAGE=""
     exit 1
 fi
+trap - HUP INT TERM PIPE   # history matches the local tables again; a later signal needs no repair
 SYNC_STAGE=""
+if [ "$SYNC_SIGNAL" -ne 0 ]; then
+    printf 'ERROR: the sync was interrupted during the preserved-table migration replay. That replay finished, so the data and the migration history match.\n' >&2
+    printf '  Migrations that prod does not have yet did not run. Please run the sync again before any bin/db-migrate.\n' >&2
+    exit "$SYNC_SIGNAL"
+fi
 
 if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
     echo ""

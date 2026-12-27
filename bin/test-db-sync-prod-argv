@@ -19,6 +19,7 @@
 # RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
 # PA8-PA20 an interrupted sync, PA21 give-up drops this run's tables once,
 # W1-W12 prod schema moves mid-dump, X1 failed table-list query,
+# Y1-Y10 a signal during the sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -52,6 +53,7 @@ case "$1" in
     ps)   printf 'ibl5-mariadb\n'; exit 0 ;;
     exec)
         case "$*" in
+            *'# stop-clients'*) : ;;
             *'/* restore-history */'*)
                 if [ "${STUB_RESTORE_RC:-0}" -ne 0 ]; then
                     echo "ERROR 2002 (HY000): stub restore failure" >&2
@@ -70,6 +72,7 @@ case "$1" in
                 if [ -n "${STUB_PRE_ERROR:-}" ]; then echo "$STUB_PRE_ERROR" >&2; exit 1; fi
                 if [ -n "${STUB_HIST:-}" ]; then cat "$STUB_HIST"; else printf '%s' "${STUB_PRE_VERSIONS:-}"; fi ;;
             *'/* post-backfill */'*)
+                stub-hold replay
                 # The load brought prod's list, so a later DELETE has to act on it.
                 if [ -n "${STUB_HIST:-}" ] && [ -n "${STUB_POST_VERSIONS:-}" ]; then
                     printf '%s\n' "$STUB_POST_VERSIONS" > "$STUB_HIST"
@@ -113,6 +116,7 @@ case "$1" in
                 if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
                     for ((_i = 0; _i < ${STUB_IMPORT_ERROR_TIMES:-1}; _i++)); do printf '%s\n' "$STUB_IMPORT_ERROR"; done
                 fi
+                stub-hold load
                 if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
                 # STUB_SIGNAL_IF: signal the sync during the load that carries this text.
                 if [ -n "${STUB_SIGNAL_IF:-}" ] && [[ "$body" == *"$STUB_SIGNAL_IF"* ]]; then
@@ -122,6 +126,7 @@ case "$1" in
                     exit "$STUB_IMPORT_RC"
                 fi ;;
             *'SELECT migration FROM migrations'*)
+                stub-hold backfill
                 if [ "${STUB_BACKFILL_RC:-0}" -ne 0 ]; then
                     echo "ERROR 1146 (42S02): stub backfill failure" >&2
                     exit "$STUB_BACKFILL_RC"
@@ -185,6 +190,7 @@ case "$*" in
     # FAIL exits 1. EMPTY prints nothing and exits 0.
     *'/* schema-state */'*)
         printf '%s\n' "$*" >> "$STUB_ARGV_LOG.statesql"
+        stub-hold state
         n=$(cat "$state" 2>/dev/null); n=$((${n:-0} + 1)); printf '%s\n' "$n" > "$state"
         read -r -a words <<< "${STUB_STATES:-a/1}"
         [ "$n" -le "${#words[@]}" ] || n=${#words[@]}
@@ -223,10 +229,28 @@ fi
 STUB
 chmod +x "$STUBBIN/mariadb" "$STUBBIN/mariadb-dump"
 
+# STUB_HOLD lists the points where a stub stops: load, backfill, replay, state, sleep, migrate.
+# The stub marks the point held and waits for its go file, so a signal lands at a known step.
+# /bin/sleep by path, because the prod cases put a `sleep` stub first on PATH.
+cat > "$STUBBIN/stub-hold" <<'STUB'
+#!/usr/bin/env bash
+case " ${STUB_HOLD:-} " in *" $1 "*) ;; *) exit 0 ;; esac
+# bash drops a SIGINT when the sleep it waits for still ends normally. This trap makes sure
+# that a Ctrl-C ends the stub, by the signal, so the callers see it as interrupted.
+trap 'trap - INT; kill -INT $$' INT
+: > "$STUB_ARGV_LOG.held.$1"
+for ((i = 0; i < 1200; i++)); do
+    [ ! -e "$STUB_ARGV_LOG.go.$1" ] || exit 0
+    /bin/sleep 0.05
+done
+exit 1
+STUB
+chmod +x "$STUBBIN/stub-hold"
+
 # Prod-path cases only: record the retry pause and return at once.
 PRODBIN="$TMP/prodbin"
 mkdir -p "$PRODBIN"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "$STUB_ARGV_LOG.sleep"\n' > "$PRODBIN/sleep"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "$STUB_ARGV_LOG.sleep"\nstub-hold sleep\n' > "$PRODBIN/sleep"
 chmod +x "$PRODBIN/sleep"
 
 # Sandbox checkout so REPO_ROOT inside db-sync-prod resolves here and
@@ -1131,8 +1155,8 @@ done
 pa_dead_reader PA19 0 ""
 pa_dead_reader PA20 0 "" 1
 
-# PA14: the replay has read prod's list but changed nothing yet, so history must be rewound.
-# Without the rewind the next sync finds nothing to replay.
+# PA14: TERM arrives when the replay has read prod's list but changed nothing yet. The replay
+# finishes first, so 198 is un-marked and run, and the list ends at the pre-sync list.
 r_fixture "$R_OK_BODY"
 printf '%s\n' "$R_PRE" > "$TMP/hist"
 run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST" STUB_SIGNAL_ON="/* post-backfill */"
@@ -1303,5 +1327,161 @@ assert_eq "T3 skips a busy port" "0 $((T_BASE + 1)) no" "$OUT"
 OUT="$(t_run "$T_BASE" STUB_SSH_RIVAL="$T_BASE" 2>/dev/null)"
 kill "$(cat "$STUB_SSH_LOG.rival")" 2>/dev/null || true
 assert_eq "T5 never adopts another process's listener" "0 $((T_BASE + 1)) no" "$OUT"
+
+# Y1-Y10: a signal during the sync (backlog#2779). y_start puts the sync in its own process
+# group (set -m), so a Ctrl-C can be sent to all of it. perl puts the four signals back to
+# their defaults first. A runner that starts this harness as a background job hands down an
+# ignored SIGINT, and bash cannot trap a signal that was ignored when it started. Every kill
+# below ends in `|| true`, so a sync that already died fails its assertions and not the harness.
+y_start() {  # <hold points> <prod|snapshot> [VAR=value ...], stderr to $Y_ERR
+    local hold="$1" mode="$2" f
+    local -a args=()
+    shift 2
+    if [ "$mode" = snapshot ]; then args=(--snapshot "$TMP/snap.sql.gz"); fi
+    for f in docker dump dumpargv state statesql sleep migrate; do : > "$STUB_ARGV_LOG.$f"; done
+    rm -f "$STUB_ARGV_LOG".held.* "$STUB_ARGV_LOG".go.*
+    set -m
+    # shellcheck disable=SC2016  # perl expands $_ and $SIG
+    (cd "$TMP" && exec perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT PIPE TERM); exec @ARGV or exit 127' \
+        env -i PATH="$PRODBIN:$STUBBIN:${Y_PATH:-}$(harness_bare_path "$TMP")" HOME="$TMP" \
+        TMPDIR="$TMP" STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HOLD="$hold" "$@" \
+        "$MAIN/bin/db-sync-prod" ${args[@]+"${args[@]}"}) >"$TMP/out" 2>"${Y_ERR:-$TMP/err}" </dev/null &
+    Y_PID=$!
+    set +m
+}
+y_held() {  # <label> <point>: waits until the sync stops at the point
+    local i
+    for ((i = 0; i < 600; i++)); do
+        if [ -e "$STUB_ARGV_LOG.held.$2" ]; then pass "$1 reached $2"; return 0; fi
+        kill -0 "$Y_PID" 2>/dev/null || break   # the sync already ended
+        sleep 0.05
+    done
+    failcase "$1 reached $2" "the sync never got there: $(tail -5 "$TMP/err")"
+}
+y_go() { : > "$STUB_ARGV_LOG.go.$1"; }
+y_end() {  # <label> <want-rc>: collects the result, then clears what is left of the group
+    RC=0
+    wait "$Y_PID" 2>/dev/null || RC=$?
+    kill -KILL -- "-$Y_PID" 2>/dev/null || true
+    OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err")
+    LOG=$(cat "$STUB_ARGV_LOG.docker")
+    DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
+    printf 'VERDICT %s rc=%s complete=%s restored=%s dropped=%s\n' "$1" "$RC" \
+        "$(count_in '=== Sync Complete ===' "$OUT")" "$(count_in "$G_INS" "$LOG")" \
+        "$(count_in '/* created by this run */' "$LOG")"
+    assert_eq "$1 exit code" "$2" "$RC"
+    assert_eq "$1 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+}
+y_repaired() {  # <label> <want-restores> <want-drops>
+    assert_eq "$1 history restores" "$2" "$(count_in "$G_INS" "$LOG")"
+    assert_eq "$1 DROPs of tables this run created" "$3" "$(count_in '/* created by this run */' "$LOG")"
+}
+y_list_file() { sed -n 's/.*Pre-sync migration list kept at \(.*\) until this run ends\./\1/p' "$TMP/err"; }
+
+# Y1: the pre-sync list is on disk while a load runs, and gone after a trapped exit.
+# PA8-PA20 check the cleanup itself.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y1 load
+Y_FILE=$(y_list_file)
+assert_eq "Y1 the list is on disk during the load" "$R_PRE" "$(cat "${Y_FILE:-/dev/null}")"
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go load
+y_end Y1 143
+if [ -n "$Y_FILE" ] && [ ! -e "$Y_FILE" ]; then pass "Y1 list file removed"; else failcase "Y1 list file removed" "[$Y_FILE]"; fi
+
+# Y2: Ctrl-C. The whole group gets SIGINT, so the load dies and nothing needs a go file.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y2 load
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y2 130
+y_repaired Y2 1 0
+assert_eq "Y2 stops the client in the container before the restore" "stop restore" \
+    "$(grep -oE '# stop-clients|/\* restore-history \*/' <<<"$LOG" | sed -E 's/.*(stop|restore).*/\1/' | paste -s -d ' ' -)"
+
+# Y3: the terminal closes during a snapshot load, so the reader of stderr is gone too.
+mkfifo "$TMP/errfifo"
+cat "$TMP/errfifo" > "$TMP/err" &
+Y_CAT=$!
+Y_ERR="$TMP/errfifo" y_start load snapshot STUB_PRE_VERSIONS="$R_PRE"
+y_held Y3 load
+kill "$Y_CAT" 2>/dev/null || true
+wait "$Y_CAT" 2>/dev/null || true
+kill -HUP -- "-$Y_PID" 2>/dev/null || true
+y_end Y3 129
+y_repaired Y3 1 0
+
+# Y4: before the first load there is nothing to repair.
+y_start state prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y4 state
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go state
+y_end Y4 143
+y_repaired Y4 0 0
+assert_match "Y4 says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+assert_eq "Y4 no load" "0" "$(count_in ' --force ' "$LOG")"
+
+# Y5: during the pause between two dump attempts.
+y_start sleep prod STUB_PRE_VERSIONS="$R_PRE" STUB_STATES="a/1 b/2 b/2 b/2"
+y_held Y5 sleep
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y5 130
+y_repaired Y5 1 0
+assert_eq "Y5 no second attempt" "schema data generated" "$DUMPS"
+
+# Y6: during the backfill. The load finished, so the tables it created hold real rows.
+: > "$PA_TABLES"
+y_start backfill prod STUB_PRE_VERSIONS="$R_PRE" "${PA_ENV[@]}"
+y_held Y6 backfill
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go backfill
+y_end Y6 143
+y_repaired Y6 1 0
+
+# Y7: TERM while the replay reads the history, before it un-marked anything. Prod's list is
+# in place by now, so leaving here would mark 198 as applied for good. The replay finishes.
+r_fixture "$R_OK_BODY"
+Y_REPLAY=(STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST")
+y_start replay prod "${Y_REPLAY[@]}"
+y_held Y7 replay
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go replay
+y_end Y7 143
+y_repaired Y7 0 0
+assert_eq "Y7 migration 198 is replayed" "1" "$(count_in "FILES $R_198 " "$(cat "$STUB_ARGV_LOG.migrate")")"
+assert_match "Y7 says the history is complete" "so the data and the migration history match" "$ERR"
+
+# Y8: Ctrl-C while db-migrate runs. 198 is un-marked, so the history is not rewound.
+printf '#!/usr/bin/env bash\nstub-hold migrate\n' > "$MAIN/bin/db-migrate"
+y_start migrate prod "${Y_REPLAY[@]}"
+y_held Y8 migrate
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y8 1
+y_repaired Y8 0 0
+r_teardown
+
+# Y9: SIGKILL runs no trap. The list file is what is left, and stderr named it.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y9 load
+kill -KILL -- "-$Y_PID" 2>/dev/null || true
+y_end Y9 137
+y_repaired Y9 0 0
+Y_FILE=$(y_list_file)
+assert_eq "Y9 the named file holds the list" "$R_PRE" "$(cat "${Y_FILE:-/dev/null}")"
+
+# Y10: a signal closes the SSH tunnel. The ssh stub writes its own pid, then becomes the listener.
+cp "$T_BIN/ssh" "$T_BIN/ssh.real"
+printf '#!/usr/bin/env bash\necho "$$" > "$STUB_SSH_LOG.pid"\nexec "%s" "$@"\n' "$T_BIN/ssh.real" > "$T_BIN/ssh"
+printf 'REMOTE_HOST=prod.example\nREMOTE_USER=stub\nREMOTE_PASSWORD=stub\n' > "$MAIN/.env"
+Y_PATH="$T_BIN:$(dirname "$(command -v python3)"):" y_start load prod STUB_PRE_VERSIONS="$R_PRE" \
+    STUB_SSH_LOG="$STUB_SSH_LOG" DB_TUNNEL_BASE_PORT="$((T_BASE + 100))"
+y_held Y10 load
+Y_SSH=$(cat "$STUB_SSH_LOG.pid" 2>/dev/null) || true
+if kill -0 "$Y_SSH" 2>/dev/null; then pass "Y10 tunnel is up during the load"; else failcase "Y10 tunnel is up during the load" "pid $Y_SSH"; fi
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go load
+RC=0; wait "$Y_PID" 2>/dev/null || RC=$?
+if kill -0 "$Y_SSH" 2>/dev/null; then failcase "Y10 tunnel closed" "ssh $Y_SSH still runs"; else pass "Y10 tunnel closed"; fi
+assert_eq "Y10 exit code" "143" "$RC"
+kill -KILL -- "-$Y_PID" 2>/dev/null || true
 
 h_done

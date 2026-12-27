@@ -11,6 +11,8 @@ import re
 from collections import Counter
 
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+# Python 3.9, the macOS system interpreter, has no ast.match_case.
+_BLOCK_NODES = tuple(getattr(ast, name) for name in ("stmt", "ExceptHandler", "match_case") if hasattr(ast, name))
 EXIT_REASON = "adds an early return or exit"
 BLOCK_REASON = "puts an assertion under a new condition or in another block"
 SHADOW_REASON = "defines a test or helper again, so the first one never runs"
@@ -282,7 +284,7 @@ def shape_py(text, helper=None):
             if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
                 shape.exits.append((type(node).__name__, squash(ast.unparse(node)), frames, place(), False))
             blocks = [(name, value) for name, value in ast.iter_fields(node)
-                      if isinstance(value, list) and value and isinstance(value[0], (ast.stmt, ast.ExceptHandler, ast.match_case))]
+                      if isinstance(value, list) and value and isinstance(value[0], _BLOCK_NODES)]
             if not blocks:
                 value = getattr(node, "value", None)
                 if isinstance(value, ast.Await):

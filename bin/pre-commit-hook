@@ -131,6 +131,11 @@ if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/(rules/
             echo "file, before committing."
             advised=1
         fi
+        if grep -q ' now names .*, which this change also edits, but no paths: glob matches it' <<< "$budget_fails"; then
+            echo "Add each changed file named above (or its directory) to that rule's paths:, or"
+            echo "end the line with <!-- paths-ok: <reason, 15+ characters> -->, before committing."
+            advised=1
+        fi
         if grep -q ' is path-scoped but .* no longer names it' <<< "$budget_fails"; then
             echo "Restore the stub pointer(s) above: name each path-scoped file in the body of"
             echo "the always-on file listed with it, before committing. If you removed that"

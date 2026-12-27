@@ -145,6 +145,15 @@ _other "unlisted rule" "rule NOT in allowlist" "Scope the unlisted rule(s) above
 rm "$REPO/.claude/rules/zz-extra.md"
 git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-extra.md
 
+# A path-scoped rule that newly names a changed file its globs miss (Check 3b).
+printf 'new\n' > "$REPO/zz-changed.txt"
+printf '%s\n' '---' 'paths: ".claude/rules/agent-tiering.md"' '---' '# cov' '`zz-changed.txt`' \
+    > "$REPO/.claude/rules/zz-cov.md"
+_other "uncovered named file" "now names zz-changed.txt, which this change also edits" \
+    "Add each changed file named above"
+rm "$REPO/.claude/rules/zz-cov.md" "$REPO/zz-changed.txt"
+git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-cov.md
+
 printf '%s\n' '---' 'paths: "bin/**"' '---' '# scoped' prose-style.md > "$REPO/.claude/rules/auto-commit.md"
 git -C "$REPO" add bin
 _other "allowlisted rule newly scoped" "allowlisted always-loaded rule missing" \

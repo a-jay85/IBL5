@@ -160,6 +160,80 @@ case_sb guard-hooks 0 "$OKMSG" bin/hooks/x.sh 1 "$ENVSB" "echo hi"
 case_sb guard-fixtures 0 "$OKMSG" bin/fixtures/x 1 "$ENVSB" "echo hi"
 case_sb guard-after-comments 0 "$OKMSG" c.sh 1 "$ENVSB" "# shellcheck shell=bash" "" "$GL" "echo hi"
 
+# zsh-tied variable names (backlog#2416). The harness has no suffix and is executable, so
+# the gate does not read its literal fixtures for this rule.
+ZMSG="zsh-tied variable name: "
+# Listed occurrences.
+case_fx tied-4581-wiring-match 1 "fixture.sh:3: $ZMSG" 'wiring_match() {' '    local path="$2"' '}'
+RECIPE="$DIR/recipe.sh"
+mk "$RECIPE" 'probe() { local path; command -v sed || echo NO-SED; }'
+run_gate --files "$RECIPE"
+expect tied-4581-hand-recipe 1 "recipe.sh:1: $ZMSG"
+if command -v zsh >/dev/null 2>&1; then
+    OUT=$(zsh -fc '. "$1"; probe' _ "$RECIPE" 2>&1) && RC=0 || RC=$?
+    expect tied-4581-hand-recipe-zsh-loses-sed 0 "NO-SED"
+    mk "$DIR/recipe-ok.sh" 'probe() { local rel; command -v sed || echo NO-SED; }'
+    OUT=$(zsh -fc '. "$1"; probe' _ "$DIR/recipe-ok.sh" 2>&1) && RC=0 || RC=$?
+    case "$OUT" in
+        *NO-SED*) fail "tied-4581-hand-recipe-zsh-renamed-keeps-sed (output: $OUT)" ;;
+        *) pass tied-4581-hand-recipe-zsh-renamed-keeps-sed ;;
+    esac
+else
+    echo "SKIP: tied-4581-hand-recipe zsh half (no zsh)"
+fi
+# Declaration cases.
+case_fx tied-local 1 "fixture.sh:2: $ZMSG" 'local path="$1"'
+case_fx tied-local-multi 1 "fixture.sh:2: $ZMSG" 'local root="$1" listed main path'
+case_fx tied-typeset-array 1 "fixture.sh:2: $ZMSG" 'typeset -a cdpath'
+case_fx tied-declare 1 "fixture.sh:2: $ZMSG" 'declare -r manpath=x'
+case_fx tied-readonly 1 "fixture.sh:2: $ZMSG" 'readonly fpath'
+case_fx tied-export 1 "fixture.sh:2: $ZMSG" 'export path=x'
+case_fx tied-local-oneline 1 "fixture.sh:2: $ZMSG" 'f() { local path; }'
+# Assignment cases.
+case_fx tied-assign 1 "fixture.sh:2: $ZMSG" 'path=/x'
+case_fx tied-assign-after-and 1 "fixture.sh:2: $ZMSG" '[ -n "$x" ] && path=1'
+case_fx tied-assign-case-arm 1 "fixture.sh:3: $ZMSG" 'case "$x" in' '    a) path=1 ;;' 'esac'
+case_fx tied-assign-append 1 "fixture.sh:2: $ZMSG" 'path+=x'
+# Read cases.
+case_fx tied-read-multi 1 "fixture.sh:2: $ZMSG" "while IFS=\$'\\t' read -r sha path <&3; do :; done"
+case_fx tied-read-if 1 "fixture.sh:2: $ZMSG" 'if read -r path; then :; fi'
+# For case.
+case_fx tied-for 1 "fixture.sh:2: $ZMSG" 'for path in a b; do' '    :' 'done'
+# Near misses.
+case_fx tied-near-upper 0 "$OKMSG" 'export PATH="/a:$PATH"'
+case_fx tied-near-suffix 0 "$OKMSG" 'local wpath="$1" cpath file_path path_x module_path=1'
+case_fx tied-near-subst 0 "$OKMSG" 'local n=$(basename path)'
+case_fx tied-near-array 0 "$OKMSG" 'local -a names=(path b)'
+case_fx tied-near-quoted 0 "$OKMSG" 'local msg="the path is bad"'
+case_fx tied-near-awk-v 0 "$OKMSG" "awk -v path=\"\$p\" 'x' f"
+case_fx tied-near-jq 0 "$OKMSG" "jq --arg path \"\$p\" '.path' f"
+case_fx tied-near-read-only-use 0 "$OKMSG" "printf '%s\\n' \"\$path\""
+case_fx tied-near-comment 0 "$OKMSG" '    # local path=1'
+# Marker cases.
+case_fx tied-marker 0 "$OKMSG" 'local path=1  # portability-ok: zsh never sources this'
+case_fx tied-marker-empty 1 "fixture.sh:2: $ZMSG" 'local path=1  # portability-ok:'
+# Scope cases: which files count as sourced.
+case_sb tied-exec-script 0 "$OKMSG" bin/tool 1 "$ENVSB" "$GL" 'local path=1'
+case_sb tied-exec-sh-suffix 1 "$ZMSG" bin/lib/x.sh 1 "$ENVSB" "$GL" 'local path=1'
+case_sb tied-nonexec-shebang 1 "$ZMSG" bin/lib/y 0 "$ENVSB" 'local path=1'
+# Extensionless lib.
+case_sb tied-nonexec-noshebang-lib 1 "$ZMSG" bin/lib/z 0 'local path=1'
+case_sb tied-nonexec-noshebang-elsewhere 0 "$OKMSG" bin/automouse/prompt-x 0 'local path=1'
+case_sb tied-python-lib 0 "$OKMSG" bin/lib/pricer 0 '#!/usr/bin/env python3' 'for path in files:'
+# A continued statement pending at end of file keeps that file's flag.
+mk "$DIR/pending.sh" 'local path \'
+mk "$DIR/next.py" '#!/usr/bin/env python3' 'x = 1'
+run_gate --files "$DIR/pending.sh" "$DIR/next.py"
+expect tied-pending-at-eof 1 "pending.sh:1: $ZMSG"
+# Other rules keep their old scope.
+case_sb tied-lib-no-stat-scan 0 "$OKMSG" bin/lib/w 0 "x=\$($ST -f %m f)"
+# Fix lines follow the hit kind.
+case_fx tied-fix-line 1 "fix: rename the variable" 'local path=1'
+case "$OUT" in
+    *"fix: put the GNU form first"*) fail "tied-only-no-stat-fix (output: $OUT)" ;;
+    *) expect tied-only-no-stat-fix 1 "$ZMSG" ;;
+esac
+
 mk "$DIR/tool.py" '#!/usr/bin/env python3' "os.system('$ST -f %m x')"
 run_gate --files "$DIR/tool.py"
 expect python-skipped 0 "$OKMSG"
@@ -176,6 +250,18 @@ expect files-without-paths 2 "--files needs at least one path"
 
 run_gate --files "$DIR/nope.sh"
 expect files-missing-path 2 "no such file"
+
+# The renamed libs read no $path, so no use was missed and no callee leans on a caller's local.
+orphans=""
+for lib in burndown critical-files git-helpers plan-overlap pr-armable tick-guards \
+    ui-change-classifier wt-gc-reap wt-pool; do
+    body=$(grep -v '^[[:space:]]*#' "$BIN/lib/$lib.sh")
+    if hits=$(grep -nE '\$\{?path([^[:alnum:]_]|$)' <<< "$body"); then
+        orphans+="$lib: $hits"$'\n'
+    fi
+done
+if [ -z "$orphans" ]; then pass renamed-libs-no-orphan-path-read
+else fail "renamed-libs-no-orphan-path-read (output: $orphans)"; fi
 
 run_gate --files "$SCRIPT" "$HARNESS"
 expect self-scan 0 "$OKMSG"

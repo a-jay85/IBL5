@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# bin/check-shell-portability — keep BSD-first stat calls and BSD-only date calls out of bin/ shell scripts.
+# bin/check-shell-portability — keep BSD-first stat calls, BSD-only date calls and zsh-tied
+# variable names out of bin/ shell scripts.
 #
 # On Linux, stat -f is filesystem-status mode. Given a format operand it prints text to
 # stdout and then exits 1, so a BSD-first fallback such as stat -f %m F || stat -c %Y F
@@ -23,6 +24,19 @@
 #     nor a comment is not the exact bash-version guard line. Exempt: files without
 #     the exec bit (sourced libs), bin/hooks/, any fixtures/ dir, and .github/.
 #
+#
+# zsh rule: zsh ties the lowercase arrays path, cdpath, fpath and manpath to PATH, CDPATH,
+# FPATH and MANPATH. A sourced lib that declares or writes one of them, when run under
+# zsh, loses its command lookup inside that function. The rule flags the declaration
+# builtins (local, typeset, declare, readonly, export), plain assignment, read, mapfile,
+# readarray, for and select. It reads only files a shell may source, decided in order:
+#   1. a name ending in .sh or .bash is sourced, whatever the exec bit;
+#   2. otherwise the exec bit means it is not sourced;
+#   3. otherwise a shell shebang on line 1 means sourced, any other shebang means not;
+#   4. otherwise, with no shebang, sourced only when the file sits directly in the lib
+#      folder under bin and its name has no dot.
+# An executed bash script is left out because zsh never runs its code.
+#
 # Statements: a backslash-continued line is joined to the next one, so a GNU-first call
 # on line 1 covers a BSD call on a continuation line. A hit is reported at the first
 # physical line of its statement.
@@ -40,7 +54,9 @@
 #
 # Limit: comment stripping is quote-blind. The first # at line start or after
 # whitespace starts a comment, even inside a quoted string. Comment-only lines are never
-# scanned, so this header may describe the pattern.
+# scanned, so this header may describe the pattern. The zsh rule does not see printf -v,
+# getopts or ${path:=x}. It reads an unquoted heredoc or a multi-line awk or Python body as
+# shell, so a wrong hit there takes the marker.
 #
 # Needs bash 4+; the version guard below stops it early under macOS /bin/bash 3.2.
 #
@@ -109,6 +125,19 @@ check_guard() {
     fi
 }
 
+# is_sourced <file>: 0 when a shell may source the file, so zsh may run its code.
+is_sourced() {
+    local f="$1" first=""
+    case "$f" in *.sh | *.bash) return 0 ;; esac
+    [ ! -x "$f" ] || return 1
+    IFS= read -r first < "$f" || true
+    case "$first" in
+        '#!'*sh*) return 0 ;;
+        '#!'*) return 1 ;;
+    esac
+    [[ "$f" =~ (^|/)bin/lib/[^/.]+$ ]]
+}
+
 FILES_MODE=0
 files=()
 while [ $# -gt 0 ]; do
@@ -168,9 +197,44 @@ if [ "${#files[@]}" -eq 0 ]; then
     exit 0
 fi
 
+tied_list=""
+for f in "${files[@]}"; do
+    if is_sourced "$f"; then tied_list+="$f"$'\n'; fi
+done
+
 read -r -d '' AWK_PROG <<'AWK' || true
 function report(f, n, t) { printf "%s:%d: %s\n", f, n, t; hits++ }
-function check() { if (marked) return; check_stat(); check_date() }
+BEGIN {
+    n_tied = split(ENVIRON["TIED_LIST"], tied_files, "\n")
+    for (i = 1; i <= n_tied; i++) if (tied_files[i] != "") is_tied[tied_files[i]] = 1
+    sp = "[[:space:]]"
+    nm = "(path|cdpath|fpath|manpath)"
+    # cp: where a command may start. pre: NAME=value words ahead of the command.
+    cp = "(^|[;&|()`]|(^|[[:space:];])([{!]|then|do|else|elif|if|while|until)[[:space:]])" sp "*"
+    pre = "([[:alnum:]_]+[+]?=[^[:space:];&|]*" sp "+)*"
+    asg_re = cp pre nm "[+]?="
+    dec_re = cp "((builtin|command)" sp "+)?(local|typeset|declare|readonly|export)" sp "+([^;&|]*" sp ")?" nm "([+]?=|[[:space:];&|)]|$)"
+    rd_re = cp pre "(read|mapfile|readarray)" sp "+([^;&|<>]*" sp ")?" nm "([[:space:];&|<>)]|$)"
+    for_re = cp "(for|select)" sp "+" nm "([[:space:];]|$)"
+}
+function check() {
+    if (marked) return
+    if (!skip) { check_stat(); check_date() }
+    if (tied) check_tied()
+}
+# squash <s> <re>: replace every match with Q, leftmost first.
+function squash(s, re) {
+    while (match(s, re)) s = substr(s, 1, RSTART - 1) "Q" substr(s, RSTART + RLENGTH)
+    return s
+}
+# Quoted text goes first, then (for declarations) $(...) and =(...) bodies, so a word
+# inside a value never reads as a declared name.
+function check_tied(    s, d) {
+    s = squash(buf, "\"([^\"\\\\]|\\\\.)*\"|\047[^\047]*\047")
+    d = squash(s, "[$=][(][^()]*[)]")
+    if (s ~ asg_re || d ~ dec_re || s ~ rd_re || s ~ for_re)
+        report(sfile, start, "zsh-tied variable name: " text)
+}
 function check_stat(    b, pre) {
     if (!match(buf, bsd_re)) return
     b = RSTART
@@ -187,8 +251,9 @@ FNR == 1 {
     if (cont) check()
     cont = 0
     skip = !(FILENAME ~ /\.(sh|bash)$/ || $0 ~ /^#!.*sh/)
+    tied = (FILENAME in is_tied)
 }
-skip { next }
+skip && !tied { next }
 {
     line = $0
     code = line
@@ -210,7 +275,7 @@ END {
 }
 AWK
 
-if out=$(awk -v bsd_re="$BSD_RE" -v gnu_re="$GNU_RE" \
+if out=$(TIED_LIST="$tied_list" awk -v bsd_re="$BSD_RE" -v gnu_re="$GNU_RE" \
     -v date_bsd_re="$DATE_BSD_RE" -v date_gnu_re="$DATE_GNU_RE" \
     "$AWK_PROG" "${files[@]}"); then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && [ "$bash_hits" -gt 0 ]; then exit 1; fi
@@ -218,11 +283,14 @@ case "$rc" in
     0) echo "check-shell-portability: OK (${#files[@]} files scanned)"; exit 0 ;;
     1)
         printf '%s\n' "$out"
-        if grep -qvF ': BSD date with no GNU fallback: ' <<< "$out"; then
+        if grep -qvE ': (BSD date with no GNU fallback|zsh-tied variable name): ' <<< "$out"; then
             echo "fix: put the GNU form first: stat -c <fmt> FILE || stat -f <fmt> FILE"
         fi
         if grep -qF ': BSD date with no GNU fallback: ' <<< "$out"; then
             echo "fix: add the GNU form to the same statement: date -v-1d +%F || date -d '1 day ago' +%F"
+        fi
+        if grep -qF ': zsh-tied variable name: ' <<< "$out"; then
+            echo "fix: rename the variable; zsh ties path, cdpath, fpath and manpath to PATH, CDPATH, FPATH and MANPATH"
         fi
         echo "fix: or end the line with # portability-ok: <reason> when the site is correct another way"
         echo "see .claude/rules/shell-portability.md"

@@ -226,11 +226,11 @@ bd_wt_list() {
 # Fail-closed by design (.claude/rules/shell-fail-open-probe.md): no probe failure
 # ever yields "idle", because "idle" releases the issue back into selection.
 bd_wt_state() {
-    local path="$1" branch="$2" st ahead raw dirty=0 prs
-    if ! st="$("$BD_GIT" -C "$path" status --porcelain 2>/dev/null)"; then
+    local wt_dir_path="$1" branch="$2" st ahead raw dirty=0 prs
+    if ! st="$("$BD_GIT" -C "$wt_dir_path" status --porcelain 2>/dev/null)"; then
         printf 'unknown\tgit status failed\n'; return 0
     fi
-    if ! ahead="$("$BD_GIT" -C "$path" rev-list --count origin/master..HEAD 2>/dev/null)"; then
+    if ! ahead="$("$BD_GIT" -C "$wt_dir_path" rev-list --count origin/master..HEAD 2>/dev/null)"; then
         printf 'unknown\tgit rev-list failed\n'; return 0
     fi
     if ! [[ "$ahead" =~ ^[0-9]+$ ]]; then

@@ -421,10 +421,13 @@ function note_assign(p, v,    nm, lv) {
 }
 # note_print: record that the variable or array nm holds a print flag. pvar: the value v is one
 # as it stands. psplit: v holds one among other words, so only an unquoted $nm, which bash
-# splits, passes it. Words inside a command substitution are not argv, so it is masked first.
+# splits, passes it. Words inside a command substitution are not argv, so it is masked first,
+# and the word of ${X:-word} stands in for the whole expansion.
 function note_print(nm, v,    n, i, w) {
     if (print_flag(v)) { pvar[nm] = 1; return }
-    n = split(sub_mask(v), w, /[ \t\n]+/)
+    v = open_defaults(sub_mask(v))
+    if (print_flag(v)) { pvar[nm] = 1; return }
+    n = split(v, w, /[ \t\n]+/)
     for (i = 1; i <= n && w[i] != "--"; i++) if (print_flag(w[i])) { psplit[nm] = 1; return }
 }
 # sub_mask: v with each $(...) and backtick span replaced by the plain word x. From a span
@@ -439,6 +442,25 @@ function sub_mask(v,    i, e, out) {
         else { out = out substr(v, i, 1); continue }
         if (!e) return out substr(v, i)
         out = out "x"; i = e
+    }
+    return out
+}
+# open_defaults: v with each ${X-word}, ${X:-word}, and the = and + forms, replaced by word
+# without its quotes. An expansion whose end cannot be found stays as it is.
+function open_defaults(v,    i, e, m, out, d) {
+    out = ""
+    for (i = 1; i <= length(v); i++) {
+        if (substr(v, i, 1) == "\\") { out = out substr(v, i, 2); i++; continue }
+        e = 0
+        if (substr(v, i, 2) == "${" && match(substr(v, i), /^\$\{([A-Za-z0-9_]+(\[[^]]*\])?|[@*]):?[-=+]/)) {
+            m = RLENGTH
+            e = perm_sub_end(v, i + 1)
+            if (!e) e = perm_sub_end(v, i + 1, 3)
+        }
+        if (!e) { out = out substr(v, i, 1); continue }
+        d = substr(v, i + m, e - i - m)
+        gsub(/"/, "", d); gsub(sprintf("%c", 39), "", d)
+        out = out open_defaults(d); i = e
     }
     return out
 }

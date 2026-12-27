@@ -239,6 +239,7 @@ class TradeOfferSaveFailureIntegrationTest extends DatabaseTestCase
             null, // cashConsiderationRepository (real)
             null, // season
             $validator,
+            salaryCapRepository: new \Repositories\SalaryCapRepository($this->db),
         );
     }
 

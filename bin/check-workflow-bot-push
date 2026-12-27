@@ -1,0 +1,2860 @@
+#!/usr/bin/env python3
+# gate-backtest-argv:
+# gate-backtest-reads: .github/workflows/*
+"""Check that a workflow job that pushes master survives a racing push.
+
+Rules: ibl5/docs/decisions (check-workflow-bot-push), backlog#2411
+
+Each `git push` in a `run:` body that can reach master is read with the shell
+around it. Rule ids:
+
+  no-retry      not in a readable retry loop, and no serializing job-level
+                `concurrency:` group. A retry loop has a tested push, a
+                `git pull`, or a `git fetch` with a rebase, merge, reset or
+                checkout onto what it fetched, and a nonzero `exit` after it or
+                on the last attempt.
+                A pull whose failure is hidden does not count.
+  silent-exit   the step can stop successfully without a landed push, an empty
+                diff, or an ownership test.
+  picks-a-side  a conflict is settled for one side with no ownership exit.
+  lost-commit   a reset or checkout to the remote branch, or `git rebase --skip`,
+                drops the commit and nothing commits again before the push.
+  swallowed     the push result is hidden, or a serialized job hides a failed rebase
+                and then pushes `HEAD:master`, which sends nothing.
+  force         a force push to master.
+  marker        a bypass marker with a short reason, or with nothing to waive.
+
+Bypass: `# bot-push-race-ok: <reason>` (15+ characters) as a comment line inside
+the job.
+
+What this gate cannot see:
+  - a push made inside a called script, action or reusable workflow;
+  - a step with a non-bash `shell:`;
+  - a loop over files that happens to hold a fetch and a push;
+  - a push that an `if` skips when the `if` does not test a pull, fetch, rebase
+    or merge itself, such as one that reads a flag;
+  - whether a regenerate loop really runs its generator again;
+  - whether an `exit 1` after the loop can fire, when a command, an `env:` key or
+    an earlier step sets the flag it tests.
+
+Usage: check-workflow-bot-push [workflow.yml ...]
+Default files are .github/workflows/*.yml and *.yaml under the current directory.
+
+Exit codes: 0 pass, 1 finding, 2 usage error or missing file, 3 unreadable
+shape or no files.
+"""
+import glob
+import os
+import re
+import shlex
+import sys
+
+GIT_PUSH = re.compile(r"\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b")
+# A key whose value is text for a reader. A `git push` in it never runs.
+PROSE_KEY = re.compile(r"(?:.*[-_])?(?:name|description|title|body|message|prompt|instructions)", re.I)
+COMMAND_START = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else|if|while|until|exec|eval|sudo|time|env)\s|!\s|\btimeout\s+\S+\s"
+                           r"|\s-[a-z]*c\s|\b[A-Za-z_]\w*=\S*\s)\s*[\"']*$")
+OPS = re.compile(r"&&|\|\||;;|<<<|<<|>>|>&|<&|&>|[();<>|&\n]")
+OWNED = re.compile(r"(?m)^\s*([A-Za-z_]\w*)=.*\$\{?GITHUB_SHA\}?\.\..*github-actions")
+OWNER_TESTS = ("-gt 0", "-ne 0", "-ge 1")
+SILENT = ("exit", "return", "break")
+SIDES = ("--theirs", "--ours", "-X", "--strategy-option")   # matched with startswith
+# Any commit SHA in the event counts, such as workflow_run.head_sha or pull_request.head.sha.
+PER_RUN = re.compile(r"github\.(?:sha|run_id|run_number|run_attempt|event\.head_commit|event\.after"
+                     r"|event\.(?:\w+\.)*(?:\w+_)?sha|event\.(?:workflow_run|check_run|check_suite)\.(?:id|run_number|head_commit))\b"
+                     r"|matrix\.|GITHUB_SHA")
+# Expressions with one value for every run that pushes master. `github.ref` counts apart from these.
+FIXED = re.compile(r"(?:github\.(?:workflow|job|repository|repository_owner|repository_id|base_ref"
+                   r"|event\.repository\.[\w.]+|event\.pull_request\.base\.ref)|vars\.\w+|true|false|null)")
+REF = ("github.ref", "github.ref_name")
+# A `workflow_run` job runs on master whichever branch started it, so this name needs a pin in the job's `if:`.
+RUN_BRANCH = "github.event.workflow_run.head_branch"
+HEAD_BRANCH = ("github.head_ref", "github.event.pull_request.head.ref")
+FULL_SHA = re.compile(r"\b[0-9a-f]{40}\b")
+BASE_REF = re.compile(r"\$\{\{\s*github\.(?:base_ref|event\.pull_request\.base\.ref)\s*\}\}")
+CONFLICT = re.compile(r"rebase-merge|rebase-apply|--unmerged|--diff-filter=U\b|MERGE_HEAD|REBASE_HEAD")
+MERGED = re.compile(r"github\.event\.pull_request\.merged(?:\s*==\s*true)?")
+UNMERGED = re.compile(r"!\s*github\.event\.pull_request\.merged|github\.event\.pull_request\.merged\s*(?:==\s*false|!=\s*true)"
+                      r"|github\.event\.action\s*(?:!=\s*'closed'|==\s*'(?!closed')\w+')")
+MARKER = re.compile(r"^ {4,}# bot-push-race-ok:[ \t]*(.*)$")
+REMOTE_REV = re.compile(r"^(?:refs/remotes/|origin/|upstream/|FETCH_HEAD)|@\{(?:u|upstream)\}")
+COMMITS = ("commit", "cherry-pick", "am", "merge", "revert")   # each puts a commit back after a reset
+SYNCS = ("pull", "fetch", "rebase", "merge")
+QUIET_FLAGS = ("-q", "--quiet", "-f", "--force", "-m", "--merge")   # do not change which branch is meant
+# `$(git ...)` or its backquote form as a whole word, with no pipe or second command inside.
+OUTPUT_OF_GIT = re.compile(r"\$\(\s*(git [^|;&<>()`\n]*)\)|`\s*(git [^|;&<>()`\n]*)`")
+PR_ONLY = "github.event_name == 'pull_request'"
+MASTER_NAMES = ("master", "refs/heads/master")
+PR_FIELDS = re.compile(r"github\.(?:event\.(?:pull_request\b|number$)|head_ref$)")
+NO_OPS = ("true", ":", "echo", "printf", "sleep")
+NEW_BRANCH = ("-b", "-B", "-c", "-C", "--create", "--force-create")
+# A heredoc on a line with one of these words can run its body.
+RUNS_BODY = re.compile(r"\b(?:ba|da|k|z)?sh\b|\b(?:ssh|eval|source|python[\d.]*|perl|ruby|node|php)\b|\|\s*$")
+GH_TEXT = ("pr", "issue", "release", "api")   # gh commands whose arguments are plain data
+PLAIN_IF = "github.event_name == 'push' && github.ref == 'refs/heads/master'"
+# Jobs that exited 0 on a conflict when this gate landed. Closed list: never add to it.
+# The value says whether the pin also needs workflow-level cancel-in-progress: true.
+KNOWN_DROPS = {("tests.yml", "regen-codebase-map"): False,
+               ("migration-safety.yml", "regen-schema-dump"): True}
+# A destination held in a variable, read by hand: PR head branches from a PR list.
+NOT_MASTER = {("rebase-prs.yml", "rebase", "${branch}")}
+
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1(?!<)")
+# `$((1 << n))` on one line: its `<<` is a shift. One pair of brackets may stand in another.
+ONE_LINE_SUM = re.compile(r"\(\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\)\)")
+ASSIGN = re.compile(
+    r"(?m)(?:^|[;&|({]|\b(?:then|do|else|export|local|readonly)\b)[ \t]*"
+    r"([A-Za-z_]\w*)=(\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\s;&|)]*)")
+# The first place where a step can branch: what stands before it always runs.
+BRANCHES = re.compile(r"&&|\|\||[{(]|\b(?:if|while|until|for|case|function)\b")
+FOR_VAR = re.compile(r"\bfor\s+([A-Za-z_]\w*)\b")
+READ_VARS = re.compile(
+    r"(?m)(?:^|[;&|]|\b(?:while|until|if|do|then)\b)[ \t]*(?:IFS=\S*[ \t]+)?read\b([^;\n|&<]*)")
+REDIRECTS = ("<", ">", ">>", ">&", "<&", "<<", "<<<", "&>")
+DELETES = re.compile(r"--delete|-[fnquv46]*d[dfnquv46]*")
+TAKES_VALUE = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
+# The head branch of a pull request. Outside a pull request it is empty, so a default applies.
+# preprocess() has already dropped spaces, quotes and `||` from a `${{ }}`.
+HEAD_REF = re.compile(r"\$GITHUB_HEAD_REF|\$\{GITHUB_HEAD_REF(?::?-.*)?\}"
+                      r"|\$\{\{github\.(?:head_ref|event\.pull_request\.head\.ref)[^{}]*\}\}")
+CURRENT_BRANCH = ("", "HEAD", "@", "$GITHUB_REF_NAME", "${GITHUB_REF_NAME}",
+                  "${{github.ref_name}}", "${{github.ref}}")
+
+
+_VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
+GLOBAL_OPTS = re.compile(
+    r"\bgit(?:\s+(?:-[Cc]\s+" + _VALUE + r"|--(?:git-dir|work-tree)\s+" + _VALUE
+    + r"|--[\w-]+(?:=" + _VALUE + r")?|-[pP]))+\s+push\b")
+
+
+class Unreadable(Exception):
+    pass
+
+
+def pushes(text):
+    """GIT_PUSH matches, after dropping global options it cannot read past."""
+    return GIT_PUSH.findall(GLOBAL_OPTS.sub("git push", text))
+
+
+class Frame:
+    def __init__(self, kind, state):
+        self.kind = kind
+        self.state = state
+        self.conds = [[]]
+        self.until = False
+        self.sets = set()       # variables a loop assigns
+        self.assigns = []       # (names, index, stand-in command) for each such assignment
+        self.case = ""          # "subject", "pattern" or "arm" when the frame is a `case`
+
+
+class Group:
+    """A `( )`, `{ }`, if, case, loop or function body."""
+    def __init__(self, kind, first=0, prev="\n"):
+        self.kind = kind
+        self.first = first      # index of its first command
+        self.prev = prev        # operator before it opens
+        self.end = 0            # index of its last command
+        self.next = "\n"        # operator after it closes
+        self.neg = False        # `!` stands before it
+        self.sub = False        # it is a `$( )`
+        self.name = ""          # of a function
+        self.arg = False        # a `$( )` in the words of a command, whose own status counts
+
+
+class Cmd:
+    def __init__(self, words, prev, neg, frames, braces, groups):
+        self.words = words
+        self.prev = prev
+        self.next = "\n"
+        self.neg = neg
+        self.frames = frames
+        self.braces = braces
+        self.groups = groups
+        self.stale = False      # a local diff while a commit waits for its push: says nothing about it
+        self.lost = False       # a nonzero exit whose status cannot fail the step
+        self.beside = []        # what `words` leaves out: redirect targets and leading `NAME=value`
+        self.after = []         # (names, stand-in command) for each assignment before the next command
+        self.open_env = False   # on the first command: any variable may be set outside the step
+        self.before = []        # on the first command: the same, for what is set ahead of it
+
+
+class Step:
+    def __init__(self):
+        self.run = None
+        self.line = 0
+        self.folded = False
+        self.cond = ""
+        self.soft = False
+        self.env = {}           # its `env:`; None when the gate cannot read it
+        self.shell = None       # its `shell:`; None when the job or workflow default applies
+        self.pipefail = False   # `shell: bash` turns it on, the default shell does not
+        self.errexit = True     # `shell: bash {0}` leaves it off
+        self.refs = [None]      # literal refs the checkouts before this step may have left, last one last
+        self.fresh = False      # a checkout ran since the last `run:` step
+        self.again = False      # one that may be skipped did, and it can leave master checked out
+        self.moved = None       # branch an earlier `run:` step switched to
+        self.committed = False  # an earlier `run:` step left a commit that no step pushed
+        self.pulls = {}         # how earlier steps told `git pull` to join two branches
+        self.stuck = None       # a rebase in an earlier `run:` step that can stop halfway and go unnoticed
+
+
+class Job:
+    def __init__(self, file, name, start):
+        self.file = file
+        self.name = name
+        self.start = start
+        self.cond = ""
+        self.soft = False
+        self.serial = False
+        self.no_group = 0       # line of a `concurrency:` whose group the gate cannot read
+        self.wf_cancels = False
+        self.events = set()     # event names under `on:`
+        self.wf_env = {}        # `env:` of the workflow; None when the gate cannot read it
+        self.env = {}           # `env:` of the job, the same way
+        self.shell = None       # `defaults: run: shell:`
+        self.writes_env = False # a step writes `$GITHUB_ENV`
+        self.pr_only = False    # the workflow runs on nothing but `pull_request`
+        self.pr_closed = False  # its `pull_request` types include `closed`, so a run can follow a merge
+        self.no_pr = False      # it never runs for a pull request, so those fields are empty
+        self.group = ""
+        self.marker = None      # (line, reason)
+        self.steps = []
+        self.findings = []      # (line, rule, detail)
+        self.unreadable = []    # (line, detail)
+        self.passes = []
+
+
+# ---- shell reader -----------------------------------------------------------
+
+def lex(text):
+    lx = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
+    lx.whitespace, lx.commenters, lx.whitespace_split = " \t\r", "", True
+    for tok in lx:
+        if tok and not tok.strip("();<>|&\n"):
+            yield from ((True, op) for op in OPS.findall(tok))
+        else:
+            yield False, tok
+
+
+def preprocess(body):
+    """Make each `${{ }}` one plain word. clean() drops the comments, because it reads quotes."""
+    return re.sub(r"\$\{\{.*?\}\}", lambda m: re.sub(r"[\s\"'|&();<>]", "", m.group(0)),
+                  body, flags=re.S)
+
+
+def clean(text, bodies=None):
+    """Drop shell comments and heredoc bodies, reading quotes the way bash does.
+
+    A `#` or `<<` inside a quoted string is plain text. `$(` inside double quotes
+    starts unquoted shell again, so each level keeps its own [quote, parens].
+    One-line arithmetic is copied as it stands.
+    A backslash at a line end joins two lines, except inside a comment.
+    `bodies` collects (opening line, body, closed) for every dropped heredoc.
+    """
+    out, levels, pending = [], [["", 0]], []
+    i, size = 0, len(text)
+    while i < size:
+        char, quote = text[i], levels[-1][0]
+        sums = ONE_LINE_SUM.match(text, i + (char == "$")) if quote != "'" and (char == "$" or not quote) else None
+        if sums:
+            out.append(text[i:sums.end()])
+            i = sums.end()
+            continue
+        if char == "\\" and quote != "'":
+            out.append(" " if text[i + 1:i + 2] == "\n" else text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            if quote == '"' and text.startswith("$(", i):
+                levels.append(["", 0])
+                out.append("$(")
+                i += 2
+                continue
+            if char == quote:
+                levels[-1][0] = ""
+        elif char in "\"'":
+            levels[-1][0] = char
+        elif char == "(":
+            levels[-1][1] += 1
+        elif char == ")":
+            if levels[-1][1]:
+                levels[-1][1] -= 1
+            elif len(levels) > 1:
+                levels.pop()
+        elif char == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            end = text.find("\n", i)
+            i = size if end < 0 else end
+            continue
+        elif char == "<":
+            opener = HEREDOC.match(text, i)
+            if opener:
+                pending.append(opener.group(2))
+                out.append(opener.group(0))
+                i = opener.end()
+                continue
+        elif char == "\n" and pending:
+            out.append(char)
+            opening = "".join(out)[:-1].rsplit("\n", 1)[-1]
+            i += 1
+            begin = i
+            while pending and i < size:
+                end = text.find("\n", i)
+                end = size if end < 0 else end
+                if text[i:end].strip() == pending[0]:
+                    pending.pop(0)
+                i = end + 1
+            if bodies is not None:
+                bodies.append((opening, text[begin:i], not pending))
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def close_sub(text, i):
+    """Index after the `)` that closes a `$(` whose body starts at i, or -1."""
+    depth, quote = 1, ""
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote != "'" and text.startswith("$(", i):
+            i = close_sub(text, i + 2)
+            if i < 0:
+                return -1
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if not depth:
+                return i + 1
+        i += 1
+    return -1
+
+
+# Text after which `((` opens an arithmetic command.
+BEFORE_ARITHMETIC = re.compile(r"(?:^|[\n;&|!({]|(?<![\w$-])(?:if|elif|else|while|until|then|do|for|time))$")
+
+
+def close_arithmetic(text, i):
+    """Index after the `))` that closes the `((` at i, or -1 when it opens two subshells."""
+    depth = 2
+    for j in range(i + 2, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        if depth == 1:
+            return j + 2 if text.startswith("))", j) else -1
+    return -1
+
+
+# The `2` of `2>&1`. It must touch the operator: the `1` of `exit 1 >&2` is an argument.
+FD = re.compile(r"(?<![^\s;&|()])(?<![<>]&)\d+(?=[<>])")
+
+
+def fold(text):
+    """Make each `$( )` and each unquoted backtick pair one quoted piece of its word.
+
+    `(( expr ))` becomes `let "expr"`, which bash defines as the same command. Cut at its
+    parentheses, `n >= 3` would read as a redirect.
+
+    `git push origin $(git branch --show-current) || true` is one command, and the
+    parentheses would cut it. A body that holds a push stays shell text, and so does
+    `name=$( )`, whose status is the status of the assignment.
+
+    The file descriptor before a redirect goes, so that it never reads as a word.
+    """
+    out, quote, i = [], "", 0
+    while i < len(text):
+        char, body, end = text[i], "", -1
+        if char == "\\" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote != "'" and text.startswith("$(", i):
+            end = close_sub(text, i + 2)
+            body = text[i:end] if end > 0 else ""
+            if not quote and not body.startswith("$((") \
+                    and re.search(r"(?:^|[\s;&|(])[A-Za-z_]\w*\+?=$", text[max(0, i - 80):i]):
+                body = ""
+        elif not quote and char == "`":
+            end = text.find("`", i + 1) + 1
+            body = "$(%s)" % text[i + 1:end - 1] if end > 0 else ""
+        if body and not pushes(body):
+            mark = "" if quote else '"'
+            out.append(mark + re.sub(r'([\\"])', r"\\\1", body) + mark)
+            i = end
+            continue
+        if not quote and text.startswith("((", i) and BEFORE_ARITHMETIC.search(text[:i].rstrip(" \t")[-8:]):
+            end = close_arithmetic(text, i)
+            body = text[i + 2:end - 2].replace('"', "") if end > 0 else ""
+            if body and not pushes(body):
+                out.append('let "%s"' % body.replace("\\", "\\\\"))
+                if re.match(r"[ \t]*(?:then|do|\{)(?!\w)", text[end:]):
+                    out.append(";")            # `if (( n )) then` needs no separator
+                i = end
+                continue
+        if not quote and FD.match(text, i):
+            i = FD.match(text, i).end()
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def tokens(text):
+    try:
+        return list(lex(fold(text)))
+    except ValueError as err:
+        raise Unreadable("shell text does not lex: %s" % err)
+
+
+def walk(toks):
+    """Turn (is_op, token) pairs into commands."""
+    cmds, stack, words, braces, groups, early = [], [], [], [], [], []
+    state = {"prev": "\n", "neg": False, "closed": False, "group": None, "fn": "", "name": "", "beside": [], "arg": False, "sub": None}
+
+    def leave(kind):
+        for k in range(len(groups) - 1, -1, -1):
+            if groups[k].kind == kind:
+                state["group"] = groups[k]
+                groups[k].end = len(cmds) - 1
+                if groups[k].neg:
+                    negate(groups[k])
+                del groups[k:]
+                return
+
+    def negate(group):
+        """`! ( a && b )` and `! out=$( a && b )` turn the status of the last list around."""
+        n = len(cmds) - 1
+        while n >= 0 and group in cmds[n].groups:
+            cmds[n].neg = not cmds[n].neg
+            if cmds[n].prev not in ("&&", "||", "|"):
+                return
+            n -= 1
+
+    def end(sep):
+        """Close the command that ends at `sep`; True when a `!` still waits for its command."""
+        body = list(words)
+        waiting = state["neg"]
+        del words[:]
+        names, beside = [], state["beside"]
+        state["beside"] = []
+        while body and re.match(r"[A-Za-z_]\w*\+?=", body[0]):
+            beside.append(body.pop(0))
+            names.append(re.match(r"\w+", beside[-1]).group(0))
+        frames = tuple((f, f.state, len(f.conds) - 1) for f in stack)
+        # `(( pushed = 1 ))` sets the variable as `pushed=1` does.
+        noted = re.match(r"\s*([A-Za-z_]\w*)\s*\+?=(?!=)", body[1]) if body[:1] == ["let"] and len(body) == 2 else None
+        if noted:
+            names, beside = [noted.group(1)], beside + body[1:]
+            body = body if stack and stack[-1].state == "header" else []
+        if noted or (not body and names):
+            stand_in = Cmd(["="], state["prev"], False, frames, tuple(braces), tuple(groups))
+            stand_in.beside = beside
+            (cmds[-1].after if cmds else early).append((names, stand_in))
+            for f in stack:
+                f.sets.update(names)
+                f.assigns.append((names, len(cmds), stand_in))
+        if body:
+            cmd = Cmd(body, state["prev"], state["neg"], frames, tuple(braces), tuple(groups))
+            cmd.next, cmd.beside = sep, beside
+            cmds.append(cmd)
+            if stack and stack[-1].kind == "if" and stack[-1].state == "cond":
+                stack[-1].conds[-1].append(cmd)
+        else:
+            if beside and not names and cmds:
+                cmds[-1].beside.extend(beside)     # `{ echo x; } >> "$file"`
+            if sep == "\n" and state["prev"] in ("&&", "||", "|") and not beside:
+                return False
+            if state["group"]:
+                state["group"].next = sep
+            # `( git push ) || true` and `{ git push; } || true`
+            if sep in ("||", "|", "&") and state["closed"] and cmds:
+                cmds[-1].next = sep
+        # `git push || x=1 && break`: the assignment is not kept, the `||` still counts.
+        if body or not names or sep != "&&" or state["prev"] != "||":
+            state["prev"] = sep
+        state["neg"] = False
+        return waiting and not body
+
+    def top(kind, word):
+        if not stack or stack[-1].kind != kind:
+            raise Unreadable("`%s` with no open %s" % (word, kind))
+        return stack[-1]
+
+    def add(body):
+        """Append a plain command that no token ends."""
+        frames = tuple((f, f.state, len(f.conds) - 1) for f in stack)
+        cmds.append(Cmd(body, "\n", False, frames, tuple(braces), tuple(groups)))
+        return cmds[-1]
+
+    def read_case(frame, is_op, tok):
+        """Read one token of `case word in`, or of the patterns before an arm.
+
+        The arms work like those of an if: `*` is the else, and a run that no pattern
+        matches skips them all.
+        """
+        if frame.case == "subject":
+            if is_op:
+                raise Unreadable("a `case` whose word the gate cannot parse")
+            if tok != "in" or not words:
+                words.append(tok)
+                return
+            head = add(["case"] + words)
+            head.prev, frame.conds[0] = state["prev"], [head]
+            del words[:]
+            frame.case = "pattern"
+        elif not is_op:
+            if tok == "esac" and not words:
+                close_case(frame)
+            else:
+                words.append(tok)
+        elif tok == ")":
+            if frame.state != "cond" and "*" not in words:
+                frame.conds.append(frame.conds[0])
+            frame.state = "else" if "*" in words else "then"
+            frame.case = "arm"
+            del words[:]
+            state.update(prev="\n", neg=False, closed=False, group=None)
+            frame.first = len(cmds)
+        elif tok not in ("(", "|", "\n"):
+            raise Unreadable("a `case` pattern the gate cannot parse")
+
+    def close_arm(frame):
+        if frame.case == "arm" and frame.first == len(cmds):
+            add([":"])                         # an empty arm still is a way through
+        frame.case = "pattern"
+
+    def close_case(frame):
+        close_arm(frame)
+        stack.pop()
+        leave("case")
+        state.update(prev="\n", neg=False, closed=False)
+
+    skip_word = False
+    for is_op, tok in toks:
+        if stack and stack[-1].case in ("subject", "pattern"):
+            read_case(stack[-1], is_op, tok)
+            continue
+        if is_op and tok == ";;" and stack and stack[-1].case:
+            end("\n")
+            state["group"], skip_word = None, False
+            close_arm(stack[-1])
+            continue
+        if is_op:
+            skip_word = False
+            if tok in REDIRECTS:
+                skip_word = True
+                continue
+            if tok == "(" and words[:-1] in ([], ["function"]) \
+                    and re.fullmatch(r"[A-Za-z_][\w-]*", "".join(words[-1:])):
+                state["fn"] = "("                      # `name (` can only open a function
+                state["name"] = words[-1]
+                del words[:]
+                continue
+            if tok == ")" and state["fn"] == "(":
+                state["fn"] = "body"
+                continue
+            before = state["prev"] if not words else "\n"
+            # `export OUT=$( )` returns the status of `export`. A plain `OUT=$( )` keeps its own.
+            sub = tok == "(" and words[-1:] != ["$"] * len(words) and words[-1].endswith("$")
+            arg = sub and (state["arg"] or not all(re.match(r"[A-Za-z_]\w*\+?=", w) for w in words))
+            open_sub = [g for g in groups if g.kind == "("][-1:] if tok == ")" else []
+            state["arg"] = any(g.arg for g in open_sub)
+            state["sub"] = open_sub[0] if open_sub and open_sub[0].sub else None
+            waiting = end(tok)
+            state["group"] = None
+            if tok == "(":
+                groups.append(Group("(", len(cmds), before))
+                groups[-1].neg, groups[-1].arg, groups[-1].sub = waiting, arg, sub
+            elif tok == ")":
+                state["closed"] = True
+                leave("(")
+            continue
+        if state["sub"] and not re.match(r"[A-Za-z_]\w*\+?=", tok):
+            state["sub"].arg = True            # `OUT=$( ) make`: the status is that of `make`
+        state["sub"] = None
+        if skip_word:
+            skip_word = False
+            state["beside"].append(tok)
+            continue
+        if tok == "{" and words[:1] == ["function"]:
+            state["name"] = words[-1]
+            del words[:]
+            state["fn"] = "body"
+        if not words:
+            keyword = True
+            if tok == "!":
+                state["neg"] = True
+                continue
+            elif tok == "if":
+                stack.append(Frame("if", "cond"))
+                groups.append(Group("if", len(cmds), state["prev"]))
+            elif tok == "elif":
+                frame = top("if", tok)
+                frame.conds.append([])
+                frame.state = "cond"
+            elif tok in ("then", "else"):
+                top("if", tok).state = tok
+            elif tok == "case":
+                stack.append(Frame("if", "cond"))
+                stack[-1].case = "subject"
+                groups.append(Group("case", len(cmds), state["prev"]))
+                state["closed"], state["group"] = False, None
+                continue
+            elif tok == "esac":
+                if not top("if", tok).case:
+                    raise Unreadable("`esac` with no open case")
+                close_case(stack[-1])
+                continue
+            elif tok == "fi":
+                top("if", tok)
+                stack.pop()
+                leave("if")
+            elif tok in ("while", "until"):
+                stack.append(Frame("loop", "cond"))
+                groups.append(Group("loop", len(cmds), state["prev"]))
+                stack[-1].until = tok == "until"
+            elif tok in ("for", "select"):
+                stack.append(Frame("loop", "header"))
+                groups.append(Group("loop", len(cmds), state["prev"]))
+            elif tok == "do":
+                if stack and stack[-1].kind == "loop":
+                    stack[-1].state = "body"
+            elif tok == "done":
+                top("loop", tok)
+                stack.pop()
+                leave("loop")
+            elif tok in ("{", "}"):
+                state["closed"] = tok == "}"
+                if tok == "{":
+                    kind = "function" if state["fn"] else "{"
+                    groups.append(Group(kind, len(cmds), state["prev"]))
+                    groups[-1].neg, state["neg"] = state["neg"], False
+                    groups[-1].name = state["name"] if kind == "function" else ""
+                    braces.append(groups[-1])
+                    state["fn"], state["group"] = "", None
+                else:
+                    if braces:
+                        braces.pop()
+                    leave("function" if [g for g in groups if g.kind in ("{", "function")][-1:]
+                          and [g for g in groups if g.kind in ("{", "function")][-1].kind == "function"
+                          else "{")
+                continue
+            else:
+                keyword = False
+            if keyword:
+                state["prev"] = "\n"
+                state["closed"] = False
+                if tok not in ("fi", "done"):
+                    state["group"] = None
+                continue
+        state["closed"], state["group"] = False, None
+        words.append(tok)
+    end("\n")
+    if stack:
+        raise Unreadable("`%s` block is never closed" % stack[-1].kind)
+    if cmds:
+        cmds[0].before = early
+    return cmds
+
+
+def git_args(words):
+    """(subcommand, arguments) for a git command, else (None, [])."""
+    if not words or words[0] != "git":
+        return None, []
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    if i >= len(words):
+        return None, []
+    return words[i], words[i + 1:]
+
+
+def pull_setting(key, value):
+    """{"rebase" or "ff": value} for a setting that tells `git pull` how to join two branches."""
+    key = key.lower()
+    if key == "pull.ff":
+        return {"ff": value.lower()}
+    return {"rebase": value} if re.fullmatch(r"pull\.rebase|branch\..+\.rebase", key) else {}
+
+
+def pull_settings(cmds):
+    """What the `git config` commands in `cmds` set for `git pull`."""
+    out = {}
+    for c in cmds:
+        sub, args = git_args(c.words)
+        named = [a for a in args if not a.startswith("-")] if sub == "config" else []
+        if len(named) == 3 and named[0] == "set":
+            named = named[1:]
+        if len(named) == 2:
+            out.update(pull_setting(*named))
+    return out
+
+
+def joins_diverged(c, settings):
+    """True for a `git pull` that can join the run's commit with a newer remote one.
+
+    With no mode on the command line or in `settings`, git stops with "Need to
+    specify how to reconcile divergent branches". `--ff-only` stops as well.
+    """
+    args = git_args(c.words)[1]
+    head = c.words[1:len(c.words) - len(args) - 1]
+    settings = dict(settings)
+    for flag, word in zip(head, head[1:]):
+        if flag == "-c":
+            settings.update(pull_setting(*(word.split("=", 1) if "=" in word else (word, "true"))))
+    if args and args[0].startswith("$"):
+        return True                            # the options are in a variable
+    ff = [a for a in args if a in ("--ff", "--no-ff", "--ff-only")]
+    if ff:
+        return ff[-1] != "--ff-only"
+    if any(re.fullmatch(r"--(?:no-)?rebase(?:=.*)?|-[qvnkaf46]*r[a-z]*", a) for a in args):
+        return True
+    if "ff" in settings:
+        return settings["ff"] != "only"
+    return "rebase" in settings
+
+
+def output_test(c):
+    """The git command whose empty output `[ -z "$(git ...)" ]` or `[ -n ... ]` tests, else (None, []).
+
+    Only output that is empty exactly when nothing changed counts.
+    """
+    w = c.words
+    if w and w[0] in ("[", "[["):
+        w = w[1:-1]
+    elif w and w[0] == "test":
+        w = w[1:]
+    else:
+        return None, []
+    inner = OUTPUT_OF_GIT.fullmatch(w[1]) if len(w) == 2 and w[0] in ("-z", "-n") else None
+    if not inner:
+        return None, []
+    sub, args = git_args((inner.group(1) or inner.group(2)).split())
+    if sub == "status":
+        branch = any(re.fullmatch(r"--branch|-(?!-)\w*b\w*", a) for a in args)
+        shown = any(re.fullmatch(r"--porcelain(?:=\w+)?|--short|-(?!-)\w*s\w*", a) for a in args)
+        return (sub, args) if shown and not branch else (None, [])
+    silenced = any(a in ("--quiet", "-s", "--no-patch") or a.startswith("--diff-filter") for a in args)
+    return (sub, args) if sub == "diff" and not silenced else (None, [])
+
+
+def lands(c, passes=True):
+    """True when `c` passing (or failing, for passes=False) means a landed push or an empty diff."""
+    full = output_test(c)[0] is not None and "-n" in c.words[1:3]
+    return landed(c) and (c.neg != full) != passes
+
+
+def landed(c):
+    if c.stale:
+        return False
+    if output_test(c)[0]:
+        return True
+    sub, args = git_args(c.words)          # (None, []) when c is not a git command
+    if sub == "diff" and "--exit-code" in args:
+        return True
+    return sub == "push" or (sub == "diff" and "--quiet" in args)
+
+
+def shows_landed(c):
+    """True when success of `c` means the remote has the commit.
+
+    A `git diff --quiet` that names no other ref passes on any clean tree, pushed or not.
+    """
+    sub, args = git_args(c.words)
+    refs = args[:args.index("--")] if "--" in args else args
+    return landed(c) and not c.neg and (
+        sub == "push" or any(a != "HEAD" and not a.startswith("-") for a in refs))
+
+
+def loud(c):
+    w = c.words
+    if c.prev == "||" and w in (["exit"], ["return"], ["exit", "$?"], ["return", "$?"]):
+        return True                            # the status is still the one that failed
+    return len(w) > 1 and w[0] in ("exit", "return") and w[1].isdigit() and int(w[1]) > 0
+
+
+def fatal(c):
+    """True for a nonzero exit that fails the step, unlike the one in `( exit 1 ) || true`."""
+    return loud(c) and not c.lost
+
+
+def exit_values(c, names):
+    """What `exit "$rc"` can end with, for `names` as `unlanded` gives them; None when the gate cannot tell."""
+    m = re.fullmatch(VARIABLE, c.words[1]) if len(c.words) == 2 and c.words[0] in ("exit", "return") else None
+    return names.get(m.group(1)) if m and names else None
+
+
+def tests_owner(c, owned):
+    w = c.words
+    return (not c.neg and len(w) >= 4 and w[0] in ("[", "[[")
+            and w[1].strip("${}") in owned and " ".join(w[2:4]) in OWNER_TESTS)
+
+
+def same_path(outer, inner):
+    """True when a command in frames `inner` runs only where `outer` runs."""
+    return inner[:len(outer)] == outer
+
+
+def follows_landed(cmds, i):
+    """True when only `&&` leads from a landed push to cmds[i], also into `{ }`."""
+    n, depth, prev = i, len(cmds[i].braces), cmds[i].prev
+    while True:
+        at = n
+        while n and prev == "&&":
+            n -= 1
+            while n and cmds[n].prev == "|":
+                n -= 1
+            if lands(cmds[n]) and same_path(cmds[n].frames, cmds[i].frames):
+                return True
+            prev = cmds[n].prev
+        # `[ -n "$(git status --porcelain)" ] || exit 0`: the exit runs only when that test fails.
+        if n and n == at and prev == "||" and cmds[n - 1].prev not in ("&&", "||", "|") \
+                and lands(cmds[n - 1], False) and same_path(cmds[n - 1].frames, cmds[i].frames):
+            return True
+        if not depth or prev == "||":
+            return False
+        depth -= 1
+        brace = cmds[i].braces[depth]
+        if brace.first <= n:
+            n, prev = brace.first, brace.prev
+
+
+def outlives_failed_push(cmds, i):
+    """True when a push before cmds[i] leaves the path to it on failure, as `git push || continue` does."""
+    for n in range(i):
+        push, last = cmds[n], None
+        if git_args(push.words)[0] != "push":
+            continue
+
+        def leaves(c):
+            return c.words[0] in ("continue", "break", "exit", "return") \
+                and not any(g.kind == "(" and g not in push.groups for g in c.groups)
+
+        path, groups, j = push.frames, push.groups, chain_end(cmds, n)
+        if path and path[-1][1] == "cond":
+            path, groups = path[:-1], groups[:-1]
+            arm = [m for p in failed_paths(cmds, None, n, path)[1:]
+                   for m in range(n + 1, i) if same_path(p, cmds[m].frames)]
+            if any(leaves(cmds[m]) and len(cmds[m].frames) == len(path) + 1 and always_runs(cmds, m, arm[0])
+                   for m in arm):
+                last = arm[-1]
+        elif push.prev not in ("&&", "||", "|") and not push.neg and cmds[j].next == "||" \
+                and fails_after(cmds, j, leaves):
+            last = next((b.end for b in cmds[j + 1].braces if b not in push.braces), j + 1)
+        if last is not None and last < i and same_path(path, cmds[i].frames) and same_path(groups, cmds[i].groups) \
+                and not any(git_args(c.words)[0] == "commit" for c in cmds[last + 1:i]):
+            return True
+    return False
+
+
+def safe_exit(cmds, i, owned):
+    """'landed', 'owner', or '' for the exit at cmds[i]."""
+    c = cmds[i]
+    if follows_landed(cmds, i) or outlives_failed_push(cmds, i):
+        return "landed"
+    for frame, state, k in c.frames:
+        if frame.kind != "if":
+            continue
+        cond = frame.conds[k]
+        if state == "then":
+            if not any(x.next == "||" for x in cond) and any(lands(x) for x in cond):
+                return "landed"
+            if len(cond) == 1 and tests_owner(cond[0], owned):
+                return "owner"
+        elif state == "else" and len(frame.conds) == 1 and len(cond) == 1 and lands(cond[0], False):
+            return "landed"
+    return ""
+
+
+def pinned(job):
+    need = KNOWN_DROPS.get((job.file, job.name))
+    return need is not None and job.cond == PLAIN_IF and (job.wf_cancels or not need)
+
+
+def in_conflict(c):
+    """True where a pin covers the exit: a pull, rebase or merge failed, and an `if` found a conflict.
+
+    A failed pull alone may be the network or auth, which must stay red.
+    """
+    return any(f.kind == "if" and git_args(x.words)[0] in ("pull", "rebase", "merge")
+               for f, _, k in c.frames for cond in f.conds[:k + 1] for x in cond) \
+        and any(f.kind == "if" and state == "then" and finds_conflict(f.conds[k]) for f, state, k in c.frames)
+
+
+def finds_conflict(cond):
+    """True when the condition can hold only after git stopped on a conflict."""
+    hits = [bool(CONFLICT.search(" ".join(x.words))) and not x.neg
+            and not {"!", "-z"} & set(x.words) for x in cond]
+    return all(hits) if any(x.next == "||" for x in cond) else any(hits)
+
+
+def destination(spec):
+    """Right side of a refspec. A colon inside `${ }` or `$( )` does not split it."""
+    depth, cut = 0, 0
+    for n, char in enumerate(spec):
+        if char in "{(" and (depth or spec[n - 1:n] == "$"):
+            depth += 1
+        elif char in "})" and depth:
+            depth -= 1
+        elif char == ":" and not depth:
+            cut = n + 1
+    return spec[cut:].lstrip("+")
+
+
+def branch_name(ref):
+    """`master` for `refs/heads/master` and `heads/master`."""
+    return re.sub(r"^(?:refs/)?heads/", "", ref)
+
+
+def may_be_master(dst, values):
+    dst = branch_name(dst)
+    if dst.startswith("refs/"):
+        return False
+    var = re.fullmatch(r"\$([A-Za-z_]\w*)()|\$\{([A-Za-z_]\w*)(?::?[-=](.*))?\}", dst)
+    known = values.get(var[1] or var[3]) if var else None
+    if known:
+        rest = {name: v for name, v in values.items() if name != (var[1] or var[3])}
+        return any(may_be_master(v, rest) for v in known) or bool(var[4]) and may_be_master(var[4], values)
+    head = dst.split("$", 1)[0]
+    return dst == "master" if head == dst else "master".startswith(head)
+
+
+def add_values(text, values):
+    for name, value in ASSIGN.findall(text):
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if value:
+            values.setdefault(name, []).append(value)
+    for name in FOR_VAR.findall(text):
+        values.setdefault(name, []).append("$")
+    for rest in READ_VARS.findall(text):
+        for name in rest.split():
+            if re.fullmatch(r"[A-Za-z_]\w*", name):
+                values.setdefault(name, []).append("$")
+
+
+def values_for(job, step, text, values):
+    """What each variable can hold in `step`: the job's assignments, then `env:` maps, innermost first."""
+    env = {}
+    for level in (job.wf_env, job.env, step.env):
+        if level is None or (level is not step.env and job.writes_env):
+            env = {}                           # unreadable, or a step can change it
+        else:
+            env.update(level)
+    out = dict(values)
+    straight = BRANCHES.split(text)[0]
+    for name, value in env.items():
+        if re.search(r"(?m)^\s*%s=" % name, straight):
+            continue                           # the step always replaces it
+        # An assignment elsewhere, or behind an `if`, leaves the `env:` value possible.
+        held = values.get(name, [])
+        # A mention without `$` can set it: `printf -v NAME`, `NAME+=x`, `${NAME:=x}`.
+        sets = r"(?<![\w$])(?<!\$\{)%s\b%s|\$\{%s:?=" % (name, "(?!=)" if held else "", name)
+        out[name] = held + ["$" if re.search(sets, text) else value]
+    if on_pull_request(job, step):
+        # The head branch of a pull request is always set there, and never the base branch.
+        out = {name: ["pull-request-head" if HEAD_REF.fullmatch(branch_name(v)) else v for v in held]
+               for name, held in out.items()}
+    return out
+
+
+def split_push(args):
+    """(options, refspecs); the first positional is the remote."""
+    opts, positional = [], []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("-") and len(arg) > 1:
+            opts.append(arg)
+            if arg in TAKES_VALUE:
+                i += 1
+        else:
+            positional.append(arg)
+        i += 1
+    return opts, positional[1:]
+
+
+def and_terms(cond):
+    """The plain `&&` terms of a condition; none when it holds an `||` or a negated group."""
+    if "||" in cond or re.search(r"!\s*\(", cond):
+        return []
+    return [term.strip(" ()") for term in re.sub(r"\$\{\{|\}\}", "", cond).split("&&")]
+
+
+def only_on_pull_request(cond):
+    """True when one plain `&&` term of the condition limits it to pull requests."""
+    return PR_ONLY in and_terms(cond)
+
+
+def on_pull_request(job, step):
+    return job.pr_only or only_on_pull_request(job.cond) or only_on_pull_request(step.cond)
+
+
+def group_varies(job, group):
+    """True when two runs that push master can get different groups, so both run at once."""
+    terms = and_terms(job.cond)
+    on_pr = job.pr_only or PR_ONLY in terms
+    merged = job.pr_closed and any(MERGED.fullmatch(term) for term in terms)
+    one_branch = any(re.fullmatch(r"%s\s*==\s*'[^']+'" % re.escape(RUN_BRANCH), term) for term in terms)
+    if job.no_pr and not re.sub(r"\$\{\{\s*%s\S*\s*\}\}" % PR_FIELDS.pattern.replace("$", r"\b"), "", group).strip():
+        return True                            # an empty name is no group
+    for expr in re.findall(r"\$\{\{(.*?)\}\}", group, re.S):
+        for name, call in re.findall(r"([A-Za-z_][\w.-]*)(\s*\()?", re.sub(r"'[^']*'", "", expr)):
+            if call or PER_RUN.search(name) or FIXED.fullmatch(name) or (one_branch and name == RUN_BRANCH):
+                continue                       # PER_RUN names are judged where the group is read
+            if job.no_pr and PR_FIELDS.match(name):
+                continue                       # empty in every run of this job
+            # An open pull request has its own ref; a merged one has the branch it merged into.
+            if name not in REF or (on_pr and not merged):
+                return True
+    return False
+
+
+def never_on_pull_request(names, pr_closed, cond):
+    """True when the triggers or one plain `&&` term keep the job off every pull request event."""
+    if not names or names & {"?", "workflow_call"}:
+        return False                           # a called workflow gets the event of its caller
+    on_pr = {name for name in names if name.startswith("pull_request")}
+    if not on_pr:
+        return True
+    for term in and_terms(cond):
+        event = re.fullmatch(r"github\.event_name\s*==\s*'(\w+)'", term)
+        if event and not event.group(1).startswith("pull_request"):
+            return True
+        # The ref of a closed or a `pull_request_target` run is the base branch.
+        if on_pr == {"pull_request"} and not pr_closed \
+                and re.fullmatch(r"github\.ref\s*==\s*'refs/heads/master'", term):
+            return True
+    return False
+
+
+def switched_to(c):
+    """Branch a `git checkout` or `git switch` moves to, else ""."""
+    sub, args = git_args(c.words)
+    if sub not in ("checkout", "switch") or "--" in args:
+        return ""
+    for flag, name in zip(args, args[1:]):
+        if flag in ("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create"):
+            return name
+    args = [a for a in args if a not in QUIET_FLAGS]
+    if args == ["-"]:
+        return "$-"                            # the branch before this one: assume the worst
+    # A lone word that is not `master` may name a file, so only `switch` is trusted.
+    if len(args) == 1 and (sub == "switch" or args[0] == "master"):
+        return args[0]
+    return ""
+
+
+def branch_at(cmds, frames, start, values):
+    """Branch checked out after cmds, for a command in `frames`; None when never moved.
+
+    "unsure" is a branch that cannot be read, such as `-` or `$name`.
+    """
+    branch = start
+    for n, c in enumerate(cmds):
+        name = switched_to(c)
+        if not name:
+            sub, args = git_args(c.words)
+            if branch == "master" and sub == "checkout" and any(a.startswith("$") for a in args) and "--" not in args:
+                branch = "unsure"              # `git checkout "$HEAD_REF"` after a move to master
+            continue
+        if may_be_master(name, values):
+            branch = "master" if name in MASTER_NAMES else "unsure"
+        elif same_path(c.frames, frames) and not c.groups[len(c.frames):] \
+                and (c.prev not in ("&&", "||") or cmds[n - 1].words[0] == "git"):
+            branch = name
+    return branch
+
+
+def current_may_be_master(job, step, moved):
+    return any(ref_may_be_master(job, step, moved, ref) for ref in step.refs)
+
+
+def ref_may_be_master(job, step, moved, ref):
+    if moved == "master" or (not moved and ref in MASTER_NAMES):
+        return True                            # a pull-request run can check out master too
+    if job.pr_only or only_on_pull_request(job.cond) or only_on_pull_request(step.cond):
+        if moved:
+            return False
+        if ref and BASE_REF.fullmatch(ref.strip()):
+            return True
+        # GITHUB_REF is the base branch once the pull request is merged.
+        terms = and_terms(job.cond) + and_terms(step.cond)
+        return job.pr_closed and not any(UNMERGED.fullmatch(term) for term in terms) \
+            and (not ref or re.sub(r"\s", "", ref) in CURRENT_BRANCH)
+    if moved:
+        return moved == "unsure"
+    return not (ref and "$" not in ref)
+
+
+def reaches_master(job, step, args, values, moved):
+    opts, specs = split_push(args)
+    if any(o in ("--all", "--mirror", "--branches") for o in opts):
+        return True
+    if "--tags" in opts and not specs or any(DELETES.fullmatch(o) for o in opts):
+        return False
+    on_pr = on_pull_request(job, step)
+    for spec in specs or [""]:
+        if re.match(r"\+?:.", spec):
+            continue                           # `:name` deletes a branch
+        dst = destination(spec)
+        if (job.file, job.name, dst) in NOT_MASTER:
+            continue
+        if on_pr and HEAD_REF.fullmatch(branch_name(dst)):
+            continue                           # always set there, and never the base branch
+        if branch_name(dst) in CURRENT_BRANCH:
+            if current_may_be_master(job, step, moved):
+                return True
+        elif may_be_master(dst, values):
+            return True
+    return False
+
+
+# ---- verdicts ---------------------------------------------------------------
+
+def chain_end(cmds, i):
+    """Index of the last command in the `&&` chain that starts at cmds[i]."""
+    while cmds[i].next == "&&" and i + 1 < len(cmds):
+        i += 1
+    return i
+
+
+def fails_after(cmds, j, fails=fatal):
+    """True when the `||` after cmds[j] runs a nonzero exit."""
+    if j + 1 >= len(cmds):
+        return False
+    head = cmds[j + 1]
+    if fails(head):
+        return True
+    opened = [b for b in head.braces if b not in cmds[j].braces]
+    return bool(opened) and any(
+        fails(c) and opened[0] in c.braces and c.frames == head.frames and always_runs(cmds, n, j + 1)
+        for n, c in enumerate(cmds) if n > j)
+
+
+def next_attempt(c):
+    """True for a `continue` that starts the next attempt of the same loop."""
+    return c.words in (["continue"], ["continue", "1"]) and not any(g.kind == "(" for g in c.groups)
+
+
+def quiet_first(cmds, j, owned):
+    """True when the `|| { }` after cmds[j] can leave with status 0 while the push has not landed."""
+    opened = [b for b in cmds[j + 1].braces if b not in cmds[j].braces]
+    return bool(opened) and any(
+        c.words[0] in ("exit", "return") and opened[0] in c.braces and not loud(c) and not safe_exit(cmds, n, owned)
+        for n, c in enumerate(cmds) if n > j)
+
+
+def always_runs(cmds, n, first):
+    """True when no `&&` or `||` guard after cmds[first] can skip the exit at cmds[n].
+
+    `echo x && exit 1` counts, and so does `git push || exit 1`: only a landed push skips it.
+    """
+    def reached(m, prev):
+        while m > first and prev in ("&&", "||"):
+            m -= 1
+            if prev == "||":
+                return shows_landed(cmds[m])
+            if cmds[m].neg or cmds[m].words[0] not in NO_OPS:
+                return False
+            prev = cmds[m].prev
+        return True
+
+    return reached(n, cmds[n].prev) and all(reached(b.first, b.prev) for b in cmds[n].braces if b.first > first)
+
+
+def always_exits(cmds, path, start, names, owned):
+    """True when a run that reaches cmds[start] in frames `path` always fails the step.
+
+    An if whose every branch fails counts, and so does an exit whose guard reads one of `names`.
+    """
+    if loud_from(cmds, path, start, names, False, owned):
+        return True
+    for n in range(start, len(cmds)):
+        c = cmds[n]
+        if not same_path(path, c.frames):
+            continue
+        if fatal(c) and c.frames == path and always_runs(cmds, n, start):
+            return True
+        if c.words[0] in ("exit", "return") and not loud(c) and not safe_exit(cmds, n, owned):
+            return False
+        inner = c.frames[len(path):]
+        if inner and inner[0][0].kind == "if" and inner[0][1] == "cond":
+            frame = inner[0][0]
+            arms = {x.frames[len(path)] for x in cmds[n:]
+                    if same_path(path, x.frames) and any(f is frame for f, _, _ in x.frames)}
+            arms = [arm for arm in arms if arm[1] != "cond"]
+            if any(arm[1] == "else" for arm in arms) \
+                    and all(always_exits(cmds, path + (arm,), n, names, owned) for arm in arms):
+                return True
+    return False
+
+
+def drops_status(cmds, i, last, owned):
+    """True when a failed push outside a loop still lets the step succeed.
+
+    `last` is the end of the pipeline the push starts.
+    """
+    push = cmds[i]
+    if push.frames and push.frames[-1][0].kind == "if" and push.frames[-1][1] == "cond":
+        frame, _, clause = push.frames[-1]
+        failure = (frame, "then" if push.neg else "else", clause)
+        return not always_exits(cmds, push.frames[:-1] + (failure,), i + 1, unlanded(cmds, frame, owned), owned)
+    j = chain_end(cmds, last)
+    return j > last and j + 1 < len(cmds) and cmds[j].next != "||" and not fatal(cmds[j + 1])
+
+
+def group_hides(cmds, i, own_exit, bare, pipefail):
+    """True when a `( )`, `{ }`, if or loop around the push drops its failure.
+
+    bash turns errexit off inside a compound command that `||` or `&&` follows, so
+    only its last command still decides the status.
+    """
+    push = cmds[i]
+    for g in reversed(push.groups):
+        sep, end, sub = g.next, g.end, g.kind == "("
+        if sep == "&" or (sep == "|" and not pipefail):
+            return True
+        if sep == "|" and end + 1 < len(cmds):
+            end, sub = pipe_end(cmds, end + 1), True
+            sep = cmds[end].next
+        if sep not in ("&&", "||"):
+            continue
+        j = end if sep == "||" else chain_end(cmds, end + 1) if end + 1 < len(cmds) else end
+        if sep == "&&" and cmds[j].next != "||":
+            caught = j + 1 >= len(cmds) or fatal(cmds[j + 1])
+        else:
+            caught = fails_after(cmds, j)
+        if own_exit:
+            if sub and not caught:
+                return True
+        elif bare:
+            clauses = {f: (state, k) for f, state, k in push.frames if f.kind == "if"}
+            later = any(g in c.groups and all(clauses.get(f, (state, k)) == (state, k)
+                                              for f, state, k in c.frames if f.kind == "if")
+                        for c in cmds[i + 1:])
+            in_loop = any(x.kind == "loop" for x in push.groups[push.groups.index(g):])
+            if later or in_loop or not caught:
+                return True
+    return False
+
+
+def unit_after(cmds, end, inside):
+    """(last index, operator after it) for the command or group that follows cmds[end].
+
+    `inside` holds the groups that are open at cmds[end].
+    """
+    opened = [g for g in cmds[end + 1].groups if g not in inside]
+    return (opened[0].end, opened[0].next) if opened else (end + 1, cmds[end + 1].next)
+
+
+def skip_over(cmds, end, sep, inside, operator):
+    """(last index, operator after it) past every unit that `operator` joins to cmds[end]."""
+    while sep == operator and end + 1 < len(cmds):
+        end, sep = unit_after(cmds, end, inside)
+    return end, sep
+
+
+def loses_status(cmds, n, step):
+    """True when the nonzero exit at cmds[n] cannot fail the step.
+
+    An exit inside `( )`, a pipe or a background job ends only that subshell, and the
+    code around the subshell decides what its status does.
+    """
+    c, compound = cmds[n], ("if", "loop", "case")
+    levels = [None] + list(c.groups[::-1])          # the exit itself, then each group from the inside out
+    ends_step = True                           # False while only the status of a subshell is left
+    for at, g in enumerate(levels):
+        outer = levels[at + 1:]
+        if g is not None and g.kind == "function":
+            return False                       # the place of the call decides
+        first, end, prev, sep, neg = (n, n, c.prev, c.next, c.neg) if g is None \
+            else (g.first, g.end, g.prev, g.next, g.neg)
+        errexit_off, pipefail = shell_options(cmds[:first], step)
+        if g is not None and g.kind == "(" or "|" in (prev, sep):
+            ends_step = False
+        if sep == "|" and not pipefail:
+            return True
+        end, sep = skip_over(cmds, end, sep, outer, "|")
+        if sep == "&":
+            return True
+        if ends_step:
+            continue
+        parent = outer[0] if outer else None
+        frames = c.frames[:sum(x.kind in compound for x in outer)]
+        in_cond = parent is not None and parent.kind in compound and frames[-1][1] == "cond"
+        if neg and (not in_cond or sep in ("&&", "||")):
+            return True
+        chained = sep == "&&"
+        end, sep = skip_over(cmds, end, sep, outer, "&&")
+        if sep == "||":
+            return not fails_after(cmds, end)
+        if in_cond:
+            frame, _, k = frames[-1]
+            if frame.kind != "if" or not frame.conds[k] or frame.conds[k][-1] is not cmds[end]:
+                return True
+            failure = (frame, "then" if neg else "else", k)
+            return not always_exits(cmds, frames[:-1] + (failure,), end + 1, unlanded(cmds, frame), ())
+        guarded = any(x.neg or skip_over(cmds, x.end, x.next, outer[m + 1:], "|")[1] in ("&&", "||")
+                      for m, x in enumerate(outer)) or any(state == "cond" for _, state, _ in frames)
+        if not (chained or errexit_off or guarded):
+            ends_step = True                   # errexit stops the shell around the subshell
+        elif end != (parent.end if parent else len(cmds) - 1):
+            return True
+    return False
+
+
+def mark_lost(cmds, step):
+    """Mark each nonzero exit that cannot fail the step, last one first: a `||` before one relies on it."""
+    for n in range(len(cmds) - 1, -1, -1):
+        cmds[n].lost = cmds[n].words[0] in ("exit", "return") and loses_status(cmds, n, step)
+
+
+def around(c, loop):
+    """The frames of `c` outside `loop`."""
+    return c.frames[:[f for f, _, _ in c.frames].index(loop)]
+
+
+def loud_end(cmds, loop, i, scope):
+    """True when running out of attempts always reaches a nonzero exit after the loop.
+
+    An exit behind a condition counts only when the condition reads a variable that
+    the loop sets, such as `pushed=1`.
+    """
+    path, start, names = around(cmds[i], loop), scope[-1] + 1, unlanded(cmds, loop)
+    return loud_from(cmds, path, start, names, chain_end(cmds, i) == scope[-1], ()) \
+        or always_exits(cmds, path, start, names, ()) or last_try_fails(cmds, loop, i)
+
+
+def tries(words):
+    """The values of a `for` list when all are plain numbers, else []."""
+    if len(words) == 1:
+        m = re.fullmatch(r"\{(\d+)\.\.(\d+)\}|\$\(\s*seq\s+(?:(\d+)\s+)?(\d+)\s*\)", words[0])
+        if m:
+            first, last = int(m.group(1) or m.group(3) or 1), int(m.group(2) or m.group(4))
+            return list(range(first, min(last, first + 1000) + 1))
+    return [int(w) for w in words] if all(re.fullmatch(r"\d{1,6}", w) for w in words) else []
+
+
+VARIABLE = r"\$\{?([A-Za-z_]\w*)\}?"
+SEQ_TO_VARIABLE = re.compile(r"\$\(\s*seq\s+(?:[01]\s+)?\"?%s\"?\s*\)" % VARIABLE)
+COUNTING = re.compile(r"\s*([A-Za-z_]\w*)\s*=\s*(\d{1,6})\s*;\s*\1\s*(<=?)\s*(?:(\d{1,6})|(?:\$\{?)?([A-Za-z_]\w*)\}?)\s*;"
+                      r"\s*(?:\1\s*\+\+|\+\+\s*\1|\1\s*\+=\s*1)\s*")
+
+
+def attempts(head):
+    """(counter, its values, the variable that holds its last value) for the head of a `for` loop.
+
+    `$(seq 1 $MAX)` has no values that the gate can read, but its last one is `$MAX`.
+    """
+    w = head.words
+    if w[1:2] == ["in"]:
+        m = SEQ_TO_VARIABLE.fullmatch(w[2]) if len(w) == 3 else None
+        return w[0], [] if m else tries(w[2:]), m.group(1) if m else ""
+    m = COUNTING.fullmatch(w[1]) if w[0] == "let" and len(w) == 2 else None
+    if not m:
+        return "", [], ""
+    name, first, upto = m.group(1), int(m.group(2)), m.group(3) == "<="
+    if m.group(4):
+        return name, list(range(first, min(int(m.group(4)), first + 1000) + upto)), ""
+    return name, [], m.group(5) if upto and first <= 1 else ""
+
+
+# These commands only read a bare name. Arithmetic inside their words can still set it.
+READERS = ("echo", "printf", "sleep", "test", "[", "git", "gh")
+ARITHMETIC = re.compile(r"\$\(\(.*\)\)|\$\[.*\]|\$\{\w+[\[:].*\}", re.S)
+
+
+def changes(cmds, loop, body, name):
+    """True when the body of the loop can set the variable `name`."""
+    if any(name in names and (loop, "header", 0) not in stand_in.frames for names, _, stand_in in loop.assigns):
+        return True
+    bare = re.compile(r"(?<![\w$])(?<!\$\{)%s\b" % name)
+    sets = re.compile(r"(?:\+\+|--)\s*{0}\b|\b{0}\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))".format(name))
+
+    def sets_it(words):
+        if words[0] in ("let", "[["):
+            return any(sets.search(w) for w in words)
+        if words[0] not in READERS or words[0] == "printf" and words[1:2] and words[1].startswith("-v"):
+            return any(bare.search(w) for w in words)
+        return any("{%s}" % name in w.replace("${", "") or sets.search(" ".join(ARITHMETIC.findall(w))) for w in words)
+
+    return any(sets_it(cmds[n].words) for n in body)
+
+
+def failed_paths(cmds, loop, i, path):
+    """The frames that an attempt runs in after the push at cmds[i] failed.
+
+    `path` is the loop body. After `if git push; then exit 0; else ...`, the else belongs too.
+    """
+    paths, inner = [path], cmds[i].frames[len(path):]
+    if len(inner) == 1 and inner[0][1:] == ("cond", 0) and inner[0][0].kind == "if":
+        frame = inner[0][0]
+        cond = frame.conds[0]
+        if cond[-1] is cmds[i] and not any(c.next == "||" for c in cond) and (len(cond) == 1 or not cmds[i].neg):
+            paths.append(path + ((frame, "then" if cmds[i].neg else "else", 0),))
+    return paths
+
+
+def last_try_fails(cmds, loop, i):
+    """True for a loop that fails the step itself, as with `if [ "$n" -eq 5 ]; then exit 1; fi`.
+
+    The test must hold on an attempt that the `for` list has, follow the push, and be
+    reached on every attempt whose push did not land.
+    """
+    inside = [n for n, c in enumerate(cmds) if any(f is loop for f, _, _ in c.frames)]
+    head = cmds[inside[0]]
+    path = around(head, loop) + ((loop, "body", 0),)
+    if head.frames[-1][0] is not loop or head.frames[-1][1] != "header":
+        return False
+    name, held, bound = attempts(head)
+    if not name or any(changes(cmds, loop, inside[1:], v) for v in (name, bound) if v):
+        return False
+    failed = failed_paths(cmds, loop, i, path)
+    for n in inside[1:]:
+        c = cmds[n]
+        base = [p for p in failed if same_path(p, c.frames)]
+        if n > i and base and c.braces == head.braces:
+            inner = c.frames[len(base[-1]):]
+            # `if git push; then ...; elif <test>`: the push is the first condition of that if.
+            other = c.frames[len(path):]
+            after_push = len(failed) == 2 and len(other) == 1 and not cmds[i].neg \
+                and other[0] == (failed[1][-1][0], "then", 1)
+            if not inner and c.prev == "&&":
+                test = n - 1
+            elif (after_push or len(inner) == 1 and inner[0][1:] == ("then", 0)) \
+                    and len(other[-1][0].conds[other[-1][2]]) == 1:
+                test = cmds.index(other[-1][0].conds[other[-1][2]][0])
+                test = test if always_runs(cmds, n, test + 1) else None
+            else:
+                test = None
+            if test is not None and test > i and fatal(c) and cmds[test].prev not in ("&&", "||", "|") \
+                    and cmds[test].braces == head.braces and counts_to(cmds[test], name, held, bound):
+                return True
+        if n == i + 1 and c.prev == "&&" and not cmds[i].neg:
+            continue                           # it runs only when cmds[i] worked
+        if c.words[0] in ("break", "continue", "exit", "return") and not loud(c) and not safe_exit(cmds, n, ()):
+            return False
+    return False
+
+
+COMPARISONS = {"-eq": "==", "=": "==", "-ge": ">=", "-gt": ">"}
+
+
+def counts_to(c, name, held, bound):
+    """True when the test `c` reads the counter `name` and holds for one of its values.
+
+    `bound` is the variable that holds the last value, if the loop has one.
+    """
+    w = c.words
+    if w[0] == "let" and len(w) == 2:
+        m = re.fullmatch(r"\s*(?:\$\{?)?%s\}?\s*(==|>=|>)\s*(?:(\d+)|(?:\$\{?)?([A-Za-z_]\w*)\}?)\s*" % name, w[1])
+        op, last, limit = m.groups() if m else ("", None, None)
+    elif len(w) == 5 and w[0] in ("[", "[[") and w[1] in ("$" + name, "${%s}" % name):
+        m = re.fullmatch(r"(\d+)|%s" % VARIABLE, w[3])
+        op, (last, limit) = COMPARISONS.get(w[2], w[2]), m.groups() if m else (None, None)
+    else:
+        return False
+    if c.neg:
+        return False
+    if limit:
+        return limit == bound and op in ("==", ">=")
+    return last is not None and any({"==": v == int(last), ">=": v >= int(last), ">": v > int(last)}.get(op)
+                                    for v in held)
+
+
+SETTERS = ("read", "mapfile", "readarray", "getopts", "export", "declare", "typeset", "local", "readonly", "unset")
+
+
+def unlanded(cmds, frame, owned=()):
+    """{variable: values it can hold after `frame` when no push landed}, for each one `frame` sets.
+
+    None stands for a value that the gate cannot read.
+    """
+    inside = [n for n, c in enumerate(cmds) if any(f is frame for f, _, _ in c.frames)]
+    outer = around(cmds[inside[0]], frame)
+    notes = [(0,) + note for note in cmds[0].before] + [(n + 1,) + note for n, c in enumerate(cmds) for note in c.after]
+    out = {}
+    for name in frame.sets:
+        held = None if cmds[0].open_env else [""]
+        for at, names, note in notes:
+            if name not in names:
+                continue
+            within = note and any(f is frame for f, _, _ in note.frames)
+            if within and safe_exit(cmds[:at] + [note], at, owned):
+                continue                       # only a landed push sets this value
+            value = None
+            if note and (within or at <= inside[0]) and not any(g.kind in ("(", "function") for g in note.groups
+                                                                if g not in cmds[inside[0]].groups):
+                value = [m.group(1) for m in (re.fullmatch(r"\s*%s\s*=\s*([^$`]*?)\s*" % name, b) for b in note.beside) if m]
+            if note and not within and same_path(note.frames, outer) and note.prev not in ("&&", "||"):
+                held = value or None           # it always replaces the value before it
+            else:
+                held = held + value if held and value else None
+        out[name] = None if any(may_set(c, name) for c in cmds) else held
+    return out
+
+
+def may_set(c, name):
+    """True when `c` can give `name` a value that is not a plain `name=value`."""
+    w = c.words
+    if w[0] in ("eval", "source", ".") or any(re.search(r"\$\{%s:?=" % name, x) for x in w):
+        return True
+    if w[0] == "let":
+        return any(re.search(r"(?:\+\+|--)\s*{0}\b|\b{0}\s*(?:\+\+|--)".format(name), x) for x in w)
+    return (w[0] in SETTERS or w[:2] == ["printf", "-v"]) and any(re.match(r"%s\b" % name, x) for x in w[1:])
+
+
+NUMERIC = {"-eq": "==", "-ne": "!=", "-lt": "<", "-le": "<=", "-gt": ">", "-ge": ">="}
+
+
+def compare(a, op, b):
+    return {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
+
+
+def holds(c, name, value):
+    """Whether the test `c` passes when `name` holds `value`; None when the gate cannot tell."""
+    w = c.words
+    if w[0] == "let":
+        m = re.fullmatch(r"\s*(!?)\s*(?:\$?%s|\$\{%s\})\s*(?:(==|!=|<=?|>=?)\s*(\d+)\s*)?" % (name, name), " ".join(w[1:]))
+        if not m or not re.fullmatch(r"\d*", value) or (m.group(1) and m.group(2)):
+            return None
+        return compare(int(value or 0), m.group(2) or "!=", int(m.group(3) or 0)) != (bool(m.group(1)) != c.neg)
+    w = [re.sub(r"\$(?:%s\b|\{%s(?::-([^}$]*))?\})" % (name, name), lambda m: value or m.group(1) or "", x) for x in w]
+    if any(ch in x for x in w for ch in "$`"):
+        return None
+    if w in (["true"], ["false"]):
+        return (w == ["true"]) != c.neg
+    body = w[1:-1] if (w[0], w[-1]) in (("[", "]"), ("[[", "]]")) else w[1:] if w[0] == "test" else []
+    flip = c.neg
+    while len(body) > 1 and body[0] == "!":
+        body, flip = body[1:], not flip
+    if len(body) == 1:
+        return bool(body[0]) != flip
+    if len(body) == 2 and body[0] in ("-n", "-z"):
+        return (bool(body[1]) == (body[0] == "-n")) != flip
+    if len(body) != 3:
+        return None
+    a, op, b = body
+    if op in ("=", "==", "!="):
+        return None if w[0] == "[[" and re.search(r"[*?\[(]", b) else ((a == b) == (op != "!=")) != flip
+    if op not in NUMERIC:
+        return None
+    if all(re.fullmatch(r"-?\d+", x) for x in (a, b)):
+        return compare(int(a), NUMERIC[op], int(b)) != flip
+    return c.neg if w[0] != "[[" else None     # `[ "" -eq 1 ]` is an error, with or without its own `!`
+
+
+def reached(gates, names):
+    """Whether every gate opens when no push landed: True, False, or None when the gate cannot tell.
+
+    A gate is (commands of one `&&`/`||` list, the status that leads to the exit).
+    """
+    def status(chain, name, value):
+        last = None
+        if any(c.groups != chain[0].groups or "|" in (c.prev, c.next) for c in chain):
+            return None
+        for c in chain:
+            now = holds(c, name, value)
+            if c.prev not in ("&&", "||"):
+                last = now
+            elif last is None:                 # one of the two decides, and only `now` is known
+                last = now if now is (c.prev == "||") else None
+            elif last is (c.prev == "&&"):
+                last = now
+        return last
+
+    for name, held in names.items():
+        runs = set()
+        for value in held or ():
+            opens = [None if got is None else got is wanted
+                     for got, wanted in ((status(chain, name, value), wanted) for chain, wanted in gates)]
+            runs.add(False if False in opens else None if None in opens else True)
+        if len(runs) == 1 and runs != {None}:
+            return runs.pop()
+    return None
+
+
+def loud_from(cmds, path, start, names, follows_push, owned):
+    """True when a run that reaches cmds[start] in frames `path` always ends in a nonzero exit.
+
+    A guarded exit counts when its guard reads one of `names` and can hold for a value
+    in it, see `unlanded`. `follows_push` says that a `||` before cmds[start] sees the
+    status of the push.
+    """
+    here = {f: (state, k) for f, state, k in path}
+    end = start - 1
+    for n in range(end + 1, len(cmds)):
+        c = cmds[n]
+        if c.words[0] not in ("exit", "return") \
+                or any(here.get(f, (state, k)) != (state, k) for f, state, k in c.frames):
+            continue
+        tests, guarded, gates = [], False, []
+        for f, state, k in c.frames:
+            if f not in here:
+                guarded = True
+                tests += [x for cond in f.conds[:k + 1] for x in cond]
+                gates += [(f.conds[m] if f.kind == "if" and (state != "cond" or m < k) else [], m == k and state == "then")
+                          for m in range(k + 1)]
+        firsts = [(n, c.prev)] + [(b.first, b.prev) for b in c.braces
+                                  if b not in cmds[end].braces]
+        for m, prev in firsts:
+            stop, wanted = m, prev == "&&"
+            while m > end + 1 and prev in ("&&", "||"):
+                m -= 1
+                guarded = True
+                tests.append(cmds[m])
+                prev = cmds[m].prev
+            if prev == "&&" or (prev == "||" and not follows_push):
+                guarded = True
+            if m < stop or prev in ("&&", "||"):
+                gates.append((cmds[m:stop], wanted))
+        # `(( pushed ))` reads the variable without a `$`.
+        keyed = any(re.search((r"\b%s\b" if x.words[0] == "let" else r"\$\{?%s\b") % name, w)
+                    for name in names for x in tests for w in x.words)
+        runs = reached(gates, names) if keyed else None
+        values = exit_values(c, names)         # `rc=1`, a loop that sets `rc=0` once it landed, `exit "$rc"`
+        fails = bool(values) and not c.lost and all(v.isdigit() and int(v) % 256 for v in values)
+        if (fatal(c) or fails) and (keyed and runs is not False or not guarded):
+            return True
+        if not loud(c) and (runs or not keyed) and not safe_exit(cmds, n, owned):
+            return False
+    return False
+
+
+def breaks_loudly(cmds, loop, n, last, outer, owned):
+    """True when the `break` at cmds[n] leaves the loop for code that always fails the step.
+
+    A guard after the loop counts when it reads a variable that only a landed push sets.
+    `last` is the last command of the loop, `outer` the frames around it.
+    """
+    c = cmds[n]
+    if c.words not in (["break"], ["break", "1"]) or any(g.kind == "(" for g in c.groups) \
+            or [f for f, _, _ in c.frames if f.kind == "loop"][-1] is not loop:
+        return False
+    unsafe = {name for names, at, stand_in in loop.assigns for name in names
+              if not safe_exit(cmds[:at] + [stand_in], at, owned)}
+    names = {name: held for name, held in unlanded(cmds, loop, owned).items() if name not in unsafe}
+    return loud_from(cmds, outer, last + 1, names, False, ())
+
+
+def skips_push(cmds, i, owned):
+    """The git command that can fail, skip the push at cmds[i] and still let the step pass, or None.
+
+    Inside a loop a skipped push only ends one attempt, and loud_end reads what follows.
+    """
+    push = cmds[i]
+    for depth, (frame, state, k) in enumerate(push.frames):
+        if frame.kind == "loop":
+            return None
+        if state == "cond":
+            continue
+        for m, sync in [(m, c) for m, cond in enumerate(frame.conds[:k + 1]) for c in cond
+                        if git_args(c.words)[0] in SYNCS]:
+            last = len(frame.conds) - 1
+            failed = [("then", m)] if sync.neg else [("then", n) for n in range(m + 1, last + 1)] + [("else", last)]
+            for arm in failed:
+                if arm == (state, k):
+                    continue
+                path = push.frames[:depth] + ((frame,) + arm,)
+                body = [n for n, c in enumerate(cmds) if same_path(path, c.frames)]
+                if any(git_args(cmds[n].words)[0] == "push" for n in body):
+                    continue                   # that push gets its own verdict
+                start = body[0] if body else 1 + max(
+                    n for n, c in enumerate(cmds) if any(f is frame for f, _, _ in c.frames))
+                if not loud_from(cmds, path, start, unlanded(cmds, frame, owned), False, owned):
+                    return sync
+    # `git pull && git push`, then more commands: bash -e ignores the failed pull.
+    end = chain_end(cmds, i)
+    if (push.frames and push.frames[-1][1] == "cond") or cmds[end].next == "||" \
+            or all(excludes(cmds[end], c) for c in cmds[end + 1:]):
+        return None
+    m = i
+    while m and cmds[m].prev == "&&":
+        m -= 1
+        if git_args(cmds[m].words)[0] in SYNCS and not cmds[m].neg:
+            return None if loud_from(cmds, push.frames, end + 1, (), False, owned) else cmds[m]
+    return None
+
+
+def shell_options(cmds, step):
+    """(errexit is off, pipefail is on) after the `set` commands in cmds."""
+    errexit_off, pipefail = not step.errexit, step.pipefail
+    for c in cmds:
+        if c.words[0] != "set":
+            continue
+        for before, word in zip(c.words, c.words[1:]):
+            if re.fullmatch(r"[+-][A-Za-z]*e[A-Za-z]*", word):
+                errexit_off = word[0] == "+"
+            elif word == "errexit" and before[:1] in ("-", "+"):
+                errexit_off = before[0] == "+"
+            elif word == "pipefail" and before[:1] in ("-", "+"):
+                pipefail = before[0] == "-"
+    return errexit_off, pipefail
+
+
+def pipe_end(cmds, i):
+    """Index of the last command in the pipeline that starts at cmds[i]."""
+    while cmds[i].next == "|" and i + 1 < len(cmds) \
+            and (cmds[i + 1].frames, cmds[i + 1].braces) == (cmds[i].frames, cmds[i].braces):
+        i += 1
+    return i
+
+
+def ends_only_landed(cmds, loop):
+    """True for `until git push`, `while ! git push` and `while true`, which never run out of attempts.
+
+    `while true` ends only at an exit in its body, and judge_push reads each of those on its own.
+    """
+    cond = [c for c in cmds if any(f is loop and s == "cond" for f, s, _ in c.frames)]
+    if len(cond) == 1 and not cond[0].neg and cond[0].words in ([["false"]] if loop.until else [["true"], [":"]]):
+        return True
+    if not any(git_args(c.words)[0] == "push" for c in cond):
+        return False
+    if loop.until:
+        return not any(c.neg for c in cond) and all(c.next == "&&" for c in cond[:-1])
+    return len(cond) == 1 and cond[0].neg
+
+
+def from_remote(sub, args):
+    """True for a command that moves the branch to a remote commit, without the run's own one."""
+    if sub == "reset":                         # with a path it only changes the index
+        named = [a for a in args if not a.startswith("-")]
+        return "--" not in args[:-1] and len(named) == 1 and bool(REMOTE_REV.search(named[0]))
+    if sub not in ("checkout", "switch") or "--" in args[:-1]:
+        return False
+    named = [a for a in args if not a.startswith("-")]
+    if any(a in NEW_BRANCH for a in args):
+        named = named[1:]                      # the first word names the branch
+    # Two words are a commit and a path, which leaves HEAD where it is.
+    return len(named) == 1 and bool(REMOTE_REV.search(named[0]))
+
+
+def onto_remote(sub, args):
+    """True for a command that puts the branch on top of what a `git fetch` brought in.
+
+    A name read from a variable gets the benefit of the doubt.
+    """
+    named = [a for a in args if not a.startswith("-")]
+    remote = any(REMOTE_REV.search(a) or "$" in a for a in named)
+    if sub in ("rebase", "merge"):
+        return not any(a in ("--abort", "--continue", "--skip", "--quit") for a in args) and (remote or not named)
+    return from_remote(sub, args) or (sub == "reset" and "--hard" in args and remote)
+
+
+def mark_stale(cmds, committed):
+    """Mark each local diff that runs while a commit waits for its push.
+
+    Such a diff compares with the run's own commit, so a quiet one is no proof that
+    master has the change. `committed` says that an earlier step left a commit.
+    """
+    def after_failure(n):
+        """The commands that may run after the push at cmds[n] failed, or None for a push that nothing tests."""
+        c = cmds[n]
+        loops = [f for f, _, _ in c.frames if f.kind == "loop"]
+        in_cond = bool(c.frames) and c.frames[-1][1] == "cond"
+        if in_cond or (loops and c.next == "&&"):
+            held = loops[-1] if loops else c.frames[-1][0]
+            return [x for x in cmds if any(f is held for f, _, _ in x.frames)]
+        end = chain_end(cmds, pipe_end(cmds, n))
+        if cmds[end].next == "||" and end + 1 < len(cmds):
+            return cmds[n:unit_after(cmds, end, cmds[end].groups)[0] + 1]
+        return cmds[n:] if c.next == "&&" else None
+
+    def walk_marks(seq, waiting):
+        failed = None                          # where a tested push may have failed
+        for c in seq:
+            if failed is not None and not any(x is c for x in failed):
+                waiting, failed = False, None
+            sub, args = git_args(c.words)
+            if sub is None:
+                sub, args = output_test(c)
+            if sub in ("diff", "status"):
+                named = args[:args.index("--")] if "--" in args else args
+                c.stale = c.stale or (waiting and (sub == "status" or all(a.startswith("-") or a == "HEAD" for a in named)))
+            elif sub == "commit":
+                waiting = True
+            elif from_remote(sub, args):
+                waiting = False
+            elif sub == "push":
+                failed = after_failure(next(n for n, x in enumerate(cmds) if x is c))
+                waiting = waiting and failed is not None
+        return waiting
+
+    walk_marks(cmds, committed)
+    for loop in {f for c in cmds for f, _, _ in c.frames if f.kind == "loop"}:
+        body = [c for c in cmds if any(f is loop for f, _, _ in c.frames)]
+        if walk_marks(body, False):            # the next attempt starts with this commit
+            walk_marks(body, True)
+
+
+def excludes(one, other):
+    """True when two commands sit in different branches of one `if`."""
+    there = {f: (state, k) for f, state, k in other.frames if f.kind == "if"}
+    for f, state, k in one.frames:
+        if f in there and "cond" not in (state, there[f][0]) and there[f] != (state, k):
+            return True
+    return False
+
+
+def drops_commit(cmds, subs, i, scope, committed):
+    """The command that throws the run's commit away on the way to the push, or None."""
+    for n, (sub, args) in enumerate(subs):
+        if n < i:
+            path = list(range(n + 1, i))
+        elif n in scope:                       # the next attempt pushes after it
+            path = [m for m in scope if m > n] + [m for m in scope if m < i]
+        else:
+            continue
+        skips = sub == "rebase" and "--skip" in args
+        resets = from_remote(sub, args) \
+            and (committed or any(s[0] == "commit" for s in subs[:n]))
+        if not (skips or resets) or excludes(cmds[n], cmds[i]):
+            continue
+        if any(subs[m][0] in COMMITS for m in path):
+            continue
+        here = cmds[n]
+        leaves = any(cmds[m].words[0] in ("exit", "return", "break", "continue")
+                     and (cmds[m].prev not in ("&&", "||") or (m == n + 1 and cmds[m].prev == "&&"))
+                     and same_path(cmds[m].frames, here.frames) and same_path(cmds[m].braces, here.braces)
+                     for m in path if m > n)
+        if not leaves:
+            return here
+    return None
+
+
+def names_branch(job, ref):
+    """True when a checkout `ref:` is known to be a branch name, not a commit.
+
+    `needs.*`, `steps.*` and `inputs.*` can hold a commit SHA, so they do not count.
+    An `env.*` name counts when the workflow or the job gives it a value that does.
+    """
+    if not ref or PER_RUN.search(ref) or FULL_SHA.search(ref):
+        return False
+    env = {} if job.writes_env else dict(job.wf_env or {}, **(job.env or {}))
+    for expr in re.findall(r"\$\{\{(.*?)\}\}", ref, re.S):
+        for name, call in re.findall(r"([A-Za-z_][\w.-]*)(\s*\()?", re.sub(r"'[^']*'", "", expr)):
+            if call or FIXED.fullmatch(name) or name in REF + HEAD_BRANCH + (RUN_BRANCH, "github.event_name"):
+                continue
+            value = env.get(name[4:], "") if name.startswith("env.") else ""
+            if "env." in value or not names_branch(job, value):
+                return False
+    return True
+
+
+def starts_at_tip(job, cmds, i, step):
+    """True when the commit is built on the branch tip, not on the run's own commit.
+
+    actions/checkout with no `ref:` takes the commit that started the run. A run that
+    waited in a concurrency group then builds on a commit from before the push it
+    waited for.
+    """
+    if all(names_branch(job, ref) for ref in step.refs):
+        return True
+    fetched = False
+    for c in cmds[:i]:
+        sub = git_args(c.words)[0]
+        if sub == "commit":
+            return False
+        if sub == "pull" or (fetched and sub in ("reset", "checkout", "switch", "merge", "rebase")):
+            return any(git_args(x.words)[0] == "commit" for x in cmds[:i])
+        fetched = fetched or sub == "fetch"
+    return False
+
+
+def exit_calls(cmds, owned):
+    """Indexes of the calls to a function of this step that can end it silently.
+
+    The place of the call decides whether that exit drops a commit, so a call inside a function only counts
+    toward the calls of that function.
+    """
+    def within(c):
+        return next((g.name for g in c.groups[::-1] if g.kind == "function"), None)
+
+    ends, calls = set(), []
+    for n, c in enumerate(cmds):
+        if c.words[0] == "exit" and within(c) and not loud(c) and not safe_exit(cmds, n, owned):
+            ends.add(within(c))
+    while True:
+        calls = [n for n, c in enumerate(cmds) if c.words[0] in ends]
+        more = {within(cmds[n]) for n in calls if not safe_exit(cmds, n, owned)} - {None} - ends
+        if not more:
+            return [n for n in calls if within(cmds[n]) is None]
+        ends |= more
+
+
+def exits_after_commit(cmds, subs, i, committed, calls):
+    """Silent `exit` commands, and `calls` that reach one, between the first commit and the push: each one drops that commit.
+
+    A commit that an earlier step left waiting comes before the first command.
+    """
+    first = -1 if committed else next((n for n in range(i) if subs[n][0] == "commit"), i)
+    return [n for n in range(first + 1, i)
+            if (n in calls or cmds[n].words[0] in SILENT and cmds[n].words[0] == "exit" and not loud(cmds[n]))
+            and not commit_failed(cmds, first, n)]
+
+
+def keeps_our_tree(sub, args):
+    """True for `git merge -s ours` and its other spellings, which drop the other side."""
+    if sub not in ("merge", "pull", "rebase"):
+        return False
+    return any(re.fullmatch(r"(?:--strategy=|-s)ours", a) for a in args) \
+        or any(re.fullmatch(r"--strategy|-[A-Za-z]*s", a) and b == "ours" for a, b in zip(args, args[1:]))
+
+
+def rebases(c):
+    """True for `git rebase` and `git pull --rebase`, which leave HEAD on the upstream commit when they fail."""
+    sub, args = git_args(c.words)
+    flags = [a for a in args if a in ("-r", "--no-rebase") or a.startswith("--rebase")]
+    return sub == "rebase" or (sub == "pull" and bool(flags)
+                               and flags[-1] not in ("--no-rebase", "--rebase=false"))
+
+
+def ignores_conflict(cmds, i, scope, in_loop, step, only=None):
+    """The pull, rebase or merge before a push at cmds[i] whose failure nothing handles, or None.
+
+    `git pull --rebase || true` can stop halfway, with HEAD on the upstream commit. The
+    push then sends nothing and returns 0. In a loop, a pull after the push comes before
+    the push of the next attempt. `only` limits which commands count.
+    """
+    for n in scope:
+        if n == i or (only and not only(cmds[n])) or git_args(cmds[n].words)[0] not in ("pull", "rebase", "merge") \
+                or "--abort" in cmds[n].words or "--quit" in cmds[n].words:
+            continue
+        if n < i and not excludes(cmds[n], cmds[i]):
+            path = [m for m in scope if n < m < i]
+        elif in_loop:
+            path = [m for m in scope if m > n] + [m for m in scope if m < i]
+        else:
+            continue
+        if any("--abort" in cmds[m].words or "--diff-filter=U" in cmds[m].words for m in path) \
+                or stops_after(cmds, n, path):
+            continue
+        if failure_hidden(cmds, n, i, path, step):
+            return cmds[n]
+    return None
+
+
+def stuck_rebase(cmds, i, scope, step, soft=False):
+    """The rebase from before `scope`, or from an earlier step, that can still be unfinished at cmds[i], or None.
+
+    It matters only when a commit was waiting: a rebase with nothing to replay cannot
+    conflict. With `soft`, the next step runs even when this one fails.
+    """
+    subs = [git_args(c.words) for c in cmds]
+
+    def settled(path):
+        resets = [m for m in path if subs[m][0] == "reset" and "--hard" in subs[m][1]]
+        return any(w == "--abort" or CONFLICT.search(w) for m in path for w in cmds[m].words) \
+            or bool(resets) and any(subs[m][0] in COMMITS for m in path if m > resets[0])
+    if step.stuck and not settled(range(i)):
+        return step.stuck
+    for n in range(i):
+        here = cmds[n]
+        if n in scope or not rebases(here) or "--abort" in here.words or "--quit" in here.words \
+                or excludes(here, cmds[i]) \
+                or not (step.committed or any(s[0] in COMMITS for s in subs[:n])):
+            continue
+        path = list(range(n + 1, i))
+        if settled(path):
+            continue
+        if soft:
+            return here
+        loops = [f for f, _, _ in here.frames if f.kind == "loop" and f not in [g for g, _, _ in cmds[i].frames]]
+        if not stops_after(cmds, n, path) and failure_hidden(cmds, n, i, path, step) \
+                and not (loops and last_try_fails(cmds, loops[-1], n)):
+            return here
+    return None
+
+
+def leaves_rebase(step, text):
+    """The rebase that a step with no push can leave unfinished for the next step, or None."""
+    try:
+        cmds = walk(tokens(text))
+    except Unreadable:
+        return step.stuck
+    return stuck_rebase(cmds + [Cmd(["git", "push"], "\n", False, (), (), ())], len(cmds), (), step, step.soft)
+
+
+def only_waits(cmds, j):
+    """True when what the `||` after cmds[j] runs goes on to the next attempt of the loop."""
+    n = j + 1
+    while n < len(cmds):
+        opened = [g for g in cmds[n].groups if g not in cmds[j].groups]
+        end, sep = (opened[0].end, opened[0].next) if opened else (n, cmds[n].next)
+        for c in cmds[n:end + 1]:
+            if (c.words[0] in SILENT + ("exec",) and not loud(c)) \
+                    or (c.words[0] == "continue" and c.words[1:] not in ([], ["1"])):
+                return False
+        if sep not in ("&&", "||", "|"):
+            return sep != "&"
+        n = end + 1
+    return True
+
+
+def stops_after(cmds, n, path):
+    """True when no push of this step follows cmds[n], because the script exits or leaves the loop."""
+    here = cmds[n]
+    return any(cmds[m].words[0] in ("exit", "return", "break") and cmds[m].prev not in ("&&", "||")
+               and same_path(cmds[m].frames, here.frames) and same_path(cmds[m].braces, here.braces)
+               for m in path if m > n)
+
+
+def failure_hidden(cmds, n, i, path, step):
+    """True when the script carries on to the push at cmds[i] after cmds[n] fails.
+
+    `path` holds the commands between the two.
+    """
+    push, start = cmds[i], cmds[n]
+    wraps = n > i or excludes(start, push)     # the push comes on the next attempt
+    errexit_off, pipefail = shell_options(cmds[:n], step)
+    sep, neg = start.next, start.neg
+    for g in reversed(start.groups):
+        if g in push.groups:
+            break
+        if g.next in ("&&", "||"):
+            errexit_off = True                 # bash turns errexit off inside such a group
+        if g.kind in "({" and g.end == n and sep not in ("&&", "||", "|"):
+            sep, neg = g.next, neg != g.neg
+    last = n
+    if sep == "|":
+        if not pipefail:
+            return not reads_status(cmds, path, step)
+        last = pipe_end(cmds, n)
+        sep = cmds[last].next
+    if sep == "&":
+        return True
+    j = last
+    noted = cmds[last].after and cmds[last].after[0][1].prev == "&&"
+    if sep == "&&" and not neg and noted and (last + 1 == len(cmds) or cmds[last + 1].prev != "&&"):
+        return only_talks(cmds, last, path, wraps)    # `git pull && ok=1 || ok=0`
+    if sep == "&&" and not neg and last + 1 < len(cmds):
+        j = chain_end(cmds, last + 1)
+        if any(g in push.groups and g not in start.groups for c in cmds[last + 1:j + 1] for g in c.groups) \
+                or last < i <= j:
+            return False                       # the push runs only when the pull worked
+        sep = cmds[j].next
+    if sep == "||" or (sep == "&&" and neg):
+        return only_talks(cmds, j, path, wraps)
+    if start.frames and start.frames[-1][1] == "cond":
+        return branch_hides(cmds, start.frames[-1], neg, push, path, wraps)
+    return (j > last or neg or errexit_off) and not reads_status(cmds, path, step)
+
+
+def read_later(cmds, names, first, path):
+    """True when a command from cmds[first] on, or in `path`, acts on a variable in `names`."""
+    if not names:
+        return False
+    some = "(?:%s)" % "|".join(sorted(names))
+    used = re.compile(r"\$\{?[#!]?%s\b" % some)
+    bare = re.compile(r"(?<![\w-])%s\b" % some)
+    for m in sorted(set(path) | set(range(first, len(cmds)))):
+        cmd = cmds[m]
+        said = cmd.words + cmd.beside
+        # `fails=$fails+1` reads the variable only to set it again.
+        if any(used.search(w) for group, note in cmd.after if not names.issuperset(group) for w in note.beside):
+            return True
+        if cmd.words[0] in NO_OPS and cmd.next != "|" \
+                and not any(w in text for text in cmd.beside for w in ("GITHUB_OUTPUT", "GITHUB_ENV")):
+            continue
+        # `(( name ))` and `[[ -v name ]]` read it without a `$`.
+        if any(used.search(w) for w in said) or (cmd.words[0] == "let" or "-v" in said) \
+                and any(bare.search(w) for w in said):
+            return True
+    return False
+
+
+def passive(cmd, wraps):
+    """True when cmd does nothing about a failed command before it.
+
+    With `wraps`, the next push is in the next attempt, and `continue` goes straight to it.
+    """
+    if cmd.words[0] in NO_OPS:
+        return True
+    if cmd.words[0] == "continue":
+        return wraps and cmd.words[1:] in ([], ["1"])
+    return git_args(cmd.words)[0] in ("status", "log", "show", "diff") and cmd.next != "|"
+
+
+def only_talks(cmds, j, path, wraps):
+    """True when the command, assignment or `{ }` that a failed cmds[j] leads to does nothing about it.
+
+    `|| pulled=no` deals with the failure only when a later command reads `$pulled`.
+    """
+    notes, chained = [], cmds[j + 1:j + 2]
+    for names, note in cmds[j].after:
+        if note.prev not in ("&&", "||"):
+            chained = []
+            break
+        notes.append((names, note))
+    if chained and chained[0].prev not in ("&&", "||"):
+        chained = []
+    if not notes and not chained:
+        return False
+    head = notes[0][1] if notes else chained[0]
+    opened = [b for b in head.braces if b not in cmds[j].braces]
+    if opened:
+        chained = [c for c in cmds[j + 1:] if opened[0] in c.braces]
+        notes = [note for c in cmds[j:] for note in c.after if opened[0] in note[1].braces]
+    if not all(passive(c, wraps) for c in chained):
+        return False
+    return not read_later(cmds, {name for names, _ in notes for name in names}, j, path)
+
+
+def branch_hides(cmds, entry, neg, push, path, wraps):
+    """True when the `if` around a failed pull runs nothing that deals with it."""
+    frame, _, clause = entry
+    if frame.kind != "if":
+        return False                           # `until git pull` runs it again
+
+    def failed(c):
+        return any(f is frame and ((state, k) == ("then", clause) if neg
+                                   else k > clause or state == "else") for f, state, k in c.frames)
+    if any(f is frame for f, _, _ in push.frames) and not failed(push):
+        return False                           # the push runs only when the pull worked
+    if not all(passive(c, wraps) for c in cmds if failed(c)):
+        return False
+    # `if git pull; then pulled=yes; fi` deals with it when a later command reads `$pulled`.
+    names = {name for c in cmds for group, note in c.after for name in group
+             if any(f is frame for f, _, _ in note.frames)}
+    return not read_later(cmds, names, 0, path)
+
+
+def reads_status(cmds, path, step):
+    """True when a command in `path` reads `$?`, or a variable that holds it."""
+    status = r"\$(?:\?|\{\?\}|\{?PIPESTATUS\b)"
+    names = re.findall(r"\b(\w+)=\"?" + status, step.run)
+    reads = re.compile("|".join([status] + [r"\$\{?%s\b" % name for name in names]))
+    return any(cmds[m].words[0] not in NO_OPS and any(reads.search(w) for w in cmds[m].words)
+               for m in path)
+
+
+def commit_failed(cmds, first, n):
+    """True when cmds[n] runs only after the commit at `first` failed, so there is no commit."""
+    if first < 0 or first + 1 >= len(cmds):
+        return False
+    after = cmds[first + 1]
+    if after.prev == "||" and (n == first + 1 or len(after.braces) > len(cmds[first].braces)
+                               and after.braces[-1] in cmds[n].braces):
+        return True
+    for frame, state, k in cmds[n].frames:
+        if frame.kind == "if" and len(frame.conds[k]) == 1 and frame.conds[k][0] is cmds[first]:
+            return state == ("then" if cmds[first].neg else "else")
+    return False
+
+
+# Between the reset and the commit, these make no commit of their own.
+NO_COMMIT = (None, "add", "apply", "config", "diff", "fetch", "log", "mv", "rm", "status")
+
+
+def nothing_to_commit(cmds, subs, scope, n, committed):
+    """True when cmds[n] ends an attempt that had nothing to add to the newest master.
+
+    The attempt must start from the remote branch. Otherwise the commit of the attempt
+    before it is still waiting, and `git commit` fails because of that.
+    """
+    first = next((m for m in scope if subs[m][0] == "commit"), None)
+    if first is None or committed or cmds[first].prev in ("&&", "||") or not commit_failed(cmds, first, n) \
+            or any(subs[m][0] == "commit" for m in range(scope[0])):
+        return False
+    for m in range(first - 1, scope[0], -1):
+        if from_remote(*subs[m]):
+            return cmds[m].prev not in ("&&", "||") and cmds[m].next not in ("||", "|", "&") \
+                and same_path(cmds[m].frames, cmds[first].frames)
+        if subs[m][0] not in NO_COMMIT:
+            return False
+    return False
+
+
+def judge_push(job, step, cmds, i, owned):
+    push = cmds[i]
+    args = git_args(push.words)[1]
+    found = []
+
+    loops = [f for f, _, _ in push.frames if f.kind == "loop"]
+    loop = loops[-1] if loops else None
+    subs = [git_args(c.words) for c in cmds]
+    if loop:
+        scope = [n for n, c in enumerate(cmds) if any(f is loop for f, _, _ in c.frames)]
+    else:
+        first = next((n for n, s in enumerate(subs) if s[0] in ("pull", "fetch")), None)
+        scope = [] if first is None else list(range(first, len(cmds)))
+
+    errexit_off, pipefail = shell_options(cmds[:i], step)
+    last = pipe_end(cmds, i) if pipefail else i
+    tested = cmds[last].next == "&&" or bool(push.frames and push.frames[-1][1] == "cond") \
+        or (bool(loop) and cmds[last].next == "||" and fails_after(cmds, last, next_attempt))
+    # A push of the branch by name is still rejected in the middle of a rebase; `HEAD` has nothing left to send.
+    from_head = any(re.match(r"\+?(?:HEAD|@):", spec) for spec in split_push(args)[1])
+    stuck = stuck_rebase(cmds, i, scope, step) if from_head else None
+    unhandled = ignores_conflict(cmds, i, scope, bool(loop), step) or stuck
+    # A fetch alone leaves the branch where it was, so every attempt is rejected again.
+    # A `git pull` with no way to join two branches fails once the run has a commit of its own.
+    pulls = [n for n in scope if subs[n][0] == "pull"]
+    dropped_first = any(subs[n][0] == "reset" or from_remote(*subs[n]) for n in scope)
+    joined = dropped_first or any(joins_diverged(cmds[n], {**step.pulls, **pull_settings(cmds[:n])}) for n in pulls)
+    pulled = (bool(pulls) and joined) \
+        or (any(subs[n][0] == "fetch" for n in scope) and any(onto_remote(*subs[n]) for n in scope))
+    synced = pulled and not unhandled
+    # `until git push` and `while true` have no attempt to run out of.
+    loud_after = bool(loop) and (loud_end(cmds, loop, i, scope) or ends_only_landed(cmds, loop))
+    retry = bool(loop) and tested and synced and loud_after
+    if not retry and not job.serial:
+        if tested and pulled and loud_after:   # only the unhandled failure keeps this from being a retry
+            found.append(("no-retry", "when `%s` fails, the retry loop carries on, and the next push can send nothing "
+                          "and pass" % " ".join(unhandled.words),
+                          "let the failed command fail the step, or run `git rebase --abort` before the next attempt"))
+        elif tested and pulls and not pulled and loud_after:
+            found.append(("no-retry", "`%s` cannot join the run's commit with a newer one on the remote, "
+                          "so every attempt after a rejected push fails" % " ".join(cmds[pulls[0]].words),
+                          "use `git pull --rebase`"))
+        else:
+            found.append(("no-retry", "a rejected push is not retried and no job-level concurrency group prevents it",
+                          "retry in a loop that pulls, tests the push and ends with `exit 1`, "
+                          "or give the job a `concurrency:` group that is not keyed by run or commit"))
+    if job.serial and not retry and not starts_at_tip(job, cmds, i, step):
+        unknown = next((ref for ref in step.refs if ref and not PER_RUN.search(ref) and not names_branch(job, ref)), "")
+        base = "may build on an older commit, because the checkout `ref: %s` is not known to be a branch" % unknown \
+            if unknown else "builds on the commit that started the run"
+        found.append(("no-retry", "the concurrency group queues this job, but its commit %s, "
+                      "so an earlier push still rejects it or conflicts" % base,
+                      "give actions/checkout `ref: ${{ github.ref_name }}`, or pull before the `git commit`"))
+    if job.serial and loop and tested and not loud_after:
+        found.append(("swallowed", "the retry loop can run out of attempts and the step still passes",
+                      "end with `exit 1` after the loop"))
+
+    if job.serial and from_head:
+        dropped = ignores_conflict(cmds, i, scope, bool(loop), step, rebases) or stuck
+        if dropped:
+            found.append(("swallowed", "when `%s` fails, the push sends nothing and the step still passes"
+                          % " ".join(dropped.words),
+                          "let the failed command fail the step, or run `git rebase --abort` and end with `exit 1`"))
+
+    calls = exit_calls(cmds, owned)
+    exits = sorted({n for n in scope if (n in calls or cmds[n].words[0] in SILENT and not loud(cmds[n]))
+                    and not (loop and nothing_to_commit(cmds, subs, scope, n, step.committed))}
+                   | set(exits_after_commit(cmds, subs, i, step.committed, calls)))
+    j = chain_end(cmds, last)
+    own_exit = cmds[j].next == "||" and fails_after(cmds, j, loud) and not quiet_first(cmds, j, owned)
+    bare = not tested and cmds[last].next != "||"
+    lost = group_hides(cmds, i, own_exit, bare, pipefail) or (own_exit and not fails_after(cmds, j))
+    # Past a push that fails the step by itself, every exit is after a landed push.
+    stops = not loop and not lost and cmds[last].next not in ("|", "&") \
+        and (own_exit or (bare and not errexit_off))
+    silent = [cmds[n] for n in exits if not safe_exit(cmds, n, owned)
+              and not (stops and n > i and same_path(push.frames, cmds[n].frames))
+              and not (loop and n in scope
+                       and breaks_loudly(cmds, loop, n, scope[-1], around(push, loop), owned))]
+    if silent and not (len(silent) == 1 and pinned(job) and in_conflict(silent[0])):
+        found.append(("silent-exit", "`%s` ends the step without a landed push" % " ".join(silent[0].words),
+                      "rebuild from the newest master on each attempt, or count newer non-bot commits "
+                      "in $GITHUB_SHA..FETCH_HEAD and exit only when there is one"))
+
+    skipping = None if silent else skips_push(cmds, i, owned)
+    if skipping:
+        found.append(("silent-exit", "when `%s` fails, the push is skipped and the step still passes"
+                      % " ".join(skipping.words),
+                      "end that branch with `exit 1`, or retry in a loop that ends with `exit 1`"))
+
+    sided = any(w.startswith(SIDES) for n in scope if cmds[n].words[0] == "git" for w in cmds[n].words[1:]) \
+        or any(keeps_our_tree(*subs[n]) for n in scope)
+    if sided and not any(safe_exit(cmds, n, owned) == "owner" for n in exits):
+        found.append(("picks-a-side", "a conflict is settled for one side with no ownership exit",
+                      "exit when newer non-bot commits are in $GITHUB_SHA..FETCH_HEAD before picking a side"))
+
+    moves = [n for n in scope if from_remote(*subs[n]) or (subs[n][0] == "reset" and "--hard" in subs[n][1])]
+    if loop and moves and not any(subs[n][0] in ("commit", "cherry-pick") for n in scope):
+        found.append(("lost-commit", "the loop runs `%s` and never commits again" % " ".join(cmds[moves[0]].words),
+                      "regenerate and `git commit` inside the loop, after the reset"))
+    else:
+        dropped = drops_commit(cmds, subs, i, scope if loop else [], step.committed)
+        if dropped:
+            found.append(("lost-commit", "`%s` drops the commit and the push then sends nothing"
+                          % " ".join(dropped.words),
+                          "regenerate and `git commit` again before the push, or end with `exit 1`"))
+
+    or_hides = cmds[j].next == "||" and not own_exit and not (retry and only_waits(cmds, j))
+    # bash -e ignores the status of `! git push`.
+    after = push.groups[-1].next if push.next == ")" and push.groups else push.next
+    inverted = push.neg and after in ("\n", ";") and not (push.frames and push.frames[-1][1] == "cond")
+    hidden = lost or cmds[last].next in ("|", "&") or or_hides or (errexit_off and bare) or job.soft or step.soft \
+        or (not loop and drops_status(cmds, i, last, owned)) or inverted or any(g.arg for g in push.groups)
+    if hidden:
+        found.append(("swallowed", "the push result is hidden",
+                      "let a failed push fail the step: drop the pipe, `|| ...`, `set +e` or `continue-on-error`"))
+
+    forced = any(a.startswith("--force") or a == "--mirror" or re.fullmatch(r"-[A-Za-z]*f[A-Za-z]*", a) for a in args) \
+        or any(spec.startswith("+") for spec in split_push(args)[1])
+    if forced:
+        found.append(("force", "force push to master", "drop the force option and the `+` refspec"))
+
+    if not found:
+        how = []
+        if retry:
+            how.append("retry loop")
+        if job.serial:
+            how.append("job concurrency group")
+        if silent:
+            how.append("pinned silent exit")
+        job.passes.append(", ".join(how))
+    for rule, detail, fix in found:
+        entry = (step.line, rule, detail, fix)
+        if entry not in job.findings:
+            job.findings.append(entry)
+
+
+def quoted_pushes(word):
+    """Pushes that are plain text in a word. A `$( )` inside the word runs."""
+    return len(pushes(word)) - sum(len(pushes(s)) for s in re.findall(r"\$\(([^()]*)", word))
+
+
+def check_heredocs(step):
+    """A heredoc body is data, unless a shell reads it or it never closes."""
+    bodies = []
+    clean(preprocess(step.run), bodies)
+    for opening, body, closed in bodies:
+        body = re.sub(r"(?m)^[ \t]*#.*$", "", body)
+        if pushes(body) and (not closed or RUNS_BODY.search(opening) or "chmod" in step.run):
+            raise Unreadable("a heredoc that may run as a script holds a `git push`")
+
+
+def leaves_commit(text):
+    """True when a step with no push makes a commit."""
+    if not re.search(r"\bcommit\b", text):
+        return False
+    try:
+        return any(git_args(c.words)[0] == "commit" for c in walk(tokens(text)))
+    except Unreadable:
+        return False
+
+
+def judge_step(job, step, text, values):
+    check_heredocs(step)
+    raw = len(pushes(text))
+    if raw == 0:
+        return
+    if step.folded:
+        raise Unreadable("a folded `run: >` body holds a push; use `run: |`")
+    cmds = walk(tokens(text))
+    seen = 0
+    for c in cmds:
+        sub = git_args(c.words)[0]
+        if sub == "push":
+            seen += 1
+        elif c.words[0] in ("echo", "printf") or sub == "commit" \
+                or (c.words[0] == "gh" and c.words[1:2] and c.words[1] in GH_TEXT):
+            seen += sum(quoted_pushes(w) for w in c.words)
+    if raw > seen:
+        raise Unreadable("a `git push` is wrapped in a shape the gate cannot parse")
+    owned = set(OWNED.findall(text))
+    mark_stale(cmds, step.committed)
+    mark_lost(cmds, step)
+    # The gate does not follow a value from outside the step, so None stands for any.
+    outside = [level for level in (job.wf_env, job.env, step.env) if level]
+    if cmds:
+        cmds[0].before[:0] = [(set().union(*outside), None)]
+        cmds[0].open_env = job.writes_env or None in (job.wf_env, job.env, step.env)
+    for i, c in enumerate(cmds):
+        sub, args = git_args(c.words)
+        if sub != "push":
+            continue
+        moved = branch_at(cmds[:i], c.frames, step.moved, values)
+        if reaches_master(job, step, args, values, moved):
+            if any(g.kind == "function" for g in c.groups):
+                raise Unreadable("a function holds a `git push`; push from the step itself")
+            entry = (job.no_group, "job-level `concurrency:` has no readable group")
+            if job.no_group and entry not in job.unreadable:
+                job.unreadable.append(entry)
+            judge_push(job, step, cmds, i, owned)
+
+
+# ---- workflow scan ----------------------------------------------------------
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def unquote(value):
+    value = value.strip()
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def uncomment(value):
+    """A YAML value without its trailing comment. A ` #` inside quotes is not a comment."""
+    value = value.strip()
+    quoted = re.match(r"""("(?:\\.|[^"\\])*"|'(?:[^']|'')*')\s*(?:#.*)?$""", value)
+    return quoted.group(1) if quoted else re.sub(r"(?:^|\s+)#.*", "", value)
+
+
+def block(lines, start, end, column):
+    """Indexes after `start` that are blank or indented deeper than `column`."""
+    out = []
+    n = start + 1
+    while n < end and (not lines[n].strip() or indent_of(lines[n]) > column):
+        out.append(n)
+        n += 1
+    return out
+
+
+def scalar(lines, n, end, column, value):
+    """The text of the value on line n. A value without `|` or `>` can run on over deeper lines too."""
+    value = uncomment(value)
+    more = [lines[m].strip() for m in block(lines, n, end, column) if lines[m].strip()]
+    if re.fullmatch(r"[|>][-+0-9]*", value):
+        return " ".join(more)
+    return unquote(uncomment(" ".join([value] + [x for x in more if not x.startswith("#")])))
+
+
+def flow_text(lines, body, value):
+    """A `run:` value without `|` or `>`, joined with the deeper lines in `body` the way YAML joins them."""
+    value = value.strip()
+    quoted = (value or next((lines[x].strip() for x in body if lines[x].strip()), ""))[:1] in ("\"", "'")
+    text = ""
+    for part in [value] + [lines[x].strip() for x in body]:
+        if not quoted:
+            if part.startswith("#"):
+                continue
+            part = uncomment(part)
+        if not part:
+            text += "\n" if text else ""       # one line end is a space, a blank line is a line end
+        else:
+            text += (" " if text and not text.endswith("\n") else "") + part
+    return unquote(uncomment(text) if quoted else text)
+
+
+def env_map(lines, n, end, column, value):
+    """{name: value} for the `env:` on line n, or None when the gate cannot read it."""
+    if value:
+        return None                            # a flow map, an anchor or an expression
+    out, depth, name = {}, None, None
+    for x in block(lines, n, end, column):
+        line = lines[x]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        depth = indent_of(line) if depth is None else depth
+        if indent_of(line) > depth:
+            continue
+        m = re.match(r"\s+([A-Za-z_]\w*):(?:\s(.*))?$", line)
+        if not m:
+            return None
+        name, raw = m.group(1), uncomment(m.group(2) or "")
+        text = preprocess(scalar(lines, x, end, depth, raw))
+        more = any(lines[y].strip() for y in block(lines, x, end, depth))
+        # An alias, an escape or a value that runs over several lines is not read.
+        out[name] = "$" if not text or more or raw[:1] in "&*!" or "\\" in text else text
+    return out
+
+
+FLOW_ENTRY = re.compile(r"""\s*(["']?)([\w-]+)\1\s*:\s+("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"',{}\[\]][^,{}\[\]]*)\s*(?:,|$)""")
+
+
+def flow_map(text):
+    """{name: value} for a one-level flow map such as `{ ref: master }`, or None when the gate cannot read it."""
+    if not text.endswith("}"):
+        return None
+    out, at, inner = {}, 0, text[1:-1].rstrip()
+    while at < len(inner):
+        m = FLOW_ENTRY.match(inner, at)
+        if not m:
+            return None
+        out[m.group(2)], at = unquote(m.group(3)), m.end()
+    return out
+
+
+def default_shell(lines, n, end, column, value):
+    """The `shell:` in the `defaults:` map at line `n`, or None."""
+    rows = [value] + [lines[x] for x in block(lines, n, end, column) if not lines[x].lstrip().startswith("#")]
+    for row in rows:
+        m = re.search(r"\bshell:\s*(\"[^\"]*\"|'[^']*'|.*)", row)
+        if m:
+            return unquote(uncomment(m.group(1)))
+    return None
+
+
+def use_shell(step, shell):
+    """Set the options the step starts with. A template such as `bash {0}` has only its own flags."""
+    step.pipefail = shell == "bash" or "pipefail" in shell
+    if "{0}" in shell and re.search(r"(?:^|[\s/])(?:ba|da|z|k)?sh\s", shell):
+        step.errexit = bool(re.search(r"\s-[A-Za-z]*e|\berrexit\b", shell))
+
+
+def parse_step(lines, start, end, column, consumed):
+    step, uses, with_keys = Step(), "", {}
+    first = lines[start].replace("- ", "  ", 1)
+    n = start
+    while n < end:
+        line = first if n == start else lines[n]
+        m = re.match(r" {%d}([\w-]+):(.*)$" % column, line)
+        if not m:
+            n += 1
+            continue
+        key, value = m.group(1), uncomment(m.group(2))
+        body = block(lines, n, end, column)
+        if key == "run":
+            step.line = n + 1
+            consumed.add(n)
+            if re.fullmatch(r"[|>][-+0-9]*", value):
+                step.folded = value.startswith(">")
+                inner = [lines[x] for x in body]
+                depth = min((indent_of(x) for x in inner if x.strip()), default=0)
+                step.run = "\n".join(x[depth:] for x in inner)
+            else:
+                step.run = flow_text(lines, body, m.group(2))
+            consumed.update(body)
+            n += len(body)
+        elif key == "if":
+            step.cond = scalar(lines, n, end, column, value)
+        elif key == "continue-on-error":
+            step.soft = unquote(value) not in ("", "false")
+        elif key == "shell":
+            step.shell = unquote(value)
+        elif key == "env":
+            step.env = env_map(lines, n, end, column, value)
+        elif key == "uses":
+            uses = unquote(value)
+        elif key == "with":
+            text = flow_text(lines, body, value)
+            if text.startswith("{"):
+                # A ref that the gate cannot read counts as one it cannot resolve.
+                with_keys = flow_map(text) or {"ref": "${{ unread }}"} if text != "{}" else {}
+            for x in [] if text.startswith("{") else body:
+                sub = re.match(r"\s+(ref|path):(.*)$", lines[x])
+                if sub:
+                    with_keys[sub.group(1)] = unquote(uncomment(sub.group(2)))
+        n += 1
+    checkout = None
+    if uses.startswith("actions/checkout") and "path" not in with_keys:
+        checkout = (with_keys.get("ref"),)
+    return step, checkout
+
+
+def checkout_if(job, cond):
+    """The `if:` of a checkout step, or "" when the step always runs."""
+    terms = [term for term in and_terms(cond) if term not in ("", "always", "success", "!cancelled")]
+    if job.pr_only or only_on_pull_request(job.cond):
+        terms = [term for term in terms if term != PR_ONLY]
+    return cond if terms or not and_terms(cond) else ""
+
+
+def refs_at(left, cond):
+    """Refs that may be checked out in a step with this `if:`; [None] with no checkout."""
+    for n in range(len(left) - 1, 0, -1):
+        when = and_terms(left[n][1])
+        if left[n][1] == cond or (when and set(when) <= set(and_terms(cond))):   # `cond` ran that checkout too
+            left = left[n:]
+            break
+    # A checkout for pull requests only is no part of the run that pushes master.
+    kept = [ref for ref, when in left if not only_on_pull_request(when) or only_on_pull_request(cond)]
+    return kept or [ref for ref, _ in left] or [None]
+
+
+def parse_job(lines, job, start, end, consumed):
+    for n in range(start, end):
+        marker = MARKER.match(lines[n])
+        if marker:
+            job.marker = (n + 1, marker.group(1).strip())
+    steps_at = None
+    for n in range(start + 1, end):
+        m = re.match(r" {4}([\w-]+):(.*)$", lines[n])
+        if not m:
+            continue
+        key, value = m.group(1), uncomment(m.group(2))
+        if key == "if":
+            job.cond = scalar(lines, n, end, 4, value)
+        elif key == "continue-on-error":
+            job.soft = unquote(value) not in ("", "false")
+        elif key == "env":
+            job.env = env_map(lines, n, end, 4, value)
+        elif key == "defaults":
+            job.shell = default_shell(lines, n, end, 4, value)
+        elif key == "steps":
+            steps_at = n
+        elif key == "concurrency":
+            group = scalar(lines, n, end, 4, value) if value and not value.startswith("{") else ""
+            if not value:
+                for x in block(lines, n, end, 4):
+                    sub = re.match(r" {6}group:(.*)$", lines[x])
+                    if sub:
+                        group = scalar(lines, x, end, 6, sub.group(1))
+            if not group:
+                job.no_group = n + 1
+            job.group = group
+            job.serial = bool(group) and not PER_RUN.search(group)
+    job.no_pr = never_on_pull_request(job.events, job.pr_closed, job.cond)
+    if job.serial and group_varies(job, job.group):
+        job.serial = False
+    if steps_at is None:
+        return
+    items, dash, stop = [], None, end
+    for n in range(steps_at + 1, end):
+        line = lines[n]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = line.lstrip().startswith("- ")
+        if dash is None:
+            if not item:
+                break
+            dash = indent_of(line)
+        if indent_of(line) < dash or (indent_of(line) == dash and not item):
+            stop = n
+            break
+        if indent_of(line) == dash:
+            items.append(n)
+    again, left, fresh = False, [], False                    # (ref, `if:`) of each checkout that may be the last to run
+    for k, first in enumerate(items):
+        last = items[k + 1] if k + 1 < len(items) else stop
+        step, checkout = parse_step(lines, first, last, dash + 2, consumed)
+        step.refs, step.fresh, step.again = refs_at(left, step.cond), fresh, again
+        if checkout:
+            # A checkout behind an `if:` may be skipped, so the one before it still counts.
+            when = checkout_if(job, step.cond)
+            left = (left if when else []) + [(checkout[0], when)]
+            fresh = fresh or not when or len(left) == 1
+            again = not fresh and (not checkout[0] or checkout[0] in MASTER_NAMES or "$" in checkout[0])
+        if step.run is not None:
+            again = fresh = False
+            job.steps.append(step)
+
+
+def triggers(lines):
+    """Event names under the workflow's `on:` key; a form it cannot read adds "?"."""
+    for n, line in enumerate(lines):
+        m = re.match(r"""(?:on|"on"|'on'):(?:\s+(.*))?$""", line)
+        if not m:
+            continue
+        value = re.sub(r"(?:^|\s)#.*", "", m.group(1) or "").strip()
+        if value:
+            names = value[1:-1].split(",") if value[0] == "[" and value[-1] == "]" else [value]
+            return {unquote(name) for name in names if name.strip()}
+        found, column = set(), None
+        for x in range(n + 1, len(lines)):
+            text = re.sub(r"(?:^|\s)#.*", "", lines[x]).rstrip()
+            if not text:
+                continue
+            if not text[0].isspace() and not text.startswith("- "):
+                break
+            column = indent_of(text) if column is None else column
+            if indent_of(text) == column:
+                key = re.match(r"(?:- )?([\"']?)(\w+)\1(?::.*)?$", text.strip())
+                found.add(key.group(2) if key else "?")
+        return found
+    return set()
+
+
+def runs_on_closed(lines):
+    """True when the `types:` of the `pull_request` trigger names `closed`."""
+    for n, line in enumerate(lines):
+        if not re.match(r"""(?:on|"on"|'on'):""", line):
+            continue
+        column = None
+        for x in range(n + 1, len(lines)):
+            text = re.sub(r"(?:^|\s)#.*", "", lines[x]).rstrip()
+            if not text:
+                continue
+            if not text[0].isspace() and not text.startswith("- "):
+                break
+            if column is not None and indent_of(text) <= column:
+                break
+            if column is not None and re.search(r"\bclosed\b", text):
+                return True
+            if column is None and re.match(r"\s+[\"']?pull_request[\"']?:", text):
+                column = indent_of(text)
+                if re.search(r"\bclosed\b", text):
+                    return True
+        return "pull_request" in line and bool(re.search(r"\bclosed\b", line))
+    return False
+
+
+def text_only(lines):
+    """(lines that only hold text, lines in another block scalar, lines in an `env:` map)."""
+    prose, inside, env = set(), set(), set()
+    n = 0
+    while n < len(lines):
+        m = re.match(r"(\s*(?:- +)*)[\"']?([\w.-]+)[\"']?:(?:\s+(.*))?$", lines[n])
+        if not m:
+            n += 1
+            continue
+        value = uncomment(m.group(3) or "")
+        body = block(lines, n, len(lines), len(m.group(1)))
+        if value and PROSE_KEY.fullmatch(m.group(2)):
+            prose.update([n] + body)
+        elif re.fullmatch(r"[|>][-+0-9]*", value):
+            inside.update(body)
+        else:
+            if m.group(2) == "env":
+                env.update(body)
+            body = []
+        n += 1 + len(body)
+    return prose, inside, env
+
+
+def runs_push(value):
+    """True when a `git push` in an `env:` value stands where a command starts."""
+    return any(COMMAND_START.search(value[:m.start()]) for m in re.finditer(r"\bgit\b", value)
+               if re.match(GIT_PUSH.pattern, GLOBAL_OPTS.sub("git push", value[m.start():])))
+
+
+def scan(path):
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().split("\n")
+    name = os.path.basename(path)
+
+    wf_cancels, wf_env, wf_shell = False, {}, None
+    for n, line in enumerate(lines):
+        if line.startswith("concurrency:"):
+            wf_cancels = any(re.fullmatch(r"  cancel-in-progress:\s+true\s*(?:\s#.*)?", lines[x])
+                             for x in block(lines, n, len(lines), 0))
+        elif line.startswith("env:"):
+            wf_env = env_map(lines, n, len(lines), 0, uncomment(line[4:]))
+        elif line.startswith("defaults:"):
+            wf_shell = default_shell(lines, n, len(lines), 0, uncomment(line[9:]))
+
+    starts, ends, in_jobs = [], {}, False
+    for n, line in enumerate(lines):
+        if line and not line[0].isspace() and not line.startswith("#"):
+            if in_jobs and starts:
+                ends.setdefault(starts[-1][0], n)
+            in_jobs = bool(re.match(r"jobs:\s*(#.*)?$", line))
+            continue
+        m = re.match(r"  ([A-Za-z0-9_-]+):\s*(#.*)?$", line) if in_jobs else None
+        if m:
+            if starts:
+                ends.setdefault(starts[-1][0], n)
+            starts.append((n, m.group(1)))
+
+    pr_only = triggers(lines) == {"pull_request"}
+    pr_closed = runs_on_closed(lines)
+    consumed, jobs = set(), []
+    for start, job_name in starts:
+        job = Job(name, job_name, start)
+        job.wf_cancels = wf_cancels
+        job.wf_env = wf_env
+        job.events = triggers(lines)
+        job.pr_only = pr_only
+        job.pr_closed = pr_closed
+        job.end = ends.get(start, len(lines))
+        parse_job(lines, job, start, job.end, consumed)
+        for step in job.steps:
+            use_shell(step, next((x for x in (step.shell, job.shell, wf_shell) if x is not None), ""))
+        jobs.append(job)
+
+    outside = Job(name, "-", 0)
+    prose, inside, env = text_only(lines)
+    for n, line in enumerate(lines):
+        if n in consumed or n in prose or line.lstrip().startswith("#") \
+                or (n in inside and re.match(r"\s*(?:- )?(?:name|description|title|body|message|commit-message):", line)):
+            continue
+        line = line.split(" #")[0]
+        if pushes(line) and (n not in env or runs_push(re.sub(r"^\s*[\w.-]+:(?:\s+|$)", "", line).strip())):
+            owner = next((j for j in jobs if j.start <= n < j.end), outside)
+            owner.unreadable.append((n + 1, "`git push` outside every parsed `run:` body"))
+
+    for job in jobs:
+        values, texts = {}, []
+        for step in job.steps:
+            texts.append(clean(preprocess(step.run)))
+            add_values(texts[-1], values)
+        job.writes_env = any("GITHUB_ENV" in step.run for step in job.steps)
+        moved, waiting, stuck, joins = None, False, None, {}
+        for step, text in zip(job.steps, texts):
+            moved = "unsure" if step.again and moved and moved != "master" else moved
+            step.moved = moved = None if step.fresh else moved
+            step.committed = waiting = waiting and not step.fresh
+            # A step that tests `steps.<id>.outcome` deals with the failure.
+            step.stuck = None if step.fresh or "outcome" in step.cond else stuck
+            stuck = None if pushes(text) else leaves_rebase(step, text)
+            waiting = not pushes(text) and (waiting or leaves_commit(text))
+            step.pulls = dict(joins)
+            if "config" in text:
+                try:
+                    joins.update(pull_settings(walk(tokens(text))))
+                except Unreadable:
+                    pass
+            held = values_for(job, step, text, values)
+            try:
+                if re.search(r"\b(?:checkout|switch)\b", text):
+                    there = branch_at(walk(tokens(text)), (), moved, held)
+                    moved = there if there in ("master", "unsure") or not step.cond else moved
+            except Unreadable:
+                pass                           # judge_step reports it when it matters
+            try:
+                judge_step(job, step, text, held)
+            except Unreadable as err:
+                job.unreadable.append((step.line, str(err)))
+    return jobs + [outside]
+
+
+def report(path, job):
+    """Print one job's verdict; return (failed, unreadable)."""
+    findings, unreadable = job.findings, job.unreadable
+    failed = False
+    if job.marker:
+        line, reason = job.marker
+        detail = ""
+        if len(reason) < 15:
+            detail = "the reason needs 15+ characters"
+        elif not findings and not unreadable:
+            detail = "the job has nothing to waive; delete the marker"
+        elif findings or unreadable:
+            rules = sorted({f[1] for f in findings} | ({"unreadable"} if unreadable else set()))
+            print("note: %s: job %s: %s waived by bot-push-race-ok: %s"
+                  % (path, job.name, ", ".join(rules), reason))
+            return False, False
+        if detail:
+            print("FAIL: %s:%d: job %s: marker: %s" % (path, line, job.name, detail))
+            print("  fix: write `# bot-push-race-ok: <why this job is safe>`, or remove it")
+            failed = True
+    for line, rule, detail, fix in findings:
+        print("FAIL: %s:%d: job %s: %s: %s" % (path, line, job.name, rule, detail))
+        print("  fix: %s" % fix)
+        failed = True
+    if findings:
+        # Without a `pull_request` trigger that `if:` would switch the job off.
+        limit = "`if: %s`, or " % PR_ONLY if "pull_request" in job.events and not job.no_pr else ""
+        print("  if this job never pushes master: add %s`# bot-push-race-ok: <reason>` inside the job" % limit)
+    for line, detail in unreadable:
+        print("UNREADABLE: %s:%d: job %s: %s" % (path, line, job.name, detail))
+    if not failed and not unreadable and job.passes:
+        print("note: %s: job %s: pushes master, %s" % (path, job.name, job.passes[0]))
+    return failed, bool(unreadable)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__)
+        return 0
+    for arg in argv:
+        if arg.startswith("-"):
+            print("check-workflow-bot-push: unknown option %s" % arg, file=sys.stderr)
+            return 2
+        if not os.path.isfile(arg):
+            print("check-workflow-bot-push: no such file: %s" % arg, file=sys.stderr)
+            return 2
+    files = argv or sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml"))
+    failed = unreadable = False
+    if not files:
+        print("UNREADABLE: no workflow files found")
+        unreadable = True
+    for path in files:
+        for job in scan(path):
+            bad, opaque = report(path, job)
+            failed, unreadable = failed or bad, unreadable or opaque
+    print("check-workflow-bot-push: %d files scanned" % len(files))
+    if failed:
+        return 1
+    return 3 if unreadable else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

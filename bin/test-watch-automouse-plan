@@ -347,7 +347,8 @@ want "an old parked marker says nothing was sent" "$(cat "$T/dm.body" 2>/dev/nul
 deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 
 # make_head_gh_stub <head> <num> [<head> <num>...] — $T/gh-stub logs its args and
-# returns a PR only for a listed --head; any other head has none.
+# returns a PR only for a listed --head; any other head has none. A number may carry
+# a state, as in 8:CLOSED (default MERGED); the number "fail" makes that lookup fail.
 make_head_gh_stub() {
     : > "$T/gh.prs"
     while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2" >> "$T/gh.prs"; shift 2; done
@@ -358,7 +359,10 @@ printf '%s\n' "$*" >> "$d/gh.args"
 while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done
 while read -r h n; do
     [ "$h" = "$head" ] || continue
-    printf '[{"number":%s,"url":"u/%s","state":"MERGED","title":"from %s"}]\n' "$n" "$n" "$h"
+    [ "$n" != fail ] || exit 1
+    st=MERGED
+    case "$n" in *:*) st=${n#*:}; n=${n%%:*} ;; esac
+    printf '[{"number":%s,"url":"u/%s","state":"%s","title":"from %s"}]\n' "$n" "$n" "$st" "$h"
     exit 0
 done < "$d/gh.prs"
 echo '[]'
@@ -371,11 +375,17 @@ pr_case() {
     h_git_repo "$T" --no-commit
     touch "$AM/done/s1-2614.md"
 }
-# pr_body <label> <num> <head> — run the watcher and compare the whole DM body.
+# pr_body <label> <num> <head> [state] — run the watcher and compare the whole DM body.
 pr_body() {
     WATCH_AUTOMOUSE_GH_BIN="$T/gh-stub" run_watch --slug s1-2614 --force
-    body_is "$1" "$(printf '%s\n\nPR #%s [MERGED] from %s\nu/%s\n\nlog: %s' \
-        '✅ automouse finished **s1-2614** — plan landed in done/.' "$2" "$3" "$2" "$AM/logs/")"
+    body_is "$1" "$(printf '%s\n\nPR #%s [%s] from %s\nu/%s\n\nlog: %s' \
+        '✅ automouse finished **s1-2614** — plan landed in done/.' "$2" "${4:-MERGED}" "$3" "$2" "$AM/logs/")"
+}
+# no_pr_body <label> — the DM is sent without a PR block.
+no_pr_body() {
+    WATCH_AUTOMOUSE_GH_BIN="$T/gh-stub" run_watch --slug s1-2614 --force
+    body_is "$1" "$(printf '%s\n\nlog: %s' \
+        '✅ automouse finished **s1-2614** — plan landed in done/.' "$AM/logs/")"
 }
 
 echo "== 25. the branch name differs from the plan slug"
@@ -404,8 +414,20 @@ if [ "$HAVE_JQ" = 1 ]; then
     pr_case c26both
     git -C "$T" config branch.aaa.automousePlan s1-2614
     git -C "$T" config branch.zzz.automousePlan s1-2614
+    make_head_gh_stub aaa 8 zzz 9
+    pr_body "newest PR wins, last branch" 9 zzz
+    pr_case c26first
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    git -C "$T" config branch.zzz.automousePlan s1-2614
     make_head_gh_stub aaa 9 zzz 8
-    pr_body "newest PR wins" 9 aaa
+    pr_body "newest PR wins, first branch" 9 aaa
+    for bad in aaa zzz; do
+        pr_case "c26fail$bad"
+        git -C "$T" config branch.aaa.automousePlan s1-2614
+        git -C "$T" config branch.zzz.automousePlan s1-2614
+        case "$bad" in aaa) make_head_gh_stub aaa fail zzz 8 ;; *) make_head_gh_stub aaa 8 zzz fail ;; esac
+        no_pr_body "a failed lookup of $bad drops the PR block"
+    done
 else
     echo "SKIP: case 26 needs jq"
 fi
@@ -431,6 +453,41 @@ if [ "$HAVE_JQ" = 1 ]; then
     pr_body "DM sent with the slug PR" 5 s1-2614
 else
     echo "SKIP: case 28 needs jq"
+fi
+
+echo "== 29. a claim left by an abandoned attempt does not hide the slug branch"
+if [ "$HAVE_JQ" = 1 ]; then
+    pr_case c29none
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub s1-2614 12
+    pr_body "the recorded branch has no PR" 12 s1-2614
+    pr_case c29closed
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED s1-2614 12
+    pr_body "the recorded branch has only a closed PR" 12 s1-2614
+    pr_case c29onlyclosed
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED
+    pr_body "the closed PR shows when the slug branch has none" 8 old-name CLOSED
+    pr_case c29live
+    git -C "$T" config automouseclaim.new-name.plan s1-2614
+    make_head_gh_stub new-name 8 s1-2614 12
+    pr_body "a live recorded PR settles it" 8 new-name
+    pr_case c29other
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    git -C "$T" config automouseclaim.s1-2614.plan other-plan
+    make_head_gh_stub old-name 8:CLOSED s1-2614 12
+    pr_body "the slug branch belongs to another plan" 8 old-name CLOSED
+    pr_case c29numbered
+    git -C "$T" config automouseclaim.s1-2614-2.plan s1-2614
+    make_head_gh_stub s1-2614-2 8:CLOSED s1-2614 12
+    pr_body "a numbered record means the slug branch was taken" 8 s1-2614-2 CLOSED
+    pr_case c29fail
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED s1-2614 fail
+    no_pr_body "a failed slug lookup drops the PR block"
+else
+    echo "SKIP: case 29 needs jq"
 fi
 
 h_done

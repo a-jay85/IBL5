@@ -260,7 +260,7 @@ if word == "eligible" and fp == sys.argv[4]:
             HR_ARMED=0
             _hr_gitcfg_restore || true
             HR_SESSION_TIPS="$(git -C "$WT" rev-parse HEAD "refs/heads/$branch" 2>/dev/null | tr '\n' ' ')" || true
-            _hr_revert || true
+            if [ "$DRY_RUN" != 1 ]; then _hr_revert || true; fi
         fi
         if [ "$HR_TMP_MADE" = 1 ]; then rm -rf "$HR_TMP" || true; fi
         if [ "$HR_FINISHED" != 1 ]; then

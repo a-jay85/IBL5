@@ -316,12 +316,12 @@ superseders_of() {
 show_queue() {
     local dir=${1:-$QUEUE_DIR}
     echo "${2:-Automouse queue (next to run first):}"
-    printf "  %4s  %-44s %-17s %-6s  %s\n" "#" "PLAN" "MODEL" "MERGE" "TITLE"
+    printf "  %4s  %-44s %-17s  %s\n" "#" "PLAN" "MODEL" "TITLE"
     local found=0
     local i=1
     while IFS= read -r entry; do
         found=1
-        local name path impl_model auto_merge title
+        local name path impl_model title
         name=$(entry_to_name "$entry")
         path="$dir/$entry"
         if [ -e "$path" ]; then
@@ -330,15 +330,13 @@ show_queue() {
             # `# shellcheck` line inside a ```bash block is never picked.
             # || true: awk/grep under set -e + pipefail; keep going on any error.
             impl_model=$(awk '/^---/{if(++n==1)next;exit} n==1&&/^impl_model:/{print $2}' "$path" 2>/dev/null) || true
-            auto_merge=$(awk '/^---/{if(++n==1)next;exit} n==1&&/^auto_merge:/{print $2}' "$path" 2>/dev/null) || true
             title=$(awk 'NR==1&&/^---/{fm=1;next} fm{if(/^---/)fm=0;next} /^ ? ? ?(```|~~~)/{fence=!fence;next} !fence&&/^# /{sub(/^# /,"");print;exit}' "$path" 2>/dev/null) || true
             [ -z "$title" ] && title=$(awk '/^---/{if(++n==1)next;exit} n==1&&/^title:/{sub(/^title:[[:space:]]*/,""); gsub(/^["\x27]|["\x27]$/,""); print; exit}' "$path" 2>/dev/null) || true
         else
-            impl_model="" auto_merge="" title="(BROKEN LINK -> $(readlink "$path"))"
+            impl_model="" title="(BROKEN LINK -> $(readlink "$path"))"
         fi
         impl_model=${impl_model:-opus}
-        auto_merge=${auto_merge:-true}
-        printf "  %4d. %-44s %-17s %-6s  %s\n" "$i" "$name" "$impl_model" "$auto_merge" "$title"
+        printf "  %4d. %-44s %-17s  %s\n" "$i" "$name" "$impl_model" "$title"
         i=$((i + 1))
     done < <(queue_entries "$dir")
     if [ "$found" -eq 0 ]; then

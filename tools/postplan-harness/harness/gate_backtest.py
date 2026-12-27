@@ -220,6 +220,8 @@ _ARMING_PATHS = (
     # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).
     ".claude/agents/pr-slim-reviewer.md",
     "tools/postplan-harness/harness/slim_review.py",
+    # This decides whether a run may skip the seat and reuse an earlier clean review.
+    "tools/postplan-harness/harness/slim_reuse.py",
     # These decide which plans need a Proof line. A looser path classifier lets a behavior
     # PR skip its outcome line (ADR-0351).
     "tools/postplan-harness/harness/outcome_verdict.py",
@@ -232,7 +234,7 @@ _ARMING_PATHS = (
 # closed when the file's diff section cannot be read. A line that hides these names
 # (string-built attribute names, say) still gets past this; it is a tripwire, not a proof.
 _SEAT_FEED_PATH = "tools/postplan-harness/runner.py"
-_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold|hold_trigger")
+_SEAT_FEED_RE = re.compile(r"slim_review|slim_reuse|_slim_hold")
 
 
 # --- Spec resolution -------------------------------------------------------------------------

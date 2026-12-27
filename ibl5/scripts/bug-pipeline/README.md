@@ -83,10 +83,10 @@ check and `isKnownDiscordID()` fail. To seed a row outside the E2E harness, call
 directly. Host PHP is installed, so no container is needed:
 
 ```bash
-DB_HOST=127.0.0.1 DB_USER=root DB_PASS=root DB_NAME="$DB_NAME" php -r '
+(cd ibl5 && DB_HOST=127.0.0.1 DB_USER=root DB_PASS=root DB_NAME="$DB_NAME" php -r '
 require __DIR__ . "/scripts/bug-pipeline/_bootstrap.php";
 $r = new \BugPipeline\BugReportRepository($mysqli_db);
-echo $r->enqueueAuthorizedAndAdvance("<author_snowflake>","<channel>","<message>","bug text"), "\n";'
+echo $r->enqueueAuthorizedAndAdvance("<author_snowflake>","<channel>","<message>","bug text"), "\n";')
 ```
 
 The `DB_*` prefix on that command redirects the connection only under the legacy `config.php` shape described above. Under the `config.local.php` shape the variables are ignored and the connection goes to the database `config.local.php` names.

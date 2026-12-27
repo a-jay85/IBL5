@@ -73,10 +73,11 @@ from harness.classify import (BACKLOG_REPO,
                               render_residual_phases,
                               extract_scope_reasons, numstat_counts,
                               render_scope_notes,
-                              strip_change_blocks,
+                              strip_change_blocks, upsert_manual_confirmation,
+                              upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_merge_digest,
+                              upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -86,7 +87,7 @@ from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
-from harness import slim_review
+from harness import slim_reuse, slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -785,12 +786,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
-        # Hold notice: carries only the plan's Decision paragraph(s) and is
-        # positioned ahead of `## Manual Testing` — appending it after would
-        # truncate manual_testing_clearance's scan window. The order of upserts
-        # that follows (strip_change_blocks, gate_backtest) and the
-        # single pr_edit_body call are unchanged.
-        body = upsert_hold_notice(body, plan.hold_justification)
+        # The upserts that follow (strip_change_blocks, gate_backtest) share one
+        # pr_edit_body call.
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
                                    plan.proof_line if plan.found else None,
                                    jsb_proof.marker_lines(_slim_plan_text(plan))
@@ -802,7 +799,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             body, render_after_merge_block(
                 plan.post_merge_rows,
                 steps_dir=os.path.join(worktree or ".", "bin", "post-merge-steps")) if plan.found else "")
-        # Remove files-changed/tests-changed blocks left by older harness runs.
+        # Remove blocks left by older harness runs: the plan's merge question,
+        # reviewer-verification, and files-changed/tests-changed.
+        body = upsert_manual_confirmation(body, "")
+        body = upsert_reviewer_verification(body, "")
         body = strip_change_blocks(body)
         _gb = gate_backtest_result(worktree or ".", diff, pr=pr, live=live,
                                    fixture=fixture, log=log)
@@ -835,20 +835,38 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             except Exception:
                 own_id = ""   # fail closed: an unreadable own-change diff never carries
             reviewed_tree = git.head_tree()
-            try:
-                res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
-                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
-            except HarnessError as e:
-                # The run stops on a usage limit or an expired login. An earlier run's arm
-                # must not merge the commits Phase 2 just pushed, which no seat has read.
-                if e.kind in slim_review.TERMINAL_KINDS:
-                    try:
-                        gh.pr_disable_auto_merge(pr)
-                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
-                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
-                raise
+            anchors = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
+                       "own_id": own_id, "plan_hash": plan_hash}
+            harness_checks = jsb_proof.harness_section(res.jsb_proof)
+            # A refire with identical inputs reuses the earlier clean review (backlog#2239).
+            # Any doubt returns None and the seat runs.
+            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)
+            prior_review, no_reuse = slim_reuse.reusable(state.slim_review, pr, anchors,
+                                                         fingerprint)
+            if prior_review is not None:
+                res.slim_review = prior_review
+                log(f"slim-review: reused the clean review from {prior_review['reused_from']}; "
+                    "no seat call")
+            else:
+                log(f"slim-review: running the seat ({no_reuse})")
+                try:
+                    res.slim_review = slim_review.run(
+                        llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                        (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                        harness_checks=harness_checks)
+                except HarnessError as e:
+                    # The run stops on a usage limit or an expired login. An earlier run's arm
+                    # must not merge the commits Phase 2 just pushed, which no seat has read.
+                    if e.kind in slim_review.TERMINAL_KINDS:
+                        try:
+                            gh.pr_disable_auto_merge(pr)
+                        except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                            log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                    raise
+                # Snapshot before apply_hold and before any delta review edits the record.
+                # A held or degraded review stores None and clears the older entry.
+                fresh = slim_reuse.entry(res.slim_review, pr, anchors, fingerprint, out_dir)
+                state.slim_review = fresh
             # After the seat replied, so the seat cannot drop the finding.
             res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
@@ -859,8 +877,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.slim_review["head"] = git.head()
             except Exception as exc_:  # an unknown head makes every arm site hold
                 log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
-            res.slim_review["anchors"] = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
-                                          "own_id": own_id, "plan_hash": plan_hash}
+            res.slim_review["anchors"] = dict(anchors)
             state.checkpoint("slim_review", res)
             _write_slim_done_marker(pr, res.slim_review, log)
 

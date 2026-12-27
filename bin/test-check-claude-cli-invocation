@@ -915,8 +915,23 @@ for fw in '--dangerously-skip-permissions \n' '--dangerously-skip-permissions\t\
 done
 expect_class flagword_ws_newline_text_run "$T/flagword_ws_newline_1.sh" unknown-flag 2
 need flagword_ws_newline_one_line_text 'unknown-flag: flag word holds a newline: --dangerously-skip-permissions \n'
+# A finding never holds a raw CR byte: it prints as backslash-r. Line 3 holds a literal CR byte
+# and takes the permission path, which prints through a different caller.
+printf '#!/bin/bash\ntimeout --foreground 600 claude -p x $%s\ntimeout --foreground 600 claude -p x --permission-mode "auto\r"\n' "'--verbose\\r'" > "$T/flagword_cr_hit.sh"
+expect_class flagword_cr_hit "$T/flagword_cr_hit.sh" unknown-flag 2
+case "$OUT" in *$'\r'*) fail "flagword_cr_no_raw_byte (output: $(cat -v <<< "$OUT"))" ;; *) pass flagword_cr_no_raw_byte ;; esac
+need flagword_cr_escaped_text 'unknown-flag: whitespace after the flag name: [--verbose\r]'
+need flagword_cr_permission_escaped_text 'auto\r'
 printf '#!/bin/bash\ntimeout --foreground 600 claude -p "- \nfix this too"\ntimeout --foreground 600 claude -p "--fix this \ntoo"\ntimeout --foreground 600 claude -p "--fix this =1"\n' > "$T/flagword_ws_newline_prompt.sh"
 expect flagword_ws_newline_prompt "$T/flagword_ws_newline_prompt.sh" 0
+# A report that echoes a raw argv word stays on one line.
+cat > "$T/flagname_newline_hit.sh" <<'FIX'
+#!/bin/bash
+timeout --foreground 600 claude -p x "--verbose
+$PROMPT"
+FIX
+expect_class flagname_newline_hit "$T/flagname_newline_hit.sh" permission 2
+need flagname_newline_one_line_text 'flag name is not a static literal: "--verbose\n$PROMPT" [perm-key: flagname]'
 cat > "$T/i2209_multiline_prompt.sh" <<'FIX'
 #!/bin/bash
 timeout --foreground 600 claude -p "- fix this

@@ -475,3 +475,48 @@ def test_to_json_drops_migration_diff():
     cls = json.loads(res.to_json())["classification"]
     assert "migration_diff" not in cls
     assert "filtered_diff" not in cls
+
+
+# ---------------------------------------------------------------------------
+# the stored slim review (harness/slim_reuse.py)
+# ---------------------------------------------------------------------------
+
+class _HeadGit:
+    def head(self):
+        return "0" * 40
+
+
+def _slim_state_file(tmp_path, text=None):
+    path = tmp_path / "state" / "slim.json"
+    path.parent.mkdir(exist_ok=True)
+    if text is not None:
+        path.write_text(text)
+    return path, statefile.StateFile(str(path), "slim", _HeadGit(), "/tmp/fake-out",
+                                     lambda m: None)
+
+
+def test_slim_review_entry_carried_across_checkpoints(tmp_path):
+    entry = {"pr": "7", "record": {"verdict": "READY"}}
+    path, state = _slim_state_file(tmp_path, json.dumps({"slim_review": entry}))
+    res = RunResult(terminal=TerminalState.FAILED)
+    for phase in ("phase2", "terminal"):
+        state.checkpoint(phase, res)
+        assert json.loads(path.read_text())["slim_review"] == entry
+
+
+def test_slim_review_entry_written_when_set(tmp_path):
+    path, state = _slim_state_file(tmp_path)
+    res = RunResult(terminal=TerminalState.FAILED)
+    state.slim_review = {"pr": "7"}
+    state.checkpoint("slim_review", res)
+    assert json.loads(path.read_text())["slim_review"] == {"pr": "7"}
+    state.slim_review = None
+    state.checkpoint("terminal", res)
+    doc = json.loads(path.read_text())
+    assert "slim_review" in doc and doc["slim_review"] is None
+
+
+@pytest.mark.parametrize("text", ['{"schema_version": 1}', "{not json"])
+def test_slim_review_entry_none_for_old_or_broken_file(tmp_path, text):
+    _path, state = _slim_state_file(tmp_path, text)
+    assert state.slim_review is None

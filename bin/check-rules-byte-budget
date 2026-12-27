@@ -330,24 +330,50 @@ done
 # line naming the word carries a paths-ok marker with a reason of 15+ characters.
 _named_files() {
   awk '
+    # Split a line into seg[]: even entries are code spans, odd ones the text around
+    # them. Returns the entry count, always odd. A span closes at the next backtick
+    # run of the same length, so ``x`` is read like `x`.
+    function split_spans(s,   n, len, text, rest, pos) {
+      n = 0; text = ""
+      while (match(s, /`+/)) {
+        len = RLENGTH; text = text substr(s, 1, RSTART + len - 1)
+        s = substr(s, RSTART + len); rest = s; pos = 0
+        while (match(rest, /`+/)) {
+          if (RLENGTH == len) {
+            seg[++n] = text; text = ""
+            seg[++n] = substr(s, 1, pos + RSTART - 1)
+            s = substr(s, pos + RSTART + len)
+            break
+          }
+          pos += RSTART + RLENGTH - 1
+          rest = substr(rest, RSTART + RLENGTH)
+        }
+      }
+      seg[++n] = text s
+      return n
+    }
     /^---$/ && fm < 2 { fm++; next }
     fm < 2 { next }
     match($0, /^[[:space:]]*(```+|~~~+)/) {
       run = substr($0, RSTART, RLENGTH); gsub(/[[:space:]]/, "", run)
-      if (open == "") { open = run; next }
       rest = substr($0, RSTART + RLENGTH)
-      if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
-      next
+      # A backtick fence has no backtick after it; with one, the line is inline code.
+      if (open != "" || run ~ /^~/ || rest !~ /`/) {
+        if (open == "") { open = run; next }
+        if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
+        next
+      }
     }
     open != "" { next }
     {
       ok = 0
-      if (match($0, /<!-- paths-ok:[^>]*-->/)) {
-        why = substr($0, RSTART + 14, RLENGTH - 17)
+      if (match($0, /<!-- paths-ok:.*-->/)) {
+        why = substr($0, RSTART + 14)
+        why = substr(why, 1, index(why, "-->") - 1)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", why)
         ok = (length(why) >= 15)
       }
-      n = split($0, seg, "`")
+      n = split_spans($0)
       for (i = 2; i < n; i += 2) {
         gsub(/[^A-Za-z0-9_.\/@+-]+/, " ", seg[i])
         m = split(seg[i], word, " ")

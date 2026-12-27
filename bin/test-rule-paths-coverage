@@ -99,6 +99,22 @@ case_short_reason() {
     _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fourteen chars -->"; _edit "$CI_YML"; _run
     _flagged "marker with a 14-character reason" visual-review-prs "$CI_YML"
 }
+case_arrow_reason() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: old name -> new name mention -->"; _edit "$CI_YML"; _run
+    _clean "marker reason that contains a >"
+}
+case_marker_ends_first() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: short --> some longer text <!-- note -->"; _edit "$CI_YML"; _run
+    _flagged "reason stops at the first closing marker" visual-review-prs "$CI_YML"
+}
+case_double_backtick() {
+    _add visual-review-prs "\`\`$CI_YML\`\` runs it."; _edit "$CI_YML"; _run
+    _flagged "double-backtick code span" visual-review-prs "$CI_YML"
+}
+case_inline_triple() {
+    _add visual-review-prs '```bin/tool``` is inline' "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "line after an inline triple-backtick span" visual-review-prs "$CI_YML"
+}
 case_fence_skip() {
     _add visual-review-prs '````' '```' "\`$CI_YML\`" '```' '````'; _edit "$CI_YML"; _run
     _clean "nested fenced block is skipped"
@@ -141,8 +157,8 @@ case_base_ref() {
     _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
 }
 
-ALL=(pr4712 pr4657 glob_fix unchanged_file named_before prefix_name opt_out short_reason fence_skip
-    fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local base_ref)
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before prefix_name opt_out short_reason arrow_reason
+    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local base_ref)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
 for c in "${CASES[@]}"; do
     [[ " ${ALL[*]} " == *" $c "* ]] || { echo "unknown case: $c" >&2; exit 2; }

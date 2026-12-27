@@ -14,8 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from md_window import _manual_section
 from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
+from harness import body_edits
 from harness.classify import (_manual_testing_span, _top_level_lines, classify, files_from_diff, filter_diff,
-                               is_gm_visible_path,
+                               indent_example_manual_headings, is_gm_visible_path,
                                FILES_CHANGED_BEGIN, FILES_CHANGED_END, MANUAL_TESTING_SENTINEL,
                                MANUAL_TESTING_SENTINEL_STATIC,
                                name_status_from_diff, numstat_text, qualify_backlog_refs, rename_sources_from_diff,
@@ -514,6 +515,19 @@ def test_strip_manual_testing_section_strips_section():
     assert "Eyeball the layout" not in new_body
     assert "## Summary" in new_body
     assert "## Other Section" in new_body
+
+
+@pytest.mark.parametrize("opener,closer", [("```markdown", "```"), ("<!--", "-->")])
+def test_a_kept_example_is_not_taken_for_the_real_section(opener, closer):
+    """Later readers match a heading in column 0, line by line."""
+    example = f"## Summary\n\n{opener}\n## Manual Testing\n- [ ] **Row 9** — example\n{closer}\n\n"
+    body, stripped = strip_manual_testing_section(example)
+    assert (body, stripped) == (example, False)
+    body = indent_example_manual_headings(body)
+    assert body == example.replace("\n## Manual", "\n ## Manual")
+    real = body + "## Manual Testing\n\n- [ ] **Row 1** — real\n"
+    assert indent_example_manual_headings(real) == real
+    assert [m.start() for m in body_edits._MANUAL_RE.finditer(real)] == [len(body)]
 
 
 def test_strip_manual_testing_section_absent_returns_byte_identical():

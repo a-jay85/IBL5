@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from harness import hidden_lines
 from harness import manual_testing as mt
 from harness.adapters.probe import FixtureProbe
 from harness import armable
@@ -272,7 +273,8 @@ def test_pending_rows_fenced_heading_does_not_end_the_section():
 
 _EXAMPLES = pytest.mark.parametrize("opener,closer", [
     ("```markdown", "```"), ("~~~~", "~~~~"), ("  ````md", "  `````"),
-    ("<!-- example", "-->"), ("<pre>", "</PRE>")])
+    ("<!-- example", "-->"), ("<pre>", "</PRE>"), ("<pre\tclass=x>", "</pre>"),
+    ("<?php", "?>"), ("<!DOCTYPE html", ">"), ("<![CDATA[", "]]>")])
 
 
 @_EXAMPLES
@@ -299,7 +301,8 @@ def _run_row_script(tmp_path, name, body):
         (tmp_path / "bin" / tool).write_text(f"#!/bin/sh\n{line}\n")
         (tmp_path / "bin" / tool).chmod(0o755)
     (tmp_path / name).write_text(text)
-    env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}",
+           "POSTPLAN_HARNESS_DIR": mt.HARNESS_DIR, "POSTPLAN_PYTHON": sys.executable}
     out = subprocess.run(["bash", str(tmp_path / name), "7", "slug"], env=env, check=True,
                          capture_output=True, text=True, timeout=30).stdout
     edited = tmp_path / "edited"
@@ -337,6 +340,47 @@ def test_both_row_scripts_hide_the_same_lines():
     bodies = [re.search(r"^mark_hidden_lines\(\) \{.*?^\}", (SCRIPTS / n).read_text(), re.M | re.S)[0]
               for n in ("manual-rows.sh", "tick-rows.sh")]
     assert bodies[0] == bodies[1]
+
+
+@pytest.mark.parametrize("before", [
+    "1. Run it:\n   ```bash\n   make\n   ```\n",
+    "- ```bash\n  make\n  ```\n",
+    "```\nmake\n```\t\n",
+    "- a\n\n  ```\n  never closed\n",
+    "- ```\n  make\n    ```\n",
+])
+def test_a_fence_before_the_section_does_not_hide_its_rows(tmp_path, before):
+    """The script and pending_rows find the same row, and the script ticks it."""
+    body = before + "\n## Manual Testing\n\n- [ ] **Row 1** — /ibl5/index.php loads\n"
+    assert [r[0] for r in mt.pending_rows(body)] == ["Row 1"]
+    out, _ = _run_row_script(tmp_path, "manual-rows.sh", body)
+    assert out.splitlines() == ["ROW Row 1 PASS", "MANUAL-ROWS-COMPLETE"]
+    _, edited = _run_row_script(tmp_path, "tick-rows.sh", body)
+    assert edited == body.replace("[ ] **Row 1**", "[x] **Row 1**")
+
+
+@pytest.mark.parametrize("name", ["manual-rows.sh", "tick-rows.sh"])
+def test_a_row_script_stops_when_it_cannot_parse_the_body(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(mt, "HARNESS_DIR", str(tmp_path / "absent"))
+    (tmp_path / "pr-ready-manual-rows-7.txt").write_text("ROW Row 1 PASS\n")
+    with pytest.raises(subprocess.CalledProcessError) as e:
+        _run_row_script(tmp_path, name, "## Manual Testing\n\n- [ ] **Row 1** — x\n")
+    assert "STOP: could not tell" in e.value.stdout and "COMPLETE" not in e.value.stdout
+    assert not (tmp_path / "edited").exists()
+
+
+def test_run_script_tells_the_script_where_the_harness_is(tmp_path):
+    script = tmp_path / "s.sh"
+    script.write_text('echo "- [ ] a" | (cd "$POSTPLAN_HARNESS_DIR" && '
+                      '"$POSTPLAN_PYTHON" -m harness.hidden_lines)\n')
+    assert mt._run_script(script, [], 30, str(tmp_path)) == (0, "V- [ ] a\n", "")
+
+
+def test_hidden_lines_gives_back_every_byte_of_a_line():
+    body = "a\r\n```\r\n\x0c\u2028b\r\n```\r\n\nlast"
+    marked = hidden_lines.mark(body).split("\n")[:-1]
+    assert "\n".join(m[1:] for m in marked) == body
+    assert "".join(m[0] for m in marked) == "VHHHVV"
 
 
 def test_pending_rows_still_found_when_fence_state_is_unknown():

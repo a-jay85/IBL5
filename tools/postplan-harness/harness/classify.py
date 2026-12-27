@@ -1348,6 +1348,18 @@ def strip_manual_testing_section(body: str) -> tuple[str, bool]:
     return body[:span[0]] + body[span[1]:], True
 
 
+def indent_example_manual_headings(body: str) -> str:
+    """Put one space before each Manual Testing heading that is inside a fence or HTML block.
+
+    `strip_manual_testing_section` keeps such an example. The later readers of the PR body
+    (owner_intent, body_edits, vr-manual-rows.ts, vr-pr-body.ts) go line by line and would
+    take it for the real section. They all want the `#` in column 0.
+    """
+    hidden = hidden_line_starts(body)
+    return _MANUAL_HEADING_RE.sub(
+        lambda m: (" " if m.start() in hidden else "") + m[0], body)
+
+
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
 _DIFF_WORD_RE = re.compile(r"\bdiff\b", re.I)
 # A sentence may end inside up to three closers (`.**`, `.)`, `` .` ``). Lookbehinds

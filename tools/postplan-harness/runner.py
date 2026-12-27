@@ -71,7 +71,8 @@ from harness.classify import (BACKLOG_REPO,
                               qualify_backlog_refs,
                               render_gate_fix, render_merge_digest,
                               render_residual_phases,
-                              extract_scope_reasons, numstat_counts,
+                              extract_scope_reasons, indent_example_manual_headings,
+                              numstat_counts,
                               render_scope_notes,
                               strip_change_blocks, upsert_manual_confirmation,
                               upsert_reviewer_verification,
@@ -578,8 +579,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
                                        files=copy_files, diff_body=copy_diff)
         summary, stripped = strip_manual_testing_section(copy["summary_md"])
+        copy["summary_md"] = indent_example_manual_headings(summary)
         if stripped:
-            copy["summary_md"] = summary
             log("phase2: stripped model-authored Manual Testing section from PR copy")
         if len(copy_cls.filtered_diff) > llm_calls.PR_COPY_DIFF_CAP:
             copy["summary_md"], hedges = strip_truncation_hedge(copy["summary_md"])

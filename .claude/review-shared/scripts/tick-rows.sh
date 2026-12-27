@@ -31,31 +31,11 @@ fi
 
 # Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
 # GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
-# An unclosed fence hides the rest. Keep in step with the copy in manual-rows.sh.
+# The harness does the parsing, so this script and pending_rows agree on every line.
+# The harness sets both variables to its own copy. The defaults are for a run by hand.
 mark_hidden_lines() {
-  awk '
-    { t = $0; sub(/\r$/, "", t); low = tolower(t) }
-    html_end != "" { if (index(low, html_end)) html_end = ""; print "H" $0; next }
-    fence != "" {
-      run = t; sub(/^ */, "", run); sub(/ *$/, "", run)
-      if (t ~ closer && length(run) >= length(fence)) fence = ""
-      print "H" $0; next
-    }
-    t ~ /^ ? ? ?````*[^`]*$/ || t ~ /^ ? ? ?~~~/ {
-      fence = t; sub(/^ */, "", fence)
-      c = substr(fence, 1, 1)
-      match(fence, c == "`" ? "^`+" : "^~+"); fence = substr(fence, 1, RLENGTH)
-      closer = c == "`" ? "^ ? ? ?```+ *$" : "^ ? ? ?~~~+ *$"
-      print "H" $0; next
-    }
-    low ~ /^ ? ? ?(<!--|<(script|pre|style|textarea)([ >]|$))/ {
-      html_end = "-->"
-      if (low !~ /^ *<!--/) { html_end = low; sub(/^ *</, "", html_end); sub(/[ >].*$/, "", html_end); html_end = "</" html_end ">" }
-      if (index(low, html_end)) html_end = ""
-      print "H" $0; next
-    }
-    { print "V" $0 }
-  '
+  (cd "${POSTPLAN_HARNESS_DIR:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" &&
+    "${POSTPLAN_PYTHON:-python3}" -m harness.hidden_lines)
 }
 
 # Re-fetch body fresh — never reuse manual-rows.sh's copy;
@@ -64,7 +44,8 @@ BODY=$(gh pr view "$1" --json body --jq '.body') || { echo "STOP: gh pr view fai
 
 # Flip - [ ] **<id>** to - [x] **<id>** for each PASS id, on visible lines only.
 # Ids go through the environment and match as plain text, so no character in one is special.
-printf '%s\n' "$BODY" | mark_hidden_lines |
+MARKED=$(printf '%s\n' "$BODY" | mark_hidden_lines) || { echo "STOP: could not tell example rows from real ones"; exit 1; }
+printf '%s\n' "$MARKED" |
   IDS=$(printf '%s\n' "${PASS_IDS[@]}") awk '
     BEGIN { n = split(ENVIRON["IDS"], ids, "\n") }
     {

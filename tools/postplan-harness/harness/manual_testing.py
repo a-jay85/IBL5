@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,6 +27,9 @@ ROWS_SCRIPT_PATHS = (
 TICK_SCRIPT_PATHS = (
     ".claude/review-shared/scripts/tick-rows.sh",
 )
+
+# The row scripts run harness.hidden_lines from here, with this interpreter.
+HARNESS_DIR = str(Path(__file__).resolve().parents[1])
 
 WORKTREES_ROOT = "/Users/ajaynicolas/GitHub/IBL5-worktrees"
 BRINGUP_TIMEOUT_S = 120
@@ -67,16 +71,16 @@ def pending_rows(body: str) -> list[tuple[str, str, bool]]:
     """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section.
 
     A heading inside a fence or HTML block neither starts nor ends the section, and a row
-    there is an example. mark_hidden_lines in the two row scripts hides at least these lines.
+    there is an example. The two row scripts hide the same lines, through harness.hidden_lines.
     """
-    from harness.classify import hidden_line_starts
+    from harness.classify import _MD_LINE_RE, hidden_line_starts
 
     body = body or ""
     hidden = hidden_line_starts(body)
     section: list[str] = []
     in_sec = False
     pos = 0
-    for raw in body.splitlines(keepends=True):
+    for raw in _MD_LINE_RE.findall(body):
         line = raw.rstrip("\r\n")
         is_hidden = pos in hidden
         is_heading = line.startswith("## ") and not is_hidden
@@ -157,6 +161,8 @@ def _run_script(
             text=True,
             errors="replace",
             cwd=cwd,
+            env={**os.environ, "POSTPLAN_HARNESS_DIR": HARNESS_DIR,
+                 "POSTPLAN_PYTHON": sys.executable},
             timeout=timeout_s,
         )
         return proc.returncode, proc.stdout, proc.stderr

@@ -567,6 +567,19 @@ def test_replay_commit_subject_is_not_the_pr_title(monkeypatch):
         assert creates[-1].get("title") == CANNED["pr-copy"]["title"]
 
 
+def test_a_manual_testing_example_in_the_copy_is_not_a_heading_in_the_pr_body():
+    """Later readers go line by line and would take a column-0 heading for the section."""
+    copy = dict(CANNED["pr-copy"], summary_md=(
+        "## Summary\n\n```markdown\n## Manual Testing\n- [ ] **Row 9** — example\n```\n"))
+    fx = _fixture()
+    fx["pr_meta"] = None
+    out = tempfile.mkdtemp()
+    runner.run(fx, out, FixtureLlm(UsageLedger(), {**CANNED, "pr-copy": copy}), mode="replay")
+    bodies = [a["body"] for a in _actions(out) if a.get("body")]
+    assert any("\n ## Manual Testing\n- [ ] **Row 9**" in b for b in bodies), _actions(out)
+    assert not any("\n## Manual Testing\n- [ ] **Row 9**" in b for b in bodies)
+
+
 def _run_inline(canned_extra=None, probes=None, plan_content=None):
     fixture = dict(_INLINE_FIXTURE)
     if probes is not None:

@@ -22,7 +22,7 @@ final class LocalClassLoaderTest extends TestCase
         $this->tmp = sys_get_temp_dir() . '/lcl-' . bin2hex(random_bytes(6));
         mkdir($this->tmp . '/main/LclProbe', 0700, true);
         mkdir($this->tmp . '/local/LclProbe', 0700, true);
-        $this->loadersBefore = array_values(spl_autoload_functions());
+        $this->loadersBefore = spl_autoload_functions();
     }
 
     protected function tearDown(): void

@@ -28,6 +28,18 @@ DEFERRAL_RE = re.compile(
     re.I,
 )
 
+# Phrases that DEFERRAL_RE matches but that defer nothing. Only the phrase is removed, so a
+# real deferral elsewhere in the same item still hits.
+NON_DEFERRAL_RE = re.compile(
+    # "what their own PR proved": looks back at a PR that already happened.
+    r"\bwhat\s+(?:its|their)\s+own\s+PR\s+(?:proved|showed|did|shipped|changed|recorded|measured)\b"
+    # "no follow-up ticket." ending a sentence or parenthesis: says there is none. A comma,
+    # semicolon or "yet" after the noun can lead into a real deferral, so those still hit.
+    r"|\bno\s+follow-?up\s+(?:PR|plan|issue|ticket)"
+    r"(?:\s+is\s+(?:needed|required|planned|filed))?(?=[*_]*(?:[.)]|$))",
+    re.I,
+)
+
 # The item already points at a tracked issue or PR.
 CITED_RE = re.compile(
     r"(?:\b[\w.-]+/[\w.-]+#\d+\b|(?<![\w/])#\d+\b|\bbacklog#\d+\b|/issues/\d+|/pull/\d+)")
@@ -119,7 +131,7 @@ def extract_deferral_hits(content: str, slug: str) -> list[DeferralHit]:
                 line_idx = j
                 break
         cursor = line_idx + 1
-        if not DEFERRAL_RE.search(text):
+        if not DEFERRAL_RE.search(NON_DEFERRAL_RE.sub(" ", text)):
             continue
         if CITED_RE.search(text) or REJECTION_RE.search(text):
             continue

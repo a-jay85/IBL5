@@ -73,10 +73,11 @@ from harness.classify import (BACKLOG_REPO,
                               render_residual_phases,
                               extract_scope_reasons, numstat_counts,
                               render_scope_notes,
-                              strip_change_blocks,
+                              strip_change_blocks, upsert_manual_confirmation,
+                              upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_merge_digest,
+                              upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -86,7 +87,7 @@ from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
-from harness import slim_review
+from harness import slim_reuse, slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -99,7 +100,9 @@ from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
                                     ReplayGit, classify_local_gate_denial,
-                                    is_stale_base, is_stale_lease)
+                                    is_stale_base, is_stale_lease,
+                                    DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
 from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_log_lines, timing_log_line, tracks_log_line
@@ -785,12 +788,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
-        # Hold notice: carries only the plan's Decision paragraph(s) and is
-        # positioned ahead of `## Manual Testing` — appending it after would
-        # truncate manual_testing_clearance's scan window. The order of upserts
-        # that follows (strip_change_blocks, gate_backtest) and the
-        # single pr_edit_body call are unchanged.
-        body = upsert_hold_notice(body, plan.hold_justification)
+        # The upserts that follow (strip_change_blocks, gate_backtest) share one
+        # pr_edit_body call.
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
                                    plan.proof_line if plan.found else None,
                                    jsb_proof.marker_lines(_slim_plan_text(plan))
@@ -802,7 +801,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             body, render_after_merge_block(
                 plan.post_merge_rows,
                 steps_dir=os.path.join(worktree or ".", "bin", "post-merge-steps")) if plan.found else "")
-        # Remove files-changed/tests-changed blocks left by older harness runs.
+        # Remove blocks left by older harness runs: the plan's merge question,
+        # reviewer-verification, and files-changed/tests-changed.
+        body = upsert_manual_confirmation(body, "")
+        body = upsert_reviewer_verification(body, "")
         body = strip_change_blocks(body)
         _gb = gate_backtest_result(worktree or ".", diff, pr=pr, live=live,
                                    fixture=fixture, log=log)
@@ -835,20 +837,38 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             except Exception:
                 own_id = ""   # fail closed: an unreadable own-change diff never carries
             reviewed_tree = git.head_tree()
-            try:
-                res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
-                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
-            except HarnessError as e:
-                # The run stops on a usage limit or an expired login. An earlier run's arm
-                # must not merge the commits Phase 2 just pushed, which no seat has read.
-                if e.kind in slim_review.TERMINAL_KINDS:
-                    try:
-                        gh.pr_disable_auto_merge(pr)
-                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
-                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
-                raise
+            anchors = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
+                       "own_id": own_id, "plan_hash": plan_hash}
+            harness_checks = jsb_proof.harness_section(res.jsb_proof)
+            # A refire with identical inputs reuses the earlier clean review (backlog#2239).
+            # Any doubt returns None and the seat runs.
+            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)
+            prior_review, no_reuse = slim_reuse.reusable(state.slim_review, pr, anchors,
+                                                         fingerprint)
+            if prior_review is not None:
+                res.slim_review = prior_review
+                log(f"slim-review: reused the clean review from {prior_review['reused_from']}; "
+                    "no seat call")
+            else:
+                log(f"slim-review: running the seat ({no_reuse})")
+                try:
+                    res.slim_review = slim_review.run(
+                        llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                        (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                        harness_checks=harness_checks)
+                except HarnessError as e:
+                    # The run stops on a usage limit or an expired login. An earlier run's arm
+                    # must not merge the commits Phase 2 just pushed, which no seat has read.
+                    if e.kind in slim_review.TERMINAL_KINDS:
+                        try:
+                            gh.pr_disable_auto_merge(pr)
+                        except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                            log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                    raise
+                # Snapshot before apply_hold and before any delta review edits the record.
+                # A held or degraded review stores None and clears the older entry.
+                fresh = slim_reuse.entry(res.slim_review, pr, anchors, fingerprint, out_dir)
+                state.slim_review = fresh
             # After the seat replied, so the seat cannot drop the finding.
             res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
@@ -859,8 +879,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.slim_review["head"] = git.head()
             except Exception as exc_:  # an unknown head makes every arm site hold
                 log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
-            res.slim_review["anchors"] = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
-                                          "own_id": own_id, "plan_hash": plan_hash}
+            res.slim_review["anchors"] = dict(anchors)
             state.checkpoint("slim_review", res)
             _write_slim_done_marker(pr, res.slim_review, log)
 
@@ -1088,7 +1107,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                              verify_head=True,
                                              allow_stacked_child=(stacked_restarts == 0))
             if outcome.stacked_child is not None:
-                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True, kind=outcome.error_kind)
@@ -1708,15 +1727,16 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
 
 class StackedChildAdopted(Exception):
     """A merged stacked child PR moved the remote head after the review pass. Deliberately
-    outside the HarnessError tree, so no inner `except HarnessError` can swallow it;
-    only run()'s outer handler catches it."""
+    outside the HarnessError tree, so no inner `except HarnessError` can swallow it.
+    run()'s outer handler ends it. The red-CI rescue notes it and raises it again."""
 
-    def __init__(self, phase, remote_sha, child_prs, evidence):
+    def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
+        self.prior_sha = prior_sha  # branch head this run knew before the child merged
 
 
-def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
+def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
     """Disarm, stop the old-tree CI watch, drop the old-tree review marker, then raise."""
     if pr:
         gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
@@ -1730,7 +1750,7 @@ def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
     prs = ", ".join(f"#{n}" for n in r.child_prs)
     log(f"{phase}: stacked child PR(s) {prs} merged into this branch; auto-merge "
         f"disarmed; restarting review, CI and arming on {r.remote_sha[:8]}")
-    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence)
+    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence, prior_sha)
 
 
 def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_restarts,
@@ -1741,7 +1761,7 @@ def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_res
                                       gh_cmd=gh_cmd, run_git=run_git,
                                       allow_stacked_child=(stacked_restarts == 0))
     if r.action == "stacked-child":
-        _restart_for_stacked_child(gh, log, pr, phase, r, bg_ci=bg_ci)
+        _restart_for_stacked_child(gh, log, pr, phase, r, prior_sha=sha, bg_ci=bg_ci)
     return r
 
 
@@ -1852,7 +1872,7 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
         if outcome.stacked_child is not None:
-            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
@@ -2088,7 +2108,7 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     finally:
         ciwatch.reap_background_watch(bg)
     if outcome.stacked_child is not None:
-        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                    disarm=True, kind=outcome.error_kind)
@@ -2741,7 +2761,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     finally:
                         ciwatch.reap_background_watch(bg)
                     if outcome.stacked_child is not None:
-                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                                    disarm=True, kind=outcome.error_kind)
@@ -4619,27 +4639,75 @@ _RULE_AND_SKILL_CAP_REMEDY = (
     "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
     "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
 
+# One row per kind of byte-budget failure: (start of bin/pre-commit-hook's guidance line,
+# action for the RESULT: line, block "Why" sentence, block "Fix" step).
+_BUDGET_KINDS = {
+    "rule": (
+        RULE_OVER_MARKER,
+        "trim the rule (or move detail into a path-scoped *-detail.md companion)",
+        "A rule file under .claude/rules is over its size limit.",
+        "Trim the rule file(s) above, or move detail into a *-detail.md file next to it"),
+    "skill": (
+        SKILL_OVER_MARKER,
+        "cut old or duplicated wording in the skill file",
+        "A skill file is over its size limit.",
+        "Cut old or duplicated wording in the skill file above"),
+    "dead-glob": (
+        DEAD_GLOB_MARKER,
+        "fix or remove each dead paths: glob so it matches a tracked file",
+        "A rule's paths: glob matches no tracked file.",
+        "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "stub": (
+        STUB_POINTER_MARKER,
+        "restore each missing stub pointer in its always-on file",
+        "An always-on rule no longer names a path-scoped rule it has to point to.",
+        "Name each unreachable file that bin/check-rules-byte-budget lists in the body of "
+        "the always-on file listed with it. If that always-on file was removed, use another "
+        "one and update the STUB_REFS rows in that script"),
+    "unlisted": (
+        UNLISTED_RULE_MARKER,
+        "add a paths: key to each unlisted rule, or add it to ALLOWLIST in "
+        "bin/check-rules-byte-budget with a reason",
+        "An always-loaded rule is not on the allowlist.",
+        "Add a paths: key to each rule that bin/check-rules-byte-budget lists as not in the "
+        "allowlist, or add it to ALLOWLIST in that script with a reason"),
+    "missing": (
+        MISSING_RULE_MARKER,
+        "restore each missing allowlisted rule with no paths: key, or remove it from "
+        "ALLOWLIST in bin/check-rules-byte-budget with a reason and update its STUB_REFS rows",
+        "An allowlisted rule is missing or now has a paths: key.",
+        "Restore each rule that bin/check-rules-byte-budget lists as missing, with no paths: "
+        "key, or remove it from ALLOWLIST in that script with a reason and point its "
+        "STUB_REFS rows at another always-on file"),
+}
+
 
 def _gate_text(res: RunResult) -> str:
     """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
     return f"{res.error or ''}\n{res.error_output_tail or ''}"
 
 
-def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
-    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
-    lines, which it echoes last, so the tail always holds them."""
+def _budget_kinds(res: RunResult) -> list[str]:
+    """_BUDGET_KINDS keys whose guidance line the hook printed, defaulting to an over-cap
+    rule. The hook echoes those lines last, so the tail always holds them."""
     text = _gate_text(res)
-    skill = SKILL_OVER_MARKER in text
-    return RULE_OVER_MARKER in text or not skill, skill
+    return [kind for kind, row in _BUDGET_KINDS.items() if row[0] in text] or ["rule"]
 
 
 def _gate_remedy(res: RunResult, gate_class: str) -> str:
-    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
-    if gate_class == "byte-budget":
-        rule, skill = _over_cap_kinds(res)
-        if skill:
-            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
-    return _GATE_REMEDY[gate_class]
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the action per failure."""
+    if gate_class != "byte-budget":
+        return _GATE_REMEDY[gate_class]
+    kinds = _budget_kinds(res)
+    if kinds == ["rule"]:
+        return _GATE_REMEDY[gate_class]
+    if kinds == ["skill"]:
+        return _SKILL_CAP_REMEDY
+    if kinds == ["rule", "skill"]:
+        return _RULE_AND_SKILL_CAP_REMEDY
+    actions = "; ".join(_BUDGET_KINDS[k][1] for k in kinds)
+    return (f"check-rules-byte-budget failed and has no --fix flag: {actions}; "
+            "then re-run bin/post-plan-now.")
 
 
 def _reported_gate_class(res: RunResult) -> str:
@@ -4871,20 +4939,15 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        rule_over, skill_over = _over_cap_kinds(res)
+        kinds = _budget_kinds(res)
         # The capped-file check prints last, so the 800-char head can miss its FAIL line.
         paths = _over_budget_paths(_gate_text(res))
-        trim_skill = "Cut old or duplicated wording in the skill file above"
-        if rule_over and skill_over:
-            why = "A rule file and a skill file are both over their size limits."
-            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
-                     "next to it", trim_skill]
-        elif skill_over:
-            why = "A skill file is over its size limit."
-            steps = [trim_skill]
-        else:
-            why = "A rule file under .claude/rules is over its size limit."
+        why = " ".join(_BUDGET_KINDS[k][2] for k in kinds)
+        steps = [_BUDGET_KINDS[k][3] for k in kinds]
+        if kinds == ["rule"]:
             steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        elif kinds == ["rule", "skill"]:
+            why = "A rule file and a skill file are both over their size limits."
         steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."
@@ -5422,8 +5485,23 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str) -> str:
-    """The notice body; `where` is "the sticky comment's" or "this comment's"."""
+def _red_ci_adopted_note(adopted) -> str:
+    """What happens next when a stacked child's merge stopped ci-fix. The same run restarts
+    and may arm, so this text promises no hold."""
+    prs = ", ".join(f"#{n}" for n in adopted.child_prs)
+    return (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
+            "run starts over on the new head. Auto-merge stays off until that pass "
+            "decides.")
+
+
+def _red_ci_unreviewed_body(commits, where: str, adopted=None) -> str:
+    """The notice body; `where` is "the sticky comment's" or "this comment's".
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did."""
+    if adopted:
+        next_step = _red_ci_adopted_note(adopted)
+    else:
+        next_step = ("This PR stays held. Auto-merge was not armed. "
+                     "The next post-plan cycle runs a full review.")
     items = []
     for c in commits:
         if c == RED_CI_COMMITS_UNKNOWN:
@@ -5435,8 +5513,7 @@ def _red_ci_unreviewed_body(commits, where: str) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + "\n\nThis PR stays held. Auto-merge was not armed. "
-            "The next post-plan cycle runs a full review.")
+            + "\n\n" + next_step)
 
 
 def _red_ci_mark_sticky(gh, log, pr, block) -> None:
@@ -5466,17 +5543,20 @@ def _pushed_head(git, worktree, local_head) -> str:
         return local_head
 
 
-def _red_ci_notice(gh, log, slug, pr, info) -> None:
-    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
+def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
+    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
+    restarts, so every notice says that and leaves out the next-cycle line."""
     commits = list(info.get("ci_fix_commits") or [])
     if commits:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
+                                                           adopted))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's"))
+                 + _red_ci_unreviewed_body(commits, "this comment's", adopted))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -5495,12 +5575,13 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs a full review.\n")
     else:
         msg += "ci-fix pushed no commits.\n"
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs the full path.\n")
+    if adopted is not None:
+        msg += _red_ci_adopted_note(adopted) + "\n"
+    else:
+        msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
+                f"runs {'a full review' if commits else 'the full path'}.\n")
     msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
     if not _dm(msg):
         log("phase7 red-ci-rescue: DM not sent")
@@ -5582,6 +5663,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
         return end("armed")
     pre_fix = sha
+    adopted_child = None
     info["final_ci_exit"] = None
 
     def cleanup():
@@ -5589,13 +5671,17 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
+        if adopted_child is not None:
+            # The adoption reset the worktree to the child PR's commit, which is no ci-fix
+            # commit. End both lists at the head this run knew before the child merged.
+            local_head = pushed_head = adopted_child.prior_sha
         master = _merge_target(git)
         info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
                                                        master=master)
         info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
                                                              local_head, master=master)
         res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info)
+        _red_ci_notice(gh, log, slug, pr, info, adopted_child)
 
     global _active_rescue_cleanup
     _active_rescue_cleanup = cleanup
@@ -5607,6 +5693,9 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                          state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
+    except StackedChildAdopted as sc:
+        adopted_child = sc  # read by cleanup()
+        raise
     finally:
         # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
         # a repeated notice is better than a lost one.

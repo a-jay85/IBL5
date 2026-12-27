@@ -224,6 +224,91 @@ case_aggregate_missing_shard() {
     if grep -qF -- "unreadable summary" <<< "$ERR"; then note "fell through to the unreadable-summary branch"; fi
 }
 
+# A partial set must never read as a score.
+want_no_score() {
+    local t
+    for t in PASS FAIL REPORT-ONLY '| aggregate |' 'aggregate MSI'; do
+        if grep -qF -- "$t" <<< "$OUT"; then note "stdout has a score token: $t"; fi
+    done
+}
+
+TABLE_HEAD='| shard | mutants | detected | escaped | not covered | MSI | covered MSI |
+|---|---|---|---|---|---|---|'
+ROW_P1='| s01 | 100 | 70 | 20 | 10 | 70% | 77.77% |'
+ROW_P2='| s02 | 100 | 75 | 15 | 10 | 75% | 83.33% |'
+
+# partial_one_missing [extra flags]: s01 good, s02 absent.
+partial_one_missing() {
+    local d; d=$(agg_dir)
+    sum_p1 | put_summary "$d" s01
+    agg "$d" s01,s02 "$@"
+    want_rc 3
+    want_err "shard s02 reported no results"
+    want_eq "$TABLE_HEAD
+$ROW_P1
+
+infection-shards: run incomplete, no usable result from 1 of 2 expected shards: s02"
+    want_no_score
+}
+
+# all_bad [extra flags]: one absent shard and one malformed shard.
+all_bad() {
+    local d; d=$(agg_dir)
+    printf 'Total: 0\n' | put_summary "$d" s02
+    agg "$d" s01,s02 "$@"
+    want_rc 3
+    want_err "shard s01 reported no results"
+    want_err "shard s02: mutated zero mutants"
+    if grep -qF -- "jq:" <<< "$ERR"; then note "jq error on an empty row set"; fi
+    want_eq "$TABLE_HEAD
+
+infection-shards: run incomplete, no usable result from 2 of 2 expected shards: s01 s02"
+    want_no_score
+}
+
+case_aggregate_partial_missing() {
+    partial_one_missing
+}
+
+case_aggregate_partial_missing_report_only() {
+    partial_one_missing --report-only
+}
+
+# Every per-shard failure sits ahead of the one good shard, so each must carry on.
+case_aggregate_partial_bad_content() {
+    local d; d=$(agg_dir)
+    { sum_p1; printf 'Frobnicated: 3\n'; } | put_summary "$d" u1
+    printf 'Escaped: 2\n' | put_summary "$d" u2
+    printf 'Total: 0\n' | put_summary "$d" u3
+    printf 'Total: 90\n\nEscaped: 20\n' | put_summary "$d" u4
+    sum_p1 | put_summary "$d" u5
+    chmod 000 "$d/mutation-shard-u5/infection-summary.log"
+    sum_p2 | put_summary "$d" s02
+    agg "$d" u1,u2,u3,u4,u5,s02
+    want_rc 3
+    want_err "shard u1: unknown summary label Frobnicated"
+    want_err "shard u2: no Total line"
+    want_err "shard u3: mutated zero mutants"
+    want_err "shard u4: summary drift"
+    want_out "$ROW_P2"
+    # root reads a mode-000 file, so the unreadable branch cannot be reached there.
+    if [ "$(id -u)" -ne 0 ]; then
+        want_err "shard u5: unreadable summary"
+        want_out "no usable result from 5 of 6 expected shards: u1 u2 u3 u4 u5"
+        if grep -qF -- "| u5 |" <<< "$OUT"; then note "stdout has a row for u5"; fi
+    fi
+    if grep -qE -- '^\| u[1-4] \|' <<< "$OUT"; then note "stdout has a row for a bad shard"; fi
+    want_no_score
+}
+
+case_aggregate_all_bad() {
+    all_bad
+}
+
+case_aggregate_all_bad_report_only() {
+    all_bad --report-only
+}
+
 # download-artifact extracts a lone matching artifact straight into the folder.
 case_aggregate_single_shard_flat() {
     local d; d=$(agg_dir)
@@ -239,7 +324,8 @@ case_aggregate_flat_rejected_for_many() {
     sum_p2 > "$d/infection-summary.log"
     agg "$d" s01,s02
     want_rc 3
-    want_err "shard s01 reported no results"
+    want_err "only one shard artifact was downloaded (flat layout); which shard it came from is unknown, expected 2 shards"
+    if grep -qF -- "reported no results" <<< "$ERR"; then note "named a shard as missing"; fi
 }
 
 case_aggregate_single_shard_missing() {
@@ -498,6 +584,8 @@ case_aggregate_flat_rejected_for_many case_aggregate_single_shard_missing
 case_aggregate_zero_mutants case_aggregate_total_drift
 case_aggregate_unknown_label case_aggregate_near_miss_total case_aggregate_report_only
 case_aggregate_skipped_ignored case_flags_space_form case_flags_unknown
+case_aggregate_partial_missing case_aggregate_partial_missing_report_only
+case_aggregate_partial_bad_content case_aggregate_all_bad case_aggregate_all_bad_report_only
 case_workflow_matrix case_workflow_shard_step case_workflow_aggregate case_workflow_module_name
 case_workflow_notify case_workflow_dm_bar case_settle_ignore
 case_settle_ignore_missing_bare case_settle_ignore_missing_notify

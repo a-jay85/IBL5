@@ -227,6 +227,329 @@ def test_upsert_after_summary(home):
     assert owner_intent.upsert_owner_request(appended, section) == appended
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_upsert_ignores_fenced_heading(home, fence):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    summary = f"## Summary\n\ntext\n\n{fence}markdown\n## Notes\nexample\n{fence}\n\n"
+    base = summary + "## Testing\n\nx\n"
+    out = owner_intent.upsert_owner_request(base, section)
+    assert out == summary + section + "\n## Testing\n\nx\n"
+    assert owner_intent.upsert_owner_request(out, section) == out
+    assert owner_intent.upsert_owner_request(out, "") == base
+
+
+def test_removal_takes_whole_section_with_fenced_heading():
+    old = (f"## Owner request\n\n{owner_intent.PR_MARKER}\n\nold shape\n\n"
+           "```markdown\n## Notes\n```\n\nmore\n\n")
+    body = "## Summary\n\nx\n\n" + old + "## Testing\n\ny\n"
+    assert owner_intent.upsert_owner_request(body, "") == "## Summary\n\nx\n\n## Testing\n\ny\n"
+
+
+def test_unclosed_fence_hides_no_heading(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```markdown\ntext\n\n"
+    tail = "## Testing\n\ny\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+    old = f"## Owner request\n\n{owner_intent.PR_MARKER}\n\n```\nold shape\n\n"
+    assert owner_intent.upsert_owner_request("## Summary\n\nx\n\n" + old + tail, "") == (
+        "## Summary\n\nx\n\n" + tail)
+
+
+@pytest.mark.parametrize("block", [
+    "```\nrun it\n```\n",
+    "```bash\nrun it\n```\n",
+    "```\n## Notes\n```\n\n```\nagain\n```\n",
+])
+def test_stray_fence_closed_later_keeps_one_section(home, block):
+    """A code block added later closes the stray fence over the section."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    base = "## Summary\n\nx\n\n```\n\n## Testing\n\ny\n"
+    once = owner_intent.upsert_owner_request(base, section)
+    edited = once + "\n" + block
+    assert owner_intent.upsert_owner_request(edited, section) == edited
+    _capture(home, ["the ask", "one more"])
+    newer = owner_intent.pr_section(BRANCH)
+    out = owner_intent.upsert_owner_request(edited, newer)
+    assert out == edited.replace(section, newer)
+    assert out.count(owner_intent.PR_MARKER) == 1
+    assert owner_intent.upsert_owner_request(out, "") == base + "\n" + block
+
+
+@pytest.mark.parametrize("later", ["~~~\n", "```\nopen\n", "```bash\nopen\n"])
+@pytest.mark.parametrize("block", ["```\nrun it\n```\n", "```bash\nrun it\n```\n"])
+@pytest.mark.parametrize("base", [
+    "## Summary\n\nx\n\n```\n\n## Testing\n\ny\n",
+    "```\n\n## Summary\n\nx\n\n## Testing\n\ny\n",
+    "## Summary\n\nx\n\n```\nlog line\n",
+    "no summary\n\n```\n",
+])
+def test_stray_fence_is_found_above_a_later_unclosed_fence(home, base, block, later):
+    """A closed block hides the section, and a second fence below it never closes."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    tail = "\n" + block + "\n" + later
+    edited = owner_intent.upsert_owner_request(base, section).rstrip("\n") + "\n" + tail
+    assert owner_intent.upsert_owner_request(edited, section) == edited
+    _capture(home, ["the ask", "one more"])
+    newer = owner_intent.pr_section(BRANCH)
+    assert owner_intent.upsert_owner_request(edited, newer) == edited.replace(section, newer)
+    assert owner_intent.upsert_owner_request(edited, "") == base + tail
+
+
+@pytest.mark.parametrize("tail", [
+    "```\nopen\n",
+    "```\nopen\n\n## More\n\nz\n",
+    "```\n## Notes\n```\n\n```\nopen\n",
+    "more\n\n```\nopen\n",
+    "Closes #5\n\n```\nopen\n\n## More\n\nz\n",
+])
+def test_section_that_ended_the_body_is_found_below_a_stray_fence(home, tail):
+    """The fences were added after it, and none of them pair up from there."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    base = "## Summary\n\nx\n\n```\n"
+    edited = owner_intent.upsert_owner_request(base, section).rstrip("\n") + "\n\n" + tail
+    assert owner_intent.upsert_owner_request(edited, section) == edited
+    assert owner_intent.upsert_owner_request(edited, "") == base + "\n" + tail
+
+
+def test_removal_takes_every_copy(home):
+    """A body that already holds the hidden old request and a second copy."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    base = "## Summary\n\nx\n\n```\n\n## Testing\n\ny\n"
+    tail = "\n```bash\nrun it\n```\n\n```bash\nopen\n"
+    doubled = owner_intent.upsert_owner_request(base, section) + tail + "\n" + section
+    assert doubled.count(owner_intent.PR_MARKER) == 2
+    out = owner_intent.upsert_owner_request(doubled, "")
+    assert out.rstrip("\n") == (base + tail).rstrip("\n")
+
+
+def test_quote_with_a_stray_fence_below_is_the_text_of_a_hidden_section(home):
+    """No rule can part the two, so the copy counts as live and stays a single copy."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    after = "\nmore\n```\n\n## Testing\n\ny\n\n```\nstray\n"
+    quoted = "## Summary\n\n```\nintro\n\n" + section + after
+    placed = owner_intent.upsert_owner_request("## Summary\n\n```\nintro\n", section)
+    assert placed.rstrip("\n") + "\n" + after == quoted
+    _capture(home, ["the ask", "one more"])
+    newer = owner_intent.pr_section(BRANCH)
+    assert owner_intent.upsert_owner_request(quoted, newer) == quoted.replace(section, newer)
+
+
+@pytest.mark.parametrize("quote", [
+    "## Summary\n\nx\n\n## Testing\n\n```\nintro\n\n{}\nmore\n```\n",
+    "## Summary\n\nx\n\n```\n{}\nmore\n```\n",
+    "## Summary\n\nx\n\n```\nintro\n{}\nmore\n```\n",
+])
+def test_quote_the_harness_did_not_place_survives_a_stray_fence(home, quote):
+    """It stands outside the summary, or has no blank line above it."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    body = quote.format(section) + "\n## Notes\n\ny\n\n```\nstray\n"
+    assert owner_intent.upsert_owner_request(body, "") == body
+    out = owner_intent.upsert_owner_request(body, section)
+    assert out.count(owner_intent.PR_MARKER) == 2
+    assert quote[quote.index("```"):].format(section) in out
+    assert owner_intent.upsert_owner_request(out, section) == out
+
+
+@pytest.mark.parametrize("after", ["", "\n```\nstray\n"])
+@pytest.mark.parametrize("below", ["\nmore\n", "\n## Quoted\n", ""])
+def test_live_section_wins_over_a_quote(home, below, after):
+    """The copy in plain sight is updated, and the quote above it stays."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    _capture(home, ["the ask", "one more"])
+    newer = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```\nintro\n\n" + section + below + "```\n\n"
+    tail = "\n## Testing\n\ny\n" + after
+    assert owner_intent.upsert_owner_request(head + section + tail, newer) == head + newer + tail
+
+
+def test_hidden_live_section_wins_over_a_later_quote(home):
+    """The stray fence flips the pairs below it, so the quote is the copy in plain sight."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    _capture(home, ["the ask", "one more"])
+    newer = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\nx\n\n```\n\n"
+    tail = "\n## Testing\n\n```\nintro\n\n" + section + "\nmore\n```\n"
+    assert owner_intent.upsert_owner_request(head + section + tail, newer) == head + newer + tail
+
+
+def test_removal_keeps_a_quote_below_a_hidden_live_section(home):
+    """Removing the live copy brings the quote into plain sight, and it stays."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\nx\n\n```\n\n"
+    tail = "## Testing\n\n```\nintro\n\n" + section + "\nmore\n```\n"
+    out = owner_intent.upsert_owner_request(head + section + "\n" + tail, "")
+    assert out == head + tail
+    assert owner_intent.upsert_owner_request(out, "") == out
+
+
+@pytest.mark.parametrize("above", ["", "prose\n\n"])
+@pytest.mark.parametrize("below", ["", "\n", "\n## Testing\n\nt\n"])
+def test_removal_takes_a_live_section_between_a_closed_and_a_lone_fence(home, above, below):
+    """A blank line below the closed fence shows that it is finished and opens no quote."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\nx\n\n```\n## Notes\n```\n\n" + above
+    tail = "```\n" + below
+    assert owner_intent.upsert_owner_request(head + section + "\n" + tail, "") == head + tail
+
+
+@pytest.mark.parametrize("below", ["\nmore\n", "\n## Quoted\n", ""])
+def test_removal_keeps_a_quote_above_a_live_section(home, below):
+    """The call that takes the live copy keeps the quote, which is hidden once it is gone."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```\nintro\n\n" + section + below + "```\n\n"
+    tail = "## Testing\n\ny\n"
+    assert owner_intent.upsert_owner_request(head + section + "\n" + tail, "") == head + tail
+
+
+def test_lone_fence_below_a_hidden_section_keeps_one_copy(home):
+    """A stray fence closed below the section still leaves it the one to replace or remove."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\n```\nstray\n\n", "\n## Testing\n\n```\n"
+    body = head + section + tail
+    new = section.replace("the ask", "the new ask")
+    assert owner_intent.upsert_owner_request(body, section) == body
+    assert owner_intent.upsert_owner_request(body, new) == head + new + tail
+    assert owner_intent.PR_MARKER not in owner_intent.upsert_owner_request(body, "")
+
+
+@pytest.mark.parametrize("rule", ["- - -", "* * *", " -  -  - ", "- - - -", "- x\n* * *"])
+def test_thematic_break_is_no_list_item(home, rule):
+    """An indented fence below it hides a `## ` line to its own closing line."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n" + rule + "\n\n  ```\n## Notes\n  ```\n\n"
+    tail = "## Testing\n\nx\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+def test_quoted_pr_body_is_left_alone(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = ("## Summary\n\nx\n\n```markdown\n## Summary\n\nq\n\n" + section
+            + "\n## Testing\n\nq\n```\n\n")
+    tail = "## Testing\n\ny\n"
+    assert owner_intent.upsert_owner_request(head + tail, "") == head + tail
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+@pytest.mark.parametrize("head", ["## Summary\n\nx\n\n```\n", "## Summary\n\nx\n\n```\nlog line\n"])
+def test_stray_fence_closed_right_after_section(home, head):
+    """The section is last in the body, so only blank lines part it from the closing line."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    edited = owner_intent.upsert_owner_request(head, section) + "```\nrun it\n```\n"
+    out = owner_intent.upsert_owner_request(edited, section)
+    assert out == edited
+    assert out.count(owner_intent.PR_MARKER) == 1
+    assert owner_intent.upsert_owner_request(out, "") == head + "\n```\nrun it\n```\n"
+
+
+@pytest.mark.parametrize("pre", ["", "~~~\n```\n~~~\n\n", "````\n```\n````\n\n"])
+@pytest.mark.parametrize("block", [
+    "```\nrun\n```\n",
+    "```bash\nrun\n```\n",
+    "~~~\n```\n~~~\n\n```\nrun\n```\n",
+    "```\nrun\n```\n\n```bash\nagain\n```\n",
+])
+def test_stray_fence_is_found_beside_nested_fences(home, pre, block):
+    """A fence line shown inside another block changes the count but not the stray fence."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    base = "## Summary\n\n" + pre + "```\n\n## Testing\n\ny\n"
+    edited = owner_intent.upsert_owner_request(base, section) + "\n" + block
+    assert owner_intent.upsert_owner_request(edited, section) == edited
+    assert edited.count(owner_intent.PR_MARKER) == 1
+    assert owner_intent.upsert_owner_request(edited, "") == base + "\n" + block
+
+
+@pytest.mark.parametrize("after", [
+    "", "\n```\nrun\n```\n", "\n```bash\nrun\n```\n", "\n````\n```\n````\n", "\n~~~\n```\n~~~\n",
+])
+def test_section_quoted_with_text_around_it_is_left_alone(home, after):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```\nintro\n\n" + section + "\nmore\n```\n\n"
+    tail = "## Testing\n\ny\n" + after
+    assert owner_intent.upsert_owner_request(head + tail, "") == head + tail
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+@pytest.mark.parametrize("after", ["", "\n```\nstray\n"])
+def test_section_quoted_in_a_fence_is_left_alone(home, after):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```markdown\n" + section + "```\n\n"
+    tail = "## Testing\n\ny\n" + after
+    assert owner_intent.upsert_owner_request(head + tail, "") == head + tail
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+def test_upsert_ignores_fenced_owner_request_heading(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\ntext\n\n```markdown\n## Owner request\nexample\n## Testing\n```\n\n"
+    base = head + "## Testing\n\nx\n"
+    out = owner_intent.upsert_owner_request(base, section)
+    assert out == head + section + "\n## Testing\n\nx\n"
+    assert owner_intent.upsert_owner_request(out, section) == out
+    assert owner_intent.upsert_owner_request(out, "") == base
+
+
+def test_upsert_ignores_fenced_summary_heading(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "```markdown\n## Summary\nexample\n```\n\n## Summary\n\ntext\n\n"
+    out = owner_intent.upsert_owner_request(head + "## Testing\n\nx\n", section)
+    assert out == head + section + "\n## Testing\n\nx\n"
+
+
+@pytest.mark.parametrize("line", [
+    "```owner_intent``` now skips fences.",
+    "<!--\n```\n-->",
+    "<!-- note\n~~~ -->",
+])
+def test_upsert_no_fence_from_code_span_or_comment(home, line):
+    """Inline code and commented-out markers open no fence, so a later block hides nothing."""
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = f"## Summary\n\n{line}\n\n"
+    fence = "~~~" if "~~~" in line else "```"
+    tail = f"## Testing\n\n{fence}\nrun it\n{fence}\n\n## Notes\n\ny\n"
+    out = owner_intent.upsert_owner_request(head + tail, section)
+    assert out == head + section + "\n" + tail
+    assert owner_intent.upsert_owner_request(out, "") == head + tail
+
+
+def test_upsert_ignores_commented_heading(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\ntext\n\n<!-- template\n## Owner request\n## Notes -->\n\n"
+    out = owner_intent.upsert_owner_request(head + "## Testing\n\nx\n", section)
+    assert out == head + section + "\n## Testing\n\nx\n"
+
+
+def test_comment_opener_inside_fence_hides_nothing(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```html\n<!-- open\n```\n\n"
+    tail = "## Testing\n\nx\n\n<!-- done -->\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
 def test_strips_stale_harness_section(home):
     stale = ("## Owner request\n\n" + owner_intent.PR_MARKER + "\n\nold quoted text\n")
     body = owner_intent.upsert_owner_request(BODY, stale)
@@ -330,6 +653,117 @@ def test_later_blockquote_is_kept(home):
     assert out.count(tail.rstrip("\n")) == 1 and out.count(owner_intent.PR_MARKER) == 1
 
 
+LIST_FENCES = {
+    "four_columns": "    ```\n",
+    "tab": "\t```\n",
+    "bullet_item": "- step\n\n  ```\n  code\n",
+    "numbered_item": "1. step\n   ```\n   code\n",
+    "nested_item": "- a\n  - b\n\n  ```\n  code\n",
+    "item_comment": "- step\n\n  <!-- open\n",
+}
+CODE = "```\n--> x\n```\n"
+
+
+@pytest.mark.parametrize("marker", LIST_FENCES.values(), ids=LIST_FENCES)
+def test_indented_marker_hides_no_later_heading(home, marker):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\n" + marker + "\n", "## Testing\n\n" + CODE
+    out = owner_intent.upsert_owner_request(head + tail, section)
+    assert out == head + section + "\n" + tail
+    assert owner_intent.upsert_owner_request(out, section) == out
+
+
+@pytest.mark.parametrize("marker", LIST_FENCES.values(), ids=LIST_FENCES)
+def test_replacing_section_with_indented_marker_keeps_next_section(home, marker):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    tail = "## Testing\n\n" + CODE
+    body = "## Summary\n\nx\n\n## Owner request\n\n" + marker + "\n" + tail
+    assert owner_intent.upsert_owner_request(body, section) == (
+        "## Summary\n\nx\n\n" + section + "\n" + tail)
+
+
+@pytest.mark.parametrize("fence", [
+    "  ```\n## Notes\n  ```\n",
+    "- step\n\ntext\n\n  ```\n## Notes\n  ```\n",
+    "- step\n ```\n## Notes\n ```\n",
+    "```\n    ```\n## Notes\n```\n",
+    "- step\n\n  ```\n  c\n  ```\ntext\n  ```\n## Notes\n  ```\n",
+    "* step\n> quote\n  ```\n## Notes\n  ```\n",
+    "- # title\ntext\n  ```\n## Notes\n  ```\n",
+    "- step\n\n      code\ntext\n  ```\n## Notes\n  ```\n",
+])
+def test_fence_outside_a_list_item_still_hides(home, fence):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\n" + fence + "\n", "## Testing\n\nx\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+@pytest.mark.parametrize("item", ["- step\n#tag\n", "- > quote\ntext\n"])
+def test_line_that_continues_a_paragraph_keeps_the_list_item_open(home, item):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\n" + item + "  ```\n  code\n", "## Notes\n\n" + CODE
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + "\n" + section + "\n" + tail
+
+
+def test_closed_fence_in_list_item_leaves_later_fence_alone(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n- step\n\n  ```\n  code\n  ```\n\n```\n## Notes\n```\n\n"
+    tail = "## Testing\n\nx\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+def test_empty_comment_is_closed(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\n<!-->\n\n", "## Testing\n\n<!-- x -->\n"
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
+def test_unclosed_comment_gives_one_section(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    once = owner_intent.upsert_owner_request("## Summary\n\n<!-- open\n\n## Testing\n\nx\n", section)
+    assert owner_intent.upsert_owner_request(once, section) == once
+    assert once.count(owner_intent.PR_MARKER) == 1
+
+
+def test_fenced_closing_line_does_not_end_section(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    body = "## Summary\n\nx\n\n## Owner request\n\n```\nCloses #5\n```\n\nCloses #6\n"
+    assert owner_intent.upsert_owner_request(body, section) == (
+        "## Summary\n\nx\n\nCloses #6\n\n" + section + "\n")
+
+
+@pytest.mark.parametrize("above", ["", "```\n## Notes\n```\n\n"])
+@pytest.mark.parametrize("below", ["```\n## x\n```\n\n", "```\n\n## x\n\n```\n\n"])
+def test_heading_in_a_closed_fence_below_does_not_hide_the_live_section(home, above, below):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    body = f"## Summary\n\n{above}{section}\n{below}## Testing\n\nt\n"
+    assert owner_intent.PR_MARKER not in owner_intent.upsert_owner_request(body, "")
+    once = owner_intent.upsert_owner_request(body, section)
+    assert once.count(owner_intent.PR_MARKER) == 1
+
+
+@pytest.mark.parametrize("quote", ["```\nintro\n\n{}more\n```\n", "```\nintro\n\n{}\n```\n"])
+@pytest.mark.parametrize("below", ["", "\n## Testing\n\nt\n", "\nCloses #5\n"])
+def test_quote_in_a_closed_fence_is_kept_beside_a_visible_section(home, quote, below):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    quoted = quote.format(section.replace("the ask", "a quoted ask"))
+    body = f"## Summary\n\nx\n\n{quoted}{below}"
+    assert owner_intent.upsert_owner_request(body, "") == body
+    once = owner_intent.upsert_owner_request(body, section)
+    assert quoted in once and section in once.replace(quoted, "")
+    assert owner_intent.upsert_owner_request(once, section) == once
+
+
 RUNNER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runner.py")
 
 
@@ -362,3 +796,12 @@ def test_owner_intent_is_arming_path():
     got = {c.path: (c.kind, c.state) for c in changes}
     assert got == {owner: ("arming-harness", "not-replayable"),
                    seat: ("arming-harness", "not-replayable")}
+
+
+@pytest.mark.parametrize("quote", [
+    f"```\n## Owner request\n\n{owner_intent.PR_MARKER}\n```",
+    f"The marker is `{owner_intent.PR_MARKER}`.",
+])
+def test_removal_keeps_a_hand_written_section_that_quotes_the_marker(quote):
+    body = f"## Summary\n\nx\n\n## Owner request\n\nHand written words.\n\n{quote}\n\n## Testing\n\ny\n"
+    assert owner_intent.upsert_owner_request(body, "") == body

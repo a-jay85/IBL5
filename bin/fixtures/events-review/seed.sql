@@ -126,7 +126,8 @@ FROM (
 
 -- High-volume scraper: one session, 1000 hits in the current window, every hit with
 -- an internal Referer. The one-event and bare-origin rules miss it; the
--- 1000-hits-per-session rule sets it aside as likely bot.
+-- 1000-hits-per-session rule sets it aside as likely bot. Hits are 2 seconds apart,
+-- so the fast-session rule below does not catch it first.
 INSERT INTO ibl_events
     (request_uri, route_name, http_method, username, team_id, referer, user_agent,
      session_id, traffic_class, http_status, action, created_at)
@@ -134,13 +135,31 @@ SELECT
     '/ibl5/index.php?name=standings', 'standings', 'GET', NULL, NULL,
     'https://iblhoops.net/ibl5/modules.php?name=Team', 'events-review-fixture',
     SHA2('erfx-lb-scraper', 256), 'anonymous-human', 200, NULL,
-    CURDATE() - INTERVAL 2 DAY + INTERVAL 17 HOUR
+    CURDATE() - INTERVAL 2 DAY + INTERVAL 17 HOUR + INTERVAL (2 * (a.i + 10 * b.i + 100 * c.i)) SECOND
 FROM (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
       UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a
 CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
       UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b
 CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
       UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c;
+
+-- Fast sessions, every hit with an internal Referer. 20 hits one second apart is a
+-- likely bot. 20 hits two seconds apart, and 19 hits in one second, stay human.
+INSERT INTO ibl_events
+    (request_uri, route_name, http_method, username, team_id, referer, user_agent,
+     session_id, traffic_class, http_status, action, created_at)
+SELECT
+    '/ibl5/index.php?name=standings', 'standings', 'GET', NULL, NULL,
+    'https://iblhoops.net/ibl5/index.php', 'events-review-fixture',
+    SHA2(CONCAT('erfx-', v.sess), 256), 'anonymous-human', 200, NULL,
+    CURDATE() - INTERVAL 2 DAY + INTERVAL 18 HOUR + INTERVAL (v.gap * (a.i + 10 * b.i)) SECOND
+FROM (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+      UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a
+CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1) b
+CROSS JOIN (SELECT 'lb-fast' AS sess, 1 AS gap, 20 AS hits
+      UNION ALL SELECT 'hu-slow', 2, 20
+      UNION ALL SELECT 'hu-few', 0, 19) v
+WHERE a.i + 10 * b.i < v.hits;
 
 -- The 90-day page list: a GM view 40 days ago unlocks standings. The same view from
 -- an account with no team must not unlock wp_login. Two GM events have no route name.

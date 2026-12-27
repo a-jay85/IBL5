@@ -157,6 +157,11 @@ case "${1:-}" in
         fi
         exit 0 ;;
     ps)
+        # The ownership lookup asks for working_dir labels; STUB_WORKDIR answers it.
+        case "$*" in *project.working_dir*)
+            [ -z "${STUB_WORKDIR-}" ] || printf '%s|\n' "$STUB_WORKDIR"
+            exit 0 ;;
+        esac
         if [ -n "${STUB_PS_NAMES-}" ]; then printf '%s\n' "$STUB_PS_NAMES"; fi
         exit 0 ;;
     inspect)
@@ -232,9 +237,9 @@ new_fx() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
-    STUB_VOLUMES="" STUB_INSPECT_MISSING=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
-    export STUB_VOLUMES STUB_INSPECT_MISSING
+    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR
 }
 
 # new_unit — a scratch REPO_ROOT (UR) holding docker/worktree-compose.yml, for the lib's
@@ -249,9 +254,9 @@ new_unit() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
-    STUB_VOLUMES="" STUB_INSPECT_MISSING=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
-    export STUB_VOLUMES STUB_INSPECT_MISSING
+    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR
 }
 
 # mk_wt <name> — a worktree dir that wt-up's config safety nets skip.
@@ -312,12 +317,14 @@ case_end
 # Orphan branch: no worktree dir, containers named ibl5-php-ghost. The compose file is not
 # used here; the label read picks the project that names the network and image cleanup.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-ghost STUB_LABEL=""
 run_down ghost
 rc_empty="$RC"
 chk_empty_log_has="$(grep -cF 'ARGV inspect ibl5-php-ghost --format' "$DOCKER_LOG")"
 chk_empty_env="$(grep -cE '^ARGV compose .*--env-file' "$DOCKER_LOG")"
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-ghost STUB_LABEL=orphan-proj
 run_down ghost
 case_begin "down: orphan branch label read"
@@ -329,6 +336,7 @@ chk_log_has "ARGV inspect ibl5-php-ghost --format"
 case_end
 
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-ghost STUB_LABEL=orphan-proj
 STUB_NETWORKS=$'orphan-proj_default\nibl5-ghost_default'
 run_down ghost
@@ -341,6 +349,7 @@ chk_log_line "ARGV image inspect orphan-proj-browsersync"
 case_end
 
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-ghost STUB_LABEL=""
 STUB_NETWORKS=$'orphan-proj_default\nibl5-ghost_default'
 run_down ghost
@@ -360,6 +369,7 @@ chk_removed() {
 
 # Orphan cleanup must not reach another slug's stack, the main stack or the shared proxy.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=ibl5-foo
 STUB_VOLUMES='ibl5-foo_db-data ibl5-foo
 ibl5-foo_vendor-data ibl5-foo
@@ -380,6 +390,7 @@ case_end
 
 # Unlabelled resources: only the exact <project>_<key> name counts.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-pr-7 STUB_LABEL=ibl5-pr-7
 STUB_VOLUMES=$'ibl5-pr-7_db-data\nibl5-pr-70_db-data'
 STUB_NETWORKS=$'ibl5-pr-7_default\nibl5-pr-70_default'
@@ -392,6 +403,7 @@ case_end
 # A label project that differs from the convention: its volumes and the slug's
 # convention volume both go.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=custom-proj
 STUB_VOLUMES=$'custom-proj_db-data custom-proj\nibl5-foo_db-data ibl5-foo\nibl5-foo-v2_db-data ibl5-foo-v2'
 STUB_NETWORKS='custom-proj_default custom-proj'
@@ -404,6 +416,7 @@ case_end
 
 # Only the db container is left, so the php label read fails the way real docker does.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-db-foo STUB_INSPECT_MISSING=1
 STUB_VOLUMES=$'ibl5-foo_db-data ibl5-foo\nibl5-foo-v2_db-data ibl5-foo-v2'
 STUB_NETWORKS=$'ibl5-foo_default ibl5-foo\nibl5-foo-v2_default ibl5-foo-v2\nibl5-proxy ibl5'
@@ -416,6 +429,7 @@ case_end
 
 # A php container labelled with the main project must not take the shared stack with it.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=ibl5
 STUB_VOLUMES='ibl5_ibl5-mariadb-data ibl5'
 STUB_NETWORKS=$'ibl5_default ibl5\nibl5-proxy ibl5'
@@ -428,6 +442,7 @@ case_end
 
 # The tailwind container and image go with the rest of the orphan stack (backlog#2541).
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=$'ibl5-php-foo\nibl5-db-foo\nibl5-tailwind-foo\nibl5-tailwind-foo-v2' STUB_LABEL=ibl5-foo
 STUB_NETWORKS='ibl5-foo_default ibl5-foo'
 run_down foo
@@ -440,6 +455,7 @@ case_end
 
 # A tailwind container left on its own still marks the slug as orphaned.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=ibl5-tailwind-foo STUB_INSPECT_MISSING=1
 STUB_NETWORKS='ibl5-foo_default ibl5-foo'
 run_down foo
@@ -455,6 +471,7 @@ case_end
 # A missing absolute path names a directory, not a branch: its basename must not be looked
 # up as a PR branch, which would take another worktree's pr-NNN stack (backlog#2395).
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=$'ibl5-php-pr-12\nibl5-db-pr-12' STUB_PR=12
 run_down "$BASE/IBL5-worktrees/foo"
 case_begin "down: missing absolute path skips the PR lookup"
@@ -465,6 +482,7 @@ case_end
 
 # Control: a bare name is a branch name, so the same setup reaches the PR stack.
 new_fx
+STUB_WORKDIR="$ROOT/docker"
 STUB_PS_NAMES=$'ibl5-php-pr-12\nibl5-db-pr-12' STUB_PR=12
 run_down foo
 case_begin "down: missing bare name still looks up the PR"

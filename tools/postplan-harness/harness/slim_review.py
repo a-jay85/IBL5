@@ -242,7 +242,8 @@ def _strip_digest_lines(lines: list[str]) -> str:
     Those are the two marker lines, each `SEAT_LABELS` line after a start marker, and the
     paragraph under that label. A verdict line, a list header and a `- ` bullet always
     stay, so the verdict parse cannot lose a finding. A verdict or header line ends the
-    digest. Prose before the first label stays too, because nothing proves it is digest.
+    digest. Prose before the first label, or after a blank line that ends a label's
+    paragraph, stays too, because nothing proves it is digest.
     """
     kept: list[str] = []
     seen = inside = dropping = False

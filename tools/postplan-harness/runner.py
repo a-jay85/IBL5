@@ -2958,7 +2958,7 @@ def _trips_after_merge_prose_gate(body: str) -> bool:
 
 
 def _clear_pr_body_digest(gh, pr, cur, why, log) -> str:
-    """Remove an earlier head's digest block from the PR body. Returns skipped|cleared."""
+    """Remove an earlier run's digest block from the PR body. Returns skipped|cleared."""
     new = remove_merge_digest(cur)
     if new == cur or not new.strip():
         # No block to clear, or the body is only the block; never write a blank body.
@@ -2973,7 +2973,8 @@ def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
     """Write the merge digest into the PR body.
 
     Returns skipped|unchanged|updated|cleared|failed. When this run's seat gave no usable
-    digest, or the prose gate rejects it, the block an earlier head left behind is removed.
+    digest, or the prose gate rejects it, the block an earlier run left behind is removed.
+    The block does not record its head, so that includes a block from the same head.
     A record with no degraded reason on itself or its digest says nothing bad about the older
     block, so the block stays.
 

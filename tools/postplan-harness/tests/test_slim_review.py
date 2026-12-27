@@ -693,6 +693,16 @@ def test_malformed_digest_keeps_prose_before_label():
     assert slim_review.parse(rest)["degraded"] == "NITS header followed by prose"
 
 
+def test_malformed_digest_keeps_prose_after_a_blank_line():
+    # A blank line ends the label's paragraph. What follows may be a finding, so it holds.
+    rest, digest = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+        "MERGE DIGEST:\n**What changed:** x\n\nThis query is unbound\n")
+    assert digest["degraded"] == "unterminated MERGE DIGEST block"
+    assert "This query is unbound" in rest.splitlines()
+    assert slim_review.parse(rest)["degraded"] == "NITS header followed by prose"
+
+
 def test_split_digest_unicode_line_break_keeps_verdict():
     rest, digest = slim_review.split_digest(
         "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n"

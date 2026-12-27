@@ -575,11 +575,12 @@ $PT_NONE
 $PT_BAD_DM
 $CF_MATRIX"
 
-# Hard-fail tier: exit 1 through viol, and the same phase is not also warned.
-assert_msg pt_hard_full_perm 1 "[PT] Phase 1: Add the quote-removal flag helper" "WARN [PT]" "$PT_FM
+# Hard-fail tier: exit 1 through viol. bin/check-plan exits before it prints any
+# warning, so a failing run can't show whether the phase was also warned.
+assert_msg pt_hard_full_perm 1 "[PT] Phase 1: Add the quote-removal flag helper" "" "$PT_FM
 $PT_BAD_PERM
 $CF_MATRIX"
-assert_msg pt_hard_full_xargs_forms 1 "[PT] Phase 3: Teach row_ci_needs the xargs forms" "WARN [PT]" "$PT_FM
+assert_msg pt_hard_full_xargs_forms 1 "[PT] Phase 3: Teach row_ci_needs the xargs forms" "" "$PT_FM
 $PT_HARD_XFORMS
 $CF_MATRIX"
 assert_msg pt_hard_full_reason_ok 0 "" "[PT]" "$PT_FM

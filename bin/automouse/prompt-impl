@@ -389,7 +389,7 @@ If BOTH `$AHEAD` and `$DIRTY` are empty (no commits ahead of master, clean worki
 /Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-merged /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>
 ```
 
-**jsb-native hold (any non-zero exit).** The plan is NOT done. Its jsb-native commits are not on that repo's `origin/main`, or the check could not tell. Take none of steps 1-6 below:
+**jsb-native hold (any non-zero exit).** The plan is NOT done. Its jsb-native commits are not on that repo's `origin/main`, it holds uncommitted files, or the check could not tell. Take none of steps 1-6 below:
 
 - Do not remove the worktree or any branch yourself, and do not merge or push the jsb-native branch. The runner may later remove the empty IBL5 worktree. The jsb-native branch and commits survive that in `/Users/ajaynicolas/GitHub/IBL5/jsb-native`.
 - `/Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never `mv` the queue entry yourself), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"`. Set both variables as in Step 2.6.

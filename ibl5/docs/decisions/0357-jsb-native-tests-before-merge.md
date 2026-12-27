@@ -58,4 +58,4 @@ A hold adds one important finding to the slim review record after the reviewer h
 
 ## Addendum: unmerged jsb-native commits hold an automouse plan (backlog#2783)
 
-Before `bin/automouse/prompt-impl` files a plan as done, it runs `bin/jsb-native-wt --check-merged <ibl5-worktree>`. The command exits 1 when the nested checkout holds commits that jsb-native `origin/main` lacks, or when git cannot tell. The plan then goes to `skipped/` with a report that names the branch and commits. Those stay in the main jsb-native repo even if the runner removes the empty IBL5 worktree. A squash-merged branch passes, although its commits stay ahead of `origin/main`.
+Before `bin/automouse/prompt-impl` files a plan as done, it runs `bin/jsb-native-wt --check-merged <ibl5-worktree>`. The command exits 1 when the nested checkout holds uncommitted files or commits that jsb-native `origin/main` lacks, or when git cannot tell. The plan then goes to `skipped/` with a report that names the branch and commits. Those stay in the main jsb-native repo even if the runner removes the empty IBL5 worktree. A squash-merged branch passes, although its commits stay ahead of `origin/main`.

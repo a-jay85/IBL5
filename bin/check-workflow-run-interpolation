@@ -6,8 +6,10 @@
 # quoted shell variable instead ("$NAME"). actionlint has no rule for this pattern.
 #
 # Boolean and number workflow inputs are exempt (read from `type:` in the same file):
-# their expansion is a fixed literal. Everything outside a `run:` body (with:, env:,
-# if:, name:, concurrency:) is out of scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
+# their expansion is a fixed literal. A whole-object or computed read of either context
+# (toJSON(inputs), env.*, env[matrix.x]) fails even when every input is typed.
+# Everything outside a `run:` body (with:, env:, if:, name:, concurrency:) is out of
+# scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
 #
 # Deny-list: a github.* reference that overlaps an entry in the awk BEGIN block
 # fails in every run: or script: body, in workflows and composite actions alike.
@@ -41,6 +43,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 Usage: bin/check-workflow-run-interpolation [file ...]
 
 CI gate: no ${{ env.* }} or string-typed ${{ inputs.* }} expression inside a run: body.
+Reading either context whole, such as toJSON(inputs), fails whatever the input types are.
 Pass the value through env: and use a quoted "$NAME" in the shell.
 Strict mode: in a workflow whose on: block names pull_request_target, any ${{ }}
 expression inside a run: body fails.
@@ -156,20 +159,40 @@ function envref(x, lc,    rest, off, abs, pc, ref, name, post) {
 }
 
 # canon(e): one spelling per reference. Lower-case; no blanks around . [ ];
-# ['name'] -> .name; [0] and [*] -> .*; leftover 'literals' -> ''.
-function canon(e,    c, inner) {
-  c = tolower(e)
+# ['name'] -> .name; [0] and [*] -> .*; other 'literals' -> ''.
+# Literals are walked left to right first, so a [ or ] inside one is never read as code.
+# A literal is a .name only when [ and ] sit directly around it. A character that no
+# plain name holds becomes _, so matrix['my env'] does not read as the env context.
+function canon(e,    c, i, j, n, rest, inner) {
+  e = tolower(e)
+  n = length(e)
+  c = ""
+  while ((i = index(e, "'")) > 0) {
+    for (j = i + 1; j <= n; j++) {
+      if (substr(e, j, 1) != "'") continue
+      if (substr(e, j + 1, 1) != "'") break
+      j++  # '' is an escaped quote inside the literal
+    }
+    if (j > n) break  # never closed: keep the rest as code, so it is still judged
+    c = c substr(e, 1, i - 1)
+    inner = substr(e, i + 1, j - i - 1)
+    rest = substr(e, j + 1)
+    if (c ~ /\[[[:space:]]*$/ && rest ~ /^[[:space:]]*\]/) {
+      sub(/\[[[:space:]]*$/, "", c)
+      sub(/^[[:space:]]*\]/, "", rest)
+      gsub(/[^a-z0-9_.*-]/, "_", inner)
+      c = c "." inner
+    } else c = c "''"
+    e = rest
+    n = length(e)
+  }
+  c = c e
   gsub(/[[:space:]]+/, " ", c)
   gsub(/ ?\. ?/, ".", c)
   gsub(/ ?\[ ?/, "[", c)
   gsub(/ ?\]/, "]", c)
-  while (match(c, /\['[^']*'\]/)) {
-    inner = substr(c, RSTART + 2, RLENGTH - 4)
-    c = substr(c, 1, RSTART - 1) "." inner substr(c, RSTART + RLENGTH)
-  }
   gsub(/\[[0-9]+\]/, ".*", c)
   gsub(/\[\*\]/, ".*", c)
-  gsub(/'[^']*'/, "''", c)
   return c
 }
 

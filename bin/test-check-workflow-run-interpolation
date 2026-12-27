@@ -619,12 +619,24 @@ whole_forms=(
 )
 for x in "${whole_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
 
+# A [ or ] inside a string literal is text. It must not pair with one in a later literal
+# and hide the code between them.
+split_bracket_forms=(
+  "format('{0}{1}{2}', '[', toJSON(env), ']')" "format('{0}{1}{2}', '[', toJSON(inputs), ']')"
+  "format('{0}{1}{2}', '[', env[matrix.x], ']')" "format('{0}{1}{2}', '[', github.head_ref, ']')"
+  "format('it''s [', toJSON(env), ']')" "format('[''', toJSON(env), ''']')"
+  "format('[', github [ 'head_ref' ], ']')" "github[('head_ref')]"
+)
+for x in "${split_bracket_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
+
 whole_near=(
   steps.x.outputs.env needs.a.inputs matrix.env "steps.x.outputs['env']"
   "toJSON(envfoo)" "toJSON(inputsfoo)" "toJSON(matrix.env)" "toJSON(needs.a.inputs)"
   "toJSON(github.event.pull_request.number)" "join(matrix.env.*, ' ')"
   "join(needs.a.inputs.*, ' ')" "join(my-env.*, ' ')" "join(my_inputs.*, ' ')"
   "format('toJSON(env) inputs.* {0}', github.sha)"
+  "matrix['my env']" "matrix['my env'].x" "matrix['env inputs']"
+  "format('[{0}]', github.sha)" "format('{0}{1}{2}', '[', github.sha, ']')"
 )
 for x in "${whole_near[@]}"; do expr_case "allows $x" 0 "$x"; done
 

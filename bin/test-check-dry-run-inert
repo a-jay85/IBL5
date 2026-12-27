@@ -471,6 +471,80 @@ EOF
 run_gate "$c"
 expect_clean terminator_fn
 
+c="$(new_case worktree_prune)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune --verbose 2>/dev/null | sed 's/^/  /'
+EOF
+run_gate "$c"
+expect_hit worktree_prune "$c" bin/prune 'worktree prune --verbose' dry-run-write
+
+c="$(new_case worktree_prune_dry_run)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune --dry-run --verbose 2>&1 | sed 's/^/  /'
+git -C "$REPO" worktree prune -n
+git -C "$REPO" worktree list
+EOF
+run_gate "$c"
+expect_clean worktree_prune_dry_run
+
+c="$(new_case worktree_prune_nv)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune -nv 2>&1 | sed 's/^/  /'
+EOF
+run_gate "$c"
+expect_clean worktree_prune_nv
+
+c="$(new_case worktree_prune_vn)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune -vn 2>&1 | sed 's/^/  /'
+EOF
+run_gate "$c"
+expect_clean worktree_prune_vn
+
+c="$(new_case worktree_prune_long_abbrev)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune --dry 2>&1 | sed 's/^/  /'
+EOF
+run_gate "$c"
+expect_clean worktree_prune_long_abbrev
+
+c="$(new_case worktree_prune_v_only)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune -v
+EOF
+run_gate "$c"
+expect_hit worktree_prune_v_only "$c" bin/prune 'worktree prune -v' dry-run-write
+
+c="$(new_case worktree_prune_bare)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune
+EOF
+run_gate "$c"
+expect_hit worktree_prune_bare "$c" bin/prune 'worktree prune' dry-run-write
+
+c="$(new_case worktree_prune_n_elsewhere)"
+write_fixture "$c/bin/prune" <<'EOF'
+#!/usr/bin/env bash
+@DR@=0
+git -C "$REPO" worktree prune -v; tail -n 5 "$REPO/x"
+EOF
+run_gate "$c"
+expect_hit worktree_prune_n_elsewhere "$c" bin/prune 'worktree prune -v' dry-run-write
+
 c="$(new_case terminator_fn_near_miss)"
 write_fixture "$c/bin/term" <<'EOF'
 #!/usr/bin/env bash

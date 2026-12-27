@@ -43,9 +43,24 @@ PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
 _VERDICT_STICKY_RE = re.compile(r"(?:\A|\n)" + re.escape(PR_STICKY_MARKER) + r"\s*\Z")
 
 
+def _strip_footer(body: str | None) -> str:
+    """The body without the one attribution footer the local gh shim appends (backlog#2699)."""
+    return review_done.ATTRIBUTION_FOOTER_RE.sub("", body or "", count=1)
+
+
+def _comparable_body(body: str | None) -> str:
+    """The form a read-back compares two bodies in: footer, CRLF and outer whitespace dropped.
+
+    Use it on the sent body too: the shim replaces a footer that body already carries
+    (backlog#2832)."""
+    return _strip_footer(body).replace("\r\n", "\n").strip()
+
+
 def _is_verdict_sticky(body: str | None) -> bool:
-    """True when the body's last line is the verdict marker, so a quoted copy never counts."""
-    return bool(body) and _VERDICT_STICKY_RE.search(body) is not None
+    """True when the body's last line is the verdict marker, so a quoted copy never counts.
+
+    One trailing attribution footer is ignored."""
+    return _VERDICT_STICKY_RE.search(_strip_footer(body)) is not None
 
 
 # Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
@@ -87,8 +102,10 @@ def _last_code_review(data) -> dict:
 
 
 def _sticky_tail(comment: str) -> str:
-    """The upsert marker on the comment's last line, or "" when it carries none."""
-    m = _STICKY_TAIL_RE.search((comment or "").replace("\r\n", "\n").rstrip())
+    """The upsert marker on the comment's last line, or "" when it carries none.
+
+    One trailing attribution footer is ignored."""
+    m = _STICKY_TAIL_RE.search(_strip_footer(comment).replace("\r\n", "\n").rstrip())
     return m.group(1) if m else ""
 
 
@@ -492,10 +509,10 @@ class LiveGh(RecordingGh):
 
     def _matching_count(self, pr: int, field: str, body: str) -> int:
         """Count comments (field="comments") or reviews (field="reviews") on the
-        PR whose body equals `body` after CRLF/whitespace normalisation."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
+        PR whose body equals `body` under _comparable_body."""
         data = json.loads(self._gh("pr", "view", str(pr), "--json", field))
-        return sum(1 for item in data.get(field, []) if norm(item.get("body")) == norm(body))
+        want = _comparable_body(body)
+        return sum(1 for item in data.get(field, []) if _comparable_body(item.get("body")) == want)
 
     def record(self, action: str, **payload) -> None:
         super().record(action, executed=True, **payload)
@@ -777,7 +794,7 @@ class LiveGh(RecordingGh):
             return None
         self._code_review_seen[pr] = _last_code_review(data)
         try:
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("authorAssociation") in review_done.TRUSTED_ASSOCIATIONS]
         except (AttributeError, TypeError):
@@ -792,7 +809,7 @@ class LiveGh(RecordingGh):
         """
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
-            bodies = [c.get("body") or "" for c in (data.get("comments") or [])
+            bodies = [_strip_footer(c.get("body")) for c in (data.get("comments") or [])
                       if _is_verdict_sticky(c.get("body"))
                       and c.get("viewerDidAuthor") is True]
         except (HarnessError, ValueError, OSError, AttributeError, TypeError):
@@ -913,7 +930,6 @@ class LiveGh(RecordingGh):
 
     def _patch_comment(self, cid: str, comment: str) -> None:
         """Edit one issue comment; landed when a read-back by id shows the new body."""
-        norm = lambda s: (s or "").replace("\r\n", "\n").strip()
         path = f"repos/{{owner}}/{{repo}}/issues/comments/{cid}"
 
         def landed():
@@ -921,7 +937,8 @@ class LiveGh(RecordingGh):
                 body = self._gh("api", path, "--jq", ".body")
             except HarnessError:
                 return (False, None)
-            return (True, "") if norm(body) == norm(comment) else (False, None)
+            same = _comparable_body(body) == _comparable_body(comment)
+            return (True, "") if same else (False, None)
 
         self._gh_landed(("api", "--method", "PATCH", path, "--input", "-"),
                         label="gh api comment PATCH", landed=landed,

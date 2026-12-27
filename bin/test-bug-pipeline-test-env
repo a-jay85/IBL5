@@ -129,14 +129,16 @@ fi
 
 # ── Case 8: copy list carries every ibl_bug_* schema migration ───────────────
 # A migration left off the list means the scratch DB lacks that table or column.
-# The match needs the quoted $REPO_ROOT path, so a comment cannot satisfy it.
+# The match needs a line that starts with the quoted $REPO_ROOT path (after an
+# optional cp), so a full-line or trailing comment cannot satisfy it.
 SCHEMA_MIGS="$(grep -liE '(CREATE|ALTER)[[:space:]]+TABLE([[:space:]]+IF([[:space:]]+NOT)?[[:space:]]+EXISTS)?[[:space:]]+`?ibl_bug_' \
     "$SCRIPT_DIR"/../ibl5/migrations/*.sql)"
 bpt_expect_contains "8a: migration scan finds the bug tables" '153_create_bug_pipeline_tables.sql' "$SCHEMA_MIGS"
 MISSING=""
-for f in $SCHEMA_MIGS; do
-    grep -qF "\"\$REPO_ROOT/ibl5/migrations/${f##*/}\"" "$TARGET" || MISSING="$MISSING ${f##*/}"
-done
+while IFS= read -r f; do
+    grep -qE "^[[:space:]]*(cp[[:space:]]+)?\"\\\$REPO_ROOT/ibl5/migrations/${f##*/}\"" "$TARGET" \
+        || MISSING="$MISSING ${f##*/}"
+done <<<"$SCHEMA_MIGS"
 bpt_expect_eq "8b: no ibl_bug_* migration is missing from the copy list" "" "$MISSING"
 
 # ── Case 6: no side effects ───────────────────────────────────────────────────

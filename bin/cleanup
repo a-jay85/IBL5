@@ -105,7 +105,7 @@ fi
 # Handles branches with slashes (e.g., refs/heads/feature/foo).
 get_branch_for_worktree() {
     local wt_path="$1"
-    git -C "$REPO_ROOT" worktree list --porcelain | awk -v wt="$wt_path" '
+    worktree_records | awk -v wt="$wt_path" '
         /^worktree / { cur = substr($0, 10) }
         /^branch / && cur == wt {
             # Strip refs/heads/ prefix
@@ -116,6 +116,81 @@ get_branch_for_worktree() {
     '
 }
 
+# `git worktree list --porcelain` as the --all passes should see it. A real run
+# prunes stale records before those passes. A dry run keeps them, so drop the
+# ones git marks prunable here, or the preview keeps a branch the real run deletes.
+# git prunes a second record for one path too but does not mark it prunable, so
+# DUP_RECORDS names those by path plus branch (or path plus HEAD when detached),
+# and one stanza is dropped per line. Set before the --all passes. git never
+# prunes a locked record, so a locked stanza always stays.
+DUP_RECORDS=""
+list_live_worktrees() {
+    if [ "$DRY_RUN" = true ]; then
+        git -C "$REPO_ROOT" worktree list --porcelain \
+            | DUPS="$DUP_RECORDS" awk '
+                BEGIN {
+                    RS = ""; FS = "\n"; ORS = "\n\n"
+                    n = split(ENVIRON["DUPS"], rows, "\n")
+                    for (i = 1; i <= n; i++) if (rows[i] != "") dup[rows[i]]++
+                }
+                /\nprunable/ { next }
+                !/\nlocked/ {
+                    head = substr($2, 6)
+                    for (i = 2; i <= NF; i++) if ($i ~ /^branch /) head = substr($i, 8)
+                    key = substr($1, 10) "\t" head
+                    if (dup[key] > 0) { dup[key]--; next }
+                }
+                { print }'
+    else
+        git -C "$REPO_ROOT" worktree list --porcelain
+    fi
+}
+
+# What a dry run said it WOULD remove, one path per line. The real run has
+# already deleted these when the later passes look, so those passes skip them.
+# Both stay empty in a real run.
+WOULD_GONE_WORKTREES=""
+WOULD_GONE_ORPHANS=""
+
+# list_live_worktrees without the worktrees this dry run would remove.
+list_remaining_worktrees() {
+    list_live_worktrees | GONE="$WOULD_GONE_WORKTREES" awk '
+        BEGIN {
+            RS = ""; FS = "\n"; ORS = "\n\n"
+            n = split(ENVIRON["GONE"], rows, "\n")
+            for (i = 1; i <= n; i++) if (rows[i] != "") gone["worktree " rows[i]] = 1
+        }
+        !($1 in gone) { print }'
+}
+
+# The records check_worktree reads one worktree's branch and lock from. --all
+# uses the live list, so a dry run never reads a record a real run would prune.
+# Named mode never prunes first, so it reads the raw list in both runs.
+worktree_records() {
+    if [ "${ALL:-false}" = true ]; then
+        list_live_worktrees
+    else
+        git -C "$REPO_ROOT" worktree list --porcelain
+    fi
+}
+
+# orphan_keep_reason <dir>: print why an orphan directory with a .git entry must
+# be kept; print nothing when git sees no unsaved work in it. Call it after
+# orphan_dir_keep_reason, which already keeps standalone clones and moved
+# worktrees, so what is left here is a copy of a live worktree. Without a .git
+# entry git would walk up to the main repo, so do not ask. Fail closed: a
+# directory that git cannot read is a keep reason too.
+orphan_keep_reason() {
+    local dir="$1" dirt
+    [ -e "$dir/.git" ] || [ -L "$dir/.git" ] || return 0
+    if ! dirt=$(git --no-optional-locks -C "$dir" \
+            status --porcelain --untracked-files=all 2>/dev/null); then
+        echo "git cannot read it, so it may hold uncommitted work"
+    elif [ -n "$dirt" ]; then
+        echo "has uncommitted or untracked changes"
+    fi
+}
+
 cleanup_worktree() {
     local wt_name="$1"
     local branch="$2"
@@ -123,6 +198,7 @@ cleanup_worktree() {
 
     if [ "$DRY_RUN" = true ]; then
         echo "  WOULD clean: $wt_name (branch: $branch)"
+        WOULD_GONE_WORKTREES="${WOULD_GONE_WORKTREES}${wt_path}"$'\n'
         CLEANED=$((CLEANED + 1))
         return
     fi
@@ -189,7 +265,7 @@ check_worktree() {
     # Check for git worktree lock. Claude Code agent worktrees are locked with
     # a reason containing the PID. If that PID is dead, the lock is stale.
     local lock_reason
-    lock_reason=$(git -C "$REPO_ROOT" worktree list --porcelain \
+    lock_reason=$(worktree_records \
         | awk -v wt="$wt_path" '
             /^worktree / { cur = substr($0, 10) }
             /^locked/ && cur == wt && !f { print substr($0, 8); f = 1 }
@@ -428,7 +504,27 @@ fi
 if [ "$ALL" = true ]; then
     # Drop stale worktree records whose directories were manually deleted.
     # Frees the branch so the bare-branch sweep below can decide its fate.
-    git -C "$REPO_ROOT" worktree prune --verbose 2>/dev/null | sed 's/^/  /' || true
+    # git reports on stderr, so both runs merge it: the real run shows what it
+    # dropped, and the dry run shows what a real run would drop.
+    if [ "$DRY_RUN" = true ]; then
+        prune_report="$(LC_ALL=C git -C "$REPO_ROOT" worktree prune --dry-run --verbose 2>&1)" || true
+        [ -z "$prune_report" ] || sed 's/^/  /' <<< "$prune_report"
+        while IFS= read -r dup_id; do
+            [ -n "$dup_id" ] || continue
+            dup_dir="$REPO_ROOT/.git/worktrees/$dup_id"
+            dup_head="$(git --git-dir="$dup_dir" symbolic-ref -q HEAD 2>/dev/null)" \
+                || dup_head="$(git --git-dir="$dup_dir" rev-parse HEAD 2>/dev/null)" || continue
+            dup_path="$(cat "$dup_dir/gitdir" 2>/dev/null)" || continue
+            dup_path="${dup_path%/.git}"
+            # worktree.useRelativePaths stores a path relative to the record.
+            if [[ "$dup_path" != /* ]]; then
+                dup_path="$(cd "$dup_dir" && cd "$dup_path" && pwd -P)" || continue
+            fi
+            DUP_RECORDS="${DUP_RECORDS}${dup_path}"$'\t'"${dup_head}"$'\n'
+        done < <(sed -n 's|^Removing worktrees/\(.*\): duplicate entry$|\1|p' <<< "$prune_report")
+    else
+        git -C "$REPO_ROOT" worktree prune --verbose 2>&1 | sed 's/^/  /' || true
+    fi
 
     # Process all git-registered worktrees (excluding main repo).
     # nocasematch: macOS APFS is case-insensitive, so a worktree registered
@@ -440,7 +536,7 @@ if [ "$ALL" = true ]; then
         # (un-migrated), or .claude/worktrees/ (EnterWorktree-native).
         [[ "$wt_path" == "$WT_PARENT/"* || "$wt_path" == "$REPO_ROOT/worktrees/"* || "$wt_path" == "$REPO_ROOT/.claude/worktrees/"* ]] || continue
         check_worktree "$wt_path"
-    done < <(git -C "$REPO_ROOT" worktree list --porcelain | awk '/^worktree / { print substr($0, 10) }')
+    done < <(list_live_worktrees | awk '/^worktree / { print substr($0, 10) }')
     shopt -u nocasematch
 
     # Slugs of every checkout inside a kept orphan, at any depth. The Docker
@@ -480,7 +576,7 @@ if [ "$ALL" = true ]; then
                     registered=true
                     break
                 fi
-            done < <(git -C "$REPO_ROOT" worktree list --porcelain \
+            done < <(list_live_worktrees \
                 | awk '/^worktree / { print substr($0, 10) }')
             if [ "$registered" = true ]; then
                 continue  # registered with git, already handled above
@@ -489,12 +585,22 @@ if [ "$ALL" = true ]; then
             # Not in this checkout's list is no proof that it is ours: a second
             # clone shares IBL5-worktrees (backlog#2530). Ask before the process
             # kill below, so another clone's preview is never stopped.
-            orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT")"
+            orphan_reason="$(orphan_dir_keep_reason "$dir" "$REPO_ROOT" "$WOULD_GONE_WORKTREES")"
             if [ -n "$orphan_reason" ]; then
                 skip_orphan "$dir" "$orphan_reason"
                 continue
             fi
 
+            # Safety: keep a directory that may hold unsaved work. This runs
+            # first, so no process is stopped in a directory that stays.
+            orphan_reason="$(orphan_keep_reason "$dir")"
+            if [ -n "$orphan_reason" ]; then
+                skip_orphan "$dir" "$orphan_reason"
+                echo "           To remove: rm -rf $dir"
+                continue
+            fi
+
+            would_stop=""
             if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
                 # Low-disk sweep with the operator present: keep previews and
                 # kill nothing, as in check_worktree.
@@ -509,39 +615,32 @@ if [ "$ALL" = true ]; then
                 fi
             else
                 # Kill infrastructure processes before checking. A dry run stops
-                # nothing, so the in-use skip below may differ from a real run.
-                kill_infra_processes "$dir" "$DRY_RUN"
+                # nothing, so the in-use check below ignores the pids it names.
+                infra_out="$(kill_infra_processes "$dir" "$DRY_RUN")"
+                if [ -n "$infra_out" ]; then
+                    printf '%s\n' "$infra_out"
+                    would_stop="$(sed -n 's/^  infra-kill: would stop pid=//p' <<< "$infra_out")"
+                fi
             fi
 
             # Safety: skip if processes are using this directory
-            if is_worktree_in_use "$dir"; then
+            if is_worktree_in_use "$dir" "$would_stop"; then
                 skip_orphan "$dir" "in active use (processes detected)"
                 continue
             fi
 
-            # jsb-native/ is ignored by IBL5's git, so the check below never sees
-            # work in there. It applies with or without a .git file.
+            # jsb-native/ is ignored by IBL5's git, so the .git check above never
+            # sees work in there. It applies with or without a .git file.
             orphan_reason="$(nested_jsb_native_keep_reason "$dir")"
             if [ -n "$orphan_reason" ]; then
                 skip_orphan "$dir" "$orphan_reason"
                 continue
             fi
 
-            # Safety: skip if this is a real git worktree with uncommitted OR
-            # untracked work. Only trust git here if the directory has its own
-            # .git file — without one, git walks up to the main repo and reports
-            # false positives. has_untracked_files is checked too because git
-            # diff never sees untracked files (e.g. an untracked ADR draft).
-            if [ -e "$dir/.git" ] \
-               && { has_uncommitted_changes "$dir" || has_untracked_files "$dir"; }; then
-                skip_orphan "$dir" "has uncommitted or untracked changes"
-                echo "           To remove: rm -rf $dir"
-                continue
-            fi
-
             # Safe to remove
             if [ "$DRY_RUN" = true ]; then
                 echo "  WOULD remove orphan: $dir_name"
+                WOULD_GONE_ORPHANS="${WOULD_GONE_ORPHANS}${dir}"$'\n'
             else
                 # Its Docker stack goes in the sweep further down, which removes a
                 # stack only when this checkout started it and no remaining
@@ -562,7 +661,7 @@ if [ "$ALL" = true ]; then
     #   2. PR is CLOSED — work abandoned
     #   3. Remote tracking ref is [gone] — remote branch deleted
     #   4. Local-only (never tracked), ancestor of master, no unique commits
-    WORKTREE_BRANCHES=$(git -C "$REPO_ROOT" worktree list --porcelain \
+    WORKTREE_BRANCHES=$(list_live_worktrees \
         | awk '/^branch / { sub(/^branch refs\/heads\//, ""); print }')
 
     # Build set of [gone] branches for quick lookup
@@ -742,6 +841,8 @@ if [ "$ALL" = true ]; then
             [ -d "$wt_root" ] || continue
             for wt_dir in "$wt_root"/*/; do
                 [ -d "$wt_dir" ] || continue
+                # A real run has removed this orphan by now, so its stack is swept.
+                [[ $'\n'"$WOULD_GONE_ORPHANS" == *$'\n'"${wt_dir%/}"$'\n'* ]] && continue
                 if [ -f "$wt_dir/.wt-slug" ]; then
                     active_slugs="$active_slugs $(cat "$wt_dir/.wt-slug")"
                 fi
@@ -753,7 +854,7 @@ if [ "$ALL" = true ]; then
             if [ -f "$reg_dir/.wt-slug" ]; then
                 active_slugs="$active_slugs $(cat "$reg_dir/.wt-slug")"
             fi
-        done < <(git -C "$REPO_ROOT" worktree list --porcelain \
+        done < <(list_live_worktrees \
             | awk '/^worktree / { print substr($0, 10) }')
 
         # slug_in_use <slug>: 0 when a remaining checkout uses it. When a kept
@@ -1044,8 +1145,9 @@ if [ "$ALL" = true ]; then
     # Informational only (non-fatal): surface worktrees whose work never
     # reached a PR. `--stalled-only` exits 1 when any exist; `|| true` keeps
     # cleanup's exit code and merge-master-to-prod unaffected. NOT piped, so
-    # there is no pipefail interaction.
-    stalled_report="$("$REPO_ROOT/bin/wt-status" --stalled-only 2>/dev/null || true)"
+    # there is no pipefail interaction. It classifies the worktrees a real run
+    # would leave, so both runs report the same rows.
+    stalled_report="$(WT_STATUS_RECORDS="$(list_remaining_worktrees)" "$REPO_ROOT/bin/wt-status" --stalled-only 2>/dev/null || true)"
     if [ -n "$stalled_report" ]; then
         echo ""
         echo "Stalled/unshipped worktrees (work never reached a PR):"

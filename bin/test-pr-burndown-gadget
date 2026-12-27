@@ -789,8 +789,10 @@ case_hold_tags_reach_a_list() {
 
 # A cancelled check has to run again, so it is never listed as a failing one. A source that
 # says it failed still wins, and fix-first names, which carry no state, change nothing.
+# The Tests cell says the same thing as the blocker line under the card.
 case_cancelled_check_asks_for_rerun() {
-    local dir="$TMP/fix-cancel" out="$TMP/out/cancel.html" log doc card n real reason want
+    local dir="$TMP/fix-cancel" out="$TMP/out/cancel.html" log doc card row n real reason want cell
+    local one='Cancelled check has to run again' bad='Tests failing'
     local lead="Waiting on the bot</h4><ul>"
     local rerun="<li>Cancelled checks that have to run again: Lint</li></ul>"
     local off='post-plan armed it, but auto-merge was turned off after'
@@ -802,6 +804,15 @@ case_cancelled_check_asks_for_rerun() {
         "505~All checks settled, Meta checks, Lint (cancelled)~$off~$lead<li>Failing checks: Meta checks</li><li>Cancelled checks that have to run again: Lint</li><li>❌ Meta checks: bad title</li></ul>"
         "506~Lint~red checks: Lint (cancelled)~$lead<li>Failing checks: Lint</li><li>❌ Lint: The operation was canceled.</li></ul>"
         "507~none~red checks: Lint (timed_out)~$lead<li>Failing checks: Lint</li></ul>"
+        "508~Lint (cancelled), Meta checks (cancelled)~$off~$lead<li>Cancelled checks that have to run again: Lint, Meta checks</li></ul>"
+        "509~Lint (cancelled)~red checks: Lint (failure)~$lead<li>Failing checks: Lint</li></ul>"
+        "510~All checks settled~red checks: Lint (cancelled)~$lead$rerun"
+        "511~Lint (canceled)~$off~$lead<li>Failing checks: Lint (canceled)</li></ul>"
+    )
+    # The Tests cell for each row above.
+    local -a cells=(
+        "501~$one" "502~" "503~" "504~$one" "505~$bad" "506~$bad" "507~"
+        "508~Cancelled checks have to run again" "509~$bad" "510~$bad" "511~$bad"
     )
     mkdir -p "$dir"
     echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
@@ -819,6 +830,14 @@ case_cancelled_check_asks_for_rerun() {
         IFS='~' read -r n real reason want <<< "$n"
         card="$(line_of card "$n" "$doc")" || return 1
         has "$want" "$card" "$n card" || return 1
+    done
+    for n in "${cells[@]}"; do
+        IFS='~' read -r n cell <<< "$n"
+        row="$(line_of pr "$n" "$doc")" || return 1
+        want="<td class=\"c-tests\">❌ <span class=\"note\">$cell</span></td>"
+        # No cell text means the live line shows no real failure, so the cell stays green.
+        [ -n "$cell" ] || want='<td class="c-tests">✅</td>'
+        has "$want" "$row" "$n row" || return 1
     done
 }
 
@@ -1013,6 +1032,22 @@ case_media_missing_file_refused() {
 case_media_wrong_type_refused() {
     rejects_judgment jpgmedia 'must end in .mp4, .png, .webm' \
         "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/a.txt\", \"caption\": \"Text\"}]")"
+}
+
+# A file name is never card wording, so "(1)" in it is not a hold code.
+case_media_path_with_parens_renders() {
+    cp "$TMP/close.png" "$TMP/shot (1).png"
+    renders_judgment parenpath "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/shot (1).png\", \"caption\": \"Close up\"}]")"
+}
+
+case_media_bad_path_refused() {
+    local bad
+    for bad in '7:must be a string' '"":must be a non-empty string'; do
+        rejects_judgment badpath "media[0].path: ${bad#*:}" \
+            "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": ${bad%%:*}, \"caption\": \"Close up\"}]")" || return 1
+    done
+    rejects_judgment nopath 'media[0].path: required' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"caption\": \"Close up\"}]")"
 }
 
 case_media_in_collapsed_card() {
@@ -1596,7 +1631,7 @@ CASES=(
     options_require_merges merges_must_be_bool
     screenshot_description_missing screenshot_description_stale_key
     visual_change_needs_media no_picture_reason_shown no_picture_refused_with_visuals media_too_big_refused media_missing_file_refused
-    media_wrong_type_refused media_in_collapsed_card
+    media_wrong_type_refused media_in_collapsed_card media_path_with_parens_renders media_bad_path_refused
     png_renders_inline_image gallery_anchor_png_stays_link
     ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
     card_without_failing_tests_renders held_row_fix_first_renders

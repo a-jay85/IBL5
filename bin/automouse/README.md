@@ -10,7 +10,7 @@ context (same convention as `bin/lib/db-helpers.sh`).
 ```
 queue/ ──► run ──► (per plan) claude -p impl  ──► handoff/<plan>.json
   ▲          │                 bin/post-plan-now --foreground ──► PR
-  │          │                 (harness-first; Sonnet /post-plan fallback)
+  │          │                 (compiled harness; no fallback)
   │          └─► self-heal (top of run: requeue plans that now pass staleness)
 queue ◄──── queue-reorder-ui (browser drag-reorder UI, writes queue order)
 ```
@@ -21,7 +21,7 @@ When `bin/plan-now` queues a plan from a `--kick` call, or a JSB parity port pla
 
 | Script | Role |
 |--------|------|
-| `run` | Outer loop. Drains the queue, fires two `claude -p` invocations per plan (implementation, then post-plan review), manages logs/heartbeat, and schedules one-shot launchd runs (`run schedule "…"`, where a bare time already passed today means tomorrow) or temporary disarms with automatic re-enabling (`run disarm-tonight`, `run disarm-until "[YYYY-MM-DD] HH:MM [TZ]"`, with the same bare-time rule). Takes no argument or one of `plan <slug>`, `schedule`, `disarm-tonight`, `disarm-until`, `--resume-paused <sid>`, `--help`; anything else exits 2 before any side effect, so `run status` cannot start a real run. Holds the `SELF` absolute-path pin used to generate one-shot plists (ADR-0092). Validates each plan's `impl_model` **before** incrementing the attempt counter, disposing an unusable one to `skipped/` with a report so a typo never burns a retry. A plan's own `impl_minutes:` (60..180, `../lib/plan-impl-minutes`) raises that plan's impl cap above the 1h default; it defers to the next run, with no attempt burned, when less than its cap is left. |
+| `run` | Outer loop. Drains the queue, fires a `claude -p` implementation run and then `bin/post-plan-now --foreground` (the compiled harness) for each plan, manages logs/heartbeat, and schedules one-shot launchd runs (`run schedule "…"`, where a bare time already passed today means tomorrow) or temporary disarms with automatic re-enabling (`run disarm-tonight`, `run disarm-until "[YYYY-MM-DD] HH:MM [TZ]"`, with the same bare-time rule). Takes no argument or one of `plan <slug>`, `schedule`, `disarm-tonight`, `disarm-until`, `--resume-paused <sid>`, `--help`; anything else exits 2 before any side effect, so `run status` cannot start a real run. Holds the `SELF` absolute-path pin used to generate one-shot plists (ADR-0092). Validates each plan's `impl_model` **before** incrementing the attempt counter, disposing an unusable one to `skipped/` with a report so a typo never burns a retry. A plan's own `impl_minutes:` (60..180, `../lib/plan-impl-minutes`) raises that plan's impl cap above the 1h default; it defers to the next run, with no attempt burned, when less than its cap is left. |
 | `queue` | Add/remove/list/requeue/reorder plans in the nightly queue. Enforces the `impl_model` ↔ Verification-Matrix consistency backstop via `../lib/plan-model-consistency`. Then runs the full `../check-plan` and refuses a failing plan; `--force` queues it anyway and writes a `.force-override` sidecar plus a line in `force-overrides.log`. `add <slug>` is a synonym of the bare form. `status` prints one next-action line per skipped, failed, paused, held, or forced plan. The listing's MODEL column is wide enough to render full model ids (`claude-sonnet-5-6`) unclipped. `ice <slug>…` (or `ice --all-except <slug>…`) parks queued plans in `icebox/` with their sidecars, `thaw` appends them back in order, and `icebox` lists them. `../usage-gate-coordinator` thaws the icebox by itself at the weekly usage reset, or when weekly use drops under 5%. `../fleet-status` shows the icebox under the queue. |
 | `queue-reorder-ui` | Local browser UI to drag-reorder the queue; shells out to `queue reorder` and `../lib/automouse-reorder-router.php`. Also launched by the `reorder` link on `bin/fleet-status`'s queue header. |
 | `self-heal` | Top-of-run recovery. Requeues plans skipped by the staleness gate that now pass `../check-plan-staleness` (only those carrying a `.md.staleness` sidecar marker). Moves a skipped plan whose branch has a merged PR to `done/`. |
@@ -38,12 +38,12 @@ by their `bin/test-automouse-*` paths.
 
 ## Loop-side terminal disposition
 
-`bin/automouse/run` no longer depends on the post-plan agent's prose to learn that a
+`bin/automouse/run` does not depend on post-plan's prose to learn that a
 plan is finished. At two points it asks git-forge directly whether the plan's branch
 already carries an **OPEN or MERGED** pull request, and if so it performs the
 disposition itself: move the plan symlink `queue/` → `done/`, delete the handoff JSON,
 clear the `.attempts` / `.failure` / `.cap-refunds` sidecars, and write
-`reports/YYYY-MM-DD-done-<slug>.md` if the agent did not write one.
+`reports/YYYY-MM-DD-done-<slug>.md` if none exists.
 
 **An open PR counts as done.** `/post-plan` always opens the PR. It arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, only required checks, plus human-signoff on UI diffs, hold a merge, so a PR waiting on either is the pipeline's *normal* terminal state and never a failure. Agents that read "waiting" as "not success" used to leave
 the plan in `queue/`, where it was re-claimed and re-post-planned on every iteration.
@@ -71,8 +71,8 @@ re-read as "done". The disposition check runs strictly after the breaker's `brea
 and `bin/test-automouse-postplan-disposition` asserts that ordering statically so the
 guarantee cannot be refactored away.
 
-Locked by `bin/test-automouse-postplan-disposition`; the agent-facing statement of the
-same three outcomes lives in `bin/automouse/prompt-postplan` Step 4.
+Locked by `bin/test-automouse-postplan-disposition`. That test also checks the text of
+`bin/automouse/prompt-postplan`, a prompt the runner no longer invokes.
 
 ## launchd PATH: Homebrew bash first
 

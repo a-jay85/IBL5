@@ -1,6 +1,6 @@
 ---
-description: Bug-pipeline PHP CLI layer. How to exercise it end-to-end against a scratch DB, the operator_context row field, and the behavioural gotchas (UTC skew, claim-loser semantics, tick sequencing) the shell harnesses cannot prove.
-last_verified: 2026-10-22
+description: Bug-pipeline PHP CLI layer. How to exercise it end-to-end against a scratch DB, the operator_context row field, and the behavioural gotchas (UTC timestamps, claim-loser semantics, tick sequencing) the shell harnesses cannot prove.
+last_verified: 2026-12-26
 ---
 
 # Bug Pipeline CLI
@@ -20,9 +20,18 @@ BUG_PIPELINE_E2E=1 bin/bug-pipeline-e2e         # real DB writes + a real tick
 bin/bug-pipeline-test-env --teardown
 ```
 
-`bin/bug-pipeline-test-env` loads **both** `ibl5/migrations/153_create_bug_pipeline_tables.sql`
-and `ibl5/migrations/158_create_bug_report_attachments.sql` — without 158 the claim's
-attachment join fatals. It exports `DB_HOST`/`DB_USER`/`DB_PASS`/`DB_NAME`, `BOT_BASE_URL`,
+`bin/bug-pipeline-test-env` loads these files from `ibl5/migrations/` into the scratch DB:
+
+- `ibl5/migrations/153_create_bug_pipeline_tables.sql` creates the bug-pipeline tables.
+- `ibl5/migrations/158_create_bug_report_attachments.sql` adds attachments. Without it the
+  claim's attachment join fatals.
+- `ibl5/migrations/177_add_filed_status_to_bug_reports.sql` adds the `filed` status.
+- `ibl5/migrations/178_add_roster_error_class_to_bug_reports.sql` adds the `roster_error` class.
+- `ibl5/migrations/198_bug_pipeline_dormant_and_operator_context.sql` adds the `dormant`
+  status and the operator-context table.
+- `ibl5/migrations/221_create_ibl_bug_issue_notices.sql` creates the issue-notice table.
+
+It exports `DB_HOST`/`DB_USER`/`DB_PASS`/`DB_NAME`, `BOT_BASE_URL`,
 `CLAUDE_BIN`, and `GH_BIN`. The `DB_*` redirection only takes effect when the `ibl5/config.php`
 that `_bootstrap.php` requires still carries the legacy `getenv('DB_*')` fallback lines, which is
 the shape of the main checkout's untracked file that `bin/wt-new` copies into each worktree. A
@@ -32,9 +41,8 @@ shape the CLI scripts write into whatever database `config.local.php` names. The
 three-barrier isolation design is
 `ibl5/docs/decisions/0111-bug-pipeline-test-isolation.md`.
 
-It also loads `ibl5/migrations/198_bug_pipeline_dormant_and_operator_context.sql`, which adds
-the `dormant` status and the operator-context table, and it exports `BUG_OPERATOR_DISCORD_ID`.
-The test bot reads that variable from `.env.bugbot.test` and refuses to start without it.
+It also exports `BUG_OPERATOR_DISCORD_ID`. The test bot reads that variable from
+`.env.bugbot.test` and refuses to start without it.
 
 ## Operator context in the row JSON
 
@@ -67,11 +75,12 @@ mysql --skip-ssl -h 127.0.0.1 -P 3306 -u root -proot "$DB_NAME" -e "SELECT id,st
 
 ## There is no enqueue CLI script
 
-This directory has claim-next, transition, the `list-*` scripts, and the reporter-tech-level
-pair. Ingestion is HTTP-only, and that path is not drivable from a worktree: the worktree dev
-DB holds only the bug-pipeline tables, so there is no `ibl_api_keys` and no `ibl_team_info`,
-and both the API-key check and `isKnownDiscordID()` fail. To seed a row outside the E2E
-harness, call the repository directly — host PHP 8.5 is installed, so no container is needed:
+This directory has claim-next, transition, the `list-*` and `issue-notice-*` scripts,
+`report-issue-renumber.php`, and the reporter-tech-level pair. None of them enqueues. Ingestion
+is HTTP-only, and that path cannot run against the scratch DB. The scratch DB holds only the
+bug-pipeline tables, so there is no `ibl_api_keys` and no `ibl_team_info`, and both the API-key
+check and `isKnownDiscordID()` fail. To seed a row outside the E2E harness, call the repository
+directly. Host PHP is installed, so no container is needed:
 
 ```bash
 DB_HOST=127.0.0.1 DB_USER=root DB_PASS=root DB_NAME="$DB_NAME" php -r '
@@ -92,14 +101,9 @@ prints the full valid list.
 
 ## Gotchas
 
-**The bash driver is host-local, the DB is UTC.** `bin/bug-pipeline-tick`'s `epoch_of` parses
-DB timestamps with host-local `date -j`, and `future_ts` writes host-local values back, while
-MariaDB stores UTC. On a PDT host that is a 7-hour skew: `now - ref_epoch` goes **negative**,
-so an idle row seeded `NOW() - INTERVAL 3 HOUR` never fires its reminder, and `future_ts 1800`
-returned `00:49:05` against a UTC `NOW()` of `07:19:05` — a `blocked_until` backoff that
-expires the moment it is written. Seed idle rows at `NOW() - INTERVAL 30 HOUR` so they stay
-idle through the skew. This is a real pre-existing bug in the bash driver, not a harness
-artifact; the PHP↔DB path is unaffected because both are UTC.
+**The bash driver and the DB both use UTC.** `bin/bug-pipeline-tick`'s `epoch_of` and
+`future_ts` force `TZ=UTC`, so DB timestamps compare correctly on a host in another time zone.
+Seed test rows with `NOW()` offsets and no skew allowance.
 
 **A claim loser returns nothing — it does not fall through.**
 `BugReportClaimRepository::claimNextHuntable()` picks the oldest huntable row, then

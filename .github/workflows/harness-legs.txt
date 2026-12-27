@@ -160,6 +160,7 @@
 2 bin/test-architect-contract-split
 2 bin/test-after-merge-checklist
 2 bin/test-rehearsal-clone-fallback
+2 bin/test-wt-bring-up
 2 bin/test-wt-preview
 2 bin/test-launchd-health-cron-setup
 2 bin/test-check-xml-class-refs

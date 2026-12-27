@@ -382,7 +382,7 @@ judge_weaker_assertion() {
         change "one of two shell values" bin/test-a 'check "n" 1 "$a $b"\nh_done\n' 'check "n" 1 "$a"\nh_done\n' "$why: bin/test-a"
     }
     weaker_js() { change "$1" tests/a.spec.ts "test('a', () => {\n  $2;\n});\n" "test('a', () => {\n  $3;\n});\n" "$why: tests/a.spec.ts"; }
-    weaker_js "one of two JS values" 'expect(a \&\& b).toBe(true)' 'expect(a).toBe(true)'
+    weaker_js "one of two JS values" 'expect(a && b).toBe(true)' 'expect(a).toBe(true)'
     for new in 'ok || true' 'ok ?? true' 'ok ? true : true' 'ok === ok'; do
         weaker_js "a JS value that is always true: $new" 'expect(ok).toBe(true)' "expect($new).toBe(true)"
     done
@@ -557,6 +557,21 @@ if a; then (b) fi
 LINES
     body="const re = (x) => \`\${x.replace(/\`/g, '')}\`;\\n"
     shape_case pass votes.spec.ts "${body}expect(a).toBe(1);\\n" "${body}expect(a).toBe(2);\\n"
+    # A regex holds `//` and quotes that open no comment and no string.
+    while IFS= read -r body; do
+        shape_case pass votes.spec.ts "$body expect(a).toBe(1);\\n" "$body expect(a).toBe(2);\\n"
+        shape_case refused votes.spec.ts "$body expect(a).toBe(1);\\nexpect(b).toBe(1);\\n" "$body\\nexpect(b).toBe(1);\\n"
+    done <<'LINES'
+if (s) /a\\//.test(s);
+while ((s) && (s)) /[//]/.test(s);
+if (s) g(); else /a\\//.test(s);
+if (s) /'/.test(s);
+await /a\\//;
+g((s) / 2 / 3);
+g(i++ / 2 / 3);
+LINES
+    # JS reads the second line as a division, so no tool can run it.
+    shape_case refused votes.spec.ts 'const s = f()\n/a\\//.test(s); expect(a).toBe(1)\n' 'const s = f()\n/a\\//.test(s);\n'
     # An argument named fi closes nothing.
     shape_case refused bin/test-votes 'if a; then echo x; fi\nassert_eq a 1 "$x"\n' 'if a; then echo x fi\nassert_eq a 1 "$x"\n'
 }
@@ -1156,6 +1171,21 @@ brief_missing_log() {
     brief
     h_eq "brief_missing_log: exits 0" 0 "$RC"
     h_contains "brief_missing_log: prints the command" "$OUT" "failed log unavailable; read it with: gh run view 100 --repo a-jay85/IBL5 --log-failed"
+}
+
+# A long commit list loses its oldest commits. The newest one may have turned master red.
+brief_keeps_new_commits() {
+    local run
+    brief_files
+    jq -c '[range(5) as $i | .[0] + {run_id: (100 + $i)}]' "$ROOT/b/red.json" > "$ROOT/b/five.json"
+    mv "$ROOT/b/five.json" "$ROOT/b/red.json"
+    for run in 100 101 102 103 104; do
+        jq -nc '{commits: [range(60) | {sha: "\(. + 1000000)", commit: {message: "commit \(.) \("x" * 80)"}}]}' > "$ROOT/b/compare-$run.json"
+    done
+    brief
+    h_eq "brief_keeps_new_commits: exits 0" 0 "$RC"
+    h_eq "brief_keeps_new_commits: every run lists its newest commit" 5 "$(grep -c '^1000059 commit 59 ' <<< "$OUT")"
+    h_eq "brief_keeps_new_commits: every run loses its oldest commit" 0 "$(grep -c '^1000000 commit 0 ' <<< "$OUT")"
 }
 
 # Two red runs with long logs: each run keeps its job list and commits, and each job log its end.
@@ -1853,7 +1883,7 @@ dry_run_usage() {
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
     judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
-    brief_fence brief_missing_log brief_shares_the_cap
+    brief_fence brief_missing_log brief_keeps_new_commits brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief

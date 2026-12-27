@@ -12,7 +12,7 @@ import tempfile
 from pathlib import PurePosixPath
 from typing import Callable
 
-from .planfile import NO_DIFF_MIN_REASON
+from .planfile import NO_DIFF_MIN_REASON, _UNDO_PLACEHOLDER_TOKEN
 from .classify import is_shell_path
 from .state import PhaseInfo, PlanInfo
 
@@ -200,7 +200,9 @@ def _resolve(tok: str, changed_files: list[str]) -> str | None:
     `ibl5/docs/decisions/MMMM-<suffix>` (the token's number may be four digits or
     the literal placeholder `NNNN`). Both are the shape a plan-authorized
     renumber produces when `bin/next-migration` or `bin/next-adr` prints a
-    different number than the plan quoted. Migration is checked first, then ADR;
+    different number than the plan quoted. A token `ibl5/scripts/undo/NNN_<suffix>`
+    resolves the same way inside its own directory, because an undo script carries
+    its migration's number. Migration is checked first, then ADR, then undo;
     the prefixes are disjoint so order never changes the result. Zero or 2+
     same-suffix paths still return None.
 
@@ -276,6 +278,9 @@ def _placeholder_deliverable(evidence: list[str],
         if not m:
             m = _ADR_PLACEHOLDER_TOKEN.match(tok)
             file_re = _ADR_RENUMBER
+        if not m:
+            m = _UNDO_PLACEHOLDER_TOKEN.match(tok)
+            file_re = _UNDO_RENUMBER
         if not m:
             continue
         suffix = m.group("suffix")
@@ -438,8 +443,9 @@ def phase_omission_items(plan: PlanInfo, changed_files: list[str],
     fidelity.build_work_list excludes them from the fixer loop.
 
     A phase citing a contract placeholder (`ibl5/migrations/NNN_<slug>.sql` or `.php`,
-    `ibl5/docs/decisions/NNNN-<slug>.md`) is cleared when a changed file in that directory
-    carries the same suffix under any number (`_placeholder_deliverable`).
+    `ibl5/docs/decisions/NNNN-<slug>.md`, `ibl5/scripts/undo/NNN_<slug>.sql`) is cleared
+    when a changed file in that directory carries the same suffix under any number
+    (`_placeholder_deliverable`).
 
     A phase that would still hold is cleared when `diff_text` is a non-empty string and a
     heading identifier (underscore-joined, 6+ chars, see `_heading_identifiers`) appears as

@@ -90,8 +90,9 @@ fi
 
 # POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
 read -r -d '' PROG <<'AWK_EOF' || true
-# One file per awk run, passed twice. Pass 1 collects typed inputs, pass 2 scans.
-# typed[] holds only inputs declared type: boolean or type: number.
+# One file per awk run: the raw file twice, then its decoded records. Pass 1 collects
+# typed inputs, pass 2 scans raw lines, pass 3 judges the decoded bodies.
+# typed[] holds only inputs declared type: boolean or type: number. Pass 3 refills it.
 FNR == 1 { flush(); pass++; if (pass == 1) src = FILENAME; inrun = 0; collecting = 1; lastkey = ""; bkey = "run"; pend = "" }
 
 BEGIN {
@@ -384,7 +385,11 @@ rc=0
 i=0
 for f in "$@"; do
     # An empty file has no records for awk to count passes on, and nothing to run.
-    if [ -s "$f" ]; then
+    # BSD awk aborts on bytes that are not UTF-8, so the shell reports that one itself.
+    if grep -q $'^R\t1\tfile is not UTF-8$' "$DEC/$i"; then
+        echo "$f:1: file is not UTF-8"
+        rc=1
+    elif [ -s "$f" ]; then
         awk "$PROG" "$f" "$f" "$DEC/$i" || rc=1
     fi
     i=$((i + 1))

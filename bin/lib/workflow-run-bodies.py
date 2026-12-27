@@ -129,6 +129,7 @@ def scan(raw):
                 reject(i, f"{label} character; YAML parsers disagree on whether it breaks a line")
     if out:
         return out
+    loader = None
     try:
         loader = Loader(text)
         docs = []
@@ -143,10 +144,17 @@ def scan(raw):
             if all(ok for _, ok in decls):
                 out += [f"T\t0\t{clean(name)}" for name, _ in decls]
         bodies(docs, out, reject)
-    except (yaml.YAMLError, RecursionError) as e:
+    except (yaml.YAMLError, RecursionError, ValueError, OverflowError) as e:
+        # PyYAML raises a plain ValueError or OverflowError for an escape past U+10FFFF.
         mark = getattr(e, "problem_mark", None)
         why = clean(str(getattr(e, "problem", None) or type(e).__name__))
-        at = mark.line + 1 if mark else 1
+        if isinstance(e, yaml.reader.ReaderError):
+            at = text.count("\n", 0, e.position) + 1
+            why = f"U+{ord(text[e.position]):04X} character is not allowed in YAML"
+        elif mark:
+            at = mark.line + 1
+        else:
+            at = loader.line + 1 if loader else 1
         reject(at, "cannot parse as YAML: " + why)
     return out
 

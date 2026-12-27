@@ -51,11 +51,28 @@ step_case nel 1 'U+0085' $'      - name: y\xc2\x85        run: echo hi'
 step_case line-separator 1 'U+2028' $'      - name: y\xe2\x80\xa8        run: echo hi'
 step_case paragraph-separator 1 'U+2029' $'      - name: y\xe2\x80\xa9        run: echo hi'
 file_case byte-order-mark 1 'U+FEFF' $'\xef\xbb\xbf'"$H"$'      - run: echo hi'
-file_case not-utf8 1 '' $'\xff\xfe'"$H"$'      - run: echo hi'
+file_case not-utf8 1 'c.yml:1: file is not UTF-8' $'\xff\xfe'"$H"$'      - run: echo hi'
+# BSD awk aborts on such a file. This stand-in does the same on every machine.
+mkdir -p "$TMP/bsd"
+cat > "$TMP/bsd/awk" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  [ -f "\$a" ] || continue
+  iconv -f UTF-8 -t UTF-8 "\$a" >/dev/null 2>&1 || { echo "awk: towc: multibyte conversion failure" >&2; exit 2; }
+done
+exec "$(command -v awk)" "\$@"
+EOF
+chmod +x "$TMP/bsd/awk"
+out="$(PATH="$TMP/bsd:$PATH" "$CHECK" "$TMP/c.yml" 2>&1)"; judge "not-utf8 under an awk that aborts on it" 1 "$?" 'c.yml:1: file is not UTF-8'
 step_case tagged-key 1 'explicit YAML tag' $'      - !!str run: echo hi'
 step_case tagged-binary 1 'explicit YAML tag' $'      - run: !!binary ZWNobw=='
 step_case expression-key 1 'expression in a mapping key' $'      - with: {"${{ \'script\' }}": x}'
 step_case unclosed-quote 1 'cannot parse as YAML' $'      - run: "x'
+step_case control-char 1 'c.yml:8: cannot parse as YAML: U+0007' $'      - run: echo hi\n      - name: a\x07b'
+step_case escape-past-unicode 1 'c.yml:8: cannot parse as YAML' $'      - run: echo hi\n      - run: "\\U00110000"'
+step_case escape-past-c-int 1 'c.yml:8: cannot parse as YAML' $'      - run: echo hi\n      - run: "\\UFFFFFFFF"'
+printf '%s\n' "$H"$'      - run: echo ${{ github.head_ref }}' > "$TMP/other.yml"
+out="$("$CHECK" "$TMP/c.yml" "$TMP/other.yml" 2>&1)"; judge "a bad escape leaves the other files judged" 1 "$?" 'other.yml:7'
 step_case action-outside-github 1 'outside .github/' $'      - uses: ./tools/foo'
 step_case action-dotdot 1 'outside .github/' $'      - uses: ./.github/../tools/foo'
 # --- the on: block read from the parsed tree (old 0) ---

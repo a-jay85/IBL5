@@ -769,3 +769,10 @@ SELECT CONCAT('  ibl_plr:              ', COUNT(*), ' rows') FROM ibl_plr;
 SELECT CONCAT('  ibl_box_scores:       ', COUNT(*), ' rows') FROM ibl_box_scores;
 SELECT CONCAT('  ibl_box_scores_teams: ', COUNT(*), ' rows') FROM ibl_box_scores_teams;
 " 2> >(db_strip_warnings >&2) || true
+
+# The database is whole again, so a failed start on record for this stack no longer holds.
+# bin/wt-up writes the record back if a later step of its own fails.
+if [ -n "$SLUG" ]; then
+    "$REPO_ROOT/bin/wt-stack" record-start "$SLUG" 0 "" \
+        || echo "WARNING: could not clear the failed-start record for ibl5-$SLUG" >&2
+fi

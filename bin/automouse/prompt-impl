@@ -477,7 +477,7 @@ The same holds for the plan's `## Executable Mutations` entries: /post-plan Phas
 
 ## Step 6.8: Pre-Handoff Self-Review and Deleted-Guard Check
 
-This step catches review findings and unplanned guard deletions before post-plan opens the PR. It adds to post-plan's Phase 4 review and never replaces it. Post-plan still runs its full review.
+This step catches review findings and unplanned guard deletions before post-plan opens the PR. Post-plan runs one slim review seat (ADR-0328). A deleted-guard result never holds the PR later, so a miss here can merge.
 
 **Self-review.** Commit a checkpoint first. Derive the two values the spawn needs; the bash block below sets them too, but it runs after this step:
 

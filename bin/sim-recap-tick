@@ -642,7 +642,7 @@ run_agent() { # sim prompt
     # acceptEdits the agent may write and redirect into scratch files inside the
     # temp workdir only, which is where payload.json lands.
     ( cd "$WORKDIR" && MYSQL_PWD="${SIM_RECAP_DB_PASSWORD:-}" \
-        timeout "$SIM_RECAP_CLAUDE_TIMEOUT" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
+        timeout --foreground "$SIM_RECAP_CLAUDE_TIMEOUT" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
             --model "$SIM_RECAP_MODEL" --output-format json \
             --permission-mode acceptEdits \
             --allowedTools "Bash(${SIM_RECAP_MYSQL_WRAPPER}:*)" ) \

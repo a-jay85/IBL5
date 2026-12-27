@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
-from harness import holdrepeat
+from harness import classify, holdrepeat
 from harness.adapters.llm import FixtureLlm
 from harness.state import UsageLedger
 
@@ -110,3 +110,20 @@ def test_slim_hold_beats_every_flag_value(tmp_path):
     for name, calls in lists.items():
         assert calls == first, (name, calls, first)
     assert "pr_merge_auto" not in first, first
+
+
+def test_rerun_removes_blocks_left_by_older_runs_from_the_body(tmp_path):
+    question = classify.render_manual_confirmation("Merge if you accept the old plan flag.")
+    verification = (classify.REVIEWER_VERIFICATION_BEGIN + "\nold reviewer notes\n"
+                    + classify.REVIEWER_VERIFICATION_END)
+    fx = _fixture(BODY)
+    fx["pr_meta"]["body"] = "\n\n".join([question, verification, fx["pr_meta"]["body"]])
+    out = str(tmp_path / "out")
+    runner.run(fx, out, FixtureLlm(UsageLedger(), dict(CANNED)), mode="replay", live=False)
+    with open(os.path.join(out, "actions.jsonl")) as fh:
+        edits = [line for line in fh if '"pr_edit_body"' in line]
+    assert edits, "no PR body edit was recorded"
+    assert "Merge if you accept the old plan flag." not in edits[-1]
+    assert "Manual confirmation needed" not in edits[-1]
+    assert "old reviewer notes" not in edits[-1]
+    assert "Manual Testing" in edits[-1]

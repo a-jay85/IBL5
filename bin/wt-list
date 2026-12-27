@@ -47,8 +47,8 @@ for wt in "$WORKTREES_DIR"/*/; do
     found=true
 
     # Check container status
-    php_status=$(docker inspect --format='{{.State.Status}}' "ibl5-php-$slug" 2>/dev/null || echo "not found")
-    db_status=$(docker inspect --format='{{.State.Status}}' "ibl5-db-$slug" 2>/dev/null || echo "not found")
+    php_status=$(docker inspect --format='{{.State.Status}}' "ibl5-php-$slug" 2>/dev/null) || php_status="not found"
+    db_status=$(docker inspect --format='{{.State.Status}}' "ibl5-db-$slug" 2>/dev/null) || db_status="not found"
 
     if [ "$php_status" = "running" ] && [ "$db_status" = "running" ]; then
         status="running"

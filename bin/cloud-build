@@ -615,7 +615,7 @@ plan_units() {
             u = u (cont ? " " : " `") $0 (more ? "" : "` ;"); cont = more; next
         }
         /^ *$/ { blank = 1; next }
-        /^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
+        /^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }  # fence-aware: the fence rule above ends with next for every fenced line
         /^# / { top = $0 }
         /^##? / { flush(); s++; if (top != "" && top != $0) print s "\tp\t" top }
         /^#+ / { flush(); print (s + 0) "\tp\t" $0; blank = 0; next }
@@ -832,6 +832,7 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         return 1
     fi
     # check_matrix and check_mutations miss these start commands, so a row or check keeps the refusal.
+    # fence-blind-ok: a fenced row or check can only add a refusal here
     rows=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
         (m && /^\|/) || (x && /^[ \t-]*check:/)' "$PLAN") || { STACK_WHY=$UNREADABLE; return 1; }
     # A whole cell or check that is only `bin/wt-up` starts it too, with no "run" in front.
@@ -932,6 +933,7 @@ check_text() {
     check_rule 'starts a local stack' "$STACK_START_RE"
     # check_matrix judges the matrix table by what CI runs, so this rule skips the table.
     whole=$FLAT
+    # fence-blind-ok: drops table lines from the prose scan only; plan_matrix_rows reads the runnable rows
     FLAT=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/) } !(m && /^\|/)' <<<"$PLAN_TEXT" | tr -s '[:space:]' ' ') \
         || FLAT=$whole
     check_rule 'runs a local-stack test' "$STACK_TEST_RE"

@@ -1,0 +1,3 @@
+echo "FAIL plan has no Verification Matrix" >&2
+say "keep the ## Verification Matrix section outside the fence"
+raise SystemExit("the plan's Verification Matrix has no executable rows.")

@@ -512,7 +512,7 @@ class PlanScore:
 
 
 def has_required_sections(plan_text: str) -> bool:
-    return (re.search(r"^## Verification Matrix\b", plan_text, re.M) is not None
+    return (re.search(r"^## Verification Matrix\b", plan_text, re.M) is not None  # fence-blind-ok: eval score only; gates no plan
             and re.search(r"^## Critical Files\b", plan_text, re.M) is not None
             and _PHASE_HEADING_RE.search(plan_text) is not None)
 

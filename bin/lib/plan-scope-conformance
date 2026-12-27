@@ -85,6 +85,8 @@ fi
 LIB_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=bin/lib/critical-files.sh
 source "$LIB_DIR/critical-files.sh"
+# shellcheck source=bin/lib/plan-matrix-rows.sh
+source "$LIB_DIR/plan-matrix-rows.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -98,10 +100,14 @@ cf_parse_section "$PLAN_FILE" > "$TMP/cf" || true
 sed -E 's/^(MUST_APPEAR|EXEMPT)://' "$TMP/cf" | strip_wt > "$TMP/planned-raw"
 
 # --- matrix test paths join the planned set ---
-# cf_section_named strips fenced blocks width-aware, so a scaffold row inside a
-# fence declares nothing. `\|` becomes the same \001 sentinel the Phase 5.0
-# CLI-row executor uses before the row is split.
+# cf_section_named strips backtick fences width-aware and plan_matrix_visible
+# drops ~~~ fences too, so a scaffold row inside a fence declares nothing. A
+# refused plan keeps only its visible rows, which narrows the declared scope.
+# `\|` becomes the same \001 sentinel the Phase 5.0 CLI-row executor uses
+# before the row is split.
+# fence-aware: plan_matrix_visible drops fenced lines in the next stage
 cf_section_named "$PLAN_FILE" "Verification Matrix" \
+    | { plan_matrix_visible - 2>/dev/null || true; } \
     | awk -F'|' '
         { gsub(/\\\|/, "\001") }
         {

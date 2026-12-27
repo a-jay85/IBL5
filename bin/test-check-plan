@@ -181,6 +181,18 @@ impl_model: opus
 ## Critical Files
 
 - `bin/bug-pipeline-tick`'
+    # Gate 1, partial swallow (backlog#2310). Bodies come from the shared fixtures.
+    FF_FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/fence-aware-matrix"
+    for _ff_n in unclosed nested-opener swallowed-heading; do
+        ff_count "ff-gate1-partial-$_ff_n" "[1] a code fence opened" 1 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
+    ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
+$(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    for _ff_n in plain tilde-example backtick-example closer-rule; do
+        ff_count "ff-gate1-clean-$_ff_n" "[1] a code fence opened" 0 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
     # Gate P (Phase 2). The backtick original is [P]-fenced-matrix-row-does-not-clear,
     # which prints one [P] line; each variant must print the same one line.
     ff_count "ff-gatep-tilde-fenced-row-cannot-clear" "[P]" 1 "$FF_FM$FF_REAL

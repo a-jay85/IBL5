@@ -13,7 +13,7 @@ FNR == 1 { in_fence = 0; fence_len = 0; sec = "other" }
     if (n >= 3) { in_fence = 1; fence_len = n; next }
     if (raw ~ /^## /) {
         if (raw ~ /^## (Phase|Step)[ \t]*[0-9]/) sec = "phase"
-        else if (raw ~ /^## Verification Matrix/) sec = "matrix"
+        else if (raw ~ /^## Verification Matrix/) sec = "matrix"  # fence-aware: the backtick toggle above skips fenced lines, and a ~~~ row can only add a finding
         else sec = "other"
         next
     }

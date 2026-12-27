@@ -556,10 +556,10 @@ export CLAUDE_HEADLESS=1
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
 # plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
-# including a plan the impl agent moved to skipped/ itself. Two skips are marked
-# reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
-# the DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds
-# work a human must resolve.
+# including a plan the impl agent moved to skipped/ itself. Three skips are marked
+# reap-exempt instead: the unusable-impl_model skip runs before any attempt, the
+# DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds work a
+# human must resolve, and the detached-HEAD skip keeps commits no branch may name.
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
@@ -1782,6 +1782,7 @@ dispose_plan_postplan_detached_head() {
     reports_dir="$NIGHTLY_DIR/reports"
     mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
     dispose_entry "$plan_name" skipped
+    # reap-exempt: a detached HEAD can hold commits that no branch names, so the worktree stays.
     touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
     rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
           "${HANDOFF_DIR:?}/${plan_name:?}.json"

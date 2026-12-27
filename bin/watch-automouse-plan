@@ -171,10 +171,36 @@ count_hits() {
     echo "${c:-0}"
 }
 
+# Branches recorded for this plan, one per line. A plan's branch can be named other
+# than its slug. bin/automouse/branch-slug claim writes both keys, and only
+# automouseclaim outlives the branch (same read as bd_plan_branches in
+# bin/lib/burndown.sh). git lowercases the variable name. No match and a failed
+# probe both print nothing.
+plan_branches() {
+    local key plan
+    git -C "$REPO" config --get-regexp \
+        '^(branch\..*\.automouseplan|automouseclaim\..*\.plan)$' 2>/dev/null |
+        while IFS=' ' read -r key plan; do
+            [ "$plan" = "$SLUG" ] || continue
+            case "$key" in
+                branch.*) key="${key#branch.}"; printf '%s\n' "${key%.automouseplan}" ;;
+                *) key="${key#automouseclaim.}"; printf '%s\n' "${key%.plan}" ;;
+            esac
+        done | sort -u
+}
+
+# The newest PR across the recorded branches. The slug is the head only when no
+# branch is recorded.
 pr_line() {
-    (cd "$REPO" && "$GH_BIN" pr list --head "$SLUG" --state all \
-        --json number,url,state,title --limit 1 2>/dev/null \
-        | jq -r '.[0] | select(.) | "PR #\(.number) [\(.state)] \(.title)\n\(.url)"') || true
+    local branches head found all=''
+    branches=$(plan_branches)
+    while IFS= read -r head; do
+        found=$(cd "$REPO" && "$GH_BIN" pr list --head "$head" --state all \
+            --json number,url,state,title --limit 1 2>/dev/null) || continue
+        all+="$found"$'\n'
+    done <<< "${branches:-$SLUG}"
+    printf '%s' "$all" \
+        | jq -rs 'map(.[]) | max_by(.number) | select(.) | "PR #\(.number) [\(.state)] \(.title)\n\(.url)"' 2>/dev/null || true
 }
 
 # The newest per-runner log (logs/<date>-<pid>.log) that mentions this plan's

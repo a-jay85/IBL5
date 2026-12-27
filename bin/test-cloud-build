@@ -2224,6 +2224,54 @@ for name in "$@"; do
         exit 2
     fi
 done
+# These cases only check how a plan's text is read, so they do not depend on timing
+# and can share the machine. Longest first. The rest run one at a time.
+PARALLEL_CASES=(stack-blocked stack-review-wordings stack-wordings stack-e2e-refused stack-slips stack-unexplained rules
+    stack-pw-flags stack-e2e-order matrix shared-stack stack-e2e stack-db-tests stack-row-cells unreadable gh-words gh-flags)
+
+# run_parallel <case...>: each case in its own process, four at a time. Prints every
+# case's lines in the order given and adds its counts to this run's. A case that
+# ends without a result line, or whose status and count disagree, is a failure.
+run_parallel() {
+    local dir name rc last bad total
+    h_tmp dir
+    # shellcheck disable=SC2016 # the inner bash expands these
+    printf '%s\n' "$@" | xargs -P 4 -I{} "$BASH" -c \
+        '"$1" "$2" "$3" > "$4/$3.out" 2>&1 < /dev/null; echo "$?" > "$4/$3.rc"' \
+        _ "$BASH" "$SELF_DIR/test-cloud-build" {} "$dir"
+    for name in "$@"; do
+        rc=$(cat "$dir/$name.rc" 2>/dev/null) || rc=none
+        last=$(tail -n 1 "$dir/$name.out" 2>/dev/null)
+        if [ "$rc" = 0 ] && [[ $last =~ ^'RESULT: all passed ('([0-9]+)' assertions)'$ ]]; then
+            bad=0 total=${BASH_REMATCH[1]}
+        elif [ "$rc" = 1 ] && [[ $last =~ ^'RESULT: FAILED ('([0-9]+)' of '([0-9]+)' assertions failed)'$ ]]; then
+            bad=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+        else
+            [ ! -f "$dir/$name.out" ] || cat "$dir/$name.out"
+            h_fail "$name: the case ran to its end" "status $rc, last line [$last]"
+            continue
+        fi
+        sed '$d' "$dir/$name.out"
+        H_PASS=$((H_PASS + total - bad))
+        H_FAIL=$((H_FAIL + bad))
+    done
+}
+
+if [ $# -gt 1 ]; then
+    together=() alone=()
+    for name in "$@"; do
+        case " ${PARALLEL_CASES[*]} " in
+            *" $name "*) ;;
+            *) alone+=("$name") ;;
+        esac
+    done
+    for name in "${PARALLEL_CASES[@]}"; do
+        case " $* " in *" $name "*) together+=("$name") ;; esac
+    done
+    [ "${#together[@]}" -eq 0 ] || run_parallel "${together[@]}"
+    # The empty-array form keeps bash 4.3 and older quiet under set -u.
+    set -- ${alone[@]+"${alone[@]}"}
+fi
 for name in "$@"; do
     "case_${name//-/_}"
 done

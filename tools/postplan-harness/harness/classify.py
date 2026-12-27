@@ -737,8 +737,8 @@ def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
     jsb_row = f"{jsb_commit.strip()}\n" if jsb_commit and jsb_commit.strip() else ""
     if line is None and proof is None and not jsb_row:
         return body
-    outcome_row = f"**Outcome to prove:** {line.strip()}\n" if line is not None else ""
-    proof_row = f"**Proof:** {proof.strip()}\n" if proof is not None else ""
+    outcome_row = f"**Outcome to prove:** {_cc_unglue_urls(line.strip())}\n" if line is not None else ""
+    proof_row = f"**Proof:** {_cc_unglue_urls(proof.strip())}\n" if proof is not None else ""
     block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)

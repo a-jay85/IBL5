@@ -283,7 +283,7 @@
 #                              with `## Executable Mutations` present, every
 #                              post-impl CLI row needs a block or a
 #                              (mutation-prose: <reason ≥15>) tag (ADR-0199).
-#   PT Parser tool naming    — WARN only (first rollout). A ## Phase/Step
+#   PT Parser tool naming    — two tiers. A ## Phase/Step
 #                              section (heading included, fences stripped)
 #                              that matches a shell/argv/secret parser trigger
 #                              (shell lexer, argv parser, quote-aware, dequote,
@@ -295,6 +295,12 @@
 #                              detect-secrets, trufflehog) or carry a line
 #                              opening **Parser tool:** <tool> or
 #                              **No standard tool:** <reason ≥15>.
+#                              A phase naming a lexer, tokenizer or splitter,
+#                              an option or flag parser, dequoting, quote
+#                              removal, quoting gaps, xargs forms, or a secret
+#                              detector FAILS. Every other trigger, a trigger
+#                              only in a table row, and a **No diff:** phase
+#                              WARN (backlog#2279).
 #                              --print-parser-tool-hits <plan> prints the hits
 #                              and exits before every other gate.
 #
@@ -355,7 +361,8 @@ set -u
 # false-positives as a missing method).
 export LC_ALL=C
 
-# [PT] parser-tool scan. Prints "<phase heading>\t<trigger>" for each
+# [PT] parser-tool scan. Prints "<phase heading>\t<trigger>" for each, plus a
+# third field, the hard-fail trigger, when the phase must fail. It covers each
 # ## Phase/Step section whose prose (heading included, fences stripped)
 # matches a shell/argv/secret parser trigger and names no tool.
 # Lowercased input + [^a-z0-9_] boundaries keep it portable across BSD awk,
@@ -371,14 +378,18 @@ pt_scan() {
     function flush() {
         if (head != "" && trig != "" && !ok) {
             sub(/^[^A-Za-z0-9_]+/, "", trig); sub(/[^A-Za-z0-9_]+$/, "", trig)
-            printf "%s\t%s\n", head, trig
+            if (hard != "" && !nodiff) {
+                sub(/^[^A-Za-z0-9_]+/, "", hard); sub(/[^A-Za-z0-9_]+$/, "", hard)
+                printf "%s\t%s\t%s\n", head, trig, hard
+            } else printf "%s\t%s\n", head, trig
         }
-        head = ""; trig = ""; ok = 0
+        head = ""; trig = ""; ok = 0; hard = ""; nodiff = 0
     }
     BEGIN {
-        in_fence = 0; fence_len = 0; head = ""; trig = ""; ok = 0
+        in_fence = 0; fence_len = 0; head = ""; trig = ""; ok = 0; hard = ""; nodiff = 0
         B = "(^|[^a-z0-9_])"; E = "([^a-z0-9_]|$)"
         STRONG = B "((shell|bash|command|argv|cli|flag|option)[- ](lexer|lexing|tokenizer|tokeniser|parser|scanner|splitter)s?|quote[- ]aware|dequot[a-z]*|quote[- ]removal|quoting gaps?|bypass spellings?|xargs (patterns?|forms?|regex(es)?|fragments?)|(secret|credential|api[- ]key)s?[- ](detector|scanner|redactor|redaction)s?)" E
+        HARD = B "((shell|bash|command|argv|cli|flag|option)[- ](lexer|lexing|tokenizer|tokeniser|splitter)s?|dequot[a-z]*|quote[- ]removal|quoting gaps?|(secret|credential|api[- ]key)s?[- ](detector|scanner|redactor|redaction)s?|option[- ]parsers?|flag[- ]parsers?|xargs forms)" E
         REG = "(bin/check-claude-cli-invocation|" B "external_scope[.]py)" E
         TOOL = B "(shlex|getopts?|argparse|gitleaks|shfmt|bashlex|detect-secrets|trufflehog)" E
     }
@@ -388,15 +399,21 @@ pt_scan() {
         if (in_fence) { if (n >= fence_len && $0 ~ /^[ \t]*`+[ \t]*$/) { in_fence = 0; fence_len = 0 }; next }
         if (n >= 3)   { in_fence = 1; fence_len = n; next }
     }
-    /^## / { flush(); if ($0 ~ /^## (Phase|Step) [0-9]/) head = $0 }
+    /^## / { flush(); if ($0 ~ /^## (Phase|Step) [0-9]/) { head = $0; gsub(/\t/, " ", head) } }
     head == "" { next }
     {
-        l = tolower($0)
-        if (trig == "" && match(l, STRONG)) trig = substr($0, RSTART, RLENGTH)
-        if (trig == "" && match(l, REG)) trig = substr($0, RSTART, RLENGTH)
+        # A table row may sit under a list item or in a quote. Drop that prefix so it starts with |.
+        d = $0; sub(/^[ \t>]+[|]/, "|", d); l = tolower(d)
+        if (trig == "" && match(l, STRONG)) trig = substr(d, RSTART, RLENGTH)
+        if (trig == "" && match(l, REG)) trig = substr(d, RSTART, RLENGTH)
+        if (hard == "" && l !~ /^[|]/ && match(l, HARD)) hard = substr(d, RSTART, RLENGTH)
         if (l ~ TOOL) ok = 1
-        if ($0 ~ /^\*\*Parser tool:\*\* [^ ]/) ok = 1
-        if ($0 ~ /^\*\*No standard tool:\*\* /) { r = $0; sub(/^\*\*No standard tool:\*\* */, "", r); if (length(r) >= 15) ok = 1 }
+        # Gate [ND] and the harness read a marker behind an indent or a bullet, and need no space
+        # after it, so do the same.
+        m = $0; sub(/^[ \t]*([-*][ \t]+)?/, "", m); sub(/[ \t]+$/, "", m)
+        if (m ~ /^\*\*Parser tool:\*\*[ \t]*[^ \t]/) ok = 1
+        if (m ~ /^\*\*No standard tool:\*\*/) { r = m; sub(/^\*\*No standard tool:\*\*[ \t]*/, "", r); if (length(r) >= 15) ok = 1 }
+        if (m ~ /^\*\*No diff:\*\*/) { r = m; sub(/^\*\*No diff:\*\*[ \t]*/, "", r); if (length(r) >= 15) nodiff = 1 }
     }
     END { flush() }
     ' "$1"
@@ -2517,6 +2534,36 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_jn_word_re" "$PLAN_
 fi
 
 # ---------------------------------------------------------------------------
+# Gate JCL: a plan with jsb-native work and no jsb-native commit line under ## Outcome.
+# The post-plan harness holds such a PR as no-marker, so this gate names the gap at plan
+# time. jsb_proof.needs_commit_line reads the same Proof line and entries as the harness, so
+# a plan flagged here would be held. The harness alone also looks up the Proof test and holds
+# when IBL5 does not define it; a new test does not exist yet at plan time. A read-only entry
+# fires only when its note also says the file is edited, added or new in jsb-native. Skipped
+# when the harness is not beside this script. The script drops the current directory from
+# sys.path: `python3 -c` searches it, and harness/ has no __init__.py, so a harness package
+# there would win from any position.
+# fence-blind-ok: the grep only decides whether to ask; needs_commit_line reads the plan.
+# ---------------------------------------------------------------------------
+_jcl_pkg="$(dirname "${_mu_helper:-}")/../../tools/postplan-harness"
+if [ -f "$_jcl_pkg/harness/jsb_proof.py" ] \
+    && grep -qE 'jsb-native|tools/(parity_loop|vm)' "$PLAN_FILE"; then
+    _jcl_out="$(python3 -c '
+import sys
+sys.path[:] = [sys.argv[2]] + [p for p in sys.path if p]
+from pathlib import Path
+from harness.jsb_proof import needs_commit_line
+plan = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+print("missing" if needs_commit_line(plan) else "ok")
+' "$PLAN_FILE" "$_jcl_pkg" 2>/dev/null)" || _jcl_out=error
+    if [ "$_jcl_out" = missing ]; then
+        viol "[JCL] the plan shows jsb-native work (a Proof line or a Critical Files entry) but has no jsb-native commit line, and the post-plan harness would hold the PR as no-marker. Add \`**jsb-native commit:** pending\` under ## Outcome, below the Proof line, and replace pending with the 40-hex main commit once the jsb-native PR merges. When the plan only reads the file, mark its Critical Files entry (read-only reference) instead, and drop any wording that says the file is edited, added, new, changed, created, modified, updated, committed, extended, written or landed in jsb-native, or that it is outside the IBL5 diff or not this diff: the mark does not outweigh it."
+    elif [ "$_jcl_out" != ok ]; then
+        viol "[JCL] could not run harness.jsb_proof.needs_commit_line on this plan, so the jsb-native commit line was not checked. Run python3 -c 'import harness.jsb_proof' from tools/postplan-harness to see the error."
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Gate ND: a `**No diff:** <reason>` phase marker. The post-plan harness reads it only
 # from a `## Phase N:` / `## Step N:` body (planfile.parse_phases) and honors it only
 # with a reason of NO_DIFF_MIN_REASON (15) characters or more; anything else is a silent
@@ -3598,10 +3645,16 @@ else
     viol "[MP] bin/lib/deleted-guards --lint-plan failed (exit $_mp_rc)"
 fi
 
-# Gate PT — parser-tool naming. Warn-only on first rollout (see header).
-while IFS=$'\t' read -r _pt_head _pt_trig; do
+# Gate PT — parser-tool naming. The narrow trigger set fails, the wide one warns
+# (see header). pt_scan prints a third field only for a hard-fail phase.
+_pt_fix="(shell/argv/secret parser) and names no tool. Add a line '**Parser tool:** <shlex|getopt|argparse|gitleaks|shfmt --tojson|bashlex>' or '**No standard tool:** <reason, 15+ chars>' to the phase (.claude/skills/plan/_architect-contract.md § Name the parser tool)."
+while IFS=$'\t' read -r _pt_head _pt_trig _pt_hard; do
     [ -n "$_pt_head" ] || continue
-    warn "WARN [PT] ${_pt_head#\#\# }: matched \"$_pt_trig\" (shell/argv/secret parser) and names no tool. Add a line '**Parser tool:** <shlex|getopt|argparse|gitleaks|shfmt --tojson|bashlex>' or '**No standard tool:** <reason, 15+ chars>' to the phase (.claude/skills/plan/_architect-contract.md § Name the parser tool)."
+    if [ -n "$_pt_hard" ]; then
+        viol "[PT] ${_pt_head#\#\# }: matched \"$_pt_hard\" $_pt_fix"
+    else
+        warn "WARN [PT] ${_pt_head#\#\# }: matched \"$_pt_trig\" $_pt_fix"
+    fi
 done < <(pt_scan "$PLAN_FILE")
 
 # ---------------------------------------------------------------------------

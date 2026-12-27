@@ -48,6 +48,11 @@ _LEGAL_STOP_CONDITIONS = ("tests-green", "evidence-present")
 _EVIDENCE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
+def _strip_yaml_comment(value: str) -> str:
+    """`value` without its trailing comment: a `#` that starts it or follows whitespace."""
+    return re.sub(r"(?:^|\s)#.*", "", value)
+
+
 # Another key on the `golden_change:` line is not part of the reason. A key name inside a
 # quoted reason is only text, and a comment after the closing quote is dropped. In an
 # unquoted reason, a `#` at the start or after a space or tab starts a comment, as in YAML.
@@ -113,7 +118,9 @@ def legacy_golden_token(content: str) -> str:
             return ""
         m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
         if m:
-            tokens = {t.strip().lower() for t in m.group(1).split(",")}
+            # a quoted value or a `[a, b]` list names the same tokens as the bare form
+            tokens = {t.strip(" \t[]\"'").lower()
+                      for t in _strip_yaml_comment(m.group(1)).split(",")}
             for token in LEGACY_GOLDEN_TOKENS:
                 if token in tokens:
                     return token
@@ -758,7 +765,7 @@ def _normalise_cf_path(path: str) -> str:
     return path
 
 
-def parse_critical_files(content: str) -> list[tuple]:
+def parse_critical_files(content: str, keep_code=None) -> list[tuple]:
     """[(path, annotation, exempt)] from `## Critical Files` — the Phase 5.0 awk port:
     primary backticked path per bullet; exempt iff the annotation (backticks stripped)
     contains a parenthesized group holding a canonical marker. Fenced code blocks are
@@ -767,7 +774,10 @@ def parse_critical_files(content: str) -> list[tuple]:
 
     Absolute paths of the form /…/IBL5/… or /…/IBL5-worktrees/<slug>/… are
     normalised to repo-relative form so in-flight plans authored before gate [F]
-    enforced relative paths still match `git diff --name-only` output."""
+    enforced relative paths still match `git diff --name-only` output.
+
+    `keep_code` is a compiled pattern. A backticked span after the path that it matches
+    keeps its text in the annotation, without the backticks. `exempt` never reads it."""
     lines = _strip_fenced(content)
     in_section = False
     out: list[tuple] = []
@@ -788,6 +798,10 @@ def parse_critical_files(content: str) -> list[tuple]:
         path = _normalise_cf_path(pm.group(1))
         rest = re.sub(r"`[^`]*`", "", line)
         exempt = bool(EXEMPT_RE.search(rest))
+        if keep_code:
+            rest = re.sub(r"`([^`]*)`",
+                          lambda m: m.group(1) if keep_code.search(m.group(1)) else "",
+                          line[:pm.start()] + line[pm.end():])
         out.append((path, rest.strip(" -—"), exempt))
     return out
 

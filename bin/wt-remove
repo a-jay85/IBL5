@@ -33,6 +33,7 @@ Options:
               Never removes _pool-* slots or an in-use worktree. A refusal
               prints one "kept" line and exits 0. Also deletes the local
               branch when it has no origin/<branch> and sits on origin/master.
+Exit status 3: bin/wt-down refused the Docker stack; nothing was removed.
 EOF
     exit 0
 fi
@@ -144,8 +145,16 @@ if [ -f "$WT_PATH/.wt-slug" ]; then
     [ "$FORCE" = true ] && DOWN_FLAGS="$DOWN_FLAGS --force"
     # Pass the directory this script removes below. A bare name could resolve
     # to a different worktree inside wt-down (backlog#2366).
+    down_rc=0
     # shellcheck disable=SC2086
-    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || true
+    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || down_rc=$?
+    # 3 = wt-down could not show the stack is this checkout's. Keep the worktree, with
+    # or without --force. Any other failure is ignored, as before.
+    if [ "$down_rc" -eq 3 ]; then
+        [ "$IF_EMPTY" = true ] && keep "its Docker stack is not shown to be this checkout's"
+        echo "Error: '$NAME' not removed: its Docker stack is not shown to be this checkout's" >&2
+        exit 3
+    fi
 fi
 
 echo "Removing worktree '$NAME'..."

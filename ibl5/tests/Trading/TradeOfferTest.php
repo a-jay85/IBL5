@@ -843,6 +843,16 @@ class TradeOfferTest extends TestCase
         );
     }
 
+    public function testCapDataNeedsASalaryCapRepositoryOrACalculator(): void
+    {
+        $subject = new TradeOfferCapPinDouble(null, self::createStub(Season::class), self::createStub(TradeValidator::class));
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('TradeOffer needs a salary cap repository or a cap calculator');
+
+        $subject->exposeCalculateSalaryCapData($this->makeTradeData());
+    }
+
     /**
      * @param list<string> $msgs
      * @return ValidationResultWithContext<array{userPostTradeCapTotal: int, partnerPostTradeCapTotal: int}>
@@ -867,7 +877,7 @@ class TradeOfferCapPinDouble extends TradeOffer
 {
     // @phpstan-ignore constructor.missingParentCall (test double: skip real ctor, inject the three cap collaborators directly)
     public function __construct(
-        SalaryCapRepositoryInterface $salaryCapRepo,
+        ?SalaryCapRepositoryInterface $salaryCapRepo,
         Season $season,
         TradeValidator $validator
     ) {

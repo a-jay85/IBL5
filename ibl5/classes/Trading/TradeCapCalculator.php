@@ -61,11 +61,11 @@ class TradeCapCalculator implements TradeCapCalculatorInterface
                 continue;
             }
             $playerId = (int) ($tradeData['index'][$row] ?? '0');
-            $key = ($isOfferingSide ? 'offering' : 'listening') . ':' . $playerId;
+            $key = "{$isOfferingSide}:{$playerId}";
             if (isset($counted[$key])) {
                 continue;
             }
-            $counted[$key] = true;
+            $counted[$key] = $playerId;
             $salary = $this->playerSalary($playerId, $useNextYearBasis);
             if ($isOfferingSide) {
                 $userCapSentToPartner += $salary;

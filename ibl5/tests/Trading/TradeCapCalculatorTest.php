@@ -277,6 +277,48 @@ class TradeCapCalculatorTest extends TestCase
         );
     }
 
+    public function testPlayerRowAfterACheckedDraftPickStillCounts(): void
+    {
+        $repo = $this->makeSalaryRepo([], [1 => 100, 2 => 200]);
+        $tradeData = $this->makeTradeData(2, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = [0 => '1', 1 => '2'];
+        $tradeData['type'] = [0 => '0', 1 => '1'];
+
+        self::assertSame(
+            self::capData(0, 0, 200, 0),
+            $this->makeCalculator($repo)->calculateSalaryCapData($tradeData)
+        );
+    }
+
+    public function testRowPostedAfterAnOutOfRangeRowStillCounts(): void
+    {
+        $repo = $this->makeSalaryRepo([], [1 => 100, 2 => 200]);
+        $tradeData = $this->makeTradeData(1, 2);
+        $tradeData['check'] = [2 => 'on', 0 => 'on'];
+        $tradeData['index'] = [2 => '1', 0 => '2'];
+        $tradeData['type'] = [2 => '1', 0 => '1'];
+
+        self::assertSame(
+            self::capData(0, 0, 200, 0),
+            $this->makeCalculator($repo)->calculateSalaryCapData($tradeData)
+        );
+    }
+
+    public function testSamePlayerRepeatDoesNotDropLaterRows(): void
+    {
+        $repo = $this->makeSalaryRepo([], [5 => 100, 6 => 200]);
+        $tradeData = $this->makeTradeData(3, 3);
+        $tradeData['check'] = [0 => 'on', 1 => 'on', 2 => 'on'];
+        $tradeData['index'] = [0 => '5', 1 => '5', 2 => '6'];
+        $tradeData['type'] = [0 => '1', 1 => '1', 2 => '1'];
+
+        self::assertSame(
+            self::capData(0, 0, 300, 0),
+            $this->makeCalculator($repo)->calculateSalaryCapData($tradeData)
+        );
+    }
+
     public function testSamePlayerListedTwiceOnOneSideCountsOnce(): void
     {
         $repo = $this->makeSalaryRepo([], [5 => 100]);

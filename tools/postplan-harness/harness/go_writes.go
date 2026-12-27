@@ -38,10 +38,17 @@ var processCalls = map[string]string{
 	"math/rand":     " Seed ",
 	"log":           " SetOutput SetFlags SetPrefix Default ",
 	"log/slog":      " SetDefault SetLogLoggerLevel ",
+	"expvar":        " NewFloat NewInt NewMap NewString Publish ",
+	"mime":          " AddExtensionType ",
 	"net/http":      " Handle HandleFunc ",
-	"os/signal":     " Notify Ignore Reset Stop ",
-	"runtime":       " GOMAXPROCS ",
+	"net/rpc":       " HandleHTTP ",
+	"os/signal":     " Notify NotifyContext Ignore Reset Stop ",
+	"runtime":       " GOMAXPROCS StartTrace StopTrace ",
 	"runtime/debug": " SetGCPercent SetMaxStack SetMaxThreads SetMemoryLimit SetPanicOnFault ",
+
+	"runtime/coverage": " ClearCounters ",
+	"runtime/pprof":    " NewProfile StartCPUProfile StopCPUProfile ",
+	"runtime/trace":    " Start Stop ",
 }
 
 // A library function with such a name changes the process too. http.SetCookie only writes its argument.

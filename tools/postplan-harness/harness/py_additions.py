@@ -68,7 +68,10 @@ LEAK_ATTRIBUTES = {
     # Each of these library functions changes the whole process.
     "install_opener", "register_namespace", "settrace", "setprofile", "settrace_all_threads",
     "setprofile_all_threads", "register_archive_format", "register_unpack_format", "unregister_archive_format",
-    "unregister_unpack_format", "tzset", "stack_size", "clear_overloads", "installHandler",
+    "unregister_unpack_format", "tzset", "stack_size", "clear_overloads", "installHandler", "removeHandler",
+    "registerResult", "addModuleCleanup", "enterModuleContext", "global_enum",
+    # `Sequence.register(case_count.Case)`, and a new branch of a `functools.singledispatch` function.
+    "register",
 }
 # Refused as `x.<name>` only when x can be a module: `client.patch("/a")` is harmless.
 MODULE_ATTRIBUTES = {"patch", "locale", "logging", "random", "signal", "socket", "warnings"}
@@ -118,7 +121,10 @@ PATCH_CALLS = {
 # Each changes the process until its `with` block ends.
 CONTEXT_CALLS = {"chdir", "redirect_stdout", "redirect_stderr"}
 # Each writes the function or class it gets. As a decorator that is the new one below it.
-DECORATOR_CALLS = {"wraps", "dataclass", "total_ordering", "runtime_checkable", "final"}
+DECORATOR_CALLS = {
+    "wraps", "dataclass", "total_ordering", "runtime_checkable", "final", "override", "no_type_check",
+    "dataclass_transform", "coroutine",
+}
 # The only code a new file may run at import: none of these can change a module.
 IMPORT_CALLS = HEADER_CALLS - MARKS - {"Path", "pytest.param"} | {"bool", "len", "max", "min", "sorted", "sum"}
 IMPORT_LIBRARY_CALLS = {

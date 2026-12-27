@@ -522,6 +522,46 @@ def test_go_process_call_through_an_old_import_refused(spec: str, call: str) -> 
 
 
 @needs_go
+@pytest.mark.parametrize(
+    "call",
+    [
+        'expvar.NewInt("x")',
+        'expvar.NewFloat("x")',
+        'expvar.NewMap("x")',
+        'expvar.NewString("x")',
+        'expvar.Publish("x", nil)',
+        'mime.AddExtensionType(".zz", "a/b")',
+        "net/rpc.HandleHTTP()",
+        "os/signal.NotifyContext(t.Context())",
+        "runtime.StartTrace()",
+        "runtime.StopTrace()",
+        "runtime/coverage.ClearCounters()",
+        'runtime/pprof.NewProfile("x")',
+        "runtime/pprof.StartCPUProfile(nil)",
+        "runtime/pprof.StopCPUProfile()",
+        "runtime/trace.Start(nil)",
+        "runtime/trace.Stop()",
+    ],
+)
+def test_go_process_wide_registration_refused(call: str) -> None:
+    package, _, use = call.partition(".")
+    base = f'package a\n\nimport (\n\t"{package}"\n\t"testing"\n)\n'
+    for line in (f"{package.rsplit('/', 1)[-1]}.{use}", f"f := {package.rsplit('/', 1)[-1]}.{use.split('(')[0]}; _ = f"):
+        fix = f"{base}\nfunc TestNew(t *testing.T) {{\n\t{line}\n}}\n"
+        assert len(go_additions("engine/a_test.go", base.encode(), fix.encode())) == 1, line
+
+
+@needs_go
+@pytest.mark.parametrize("call", ['expvar.Get("x")', 'mime.TypeByExtension(".html")', 'runtime/pprof.Lookup("heap")'])
+def test_go_read_of_a_process_registry_accepted(call: str) -> None:
+    package, _, use = call.partition(".")
+    base = f'package a\n\nimport (\n\t"{package}"\n\t"testing"\n)\n'
+    fix = f"{base}\nfunc TestNew(t *testing.T) {{\n\tt.Log({package.rsplit('/', 1)[-1]}.{use})\n}}\n"
+
+    assert go_additions("engine/a_test.go", base.encode(), fix.encode()) == []
+
+
+@needs_go
 def test_go_versioned_import_is_not_a_package_variable() -> None:
     base = 'package a\n\nimport (\n\t"math/rand/v2"\n\t"testing"\n)\n'
     fix = base + "\nfunc TestNew(t *testing.T) {\n\tt.Log(rand.IntN(3))\n}\n"

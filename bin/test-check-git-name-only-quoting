@@ -53,7 +53,7 @@ CASES=(
     all_mode_honors_excludes
     all_mode_rejects_since
     all_mode_rejects_value_form
-    all_mode_flags_wt_up_without_z
+    all_mode_flags_git_helpers_without_z
     gate_common_reads_quoted_name
 )
 
@@ -748,21 +748,21 @@ case_all_mode_scans_tracked_tree() {
     want_out "bin/foo:2:"
 }
 
-# Mutation case for the whole-tree run: drop -z from the bin/wt-up listing and
+# Mutation case for the whole-tree run: drop -z from the bin/lib/git-helpers.sh listing and
 # --all must name that line.
-case_all_mode_flags_wt_up_without_z() {
+case_all_mode_flags_git_helpers_without_z() {
     local d line
-    d="$(casedir all_mode_flags_wt_up_without_z)"
+    d="$(casedir all_mode_flags_git_helpers_without_z)"
     mkrepo "$d"
-    mkdir -p "$d/bin"
+    mkdir -p "$d/bin/lib"
     sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
-        "$ROOT/bin/wt-up" >"$d/bin/wt-up"
-    line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/wt-up" | cut -d: -f1)"
-    [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/wt-up, got lines '$line'"
+        "$ROOT/bin/lib/git-helpers.sh" >"$d/bin/lib/git-helpers.sh"
+    line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/lib/git-helpers.sh" | cut -d: -f1)"
+    [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/lib/git-helpers.sh, got lines '$line'"
     commit_all "$d" mutant
     in_dir "$d" --all
     want_rc 1
-    want_out "bin/wt-up:$line:"
+    want_out "bin/lib/git-helpers.sh:$line:"
 }
 
 # gate-common.php gateDiffNames reads a name git would quote (core.quotePath) whole.

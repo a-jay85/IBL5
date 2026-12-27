@@ -209,17 +209,13 @@ _ARMING_PATHS = (
     # segment clears.
     "tools/postplan-harness/harness/arming_replay.py",
     "tools/postplan-harness/harness/gate_backtest.py",
-    # The re-arm path. It turns auto-merge back on with CI_PAT after a body edit clears a
-    # text hold.
-    "bin/text-hold-recheck",
-    "bin/lib/text-hold-recheck.sh",
-    ".github/workflows/text-hold-recheck.yml",
-    ".github/workflows/text-hold-recheck-run.yml",
     # The plan architects read this file, so an edit to it is held like an arming-rule edit.
     ".claude/review-shared/_engineering-principles.md",
     # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).
     ".claude/agents/pr-slim-reviewer.md",
     "tools/postplan-harness/harness/slim_review.py",
+    # This decides whether a run may skip the seat and reuse an earlier clean review.
+    "tools/postplan-harness/harness/slim_reuse.py",
     # These decide which plans need a Proof line. A looser path classifier lets a behavior
     # PR skip its outcome line (ADR-0351).
     "tools/postplan-harness/harness/outcome_verdict.py",
@@ -232,7 +228,7 @@ _ARMING_PATHS = (
 # closed when the file's diff section cannot be read. A line that hides these names
 # (string-built attribute names, say) still gets past this; it is a tripwire, not a proof.
 _SEAT_FEED_PATH = "tools/postplan-harness/runner.py"
-_SEAT_FEED_RE = re.compile(r"slim_review|_slim_hold")
+_SEAT_FEED_RE = re.compile(r"slim_review|slim_reuse|_slim_hold")
 
 
 # --- Spec resolution -------------------------------------------------------------------------

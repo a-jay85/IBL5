@@ -54,9 +54,57 @@ _HEADING_RE = re.compile(r"^## ", re.M)
 # IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
 _JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
 # An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
+# "not" or "never" directly before the verb turns the phrase into a read-only claim.
+# Up to four words may describe the repo: "in the gitignored jsb-native repo". A word that names
+# another place or opens a new phrase ends the match: "added in IBL5 for jsb-native".
+_REPO_WORD = (r"(?:(?!(?:private|separate|nested) jsb-native\b)"
+              r"(?!(?:ibl5|pr|diff|after|against|alongside|and|as|because|before|beside|but|by|for"
+              r"|from|if|like|near|never|not|or|per|so|than|that|to|unlike|via|when|where|which"
+              r"|while|with|without)\b)[\w'’-]+(?:,(?! (?:an?|it|its|our|the)\b))? ){0,4}")
+# What may stand between the verb and "in": "edited by Phase 4 in", "added in Phase 3 to".
+_WHEN = (r"(?:(?:directly|first|later|only|separately) )?"
+         r"(?:(?:at|by|during|in) (?:the )?(?:phase|step)s? "
+         r"\d[\w.-]*(?:(?:,? and|,) \d[\w.-]*)* )?")
 _CHANGED_THERE_RE = re.compile(
     r"outside the IBL5 diff|not this diff"
-    r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b", re.I)
+    r"|(?<!not )(?<!never )\b(?:edited|changed|created|modified|committed|extended|new) "
+    + _WHEN + r"(?:in|inside|within|into|to|on) "
+    + _REPO_WORD + r"(?:(?:private|separate|nested) )*jsb-native\b"
+    r"|(?<!not )(?<!never )"
+    r"\b(?:added|updated|written|land(?:s|ed)?) "
+    + _WHEN + r"(?:in|inside|within|into|to|on) "
+    + _REPO_WORD + r"(?:(?:private|separate|nested) )?jsb-native\b"
+    r"|(?<!not )(?<!never )"
+    r"\b(?:edited|changed|created|modified|updated|committed|extended|added|written|land(?:s|ed)?) "
+    + _WHEN + r"there\b",
+    re.I)
+# So does "nothing" or "none" up to four words before the verb in the same clause: "nothing is
+# changed there". Punctuation, a lone hyphen or a joining word ends the clause. "not", "never"
+# and "no" reach the verb only across helper words ("not being changed there", "no file is
+# changed there"), because a noun between them usually takes the negation: "not an IBL5 file
+# edited in jsb-native" still says the file changes. A word that names this repo ends the clause
+# too: "nothing in IBL5 gets edited in jsb-native" puts the change in the other repo. "yet" is no helper word: "not yet edited"
+# says the work is still to come. A note that fits neither counts as work.
+_CLAUSE_WORD = (r"(?:\s+(?!(?:after|although|and|apart|as|because|before|besides|beyond|but|except"
+                r"|diff|however|ibl5|if|just|merely|once|only|outside|pr|save|since|so|than|that|then|though"
+                r"|unless|until|when|where|which|while|who"
+                r"|whose|yet)\b)\w[\w'’-]*)")
+_HELPER_WORD = (r"(?:\s+(?:actually|also|are|be|been|being|ever|get|gets|had|has|have|is|itself"
+                r"|to|was|were)\b)")
+_NEGATED_RE = re.compile(
+    r"(?:\b(?:not|never)" + _HELPER_WORD + r"{1,4}"
+    r"|(?:\bno\s+(?:files?|lines?|code)|n['’]t)" + _HELPER_WORD + r"{0,4}"
+    r"|\b(?:nothing|none)" + _CLAUSE_WORD + r"{0,4})\s+$", re.I)
+# Emphasis, quotes and link brackets around a word: "edited in the **jsb-native** repo".
+_DECORATION_RE = re.compile(r"[*\[\]\"“”]+|(?<!\w)_+|_+(?!\w)")
+# The repo written as a path or an aside: "a-jay85/jsb-native", "the nested repo (jsb-native)",
+# "the (private) jsb-native repo". Each is read as if the words stood alone.
+_REPO_PATH_RE = re.compile(r"(?<![^\s(])[~$\w.:/-]*/(?=jsb-native(?![\w-]))")
+_ASIDE_RE = re.compile(r"(?<=\w )\(([\w'’-]+|jsb-native (?:checkout|main|repo|repository))\)")
+_REPO_NAME_RE = re.compile(r"jsb-native")
+# Marker words that say a file is only read. `context` alone does not say so.
+_READ_ONLY_WORD_RE = re.compile(
+    r"\b(?:reference|read-?only|verif(?:y|ication)|template|no[- ]edit|no[- ]change|unchanged)\b")
 
 
 @dataclass
@@ -161,14 +209,15 @@ def marker_lines(plan_text: str) -> str | None:
     return "\n".join(lines) or None
 
 
-def _body_entries(text: str) -> list[str]:
+def _body_entries(text: str) -> list[tuple[str, str]]:
     """Stand-in Critical Files notes from the body's `**jsb-native files:**` line, for a run
     without the plan. `reference only` reads as one unchanged entry. Any other value, a
     garbled one too, reads as one changed entry, so a damaged line holds."""
     m = _FILES_LINE_RE.search(text)
     if m is None:
         return []
-    return ["(reference only)" if m.group(1).strip() == "reference only" else "changed"]
+    note = "(reference only)" if m.group(1).strip() == "reference only" else "changed"
+    return [(note, note)]
 
 
 def parse_proof(line: str) -> tuple[str, str]:
@@ -219,20 +268,53 @@ def _proof_names_jsb(line: str) -> bool:
             or bool(re.search(r"\bcd\s+[\"']?(?:\S*/)?jsb-native(?![\w-])", line)))
 
 
-def _jsb_entries(plan_text: str) -> list[str]:
+def _jsb_entries(plan_text: str) -> list[tuple[str, str]]:
     """The note beside each Critical Files entry whose own path is in jsb-native. Prose that
-    mentions the repo, or another file's note that does, is not an entry."""
-    return [note for path, note, _ in parse_critical_files(plan_text)
-            if _JSB_PATH_RE.search(path) or (path.startswith("$") and "jsb-native" in note)]
+    mentions the repo, or another file's note that does, is not an entry. Each note comes twice:
+    without its backticked text, and with the backticked text that names the repo."""
+    bare = parse_critical_files(plan_text)
+    named = parse_critical_files(plan_text, keep_code=_REPO_NAME_RE)
+    return [(note, full) for (path, note, _), (_, full, _) in zip(bare, named)
+            if _JSB_PATH_RE.search(path)
+            or (path.startswith("$") and not path.startswith(("$IBL5/", "${IBL5}/"))
+                and "jsb-native" in full)]
 
 
-def _unchanged_entry(note: str) -> bool:
+def _unchanged_entry(entry: tuple[str, str]) -> bool:
     """True for an entry the plan marks as not changed. `(conditional)` may mark real work, so
-    it still counts as work. So does a note that says the file changes in jsb-native."""
-    if _CHANGED_THERE_RE.search(note):
+    it still counts as work. So does a note that says the file changes in jsb-native.
+    A note that names the jsb-native repo under "(context)" alone counts as work too, because it
+    explains where the file lives and never says the file is only read. A note also counts as work
+    when it says the file is edited, changed, created, modified, updated, committed, extended,
+    added, written, landed or new in jsb-native, unless a negation comes just before the verb.
+    "outside the IBL5 diff" and "not this diff" say the same and count as work.
+    The markers come from the note without backticked text, so a word in a quoted path is no
+    marker. Everything else reads the note that keeps the repo name.
+    """
+    bare, note = entry
+    note = _ASIDE_RE.sub(r"\1", _REPO_PATH_RE.sub("", _DECORATION_RE.sub("", note)))
+    if any(not _NEGATED_RE.search(note[:m.start()]) for m in _CHANGED_THERE_RE.finditer(note)):
         return False
-    marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(note)]
-    return bool(marks) and not any(m.startswith("(conditional") for m in marks)
+    marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(bare)]
+    if not marks or any(m.startswith("(conditional") for m in marks):
+        return False
+    if "jsb-native" in note.lower() and not any(map(_READ_ONLY_WORD_RE.search, marks)):
+        return False
+    return True
+
+
+def needs_commit_line(plan_text: str) -> bool:
+    """True when the plan shows jsb-native work and its Outcome has no jsb-native commit line.
+    `check` answers `no-marker` for the same plan. `bin/check-plan` gate JCL calls this.
+    `check` can also answer `no-marker` when this says False: it looks up the Proof test and
+    counts one that IBL5 does not define. At plan time a new IBL5 test does not exist yet, so
+    this cannot ask that."""
+    text = _outcome_text(plan_text, "")
+    if MARKER_PREFIX_RE.search(text):
+        return False
+    proof = _PROOF_LINE.search(text)
+    return (_proof_names_jsb(proof.group(1) if proof else "")
+            or not all(map(_unchanged_entry, _jsb_entries(plan_text))))
 
 
 # ---------------------------------------------------------------- the check

@@ -1,0 +1,21 @@
+{
+  "990001": [
+    ["bin/backlog", "for-pr", "https://github.com/a-jay85/IBL5/pull/990001"],
+    ["bin/backlog", "search", "cap_math"],
+    ["bin/backlog", "new", "maintenance", "Cap report crashes on an empty roster", "https://github.com/a-jay85/IBL5/pull/990001\n\ntools/sample/cap_math.py:9 divides by the roster size with no check. A team with an empty roster raises ZeroDivisionError and the cap report crashes."]
+  ],
+  "990002": [
+    ["bin/backlog", "for-pr", "https://github.com/a-jay85/IBL5/pull/990002"],
+    ["bin/backlog", "search", "retry"],
+    ["gh", "issue", "comment", "990101", "--repo", "a-jay85/IBL5-backlog", "--body", "Seen again while reviewing https://github.com/a-jay85/IBL5/pull/990002: tools/sample/retry.py:11 still has no upper bound."]
+  ],
+  "990103": [
+    ["bin/backlog", "attach", "990103", "reports/2026-12-24-slow-query.md"]
+  ],
+  "990004": [
+    ["gh", "pr", "edit", "990004", "--repo", "a-jay85/IBL5", "--body", "## Summary\nHandles empty rosters and limits retries in the sample tools.\n\nCloses a-jay85/IBL5-backlog#990104\nCloses a-jay85/IBL5-backlog#990105\nPart of a-jay85/IBL5-backlog#990106"]
+  ],
+  "990107": [
+    ["bin/backlog", "close", "990107", "tools/sample/old_report.py was deleted, so no PR will close this."]
+  ]
+}

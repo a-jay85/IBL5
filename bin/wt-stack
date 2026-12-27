@@ -3,29 +3,42 @@
 #
 #   bin/wt-stack start <slug> [bin/wt-up args...]
 #   bin/wt-stack stop <slug>
+#   bin/wt-stack check-start <slug>
+#   bin/wt-stack record-start <slug> <wt-up exit code> <php container ID before wt-up, or ''>
 #
 # Ownership marker: $HOME/.cache/ibl5-wt-stack/<slug>. It holds the ibl5-php-<slug>
 # container ID seen right after this helper ran bin/wt-up. The path is outside every
 # checkout, so a later session and the launchd harness read the same file.
 # A stack with no marker, or whose live container ID differs from the marker because the
 # user re-ran bin/wt-up, belongs to the user. stop leaves it running and drops the marker.
+# With --pr, bin/wt-up names the containers ibl5-*-pr-N and writes that slug to the worktree's
+# .wt-slug, so start and stop take the slug from that file.
+# bin/wt-up writes the failed-start record itself. It also records a start as failed until its
+# data is loaded, so known-failed can mean that a wt-up is still running.
 # Main-stack names are refused. stop runs plain bin/wt-down <slug> --force.
 #
 # Verdicts on stdout: STACK: started | STACK: start-failed rc=N |
 #   STACK: already-up user-owned (left as is) | STACK: stopped | STACK: stop-failed rc=N |
 #   STACK: not-owned (left running) | STACK: stale-marker-dropped (left as is) |
-#   STACK: refused <reason>
-# Exit: 0 ok; 2 usage error or refused slug; otherwise the wt-up or wt-down exit code.
+#   STACK: refused <reason> | STACK: already-up known-failed rc=N (left as is) |
+#   STACK: known-failed rc=N (record: <file>) | STACK: no-known-failure
+# Exit: 0 ok; 2 usage error or refused slug; 3 check-start found a failed start;
+# otherwise the wt-up or wt-down exit code.
 # Test: bin/test-wt-stack.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
 BIN_DIR="$(cd "$(dirname "$0")" && pwd)"
 MARKER_DIR="${HOME:?HOME must be set}/.cache/ibl5-wt-stack"
+# One file per slug: line 1 is the ibl5-php-<slug> container ID, line 2 the wt-up exit code.
+# A rebuild makes a new container ID, so an old record stops matching without cleanup.
+FAILED_DIR="$HOME/.cache/ibl5-wt-stack-failed"
 
 print_usage() {
   echo "usage: bin/wt-stack start <slug> [wt-up args...]"
   echo "       bin/wt-stack stop <slug>"
+  echo "       bin/wt-stack check-start <slug>"
+  echo "       bin/wt-stack record-start <slug> <wt-up exit code> <php container ID before wt-up, or ''>"
 }
 
 usage() {
@@ -50,6 +63,18 @@ validate_slug() {
   fi
 }
 
+# stack_slug <worktree name>: the slug of the worktree's containers. .wt-slug wins over the
+# name when it holds a usable slug, because bin/wt-up --pr names the containers after the PR.
+stack_slug() {
+  local name="$1" parent="${WT_STACK_PARENT:-}" s=""
+  if [ -z "$parent" ]; then
+    # shellcheck source=bin/lib/git-helpers.sh
+    parent=$(source "$BIN_DIR/lib/git-helpers.sh" && worktrees_parent_dir "$(cd "$BIN_DIR/.." && pwd)") || parent=""
+  fi
+  [ -n "$parent" ] && [ -f "$parent/$name/.wt-slug" ] && s=$(head -n 1 "$parent/$name/.wt-slug")
+  if (validate_slug "$s") >/dev/null; then printf '%s\n' "$s"; else printf '%s\n' "$name"; fi
+}
+
 php_id() {
   local out
   out=$(docker inspect -f '{{.Id}}' "ibl5-php-$1" 2>/dev/null) || out=""
@@ -64,25 +89,91 @@ stack_running() {
   [ "$count" -eq 2 ]
 }
 
+# bin/wt-preview slugs may hold dots, which validate_slug refuses, so records use its wider pattern.
+validate_record_slug() {
+  if ! [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "STACK: refused invalid slug '$1'"
+    exit 2
+  fi
+}
+
+# known_failed_rc <slug>: prints the exit code recorded for the live php container.
+# Returns 1 when there is no record, or the record names another container.
+known_failed_rc() {
+  local file="$FAILED_DIR/$1" recorded="" failed_rc="" live
+  [ -f "$file" ] || return 1
+  { read -r recorded; read -r failed_rc; } < "$file"
+  live=$(php_id "$1")
+  if [ -z "$live" ] || [ "$recorded" != "$live" ]; then return 1; fi
+  [[ "$failed_rc" =~ ^[1-9][0-9]*$ ]] || failed_rc=1
+  printf '%s\n' "$failed_rc"
+}
+
+# record_start <slug> <rc> <before-id>: call right after bin/wt-up.
+# The same container ID before and after means wt-up replaced nothing, so the record stays as it
+# was. That covers a usage error (rc 1) and the "No website-affecting changes" skip (rc 0).
+record_start() {
+  local slug="$1" rc="$2" before="$3" file="$FAILED_DIR/$1" live
+  live=$(php_id "$slug")
+  [ -n "$live" ] || return 0
+  if [ "$live" = "$before" ]; then return 0; fi
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$file"
+    return 0
+  fi
+  mkdir -p "$FAILED_DIR" && printf '%s\n%s\n' "$live" "$rc" > "$file"
+}
+
 cmd_start() {
-  local slug="$1"; shift
-  local marker="$MARKER_DIR/$slug" recorded="" live rc
+  local name="$1" slug="$1"; shift
+  case " $* " in *" --pr "*) slug=$(stack_slug "$name") ;; esac
+  local marker="$MARKER_DIR/$slug" recorded="" live before rc failed_rc
+  local file_slug file_slug_before built_slug
   [ -f "$marker" ] && recorded=$(head -n 1 "$marker")
+  before=$(php_id "$slug")
   if stack_running "$slug"; then
-    live=$(php_id "$slug")
+    live="$before"
     if [ -z "$recorded" ] || [ "$recorded" != "$live" ]; then
       rm -f "$marker"
+      if failed_rc=$(known_failed_rc "$slug"); then
+        echo "STACK: already-up known-failed rc=$failed_rc (left as is)"
+        return "$failed_rc"
+      fi
       echo "STACK: already-up user-owned (left as is)"
       return 0
     fi
   fi
   rm -f "$marker"
-  "$BIN_DIR/wt-up" "$slug" "$@"
+  # A .wt-slug left by an earlier build can name another live container. Note its ID, so a
+  # wt-up that builds nothing never claims it.
+  file_slug=$(stack_slug "$name")
+  file_slug_before=$(php_id "$file_slug")
+  # A trapped signal keeps this shell alive when wt-up is interrupted, so the half-built stack
+  # is still recorded. wt-up gets the default action back and dies as before.
+  trap ':' INT TERM HUP
+  "$BIN_DIR/wt-up" "$name" "$@"
   rc=$?
+  # wt-up writes .wt-slug when it builds, and --pr can change it.
+  built_slug=$(stack_slug "$name")
+  if [ "$built_slug" != "$slug" ]; then
+    slug="$built_slug"
+    marker="$MARKER_DIR/$slug"
+    before="" recorded=""
+    [ "$slug" = "$file_slug" ] && before="$file_slug_before"
+    [ -f "$marker" ] && recorded=$(head -n 1 "$marker")
+  fi
   live=$(php_id "$slug")
-  if [ -n "$live" ]; then
+  # Own only a container this run made, or one the marker already named. A wt-up that built
+  # nothing leaves a stopped stack to its owner, so stop never removes it.
+  if [ -n "$live" ] && { [ "$live" != "$before" ] || [ "$live" = "$recorded" ]; }; then
     mkdir -p "$MARKER_DIR"
     printf '%s\n' "$live" > "$marker"
+  fi
+  record_start "$slug" "$rc" "$before" \
+    || echo "WARN: could not write $FAILED_DIR/$slug" >&2
+  if [ "$rc" -eq 0 ] && failed_rc=$(known_failed_rc "$slug"); then
+    echo "STACK: start-failed rc=$failed_rc (wt-up rebuilt nothing; an earlier failed start made this stack)"
+    return "$failed_rc"
   fi
   if [ "$rc" -eq 0 ]; then
     echo "STACK: started"
@@ -93,7 +184,9 @@ cmd_start() {
 }
 
 cmd_stop() {
-  local slug="$1" marker="$MARKER_DIR/$1" recorded live rc
+  local name="$1" slug marker recorded live rc
+  slug=$(stack_slug "$name")
+  marker="$MARKER_DIR/$slug"
   if [ ! -f "$marker" ]; then
     echo "STACK: not-owned (left running)"
     return 0
@@ -105,10 +198,10 @@ cmd_stop() {
     echo "STACK: stale-marker-dropped (left as is)"
     return 0
   fi
-  "$BIN_DIR/wt-down" "$slug" --force
+  "$BIN_DIR/wt-down" "$name" --force
   rc=$?
   if [ "$rc" -eq 0 ]; then
-    rm -f "$marker"
+    rm -f "$marker" "$FAILED_DIR/$slug"
     echo "STACK: stopped"
   else
     echo "STACK: stop-failed rc=$rc"
@@ -132,6 +225,21 @@ case "$sub" in
     [ "$#" -eq 1 ] || usage
     validate_slug "$1"
     cmd_stop "$1"
+    exit $? ;;
+  check-start)
+    [ "$#" -eq 1 ] || usage
+    validate_record_slug "$1"
+    if failed_rc=$(known_failed_rc "$1"); then
+      echo "STACK: known-failed rc=$failed_rc (record: $FAILED_DIR/$1)"
+      exit 3
+    fi
+    echo "STACK: no-known-failure"
+    exit 0 ;;
+  record-start)
+    [ "$#" -eq 3 ] || usage
+    validate_record_slug "$1"
+    [[ "$2" =~ ^[0-9]+$ ]] || usage
+    record_start "$1" "$2" "$3"
     exit $? ;;
   *)
     usage ;;

@@ -87,7 +87,7 @@ from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
-from harness import slim_review
+from harness import slim_reuse, slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -100,7 +100,9 @@ from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
                                     ReplayGit, classify_local_gate_denial,
-                                    is_stale_base, is_stale_lease)
+                                    is_stale_base, is_stale_lease,
+                                    DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
 from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_log_lines, timing_log_line, tracks_log_line
@@ -835,20 +837,38 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             except Exception:
                 own_id = ""   # fail closed: an unreadable own-change diff never carries
             reviewed_tree = git.head_tree()
-            try:
-                res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
-                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
-            except HarnessError as e:
-                # The run stops on a usage limit or an expired login. An earlier run's arm
-                # must not merge the commits Phase 2 just pushed, which no seat has read.
-                if e.kind in slim_review.TERMINAL_KINDS:
-                    try:
-                        gh.pr_disable_auto_merge(pr)
-                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
-                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
-                raise
+            anchors = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
+                       "own_id": own_id, "plan_hash": plan_hash}
+            harness_checks = jsb_proof.harness_section(res.jsb_proof)
+            # A refire with identical inputs reuses the earlier clean review (backlog#2239).
+            # Any doubt returns None and the seat runs.
+            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)
+            prior_review, no_reuse = slim_reuse.reusable(state.slim_review, pr, anchors,
+                                                         fingerprint)
+            if prior_review is not None:
+                res.slim_review = prior_review
+                log(f"slim-review: reused the clean review from {prior_review['reused_from']}; "
+                    "no seat call")
+            else:
+                log(f"slim-review: running the seat ({no_reuse})")
+                try:
+                    res.slim_review = slim_review.run(
+                        llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                        (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                        harness_checks=harness_checks)
+                except HarnessError as e:
+                    # The run stops on a usage limit or an expired login. An earlier run's arm
+                    # must not merge the commits Phase 2 just pushed, which no seat has read.
+                    if e.kind in slim_review.TERMINAL_KINDS:
+                        try:
+                            gh.pr_disable_auto_merge(pr)
+                        except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                            log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                    raise
+                # Snapshot before apply_hold and before any delta review edits the record.
+                # A held or degraded review stores None and clears the older entry.
+                fresh = slim_reuse.entry(res.slim_review, pr, anchors, fingerprint, out_dir)
+                state.slim_review = fresh
             # After the seat replied, so the seat cannot drop the finding.
             res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
@@ -859,8 +879,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.slim_review["head"] = git.head()
             except Exception as exc_:  # an unknown head makes every arm site hold
                 log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
-            res.slim_review["anchors"] = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
-                                          "own_id": own_id, "plan_hash": plan_hash}
+            res.slim_review["anchors"] = dict(anchors)
             state.checkpoint("slim_review", res)
             _write_slim_done_marker(pr, res.slim_review, log)
 
@@ -4620,27 +4639,75 @@ _RULE_AND_SKILL_CAP_REMEDY = (
     "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
     "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
 
+# One row per kind of byte-budget failure: (start of bin/pre-commit-hook's guidance line,
+# action for the RESULT: line, block "Why" sentence, block "Fix" step).
+_BUDGET_KINDS = {
+    "rule": (
+        RULE_OVER_MARKER,
+        "trim the rule (or move detail into a path-scoped *-detail.md companion)",
+        "A rule file under .claude/rules is over its size limit.",
+        "Trim the rule file(s) above, or move detail into a *-detail.md file next to it"),
+    "skill": (
+        SKILL_OVER_MARKER,
+        "cut old or duplicated wording in the skill file",
+        "A skill file is over its size limit.",
+        "Cut old or duplicated wording in the skill file above"),
+    "dead-glob": (
+        DEAD_GLOB_MARKER,
+        "fix or remove each dead paths: glob so it matches a tracked file",
+        "A rule's paths: glob matches no tracked file.",
+        "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "stub": (
+        STUB_POINTER_MARKER,
+        "restore each missing stub pointer in its always-on file",
+        "An always-on rule no longer names a path-scoped rule it has to point to.",
+        "Name each unreachable file that bin/check-rules-byte-budget lists in the body of "
+        "the always-on file listed with it. If that always-on file was removed, use another "
+        "one and update the STUB_REFS rows in that script"),
+    "unlisted": (
+        UNLISTED_RULE_MARKER,
+        "add a paths: key to each unlisted rule, or add it to ALLOWLIST in "
+        "bin/check-rules-byte-budget with a reason",
+        "An always-loaded rule is not on the allowlist.",
+        "Add a paths: key to each rule that bin/check-rules-byte-budget lists as not in the "
+        "allowlist, or add it to ALLOWLIST in that script with a reason"),
+    "missing": (
+        MISSING_RULE_MARKER,
+        "restore each missing allowlisted rule with no paths: key, or remove it from "
+        "ALLOWLIST in bin/check-rules-byte-budget with a reason and update its STUB_REFS rows",
+        "An allowlisted rule is missing or now has a paths: key.",
+        "Restore each rule that bin/check-rules-byte-budget lists as missing, with no paths: "
+        "key, or remove it from ALLOWLIST in that script with a reason and point its "
+        "STUB_REFS rows at another always-on file"),
+}
+
 
 def _gate_text(res: RunResult) -> str:
     """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
     return f"{res.error or ''}\n{res.error_output_tail or ''}"
 
 
-def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
-    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
-    lines, which it echoes last, so the tail always holds them."""
+def _budget_kinds(res: RunResult) -> list[str]:
+    """_BUDGET_KINDS keys whose guidance line the hook printed, defaulting to an over-cap
+    rule. The hook echoes those lines last, so the tail always holds them."""
     text = _gate_text(res)
-    skill = SKILL_OVER_MARKER in text
-    return RULE_OVER_MARKER in text or not skill, skill
+    return [kind for kind, row in _BUDGET_KINDS.items() if row[0] in text] or ["rule"]
 
 
 def _gate_remedy(res: RunResult, gate_class: str) -> str:
-    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
-    if gate_class == "byte-budget":
-        rule, skill = _over_cap_kinds(res)
-        if skill:
-            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
-    return _GATE_REMEDY[gate_class]
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the action per failure."""
+    if gate_class != "byte-budget":
+        return _GATE_REMEDY[gate_class]
+    kinds = _budget_kinds(res)
+    if kinds == ["rule"]:
+        return _GATE_REMEDY[gate_class]
+    if kinds == ["skill"]:
+        return _SKILL_CAP_REMEDY
+    if kinds == ["rule", "skill"]:
+        return _RULE_AND_SKILL_CAP_REMEDY
+    actions = "; ".join(_BUDGET_KINDS[k][1] for k in kinds)
+    return (f"check-rules-byte-budget failed and has no --fix flag: {actions}; "
+            "then re-run bin/post-plan-now.")
 
 
 def _reported_gate_class(res: RunResult) -> str:
@@ -4872,20 +4939,15 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        rule_over, skill_over = _over_cap_kinds(res)
+        kinds = _budget_kinds(res)
         # The capped-file check prints last, so the 800-char head can miss its FAIL line.
         paths = _over_budget_paths(_gate_text(res))
-        trim_skill = "Cut old or duplicated wording in the skill file above"
-        if rule_over and skill_over:
-            why = "A rule file and a skill file are both over their size limits."
-            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
-                     "next to it", trim_skill]
-        elif skill_over:
-            why = "A skill file is over its size limit."
-            steps = [trim_skill]
-        else:
-            why = "A rule file under .claude/rules is over its size limit."
+        why = " ".join(_BUDGET_KINDS[k][2] for k in kinds)
+        steps = [_BUDGET_KINDS[k][3] for k in kinds]
+        if kinds == ["rule"]:
             steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        elif kinds == ["rule", "skill"]:
+            why = "A rule file and a skill file are both over their size limits."
         steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."
@@ -5205,14 +5267,27 @@ def _sticky_gate_verdict(gh, pr, log) -> str | None:
 
 def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     """Files both the PR and the master commits a rebase pulled in changed, and master's
-    diff for them. Raises on a git failure; the caller holds on that."""
+    diff for them. Both listings skip rename detection, which would hide the old path; a
+    file the PR renamed also brings in its new path. Raises on a git failure; the caller
+    holds on that."""
     def run(*args):
         return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
                               check=True, timeout=120).stdout
+
+    def names(a, b):
+        out = run("diff", "-z", "--no-renames", "--name-only", a, b)
+        return set(filter(None, out.split("\0")))
     old_base = run("merge-base", pre_head, target).strip()
-    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
-    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
-    files = sorted(master_files & pr_files)
+    overlap = names(old_base, target) & names(target, "HEAD")
+    fields = iter(filter(None, run("diff", "-z", "--name-status", "-M", target, "HEAD").split("\0")))
+    renamed_to = set()
+    for status in fields:
+        path = next(fields)
+        if status.startswith("R"):  # status, old, new
+            new = next(fields)
+            if path in overlap:
+                renamed_to.add(new)
+    files = sorted(overlap | renamed_to)
     master_diff = run("diff", old_base, target, "--", *files) if files else ""
     return files, master_diff
 

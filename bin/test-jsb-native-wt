@@ -340,4 +340,31 @@ h_eq "check_usage: --with-recordings refused" 2 "$RC"
 run_helper --check-mergd "$WT"
 h_eq "check_usage: unknown flag refused" 2 "$RC"
 
+# prompt-impl must run the check before it removes the worktree or files the plan as done.
+CM_PROMPT="$SCRIPT_DIR/automouse/prompt-impl"
+CM_CMD='/Users/ajaynicolas/GitHub/IBL5/bin/jsb-native-wt --check-merged /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>'
+# first_at <text> <needle>: line number of the first line holding needle, or 0.
+first_at() { awk -v n="$2" 'index($0, n) { print NR; f = 1; exit } END { if (!f) print 0 }' <<< "$1"; }
+# before <text> <needle-a> <needle-b>: yes when both are present and a's line comes first.
+before() {
+    local a b
+    a="$(first_at "$1" "$2")"; b="$(first_at "$1" "$3")"
+    if [ "$a" -gt 0 ] && [ "$b" -gt "$a" ]; then echo yes; else echo "no ($a,$b)"; fi
+}
+CM_S65="$(awk '/^## Step 6\.5: Empty-Diff Backstop/ { on = 1 } /^## Step 6\.6:/ { on = 0 } on' "$CM_PROMPT")"
+h_eq "prompt_step65: check runs before the worktree is removed" yes \
+    "$(before "$CM_S65" "$CM_CMD" 'bin/wt-remove /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>')"
+h_eq "prompt_step65: a failed check files the plan as skipped before the done path" yes \
+    "$(before "$CM_S65" 'dispose "${PLAN_FILE%.md}" skipped' 'dispose "${PLAN_FILE%.md}" done')"
+h_contains "prompt_step65: every non-zero exit holds" "$CM_S65" '**jsb-native hold (any non-zero exit).**'
+h_eq "prompt_step65: near miss, a reversed order is rejected" "no (2,1)" "$(before $'b\na' a b)"
+h_eq "prompt_step65: a missing check is rejected" "no (0,1)" "$(before 'b' a b)"
+CM_RESUME="$(grep -F -- '- `RESUME: merged-pr <numbers>`' "$CM_PROMPT")"
+h_eq "prompt_resume: check comes before dispose done on the merged-pr bullet" yes \
+    "$(case "$CM_RESUME" in *"$CM_CMD"*'jsb-native hold'*'dispose "${PLAN_FILE%.md}" done'*) echo yes ;; *) echo no ;; esac)"
+CM_S26="$(awk '/^## Step 2\.6:/ { on = 1 } /^## Step 3:/ { on = 0 } on' "$CM_PROMPT")"
+h_eq "prompt_step26: check comes before dispose done" yes \
+    "$(before "$CM_S26" "$CM_CMD" 'dispose "${PLAN_FILE%.md}" done')"
+h_contains "prompt_step26: no worktree means no check" "$CM_S26" 'When the directory does not exist, skip this check.'
+
 h_done

@@ -3483,15 +3483,36 @@ run_tick
 end_case thread_rescue_turned_conflict
 fi
 
-# A rescue that could not read the threads records nothing and relaunches next tick.
+# A rescue that could not read the threads records no attempt and relaunches next tick. No fixer
+# ran, so it never counts on the rescue chain. Its own strike cap stops the relaunches.
 if should_run "thread_rescue_query_failure_retries"; then
 tr_tick_setup
 set_result "101\tfired\trebased\tthread-rescue-retry"
 run_tick
 run_tick
-out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_query_failure_retries: no retry line: $OUT"
+out_has 'no attempt recorded (head aaa1111)' || fail "thread_rescue_query_failure_retries: no retry line: $OUT"
 [[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_query_failure_retries: query failure used up the attempt"
 [[ "$(launch_count)" == 2 ]] || fail "thread_rescue_query_failure_retries: query failure was not retried: $(launch_count)"
+run_tick
+read -r _tr_n _tr_rest < "$STATE_DIR/rescue-chain/101"
+[[ "$_tr_n" == 0 ]] || fail "thread_rescue_query_failure_retries: chain count is '$_tr_n' after two failed reads, want 0"
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_query_failure_retries: relaunched past the strike cap: $(launch_count)"
+out_has 'skip PR 101: thread read-failure cap (head aaa1111)' || fail "thread_rescue_query_failure_retries: no strike-cap skip: $OUT"
+[[ "$(grep -cF 'could not read the review threads 2 times, so no fixer ran' "$SCRATCH/dm.log" 2>/dev/null)" == 1 ]] \
+    || fail "thread_rescue_query_failure_retries: want one read-failure DM: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+# A diff change clears the cap.
+set_prs '101|branch-one|bbb2222|BLOCKED|false|master|true'; set_checks bbb2222 green
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "thread_rescue_query_failure_retries: new diff still capped: $OUT"
+# The failed reads do not block a red-CI rescue on the capped diff.
+set_prs "$ARMED101"; set_checks aaa1111 red
+run_tick
+[[ "$(launch_count)" == 3 ]] || fail "thread_rescue_query_failure_retries: red-CI rescue blocked: $OUT"
+# A closed PR drops its thread strike ledgers.
+set_prs '102|branch-two|ccc3333|BLOCKED|false'; set_checks ccc3333 green
+run_tick
+[[ ! -e "$STATE_DIR/thread/strikes/101" && ! -e "$STATE_DIR/thread/dm-strikes/101" ]] \
+    || fail "thread_rescue_query_failure_retries: thread strikes survived a closed PR"
 end_case thread_rescue_query_failure_retries
 fi
 

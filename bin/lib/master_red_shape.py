@@ -11,6 +11,8 @@ import re
 from collections import Counter
 
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+# Python 3.9, the macOS system interpreter, has no ast.match_case.
+_BLOCK_NODES = tuple(getattr(ast, name) for name in ("stmt", "ExceptHandler", "match_case") if hasattr(ast, name))
 EXIT_REASON = "adds an early return or exit"
 BLOCK_REASON = "puts an assertion under a new condition or in another block"
 SHADOW_REASON = "defines a test or helper again, so the first one never runs"
@@ -282,7 +284,7 @@ def shape_py(text, helper=None):
             if isinstance(node, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
                 shape.exits.append((type(node).__name__, squash(ast.unparse(node)), frames, place(), False))
             blocks = [(name, value) for name, value in ast.iter_fields(node)
-                      if isinstance(value, list) and value and isinstance(value[0], (ast.stmt, ast.ExceptHandler, ast.match_case))]
+                      if isinstance(value, list) and value and isinstance(value[0], _BLOCK_NODES)]
             if not blocks:
                 value = getattr(node, "value", None)
                 if isinstance(value, ast.Await):
@@ -784,21 +786,199 @@ def stops_others(path, old, new):
 
 # ---- what a new test file does to the others ----------------------------------
 # PHPUnit, pytest, Go and Playwright run many test files in one process. So a new file may
-# hold its own tests, and nothing that replaces a name or a value the other files use.
+# hold its own tests, and nothing that replaces a name or a value the other files use. Reading
+# such a value is fine. A write is refused when it goes to a superglobal, a `global` name, a static
+# property that the file does not declare, an imported module or a package variable.
 PHP_HEAD = r"(?:\s*<\?php\b)?(?:\s*(?:declare\s*\([^)]*\)|namespace\s+[\w\\]+|use\s[^;{}]+(?:\{[^{}]*\})?)\s*;)*\s*"
 PHP_REACH = re.compile(
-    r"(?<![$>:\w])(?:eval|class_alias|define|putenv|ini_set|set_include_path|date_default_timezone_set|spl_autoload_\w+|stream_wrapper_\w+)\s*\("
-    r"|(?<![$>:\w])(?:include|require)(?:_once)?\b")
+    r"(?<![$>:\w])(?:eval|class_alias|define|putenv|ini_(?:set|alter|restore)|set_(?:error|exception)_handler|chdir|setlocale|uopz_\w+|runkit7?_\w+|set_include_path|date_default_timezone_set|spl_autoload_\w+|stream_wrapper_\w+)\s*\("
+    r"|(?<![$>:\w])(?:error_reporting|mb_internal_encoding)\s*\(\s*[^\s)]"
+    r"|(?<![$>:\w])(?:include|require)(?:_once)?\b"
+    # Reflection writes a static property with no `::$` in sight.
+    r"|\bsetStaticPropertyValue\s*\(|->\s*setValue\s*\(\s*null\s*,", re.I)
 # A function or a class inside a method exists for every file once the method runs.
 PHP_NESTED = re.compile(
     r"(?<!public )(?<!private )(?<!protected )(?<!static )(?<!final )\bfunction\s+&?\w+\s*\("
     r"|(?<![$>:\w])(?:class|interface|trait|enum)\s+(?!extends\b|implements\b)\w+[^;(){}]*\{")
 JS_REACH = re.compile(
-    r"\b(?:globalThis|global)\b|\bprocess\s*\.\s*env\b[^=;\n]*(?<![=!<>])=(?!=)|\bprocess\s*\.\s*(?:exit|abort|kill|chdir)\b"
-    r"|\.\s*prototype\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)"
-    r"|(?<![\w$.])(?:Date|Math|JSON|Object|Array|String|Number|Promise|console|expect|test)\s*(?:\.\s*\w+|\[[^\]]*\])\s*=(?!=)")
+    r"\b(?:globalThis|global)\b|\bprocess\s*\.\s*(?:exit|abort|kill|chdir)\b|\bprocess\s*(?:\?\.\s*)?\[|\bmock\s*\.\s*module\s*\(")
+JS_SHARED = {"process", "Date", "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "Function", "Promise", "RegExp", "Map", "Set",
+             "Symbol", "Reflect", "Error", "Intl", "URL", "Buffer", "console", "performance", "crypto", "fetch", "setTimeout", "setInterval",
+             "expect", "test", "it", "describe", "vi"}
+JS_NAME = r"[A-Za-z_$][\w$]*"
+JS_IMPORT = re.compile(r"\bimport\s+(?!\()([^;]*?)\bfrom\b")
+JS_REQUIRE = re.compile(rf"\b(?:const|let|var)\s+({JS_NAME}|\{{[^{{}}]*\}})\s*=\s*(?:await\s+import|require)\s*\(")
+JS_ALIAS = re.compile(rf"\b(?:const|let|var)\s+({JS_NAME})\s*(?::[^=;]*)?=\s*(\(*\s*{JS_NAME})(?=\s*[;.\n)\[]|\s+as\b)")
+JS_UNPACK = re.compile(rf"\b(?:const|let|var)\s*\{{([^{{}}]*)\}}\s*=\s*({JS_NAME})")
+JS_SETTER = re.compile(
+    r"\b(?:Object\s*\.\s*(?:assign|definePropert(?:y|ies)|setPrototypeOf|freeze)|Reflect\s*\.\s*(?:set|defineProperty|deleteProperty|setPrototypeOf))\s*\(\s*\(*\s*")
 GO_PURE = r"(?:append|byte|len|make|max|min|new|rune|string|u?int\d*|float\d+|errors\.New|fmt\.(?:Errorf|Sprintf)|regexp\.MustCompile|time\.(?:Date|Duration|Unix)|func)"
 GO_REACH = re.compile(rf"\}}\s*\(|(?<![\w.])(?!{GO_PURE}\s*\()[\w.]+\(")
+# `t.Setenv` and `t.Chdir` put the old value back. These do not.
+GO_SETTER = re.compile(
+    r"\bos\.(?:Setenv|Unsetenv|Clearenv|Chdir)\b|\bflag\.Set\b|\b(?:log|slog)\.Set\w+|\bhttp\.Handle(?:Func)?\b|\brand\.Seed\b|\bdebug\.Set\w+")
+GO_NAMES = r"\w+(?:\s*,\s*\w+)*"
+GO_WRITE = r"\s*(?:,[^=;:\n{}!<>]*)?(?:<<|>>|&\^|[-+*/%&|^])?=(?!=)|\s*(?:\+\+|--)"
+
+ASSIGN = r"\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/.%&|^])?=(?![=>])|\s*(?:\+\+|--)"
+PAIRS = {"(": ")", "[": "]", "{": "}"}
+
+
+def before_of(mask, at):
+    """The text just before this place. A short piece keeps a long file quick."""
+    return mask[max(0, at - 400):at]
+
+
+def close_of(mask, at):
+    """The place after the bracket that closes the one at this place."""
+    depth = 0
+    for i in range(at, len(mask)):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(mask[i], 0)
+        if not depth:
+            return i + 1
+    raise ShapeError("open bracket")
+
+
+def reach_of(mask, start, end, step):
+    """(start, end) of the whole expression that begins with this name: its properties, its
+    indexes, its calls, and the brackets and casts around it."""
+    while True:
+        if found := step.match(mask, end):
+            end = found.end()
+            if mask[end - 1] in PAIRS:
+                end = close_of(mask, end - 1)
+            continue
+        close = re.compile(r"\s*(?:!\s*)?(?:(?:as|satisfies)\s+[^()=;]*)?\)").match(mask, end)
+        before = re.search(r"(?<![\w$\])])\s*(\()\s*(?:<[^<>()]*>\s*)?$", before_of(mask, start))
+        # `foo (x)` and `if (x)` keep their bracket.
+        if not close or not before or re.search(r"[\w$\])]\s*$", before.string[:before.start(1)]):
+            return start, end
+        start, end = start - len(before.string) + before.start(1), close.end()
+
+
+def is_unpacked(mask, start, words):
+    """True inside `[$a, $b] = ...`, `list($a) = ...`, `unset($a)` or `foreach (... as [$a])`."""
+    depth, i = 0, start - 1
+    # A default value or a sum in there is only read.
+    if re.search(r"(?:=|[?+*/%<!-]|(?<!=)>)\s*$", before_of(mask, start)):
+        return False
+    while i >= 0:
+        char = mask[i]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{":
+            if depth:
+                depth -= 1
+            else:
+                before = before_of(mask, i)
+                if char == "{" and "unset" in words:
+                    return False
+                if char == "(" and not re.search(rf"(?<![$>:\w])(?:{words})\s*$", before, re.I):
+                    return False
+                if char == "(" and re.search(r"\bunset\s*$", before, re.I):
+                    return True
+                # `$row[$key] = 1` reads the key.
+                if char == "[" and re.search(r"[\w$\])}]\s*$", before) and not re.search(r"\b(?:as|return|const|let|var|of)\s*$", before):
+                    return False
+                if re.match(r"\s*=(?![=>])|\s+(?:of|in)\b", mask[close_of(mask, i):]):
+                    return True
+                # In TypeScript `as {` starts a type.
+                if "list" in words and re.search(r"\bas\s+(?:[^()]*=>\s*)?$", before):
+                    return True
+        elif char == ";" and not depth:
+            return False
+        i -= 1
+    return False
+
+
+PHP_SUPER = r"\$(?:GLOBALS|_SERVER|_GET|_POST|_REQUEST|_COOKIE|_SESSION|_ENV|_FILES)\b"
+PHP_STEP = re.compile(r"\s*(?:\?->|->)\s*\$?\w+|\s*(?:\?->|->)\s*\{|\s*::\s*\$?\w+|\s*[\[(]")
+PHP_STATIC = re.compile(r"(?:(?<![\w\\$])([\w\\]+)|(\$\w+|[)\]}_]))\s*::\s*\$(?:(\w+)|(?=[${]))")
+# Built-in functions that write to an argument, and which one.
+PHP_BY_REF = {
+    **dict.fromkeys(("array_push", "array_pop", "array_shift", "array_unshift", "array_splice", "array_walk", "array_walk_recursive", "array_multisort",
+                     "sort", "rsort", "usort", "uasort", "uksort", "asort", "arsort", "ksort", "krsort", "natsort", "natcasesort", "shuffle", "settype"), 0),
+    "parse_str": 1, "preg_match": 2, "preg_match_all": 2, "exec": 1, "str_replace": 3, "preg_replace": 4, "preg_replace_callback": 4}
+
+
+def php_by_ref(mask, start):
+    """True when the expression that starts here is the argument a built-in function writes to."""
+    depth, commas = 0, 0
+    for i in range(start - 1, -1, -1):
+        char = mask[i]
+        if char in ")]}":
+            depth += 1
+        elif char in "([{":
+            if depth:
+                depth -= 1
+                continue
+            name = re.search(r"(?<![$>:\w])(\w+)\s*$", mask[:i])
+            return char == "(" and bool(name) and PHP_BY_REF.get(name[1].lower()) == commas
+        elif not depth and char == ",":
+            commas += 1
+        elif not depth and char == ";":
+            return False
+    return False
+
+
+def php_writes(mask, start, end):
+    """True when the code writes to the variable at this place."""
+    start, end = reach_of(mask, start, end, PHP_STEP)
+    before = before_of(mask, start)
+    return bool(
+        re.compile(ASSIGN).match(mask, end) or re.search(r"(?:\+\+|--)\s*$", before)
+        # `=& $x`, `[&$x]` and `foo(&$x)` hand out the variable itself. `$a & $x` reads it.
+        or re.search(r"(?:[=(,\[{?:]|=>|\b(?:return|as))\s*&\s*$", before)
+        or re.search(r"\bas\s+(?:[^();]*=>\s*)?$", before)
+        or re.compile(r"\s+as\s+(?:\$\w+\s*=>\s*)?(?:&|\[[^\]]*&)").match(mask, end)
+        or is_unpacked(mask, start, "list|array|unset") or php_by_ref(mask, start))
+
+
+def php_classes(mask):
+    """(start, end, static properties) of each class body in the file."""
+    out = []
+    for head in re.finditer(r"(?<![$>:\w])class\b[^;{}]*\{", mask, re.I):
+        end = close_of(mask, head.end() - 1)
+        depth, flat = 0, []
+        for char in mask[head.end():end - 1]:
+            depth -= char == "}"
+            flat.append(";" if char == "}" and not depth else " " if depth or char == "{" else char)
+            depth += char == "{"
+        rows = [row for row in "".join(flat).split(";") if re.search(r"\bstatic\b", row, re.I) and not re.search(r"\bfunction\b", row, re.I)]
+        out.append((head.start(), end, {name for row in rows for name in re.findall(r"\$(\w+)", row)}))
+    return out
+
+
+def php_writes_shared(mask, name):
+    shared = set()
+    for names in re.findall(r"(?<![$>:\w])global\s+([^;]*);", mask, re.I):
+        # `global $$name` can be any variable.
+        if re.search(r"\$\s*[${]", names):
+            return True
+        shared |= set(re.findall(r"\$(\w+)", names))
+    names = "|".join([PHP_SUPER, *(rf"\${re.escape(item)}\b" for item in sorted(shared))])
+    if any(php_writes(mask, found.start(), found.end()) for found in re.finditer(rf"(?<!::)(?<!\$)(?:{names})", mask)):
+        return True
+    classes = php_classes(mask)
+    # A bound closure gives `self` another meaning.
+    bound = re.search(r"\bClosure\s*::\s*bind\b|->\s*(?:bindTo|call)\s*\(", mask, re.I)
+    for found in PHP_STATIC.finditer(mask):
+        inside = [item for item in classes if item[0] < found.start() < item[1]]
+        own = max(inside)[2] if inside else set()
+        owner = (found[1] or found[2]).lower()
+        if owner == name.lower() and classes:
+            own = classes[0][2]
+        elif owner not in ("self", "static", "$this") or bound:
+            own = set()
+        # `self::$$name` has no name to look up.
+        if found[3] not in own and php_writes(mask, found.start(), found.end() if found[3] else reach_name(mask, found.end())):
+            return True
+    return False
+
+
+def reach_name(mask, at):
+    """The end of the `$name` or `{expression}` that names a property."""
+    return close_of(mask, at) if mask[at] == "{" else re.compile(r"\$+\w*").match(mask, at).end()
 
 
 def php_reaches(path, text):
@@ -820,7 +1000,12 @@ def php_reaches(path, text):
         level -= char == "}"
         flat.append(char if level else " ")
         level += char == "{"
-    return bool(PHP_REACH.search(body) or PHP_NESTED.search("".join(flat)))
+    return bool(PHP_REACH.search(body) or PHP_NESTED.search("".join(flat)) or php_writes_shared(mask, path.rsplit("/", 1)[-1][:-len(".php")]))
+
+
+PY_SETTER = re.compile(r"^(?:os\.(?:chdir|putenv|unsetenv|umask)|(?:importlib\.)?reload|locale\.setlocale|socket\.setdefaulttimeout)$")
+PY_MUTATES = {"append", "extend", "insert", "update", "pop", "popitem", "clear", "remove", "setdefault", "add", "discard", "sort", "reverse",
+              "appendleft", "__setitem__", "__delitem__", "__setattr__"}
 
 
 def py_reaches(text):
@@ -828,14 +1013,19 @@ def py_reaches(text):
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return True
-    modules = {"builtins"}
+    modules, values = {"builtins", "__builtins__"}, set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            modules |= {(name.asname or name.name).split(".")[0] for name in node.names}
+            names = {(name.asname or name.name).split(".")[0] for name in node.names}
+            modules |= names
+            values |= names if isinstance(node, ast.ImportFrom) else set()
 
     def root(node):
         while isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)):
-            node = node.func if isinstance(node, ast.Call) else node.value
+            if isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in ("vars", "getattr"):
+                node = node.args[0]
+            else:
+                node = node.func if isinstance(node, ast.Call) else node.value
         return node.id if isinstance(node, ast.Name) else ""
 
     def writes(node):
@@ -843,13 +1033,33 @@ def py_reaches(text):
         targets = [part for item in targets if item is not None for part in ast.walk(item)]
         return [part for part in targets if isinstance(part, (ast.Attribute, ast.Subscript)) and isinstance(part.ctx, (ast.Store, ast.Del))]
 
+    def is_shared(node):
+        """True for `vote.ROWS`, and for `ROWS` after `from vote import ROWS`. What a call returns is new."""
+        if isinstance(node, ast.Name):
+            return node.id in values
+        steps = [part for part in ast.walk(node) if isinstance(part, ast.Call) and ast.unparse(part.func) not in ("vars", "getattr")]
+        return isinstance(node, (ast.Attribute, ast.Subscript, ast.Call)) and not steps and root(node) in modules
+
+    # `rows = vote.ROWS` is a second name for the same list.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value and (
+                is_shared(node.value) or isinstance(node.value, ast.Name) and node.value.id in modules):
+            names = {part.id for item in getattr(node, "targets", None) or [node.target] for part in ast.walk(item)
+                     if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
+            modules |= names
+            values |= names if is_shared(node.value) else set()
     # A write to an imported module outlives the test that made it.
     for node in ast.walk(tree):
-        if any(root(part) in modules for part in writes(node)):
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)) and root(node) in modules:
             return True
         if isinstance(node, ast.Call):
             called = ast.unparse(node.func)
-            if called in ("exec", "eval", "globals", "__import__"):
+            if called in ("exec", "eval", "globals", "__import__") or PY_SETTER.search(called):
+                return True
+            if (isinstance(node.func, ast.Attribute) and node.func.attr in PY_MUTATES and is_shared(node.func.value)
+                    # A list's own `clear` takes nothing, so `marker.clear(path)` is a plain function.
+                    and not (node.func.attr == "clear" and node.args)
+                    and called not in ("sys.path.insert", "sys.path.append")):
                 return True
             if called in ("setattr", "delattr") and (not node.args or root(node.args[0]) in modules):
                 return True
@@ -877,8 +1087,65 @@ def py_reaches(text):
     return False
 
 
+GO_STEP = re.compile(r"\.\s*(?:\w+|\()|\[|\(")
+
+
+def go_names(text):
+    """The names that this Go code declares."""
+    out = set()
+    for names in re.findall(rf"({GO_NAMES})\s*:=|\b(?:var|const|type|func)\s+({GO_NAMES})", text):
+        out |= set(re.findall(r"\w+", " ".join(names)))
+    for group in re.finditer(r"\b(?:var|const|type)\s*\(", text):
+        for line in text[group.end():close_of(text, group.end() - 1)].split("\n"):
+            if found := re.match(rf"\s*({GO_NAMES})", line):
+                out |= set(re.findall(r"\w+", found[1]))
+    for func in re.finditer(r"\bfunc\b", text):
+        at = func.end()
+        # The receiver, the parameters and the named results.
+        while found := re.compile(r"\s*\w*\s*(?:\[[^\]]*\])?\s*\(").match(text, at):
+            at = close_of(text, found.end() - 1)
+            for part in text[found.end():at - 1].split(","):
+                if name := re.fullmatch(r"\s*(\w+)(?:\s+.+)?\s*", part, re.S):
+                    out.add(name[1])
+    return out
+
+
+def go_writes_shared(mask):
+    """True when a function writes to a name that this file does not declare. That is a variable of
+    the package or of an imported one, and every test in the package shares it."""
+    blocks = []
+    for head in re.finditer(r"^func\b", mask, re.M):
+        i = head.end()
+        while i < len(mask) and mask[i] != "\n":
+            if mask[i] == "{" and not re.search(r"\b(?:interface|struct)\s*$", before_of(mask, i)):
+                blocks.append((head.start(), i, close_of(mask, i)))
+                break
+            i = close_of(mask, i) if mask[i] in PAIRS else i + 1
+    package = mask
+    for start, _, end in blocks:
+        package = package[:start] + "".join(c if c == "\n" else " " for c in package[start:end]) + package[end:]
+    known = go_names(package)
+    parts = [(mask[opens:end], go_names(mask[start:end])) for start, opens, end in blocks]
+    for body, names in [*parts, (package, set())]:
+        own = known | names | {"_"}
+        for found in re.finditer(r"(?<![\w.])[A-Za-z_]\w*", body):
+            if found[0] in own:
+                continue
+            first, last = reach_of(body, found.start(), found.end(), GO_STEP)
+            before = before_of(body, first)
+            if re.search(r"\b(?:delete|clear|copy)\s*\(\s*$", before) or (
+                    re.search(r"(?:[=(,\[{:]|\breturn)\s*&\s*$", before) and not re.match(r"\s*\{", body[last:])):
+                return True
+            # `if`, `for` and the other words can stand where a name can.
+            if re.match(GO_WRITE, body[last:]) and re.search(r"(?:[;{}\n,:]|\b(?:if|for|switch|else))[ \t*(]*$", before):
+                return True
+    return False
+
+
 def go_reaches(text):
     mask = mask_c(text, "go")[1]
+    if GO_SETTER.search(mask) or go_writes_shared(mask):
+        return True
     depth, top = 0, []
     # Only the package level: what is inside a body runs with its own test.
     for line in mask.split("\n"):
@@ -898,6 +1165,57 @@ def go_reaches(text):
     return False
 
 
+JS_STEP = re.compile(rf"\s*!?\s*(?:\?\.|\.)\s*(?:{JS_NAME}|[\[(])|\s*!?\s*[\[(]")
+
+
+def js_reaches(text):
+    mask = mask_c(text, "js")[1]
+    if JS_REACH.search(mask):
+        return True
+    shared = set(JS_SHARED)
+    for names in JS_IMPORT.findall(mask) + JS_REQUIRE.findall(mask):
+        # `a as b` binds b.
+        shared |= set(re.findall(rf"({JS_NAME})\s*(?=[,}}]|$)", names.strip()))
+    # `const env = process.env` is a second name for the same object. Two rounds follow a name of a name.
+    for _ in range(2):
+        shared |= {name for name, source in JS_ALIAS.findall(mask) if source.strip("( ") in shared - {"expect", "test", "it", "describe", "vi"}
+                   and is_plain(mask, name)}
+        for names, source in JS_UNPACK.findall(mask):
+            if source in shared:
+                shared |= set(re.findall(rf"({JS_NAME})\s*(?=[,}}]|$)", names.strip()))
+    for found in re.finditer(JS_NAME, mask):
+        if found[0] not in shared:
+            continue
+        start, end = reach_of(mask, found.start(), found.end(), JS_STEP)
+        before = before_of(mask, found.start())
+        # `row.Date` and `const Date` are other names, and `: Date =` is a type.
+        if re.search(r"[\w$.]\s*$", before) and not re.search(
+                r"(?:\.\.\.|\b(?:delete|return|await|typeof|void|of|in|else|do))\s*$|\n\s*$", before):
+            continue
+        if re.search(r"[:|&]\s*$", before) and not re.search(r"\b(?:case\s[^:;{}\n]*|default)\s*:\s*$", before) and not is_unpacked(mask, start, "for"):
+            continue
+        # A second name for a value may get another value. Only what it holds is shared.
+        if end == found.end() and found[0] not in JS_SHARED:
+            continue
+        before = before_of(mask, start)
+        if re.search(r"(?:\+\+|--|\bdelete)\s*$", before) or re.compile(ASSIGN).match(mask, end) or is_unpacked(mask, start, "for"):
+            return True
+        if re.search(r"\bfor\s*(?:await\s*)?\(\s*$", before) and re.compile(r"\s+(?:of|in)\b").match(mask, end):
+            return True
+    # `Object.assign(process.env, ...)` and its like write to their first argument.
+    for found in JS_SETTER.finditer(mask):
+        name = re.compile(JS_NAME).match(mask, found.end())
+        if name and name[0] in shared:
+            return True
+    return False
+
+
+def is_plain(mask, name):
+    """True when the name stands for a shared object itself. What a call returned is new."""
+    found = re.search(rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;]*)?=([^;\n]*)", mask)
+    return bool(found) and not re.search(r"[\w$\])]\s*\(", found[1])
+
+
 def reaches_others(path, text):
     """True when a new test file can change what the tests in other files see."""
     try:
@@ -907,7 +1225,7 @@ def reaches_others(path, text):
             return py_reaches(text)
         if path.endswith(".go"):
             return go_reaches(text)
-        return path.endswith(JS_EXT) and bool(JS_REACH.search(mask_c(text, "js")[1]))
+        return path.endswith(JS_EXT) and js_reaches(text)
     except ShapeError:
         return True
 

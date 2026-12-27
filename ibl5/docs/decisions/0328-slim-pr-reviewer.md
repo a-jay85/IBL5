@@ -80,3 +80,15 @@ The seat's tools, prompt, verdict parsing and hold rules are unchanged. The scor
 Reviewer eval after: reviewer-eval v=4285cc07717e c=9bb7ecc56b82 recall=2/15 false_alarms=0 clean_flagged=0/14 degraded=0
 
 <!-- reviewer-eval-skip: the before run on master degraded from the backlog 2714 crash, so no valid before score exists -->
+
+## Addendum 2026-12-26: Same inputs, one review
+
+A later run of the same PR used to call the seat again even when nothing had changed. In 940 reviewed heads, 5 were reviewed in two runs, and 3 of those had identical anchors (a-jay85/IBL5-backlog#2239).
+
+The harness now stores the seat's clean record in the per-slug state file. A later run skips the seat when the PR number, the reviewed tree, the diff ID, the own-change ID and the plan hash are all present and equal. The seat's source, its agent definition, the owner request and the jsb section must match too. Any mismatch, unreadable value or malformed entry runs the seat.
+
+- A held or degraded review is never stored, so a re-run can still clear a false finding.
+- A PR with no plan has an empty plan hash and is always reviewed again.
+- The jsb proof hold is applied on every run, on top of a reused record.
+- The PR title and body are not compared, because the harness rewrites the body between runs.
+- A reused record names its source run in `reused_from`.

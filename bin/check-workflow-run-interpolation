@@ -253,6 +253,17 @@ function check(e, lineno,    c, ref) {
   return 0
 }
 
+# unsq(r): the value after a key. When it is a single-quoted YAML scalar that also ends on
+# this line, return the text YAML decodes it to, where '' is one quote. Anything else comes
+# back unchanged: a quote left open would need state that a decoy line could switch on.
+function unsq(r) {
+  if (r !~ /^[[:space:]]*'([^']|'')*'[[:space:]]*$/ && r !~ /^[[:space:]]*'([^']|'')*'[[:space:]]+#/) return r
+  match(r, /'([^']|'')*'/)
+  r = substr(r, RSTART + 1, RLENGTH - 2)
+  gsub(/''/, "'", r)
+  return r
+}
+
 # scanbody(s, lineno): walk s for ${{ ... }}, skipping '...' literals, so a }
 # inside format('{0}', x) no longer ends the expression early.
 function scanbody(s, lineno,    i, j, n, ch, q, e) {
@@ -345,7 +356,7 @@ pass == 2 {
       fail = 1
       next
     }
-    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(r, FNR)
+    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(unsq(r), FNR)
     inrun = (r ~ /^[[:space:]]*(#.*)?$/) ? 2 : 1
     next
   }

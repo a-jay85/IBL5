@@ -640,6 +640,23 @@ whole_near=(
 )
 for x in "${whole_near[@]}"; do expr_case "allows $x" 0 "$x"; done
 
+# In a single-quoted YAML value each quote of the expression is written twice.
+sq_case() { # want expr [text after the closing quote]
+  local tail="${3:-}"
+  steps_case "$([ "$1" = 0 ] && echo allows || echo denies) $2 in a single-quoted run:$tail" "$1" \
+    "      - run: 'echo \${{ ${2//\'/\'\'} }}'$tail"
+}
+sq_near=("format('env {0}', github.sha)" "matrix.os == 'inputs'" "matrix['my env']" "format('{0}}', github.sha)")
+for x in "${sq_near[@]}"; do sq_case 0 "$x"; sq_case 0 "$x" " # it's a note"; done
+for x in "${split_bracket_forms[@]}" "github['head_ref']" "toJSON(env)"; do sq_case 1 "$x"; done
+sq_case 1 "format('{0}', github.head_ref)" " # it's a note"
+# A decoy that leaves its quote open must not change how the next line is read.
+steps_case "denies a read after a decoy that opens a single quote" 1 "      - name: '{a, run: ''b'
+        run: echo \${{ format('{0}{1}{2}', '[', toJSON(env), ']') }}"
+steps_case "denies a read below a key whose quote stays open" 1 "      - name: 'a
+  run: '
+        run: echo \${{ format('{0}{1}{2}', '[', toJSON(env), ']') }}"
+
 f="$(write_wf 'name: t
 on:
   workflow_dispatch:

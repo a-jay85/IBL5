@@ -15,7 +15,7 @@ die() { echo "jsb-native-wt: $*" >&2; exit 1; }
 # lacks, else 1. Ancestry alone cannot answer: a squash-merged branch stays ahead of main for
 # good. Anything git cannot prove merged counts as unmerged.
 check_merged() {
-    local nested="${1%/}/jsb-native" entries top dirt branch shas main_tree out rc base squash touched differ try_patch=1
+    local nested="${1%/}/jsb-native" entries top dirt branch shas main_tree out rc base squash try_patch=1
     merged() { echo "jsb-native merged: $1"; exit 0; }
     unverified() { echo "jsb-native unverified: $1"; exit 1; }
     # A symlink is the shared checkout, so its branch is not this worktree's work.
@@ -48,11 +48,13 @@ check_merged() {
         if [ "${out%%$'\n'*}" = "$main_tree" ]; then
             # A later commit that takes landed lines back out also merges to nothing, because
             # main's side wins. So every file the branch touched must read the same on main.
-            touched="$(git -C "$nested" rev-list --no-merges origin/main..HEAD \
-                | git -C "$nested" diff-tree --stdin -r --no-commit-id --name-only --no-renames \
-                && git -C "$nested" diff --name-only --no-renames "$base" HEAD)" || unverified "cannot list the branch's files in $nested"
-            differ="$(git -C "$nested" diff --name-only --no-renames origin/main HEAD)" || unverified "cannot compare HEAD with origin/main in $nested"
-            grep -qxFf <(printf '%s\n' "$touched" | sed '/^$/d') <<<"$differ" || merged "origin/main already holds the content"
+            # A failed listing or compare falls through to the patch test, never to "merged" here.
+            if { git -C "$nested" rev-list --no-merges origin/main..HEAD \
+                    | git -C "$nested" diff-tree --stdin -r --no-commit-id --name-only --no-renames -z \
+                    && git -C "$nested" diff --name-only --no-renames -z "$base" HEAD; } \
+                | xargs -0 -r git -C "$nested" --literal-pathspecs diff --quiet origin/main HEAD --; then # two-dot-ok: the two tips must hold the same files
+                merged "origin/main already holds the content"
+            fi
         else
             # A clean merge that changes main means main lacks something, perhaps after a revert.
             # An old squash commit in main's history must not vouch for it.

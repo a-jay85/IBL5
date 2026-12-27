@@ -96,6 +96,7 @@ def amended(s): s.published(); s.amend(); s.push()
 def amended_no_local_parent(s): amended(s); s.git("checkout", "-q", "child"); s.git("branch", "-D", "parent")
 def rewritten(s): s.published(); s.git("rebase", "-q", "master"); s.push()
 def rewritten_no_local_parent(s): rewritten(s); s.git("checkout", "-q", "child"); s.git("branch", "-D", "parent")
+def amended_mode_only(s): s.published(); s.git("update-index", "--chmod=+x", "E.txt"); s.git("commit", "-q", "--amend", "--no-edit"); s.git("reset", "-q", "--hard"); s.push()
 def unpushed_at_tip(s): s.unpushed()
 def unpushed_advanced(s): s.unpushed(); s.commit("F.txt")
 def unpushed_amended(s): s.unpushed(); s.amend()
@@ -144,7 +145,8 @@ def amended_file_removed(s):
 
 
 KEPT = {f.__name__: (f, ["B.txt"]) for f in (
-    pushed_parent, parent_advanced, parent_reverts, amended, amended_no_local_parent, rewritten,
+    pushed_parent, parent_advanced, parent_reverts, amended, amended_no_local_parent, amended_mode_only,
+    rewritten,
     rewritten_no_local_parent, unpushed_at_tip, unpushed_advanced, unpushed_amended,
     unpushed_advanced_no_reflog, parent_ref_gone, landed_parent, unstacked)}
 DROPPED = {f.__name__: (f, files) for f, files in (

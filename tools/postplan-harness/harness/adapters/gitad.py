@@ -1525,11 +1525,13 @@ class LiveGit:
         """True when a file in `tip` is as it was partway through `fork..ref`, so `tip`
         dropped a later edit of a file it still changes. A parent that drops a commit and
         commits a new edit of the same file looks like an amend, and this misses it."""
-        def states(*cmd: str) -> set[tuple[str, str]]:
+        def entries(*cmd: str) -> list[tuple[str, str, str]]:
             out = self._run(*cmd, "--raw", "-z", "--no-abbrev", "--no-renames")
-            return {(path, blob) for blob, path in re.findall(
-                r":\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\0([^\0]+)", out)}
-        return bool(states("diff", ref, tip) & states("log", "--format=", f"{fork}..{ref}"))
+            return re.findall(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\0([^\0]+)", out)
+        # equal blobs are a mode-only change: the parent still has the content
+        now = {(path, new) for old, new, path in entries("diff", ref, tip) if old != new}
+        return bool(now & {(path, new) for _, new, path in
+                           entries("log", "--format=", f"{fork}..{ref}")})
 
     def _was_published(self, remote: str, ref: str) -> bool:
         """True when the reflog of the tracking ref shows that origin once held `ref`."""

@@ -170,7 +170,7 @@ replay_preserved_migrations() {
             return 1
         fi
         if [ "$st" -ne 0 ]; then
-            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it. Apply it by hand against the local DB, add its name to the local schema_migrations table, then rerun the sync." >&2
+            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it." >&2
             norerun=1
         fi
         candidates="${candidates:+$candidates
@@ -193,7 +193,14 @@ replay_preserved_migrations() {
     fi
     # shellcheck disable=SC2034  # read by the interrupt handler in bin/db-sync-prod
     REPLAY_HISTORY_SETTLED=1
-    [ "$norerun" -eq 0 ] || return 2
+    if [ "$norerun" -ne 0 ]; then
+        # All candidates are un-marked above. Applying only the refused file would let the
+        # rerun replay an earlier pending one on top of it, so name every one.
+        echo "ERROR: $n preserved-table migration(s) are pending (re-runnable ones included), in number order:" >&2
+        while IFS= read -r v; do echo "    $v" >&2; done <<<"$candidates"
+        echo "Apply every one by hand against the local DB, in that order. After each, add its name to the local schema_migrations table. Then rerun the sync." >&2
+        return 2
+    fi
     local tmpdir _bin_dir rc=0
     _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     tmpdir="$(mktemp -d)" || return 2

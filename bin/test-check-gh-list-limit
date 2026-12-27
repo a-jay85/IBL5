@@ -338,6 +338,42 @@ run_argv unknown_flag_exit2 2 "$T/unknown_flag_exit2" --bogus
 run_argv root_equals_form_exit2 2 "$T/unknown_flag_exit2" "--root=$T/x"
 run_argv missing_bin_exit2 2 "$T/empty" --root "$T/empty"
 
+mk array_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+args=(gh pr list --state open --json number)
+"${args[@]}"
+EOF
+run_case array_flagged 1 "$T/array_flagged" "bin/x:2: gh pr list has no --limit"
+
+mk array_second_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+f() {
+    local -a a=(x y) b=(
+        gh issue list --limit 10
+    )
+}
+EOF
+run_case array_second_flagged 1 "$T/array_second_flagged" "bin/x:4: gh issue list --limit 10"
+
+mk array_head_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+args=(gh pr list --head "$branch")
+other=(gh pr view 1) more=(list)
+EOF
+run_case array_head_ok 0 "$T/array_head_ok"
+
+# A missing library is an error, not a finding.
+mkdir -p "$T/nolib/bin"
+cp "$GATE" "$T/nolib/gate"
+rc=0
+out="$("$T/nolib/gate" --root "$T/array_head_ok" 2>&1)" || rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *bin/lib/shell_gate.py* ]]; then
+    echo "ok: missing_library_exit2"
+else
+    echo "FAIL: missing_library_exit2 — want rc 2 and the library's path, got $rc: $out"
+    fail=1
+fi
+
 run_case real_tree_clean 0 "$REPO_ROOT"
 
 exit "$fail"

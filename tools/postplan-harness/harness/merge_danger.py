@@ -528,7 +528,9 @@ def derive_from_worktree(worktree: str | Path, diff_text: str) -> MergeDanger:
     bin_dir = root / "bin"
     check_sources = {f"bin/{p.name}": p.read_text(encoding="utf-8", errors="replace")
                      for p in sorted(bin_dir.glob("check-*")) if p.is_file()} if bin_dir.is_dir() else {}
-    gates = detect_gate_changes(changed, read_candidate, check_sources)
+    lib_sources = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+                   for p in sorted((bin_dir / "lib").rglob("*")) if p.is_file() and p.suffix != ".pyc"}
+    gates = detect_gate_changes(changed, read_candidate, check_sources, lib_sources)
 
     def _replay(arming_paths: tuple[str, ...]):
         sections: dict[str, str | None] = {p: None for p in arming_paths}

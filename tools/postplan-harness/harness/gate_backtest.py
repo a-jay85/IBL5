@@ -381,12 +381,34 @@ def _references_lib(text: str, needle: str) -> bool:
     return re.search(_REF_BEFORE + re.escape(needle) + _REF_AFTER, code) is not None
 
 
-def detect_gate_changes(changed, read_candidate, check_sources) -> list[GateChange]:
+def _names_sibling(text: str, name: str) -> bool:
+    """True when a `bin/lib/` file's code names `name`, a file beside it, with no `lib/` path.
+
+    The match covers `os.path.join(HERE, "x.py")`, `"$here/x.sh"` and `${HERE}/x.sh`.
+    """
+    code = _COMMENT_TAIL.sub("", text)
+    return re.search(r"""(?:["']|\$\w+/|\$\{\w+\}/)""" + re.escape(name) + _REF_AFTER, code) is not None
+
+
+def _lib_dependents(path: str, lib_sources) -> list[str]:
+    """`path` and every `bin/lib/` file that reaches it through other `bin/lib/` files."""
+    found = [path]
+    for target in found:  # grows while it is read
+        needle, name = target[len("bin/"):], target[len("bin/lib/"):]
+        for lib_path in sorted(lib_sources):
+            text = lib_sources[lib_path]
+            if lib_path not in found and (_references_lib(text, needle) or _names_sibling(text, name)):
+                found.append(lib_path)
+    return found
+
+
+def detect_gate_changes(changed, read_candidate, check_sources, lib_sources=None) -> list[GateChange]:
     """Classify a diff's changed paths into gate changes. `[]` means no gate was touched.
 
     changed: (status, path) pairs from `git diff --name-status`; a rename carries its new path.
     read_candidate(path) -> text of the candidate branch's file, or None.
     check_sources: every `bin/check-*` path on the candidate tree mapped to its text.
+    lib_sources: every `bin/lib/` path on the candidate tree mapped to its text.
     """
     out: dict[str, GateChange] = {}
 
@@ -418,9 +440,9 @@ def detect_gate_changes(changed, read_candidate, check_sources) -> list[GateChan
             reason = "gate deleted" if removed else "arming condition: reads live run state"
             add(GateChange(path, "arming-harness", state, None, reason))
         elif path.startswith("bin/lib/") and not removed:
-            needle = path[len("bin/"):]
+            needles = [lib[len("bin/"):] for lib in _lib_dependents(path, lib_sources or {})]
             for check_path in sorted(check_sources):
-                if _references_lib(check_sources[check_path], needle):
+                if any(_references_lib(check_sources[check_path], needle) for needle in needles):
                     add(resolved(check_path, "transitive", check_sources[check_path]))
     return list(out.values())
 

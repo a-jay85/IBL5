@@ -75,6 +75,7 @@ class Unit:
     region    its place in the parent: "cond" for the test of a loop or if, the word
               list of a for and the subject and patterns of a case; "redir" for a
               substitution in a compound command's own redirect; else "body"
+    arrays    the element words of each array assignment, one list per array
     redirs    fd and operator of each redirect, such as "<", "0<&", "2>"
     piped_in  the operator before it is | or |&
     """
@@ -86,6 +87,7 @@ class Unit:
         self.region = region
         self.words = []
         self.assigns = []
+        self.arrays = []
         self.redirs = []
         self.line = line
         self.end_line = line
@@ -231,7 +233,7 @@ class _Grouper:
         elif unit._value:
             unit._value = False
         elif unit._array:
-            pass
+            unit.arrays[-1].append(word)
         elif unit.kind == "cmd":
             unit.words.append(word)
             unit._items += 1
@@ -249,6 +251,8 @@ class _Grouper:
         unit = self.command(tok["line"])
         unit.end_line = max(unit.end_line, tok["line"])
         unit._array += step
+        if step > 0:
+            unit.arrays.append([])
 
     def redir(self, tok):
         unit = self.command(tok["line"])

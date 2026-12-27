@@ -4,6 +4,8 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.gate_backtest import (ALLOWED_PLACEHOLDERS, PLAN_REPLAY_TIMEOUT, REPLAY_SPECS,
@@ -44,6 +46,45 @@ def test_detect_transitive_lib_change():
 def _transitive(src):
     out = _detect([("M", "bin/lib/prefire-verify")], check_sources={"bin/check-x": src})
     return [c.path for c in out if c.kind == "transitive"]
+
+
+def _through_libs(path, libs, gate='source "$here/lib/top.sh"\n'):
+    out = detect_gate_changes([("M", path)], lambda p: None, {"bin/check-x": gate}, libs)
+    return [c.path for c in out if c.kind == "transitive"]
+
+
+@pytest.mark.parametrize("middle", [
+    'WALKER = os.path.join(HERE, "deep.py")\n',
+    '"$here/deep.py" "$1"\n',
+    'python3 "${HERE}/deep.py"\n',
+    'python3 "$ROOT/bin/lib/deep.py"\n',
+    "import deep\n",
+])
+def test_detect_lib_reached_through_another_lib(middle):
+    libs = {"bin/lib/top.sh": '. "$here/mid.sh"\n', "bin/lib/mid.sh": middle}
+    assert _through_libs("bin/lib/deep.py", libs) == ["bin/check-x"]
+
+
+def test_detect_lib_chain_ignores_comments_other_names_and_cycles():
+    libs = {"bin/lib/top.sh": '# "$here/deep.py"\n"$here/deep.pyc"\n"$here/not-deep.py"\n. "$here/mid.sh"\n',
+            "bin/lib/mid.sh": '. "$here/top.sh"\n'}
+    assert _through_libs("bin/lib/deep.py", libs) == []
+    assert _through_libs("bin/lib/mid.sh", libs) == ["bin/check-x"]
+
+
+def test_shell_words_change_replays_the_gates_that_import_shell_gate():
+    def sources(pattern):
+        out = {}
+        for path in glob.glob(os.path.join(REPO_ROOT, pattern)):
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                out[os.path.relpath(path, REPO_ROOT)] = handle.read()
+        return out
+
+    changes = detect_gate_changes([("M", "bin/lib/shell-words.py")], lambda p: None,
+                                  sources("bin/check-*"), sources("bin/lib/*.*"))
+    out = {c.path for c in changes}
+    assert {"bin/check-gh-list-limit", "bin/check-loop-stdin-consumed-by-child",
+            "bin/check-pipe-without-pipefail"} <= out
 
 
 def test_detect_comment_only_lib_mention_is_not_transitive():
@@ -797,7 +838,6 @@ def test_tally_base_flag_same_lines_is_pre_existing():
 
 # --- parent-commit credit for tree-wide gates ----------------------------------------------
 
-import pytest  # noqa: E402
 
 from harness.gate_backtest import (_PLAN, _PR_BODY, _SINCE, _TREE,  # noqa: E402
                                    _line_key, _retry_lines, is_tree_wide, lines_introduced,

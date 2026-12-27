@@ -783,14 +783,16 @@ def _detect(repo: str, head: str, changes: list[tuple[str, str]], *,
             return None
 
     check_sources: dict[str, str] = {}
+    lib_sources: dict[str, str] = {}
     if read and any(p.startswith("bin/lib/") for _, p in changes):
         listing = [p for p in make_git(repo)(["ls-tree", "-z", "-r", "--name-only", head, "--", "bin"]).split("\0") if p]
         for p in listing:
-            if is_check_script(p):
+            sources = check_sources if is_check_script(p) else lib_sources if p.startswith("bin/lib/") else None
+            if sources is not None:
                 text = read_candidate(p)
                 if text is not None:
-                    check_sources[p] = text
-    return detect_gate_changes(changes, read_candidate, check_sources)
+                    sources[p] = text
+    return detect_gate_changes(changes, read_candidate, check_sources, lib_sources)
 
 
 def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,

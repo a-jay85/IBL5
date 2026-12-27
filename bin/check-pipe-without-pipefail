@@ -35,7 +35,11 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-import shell_gate
+try:
+    import shell_gate
+except ImportError as err:
+    print(f"{os.path.basename(__file__)}: cannot load bin/lib/shell_gate.py: {err}", file=sys.stderr)
+    sys.exit(2)
 
 MARKER = "pipefail-ok:"
 MARKER_MIN_LEN = 15

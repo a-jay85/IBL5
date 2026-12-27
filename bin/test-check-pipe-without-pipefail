@@ -341,6 +341,17 @@ if [ "$rc" -ne 2 ] || [[ "$out" != *bin/install-shfmt* ]]; then
     fail=1
 fi
 
+# A missing library is an error, not a finding.
+cases=$((cases + 1))
+mkdir -p "$T/nolib"
+cp "$GATE" "$T/nolib/gate"
+rc=0
+out="$("$T/nolib/gate" 2>&1)" || rc=$?
+if [ "$rc" -ne 2 ] || [[ "$out" != *bin/lib/shell_gate.py* ]]; then
+    echo "FAIL missing_library: exit $rc want 2, output: $out"
+    fail=1
+fi
+
 # A non-breaking space is part of a word to bash, so it must not crash the scan.
 step nbsp_word '' $'echo hi\xc2\xa0there' "make build $P $TL -5"
 expect nbsp_word 1 "FLAG $W:7 no-pipefail"

@@ -29,7 +29,11 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-import shell_gate
+try:
+    import shell_gate
+except ImportError as err:
+    print(f"{os.path.basename(__file__)}: cannot load bin/lib/shell_gate.py: {err}", file=sys.stderr)
+    sys.exit(2)
 
 WINDOW = 40
 MARKER = "# gh-list-limit-ok:"
@@ -181,13 +185,16 @@ def text_lines(script, lines):
 def scan_text(rel, lines, script):
     findings = []
     skipped = text_lines(script, lines)
-    for cmd in shell_gate.commands(script):
-        kind = gh_list_kind(cmd.words)
-        if kind is None or has_head_filter(cmd.words):
+    # An array such as args=(gh pr list ...) is run later, so its elements count too.
+    commands = shell_gate.commands(script)
+    calls = (words for cmd in commands for words in (cmd.words, *cmd.arrays))
+    for words in calls:
+        kind = gh_list_kind(words)
+        if kind is None or has_head_filter(words):
             continue
-        start = run_start(lines, cmd.words[0].line - 1)
-        end = run_end(lines, cmd.words[-1].end_line - 1)
-        value = limit_value(cmd.words)
+        start = run_start(lines, words[0].line - 1)
+        end = run_end(lines, words[-1].end_line - 1)
+        value = limit_value(words)
         if value is not None:
             if value == "1" or has_count_check(lines, skipped, start, end, value):
                 continue

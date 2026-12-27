@@ -230,6 +230,11 @@ one procsubst-out-bare 'echo x > >(ssh "$h" cat)' 0
 
 # A marker on the line that closes a multi-line $( ) covers the reader inside.
 one marker-closing $'x="$(\n  ssh "$h" uname\n  )" # loop-stdin-ok: one row by design' 0
+# A marker elsewhere in the same || or && chain belongs to another command.
+one marker-later-block $'ssh "$h" true || {\n  bash ./r.sh </dev/null  # loop-stdin-ok: reads nothing\n  }' 1 3
+one marker-chain-tail $'ssh "$h" true ||\n  echo down # loop-stdin-ok: not this one' 1 3
+one marker-continued $'ssh "$h" \\\n    true # loop-stdin-ok: one row by design' 0
+one marker-closing-chain $'x="$(\n  ssh "$h" uname\n  )" || { # loop-stdin-ok: one row by design\n  true\n  }' 0
 one marker-other-line $'x="$(\n  ssh "$h" uname\n  true # loop-stdin-ok: not this one\n  )"' 1 4
 
 cat > "$T/c22.sh" <<'FIX'
@@ -912,6 +917,16 @@ OUT="$(env -i HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$SCRIPT"
 case "$RC:$OUT" in
     2:*bin/install-shfmt*) pass c195-missing-shfmt ;;
     *) fail "c195-missing-shfmt (rc=$RC; output: $OUT)" ;;
+esac
+
+# A missing library is an error, not a finding.
+mkdir -p "$T/nolib"
+cp "$SCRIPT" "$T/nolib/gate"
+RC=0
+OUT="$("$T/nolib/gate" "$T/c1.sh" 2>&1)" || RC=$?
+case "$RC:$OUT" in
+    2:*bin/lib/shell_gate.py*) pass missing-library ;;
+    *) fail "missing-library (rc=$RC; output: $OUT)" ;;
 esac
 
 # The closing lines and the stats line keep their text.

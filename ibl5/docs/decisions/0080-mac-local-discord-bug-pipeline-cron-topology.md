@@ -1,6 +1,6 @@
 ---
 description: Run the Discord bug/feature pipeline orchestrator as a Mac-local launchd LaunchAgent firing a poll-only bash driver every 180s via StartInterval — not a daemon, tmux, or persistent claude — with single-flight enforced by an atomic DB lease and no prod credentials in its environment.
-last_verified: 2026-12-06
+last_verified: 2026-12-26
 ---
 
 # ADR-0080: Mac-local launchd cron topology for the Discord bug/feature pipeline
@@ -240,3 +240,7 @@ Each issue gets exactly one notice. The row moves `pending` to `claimed` in the 
 ## Addendum 2026-12-06: feature-request path removed
 
 The owner retired the Discord feature-request path. The classifier still labels a report `feature`, and the tick replies that feature requests are not taken and drops the row. `drive_feature_row`, `drive_ready_for_plan`, the gather prompt, the ✅ approval reaction and `POST bug-pipeline/reaction` are deleted. The ENUM values `gathering`, `awaiting_ajay` and `planned`, and the class `feature`, remain in the schema with no writer.
+
+## Addendum 2026-12-26: why the tick heartbeat is epoch-only
+
+The liveness heartbeat bullet under `## Consequences` says the value is an integer epoch so that the host-local `date -j` formatting used elsewhere in the driver cannot leak into a recency comparison. That reason is out of date. PR a-jay85/IBL5#2127 (merged 2026-09-05) put `TZ=UTC` on every `date` call in `epoch_of()` and `future_ts()`, the driver's timestamp helpers. The heartbeat stays a bare epoch so that the recency check in `bin/bug-pipeline-check` is plain integer subtraction with no date parsing. The stored value and the check are unchanged.

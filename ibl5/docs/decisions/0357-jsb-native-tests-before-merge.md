@@ -1,6 +1,6 @@
 ---
 description: "The private jsb-native repo runs its parity loop tests as a CI job. Post-plan holds an IBL5 PR with jsb-native work until the commit its plan names passed that job."
-last_verified: 2026-12-17
+last_verified: 2026-12-26
 ---
 
 # ADR-0357: jsb-native tests before merge
@@ -55,3 +55,7 @@ A hold adds one important finding to the slim review record after the reviewer h
 - `tools/postplan-harness/tests/test_jsb_proof.py`
 - `.claude/agents/pr-slim-reviewer.md`
 - `.claude/rules/workflow-continuity-detail.md`
+
+## Addendum: unmerged jsb-native commits hold an automouse plan (backlog#2783)
+
+Before `bin/automouse/prompt-impl` files a plan as done, it runs `bin/jsb-native-wt --check-merged <ibl5-worktree>`. The command exits 1 when the nested checkout holds commits that jsb-native `origin/main` lacks, or when git cannot tell. The plan then goes to `skipped/` with a report that names the branch and commits. Those stay in the main jsb-native repo even if the runner removes the empty IBL5 worktree. A squash-merged branch passes, although its commits stay ahead of `origin/main`.

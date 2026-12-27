@@ -464,9 +464,14 @@ def test_pr_body_digest_replaces_stale_block():
 def test_pr_body_digest_skips_degraded():
     bad = _good_rec()
     bad["digest"] = {"rows": [], "degraded": "missing **Watch:**"}
+    gh, logs = _BodyGh(), []
+    # The body is read, because an older digest block there would be stale.
+    assert runner._upsert_pr_body_digest(gh, 5, bad, _rows(bad), {}, logs.append) == "skipped"
+    assert gh.reads == 1 and gh.edits == []
+    assert any("PR body digest left as is" in ln for ln in logs), logs
     missing = _good_rec()
     del missing["digest"]
-    for rec, rows in ((bad, _rows(bad)), (missing, _rows(missing)), (_good_rec(), [])):
+    for rec, rows in ((missing, _rows(missing)), (_good_rec(), [])):
         gh, logs = _BodyGh(), []
         assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
         assert gh.reads == 0 and gh.edits == []
@@ -503,6 +508,68 @@ def test_pr_body_digest_skips_rows_that_trip_the_after_merge_prose_gate():
     assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
     assert gh.edits == []
     assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def _stale_body(rest="Summary text.\n"):
+    from harness.classify import render_merge_digest
+    block = render_merge_digest(["**What changed:** OLD-ROW"])
+    return block + "\n\n" + rest if rest else block
+
+
+def _degraded_digest_rec():
+    rec = _good_rec()
+    rec["digest"] = {"rows": [], "degraded": "missing **Watch:**"}
+    return rec
+
+
+def test_degraded_digest_clears_stale_pr_body_block():
+    gh, logs, rec = _BodyGh(body=_stale_body()), [], _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+    assert any("stale PR body digest removed" in ln for ln in logs), logs
+
+
+def test_failed_seat_clears_stale_pr_body_block():
+    gh = _BodyGh(body=_stale_body())
+    rec = {"verdict": "NOT READY", "important": [], "nits": [],
+           "degraded": "seat error: RuntimeError"}
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+
+
+def test_carried_record_without_digest_keeps_pr_body_block():
+    carried = _good_rec()
+    del carried["digest"]
+    for rec, rows in ((carried, _rows(carried)), (None, [])):
+        gh = _BodyGh(body=_stale_body())
+        assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "skipped"
+        assert gh.edits == []
+        assert gh.body == _stale_body()
+
+
+def test_prose_gate_drop_clears_stale_pr_body_block():
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh, logs = _BodyGh(body=_stale_body()), []
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+    assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def test_degraded_digest_without_block_leaves_pr_body():
+    gh, rec = _BodyGh(), _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "skipped"
+    assert gh.edits == []
+
+
+def test_degraded_digest_never_blanks_a_digest_only_body():
+    gh, rec = _BodyGh(body=_stale_body(rest="")), _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "skipped"
+    assert gh.edits == []
 
 
 def test_pr_body_digest_prose_gate_passes_with_an_after_merge_row():
@@ -808,16 +875,17 @@ def _partial_repo(tmp_path):
     return repo
 
 
-def _partial_review(monkeypatch, repo, files):
+def _partial_review(monkeypatch, repo, files, *, section="",
+                    reply="VERDICT: READY\nIMPORTANT: none\nNITS: none\n"):
     prompts = []
 
     class _PromptLLM:
         def call_tooled(self, stage, model, prompt, **kw):
             prompts.append(prompt)
-            return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+            return reply
 
     monkeypatch.setattr(runner, "_jsb_proof_check", lambda *a, **k: None)
-    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda _r: "")
+    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda _r: section)
     monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, _r: rec)
     git = SimpleNamespace(merge_target=lambda: "main", branch=lambda: "")
     gh = SimpleNamespace(pr_meta=lambda: {"title": "t"}, pr_body=lambda: "adds tests/test_a.py")
@@ -833,6 +901,33 @@ def test_delta_review_prompt_names_the_left_out_pr_files(monkeypatch, tmp_path):
     listed = note.split("```text\n", 1)[1].split("\n```", 1)[0].splitlines()
     assert listed == ["D gone.txt", "M lib.py", "A new_name.py", "D old_name.py",
                       "A tests/test_a.py"]
+
+
+def test_partial_review_prompt_skips_digest(monkeypatch, tmp_path):
+    out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
+    assert out["degraded"] is False
+    assert slim_review.NO_DIGEST_SECTION in prompts[0]
+    # Only the partial-review path may name the note: the main review needs its digest.
+    plain = slim_review.build_prompt("d", "", "", "t", "b", ".")
+    assert slim_review.NO_DIGEST_SECTION not in plain
+    with open(runner.__file__, encoding="utf-8") as fh:
+        assert fh.read().count("NO_DIGEST_SECTION") == 1
+
+
+def test_partial_review_keeps_jsb_section_beside_the_note(monkeypatch, tmp_path):
+    _out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"],
+                                    section="JSB-SECTION")
+    assert slim_review.NO_DIGEST_SECTION in prompts[0]
+    assert "JSB-SECTION" in prompts[0]
+
+
+def test_partial_review_survives_an_ignored_note(monkeypatch, tmp_path):
+    out, _prompts = _partial_review(
+        monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"],
+        reply=("VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+               "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n"))
+    assert out["degraded"] is False
+    assert out["findings"] == []
 
 
 def test_delta_review_of_every_pr_file_has_no_partial_note(monkeypatch, tmp_path):

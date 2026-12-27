@@ -65,6 +65,14 @@ SEAT_LABELS = ("**What changed:**", "**Why:**", "**Watch:**")
 DIGEST_START = "MERGE DIGEST:"
 DIGEST_END = "END MERGE DIGEST"
 DIGEST_ROW_MAX = 1500
+# Partial reviews (delta and rebase overlap) throw the digest away, so their prompt says
+# to skip it. runner._delta_files_review passes this through `harness_checks`.
+NO_DIGEST_SECTION = (
+    "## No merge digest for this review\n\n"
+    "This review covers part of the PR, and the harness throws its merge digest away. "
+    "Do not write the MERGE DIGEST block. This replaces the two-block output rule in your "
+    "instructions for this reply only. End the reply with the verdict block alone."
+)
 
 
 def hold_line(rec: dict) -> str:
@@ -228,30 +236,64 @@ def _no_digest(reason: str) -> dict:
     return {"rows": [], "degraded": reason}
 
 
+def _strip_digest_lines(lines: list[str]) -> str:
+    """Drop the lines of a malformed digest that can only be digest text.
+
+    Those are the two marker lines, each `SEAT_LABELS` line after a start marker, and the
+    paragraph under that label. A verdict line, a list header and a `- ` bullet always
+    stay, so the verdict parse cannot lose a finding. A verdict or header line ends the
+    digest. Prose before the first label, or after a blank line that ends a label's
+    paragraph, stays too, because nothing proves it is digest.
+    """
+    kept: list[str] = []
+    seen = inside = dropping = False
+    for raw in lines:
+        line = raw.strip()
+        verdict_line = bool(_VERDICT_RE.match(line) or _HEADER_RE.match(line))
+        if line == DIGEST_START:
+            seen, inside, dropping = True, True, False
+            continue
+        if seen and line == DIGEST_END:
+            inside = dropping = False
+            continue
+        if verdict_line:
+            inside = dropping = False
+        elif inside and line.startswith(SEAT_LABELS):
+            dropping = True
+        elif not line or line.startswith("- "):
+            dropping = False
+        if not dropping:
+            kept.append(raw)
+    return "\n".join(kept)
+
+
 def split_digest(text: str) -> tuple[str, dict]:
     """Lift the MERGE DIGEST block out of the seat's reply.
 
     Returns `(rest, digest)`. `rest` is the reply without the block, for the unchanged
     `parse()`. `digest` is always `{"rows": [...], "degraded": reason}`; `rows` holds the
-    three `SEAT_LABELS` rows only when `degraded` is empty. A block holding a verdict or
-    list header line is never stripped, so the verdict parse cannot lose a line.
+    three `SEAT_LABELS` rows only when `degraded` is empty. A malformed block
+    (duplicate, unterminated, or holding a verdict or list header line) loses only the
+    lines _strip_digest_lines can prove are digest text, so the verdict parse cannot lose a
+    line.
     """
-    lines = text.split("\n")
+    # The same line breaks parse() uses, so no verdict line can hide inside a digest line.
+    lines = text.splitlines() + ([""] if text.endswith("\n") else [])
     starts = [i for i, ln in enumerate(lines) if ln.strip() == DIGEST_START]
     if not starts:
         return text, _no_digest("no MERGE DIGEST block")
     if len(starts) > 1:
-        return text, _no_digest("duplicate MERGE DIGEST block")
+        return _strip_digest_lines(lines), _no_digest("duplicate MERGE DIGEST block")
     start = starts[0]
     end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == DIGEST_END),
                None)
     if end is None:
-        return text, _no_digest("unterminated MERGE DIGEST block")
+        return _strip_digest_lines(lines), _no_digest("unterminated MERGE DIGEST block")
     region = lines[start + 1:end]
     for raw in region:
         line = raw.strip()
         if _VERDICT_RE.match(line) or _HEADER_RE.match(line):
-            return text, _no_digest("MERGE DIGEST block holds verdict lines")
+            return _strip_digest_lines(lines), _no_digest("MERGE DIGEST block holds verdict lines")
     rest = "\n".join(lines[:start] + lines[end + 1:])
     values: dict[str, list[str]] = {}
     current: str | None = None

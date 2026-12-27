@@ -21,7 +21,10 @@ DENIAL = ("Restore the stub pointer in the always-on file. Trim the rule(s) abov
           "(or move detail into a path-scoped *-detail.md companion) before committing.")
 
 BUDGET_STUB = """#!/bin/sh
-[ "$(wc -c < .claude/rules/big.md)" -gt 200 ] && exit 1
+if [ "$(wc -c < .claude/rules/big.md)" -gt 200 ]; then
+  echo "FAIL  .claude/rules/big.md  400 bytes  always-loaded (path-unscoped) tier  cap 200  over by 200" >&2
+  exit 1
+fi
 exit 0
 """
 OK_STUB = "#!/bin/sh\nexit 0\n"

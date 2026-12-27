@@ -87,7 +87,11 @@ def home(tmp_path):
     return h
 
 
-def make_run(budget_rc=0, post_rc=0, budget_err="boom"):
+_SIZE_FAIL = ("FAIL  /w/.claude/rules/big.md  9000 bytes  always-loaded (path-unscoped) tier  "
+              "cap 5200  over by 3800  -- trim prose\n")
+
+
+def make_run(budget_rc=0, post_rc=0, budget_err=_SIZE_FAIL):
     """A `run` that fakes the repo's bin/check-* scripts and passes git through."""
     calls = []
 

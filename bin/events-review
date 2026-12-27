@@ -894,7 +894,8 @@ fi
 # tree so no project settings load; the prompt goes on stdin, never argv.
 TIMEOUT=()
 if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT=(timeout "$EVENTS_REVIEW_CLAUDE_TIMEOUT")
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    TIMEOUT=(timeout --foreground "$EVENTS_REVIEW_CLAUDE_TIMEOUT")
 else
     log "timeout(1) not found; running claude without a time limit"
 fi

@@ -1,11 +1,11 @@
 ---
 description: A pull_request edited job dispatches a master-only workflow_dispatch run that re-arms auto-merge after a PR body edit when the last post-plan run held the PR only on body-text conditions and those now pass.
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 ---
 
 # ADR-0245: CI re-arms auto-merge after a body edit clears a text-only hold
 
-**Status:** Accepted
+**Status:** Retired 2026-12-26 (see Update)
 **Date:** 2026-11-12
 **Deciders:** ajaynicolas
 

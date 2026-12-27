@@ -20,10 +20,12 @@
 # A command passes when:
 #   - it, or a compound command between it and the loop, redirects descriptor 0
 #     (< file, 0<, <<<, <<, < <(...), <&N) or follows a pipe (`x | ssh h` reads the
-#     pipe, not the loop);
+#     pipe, not the loop). A redirect on the command that holds a $( ) or <( ) does not
+#     count: bash expands the substitution first, so it still reads the loop;
 #   - it is a form that cannot read stdin: ssh -n, mysql -e, bash -n, an assignment
 #     eval, docker with no exec/run plus -i/-it/-ti/--interactive in its words;
-#   - its line ends with `# loop-stdin-ok: <reason>` (the reason must be non-empty).
+#   - its line, or the line that closes the $( ) around it, ends with
+#     `# loop-stdin-ok: <reason>` (the reason must be non-empty).
 #
 # Scope: loops fed on descriptor 0 (`done <`, `done <<<`, `done < <(...)`, a pipe into
 # `while`, or either one on the ( ) or { } around the loop), within one file. An unfed `while read` reads the script's own stdin
@@ -206,17 +208,28 @@ def scan_script(script):
 
     def draining_loop(cmd):
         """The fed while-read loop whose input cmd would drain, or None."""
-        unit, region = cmd, None
+        unit, region, inside = cmd, None, None
         while unit is not None:
-            if unit.kind == "procsubst":
+            if unit.reads_pipe:
                 return None
-            if is_fed(unit):
+            # Bash expands a substitution before it applies the redirects of the simple
+            # command that holds it, or the redirect that it is part of. Only a pipe
+            # comes earlier.
+            early = inside in ("subst", "procsubst") and (
+                unit.kind == "cmd" or region == "redir"
+            )
+            if unit.piped_in if early else is_fed(unit):
                 if region == "body" and is_read_loop(unit):
                     return unit
                 return None
-            region = unit.region
+            region, inside = unit.region, unit.kind
             unit = unit.parent
         return None
+
+    def is_marked(cmd):
+        """A marker sits on the command's lines or on the line that closes its $( )."""
+        closing = shell_gate.outer_statement(cmd).list_end
+        return any(cmd.list_start <= n <= cmd.list_end or n == closing for n in marked)
 
     marked = [line for line, text in script.comments if MARKER_RE.search(text)]
     hits = []
@@ -225,7 +238,7 @@ def scan_script(script):
         if name not in READERS or reader_is_safe(name, args):
             continue
         loop = draining_loop(cmd)
-        if loop is None or any(cmd.list_start <= n <= cmd.list_end for n in marked):
+        if loop is None or is_marked(cmd):
             continue
         hits.append((cmd.list_start, name, loop.list_start))
     return sum(1 for loop in loops if is_fed(loop)), hits

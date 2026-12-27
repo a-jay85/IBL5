@@ -96,6 +96,7 @@ class Unit:
         self.list_end = line
         self.last_in_parent = True
         self.slot = None  # a substitution's index among the command's words and assignments
+        self.reads_pipe = False  # a >( ), whose stdin is a pipe; <( ) inherits its stdin
         self._items = 0
         self._target = ""  # the redirect operator whose target word comes next
         self._value = False  # an assignment's value word comes next
@@ -297,6 +298,7 @@ class _Grouper:
                 region = "redir"
         unit = Unit(kind, line, holder, region)
         unit.slot = slot
+        unit.reads_pipe = value[0] == ">"
         self.script.units.append(unit)
         self.stack.append(_Frame(unit))
 

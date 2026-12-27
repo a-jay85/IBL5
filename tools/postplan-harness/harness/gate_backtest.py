@@ -371,8 +371,13 @@ def _references_lib(text: str, needle: str) -> bool:
     Comment text never counts. The match covers `source "$here/lib/x"`, `. "$ROOT/bin/lib/x"`,
     an exec or call site such as `"$here/lib/x" --flag`, and a bare `bin/lib/x` argument.
     A longer name (`lib/x-extra`, `lib/x.sh`) and a prefixed name (`mylib/x`) do not match.
+    A Python gate names `lib/x.py` through `import x` or `from x import`, with no path.
     """
     code = _COMMENT_TAIL.sub("", text)
+    if needle.endswith(".py"):
+        module = re.escape(needle[len("lib/"):-len(".py")])
+        if re.search(rf"^[ \t]*(?:import|from)[ \t]+{module}(?![\w.])", code, re.M):
+            return True
     return re.search(_REF_BEFORE + re.escape(needle) + _REF_AFTER, code) is not None
 
 

@@ -207,6 +207,31 @@ done <<< "$r"
 FIX
 expect c21-marker-empty-reason "$T/c21.sh" 1 3
 
+# Bash expands a substitution before the redirects of the command that holds it, so
+# such a redirect does not protect the reader inside. A pipe does.
+one() {
+  local name="$1" body="$2"
+  shift 2
+  printf '#!/bin/bash\nwhile read -r h; do\n  %s\ndone < list\n' "$body" > "$T/$name.sh"
+  expect "$name" "$T/$name.sh" "$@"
+}
+one outer-herestring 'grep -q up <<< $(ssh "$h" uptime)' 1 3
+one outer-devnull 'echo $(ssh "$h" uptime) </dev/null' 1 3
+one brace-herestring '{ read -r a; } <<< $(ssh "$h" uptime)' 1 3
+one inner-devnull 'echo $(ssh "$h" uptime </dev/null)' 0
+one outer-pipe 'true | echo $(ssh "$h" uptime)' 0
+one compound-devnull 'for z in $(ssh "$h" ls); do :; done </dev/null' 0
+
+# <( ) inherits the loop's input. >( ) reads a pipe.
+one procsubst-in 'diff <(ssh "$h" cat f) f' 1 3
+one procsubst-in-redirect 'while read -r q; do :; done < <(ssh "$h" ls)' 1 3
+one procsubst-out 'echo x | tee >(ssh "$h" cat)' 0
+one procsubst-out-bare 'echo x > >(ssh "$h" cat)' 0
+
+# A marker on the line that closes a multi-line $( ) covers the reader inside.
+one marker-closing $'x="$(\n  ssh "$h" uname\n  )" # loop-stdin-ok: one row by design' 0
+one marker-other-line $'x="$(\n  ssh "$h" uname\n  true # loop-stdin-ok: not this one\n  )"' 1 4
+
 cat > "$T/c22.sh" <<'FIX'
 #!/bin/bash
 while read -r x; do

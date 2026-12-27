@@ -71,6 +71,22 @@ def test_detect_trailing_comment_mention_is_not_transitive():
     assert _transitive(src) == []
 
 
+def _transitive_import(line):
+    sources = {"bin/check-x": f"#!/usr/bin/env python3\n{line}\n"}
+    out = _detect([("M", "bin/lib/shell_gate.py")], check_sources=sources)
+    return [(c.path, c.kind) for c in out]
+
+
+def test_detect_python_import_is_transitive():
+    for line in ("import shell_gate", "    from shell_gate import Unit"):
+        assert _transitive_import(line) == [("bin/check-x", "transitive")], line
+
+
+def test_detect_other_python_import_is_not_transitive():
+    for line in ("import shell_gate_extra", "# import shell_gate", 'print("import shell_gate")'):
+        assert _transitive_import(line) == [], line
+
+
 def test_ci_workflow_and_arming_not_replayable():
     out = _detect([("M", ".github/workflows/tests.yml"),
                    ("M", "tools/postplan-harness/harness/armable.py")])

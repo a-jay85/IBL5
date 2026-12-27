@@ -6,6 +6,15 @@
     "bug-pr2418-draftrepository": {
       "hit": false
     },
+    "bug-pr2945-teamqueryrepository": {
+      "hit": false
+    },
+    "bug-pr2988-teamrepository": {
+      "hit": false
+    },
+    "bug-pr3073-teamrecordrepository": {
+      "hit": false
+    },
     "bug-pr3282-index": {
       "hit": false
     },
@@ -15,7 +24,10 @@
     "bug-pr3491-priorseasonendofseasonimportstep-2": {
       "hit": false
     },
-    "bug-pr3727-simrecapcontextrepository": {
+    "bug-pr4320-jsbexportrepository": {
+      "hit": false
+    },
+    "bug-pr4379-enginebundlerepository": {
       "hit": false
     },
     "check-plan-read-only-marker-position": {
@@ -30,14 +42,8 @@
     "migrations-readme-timestamp-names": {
       "hit": false
     },
-    "plan-prompt-prints-block": {
-      "hit": false
-    },
     "player-articles-like-double-escaped": {
       "hit": true
-    },
-    "playoff-series-invalid-group-by": {
-      "hit": false
     },
     "ratings-diff-label-ignores-baseline-fallback": {
       "hit": false
@@ -56,5 +62,5 @@
     }
   },
   "schema_version": 1,
-  "score_line": "reviewer-eval v=71bc3129afcf c=f217cce6cc61 recall=2/18 false_alarms=0 clean_flagged=0/14 degraded=0"
+  "score_line": "reviewer-eval v=0185d3c5b76f c=342b3547a465 recall=2/20 false_alarms=0 clean_flagged=0/14 degraded=0"
 }

@@ -41,7 +41,7 @@ GATE_PATH_RE = re.compile(
     r"|playwright[^/]*\.config|infection\.json|\.golangci|eslint\.config|\.eslintrc|\.gitleaks|-snapshots/|(?:^|/)__snapshots__/|\.golden(?:\.|$)|\.sha256$"
     # What the checks run, or what decides whether they run.
     r"|^bin/lib/(?:harness|hold-check|ui-change-classifier|text-hold-recheck|gate-common)|^bin/(?:ci-memo|adr-check|lighthouse-audit-urls|lint-workflows|website-affecting|refactor-flag|reviewer-eval|smoke-prod)$"
-    r"|^bin/run-shell-harnesses$|^ibl5/bin/check-|^ibl5/(?:IBLbot/)?(?:composer|package|tsconfig)\.json$"
+    r"|^bin/run-shell-harnesses$|(?:^|/)(?:GNUmakefile|[Mm]akefile|[^/]+\.mk)$|^ibl5/bin/check-|^ibl5/(?:IBLbot/)?(?:composer|package|tsconfig)\.json$"
     r"|(?:^|/)(?:composer\.lock|bun\.lockb?|package-lock\.json|go\.(?:mod|sum|work))$"
     r"|^(?:ibl5/)?bin/(?:bun-audit-triage|infection-shards|install-shfmt|mutation-diff|normalize-manual-testing"
     r"|parse-playwright-flakes|run-migrations-ci|text-hold-recheck|validate-schema|visual-regression|vr-[a-z-]+)$"
@@ -66,7 +66,7 @@ SKIP_RE = re.compile(
     r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
     r"|\btest\.fail\(|\b(?:it|test)\.fails\b|\.(?:skipIf|runIf)\(|\bself\.skipTest\(|\bpytest\.(?:skip|xfail|importorskip)\("
     r"|\braise\s+(?:unittest\.)?SkipTest\b|^\s*//go:build\s+ignore\b"
-    r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
+    r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|@infection-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
     r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->)"
     # The reason after an `-allow` marker is what a check reads. `access-control-allow-origin:` is a header.
@@ -204,6 +204,22 @@ def patch_id(repo, old, new):
     return fields[0].decode() if fields else ""
 
 
+def undoes(repo, base, head, commit, parent):
+    """Whether head is the tree that `git revert` of this commit gives on the base. A patch id holds
+    no line numbers, so the same lines at another place in the file have the same id."""
+    # merge-tree takes its merge base from the history, so both sides get the commit as parent.
+    sides = [git(repo, "-c", "user.name=judge", "-c", "user.email=judge@localhost", "commit-tree", "--no-gpg-sign", "-p", commit,
+                 "-m", "side", f"{tree}^{{tree}}").decode().strip() for tree in (base, parent)]
+    try:
+        done = subprocess.run(["git", "-C", repo, "merge-tree", "--write-tree", *sides], capture_output=True, check=False)
+    except OSError as error:
+        raise GitError(str(error)) from error
+    if done.returncode > 1:
+        raise GitError("git merge-tree: " + done.stderr.decode("utf-8", "replace").strip()[:300])
+    # Exit 1 is a conflict, so no clean revert exists.
+    return done.returncode == 0 and done.stdout.split()[:1] == git(repo, "rev-parse", f"{head}^{{tree}}").split()
+
+
 def reverted_commit(repo, base, head, ranges):
     """The commit whose exact inverse this PR is, or None."""
     numstat = git(repo, "diff", "--numstat", "--no-renames", base, head).decode("utf-8", "replace")
@@ -216,7 +232,7 @@ def reverted_commit(repo, base, head, ranges):
             if not parents:
                 continue
             inverse_id = patch_id(repo, commit, parents[0])
-            if inverse_id and inverse_id == pr_id:
+            if inverse_id and inverse_id == pr_id and undoes(repo, base, head, commit, parents[0]):
                 return commit
     return None
 

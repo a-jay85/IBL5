@@ -14,6 +14,9 @@
 # It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
 # The static-guards stage runs the guards of CI's Static guards job (ADR-0369), read from
 # .github/workflows/tests.yml, in a throwaway clone of the working tree.
+# The rehearse stage runs "<step> --rehearse" on each new or changed bin/post-merge-steps/ step
+# that declares "# pmr-step: check", and refuses a step that declares nothing. It runs fresh on
+# every call and writes no pass record.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
 # CI job, unless the row's file: is in jsb-native/. "all" runs the rest in the local-mutations
 # stage (bin/lib/plan-checks-block local), behind the DB probe when a check needs the DB. The
@@ -28,7 +31,7 @@
 # a row fails on the findings CI fails on and passes on the info notes CI ignores.
 # A row that sets SHELLCHECK_OPTS inline overrides it.
 #
-# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all]
+# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|rehearse|exec-mutations|local-mutations|review|all]
 #                               [--base <ref>] [--bypass <reason>] [--fire-point] [--dispositions <path>]
 #   review: pre-fire code review (main-checkout harness); 0 clean, 1 findings printed, 3 no record
 #   --dispositions  review only: JSON list of {path, line, action: fixed|declined, reason}
@@ -40,7 +43,7 @@
 #   static-guards under --fire-point only warns when gh shows an open PR for the branch: that
 #                 PR is already in CI, and a refusal here would block the re-fire that fixes it.
 #                 A pushed branch with no PR, a detached HEAD or a failed gh call still fails
-#   --base        base ref for the phpunit, pytest, shell and static-guards stages (default: git config
+#   --base        base ref for the phpunit, pytest, shell, static-guards and rehearse stages (default: git config
 #                 branch.<name>.iblBase, else origin/master; a recorded parent that is gone
 #                 also means origin/master, minus the files already identical there)
 # Exit codes:
@@ -49,6 +52,7 @@
 #   1  a check failed (the message names the matrix row or the stage)
 #      (an exec-mutations row that did not trip, or a mutation revert that failed)
 #      (a phpunit subset run whose log reports No tests executed!)
+#      (a post-merge step with no pmr-step line, or a rehearsal that exited non-zero)
 #   2  usage error, including --plan with an empty value (omit the flag when there is no plan)
 #   3  prerequisite missing: vendor/bin/phpunit, python3 -m pytest, docker, the DB container, gtimeout/timeout
 #   4  the checks changed the working tree, so no pass record was written
@@ -148,9 +152,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STAGE" in
-    matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all) : ;;
+    matrix|phases|phpunit|pytest|shell|static-guards|rehearse|exec-mutations|local-mutations|review|all) : ;;
     infection) die 2 "--stage infection was removed; CI's required check \"Infection PHP (per-PR diff)\" covers mutation testing, so skip this call" ;;
-    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
+    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, rehearse, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
 esac
 case "${PREFIRE_PHPUNIT_FULL:-}" in
     ''|0|1) : ;;
@@ -1547,9 +1551,107 @@ stage_phases() {
     return 3
 }
 
+# --- rehearse stage ---------------------------------------------------------
+# Rehearses each post-merge step the branch adds or changes, before the merge. A step declares
+# itself with one line, "# pmr-step: action" or "# pmr-step: check". A check step compares a value
+# it reads with a value it expects, so it takes --rehearse: run the decision code locally, write
+# nothing, skip what only works after the merge, exit non-zero when the two values differ. A check
+# step with nothing to rehearse carries "# pmr-rehearse-waiver: <15+ chars>". Action and waived
+# steps never run here, nor does a check step that does not name the flag. Every non-zero
+# rehearsal is exit 1, a timeout included, because a rehearsal is local by contract.
+REHEARSE_DIR=bin/post-merge-steps
+REHEARSE_TIMEOUT=60
+
+# rehearse_supports <step>: true when --rehearse appears as a whole word outside a comment.
+rehearse_supports() {
+    awk '{ sub(/(^|[ \t])#.*$/, "") } /--rehearse([^A-Za-z0-9_-]|$)/ { f = 1 } END { exit !f }' "$1"
+}
+
+rehearse_one() { # <step>; 0 passed, waived or not needed, 1 refused or red, 3 no timeout binary
+    local step="$1" n kind reason rtbin rc
+    n=$(grep -c '^# pmr-step:' "$step")
+    kind=$(sed -nE 's/^# pmr-step: (action|check)[[:space:]]*$/\1/p' "$step")
+    if [ "$n" != 1 ] || [ -z "$kind" ]; then
+        say "FAIL rehearse $step needs exactly one header line, '# pmr-step: action' or '# pmr-step: check' (found ${n:-0} pmr-step line(s)). Use check when the step compares a value it reads with a value it expects" >&2
+        return 1
+    fi
+    if [ "$kind" = action ]; then
+        say "rehearse not needed: $step is an action step"
+        return 0
+    fi
+    n=$(grep -c '^# pmr-rehearse-waiver:' "$step")
+    if [ "$n" != 0 ]; then
+        reason=$(sed -nE '/^# pmr-rehearse-waiver:/{s/^[^:]*:[[:space:]]*//;s/[[:space:]]+$//;p;}' "$step")
+        if [ "$n" != 1 ] || [ "${#reason}" -lt 15 ]; then
+            say "FAIL rehearse $step needs one waiver line with a reason of 15 or more characters: '# pmr-rehearse-waiver: <15+ chars>'" >&2
+            return 1
+        fi
+        say "rehearse waived: $step: $reason"
+        return 0
+    fi
+    if ! rehearse_supports "$step"; then
+        say "FAIL rehearse $step is a check step with no --rehearse flag, so it was not run. Add the flag, or add '# pmr-rehearse-waiver: <15+ chars>'" >&2
+        return 1
+    fi
+    if command -v gtimeout >/dev/null 2>&1; then rtbin="gtimeout"
+    elif command -v timeout >/dev/null 2>&1; then rtbin="timeout"
+    else
+        say "FAIL rehearse prerequisite missing: gtimeout or timeout (brew install coreutils)" >&2
+        return 3
+    fi
+    "$rtbin" -k 5 "$REHEARSE_TIMEOUT" bash "$step" --rehearse </dev/null; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "FAIL rehearse $step --rehearse exited $rc (124 means it ran past $REHEARSE_TIMEOUT s). Fix the expected value or the decision code before the merge" >&2
+        return 1
+    fi
+    say "rehearsed: $step"
+}
+
+stage_rehearse() {
+    local rbase mb list path rc=0 seen=0 failed=0
+    if [ ! -d "$REHEARSE_DIR" ]; then
+        say "SKIP rehearse: no $REHEARSE_DIR directory"
+        return 0
+    fi
+    rbase=$(prefire_phpunit_base)
+    if ! git rev-parse --verify -q "$rbase^{commit}" >/dev/null 2>&1; then
+        if git rev-parse --verify -q "origin/$rbase^{commit}" >/dev/null 2>&1; then rbase="origin/$rbase"
+        else say "FAIL rehearse cannot resolve base '$rbase'; fetch it or pass --base <ref>" >&2; return 3; fi
+    fi
+    mb=$(git merge-base "$rbase" HEAD 2>/dev/null) || { say "FAIL rehearse found no merge-base between $rbase and HEAD" >&2; return 3; }
+    list=$(mktemp "${TMPDIR:-/tmp}/prefire-rehearse.XXXXXX") || { say "FAIL rehearse cannot create a temp file" >&2; return 3; }
+    git diff -z --name-only --no-renames "$mb" -- "$REHEARSE_DIR" > "$list" 2>/dev/null || rc=1
+    git ls-files -z --others --exclude-standard -- "$REHEARSE_DIR" >> "$list" 2>/dev/null || rc=1
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$list"; say "FAIL rehearse cannot list the changed steps against $rbase" >&2; return 3
+    fi
+    # The parent filters below read one path per line.
+    if ! tr '\0' '\n' < "$list" > "$list.nl" || ! mv -f "$list.nl" "$list"; then
+        rm -f "$list" "$list.nl"; say "FAIL rehearse cannot rewrite the step list" >&2; return 3
+    fi
+    prefire_add_tip_paths "$list" --name-only
+    prefire_drop_landed "$list" # rehearse
+    while IFS= read -r path; do
+        case "$path" in "$REHEARSE_DIR"/*) : ;; *) continue ;; esac # the tip diff is not path-limited
+        case "${path#"$REHEARSE_DIR"/}" in */*|*.md) continue ;; esac
+        [ -f "$path" ] || continue # rehearse: a deleted step has nothing to run
+        seen=$((seen + 1))
+        rehearse_one "$path"; rc=$?
+        if [ "$rc" -eq 3 ]; then rm -f "$list"; return 3; fi
+        [ "$rc" -eq 0 ] || failed=1
+    done < "$list"
+    rm -f "$list"
+    [ "$failed" -eq 0 ] || return 1
+    if [ "$seen" -eq 0 ]; then
+        say "SKIP rehearse: no new or changed step under $REHEARSE_DIR against $rbase"
+        return 0
+    fi
+    say "rehearse passed ($seen step(s))"
+}
+
 # --- run --------------------------------------------------------------------
 case "$STAGE" in
-    all) STAGES="phases matrix phpunit pytest shell static-guards local-mutations" ;;
+    all) STAGES="phases matrix phpunit pytest shell static-guards rehearse local-mutations" ;;
     *)   STAGES="$STAGE" ;;
 esac
 

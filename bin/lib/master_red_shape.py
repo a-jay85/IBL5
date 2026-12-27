@@ -789,6 +789,14 @@ PHP_HEAD = r"(?:\s*<\?php\b)?(?:\s*(?:declare\s*\([^)]*\)|namespace\s+[\w\\]+|us
 PHP_REACH = re.compile(
     r"(?<![$>:\w])(?:eval|class_alias|define|putenv|ini_set|set_include_path|date_default_timezone_set|spl_autoload_\w+|stream_wrapper_\w+)\s*\("
     r"|(?<![$>:\w])(?:include|require)(?:_once)?\b")
+# A global, a superglobal or a static property keeps its value for the next test file. Many good
+# tests write one too, so a new file that does goes to the owner. Reading one is fine.
+PHP_KEYS = r"(?:\s*\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\s*"
+PHP_KEPT = r"\$(?:GLOBALS|_(?:SESSION|GET|POST|SERVER|COOKIE|ENV|REQUEST|FILES))\b|(?<![$\w])(?P<owner>[\w\\]+)\s*::\s*\$(?P<name>\w+)"
+PHP_SET = r"(?:(?:[-+*/.%&|^]|\*\*|<<|>>|\?\?)?=(?![=>])|\+\+|--)"
+PHP_KEEPS = re.compile(
+    rf"(?:{PHP_KEPT}){PHP_KEYS}{PHP_SET}|(?:\+\+|--|\bunset\s*\((?:[^();]*,)?)\s*(?:{PHP_KEPT.replace('?P<owner>', '?P<owner2>').replace('?P<name>', '?P<name2>')})"
+    r"|(?<![$>:\w])global\s+\$")
 # A function or a class inside a method exists for every file once the method runs.
 PHP_NESTED = re.compile(
     r"(?<!public )(?<!private )(?<!protected )(?<!static )(?<!final )\bfunction\s+&?\w+\s*\("
@@ -820,6 +828,12 @@ def php_reaches(path, text):
         level -= char == "}"
         flat.append(char if level else " ")
         level += char == "{"
+    for hit in PHP_KEEPS.finditer(body):
+        owner, name = hit["owner"] or hit["owner2"], hit["name"] or hit["name2"]
+        # Only this class uses a static property that it declares itself.
+        own = owner in ("self", "static") and re.search(rf"\bstatic\s+(?:[?\w\\|]+\s+)?\${name}\b", body)
+        if not own:
+            return True
     return bool(PHP_REACH.search(body) or PHP_NESTED.search("".join(flat)))
 
 

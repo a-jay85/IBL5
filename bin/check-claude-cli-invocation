@@ -956,6 +956,8 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
                 # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
                 if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
                 a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
+                # A value word of its own can glob too. Pass 1 reports it, so pass 2 does not.
+                if (!perm_pass2 && perm_glob(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
             }
             continue
         }

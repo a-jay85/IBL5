@@ -328,6 +328,125 @@ nts_check "test-only guard: proceeds with the flag" "$NTS_GUARD_RC" 0
 nts_check "test-only guard: says it proceeds" "$(nts_text "$NTS_T/guard.err" 'working set is test-only; proceeding')" yes
 rm -rf "$NTS_T"
 
+# --- exit 14: detached HEAD ------------------------------------------------
+# rc14_case <kind>: builds a repo with a real linked worktree, runs the shipped rc14 and
+# env-breaker blocks, leaves results in $NTS_T.
+rc14_case() {
+    local kind="$1"
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/night/queue" "$NTS_T/handoff" "$NTS_T/lock" "$NTS_T/wts"
+    : > "$NTS_T/night/queue/p1.md"; : > "$NTS_T/handoff/p1.md.json"; : > "$NTS_T/handoff-present"
+    printf 'earlier line\npost-plan-now: refusing to run on HEAD\n' > "$NTS_T/run.log"
+    nts_git init -q -b master "$NTS_T/repo"
+    echo base > "$NTS_T/repo/f.txt"
+    nts_git -C "$NTS_T/repo" add f.txt
+    nts_git -C "$NTS_T/repo" commit -q -m base
+    nts_git -C "$NTS_T/repo" update-ref refs/remotes/origin/master HEAD
+    nts_git -C "$NTS_T/repo" worktree add -q -b p1 "$NTS_T/wts/p1"
+    if [ "$kind" = rebase ]; then
+        echo branch > "$NTS_T/wts/p1/f.txt"
+        nts_git -C "$NTS_T/wts/p1" commit -q -am branch
+        echo other > "$NTS_T/repo/f.txt"
+        nts_git -C "$NTS_T/repo" commit -q -am other
+        nts_git -C "$NTS_T/wts/p1" rebase -q master > "$NTS_T/rebase.out" 2>&1 || true
+    else
+        nts_git -C "$NTS_T/wts/p1" checkout -q --detach
+        nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m work
+        : > "$NTS_T/wts/p1/new.txt"
+    fi
+    {
+        cat <<'EOS'
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+EOS
+        nts_fn automouse_branch_for_plan
+        nts_fn automouse_worktree_for_plan
+        nts_fn dispose_plan_postplan_detached_head
+        # An unreadable worktree: neither the handoff nor the slug resolves.
+        if [ "$kind" = unreadable ]; then echo 'automouse_worktree_for_plan() { return 1; }'; fi
+        cat <<'EOS'
+dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
+note_skip() { echo "$1" >> "$T/notes"; }
+note_stop() { :; }
+refund_attempt() { echo refund >> "$T/breaker"; }
+write_env_stop_report() { :; }
+phase_env_error() { return 1; }
+phase_stalled() { return 1; }
+REPO="$T"; NIGHTLY_DIR="$T/night"; HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"; WORKTREES_ROOT="$T/wts"
+ATTEMPT_FILE="$T/a"; FAILURE_FILE="$T/f"; CAP_REFUND_FILE="$T/c"; PREFIRE_REFUND_FILE="$T/p"
+PP_WORKTREE="$T/wts/p1"; PP_START_MARKER="$T/start"; CURRENT_LOCK="$T/lock"
+PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1; PP_STATUS=14; PP_TERMINAL=0
+PP_PREFIRE_DEFERRED=0; PP_DUR=1; MIN_VIABLE_SECS=60; STALL_KILL_SECS=60
+HANDOFF_FILE="$T/handoff-present"
+for _nts in 1; do
+EOS
+        nts_block postplan-rc14-detached-head
+        echo 'echo "$PP_TERMINAL" > "$T/terminal"'
+        nts_block postplan-env-breaker
+        printf 'echo next > "$T/continued"\ndone\n'
+    } > "$NTS_T/drive.sh"
+    (cd "$NTS_T/repo" && T="$NTS_T" bash "$NTS_T/drive.sh") > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts rc14 $kind driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+    NTS_REPORT="$NTS_T/night/reports/$(date +%Y-%m-%d)-skipped-p1.md"
+}
+
+nts_check "rc14: block extracted" "$([ -n "$(nts_block postplan-rc14-detached-head)" ] && echo yes || echo no)" yes
+
+rc14_case detached
+NTS_SHA=$(nts_git -C "$NTS_T/wts/p1" rev-parse --short HEAD 2>/dev/null || echo gone)
+# rc14: plan moves to skipped/, breaker does not trip
+nts_check "rc14: verdict is terminal" "$(cat "$NTS_T/terminal" 2>/dev/null || true)" 1
+nts_check "rc14: plan moves to skipped/" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "rc14: plan left queue/" "$(nts_has "$NTS_T/night/queue/p1.md")" no
+nts_check "rc14: breaker does not trip" "$(nts_has "$NTS_T/breaker")" no
+nts_check "rc14: loop goes on" "$(nts_has "$NTS_T/continued")" yes
+nts_check "rc14: one skip note" "$(grep -c . "$NTS_T/notes" 2>/dev/null || true)" 1
+nts_check "rc14: plan lock released" "$(nts_has "$NTS_T/lock")" no
+nts_check "rc14: handoff removed" "$(nts_has "$NTS_T/handoff/p1.md.json")" no
+# rc14: worktree and its commit survive, report names them
+nts_check "rc14: worktree survives" "$(nts_has "$NTS_T/wts/p1")" yes
+nts_check "rc14: untracked file survives" "$(nts_has "$NTS_T/wts/p1/new.txt")" yes
+nts_check "rc14: detached commit survives" "$(nts_git -C "$NTS_T/wts/p1" log -1 --format=%s 2>/dev/null || true)" work
+nts_check "rc14: report carries the owner hold" "$(nts_line "$NTS_REPORT" 'automouse-hold: task-report')" yes
+nts_check "rc14: report names the worktree" "$(nts_line "$NTS_REPORT" "Worktree: $NTS_T/wts/p1")" yes
+nts_check "rc14: report names the branch" "$(nts_line "$NTS_REPORT" 'Branch: p1')" yes
+nts_check "rc14: report names the sha" "$(nts_line "$NTS_REPORT" "HEAD sha: $NTS_SHA")" yes
+nts_check "rc14: report counts commits ahead" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/master: 1')" yes
+nts_check "rc14: report counts uncommitted files" "$(nts_line "$NTS_REPORT" 'Uncommitted files: 1')" yes
+nts_check "rc14: no rebase line without a rebase" "$(nts_text "$NTS_REPORT" 'A rebase is in progress.')" no
+rm -rf "$NTS_T"
+
+rc14_case rebase
+nts_check "rc14: rebase in progress is named" "$(nts_line "$NTS_REPORT" 'A rebase is in progress.')" yes
+rm -rf "$NTS_T"
+
+rc14_case unreadable
+nts_check "rc14: unreadable worktree still moves to skipped/" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "rc14: unreadable worktree does not abort the caller" "$(nts_has "$NTS_T/continued")" yes
+nts_check "rc14: unreadable sha reads unknown" "$(nts_line "$NTS_REPORT" 'HEAD sha: unknown')" yes
+nts_check "rc14: unreadable commits ahead reads unknown" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/master: unknown')" yes
+nts_check "rc14: unreadable uncommitted count reads unknown" "$(nts_line "$NTS_REPORT" 'Uncommitted files: unknown')" yes
+rm -rf "$NTS_T"
+
+# only 14 disposes
+NTS_T=$(mktemp -d)
+{
+    printf 'set -euo pipefail\n'
+    cat <<'EOS'
+dispose_plan_postplan_detached_head() { echo "$PP_STATUS" >> "$T/calls"; }
+note_skip() { :; }
+NIGHTLY_DIR="$T"; PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1
+for PP_STATUS in $(seq 0 255); do
+    PP_TERMINAL=0
+EOS
+    nts_block postplan-rc14-detached-head
+    printf 'done\n'
+} > "$NTS_T/drive.sh"
+T="$NTS_T" bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+    || { echo "FAIL: nts rc14 sweep driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+nts_check "only 14 disposes" "$(cat "$NTS_T/calls" 2>/dev/null || true)" 14
+rm -rf "$NTS_T"
+
 [ "$NTS_FAIL" -eq 0 ] || exit 1
 # post-plan refusals (rc=5 and rc=14, backlog#2761): end
 set -u

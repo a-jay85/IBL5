@@ -1753,6 +1753,63 @@ dispose_plan_postplan_nothing_to_ship() {
     fi
 }
 
+# Disposition for a post-plan-now exit 14: the IBL5 worktree is on a detached HEAD,
+# for example mid-rebase. A retry gives the same answer, so the plan goes to skipped/
+# and the loop goes on. The worktree, branch and stack are left as they are.
+# Args: plan_name plan_slug log_before.
+dispose_plan_postplan_detached_head() {
+    local plan_name="$1" plan_slug="$2" log_before="$3"
+    local reports_dir
+    # Resolved first: the housekeeping below deletes the handoff these two read.
+    local wt br gd held="" head ahead dirty
+    wt=$(automouse_worktree_for_plan "$1" "$2") || wt=""
+    # git -C "" runs in the current directory, which is the runner's own checkout.
+    [ -n "$wt" ] || wt="/worktree-unknown"
+    br=$(automouse_branch_for_plan "$1" "$2") || br=""
+    head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null) || head="unknown"
+    ahead=$(git -C "$wt" rev-list --count origin/master..HEAD 2>/dev/null) || ahead="unknown"
+    if dirty=$(git -C "$wt" status --porcelain 2>/dev/null); then
+        dirty=$(printf '%s' "$dirty" | grep -c '' || true)
+    else
+        dirty="unknown"
+    fi
+    for gd in rebase-merge rebase-apply; do
+        gd=$(git -C "$wt" rev-parse --path-format=absolute --git-path "$gd" 2>/dev/null) || continue
+        [ -d "$gd" ] && held="A rebase is in progress."
+    done
+    printf '[%s] %s postplan terminal (rc=14, detached HEAD) — moving to skipped/\n' \
+        "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"
+    reports_dir="$NIGHTLY_DIR/reports"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
+    dispose_entry "$plan_name" skipped
+    touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "${HANDOFF_DIR:?}/${plan_name:?}.json"
+    {
+        printf 'Plan "%s" was skipped. post-plan-now refused because its worktree is on a detached HEAD (exit 14). Running it again will not change that.\n\n' \
+            "$plan_slug"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        printf 'Worktree: %s\n' "$wt"
+        printf 'Branch: %s\n' "${br:-unknown}"
+        printf 'HEAD sha: %s\n' "$head"
+        printf 'Commits ahead of origin/master: %s\n' "$ahead"
+        printf 'Uncommitted files: %s\n\n' "$dirty"
+        if [ -n "$held" ]; then printf '%s\n\n' "$held"; fi
+        printf 'The worktree was kept. No PR was opened by this run.\n\n'
+        printf 'Fix:\n  1. cd %s\n  2. If a rebase is open, finish it with git rebase --continue, or drop it with git rebase --abort\n  3. Make sure the branch is checked out and holds the commits\n  4. bin/post-plan-now\n\n' "$wt"
+        printf '## Post-plan log tail\n\n```\n'
+        sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
+        printf '\n```\n'
+    } > "$reports_dir/$(date +%Y-%m-%d)-skipped-${plan_slug}.md"
+    rm -f "${PP_START_MARKER:-}"
+    if [ -n "${CURRENT_LOCK:-}" ]; then
+        rm -rf "${CURRENT_LOCK:?}" 2>/dev/null || true
+        CURRENT_LOCK=""
+    fi
+    # Worktree kept on purpose: a detached HEAD can hold commits that no branch names.
+}
+
 # Disposition for a post-plan-now exit 3 (a ship block: a rebase
 # conflict the auto-resolver refused, or a local pre-commit/pre-push gate denial;
 # see bin/post-plan-now's exit-code header). Retrying never clears either cause.
@@ -4207,6 +4264,16 @@ fi
             note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native work left in the worktree is described in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
         # postplan-rc13-nothing-to-ship: end
+        # postplan-rc14-detached-head: begin
+        # post-plan-now exit 14 = the worktree is on a detached HEAD, for example mid-rebase.
+        # It exits in about a second with the handoff present, which the breaker below would
+        # read as environmental and refund forever (backlog#2761). The worktree is kept.
+        if [ "$PP_STATUS" -eq 14 ]; then
+            PP_TERMINAL=1 # rc=14 is a verdict on the plan
+            dispose_plan_postplan_detached_head "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
+            note_skip "$PLAN_SLUG is on a detached HEAD, for example a rebase that never finished, so it did not ship. It was moved to skipped/ and its worktree was kept. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        # postplan-rc14-detached-head: end
         # postplan-rc8-declined: begin
         # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
         # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.

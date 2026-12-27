@@ -46,8 +46,8 @@ EB_ONLY="${1:-${EB_ONLY:-}}"
 case "$EB_ONLY" in
     ''|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge) ;;
     PF1|PF2|PF3|PF4|PF5) ;;
-    pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile) ;;
-    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge|PF1|PF2|PF3|PF4|PF5]" >&2; exit 2 ;;
+    pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|dirty-presync|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile) ;;
+    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|dirty-presync|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge|PF1|PF2|PF3|PF4|PF5]" >&2; exit 2 ;;
 esac
 eb_want() { [ -z "$EB_ONLY" ] || [ "$EB_ONLY" = "$1" ]; }
 
@@ -1364,6 +1364,40 @@ assert_eq "D1b: exactly one claim of the plan" \
 want      "D1b: report names the DIRTY verdict" \
           "$(cat "$E2_NDIR/reports/"*-skipped-divdirty.md 2>/dev/null || true)" "worktree needs manual resolution (DIVERGED-DIRTY)"
 
+# ── D1c/D1d: BEHIND-DIRTY is skipped only when origin/<branch> has commits HEAD lacks ──
+D1C_WT="$E2_WTROOT/behdirty"
+# behdirty_wt <n>: a worktree whose origin/behdirty holds n commits its HEAD lacks.
+behdirty_wt() {
+    git init -q -b behdirty "$D1C_WT"
+    git -C "$D1C_WT" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+    git -C "$D1C_WT" -c user.name=t -c user.email=t@t commit -q --allow-empty -m remote
+    git -C "$D1C_WT" update-ref refs/remotes/origin/behdirty HEAD
+    git -C "$D1C_WT" reset -q --hard "HEAD~$1"
+}
+echo ""
+echo "# D1c: BEHIND-DIRTY with new commits on origin/<branch> → skipped/ after one claim"
+reset_e2
+write_e2_plan behdirty
+behdirty_wt 1
+STUB_WT_VERDICT=BEHIND-DIRTY WORKTREES_ROOT="$E2_WTROOT" run_e2 > /dev/null 2>&1
+D1C_LOG="$(e2_logtxt)"
+assert_eq "D1c: exactly one claim of the plan" \
+          "$(printf '%s\n' "$D1C_LOG" | grep -c 'behdirty SKIPPING: worktree needs manual resolution' || true)" "1"
+want      "D1c: report names the BEHIND-DIRTY verdict" \
+          "$(cat "$E2_NDIR/reports/"*-skipped-behdirty.md 2>/dev/null || true)" "worktree needs manual resolution (BEHIND-DIRTY)"
+assert_present "D1c: the worktree is kept" "$D1C_WT/.git"
+
+echo ""
+echo "# D1d: BEHIND-DIRTY against master only still runs the plan"
+reset_e2
+write_e2_plan behdirty
+behdirty_wt 0
+STUB_WT_VERDICT=BEHIND-DIRTY WORKTREES_ROOT="$E2_WTROOT" run_e2 > /dev/null 2>&1
+D1D_LOG="$(e2_logtxt)"
+want        "D1d: the sync verdict was read" "$D1D_LOG" "behdirty wt-sync --only: BEHIND-DIRTY"
+want_absent "D1d: the plan is not skipped"   "$D1D_LOG" "SKIPPING: worktree needs manual resolution"
+rm -rf "$D1C_WT"
+
 # ── D2: dispose_entry fails (queue lock held) → attempt stays counted, cap bounds it ──
 echo ""
 echo "# D2: failed disposal keeps the attempt counted, so MAX_ATTEMPTS still ends the re-claims"
@@ -1597,6 +1631,26 @@ pf_plan() {
         "$E2_PP_WT" "$1.md" > "$E2_NDIR/handoff/$1.md.json"
 }
 pf_envstops() { find "$E2_NDIR/reports" -name '*-env-stop-*' 2>/dev/null | wc -l | tr -d ' '; }
+
+if eb_want dirty-presync; then
+    echo ""
+    echo "# dirty-presync: a dirty-worktree refusal skips the plan and runs the next one"
+    rep_reset; pf_stub 0; pf_plan pfa; pf_plan pfb
+    # Same stub, but the first call refuses the worktree the way post-plan-now does.
+    sed 's/^    exit 10$/    echo "RESULT: post-plan BLOCKED — dirty worktree (presync BEHIND-DIRTY) kind=presync-dirty; nothing was changed"; exit 1/' \
+        "$PF_PPN" > "$E2_ROOT/ppn-dirty" && cat "$E2_ROOT/ppn-dirty" > "$PF_PPN"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    want           "dirty-presync: the refusal is logged"       "$PF_LOG" "PRESYNC BEHIND-DIRTY: post-plan refused the dirty worktree"
+    assert_present "dirty-presync: plan moved to skipped/"      "$E2_NDIR/skipped/pfa.md"
+    assert_absent  "dirty-presync: plan is not filed as done"   "$E2_NDIR/done/pfa.md"
+    assert_absent  "dirty-presync: handoff removed"             "$E2_NDIR/handoff/pfa.md.json"
+    want           "dirty-presync: report names the verdict" \
+                   "$(cat "$E2_NDIR/reports/"*-skipped-pfa.md 2>/dev/null || true)" "worktree needs manual resolution (BEHIND-DIRTY)"
+    assert_present "dirty-presync: second plan ran to done"     "$E2_NDIR/done/pfb.md"
+    assert_eq      "dirty-presync: no env-stop report"          "$(pf_envstops)" "0"
+    assert_present "dirty-presync: the worktree is kept"        "$E2_PP_WT/post-plan-now"
+fi
 
 if eb_want PF1; then
     echo ""

@@ -2392,6 +2392,72 @@ class LiveGit:
         tip = out.split()[0] if out.strip() else ""
         return (bool(tip) and tip == self.head(), None)
 
+    def _rev_shas(self, *args: str) -> list[str]:
+        rc, out = self._run_out(*args)
+        if rc != 0:  # fail closed on an unreadable range
+            raise HarnessError("push-failed", f"lost-commit check could not read history: {out[:300]}",
+                               output=out)
+        # _run_out may carry stderr warnings; keep full SHAs only.
+        return [s for s in out.split() if len(s) == 40 and set(s) <= set("0123456789abcdef")]
+
+    def _commits_push_would_drop(self, remote: str, branch: str, lease: str) -> list[str]:
+        """Commits on the lease tip that this push would erase and this branch never held.
+
+        The lease only proves the remote has not moved since the last fetch. A fetch that
+        saw someone else's commits (a merged stacked child, backlog#2685) satisfies it.
+        A commit is safe when HEAD, any past tip of this local branch, master, or the
+        declared parent branch reaches it, or when one of those tips holds the same patch.
+        That keeps rebases, amends, squashes and GitHub update-branch merges pushable.
+        A clean merge commit is not listed itself; the commits it brings in are. A merge
+        commit with its own edits (a conflict resolution, a hand edit) is listed too."""
+        rc, _ = self._run_out("diff-tree", "--quiet", lease, "HEAD")
+        if rc == 0:  # same tree: nothing to lose
+            return []
+        # A HEAD log also records detached visits and aborted rebases, so it proves nothing.
+        rc, out = self._run_out("reflog", "show", "--format=%H",
+                                f"refs/heads/{branch}")  # branch log only
+        reflog = list(dict.fromkeys(
+            s for s in out.split() if len(s) == 40)) if rc == 0 else []
+        known = ["HEAD", *reflog]
+        master_ref = f"refs/remotes/{remote}/master"
+        rc, _ = self._run_out("rev-parse", "--verify", "--quiet", master_ref)
+        known_base = [master_ref] if rc == 0 else []
+        # A stacked branch also takes commits from its declared parent (name, or a legacy SHA).
+        rc, out = self._run_out("config", "--get", f"branch.{branch}.iblBase")
+        parent = out.strip() if rc == 0 else ""
+        if parent not in ("", "master"):
+            for ref in (f"refs/remotes/{remote}/{parent}", parent):
+                rc, _ = self._run_out("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+                if rc == 0:
+                    known_base.append(ref)  # parent commits stay on the parent
+                    break
+        at_risk = self._rev_shas("rev-list", "--no-merges", lease, "--not", *known, *known_base)
+        for tip in known:
+            if not at_risk:
+                break
+            unmatched = set(self._rev_shas(
+                "rev-list", "--no-merges", "--cherry-pick", "--right-only",
+                f"{tip}...{lease}", *(["--not", *known_base] if known_base else [])))
+            at_risk = [s for s in at_risk if s in unmatched]
+        merges = self._rev_shas("rev-list", "--merges", lease, "--not", *known, *known_base)
+        dropped = at_risk + [m for m in merges if self._merge_has_own_edits(m)]
+        # A remote squash gives new patch ids, but a tree this branch once had holds no new
+        # work. gitutil.owned_remote_tip accepts such a tip before the local rebase.
+        # `known` already covers a lease that is itself an old tip.
+        if dropped and any(self._run_out("diff-tree", "--quiet", tip, lease)[0] == 0
+                           for tip in reflog[1:] if tip != lease):
+            return []
+        return dropped
+
+    def _merge_has_own_edits(self, sha: str) -> bool:
+        """True when the merge commit differs from what git's own merge of its parents gives.
+        No commit list shows such an edit, so a push that drops the merge loses it."""
+        try:
+            return bool(self._run("show", "--remerge-diff", "--format=", sha).strip())
+        except HarnessError as exc:  # fail closed: an unreadable merge may hold edits
+            raise HarnessError("push-failed", f"lost-commit check could not read merge {sha[:12]}: "
+                               f"{exc}"[:400]) from exc
+
     def push(self) -> None:
         if not self.push_remote:
             raise HarnessError("push-disabled",
@@ -2421,6 +2487,16 @@ class LiveGit:
                                    f"stale-lease: {remote} holds refs/heads/{branch} ({sha}) "
                                    f"but this worktree has no refs/remotes/{remote}/{branch}")
             lease = _ZERO_SHA
+
+        if lease != _ZERO_SHA:
+            would_drop = self._commits_push_would_drop(remote, branch, lease)
+            if would_drop:
+                shown = ", ".join(s[:12] for s in would_drop[:5])
+                raise HarnessError(
+                    "remote-head-diverged",  # terminal: never retried as a stale lease
+                    f"{remote}/{branch} ({lease[:12]}) holds {len(would_drop)} commit(s) this "
+                    f"branch never had: {shown}. Pushing would erase them. "
+                    f"Run `git rebase {remote}/{branch}`, then re-run post-plan.")
 
         def _push_once() -> None:
             rc, out = self._run_out("push", f"--force-with-lease=refs/heads/{branch}:{lease}",

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# <!-- no-adr: test harness for an existing gate; follows the bin/test-check-* pattern -->
+set -euo pipefail
+
+# Test harness for how bin/check-claude-cli-invocation reads printf arguments (backlog#2211).
+# Part 1 scans one-line fixtures. Part 2 runs the gate's own pf_* awk functions and compares
+# their output with what bash printf writes for the same format and arguments.
+#
+# Usage: bin/test-check-claude-cli-printf-slots
+
+PASS=0
+FAIL=0
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/lib/usage-test-isolation.sh"
+usage_test_isolate "$T/usage"
+SCRIPT="$HERE/check-claude-cli-invocation"
+
+# chk NAME WANT: stdin is the fixture body, which starts on line 2 of the scanned file.
+# WANT is "clean" (rc 0, no output) or the class of a finding reported at line 2.
+chk() {
+    local name="$1" want="$2" out rc=0
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" "$T/$name.sh" 2>&1) || rc=$?
+    if [ "$want" = clean ]; then
+        if [ "$rc" -eq 0 ] && [ -z "$out" ]; then pass "$name"; else fail "$name (rc=$rc, want clean; output: $out)"; fi
+        return 0
+    fi
+    case "$rc:$out" in
+        1:*"$name.sh:2: $want:"*) pass "$name" ;;
+        *) fail "$name (rc=$rc, want $want at line 2; output: $out)" ;;
+    esac
+}
+
+# --- the three shapes in backlog#2211 ---
+chk shape_a_quoted_arg permission <<'FIX'
+printf '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk shape_b_claude_bin permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$CLAUDE_BIN" > r.sh
+FIX
+chk shape_c_bare_claude permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' claude > r.sh
+FIX
+
+# --- other ways to fill a slot ---
+chk unquoted_format permission <<'FIX'
+printf %s 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk b_slot permission <<'FIX'
+printf '%b\n' 'timeout 600 claude -p x --dangerously-skip-permission\x73' > r.sh
+FIX
+chk format_reuse permission <<'FIX'
+printf '%s\n' 'echo hi' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk double_dash permission <<'FIX'
+printf -- '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk two_slots permission <<'FIX'
+printf '%s %s\n' 'claude' '-p x --dangerously-skip-permissions' > r.sh
+FIX
+chk dq_arg permission <<'FIX'
+printf '%s\n' "timeout 600 claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk dq_escaped_subst permission <<'FIX'
+printf '%s\n' "v=\$(timeout 600 claude -p x --dangerously-skip-permissions)" > r.sh
+FIX
+chk ansi_c_arg permission <<'FIX'
+printf '%s\n' $'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk q_slots permission <<'FIX'
+printf '%q ' timeout 600 claude -p x --dangerously-skip-permissions > r.sh
+FIX
+chk number_slot_first permission <<'FIX'
+printf 'sleep %d\n%s\n' 3 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk redirect_first permission <<'FIX'
+printf > r.sh '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk missing_arg_joins_flag permission <<'FIX'
+printf 'timeout 600 claude -p x --dangerously%s-skip-permissions\n' > r.sh
+FIX
+chk lookup_in_slot permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$(command -v claude)" > r.sh
+FIX
+chk into_variable permission <<'FIX'
+printf -v s '%s' 'timeout 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk variable_format permission <<'FIX'
+printf "$fmt" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+
+# --- must stay silent ---
+chk value_in_variable clean <<'FIX'
+printf 'timeout 600 claude -p x --model %s\n' "$M" > r.sh
+FIX
+chk value_with_default clean <<'FIX'
+printf 'timeout 600 claude -p x --model %s\n' "${M:-${D}}" > r.sh
+FIX
+chk value_from_command clean <<'FIX'
+printf 'timeout 600 claude -p x --model %s\n' "$(pick model)" > r.sh
+FIX
+chk no_slot_ignores_args clean <<'FIX'
+printf 'hi\n' 'timeout 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk lowercase_bin_is_2191 clean <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$bin" > r.sh
+FIX
+chk marker_silences clean <<'FIX'
+printf '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh # claude-cli-ok: fixture
+FIX
+
+# --- prose near misses: an argument gets the verdict the same words get as a format ---
+chk prose_no_flag clean <<'FIX'
+printf '%s\n' "claude exited 3" >&2
+FIX
+chk prose_flag_as_format no-timeout <<'FIX'
+printf 'claude -p exited\n' >&2
+FIX
+chk prose_flag_as_arg no-timeout <<'FIX'
+printf '%s\n' "claude -p exited" >&2
+FIX
+
+# --- part 2: compare pf_expand with bash printf ---
+EXP="$T/expand.awk"
+: > "$EXP"
+for fn in pf_decode pf_quote pf_expand; do
+    n="$(grep -c "^function $fn(" "$SCRIPT" || true)"
+    if [ "$n" = 1 ]; then pass "anchor_$fn"; else fail "anchor_$fn ($n definitions, want 1)"; fi
+    sed -n "/^function $fn(/,/^}/p" "$SCRIPT" >> "$EXP"
+done
+{
+    echo 'BEGIN { sq = sprintf("%c", 39)'
+    grep '^    PF_ESC\[' "$SCRIPT" || true
+    echo 'n = ENVIRON["PF_N"] + 0'
+    echo 'for (i = 1; i <= n; i++) { pa[i] = ENVIRON["PF_A" i]; pk[i] = 1 }'
+    echo 'printf "%s", pf_expand(ENVIRON["PF_F"], n) }'
+} >> "$EXP"
+
+# same NAME FORMAT [ARG...]: the trailing dot keeps final newlines in both captures.
+same() {
+    local name="$1" f="$2" want got a i=0
+    shift 2
+    local e=("PF_F=$f" "PF_N=$#")
+    for a in "$@"; do i=$((i + 1)); e+=("PF_A$i=$a"); done
+    # shellcheck disable=SC2059
+    want="$(printf -- "$f" "$@" 2> /dev/null; echo .)"
+    got="$(env "${e[@]}" awk -f "$EXP" 2>&1; echo .)"
+    if [ "$got" = "$want" ]; then pass "bash_$name"; else fail "bash_$name (want $(printf '%q' "$want"), got $(printf '%q' "$got"))"; fi
+}
+same reuse '%s\n' a b c
+same reuse_partial '%s-%s\n' a b c
+same percent '%%s %s' x
+same b_escapes '%b' 'a\tb\x41\0101\101'
+same s_keeps_escapes '%s' 'a\tb'
+same b_stop '%b|%s' 'x\cy' z
+same b_dquote '%b' 'a\"b'
+same b_squote '%b' "a\\'b"
+same b_question '%b' 'a\?b'
+same format_quotes 'a\"b\?c'
+same width '[%5s][%-5s]' ab cd
+same precision '%.3s' abcdef
+same star_width '%*s|' 6 ab
+same star_left '%-*s|' 6 ab
+same star_negative '%*s|' -6 ab
+same star_precision '%.*s|' 2 abcd
+same zero_precision '%.0s-' 1 2 3
+same escaped_percent '\x25s' q
+same backslash_percent 'a\%s' q
+same double_backslash '\\n%s' x
+same chars '%c%c' xyz pq
+same no_slot 'none' a b
+same no_args '%s %s'
+same q_plain '%q' plain
+same format_c '%s\c%s' a b
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

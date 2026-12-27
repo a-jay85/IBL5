@@ -66,7 +66,8 @@ class ManualTestingResult:
 def pending_rows(body: str) -> list[tuple[str, str, bool]]:
     """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section.
 
-    A heading inside a fence or HTML block neither starts nor ends the section.
+    A heading inside a fence or HTML block neither starts nor ends the section, and a row
+    there is an example. mark_hidden_lines in the two row scripts hides at least these lines.
     """
     from harness.classify import hidden_line_starts
 
@@ -77,14 +78,15 @@ def pending_rows(body: str) -> list[tuple[str, str, bool]]:
     pos = 0
     for raw in body.splitlines(keepends=True):
         line = raw.rstrip("\r\n")
-        is_heading = line.startswith("## ") and pos not in hidden
+        is_hidden = pos in hidden
+        is_heading = line.startswith("## ") and not is_hidden
         pos += len(raw)
         if is_heading and line.startswith("## Manual Testing"):
             in_sec = True
             continue
         if in_sec and is_heading:
             break
-        if in_sec:
+        if in_sec and not is_hidden:
             section.append(line)
     result: list[tuple[str, str, bool]] = []
     for line in section:

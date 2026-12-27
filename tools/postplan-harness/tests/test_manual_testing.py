@@ -1,8 +1,10 @@
 """Tests for harness.manual_testing — Phase 6.7 execution logic."""
 import os
 import re
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -266,6 +268,75 @@ def test_pending_rows_skips_a_fenced_example():
 def test_pending_rows_fenced_heading_does_not_end_the_section():
     body = "## Manual Testing\n\n```\n## Notes\n```\n\n- [ ] **Row 1** — real\n\n## Notes\n- [ ] **Row 2** — no\n"
     assert [r[0] for r in mt.pending_rows(body)] == ["Row 1"]
+
+
+_EXAMPLES = pytest.mark.parametrize("opener,closer", [
+    ("```markdown", "```"), ("~~~~", "~~~~"), ("  ````md", "  `````"),
+    ("<!-- example", "-->"), ("<pre>", "</PRE>")])
+
+
+@_EXAMPLES
+def test_pending_rows_skips_a_hidden_row_in_the_section(opener, closer):
+    body = f"## Manual Testing\n\n{opener}\n- [ ] **Row 1** — example\n{closer}\n\n- [ ] **Row 1** — real\n"
+    assert [r[1] for r in mt.pending_rows(body)] == ["— real"]
+
+
+SCRIPTS = Path(__file__).resolve().parents[3] / ".claude/review-shared/scripts"
+
+
+def _run_row_script(tmp_path, name, body):
+    """Run a row script with its machine paths moved to tmp_path and fake `gh` and `curl`.
+    Returns (stdout, the body `gh pr edit` was given or None)."""
+    text = (SCRIPTS / name).read_text()
+    text = text.replace('"/tmp/', f'"{tmp_path}/')
+    text = text.replace("/Users/ajaynicolas/GitHub/IBL5-worktrees", str(tmp_path / "wts"))
+    (tmp_path / "wts/slug").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    (tmp_path / "body").write_text(body)
+    fakes = {"gh": f'[ "$2" = view ] && cat "{tmp_path}/body" || cp "$5" "{tmp_path}/edited"',
+             "curl": "printf '200 '"}
+    for tool, line in fakes.items():
+        (tmp_path / "bin" / tool).write_text(f"#!/bin/sh\n{line}\n")
+        (tmp_path / "bin" / tool).chmod(0o755)
+    (tmp_path / name).write_text(text)
+    env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
+    out = subprocess.run(["bash", str(tmp_path / name), "7", "slug"], env=env, check=True,
+                         capture_output=True, text=True, timeout=30).stdout
+    edited = tmp_path / "edited"
+    return out, edited.read_text() if edited.exists() else None
+
+
+@_EXAMPLES
+def test_a_passing_example_does_not_tick_the_real_row(tmp_path, opener, closer):
+    """The example names a page that loads. The real row needs a person to look."""
+    body = (f"{opener}\n## Manual Testing\n\n- [ ] **Row 1** — /ibl5/index.php loads\n{closer}\n\n"
+            "## Manual Testing\n\n- [ ] **Row 1** — the page looks right\n"
+            "- [ ] **Row 2** — /ibl5/index.php loads\n")
+    out, _ = _run_row_script(tmp_path, "manual-rows.sh", body)
+    assert out.splitlines() == ["ROW Row 1 SKIP-HUMAN", "ROW Row 2 PASS", "MANUAL-ROWS-COMPLETE"]
+    _, edited = _run_row_script(tmp_path, "tick-rows.sh", body)
+    assert edited == body.replace("[ ] **Row 2**", "[x] **Row 2**")
+
+
+@_EXAMPLES
+def test_tick_leaves_an_example_row_alone(tmp_path, opener, closer):
+    example = f"{opener}\n- [ ] **Row 1** — example\n{closer}\n"
+    (tmp_path / "pr-ready-manual-rows-7.txt").write_text("ROW Row 1 PASS\n")
+    _, edited = _run_row_script(tmp_path, "tick-rows.sh", example + "- [ ] **Row 1** — real\n")
+    assert edited == example + "- [x] **Row 1** — real\n"
+
+
+def test_tick_reads_an_id_as_plain_text(tmp_path):
+    (tmp_path / "pr-ready-manual-rows-7.txt").write_text("ROW a.b|c&\\\\d PASS\n")
+    body = "- [ ] **a.b|c&\\\\d** — real\n- [ ] **axb|c&\\\\d** — other\n"
+    _, edited = _run_row_script(tmp_path, "tick-rows.sh", body)
+    assert edited == body.replace("[ ] **a.b", "[x] **a.b")
+
+
+def test_both_row_scripts_hide_the_same_lines():
+    bodies = [re.search(r"^mark_hidden_lines\(\) \{.*?^\}", (SCRIPTS / n).read_text(), re.M | re.S)[0]
+              for n in ("manual-rows.sh", "tick-rows.sh")]
+    assert bodies[0] == bodies[1]
 
 
 def test_pending_rows_still_found_when_fence_state_is_unknown():

@@ -16,11 +16,40 @@ emit_row() {
   echo "$1" >> "$TMPFILE"
 }
 
+# Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
+# GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
+# An unclosed fence hides the rest. Keep in step with the copy in tick-rows.sh.
+mark_hidden_lines() {
+  awk '
+    { t = $0; sub(/\r$/, "", t); low = tolower(t) }
+    html_end != "" { if (index(low, html_end)) html_end = ""; print "H" $0; next }
+    fence != "" {
+      run = t; sub(/^ */, "", run); sub(/ *$/, "", run)
+      if (t ~ closer && length(run) >= length(fence)) fence = ""
+      print "H" $0; next
+    }
+    t ~ /^ ? ? ?````*[^`]*$/ || t ~ /^ ? ? ?~~~/ {
+      fence = t; sub(/^ */, "", fence)
+      c = substr(fence, 1, 1)
+      match(fence, c == "`" ? "^`+" : "^~+"); fence = substr(fence, 1, RLENGTH)
+      closer = c == "`" ? "^ ? ? ?```+ *$" : "^ ? ? ?~~~+ *$"
+      print "H" $0; next
+    }
+    low ~ /^ ? ? ?(<!--|<(script|pre|style|textarea)([ >]|$))/ {
+      html_end = "-->"
+      if (low !~ /^ *<!--/) { html_end = low; sub(/^ *</, "", html_end); sub(/[ >].*$/, "", html_end); html_end = "</" html_end ">" }
+      if (index(low, html_end)) html_end = ""
+      print "H" $0; next
+    }
+    { print "V" $0 }
+  '
+}
+
 # Fetch body fresh
 BODY=$(gh pr view "$1" --json body --jq '.body') || { echo "STOP: gh pr view failed for PR #$1"; exit 1; }
 
 # Extract Manual Testing section (range includes the closing ## heading; checkbox grep filters it)
-SECTION=$(printf '%s\n' "$BODY" | sed -n '/^## Manual Testing/,/^## /p')
+SECTION=$(printf '%s\n' "$BODY" | mark_hidden_lines | sed -n 's/^V//p' | sed -n '/^## Manual Testing/,/^## /p')
 
 while IFS= read -r row; do
   # Only process checkbox rows (both unticked and already-ticked)

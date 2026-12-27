@@ -76,7 +76,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=bin/lib/claim-file.sh
 . "$ROOT/bin/lib/claim-file.sh"
 
-usage() { sed -n '/^# Usage:/,/^# Exit codes:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '/^# Usage:/,/^# Portable/p' "${BASH_SOURCE[0]}" | sed -e '/^# Portable/d' -e 's/^# \{0,1\}//'; }
 log() { printf 'post-merge-run: %s\n' "$*"; }
 
 TICK=0
@@ -139,6 +139,7 @@ if [ "$DRY_RUN" -eq 0 ]; then take_lock || exit 0; fi   # mkdir + claim_file, re
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"; [ "$DRY_RUN" -eq 1 ] || rm -rf "$STATE/lock"' EXIT
 
 STEP_PID=""; STEP_WD=""; STEP_RESULT=""   # the running step (also its pgid), its watchdog, its result
+SPAWNING=0; STOP_RC=""                    # 1 from a launch until its pid is saved; a stop that landed meanwhile
 STOP_GRACE_TICKS=20                       # 0.1s each: TERM to KILL on a stop, well under launchd's 20s
 stop_watchdog() {
     local kid kids
@@ -158,6 +159,8 @@ poll_gone() {         # <pid | -pgid>: poll until it is gone or the grace runs o
     while [ "$i" -lt "$STOP_GRACE_TICKS" ] && kill -0 -- "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
 }
 on_stop() {           # <exit code>; the EXIT trap then releases the lock
+    # A step or watchdog may be running with its pid not saved yet: run_step calls back once both are.
+    if [ "$SPAWNING" -eq 1 ]; then STOP_RC="$1"; return 0; fi
     trap '' TERM INT HUP
     stop_watchdog stopping
     if [ -n "$STEP_PID" ]; then
@@ -195,6 +198,7 @@ resolve_step() {   # <name> -> path of an allowlisted, tracked, regular step fil
 }
 # Call it directly, never in $( ): a subshell drops the stop traps and the parent waits for it.
 run_step() {       # <path> <pr> <log> <row>; sets STEP_RESULT to ok | timeout | exit-<rc>
+    SPAWNING=1
     ( cd "$ROOT" && CLAUDE_HEADLESS=1 PMR_ROW="$4" exec perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' bash "$1" --pr "$2" ) </dev/null >"$3" 2>&1 &
     STEP_PID=$!
     local pid="$STEP_PID" rc
@@ -206,7 +210,10 @@ run_step() {       # <path> <pr> <log> <row>; sets STEP_RESULT to ok | timeout |
     local limit="$STEP_TIMEOUT"
     if [ "$STEP_TIMEOUT_SET" -eq 0 ] && [ "${1##*/}" = agent-row ]; then limit="$AGENT_ROW_STEP_TIMEOUT"; fi
     ( pid="-$pid"; sleep "$limit"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
-    STEP_WD=$!; wait "$pid"; rc=$?   # a trapped signal interrupts this wait at once
+    STEP_WD=$!
+    SPAWNING=0
+    [ -z "$STOP_RC" ] || on_stop "$STOP_RC"
+    wait "$pid"; rc=$?               # a trapped signal interrupts this wait at once
     STEP_PID=""
     stop_watchdog
     if [ -e "$mark" ]; then rm -f "$mark"; STEP_RESULT='timeout'

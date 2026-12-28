@@ -465,7 +465,7 @@ def test_public_text_cli_rejects_unknown_flag():
     assert r.stdout == ""
 
 
-def _failure_body(tmp_path, rc, *, log_text="", result="", harness_dir=HARNESS_DIR):
+def _failure_run(tmp_path, rc, *, log_text="", result="", harness_dir=HARNESS_DIR):
     """Run the two functions taken from the real script in a fresh shell that gets only
     variables, which is how the detached job runs them."""
     with open(os.path.join(REPO_DIR, "bin", "post-plan-now"), encoding="utf-8") as f:
@@ -482,7 +482,31 @@ def _failure_body(tmp_path, rc, *, log_text="", result="", harness_dir=HARNESS_D
                         str(tmp_path / "fn.sh"), str(rc)],
                        capture_output=True, text=True, env=env, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
-    return r.stdout
+    return r
+
+
+def _failure_body(tmp_path, rc, **kwargs):
+    return _failure_run(tmp_path, rc, **kwargs).stdout
+
+
+@pytest.mark.parametrize("rc, kwargs", [
+    (1, {"log_text": "plain line\n"}),
+    (3, {"result": "RESULT: plain cause"}),
+], ids=["log-tail", "cause"])
+def test_failure_body_reports_why_the_mask_refused(tmp_path, rc, kwargs):
+    """The comment points to the log, so the log needs the reason. The comment stays clean."""
+    broken = tmp_path / "old-harness"
+    (broken / "harness").mkdir(parents=True)
+    (broken / "harness" / "__init__.py").write_text("")
+    r = _failure_run(tmp_path, rc, harness_dir=broken, **kwargs)
+    assert "public_text" in r.stderr
+    assert "public_text" not in r.stdout
+    assert "withheld" in r.stdout
+
+
+def test_failure_body_fences_the_cause(tmp_path):
+    out = _failure_body(tmp_path, 3, result="RESULT: denied by @someone\n~~~\n@other `x`")
+    assert "Cause: \n\n~~~~\nRESULT: denied by @someone\n~~~\n@other `x`\n~~~~\n" in out
 
 
 def test_failure_body_masks_log_tail(tmp_path):

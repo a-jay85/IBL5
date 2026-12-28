@@ -208,15 +208,16 @@ POSTPLAN_STICKY_LIB="${POSTPLAN_STICKY_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")
 [ -r "$POSTPLAN_STICKY_LIB" ] && source "$POSTPLAN_STICKY_LIB"
 
 postplan_public_mask() {   # [--tail N] [--max-chars N] [--max-bytes N]  stdin -> masked text; nonzero = withhold the text
+    # The reason for a refusal goes to stderr, which is the job log. It names no input text.
     # Runs inside the detached job (shipped by `declare -f`) and in bin/automouse/run, which
     # sources this file. Neither can resolve a script path. Default: main checkout (ADR-0092).
     local root="${POSTPLAN_HARNESS_DIR:-${HARNESS:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}}"
-    (cd "$root" 2>/dev/null && python3 -m harness.public_text "$@" 2>/dev/null)
+    (cd "$root" 2>/dev/null && python3 -m harness.public_text "$@")
 }
 
 # shellcheck disable=SC2016
 postplan_failure_body() {   # <rc> <label> <started>
-    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha cause="" log_tail fence='~~~'
+    local rc="$1" label="$2" started="$3" log="${POSTPLAN_LOG_FILE:-}" sha cause="" log_tail fence='~~~' cause_fence='~~~'
     printf '%s\n' "$POSTPLAN_FAILURE_MARKER"
     if [ "$rc" = 75 ]; then
         printf '**post-plan paused for usage limit; auto-resumes after reset**\n\n'
@@ -227,9 +228,14 @@ postplan_failure_body() {   # <rc> <label> <started>
         printf '**post-plan did not finish cleanly** (exit %s)\n\n' "$rc"
     fi
     if [ "$rc" = 3 ] && [ -n "${HARNESS_RESULT:-}" ]; then
-        cause="$(printf '%s' "$HARNESS_RESULT" | postplan_public_mask)" \
-            || cause="(withheld: the secret scan did not clear it; see the log)"
-        cause="${cause:0:1200}"   # cut after masking: a cut secret matches no rule
+        if cause="$(printf '%s' "$HARNESS_RESULT" | postplan_public_mask)"; then
+            cause="${cause:0:1200}"   # cut after masking: a cut secret matches no rule
+            # Fenced like the log tail, so an @name in it notifies no one.
+            while [[ "$cause" == *"$cause_fence"* ]]; do cause_fence="${cause_fence}~"; done
+            [ -z "$cause" ] || cause="$(printf '\n\n%s\n%s\n%s' "$cause_fence" "$cause" "$cause_fence")"
+        else
+            cause="(withheld: the secret scan did not clear it; see the log)"
+        fi
     fi
     if [ "$rc" != stale ]; then
         case "$rc" in
@@ -254,7 +260,7 @@ postplan_failure_body() {   # <rc> <label> <started>
         # --max-chars cuts after the mask too: GitHub rejects a comment over 65,536 characters,
         # and `|| true` on the post would hide that. The fence can add 8,001 more on each side.
         if log_tail="$(postplan_public_mask --max-bytes 80000 --tail 5 --max-chars 8000 \
-            2>/dev/null < "$log")"; then
+            < "$log")"; then
             # A log line of tildes must not close the fence, so grow it past every run.
             while [[ "$log_tail" == *"$fence"* ]]; do fence="${fence}~"; done
             printf '\nLast log lines:\n\n%s\n%s\n%s\n' "$fence" "$log_tail" "$fence"

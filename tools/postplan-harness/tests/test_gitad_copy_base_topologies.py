@@ -206,6 +206,20 @@ def test_topology_dropped(tmp_path, case):
     assert writer_files(tmp_path, build) == want
 
 
+def test_dropped_with_an_older_sha_record_uses_the_resolved_parent(tmp_path, monkeypatch):
+    """An old-style iblBase holds a SHA. Here it is older than iblBaseTip, so it names no
+    branch. Only GitHub knows the parent then, and the stub gives that answer."""
+    monkeypatch.setattr(LiveGit, "merge_target", lambda self: "origin/parent")
+
+    def legacy(s):
+        dropped(s)
+        s.git("config", "branch.child.iblBase", s.git("rev-parse", "child~2"))
+
+    build, want = DROPPED["dropped"]
+    assert build is dropped
+    assert writer_files(tmp_path, legacy) == want
+
+
 def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
 

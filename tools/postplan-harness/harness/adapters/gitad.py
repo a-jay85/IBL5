@@ -1579,8 +1579,9 @@ class LiveGit:
             master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
             if recorded == master_mb or not self._is_ancestor(master_mb, recorded):
                 return MASTER_REVIEW_BASE  # nothing newer than master
-            # a legacy iblBase holds the SHA itself, so there is no name to show
-            return ReviewBase(recorded, "recorded-tip" if parent == recorded else parent)
+            # a legacy iblBase holds a SHA, which can be older than iblBaseTip: no name to show
+            nameless = re.fullmatch(r"[0-9a-f]{40}", parent)
+            return ReviewBase(recorded, "recorded-tip" if nameless else parent)
         except (HarnessError, OSError, subprocess.SubprocessError):
             return MASTER_REVIEW_BASE  # fail closed
 

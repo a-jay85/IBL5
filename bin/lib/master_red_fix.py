@@ -257,8 +257,9 @@ def judge_file(status, path, old, new):
 
 
 def lines_at(repo, sha, path):
+    # Each invalid byte stays distinct, so a changed one is a changed line.
     # A submodule entry has no blob here, so `git show` fails and the judge exits 2.
-    return git(repo, "show", f"{sha}:{path}").decode("utf-8", "replace").split("\n")
+    return git(repo, "show", f"{sha}:{path}").decode("utf-8", "surrogateescape").split("\n")
 
 
 def patch_id(repo, old, new):

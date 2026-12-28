@@ -100,6 +100,13 @@ case_moved_section() {
     _edit bin/plan-now; _run
     _clean "a section moved into a new detail rule"
 }
+case_reworded_line() {
+    # The old rule still names the file, so the name was copied and not moved.
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-now --fast`.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _flagged "a name copied from a rule whose line was reworded" visual-detail bin/plan-now
+}
 case_copied_name() {
     _add visual-review-prs 'One more line.'
     _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
@@ -328,7 +335,7 @@ case_base_ref() {
     _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
 }
 
-ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section reworded_line copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
     quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered
     app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close wrapped_span wrapped_span_prose
     wrapped_span_holds wrapped_span_marker unclosed_stays quoted_wrap md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local

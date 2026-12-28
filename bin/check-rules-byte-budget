@@ -449,9 +449,23 @@ cov_fail=0
 if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter=AMT "$_DIFF_BASE" -- 2>/dev/null | tr '\0' '\n')"; then
   _cov_new="$(git -C "$ROOT" ls-files -z --others --exclude-standard | tr '\0' '\n')" || _cov_new=''
   _cov_changed="$_cov_changed"$'\n'"$_cov_new"
-  # --no-renames shows a renamed rule as all lines removed.
+  # A word moved out of a rule only when that rule now holds fewer of it, so a
+  # reworded line moves nothing. --no-renames shows a renamed rule as all removed.
   _moved_words="$(git -C "$ROOT" diff -U0 --no-renames --no-color --no-ext-diff "$_DIFF_BASE" -- ':(glob).claude/rules/*.md' 2>/dev/null \
-    | awk '/^diff --git /{hunk=0} /^@@/{hunk=1; next} hunk && /^-/{print substr($0, 2)}' | _path_words)" || _moved_words=''
+    | awk '
+      function flush(  w) { for (w in lost) if (lost[w] > 0) print w; split("", lost) }
+      /^diff --git / { flush(); hunk = 0 }
+      /^@@/ { hunk = 1; next }
+      hunk && /^[-+]/ {
+        step = (substr($0, 1, 1) == "-") ? 1 : -1
+        text = substr($0, 2); gsub(/[^A-Za-z0-9_.\/@+-]/, " ", text)
+        n = split(text, word, " ")
+        for (i = 1; i <= n; i++) {
+          w = word[i]; sub(/[.]+$/, "", w); while (index(w, "./") == 1) w = substr(w, 3)
+          if (w != "") lost[w] += step
+        }
+      }
+      END { flush() }')" || _moved_words=''
   while IFS= read -r _rel; do
     [[ "$_rel" =~ ^\.claude/rules/[^/]+\.md$ ]] || continue
     _globs="$(_rule_globs "$ROOT/$_rel")"

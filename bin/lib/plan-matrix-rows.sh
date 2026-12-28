@@ -60,6 +60,14 @@ _PMR_VISIBLE_AWK='
     function is_matrix_header(s) { return tolower(s) ~ /\|[ \t]*what to verify[ \t]*\|/ }  # fence-aware: this walk tracks fences itself
     function is_row(s) { return s ~ /^[ \t]*\|[ \t]*[^-:|# \t]/ && !is_matrix_header(s) }
     function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden } }
+    # The first row can sit below a blank or comment line. A | line there is a row of the
+    # matrix unless a |---| line follows, which makes it the header of another table.
+    function settle(s) {
+        if (!pend) return
+        if (s ~ /^[ \t]*\|[ \t:|]*-[ \t:|-]*$/) in_tab = 0
+        else sec_visible++
+        pend = 0
+    }
     {
         text = $0
         if (in_fence && quoted) {
@@ -87,16 +95,19 @@ _PMR_VISIBLE_AWK='
         }
         if (n >= 3) {
             in_fence = 1; fence_len = n; open_char = run_char; open_line = NR
-            hidden = 0; broken = 0; f_tab = tab; next
+            hidden = 0; broken = 0; f_tab = tab; settle(""); in_tab = 0; next
         }
+        settle($0)
         if (is_matrix_heading($0)) { sec = 1; tab = 1; in_tab = 0 }
         else if (is_heading($0)) { sec = 0; tab = 0 }
-        else if (is_matrix_header($0)) { tab = 1; in_tab = 1 }
+        else if (is_matrix_header($0)) { tab = 1; in_tab = 1; gap = 0; note = 0 }
+        else if (in_tab && (note || $0 ~ /^[ \t]*(<!--|$)/)) { gap = 1; note = ($0 !~ /-->/ && (note || $0 ~ /<!--/)) }
         else if ($0 !~ /^[ \t]*\|/) in_tab = 0
-        else if (sec && in_tab && is_row($0)) sec_visible++  # a legend table holds no matrix row
+        else if (sec && in_tab && is_row($0)) { if (gap) pend = 1; else sec_visible++ }  # a legend table holds no matrix row
         print
     }
     END {
+        settle("")
         if (in_fence) { broken = 1; judge() }
         if (bad_line) {
             printf "a code fence opened at line %d hides %d matrix row(s) and is not closed before the text after them\n", bad_line, bad_rows > "/dev/stderr"

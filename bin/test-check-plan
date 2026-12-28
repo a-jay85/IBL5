@@ -6971,6 +6971,21 @@ case "$_li_out" in
     *) h_fail gate-LI-tilde-heading-keeps-section "no hit for the row below the ~~~ block: '$_li_out'" ;;
 esac
 fi
+# A fence that opens on a list item or a quote line closes on its own closing line,
+# so the section after it is still judged.
+if h_shard_primary; then
+for _li_open in "1. ~~~" "- ${_li_f3}bash" "> ${_li_f3}"; do
+    _li_pre='   '; case "$_li_open" in '>'*) _li_pre='> ' ;; esac
+    _li_fence="${_li_open#* }"; _li_fence="${_li_fence%bash}"
+    _li_out="$(printf '%s\n' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" "${_li_h} Phase 1" \
+        'Run bin/mutation-diff now.' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" \
+        | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+    case "$_li_out" in
+        *'P'*'bin/mutation-diff'*) h_pass "gate-LI-item-fence [$_li_open]" ;;
+        *) h_fail "gate-LI-item-fence [$_li_open]" "no hit for the Phase 1 line: '$_li_out'" ;;
+    esac
+done
+fi
 # Matrix location cell running the harness: no hit from the helper.
 if h_shard_primary; then
 _li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '| 1 | a | CLI-executable | post-impl | bin/test-mutation-diff |' \

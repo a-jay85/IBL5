@@ -168,6 +168,18 @@ case_app_relative() {
     _add shell-pipefail-grep 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
     _flagged "a name relative to ibl5/ names that file" shell-pipefail-grep ibl5/design/a.css
 }
+case_app_bare_name() {
+    printf 'x\n' > "$REPO/ibl5/phpunit.xml"
+    _add shell-pipefail-grep 'See `phpunit.xml`.'; _run
+    _flagged "a bare name of a file directly in ibl5/ names that file" shell-pipefail-grep ibl5/phpunit.xml
+}
+case_app_bare_name_named_before() {
+    printf 'x\n' > "$REPO/ibl5/phpunit.xml"
+    _add shell-pipefail-grep 'See `phpunit.xml`.'; g add -A; g commit -q -m named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'See `ibl5/phpunit.xml`.'; _edit ibl5/phpunit.xml; _run
+    _clean "spelling out ibl5/ for a bare name already there is not a new name"
+}
 case_app_relative_covered() {
     _add visual-review-prs 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
     _clean "a glob that covers the ibl5/ file covers its short name"
@@ -204,6 +216,32 @@ case_fence_close() {
     _flagged "line after a closed fence is read" visual-review-prs "$CI_YML"
 }
 # A code span may wrap onto the next line.
+# _read_after <what> <line...>: a file named after those lines is still flagged.
+_read_after() {
+    local what="$1"; shift
+    _reset; _add visual-review-prs "$@" "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "text after $what is read" visual-review-prs "$CI_YML"
+}
+# _skipped_in <what> <line...>: those lines name the file only inside a fence.
+_skipped_in() {
+    local what="$1"; shift
+    _reset; _add visual-review-prs "$@"; _edit "$CI_YML"; _run
+    _clean "$what is skipped"
+}
+case_fence_in_list() {
+    _read_after "a fence that opens on a bullet" '- ```bash' '  x' '  ```' ''
+    _read_after "a fence that opens on a numbered item" '1. ~~~' '   x' '   ~~~' ''
+    _read_after "a fence that opens on a nested bullet" '- - ```' '    x' '    ```' ''
+    _read_after "a fence its list item ended" '- ```' '  x' ''
+    _skipped_in "a fence that opens on a bullet" '- ```' "  \`$CI_YML\`" '  ```'
+    _skipped_in "a fence under a nested bullet" '- a' '  - b' '' '    ```' "    \`$CI_YML\`" '    ```'
+}
+case_fence_indented_code() {
+    _read_after "backticks in indented code" 'Text.' '' '    ```' ''
+    _read_after "backticks in indented code after a list" '- a' '' 'Text.' '' '    ```' ''
+    _read_after "backticks in a list item's indented code" '- a' '' '      ```' ''
+    _skipped_in "a fence holding a deeper fence line" '```' '    ```' "\`$CI_YML\`" '```'
+}
 case_wrapped_span() {
     _add visual-review-prs '' 'Set `A=1' 'B=2` and then edit `bin/plan` by hand.'; _edit bin/plan; _run
     _flagged "a span after a wrapped one is read" visual-review-prs bin/plan
@@ -336,8 +374,8 @@ case_base_ref() {
 }
 
 ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section reworded_line copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
-    quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered
-    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close wrapped_span wrapped_span_prose
+    quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered app_bare_name app_bare_name_named_before
+    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close fence_in_list fence_indented_code wrapped_span wrapped_span_prose
     wrapped_span_holds wrapped_span_marker unclosed_stays quoted_wrap md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
     moved_master moved_master_flags base_ref merging_master merging_master_flags)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi

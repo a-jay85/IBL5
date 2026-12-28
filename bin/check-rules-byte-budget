@@ -414,19 +414,54 @@ _named_files() {
       }
       held = 0
     }
+    # Columns of blanks at the start of s, which itself starts at column c. Sets lead, their
+    # length in characters.
+    function blanks(s, c,   w, ch) {
+      w = 0
+      for (lead = 0; (ch = substr(s, lead + 1, 1)) == " " || ch == "\t"; lead++)
+        w += (ch == "\t") ? 4 - (c + w) % 4 : 1
+      return w
+    }
+    # True when a line opens a fence, alone or after list markers. Sets run (the fence
+    # characters) and base (the column its container starts at). item[] holds the content
+    # column of each open list item. A line 4 or more columns past its container is indented
+    # code or paragraph text, so backticks there open nothing.
+    function opens_fence(s,   col, w, size, marker) {
+      marker = "^([-*+]|[0-9]+[.)])([ \t]|$)"
+      col = blanks(s, 0); s = substr(s, lead + 1)
+      if (s ~ /^[[:space:]]*$/) return 0
+      # Plain text under an open paragraph continues it, so it closes no list item.
+      if (held == 0 || s ~ /^[#`~]/ || s ~ marker) while (depth > 0 && item[depth] > col) depth--
+      while (1) {
+        base = (depth > 0) ? item[depth] : 0
+        if (col - base > 3) return 0
+        if (!match(s, marker)) break
+        size = match(s, /[ \t]/) ? RSTART - 1 : length(s)
+        col += size; s = substr(s, size + 1)
+        w = blanks(s, col); s = substr(s, lead + 1)
+        if (s ~ /^[[:space:]]*$/ || w > 4) { item[++depth] = col + 1; return 0 }
+        col += w; item[++depth] = col
+      }
+      if (!match(s, /^(```+|~~~+)/)) return 0
+      run = substr(s, 1, RLENGTH)
+      # A backtick fence has no backtick after it; with one, the line is inline code.
+      return run ~ /^~/ || substr(s, RLENGTH + 1) !~ /`/
+    }
     /^---$/ && fm < 2 { fm++; next }
     fm < 2 { next }
-    match($0, /^[[:space:]]*(```+|~~~+)/) {
-      run = substr($0, RSTART, RLENGTH); gsub(/[[:space:]]/, "", run)
-      rest = substr($0, RSTART + RLENGTH)
-      # A backtick fence has no backtick after it; with one, the line is inline code.
-      if (open != "" || run ~ /^~/ || rest !~ /`/) {
-        if (open == "") { flush(); open = run; next }
-        if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
+    open != "" {
+      edge = blanks($0, 0); body = substr($0, lead + 1)
+      # Text left of the list item that holds the fence ends the item and the fence.
+      if (body !~ /^[[:space:]]*$/ && edge < open_base) open = ""
+      else {
+        if (edge - open_base <= 3 && match(body, /^(```+|~~~+)/)) {
+          run = substr(body, 1, RLENGTH); rest = substr(body, RLENGTH + 1)
+          if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
+        }
         next
       }
     }
-    open != "" { next }
+    opens_fence($0) { flush(); open = run; open_base = base; next }
     {
       line_text = $0
       quoted = sub(/^[ \t]*>[> \t]*/, "", line_text)
@@ -491,10 +526,10 @@ if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter
       # A path relative to ibl5/ names that file when the repo root has none by that name.
       # _short is that form, so a base version that used either form counts as naming it.
       _short=''
-      if [[ "$_word" == */* && "$_word" != ibl5/* && ! -e "$ROOT/$_word" && -e "$ROOT/ibl5/$_word" ]]; then
+      if [[ "$_word" != ibl5/* && ! -e "$ROOT/$_word" && -e "$ROOT/ibl5/$_word" ]]; then
         _word="ibl5/$_word"
       fi
-      if [[ "$_word" == ibl5/*/* && ! -e "$ROOT/${_word#ibl5/}" ]]; then _short="${_word#ibl5/}"; fi
+      if [[ "$_word" == ibl5/?* && ! -e "$ROOT/${_word#ibl5/}" ]]; then _short="${_word#ibl5/}"; fi
       if grep -qxF -- "$_word" <<< "$_marked"; then continue; fi
       if [ -n "$_short" ] && grep -qxF -- "$_short" <<< "$_marked"; then continue; fi
       grep -qxF -- "$_word" <<< "$_cov_changed" || continue

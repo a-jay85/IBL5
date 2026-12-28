@@ -1,6 +1,6 @@
 ---
 description: Why nightly prod DB dumps are pulled offsite to the owner's Mac by a launchd job, with grandfather-father-son retention and a freshness alert.
-last_verified: 2026-11-30
+last_verified: 2026-12-27
 ---
 
 # ADR-0152: Pull prod DB dumps offsite to the owner's Mac
@@ -37,3 +37,7 @@ Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-
 - `bin/db-sync-cron-setup`: the launchd schedule pattern reused here.
 - `bin/lib/launchd-expected-jobs.sh`: lists the job for the health check.
 - `.github/workflows/db-backup.yml`: writes the dumps on the prod host.
+
+## Addendum: SSH connect retries (2026-12-27)
+
+The original decision sent a DM and exited 1 on the first failed rsync. launchd can start the job before the Mac has a network, so that first failure was sometimes a false alarm. When SSH itself fails (rsync exit 255), `bin/db-backups-pull` now makes up to 10 attempts, 60 seconds apart, for each of the two pulls. If the last attempt fails, it sends the DM and exits 1 as before. Other rsync exit codes are not retried.

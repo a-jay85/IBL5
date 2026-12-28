@@ -270,7 +270,7 @@ needs_local_stack() {  # <command>: rc 0 when the laptop's gate would run it and
 check_matrix() {
     local num cmd
     if ! PLAN_ROW_ALL_CMDS=$(plan_matrix_rows "$PLAN"); then
-        REFUSALS+=('has no Verification Matrix, so post-plan would stop on its PR')
+        REFUSALS+=('has no Verification Matrix, or a code fence hides its rows, so post-plan would stop on its PR')
         return 0
     fi
     while IFS=$'\t' read -r num cmd; do

@@ -1242,6 +1242,10 @@ test_plan_without_matrix_refuses() {
     run_gate --plan "$PLAN"
     want_rc 1
     want_out "no evidence to check"
+    cp "$REPO/bin/fixtures/fence-aware-matrix/rows-unclosed.plan.txt" "$PLAN"
+    run_gate --plan "$PLAN"
+    want_rc 1
+    want_out "or a code fence hides its rows"
 }
 
 test_phpunit_red_refuses() {

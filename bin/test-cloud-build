@@ -312,6 +312,11 @@ case_matrix() {
     ln -s "$P/demo.md" "$N/queue/010-demo.md"
     run_cb demo --dry-run
     assert_refused 'matrix missing' 'has no Verification Matrix'
+    new_env
+    { printf -- '---\nimpl_model: sonnet\n---\n'; cat "$REPO/bin/fixtures/fence-aware-matrix/rows-unclosed.plan.txt"; } > "$P/demo.md"
+    ln -s "$P/demo.md" "$N/queue/010-demo.md"
+    run_cb demo --dry-run
+    assert_refused 'matrix rows fenced' 'has no Verification Matrix, or a code fence hides its rows'
     # The gate leaves these to CI or never starts a stack for them.
     for cmd in 'bin/e2e-wt demo' 'bin/db-test-up demo' 'bash -n bin/db-test-up' \
         'bin/test-db-query-target' 'bin/test-cloud-build matrix'; do

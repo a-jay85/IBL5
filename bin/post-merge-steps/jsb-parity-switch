@@ -150,10 +150,50 @@ step_g() {
     note "stored prompt replaced (backup $bak)"
 }
 
+# tree_pids <pid>: that pid and every live descendant.
+tree_pids() {
+    ps -A -o pid= -o ppid= | awk -v root="$1" '
+        { kids[$2] = kids[$2] " " $1; if ($1 == root) seen = 1 }
+        END {
+            if (!seen) exit
+            n = 1; q[1] = root
+            for (i = 1; i <= n; i++) { print q[i]; m = split(kids[q[i]] "", k, " "); for (j = 1; j <= m; j++) q[++n] = k[j] }
+        }'
+}
+# limited <secs> <command...>: run it, and past the limit stop it with every descendant; returns 124.
+# Plain `timeout` moves the command to a new process group, which a stop of the runner never signals.
+# `timeout --foreground` keeps the group but signals the command alone, so its children run on.
+limited() {
+    local secs="$1" pid pids="" more i=0; shift
+    "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$i" -ge $((secs * 5)) ]; then
+            # Freeze the tree before the TERM, so nothing forks away between the listing and the signal.
+            while more="$(tree_pids "$pid")"; [ "$more" != "$pids" ]; do
+                pids="$more"
+                # shellcheck disable=SC2086  # a list of pids
+                kill -STOP $pids 2>/dev/null
+            done
+            [ -n "$pids" ] || break
+            # shellcheck disable=SC2086
+            { kill -TERM $pids; kill -CONT $pids; } 2>/dev/null
+            i=0
+            # shellcheck disable=SC2086
+            while [ "$i" -lt 25 ] && kill -0 $pids 2>/dev/null; do sleep 0.2; i=$((i + 1)); done
+            # shellcheck disable=SC2086
+            kill -KILL $pids 2>/dev/null
+            wait "$pid" 2>/dev/null
+            return 124
+        fi
+        sleep 0.2; i=$((i + 1))
+    done
+    wait "$pid"
+}
+
 step_h() {
     local out status
-    # --foreground keeps the replay in this step's process group, so a stop of the runner kills it.
-    out="$(cd "$JSBN" && timeout --foreground 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
+    out="$(cd "$JSBN" && limited 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
     status="$(printf '%s' "$out" | jq -rs '.[-1].status // empty')" || return 1
     case "$status" in
         ''|waiting|blocked) log "begin dry run status: ${status:-none}"; return 1 ;;

@@ -537,13 +537,35 @@ stop_case() {
     [ "$how" = parent ] || h_eq "$name: runner exit status" "$((128 + $(kill -l "$sig")))" "$rc"
 }
 # A plain `timeout` puts its command in a new process group, which the stop never signals.
-# bare_timeouts <file>...: calls without --foreground; comments and sqlite's `.timeout` do not count.
+# bare_timeouts <file>...: each call without --foreground; comments and sqlite's `.timeout` do not count.
+# It reads one call at a time, and an option that takes a value (-s, -k) does not end the call.
 bare_timeouts() {
-    grep -nE '(^|[^[:alnum:]_.-])g?timeout[[:space:]]+(-[^[:space:]]+[[:space:]]+)*[0-9"$]' "$@" /dev/null \
-        | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|--foreground'
+    awk '
+        /^[[:space:]]*#/ { next }
+        {
+            rest = $0; prev = ""
+            while (match(rest, /g?timeout[[:space:]]+/)) {
+                before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : prev
+                rest = substr(rest, RSTART + RLENGTH); prev = " "
+                if (before ~ /[[:alnum:]_.-]/) continue
+                fg = 0; tail = rest
+                while (tail ~ /^-/) {
+                    opt = tail; sub(/[[:space:]].*/, "", opt)
+                    if (opt == "--foreground" || opt ~ /^-[a-z]*f/) fg = 1
+                    if (!sub(/^[^[:space:]]+[[:space:]]+/, "", tail)) tail = ""
+                    if (opt ~ /^-[a-z]*[sk]$/ || opt == "--signal" || opt == "--kill-after")
+                        if (!sub(/^[^[:space:]]+[[:space:]]+/, "", tail)) tail = ""
+                }
+                if (!fg && tail ~ /^[0-9"$\047]/) print FILENAME ":" FNR ": " $0
+            }
+        }' "$@"
 }
-printf 'timeout 600 python3 x\nx="$(cd y && gtimeout -k 5 "$N" z)"\ntimeout --foreground 9 a\n# timeout 5 b\nq -cmd ".timeout 5000"\n' > "$SCRATCH/bare-timeouts"
-h_eq "bare_timeouts: finds the two plain calls only" 2 "$(bare_timeouts "$SCRATCH/bare-timeouts" | wc -l | tr -d ' ')"
+printf '%s\n' 'timeout 600 python3 x' 'x="$(cd y && gtimeout -k 5 "$N" z)"' 'timeout -s KILL 600 c' \
+    'timeout --signal TERM 600 c' 'timeout --foreground 9 a; timeout 600 b' 'timeout --kill-after=5 9 a' > "$SCRATCH/bare-timeouts"
+h_eq "bare_timeouts: finds every plain call" "1 2 3 4 5 6" "$(bare_timeouts "$SCRATCH/bare-timeouts" | cut -d: -f2 | xargs)"
+printf '%s\n' 'timeout --foreground 9 a' 'timeout -k 5 --foreground 9 a' 'timeout --signal KILL --foreground 9 a' '# timeout 5 b' \
+    'q -cmd ".timeout 5000"' 'log "timeout reached"' > "$SCRATCH/foreground-timeouts"
+h_eq "bare_timeouts: passes foreground calls, comments and prose" "" "$(bare_timeouts "$SCRATCH/foreground-timeouts")"
 h_eq "no post-merge step hides a command from a stop behind plain timeout" "" "$(bare_timeouts "$SCRIPT_DIR"/post-merge-steps/*)"
 stop_case stop_group group TERM plain
 stop_case stop_group_deaf group TERM deaf
@@ -551,6 +573,49 @@ stop_case stop_parent parent TERM deaf
 stop_case stop_pid_term pid TERM plain
 stop_case stop_pid_int pid INT plain
 stop_case stop_pid_hup pid HUP plain
+
+# limited (jsb-parity-switch): the limit must reach the command's own children, not only the command.
+sed -n '/^tree_pids() {/,/^}/p; /^limited() {/,/^}/p' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" > "$SCRATCH/limited.sh"
+cat > "$SCRATCH/deep.sh" <<'EOF'
+#!/bin/bash
+[ "$2" != deaf ] || trap '' TERM
+bash -c 'sleep 60 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait' deep "$1" &
+while :; do wait; sleep 0.1; done
+EOF
+limited_case() {   # <plain|deaf>
+    local rc=0 pidf="$SCRATCH/deep.$1.pid" out
+    out="$(bash -c '. "$1"; limited 2 bash "$2" "$3" "$4"' limited "$SCRATCH/limited.sh" "$SCRATCH/deep.sh" "$pidf" "$1")" || rc=$?
+    h_eq "limited $1: past the limit it returns 124" 124 "$rc"
+    h_exists "limited $1: the grandchild had started" "$pidf"
+    h_eq "limited $1: the grandchild is dead too" 0 "$(alive "$(cat "$pidf")" && echo 1 || echo 0)"
+    kill -KILL "$(cat "$pidf")" 2>/dev/null
+}
+limited_case plain
+limited_case deaf
+rc=0; out="$(bash -c '. "$1"; limited 20 bash -c "echo hi; exit 3"' limited "$SCRATCH/limited.sh")" || rc=$?
+h_eq "limited: a command inside the limit keeps its output and status" "hi 3" "$out $rc"
+
+# A stop must not lose the DM for a failure whose done marker is already written.
+mk_case stop_owed; set_since 0
+printf '#!/bin/bash\nsleep 60 &\necho $! > "$HOME/stop.tmp" && mv "$HOME/stop.tmp" "$HOME/stop.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
+printf '#!/bin/bash\nexit 1\n' > "$T/bin/post-merge-steps/ok-step"
+mk_prs 17 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x' '- **Row 2** [auto:mac slow-step] — x')"
+HOME="$T/home" "$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json" > "$T/run.out" 2>&1 &
+job=$!
+for _i in $(seq 1 100); do [ -s "$T/home/stop.pid" ] && break; sleep 0.1; done
+kill -TERM "$job"; wait "$job" 2>/dev/null
+h_exists "stop_owed: row 1 has its done marker" "$STATE/done/17.row1"
+h_absent "stop_owed: the stopped row has none" "$STATE/done/17.row2"
+h_contains "stop_owed: row 1's failure is saved for the next tick" "$(cat "$STATE"/pending-dm/17.*.txt 2>/dev/null)" "Row 1 [auto:mac ok-step]: exit-1"
+
+# The same for a held row: its marker is written, then the stop lands during the DM.
+mk_case stop_owed_held; set_since 0; mkdir -p "$STATE/held"
+printf '%s\n' "$((NOW - 90 * 86400))" > "$STATE/held/18.row2"
+printf '#!/bin/bash\ncat > /dev/null\nkill -TERM "$PPID"\nexit 1\n' > "$T/bin/discord-dm"; chmod +x "$T/bin/discord-dm"
+printf '[]\n' > "$T/prs.json"
+HOME="$T/home" "$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json" > "$T/run.out" 2>&1
+h_exists "stop_owed_held: the row has its done marker" "$STATE/done/18.row2"
+h_contains "stop_owed_held: its DM is saved for the next tick" "$(cat "$STATE"/pending-dm/18.row2.*.txt 2>/dev/null)" "Row 2 [auto:mac agent-row]: held-expired"
 
 # spawn_stop_case <name> <STEP_PID|STEP_WD>: TERM lands after a launch and before that pid is saved.
 # The case's own copy of the runner signals itself on the line before the assignment.

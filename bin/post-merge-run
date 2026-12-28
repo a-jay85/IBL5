@@ -160,10 +160,19 @@ poll_gone() {         # <pid | -pgid>: poll until it is gone or the grace runs o
     local i=0
     while [ "$i" -lt "$STOP_GRACE_TICKS" ] && kill -0 -- "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
 }
+OWED_PR=""; OWED_FAILS=""; OWED_TAG=""    # a failure whose done marker may exist and whose DM is not out yet
+save_owed_dm() {      # keep the owed DM for the next tick; its row has a done marker and never runs again
+    [ -n "$OWED_FAILS" ] || return 0
+    local f="$STATE/pending-dm/$OWED_TAG.$NOW.txt"
+    { fail_dm_text "$OWED_PR" "$OWED_FAILS" > "$f.tmp" && mv "$f.tmp" "$f"; } || { log "PR $OWED_PR: could not save the pending DM"; return 0; }
+    OWED_FAILS=""
+}
+fail_dm_text() { printf 'post-merge-run: PR #%s has auto:mac rows that did not succeed. Run them by hand.%s\n' "$1" "$2"; }
 on_stop() {           # <exit code>; the EXIT trap then releases the lock
     # A step or watchdog may be running with its pid not saved yet: run_step calls back once both are.
     if [ "$SPAWNING" -eq 1 ]; then STOP_RC="$1"; return 0; fi
     trap '' TERM INT HUP
+    save_owed_dm
     stop_watchdog stopping
     if [ -n "$STEP_PID" ]; then
         # The plain pid covers a step that has not reached setpgrp yet.
@@ -277,20 +286,22 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
             hold_row "$pr" "$n" "$merged" "$PMR_NAME" not-ready; continue
         fi
         log "PR $pr row $n ($PMR_NAME): $res"
-        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
         _reason="$(grep '^PMR-REASON: ' "$STATE/logs/$pr.row$n.log" 2>/dev/null | tail -n 1 | cut -c13-212 | tr -d '@')" || _reason=""
         [ "$res" = ok ] || fails="$fails"$'\n'"Row $n [auto:mac $PMR_NAME]: $res${_reason:+: $_reason} (log: $STATE/logs/$pr.row$n.log)"
+        # Owed before the marker is written: a stop between the two must not lose the DM.
+        [ "$DRY_RUN" -eq 1 ] || { OWED_PR="$pr"; OWED_TAG="$pr"; OWED_FAILS="$fails"; }
+        [ "$DRY_RUN" -eq 1 ] || { printf '%s\t%s\n' "$PMR_NAME" "$res" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n" && rm -f "$STATE/held/$pr.row$n"; }
     done < "$TMP/rows.txt"
     [ -n "$fails" ] && [ "$DRY_RUN" -eq 0 ] || return 0
-    send_fail_dm "$pr" "$fails" "$pr"
+    send_owed_dm
 }
-send_fail_dm() {   # <pr> <fail-lines> <pending-dm name tag>
-    printf 'post-merge-run: PR #%s has auto:mac rows that did not succeed. Run them by hand.%s\n' "$1" "$2" > "$TMP/dm.txt"
+send_owed_dm() {
+    fail_dm_text "$OWED_PR" "$OWED_FAILS" > "$TMP/dm.txt"
     # The done markers are already written, so a failed DM is saved and retried on the next tick.
-    if ! bash "$ROOT/bin/discord-dm" - < "$TMP/dm.txt"; then
-        log "PR $1: discord-dm failed; saved for retry"
-        cp "$TMP/dm.txt" "$STATE/pending-dm/$3.$NOW.txt" || log "PR $1: could not save the pending DM"
-    fi
+    # A stop during the send also saves it: a repeated DM is better than a lost one.
+    if bash "$ROOT/bin/discord-dm" - < "$TMP/dm.txt"; then OWED_FAILS=""
+    else log "PR $OWED_PR: discord-dm failed; saved for retry"; save_owed_dm; fi
+    OWED_FAILS=""
 }
 expire_held() {    # a held row whose merge is WINDOW_DAYS old gets its done marker, then a DM
     local f b pr n merged hstep hwhy why
@@ -309,15 +320,16 @@ expire_held() {    # a held row whose merge is WINDOW_DAYS old gets its done mar
         elif [ $((NOW - merged)) -lt "$WINDOW_SECS" ]; then continue
         fi
         log "PR $pr row $n ($hstep): held-expired"
-        { printf '%s\theld-expired\n' "$hstep" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
-            || { log "PR $pr row $n: could not write the done marker; retrying next tick"; continue; }
-        rm -f "$f"
         if [ "$hwhy" = not-ready ]; then
             why="the step reported not ready (exit $PMR_NOT_READY) on every run until the $WINDOW_DAYS-day merged-PR window closed; it never finished"
         else
             why="deferred by the usage zone until the $WINDOW_DAYS-day merged-PR window closed; it never ran"
         fi
-        send_fail_dm "$pr" $'\n'"Row $n [auto:mac $hstep]: held-expired ($why)" "$pr.row$n"
+        OWED_PR="$pr"; OWED_TAG="$pr.row$n"; OWED_FAILS=$'\n'"Row $n [auto:mac $hstep]: held-expired ($why)"
+        { printf '%s\theld-expired\n' "$hstep" > "$STATE/done/$pr.row$n.tmp" && mv "$STATE/done/$pr.row$n.tmp" "$STATE/done/$pr.row$n"; } \
+            || { log "PR $pr row $n: could not write the done marker; retrying next tick"; OWED_FAILS=""; continue; }
+        rm -f "$f"
+        send_owed_dm
     done
 }
 retry_pending_dms() {

@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-check-workflow-label-job-gate — regression test for the label-job gate.
+# The historical case drops the gremlins-full if: line (PR #4643, backlog#2413) from
+# a copy of the real mutation.yml. The other cases write throwaway workflows and
+# assert the check's exit code and what it printed.
+#
+# Run: bin/test-check-workflow-label-job-gate  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-label-job-gate"
+REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+MUT="$REPO/.github/workflows/mutation.yml"
+h_tmp TMP
+
+# write_wf <body>  → echoes the path of a fresh file holding <body>. Uses mktemp
+# (not a counter): this runs in a $(...) subshell, so a counter would not persist.
+write_wf() {
+  local f
+  f="$(mktemp "$TMP/wf.XXXXXX")"
+  printf '%s\n' "$1" > "$f"
+  printf '%s' "$f"
+}
+
+expect() { # name want-exit got-exit
+  if [ "$3" -eq "$2" ]; then
+    h_pass "$1 (exit $3)"
+  else
+    h_fail "$1" "expected exit $2, got $3: $out"
+  fi
+}
+
+# run_case <name> <want-exit> [check args ...]  → sets $out (stdout and stderr).
+run_case() {
+  local name="$1" want="$2" rc
+  shift 2
+  out="$("$CHECK" "$@" 2>&1)"
+  rc=$?
+  expect "$name" "$want" "$rc"
+}
+
+# run_in <name> <want-exit> <dir>  → runs the default mode from <dir>.
+run_in() {
+  local rc
+  out="$(cd "$3" && "$CHECK" 2>&1)"
+  rc=$?
+  expect "$1" "$2" "$rc"
+}
+
+has() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_pass "$1 prints [$2]"
+  else
+    h_fail "$1" "output lacks [$2]: $out"
+  fi
+}
+
+lacks() { # name token
+  if grep -qF -- "$2" <<< "$out"; then
+    h_fail "$1" "output holds [$2]: $out"
+  else
+    h_pass "$1 omits [$2]"
+  fi
+}
+
+ON_L='on:
+  pull_request:
+    types: [labeled]'
+
+# j <id> [if-line] [needs-line]  → one job; either line may be empty.
+j() {
+  printf '  %s:\n' "$1"
+  [ -z "${2:-}" ] || printf '    %s\n' "$2"
+  [ -z "${3:-}" ] || printf '    %s\n' "$3"
+  printf '    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n'
+}
+# jobs_case <name> <want-exit> <token> <on-block> <jobs>
+jobs_case() {
+  run_case "$1" "$2" "$(write_wf "$4
+jobs:
+$5")"
+  has "$1" "$3"
+}
+G="$(j g "if: github.event.label.name == 'x'")"
+
+# --- historical occurrence (PR #4643, both review threads): gremlins-full with no if: ---
+HIST_IF="    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+grep -vxF -- "$HIST_IF" "$MUT" > "$TMP/mutation.yml"
+removed=$(( $(wc -l < "$MUT") - $(wc -l < "$TMP/mutation.yml") ))
+if [ "$removed" -eq 1 ]; then h_pass hist-drops-one-line
+else h_fail hist-drops-one-line "dropped $removed lines from mutation.yml, want 1; update HIST_IF"; fi
+run_case hist-gremlins-full 1 "$TMP/mutation.yml"
+has hist-gremlins-full 'job gremlins-full: FAIL (no job-level if:'
+has hist-gremlins-full 'job coverage: pass (needs mirror-ready)'
+
+# --- own if: ---------------------------------------------------------------------
+jobs_case own-label 0 'job g: pass (own if)' "$ON_L" "$G"
+jobs_case own-not-pr 0 'job a: pass (own if)' "$ON_L" "$(j a "if: github.event_name != 'pull_request'")"
+jobs_case pr-event-only 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event_name == 'pull_request' && github.actor != 'x'")"
+jobs_case pr-labels-near-miss 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: contains(github.event.pull_request.labels.*.name, 'x')")"
+jobs_case own-label-not-equal 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event.label.name != 'x'")"
+jobs_case own-action 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: github.event.action == 'opened'")"
+jobs_case own-action-not-labeled 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: github.event.action != 'labeled'")"
+jobs_case own-action-not-other 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: github.event.action != 'closed'")"
+# A test that admits the labeled action runs on every label add (PR #5323 review).
+own_bad() { # name if-expression
+  jobs_case "$1" 1 'job a: FAIL (its if: names no' "$ON_L" "$(j a "if: $2")"
+}
+own_ok() { # name if-expression
+  jobs_case "$1" 0 'job a: pass (own if)' "$ON_L" "$(j a "if: $2")"
+}
+own_bad own-action-labeled "github.event.action == 'labeled'"
+own_bad own-action-labeled-reversed "\${{ 'labeled' == github.event.action }}"
+own_bad own-action-opened-or-labeled "github.event.action == 'opened' || github.event.action == 'labeled'"
+own_bad own-action-list-with-labeled "contains(fromJSON('[\"opened\", \"labeled\"]'), github.event.action)"
+own_bad own-action-not-other-reversed "\${{ 'closed' != github.event.action }}"
+own_bad own-action-not-other-negated "\${{ !(github.event.action == 'closed') }}"
+own_bad own-action-not-other-both "\${{ !('closed' == github.event.action) }}"
+own_ok own-action-labeled-and-name "github.event.action == 'labeled' && github.event.label.name == 'x'"
+own_ok own-action-unlabeled "github.event.action == 'unlabeled'"
+own_ok own-action-not-labeled-reversed "\${{ 'labeled' != github.event.action }}"
+own_ok own-action-not-labeled-negated "\${{ !(github.event.action == 'labeled') }}"
+own_ok own-action-not-labeled-both "\${{ !('labeled' == github.event.action) }}"
+own_bad own-label-not-equal-reversed "\${{ 'x' != github.event.label.name }}"
+own_bad own-label-negated "\${{ !(github.event.label.name == 'x') }}"
+own_bad own-label-negated-reversed "\${{ !('x' == github.event.label.name) }}"
+own_bad own-label-not-contains "\${{ !contains(github.event.label.name, 'x') }}"
+own_bad own-label-not-in-list "\${{ !contains(fromJSON('[\"x\"]'), github.event.label.name) }}"
+own_ok own-label-in-list "contains(fromJSON('[\"x\"]'), github.event.label.name)"
+# A mention that picks no value is not a gate (PR #5323 review).
+n=0
+for cond in 'github.event.label.name' 'github.event.action' 'github.event.label.name != vars.SKIP_LABEL' \
+  'vars.SKIP_LABEL != github.event.label.name' 'github.event.action != vars.SKIP_ACTION' \
+  '!(github.event.label.name == vars.SKIP_LABEL)' "github.event.label.name != format('{0}', 'x')" \
+  "contains(github.event.label.name, '')" "startsWith(github.event.label.name, '')" \
+  "github.event.label.name && github.actor == 'x'" "github.event.action || github.actor == 'x'" \
+  "contains(github.event.action, 'label')" "contains('unlabeled', github.event.action)" \
+  "startsWith(github.event.action, '')" \
+  "contains(github.event.pull_request.labels.*.name, github.event.label.name)"; do
+  n=$((n + 1))
+  own_bad "own-unpicked-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in 'github.event.label.name == vars.RUN_LABEL' 'vars.RUN_LABEL == github.event.label.name' \
+  "startsWith(github.event.label.name, 'run-')" "contains(github.event.label.name, vars.RUN_LABEL)" \
+  "contains(fromJSON(vars.RUN_LABELS), github.event.label.name)" "endsWith(github.event.action, 'ed_for_review')" \
+  "contains(fromJSON('[\"opened\", \"reopened\"]'), github.event.action)" \
+  "github.event.label.name != 'y' && github.event.label.name == 'x'"; do
+  n=$((n + 1))
+  own_ok "own-picked-$n [$cond]" "\${{ $cond }}"
+done
+# Each side of an || needs a gate of its own (PR #5323 review).
+n=0
+for cond in "github.event_name != 'pull_request' || github.event.pull_request.draft == false" \
+  "github.event.action == 'labeled' || github.event.label.name == 'x'" \
+  "github.event.label.name == 'x' || github.actor == 'y'" "github.actor == 'y' || github.event.label.name == 'x'" \
+  "github.event.label.name == 'x' || true" \
+  "github.ref == 'z' && (github.event.label.name == 'x' || github.actor == 'y')" \
+  "!(github.event.label.name != 'x' && github.actor != 'y')" \
+  "github.event.label.name == 'x' || github.actor == 'a || b'"; do
+  n=$((n + 1))
+  own_bad "own-or-open-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in "github.event_name != 'pull_request' || github.event.label.name == 'x'" \
+  "github.event_name == 'push' || (github.event.action != 'labeled' && github.actor == 'y')" \
+  "github.event.label.name == 'x' && (github.actor == 'y' || github.actor == 'z')" \
+  "(github.actor == 'y' || github.actor == 'z') && github.actor != 'w' && github.event.label.name == 'x'" \
+  "github.event.label.name == 'a || b'" "github.event.label.name == 'it''s (' || github.event.action == 'closed'"; do
+  n=$((n + 1))
+  own_ok "own-or-gated-$n [$cond]" "\${{ $cond }}"
+done
+jobs_case needs-of-action-labeled 1 'job a: FAIL' "$ON_L" "$(j g "if: github.event.action == 'labeled'")
+$(j a '' 'needs: g')"
+jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \
+  "$(j a "if: >-
+      github.actor != 'y' &&
+      github.event.label.name == 'x'")"
+jobs_case step-if-is-not-job-if 1 'job a: FAIL (no job-level if:' "$ON_L" \
+  "$(j a)
+      - if: github.event.label.name == 'x'
+        run: true"
+
+# --- needs: chain ----------------------------------------------------------------
+jobs_case chain-transitive 0 'job b: pass (needs a)' "$ON_L" "$(j b '' 'needs: a')
+$(j a '' 'needs: [g]')
+$G"
+jobs_case chain-block-list 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a '' 'needs:
+      - g')"
+jobs_case chain-to-ungated 1 'job a: FAIL' "$ON_L" "$(j u)
+$(j a '' 'needs: u')"
+jobs_case chain-failure-only 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a 'if: failure()' 'needs: g')"
+jobs_case chain-always 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a 'if: always()' 'needs: g')"
+jobs_case chain-not-cancelled 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a 'if: ${{ !cancelled() }}' 'needs: g')"
+jobs_case chain-success-or 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: success() || github.actor == 'x'" 'needs: g')"
+# A status function compared with a boolean runs after a skipped need (PR #5323 review).
+for cmp in 'cancelled() == false' 'cancelled() != true' '${{ false == cancelled() }}' \
+  'success() == false' '(failure()) != true' "\${{ !(github.actor == 'x' && failure()) }}" \
+  "\${{ !(github.ref_protected || cancelled()) }}"; do
+  jobs_case "chain-compared [$cmp]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: $cmp" 'needs: g')"
+done
+jobs_case chain-cancelled-only 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a "if: cancelled() && github.actor == 'x'" 'needs: g')"
+
+# --- negated groups (PR #5323 review): a negation around a gate opens it ---
+for cond in "!(github.event.action == 'closed' || github.event.action == 'opened')" \
+  "!contains(fromJSON('[\"closed\"]'), github.event.action)" "!(github.event_name == 'schedule')" \
+  "contains(github.event.label.name, 'wip') == false" "false == (github.event.label.name == 'x')" \
+  "(github.event.label.name == 'x') != true" "!(github.event.label.name == 'x' && github.actor == 'y')" \
+  "(github.event.label.name == 'x') == (github.actor == 'y')" "(github.event.label.name == 'x') == 0"; do
+  jobs_case "negated [$cond]" 1 'job a: FAIL (its if: names no' "$ON_L" "$(j a "if: \${{ $cond }}")"
+done
+for cond in "!!(github.event.label.name == 'x')" "!(github.event.label.name != 'x')" \
+  "(github.event.label.name == 'x') == true" "(github.event.label.name != 'x') == false" \
+  "'push' == github.event_name" "'pull_request' != github.event_name" \
+  "!contains(fromJSON('[\"labeled\"]'), github.event.action)" \
+  "!(github.event_name == 'pull_request' || github.actor == 'y')"; do
+  jobs_case "still-gated [$cond]" 0 'job a: pass (own if)' "$ON_L" "$(j a "if: \${{ $cond }}")"
+done
+jobs_case yaml-quoted-if 0 'job a: pass (own if)' "$ON_L" "$(j a "if: 'github.event.label.name == ''x'''")"
+jobs_case yaml-quoted-negated 1 'job a: FAIL' "$ON_L" "$(j a "if: '!(github.event.label.name == ''x'')'")"
+jobs_case yaml-double-quoted-negated 1 'job a: FAIL' "$ON_L" "$(j a "if: \"!(github.event.label.name == 'x')\"")"
+jobs_case unreadable-if 1 'job a: FAIL (its if: is not an expression' "$ON_L" "$(j a "if: (github.event.label.name == 'x'")"
+jobs_case text-around-expression 1 'job a: FAIL (its if: is not an expression' "$ON_L" \
+  "$(j a "if: \${{ github.event.label.name == 'x' }} && \${{ true }}")"
+jobs_case chain-nested-negation 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: \${{ !((github.actor == 'z') && failure()) }}" 'needs: g')"
+jobs_case chain-compared-group 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: (failure() && github.actor == 'z') == (github.ref == 'y')" 'needs: g')"
+
+# --- a != test on the event name must name the trigger that lists labeled ---
+ON_T='on:
+  pull_request_target:
+    types: [labeled]'
+ON_BOTH="$ON_L
+  pull_request_target:
+    types:
+      - labeled"
+ON_ONE="$ON_L
+  pull_request_target:
+    types: [opened]"
+NOT_PR="github.event_name != 'pull_request'"
+NOT_T="github.event_name != 'pull_request_target'"
+jobs_case trigger-target-not-pr 1 'job a: FAIL' "$ON_T" "$(j a "if: $NOT_PR")"
+jobs_case trigger-pr-not-target 1 'job a: FAIL' "$ON_L" "$(j a "if: $NOT_T")"
+jobs_case trigger-target-not-target 0 'job a: pass (own if)' "$ON_T" "$(j a "if: $NOT_T")"
+jobs_case trigger-pr-not-pr 0 'job a: pass (own if)' "$ON_L" "$(j a "if: $NOT_PR")"
+jobs_case trigger-one-labeled 0 'job a: pass (own if)' "$ON_ONE" "$(j a "if: $NOT_PR")"
+jobs_case trigger-both-one-named 1 'job a: FAIL' "$ON_BOTH" "$(j a "if: $NOT_PR")"
+jobs_case trigger-both-named 0 'job a: pass (own if)' "$ON_BOTH" "$(j a "if: $NOT_PR && $NOT_T")"
+jobs_case trigger-flow-target 1 'job a: FAIL' 'on: { pull_request_target: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
+jobs_case trigger-flow-pr 0 'job a: pass (own if)' 'on: { pull_request: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
+
+# --- a list, prefix or substring test on the event name (PR #5323 review) ---
+n=0
+for cond in "contains(fromJSON('[\"push\",\"schedule\"]'), github.event_name)" \
+  "startsWith(github.event_name, 'workflow_')" "endsWith(github.event_name, 'dispatch')" \
+  "contains(github.event_name, 'schedule')" "contains('push schedule', github.event_name)" \
+  "contains(fromJSON('[\"pull_request_review\"]'), github.event_name)" \
+  "!contains(fromJSON('[\"pull_request\"]'), github.event_name)" "!startsWith(github.event_name, 'pull')" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) == true" \
+  "github.actor == 'y' && contains(fromJSON('[\"push\"]'), github.event_name)"; do
+  n=$((n + 1))
+  own_ok "event-call-gated-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in "contains(fromJSON('[\"push\",\"pull_request\"]'), github.event_name)" \
+  "contains(fromJSON('[\"push\",\"Pull_Request\"]'), github.event_name)" \
+  "startsWith(github.event_name, 'pull')" "endsWith(github.event_name, 'request')" \
+  "contains(github.event_name, 'request')" "contains(github.event_name, '')" \
+  "contains('push pull_request', github.event_name)" "contains(fromJSON(vars.EVENTS), github.event_name)" \
+  "contains(fromJSON('[\"pull\\u005frequest\"]'), github.event_name)" \
+  "startsWith(github.event_name, vars.EVENT)" "!contains(fromJSON('[\"push\"]'), github.event_name)" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) == false" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) || github.actor == 'y'"; do
+  n=$((n + 1))
+  own_bad "event-call-open-$n [$cond]" "\${{ $cond }}"
+done
+NO_PR_CALL="!contains(fromJSON('[\"pull_request\"]'), github.event_name)"
+jobs_case event-call-target 1 'job a: FAIL' "$ON_T" "$(j a "if: \${{ $NO_PR_CALL }}")"
+jobs_case event-call-both-one-named 1 'job a: FAIL' "$ON_BOTH" "$(j a "if: \${{ $NO_PR_CALL }}")"
+jobs_case event-call-both-mixed 0 'job a: pass (own if)' "$ON_BOTH" "$(j a "if: \${{ $NO_PR_CALL && $NOT_T }}")"
+# A job with no needs: has no skipped need to run after.
+jobs_case always-without-needs 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: always() && github.actor == 'z'")"
+
+# --- needs results ---------------------------------------------------------------
+jobs_case result-gated 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && needs.g.result == 'success'" 'needs: g')"
+jobs_case result-star 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && contains(needs.*.result, 'failure')" 'needs: g')"
+jobs_case result-star-negated 1 'job a: FAIL' "$ON_L" "$G
+$(j a "if: always() && !contains(needs.*.result, 'failure')" 'needs: g')"
+jobs_case result-of-ungated 1 'job a: FAIL' "$ON_L" "$G
+$(j u)
+$(j a "if: always() && needs.u.result == 'success'" 'needs: [g, u]')"
+for cond in "!(needs.g.result == 'success')" "(needs.g.result == 'success') == false" \
+  "!(needs.g.result == 'success' || github.actor == 'x')" "!(needs.g.result != 'skipped')"; do
+  jobs_case "result-negated [$cond]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "!(needs.g.result == 'skipped')" "'success' == needs.g.result" "(needs.g.result == 'success') == true"; do
+  jobs_case "result-kept [$cond]" 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "(needs.g.result == 'success' || github.actor == 'y')" \
+  "(github.actor == 'y' || contains(needs.*.result, 'failure'))"; do
+  jobs_case "result-or-open [$cond]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "(needs.g.result == 'success' || needs.g.result == 'failure')" \
+  "(needs.g.result == 'success' || github.event.label.name == 'x')" \
+  "needs.g.result == 'success' && (github.actor == 'y' || github.actor == 'z')"; do
+  jobs_case "result-or-gated [$cond]" 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+jobs_case result-not-success 1 'job a: FAIL' "$ON_L" "$G
+$(j a "if: always() && needs.g.result != 'success'" 'needs: g')"
+
+# --- scope -----------------------------------------------------------------------
+jobs_case scope-block-list 1 'job a: FAIL' 'on:
+  pull_request:
+    types:
+      - opened
+      - labeled' "$(j a)"
+jobs_case scope-target 1 'job a: FAIL' 'on:
+  pull_request_target:
+    types: [labeled]' "$(j a)"
+jobs_case scope-unlabeled-only 0 '0 jobs in 0 labeled workflows' 'on:
+  pull_request:
+    types: [unlabeled]  # labeled is left out' "$(j a)"
+jobs_case scope-issues-labeled 0 '0 jobs in 0 labeled workflows' 'on:
+  issues:
+    types: [labeled]
+  pull_request:' "$(j a)"
+
+# --- letter case, and the trigger mapping's other spellings (PR #5323 review) ------
+own_bad case-action-value "github.event.action == 'LABELED'"
+own_bad case-event-value "github.event_name == 'Pull_Request'"
+own_bad case-event-property "GitHub.Event_Name == 'pull_request'"
+own_ok case-label-property "GitHub.Event.Label.Name == 'x'"
+own_ok case-from-json "contains(fromJson('[\"x\"]'), github.event.label.name)"
+own_ok case-starts-with "STARTSWITH(github.event.label.name, 'x')"
+own_bad action-second-argument-variable "contains(github.event.action, vars.X) && github.actor == 'zz'"
+for call in 'Always()' '!Cancelled()'; do
+  jobs_case "case-needs-$call" 1 'job a: FAIL (its if: runs even when gated' "$ON_L" "$G
+$(j a "if: \${{ $call }}" 'needs: g')"
+done
+jobs_case case-needs-result 0 'job a: pass (result of gated needs)' "$ON_L" "$(j Gate "if: github.event.label.name == 'x'")
+$(j a "if: always() && needs.gate.result == 'success'" 'needs: Gate')"
+
+scope_bad() { # name on-block
+  jobs_case "$1" 1 'job a: FAIL (no job-level if:' "$2" "$(j a)"
+}
+scope_bad flow-on-next-line 'on:
+  {pull_request: {types: [labeled]}}'
+scope_bad flow-on-next-line-split 'on:
+  {
+    pull_request: {
+      types: [labeled]
+    }
+  }'
+scope_bad flow-on-anchor 'on: &on
+  {pull_request: {types: [labeled]}}'
+scope_bad flow-on-alias-types 'on: {pull_request: {types: *t}}'
+scope_bad flow-on-alias-in-list 'on: {pull_request: {types: [opened, *t]}}'
+scope_bad on-alias 'on: *on'
+scope_bad block-alias-item 'on:
+  pull_request:
+    types:
+      - *t'
+scope_bad block-flow-alias 'on:
+  pull_request: {types: *t}'
+scope_bad space-before-colon 'on :
+  pull_request :
+    types : [labeled]'
+jobs_case flow-on-next-line-unlabeled 0 '0 jobs in 0 labeled workflows' 'on:
+  {pull_request: {types: [opened]}, push: {branches: *b}}' "$(j a)"
+jobs_case block-alias-in-branches 0 '0 jobs in 0 labeled workflows' 'on:
+  pull_request:
+    types: [opened]
+    branches:
+      - *b' "$(j a)"
+run_case flow-file 1 "$(write_wf '{on: {pull_request: {types: [labeled]}}, jobs: {}}')"
+has flow-file 'FAIL (unparseable'
+
+# Only one of the two triggers lists labeled, so an == test on the other is a gate.
+two_on() { # trigger-with-labeled other-trigger
+  printf 'on:\n  %s:\n    types: [labeled]\n  %s:\n    types: [opened]' "$1" "$2"
+}
+jobs_case other-trigger-target 0 'job a: pass (own if)' "$(two_on pull_request pull_request_target)" \
+  "$(j a "if: github.event_name == 'pull_request_target'")"
+jobs_case other-trigger-pr 0 'job a: pass (own if)' "$(two_on pull_request_target pull_request)" \
+  "$(j a "if: github.event_name == 'pull_request'")"
+jobs_case same-trigger-target 1 'job a: FAIL (its if: names no' "$(two_on pull_request_target pull_request)" \
+  "$(j a "if: github.event_name == 'pull_request_target'")"
+jobs_case same-trigger-pr 1 'job a: FAIL (its if: names no' "$(two_on pull_request pull_request_target)" \
+  "$(j a "if: github.event_name == 'pull_request'")"
+
+# --- unreadable YAML fails -------------------------------------------------------
+jobs_case flow-job 1 'FAIL (unparseable' "$ON_L" "$G
+  a: {runs-on: ubuntu-26.04, steps: [{run: 'true'}]}"
+jobs_case flow-job-out-of-scope 0 '0 jobs in 0 labeled workflows' 'on: push' \
+  "  a: {runs-on: ubuntu-26.04, steps: [{run: 'true'}]}"
+
+# --- allowlist: green before and after PR #5049 ----------------------------------
+mkdir "$TMP/pre" "$TMP/post"
+printf '%s\njobs:\n%s\n' "$ON_L" "$(j trigger)" > "$TMP/pre/human-signoff-trigger.yml"
+printf '%s\njobs:\n%s\n' "$ON_L" "$(j trigger "if: github.event.label.name == null || github.event.label.name == 'human-approved'")" \
+  > "$TMP/post/human-signoff-trigger.yml"
+run_case allow-pre-5049 0 "$TMP/pre/human-signoff-trigger.yml"
+has allow-pre-5049 'job trigger: allowlisted'
+run_case allow-post-5049 0 "$TMP/post/human-signoff-trigger.yml"
+has allow-post-5049 'job trigger: pass (own if)'
+lacks allow-post-5049 'allowlisted'
+jobs_case allow-other-file 1 'job trigger: FAIL' "$ON_L" "$(j trigger)"
+
+# --- usage ----------------------------------------------------------------------
+run_case unknown-flag-exits-2 2 --bogus
+has unknown-flag-exits-2 'unknown option'
+run_case missing-file-exits-2 2 "$TMP/does-not-exist.yml"
+mkdir "$TMP/empty"
+run_in no-workflows-exits-2 2 "$TMP/empty"
+has no-workflows-exits-2 'no workflow files found'
+
+# --- the real tree --------------------------------------------------------------
+run_in real-tree 0 "$REPO"
+has real-tree 'mutation.yml: job coverage: pass (needs mirror-ready)'
+has real-tree 'mutation.yml: job aggregate: pass (result of gated needs)'
+has real-tree 'human-signoff-trigger.yml: job trigger: '
+
+h_done

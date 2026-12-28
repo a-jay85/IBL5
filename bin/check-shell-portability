@@ -210,10 +210,10 @@ BEGIN {
     sp = "[[:space:]]"
     nm = "(path|cdpath|fpath|manpath)"
     # cp: where a command may start. pre: NAME=value words ahead of the command.
-    cp = "(^|[;&|()`]|(^|[[:space:];])([{!]|then|do|else|elif|if|while|until)[[:space:]])" sp "*"
+    cp = "(^|[;&|()`]|(^|[[:space:];)])([{!]|then|do|else|elif|if|while|until)[[:space:]])" sp "*"
     pre = "([[:alnum:]_]+[+]?=[^[:space:];&|]*" sp "+)*"
     asg_re = cp pre nm "[+]?="
-    dec_re = cp "((builtin|command)" sp "+)?(local|typeset|declare|readonly|export)" sp "+([^;&|]*" sp ")?" nm "([+]?=|[[:space:];&|)]|$)"
+    dec_re = cp pre "((builtin|command)" sp "+)?(local|typeset|declare|readonly|export)" sp "+([^;&|]*" sp ")?" nm "([+]?=|[[:space:];&|)]|$)"
     rd_re = cp pre "(read|mapfile|readarray)" sp "+([^;&|<>]*" sp ")?" nm "([[:space:];&|<>)]|$)"
     for_re = cp "(for|select)" sp "+" nm "([[:space:];]|$)"
 }
@@ -231,6 +231,8 @@ function squash(s, re) {
 # inside a value never reads as a declared name.
 function check_tied(    s, d) {
     s = squash(buf, "\"([^\"\\\\]|\\\\.)*\"|\047[^\047]*\047")
+    # The squash eats one "=", so double it first: path=(a b) must keep reading as path=.
+    gsub(/=[(]/, "==(", s)
     d = squash(s, "[$=][(][^()]*[)]")
     if (s ~ asg_re || d ~ dec_re || s ~ rd_re || s ~ for_re)
         report(sfile, start, "zsh-tied variable name: " text)

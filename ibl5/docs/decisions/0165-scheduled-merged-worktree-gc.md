@@ -136,7 +136,7 @@ A stopped stack's containers are exited containers. The stopped-container step r
 - A repo in it has a commit that no ref in the main checkouts reaches. An unreferenced commit there does not count, because `git gc` can drop it. This covers clones, bare repos, linked worktrees and the reflog.
 - A repo in it has a linked worktree somewhere else, which would break without it.
 - A file in it has content that no ref in the main checkouts reaches. This covers new or edited files, files that `.gitignore` hides, and folders that only look like a copy.
-- A repo in it has uncommitted changes to tracked files, including deletes, renames and mode changes.
+- A repo in it has uncommitted changes, including deletes, renames, mode changes and new files.
 - A repo in it stores an object that the main checkouts lack, such as an edit that was staged and then dropped.
 - It sits inside a copy that the step keeps.
 - Its top level holds an entry that neither repo tracks, such as a report.

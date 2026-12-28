@@ -3038,6 +3038,7 @@ mkdir -p "$R/reg/ibl5/classes"
 for c in known own; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
 git -C "$R/own" "${TCG[@]}" commit -q --allow-empty -m mine
 mkdir -p "$R/known/ibl5/vendor"; printf 'pkg\n' > "$R/known/ibl5/vendor/pkg.php"
+printf 'vendor/\n' > "$R/known/.git/info/exclude"
 # The commit sits only on the detached HEAD of a worktree linked to the clone.
 git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/classes"
 git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null

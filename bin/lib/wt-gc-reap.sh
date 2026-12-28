@@ -1550,10 +1550,10 @@ for root, dirs, files in os.walk(os.fsencode(sys.argv[1]), onerror=fail):
     GC_TMP_WHY="$(grep -c '' <<< "$ids") file version(s) not in git"
 }
 
-# _gc_tmp_uncommitted <copy> — 0 = a repo inside <copy> has uncommitted changes to
-# tracked files (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). A delete, a
-# rename, a mode change or a return to an old version adds no new content, so
-# only git status shows it.
+# _gc_tmp_uncommitted <copy> — 0 = a repo inside <copy> has uncommitted changes
+# (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). A delete, a rename, a mode
+# change, a new file that repeats an old one or a return to an old version adds
+# no new content, so only git status shows it.
 _gc_tmp_uncommitted() {
     local found g gd out
     GC_TMP_WHY=""
@@ -1569,7 +1569,7 @@ _gc_tmp_uncommitted() {
         fi
         out="$(GIT_OPTIONAL_LOCKS=0 git -C "${g%/*}" --git-dir="$gd" --work-tree="${g%/*}" \
             -c core.fsmonitor=false -c core.fileMode=true \
-            status --porcelain --untracked-files=no --ignore-submodules=none 2>/dev/null)" || return 2
+            status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null)" || return 2
         if [ -n "$out" ]; then GC_TMP_WHY="uncommitted changes"; return 0; fi
     done <<< "$found"
     return 1

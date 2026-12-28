@@ -123,6 +123,46 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidB));
     }
 
+    /** Metros sends a signing at contract year 0. His year 1 salary puts Stars over the cap. */
+    public function testAcceptCountsASentContractYearZeroPlayerInSeason(): void
+    {
+        $pid = 200040064;
+        $room = League::HARD_CAP_MAX - (new SalaryCapRepository($this->db))->getTeamTotalSalary('Stars');
+        $this->seedEqualSalaryPlayer($pid, 'Year Zero', 1, 'PG');
+        $this->setSalaryInEveryYear($pid, $room + 1);
+        $this->setContractYearZero($pid);
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ], 'Stars');
+
+        $result = $this->buildServiceWithPhase('Regular Season')->validateAndExecute($offerId, 'Stars');
+
+        self::assertFalse($result['success']);
+        self::assertStringContainsString('Stars over the hard cap', implode("\n", $result['errors'] ?? []));
+        self::assertSame(1, $this->getPlayerTeamId($pid));
+    }
+
+    /** Stars already holds a signing at contract year 0 that fills its cap. */
+    public function testAcceptCountsARosteredContractYearZeroPlayerInSeason(): void
+    {
+        $sentPid = 200040065;
+        $rosteredPid = 200040066;
+        $room = League::HARD_CAP_MAX - (new SalaryCapRepository($this->db))->getTeamTotalSalary('Stars');
+        $this->seedEqualSalaryPlayer($rosteredPid, 'Year Zero', 2, 'PG');
+        $this->setSalaryInEveryYear($rosteredPid, $room);
+        $this->setContractYearZero($rosteredPid);
+        $this->seedEqualSalaryPlayer($sentPid, 'Sent', 1, 'SG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $sentPid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ], 'Stars');
+
+        $result = $this->buildServiceWithPhase('Regular Season')->validateAndExecute($offerId, 'Stars');
+
+        self::assertFalse($result['success']);
+        self::assertStringContainsString('Stars over the hard cap', implode("\n", $result['errors'] ?? []));
+        self::assertSame(1, $this->getPlayerTeamId($sentPid));
+    }
+
     /** The offering team was renamed after it made the offer, so its old name matches no team. */
     public function testAcceptNamingARenamedTeamMovesNothingAndStaysPending(): void
     {
@@ -512,6 +552,15 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $stmt = $this->db->prepare("UPDATE ibl_plr SET salary_yr1 = ?, salary_yr2 = ? WHERE pid = ?");
         self::assertNotFalse($stmt);
         $stmt->bind_param('iii', $salary, $salary, $pid);
+        $stmt->execute();
+        $stmt->close();
+    }
+
+    private function setContractYearZero(int $pid): void
+    {
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET cy = 0 WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
         $stmt->execute();
         $stmt->close();
     }

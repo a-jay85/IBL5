@@ -8,11 +8,13 @@
 # time anyone adds any label (backlog#2413, PR #4643: gremlins-full in mutation.yml).
 #
 # A job is gated when one of these holds:
-#   own if:  its if: names github.event.label.name (a != test does not count) or
-#            github.event.action (a != test counts only against 'labeled'), or tests
+#   own if:  its if: names github.event.label.name (a != or negated test does not
+#            count) or github.event.action (a test that admits 'labeled' does not
+#            count, and a != test counts only against 'labeled'), or tests
 #            github.event_name without admitting every pull_request event.
 #   needs:   it needs a gated job, and its if: cannot run after a skipped need.
-#   results: its if: does run after a skipped need (always(), !cancelled()), and every
+#   results: its if: does run after a skipped need (always(), !cancelled(), or a status
+#            function compared with == or !=), and every
 #            needs.<id>.result it reads is a gated job's, compared so that skipped is false.
 #
 # Limits: the gate matches text and does not evaluate expressions, so `gate || true`
@@ -66,11 +68,25 @@ function hasword(s, w) { return (" " s " ") ~ ("[^A-Za-z0-9_-]" w "[^A-Za-z0-9_-
 
 function owngate(s) {
   # A != test on the label name admits nearly every label event, so it gates nothing.
+  # Neither does its reversed form or a negated test on one name.
   gsub(/github\.event\.label\.name *!= *('[^']*'|null)/, "", s)
+  gsub(/('[^']*'|null) *!= *github\.event\.label\.name/, "", s)
+  gsub(/! *\( *github\.event\.label\.name *== *('+[^']*'+|null) *\)/, "", s)
+  gsub(/! *\( *('+[^']*'+|null) *== *github\.event\.label\.name *\)/, "", s)
+  gsub(/! *(contains|startsWith|endsWith) *\( *github\.event\.label\.name *,[^()]*\)/, "", s)
+  gsub(/! *contains *\( *fromJSON *\([^()]*\) *, *github\.event\.label\.name *\)/, "", s)
   # Same for an action test, except != 'labeled', which does keep label events out.
   gsub(/github\.event\.action *!= *'+labeled'/, "github.event.action-excludes-labeled", s)
+  gsub(/'+labeled'+ *!= *github\.event\.action/, "github.event.action-excludes-labeled", s)
+  gsub(/! *\( *github\.event\.action *== *'+labeled'+ *\)/, "github.event.action-excludes-labeled", s)
+  gsub(/! *\( *'+labeled'+ *== *github\.event\.action *\)/, "github.event.action-excludes-labeled", s)
   gsub(/github\.event\.action *!= *('[^']*'|null)/, "", s)
+  gsub(/('[^']*'|null) *!= *github\.event\.action/, "", s)
+  gsub(/! *\( *github\.event\.action *== *('+[^']*'+|null) *\)/, "", s)
+  gsub(/! *\( *('+[^']*'+|null) *== *github\.event\.action *\)/, "", s)
   if (s ~ /github\.event\.label\.name/) return 1
+  # What is left that names 'labeled' admits every label event, whatever it is joined to.
+  if (s ~ /github\.event\.action/ && s ~ /['"]labeled['"]/) return 0
   if (s ~ /github\.event\.action/) return 1
   if (s ~ /github\.event_name *!= *'+pull_request(_target)?'/) return 1
   return s ~ /github\.event_name *== *'/ && s !~ /github\.event_name *== *'+pull_request(_target)?'/
@@ -80,6 +96,10 @@ function owngate(s) {
 function survives(s) {
   if (s ~ /always *\( *\)/) return 1
   if (s ~ /! *\(* *(cancelled|failure|success) *\(/) return 1
+  if (s ~ /! *\([^()]*(cancelled|failure|success) *\(/) return 1
+  # A status call stops GitHub adding success(), and a comparison can turn its false true.
+  if (s ~ /(cancelled|failure|success) *\( *\)[ )]*(==|!=)/) return 1
+  if (s ~ /(==|!=)[ (]*(cancelled|failure|success) *\(/) return 1
   return s ~ /(cancelled|failure|success) *\( *\)/ && s ~ /\|\|/
 }
 

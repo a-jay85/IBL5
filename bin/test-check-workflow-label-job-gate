@@ -113,6 +113,33 @@ jobs_case own-action-not-labeled 0 'job a: pass (own if)' "$ON_L" \
   "$(j a "if: github.event.action != 'labeled'")"
 jobs_case own-action-not-other 1 'job a: FAIL (its if: names no' "$ON_L" \
   "$(j a "if: github.event.action != 'closed'")"
+# A test that admits the labeled action runs on every label add (PR #5323 review).
+own_bad() { # name if-expression
+  jobs_case "$1" 1 'job a: FAIL (its if: names no' "$ON_L" "$(j a "if: $2")"
+}
+own_ok() { # name if-expression
+  jobs_case "$1" 0 'job a: pass (own if)' "$ON_L" "$(j a "if: $2")"
+}
+own_bad own-action-labeled "github.event.action == 'labeled'"
+own_bad own-action-labeled-reversed "\${{ 'labeled' == github.event.action }}"
+own_bad own-action-opened-or-labeled "github.event.action == 'opened' || github.event.action == 'labeled'"
+own_bad own-action-list-with-labeled "contains(fromJSON('[\"opened\", \"labeled\"]'), github.event.action)"
+own_bad own-action-not-other-reversed "\${{ 'closed' != github.event.action }}"
+own_bad own-action-not-other-negated "\${{ !(github.event.action == 'closed') }}"
+own_bad own-action-not-other-both "\${{ !('closed' == github.event.action) }}"
+own_ok own-action-labeled-and-name "github.event.action == 'labeled' && github.event.label.name == 'x'"
+own_ok own-action-unlabeled "github.event.action == 'unlabeled'"
+own_ok own-action-not-labeled-reversed "\${{ 'labeled' != github.event.action }}"
+own_ok own-action-not-labeled-negated "\${{ !(github.event.action == 'labeled') }}"
+own_ok own-action-not-labeled-both "\${{ !('labeled' == github.event.action) }}"
+own_bad own-label-not-equal-reversed "\${{ 'x' != github.event.label.name }}"
+own_bad own-label-negated "\${{ !(github.event.label.name == 'x') }}"
+own_bad own-label-negated-reversed "\${{ !('x' == github.event.label.name) }}"
+own_bad own-label-not-contains "\${{ !contains(github.event.label.name, 'x') }}"
+own_bad own-label-not-in-list "\${{ !contains(fromJSON('[\"x\"]'), github.event.label.name) }}"
+own_ok own-label-in-list "contains(fromJSON('[\"x\"]'), github.event.label.name)"
+jobs_case needs-of-action-labeled 1 'job a: FAIL' "$ON_L" "$(j g "if: github.event.action == 'labeled'")
+$(j a '' 'needs: g')"
 jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \
   "$(j a "if: >-
       github.actor != 'y' &&
@@ -139,6 +166,15 @@ jobs_case chain-not-cancelled 1 'job a: FAIL (its if: runs even when' "$ON_L" "$
 $(j a 'if: ${{ !cancelled() }}' 'needs: g')"
 jobs_case chain-success-or 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
 $(j a "if: success() || github.actor == 'x'" 'needs: g')"
+# A status function compared with a boolean runs after a skipped need (PR #5323 review).
+for cmp in 'cancelled() == false' 'cancelled() != true' '${{ false == cancelled() }}' \
+  'success() == false' '(failure()) != true' "\${{ !(github.actor == 'x' && failure()) }}" \
+  "\${{ !(github.ref_protected || cancelled()) }}"; do
+  jobs_case "chain-compared [$cmp]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: $cmp" 'needs: g')"
+done
+jobs_case chain-cancelled-only 0 'job a: pass (needs g)' "$ON_L" "$G
+$(j a "if: cancelled() && github.actor == 'x'" 'needs: g')"
 
 # --- needs results ---------------------------------------------------------------
 jobs_case result-gated 0 'job a: pass (result of gated needs)' "$ON_L" "$G

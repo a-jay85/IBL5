@@ -3,6 +3,7 @@
 bin/lib/master-red-fix.sh runs this file as `python3 -I`. Stdlib only.
 
   brief  print the red runs, then the CI text between random-nonce markers
+         exit 0 pass, 2 the red runs could not be read
   judge  refuse a fix that weakens a test or a check
          exit 0 pass, 1 one `reject <reason>` line per finding, 2 git error
 """
@@ -23,6 +24,7 @@ import master_red_shape as shape  # noqa: E402
 
 REPO = "a-jay85/IBL5"
 GIT_ERROR_EXIT = 2
+BRIEF_ERROR_EXIT = 2
 FENCE_CAP = 40000
 LINE_CAP = 300
 CUT = "[cut here]"
@@ -518,19 +520,31 @@ def safe_lines(block, nonce):
     return out
 
 
+def names_a_run(row):
+    """True when a red row holds a usable run number and commit."""
+    run = str(row.get("run_id")) if isinstance(row, dict) else ""
+    return run.isascii() and run.isdigit() and SHA_RE.fullmatch(str(row.get("sha"))) is not None
+
+
 def brief(args):
     rows = read_json(args.red)
     if not isinstance(rows, list):
-        rows = []
+        print(f"master_red_fix: cannot read the red runs in {args.red}", file=sys.stderr)
+        return BRIEF_ERROR_EXIT
+    good = [row for row in rows if names_a_run(row)]
+    lost = len(rows) - len(good)
+    if lost:
+        print(f"master_red_fix: {lost} of {len(rows)} red runs in {args.red} lack a usable run number or commit",
+              file=sys.stderr)
+        if not good:
+            return BRIEF_ERROR_EXIT
     nonce = args.nonce
     runs = []
     print("Red workflows on master:")
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+    if lost:
+        print(f"- {lost} more could not be read; list them with: gh run list --repo {REPO} --branch master --status failure")
+    for row in good:
         run, sha, green = str(row.get("run_id")), str(row.get("sha")), str(row.get("green_sha"))
-        if not run.isascii() or not run.isdigit() or not SHA_RE.fullmatch(sha):
-            continue
         attempt = row.get("attempt")
         attempt = attempt if isinstance(attempt, int) else "?"
         green = green if SHA_RE.fullmatch(green) else None

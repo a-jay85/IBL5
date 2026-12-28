@@ -1395,5 +1395,54 @@ out="$(
 echo $(( n + 1 ))
 SH
 
+# shift, set and a function definition in a comment or a string do not move the positionals.
+cat > "$T/moves_word_in_text.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac   # no shift here, no set -- and no f() either
+echo "do not shift or set -- here; no f() here"
+echo $(( $1 + 1 ))
+SH
+expect moves_word_in_text_passes "$T/moves_word_in_text.sh" 0
+cat > "$T/shift_after_paren.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+[ -n "$2" ] &&shift
+echo $(( $1 + 1 ))
+SH
+expect shift_right_after_operator_flagged "$T/shift_after_paren.sh" 1 4
+
+# A digit check in a quoted script counts for the arithmetic in it.
+flagged_body test_in_quoted_script_flagged 3 <<'SH'
+trap '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))' EXIT
+SH
+flagged_body case_in_quoted_script_flagged 6 <<'SH'
+docker exec x bash -c '
+case "$n" in ""|*[!0-9]*) exit 2 ;; esac
+# next
+echo $(( n + 1 ))
+'
+SH
+flagged_body copy_in_quoted_script_flagged 3 <<'SH'
+bash -c 'set -e; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))' _ "$n"
+SH
+passing_body quoted_script_that_rejects_zero_passes <<'SH'
+bash -c 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+passing_body quoted_test_that_rejects_zero_passes <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; echo $(( n + 1 ))'
+SH
+passing_body quoted_script_that_normalizes_passes <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] || exit 2; n=$((10#$n)); echo $(( n + 1 ))'
+SH
+flagged_body quoted_reject_does_not_clear_the_code_flagged 5 <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+bash -c 'case "$n" in *[!0-9]*|0*) exit 2 ;; esac; n=$((10#$n))'
+echo $(( n + 1 ))
+SH
+passing_body digit_check_in_comment_passes <<'SH'
+:   # [[ "$n" =~ ^[0-9]+$ ]] and case "$n" in *[!0-9]*) ;; esac
+echo $(( n + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

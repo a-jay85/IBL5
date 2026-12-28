@@ -162,10 +162,17 @@ def readable(text, code, mask, lang):
         comment = "".join(t if c == " " else " " for t, c in zip(raw, kept)).strip()
         if lang == "sh":
             # Bash joins a line that ends in a backslash with the next one, and the mask blanks the
-            # backslash. So only a real comment goes, and the rest stays letter by letter.
-            starts = next((i for i, c in enumerate(raw) if c == "#" and kept[i] == " " and line[i] == " "), None)
-            comment = "" if starts is None else raw[starts:]
-            body = raw if starts is None else raw[:len(line[:starts].rstrip(" \t"))]
+            # backslash. So only a real comment goes, and the rest stays letter by letter. A `[[ ]]`
+            # over several lines is one line here, and each comment in it ends at its own line break.
+            body, comments, place = "", [], 0
+            while (starts := next((i for i in range(place, len(raw)) if raw[i] == "#" and kept[i] == line[i] == " "), None)) is not None:
+                stop = raw.find("\n", starts)
+                stop = len(raw) if stop < 0 else stop
+                body += raw[place:max(place, len(line[:starts].rstrip(" \t")))]
+                comments.append(raw[starts:stop])
+                place = stop
+            body += raw[place:]
+            comment = "\n".join(comments)
         else:
             stop = len(line.rstrip(" \t"))
             front = len(line[:stop]) - len(line[:stop].lstrip(" \t"))

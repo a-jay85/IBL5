@@ -121,6 +121,46 @@ case_dynamic() {
     run "$T/d.sh"
     has "dynamic: quoted expansion" word 1 d '$X' '"$X"'
     has "dynamic: flag with expansion" word 1 d '--a=$Y' '--a=$Y'
+
+    fx g.sh 'x "$e"--add-dir'
+    run "$T/g.sh"
+    has "dynamic: glued flag behind expansion" glued 1 - --add-dir ''
+    has "dynamic: glued keeps the word record" word 1 d '$e--add-dir' '"$e"--add-dir'
+    fx g.sh 'x "$e"-"$e"-add-dir'
+    run "$T/g.sh"
+    has "dynamic: glued flag split by expansions" glued 1 - --add-dir ''
+    fx g.sh "x \"\$e\"\$'\\x2d-add-dir'"
+    run "$T/g.sh"
+    has "dynamic: glued ANSI-C flag" glued 1 - --add-dir ''
+    fx g.sh 'x "${e:-"--add-dir"}"'
+    run "$T/g.sh"
+    has "dynamic: glued nested quoted default" glued 1 - --add-dir ''
+    local w
+    for w in '"${a[i+9]:---add-dir}"' '"${a[$i]:---add-dir}"' '"${a["k v"]:---add-dir}"' '"${!x:---add-dir}"' \
+        '-"$e"-add-dir' '"--add"$e"-dir"' '--add-dir"$e"'; do
+        fx g.sh "x $w"
+        run "$T/g.sh"
+        has "dynamic: glued from $w" glued 1 - --add-dir ''
+    done
+    fx g.sh "x \${e:-'--add-dir'}"
+    run "$T/g.sh"
+    has "dynamic: glued unquoted default in single quotes" glued 1 - --add-dir ''
+    fx g.sh 'x "$e"--model="$m"'
+    run "$T/g.sh"
+    has "dynamic: glued keeps a dynamic value" glued 1 - '--model=$m' ''
+
+    local near
+    for near in '"$x"' '"$((0))"--add-dir' '"$#--add-dir"' '"${e:?}--add-dir"' \
+        '"${e:-main}--add-dir"' "\"\${e:-'--add-dir'}\"" "'\$e--add-dir'" '"${a[$i]:?}--add-dir"' '"${a[i+9]:?}--add-dir"' \
+        '"${!x:?}--add-dir"' '"${#a[@]}--add-dir"' '"$$--add-dir"' '"${?}--add-dir"' '--model="$m"'; do
+        fx g.sh "x $near"
+        run "$T/g.sh"
+        if [ "$RC" != 0 ] || grep -q '^glued' <<< "$OUT"; then
+            h_fail "dynamic: no glued for $near" "rc $RC, out [$OUT]"
+        else
+            h_pass "dynamic: no glued for $near"
+        fi
+    done
 }
 
 case_cmdsubst_nesting() {

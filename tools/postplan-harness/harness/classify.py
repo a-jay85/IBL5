@@ -801,7 +801,8 @@ _CC_URL_BEFORE_ESCAPE_RE = re.compile(
 
 # The start of an @name, #12 or GH-12 that GitHub would link. A URL, a Markdown link or an
 # HTML entity matches first, so no zero-width space lands inside one. After a letter or a
-# digit, as in `checkout@v4`, an `@` or `GH-` links nothing.
+# digit, as in `checkout@v4`, an `@` or `GH-` links nothing. GitHub makes no link from an
+# `ftp://` URL, so a ref inside one is live and `ftp` is not skipped here.
 _CC_LIVE_REF_RE = re.compile(
     r"https?://[^\s`]+|(?<![^\s*_~(])www\.[^\s`]+"
     r"|(?<!\\)\[(?:\\.|[^\\\[\]])*\]\([^\s()\\]*(?:\s+\"[^\"\\]*\")?\)"

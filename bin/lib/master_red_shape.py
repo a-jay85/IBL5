@@ -478,9 +478,15 @@ class ShellMask:
 
     def run(self, i, closer):
         t, depth, brackets, cases, word_end = self.t, 0, False, 0, -1
+        # nest: the open `(` inside one word, as in `@(a|b)`. regex: 1 after `=~`, 2 inside its operand.
+        nest = regex = 0
         while i < len(t):
             c = t[i]
             before = t[i - 1] if i else "\n"
+            if regex == 1 and c not in " \t" and not t.startswith("\\\n", i):
+                regex = 2
+            elif regex == 2 and c in " \t\n" and not nest:
+                regex = 0
             if c == "\\":
                 if t.startswith("\\\n", i):
                     self.code[i:i + 2] = self.mask[i:i + 2] = "  "
@@ -489,6 +495,9 @@ class ShellMask:
                     word_end = i + 2
                 i += 2
             elif c == "#" and i == word_end:
+                self.hashes.add(i)
+                i += 1
+            elif c == "#" and (nest or regex == 2):
                 self.hashes.add(i)
                 i += 1
             elif c == "#" and before in " \t\n;&|()":
@@ -530,7 +539,17 @@ class ShellMask:
                 i += 2
             elif not brackets and re.match(r"\[\[\s", t[i:i + 3]) and before in " \t\n;&|(!":
                 brackets, i = True, i + 2
-            elif brackets and t.startswith("]]", i) and before in " \t\n":
+            elif brackets and t.startswith("=~", i) and before in " \t\n" and t[i + 2:i + 3] in tuple(" \t\\"):
+                regex, i = 1, i + 2
+            elif (nest or regex == 2 or before in "?*+@" or brackets and before not in " \t\n;&|(!") and c == "(":
+                nest += 1
+                self.hide(i, i + 1)
+                i += 1
+            elif nest and c in ")|&;<>":
+                nest -= c == ")"
+                self.hide(i, i + 1)
+                i += 1
+            elif brackets and not nest and t.startswith("]]", i) and before in " \t\n":
                 brackets, i = False, i + 2
             elif brackets and c in "()&|;<>\n":
                 self.hide(i, i + 1)
@@ -550,7 +569,7 @@ class ShellMask:
                         # A `)` with no `(` inside a case ends a pattern.
                         depth = max(0, depth - 1)
                 i += 1
-        if closer or brackets or self.docs:
+        if closer or brackets or nest or self.docs:
             raise ShapeError("open substitution")
         return i
 

@@ -60,14 +60,14 @@ GATE_PATH_RE = re.compile(
     r"|(?:^|/)(?:Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|\.dockerignore)$|^docker/|^ibl5/config(?:\.local)?\.php\.example$"
     # Scripts that a workflow, a check or a git hook runs, and the classes that hold a check's rule.
     r"|^bin/(?:ci-image-mirror|db-test-up|gate-backtest|generate-codebase-map|install-git-hooks|lighthouse-audit-report|merge-line-select"
-    r"|outcome-verdict|playwright-image-tag|post-plan-now|pre-push-adr-hook|regen-schema-dump|rehearsal-[^/]+|run-meta-checks-local)$"
+    r"|outcome-verdict|overlap-update-branch|playwright-image-tag|post-plan-now|pre-push-adr-hook|regen-schema-dump|rehearsal-[^/]+|run-meta-checks-local)$"
     r"|^ibl5/bin/(?:db-query|flake-ledger-report|migrate|migrate-seed)$|^bin/db-query$"
     r"|^ibl5/classes/(?:Migration/Schema(?:Validator|Assertion|ValidationResult)|Maintenance/Coverage\w+"
     r"|Cli/Lighthouse\w+)\.php$"
     # Scripts that decide whether a deploy goes through, or that run on the production host for it.
     r"|^bin/(?:db-migrate|merge-master-to-prod|predeploy-db-snapshot|promote-master-to-production)$"
     # A record that a check compares with.
-    r"|^ibl5/docs/retrospective-class-registry\.md$"
+    r"|^ibl5/docs/(?:retrospective-class-registry\.md|schema/current-schema\.sql)$"
     # More settings a tool finds by itself.
     r"|(?:^|/)(?:vite(?:st)?\.(?:config|workspace)\.\w+|[jt]sconfig[^/]*\.json|\.npmrc|\.?ruff\.toml|\.flake8|\.?mypy\.ini|\.coveragerc"
     r"|\.?phpcs\.xml[^/]*|\.?phpstan[^/]*\.php|\.stylelintrc[^/]*|stylelint\.config\.\w+|\.(?:eslint|stylelint|prettier)ignore"

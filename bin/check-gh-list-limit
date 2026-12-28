@@ -91,7 +91,8 @@ def has_count_check(lines, skipped, start, end, value):
     if cmp_re is None:
         return False
     for i in range(start, min(end + WINDOW + 1, len(lines))):
-        if i in skipped:
+        # A heredoc body is text, except the lines of the call itself: Bash runs those.
+        if i in skipped and i > end:
             continue
         code = lines[i]
         if COUNT_TOKEN_RE.search(code) and cmp_re.search(code):

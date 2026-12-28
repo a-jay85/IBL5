@@ -380,6 +380,25 @@ MSG
 EOF
 run_case heredoc_subst_flagged 1 "$T/heredoc_subst_flagged" "bin/x:4: gh pr list has no --limit"
 
+# The call's own --jq count check sits in the heredoc body too, and Bash runs it.
+mk heredoc_subst_own_check_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+rows: $(gh pr list --limit 100 --json number --jq 'if length >= 100 then "too many" else length end')
+MSG
+EOF
+run_case heredoc_subst_own_check_ok 0 "$T/heredoc_subst_own_check_ok"
+
+# Text that follows the call in the heredoc body checks nothing.
+mk heredoc_subst_text_check_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+rows: $(gh pr list --limit 100 --json number)
+if length >= 100 the list is cut short
+MSG
+EOF
+run_case heredoc_subst_text_check_flagged 1 "$T/heredoc_subst_text_check_flagged" "bin/x:3: gh pr list"
+
 mk heredoc_text_ok bin/x <<'EOF'
 #!/usr/bin/env bash
 cat <<'MSG'

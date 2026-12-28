@@ -226,6 +226,28 @@ tree decl_quoted_subst <<'EOF'
     local out="got $(IBL5_A=1 bin/x)"
 EOF
 expect decl_quoted_subst 1 'bin/test-x:1: [set] IBL5_A'
+# A command inside a declared value stays scanned wherever it stands in the value.
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    printf '%s\n' "$line" | tree "decl_inner_$n"
+    expect "decl_inner_$n" 1 'bin/test-x:1: [set] IBL5_A'
+done <<'EOF'
+    local out=a:$(IBL5_A=1 bin/x)
+    local out=${y:-$(IBL5_A=1 bin/x)}
+export out=`IBL5_A=1 bin/x`
+export out="got `IBL5_A=1 bin/x`"
+    local one=1 out=a"b"$(IBL5_A=1 bin/x) two=2
+    local out=$(pwd)/$(IBL5_A=1 bin/x)
+EOF
+# The declared names, a name alone in a substitution, and single-quoted text set nothing.
+tree decl_inner_clean <<'EOF'
+    local PLAN_A=a:$(pwd) PLAN_B=`pwd` PLAN_C=$(cat "a b") other=x
+    local out=$(local IBL5_A=1 b=2; bin/x)
+    local text='$(IBL5_A=1 bin/x)' more=1
+PLAN_D=`date +%s`
+EOF
+expect decl_inner_clean 0 'OK (1 harnesses'
 tree decl_array <<'EOF'
     local -a envs=(IBL5_C=1)
 EOF

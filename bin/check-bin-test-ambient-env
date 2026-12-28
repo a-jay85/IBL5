@@ -114,20 +114,24 @@ SQUOTE = r"'[^']*'"
 # A command substitution may hold quotes, and a double-quoted string may hold a substitution.
 SUBST = r"""\$\((?:[^()"']|"(?:[^"\\]|\\.)*"|""" + SQUOTE + r"""|\([^()]*\))*\)"""
 DQUOTE = r'"(?:[^"\\$]|\\.|' + SUBST + r'|\$(?!\())*"'
-VALUE = r"(?:" + DQUOTE + "|" + SQUOTE + "|" + SUBST + r"""|[^\s"'();&|])*"""
+BACKTICK = r"`[^`]*`"
+VALUE = r"(?:" + DQUOTE + "|" + SQUOTE + "|" + SUBST + "|" + BACKTICK + r"""|[^\s"'();&|`])*"""
 BEFORE = r'(?<![\w$"{\-.])'
 THEN_CMD = r"(?=\s+[^\s#;&|)])"
 SET_CMD = re.compile(BEFORE + "(" + NAME + ")=" + VALUE + THEN_CMD)
 ARRAY = re.compile(r"\w+\+?=\(([^)]*)\)?")
 IN_ARRAY = re.compile(r"(?<![\w$])(" + NAME + ")=")
-# The plain words of a declaration. A value that runs a command stays scanned, and so
-# does anything after ; && or |.
+# The words of a declaration. declared_commands() keeps the commands its values run, and
+# anything after ; && or | stays scanned too.
 # Where a command starts: the line, a separator, a keyword, or a case arm. An array is no command.
 CMD_START = r"((?:^|[;&|{]|(?<!=)\(|\b(?:then|do|else)\s|^\s*[^\s()]+\))\s*)"
 DECL = re.compile(
     CMD_START + r"(?:export|local|declare|readonly|typeset)\b(?:\s+-\w+)*"
-    r"""(?:\s+\w+(?:\+?=(?!\(|\$\(|"(?:[^"\\]|\\.)*\$\()""" + VALUE + r""")?(?=\s|$|[;&|]))*"""
+    r"(?:\s+\w+(?:\+?=(?!\()" + VALUE + r")?(?=\s|$|[;&|]))*"
 )
+# The parts of a value: a single-quoted string runs nothing, the others may run a command.
+VALUE_PART = re.compile(SQUOTE + "|" + DQUOTE + "|" + SUBST + "|" + BACKTICK)
+RUNS = re.compile(SUBST + "|" + BACKTICK)
 # A command that is only assignments sets nothing for another command.
 ASSIGN = re.compile(r"\w+\+?=(" + VALUE + ")")
 ASSIGN_ONLY = re.compile(
@@ -220,13 +224,22 @@ def isolated_names(lib, indent=r"\s*"):
     return names
 
 
+def declared_commands(m):
+    """What is left of a declaration: the commands that its values run."""
+    runs = []
+    for part in VALUE_PART.findall(m[0]):
+        if not part.startswith("'"):
+            runs += (DECL.sub(declared_commands, run) for run in RUNS.findall(part))
+    return m[1] + " ".join(runs)
+
+
 def set_hits(stmts, body):
     hits = {}
     for n, stmt in stmts:
         if WAIVER.search(stmt):
             continue
         stmt = CLEAN_ENV.sub("", strip_comments(stmt))
-        stmt = DECL.sub(r"\1", stmt)
+        stmt = DECL.sub(declared_commands, stmt)
         # The values stay: a $(...) in one may set a name for a command of its own.
         stmt = ASSIGN_ONLY.sub(lambda m: m[1] + ASSIGN.sub(r"\1", m[2]), stmt)
         names = SET_CMD.findall(stmt)

@@ -1456,6 +1456,18 @@ class LiveGit:
         than the master fork point. The review then never covers less than this PR."""
         return self._stacked_base(for_copy=False)
 
+    def refresh_copy_parent(self) -> None:
+        """Fetch the PR's declared parent before copy_base reads origin/<parent>. Phase 2
+        fetches only origin/master, so a parent that another clone force-pushed would
+        still look as if it held the commits it dropped. Does nothing on an unstacked
+        branch or in a run that may not push. Raises HarnessError when the base does not
+        resolve or the fetch fails, for example when the parent branch is gone."""
+        if self.push_remote is None:
+            return
+        target = self.merge_target()
+        if target != "origin/master":
+            self.fetch_base(target)
+
     def copy_base(self) -> ReviewBase:
         """The base for the Phase 2 PR writer's diff (backlog#2386): commit message,
         title, summary and body counts. Same resolver as review_base, except that a

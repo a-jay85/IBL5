@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import runner
 from harness.adapters.gitad import MASTER_REVIEW_BASE, LiveGit
 from harness.state import HarnessError
 
@@ -71,13 +72,14 @@ class Stack:
     def drop(self, n=1):
         self.git("reset", "-q", "--hard", f"HEAD~{n}")
 
-    def drop_elsewhere(self):
+    def drop_elsewhere(self, fetch=True):
         """Another clone force-pushes the drop. The local parent still holds E."""
         other = self.root / "other"
         subprocess.run(["git", "clone", "-q", "-b", "parent", str(self.root / "origin.git"), str(other)], check=True)
         self.git("reset", "-q", "--hard", "HEAD~1", cwd=other)
         self.git("push", "-q", "--force", "origin", "parent", cwd=other)
-        self.git("fetch", "-q", "origin")
+        if fetch:
+            self.git("fetch", "-q", "origin")
 
     def amend(self):
         (self.repo / "E.txt").write_text("e2\n")
@@ -246,3 +248,44 @@ if __name__ == "__main__":   # prints the case table for the before/after corpus
     for name, (fn, _) in {**KEPT, **DROPPED}.items():
         with tempfile.TemporaryDirectory() as d:
             print(f"{name}: {' '.join(writer_files(Path(d), fn))}")
+
+
+def phase2_writer(root, build, push_remote="origin"):
+    """The writer's files and the log, by way of the Phase 2 step a live run takes."""
+    s = Stack(root)
+    build(s)
+    s.git("checkout", "-q", "child")
+    git, lines = LiveGit(str(s.repo), push_remote=push_remote), []
+    diff, files = git.diff_vs_base(), git.changed_files()
+    _rb, _cls, got, _diff = runner._copy_inputs(git, None, files, diff, lines.append)
+    return got, lines
+
+
+def dropped_elsewhere_not_fetched(s): s.published(); s.drop_elsewhere(fetch=False)
+
+
+def test_phase2_fetches_a_parent_that_moved_elsewhere(tmp_path):
+    """origin/parent is stale until the run fetches it; the writer must still see E."""
+    got, lines = phase2_writer(tmp_path, dropped_elsewhere_not_fetched)
+    assert got == ["B.txt", "E.txt"], lines
+
+
+def test_phase2_does_not_fetch_when_the_run_may_not_push(tmp_path):
+    got, _ = phase2_writer(tmp_path, dropped_elsewhere_not_fetched, push_remote=None)
+    assert got == ["B.txt"]
+
+
+def test_phase2_parent_fetch_failure_keeps_the_local_answer(tmp_path, monkeypatch):
+    def refuse(self, base="origin/master"):
+        raise HarnessError("git", f"cannot fetch {base}")
+    monkeypatch.setattr(LiveGit, "fetch_base", refuse)
+    got, lines = phase2_writer(tmp_path, pushed_parent)
+    assert got == ["B.txt"]
+    assert any("parent refresh failed" in ln for ln in lines), lines
+
+
+def test_phase2_unstacked_branch_fetches_nothing(tmp_path, monkeypatch):
+    fetched = []
+    monkeypatch.setattr(LiveGit, "fetch_base", lambda self, base="origin/master": fetched.append(base))
+    phase2_writer(tmp_path, unstacked)
+    assert fetched == []

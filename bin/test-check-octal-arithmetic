@@ -1459,5 +1459,86 @@ passing_body digit_check_in_comment_passes <<'SH'
 echo $(( n + 1 ))
 SH
 
+passing_body quoted_script_that_sets_the_name_passes <<'SH'
+bash -c 'set -e; TOTAL=$(wc -l < f); [[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+passing_body first_word_of_ssh_script_sets_the_name_passes <<'SH'
+ssh host 'TOTAL=$(wc -l < f); [[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+passing_body multi_line_quoted_script_that_sets_the_name_passes <<'SH'
+docker exec x bash -c '
+TOTAL=$(wc -l < f)
+
+# next
+case "$TOTAL" in ""|*[!0-9]*) exit 2 ;; esac
+echo $((TOTAL + 1))
+'
+SH
+passing_body builtins_in_quoted_scripts_set_the_name_passes <<'SH'
+bash -c 'read -r ROWS < f; [[ "$ROWS" =~ ^[0-9]+$ ]] && echo $((ROWS + 1))'
+bash -c 'for K in 1 2; do [[ "$K" =~ ^[0-9]+$ ]] && echo $((K + 1)); done'
+bash -c 'printf -v PAD %s 5; [[ "$PAD" =~ ^[0-9]+$ ]] && echo $((PAD + 1))'
+SH
+flagged_body another_quoted_script_does_not_set_the_name_flagged 4 <<'SH'
+bash -c 'TOTAL=$(wc -l < f); echo "$TOTAL"'
+bash -c '[[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+flagged_body quoted_loop_over_arguments_flagged 3 <<'SH'
+bash -c 'for K in "$@"; do [[ "$K" =~ ^[0-9]+$ ]] && echo $((K + 1)); done' _ "$n"
+SH
+flagged_body quoted_copy_after_own_value_flagged 3 <<'SH'
+bash -c 'm=5; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $((m + 1))' _ "$n"
+SH
+
+# Cutting the front off a checked name can leave a leading zero, as in 202608 to 08.
+flagged_body prefix_cut_after_the_reject_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+n=${n#????}
+echo $(( n + 1 ))
+SH
+flagged_body prefix_cut_on_the_line_of_the_reject_flagged 3 <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; n="${n##*0}"; echo $(( n + 1 ))
+SH
+passing_body prefix_cut_before_the_reject_passes <<'SH'
+n=${n#v}; case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+passing_body suffix_cut_after_the_reject_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+n=${n%??}
+echo $(( n + 1 ))
+SH
+
+# Only the whole name after the ) of a subshell is a use outside it.
+passing_body name_inside_a_word_after_the_subshell_passes <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ) && echo done
+SH
+passing_body reject_right_after_the_open_paren_passes <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 )) ) # done
+SH
+flagged_body reject_right_after_the_open_paren_stays_inside_flagged 6 <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 )) )
+echo $(( n + 2 ))
+SH
+passing_body name_in_a_comment_after_the_subshell_passes <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ) # n is done
+SH
+flagged_body name_after_the_subshell_flagged 6 <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ); echo $(( n + 2 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

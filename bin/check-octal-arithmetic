@@ -178,8 +178,27 @@ function in_text(i, at) { return kind[i] != "" && substr(kind[i], at, 1) ~ /[q#]
 # bash -c. A digit check in it counts for the arithmetic in it, but nothing in it can
 # clear a name for the code outside. quoted is 1 while such a check is being read.
 function in_quotes(i, at) { return in_text(i, at) && substr(kind[i], at, 1) == "q" }
-function set_valid(v) { if (quoted) q_valid[v] = 1; else validated[v] = 1 }
+function set_valid(v) { if (quoted) quoted_valid(v); else validated[v] = 1 }
 function set_fixed(v) { if (quoted) q_fixed[v] = 1; else fixed[v] = 1 }
+
+# quote_id: names the quoted string around offset at of line i, by where it opens. A
+# string may start on a line above, with blank or comment lines in between.
+function quote_id(i, at,    j) {
+    while (1) {
+        while (at > 1 && in_quotes(i, at - 1)) at--
+        if (at > 1) break
+        for (j = i - 1; j > 1 && code[j] == ""; j--) { }
+        if (j < 1) break
+        i = j; at = length(code[j]) + 1
+    }
+    return i ":" at
+}
+
+# quoted_valid: a digit check on v in the quoted script q_id. It counts unless that
+# script gives v a value of its own, because then v does not come from outside.
+function quoted_valid(v) {
+    if (!((v, q_id) in q_own) || ((v, q_id) in q_copy)) q_valid[v] = 1
+}
 
 # heredoc_word: the terminator of a heredoc opened on line i, or "". Sets
 # hd_quoted when the word is quoted, so that bash expands nothing in the body.
@@ -254,12 +273,14 @@ function brace_end(s, p,    len, i, c, d) {
 }
 
 # code_match: like match(s, re), but skips a match that starts in quoted text or a
-# comment. The place goes to cm_at and cm_len.
-function code_match(i, s, re,    base, at, len) {
+# comment. With quoted set it takes only a match in quoted text. The place goes to
+# cm_at and cm_len.
+function code_match(i, s, re,    base, at, len, p) {
     base = 0
     while (match(substr(s, base + 1), re)) {
         at = base + RSTART; len = RLENGTH
-        if (!in_text(i, at + (substr(s, at, 1) ~ /[ \t;&|(){}]/))) { cm_at = at; cm_len = len; return 1 }
+        p = at + (substr(s, at, 1) ~ /[ \t;&|(){}]/)
+        if (quoted ? in_quotes(i, p) : !in_text(i, p)) { cm_at = at; cm_len = len; return 1 }
         base = at + len - 1
     }
     return 0
@@ -300,9 +321,12 @@ function reads_base10(r, v,    p, k) {
     return p && substr(r, p + length(k), 1) ~ /[}:?=-]/
 }
 
-function note_assignment(v, r,    x, lit) {
+function note_assignment(v, r, at,    x, lit) {
     if (reads_base10(r, v) || index(r, strip_tok)) fixed[v] = 1
     x = copy_source(r)
+    # Cutting the front off v can bring a zero to the front, so a 0* check above it
+    # no longer covers v. The value still comes from outside.
+    if (x == v && unquote(r) ~ /^\$\{[A-Za-z0-9_]+#/) cut_at[v] = at
     if (x == v) return
     assigned[v] = 1
     # A plain number with no leading zero cannot undo a 0* check, in either quote form.
@@ -313,11 +337,13 @@ function note_assignment(v, r,    x, lit) {
 }
 
 # note_quoted_assignment: v=r in a quoted script. It can copy an outside value or
-# normalize v for that script. It says nothing about v outside the quotes.
+# normalize v for that script. Any other value makes v the script's own, which
+# quoted_valid reads. It says nothing about v outside the quotes.
 function note_quoted_assignment(v, r,    x) {
     if (reads_base10(r, v) || index(r, strip_tok)) q_fixed[v] = 1
     x = copy_source(r)
-    if (x != "" && x != v) { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
+    if (x == "") q_own[v, q_id] = 1
+    else if (x != v) { q_copy[v, q_id] = 1; ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
 }
 
 # opens_script: the quote that ends s opens a script for bash -c, eval or trap.
@@ -325,13 +351,16 @@ function opens_script(s) {
     return s ~ /(^|[ \t;(){}&|])(-[A-Za-z]*c|eval|trap)[ \t]+["\047]$/
 }
 
-function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap, opens) {
+function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap, opens, first) {
     p = 1; last_end = 0
     while (match(substr(s, p), /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
         st = p + RSTART - 1; len = RLENGTH
         p = st + len
         opens = opens_script(substr(s, 1, st - 1))
-        if (st > 1 && !opens && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
+        # After the opening quote of another string, as in ssh h 'n=$(cmd)', the text may
+        # be a script or a message, so it can make v its own but not copy a value.
+        first = !opens && st > 1 && in_quotes(i, st) && !in_quotes(i, st - 1)
+        if (st > 1 && !opens && !first && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
         # ${V=word} only supplies a default, so V still comes from outside.
         if (st > 2 && substr(s, st - 2, 2) == "${") continue
         quoted = in_quotes(i, st)
@@ -339,40 +368,64 @@ function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap, open
         # A quoted script starts at its opening quote.
         q = 1
         if (quoted) for (q = st; q > 1 && in_text(i, q - 1); q--) { }
+        if (quoted) q_id = quote_id(i, st)
         pre = opens ? "" : substr(s, q, st - q)
         gap = last_end ? substr(s, last_end, st - last_end) : "x"
         if (gap !~ /^[ \t]*$/ && !command_position(pre)) continue
         v = substr(s, st, len - 1)
         sub(/\+$/, "", v)
         e = word_end(s, st + len)
+        if (first && copy_source(substr(s, st + len, e - st - len)) != "") continue
         if (quoted) note_quoted_assignment(v, substr(s, st + len, e - st - len))
-        else note_assignment(v, substr(s, st + len, e - st - len))
+        else note_assignment(v, substr(s, st + len, e - st - len), place(i, st))
         last_end = e
     }
     quoted = 0
 }
 
-# scan_builtins: names set by for, read, getopts and printf -v.
+# note_builtin: v is set by a builtin at offset at of line ln. from_outside marks a loop
+# over "$@".
+function note_builtin(v, ln, at, from_outside) {
+    if (quoted) {
+        q_id = quote_id(ln, at)
+        if (from_outside) q_copy[v, q_id] = 1
+        else q_own[v, q_id] = 1
+        return
+    }
+    if (from_outside) seam[v] = 1
+    else assigned[v] = 1
+    values[v]++
+}
+
+# quoted_text: line i with everything outside quoted strings blanked.
+function quoted_text(i, s,    k, out) {
+    out = ""
+    for (k = 1; k <= length(s); k++) out = out (in_quotes(i, k) ? substr(s, k, 1) : " ")
+    return out
+}
+
+# scan_builtins: names set by for, read, getopts and printf -v. With quoted set, s is
+# the quoted text of the line.
 function scan_builtins(ln, s,    t, k, i, w, v) {
     if (code_match(ln, s, "(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]+\"[$]@\"")) {
         t = substr(s, cm_at, cm_len)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        seam[t] = 1; values[t]++
+        note_builtin(t, ln, cm_at + 1, 1)
     } else if (code_match(ln, s, "(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)")) {
         t = substr(s, cm_at, cm_len)
         sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
-        assigned[t] = 1; values[t]++
+        note_builtin(t, ln, cm_at + 1, 0)
     }
     if (code_match(ln, s, "(^|[ \t;])read[ \t]+")) {
         t = substr(s, cm_at + cm_len)
         sub(/(;|<|>|&|\||\)).*$/, "", t)
         k = split(t, w, /[ \t]+/)
-        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { assigned[w[i]] = 1; values[w[i]]++ }
+        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) note_builtin(w[i], ln, cm_at + 1, 0)
     }
     if (code_match(ln, s, "(^|[ \t;])(printf[ \t]+-v|getopts[ \t]+[^ \t]+)[ \t]+\"?[A-Za-z_][A-Za-z0-9_]*")) {
         v = substr(s, cm_at, cm_len)
         sub(/^.*[ \t"]/, "", v)
-        assigned[v] = 1; values[v]++
+        note_builtin(v, ln, cm_at + 1, 0)
     }
 }
 
@@ -448,8 +501,14 @@ function rejects_zero(body,    arms, k, i, alts, m, j, a, nondigit, zero, early,
 
 # rebound: v can hold another value elsewhere in the file, so one 0* check does not
 # cover it. getopts resets OPTARG; shift, set and an inline function move positionals;
-# a name set in two places, such as a local in two functions, holds two values.
-function rebound(v) { return v == "OPTARG" || (v ~ pos_re && moves_pos) || values[v] > 1 }
+# a name set in two places, such as a local in two functions, holds two values. So does
+# one whose front is cut off after the check, which is at place at.
+function rebound(v, at) {
+    return v == "OPTARG" || (v ~ pos_re && moves_pos) || values[v] > 1 || ((v in cut_at) && cut_at[v] > at)
+}
+
+# place: a number that orders offset col of line i in the file.
+function place(i, col) { return i + col / 1000000 }
 
 # live: line j as the shell runs it. The body of a heredoc is text.
 function live(j) { return hdoc[j] ? "" : code[j] }
@@ -513,7 +572,8 @@ function list_guarded(pre, i) {
         pre = live_mask(--i)
         sub(/__$/, "", pre)
     }
-    return pre ~ /((&&|\|)[ \t]*(\{[ \t]*)?|\([ \t]*)$/
+    # After a lone ( the exit still covers the rest of the subshell, so guarded asks region_at.
+    return pre ~ /(&&|\|)[ \t]*(\{[ \t]*)?$/
 }
 
 # scan_regions: record the blocks whose commands run in a subshell: ( ... ), and a
@@ -602,9 +662,19 @@ function region_cleared(v, i,    r) {
     for (r = 1; r <= nregion; r++) {
         if (!((v, r) in reg_fixed) || i < reg_fixed[v, r] || i > reg_to[r]) continue
         # A name after the closer on the last line is outside.
-        if (i < reg_to[r] || !index(substr(code[i], reg_to_col[r] + 1), v)) return 1
+        if (i < reg_to[r] || !names_after(v, i, reg_to_col[r])) return 1
     }
     return 0
+}
+
+# names_after: v is a whole word after offset col of line i, outside a comment.
+function names_after(v, i, col,    s, k) {
+    s = code[i]
+    for (k = col + 1; k <= length(s); k++)
+        if (in_text(i, k) && !in_quotes(i, k)) { s = substr(s, 1, k - 1); break }
+    s = substr(s, col + 1)
+    if (v ~ pos_re) return s ~ ("[$][{]?" v)
+    return s ~ ("(^|[^A-Za-z0-9_])" v "([^A-Za-z0-9_]|$)")
 }
 
 # always_exits: a top-level command of body is exit, return, continue or die.
@@ -736,7 +806,8 @@ function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail, how) {
         at = e + RLENGTH - 1
         if (in_text(i, st)) {
             raw = quoted_case(i, st)
-            if (index(raw, "[!0-9]")) q_valid[v] = 1
+            q_id = quote_id(i, st)
+            if (index(raw, "[!0-9]")) quoted_valid(v)
             if (index(raw, "0[0-9]") || index(raw, "0?*") || raw ~ /[ \t\n(|;]0\*/) q_fixed[v] = 1
             continue
         }
@@ -764,7 +835,7 @@ function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail, how) {
         }
         if (index(win, "[!0-9]")) validated[v] = 1
         if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
-        if (rebound(v) || piped(tail)) continue
+        if (rebound(v, place(i, st)) || piped(tail)) continue
         how = guarded(substr(mask[i], 1, st - 1), i)
         if (how == 1) continue
         # A positional means something else in each function, so 0* clears one
@@ -819,6 +890,7 @@ function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, on
         p = st
         quoted = in_quotes(i, open_at)
         if (!quoted && in_text(i, open_at)) continue
+        if (quoted) q_id = quote_id(i, open_at)
         left = ""; op = ""; lead = 1; only_or = 1
         split("", nd_seen); split("", zero_seen)
         while (st <= len) {
@@ -845,7 +917,7 @@ function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, on
                 how = test_rejects(substr(mask[i], 1, open_at - 1), substr(mask[i], e), i)
                 if (!how) break
                 for (v in nd_seen)
-                    if ((v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) clear_name(v, i, how)
+                    if ((v in zero_seen) && !rebound(v, place(i, open_at)) && !(v ~ pos_re && nfn)) clear_name(v, i, how)
                 break
             }
             if (w == "!") only_or = 0
@@ -1061,6 +1133,7 @@ END {
         if (live(i) == "") continue
         scan_assignments(i, code[i])
         scan_builtins(i, code[i])
+        if (kind[i] ~ /q/) { quoted = 1; scan_builtins(i, quoted_text(i, code[i])); quoted = 0 }
     }
 
     # Pass 1c: validations and validator calls.

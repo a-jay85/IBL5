@@ -39,16 +39,16 @@ po_overlaps() {
 # skipped: a conditional entry may never change, so counting it would raise
 # false overlaps.
 po_plan_files() {
-    local plan="$1" line entry path
+    local plan="$1" line entry entry_path
     declare -F cf_parse_section >/dev/null || . "$PO_LIB_DIR/critical-files.sh"
     [ -r "$plan" ] || return 0
     while IFS= read -r line; do
-        path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
-        [ -n "$path" ] || continue
+        entry_path=$(printf '%s\n' "$line" | grep -oE '`[^`]+`' | head -1 | tr -d '`')
+        [ -n "$entry_path" ] || continue
         entry=$(printf '%s\n' "$line" | sed -E 's/`[^`]*`//g')
         if cf_is_exempt "$entry"; then continue; fi
-        path=$(cf_normalise_path "$path")
-        printf '%s\n' "$path" | sed -E 's/:[0-9]+([-,][0-9]+)*$//'
+        entry_path=$(cf_normalise_path "$entry_path")
+        printf '%s\n' "$entry_path" | sed -E 's/:[0-9]+([-,][0-9]+)*$//'
     done < <(cf_section "$plan" | grep -E "$CF_LINE_PATTERN")
 }
 

@@ -17,6 +17,7 @@
 0 bin/test-plan-now
 0 bin/test-usage-gate
 0 bin/test-run-meta-checks-local
+0 bin/test-check-pinned-test-count
 0 bin/test-wt-sync-tick
 0 bin/test-prefire-verify
 0 bin/test-sim-recap-tick

@@ -1,5 +1,5 @@
 ---
-description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
+description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, the names zsh ties to PATH, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
 last_verified: 2026-12-27
 paths:
   - "bin/**"
@@ -61,6 +61,12 @@ uutils mkdir, the default on Ubuntu 26.04, can report success to both of two rac
 - Test a lock with `claim_file_lying_mkdir_stub`, which writes a `mkdir` that always exits 0. Put its dir first on PATH.
 
 `bin/check-inline-lock-reclaim` runs in CI on every PR. It fails when a script removes a path with `rm -r` or `rmdir` and runs `mkdir` without `-p` on the same path within 5 lines. For a site that is safe, put `# inline-reclaim-ok: <reason>` (15 or more characters) on the removal line, on the `mkdir` line, or on a comment line directly above either one. The check skips `test-*` files. In a `.md` file it reads only fenced code blocks. It skips comments, redirects and leading `NAME=value` words. It does not read a `trap` handler or a string passed to `echo` or `printf`. It misses a reclaim that uses `mv`, a second variable name or a longer gap. It also misses one run through a wrapper such as `env`, `exec` or `xargs`, and a quoted script with only one command in it, such as `bash -c 'mkdir "$lock"'`. Review covers those.
+
+## Names zsh ties to PATH: never use them in a sourced file
+
+zsh ties the arrays `path`, `cdpath`, `fpath` and `manpath` to `PATH`, `CDPATH`, `FPATH` and `MANPATH`. A Mac terminal runs zsh. When a zsh session sources a repo lib and calls a function that runs `local path`, `PATH` is empty until that function returns, and every external command in it fails with `command not found`. Name the variable for what it holds, such as `doc_path` or `slot_path`.
+
+`bin/check-shell-portability` flags `local`, `typeset`, `declare`, `readonly` and `export` of these names, a plain assignment, `read` into one, and a `for` loop over one. It reads only files a shell may source: any `.sh` or `.bash` file under `bin/`, a file without the exec bit whose shebang names a shell, and a `bin/lib/` file with no exec bit, no shebang and no dot in its name. An executed bash script may use the names, because zsh never reads it. For a safe site, end the line with `# portability-ok: <reason>`.
 
 ## SSH commands must be single-line strings
 

@@ -44,6 +44,9 @@ class TradeOffer implements TradeOfferInterface
     /** What the sender sees when a checked row does not name a real player or draft pick. */
     public const MISSING_ASSET_ERROR = 'Your trade offer was not sent because one of the checked items is not a real player or draft pick. Reload the trade form, then try again.';
 
+    /** Shown when the same player or draft pick is checked twice for one team. */
+    public const REPEATED_ASSET_ERROR = 'Your trade offer was not sent because the same player or draft pick is checked more than once. Reload the trade form, then try again.';
+
     protected \mysqli $db;
     protected TradeOfferRepositoryInterface $offerRepository;
     protected TradeAssetRepositoryInterface $assetRepository;
@@ -178,6 +181,10 @@ class TradeOffer implements TradeOfferInterface
             return ['success' => false, 'error' => self::MISSING_ASSET_ERROR];
         }
 
+        if ($this->hasRepeatedAsset($tradeData)) {
+            return ['success' => false, 'error' => self::REPEATED_ASSET_ERROR];
+        }
+
         try {
             $result = $this->saveOffer($tradeData);
         } catch (\Exception $e) {
@@ -246,6 +253,32 @@ class TradeOffer implements TradeOfferInterface
         }
 
         return true;
+    }
+
+    /**
+     * Whether one side lists the same player or pick on two checked rows.
+     *
+     * The trade form never posts this. The roster count would count the player twice, and the
+     * offer could never be accepted because the second move finds nothing to move.
+     *
+     * @param TradeFormData $tradeData Trade data from form submission
+     */
+    private function hasRepeatedAsset(array $tradeData): bool
+    {
+        $seen = [];
+        foreach ($this->checkedRows($tradeData) as $row) {
+            /** @infection-ignore-all Equivalent: `>=` only swaps the two side labels, and the sides stay apart. */
+            $isOfferingSide = $row < $tradeData['switchCounter'];
+            $type = $tradeData['type'][$row] ?? '0';
+            $itemId = (int) ($tradeData['index'][$row] ?? '0');
+            $key = "{$isOfferingSide}:{$type}:{$itemId}";
+            if (isset($seen[$key])) {
+                return true;
+            }
+            $seen[$key] = $row;
+        }
+
+        return false;
     }
 
     /**

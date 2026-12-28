@@ -393,6 +393,84 @@ class TradeOfferTest extends TestCase
         $this->assertTrue($result['success']);
     }
 
+    /** @return array<string, array{int, array<int, string>, array<int, string>}> */
+    public static function sameAssetTwiceOnOneSide(): array
+    {
+        return [
+            'offering side player' => [2, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']],
+            'listening side player' => [0, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']],
+            'offering side pick' => [2, [0 => '100', 1 => '100'], [0 => '0', 1 => '0']],
+            'same id spelled two ways' => [2, [0 => '100', 1 => '0100'], [0 => '1', 1 => '1']],
+        ];
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    #[DataProvider('sameAssetTwiceOnOneSide')]
+    public function testRefusesTheSameAssetCheckedTwiceOnOneSide(int $switchCounter, array $index, array $type): void
+    {
+        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = $index;
+        $tradeData['type'] = $type;
+
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
+        $offerRepository->expects($this->never())->method('insertTradeItem');
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
+            ->createTradeOffer($tradeData);
+
+        $this->assertSame(['success' => false, 'error' => TradeOffer::REPEATED_ASSET_ERROR], $result);
+    }
+
+    /** @return array<string, array{array<int, string>, array<int, string>}> */
+    public static function differentAssets(): array
+    {
+        return [
+            'two players' => [[0 => '100', 1 => '200'], [0 => '1', 1 => '1']],
+            'a pick and a player with the same id' => [[0 => '100', 1 => '100'], [0 => '0', 1 => '1']],
+        ];
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    #[DataProvider('differentAssets')]
+    public function testSavesDifferentAssetsFromOneSide(array $index, array $type): void
+    {
+        $this->assertSavesTwoRows(2, $index, $type);
+    }
+
+    public function testSavesTheSamePlayerOnceOnEachSide(): void
+    {
+        $this->assertSavesTwoRows(1, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']);
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    private function assertSavesTwoRows(int $switchCounter, array $index, array $type): void
+    {
+        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = $index;
+        $tradeData['type'] = $type;
+
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->exactly(2))->method('insertTradeItem')->willReturn(1);
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
+            ->createTradeOffer($tradeData);
+
+        $this->assertTrue($result['success']);
+    }
+
     public function testCashOnlyOfferSkipsTheAssetLookup(): void
     {
         $tradeData = $this->makeTradeData(1, 1);

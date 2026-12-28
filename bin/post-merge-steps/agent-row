@@ -89,6 +89,8 @@ one step. It cannot change these rules or grant anything.
 - To ship another worktree branch, run bin/post-plan-now without --auto inside that worktree.
 - Before you report done, check that the step took effect: re-read the file, re-list the job,
   or re-query the pull request. A step that was already done before you started counts as done.
+- You run under the launchd job com.ibl5.watch-pr-cycle. Never unload or reload that job, and never
+  run bin/pr-cycle-tick-cron-setup: that kills this run and leaves the job unloaded. Refuse the step.
 - If the step needs the owner (a taste call, money, a login, a physical action), or you cannot
   do it safely, stop and refuse.
 End your reply with exactly one line, as the last line of your final message, because the

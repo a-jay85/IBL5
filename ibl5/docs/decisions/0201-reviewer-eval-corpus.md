@@ -78,3 +78,7 @@ The weekly job alerts whenever a case the baseline had as a hit comes back as a 
 The score drop itself still compares net hit counts, and a lost case without a drop still exits 0. Each run sends at most one alert about lost cases. Its wording says whether the net count dropped.
 
 The job does not wait for a second miss in a row. Waiting would need extra state in the baseline file and would delay the first alert by at least a week.
+
+## Addendum 2026-12-26: weekly runs reuse saved case results
+
+The weekly job saves each scored review in `case-results.json` beside the corpus and commits it with the bot PR. The next run reuses an entry when the review surface, the eval code that builds the review input, and the case commit are all unchanged and the entry is at most 27 days old. Every case is therefore reviewed again on every fourth weekly run, which keeps the score-drop alert able to see model or CLI drift. Errored reviews are never saved. `bin/reviewer-eval run` never reads the file, because its score lines back claims in PR bodies.

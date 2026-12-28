@@ -37,6 +37,7 @@
 #      sync is a rebase, never a merge. A clean run leaves no merge commit; a resolved
 #      conflict leaves one commit on the BASE tip with the manifest pre_sha at head0; a
 #      FAILED verdict resets the branch to head0 with no rebase in progress.
+#      headless-stop-restores-head0: a stop signal during the session does the same reset.
 #      Each prints one "case ok headless-<name>" line.
 #
 # Run: bin/test-postplan-fix [--case NAME]...  (exit 0 = all pass, 1 = a case failed)
@@ -767,6 +768,31 @@ need "HEAD is head0" test "$(git -C "$WTC" rev-parse HEAD)" = "$TIP"
 need "no rebase-merge dir" no_merge
 need "no manifest" test ! -e "$PM_MANIFEST"
 case_end headless-abort-restores-head0
+fi
+
+# A removed launchd job signals the whole process group. in-group gives the script its own
+# group, as the fleet's timeout does, and records its pid; the effects then signal from inside
+# the claude stub.
+cat > "$TMP/in-group" <<STUBEOF
+#!/bin/bash
+echo \$\$ > "$TMP/fix.pid"
+exec python3 -c 'import os, sys; os.setpgid(0, 0); os.execv(sys.argv[1], sys.argv[1:])' "\$@"
+STUBEOF
+chmod +x "$TMP/in-group"
+if should_run "headless-stop-restores-head0"; then
+hl_reset; pm_clean
+{ cat "$TMP/effects/resolve.sh" "$TMP/effects/moveref.sh"; printf 'kill -TERM 0\nsleep 20\n'; } > "$TMP/effects/stop.sh"
+export CLAUDE_STUB_REPLY="$TMP/reply-resolved" CLAUDE_STUB_EFFECT="$TMP/effects/stop.sh"
+run_fix "$TMP/in-group" "$SUT" --headless "$B_CONFLICT"
+need "rc 143" test "$RC" = 143
+need "result line" ends_s "$STDOUT" "postplan-fix: headless result=gave-up-stopped"
+need "branch ref is head0" test "$(git -C "$WTC" rev-parse "refs/heads/$B_CONFLICT")" = "$TIP"
+need "back on the branch" test "$(git -C "$WTC" symbolic-ref -q --short HEAD)" = "$B_CONFLICT"
+need "own remote ref restored" test "$(git -C "$MAIN" rev-parse "refs/remotes/origin/$B_CONFLICT")" = "$INIT_SHA"
+need "worktree clean" test -z "$(git -C "$WTC" status --porcelain)"
+need "no rebase-merge dir" no_merge
+need "no manifest" test ! -e "$PM_MANIFEST"
+case_end headless-stop-restores-head0
 fi
 
 if should_run "headless-clean-rebinds-carried-flag"; then
@@ -2142,6 +2168,70 @@ need "exactly one result line" test "$(grep -c 'postplan-fix: holdrepeat result=
 need "stderr names the unexpected stop" line_re "$ERR" 'stopped unexpectedly \(rc [1-9][0-9]*\)'
 need "no session launched" test ! -e "$TMP/claude.argc"
 case_end holdrepeat-unexpected-exit-prints-result
+fi
+
+# 59 (the job is stopped during the session: the git config and the worktree go back, the
+# attempt is recorded, nothing is shipped)
+hr_stop_state() {
+    need "worktree clean" wt_clean
+    need "HEAD back at tip" head_is_tip
+    need "origin at tip" origin_is_tip
+    need "plan restored" plan_is_orig
+    need "no re-fire" no_ppn
+    need "one DM" test "$(dm_count)" = 1
+}
+if should_run "holdrepeat-stop-reverts"; then
+hr_reset
+{ cat "$TMP/effects/hr-gateplan.sh"; printf 'kill -TERM 0\nsleep 20\n'; } > "$TMP/effects/hr-stop.sh"
+export CLAUDE_STUB_REPLY="$TMP/reply-hr-fixed" CLAUDE_STUB_EFFECT="$TMP/effects/hr-stop.sh"
+run_fix "$TMP/in-group" "$SUT" --holdrepeat 77
+need "rc 21" test "$RC" = 21
+need "final line" final_is "$STDOUT" gave-up-blocked
+need "DM says stopped" dm_has "the job was stopped during the session"
+need "ledger outcome" ledger_has blocked
+hr_stop_state
+case_end holdrepeat-stop-reverts
+fi
+
+# 59b (the same stop after the session changed the git config: the config guard still runs)
+if should_run "holdrepeat-stop-restores-git-config"; then
+hr_reset
+{ printf 'git config core.fsmonitor /bin/true\n'; cat "$TMP/effects/hr-fix.sh"; printf 'kill -TERM 0\nsleep 20\n'; } > "$TMP/effects/hr-stop-cfg.sh"
+export CLAUDE_STUB_EFFECT="$TMP/effects/hr-stop-cfg.sh"
+run_fix "$TMP/in-group" "$SUT" --holdrepeat 77
+need "rc 21" test "$RC" = 21
+need "final line" final_is "$STDOUT" gave-up-git-config
+need "config key gone" test -z "$(git -C "$WTH" config --get core.fsmonitor || true)"
+hr_stop_state
+git -C "$WTH" config --unset core.fsmonitor 2>/dev/null || true
+case_end holdrepeat-stop-restores-git-config
+fi
+
+# 59c (only the script gets the signal and the session still says fixed: do not ship it)
+if should_run "holdrepeat-stop-never-ships"; then
+hr_reset
+{ cat "$TMP/effects/hr-fix.sh"; printf 'kill -TERM "$(cat "%s")"\n' "$TMP/fix.pid"; } > "$TMP/effects/hr-stop-self.sh"
+export CLAUDE_STUB_REPLY="$TMP/reply-hr-fixed" CLAUDE_STUB_EFFECT="$TMP/effects/hr-stop-self.sh"
+run_fix "$TMP/in-group" "$SUT" --holdrepeat 77
+need "rc 21" test "$RC" = 21
+need "final line" final_is "$STDOUT" gave-up-blocked
+hr_stop_state
+case_end holdrepeat-stop-never-ships
+fi
+
+# 59d (a set -e exit between the session and the push reverts too: git add fails)
+if should_run "holdrepeat-unexpected-exit-reverts"; then
+hr_reset
+{ cat "$TMP/effects/hr-fix.sh"; printf 'touch "$(git rev-parse --git-path index.lock)"\n'; } > "$TMP/effects/hr-lock.sh"
+export CLAUDE_STUB_REPLY="$TMP/reply-hr-fixed" CLAUDE_STUB_EFFECT="$TMP/effects/hr-lock.sh"
+hr_run
+need "rc 1" test "$RC" = 1
+need "final line" final_is "$STDOUT" error
+need "new files removed" test ! -e "$WTH/bin/widget-tool"
+need "plan restored" plan_is_orig
+need "no re-fire" no_ppn
+rm -f -- "$(git -C "$WTH" rev-parse --path-format=absolute --git-path index.lock)"
+case_end holdrepeat-unexpected-exit-reverts
 fi
 hr_reset
 

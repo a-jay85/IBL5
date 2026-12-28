@@ -1780,13 +1780,103 @@ bd_pick_ledger() {
     BD_LEDGER="$best"
 }
 
-# bd_live_state <item-json> — prints "<state>\t<pr_url_or_empty>"
+# bd_plan_records: every "<key> <plan>" ownership record automouse left in git config.
+# bin/automouse/branch-slug claim writes branch.<name>.automousePlan, which goes away with
+# the branch, and automouseclaim.<name>.plan, which stays. Both are read, so a merged PR is
+# found after its branch is deleted. git exits 1 when nothing matches; any higher code is a
+# failed probe and returns 1 here.
+bd_plan_records() {
+    local records="" cfg_rc=0
+    records="$("$BD_GIT" -C "$BD_REPO_ROOT" config --get-regexp \
+        '^(branch\..*\.automouseplan|automouseclaim\..*\.plan)$' 2>/dev/null)" || cfg_rc=$?
+    [ "$cfg_rc" -le 1 ] || return 1
+    printf '%s\n' "$records"
+}
+
+# bd_plan_branches <slug>: branches recorded for plan <slug>, one per line. Returns 1 when
+# the records cannot be read.
+bd_plan_branches() {
+    local slug="$1" records rec_key rec_plan seen=$'\n'
+    records="$(bd_plan_records)" || return 1
+    while IFS=' ' read -r rec_key rec_plan; do
+        [ "$rec_plan" = "$slug" ] || continue
+        case "$rec_key" in
+            branch.*) rec_key="${rec_key#branch.}"; rec_key="${rec_key%.automouseplan}" ;;
+            *) rec_key="${rec_key#automouseclaim.}"; rec_key="${rec_key%.plan}" ;;
+        esac
+        [[ "$seen" != *$'\n'"$rec_key"$'\n'* ]] || continue
+        seen+="$rec_key"$'\n'
+        printf '%s\n' "$rec_key"
+    done <<< "$records"
+    return 0
+}
+
+# bd_branch_recorded <branch>: 0 when a record names a plan for <branch>, 1 when none does,
+# 2 when the records cannot be read.
+bd_branch_recorded() {
+    local records rec_key rec_plan
+    records="$(bd_plan_records)" || return 2
+    while IFS=' ' read -r rec_key rec_plan; do
+        case "$rec_key" in
+            "branch.$1.automouseplan" | "automouseclaim.$1.plan") return 0 ;;
+        esac
+    done <<< "$records"
+    return 1
+}
+
+# bd_slug_was_taken <slug> <branches>: 0 when a recorded branch is a numbered form of <slug>.
+# bin/automouse/branch-slug pick adds -2 to -9 only when the plain name was already in use,
+# so a PR on the plain name came before this plan. The name is cut the same way as in pick.
+bd_slug_was_taken() {
+    local base="${1:0:47}" name
+    base="${base%-}"
+    while IFS= read -r name; do
+        case "$name" in "$base"-[2-9]) return 0 ;; esac
+    done <<< "$2"
+    return 1
+}
+
+# bd_ledger_epoch <ledger>: the ledger's .created (local time) as Unix epoch seconds, or
+# nothing when it is missing or unreadable. BSD date first: GNU date rejects -j.
+bd_ledger_epoch() {
+    local created
+    created="$(jq -r '.created // ""' "$1")"
+    [ -n "$created" ] || return 0
+    date -j -f '%Y-%m-%dT%H:%M:%S' "$created" +%s 2>/dev/null \
+        || date -d "$created" +%s 2>/dev/null || true
+}
+
+# bd_prs_for_heads <branches> [since-epoch]: one JSON array of the PRs opened from any of
+# the newline-separated branches, less those merged or closed before <since-epoch>.
+# Returns 1 when gh fails or prints something else.
+bd_prs_for_heads() {
+    local head raw all='[]'
+    while IFS= read -r head; do
+        [ -n "$head" ] || continue
+        raw="$("$GH" pr list --repo "$BD_CODE_REPO" --head "$head" --state all \
+            --limit 5 --json url,state,closedAt 2>/dev/null < /dev/null)" || return 1
+        all="$(jq -cn --argjson a "$all" --argjson b "$raw" \
+            'if ($b | type) == "array" then $a + $b else error("not an array") end' \
+            2>/dev/null)" || return 1
+    done <<< "$1"
+    if [ -n "${2:-}" ]; then
+        all="$(jq -c --argjson since "$2" \
+            'map(select((.closedAt // "") as $c | $c == "" or ($c | fromdateiso8601) >= $since))' \
+            <<< "$all" 2>/dev/null)" || return 1
+    fi
+    printf '%s\n' "$all"
+}
+
+# bd_live_state <item-json> [ledger-epoch] — prints "<state>\t<pr_url_or_empty>".
+# A plan can be queued again after an earlier run, and that run's branch record stays. So a
+# plan row ignores a PR that was merged or closed before its ledger was written.
 bd_live_state() {
-    local item="$1"
+    local item="$1" since="${2:-}"
     local slug status route
     slug="$(jq -r '.slug // ""' <<< "$item")"
     status="$(jq -r '.status' <<< "$item")"
     route="$(jq -r '.route // ""' <<< "$item")"
+    [ "$route" = "plan" ] || since=""
 
     if [ -z "$slug" ]; then
         if [ "$status" = "picked" ]; then
@@ -1797,18 +1887,56 @@ bd_live_state() {
         return
     fi
 
-    local pr_raw pr_rc=0
-    pr_raw="$("$GH" pr list --repo "$BD_CODE_REPO" --head "$slug" --state all \
-        --limit 5 --json url,state 2>/dev/null)" || pr_rc=$?
-    if [ "$pr_rc" -ne 0 ] || ! jq -e 'type=="array"' <<< "$pr_raw" >/dev/null 2>&1; then
+    # Automouse names its branch from the plan title, so a plan row's PR can sit on a
+    # branch the slug does not name. Records apply to plan rows only: a merged ad-hoc
+    # row closes issues, and a record must never drive that.
+    local branches="" pr_raw="[]" closed_raw="[]" heads="$slug" pr_rc=0
+    if [ "$route" = "plan" ] && ! branches="$(bd_plan_branches "$slug")"; then
+        printf 'unknown (git config failed)\t\n'
+        return
+    fi
+    if [ -n "$branches" ]; then
+        heads="${branches//$'\n'/,}"
+        pr_raw="$(bd_prs_for_heads "$branches" "$since")" || pr_rc=1
+        # Closed attempts alone do not settle it: set them aside and ask the slug branch.
+        if [ "$pr_rc" -eq 0 ] && jq -e 'all(.[]; .state == "CLOSED")' <<< "$pr_raw" > /dev/null 2>&1; then
+            closed_raw="$pr_raw"; pr_raw="[]"
+        fi
+    fi
+    if [ "$pr_rc" -eq 0 ] && [ "$pr_raw" = "[]" ] && ! grep -qxF -- "$slug" <<< "$branches"; then
+        # A record here gives the slug branch to another plan, whose PR is not this row's.
+        # A numbered record means the slug branch was in use before this plan ran.
+        local rec_rc=1
+        if [ "$route" = "plan" ]; then rec_rc=0; bd_branch_recorded "$slug" || rec_rc=$?; fi
+        if [ "$rec_rc" -eq 1 ] && bd_slug_was_taken "$slug" "$branches"; then rec_rc=0; fi
+        case "$rec_rc" in
+            0) ;;
+            1) heads="$slug"; pr_raw="$(bd_prs_for_heads "$slug" "$since")" || pr_rc=1 ;;
+            *) printf 'unknown (git config failed)\t\n'; return ;;
+        esac
+    fi
+    if [ "$pr_rc" -ne 0 ]; then
         printf 'unknown (gh failed)\t\n'
         return
+    fi
+    if [ "$closed_raw" != "[]" ]; then
+        pr_raw="$(jq -cn --argjson a "$closed_raw" --argjson b "$pr_raw" '$a + $b' 2>/dev/null)" \
+            || { printf 'unknown (gh failed)\t\n'; return; }
+    fi
+
+    # A plan that is retried leaves a closed PR behind. The live or merged PR decides, or
+    # the newest closed one when nothing else is left. Two PRs that both count stay unknown.
+    if [ "$route" = "plan" ]; then
+        pr_raw="$(jq -c '(map(select(.state != "CLOSED"))) as $live
+            | if ($live | length) > 0 then $live
+              else sort_by(.url | capture("(?<n>[0-9]+)$").n | tonumber)[-1:] end' \
+            <<< "$pr_raw" 2>/dev/null)" || { printf 'unknown (gh failed)\t\n'; return; }
     fi
 
     local pr_count
     pr_count="$(jq 'length' <<< "$pr_raw")"
     if [ "$pr_count" -gt 1 ]; then
-        printf 'unknown (%s PRs for head %s)\t\n' "$pr_count" "$slug"
+        printf 'unknown (%s PRs for head %s)\t\n' "$pr_count" "$heads"
         return
     fi
 
@@ -1845,7 +1973,8 @@ bd_cmd_status() {
     printf 'batch %s  units %s/%s\n' "$basename" "$units_used" "$budget"
 
     local n=0 merged_count=0 open_count=0 queued_count=0 unknown_count=0
-    local item_count
+    local item_count ledger_epoch
+    ledger_epoch="$(bd_ledger_epoch "$ledger")"
     item_count="$(jq '.items | length' "$ledger")"
     while [ "$n" -lt "$item_count" ]; do
         local item issue_num route ledger_status slug also_str
@@ -1857,7 +1986,7 @@ bd_cmd_status() {
         slug="$(jq -r '.slug // ""' <<< "$item")"
 
         local live_line live_state live_pr
-        live_line="$(bd_live_state "$item")"
+        live_line="$(bd_live_state "$item" "$ledger_epoch")"
         live_state="$(printf '%s' "$live_line" | cut -f1)"
         live_pr="$(printf '%s' "$live_line" | cut -f2)"
 
@@ -1994,11 +2123,48 @@ bd_fold_target() {
     return 0
 }
 
+# bd_open_pr_closing <issue_num>: URLs of open code-repo PRs whose body closes the
+# issue, space-separated, empty when none. Returns 1 when the list cannot be read or
+# may be truncated. One list call serves the whole sweep.
+bd_open_pr_closing() {
+    local issue_num="$1" cache="$BD_TMP/sweep_open_prs.json" close_re
+    if [ ! -s "$cache" ]; then
+        "$GH" pr list --repo "$BD_CODE_REPO" --state open --limit 200 \
+            --json url,body > "$cache.part" 2>/dev/null || return 1
+        jq -e 'type == "array" and length < 200' "$cache.part" >/dev/null 2>&1 || return 1
+        mv "$cache.part" "$cache" || return 1
+    fi
+    close_re="(^|[^A-Za-z0-9_])(close[sd]?|fix(e[sd])?|resolve[sd]?):?[[:space:]]+"
+    close_re="${close_re}${REPO}#${issue_num}([^0-9]|\$)"
+    jq -r --arg re "$close_re" \
+        '[.[] | select((.body // "") | test($re; "i")) | .url] | join(" ")' "$cache"
+}
+
+# bd_retire_if_closed <ledger> <issue_num> <slug> <label> <reason>: flip the row to skipped
+# and print RETIRED when the issue and every also_closes issue on the row are closed: a
+# grouped issue still open must keep its plan row visible. Returns 1, row untouched, on an
+# open issue, a gh failure, or a failed ledger write.
+bd_retire_if_closed() {
+    local ledger="$1" issue_num="$2" slug="$3" label="$4" reason="$5"
+    local group inum view_raw istate
+    group="$(jq -r --argjson n "$issue_num" \
+        '.items[] | select(.issue_num == $n) | .issue_num, (.also_closes // [])[]' "$ledger")" || return 1
+    [ -n "$group" ] || return 1
+    while IFS= read -r inum; do
+        view_raw="$("$GH" issue view "$inum" --repo "$REPO" --json state 2>/dev/null </dev/null)" || return 1
+        istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || return 1
+        [ "$istate" = "CLOSED" ] || return 1
+    done <<< "$group"
+    bd_record_apply "$ledger" "$issue_num" \
+        "$(jq -cn --arg r "$reason" '{status:"skipped",cost:0,reason:$r}')" || return 1
+    printf 'RETIRED #%s %s -> skipped (%s)\n' "$issue_num" "$slug" "$label"
+}
+
 # bd_sweep_queued <ledger> <item> <issue_num> — flip a zombie queued plan item to skipped,
 # report a STALE-PLAN, or WAIT. Zombie: queued, slug set, no queue entry, ledger older than
-# 24h, no plan file (the caller has already seen zero PRs from a working gh).
+# 24h, no plan file, no open PR closing the issue. Returns 1 when that PR lookup fails.
 bd_sweep_queued() {
-    local ledger="$1" item="$2" issue_num="$3" slug status created
+    local ledger="$1" item="$2" issue_num="$3" slug status created pr_urls=""
     slug="$(jq -r '.slug // ""' <<< "$item")"
     status="$(jq -r '.status // ""' <<< "$item")"
     created="$(jq -r '.created // ""' "$ledger")"
@@ -2008,19 +2174,25 @@ bd_sweep_queued() {
         if [ -e "$BD_PLANS_DIR/$slug.md" ]; then
             # A closed issue means the work landed under another branch or was dropped,
             # so the plan file no longer holds anything. Retire the row; never on a gh failure.
-            local view_raw="" istate=""
-            if view_raw="$("$GH" issue view "$issue_num" --repo "$REPO" --json state 2>/dev/null)"; then
-                istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || istate=""
+            if bd_retire_if_closed "$ledger" "$issue_num" "$slug" \
+                'stale plan, issue closed' 'sweep: stale plan, issue already closed'; then
+                return 0
             fi
-            if [ "$istate" = "CLOSED" ]; then
-                bd_record_apply "$ledger" "$issue_num" \
-                    '{"status":"skipped","cost":0,"reason":"sweep: stale plan, issue already closed"}'
-                printf 'RETIRED #%s %s -> skipped (stale plan, issue closed)\n' \
-                    "$issue_num" "$slug"
-            else
-                printf 'STALE-PLAN #%s %s (plan file, no queue entry, no PR; not flipped)\n' \
-                    "$issue_num" "$slug"
-            fi
+        fi
+        # Both lines below say "no PR", so look for one that closes the issue first.
+        if ! pr_urls="$(bd_open_pr_closing "$issue_num")"; then
+            printf 'PR-UNKNOWN #%s %s (open-PR lookup failed; not flipped)\n' \
+                "$issue_num" "$slug"
+            return 1
+        fi
+        if [ -n "$pr_urls" ]; then
+            printf 'OPEN-BY-ISSUE #%s %s %s (open PR closes the issue; not flipped)\n' \
+                "$issue_num" "$slug" "$pr_urls"
+            return 0
+        fi
+        if [ -e "$BD_PLANS_DIR/$slug.md" ]; then
+            printf 'STALE-PLAN #%s %s (plan file, no queue entry, no PR; not flipped)\n' \
+                "$issue_num" "$slug"
         else
             bd_record_apply "$ledger" "$issue_num" \
                 '{"status":"skipped","cost":0,"reason":"sweep: zombie queued item (no plan, no queue entry, no PR)"}'
@@ -2092,7 +2264,8 @@ bd_held_item() {
 bd_close_ledger() {
     local ledger="$1" caller="$2" mode="$3"
 
-    local n=0 item_count any_fail=0
+    local n=0 item_count any_fail=0 ledger_epoch
+    ledger_epoch="$(bd_ledger_epoch "$ledger")"
     item_count="$(jq '.items | length' "$ledger")"
     while [ "$n" -lt "$item_count" ]; do
         local item issue_num ledger_status route
@@ -2108,7 +2281,7 @@ bd_close_ledger() {
         case "$ledger_status" in merged|closed-fixed|skipped) continue ;; esac
 
         local live_line live_state live_pr
-        live_line="$(bd_live_state "$item")"
+        live_line="$(bd_live_state "$item" "$ledger_epoch")"
         live_state="$(printf '%s' "$live_line" | cut -f1)"
         live_pr="$(printf '%s' "$live_line" | cut -f2)"
 
@@ -2135,12 +2308,20 @@ bd_close_ledger() {
                     continue
                     ;;
                 pr-closed)
+                    # A queued row whose issue is closed has nothing left to wait for.
+                    local slug
+                    slug="$(jq -r '.slug // ""' <<< "$item")"
+                    if [ "$ledger_status" = queued ] && [ -n "$slug" ] && ! bd_slug_queued "$slug" \
+                        && bd_retire_if_closed "$ledger" "$issue_num" "$slug" \
+                            'PR closed unmerged, issue closed' 'sweep: PR closed unmerged, issue already closed'; then
+                        continue
+                    fi
                     printf 'CLOSED #%s %s (unmerged; item stays %s)\n' \
                         "$issue_num" "$live_pr" "$ledger_status"
                     continue
                     ;;
                 queued)
-                    bd_sweep_queued "$ledger" "$item" "$issue_num"
+                    bd_sweep_queued "$ledger" "$item" "$issue_num" || any_fail=1
                     continue
                     ;;
                 unrouted)

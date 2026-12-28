@@ -331,6 +331,7 @@ def render_merge_digest(rows: list[str]) -> str:
 def upsert_merge_digest(body: str, block: str) -> str:
     """Insert or replace the merge-digest block in a PR body.
 
+    A marker counts only as a whole line outside a code fence (`_marker_block_span`).
     Both markers present, BEGIN before END:
         Replace everything from BEGIN through END inclusive with ``block``;
         surrounding text is left byte-identical.
@@ -347,14 +348,32 @@ def upsert_merge_digest(body: str, block: str) -> str:
     if not body.strip():
         return block + "\n"
 
-    begin_idx = body.find(MERGE_DIGEST_BEGIN)
-    end_idx = body.find(MERGE_DIGEST_END)
-
-    if begin_idx != -1 and end_idx != -1 and begin_idx < end_idx:
-        after_end = end_idx + len(MERGE_DIGEST_END)
-        return body[:begin_idx] + block + body[after_end:]
+    found = _marker_block_span(body, MERGE_DIGEST_BEGIN, MERGE_DIGEST_END)
+    if found:
+        return body[:found[0]] + block + body[found[1]:]
 
     return block + "\n\n" + body.lstrip("\n")
+
+
+def remove_merge_digest(body: str | None) -> str:
+    """Cut the merge-digest block from a PR body. The inverse of `upsert_merge_digest`.
+
+    A marker counts only as a whole line outside a code fence, so quoted markers are
+    body text. A missing marker, or END before BEGIN, returns the body unchanged.
+    """
+    body = body or ""
+    found = _marker_block_span(body, MERGE_DIGEST_BEGIN, MERGE_DIGEST_END)
+    if found:
+        begin_idx, end_idx = found[0], found[1] - len(MERGE_DIGEST_END)
+    else:
+        begin_idx, end_idx = body.find(MERGE_DIGEST_BEGIN), -1
+    if begin_idx == -1 or end_idx == -1 or end_idx < begin_idx:
+        return body
+    head = body[:begin_idx].rstrip("\n")
+    tail = body[end_idx + len(MERGE_DIGEST_END):].lstrip("\n")
+    if head and tail:
+        return head + "\n\n" + tail
+    return head + "\n" if head else tail
 
 
 def render_residual_phases(items: list[str]) -> str:
@@ -718,8 +737,8 @@ def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
     jsb_row = f"{jsb_commit.strip()}\n" if jsb_commit and jsb_commit.strip() else ""
     if line is None and proof is None and not jsb_row:
         return body
-    outcome_row = f"**Outcome to prove:** {line.strip()}\n" if line is not None else ""
-    proof_row = f"**Proof:** {proof.strip()}\n" if proof is not None else ""
+    outcome_row = f"**Outcome to prove:** {_cc_unglue_urls(line.strip())}\n" if line is not None else ""
+    proof_row = f"**Proof:** {_cc_unglue_urls(proof.strip())}\n" if proof is not None else ""
     block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)

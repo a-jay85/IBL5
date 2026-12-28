@@ -1037,3 +1037,46 @@ def test_check_claim_advisory_quiet_when_nothing_owed(tmp_path, capsys):
                    "--head", "HEAD", "--body-file", str(body)])
     assert rc == 0
     assert "::warning" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# An inherited GIT_DIR must not redirect the eval to another repo
+# ---------------------------------------------------------------------------
+
+def _one_file_repo(path, content):
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return _commit(path, f"chore: {content}", NOW - DAY, {"f.txt": content})
+
+
+def test_git_calls_ignore_inherited_git_dir(tmp_path, monkeypatch):
+    repo, other, dest = tmp_path / "a", tmp_path / "b", tmp_path / "tree"
+    sha = _one_file_repo(repo, "mine")
+    _one_file_repo(other, "theirs")
+    dest.mkdir()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    assert re_._git(repo, "log", "-1", "--format=%H").stdout.decode().strip() == sha
+    assert re_._gitt(repo, "log", "-1", "--format=%H").stdout.strip() == sha
+    re_.extract_tree(repo, sha, dest)
+    assert (dest / "f.txt").read_text() == "mine"
+
+
+def test_gh_body_loader_drops_inherited_git_dir(tmp_path, monkeypatch):
+    # gh runs git to pick the repo, so it must not see the caller's GIT_DIR either.
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\nprintf "%s" "${GIT_DIR-unset}"\n')
+    gh.chmod(0o755)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    assert re_._gh_body_loader(str(gh), "1", tmp_path)() == "unset"
+
+
+def test_gh_body_loader_runs_in_the_target_repo(tmp_path, monkeypatch):
+    # gh picks the repo from its working directory, so --repo must decide it, not the caller's.
+    gh, repo, caller = tmp_path / "gh", tmp_path / "repo", tmp_path / "caller"
+    gh.write_text('#!/bin/sh\npwd -P\n')
+    gh.chmod(0o755)
+    repo.mkdir()
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    assert re_._gh_body_loader(str(gh), "1", repo)().strip() == str(repo.resolve())

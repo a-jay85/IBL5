@@ -1,6 +1,6 @@
 ---
 description: Fire-and-forget product-analytics request logging to the ibl_events table, with traffic classification and domain-event instrumentation.
-last_verified: 2026-12-20
+last_verified: 2026-12-27
 ---
 
 # EventLog
@@ -67,6 +67,7 @@ The weekly digest splits `anonymous-human` events into three groups when it buil
   - its user agent contains `MSIE` or `Trident`;
   - its user agent carries a `+http` contact link and is not the Google Sheets agent;
   - its session has 1,000 or more events in the window;
+  - its session has 20 or more events and averages at least one per second from first to last;
   - the first event of its session in the window has the site root with a trailing slash as its Referer (`https://iblhoops.net/`). The root only redirects and links to nothing. A root Referer later in a session does not count.
 - **Sheets import.** The `GoogleDocs; apps-spreadsheets` user agent. These are GMs pulling pages into their own spreadsheets with IMPORTHTML.
 - **Anonymous human.** Everything left over. The week-over-week line, routes, 4xx rows, sessions, Referer mix, and daily rows all use this group for both weeks.

@@ -77,7 +77,7 @@ from harness.classify import (BACKLOG_REPO,
                               upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_merge_digest,
+                              remove_merge_digest, upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -2959,13 +2959,34 @@ def _trips_after_merge_prose_gate(body: str) -> bool:
     return rc != 0
 
 
+def _clear_pr_body_digest(gh, pr, cur, why, log) -> str:
+    """Remove an earlier run's digest block from the PR body. Returns skipped|cleared."""
+    new = remove_merge_digest(cur)
+    if new == cur or not new.strip():
+        # No block to clear, or the body is only the block; never write a blank body.
+        log(f"phase6.5: {why}; PR body digest left as is")
+        return "skipped"
+    gh.pr_edit_body(pr, new)
+    log(f"phase6.5: {why}; stale PR body digest removed")
+    return "cleared"
+
+
 def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
-    """Write the merge digest into the PR body. Returns skipped|unchanged|updated|failed.
+    """Write the merge digest into the PR body.
+
+    Returns skipped|unchanged|updated|cleared|failed. When this run's seat gave no usable
+    digest, or the prose gate rejects it, the block an earlier run left behind is removed.
+    The block does not record its head, so that includes a block from the same head.
+    A record with no degraded reason on itself or its digest says nothing bad about the older
+    block, so the block stays.
 
     Advisory: never raises and never touches the verdict, the hold or arming.
     """
     dg = (rec or {}).get("digest")
-    if not rows or not isinstance(dg, dict) or dg.get("degraded"):
+    digest_usable = bool(rows) and isinstance(dg, dict) and not dg.get("degraded")
+    digest_stale = bool((rec or {}).get("degraded")) or (
+        isinstance(dg, dict) and bool(dg.get("degraded")))
+    if not digest_usable and not digest_stale:
         log("phase6.5: merge digest unavailable; PR body digest left as is")
         return "skipped"
     try:
@@ -2974,14 +2995,16 @@ def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
             # A failed read comes back blank; writing would replace the whole body.
             log("phase6.5: PR body read came back empty; PR body digest left as is")
             return "skipped"
+        if not digest_usable:
+            return _clear_pr_body_digest(gh, pr, cur, "merge digest unavailable", log)
         new = upsert_merge_digest(
             cur, render_merge_digest(fidelity.digest_rows_for_display(rows, fid)))
         if new == cur:
             return "unchanged"
         if _trips_after_merge_prose_gate(new) and not _trips_after_merge_prose_gate(cur):
-            log("phase6.5: merge digest would fail the after-merge prose gate "
-                "(bin/check-post-merge-recipe); PR body digest left as is")
-            return "skipped"
+            gate_why = ("merge digest would fail the after-merge prose gate "
+                        "(bin/check-post-merge-recipe)")
+            return _clear_pr_body_digest(gh, pr, cur, gate_why, log)
         gh.pr_edit_body(pr, new)
         log("phase6.5: PR body merge digest updated")
         return "updated"
@@ -3209,8 +3232,8 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
 def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
     """Rewrite a sticky that still reads as passing, so no later reader arms from it.
 
-    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
-    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    `bin/pr-triage` reads the banner suffix, and rebase-only and the rescue read the
+    verdict. The rewrite also drops legacy `pr-ready-holds` lines. Never raises.
     """
     try:
         if body is None:
@@ -5267,14 +5290,27 @@ def _sticky_gate_verdict(gh, pr, log) -> str | None:
 
 def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     """Files both the PR and the master commits a rebase pulled in changed, and master's
-    diff for them. Raises on a git failure; the caller holds on that."""
+    diff for them. Both listings skip rename detection, which would hide the old path; a
+    file the PR renamed also brings in its new path. Raises on a git failure; the caller
+    holds on that."""
     def run(*args):
         return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
                               check=True, timeout=120).stdout
+
+    def names(a, b):
+        out = run("diff", "-z", "--no-renames", "--name-only", a, b)
+        return set(filter(None, out.split("\0")))
     old_base = run("merge-base", pre_head, target).strip()
-    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
-    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
-    files = sorted(master_files & pr_files)
+    overlap = names(old_base, target) & names(target, "HEAD")
+    fields = iter(filter(None, run("diff", "-z", "--name-status", "-M", target, "HEAD").split("\0")))
+    renamed_to = set()
+    for status in fields:
+        path = next(fields)
+        if status.startswith("R"):  # status, old, new
+            new = next(fields)
+            if path in overlap:
+                renamed_to.add(new)
+    files = sorted(overlap | renamed_to)
     master_diff = run("diff", old_base, target, "--", *files) if files else ""
     return files, master_diff
 
@@ -5327,11 +5363,12 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
         meta = gh.pr_meta() or {}
         jsb = _jsb_proof_check(gh, plan, worktree, log)
         section = jsb_proof.harness_section(jsb)
+        checks = "\n\n".join(p for p in (slim_review.NO_DIGEST_SECTION, section) if p)
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
                               log, master_context=master_context,
                               **({"left_out": left_out} if left_out else {}),
-                              **({"harness_checks": section} if section else {}))
+                              harness_checks=checks)
         rec = jsb_proof.apply_hold(rec, jsb)
         out["findings"] = [str(f) for f in rec.get("important") or ()]
         out["important"] = len(out["findings"])

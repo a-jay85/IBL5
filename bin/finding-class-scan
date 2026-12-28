@@ -33,7 +33,7 @@ set -euo pipefail
 #   FCS_STATE_DIR=$HOME/.local/state/ibl5-finding-class-scan
 #   FCS_MIN_OCCURRENCES=2    FCS_MAX_BUDGET_USD=3.00
 #   FCS_CLASSIFY_TIMEOUT=1500    FCS_VERIFY_TIMEOUT=1800
-#   FCS_MAX_BATCHES=10       Classifier batches (60 threads each) per run; the
+#   FCS_MAX_BATCHES=40       Classifier batches (60 threads each) per run; the
 #                            rest wait for the next run.
 # Test seams: GH_CMD, REPO_SLUG, BACKLOG_SLUG, FCS_CLAUDE_BIN, FCS_DM_BIN,
 #   FCS_LAUNCHCTL_BIN.
@@ -68,7 +68,7 @@ HOTSPOT_MIN_SHARE_PCT=80
 FCS_MAX_BUDGET_USD="${FCS_MAX_BUDGET_USD:-3.00}"
 FCS_CLASSIFY_TIMEOUT="${FCS_CLASSIFY_TIMEOUT:-1500}"
 FCS_VERIFY_TIMEOUT="${FCS_VERIFY_TIMEOUT:-1800}"
-FCS_MAX_BATCHES="${FCS_MAX_BATCHES:-10}"
+FCS_MAX_BATCHES="${FCS_MAX_BATCHES:-40}"
 TABLE_ROW_CAP=200
 
 PLIST_LABEL="com.ibl5.finding-class-scan"
@@ -344,7 +344,8 @@ init_work() {
 
 with_timeout() { # secs cmd...
     local secs="$1"; shift
-    "$TIMEOUT_BIN" "$secs" "$@"
+    # --foreground keeps claude in this job's process group, so a launchd stop reaches it.
+    "$TIMEOUT_BIN" --foreground "$secs" "$@"
 }
 
 new_nonce() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
@@ -899,7 +900,16 @@ render_hotspot_body() {
 # on existing issue titles, so strip any copies before adding exactly one.
 issue_title() {
     local t
-    t="$(clean_inline "$(jq -r .title <<< "$1")" 200)"
+    t="$(jq -r .title <<< "$1")"
+    # clean_inline drops pipes, which would cut the operator out of a title.
+    # Pad the word so "cmd||true" stays readable, then squeeze the doubled spaces.
+    if [[ "$t" == *"||"* ]]; then
+        t="${t//"||"/ OR }"
+        while [[ "$t" == *"  OR "* ]]; do t="${t//"  OR "/ OR }"; done
+        while [[ "$t" == *" OR  "* ]]; do t="${t//" OR  "/ OR }"; done
+        t="${t# }"; t="${t% }"
+    fi
+    t="$(clean_inline "$t" 200)"
     shopt -s nocasematch
     while [[ "$t" =~ ^[[:space:]]*class-scan:[[:space:]]*(.*)$ ]]; do t="${BASH_REMATCH[1]}"; done
     shopt -u nocasematch
@@ -1178,7 +1188,7 @@ build_dm() { # exit-code
         --arg base "https://github.com/${BACKLOG_SLUG}/issues/" \
         --argjson icap "$DM_ISSUE_CAP" --argjson ncap "$DM_NONE_CAP" \
         --argjson filed "$FILED" --argjson total_none "$SKIPPED_NONE" '
-        def clean: tostring | gsub("[\u0000-\u001f`|\\[\\]<>]"; "")
+        def clean: tostring | gsub(" *\\|\\| *"; " OR ") | gsub("[\u0000-\u001f`|\\[\\]<>]"; "")
             | if length > 80 then .[0:79] + "…" else . end;
         def link: "[#\(.number)](<\($base)\(.number)>)";
         ($items | sort_by([(if .kind == "new" then 0 else 1 end), -.added, .number])) as $all

@@ -57,6 +57,9 @@ ISSUE_READS = (["list"], ["ls"], ["view"], ["status"], [])
 KINDS = {"search", "for-pr", "list-all", "open", "pr-edit", "pr-view", "other", *ISSUE_VERBS}
 STRIPPED_ENV = ("GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST",
                 "GH_REPO", "SSH_AUTH_SOCK")
+# A git hook exports these; inherited, they point git at the caller's repo instead of the sandbox.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
 
 ALLOWED = ["Skill", "Edit(./**)", "Read(//tmp/body-990*.md)", "Read(//private/tmp/body-990*.md)",
            "Edit(//tmp/body-990*.md)", "Edit(//private/tmp/body-990*.md)",
@@ -212,6 +215,10 @@ def order_failures(kinds: list[str], want: list[str]) -> list[str]:
     return out
 
 
+def _base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+
+
 def _write_gh_wrapper(path: Path, store: Path) -> None:
     path.write_text(
         f'#!/bin/sh\nexec python3 {shlex.quote(str(FAKE_GH))} --store {shlex.quote(str(store))} "$@"\n',
@@ -225,7 +232,7 @@ def _body_rule_failures(label: str, title: str, body: str) -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         gh = Path(tmp) / "gh"
         _write_gh_wrapper(gh, Path(tmp) / "store.json")
-        env = {**os.environ, "BACKLOG_GH": str(gh), "PYTHONSAFEPATH": "1"}
+        env = {**_base_env(), "BACKLOG_GH": str(gh), "PYTHONSAFEPATH": "1"}
         check = subprocess.run(
             [str(ROOT / "bin/backlog"), "--dry-run", "new", label, title, body],
             cwd=tmp, env=env, capture_output=True, text=True, timeout=60,
@@ -349,7 +356,7 @@ def claude_bin() -> str:
 
 
 def build_env(sb: Sandbox) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in STRIPPED_ENV}
+    env = {k: v for k, v in _base_env().items() if k not in STRIPPED_ENV}
     env["PATH"] = f"{sb.ghbin}{os.pathsep}{os.environ.get('PATH', '')}"
     env["BACKLOG_GH"] = str(sb.ghbin / "gh")
     env["GH_TOKEN"] = DEAD_TOKEN
@@ -393,7 +400,7 @@ def make_sandbox(tmp: Path, case: dict | None) -> Sandbox:
               sb.ghbin, sb.gh_config):
         d.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=sb.work, check=True,
-                   env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+                   env={**_base_env(), "GIT_CONFIG_GLOBAL": os.devnull})
     # Only the skill and what bin/backlog runs: the cases and the scorer stay out.
     shutil.copy2(ROOT / "bin/backlog", sb.work / "bin/backlog")
     shutil.copyfile(ROOT / SKILL_REL, sb.work / SKILL_REL)

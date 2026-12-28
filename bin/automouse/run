@@ -556,10 +556,10 @@ export CLAUDE_HEADLESS=1
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
 # plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
-# including a plan the impl agent moved to skipped/ itself. Two skips are marked
-# reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
-# the DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds
-# work a human must resolve.
+# including a plan the impl agent moved to skipped/ itself. Three skips are marked
+# reap-exempt instead: the unusable-impl_model skip runs before any attempt, the
+# DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds work a
+# human must resolve, and the detached-HEAD skip keeps commits no branch may name.
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
@@ -1753,6 +1753,65 @@ dispose_plan_postplan_nothing_to_ship() {
     fi
 }
 
+# Disposition for a post-plan-now exit 14: the IBL5 worktree is on a detached HEAD,
+# for example mid-rebase. A retry gives the same answer, so the plan goes to skipped/
+# and the loop goes on. The worktree, branch and stack are left as they are.
+# Args: plan_name plan_slug log_before.
+dispose_plan_postplan_detached_head() {
+    local plan_name="$1" plan_slug="$2" log_before="$3"
+    local reports_dir
+    # Resolved first: the housekeeping below deletes the handoff these two read.
+    local wt br gd held="" head ahead dirty
+    wt=$(automouse_worktree_for_plan "$1" "$2") || wt=""
+    # git -C "" runs in the current directory, which is the runner's own checkout.
+    [ -n "$wt" ] || wt="/worktree-unknown"
+    br=$(automouse_branch_for_plan "$1" "$2") || br=""
+    head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null) || head="unknown"
+    ahead=$(git -C "$wt" rev-list --count origin/master..HEAD 2>/dev/null) || ahead="unknown"
+    if dirty=$(git -C "$wt" status --porcelain 2>/dev/null); then
+        dirty=$(printf '%s' "$dirty" | grep -c '' || true)
+    else
+        dirty="unknown"
+    fi
+    for gd in rebase-merge rebase-apply; do
+        gd=$(git -C "$wt" rev-parse --path-format=absolute --git-path "$gd" 2>/dev/null) || continue
+        [ -d "$gd" ] && held="A rebase is in progress."
+    done
+    printf '[%s] %s postplan terminal (rc=14, detached HEAD) — moving to skipped/\n' \
+        "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"
+    reports_dir="$NIGHTLY_DIR/reports"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
+    dispose_entry "$plan_name" skipped
+    # reap-exempt: a detached HEAD can hold commits that no branch names, so the worktree stays.
+    touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "${HANDOFF_DIR:?}/${plan_name:?}.json"
+    {
+        printf 'Plan "%s" was skipped. post-plan-now refused because its worktree is on a detached HEAD (exit 14). Running it again will not change that.\n\n' \
+            "$plan_slug"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        printf 'Worktree: %s\n' "$wt"
+        printf 'Branch: %s\n' "${br:-unknown}"
+        printf 'HEAD sha: %s\n' "$head"
+        printf 'Commits ahead of origin/master: %s\n' "$ahead"
+        printf 'Uncommitted files: %s\n\n' "$dirty"
+        if [ -n "$held" ]; then printf '%s\n\n' "$held"; fi
+        printf 'The worktree was kept. No PR was opened by this run.\n\n'
+        # --plan is needed because the branch name can differ from the plan file name.
+        printf 'Fix:\n  1. cd %s\n  2. If a rebase is open, finish it with git rebase --continue, or drop it with git rebase --abort\n  3. Make sure the branch is checked out and holds the commits\n  4. bin/post-plan-now --plan %s\n\n' "$wt" "$PLANS_DIR/$plan_name"
+        printf '## Post-plan log tail\n\n```\n'
+        sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
+        printf '\n```\n'
+    } > "$reports_dir/$(date +%Y-%m-%d)-skipped-${plan_slug}.md"
+    rm -f "${PP_START_MARKER:-}"
+    if [ -n "${CURRENT_LOCK:-}" ]; then
+        rm -rf "${CURRENT_LOCK:?}" 2>/dev/null || true
+        CURRENT_LOCK=""
+    fi
+    # Worktree kept on purpose: a detached HEAD can hold commits that no branch names.
+}
+
 # Disposition for a post-plan-now exit 3 (a ship block: a rebase
 # conflict the auto-resolver refused, or a local pre-commit/pre-push gate denial;
 # see bin/post-plan-now's exit-code header). Retrying never clears either cause.
@@ -1775,8 +1834,8 @@ dispose_plan_postplan_blocked() {
         /^=== end blocked ship ===$/       { if (inb) exit }
         inb' || true)
     if [ -z "$pp_block" ]; then
-        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
-            "$plan_slug" "${PP_WORKTREE:-unknown}" "$LOG" "$REPO" "$plan_slug")
+        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now --plan %s\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
+            "$plan_slug" "${PP_WORKTREE:-unknown}" "$PLANS_DIR/$plan_name" "$LOG" "$REPO" "$plan_slug")
     fi
     printf '[%s] %s postplan terminal (rc=3) — moving to skipped/\n' \
         "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"
@@ -2530,7 +2589,7 @@ run_between_plans_canary() {
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2538,15 +2597,7 @@ run_between_plans_canary() {
     # used to park the queue. bin/promote-master-to-production,
     # bin/merge-master-to-prod and promote-to-production.yml already ignore
     # the same exact name in both lists. Every real test job still parks.
-    # "recheck" (the only job of .github/workflows/text-hold-recheck-run.yml)
-    # is in BOTH lists too. text-hold-recheck.yml dispatches it on a PR body
-    # edit with ref master, so its check-run lands on master HEAD. Its per-PR
-    # concurrency group cancels a superseded run, so rapid body edits leave
-    # cancelled runs, which parked the queue on 2026-11-16. It tests no code.
-    # A pending run would return 4 and skip the smoke check below, the same
-    # reason the post-merge jobs sit in IGNORE_PENDING_CHECKS. The promote
-    # callers ignore the same exact name. Exact names: a red "recheck-foo"
-    # still parks.
+    # Every name is exact: a red "reviewer-eval-grow-foo" still parks.
     # "recap" (the only job of .github/workflows/sim-recap.yml) is in BOTH
     # lists too. Its cron runs on master every 10 minutes, so its check-run
     # lands on master HEAD. It SSHes to prod and tests no code. A transient
@@ -2563,8 +2614,8 @@ run_between_plans_canary() {
     # it red on a healthy master and could park the queue (backlog#2419). The
     # workflow failure alert still reports that red. A red `deploy` or any real
     # test job still parks. Exact names.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"
@@ -4143,7 +4194,7 @@ fi
         # shell (see the impl-phase comment above for why the ceiling cannot); that
         # is what bash-guard.sh check 17 is for.
         # bin/automouse/run is cd'd to $REPO (master) and post-plan-now hard-refuses master,
-        # so the worktree cd that prompt-postplan Step 2 used to do must happen here. The
+        # so this spawn must cd into the worktree first. The
         # path is the "worktree" key bin/automouse/prompt-impl Step 7 writes into the handoff.
         # Sibling-relative, never $REPO/bin: a worktree copy of `run` must invoke its own
         # checkout's post-plan-now, matching append_cost_row's pricer resolution. HARNESS is
@@ -4161,13 +4212,18 @@ fi
                 PP_STATUS=1
             fi
         else
+            # postplan-spawn: begin
+            # --allow-test-only: an open PR whose working set is test-only would make
+            # post-plan-now exit 5 and tell a person to commit and push by hand. No person
+            # is here, and a retry never clears it (backlog#2761).
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
             NIGHTLY_CMDPID_FILE="$CMDPID_FILE" \
             POSTPLAN_FIRED_BY=automouse \
             timeout "$REMAINING_SECS" \
-                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3"' _ \
+                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3" --allow-test-only' _ \
                     "$PP_WORKTREE" "$SELF_DIR/../post-plan-now" "$PLANS_DIR/$PLAN_NAME" \
                 >> "$LOG" 2>&1 || PP_STATUS=$?
+            # postplan-spawn: end
         fi
         unset POSTPLAN_REFUSAL_FILE
 
@@ -4202,6 +4258,16 @@ fi
             note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native work left in the worktree is described in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
         # postplan-rc13-nothing-to-ship: end
+        # postplan-rc14-detached-head: begin
+        # post-plan-now exit 14 = the worktree is on a detached HEAD, for example mid-rebase.
+        # It exits in about a second with the handoff present, which the breaker below would
+        # read as environmental and refund forever (backlog#2761). The worktree is kept.
+        if [ "$PP_STATUS" -eq 14 ]; then
+            PP_TERMINAL=1 # rc=14 is a verdict on the plan
+            dispose_plan_postplan_detached_head "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
+            note_skip "$PLAN_SLUG is on a detached HEAD, for example a rebase that never finished, so it did not ship. It was moved to skipped/ and its worktree was kept. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        # postplan-rc14-detached-head: end
         # postplan-rc8-declined: begin
         # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
         # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.

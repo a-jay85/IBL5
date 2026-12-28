@@ -1042,7 +1042,7 @@ case_poll_fail() {
     h_contains "poll-fail: DM says where to put a fix" "$(slurp "$L/dm.msg")" "in the PR's worktree on this laptop"
     h_absent "poll-fail: not marked shipped" "$N/skipped/demo.md.cloud-shipped"
     h_contains "poll-fail: marker says failed" "$(slurp "$N/skipped/demo.md.cloud")" "state=failed"
-    status_next "poll-fail: status" "post-plan did not start"
+    status_next "poll-fail: status" "post-plan failed or did not start"
     rm "$T/pp.rc"
     run_cb --wait demo
     h_eq "poll-fail: wait again" 0 "$RC"

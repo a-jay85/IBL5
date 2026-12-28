@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration\Trading;
 
 use PHPUnit\Framework\Attributes\Group;
+use League\League;
 use Tests\DatabaseIntegration\DatabaseTestCase;
+use Trading\TradeCapCalculator;
 use Trading\TradeOffer;
 use Trading\TradeValidator;
 use Validation\ValidationError;
@@ -13,42 +15,28 @@ use Validation\ValidationResult;
 use Validation\ValidationResultWithContext;
 
 /**
- * Seam-B characterization net: pins the cash-record contribution to the trade
- * salary-cap totals END-TO-END against the REAL `ibl_cash_considerations` SQL
- * (`BuyoutLedgerRepository::getTeamCashForSalary()` +
- * `sumCurrentSeasonSalaryFromRows()`) and the REAL `Season::advancesContractYears()`
- * contract-year rollover — observed through a capturing mock validator injected
- * into the REAL `TradeOffer` constructor.
+ * Pins the offer-time salary-cap totals END-TO-END against the REAL
+ * `vw_current_salary` SQL (`SalaryCapRepository`), which unions rostered players
+ * with `ibl_cash_considerations` rows, observed through the REAL `TradeOffer`
+ * constructor. Also sends forged over-cap offers through `createTradeOffer()`.
  *
- * Why this exists alongside the in-memory pins. The unit-level pins in
- * `Tests\Trading\TradeOfferTest` / `TradeCapCalculatorTest` STUB
- * `getTeamCashForSalary()` and `Season`, so the actual SQL query, the
- * smallint columns, and the phase-driven `cy++` rollover are never exercised.
- * This is the branch only a real DB can pin, and it is the money-sensitive one.
+ * Unit tests stub the salary repository and `Season`, so the query, the view's
+ * contract-year columns and the phase-driven basis switch only run here.
  *
- * NOTE — this net was authored AFTER the cap-math refactor (PR #1143, which
- * extracted `TradeCapCalculator`) had already merged, inverting the original
- * "net-before-refactor" sequencing. These goldens therefore characterize
- * POST-refactor behavior. A human must verify the frozen values against the
- * documented cap rules before relying on them (`auto_merge: false`).
- *
- * Side-effect containment:
- *  - The injected validator returns `valid => false` from `validateSalaryCaps()`,
- *    so `createTradeOffer()` returns at the cap gate BEFORE `insertTradeOfferData()`
- *    or `sendTradeNotification()` — no `ibl_trade_info` / `ibl_trade_cash` write
- *    and no Discord dispatch ever happens.
- *  - No `ibl_trade_offers` row is written, because the offer ID is made after the
- *    cap gate. The seeded `ibl_cash_considerations` rows are written, but this
- *    test does NOT commit (unlike TradeProcessorIntegrationTest), so
- *    `DatabaseTestCase::tearDown()`'s `rollback()` discards everything.
+ * Side-effect containment: every case here ends in a rejection, so none reaches
+ * the offer insert, the trade transaction or Discord. Seeded rows are never
+ * committed, so `DatabaseTestCase::tearDown()`'s `rollback()` discards them.
  *
  * @see \Trading\TradeCapCalculator::calculateSalaryCapData()
- * @see \Trading\BuyoutLedgerRepository::sumCurrentSeasonSalaryFromRows()
+ * @see \Repositories\SalaryCapRepository
  */
 #[Group('database')]
 class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
 {
     private const METROS_TID = 1;
+    private const OFFERING_FILLER_PID = 200027971;
+    private const PARTNER_PLAYER_PID = 200027972;
+    private const PARTNER_SALARY = 500;
 
     /** @var array{userCurrentSeasonCapTotal: int, partnerCurrentSeasonCapTotal: int, userCapSentToPartner: int, partnerCapSentToUser: int}|null */
     private ?array $capturedCapData = null;
@@ -124,9 +112,10 @@ class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
             null, // offerRepository  (real)
             null, // assetRepository  (real)
             null, // cashRepository   (real)
-            null, // cashConsiderationRepository (real — drives the SQL under test)
+            null, // cashConsiderationRepository (real)
             $season, // null → TradeOffer creates new \Season\Season (aliased mock, phase 'Regular Season')
             $validator,
+            salaryCapRepository: $this->salaryRepo(), // real: drives the SQL under test
         );
 
         $tradeData = [
@@ -151,19 +140,26 @@ class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
         return $this->capturedCapData;
     }
 
+    private function salaryRepo(): \Repositories\SalaryCapRepository
+    {
+        return new \Repositories\SalaryCapRepository($this->db);
+    }
+
     /**
      * Regular Season (seed default phase) → advancesContractYears() = false →
-     * cy stays 1 → salary_yr1 is the current slot. The 500 cash row lands in the
-     * user (Metros) total via the real SQL walk; Stars has none → 0.
+     * cy stays 1 → salary_yr1 is the current slot. The 500 cash row moves the
+     * user (Metros) total via the real view; Stars does not move.
      */
     public function testCashRecordSalaryIncludedInUserCapTotalRegularSeason(): void
     {
+        $userBaseline = $this->salaryRepo()->getTeamTotalSalary('Metros');
+        $partnerBaseline = $this->salaryRepo()->getTeamTotalSalary('Stars');
         $this->seedCash(self::METROS_TID, cy: 1, yr1: 500);
 
         $capData = $this->captureCapData();
 
-        self::assertSame(500, $capData['userCurrentSeasonCapTotal']);
-        self::assertSame(0, $capData['partnerCurrentSeasonCapTotal']);
+        self::assertSame($userBaseline + 500, $capData['userCurrentSeasonCapTotal']);
+        self::assertSame($partnerBaseline, $capData['partnerCurrentSeasonCapTotal']);
     }
 
     /**
@@ -179,36 +175,172 @@ class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
         $season = new \Season\Season($this->db);
         $season->phase = 'Playoffs';
 
+        $baseline = $this->salaryRepo()->getTeamNextYearSalary('Metros');
         $this->seedCash(self::METROS_TID, cy: 1, yr1: 999, yr2: 350);
 
         $capData = $this->captureCapData($season);
 
-        self::assertSame(350, $capData['userCurrentSeasonCapTotal']);
+        self::assertSame($baseline + 350, $capData['userCurrentSeasonCapTotal']);
     }
 
     /**
-     * Negative cash-record salary (incoming cash) lowers the cap total — pins the
-     * "may be negative" contract on the cash-record sum.
+     * Negative cash-record salary (incoming cash) lowers the cap total.
      */
     public function testNegativeCashRecordSalaryLowersCapTotal(): void
     {
+        $baseline = $this->salaryRepo()->getTeamTotalSalary('Metros');
         $this->seedCash(self::METROS_TID, cy: 1, yr1: -200);
 
         $capData = $this->captureCapData();
 
-        self::assertSame(-200, $capData['userCurrentSeasonCapTotal']);
+        self::assertSame($baseline - 200, $capData['userCurrentSeasonCapTotal']);
     }
 
     /**
-     * A team with no cash-consideration rows contributes 0 — pins the empty-result
-     * SQL path (Stars is never seeded).
+     * A team with no new cash-consideration rows gains nothing (Stars is never seeded).
      */
-    public function testNoCashRecordsContributesZero(): void
+    public function testNoCashRecordsAddsNothing(): void
     {
+        $baseline = $this->salaryRepo()->getTeamTotalSalary('Stars');
         $this->seedCash(self::METROS_TID, cy: 1, yr1: 500);
 
         $capData = $this->captureCapData();
 
-        self::assertSame(0, $capData['partnerCurrentSeasonCapTotal']);
+        self::assertSame($baseline, $capData['partnerCurrentSeasonCapTotal']);
+    }
+
+    /** The view already unions cash rows, so the calculator must not add them again. */
+    public function testOfferTotalCountsAStoredCashRowOnce(): void
+    {
+        $baseline = $this->salaryRepo()->getTeamTotalSalary('Metros');
+        $this->seedCash(self::METROS_TID, cy: 1, yr1: 500);
+
+        $capData = $this->captureCapData();
+
+        self::assertSame($this->salaryRepo()->getTeamTotalSalary('Metros'), $capData['userCurrentSeasonCapTotal']);
+        self::assertSame($baseline + 500, $capData['userCurrentSeasonCapTotal']);
+    }
+
+    public function testOverCapOfferWithZeroedContractsIsRejectedInSeason(): void
+    {
+        $filler = League::HARD_CAP_MAX - $this->salaryRepo()->getTeamTotalSalary('Metros');
+        $this->seedOverCapPlayers(offeringYr1: $filler, offeringYr2: $filler);
+        self::assertSame(League::HARD_CAP_MAX, $this->salaryRepo()->getTeamTotalSalary('Metros'));
+
+        $this->assertForgedOfferRejected(null);
+    }
+
+    public function testOverCapOfferWithZeroedContractsIsRejectedInOffseason(): void
+    {
+        $filler = League::HARD_CAP_MAX - $this->salaryRepo()->getTeamNextYearSalary('Metros');
+        $this->seedOverCapPlayers(offeringYr1: 1, offeringYr2: $filler);
+        self::assertSame(League::HARD_CAP_MAX, $this->salaryRepo()->getTeamNextYearSalary('Metros'));
+
+        // The same data is under the cap on the in-season basis, so a rejection proves the basis switched.
+        $inSeason = self::createStub(\Season\Season::class);
+        $inSeason->method('advancesContractYears')->willReturn(false);
+        $validator = new TradeValidator($this->db);
+        $calculator = new TradeCapCalculator($this->salaryRepo(), $inSeason, $validator);
+        self::assertTrue($validator->validateSalaryCaps($calculator->calculateSalaryCapData($this->forgedTradeData()))->isValid());
+
+        $offseason = self::createStub(\Season\Season::class);
+        $offseason->method('advancesContractYears')->willReturn(true);
+
+        $this->assertForgedOfferRejected($offseason);
+    }
+
+    /** A signing leaves the player at contract year 0 with the pay in year 1. */
+    public function testOverCapOfferByTeamWithContractYearZeroPlayerIsRejectedInSeason(): void
+    {
+        $filler = League::HARD_CAP_MAX - $this->salaryRepo()->getTeamTotalSalary('Metros');
+        $this->seedOverCapPlayers(offeringYr1: $filler, offeringYr2: 0, offeringContractYear: 0);
+
+        $this->assertForgedOfferRejected(null);
+    }
+
+    public function testSendingContractYearZeroPlayerCountsHisSalaryInSeason(): void
+    {
+        $this->seedOverCapPlayers(offeringYr1: 640, offeringYr2: 0, offeringContractYear: 0);
+        $tradeData = $this->forgedTradeData();
+        $tradeData['switchCounter'] = 1;
+        $tradeData['index'] = [0 => (string) self::OFFERING_FILLER_PID];
+
+        $calculator = new TradeCapCalculator(
+            $this->salaryRepo(),
+            new \Season\Season($this->db),
+            new TradeValidator($this->db),
+        );
+        $capData = $calculator->calculateSalaryCapData($tradeData);
+
+        self::assertSame(640, $capData['userCapSentToPartner']);
+        self::assertSame(0, $capData['partnerCapSentToUser']);
+    }
+
+    /** One Metros player carrying the team to the hard cap, and one Stars player to ask for. */
+    private function seedOverCapPlayers(int $offeringYr1, int $offeringYr2, int $offeringContractYear = 1): void
+    {
+        $partnerTid = (new \Repositories\TeamIdentityRepository($this->db))->getTidFromTeamname('Stars');
+        self::assertNotNull($partnerTid);
+
+        $this->insertTestPlayer(self::OFFERING_FILLER_PID, 'Cap Filler', [
+            'teamid' => self::METROS_TID,
+            'cy' => $offeringContractYear,
+            'salary_yr1' => $offeringYr1,
+            'salary_yr2' => $offeringYr2,
+        ]);
+        $this->insertTestPlayer(self::PARTNER_PLAYER_PID, 'Cap Target', [
+            'teamid' => $partnerTid,
+            'salary_yr1' => self::PARTNER_SALARY,
+            'salary_yr2' => self::PARTNER_SALARY,
+        ]);
+    }
+
+    /**
+     * Metros asks for the Stars player, sends nothing back, and posts a contract of '0'.
+     *
+     * @return array{offeringTeam: string, listeningTeam: string, switchCounter: int, fieldsCounter: int, check: array<int, string|null>, index: array<int, string>, type: array<int, string>, contract: array<int, string>, userSendsCash: array<int, int>, partnerSendsCash: array<int, int>}
+     */
+    private function forgedTradeData(): array
+    {
+        return [
+            'offeringTeam' => 'Metros',
+            'listeningTeam' => 'Stars',
+            'switchCounter' => 0,
+            'fieldsCounter' => 1,
+            'check' => [0 => 'on'],
+            'index' => [0 => (string) self::PARTNER_PLAYER_PID],
+            'type' => [0 => '1'],
+            'contract' => [0 => '0'],
+            'userSendsCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
+            'partnerSendsCash' => [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0],
+        ];
+    }
+
+    private function assertForgedOfferRejected(?\Season\Season $season): void
+    {
+        $offersBefore = $this->countOffers();
+        $offer = new TradeOffer(
+            $this->db,
+            new \Repositories\TeamIdentityRepository($this->db),
+            season: $season,
+            salaryCapRepository: $this->salaryRepo(),
+        );
+
+        $result = $offer->createTradeOffer($this->forgedTradeData());
+
+        self::assertFalse($result['success']);
+        self::assertArrayHasKey('capData', $result);
+        self::assertFalse($result['capData']['valid']);
+        self::assertSame($offersBefore, $this->countOffers());
+    }
+
+    private function countOffers(): int
+    {
+        $result = $this->db->query('SELECT COUNT(*) AS total FROM ibl_trade_offers');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        self::assertIsArray($row);
+
+        return (int) $row['total'];
     }
 }

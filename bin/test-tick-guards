@@ -307,7 +307,7 @@ if [ ! -e "$D/r.lock" ]; then pass "L7 release removes file"; else fail "L7 rele
 # ── Section 3: source-level checks on the lib ───────────────────────────────
 if grep -Fq '"$reader" -c IOHIDSystem' "$LIB"; then pass "S1 lib calls reader -c IOHIDSystem"; else fail "S1 lib calls reader -c IOHIDSystem"; fi
 if grep -nE '(^|[[:space:];|(])ioreg -c' "$LIB"; then fail "S1 no bare ioreg -c in lib"; else pass "S1 no bare ioreg -c in lib"; fi
-if grep -Fq '"$df" -Pk "$path"' "$LIB"; then pass "S3 lib calls df -Pk"; else fail "S3 lib calls df -Pk"; fi
+if grep -Fq '"$df" -Pk "$df_path"' "$LIB"; then pass "S3 lib calls df -Pk"; else fail "S3 lib calls df -Pk"; fi
 if grep -nE '^[[:space:]]*(trap|exit|set)[[:space:]]' "$LIB"; then fail "S2 lib has no trap/exit/set"; else pass "S2 lib has no trap/exit/set"; fi
 
 # ── Section 4: real-boundary case (Darwin only) ─────────────────────────────

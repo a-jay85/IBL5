@@ -100,6 +100,8 @@ jobs:
           git checkout -B "$branch"
           git add tools/postplan-harness/fixtures/reviewer-eval/corpus.json \
             tools/postplan-harness/fixtures/reviewer-eval/baseline.json
+          cache=tools/postplan-harness/fixtures/reviewer-eval/case-results.json
+          if [ -f "$cache" ]; then git add "$cache"; fi
           git commit -m "$title"
           # The lease names the sha seen on the remote. An empty sha means the branch must not exist.
           seen=$(git ls-remote origin "refs/heads/$branch" | cut -f1)

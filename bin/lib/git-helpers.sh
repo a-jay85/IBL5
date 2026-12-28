@@ -348,7 +348,7 @@ wt_backup_branch_name() {
 # branch lookup (get_worktree_path, from bin/lib/wt-guards.sh), then
 # <wt_parent>/<name>. A rejection prints one Error line to stderr, returns 1.
 wt_resolve_target() {
-    local root="$1" parent="$2" target="$3" listed main path
+    local root="$1" parent="$2" target="$3" listed main resolved_path
     case "$target" in
         /*)
             target="${target%/}"
@@ -373,8 +373,8 @@ wt_resolve_target() {
         */*|.|..|'') ;;
         *) if [ -d "$parent/$target" ]; then printf '%s\n' "$parent/$target"; return 0; fi ;;
     esac
-    path="$(get_worktree_path "$target" "$root")"
-    printf '%s\n' "${path:-$parent/$target}"
+    resolved_path="$(get_worktree_path "$target" "$root")"
+    printf '%s\n' "${resolved_path:-$parent/$target}"
 }
 
 # wt_build_skippable <worktree dir> <canonical repo root>

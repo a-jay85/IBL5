@@ -1142,6 +1142,15 @@ jobs:
       - name: CI image registry
         if: ${{ !cancelled() }}
         run: bin/check-ci-image-registry
+      # The run-body gate below decodes YAML with PyYAML and exits 2 without it (ADR-0188).
+      - name: Install PyYAML (static guards)
+        if: ${{ !cancelled() }}
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 -c 'import yaml; print(yaml.__version__)'
       # run-body interpolation: ${{ env.* }} / string ${{ inputs.* }} pasted into a
       # run: script is shell injection (backlog#1387). Route it through env: instead.
       - name: Run-body expression interpolation
@@ -1465,6 +1474,13 @@ jobs:
       # missing, so every leg installs it (backlog#2154).
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: Install PyYAML (shell harnesses)
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 -c 'import yaml; print(yaml.__version__)'
       # Only entries named by harness-select run; a leg with none selected exits 0 at once.
       # A harness in bin/lib/harness-inert-nonreaders.txt runs in a tripwire checkout, and a
       # read of an inert directory there fails the leg and names the line to delete.

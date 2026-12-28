@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# bin/test-workflow-run-bodies: decoded-body cases for bin/check-workflow-run-interpolation (backlog#2393).
+# Run: bin/test-workflow-run-bodies  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CHECK="$SCRIPT_DIR/check-workflow-run-interpolation"
+h_tmp TMP
+
+judge() { # name want-exit got-exit token
+  if [ "$3" -ne "$2" ]; then h_fail "$1" "expected exit $2, got $3"
+  elif [ -n "$4" ] && ! grep -qF -- "$4" <<< "$out"; then h_fail "$1" "output lacks: $4"
+  else h_pass "$1 (exit $3)"; fi
+}
+file_case() { # name want-exit token whole-file
+  printf '%s\n' "$4" > "$TMP/c.yml"
+  out="$("$CHECK" "$TMP/c.yml" 2>&1)"; judge "$1" "$2" "$?" "$3"
+}
+# Steps start on line 7. &a anchors a denied body, &k anchors the key text "run".
+H=$'on: push\njobs:\n  j:\n    runs-on: x\n    env: {X: &a "echo ${{ github.head_ref }}", K: &k run}\n    steps:\n'
+step_case() { file_case "$1" "$2" "$3" "$H$4"; }
+D='reads untrusted event data'
+
+# --- openers the line pass never reads (old 0) ---
+step_case dedented-quote 1 "$D" $'      - run: "echo\n  ${{ github.head_ref }}"'
+step_case dedented-hash-in-quote 1 "$D" $'      - run: "echo\n  # x\n  ${{ github.head_ref }}"'
+step_case quoted-on-next-line 1 "$D" $'      - run:\n          "x: ${{ github.head_ref }}"'
+step_case explicit-key 1 "$D" $'      - ? run\n        : echo ${{ github.head_ref }}'
+step_case anchored-key 1 "$D" $'      - &z run: echo ${{ github.head_ref }}'
+step_case alias-key 1 "$D" $'      - *k : echo ${{ github.head_ref }}'
+step_case flow-alias 1 "$D" $'      - {run: *a}'
+step_case alias-on-next-line 1 "$D" $'      - run:\n          *a'
+step_case second-flow-key-alias 1 "$D" $'      - {name: y, run: *a}'
+step_case escaped-key 1 "$D" $'      - "r\\x75n": echo ${{ github.head_ref }}'
+step_case merge-key 1 "$D" $'      - <<: {? run : "x ${{ github.head_ref }}"}'
+step_case second-document 1 "$D" $'      - run: x\n---\njobs: {j: {steps: [{? run : "x ${{ github.head_ref }}"}]}}'
+step_case env-map-reused-as-step 1 "$D" $'      - env: &s {? RUN : "x ${{ github.head_ref }}"}\n      - *s'
+step_case alias-cycle 1 "$D" $'      - &c [*c, {? run : "x ${{ github.head_ref }}"}]'
+step_case nul-escape 1 "$D" $'      - {? run : "\\0 ${{ github.head_ref }}"}'
+step_case nbsp-escape 1 "$D" $'      - {? run : "x ${{ github\\_.\\_head_ref }}"}'
+# --- action inputs are case-insensitive (old 0) ---
+step_case upper-script 1 "$D" $'      - uses: actions/github-script@v7\n        with: {SCRIPT: "x ${{ github.head_ref }}"}'
+step_case title-script 1 "$D" $'      - uses: actions/github-script@v7\n        with:\n          Script: x ${{ github.head_ref }}'
+# --- shapes on which YAML parsers disagree: rejected outright (old 0) ---
+step_case lone-cr 1 'lone carriage return' $'      - name: y\r        run: echo hi'
+step_case nel 1 'U+0085' $'      - name: y\xc2\x85        run: echo hi'
+step_case line-separator 1 'U+2028' $'      - name: y\xe2\x80\xa8        run: echo hi'
+step_case paragraph-separator 1 'U+2029' $'      - name: y\xe2\x80\xa9        run: echo hi'
+file_case byte-order-mark 1 'U+FEFF' $'\xef\xbb\xbf'"$H"$'      - run: echo hi'
+file_case not-utf8 1 'c.yml:1: file is not UTF-8' $'\xff\xfe'"$H"$'      - run: echo hi'
+# BSD awk aborts on such a file. This stand-in does the same on every machine.
+mkdir -p "$TMP/bsd"
+cat > "$TMP/bsd/awk" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  [ -f "\$a" ] || continue
+  iconv -f UTF-8 -t UTF-8 "\$a" >/dev/null 2>&1 || { echo "awk: towc: multibyte conversion failure" >&2; exit 2; }
+done
+exec "$(command -v awk)" "\$@"
+EOF
+chmod +x "$TMP/bsd/awk"
+out="$(PATH="$TMP/bsd:$PATH" "$CHECK" "$TMP/c.yml" 2>&1)"; judge "not-utf8 under an awk that aborts on it" 1 "$?" 'c.yml:1: file is not UTF-8'
+step_case tagged-key 1 'explicit YAML tag' $'      - !!str run: echo hi'
+step_case tagged-binary 1 'explicit YAML tag' $'      - run: !!binary ZWNobw=='
+step_case expression-key 1 'expression in a mapping key' $'      - with: {"${{ \'script\' }}": x}'
+step_case unclosed-quote 1 'cannot parse as YAML' $'      - run: "x'
+step_case redefined-anchor 1 "cannot parse as YAML: found duplicate anchor 'x'" $'      - env: {A: &x a, B: &x b}\n        run: echo hi'
+step_case control-char 1 'c.yml:8: cannot parse as YAML: U+0007' $'      - run: echo hi\n      - name: a\x07b'
+step_case escape-past-unicode 1 'c.yml:8: cannot parse as YAML' $'      - run: echo hi\n      - run: "\\U00110000"'
+step_case escape-past-c-int 1 'c.yml:8: cannot parse as YAML' $'      - run: echo hi\n      - run: "\\UFFFFFFFF"'
+printf '%s\n' "$H"$'      - run: echo ${{ github.head_ref }}' > "$TMP/other.yml"
+out="$("$CHECK" "$TMP/c.yml" "$TMP/other.yml" 2>&1)"; judge "a bad escape leaves the other files judged" 1 "$?" 'other.yml:7'
+step_case action-outside-github 1 'outside .github/' $'      - uses: ./tools/foo'
+step_case action-dotdot 1 'outside .github/' $'      - uses: ./.github/../tools/foo'
+# --- the on: block read from the parsed tree (old 0) ---
+file_case on-escaped 1 'names pull_request_target' $'"\\x6fn": pull_request_target\njobs: {}'
+file_case on-explicit 1 'names pull_request_target' $'? on\n: [pull_request_target]\njobs: {}'
+file_case on-flow-root 1 'names pull_request_target' $'{on: {pull_request_target: {}}, jobs: {}}'
+I='interpolated into a run: body'
+file_case typed-in-one-trigger-only 1 "$I" $'on:\n  workflow_dispatch:\n    inputs:\n      pr:\n        type: boolean\n  workflow_call:\n    inputs:\n      pr:\n        type: string\njobs:\n  j:\n    steps:\n      - run: echo ${{ inputs.pr }}'
+file_case typed-in-composite-action 1 "$I" $'inputs:\n  pr:\n    type: boolean\nruns:\n  using: composite\n  steps:\n    - run: echo ${{ inputs.pr }}'
+# --- near misses stay clean ---
+step_case env-named-script 0 '' $'      - env: {SCRIPT: "${{ github.head_ref }}"}\n        run: echo "$SCRIPT"'
+step_case run-text-in-name 0 '' $'      - name: "run: ${{ github.head_ref }}"\n        run: echo hi'
+step_case alias-into-env 0 '' $'      - env: {Y: *a}\n        run: echo "$Y"'
+step_case crlf 0 '' $'      - run: echo hi\r'
+step_case defaults-run-map 0 '' $'      - run: echo hi\ndefaults: {run: {shell: bash}}'
+step_case local-action 0 '' $'      - uses: ./.github/actions/setup-ssh'
+file_case typed-camel-case 0 '' $'on:\n  workflow_dispatch:\n    inputs:\n      dryRun:\n        type: boolean\njobs:\n  j:\n    steps:\n      - run: echo ${{ inputs.dryRun }}'
+# --- one violation, one report ---
+step_case plain-control 1 "$D" $'      - run: echo ${{ github.head_ref }}'
+n=$(grep -cF -- "$D" <<< "$out")
+if [ "$n" -eq 1 ]; then h_pass "plain violation reported once"; else h_fail "plain violation reported once" "got $n"; fi
+
+# --- a report names the source line of the expression, once ---
+lines_case() { # name want-lines steps
+  local got
+  printf '%s\n' "$H$3" > "$TMP/c.yml"
+  out="$("$CHECK" "$TMP/c.yml" 2>/dev/null)"
+  got="$(sed -n 's/^[^:]*c\.yml:\([0-9]*\):.*/\1/p' <<< "$out" | sort -n | tr '\n' ' ')"
+  if [ "${got% }" = "$2" ]; then h_pass "$1 (lines $2)"; else h_fail "$1" "want lines $2, got ${got% }"; fi
+}
+E='${{ github.head_ref }}'
+lines_case folded-third-line 10 $'      - run: >\n          a\n          b\n          '"$E"
+lines_case folded-two-hits '9 11' $'      - run: >-\n          a\n          '"$E"$'\n\n          '"$E"
+lines_case folded-more-indented '8 9' $'      - run: >\n          '"$E"$'\n            '"$E"
+lines_case folded-split-expression 9 $'      - run: >\n          a\n          ${{ github\n          .head_ref }}'
+lines_case plain-second-line 8 $'      - run: echo\n          '"$E"
+lines_case plain-two-hits '7 9' "      - run: echo $E"$'\n          b\n          '"$E"
+lines_case quoted-second-line 8 $'      - run: "echo\n          '"$E"'"'
+lines_case anchor-then-literal 10 $'      - run: &z\n          |\n          a\n          '"$E"
+lines_case anchor-comment-folded 11 $'      - run: &z # ${{ x }}\n          > # ${{ y }}\n          a\n          b\n          '"$E"
+lines_case literal-third-line 10 $'      - run: |\n          a\n\n          '"$E"
+lines_case literal-in-flow-key 9 $'      - ? run\n        : |\n          '"$E"
+lines_case folded-in-explicit-key 10 $'      - ? run\n        : >\n          a\n          '"$E"
+
+# --- the decoder must run, and run to the end ---
+mkdir -p "$TMP/noyaml" "$TMP/stub"
+printf 'raise ImportError("blocked by test")\n' > "$TMP/noyaml/yaml.py"
+printf '%s\n' "$H      - run: echo hi" > "$TMP/clean.yml"
+out="$(PYTHONPATH="$TMP/noyaml" "$CHECK" "$TMP/clean.yml" 2>&1)"; judge missing-pyyaml 2 "$?" 'python3-yaml'
+printf '#!/bin/sh\nexit 1\n' > "$TMP/stub/python3"; chmod +x "$TMP/stub/python3"
+out="$(PATH="$TMP/stub:$PATH" "$CHECK" "$TMP/clean.yml" 2>&1)"; judge "falls back past a python3 with no PyYAML" 0 "$?" ''
+printf '#!/bin/sh\n[ "$1" = -c ] && exit 0\nexit 1\n' > "$TMP/stub/python3"
+out="$(PATH="$TMP/stub:$PATH" "$CHECK" "$TMP/clean.yml" 2>&1)"; judge decoder-crash 2 "$?" 'decoder failed'
+printf '#!/bin/sh\n[ "$1" = -c ] && exit 0\nprintf "H\\t0\\t\\n" > "$2/0"\n' > "$TMP/stub/python3"
+out="$(PATH="$TMP/stub:$PATH" "$CHECK" "$TMP/clean.yml" 2>&1)"; judge truncated-decode 1 "$?" 'decoded output is incomplete'
+
+# --- default file list ---
+default_case() { # path
+  rm -rf "$TMP/t"; mkdir -p "$TMP/t/.github/workflows" "$TMP/t/$(dirname "$1")"
+  printf '%s\n' "$H      - run: echo hi" > "$TMP/t/.github/workflows/ok.yml"
+  printf '%s\n' "$H"$'      - run: echo ${{ github.head_ref }}' > "$TMP/t/$1"
+  out="$(cd "$TMP/t" && "$CHECK" 2>&1)"; judge "default list reads $1" 1 "$?" "$1"
+}
+default_case .github/workflows/x.yaml
+default_case .github/workflows/.hidden.yml
+default_case .github/actions/a/action.yaml
+default_case .github/actions/a/b/action.yml
+
+# --- the real tree is clean, and the decoder really read it ---
+out="$(cd "$ROOT" && "$CHECK" 2>&1)"; judge "real tree is clean" 0 "$?" ''
+mkdir -p "$TMP/d"
+PY=python3
+for c in python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if "$c" -c 'import yaml' >/dev/null 2>&1; then PY="$c"; break; fi
+done
+"$PY" "$SCRIPT_DIR/lib/workflow-run-bodies.py" "$TMP/d" "$ROOT"/.github/workflows/*.yml "$ROOT"/.github/actions/*/action.yml
+n=$(cat "$TMP/d"/* | grep -c '^B')
+if [ "$n" -ge 400 ]; then h_pass "real tree yields $n bodies"; else h_fail "real tree body floor" "want 400+, got $n"; fi
+
+h_done

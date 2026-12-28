@@ -6,8 +6,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.classify import (MERGE_DIGEST_BEGIN, MERGE_DIGEST_END, render_merge_digest,
-                              upsert_merge_digest)
+from harness.classify import (MERGE_DIGEST_BEGIN, MERGE_DIGEST_END, remove_merge_digest,
+                              render_merge_digest, upsert_merge_digest)
 from harness.fidelity import LABELS, digest_rows_for_display, linkify_refs
 
 B = "https://github.com/a-jay85/IBL5-backlog/issues/"
@@ -107,3 +107,35 @@ def test_upsert_empty_body():
     block = render_merge_digest(ROWS)
     assert upsert_merge_digest("", block) == block + "\n"
     assert upsert_merge_digest(None, block) == block + "\n"
+
+
+def test_remove_merge_digest_round_trip():
+    block = render_merge_digest(ROWS)
+    body = "## Summary\nx\n"
+    assert remove_merge_digest(upsert_merge_digest(body, block)) == body
+    assert remove_merge_digest(f"## A\na\n\n{block}\n\n## B\nb\n") == "## A\na\n\n## B\nb\n"
+
+
+@pytest.mark.parametrize("body", [
+    f"## Summary\n{MERGE_DIGEST_BEGIN}\nx\n",
+    f"## Summary\n{MERGE_DIGEST_END}\nx\n",
+    f"## Summary\n{MERGE_DIGEST_END}\nx\n{MERGE_DIGEST_BEGIN}\ny\n",
+], ids=["begin-only", "end-only", "reversed"])
+def test_remove_merge_digest_orphan_marker_untouched(body):
+    assert remove_merge_digest(body) == body
+    assert remove_merge_digest(None) == ""
+
+
+QUOTED_MARKERS = [
+    f"The `{MERGE_DIGEST_BEGIN}` marker\n\nkeep me\n\nand `{MERGE_DIGEST_END}` too.\n",
+    f"```html\n{MERGE_DIGEST_BEGIN}\nkeep me\n{MERGE_DIGEST_END}\n```\n\n## Next\ny\n",
+]
+
+
+@pytest.mark.parametrize("body", QUOTED_MARKERS, ids=["inline-code", "fence"])
+def test_quoted_markers_are_body_text(body):
+    block = render_merge_digest(ROWS)
+    assert remove_merge_digest(body) == body
+    assert upsert_merge_digest(body, block) == block + "\n\n" + body
+    assert remove_merge_digest(block + "\n\n" + body) == body
+    assert remove_merge_digest(body + "\n" + block + "\n") == body

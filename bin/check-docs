@@ -101,6 +101,7 @@ const REFERENCE_ALLOWLIST = [
     '.github/workflows/armed-push-recheck.yml',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/test-armed-push-recheck',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/bug-pipeline-ci-autofix-prompt',  // retired 2026-12-13 by ADR-0346; frozen ADR-0099 Decision text still cites it
+    'bin/automouse/prompt-postplan',  // retired by backlog#2813; frozen ADR-0007 text still cites it
 ];
 
 // Retired paths excused in one named doc only. Any other doc or source comment

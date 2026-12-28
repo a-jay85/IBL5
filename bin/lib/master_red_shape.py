@@ -10,7 +10,22 @@ import ast
 import re
 from collections import Counter
 
+# Every list of file endings, tools and paths that two of the four libraries need stands here once.
 JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+SH_EXT = (".sh", ".bash")
+CODE_EXT = (".php", ".py", ".go", *JS_EXT)
+LANGUAGES = {".php": "php", ".py": "py", ".go": "go", **dict.fromkeys(JS_EXT, "js"), **dict.fromkeys(SH_EXT, "sh")}
+SHEBANGS = (("sh", r"(?:ba|z|da|k)?sh"), ("py", r"python[\d.]*"), ("php", r"php[\d.]*"), ("js", r"(?:node|bun|deno)"))
+# The files a runner starts by name.
+RUNNERS = rf"_test\.go$|Test\.php$|\.(?:spec|test)(?:{'|'.join(map(re.escape, JS_EXT))})$|(?:^|/)test_[^/]+\.py$"
+CONFTEST = r"(?:^|/)conftest\.py$"
+SH_NAMED = r"(?:function\s+([^\s(]+)(?:\s*\(\s*\))?|([^\s()=]+)\s*\(\s*\))"
+JS_WORDS = r"(?:skip|only|fixme|todo|fails?|skipIf|runIf)"
+C_CHECK = r"\bassert\w*\s*\(|\bexpect\w*(?:\.(?:soft|poll))*\s*\(|\bt\.(?:Error|Fatal)f?\("
+# What ends the whole process, so the tests of every other file end too.
+PHP_ENDS = r"exit|die|pcntl_exec|posix_kill"
+PY_ENDS = r"os\.(?:_exit|exec\w+|kill|abort)|pytest\.exit"
+JS_ENDS = r"\bprocess\s*(?:\.|\?\.)\s*(?:exit|kill|abort|reallyExit)\b|\bprocess\s*(?:\?\.\s*)?\["
 # Python 3.9, the macOS system interpreter, has no ast.match_case.
 _BLOCK_NODES = tuple(getattr(ast, name) for name in ("stmt", "ExceptHandler", "match_case") if hasattr(ast, name))
 EXIT_REASON = "adds an early return or exit"
@@ -26,11 +41,28 @@ class ShapeError(Exception):
     pass
 
 
+def py_import(stem):
+    """Matches a line that imports this Python module."""
+    return re.compile(rf"^\s*(?:from\s+|import\s+(?:.*,\s*)?){re.escape(stem)}\b")
+
+
+def language(path, first=""):
+    """php, py, go, js or sh, or None for a file that no rule can read as code. The ending of the
+    name decides, then the shebang in the first line. A file in bin/ with neither is a shell library."""
+    dot = re.search(r"\.[^./]+$", path)
+    if dot and dot[0] in LANGUAGES:
+        return LANGUAGES[dot[0]]
+    if first.startswith("#!"):
+        return next((name for name, tool in SHEBANGS if re.search(rf"[/\s]{tool}(?:\s|$)", first)), None)
+    return "sh" if not dot and re.search(r"(?:^|/)bin/", path) else None
+
+
 class Frame:
     def __init__(self, header, func=False):
         self.header = header
         self.func = func
         self.suffix = ""
+        self.define = None
 
     def text(self):
         return self.header + self.suffix
@@ -38,13 +70,16 @@ class Frame:
 
 class Shape:
     """asserts: [frames, prefix, position, end]. exits: [word, statement, frames, position, hard].
-    swallows: [frames, position] of what turns a failure into a pass."""
+    swallows: [frames, position] of what turns a failure into a pass. funcs: (start, end, name) of
+    each shell function, docs: (start, end) of each heredoc body."""
 
     def __init__(self):
         self.asserts = []
         self.exits = []
         self.swallows = []
         self.defs = Counter()
+        self.funcs = []
+        self.docs = []
         self.code = ""
 
 
@@ -183,10 +218,10 @@ def mask_c(text, lang):
     return "".join(code), "".join(mask)
 
 
-C_ASSERT = r"\bassert\w*\s*\(|\bexpect\w*(?:\.(?:soft|poll))*\s*\(|\bt\.(?:Error|Fatal)f?\(|\bfail\w*\s*\("
+C_ASSERT = C_CHECK + r"|\bfail\w*\s*\("
 C_HARD = {
-    "php": r"\b(?:exit|die|goto|declare|__halt_compiler|endif|endwhile|endfor|endforeach|endswitch|pcntl_exec|posix_kill)\b|\?>",
-    "js": r"\bprocess\s*(?:\.|\?\.)\s*(?:exit|kill|abort|reallyExit)\b|\bprocess\s*\[",
+    "php": rf"\b(?:{PHP_ENDS}|goto|declare|__halt_compiler|endif|endwhile|endfor|endforeach|endswitch)\b|\?>",
+    "js": JS_ENDS,
     "go": r"\bos\.Exit\b|\bruntime\.Goexit\b|\bsyscall\.(?:Exit|Exec|Kill)\b|\bgoto\b",
 }
 C_SOFT = r"\b(?:return|throw|break|continue|yield|panic)\b"
@@ -268,7 +303,7 @@ def shape_c(text, lang, helper=None):
 
 
 # ---- Python ------------------------------------------------------------------
-PY_HARD = re.compile(r"^(?:sys\.exit|os\._exit|os\.exec\w+|os\.kill|os\.abort|exit|quit|pytest\.exit)$")
+PY_HARD = re.compile(rf"^(?:sys\.exit|exit|quit|{PY_ENDS})$")
 PY_CHECK = re.compile(r"(?:^|\.)(?:_?assert\w*|fail|expect\w*|raises)$")
 
 
@@ -355,6 +390,7 @@ class ShellMask:
         self.t = text
         self.code, self.mask = list(text), list(text)
         self.docs = []
+        self.doc_spans = []
         self.hashes = set()  # where a `#` goes on with a word, so it opens no comment
         self.run(0, "")
 
@@ -425,6 +461,7 @@ class ShellMask:
 
     def bodies(self, i):
         """Skip the heredoc bodies that start at i."""
+        start = i
         for dash, word in self.docs:
             while True:
                 end = self.t.find("\n", i)
@@ -436,6 +473,7 @@ class ShellMask:
                 if end < 0:
                     raise ShapeError("open heredoc")
         self.docs = []
+        self.doc_spans.append((start, min(i, len(self.t))))
         return min(i, len(self.t))
 
     def run(self, i, closer):
@@ -526,13 +564,14 @@ class Stmt:
     def __init__(self):
         self.start = None
         self.parts = []  # (setter, position): what waits for the end of the statement
+        self.define = None  # (name, position) of a function whose body comes next
 
 
 def shape_sh(text, helper):
     shape = Shape()
     masked = ShellMask(text)
     code, mask = "".join(masked.code), "".join(masked.mask)
-    shape.code = code
+    shape.code, shape.docs = code, masked.doc_spans
     frames, stmts, kinds = [], [Stmt()], []
     # kinds: [kind, where it opened, frames below it, phase]
     ready, last, shut = True, "\n", False
@@ -543,6 +582,8 @@ def shape_sh(text, helper):
             rest = mask[at:end]
             op = re.search(r"&&|\|\|?|&", rest)
             setter(squash(rest[op.start():]) if op else "", end)
+        if stmt.define:
+            shape.funcs.append((stmt.define[1], end, stmt.define[0]))
         stmts[-1] = Stmt()
 
     def prefix(at):
@@ -563,6 +604,7 @@ def shape_sh(text, helper):
         if stmts[-1].start is None:
             stmts[-1].start = at
         frames.append(Frame(f"{before} {kind}".strip(), func))
+        frames[-1].define, stmts[-1].define = stmts[-1].define, None
         kinds.append([kind, at, len(frames), ""])
 
     def closed(kind, at, end):
@@ -573,8 +615,10 @@ def shape_sh(text, helper):
         kinds.pop()
         frame = frames.pop()
 
-        def setter(suffix, _end):
+        def setter(suffix, stop):
             frame.suffix = " " + suffix if suffix else ""
+            if frame.define:
+                shape.funcs.append((frame.define[1], stop, frame.define[0]))
         stmts[-1].parts.append((setter, end))
 
     def add_assert(at):
@@ -680,9 +724,10 @@ def shape_sh(text, helper):
         else:
             if stmts[-1].start is None:
                 stmts[-1].start = at
-            named = re.compile(r"function\s+([^\s(]+)(?:\s*\(\s*\))?|([^\s()=]+)\s*\(\s*\)").match(mask, at)
+            named = re.compile(SH_NAMED).match(mask, at)
             if named:
                 shape.defs[named[1] or named[2]] += 1
+                stmts[-1].define = (named[1] or named[2], at)
                 skip_to = named.end()
                 # Nothing but the body follows, on this line or the next.
                 last = "&&"
@@ -766,7 +811,6 @@ def py_marks(text):
     return out
 
 
-JS_WORDS = r"(?:skip|only|fixme|todo|fails?|skipIf|runIf)"
 JS_MARK = re.compile(
     rf"\.\s*{JS_WORDS}\b|\bx(?:it|test|describe)\b|\bf(?:it|describe)\b|\b{JS_WORDS}\s*:|\{{[^{{}}]*\b{JS_WORDS}\b[^{{}}]*\}}\s*="
     # A retried test may fail and still pass.
@@ -794,8 +838,8 @@ def build_lines(lines):
 # pytest reads conftest.py, and an exit ends the whole PHPUnit process.
 STOPS = {
     ".go": re.compile(r"\bfunc\s+(?:TestMain|init)\s*\(|" + C_HARD["go"]),
-    ".php": re.compile(r"(?<![$>:\w])(?:exit|die|pcntl_exec|posix_kill)\b(?!\s*:)"),
-    ".py": re.compile(PY_COLLECT.pattern + r"|\bos\.(?:_exit|exec\w+|kill|abort)\b|\bpytest\.exit\b"),
+    ".php": re.compile(rf"(?<![$>:\w])(?:{PHP_ENDS})\b(?!\s*:)"),
+    ".py": re.compile(PY_COLLECT.pattern + rf"|\b(?:{PY_ENDS})\b"),
 }
 
 
@@ -832,7 +876,7 @@ PHP_NESTED = re.compile(
     r"(?<!public )(?<!private )(?<!protected )(?<!static )(?<!final )\bfunction\s+&?\w+\s*\("
     r"|(?<![$>:\w])(?:class|interface|trait|enum)\s+(?!extends\b|implements\b)\w+[^;(){}]*\{")
 JS_REACH = re.compile(
-    r"\b(?:globalThis|global)\b|\bprocess\s*\.\s*(?:exit|abort|kill|chdir)\b|\bprocess\s*(?:\?\.\s*)?\[|\bmock\s*\.\s*module\s*\(")
+    rf"\b(?:globalThis|global)\b|{JS_ENDS}|\bprocess\s*(?:\.|\?\.)\s*chdir\b|\bmock\s*\.\s*module\s*\(")
 JS_SHARED = {"process", "Date", "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "Function", "Promise", "RegExp", "Map", "Set",
              "Symbol", "Reflect", "Error", "Intl", "URL", "Buffer", "console", "performance", "crypto", "fetch", "setTimeout", "setInterval",
              "expect", "test", "it", "describe", "vi"}
@@ -1280,6 +1324,8 @@ def marks_changed(path, old, new):
 
 # ---- compare -----------------------------------------------------------------
 def shape_of(path, text, helper):
+    if not path.endswith(CODE_EXT) and language(path, text.split("\n", 1)[0]) != "sh":
+        raise ShapeError("no rule reads this kind of file")
     if path.endswith(".php"):
         return shape_c(text, "php", helper)
     if path.endswith(".go"):
@@ -1457,14 +1503,15 @@ def shadowed(text):
     return +out
 
 
-def compare(path, old, new, helper=None):
+def compare(path, old, new, helper=None, expected=lambda path, text: text):
     """Reasons to refuse the change of one test file. `helper` matches the names of shell
-    checks, or the calls that helper_calls() found."""
+    checks, or the calls that helper_calls() found. `expected` swaps each expected literal for its
+    kind, so `return expect(x).toBe(1)` with a new number is the same return."""
     if old == new:
         return []
     try:
         reasons = [MARK_REASON] if marks_changed(path, old, new) else []
-        before, after = shape_of(path, old, helper), shape_of(path, new, helper)
+        before, after = (shape_of(path, expected(path, side), helper) for side in (old, new))
         if exits_added(before, after):
             reasons.append(EXIT_REASON)
         if swallows_added(path, before, after):
@@ -1473,7 +1520,7 @@ def compare(path, old, new, helper=None):
             reasons.append(BLOCK_REASON)
         if path.endswith(".py") and shadowed(new) - shadowed(old):
             reasons.append(SHADOW_REASON)
-        if not path.endswith((".php", ".py", ".go", *JS_EXT)) and not reasons and status_changed(before, after):
+        if not path.endswith(CODE_EXT) and not reasons and status_changed(before, after):
             reasons.append(STATUS_REASON)
     except (ShapeError, RecursionError, IndexError):
         return [UNREADABLE]

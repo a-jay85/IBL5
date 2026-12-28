@@ -338,6 +338,45 @@ IBL5_FOO=1 bin/x
 echo a#b "$#" "${#x}"; unset IBL5_FOO
 EOF
 expect hash_in_word 0 'OK (1 harnesses'
+
+# bin/lib/harness.sh unsets names of its own when it is sourced. Only its column-0 lines count.
+hlib_tree() {
+    tree "$1"
+    mkdir -p "$T/$1/bin/lib"
+    printf '%s\n' 'unset GIT_DIR' 'unset IBL5_HLIB_RUN  # not IBL5_HLIB_NOTE' 'f() {' '    unset IBL5_HLIB_LATER' '}' \
+        >"$T/$1/bin/lib/harness.sh"
+}
+hlib_tree hlib_sourced < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_RUN=1 bin/x')
+expect hlib_sourced 0 'OK (1 harnesses'
+hlib_tree hlib_not_sourced < <(printf '%s\n' 'usage_test_isolate "$T/usage"' 'IBL5_HLIB_RUN=1 bin/x')
+expect hlib_not_sourced 1 '[set] IBL5_HLIB_RUN'
+hlib_tree hlib_in_function < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_LATER=1 bin/x')
+expect hlib_in_function 1 '[set] IBL5_HLIB_LATER'
+hlib_tree hlib_in_comment < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_NOTE=1 bin/x')
+expect hlib_in_comment 1 '[set] IBL5_HLIB_NOTE'
+
+# A # in a string inside $(...) starts no comment, so the command after it still counts.
+tree hash_in_subst <<'EOF'
+out="$(printf "a # b")"; IBL5_FOO=1 bin/x
+EOF
+expect hash_in_subst 1 '[set] IBL5_FOO'
+tree hash_in_subst_home <<'EOF'
+out="$(printf "a # b")"; HOME="$T/h" bin/install-shfmt
+EOF
+expect hash_in_subst_home 1 '[home] HOME is faked'
+
+# A comment right after a semicolon clears nothing, with and without a quoted word in it.
+tree comment_semicolon <<'EOF'
+IBL5_FOO=1 bin/x
+true;# unset IBL5_FOO
+EOF
+expect comment_semicolon 1 '[set] IBL5_FOO'
+tree comment_semicolon_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi";# don't unset IBL5_FOO "yet"
+EOF
+expect comment_semicolon_quoted 1 '[set] IBL5_FOO'
+
 # env -i clears only the command that it runs.
 tree env_i_then_other <<'EOF'
 env -i true; IBL5_FOO=1 bin/x

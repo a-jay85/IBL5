@@ -144,9 +144,9 @@ FAKE_HOME = re.compile(
 HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
 PATH_TOKEN = re.compile(r"[\w$./{}-]*/[\w.-]+")
 # A tail with a quote in it may be string text, so it stays unless every quote before it is closed.
-TRAILING_COMMENT = re.compile(r"""\s#[^"'\n]*$""", re.M)
+TRAILING_COMMENT = re.compile(r"""(?:\s|(?<=;))#[^"'\n]*$""", re.M)
 CLOSED_THEN_COMMENT = re.compile(
-    r"""(?m)^((?:[^"'\\#\s]|(?<!\s)#|[^\S\n](?!#)|\\.|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')*)\s#.*$"""
+    r"""(?m)^((?:[^"'\\#\s]|(?<![\s;])#|[^\S\n](?!#)|\\.|""" + DQUOTE + r"""|'[^'\n]*')*)(?:\s|(?<=;))#.*$"""
 )
 # One command run by env -i, up to the separator that ends it. A quote left open runs to the end.
 CLEAN_ENV = re.compile(
@@ -158,6 +158,7 @@ ISOLATES = re.compile(
     # The one-line source-then-call form. A "#" before the call makes it a comment.
     r"""|(?:\.|source)\s(?:(?![\s;]#)[^\n])*?/lib/usage-test-isolation\.sh["']?[ \t]*;[ \t]*usage_test_isolate\s)"""
 )
+SOURCES_HARNESS_LIB = re.compile(r"(?m)^(?:\.|source)\s[^\n]*/lib/harness\.sh\b")
 WAIVER = re.compile(r"#\s*ambient-env-ok:\s*\S.{14,}")
 
 
@@ -203,14 +204,13 @@ def covered(body, name):
     return any(re.search(p, body) for p in patterns)
 
 
-def isolated_names(bin_dir):
-    """Names that bin/lib/usage-test-isolation.sh exports or unsets for its caller."""
-    lib = bin_dir / "lib" / "usage-test-isolation.sh"
+def isolated_names(lib, indent=r"\s*"):
+    """Names that a sourced bin/lib file exports or unsets for its caller."""
     if not lib.is_file():
         return set()
     names = set()
     for _, stmt in statements(lib.read_text(errors="replace")):
-        m = re.match(r"\s*(?:export|unset)\s+(.*)", stmt)
+        m = re.match(indent + r"(?:export|unset)\s+(.*)", strip_comments(stmt))
         if m:
             names.update(re.findall(r"(?:^|\s)(" + NAME + r")(?==|\s|$)", m.group(1)))
     return names
@@ -277,7 +277,7 @@ def home_hits(stmts, body, text, readers):
     return hits
 
 
-def scan(path, readers, isolated):
+def scan(path, readers, isolated, unset_by_harness):
     stmts = statements(path.read_text(errors="replace"))
     # A word in a comment neither clears a hit nor names a script.
     body = text = strip_comments("\n".join(s for _, s in stmts))
@@ -285,6 +285,8 @@ def scan(path, readers, isolated):
     found += [("home", name, n) for name, n in home_hits(stmts, body, text, readers).items()]
     if ISOLATES.search(body):
         found = [hit for hit in found if hit[1] not in isolated]
+    if SOURCES_HARNESS_LIB.search(body):
+        found = [hit for hit in found if hit[1] not in unset_by_harness]
     return found
 
 
@@ -320,8 +322,10 @@ def main():
         baseline = parse_baseline("" if args.root else BASELINE)
 
     readers = home_readers(bin_dir)
-    isolated = isolated_names(bin_dir)
-    hits = {(p.name, rule, name): n for p in harnesses for rule, name, n in scan(p, readers, isolated)}
+    isolated = isolated_names(bin_dir / "lib" / "usage-test-isolation.sh")
+    # Only a line at column 0 runs when the file is sourced. The rest sits in functions.
+    unset_by_harness = isolated_names(bin_dir / "lib" / "harness.sh", indent="")
+    hits = {(p.name, rule, name): n for p in harnesses for rule, name, n in scan(p, readers, isolated, unset_by_harness)}
     if args.print_hits:
         for key in sorted(hits):
             print(*key)

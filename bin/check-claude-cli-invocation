@@ -332,6 +332,7 @@ function ptok_ok(k,    t) {
     if (t ~ /^-/) return 1
     if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
     if (t ~ /^%[sd]$/ || t ~ /^%s\/|\/%s$/) return 1   # an unfilled printf slot, alone or as part of a path
+    if (inpf_an && t ~ /%s/ && t !~ /[:,;.!?)]$/) return 1   # a slot glued to other text ("${MINS}m"), as direct shell text with a variable would be
     return 0
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
@@ -1172,7 +1173,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         t = pf_read(i); k = pf_fk
         if (k == 0) continue
         npf++
-        pf_text[npf] = t; pf_line[npf] = tl[k]
+        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_line[npf] = tl[k]
         t = tolower(tx[k]); gsub(PF_SPLIT_RE, "", t)
         pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
@@ -1288,7 +1289,7 @@ function pf_exp_end(t, i, dq,    n, j, c, d) {
 # meaning (timeout, claude, a print flag); any other value is %s, like an unfilled slot.
 function pf_slot(e,    v) {
     v = exp_name(e)
-    if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "timeout"
+    if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "${TIMEOUT}"   # still a variable, so the timeout-group class does not read it as a bare timeout
     if (claude_value(tolower(e)) || index(tolower(v), "claude") || claude_alias_word(e)) return "claude"
     if (v != "" && (index(tolower(v), "print") || (v in pvar))) return "-p"
     return "%s"
@@ -1331,8 +1332,10 @@ function pf_fill(j,    t, r) {
     return r
 }
 # pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
-# none. A format held in variables or command substitutions is read as '%s\n'.
+# none. A format held in variables or command substitutions is read as '%s\n'. pf_only is the same text
+# with every slot left unfilled, and pf_args is the text of the arguments.
 function pf_read(i,    j, n, w, na, k, r, owns) {
+    pf_only = pf_args = ""
     n = 0; pf_fk = 0
     for (j = i + 1; j <= ntk; j++) {
         if (tt[j] == "(") { j = skip_nested(j); continue }
@@ -1354,6 +1357,13 @@ function pf_read(i,    j, n, w, na, k, r, owns) {
     k = pw[w]; na = 0
     for (w++; w <= n; w++) { na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known }
     pf_fk = k
+    for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; pn[w] = pk[w]; pk[w] = 0 }
+    pf_only = pf_text_of(k, na)
+    for (w = 1; w <= na; w++) pk[w] = pn[w]
+    return pf_text_of(k, na)
+}
+# pf_text_of: the text format word k writes with the na arguments in pa.
+function pf_text_of(k, na,    r) {
     r = pf_fill(k)
     if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != r && r ~ /^(%s|\\n)+$/)) return pf_expand("%s\\n", na)
     r = pf_dq(tx[k], 1)
@@ -1424,7 +1434,28 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
     }
 }
 
-function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
+# pf_walk: tokenize payload text txt of printf p. Returns 1 when it parses as shell.
+function pf_walk(p, txt,    pfn, cmd, rec, n, fld) {
+    pfn = PFDIR "/pf" (++pfcount) ".sh"
+    printf "%s\n", txt > pfn
+    close(pfn)
+    reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
+    cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
+    while ((cmd | getline rec) > 0) {
+        n = split(rec, fld, "\t")
+        if (fld[1] == "end") pf_end = 1
+        rec_in(fld[1], fld[2], fld[3], pdec(fld[4]), pdec(fld[5]))
+    }
+    close(cmd)
+    inpf = 0; force_ln = 0
+    if (!pf_end) {
+        print "check-claude-cli-invocation: walker failed on a printf payload" > "/dev/stderr"
+        walker_fail = 1
+        exit 2
+    }
+    return !pf_perr
+}
+function finish_file(    p, n, txt, joined, nk, kl, q, low, bare) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
@@ -1438,27 +1469,14 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
         # One walker spawn per printf cost ~0.05s each, about 150s over bin/.
         joined = txt; gsub(PF_SPLIT_RE, "", joined)
         if (index(tolower(joined), "claude") == 0) continue
-        pfn = PFDIR "/pf" (++pfcount) ".sh"
-        printf "%s\n", txt > pfn
-        close(pfn)
-        reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
-        cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
-        while ((cmd | getline rec) > 0) {
-            n = split(rec, fld, "\t")
-            if (fld[1] == "end") pf_end = 1
-            rec_in(fld[1], fld[2], fld[3], pdec(fld[4]), pdec(fld[5]))
-        }
-        close(cmd)
-        inpf = 0; force_ln = 0
-        if (!pf_end) {
-            print "check-claude-cli-invocation: walker failed on a printf payload" > "/dev/stderr"
-            walker_fail = 1
-            exit 2
-        }
-        if (pf_perr) {
+        if (!pf_walk(p, txt)) {
+            # An argument can hold an unbalanced quote ("it's done"). Read the format alone then, and
+            # report this class only for a call that the format alone does not spell.
+            low = tolower(txt); bare = pf_bare[p]
+            n = (bare != txt && pf_walk(p, bare))
             # A claude-cli-ok marker with a reason silences this class like the others.
-            if (tolower(txt) ~ PF_CALL_RE && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
-            continue
+            if (low ~ PF_CALL_RE && (!n || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
+            if (!n) continue
         }
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
         perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
@@ -1466,7 +1484,9 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
         # A reused format writes the same call once per round: report and count that call once.
         ncalls = calls; nesc = escaped; pf_once = (pf_reps[p] > 1); split("", pf_seen)
         force_ln = pf_line[p]
+        inpf_an = 1
         analyze(cur, 1)
+        inpf_an = 0
         force_ln = 0; pf_once = 0
         calls = ncalls + int((calls - ncalls + pf_reps[p] - 1) / pf_reps[p])
         escaped = nesc + int((escaped - nesc + pf_reps[p] - 1) / pf_reps[p])
@@ -1480,7 +1500,7 @@ BEGIN {
     # one variable and nothing else: $x, "$x", "${x:-y}", "${x:-${y}}"
     PF_LONE_RE = "^\"?\\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|\\{([^{}]|\\{[^{}]*\\})*\\})\"?$"
     PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
-    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+-"   # matched against the lowercased payload
+    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+--?[a-z]"   # matched against the lowercased payload; a dash with no letter is punctuation
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1
     n = split(VARIADIC, la, " "); for (i = 1; i <= n; i++) variadic[la[i]] = 1
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1

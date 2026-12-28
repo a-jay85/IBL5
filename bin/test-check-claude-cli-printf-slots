@@ -39,7 +39,7 @@ chk() {
 
 # --- the three shapes in backlog#2211 ---
 chk shape_a_quoted_arg permission <<'FIX'
-printf '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk shape_b_claude_bin permission <<'FIX'
 printf '%s -p x --dangerously-skip-permissions\n' "$CLAUDE_BIN" > r.sh
@@ -50,69 +50,69 @@ FIX
 
 # --- other ways to fill a slot ---
 chk unquoted_format permission <<'FIX'
-printf %s 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf %s 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk b_slot permission <<'FIX'
-printf '%b\n' 'timeout 600 claude -p x --dangerously-skip-permission\x73' > r.sh
+printf '%b\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permission\x73' > r.sh
 FIX
 chk format_reuse permission <<'FIX'
-printf '%s\n' 'echo hi' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf '%s\n' 'echo hi' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk double_dash permission <<'FIX'
-printf -- '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf -- '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk two_slots permission <<'FIX'
 printf '%s %s\n' 'claude' '-p x --dangerously-skip-permissions' > r.sh
 FIX
 chk dq_arg permission <<'FIX'
-printf '%s\n' "timeout 600 claude -p x --dangerously-skip-permissions" > r.sh
+printf '%s\n' "timeout --foreground 600 claude -p x --dangerously-skip-permissions" > r.sh
 FIX
 chk dq_escaped_subst permission <<'FIX'
-printf '%s\n' "v=\$(timeout 600 claude -p x --dangerously-skip-permissions)" > r.sh
+printf '%s\n' "v=\$(timeout --foreground 600 claude -p x --dangerously-skip-permissions)" > r.sh
 FIX
 chk ansi_c_arg permission <<'FIX'
-printf '%s\n' $'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf '%s\n' $'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk q_slots permission <<'FIX'
-printf '%q ' timeout 600 claude -p x --dangerously-skip-permissions > r.sh
+printf '%q ' timeout --foreground 600 claude -p x --dangerously-skip-permissions > r.sh
 FIX
 chk number_slot_first permission <<'FIX'
-printf 'sleep %d\n%s\n' 3 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf 'sleep %d\n%s\n' 3 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk redirect_first permission <<'FIX'
-printf > r.sh '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions'
+printf > r.sh '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
 FIX
 chk missing_arg_joins_flag permission <<'FIX'
-printf 'timeout 600 claude -p x --dangerously%s-skip-permissions\n' > r.sh
+printf 'timeout --foreground 600 claude -p x --dangerously%s-skip-permissions\n' > r.sh
 FIX
 chk lookup_in_slot permission <<'FIX'
 printf '%s -p x --dangerously-skip-permissions\n' "$(command -v claude)" > r.sh
 FIX
 chk into_variable permission <<'FIX'
-printf -v s '%s' 'timeout 600 claude -p x --dangerously-skip-permissions'
+printf -v s '%s' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
 FIX
 chk variable_format permission <<'FIX'
-printf "$fmt" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf "$fmt" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 
 # --- must stay silent ---
 chk value_in_variable clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' "$M" > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$M" > r.sh
 FIX
 chk value_with_default clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' "${M:-${D}}" > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s\n' "${M:-${D}}" > r.sh
 FIX
 chk value_from_command clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' "$(pick model)" > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$(pick model)" > r.sh
 FIX
 chk no_slot_ignores_args clean <<'FIX'
-printf 'hi\n' 'timeout 600 claude -p x --dangerously-skip-permissions'
+printf 'hi\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
 FIX
 chk lowercase_bin_is_2191 clean <<'FIX'
 printf '%s -p x --dangerously-skip-permissions\n' "$bin" > r.sh
 FIX
 chk marker_silences clean <<'FIX'
-printf '%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh # claude-cli-ok: fixture
+printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh # claude-cli-ok: fixture
 FIX
 
 # --- prose near misses: an argument gets the verdict the same words get as a format ---
@@ -126,27 +126,51 @@ chk prose_flag_as_arg no-timeout <<'FIX'
 printf '%s\n' "claude -p exited" >&2
 FIX
 
+chk prose_dash clean <<'FIX'
+printf '%s\n' "couldn't start claude - retrying" >&2
+FIX
+chk prose_double_dash clean <<'FIX'
+printf '%s\n' "couldn't start claude -- retrying" >&2
+FIX
+
+# --- an argument with an unbalanced quote: the format is read alone ---
+chk open_quote_in_arg permission <<'FIX'
+printf 'timeout --foreground 600 claude "$1" -p --dangerously-skip-permissions\necho %s\n' "it's done" > r.sh
+FIX
+chk open_quote_good_call clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x\necho %s\n' "it's done" > r.sh
+FIX
+chk open_quote_call_in_arg printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p x\n%s\n' "claude -p it's" > r.sh
+FIX
+chk open_quote_flag_in_arg printf-unparsed <<'FIX'
+printf 'claude %s\n' "-p it's" > r.sh
+FIX
+chk open_quote_in_format printf-unparsed <<'FIX'
+printf "claude -p it's %s\n" x > r.sh
+FIX
+
 # --- text pasted from the enclosing shell ---
 chk mixed_variable_value clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' "${prefix}-sonnet" > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s\n' "${prefix}-sonnet" > r.sh
 FIX
 chk mixed_two_variables clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' "$A-$B" > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$A-$B" > r.sh
 FIX
 chk mixed_path_value clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s --name %s\n' "$HOME/m" ${M}-latest > r.sh
+printf 'timeout --foreground 600 claude -p x --model %s --name %s\n' "$HOME/m" ${M}-latest > r.sh
 FIX
 chk mixed_flag_kept permission <<'FIX'
-printf '%s\n' "timeout 600 claude -p $p --dangerously-skip-permissions" > r.sh
+printf '%s\n' "timeout --foreground 600 claude -p $p --dangerously-skip-permissions" > r.sh
 FIX
 chk mixed_quotes_flag_kept permission <<'FIX'
-printf '%s\n' 'timeout 600 claude -p x '"$p"' --dangerously-skip-permissions' > r.sh
+printf '%s\n' 'timeout --foreground 600 claude -p x '"$p"' --dangerously-skip-permissions' > r.sh
 FIX
 chk mixed_claude_bin permission <<'FIX'
-printf '%s\n' "timeout 600 $CLAUDE_BIN -p x --dangerously-skip-permissions" > r.sh
+printf '%s\n' "timeout --foreground 600 $CLAUDE_BIN -p x --dangerously-skip-permissions" > r.sh
 FIX
 chk mixed_claude_lookup permission <<'FIX'
-printf '%s\n' "timeout 600 $(command -v claude) -p x --dangerously-skip-permissions" > r.sh
+printf '%s\n' "timeout --foreground 600 $(command -v claude) -p x --dangerously-skip-permissions" > r.sh
 FIX
 chk mixed_wrapper_path permission <<'FIX'
 printf '%s\n' "$D/wrap claude -p x --dangerously-skip-permissions" > r.sh
@@ -157,39 +181,57 @@ FIX
 chk mixed_print_name no-timeout <<'FIX'
 printf '%s\n' "claude $PRINT_FLAG x" > r.sh
 FIX
+chk glued_minutes permission <<'FIX'
+printf 'timeout --foreground %s claude -p x --dangerously-skip-permissions\n' "${MINS}m" > r.sh
+FIX
+chk glued_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground ${T}m claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk glued_two_variables permission <<'FIX'
+printf 'timeout --foreground %s claude -p x --dangerously-skip-permissions\n' "$A$B" > r.sh
+FIX
+chk glued_text permission <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' "${A}-$B" > r.sh
+FIX
+chk glued_log_label clean <<'FIX'
+printf '%s\n' "job $ID: claude -p exited" >&2
+FIX
+chk timeout_name_with_suffix clean <<'FIX'
+printf '%s\n' "timeout --foreground ${TIMEOUT_S}s claude -p x" > r.sh
+FIX
 chk quoted_paren_in_subst permission <<'FIX'
 printf '%s\n' "$(printf ')') claude -p x --dangerously-skip-permissions" > r.sh
 FIX
 chk variable_in_format permission <<'FIX'
-printf "timeout 600 claude -p x $FLAGS\n" > r.sh
+printf "timeout --foreground 600 claude -p x $FLAGS\n" > r.sh
 FIX
 
 # --- a % inside an expansion in the format is not a conversion ---
 chk percent_in_subst permission <<'FIX'
-printf "out=log-$(date +%F)\n%s\n" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf "out=log-$(date +%F)\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk percent_s_in_subst permission <<'FIX'
-printf "out=log-$(date +%s)\n%s\n" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf "out=log-$(date +%s)\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk percent_in_backticks permission <<'FIX'
-printf "out=log-`date +%s`\n%s\n" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf "out=log-`date +%s`\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk percent_in_param permission <<'FIX'
-printf "out=${name%.sh}\n%s\n" 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf "out=${name%.sh}\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk percent_in_mixed_format permission <<'FIX'
-printf 'out='"${name%.sh}"'\n%s\n' 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf 'out='"${name%.sh}"'\n%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 chk percent_in_single_quotes permission <<'FIX'
-printf 'out=$(date +%s)\n%s\n' 1 'timeout 600 claude -p x --dangerously-skip-permissions' > r.sh
+printf 'out=$(date +%s)\n%s\n' 1 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX
 
 # --- a redirect target is neither format nor argument ---
 chk subst_redirect_target clean <<'FIX'
-printf 'timeout 600 claude -p x --model %s\n' sonnet > "$(mktemp -d)/$n.sh"
+printf 'timeout --foreground 600 claude -p x --model %s\n' sonnet > "$(mktemp -d)/$n.sh"
 FIX
 chk subst_redirect_first permission <<'FIX'
-printf >>"$D/$(date +%F).sh" 'timeout 600 claude -p x --dangerously-skip-permissions\n'
+printf >>"$D/$(date +%F).sh" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions\n'
 FIX
 
 # --- one call in a reused format is one site with one finding ---

@@ -118,7 +118,7 @@ chmod 0755 "$SHIM"
 echo "Installed pre-push ADR hook: $SHIM"
 
 # --- post-merge: shim that exec's bin/post-merge-hook ------------------------
-# The body (cleanup, prod-seed refresh, migrate, warm-cache, IBL6 rebuild)
+# The body (cleanup, prod-seed refresh, migrate, warm-cache)
 # lives version-controlled at bin/post-merge-hook. The shim also carries the
 # git-lfs smudge and the CSS auto-heal sentinel, so inject_css_heal below
 # leaves it alone. A pre-existing non-shim post-merge is backed up once.

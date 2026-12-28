@@ -22,8 +22,7 @@ post-merge shim that bin/install-git-hooks installs; not run by hand.
 
 On master, after a pull or merge, it runs bin/cleanup, refreshes the prod
 seed (at most once per 5 minutes), applies migrations when ibl5/migrations/
-changed, warms caches when ibl5/ PHP changed, and rebuilds IBL6 when IBL6/
-changed. Changes are measured from the ORIG_HEAD ref to HEAD, so a pull that
+changed, and warms caches when ibl5/ PHP changed. Changes are measured from the ORIG_HEAD ref to HEAD, so a pull that
 brings in many commits sees all of them.
 
 Environment:
@@ -59,15 +58,12 @@ changed_files_under() {
 
 MIGRATIONS_CHANGED=false
 PHP_CHANGED=false
-IBL6_CHANGED=false
 changed_files_under 'ibl5/migrations/' | grep -q '\.sql$' && MIGRATIONS_CHANGED=true
 changed_files_under 'ibl5/'            | grep -q '\.php$' && PHP_CHANGED=true
-changed_files_under 'IBL6/'            | grep -q .        && IBL6_CHANGED=true
 
 if [ -n "${IBL5_POST_MERGE_DRY_RUN:-}" ]; then
     echo "MIGRATIONS_CHANGED=$MIGRATIONS_CHANGED"
     echo "PHP_CHANGED=$PHP_CHANGED"
-    echo "IBL6_CHANGED=$IBL6_CHANGED"
     exit 0
 fi
 
@@ -163,15 +159,4 @@ if docker ps --format '{{.Names}}' | grep -q '^ibl5-php$'; then
             echo "$(date): No PHP changes, skipping warm-cache." >> "$LOG"
         fi
     ) &
-fi
-
-# --- ibl6 rebuild (gated on IBL6/ changes) -----------------------------------
-if [ "$IBL6_CHANGED" = "true" ] && docker ps --format '{{.Names}}' | grep -q '^ibl5-ibl6$'; then
-    (
-        cd "$REPO_ROOT" || exit 1
-        echo "$(date): IBL6 changed — rebuilding..." >> "$POST_MERGE_LOG"
-        docker compose up -d --build ibl6 >> "$POST_MERGE_LOG" 2>&1
-    ) &
-elif docker ps --format '{{.Names}}' | grep -q '^ibl5-ibl6$'; then
-    echo "$(date): No IBL6 changes, skipping rebuild." >> "$POST_MERGE_LOG"
 fi

@@ -1389,7 +1389,6 @@ jobs:
       - name: Pinned test counts match their scripts
         if: ${{ !cancelled() }}
         run: |
-          bin/install-shfmt
           bin/check-pinned-test-count
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for

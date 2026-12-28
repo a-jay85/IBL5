@@ -180,6 +180,27 @@ if want_group straightline; then
     add_after "$R/$SUT" "$LAST_DB_CASE" '    echo "$((TOTAL++))"'
     run_gate --root="$R"
     expect "straightline counter bumped in a string" 1 "TOTAL is changed by an unsupported form"
+
+    for change in '((TOTAL = TOTAL + 1))' ': $((TOTAL=TOTAL+1))' '((TOTAL *= 2))' \
+        '((TOTAL += 1))' 'printf -v TOTAL %s 9' 'printf -v "TOTAL" %s 9' \
+        'let "TOTAL += 1"' 'getopts ab TOTAL'; do
+        new_root R
+        add_after "$R/$SUT" "$LAST_DB_CASE" "    $change"
+        run_gate --root="$R"
+        expect "straightline change: $change" 1 "TOTAL is changed by an unsupported form"
+    done
+
+    # The first case no longer counts at run time, so 8 calls would print 7.
+    new_root R
+    edit "$R/$SUT" 'if [ "$MODE" = "db" ]; then' $'run_case Z\nTOTAL=0\nif [ "$MODE" = "db" ]; then'
+    run_gate --root="$R"
+    expect "straightline reset after a case" 1 "TOTAL is set back to 0"
+
+    # A read of the counter, or a comparison, changes nothing.
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    export SHOWN="$TOTAL"\n    ((TOTAL == 7)) || exit 1\n    [ $TOTAL = 7 ] || exit 1'
+    run_gate --root="$R"
+    expect "straightline counter only read" 0 "OK 1 workflow and 2 harness pins match"
 fi
 
 if want_group ignored; then
@@ -212,6 +233,25 @@ if want_group nested; then
     add_after "$R/$RUNNER" "$LAST_STEP" $'    if [ -n "$EXTRA" ]; then\n        run_step "extra-step" hard true\n    fi'
     run_gate --root="$R"
     expect "nested" 1 "is conditional"
+
+    # A sibling block outside the counted one can still run before a push.
+    for cond in '[ -n "$EXTRA" ]' '[ "$STAGE" = "pre-push" ]' \
+        '[ "$STAGE" = "post-pr" ] || [ -n "$EXTRA" ]'; do
+        new_root R
+        printf 'if %s; then\n    run_step "late" hard true\nfi\n' "$cond" >> "$R/$RUNNER"
+        run_gate --root="$R"
+        expect "nested sibling: $cond" 1 "runs outside the counted block"
+    done
+
+    new_root R
+    printf 'if [ "$STAGE" = "post-pr" ]; then\n    run_step "late" hard true\nelse\n    run_step "other" hard true\nfi\n' >> "$R/$RUNNER"
+    run_gate --root="$R"
+    expect "nested sibling else" 1 "runs outside the counted block"
+
+    new_root R
+    printf 'if [ "$STAGE" = "post-pr" ]; then\n    run_step "late" hard true\nfi\n' >> "$R/$RUNNER"
+    run_gate --root="$R"
+    expect "nested other stage" 0 "OK 1 workflow and 2 harness pins match"
 fi
 
 if want_group helper; then

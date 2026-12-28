@@ -30,7 +30,8 @@ from pathlib import Path
 
 JSON_FLAG = "--to-json"
 WF_PIN = re.compile(r"\bALL (\d+)\b([^'\"\n]*?)\bPASSED\b")
-STEP = re.compile(r"^(\s*)- (?:name|uses|run|id|if|env|shell|with):")
+STEP = re.compile(r"^(\s*)- (?:name|uses|run|id|if|env|shell|with|working-directory|timeout-minutes"
+                  r"|continue-on-error):")
 SCRIPT = re.compile(r"\bbin/test-[\w-]+")
 STMT_LISTS = ("Stmts", "Cond", "Then", "Do")
 Call = namedtuple("Call", "node trail func direct pos line")
@@ -59,6 +60,8 @@ class Script:
                              f"{run.stderr.decode().strip()}")
         self.tree = json.loads(run.stdout)
         self.bodies = {}
+        self.conds = {}  # id of a Then list -> text of the condition that guards it
+        self.lets = []   # text of every let command
         self.calls = sorted(self._calls(self.tree), key=lambda c: c.pos)
 
     def _calls(self, node, trail=(), func="", direct=False):
@@ -73,6 +76,10 @@ class Script:
             func = node["Name"]["Value"]
             body = (node["Body"].get("Cmd") or {}).get("Stmts")
             self.bodies[func] = id(body)
+        if node.get("Type") == "LetClause":
+            self.lets.append(self.text(node))
+        if node.get("Then") and node.get("Cond"):
+            self.conds[id(node["Then"])] = " ; ".join(map(self.text, node["Cond"]))
         if node.get("Type") == "CallExpr":
             pos = node["Pos"]
             yield Call(node, trail, func, direct, pos.get("Offset", 0), pos["Line"])
@@ -119,6 +126,35 @@ class Script:
         return out.decode()
 
 
+def odd_change(script, var):
+    """Return the text of a change to var that the counter cannot follow, or ''."""
+    name = rf"(?<![\w$\{{]){var}\b"
+    source = script.code()
+    odd = re.search(rf"\b{var}\s*(?:\+\+|--)|(?:\+\+|--){var}\b"
+                    rf"|\b(?:local|declare|typeset|let|read|export|unset|readonly|mapfile"
+                    rf"|readarray|getopts|for|select)\b[^\n#]*{name}", source)
+    if odd:
+        return odd.group(0)
+    for text in script.lets:
+        if re.search(name, text):
+            return text
+    plain = set()
+    for c in script.calls:
+        plain.update(a["Name"]["Pos"].get("Offset", 0)
+                     for a in c.node.get("Assigns") or [] if not a.get("Append"))
+        words = script.words(c)
+        if "printf" in words and (f"-v{var}" in words
+                                  or ("-v", var) in zip(words, words[1:])):
+            return " ".join(words)
+    # An assignment that is not a plain VAR=value word sits inside (( )) or $(( )).
+    raw = source.encode()
+    change = rf"{name}\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
+    for m in re.finditer(change.encode(), raw):
+        if m.start() not in plain:
+            return m.group(0).decode()
+    return ""
+
+
 def summary_count(script, label):
     """Count the cases that run before the 'ALL $VAR<label>PASSED' line."""
     want = re.compile(r"\bALL \$\{?(\w+)\}?" + re.escape(label) + "PASSED")
@@ -129,15 +165,12 @@ def summary_count(script, label):
     echo, var = hits[0]
     if echo.func or any(key == "Do" for _, key in echo.trail):
         raise Unresolved(f"the summary at line {echo.line} sits in a function or loop")
-    source = script.code()
-    odd = re.search(rf"\b{var}\s*(?:\+\+|--|\+=|-=)|(?:\+\+|--){var}\b"
-                    rf"|\b(?:local|declare|typeset|let|read|export|unset)\b[^\n#]*\b{var}\b",
-                    source)
+    odd = odd_change(script, var)
     if odd:
-        raise Unresolved(f"{var} is changed by an unsupported form: {odd.group(0)!r}")
+        raise Unresolved(f"{var} is changed by an unsupported form: {odd!r}")
 
     plus_one = re.compile(rf"\$\(\(\s*\$?{var}\s*\+\s*1\s*\)\)")
-    bumps, counters = set(), {}
+    bumps, counters, resets = set(), {}, []
     for c in script.calls:
         for a in c.node.get("Assigns") or []:
             if a["Name"]["Value"] != var:
@@ -152,6 +185,8 @@ def summary_count(script, label):
                     counters[c.func] = 1
             elif value != "0" or c.func or c.trail != echo.trail[:1]:
                 raise Unresolved(f"{var} is set to {value!r} at line {c.line}")
+            elif c.pos < echo.pos:
+                resets.append(c)
 
     total = 0
     for c in script.calls:
@@ -166,6 +201,10 @@ def summary_count(script, label):
         if not c.direct or c.trail != echo.trail[:len(c.trail)]:
             raise Unresolved(f"the case at line {c.line} runs inside a loop, "
                              "condition or pipeline")
+        for r in resets:
+            if r.pos > c.pos:
+                raise Unresolved(f"{var} is set back to 0 at line {r.line}, after the "
+                                 f"case at line {c.line}")
         total += 1
     if total == 0:
         raise Unresolved(f"no counted case runs before line {echo.line}")
@@ -214,6 +253,20 @@ NOT_RUN_IN_FIXTURE = {"check-pr-manual-testing", "check-post-merge-recipe",
                       "reviewer-eval-validate"}
 
 
+STAGE_TEST = re.compile(r"\[\[? \"?\$\{?STAGE\}?\"? ==? [\"']?([\w-]+)[\"']? \]")
+
+
+def other_stage(script, trail):
+    """True when an enclosing condition lets only another stage through."""
+    for key, _ in trail:
+        cond = script.conds.get(key, "")
+        test = STAGE_TEST.match(cond)
+        if test and "||" not in cond and " ; " not in cond:
+            if test.group(1) != EXPECTED_STAGE:
+                return True
+    return False
+
+
 def hard_step_count(script):
     """Count hard steps in the one statement list that calls queue_step."""
     known = set(SEVERITY_AT) | set(ZERO_HELPERS)
@@ -237,9 +290,9 @@ def hard_step_count(script):
             continue
         inside = c.trail[:len(region)] == region
         if not inside:
-            if c.trail == region[:len(c.trail)]:
-                raise Unresolved(f"{w[0]} at line {c.line} runs outside the counted block")
-            continue
+            if other_stage(script, c.trail):
+                continue
+            raise Unresolved(f"{w[0]} at line {c.line} runs outside the counted block")
         if w[0] in ZERO_HELPERS:
             continue
         if w[0] not in SEVERITY_AT:

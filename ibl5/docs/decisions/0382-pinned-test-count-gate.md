@@ -20,7 +20,7 @@ Some files hard-code how many cases a self-test prints or how many hard steps a 
 - `ALL <N> ... PASSED` in a workflow file, against the cases in the one `bin/test-*` script that the same step names.
 - `hard=<N>` in `bin/test-run-meta-checks-local`, against the hard steps in the pre-push block of `bin/run-meta-checks-local`.
 
-It counts from the `shfmt` syntax tree and never runs the scripts it reads. A mismatch prints the file, the line and the right number. The gate also fails when it cannot count. A counted case inside a loop, condition, pipeline or wrapper function is `UNRESOLVED`, and so is a runner step helper that the gate does not list. A pin kind with no matches fails too, so a renamed summary line cannot turn the gate off unseen.
+It counts from the `shfmt` syntax tree and never runs the scripts it reads. A mismatch prints the file, the line and the right number. The gate also fails when it cannot count. A counted case inside a loop, condition, pipeline or wrapper function is `UNRESOLVED`, and so is a runner step helper that the gate does not list. The same goes for a counter that is changed in `(( ))` or by `printf -v`, a counter set back to 0 after a case, and a runner step in another block, unless that block's condition names a different stage. A pin kind with no matches fails too, so a renamed summary line cannot turn the gate off unseen.
 
 The runtime checks stay in place.
 

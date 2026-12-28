@@ -253,8 +253,10 @@ def test_review_base_covers_a_dropped_commit(tmp_path, case):
     assert set(want) <= set(git.changed_files(git.review_base().ref))
 
 
-def test_second_run_lists_what_the_restack_replays(tmp_path):
+def test_second_run_lists_what_the_restack_replays(tmp_path, monkeypatch):
     """Two real runs. The first restack moves the record down to origin/parent."""
+    for key, value in _ENV.items():  # a CI runner has no git identity for the rebase
+        monkeypatch.setenv(key, value)
     s = Stack(tmp_path)
     dropped_elsewhere(s)
     s.git("checkout", "-q", "child")

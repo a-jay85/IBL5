@@ -347,7 +347,7 @@ want "an old parked marker says nothing was sent" "$(cat "$T/dm.body" 2>/dev/nul
 deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 
 # make_head_gh_stub <head> <num> [<head> <num>...] — $T/gh-stub logs its args and
-# returns a PR only for a listed --head; any other head has none. A number may carry
+# returns every PR listed for a --head; any other head has none. A number may carry
 # a state, as in 8:CLOSED (default MERGED); the number "fail" makes that lookup fail.
 make_head_gh_stub() {
     : > "$T/gh.prs"
@@ -357,15 +357,15 @@ make_head_gh_stub() {
 d=$(dirname "$0")
 printf '%s\n' "$*" >> "$d/gh.args"
 while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done
+out=
 while read -r h n; do
     [ "$h" = "$head" ] || continue
     [ "$n" != fail ] || exit 1
     st=MERGED
     case "$n" in *:*) st=${n#*:}; n=${n%%:*} ;; esac
-    printf '[{"number":%s,"url":"u/%s","state":"%s","title":"from %s"}]\n' "$n" "$n" "$st" "$h"
-    exit 0
+    out+=$(printf '%s{"number":%s,"url":"u/%s","state":"%s","title":"from %s"}' "${out:+,}" "$n" "$n" "$st" "$h")
 done < "$d/gh.prs"
-echo '[]'
+printf '[%s]\n' "$out"
 STUB
     chmod +x "$T/gh-stub"
 }
@@ -416,6 +416,19 @@ if [ "$HAVE_JQ" = 1 ]; then
     git -C "$T" config branch.zzz.automousePlan s1-2614
     make_head_gh_stub aaa 8 zzz 9
     pr_body "newest PR wins, last branch" 9 zzz
+    pr_case c26closed
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    git -C "$T" config branch.zzz.automousePlan s1-2614
+    make_head_gh_stub aaa 8 zzz 9:CLOSED
+    pr_body "a merged PR beats a newer closed one on another branch" 8 aaa
+    pr_case c26samehead
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    make_head_gh_stub aaa 9:CLOSED aaa 8:OPEN
+    pr_body "an open PR beats a newer closed one on the same branch" 8 aaa OPEN
+    pr_case c26allclosed
+    git -C "$T" config branch.s1-2614.automousePlan s1-2614
+    make_head_gh_stub s1-2614 8:CLOSED s1-2614 9:CLOSED
+    pr_body "the newest closed PR shows when none is live" 9 s1-2614 CLOSED
     pr_case c26first
     git -C "$T" config branch.aaa.automousePlan s1-2614
     git -C "$T" config branch.zzz.automousePlan s1-2614

@@ -70,6 +70,22 @@ function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function plain(s) { sub(/^#.*$/, "", s); sub(/[ \t]+#.*$/, "", s); return trim(s) }
 function hasword(s, w) { return (" " s " ") ~ ("[^A-Za-z0-9_-]" w "[^A-Za-z0-9_-]") }
 
+# bare(s): a YAML value without the anchor or tag in front of it.
+function bare(s) { while (sub(/^[&!][^ \t]*[ \t]*/, "", s)) { }; return s }
+
+# aliased(l): an alias in l can hide a pull request trigger's types list.
+function aliased(l) {
+  return l ~ /(^|[^A-Za-z0-9_-])(pull_request|pull_request_target|types)["']? *: *(\[[^]]*)?\*/
+}
+
+# canon(s): expression s in one spelling. GitHub ignores case in names, function names
+# and compared strings, and the tests below match exact text.
+function canon(s) {
+  s = tolower(s)
+  gsub(/startswith/, "startsWith", s); gsub(/endswith/, "endsWith", s); gsub(/fromjson/, "fromJSON", s)
+  return s
+}
+
 # exprof(s, block): the expression inside an if: value, without YAML quotes or ${{ }}.
 function exprof(s, block,    q) {
   q = substr(s, 1, 1)
@@ -209,8 +225,8 @@ function picks(a, b, want,    lit) {
     return want == "" || a !~ ("contains *\\( *'[^']*" want "[^']*' *, *$")
   if (a !~ /(contains|startsWith|endsWith) *\( *$/ || b !~ /^ *, *[^ ')]/ && b !~ /^ *, *'[^']+'/) return 0
   if (want == "") return 1
-  if (!match(b, /'[^']+'/)) return 0
-  lit = substr(b, RSTART + 1, RLENGTH - 2)
+  if (!match(b, /^ *, *'[^']+'/)) return 0
+  lit = substr(b, 1, RLENGTH - 1); sub(/^[^']*'/, "", lit)
   return index(want, lit) == 0
 }
 
@@ -305,6 +321,9 @@ function owngate(s) {
   # A != test counts only when it names every trigger that lists labeled.
   if ((!onpr || s ~ /github\.event_name *!= *'pull_request'/ || callout(s, "pull_request")) &&
       (!ontarget || s ~ /github\.event_name *!= *'pull_request_target'/ || callout(s, "pull_request_target"))) return 1
+  # A trigger that does not list labeled never sees a label event.
+  if (!onpr) gsub(/github\.event_name *== *'pull_request'/, "github.event_name == 'unlabeled-trigger'", s)
+  if (!ontarget) gsub(/github\.event_name *== *'pull_request_target'/, "github.event_name == 'unlabeled-trigger'", s)
   return s ~ /github\.event_name *== *'/ && s !~ /github\.event_name *== *'+pull_request(_target)?'/
 }
 
@@ -344,6 +363,7 @@ function resultgate(j, s,    id, head, tail, hit, i, c, a) {
       for (i = 1; i <= c; i++) if (!gated[a[i]]) return 0
     } else {
       if (tail !~ /^ *== *'+(success|failure|cancelled)'/ && tail !~ /^ *!= *'+skipped'/) return 0
+      id = named[tolower(id)]
       if (!gated[id]) return 0
     }
     hit = 1
@@ -375,12 +395,14 @@ FNR == 1 { base = FILENAME; sub(/^.*\//, "", base) }
 { match($0, /^ */); ind = RLENGTH }
 
 ind == 0 {
-  sect = $0; sub(/:.*$/, "", sect); gsub(/["']/, "", sect)
+  sect = $0; sub(/:.*$/, "", sect); gsub(/["']/, "", sect); sect = trim(sect)
   rest = $0; sub(/^[^:]*:/, "", rest); rest = plain(rest)
-  job = ""; key = ""; jind = 0; eind = 0; inpr = 0
+  job = ""; key = ""; jind = 0; eind = 0; inpr = 0; intypes = 0
+  if ($0 ~ /^\{/) { scope = 1; bad("the file is a flow mapping") }
   if (sect == "on") {
-    onflow = (rest ~ /^\{/)
+    onflow = (bare(rest) ~ /^\{/)
     seen(rest)
+    if (rest ~ /^\*/ || aliased(rest) && (onpr || ontarget)) scope = 1
     if (rest ~ /pull_request/ && hasword(rest, "labeled")) scope = 1
   }
   if (sect == "jobs" && rest != "") bad("jobs: is not a block mapping")
@@ -389,16 +411,19 @@ ind == 0 {
 
 sect == "on" {
   l = plain($0)
-  if (!eind) eind = ind
+  # The mapping can start on the line after on:.
+  if (!eind) { eind = ind; if (bare(l) ~ /^\{/) onflow = 1 }
   if (ind == eind) {
-    inpr = (l ~ /^["']?pull_request(_target)?["']?:/)
+    inpr = (l ~ /^["']?pull_request(_target)?["']? *:/)
     istarget = (l ~ /^["']?pull_request_target/)
   }
+  if (l ~ /^["']?[A-Za-z_-]+["']? *:/) intypes = (l ~ /^["']?types/)
+  hidden = (aliased(l) || intypes && l ~ /^- *\*/)
   if (onflow) seen(l)
-  else if (inpr && (hasword(l, "labeled") || l ~ /: *\*/)) { if (istarget) ontarget = 1; else onpr = 1 }
+  else if (inpr && (hasword(l, "labeled") || hidden)) { if (istarget) ontarget = 1; else onpr = 1 }
   if ((inpr || onflow) && hasword(l, "labeled")) scope = 1
   # An alias can hide the types list, so treat it as labeled.
-  if (inpr && l ~ /^["']?(pull_request|pull_request_target|types)["']?: *\*/) scope = 1
+  if (hidden && (inpr || onflow && (onpr || ontarget))) scope = 1
   next
 }
 
@@ -438,7 +463,8 @@ END {
   for (i = 1; i <= nj; i++) {
     j = jobs[i]
     # gawk 5.3 aborts when an array element that was never set is a function argument.
-    if (!(j in iff)) iff[j] = ""
+    iff[j] = (j in iff) ? canon(iff[j]) : ""
+    named[tolower(j)] = j
     if (!(j in block)) block[j] = 0
     if (!(j in need)) need[j] = ""
     gsub(/[][,"']/, " ", need[j])

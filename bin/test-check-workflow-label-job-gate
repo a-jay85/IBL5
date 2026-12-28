@@ -351,6 +351,69 @@ jobs_case scope-issues-labeled 0 '0 jobs in 0 labeled workflows' 'on:
     types: [labeled]
   pull_request:' "$(j a)"
 
+# --- letter case, and the trigger mapping's other spellings (PR #5323 review) ------
+own_bad case-action-value "github.event.action == 'LABELED'"
+own_bad case-event-value "github.event_name == 'Pull_Request'"
+own_bad case-event-property "GitHub.Event_Name == 'pull_request'"
+own_ok case-label-property "GitHub.Event.Label.Name == 'x'"
+own_ok case-from-json "contains(fromJson('[\"x\"]'), github.event.label.name)"
+own_ok case-starts-with "STARTSWITH(github.event.label.name, 'x')"
+own_bad action-second-argument-variable "contains(github.event.action, vars.X) && github.actor == 'zz'"
+for call in 'Always()' '!Cancelled()'; do
+  jobs_case "case-needs-$call" 1 'job a: FAIL (its if: runs even when gated' "$ON_L" "$G
+$(j a "if: \${{ $call }}" 'needs: g')"
+done
+jobs_case case-needs-result 0 'job a: pass (result of gated needs)' "$ON_L" "$(j Gate "if: github.event.label.name == 'x'")
+$(j a "if: always() && needs.gate.result == 'success'" 'needs: Gate')"
+
+scope_bad() { # name on-block
+  jobs_case "$1" 1 'job a: FAIL (no job-level if:' "$2" "$(j a)"
+}
+scope_bad flow-on-next-line 'on:
+  {pull_request: {types: [labeled]}}'
+scope_bad flow-on-next-line-split 'on:
+  {
+    pull_request: {
+      types: [labeled]
+    }
+  }'
+scope_bad flow-on-anchor 'on: &on
+  {pull_request: {types: [labeled]}}'
+scope_bad flow-on-alias-types 'on: {pull_request: {types: *t}}'
+scope_bad flow-on-alias-in-list 'on: {pull_request: {types: [opened, *t]}}'
+scope_bad on-alias 'on: *on'
+scope_bad block-alias-item 'on:
+  pull_request:
+    types:
+      - *t'
+scope_bad block-flow-alias 'on:
+  pull_request: {types: *t}'
+scope_bad space-before-colon 'on :
+  pull_request :
+    types : [labeled]'
+jobs_case flow-on-next-line-unlabeled 0 '0 jobs in 0 labeled workflows' 'on:
+  {pull_request: {types: [opened]}, push: {branches: *b}}' "$(j a)"
+jobs_case block-alias-in-branches 0 '0 jobs in 0 labeled workflows' 'on:
+  pull_request:
+    types: [opened]
+    branches:
+      - *b' "$(j a)"
+run_case flow-file 1 "$(write_wf '{on: {pull_request: {types: [labeled]}}, jobs: {}}')"
+has flow-file 'FAIL (unparseable'
+
+# Only one of the two triggers lists labeled, so an == test on the other is a gate.
+two_on() { # trigger-with-labeled other-trigger
+  printf 'on:\n  %s:\n    types: [labeled]\n  %s:\n    types: [opened]' "$1" "$2"
+}
+jobs_case other-trigger-target 0 'job a: pass (own if)' "$(two_on pull_request pull_request_target)" \
+  "$(j a "if: github.event_name == 'pull_request_target'")"
+jobs_case other-trigger-pr 0 'job a: pass (own if)' "$(two_on pull_request_target pull_request)" \
+  "$(j a "if: github.event_name == 'pull_request'")"
+jobs_case same-trigger-target 1 'job a: FAIL (its if: names no' "$(two_on pull_request_target pull_request)" \
+  "$(j a "if: github.event_name == 'pull_request_target'")"
+jobs_case same-trigger-pr 1 'job a: FAIL (its if: names no' "$(two_on pull_request pull_request_target)" \
+  "$(j a "if: github.event_name == 'pull_request'")"
+
 # --- unreadable YAML fails -------------------------------------------------------
 jobs_case flow-job 1 'FAIL (unparseable' "$ON_L" "$G
   a: {runs-on: ubuntu-26.04, steps: [{run: 'true'}]}"

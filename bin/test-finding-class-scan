@@ -56,7 +56,7 @@ cat > "$STUBS/gh" <<'SH'
 d="${STUB_DIR:?}"; fx="$d/fx"
 printf '%s\n' "$*" | tr '\n' ' ' >> "$d/gh.calls"
 printf '\n' >> "$d/gh.calls"
-if [ "$(wc -l < "$d/gh.calls")" -gt 60 ]; then echo "gh stub: call cap" >&2; exit 1; fi
+if [ "$(wc -l < "$d/gh.calls")" -gt 80 ]; then echo "gh stub: call cap" >&2; exit 1; fi
 all="$*"
 case "$1 $2" in
     "api graphql")
@@ -703,6 +703,10 @@ case_fix_claim_edges() {
         "file|a-jay85|true|Fixed in 9ab8cdef. I didn’t touch the second caller."
         "file|a-jay85|true|Fixed in 9ab8cdef. The second caller is unchanged."
         "file|a-jay85|true|Fixed in 9ab8cdef. The second caller was not updated."
+        "file|a-jay85|true|Fixed in 9ab8cdef. The second caller in bin/lib/burndown.sh is unchanged."
+        "file|a-jay85|true|Fixed in 9ab8cdef. The second caller in bin/lib/burndown.sh was not changed."
+        "file|a-jay85|true|Fixed in 9ab8cdef. I can't edit the second caller."
+        "file|a-jay85|true|Fixed in 9ab8cdef. I can’t edit the second caller."
         "file|a-jay85|true|Fixed in 9ab8cdef. The sibling remains broken."
         "file|a-jay85|true|Fixed in 9ab8cdef. The sibling is still wrong."
         "file|a-jay85|true|Fixed in 9ab8cdef. The buttons still match by name."
@@ -711,6 +715,8 @@ case_fix_claim_edges() {
         "hold|a-jay85|true|Fixed in 9ab8cdef. The second caller now passes the flag, so it is covered."
         "hold|a-jay85|true|Fixed in 9ab8cdef. The happy path still matches the old output."
         "hold|a-jay85|true|Fixed in 9ab8cdef. The output format is not changed."
+        "hold|a-jay85|true|Fixed in 9ab8cdef. The second caller passes the flag now. The output format is unchanged."
+        "hold|a-jay85|true|Fixed in 9ab8cdef. I can edit both callers, so both changed."
         "hold|a-jay85|true|Fixed in 9ab8cdef. The case was not fixed by the earlier commit, and now it is."
         "hold|a-jay85|true|Fixed in a7d7794c. A bare box no longer counts, while a real open row still holds."
         "hold|a-jay85|true|Fixed in 51aabbcc. A true revert whose lines moved still passes, and other changes are still refused."

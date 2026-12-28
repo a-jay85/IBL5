@@ -1522,7 +1522,9 @@ class LiveGit:
                 return None  # the parent has not pushed it yet
         if self.merge_target() != f"origin/{parent}":
             return None  # the PR was retargeted: the restack replays only its own commits
-        master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
+        # Measured from the parent's tip. A HEAD that merged a newer master forks from it
+        # above `tip`, even when the parent still has commits of its own below this branch.
+        master_mb = self._run("merge-base", tip, "origin/master").strip()
         if tip == master_mb or not self._is_ancestor(master_mb, tip):
             return MASTER_REVIEW_BASE  # nothing of the parent is left below this branch
         return ReviewBase(tip, parent)

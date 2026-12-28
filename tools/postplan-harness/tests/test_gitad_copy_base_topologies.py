@@ -252,6 +252,27 @@ def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
 
 
+def test_dropped_master_merge_still_uses_the_parent(tmp_path):
+    """The parent merged master, the child was cut from that merge, and the parent then
+    dropped the merge. The parent still has A.txt, so the diff must leave it out."""
+    def build(s):
+        s.push()
+        s.git("checkout", "-q", "master")
+        s.commit("M.txt")
+        s.git("push", "-q", "origin", "master")
+        s.git("checkout", "-q", "parent")
+        s.git("merge", "-q", "--no-ff", "--no-edit", "master")
+        s.push()
+        s.child()
+        s.drop()
+        s.push()
+
+    git = child_git(tmp_path, build)
+    base = git.copy_base()
+    assert base.parent == "parent"
+    assert git.changed_files(base.ref) == ["B.txt", "M.txt"]
+
+
 def test_rebased_parent_that_dropped_a_later_edit_does_not_hold_it(tmp_path):
     """The parent keeps A.txt, so the file names alone look unchanged."""
     def build(s):

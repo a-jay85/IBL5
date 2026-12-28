@@ -42,7 +42,7 @@ TRANSIENT = ("pending", "could-not-run")
 FINDING_PREFIX = "jsb-native tests not green: "
 _TRANSIENT_FINDING_RE = re.compile(
     re.escape(FINDING_PREFIX) + "(?:" + "|".join(map(re.escape, TRANSIENT)) + ") on "
-    r"(?:[0-9a-f]{1,12}|no named commit) \(.*\)\.", re.S)
+    r"(?:[0-9a-f]{1,12}|no named commit) \([^()\n]*\)\.")
 SECTION_TITLE = "## jsb-native test result (harness)"
 FIX_NO_MARKER = ("Add **jsb-native commit:** <40-hex main sha> under ## Outcome in the plan "
                  "after the jsb-native PR merges.")

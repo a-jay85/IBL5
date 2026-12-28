@@ -496,7 +496,7 @@ def test_harness_section_omits_logs(world):
 
 def _held_text(state, patch_key="a" * 40):
     result = SimpleNamespace(state=state, patch_key=patch_key,
-                             reason="no answer (attempt 2)\nyet")
+                             reason="no answer yet")
     return jsb_proof.apply_hold({"verdict": "READY", "important": []}, result)["important"][-1]
 
 
@@ -516,6 +516,8 @@ def test_settled_states_are_not_transient(state):
 
 @pytest.mark.parametrize("text", [
     "jsb-native tests not green: pending on aaaaaaaaaaaa (x). Also `a.php:3` drops the lock",
+    "jsb-native tests not green: pending on aaaaaaaaaaaa (x). Also `a.php:3` drops the lock (row is lost).",
+    "jsb-native tests not green: pending on aaaaaaaaaaaa (x).\n`a.php:3` drops the lock (row is lost).",
     "`a.php:3` says jsb-native tests not green: pending on aaaaaaaaaaaa (x).",
     "jsb-native tests not green: pending on the owner's reply (see the thread).",
     "jsb-native tests not green: pending-review on aaaaaaaaaaaa (x).",

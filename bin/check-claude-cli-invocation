@@ -6,11 +6,16 @@
 # gate-backtest-argv: --stats
 # gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
-# Eight flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
+# Nine flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
 # permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326,
 # runner-unparsed and unrecognized-call (both described below) from backlog#2312.
 #   no-timeout            the call has no timeout, gtimeout or perl-alarm wrapper, so
 #                         one hung session holds its caller forever.
+#   timeout-group         a timeout or gtimeout word at the call lacks --foreground, so it
+#                         leaves the job's process group and a launchd stop misses claude.
+#                         The class reads a timeout word written at the call. A prefix held
+#                         in a variable, array or wrapper function is covered by
+#                         bin/test-launchd-stop-kills-claude.
 #   stderr-merged-capture 2>&1 inside a $(...) capture mixes stderr text into the
 #                         verdict the caller parses.
 #   prompt-after-variadic a positional prompt follows --allowedTools, --disallowedTools
@@ -158,8 +163,10 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for eight flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for nine flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
+  timeout-group          a timeout written at the call lacks --foreground; a prefix held in a
+                         variable, array or wrapper is covered by bin/test-launchd-stop-kills-claude
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
@@ -373,6 +380,19 @@ function is_timeout_tok(k,    b, v) {
         }
     }
     return 0
+}
+# leaves_group: the static timeout word k starts a new process group, because none of its
+# own flags is --foreground. c is the claude word. GNU timeout stops at the first operand.
+function leaves_group(k, c,    m, b) {
+    if (tt[k] != "W") return 0
+    b = bname(tx[k])
+    if (index(" " TIMEOUT_WORDS " ", " " b " ") == 0) return 0
+    for (m = k + 1; m < c; m++) {
+        if (tx[m] == "--foreground" || tx[m] == "-f") return 0
+        if (tx[m] ~ /^(-k|-s|--kill-after|--signal)$/) { m++; continue }
+        if (tx[m] !~ /^-/) return 1
+    }
+    return 1
 }
 # is_claude_word: the claude binary, by name or through a CLAUDE-named variable such as "$CLAUDE_BIN".
 function is_claude_word(k,    lv) {
@@ -1050,7 +1070,7 @@ function flag_word(a,    w) {
 }
 
 # site_finish: run the five call-site checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
+function site_finish(f, ln, has_timeout, merged_capture, leaves,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -1071,6 +1091,11 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
         if (cnt >= 2) prompt_after_variadic = 1
     }
     if (!has_timeout) report(f, ln, "no-timeout", "wrap the call in timeout, gtimeout or perl alarm" sfx)
+    # Plain GNU timeout leaves the job's process group, so a launchd stop misses claude
+    # (backlog#2745). Two files stop claude another way, and a test pins each one:
+    # bin/automouse/run defines its own timeout function (bin/test-launchd-stop-kills-claude)
+    # and bin/plan-now relays the signal (bin/test-plan-now).
+    if (leaves && f !~ /(^|\/)bin\/(automouse\/run|plan-now)$/) report(f, ln, "timeout-group", "add --foreground to timeout, so a launchd stop reaches claude" sfx)
     if (merged_capture) report(f, ln, "stderr-merged-capture", "send stderr to its own file inside $(...)" sfx)
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
@@ -1093,16 +1118,17 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
     perm_check2(f, ln, sfx)  # pass 2: quoted flag words read unquoted
 }
 
-function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
+function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm, grp) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
         if (tt[i] == "X" && is_timeout_tok(i) && is_claude_word(i + 1)) continue   # a CLAUDE-named timeout value
         if (!has_print(i + 1)) continue
-        prefix_ok = 1; hast = 0; j = i - 1
+        prefix_ok = 1; hast = 0; grp = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
             if (is_claude_word(j) && !is_timeout_tok(j)) { prefix_ok = 0; break }   # an earlier claude word owns the site
             if (is_timeout_tok(j) || (tt[j] == "W" && (tx[j] in fn_tmo))) hast = 1
+            if (leaves_group(j, i)) grp = 1
             j--
         }
         if (!prefix_ok) continue
@@ -1126,14 +1152,14 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
             }
             if (!hasexec) hast = hast
             if (!inner) sited[i] = 1
-            site_finish(f, tl[i], hast, mrg)
+            site_finish(f, tl[i], hast, mrg, grp)
         } else {
             s = stmt_start(i); e = stmt_end(i)
             gather(i + 1)
             if (!inner) mk_range(tl[s], range_hi(e), perm_range_hi(e))
             mrg = (tc[i] && merge_scan(s, e)) ? 1 : 0
             if (!inner) sited[i] = 1
-            site_finish(f, tl[i], hast, mrg)
+            site_finish(f, tl[i], hast, mrg, grp)
         }
     }
     if (inner) return

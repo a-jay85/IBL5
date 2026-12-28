@@ -2140,6 +2140,26 @@ bd_open_pr_closing() {
         '[.[] | select((.body // "") | test($re; "i")) | .url] | join(" ")' "$cache"
 }
 
+# bd_retire_if_closed <ledger> <issue_num> <slug> <label> <reason>: flip the row to skipped
+# and print RETIRED when the issue and every also_closes issue on the row are closed: a
+# grouped issue still open must keep its plan row visible. Returns 1, row untouched, on an
+# open issue, a gh failure, or a failed ledger write.
+bd_retire_if_closed() {
+    local ledger="$1" issue_num="$2" slug="$3" label="$4" reason="$5"
+    local group inum view_raw istate
+    group="$(jq -r --argjson n "$issue_num" \
+        '.items[] | select(.issue_num == $n) | .issue_num, (.also_closes // [])[]' "$ledger")" || return 1
+    [ -n "$group" ] || return 1
+    while IFS= read -r inum; do
+        view_raw="$("$GH" issue view "$inum" --repo "$REPO" --json state 2>/dev/null </dev/null)" || return 1
+        istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || return 1
+        [ "$istate" = "CLOSED" ] || return 1
+    done <<< "$group"
+    bd_record_apply "$ledger" "$issue_num" \
+        "$(jq -cn --arg r "$reason" '{status:"skipped",cost:0,reason:$r}')" || return 1
+    printf 'RETIRED #%s %s -> skipped (%s)\n' "$issue_num" "$slug" "$label"
+}
+
 # bd_sweep_queued <ledger> <item> <issue_num> — flip a zombie queued plan item to skipped,
 # report a STALE-PLAN, or WAIT. Zombie: queued, slug set, no queue entry, ledger older than
 # 24h, no plan file, no open PR closing the issue. Returns 1 when that PR lookup fails.
@@ -2154,15 +2174,8 @@ bd_sweep_queued() {
         if [ -e "$BD_PLANS_DIR/$slug.md" ]; then
             # A closed issue means the work landed under another branch or was dropped,
             # so the plan file no longer holds anything. Retire the row; never on a gh failure.
-            local view_raw="" istate=""
-            if view_raw="$("$GH" issue view "$issue_num" --repo "$REPO" --json state 2>/dev/null)"; then
-                istate="$(jq -r '.state // ""' <<< "$view_raw" 2>/dev/null)" || istate=""
-            fi
-            if [ "$istate" = "CLOSED" ]; then
-                bd_record_apply "$ledger" "$issue_num" \
-                    '{"status":"skipped","cost":0,"reason":"sweep: stale plan, issue already closed"}'
-                printf 'RETIRED #%s %s -> skipped (stale plan, issue closed)\n' \
-                    "$issue_num" "$slug"
+            if bd_retire_if_closed "$ledger" "$issue_num" "$slug" \
+                'stale plan, issue closed' 'sweep: stale plan, issue already closed'; then
                 return 0
             fi
         fi
@@ -2295,6 +2308,14 @@ bd_close_ledger() {
                     continue
                     ;;
                 pr-closed)
+                    # A queued row whose issue is closed has nothing left to wait for.
+                    local slug
+                    slug="$(jq -r '.slug // ""' <<< "$item")"
+                    if [ "$ledger_status" = queued ] && [ -n "$slug" ] && ! bd_slug_queued "$slug" \
+                        && bd_retire_if_closed "$ledger" "$issue_num" "$slug" \
+                            'PR closed unmerged, issue closed' 'sweep: PR closed unmerged, issue already closed'; then
+                        continue
+                    fi
                     printf 'CLOSED #%s %s (unmerged; item stays %s)\n' \
                         "$issue_num" "$live_pr" "$ledger_status"
                     continue

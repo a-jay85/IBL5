@@ -1237,18 +1237,27 @@ prefire_shell_select() { # <list-file>
 # $SHELL_DURATIONS, else SHELL_EST_DEFAULT) to the seconds already spent; a line that would pass
 # the budget is deferred to CI with a note. A started harness is never killed. The first red
 # line fails the stage.
-shell_estimate() { # <legs line>; prints the last measured seconds, else the default
-    local sec line est="$SHELL_EST_DEFAULT"
+# A caller can still kill the whole gate (a tool-call time cap does). So the stage appends
+# `started:<budget>` for a line before it runs and the measured seconds after. When the marker is
+# the line's last row, the earlier run never finished, and the estimate is that budget plus one:
+# the line defers until a run brings a bigger budget or someone deletes the row.
+shell_estimate() { # <legs line>; prints "<seconds>", or "<seconds> unfinished" after a start marker
+    local sec line est="$SHELL_EST_DEFAULT" mark=""
     if [ -f "$SHELL_DURATIONS" ]; then
         while IFS=$'\t' read -r sec line; do
-            if [ "$line" = "$1" ] && [[ $sec =~ ^[0-9]+$ ]]; then est="$sec"; fi
+            [ "$line" = "$1" ] || continue
+            if [[ $sec =~ ^[0-9]+$ ]]; then
+                est="$sec"; mark=""
+            elif [[ $sec =~ ^started:([1-9][0-9]{0,3})$ ]]; then
+                est=$((BASH_REMATCH[1] + 1)); mark=" unfinished"
+            fi
         done < "$SHELL_DURATIONS"
     fi
-    printf '%s' "$est"
+    printf '%s%s' "$est" "$mark"
 }
 
 stage_shell() {
-    local list log rc key="" line est start dur spent=0 ran=0 over=0
+    local list log rc key="" line est mark start dur how spent=0 ran=0 over=0
     local budget="${PREFIRE_SHELL_BUDGET:-$SHELL_BUDGET_DEFAULT}"
     local -a lines argv
     lines=()
@@ -1274,13 +1283,20 @@ stage_shell() {
     log="$STATE_DIR/$TREE.shell.log"
     : > "$log"
     for line in "${lines[@]}"; do
-        est=$(shell_estimate "$line")
+        read -r est mark <<< "$(shell_estimate "$line")"
         if [ $((spent + est)) -gt "$budget" ]; then # shell-budget
             say "shell deferred to CI: $line would pass the local budget (estimate ${est} s, spent ${spent} s of ${budget} s)"
+            if [ -n "$mark" ]; then
+                # The budget check rejects a number past 9999, so never suggest one.
+                how="set PREFIRE_SHELL_BUDGET to $((spent + est)) or more, or delete"
+                if [ $((spent + est)) -gt 9999 ]; then how="delete"; fi
+                say "shell note: an earlier run here started $line and never recorded a finish. CI runs it. To run it locally, $how its started row from $SHELL_DURATIONS"
+            fi
             over=$((over + 1)); continue
         fi
         read -r -a argv <<< "$line"
         printf -- '--- %s\n' "$line" >> "$log"
+        printf 'started:%s\t%s\n' "$budget" "$line" >> "$SHELL_DURATIONS"
         start=$SECONDS
         (env "${argv[@]}" </dev/null) >> "$log" 2>&1; rc=$?
         dur=$((SECONDS - start)); spent=$((spent + dur)); ran=$((ran + 1))

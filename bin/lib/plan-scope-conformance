@@ -37,7 +37,9 @@
 # `ibl5/docs/decisions/NNNN-<suffix>` (or four digits) resolves to the changed
 # `ibl5/docs/decisions/<4 digits>-<suffix>`, and a planned
 # `ibl5/migrations/NNN_<suffix>` (or digits) to the changed
-# `ibl5/migrations/<digits>_<suffix>`. The suffix must be identical, the
+# `ibl5/migrations/<digits>_<suffix>`. A migration's undo script gets the same rule
+# inside `ibl5/scripts/undo/`, and never stands in for the migration or the reverse
+# (mirrors _renumbered_undo in conformance.py). The suffix must be identical, the
 # placeholder is literal uppercase, the changed side must be numeric, and
 # exactly one changed path must qualify. A token that is itself in the changed
 # list, or carries `*`, `?` or `[`, gets no tolerance. A resolved token is not a
@@ -183,12 +185,13 @@ fi
 
 strip_wt < "$CHANGED_ARG" | sed '/^[[:space:]]*$/d' | sort -u > "$TMP/changed"
 
-# resolve_numbered <planned-token> -> prints the one changed ADR or migration
+# resolve_numbered <planned-token> -> prints the one changed ADR, migration or undo script
 # that realises the token under another number; prints nothing for 0 or 2+.
 resolve_numbered() {
     local tok="$1" suffix file_re f hit='' n=0
     local adr_tok_re='^ibl5/docs/decisions/([0-9]{4}|NNNN)-(.+)$'
     local mig_tok_re='^ibl5/migrations/([0-9]+|NNN)_(.+)$'
+    local undo_tok_re='^ibl5/scripts/undo/([0-9]+|NNN)_(.+)$'
     case "$tok" in *'*'* | *'?'* | *'['*) return 0 ;; esac
     if [[ $tok =~ $adr_tok_re ]]; then
         suffix=${BASH_REMATCH[2]}
@@ -196,6 +199,9 @@ resolve_numbered() {
     elif [[ $tok =~ $mig_tok_re ]]; then
         suffix=${BASH_REMATCH[2]}
         file_re='^ibl5/migrations/[0-9]+_(.+)$'
+    elif [[ $tok =~ $undo_tok_re ]]; then
+        suffix=${BASH_REMATCH[2]}
+        file_re='^ibl5/scripts/undo/[0-9]+_(.+)$'
     else
         return 0
     fi

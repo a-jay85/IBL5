@@ -2109,5 +2109,54 @@ perm_pass split_mode_eq_quoted_var_pass '--permission-mode="$MODE" # claude-perm
 perm_pass split_quoted_name_eq_var_pass '"--allowedTools=$X" # claude-perm-ok(--allowedTools): x'
 perm_pass split_both_keys_pass '--allowedTools "$@" # claude-perm-ok(--allowedTools,argv): x'
 
+# perm_at: only a live array expansion counts as [@]. Quoted text, an escaped $, text with no $
+# and the ${#a[@]} length stay one word in bash, so both the = form and the separate word pass.
+at_pass() { perm_pass "at_$1_eq_pass" "$2=$3"; perm_pass "at_$1_word_pass" "$2 $3"; }
+at_pass single_quoted --append-system-prompt "'see \${a[@]}'"
+at_pass escaped_dollar --append-system-prompt '"list \${A[@]} here"'
+at_pass no_dollar --append-system-prompt '"Index with a[@] in bash"'
+at_pass length --max-turns '"${#a[@]}"'
+at_pass length_inside --name '"run-${#FILES[@]}"'
+at_pass no_dollar_single --append-system-prompt "'never write x[@] unquoted'"
+at_pass ansi_c --append-system-prompt "\$'it\\'s \${a[@]}'"
+at_pass default_length --max-turns '"${n:-${#a[@]}}"'
+at_pass default_text --name '"${n:-a[@]}"'
+at_pass quoted_cmdsub --name '"$(printf %s ${a[@]})"'
+at_pass default_cmdsub --name '"${n:-$(printf %s "${a[@]}")}"'
+at_pass pid_text --name '"$${a[@]}"'
+at_pass quote_then_length --name "'\${a[@]}'\"\${#a[@]}\""
+# The same words as tool values: the flag-name marker is enough, because none can split.
+perm_pass at_tools_eq_length_pass '--tools="${#a[@]}" # claude-perm-ok(--tools): x'
+perm_pass at_tools_word_length_pass '--tools "${#a[@]}" # claude-perm-ok(--tools): x'
+perm_pass at_deny_text_pass "--disallowedTools 'Bash(a[@])'"
+# Every word bash can split is still reported, in both forms.
+at_hit() {
+    perm_hit "at_$1_eq_hit" "--append-system-prompt=$2" "argv expansion --append-system-prompt=$2 can carry permission flags [perm-key: argv]"
+    perm_hit "at_$1_word_hit" "--append-system-prompt $2" "argv expansion $2 can carry permission flags [perm-key: argv]"
+}
+at_hit quoted '"${a[@]}"'
+at_hit unquoted '${a[@]}'
+at_hit slice '"${a[@]:1}"'
+at_hit replace '"${a[@]/x/y}"'
+at_hit indices '"${!a[@]}"'
+at_hit inside_word '"x${a[@]}y"'
+at_hit default '"${b:-${a[@]}}"'
+at_hit after_apostrophe "\"it's \${a[@]}\""
+at_hit default_quoted '"${b:-"${a[@]}"}"'
+at_hit default_apostrophes "\"\${b:-'\${a[@]}'}\""
+at_hit after_single_quoted "'\${a[@]}'\"\${a[@]}\""
+at_hit after_length '"${#a[@]}${a[@]}"'
+at_hit after_escaped '"\${a[@]} ${a[@]}"'
+at_hit double_backslash '"\\${a[@]}"'
+at_hit after_cmdsub '"$(printf %s "${a[@]}")${a[@]}"'
+at_hit after_quoted_paren "\"\${b:-\${c#'\$('}\${a[@]}')'}\""
+at_hit transform '"${a[@]@Q}"'
+# A literal "[@]" word is one more tool value, so the prompt after it is still a finding. A live
+# array may hold flags, so it ends the run.
+printf '#!/bin/bash\ntimeout --foreground 600 claude -p --tools "a[@]" "$p"\n' > "$T/at_variadic_text.sh"
+expect_class "[at_variadic_text]" "$T/at_variadic_text.sh" prompt-after-variadic 2
+printf '#!/bin/bash\ntimeout --foreground 600 claude -p --tools "${a[@]}" "$p"\n' > "$T/at_variadic_live.sh"
+expect_no_class "[at_variadic_live]" "$T/at_variadic_live.sh" prompt-after-variadic
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

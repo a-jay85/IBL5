@@ -114,6 +114,18 @@ case_opt_out() {
     _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fifteen char ok -->"; _edit "$CI_YML"; _run
     _clean "marker with a 15-character reason"
 }
+case_opt_out_spelling() {
+    local ok='<!-- paths-ok: fifteen char ok -->'
+    _add shell-pipefail-grep "\`design/a.css\` $ok" 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a marker on the short name covers the ibl5/ name"
+    _reset
+    _add shell-pipefail-grep "\`ibl5/design/a.css\` $ok" 'And `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a marker on the ibl5/ name covers the short name"
+    _reset
+    mkdir -p "$REPO/design"; printf 'x\n' > "$REPO/design/a.css"
+    _add shell-pipefail-grep "\`design/a.css\` $ok" 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _flagged "a marker on a repo-root file leaves the ibl5/ file flagged" shell-pipefail-grep ibl5/design/a.css
+}
 case_short_reason() {
     _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fourteen chars -->"; _edit "$CI_YML"; _run
     _flagged "marker with a 14-character reason" visual-review-prs "$CI_YML"
@@ -273,7 +285,7 @@ case_base_ref() {
     _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
 }
 
-ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out short_reason arrow_reason
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
     quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered
     app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
     moved_master moved_master_flags base_ref merging_master merging_master_flags)

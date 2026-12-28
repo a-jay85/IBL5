@@ -445,6 +445,9 @@ if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter
     # A rule that is new in this change has only the words that moved out of a rule.
     _base_words="$(git -C "$ROOT" show "$_DIFF_BASE:$_rel" 2>/dev/null | _path_words)" || _base_words=''
     _base_words="$_base_words"$'\n'"$_moved_words"
+    _named="$(_named_files "$ROOT/$_rel")"
+    # A marker covers the file under either spelling, with ibl5/ in front or without.
+    _marked="$(awk -F'\t' '$3 == "ok" { print $1 }' <<< "$_named")"
     while IFS=$'\t' read -r _word _line _exempt; do
       [ "$_exempt" = no ] || continue
       # A path relative to ibl5/ names that file when the repo root has none by that name.
@@ -454,6 +457,8 @@ if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter
         _word="ibl5/$_word"
       fi
       if [[ "$_word" == ibl5/*/* && ! -e "$ROOT/${_word#ibl5/}" ]]; then _short="${_word#ibl5/}"; fi
+      if grep -qxF -- "$_word" <<< "$_marked"; then continue; fi
+      if [ -n "$_short" ] && grep -qxF -- "$_short" <<< "$_marked"; then continue; fi
       grep -qxF -- "$_word" <<< "$_cov_changed" || continue
       if grep -qxF -- "$_word" <<< "$_base_words"; then continue; fi
       if [ -n "$_short" ] && grep -qxF -- "$_short" <<< "$_base_words"; then continue; fi
@@ -461,7 +466,7 @@ if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter
       printf 'FAIL  %s:%s  now names %s, which this change also edits, but no paths: glob matches it\n' \
         "$_rel" "$_line" "$_word" >&2
       cov_fail=1
-    done <<< "$(_named_files "$ROOT/$_rel")"
+    done <<< "$_named"
   done <<< "$_cov_changed"
 elif [ -n "${GITHUB_ACTIONS:-}" ]; then
   printf 'FAIL  paths coverage: cannot diff against %s\n' "$_DIFF_BASE" >&2

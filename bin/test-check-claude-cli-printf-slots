@@ -48,6 +48,78 @@ chk shape_c_bare_claude permission <<'FIX'
 printf '%s -p x --dangerously-skip-permissions\n' claude > r.sh
 FIX
 
+# --- any unfilled conversion can sit in front of claude ---
+chk slot_glued_number permission <<'FIX'
+printf 'timeout --foreground %dm claude -p x --dangerously-skip-permissions\n' "$MINS" > r.sh
+FIX
+chk slot_glued_q_path permission <<'FIX'
+printf '%q/wrap claude -p x --dangerously-skip-permissions\n' "$DIR" > r.sh
+FIX
+chk slot_b_before_claude permission <<'FIX'
+printf '%b claude -p x --dangerously-skip-permissions\n' "$PRE" > r.sh
+FIX
+chk slot_width_before_claude permission <<'FIX'
+printf '%-8s claude -p x --dangerously-skip-permissions\n' "$PRE" > r.sh
+FIX
+chk slot_number_with_timeout clean <<'FIX'
+printf 'timeout --foreground %dm claude -p x\n' "$MINS" > r.sh
+FIX
+# --- a lone variable that names claude, a print flag or a timeout ---
+chk lone_command_v_fallback permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-$(command -v claude)}" > r.sh
+FIX
+chk lone_print_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude %s x --dangerously-skip-permissions\n' "$PRINT_FLAG" > r.sh
+FIX
+chk lone_timeout_name clean <<'FIX'
+printf '%s claude -p x\n' "$TMO" > r.sh
+FIX
+chk lone_timeout_name_q clean <<'FIX'
+printf '%q claude -p x\n' "$TMO" > r.sh
+FIX
+chk builtin_printf permission <<'FIX'
+builtin printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+# --- an argument that leaves a quote open does not hide the other arguments ---
+chk open_quote_other_arg_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude -p %s\necho %s\n' "x --dangerously-skip-permissions" "it's done" > r.sh
+FIX
+chk open_quote_mid_arg_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s\necho %s\n' "$a --add-dir /" "it's done" > r.sh
+FIX
+chk open_quote_second_call permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x\n%s -p y --dangerously-skip-permissions\necho %s\n' "$CLAUDE_BIN" "it's done" > r.sh
+FIX
+chk open_quote_same_arg_flag printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p "%s"\necho hi\n' "x\" --dangerously-skip-permissions it's" > r.sh
+FIX
+chk open_paren_arg clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x\necho %s\n' "done (ok)" > r.sh
+FIX
+
+# cnt NAME CALLS HITS: stdin is the fixture; the --stats line must report those counts.
+cnt() {
+    local name="$1" want="$2 call sites, 0 escaped, $3 hits" out
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" --stats "$T/$name.sh" 2>&1) || true
+    case "$out" in
+        *", $want"*) pass "$name" ;;
+        *) fail "$name (want $want; output: $out)" ;;
+    esac
+}
+cnt count_calls_from_args 2 2 <<'FIX'
+printf '# claude job\n%s\n' 'claude -p a' 'claude -p b' > r.sh
+FIX
+cnt count_echo_claude_and_args 2 2 <<'FIX'
+printf 'echo claude; %s\n' 'claude -p a' 'claude -p b' > r.sh
+FIX
+cnt count_call_in_format_once 1 1 <<'FIX'
+printf 'claude -p %s\n' a b c > r.sh
+FIX
+cnt count_format_call_and_arg_call 2 2 <<'FIX'
+printf 'claude -p x\n%s\n' 'echo a' 'claude -p b' > r.sh
+FIX
+
 # --- other ways to fill a slot ---
 chk unquoted_format permission <<'FIX'
 printf %s 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh

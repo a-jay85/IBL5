@@ -332,7 +332,8 @@ function ptok_ok(k,    t) {
     if (t ~ /^-/) return 1
     if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
     if (t ~ /^%[sd]$/ || t ~ /^%s\/|\/%s$/) return 1   # an unfilled printf slot, alone or as part of a path
-    if (inpf_an && t ~ /%s/ && t !~ /[]:,;.!?)]$/) return 1   # a slot glued to other text ("${MINS}m"), as direct shell text with a variable would be
+    # any unfilled conversion (%d, %q, %-8s), alone or glued to other text ("${MINS}m", %dm, %q/wrap), as direct shell text with a variable would be
+    if (inpf_an && t ~ /%[-+#0]*([*]|[0-9]+)?([.]([*]|[0-9]+)?)?[hjlLtz]*[diouxXeEfFgGaAcsbqQ]/ && t !~ /[]:,;.!?)]$/) return 1
     return 0
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
@@ -534,7 +535,8 @@ function perm_range_hi(e,    k) {
 # stays on one line; the dedupe key keeps the unescaped text.
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
-    if (pf_once) { if (key in pf_seen) return; pf_seen[key] = 1 }
+    if (pf_count) { pf_seen[key]++; return }
+    if (pf_once && pf_skip[key] > 0) { pf_skip[key]--; return }
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
     gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
@@ -1173,7 +1175,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         t = pf_read(i); k = pf_fk
         if (k == 0) continue
         npf++
-        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_argf[npf] = pf_flag; pf_line[npf] = tl[k]
+        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_argf[npf] = pf_flag; pf_safe[npf] = pf_clean; pf_line[npf] = tl[k]
         t = tolower(tx[k]); gsub(PF_SPLIT_RE, "", t)
         pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
@@ -1213,7 +1215,7 @@ function pf_decode(s, b,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
 }
 # pf_quote: v as one shell word, for %q and %Q.
 function pf_quote(v,    out, i, c) {
-    if (v ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/) return v
+    if (v ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/ || v == "${TIMEOUT}") return v   # pf_slot's name for a timeout variable stays a variable
     out = sq
     for (i = 1; i <= length(v); i++) { c = substr(v, i, 1); out = out (c == sq ? sq "\\" sq sq : c) }
     return out sq
@@ -1324,10 +1326,14 @@ function pf_dq(t, f,    out, i, j, n, c, d, q) {
     return out
 }
 # pf_fill: the text argument word j puts in its slot. A word that names the claude binary reads as
-# "claude". Any other lone variable is unknown (pf_known = 0).
+# "claude", and a name pf_slot knows reads as pf_slot's text. Any other lone variable is unknown (pf_known = 0).
 function pf_fill(j,    t, r) {
     pf_known = 1; t = tx[j]
     if (tt[j] == "X" && t ~ /^"?\$\{[A-Za-z0-9_]+:?[-=]"?([^{}"]*\/)?claude"?\}"?$/) return "claude"   # "${BIN:-claude}"
+    if (tt[j] == "X" && t ~ PF_LONE_RE && !is_claude_word(j)) {   # a print-flag or timeout name, or "${BIN:-$(command -v claude)}"
+        r = t; gsub(/^"|"$/, "", r); r = pf_slot(r)
+        if (r != "%s") return r
+    }
     if (tt[j] == "X" && t ~ PF_LONE_RE) { if (is_claude_word(j)) return "claude"; pf_known = 0; return "" }
     r = pf_dq(t, 0)
     if (!pf_ok) return tv[j]
@@ -1336,9 +1342,11 @@ function pf_fill(j,    t, r) {
 # pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
 # none. A format held in variables or command substitutions is read as '%s\n'. pf_only is the same text
 # with every slot left unfilled, pf_args is the text of the arguments, and pf_flag is 1 when one of
-# them starts with "-".
+# them starts with "-". pf_clean is the text with quotes and parentheses taken out of each argument that
+# leaves one open ("it's done"); a flag inside such an argument also sets pf_flag.
+function pf_odd(v, c,    n) { n = gsub(c, "", v); return n % 2 }
 function pf_read(i,    j, n, w, na, k, r, owns) {
-    pf_only = pf_args = ""; pf_flag = 0
+    pf_only = pf_args = pf_clean = ""; pf_flag = 0
     n = 0; pf_fk = 0
     for (j = i + 1; j <= ntk; j++) {
         if (tt[j] == "(") { j = skip_nested(j); continue }
@@ -1362,7 +1370,14 @@ function pf_read(i,    j, n, w, na, k, r, owns) {
     pf_fk = k
     for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; if (pa[w] ~ /^-/) pf_flag = 1; pn[w] = pk[w]; pk[w] = 0 }
     pf_only = pf_text_of(k, na)
-    for (w = 1; w <= na; w++) pk[w] = pn[w]
+    for (w = 1; w <= na; w++) {
+        pk[w] = pn[w]; pn[w] = pa[w]
+        if (!pk[w] || !(pf_odd(pa[w], sq) || pf_odd(pa[w], "\"") || pf_odd(pa[w], "`") || pa[w] ~ /[()]/)) continue
+        if (pa[w] ~ /[^A-Za-z0-9_-]--?[A-Za-z]/) pf_flag = 1
+        gsub("[()\"`\\\\" sq "]", "", pa[w])
+    }
+    pf_clean = pf_text_of(k, na)
+    for (w = 1; w <= na; w++) pa[w] = pn[w]
     return pf_text_of(k, na)
 }
 # pf_text_of: the text format word k writes with the na arguments in pa.
@@ -1458,7 +1473,15 @@ function pf_walk(p, txt,    pfn, cmd, rec, n, fld) {
     }
     return !pf_perr
 }
-function finish_file(    p, n, txt, joined, nk, kl, q, low, bare) {
+# pf_marks: the markers that cover printf p, for the calls in its payload.
+function pf_marks(p,    nk, kl, q) {
+    site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+    perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+    nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
+}
+# pf_extra: how many of n repeats a format written in r rounds adds to its first round.
+function pf_extra(n, r) { return n - int((n + r - 1) / r) }
+function finish_file(    p, n, txt, joined, q, low, bare, ok, ncalls, nesc, bcalls, besc) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
@@ -1473,27 +1496,39 @@ function finish_file(    p, n, txt, joined, nk, kl, q, low, bare) {
         joined = txt; gsub(PF_SPLIT_RE, "", joined)
         if (index(tolower(joined), "claude") == 0) continue
         if (!pf_walk(p, txt)) {
-            # An argument can hold an unbalanced quote ("it's done"). Read the format alone then, and
-            # report this class only for a call that the format alone does not spell in full: an
+            # An argument can hold an unbalanced quote ("it's done"). Read the text without that
+            # argument's quotes then, or the format alone when even that does not parse. Report this
+            # class unless the first reading worked and the format alone spells the call in full: an
             # argument that spells a call or starts with "-" can add to it.
             low = tolower(txt); bare = pf_bare[p]
-            n = (bare != txt && pf_walk(p, bare))
+            ok = (pf_safe[p] != txt && pf_walk(p, pf_safe[p]))
+            n = ok || (bare != txt && pf_walk(p, bare))
             # A claude-cli-ok marker with a reason silences this class like the others.
-            if (low ~ PF_CALL_RE && (!n || pf_argf[p] || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
+            if (low ~ PF_CALL_RE && (!ok || pf_argf[p] || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
             if (!n) continue
+            txt = ok ? pf_safe[p] : bare
         }
-        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
-        perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
-        nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
-        # A reused format writes the same call once per round: report and count that call once.
-        ncalls = calls; nesc = escaped; pf_once = (pf_reps[p] > 1); split("", pf_seen)
+        ncalls = calls; nesc = escaped
+        # A reused format writes its own calls once per round: report and count those once. The format
+        # is read alone first, to tell its calls from the calls that the arguments spell.
+        split("", pf_seen); split("", pf_skip); bcalls = besc = 0; pf_once = 0
+        if (pf_reps[p] > 1 && pf_walk(p, pf_bare[p])) {
+            pf_marks(p); pf_count = 1; force_ln = pf_line[p]; inpf_an = 1
+            analyze(cur, 1)
+            inpf_an = 0; force_ln = 0; pf_count = 0; pf_once = 1
+            bcalls = pf_extra(calls - ncalls, pf_reps[p]); besc = pf_extra(escaped - nesc, pf_reps[p])
+            for (q in pf_seen) pf_skip[q] = pf_extra(pf_seen[q], pf_reps[p])
+            calls = ncalls; escaped = nesc
+        }
+        if (pf_reps[p] > 1) pf_walk(p, txt)
+        pf_marks(p)
         force_ln = pf_line[p]
         inpf_an = 1
         analyze(cur, 1)
         inpf_an = 0
         force_ln = 0; pf_once = 0
-        calls = ncalls + int((calls - ncalls + pf_reps[p] - 1) / pf_reps[p])
-        escaped = nesc + int((escaped - nesc + pf_reps[p] - 1) / pf_reps[p])
+        calls -= (bcalls < calls - ncalls) ? bcalls : calls - ncalls
+        escaped -= (besc < escaped - nesc) ? besc : escaped - nesc
     }
 }
 
@@ -1512,7 +1547,7 @@ BEGIN {
     _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
     _n = split(PERM_NEUTRAL, _pn, " "); for (_i = 1; _i <= _n; _i++) neutral[_pn[_i]] = 1
     _n = split(PERM_BYNAME, _pb, " "); for (_i = 1; _i <= _n; _i++) byname[_pb[_i]] = 1
-    n = split("timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    n = split("timeout gtimeout caffeinate env exec nohup command builtin nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     CLAUDE_BASE_RE = "^claude(-code)?(@[^/]*)?$"
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
     n = split("echo printf : true test [ [[ grep egrep fgrep rg sed awk jq read case", la, " "); for (i = 1; i <= n; i++) NONEXEC[la[i]] = 1

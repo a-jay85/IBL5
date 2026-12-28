@@ -199,8 +199,9 @@ function px_value(    t, d, word) {
 # picks(a, b): the text a before and b after a property makes a test that picks named
 # values: an == test, or contains(), startsWith() or endsWith() with a non-empty argument.
 # want is a value the test must not admit when it searches inside the property's text.
+# owngate() rules on a != test against a literal, so that one is left in place.
 function picks(a, b, want,    lit) {
-  if (b ~ /^-excludes-labeled/ || b ~ /^ *== / || a ~ / == *$/) return 1
+  if (b ~ /^-excludes-labeled/ || b ~ /^ *(== |!= *('|null))/ || a ~ / == *$/) return 1
   if (b ~ /^ *\)/ && a ~ /contains *\( *(fromJSON *\( *)?('[^']+'|[A-Za-z_][A-Za-z0-9_.*-]*) *\)? *, *$/)
     return want == "" || a !~ ("contains *\\( *'[^']*" want "[^']*' *, *$")
   if (a !~ /(contains|startsWith|endsWith) *\( *$/ || b !~ /^ *, *[^ ')]/ && b !~ /^ *, *'[^']+'/) return 0
@@ -211,7 +212,7 @@ function picks(a, b, want,    lit) {
 }
 
 # picked(s, name, want): s without each mention of name that picks no value. A bare
-# property or a != test is true on nearly every label event.
+# property or a != test against a variable is true on nearly every label event.
 function picked(s, name, want,    i, a, n) {
   a = ""; n = length(name)
   while (i = index(s, name)) {
@@ -223,9 +224,12 @@ function picked(s, name, want,    i, a, n) {
 
 # owngate(s): s, an if: after pushnot(), keeps label events out.
 function owngate(s) {
-  s = picked(s, "github.event.label.name", "")
-  # Unlike any other != test, != 'labeled' does keep label events out.
+  # A != test on the label name admits nearly every label event, so it gates nothing.
+  gsub(/github\.event\.label\.name *!= *('[^']*'|null)/, "", s)
+  # Same for an action test, except != 'labeled', which does keep label events out.
   gsub(/github\.event\.action *!= *'+labeled'/, "github.event.action-excludes-labeled", s)
+  gsub(/github\.event\.action *!= *('[^']*'|null)/, "", s)
+  s = picked(s, "github.event.label.name", "")
   s = picked(s, "github.event.action", "labeled")
   if (s ~ /github\.event\.label\.name/) return 1
   # What is left that names 'labeled' admits every label event, whatever it is joined to.

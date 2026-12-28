@@ -152,7 +152,7 @@ if ($b | length) != 1 or ($h | length) != 1 then false else
   end'
 # Dependabot dev-dependency patch or minor exemption (ADR-0062 Updates 2026-11-13 and 2026-11-27).
 # ui_dev_patch_exempt compares ibl5/package.json and ibl5/bun.lock between the
-# base checkout (UI_BASE_DIR) and the PR head checkout (UI_HEAD_DIR). One regex
+# base checkout (UI_BASE_DIR) and the PR head's files (UI_HEAD_DIR). One regex
 # validates and splits a version: an optional ^ or ~, then three numbers.
 # UI_DEVPATCH_JQ accepts a version that keeps the prefix and major and raises
 # the minor (major above 0 only), or keeps the minor and raises the patch.

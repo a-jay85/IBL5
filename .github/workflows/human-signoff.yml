@@ -48,8 +48,10 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # each run of the PR-side stub .github/workflows/human-signoff-trigger.yml, so a
 # PR cannot rewrite the gate that judges it; an edit to this file or the libs
 # applies after merge. The verdict is a commit status named `human-signoff` on
-# the PR head, posted by the post-status job, because a run started this way
-# belongs to master's tip. The stub's run title carries the event action and
+# the PR head, because a run started this way belongs to master's tip. The
+# evaluate job posts it when the verdict needs no write (pass, hold, keep). The
+# post-status job posts it after the write job for record and drop, or when
+# evaluate's runner died (backlog#2990). The stub's run title carries the event action and
 # label. The gate trusts it only when the run came from the stub's path and the
 # head's stub blob equals master's. A PR that edits the stub holds for a human
 # and merges with `gh pr merge --admin`.
@@ -64,12 +66,13 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 #
 # The `needs-a-human-label` job mirrors the gate's verdict onto the PR as the
 # `needs-a-human` label: added while the gate is red, removed once it passes.
-# It is a separate job so only it holds a write token; the gate job stays
-# read-only. Labels applied with GITHUB_TOKEN do not start new workflow runs,
+# It is a separate job so the gate job gets no issue or pull request write. The
+# gate job writes only commit statuses. Labels applied with GITHUB_TOKEN do not start new workflow runs,
 # so the label toggle cannot loop back into this workflow.
 #
 # The human-approved label is pinned to the PR diff (ADR-0062 Update). The gate
-# job checks out the PR head and computes the patch-id of origin/<base>...HEAD.
+# job fetches the PR head as git objects into the master checkout and computes
+# the patch-id of origin/<base>...<head> there. No job has a PR-head working tree.
 # When the event is the label being applied, the gate passes and the
 # human-approved-fingerprint job records that id in a github-actions[bot]
 # comment. On every other event for a UI PR holding the label, the gate

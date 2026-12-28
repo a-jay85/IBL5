@@ -292,8 +292,9 @@ def _run_row_script(tmp_path, name, body, *, script_dir=None, harness_env=True):
     `harness_env=False` leaves POSTPLAN_HARNESS_DIR unset, so the script looks for the module.
     Returns (stdout, the body `gh pr edit` was given or None)."""
     text = (SCRIPTS / name).read_text()
-    text = text.replace("/Users/ajaynicolas/GitHub/IBL5/", f"{tmp_path}/main/")
+    # First: on Linux tmp_path starts with /tmp/, so a later run would rewrite the paths put in below.
     text = text.replace('"/tmp/', f'"{tmp_path}/')
+    text = text.replace("/Users/ajaynicolas/GitHub/IBL5/", f"{tmp_path}/main/")
     text = text.replace("/Users/ajaynicolas/GitHub/IBL5-worktrees", str(tmp_path / "wts"))
     (tmp_path / "wts/slug").mkdir(parents=True, exist_ok=True)
     (tmp_path / "bin").mkdir(exist_ok=True)

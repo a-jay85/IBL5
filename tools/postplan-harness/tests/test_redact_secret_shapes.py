@@ -723,6 +723,22 @@ def test_open_private_key():
     assert secret_scan.open_private_key(pem + "x " + begin + "\nabc") == begin
 
 
+def test_mask_secrets_keeps_text_that_only_names_a_key_header(monkeypatch):
+    monkeypatch.setattr(secret_scan, "_find_secrets", lambda t, **k: [])
+    begin = _pem(1)[1].split("\n", 1)[0]
+    text = f"scanner looks for {begin}\nstep one\nstep two\nERROR: the real cause\n"
+    assert secret_scan.mask_secrets(text) == text
+
+
+@pytest.mark.parametrize("head", ["", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0A1B\n\n"],
+                         ids=["plain", "encrypted"])
+def test_mask_secrets_masks_a_cut_key(monkeypatch, head):
+    monkeypatch.setattr(secret_scan, "_find_secrets", lambda t, **k: [])
+    lines, pem = _pem(2)
+    cut = pem.split("\n", 1)[0] + "\n" + head + "\n".join(lines)
+    assert secret_scan.mask_secrets("log: " + cut) == "log: " + secret_scan.MASK
+
+
 def test_mask_secrets_finds_a_value_only_visible_with_a_blank(monkeypatch):
     """Two scans: one joins the parts, one keeps them apart. A finding of either is masked."""
     reports = iter([[], ["abcd1234"], [], ["-----BEGIN KEY abcd1234"]])

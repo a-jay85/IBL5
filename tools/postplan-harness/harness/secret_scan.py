@@ -42,10 +42,14 @@ _LEFTOVER_ALLOWLIST = re.compile(
 _GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
 # gitleaks needs a key's last line, and a log that stops partway through a key has none. Such
 # a key runs to the end of the text here. When a whole key follows a cut one, gitleaks stops
-# at the second BEGIN line, so this reads on to the END line.
+# at the second BEGIN line, so this reads on to the END line. A BEGIN line with no END is a cut
+# key only when a long base64 run follows soon after. Text that just names the header has none.
 _PRIVATE_KEY_NAME = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
+# The window leaves room for the header lines of an encrypted or PGP key.
+_KEY_BODY_AHEAD = r"(?=[\s\S]{0,1000}?[A-Za-z0-9+/]{32})"
 _PRIVATE_KEY = re.compile(
-    rf"(?i)-----BEGIN{_PRIVATE_KEY_NAME}(?:[\s\S]*?-----END{_PRIVATE_KEY_NAME}|[\s\S]*)")
+    rf"(?i)-----BEGIN{_PRIVATE_KEY_NAME}"
+    rf"(?:[\s\S]*?-----END{_PRIVATE_KEY_NAME}|{_KEY_BODY_AHEAD}[\s\S]*)")
 _PRIVATE_KEY_EDGE = re.compile(rf"(?i)-----(BEGIN|END){_PRIVATE_KEY_NAME}")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 

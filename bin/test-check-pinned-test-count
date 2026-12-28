@@ -11,7 +11,7 @@
 set -euo pipefail
 GROUP="${1:-all}"
 case "$GROUP" in
-    all|clean|workflow|harness|straightline|ignored|nearmiss|nested|helper|zero|cli) ;;
+    all|clean|workflow|harness|straightline|ignored|nearmiss|nested|filtered|helper|zero|cli) ;;
     *) printf 'unknown group: %s\n' "$GROUP" >&2; exit 2 ;;
 esac
 want_group() { [ "$GROUP" = all ] || [ "$GROUP" = "$1" ]; }
@@ -30,6 +30,9 @@ GOLDEN=bin/test-run-meta-checks-local
 LAST_DB_CASE='    run_case F2'
 # Line of the runner fixture that new steps are inserted after.
 LAST_STEP='    adr_append_only_step queue'
+
+# Text of the golden fixture that a new filter is inserted after.
+LAST_FILTER=$'            adr:\n              - \'"\'"\'**\'"\'"\''
 
 # mk_root <dir>: write a fixture tree that passes the gate.
 mk_root() {
@@ -97,6 +100,16 @@ EOF
     } > "$root/$RUNNER"
     cat > "$root/$GOLDEN" <<'EOF'
 #!/usr/bin/env bash
+FIXTURE_WORKFLOW_ALL='on: pull_request
+jobs:
+  meta-checks:
+    steps:
+      - uses: dorny/paths-filter@abc
+        with:
+          filters: |
+            adr:
+              - '"'"'**'"'"'
+'
 want "summary one" "$OUT" "META-CHECKS: stage=pre-push hard=26"
 want "summary two" "$OUT" "META-CHECKS: stage=pre-push hard=26"
 EOF
@@ -183,7 +196,9 @@ if want_group straightline; then
 
     for change in '((TOTAL = TOTAL + 1))' ': $((TOTAL=TOTAL+1))' '((TOTAL *= 2))' \
         '((TOTAL += 1))' 'printf -v TOTAL %s 9' 'printf -v "TOTAL" %s 9' \
-        'let "TOTAL += 1"' 'getopts ab TOTAL'; do
+        'let "TOTAL += 1"' 'getopts ab TOTAL' 'read -r "TOTAL"' 'unset "TOTAL"' \
+        'eval "TOTAL=9"' 'local TOTAL' 'declare "TOTAL=9"' 'declare -n ref=TOTAL' \
+        'command read -r x TOTAL' 'for TOTAL in 1 2; do :; done' ': $((--TOTAL))'; do
         new_root R
         add_after "$R/$SUT" "$LAST_DB_CASE" "    $change"
         run_gate --root="$R"
@@ -201,6 +216,14 @@ if want_group straightline; then
     add_after "$R/$SUT" "$LAST_DB_CASE" $'    export SHOWN="$TOTAL"\n    ((TOTAL == 7)) || exit 1\n    [ $TOTAL = 7 ] || exit 1'
     run_gate --root="$R"
     expect "straightline counter only read" 0 "OK 1 workflow and 2 harness pins match"
+
+    for reading in 'declare x=$((TOTAL + 1))' 'for ((i = 0; i < TOTAL; i++)); do :; done' \
+        'echo $TOTAL --verbose' 'read -r x; echo TOTAL' 'x=$((-TOTAL))' 'export' 'declare -p'; do
+        new_root R
+        add_after "$R/$SUT" "$LAST_DB_CASE" "    $reading"
+        run_gate --root="$R"
+        expect "straightline read: $reading" 0 "OK 1 workflow and 2 harness pins match"
+    done
 fi
 
 if want_group ignored; then
@@ -226,6 +249,19 @@ if want_group nearmiss; then
     edit "$R/$WF" 'bin/test-check-old-code-compat --db | tee out.txt' 'make self-test | tee out.txt'
     run_gate --root="$R"
     expect "nearmiss no script" 1 "UNRESOLVED"
+
+    # The pinned step is the last of its job. The next job's header is not part of it.
+    new_root R
+    edit "$R/$WF" $'      - name: Unrelated step\n        run: echo done' \
+        $'\n  # Next job.\n  later:\n    env:\n      LATER: bin/test-something-else\n    steps:\n      - run: echo done'
+    run_gate --root="$R"
+    expect "nearmiss next job names a script" 0 "OK 1 workflow and 2 harness pins match"
+
+    # A script named further down the same step still counts.
+    new_root R
+    edit "$R/$WF" $'out.txt\n      - name' $'out.txt\n\n          bin/test-something-else\n      - name'
+    run_gate --root="$R"
+    expect "nearmiss two scripts in one step" 1 "the step names 2 bin/test-* scripts"
 fi
 
 if want_group nested; then
@@ -252,6 +288,36 @@ if want_group nested; then
     printf 'if [ "$STAGE" = "post-pr" ]; then\n    run_step "late" hard true\nfi\n' >> "$R/$RUNNER"
     run_gate --root="$R"
     expect "nested other stage" 0 "OK 1 workflow and 2 harness pins match"
+fi
+
+if want_group filtered; then
+    # The golden run skips a filtered step unless its fixture workflow has the filter.
+    for step in 'run_filtered_step "new-step" hard "surface" true' \
+        'run_pr_bypass_gate "new-step" surface hard 0 true'; do
+        new_root R
+        add_after "$R/$RUNNER" "$LAST_STEP" "    $step"
+        run_gate --root="$R"
+        expect "filtered, not in the fixture: $step" 0 "OK 1 workflow and 2 harness pins match"
+
+        add_after "$R/$GOLDEN" "$LAST_FILTER" $'            surface:\n              - \'"\'"\'**\'"\'"\''
+        run_gate --root="$R"
+        expect "filtered, in the fixture: $step" 1 "pins 26 but bin/run-meta-checks-local defines 27"
+
+        edit "$R/$GOLDEN" $'surface:\n              - \'"\'"\'**' $'surface:\n              - \'"\'"\'docs/**'
+        run_gate --root="$R"
+        expect "filtered, narrow fixture filter: $step" 1 "does not match every file"
+    done
+
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" '    run_filtered_step "new-step" hard "$KEY" true'
+    run_gate --root="$R"
+    expect "filtered by a variable" 1 "is not a literal"
+
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" '    run_filtered_step "new-step" hard "surface" true'
+    edit "$R/$GOLDEN" 'FIXTURE_WORKFLOW_ALL=' 'RENAMED='
+    run_gate --root="$R"
+    expect "filtered without a fixture" 1 "sets FIXTURE_WORKFLOW_ALL 0 times"
 fi
 
 if want_group helper; then

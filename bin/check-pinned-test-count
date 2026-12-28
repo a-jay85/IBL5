@@ -34,6 +34,8 @@ STEP = re.compile(r"^(\s*)- (?:name|uses|run|id|if|env|shell|with|working-direct
                   r"|continue-on-error):")
 SCRIPT = re.compile(r"\bbin/test-[\w-]+")
 STMT_LISTS = ("Stmts", "Cond", "Then", "Do")
+# Builtins that write the variables named as their arguments.
+WRITERS = {"read", "unset", "mapfile", "readarray", "getopts"}
 Call = namedtuple("Call", "node trail func direct pos line")
 
 
@@ -52,6 +54,7 @@ class Script:
     def __init__(self, path, shfmt):
         if not path.is_file():
             raise Unresolved(f"{path.name} does not exist")
+        self.name = path.name
         self.data = path.read_bytes()
         run = subprocess.run([shfmt, "-ln=bash", JSON_FLAG], input=self.data,
                              capture_output=True)
@@ -62,6 +65,7 @@ class Script:
         self.bodies = {}
         self.conds = {}  # id of a Then list -> text of the condition that guards it
         self.lets = []   # text of every let command
+        self.names = []  # (variable, text) of each declare, loop and ++ or -- change
         self.calls = sorted(self._calls(self.tree), key=lambda c: c.pos)
 
     def _calls(self, node, trail=(), func="", direct=False):
@@ -78,6 +82,7 @@ class Script:
             self.bodies[func] = id(body)
         if node.get("Type") == "LetClause":
             self.lets.append(self.text(node))
+        self.names += self._named(node)
         if node.get("Then") and node.get("Cond"):
             self.conds[id(node["Then"])] = " ; ".join(map(self.text, node["Cond"]))
         if node.get("Type") == "CallExpr":
@@ -92,6 +97,23 @@ class Script:
                     yield from self._calls(stmt.get("Redirs"), here, func)
             else:
                 yield from self._calls(val, trail, func)
+
+    def _named(self, node):
+        """Return (variable, text) for each variable this node declares, loops or steps."""
+        kind = node.get("Type")
+        if kind == "DeclClause":
+            args = [self.text(a).replace('"', "").replace("'", "") for a in node.get("Args") or []]
+            names = [a.split("=")[0].rstrip("+") for a in args]
+            if any(re.match(r"-\w*n", a) for a in args):  # declare -n ref=VAR
+                names += [a.split("=")[1] for a in args if "=" in a]
+        elif kind == "WordIter":
+            names = [node["Name"]["Value"]]
+        elif kind == "UnaryArithm":
+            step = re.fullmatch(r"(?:\+\+|--)\s*(\w+)|(\w+)\s*(?:\+\+|--)", self.text(node))
+            names = [step.group(1) or step.group(2)] if step else []
+        else:
+            names = []
+        return [(name, self.text(node)) for name in names]
 
     def text(self, node):
         raw = self.data[node["Pos"].get("Offset", 0):node["End"]["Offset"]].decode()
@@ -130,11 +152,9 @@ def odd_change(script, var):
     """Return the text of a change to var that the counter cannot follow, or ''."""
     name = rf"(?<![\w$\{{]){var}\b"
     source = script.code()
-    odd = re.search(rf"\b{var}\s*(?:\+\+|--)|(?:\+\+|--){var}\b"
-                    rf"|\b(?:local|declare|typeset|let|read|export|unset|readonly|mapfile"
-                    rf"|readarray|getopts|for|select)\b[^\n#]*{name}", source)
-    if odd:
-        return odd.group(0)
+    for changed, text in script.names:
+        if changed == var:
+            return text
     for text in script.lets:
         if re.search(name, text):
             return text
@@ -143,6 +163,11 @@ def odd_change(script, var):
         plain.update(a["Name"]["Pos"].get("Offset", 0)
                      for a in c.node.get("Assigns") or [] if not a.get("Append"))
         words = script.words(c)
+        verb = next((w for w in words if w not in ("builtin", "command")), "")
+        if verb in WRITERS and var in words:
+            return " ".join(words)
+        if verb == "eval" and re.search(name, " ".join(words)):
+            return " ".join(words)
         if "printf" in words and (f"-v{var}" in words
                                   or ("-v", var) in zip(words, words[1:])):
             return " ".join(words)
@@ -229,6 +254,9 @@ def workflow_pins(root):
                     nxt = STEP.match(live[end])
                     if nxt and len(nxt.group(1)) <= indent:
                         break
+                    # A line left of the step's dash belongs to the next job.
+                    if live[end].strip() and len(live[end]) - len(live[end].lstrip()) < indent:
+                        break
                     end += 1
                 names = {s for ln in live[start:end] for s in SCRIPT.findall(ln)}
                 yield (str(path.relative_to(root)), i + 1, int(m.group(1)),
@@ -242,6 +270,11 @@ EXPECTED_STAGE = "pre-push"
 # Step function -> index of its severity word.
 SEVERITY_AT = {"run_step": 2, "queue_step": 2, "run_filtered_step": 2,
                "run_pr_bypass_gate": 3}
+# Step function -> index of its filter word. The runner skips the step when the
+# filter is false, and a filter that the workflow lacks is false.
+FILTER_AT = {"run_filtered_step": 3, "run_pr_bypass_gate": 2}
+# Workflow text in the harness that the golden run uses.
+FIXTURE = "FIXTURE_WORKFLOW_ALL"
 # Helpers that add no hard step in the harness fixture (no PR, no body file).
 ZERO_HELPERS = {
     "adr_append_only_step": "advisory without a PR body",
@@ -267,8 +300,43 @@ def other_stage(script, trail):
     return False
 
 
-def hard_step_count(script):
-    """Count hard steps in the one statement list that calls queue_step."""
+def fixture_filters(harness):
+    """Return {filter: True when it matches every file} from the golden fixture."""
+    values = [harness.text(a["Value"]) for c in harness.calls
+              for a in c.node.get("Assigns") or []
+              if a["Name"]["Value"] == FIXTURE and a.get("Value")]
+    if len(values) != 1:
+        raise Unresolved(f"{harness.name} sets {FIXTURE} {len(values)} times, need 1")
+    block = values[0].replace("'\"'\"'", "'").partition("filters: |\n")[2]
+    filters, key = {}, None
+    for line in block.splitlines():
+        head = re.fullmatch(r"\s+([\w-]+):\s*", line)
+        if head:
+            key = head.group(1)
+            filters[key] = False
+        elif key and line.strip() in ("- '**'", '- "**"', "- **"):
+            filters[key] = True
+    return filters
+
+
+def skipped_by_filter(call_words, line, harness):
+    """True when the golden run skips this step because its filter is false."""
+    at = FILTER_AT.get(call_words[0])
+    if at is None:
+        return False
+    key = call_words[at] if len(call_words) > at else ""
+    if not re.fullmatch(r"[\w-]+", key):
+        raise Unresolved(f"filter {key!r} at line {line} is not a literal")
+    filters = fixture_filters(harness)
+    if key in filters and not filters[key]:
+        raise Unresolved(f"filter {key} in {FIXTURE} does not match every file")
+    return key not in filters
+
+
+def hard_step_count(script, harness):
+    """Count the hard steps that the golden run in the harness reports.
+
+    They sit in the one statement list that calls queue_step."""
     known = set(SEVERITY_AT) | set(ZERO_HELPERS)
     named = [(c, script.words(c)) for c in script.calls if c.node.get("Args")]
     regions = {c.trail: c.func for c, w in named
@@ -309,6 +377,8 @@ def hard_step_count(script):
             if w[1] in NOT_RUN_IN_FIXTURE:
                 continue
             raise Unresolved(f"hard step {w[1]} at line {c.line} is conditional")
+        if skipped_by_filter(w, c.line, harness):
+            continue
         total += 1
     return total
 
@@ -350,7 +420,8 @@ def main(argv):
         def resolve(stage=stage):
             if stage != EXPECTED_STAGE:
                 raise Unresolved(f"no counting rule for stage {stage}")
-            return RUNNER, hard_step_count(Script(root / RUNNER, shfmt))
+            return RUNNER, hard_step_count(Script(root / RUNNER, shfmt),
+                                           Script(root / HARNESS, shfmt))
         jobs.append(("harness", rel, line, pinned, resolve))
 
     bad = 0

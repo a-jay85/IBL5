@@ -839,10 +839,13 @@ _PHASE_HEADING_RE = re.compile(r"^##\s+(?:Phase|Step)\s*(\d+)(?!\.\d)\b\s*[:.\-â
 # All-S tier marker = bookkeeping-only phase (close a backlog issue, bump a doc date).
 _BOOKKEEPING_MARKER_RE = re.compile(r"\[phases:\s*S(\s*/\s*S)*\s*\]")
 _EXAMPLE_SUFFIX_RE = re.compile(r"^\s*\(example\)")
+# The undo-script sibling of _PLACEHOLDER_TOKEN_RE (backlog#2796). conformance.py imports
+# this one pattern, so extraction and matching cannot drift apart.
+_UNDO_PLACEHOLDER_TOKEN = re.compile(r"^ibl5/scripts/undo/N{3,4}_(?P<suffix>[\w.-]+\.sql)$")
 # The two placeholder shapes the architect contract mandates for a not-yet-numbered
 # file (`.claude/skills/plan/_architect-contract.md` "Number placeholders"). They carry
 # ` (example)` for the staleness guard, yet they ARE the phase's deliverable, so they
-# alone survive the (example) skip below. Token side is the exact uppercase literal
+# and `_UNDO_PLACEHOLDER_TOKEN` alone survive the (example) skip below. Token side is the exact uppercase literal
 # (`NNN`/`NNNN` for a migration, `NNNN` for an ADR); `nnn`, `N{5}` and any other
 # directory are not placeholders and stay skipped like every other (example) token.
 # A migration placeholder may end `.sql` or `.php` (a PHP migration driver, as in
@@ -858,9 +861,9 @@ def _phase_evidence_paths(body: str) -> list[str]:
     """Backticked tokens in a phase body that look like repo paths, deduped, first-seen order.
 
     A token followed by ` (example)` is an intentionally-absent path (staleness-guard idiom)
-    and is skipped, except a contract number placeholder (`_PLACEHOLDER_TOKEN_RE`), which
-    names the phase's deliverable and is kept. A `path::test_fn` pytest node id contributes
-    its file part only. A trailing line suffix (`:120`, `:438-457`, `#L12-L20`) is stripped
+    and is skipped, except a contract number placeholder (`_PLACEHOLDER_TOKEN_RE`,
+    `_UNDO_PLACEHOLDER_TOKEN`), which names the phase's deliverable and is kept. A
+    `path::test_fn` pytest node id contributes its file part only. A trailing line suffix (`:120`, `:438-457`, `#L12-L20`) is stripped
     so the token matches the changed file. Glob tokens are skipped because _resolve cannot
     match them.
     """
@@ -868,7 +871,8 @@ def _phase_evidence_paths(body: str) -> list[str]:
     for m in re.finditer(r"`([^`\n]+)`", body):
         tok = m.group(1).split("::", 1)[0].strip()
         if (_EXAMPLE_SUFFIX_RE.match(body[m.end():m.end() + 12])
-                and not _PLACEHOLDER_TOKEN_RE.match(tok)):
+                and not _PLACEHOLDER_TOKEN_RE.match(tok)
+                and not _UNDO_PLACEHOLDER_TOKEN.match(tok)):
             continue
         tok = _LINE_SUFFIX_RE.sub("", tok)
         if not _is_test_path(tok) or re.search(r"[*?\[\]]", tok):

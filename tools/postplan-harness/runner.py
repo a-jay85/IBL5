@@ -3233,8 +3233,8 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
 def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
     """Rewrite a sticky that still reads as passing, so no later reader arms from it.
 
-    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
-    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    `bin/pr-triage` reads the banner suffix, and rebase-only and the rescue read the
+    verdict. The rewrite also drops legacy `pr-ready-holds` lines. Never raises.
     """
     try:
         if body is None:

@@ -17,6 +17,8 @@ import shlex
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .plain_brackets import plain_brackets
+
 ALLOWED_PLACEHOLDERS = frozenset({"base", "head", "diff_file", "plan_file", "body_file", "tree", "pr_head"})
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 HEADER_SCAN_LINES = 40
@@ -183,6 +185,8 @@ _ARMING_PATHS = (
     "tools/postplan-harness/harness/armable.py",
     # Both clearance readers decide the Manual Testing verdict through this module.
     "tools/postplan-harness/harness/manual_html.py",
+    # The writers pass copied text through this so it opens no box in the verdict above.
+    "tools/postplan-harness/harness/plain_brackets.py",
     "bin/lib/pr-armable.sh",
     "tools/postplan-harness/harness/owner_intent.py",
     "tools/postplan-harness/harness/fidelity.py",
@@ -902,7 +906,7 @@ def render_gate_backtest(verdict: Verdict, gates, results, truth: dict[int, Trut
             lines.append(f"- {label}: " + ", ".join(entries))
     lines.extend(_retry_lines(results))
     lines.append(GATE_BACKTEST_END)
-    return "\n".join(lines)
+    return plain_brackets("\n".join(lines))
 
 
 def upsert_gate_backtest(body: str, block: str) -> str:

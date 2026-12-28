@@ -75,7 +75,7 @@ from harness.classify import (BACKLOG_REPO,
                               indent_example_manual_headings,
                               numstat_counts,
                               render_scope_notes,
-                              strip_change_blocks, upsert_manual_confirmation,
+                              plain_summary, strip_change_blocks, upsert_manual_confirmation,
                               upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
@@ -88,6 +88,7 @@ from harness import merge_danger
 from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
+from harness.plain_brackets import plain_brackets
 from harness import review_done
 from harness import slim_reuse, slim_review
 from harness import sticky_mask
@@ -599,6 +600,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       diff=None if copy_rb == MASTER_REVIEW_BASE else copy_diff)
         if copy["summary_md"] and check.get("corrected_body"):
             copy["summary_md"] = check["corrected_body"]
+        copy["summary_md"] = plain_summary(copy["summary_md"] or "")
         # Stacked: a file only the parent changed must not mark a child phase delivered
         # (backlog#2748). Body section only; conformance.check keeps the master list.
         # Not copy_files: it drops the old path of a rename.
@@ -3193,7 +3195,7 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
         current = gh.pr_body() or ""
         if GOLDEN_LINE_RE.search(current):
             return False
-        gh.pr_edit_body(pr, current.rstrip("\n") + f"\n\nGolden-change: {reason}\n")
+        gh.pr_edit_body(pr, current.rstrip("\n") + f"\n\nGolden-change: {plain_brackets(reason)}\n")
     except Exception as exc:  # the guard stays red; a human adds the line
         log(f"phase6.5 golden-change line: FAILED ({type(exc).__name__}: {exc})")
         return False
@@ -4121,6 +4123,8 @@ def _door_owner(phase: str, body: str, round_start_body, state_dir, slug: str, l
         except merge_danger.MalformedMergeDanger:
             start_md = None
         saved = savedline.load_line(state_dir, slug)
+        # the re-rendered line below has round checkbox brackets; an older saved line may not
+        saved = saved and plain_brackets(saved)
         owned = saved is not None and start_md is not None and render_merge_danger(start_md) == saved
         if saved is not None and start_md is not None and not owned:
             savedline.mark_human(state_dir, slug)

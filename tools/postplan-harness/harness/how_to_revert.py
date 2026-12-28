@@ -13,6 +13,7 @@ from collections.abc import Iterable
 
 from harness import merge_danger
 from harness.gate_backtest import changes_from_unified_diff
+from harness.plain_brackets import plain_brackets
 
 FIELD_PREFIX = "**How to revert:**"
 _LINE_RE = re.compile(r"^\*\*How to revert:\*\*")
@@ -63,7 +64,7 @@ def default_from_diff(diff_text: str) -> str:
 
 
 def _clean(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip()[:MAX_TEXT]
+    return plain_brackets(re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip())[:MAX_TEXT]
 
 
 def resolve_how_to_revert(llm_text: str | None, mechanical: str) -> str:

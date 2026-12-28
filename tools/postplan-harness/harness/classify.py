@@ -13,6 +13,7 @@ import re
 import subprocess
 from collections.abc import Iterator
 
+from .plain_brackets import plain_brackets
 from .sql_comments import migration_sections
 from .state import Classification
 
@@ -325,7 +326,7 @@ def render_merge_digest(rows: list[str]) -> str:
     on its own line. The rows are the exact ones the sticky comment prints.
     """
     return "\n".join([MERGE_DIGEST_BEGIN, "## Merge digest", "",
-                      "\n\n".join(rows), MERGE_DIGEST_END])
+                      plain_brackets("\n\n".join(rows)), MERGE_DIGEST_END])
 
 
 def upsert_merge_digest(body: str, block: str) -> str:
@@ -389,7 +390,7 @@ def render_residual_phases(items: list[str]) -> str:
              "The diff carries no evidence for these plan phases. This list is "
              "information only and does not hold the merge."]
     for it in items:
-        parts.append(f"- {it.removeprefix('MISSING-PHASE: ').strip()}")
+        parts.append(f"- {plain_brackets(it.removeprefix('MISSING-PHASE: ').strip())}")
     parts.append(RESIDUAL_PHASES_END)
     return "\n".join(parts)
 
@@ -503,14 +504,14 @@ def render_scope_notes(notes: list[str], numstat: dict | None = None,
         if m and m.group(1) == "unplanned":
             unplanned.append(m.group(2))
         elif m:
-            gaps.append(f"- gap `{m.group(2)}`{m.group(3)}")
+            gaps.append(f"- gap `{m.group(2)}`{plain_brackets(m.group(3))}")
         else:
-            other.append(f"- {n.strip()}")
+            other.append(f"- {plain_brackets(n.strip())}")
     unplanned.sort(key=lambda p: _scope_risk(p, numstat.get(p)))
 
     def bullet(p: str) -> str:
         return (f"- `{p}` {_count_label(numstat.get(p))}: "
-                f"{reasons.get(p) or SCOPE_REASON_PLACEHOLDER}")
+                f"{plain_brackets(reasons.get(p) or SCOPE_REASON_PLACEHOLDER)}")
 
     parts = [SCOPE_NOTES_BEGIN, "## Unplanned changes"]
     if unplanned:
@@ -605,7 +606,7 @@ def render_gate_fix(rec: dict) -> str:
     shown = "unknown" if cost is None else f"${cost:.2f}"
     files = ", ".join(f"`{f}`" for f in rec.get("files") or [])
     excerpt = (rec.get("gate_excerpt") or "").replace("~~~~", "~ ~ ~ ~")
-    return "\n".join([
+    return plain_brackets("\n".join([
         GATE_FIX_BEGIN,
         "## Local gate auto-fix",
         "",
@@ -623,7 +624,7 @@ def render_gate_fix(rec: dict) -> str:
         "~~~~",
         "</details>",
         GATE_FIX_END,
-    ])
+    ]))
 
 
 def upsert_gate_fix(body: str, block: str) -> str:
@@ -691,7 +692,7 @@ def _neutralize_headings(text: str) -> list[str]:
     both `^#`-anchored scans. Same reason classify.strip_manual_testing_section
     (`^#{1,6}(?:\\s|$)`) cannot be tricked into excising the wrong span.
     """
-    return [("> " + l) if l.strip() else ">" for l in text.splitlines()]
+    return [("> " + l) if l.strip() else ">" for l in plain_brackets(text).splitlines()]
 
 
 def render_manual_confirmation(justification: str) -> str:
@@ -730,15 +731,15 @@ def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
     present span is replaced; else the span goes in after the first paragraph of the
     body. With all three None nothing is added or removed. Each None row is left out,
     so a None proof renders the Outcome line alone. `jsb_commit` is the plan's
-    `**jsb-native commit:**` line(s), copied as written so the jsb-native check reads
+    `**jsb-native commit:**` line(s), copied so the jsb-native check reads
     the same lines without the plan. The Proof and jsb-native lines are written even
     when the plan has no Outcome line: the check reads both, and dropping them would
     turn a held PR into `none`."""
-    jsb_row = f"{jsb_commit.strip()}\n" if jsb_commit and jsb_commit.strip() else ""
+    jsb_row = f"{plain_brackets(jsb_commit.strip())}\n" if jsb_commit and jsb_commit.strip() else ""
     if line is None and proof is None and not jsb_row:
         return body
-    outcome_row = f"**Outcome to prove:** {_cc_unglue_urls(line.strip())}\n" if line is not None else ""
-    proof_row = f"**Proof:** {_cc_unglue_urls(proof.strip())}\n" if proof is not None else ""
+    outcome_row = f"**Outcome to prove:** {plain_brackets(_cc_unglue_urls(line.strip()))}\n" if line is not None else ""
+    proof_row = f"**Proof:** {plain_brackets(_cc_unglue_urls(proof.strip()))}\n" if proof is not None else ""
     block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)
@@ -828,7 +829,7 @@ def _cc_text(text: str) -> str:
     code span is then live, so `@name`, `#12` and `GH-12` get a zero-width space and link
     nothing.
     A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
-    Checkboxes are neutralized the way reviewer-verification bullets are.
+    A checkbox-looking `[ ]` gets round brackets, so the Manual Testing gate counts no step.
     """
     out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
     out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
@@ -846,8 +847,7 @@ def _cc_text(text: str) -> str:
     out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
     if escape_spans:  # after the keyword pass, which needs the plain `#12`
         out = _CC_LIVE_REF_RE.sub(_cc_break_ref, out)
-    out = _neutralize_checkboxes(out)
-    return out
+    return plain_brackets(out)
 
 
 def render_close_calls(items: list[tuple[str, str, str]]) -> str:
@@ -1059,18 +1059,24 @@ def upsert_manual_confirmation(body: str, block: str) -> str:
     return _append_unfenced(body, block)
 
 
-_CB_RE = re.compile(r"- \[( |x)\]", re.I)
+# A line that opens with a box, with or without a list mark. A quote mark rules it out.
+_STEP_ROW_RE = re.compile(r"[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[[ \txX]\]")
 
 
-def _neutralize_checkboxes(text: str) -> str:
-    """Rewrite `- [ ]`/`- [x]` in source text to `- ( )`/`- (x)`.
+def plain_summary(summary: str) -> str:
+    """The model-written summary with quoted and mid-line boxes in round brackets.
 
-    Prevents reviewer-verification bullets from containing a real unchecked or
-    checked checkbox that the manual_testing_clearance scanner would count.
+    A box that opens a row is a step somebody has to do, so it stays and holds the PR.
+    Fenced code stays too: the gate does not read it.
     """
-    def _replace(m: re.Match) -> str:
-        return "- ( )" if m.group(1) == " " else "- (x)"
-    return _CB_RE.sub(_replace, text)
+    out, done = [], 0
+    for start, text in _scan_unfenced(summary)[0]:
+        out.append(summary[done:start])
+        row = _STEP_ROW_RE.match(text)
+        box = row.end() if row else 0
+        out.append(text[:box] + plain_brackets(text[box:]))
+        done = start + len(text)
+    return "".join(out) + summary[done:]
 
 
 def upsert_reviewer_verification(body: str, block: str) -> str:

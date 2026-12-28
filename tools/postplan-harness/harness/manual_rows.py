@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 
 from .armable import SENTINEL_RE
+from .plain_brackets import plain_brackets
 
 NOISE = {"", "-", "--", "—", "n/a", "na", "manual", "none", "human"}
 CLASS_RE = re.compile(r"truly.?manual", re.I)
@@ -69,7 +70,7 @@ def render_rows(rows: list[ManualRow]) -> str:
 
 def _after_merge_line(r: ManualRow) -> str:
     tag = f" [{r.tag}]" if r.tag else ""
-    return f"- **Row {r.number}**{tag} — {r.text}"
+    return f"- **Row {r.number}**{tag} — {plain_brackets(r.text)}"
 
 
 def render_after_merge(rows: list[ManualRow]) -> str:

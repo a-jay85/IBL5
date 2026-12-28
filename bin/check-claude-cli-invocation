@@ -618,7 +618,8 @@ function perm_range_hi(e,    k) {
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
     if (pf_count) { pf_seen[key]++; return }
-    if (pf_once && pf_skip[key] > 0) { pf_skip[key]--; return }
+    # The first report of a key always prints: only some rounds of the format may be bad.
+    if (pf_once && pf_skip[key] > 0 && (key in rseen)) { pf_skip[key]--; return }
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
     gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
@@ -1566,10 +1567,23 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
     }
 }
 
+# pf_glue: txt with each unfilled slot that stands right before a long flag written as ${SLOT}. bash
+# passes the bare flag when the value is empty, so the glued-flag pass has to see an expansion there.
+function pf_glue(txt,    out, m, e) {
+    out = ""
+    while (match(txt, PF_GLUE_RE)) {
+        m = substr(txt, RSTART, RLENGTH)
+        match(m, /[a-zA-Z]/); e = RSTART   # the end of the slot itself
+        match(txt, PF_GLUE_RE)
+        out = out substr(txt, 1, RSTART - 1) "${SLOT}" substr(m, e + 1)
+        txt = substr(txt, RSTART + RLENGTH)
+    }
+    return out txt
+}
 # pf_walk: tokenize payload text txt of printf p. Returns 1 when it parses as shell.
 function pf_walk(p, txt,    pfn, cmd, rec, n, fld) {
     pfn = PFDIR "/pf" (++pfcount) ".sh"
-    printf "%s\n", txt > pfn
+    printf "%s\n", pf_glue(txt) > pfn
     close(pfn)
     reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
     cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
@@ -1641,8 +1655,9 @@ function finish_file(    p, n, txt, joined, q, low, bare, ok, ncalls, nesc, bcal
         analyze(cur, 1)
         inpf_an = 0
         force_ln = 0; pf_once = 0
-        calls -= (bcalls < calls - ncalls) ? bcalls : calls - ncalls
-        escaped -= (besc < escaped - nesc) ? besc : escaped - nesc
+        # A call that only some rounds write still counts once.
+        while (bcalls-- > 0 && calls - ncalls > 1) calls--
+        while (besc-- > 0 && escaped - nesc > 1) escaped--
     }
 }
 
@@ -1652,6 +1667,7 @@ BEGIN {
     # An unparseable printf payload is a runner only when claude is followed by a flag; a log line naming claude is prose.
     # one variable and nothing else: $x, "$x", "${x:-y}", "${x:-${y}}"
     PF_LONE_RE = "^\"?\\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|\\{([^{}]|\\{[^{}]*\\})*\\})\"?$"
+    PF_GLUE_RE = "%[-+ #0]*([*]|[0-9]+)?([.]([*]|-?[0-9]+)?)?[sbcqQdiu][\"" sq "]*--[a-zA-Z]"
     PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
     PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+--?[a-z]"   # matched against the lowercased payload; a dash with no letter is punctuation
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1

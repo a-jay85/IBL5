@@ -127,6 +127,47 @@ FIX
 chk b_slot permission <<'FIX'
 printf '%b\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permission\x73' > r.sh
 FIX
+# --- a flag behind an unfilled slot, which is the bare flag when the value is empty ---
+chk flag_behind_expansion permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${E}--dangerously-skip-permissions" > r.sh
+FIX
+chk flag_behind_expansion_split_quotes permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x "$E"--dangerously-skip-permissions" > r.sh
+FIX
+chk flag_behind_format_slot permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s--dangerously-skip-permissions\n' "$E" > r.sh
+FIX
+chk slot_before_dashes_in_prose clean <<'FIX'
+printf 'timeout --foreground 600 claude -p "%s -- %s"\n' "$A" "$B" > r.sh
+FIX
+
+# --- a reused format whose calls are bad in only some of its rounds ---
+chk reuse_one_round_untimed no-timeout <<'FIX'
+printf '%s claude -p x\n' 'timeout --foreground 600' '' > r.sh
+FIX
+chk reuse_one_round_commented permission <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' '#' '' > r.sh
+FIX
+chk reuse_all_rounds_timed clean <<'FIX'
+printf '%s claude -p x\n' 'timeout --foreground 600' 'timeout --foreground 60' > r.sh
+FIX
+# stats NAME WANT: the call sites and hits that --stats counts for the fixture on stdin.
+stats() {
+    local name="$1" want="$2" out
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" --stats "$T/$name.sh" 2>&1) || true
+    case "$out" in
+        *"$want"*) pass "$name" ;;
+        *) fail "$name (want $want; output: $out)" ;;
+    esac
+}
+stats reuse_partial_counts_one_site '1 call sites, 0 escaped, 3 hits' <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' '#' '' > r.sh
+FIX
+stats reuse_bad_in_all_rounds_reports_once '1 call sites, 0 escaped, 1 hits' <<'FIX'
+printf '%s claude -p x\n' 'echo a;' 'echo b;' 'echo c;' > r.sh
+FIX
+
 chk format_reuse permission <<'FIX'
 printf '%s\n' 'echo hi' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
 FIX

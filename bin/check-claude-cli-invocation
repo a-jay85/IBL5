@@ -1370,7 +1370,7 @@ function pf_expand(f, na,    out, run, n, i, c, a, used, cv, spec, wd, pr, hasp,
             if (cv == "b") v = pf_decode(v, 1)
             if (cv == "c") v = substr(v, 1, 1)
             if (cv == "Q" && pr >= 0) v = substr(v, 1, pr)
-            if (cv == "q" || cv == "Q") v = pf_quote(v)
+            if (cv == "q" || cv == "Q") { gsub(PF_VAL, "", v); v = pf_quote(v) }
             else if (cv != "c" && pr >= 0) v = substr(v, 1, pr)
             if (wd > 64) wd = 64
             while (length(v) < wd) v = left ? v " " : " " v
@@ -1403,7 +1403,8 @@ function pf_exp_end(t, i, dq,    n, j, c, d) {
     return 0
 }
 # pf_slot: the text that stands for the unknown value of expansion e. A name the checks read keeps its
-# meaning (timeout, claude, a print flag); any other value is %s, like an unfilled slot.
+# meaning (timeout, claude, a print flag); any other value is %s, like an unfilled slot. The caller puts
+# PF_VAL after such a text, because the value may be empty: pf_glue then sees a long flag right behind it.
 function pf_slot(e,    v) {
     v = exp_name(e)
     if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "${TIMEOUT}"   # still a variable, so the timeout-group class does not read it as a bare timeout
@@ -1435,7 +1436,7 @@ function pf_dq(t, f,    out, i, j, n, c, d, q) {
         if (!j) { out = out c; continue }
         pf_ok = 1; d = substr(t, i, j - i + 1)
         if (f) { gsub(/%/, "%%", d); out = out d; i = j; continue }
-        if ((d = pf_slot(d)) != "%s") { out = out d; i = j; continue }
+        if ((d = pf_slot(d)) != "%s") { out = out d PF_VAL; i = j; continue }
         out = out "%s"; i = j; continue
     }
     return out
@@ -1481,7 +1482,10 @@ function pf_read(i,    j, n, w, na, k, r, owns) {
     }
     if (w > n) return ""
     k = pw[w]; na = 0
-    for (w++; w <= n; w++) { na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known }
+    for (w++; w <= n; w++) {
+        na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known
+        if (tt[pw[w]] == "X" && tx[pw[w]] ~ PF_LONE_RE && pa[na] != "") pa[na] = pa[na] PF_VAL
+    }
     pf_fk = k
     for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; if (pa[w] ~ /^-/) pf_flag = 1; pn[w] = pk[w]; pk[w] = 0 }
     pf_only = pf_text_of(k, na)
@@ -1498,7 +1502,7 @@ function pf_read(i,    j, n, w, na, k, r, owns) {
 # pf_text_of: the text format word k writes with the na arguments in pa.
 function pf_text_of(k, na,    r) {
     r = pf_fill(k)
-    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != r && r ~ /^(%s|\\n)+$/)) return pf_expand("%s\\n", na)
+    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != r && index(tv[k], "%") == 0 && r ~ /^(%s|\\n)+$/)) return pf_expand("%s\\n", na)
     r = pf_dq(tx[k], 1)
     if (pf_ok) return pf_expand(r, na)
     return pf_expand(tv[k], na)
@@ -1569,8 +1573,16 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
 
 # pf_glue: txt with each unfilled slot that stands right before a long flag written as ${SLOT}. bash
 # passes the bare flag when the value is empty, so the glued-flag pass has to see an expansion there.
+# A variable that pf_slot reads as claude or as the print flag can be empty too. Every PF_VAL goes here.
 function pf_glue(txt,    out, m, e) {
     out = ""
+    while (match(txt, PF_VAL_RE)) {
+        m = substr(txt, RSTART, RLENGTH); sub(/^(claude|-p)/, "", m); gsub(PF_VAL, "", m)
+        out = out substr(txt, 1, RSTART - 1) "${SLOT}" m
+        txt = substr(txt, RSTART + RLENGTH)
+    }
+    txt = out txt; out = ""
+    gsub(PF_VAL, "", txt)
     while (match(txt, PF_GLUE_RE)) {
         m = substr(txt, RSTART, RLENGTH)
         match(m, /[a-zA-Z]/); e = RSTART   # the end of the slot itself
@@ -1667,9 +1679,11 @@ BEGIN {
     # An unparseable printf payload is a runner only when claude is followed by a flag; a log line naming claude is prose.
     # one variable and nothing else: $x, "$x", "${x:-y}", "${x:-${y}}"
     PF_LONE_RE = "^\"?\\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|\\{([^{}]|\\{[^{}]*\\})*\\})\"?$"
+    PF_VAL = "\001"
+    PF_VAL_RE = "(claude|-p)" PF_VAL "[\"" sq PF_VAL "]*--[a-zA-Z]"
     PF_GLUE_RE = "%[-+ #0]*([*]|[0-9]+)?([.]([*]|-?[0-9]+)?)?[sbcqQdiu][\"" sq "]*--[a-zA-Z]"
     PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
-    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+--?[a-z]"   # matched against the lowercased payload; a dash with no letter is punctuation
+    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq PF_VAL "]*[ \t]+--?[a-z$%]"   # matched against the lowercased payload; a dash with no letter is punctuation
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1
     n = split(VARIADIC, la, " "); for (i = 1; i <= n; i++) variadic[la[i]] = 1
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1

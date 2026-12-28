@@ -327,6 +327,21 @@ FIX
 chk glued_text permission <<'FIX'
 printf '%s claude -p x --dangerously-skip-permissions\n' "${A}-$B" > r.sh
 FIX
+chk glued_claude_name permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s--dangerously-skip-permissions\n' "$CLAUDE_EXTRA" > r.sh
+FIX
+chk glued_claude_name_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${CLAUDE_EXTRA}--dangerously-skip-permissions" > r.sh
+FIX
+chk glued_claude_name_quoted permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x "%s"--dangerously-skip-permissions\n' "$CLAUDE_EXTRA" > r.sh
+FIX
+chk glued_print_name_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${PRINT_OPT}--dangerously-skip-permissions" > r.sh
+FIX
+chk claude_name_format_own_slot permission <<'FIX'
+printf "$X %s -p x --dangerously-skip-permissions\n" "$CLAUDE_BIN" > r.sh
+FIX
 chk glued_log_label clean <<'FIX'
 printf '%s\n' "job $ID: claude -p exited" >&2
 FIX

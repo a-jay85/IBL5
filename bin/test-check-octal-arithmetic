@@ -1490,6 +1490,56 @@ flagged_body quoted_copy_after_own_value_flagged 3 <<'SH'
 bash -c 'm=5; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $((m + 1))' _ "$n"
 SH
 
+# Each quoted script is checked as a program of its own.
+flagged_body reject_in_another_quoted_script_does_not_count_flagged 4 <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))'
+SH
+flagged_body base10_in_another_quoted_script_does_not_count_flagged 4 <<'SH'
+bash -c 'n=$((10#$n)); echo "$n"'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_arm_that_only_prints_flagged 3 <<'SH'
+bash -c 'set -e; case "$n" in ""|*[!0-9]*) exit 2 ;; 0*) echo padded ;; esac; echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_glob_after_the_case_flagged 3 <<'SH'
+bash -c 'set -e; case "$n" in ""|*[!0-9]*) exit 2 ;; esac; ls 0*; echo $(( n + 1 ))'
+SH
+flagged_body quoted_script_that_opens_with_case_flagged 3 <<'SH'
+bash -c 'case "$n" in ""|*[!0-9]*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_test_that_does_not_exit_flagged 3 <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] || exit 2; [[ "$n" == *[!0-9]* || "$n" == 0* ]] && echo note; echo $(( n + 1 ))'
+SH
+flagged_body double_quoted_script_with_escapes_flagged 3 <<'SH'
+bash -c "case \"\$n\" in *[!0-9]*) exit 2 ;; esac; echo \$(( n + 1 ))"
+SH
+flagged_body script_with_a_spliced_quote_flagged 3 <<'SH'
+bash -c 'case "$n" in '\'''\''|*[!0-9]*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+passing_body quoted_reject_over_several_lines_passes <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && {
+    exit 2
+}; echo $(( n + 1 ))'
+SH
+passing_body marker_after_the_closing_quote_passes <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))' # octal-ok: the caller strips zeros
+SH
+
+# A long quoted script takes time in step with its length. When every quote was found
+# by walking back to the start, this one took close to a minute.
+{
+    printf '#!/usr/bin/env bash\nn="$1"\nbash -c '\''\n'
+    for ((k = 0; k < 4000; k++)); do
+        printf 'case "$n" in *[!0-9]*) echo "a" "b" "c" ;; esac\n'
+    done
+    printf 'echo $(( n + 1 ))\n'\''\n'
+} > "$T/long_quoted_script.sh"
+began=$SECONDS
+expect long_quoted_script_flagged "$T/long_quoted_script.sh" 1 4004
+took=$((SECONDS - began))
+if [ "$took" -le 10 ]; then pass long_quoted_script_is_quick; else fail "long_quoted_script_is_quick (${took}s)"; fi
+
 # Cutting the front off a checked name can leave a leading zero, as in 202608 to 08.
 flagged_body prefix_cut_after_the_reject_flagged 5 <<'SH'
 case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac

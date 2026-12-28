@@ -1013,6 +1013,14 @@ one_reader c208-eval-two-assigns 0 '  eval "a=1; b=\$$h || true"'
 one_reader c209-eval-quoted-semicolon 0 "  eval \"a='x; y z'\""
 one_reader c210-eval-arithmetic 0 '  eval "n=\$((n + 1))"'
 
+# Compose options and their values can sit before exec and run. Compose keeps stdin open.
+one_reader c214-compose-file-exec 1 '  docker compose -f x exec -T php ls'
+one_reader c215-compose-many-options 1 '  docker compose -f "$f" --project-name=p --profile dev run --rm php ls "$h"'
+one_reader c216-compose-variable-options 1 '  docker compose $files exec -T php ls'
+one_reader c217-compose-global-option 1 '  docker --context c compose --ansi never exec php ls'
+one_reader c218-compose-other-subcommand 0 '  docker compose -f x logs exec'
+one_reader c219-compose-ps 0 '  docker compose --project-name=p ps run'
+
 # The -i flag has more than one spelling.
 one_reader c211-docker-interactive-true 1 '  docker exec --interactive=true "$h" uptime'
 one_reader c212-docker-iu 1 '  docker exec -iu root "$h" uptime'

@@ -206,6 +206,22 @@ def eval_only_assigns(words):
     )
 
 
+def compose_runs(args):
+    """`docker compose` runs exec or run, past any of its own options and their values."""
+    for i, arg in enumerate(args):
+        if arg != "compose":
+            continue
+        after_option = False
+        for word in args[i + 1:]:
+            if word in ("exec", "run"):
+                return True
+            option = word.startswith(("-", "$"))
+            if not option and not after_option:
+                break  # another subcommand
+            after_option = option and "=" not in word
+    return False
+
+
 def reader_is_safe(name, args, words):
     """This use of a reader cannot read stdin. words holds args with their source text."""
     if name == "ssh":
@@ -218,7 +234,7 @@ def reader_is_safe(name, args, words):
         return eval_only_assigns(words)
     runs = "exec" in args or "run" in args
     if name == "docker":
-        if any(a == "compose" and b in ("exec", "run") for a, b in zip(args, args[1:])):
+        if compose_runs(args):
             return False
         # All words, no option parsing: exec or run plus an interactive flag anywhere.
         return not (runs and any(INTERACTIVE_RE.fullmatch(arg) for arg in args))

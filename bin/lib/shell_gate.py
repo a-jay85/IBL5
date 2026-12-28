@@ -79,6 +79,8 @@ class Unit:
     redirs    fd and operator of each redirect, such as "<", "0<&", "2>"
     piped_in  the operator before it is | or |&
     coproc    the coproc keyword is before it, so it runs in a subshell
+    live      on a substitution in an unquoted heredoc body, how many heredocs out the
+              shell that runs it is; else 0
     """
 
     def __init__(self, kind, line, parent, region, prev_op="", keyword=""):
@@ -96,6 +98,7 @@ class Unit:
         self.next_op = ""
         self.following = None
         self.coproc = False
+        self.live = 0
         self.list_start = line
         self.list_end = line
         self.last_in_parent = True
@@ -306,6 +309,8 @@ class _Grouper:
                 region = "redir"
         unit = Unit(kind, line, holder, region)
         unit.slot = slot
+        if tok["raw"].startswith("live"):
+            unit.live = int(tok["raw"][len("live"):])
         unit.reads_pipe = value[0] == ">"
         self.script.units.append(unit)
         self.stack.append(_Frame(unit))

@@ -859,6 +859,39 @@ def test_unchanged_lib_a_gate_loads_reaches_older_trees(tmp_path, forced):
     assert {r.outcome for r in out.results} == {"pass"}, [r.detail for r in out.results]
 
 
+DATA_GATE = """#!/usr/bin/env python3
+# gate-backtest-argv: --all
+import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+names = open(os.path.join(HERE, "lib/banned-names")).read().split()
+hits = [n for n in names if n in open(os.path.join(HERE, "../used")).read().split()]
+print(*hits, sep="\\n")
+raise SystemExit(1 if hits else 0)
+"""
+
+
+@pytest.mark.parametrize("old_list", [True, False])
+def test_older_tree_keeps_its_own_copy_of_a_data_file(tmp_path, old_list):
+    """The list gained a name after the replayed PRs merged. A tree with no list gets the new one."""
+    from harness import gate_backtest_replay as gbr
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sh(repo, "init", "-q", "-b", "master")
+    commit_file(repo, "used", "alpha\n", "root")
+    if old_list:
+        commit_file(repo, "bin/lib/banned-names", "beta\n", "list")
+    shas = [commit_file(repo, f"f{i}", "x\n", f"pr {i}") for i in range(2)]
+    commit_file(repo, "bin/lib/banned-names", "beta\nalpha\n", "ban alpha")
+    commit_file(repo, "bin/check-fake", DATA_GATE, "gate", mode=0o755)
+    sh(repo, "checkout", "-q", "-b", "feature")
+    commit_file(repo, "bin/check-fake", DATA_GATE + "# edited\n", "edit")
+    out = gbr.backtest_changes(str(repo), "feature", [("M", "bin/check-fake")], gh_json=fake_gh(shas),
+                               fetch=False, base="master", now=T0 + timedelta(days=30))
+    assert out.results
+    want = "pass" if old_list else "flag"
+    assert {r.outcome for r in out.results} == {want}, [r.detail for r in out.results]
+
+
 def test_lib_dependencies_follow_libs_and_skip_the_rest():
     from harness.gate_backtest import lib_dependencies
     libs = {"bin/lib/a.py": 'W = os.path.join(HERE, "b.py")\n', "bin/lib/b.py": "import a\n",

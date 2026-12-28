@@ -39,7 +39,8 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   record instead, with flags 'c' when it names claude and raw 'run' when a shell
   runs the body. With parse, each $(...)
   that bash runs in an unquoted body but the re-parse missed follows in its own
-  hdoc_open and hdoc_close pair.
+  hdoc_open and hdoc_close pair. The subst_open of each one has raw 'live<N>': the
+  shell N heredocs out runs it, with that shell's options.
   --heredocs=substs reads no body as a script. It adds only each $(...) that bash runs
   in an unquoted body, in place: after the heredoc's redir record and before its
   delimiter word. The command that owns the heredoc therefore holds the $(...).
@@ -924,8 +925,19 @@ def live_substs(src, hd, line_off):
     return runs
 
 
-def has_run(recs, run):
-    return any(recs[i:i + len(run)] == run for i in range(len(recs) - len(run) + 1))
+def mark_live(recs, start, run, used):
+    """Find the substitution run in recs from start on, and set the raw field of its
+    subst_open to live<N>: the shell N heredocs out runs it. False when it is not there.
+    used holds the places that earlier runs took."""
+    bare = [r[:3] + (run[0][3],) + r[4:] if r[0] == "subst_open" else r for r in recs]
+    for i in range(start, len(recs) - len(run) + 1):
+        if i not in used and bare[i:i + len(run)] == run:
+            used.add(i)
+            kinds = [r[0] for r in recs[start:i]]
+            depth = kinds.count("hdoc_open") - kinds.count("hdoc_close")
+            recs[i] = recs[i][:3] + (f"live{depth}",) + recs[i][4:]
+            return True
+    return False
 
 
 def heredoc_records(src, tree, shfmt, heredocs, line_off):
@@ -961,11 +973,14 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
             continue
         # Prose can fail to parse, or parse with a $( ) hidden behind an apostrophe
         # or a #. Bash runs that $( ) either way, so it is added from the file's tree.
-        missed = [run for run in live_substs(src, r["Hdoc"], line_off) if not has_run(out[start:], run)]
+        used = set()
+        missed = [found_run for found_run in live_substs(src, r["Hdoc"], line_off)
+                  if not mark_live(out, start, found_run, used)]
         if missed:
             out.append(("hdoc_open", opener, delim, "-", False, False))
-            for run in missed:
-                out.extend(run)
+            for one in missed:
+                out.append(one[0][:3] + ("live1",) + one[0][4:])
+                out.extend(one[1:])
             out.append(("hdoc_close", last, "-", "-", False, False))
     return out
 

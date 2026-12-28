@@ -84,11 +84,28 @@ def is_site(cmd):
 
 
 def scope_of(unit):
-    """The heredoc whose body holds the unit, or None for the step itself."""
+    """The heredoc whose body holds the unit, the $( ) bash runs while it reads such a
+    body, or None for the step itself."""
     parent = unit.parent
-    while parent is not None and parent.kind != "heredoc":
+    while parent is not None and parent.kind != "heredoc" and not parent.live:
         parent = parent.parent
     return parent
+
+
+def starting_state(scope, history):
+    """(pipefail is on, the `shell:` key turned it on) where the scope begins.
+
+    A heredoc body is its own shell, and it starts with pipefail off. The shell that
+    opens an unquoted heredoc runs the $( ) in it, with its own options at that line."""
+    if not scope.live:
+        return (False, False)
+    heredoc, out = scope, scope.live
+    while out:
+        heredoc = heredoc.parent
+        out -= heredoc.kind == "heredoc"
+    outer = scope_of(heredoc)
+    before = [state for line, state in history.get(outer, []) if line <= heredoc.line]
+    return before[-1] if before else starting_state(outer, history)
 
 
 def in_process_substitution(unit):
@@ -164,18 +181,18 @@ def scan_step(step, path):
         return []
     results = []
     comments = dict(step.script.comments)
-    # Per scope: is pipefail on, and did the step's `shell:` key turn it on.
-    states = {None: (step.verdict == "on", True)}
+    # Per scope, each (line, state): is pipefail on from that line, and did the step's
+    # `shell:` key turn it on.
+    history = {None: [(0, (step.verdict == "on", True))]}
     for cmd in shell_gate.commands(step.script):
         scope = scope_of(cmd)
         switch = pipefail_switch(cmd)
         if switch is not None:
-            states[scope] = (switch, False)
+            history.setdefault(scope, []).append((cmd.words[0].line, (switch, False)))
         if not is_site(cmd) or in_process_substitution(cmd):
             continue
         first, last = shell_gate.statement_lines(cmd)
-        # A heredoc body is its own shell scope, and it starts with pipefail off.
-        state, by_shell = states.get(scope, (False, False))
+        state, by_shell = history[scope][-1][1] if scope in history else starting_state(scope, history)
         if step.verdict == "skip":
             status, reason = "OK", "non-posix-shell"
         elif cmd.next_op in NEXT_STAGE_OPS:

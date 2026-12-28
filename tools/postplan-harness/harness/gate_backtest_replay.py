@@ -285,6 +285,8 @@ class ScratchTree:
         self.repo = repo
         self.first_sha = first_sha
         self.dir = ""
+        # Files each checkout writes when its tree has no copy of its own.
+        self.fill: dict[str, tuple[bytes, int]] = {}
 
     @staticmethod
     def _git(where: str, argv: list[str]) -> subprocess.CompletedProcess:
@@ -305,6 +307,8 @@ class ScratchTree:
     def checkout(self, sha: str) -> None:
         self._git(self.dir, ["checkout", "--detach", "--force", "-q", sha])
         self._git(self.dir, ["clean", "-fdq"])
+        self.overlay({rel: entry for rel, entry in self.fill.items()
+                      if not os.path.lexists(os.path.join(self.dir, rel))})
 
     def overlay(self, files: dict[str, tuple[bytes, int]]) -> None:
         """Write each candidate gate file into the tree, executable when its git mode is 100755."""
@@ -440,6 +444,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
                  base_overlay: dict[str, tuple[bytes, int] | None] | None = None,
                  fix_patch: bytes | None = None,
                  plan_history: list[HistoricalPR] | None = None,
+                 fill_files: dict[str, tuple[bytes, int]] | None = None,
                  retry_timeouts: bool = True, runner=None, timer=time.monotonic
                  ) -> list[ReplayResult]:
     """Replay every replayable gate against every historical PR's tree, newest first.
@@ -453,6 +458,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
     A flagged tree-wide replay (`is_tree_wide`) whose head lines the base gate does not already
     explain also runs the candidate gate once on `merge_sha^`. That result rides on
     `parent_outcome`/`parent_flag_lines` and never changes `outcome`.
+    `fill_files` are written only into a tree that has no copy of its own.
     With `plan_history`, gates that need a plan replay those PRs after every other gate has
     replayed `history`; gates that need no plan never see `plan_history`.
     """
@@ -545,6 +551,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
     capped = False
     try:
         with ScratchTree(repo, first.merge_sha) as scratch:
+            scratch.fill = fill_files or {}
             for pr, pr_gates in schedule:
                 checked_out = False
                 for gate in pr_gates:
@@ -808,16 +815,24 @@ def _detect(repo: str, head: str, changes: list[tuple[str, str]], *,
     return detect_gate_changes(changes, read_candidate, check_sources, lib_sources)
 
 
-def _overlay_loaded_libs(repo: str, rev: str, overlay_files: dict[str, tuple[bytes, int]]) -> None:
-    """Add to `overlay_files` each `bin/lib/` file at `rev` that its files load.
+def _is_code(path: str, data: bytes) -> bool:
+    return path.endswith((".sh", ".py", ".php", ".awk", ".jq")) or data.startswith(b"#!")
+
+
+def _overlay_loaded_libs(repo: str, rev: str, overlay_files: dict[str, tuple[bytes, int]]
+                         ) -> dict[str, tuple[bytes, int]]:
+    """Add to `overlay_files` each `bin/lib/` code file at `rev` that its files load.
 
     An older PR's tree can lack a library the gate moved to since, and a gate that cannot
-    load its library errors on every replay.
+    load its library errors on every replay. Returns the data files they read. An older
+    tree keeps its own copy of those, because a newer list can flag code that was right
+    when that PR merged.
     """
+    data_files: dict[str, tuple[bytes, int]] = {}
     try:
         listing = make_git(repo)(["ls-tree", "-z", "-r", "--name-only", rev, "--", "bin/lib"]).split("\0")
     except (subprocess.CalledProcessError, OSError):
-        return  # the replays run without the libraries and count their load errors
+        return data_files  # the replays run without the libraries and count their load errors
     libs = {}
     for path in filter(None, listing):
         try:
@@ -826,7 +841,9 @@ def _overlay_loaded_libs(repo: str, rev: str, overlay_files: dict[str, tuple[byt
             pass
     texts = {p: data.decode("utf-8", "replace") for p, (data, _) in overlay_files.items()}
     for path in lib_dependencies(texts, {p: d.decode("utf-8", "replace") for p, d in libs.items()}):
-        overlay_files[path] = (libs[path], _file_mode(repo, rev, path))
+        target = overlay_files if _is_code(path, libs[path]) else data_files
+        target[path] = (libs[path], _file_mode(repo, rev, path))
+    return data_files
 
 
 def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
@@ -887,7 +904,8 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
     plan_sample: tuple[int, int] | None = None
     if any(g.state == "replayable" for g in gates):
         try:
-            _overlay_loaded_libs(repo, forced_gate[1] if forced_gate else head, overlay_files)
+            fill_files = _overlay_loaded_libs(
+                repo, forced_gate[1] if forced_gate else head, overlay_files)
             if fetch:
                 git(["fetch", "--quiet", "origin", "master"])
             bodies: dict[int, str] = {}
@@ -908,7 +926,8 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
             results = run_backtest(repo, head, gates, history, overlay_files, plans_dir,
                                    per_replay_timeout=per_replay_timeout, total_cap=total_cap,
                                    bodies=bodies, base_overlay=base_overlay,
-                                   fix_patch=fix_patch, plan_history=plan_history)
+                                   fix_patch=fix_patch, plan_history=plan_history,
+                                   fill_files=fill_files)
         except Exception:
             results = None
             truth = {}

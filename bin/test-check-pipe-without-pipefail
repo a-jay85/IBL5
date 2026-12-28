@@ -397,6 +397,31 @@ for cmd in 'ssh h "cat > notes"' 'bash load.sh' "bash -c 'cat > notes'" 'docker 
     expect_silent "ok_heredoc_data_$n"
 done
 
+# The shell that opens an unquoted heredoc runs the $( ) in its body, with its own options.
+step ok_heredoc_live '' 'set -o pipefail' 'cat <<EOF' "\$(make x $P $HD -1)" 'EOF'
+expect ok_heredoc_live 0 "OK $W:8 pipefail-set"
+step ok_heredoc_live_shell bash 'cat <<EOF' "\$(make x $P $HD -1)" 'EOF'
+expect ok_heredoc_live_shell 0 "OK $W:8 shell-bash"
+step ok_heredoc_live_prose '' 'set -o pipefail' 'cat <<EOF' "it's" "\$(make x $P $HD -1)" "isn't" 'EOF'
+expect ok_heredoc_live_prose 0 "OK $W:9 pipefail-set"
+step ok_heredoc_live_ssh '' 'set -o pipefail' 'ssh h bash -s <<EOF' "x=\$(make x $P $HD -1)" 'EOF'
+expect ok_heredoc_live_ssh 0 "OK $W:8 pipefail-set"
+step ok_heredoc_live_nested '' 'set -o pipefail' 'bash <<EOF' "cat <<'IN'" "\$(make x $P $HD -1)" 'IN' 'EOF'
+expect ok_heredoc_live_nested 0 "OK $W:9 pipefail-set"
+step ok_heredoc_live_own_set '' 'cat <<EOF' "\$(set -o pipefail; make x $P $HD -1)" 'EOF'
+expect ok_heredoc_live_own_set 0 "OK $W:7 pipefail-set"
+step heredoc_live_set_later '' 'cat <<EOF' "\$(make x $P $HD -1)" 'EOF' 'set -o pipefail'
+expect heredoc_live_set_later 1 "FLAG $W:7 no-pipefail"
+step heredoc_live_set_off '' 'set -o pipefail' 'set +o pipefail' 'cat <<EOF' "\$(make x $P $HD -1)" 'EOF'
+expect heredoc_live_set_off 1 "FLAG $W:9 no-pipefail"
+step heredoc_live_set_in_body '' 'bash <<EOF' 'set -o pipefail' "\$(make x $P $HD -1)" 'EOF'
+expect heredoc_live_set_in_body 1 "FLAG $W:8 no-pipefail"
+# The inner shell runs an escaped $( ), and a pipe with no $( ) around it.
+step heredoc_escaped_inner '' 'set -o pipefail' 'bash <<EOF' "x=\\\$(make x $P $HD -1)" 'EOF'
+expect heredoc_escaped_inner 1 "FLAG $W:8 no-pipefail"
+step heredoc_plain_inner '' 'set -o pipefail' 'bash <<EOF' "make \$(id) $P $HD -1" 'EOF'
+expect heredoc_plain_inner 1 "FLAG $W:8 no-pipefail"
+
 # The escape inside a $( ) stays, so the command is one site and not two.
 step heredoc_escaped_subst '' 'cat <<EOF' "\$(make \\\$x $P $TL -1)" 'EOF'
 expect heredoc_escaped_subst 1 "FLAG $W:7 no-pipefail"

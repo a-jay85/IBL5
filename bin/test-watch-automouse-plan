@@ -348,7 +348,8 @@ deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" 
 
 # make_head_gh_stub <head> <num> [<head> <num>...] — $T/gh-stub logs its args and
 # returns every PR listed for a --head; any other head has none. A number may carry
-# a state, as in 8:CLOSED (default MERGED); the number "fail" makes that lookup fail.
+# a state, as in 8:CLOSED (default MERGED), and a closedAt date, as in 8:MERGED:2026-01-02;
+# the number "fail" makes that lookup fail.
 make_head_gh_stub() {
     : > "$T/gh.prs"
     while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2" >> "$T/gh.prs"; shift 2; done
@@ -361,9 +362,10 @@ out=
 while read -r h n; do
     [ "$h" = "$head" ] || continue
     [ "$n" != fail ] || exit 1
-    st=MERGED
+    st=MERGED; at=null
     case "$n" in *:*) st=${n#*:}; n=${n%%:*} ;; esac
-    out+=$(printf '%s{"number":%s,"url":"u/%s","state":"%s","title":"from %s"}' "${out:+,}" "$n" "$n" "$st" "$h")
+    case "$st" in *:*) at="\"${st#*:}T00:00:00Z\""; st=${st%%:*} ;; esac
+    out+=$(printf '%s{"number":%s,"url":"u/%s","state":"%s","title":"from %s","closedAt":%s}' "${out:+,}" "$n" "$n" "$st" "$h" "$at")
 done < "$d/gh.prs"
 printf '[%s]\n' "$out"
 STUB
@@ -451,6 +453,10 @@ if [ "$HAVE_JQ" = 1 ]; then
     git -C "$T" config branch.other.automousePlan s1
     make_head_gh_stub s1-2614 5 other 6
     pr_body "slug is the head" 5 s1-2614
+    pr_case c27other
+    git -C "$T" config automouseclaim.s1-2614.plan other-plan
+    make_head_gh_stub s1-2614 5
+    no_pr_body "the slug branch of another plan is not asked about"
 else
     echo "SKIP: case 27 needs jq"
 fi
@@ -501,6 +507,37 @@ if [ "$HAVE_JQ" = 1 ]; then
     no_pr_body "a failed slug lookup drops the PR block"
 else
     echo "SKIP: case 29 needs jq"
+fi
+
+echo "== 30. a PR from before the plan was queued is not this run's"
+if [ "$HAVE_JQ" = 1 ]; then
+    # queued_case <name> <queue-time>: the plan's old claim record is still there.
+    queued_case() {
+        pr_case "$1"
+        git -C "$T" config automouseclaim.old-name.plan s1-2614
+        mkdir -p "$AM/queued-at"
+        printf '%s\n' "$2" > "$AM/queued-at/s1-2614.md"
+    }
+    queued_case c30old 1767312000 # 2026-01-02T00:00:00Z
+    make_head_gh_stub old-name 8:MERGED:2026-01-01
+    no_pr_body "a PR merged before the queue time is dropped"
+    queued_case c30closed 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-01 old-name 9:CLOSED:2026-01-03
+    pr_body "this run's closed PR beats an earlier run's merged one" 9 old-name CLOSED
+    queued_case c30slug 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-01 s1-2614 12:MERGED:2026-01-03
+    pr_body "the slug branch is asked when only old PRs are recorded" 12 s1-2614
+    queued_case c30edge 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-02
+    pr_body "a PR merged at the queue time counts" 8 old-name
+    queued_case c30open 1767312000
+    make_head_gh_stub old-name 8:OPEN
+    pr_body "an open PR counts" 8 old-name OPEN
+    queued_case c30bad not-a-time
+    make_head_gh_stub old-name 8:MERGED:2026-01-01
+    pr_body "an unusable queue time drops nothing" 8 old-name
+else
+    echo "SKIP: case 30 needs jq"
 fi
 
 h_done

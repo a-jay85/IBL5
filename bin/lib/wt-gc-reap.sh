@@ -373,18 +373,22 @@ _gc_wt_guard() {
 # With <path>, a worktree outside IBL5-worktrees has no Docker stack, so
 # `git worktree remove <path>` (never --force) replaces wt-remove.
 _gc_remove_wt_and_branch() {
-    local tag="$1" name="$2" branch="$3" sha="$4" path="${5:-}"
+    local tag="$1" name="$2" branch="$3" sha="$4" gc_wt_path="${5:-}"
+    local -a rm_flags=(--volumes)
+    # These two callers proved the uncommitted changes merged, or archived them.
+    # Without the flag wt-remove keeps a dirty worktree. In-use is still refused.
+    case "$tag" in dirty|closed) rm_flags+=(--changes-saved) ;; esac
     GC_REMOVED=0
     if ! _gc_tips_record "$sha" "refs/heads/$branch"; then
         log "$tag keep $name: tips write failed"
         return 1
     fi
-    if [ -n "$path" ]; then
-        if ! _gc_do git -C "$WT_GC_REPO_ROOT" worktree remove "$path"; then
+    if [ -n "$gc_wt_path" ]; then
+        if ! _gc_do git -C "$WT_GC_REPO_ROOT" worktree remove "$gc_wt_path"; then
             log "$tag keep $name: git worktree remove refused"
             return 0
         fi
-    elif ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
+    elif ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" "${rm_flags[@]}"; then
         log "$tag keep $name: wt-remove refused"
         return 0
     fi
@@ -615,7 +619,7 @@ _gc_reap_unborn_one() {
     if ! _gc_tips_record "$snap" "refs/heads/$branch"; then
         log "unborn keep $name: tips write failed"; return 0
     fi
-    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
+    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes --changes-saved; then
         log "unborn keep $name: wt-remove refused"; return 0
     fi
     [ "${DRY_RUN:-0}" = 1 ] || log "unborn reaped $name branch=$branch age=${age}d archive=$snap"
@@ -842,19 +846,19 @@ _gc_reap_dirty_one() {
 reap_detached_snapshots() {
     _gc_valid_days WT_GC_DETACHED_DAYS || return 1
     log "step detached threshold=${WT_GC_DETACHED_DAYS}d"
-    local parent pphys listing rows sha path rc=0
+    local parent pphys listing rows sha gc_wt_path rc=0
     parent="$(_gc_wt_parent)" || return 1
     pphys="$(cd "$parent" 2>/dev/null && pwd -P)" || pphys="$parent"
     listing="$(git -C "$WT_GC_REPO_ROOT" worktree list --porcelain)" || return 1
     rows="$(awk '/^worktree /{p=substr($0,10); h=""} /^HEAD /{h=$2} /^detached$/{print h "\t" p}' <<< "$listing")"
     [ -n "$rows" ] || return 0
-    while IFS=$'\t' read -r sha path <&3; do
-        [ -n "$path" ] || continue
-        case "$(dirname "$path")" in
+    while IFS=$'\t' read -r sha gc_wt_path <&3; do
+        [ -n "$gc_wt_path" ] || continue
+        case "$(dirname "$gc_wt_path")" in
             "$parent"|"$pphys") ;;
             *) continue ;;
         esac
-        _gc_reap_detached_one "$(basename "$path")" "$path" "$sha" || rc=1
+        _gc_reap_detached_one "$(basename "$gc_wt_path")" "$gc_wt_path" "$sha" || rc=1
     done 3<<< "$rows"
     return "$rc"
 }
@@ -1461,7 +1465,7 @@ stop_idle_stacks() {
         log "docker daemon unreachable — skipped"
         return 0
     fi
-    local parent slug_file wt name slug fmt running started up_epoch now age branch lw rc=0
+    local parent slug_file wt name slug fmt running started up_epoch now age branch lw down_rc rc=0
     parent="$(_gc_wt_parent)"
     [ -d "$parent" ] || return 0
     now="$(date +%s)"
@@ -1494,11 +1498,13 @@ stop_idle_stacks() {
             log "stack kept $name: live work (probe rc=$lw)"
             continue
         fi
-        if _gc_do "$WT_GC_REPO_ROOT/bin/wt-down" --stop "$name"; then
-            log "stack stopped $name up=$(( age / 3600 ))h"
-        else
-            log "stack stop failed $name"; rc=1
-        fi
+        down_rc=0
+        _gc_do "$WT_GC_REPO_ROOT/bin/wt-down" --stop "$name" || down_rc=$?
+        case "$down_rc" in
+            0) log "stack stopped $name up=$(( age / 3600 ))h" ;;
+            3) log "stack kept $name: bin/wt-down refused it, not shown to be this checkout's" ;;
+            *) log "stack stop failed $name"; rc=1 ;;
+        esac
     done
     return "$rc"
 }

@@ -226,8 +226,8 @@ class TradingController implements TradingControllerInterface
     /**
      * Redirects (never returns) when a posted row counter could not come from the trade form.
      *
-     * Both counters bound loops here, in TradeOffer and in TradeCapCalculator. A negative
-     * switchCounter is as costly as a huge one, because the partner-side loops start from it.
+     * Both counters bound loops here and in TradeOffer. A negative switchCounter is as costly
+     * as a huge one, because the partner-side loops start from it.
      * The range is checked as a float so a value too big for an int is refused before any cast.
      *
      * @param array<string, mixed> $post

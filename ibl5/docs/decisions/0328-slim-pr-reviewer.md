@@ -1,6 +1,6 @@
 ---
 description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 ---
 
 # ADR-0328: One slim read-only PR reviewer
@@ -80,3 +80,23 @@ The seat's tools, prompt, verdict parsing and hold rules are unchanged. The scor
 Reviewer eval after: reviewer-eval v=4285cc07717e c=9bb7ecc56b82 recall=2/15 false_alarms=0 clean_flagged=0/14 degraded=0
 
 <!-- reviewer-eval-skip: the before run on master degraded from the backlog 2714 crash, so no valid before score exists -->
+
+## Addendum 2026-12-26: Same inputs, one review
+
+A later run of the same PR used to call the seat again even when nothing had changed. In 940 reviewed heads, 5 were reviewed in two runs, and 3 of those had identical anchors (a-jay85/IBL5-backlog#2239).
+
+The harness now stores the seat's clean record in the per-slug state file. A later run skips the seat when the PR number, the reviewed tree, the diff ID, the own-change ID and the plan hash are all present and equal. The seat's source, its agent definition, the owner request and the jsb section must match too. Any mismatch, unreadable value or malformed entry runs the seat.
+
+- A held or degraded review is never stored, so a re-run can still clear a false finding.
+- A PR with no plan has an empty plan hash and is always reviewed again.
+- The jsb proof hold is applied on every run, on top of a reused record.
+- The PR title and body are not compared, because the harness rewrites the body between runs.
+- A reused record names its source run in `reused_from`.
+
+## Addendum 2026-12-26: malformed and stale merge digests
+
+Most of a malformed digest block no longer reaches the verdict parse. `split_digest` drops the marker lines, the label lines and the paragraph under each label. Prose before the first label, or after a blank line that ends a label's paragraph, still reaches the parse, because nothing proves it is digest text. Such prose can hold the PR. It keeps every verdict line, list header and bullet, so a reply with two verdict lines still holds the PR.
+
+Delta and rebase-overlap reviews discard the digest, so their prompt now tells the seat to skip it.
+
+When the seat returns no usable digest, or the after-merge prose gate rejects it, the runner removes the block an earlier run left in the PR body. The block does not record its head, so a failed re-run on the same head removes that run's block too. The sticky comment says why the seat's digest is missing. When the prose gate rejects a usable digest, only the run log says so.

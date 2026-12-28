@@ -101,24 +101,6 @@ def test_out_of_scope_listing_passes(tmp_path, capsys):
     assert "MISSING-PHASE:" not in out
 
 
-def test_reminder_printed_for_held_plan_with_landed_markers(tmp_path, capsys):
-    repo = _make_repo(tmp_path)
-    plan = _write_plan(tmp_path, p1=_marked(PHASE_1), p2=_marked(PHASE_2))
-    rc, out, _ = _run(capsys, plan, repo)
-    assert rc == 0
-    reminders = [ln for ln in out.splitlines() if ln.startswith("REMINDER:")]
-    assert reminders
-    assert "security-irreducible" in reminders[0]
-
-
-def test_no_reminder_without_hold_trigger(tmp_path, capsys):
-    repo = _make_repo(tmp_path)
-    plan = _write_plan(tmp_path, frontmatter="", p1=_marked(PHASE_1), p2=_marked(PHASE_2))
-    rc, out, _ = _run(capsys, plan, repo)
-    assert rc == 0
-    assert "REMINDER:" not in out
-
-
 def test_phases_mode_rejects_relative_plan_path(tmp_path, capsys):
     repo = _make_repo(tmp_path)
     rc = main(["--phases", "plans/phases.md", str(repo)])

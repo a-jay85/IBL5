@@ -1,6 +1,6 @@
 ---
 description: Shared shell / GitHub Actions / agent-prose reviewer (Agent E) used by /pr-review Step 3.
-last_verified: 2026-12-21
+last_verified: 2026-12-25
 ---
 
 # Agent E: Shell / Workflow / Agent-Prose Reviewer (Sonnet 5.6, `subagent_type: "sonnet-5-6"`, omit `model`)
@@ -9,18 +9,18 @@ Semantic reviewer for the surface Agents A through D structurally cannot see. A 
 
 ## Token-efficiency design
 
-The **caller pre-slices the diff** to shell / workflow / `.claude/**.md` file sections only, so a mixed PHP+shell PR sheds the PHP bulk before Agent E ever sees it. Agent E therefore:
+Agent E **filters the diff itself** to shell / workflow / `.claude/**.md` file sections, unless its prompt already holds a sliced diff. No caller slices today. A mixed PHP+shell PR sheds the PHP bulk at that filter. Agent E therefore:
 
-- **never calls `gh pr diff`**. The sliced diff arrives in the prompt from the parent command.
-- **never reads unrelated files**. It reasons from the sliced diff plus the Phase 3 / Step 2b file list. A targeted `ls` or single-file read is allowed only to resolve a specific reference the diff names (Topic 3's rule doc, a sourced helper). Never use one to browse.
+- **never calls `gh pr diff`**. The diff arrives in the prompt from the parent command.
+- **never reads unrelated files**. It reasons from the diff sections it kept plus the Phase 3 / Step 2b file list. A targeted `ls` or single-file read is allowed only to resolve a specific reference the diff names (Topic 3's rule doc, a sourced helper). Never use one to browse.
 
 Sonnet 5.6 is the tier because most topics need synthesis ("can this variable be empty here?", "does this test drive the CLI or pre-populate its output?") rather than pattern-match.
 
 ## Common preamble
 
-Each agent receives: the pre-sliced PR diff, the file list, and PR metadata from the parent command. **No agent should call `gh pr diff`.** Do not forward CLAUDE.md content in the prompt. Agents auto-load CLAUDE.md on init.
+Each agent receives: the filtered PR diff (not pre-sliced by surface), the file list, and PR metadata from the parent command. **No agent should call `gh pr diff`.** Do not forward CLAUDE.md content in the prompt. Agents auto-load CLAUDE.md on init.
 
-**Scope clause.** Review only files that are genuinely shell scripts, GitHub Actions workflow YAML, or `.claude/**.md` prose. The slicer's shell arm matches any path under a `bin/` directory, and `bin/lib/` mixes languages. So if a sliced section turns out to be another language (PHP, Python, a JSON fixture), **report nothing for it**. Do not review it under a shell rubric, and do not flag its presence.
+**Scope clause.** Review only files that are genuinely shell scripts, GitHub Actions workflow YAML, or `.claude/**.md` prose. A `bin/` path does not prove a file is shell, because `bin/lib/` mixes languages. So if a section you kept turns out to be another language (PHP, Python, a JSON fixture), **report nothing for it**. Do not review it under a shell rubric, and do not flag its presence.
 
 **Graceful-degradation clause.** A helper the diff references may not itself be in the diff: `bin/lib/post-review-findings.sh`, a sourced `bin/lib/*.sh`, a composite action a workflow calls. Then **reason from the diff alone and say so** in the finding ("helper not in diff; judged from the call site"). Do not guess at the helper's contract, and do not flag a call as wrong merely because you cannot see the callee.
 

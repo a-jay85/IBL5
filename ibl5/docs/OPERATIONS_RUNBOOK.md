@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
-last_verified: 2026-12-23
+last_verified: 2026-12-28
 ---
 
 # IBL5 Operations Runbook
@@ -78,25 +78,38 @@ mechanism.
 | `localhost:3001` | nothing listening |
 | `/home/iblhoops/public_html/IBL6/` | deleted (90M of build output; was untracked by the deploy checkout) |
 | `~/ibl6.pid` | deleted |
-| `/home/iblhoops/ibl6.iblhoops.net/.htaccess` | serves 301s only (below) |
+| `/home/iblhoops/ibl6.iblhoops.net/.htaccess` | served 301s only until 2026-12-28 (below) |
 | crontab | two stale `IBL6 self-healing` comment lines removed; all three real jobs untouched |
 | Backups | `~/decom-backup-20260727/` — crontab, original `.htaccess`, IBL6 `.env`, `pm2 describe`, pre-teardown `dump.pm2` |
 
-The live redirect, in `/home/iblhoops/ibl6.iblhoops.net/.htaccess` — the param names are
-load-bearing, do not rename `date`/`game`:
+The redirect-only vhost that stayed behind after this teardown was removed on 2026-12-28 (next
+section).
 
-```apache
-RewriteEngine On
-# /{YYYY-MM-DD}-game-{n}/boxscore  ->  PHP boxscore module (301)
-RewriteRule ^(\d{4}-\d{2}-\d{2})-game-(\d+)/boxscore/?$ https://iblhoops.net/ibl5/modules.php?name=GameBoxscore&date=$1&game=$2 [R=301,L]
-# any other ibl6 path -> site home (301); ACME challenges must stay local
-RewriteCond %{REQUEST_URI} !^/\.well-known/
-RewriteRule ^ https://iblhoops.net/ [R=301,L]
+### Subdomain removed 2026-12-28
+
+`ibl6.iblhoops.net` no longer exists, so old box score links to it no longer open. ADR-0095's
+2026-12-28 addendum records why. Removed from the host:
+
+- the cPanel subdomain and its DNS records (`ibl6` CNAME, `_acme-challenge.www.ibl6` TXT)
+- the docroot `/home/iblhoops/ibl6.iblhoops.net/`
+- four certificates and their four keys
+- the `IBL6_BASE_URL` lines in the prod `ibl5/config.php`
+- `~/.pm2/logs/ibl6-*.log`
+
+`~/decom-backup-20261228/` holds the old `.htaccess`, the DNS zone, the vhost data and the two
+config lines.
+
+The commands, for the next subdomain. `cpapi2` does not run on this host, so use `uapi`:
+
+```bash
+uapi SubDomain delsubdomain domain=<sub>.iblhoops.net    # also drops its main DNS record
+uapi DNS parse_zone zone=iblhoops.net                    # look for leftover records
+uapi DNS mass_edit_zone zone=iblhoops.net serial=<SOA serial> remove=<line_index>
+uapi SSL delete_cert id=<id>
+uapi SSL delete_key id=<id>
 ```
 
-Verified after teardown: the boxscore slug 301s to the PHP module (which returns 200), any other
-path 301s to the site home, and `/.well-known/` still serves locally so certificate renewal for
-the subdomain keeps working.
+`delsubdomain` leaves the docroot, the certificates and the keys in place. Remove those by hand.
 
 ### Host facts this established — read before any future subdomain teardown
 
@@ -146,6 +159,8 @@ derivable from the repo. **Write host procedures from the host.**
    ```
 
 ### Whitelist cleanup — DONE 2026-07-28
+
+The `curl` checks below ran while the subdomain was live. They stopped working on 2026-12-28.
 
 The `ibl6` arm was removed from the canonical-domain redirect in `ibl5/.htaccess`
 (`RewriteCond %{HTTP_HOST} !^((www|ibl6)\.)?iblhoops\.net$` → `!^(www\.)?iblhoops\.net$`).

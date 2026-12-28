@@ -783,16 +783,84 @@ class TradeValidatorTest extends TestCase
     }
 
     /**
-     * Test cash validation with large amounts
+     * Test cash validation refuses amounts far above the maximum
      */
-    public function testValidatesCashWithLargeAmounts(): void
+    public function testRejectsCashWithLargeAmounts(): void
     {
         $userCash = [1 => 1000000, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
         $partnerCash = [1 => 1000000, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
 
         $result = $this->validator->validateMinimumCashAmounts($userCash, $partnerCash);
 
+        $this->assertFalse($result->isValid());
+    }
+
+    public function testAcceptsCashAtMaximumFromBothTeams(): void
+    {
+        $userCash = [1 => 2000, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 2000];
+        $partnerCash = [1 => 2000, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 2000];
+
+        $result = $this->validator->validateMinimumCashAmounts($userCash, $partnerCash);
+
         $this->assertTrue($result->isValid());
+        $this->assertNull($result->getError());
+    }
+
+    public function testRejectsUserCashAboveMaximum(): void
+    {
+        $userCash = [1 => 200, 2 => 0, 3 => 2001, 4 => 0, 5 => 0, 6 => 0];
+        $partnerCash = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
+
+        $result = $this->validator->validateMinimumCashAmounts($userCash, $partnerCash);
+
+        $this->assertFalse($result->isValid());
+        $this->assertSame(
+            'This trade is illegal: the maximum amount of cash that your team can send in any one season is 2000.',
+            $result->getError()
+        );
+    }
+
+    public function testRejectsPartnerCashAboveMaximum(): void
+    {
+        $userCash = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
+        $partnerCash = [1 => 200, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 2001];
+
+        $result = $this->validator->validateMinimumCashAmounts($userCash, $partnerCash);
+
+        $this->assertFalse($result->isValid());
+        $this->assertSame(
+            'This trade is illegal: the maximum amount of cash that the other team can send in any one season is 2000.',
+            $result->getError()
+        );
+    }
+
+    public function testCashBelowMinimumIsReportedBeforeMaximum(): void
+    {
+        $userCash = [1 => 50, 2 => 5000, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
+        $partnerCash = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0];
+
+        $result = $this->validator->validateMinimumCashAmounts($userCash, $partnerCash);
+
+        $this->assertFalse($result->isValid());
+        $this->assertSame(
+            'This trade is illegal: the minimum amount of cash that your team can send in any one season is 100.',
+            $result->getError()
+        );
+    }
+
+    public function testRosterPreviewSharesTheCashMaximum(): void
+    {
+        $paramValidator = new \Trading\TradeRosterPreviewParamValidator();
+
+        try {
+            $_GET['userCash1'] = '2000';
+            $this->assertSame(2000, $paramValidator->validateCashAmount('userCash1'));
+
+            $_GET['userCash1'] = '2001';
+            $this->assertSame(0, $paramValidator->validateCashAmount('userCash1'));
+        } finally {
+            unset($_GET['userCash1']);
+        }
     }
 
     // ============================================

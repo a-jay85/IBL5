@@ -288,11 +288,16 @@ def bad(where: str, why: str) -> None:
     die(f"judgment: {where}: {why}")
 
 
-def check_text(value: object, where: str, allow_empty: bool = False) -> None:
+def check_string(value: object, where: str, allow_empty: bool = False) -> None:
     if not isinstance(value, str):
         bad(where, "must be a string")
     if not allow_empty and not value.strip():
         bad(where, "must be a non-empty string")
+
+
+def check_text(value: object, where: str, allow_empty: bool = False) -> None:
+    """Card wording: a string that also holds no hold code."""
+    check_string(value, where, allow_empty)
     if CODE_IN_TEXT_RE.search(value):
         bad(where, "holds a hold code such as (7); write plain words")
 
@@ -388,7 +393,7 @@ def check_entry_fields(entry: dict, where: str) -> None:
         for i, item in enumerate(entry["media"]):
             check_object(item, f"{where}.media[{i}]", ("path", "caption"))
             check_text(item["caption"], f"{where}.media[{i}].caption")
-            check_text(item["path"], f"{where}.media[{i}].path")
+            check_string(item["path"], f"{where}.media[{i}].path")
             check_media_file(item["path"], f"{where}.media[{i}].path")
     if "risks" in entry:
         check_list(entry["risks"], f"{where}.risks", allow_empty=True)
@@ -1382,12 +1387,15 @@ def render_markdown(rows: List[Row], held_failed: bool) -> str:
 
 # --- self-check and main --------------------------------------------------------
 
-def assert_clean(doc: str, fmt: str) -> None:
+def assert_clean(doc: str, fmt: str, media_paths: Sequence[str] = ()) -> None:
     """Last stop before the owner sees it: no commit hash, no button, fixed headers."""
     visible = re.sub(r"<[^>]*>", " ", doc)
     why = ""
     if fmt == "markdown":
         visible = MD_LINK_TARGET_RE.sub("]", visible)
+        # md_line links a media file by its local path, which is not text the owner reads.
+        for path in media_paths:
+            visible = visible.replace(f"]({quote(path)})", "]")
         headers_ok = markdown_header() in doc.split("\n")
     else:
         headers_ok = [html.unescape(h) for h in re.findall(r"<th[^>]*>(.*?)</th>", doc)] == list(COLUMNS)
@@ -1430,7 +1438,8 @@ def main(argv: List[str]) -> int:
 
     render = render_markdown if opts["--format"] == "markdown" else render_html
     doc = render(rows, held_failed)
-    assert_clean(doc, opts["--format"])
+    media_paths = [item["path"] for entry in entries for item in entry.get("media", [])]
+    assert_clean(doc, opts["--format"], media_paths)
     try:
         with open(out + ".tmp", "w", encoding="utf-8", errors="replace") as handle:
             handle.write(doc)

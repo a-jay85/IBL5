@@ -1,25 +1,145 @@
 #!/usr/bin/env bash
 # Make the nested jsb-native worktree of an IBL5 worktree, without parity/recordings.
 # Usage: bin/jsb-native-wt <ibl5-worktree> <branch> [--with-recordings]
+#        bin/jsb-native-wt --check-merged <ibl5-worktree>   (exit 1: commits not on jsb-native origin/main)
+#        bin/jsb-native-wt --check-branch <branch>   (the same check, for one branch of the main jsb-native repo)
 # The left-out paths come from t3.json on jsb-native origin/main, the file T3 reads.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
-usage() { echo "Usage: bin/jsb-native-wt <ibl5-worktree> <branch> [--with-recordings]" >&2; exit 2; }
+usage() {
+    echo "Usage: bin/jsb-native-wt <ibl5-worktree> <branch> [--with-recordings]" >&2
+    echo "       bin/jsb-native-wt --check-merged <ibl5-worktree>" >&2
+    echo "       bin/jsb-native-wt --check-branch <branch>" >&2
+    exit 2
+}
 die() { echo "jsb-native-wt: $*" >&2; exit 1; }
+merged() { echo "jsb-native merged: $1"; exit 0; }
+unverified() { echo "jsb-native unverified: $1"; exit 1; }
+# Exit 0 when worktree $1 leaves nothing that jsb-native origin/main lacks, else 1. The nested
+# HEAD alone cannot answer: it may be detached or on another branch, or its folder may be gone.
+# So the plan's own branch, named after the worktree, is judged in the main jsb-native repo too.
+check_merged() {
+    ( check_nested "$1" ) || exit 1
+    check_branch "$(basename "$(cd "$1" && pwd -P)")"
+}
+check_nested() {
+    local nested="${1%/}/jsb-native" entries dirt
+    # A symlink is the shared checkout, so its branch is not this worktree's work.
+    [ ! -L "$nested" ] || merged "shared checkout"
+    [ -e "$nested" ] || merged "no nested checkout"
+    if [ ! -e "$nested/.git" ]; then
+        entries="$(ls -A "$nested" 2>/dev/null)" || unverified "$nested is unreadable"
+        [ -z "$entries" ] || unverified "$nested holds files but is not a git checkout"
+        merged "empty directory"
+    fi
+    own_checkout "$nested"
+    # Edits that were never committed are on no branch at all. Loose commits are judged below, by content.
+    dirt="$(nested_jsb_native_keep_reason "${1%/}")"
+    case "$dirt" in
+        '' | *"on no branch") ;;
+        *) unverified "$dirt ($nested)" ;;
+    esac
+    judge_tip "$nested" HEAD
+}
+# Judge branch $1 of the main jsb-native repo.
+check_branch() {
+    local rc=0
+    [ -e "$SRC/.git" ] || merged "no jsb-native checkout at $SRC"
+    own_checkout "$SRC"
+    git -C "$SRC" show-ref --verify --quiet "refs/heads/$1" 2>/dev/null || rc=$?
+    [ "$rc" -ne 1 ] || merged "no branch $1 in $SRC"
+    [ "$rc" -eq 0 ] || unverified "git cannot look up branch $1 in $SRC"
+    judge_tip "$SRC" "refs/heads/$1"
+}
+own_checkout() {
+    local nested="$1" top
+    # git skips a broken .git directory and answers for the IBL5 repo above it.
+    top="$(git -C "$nested" rev-parse --show-toplevel 2>/dev/null)" || unverified "git cannot read $nested"
+    [ "$top" = "$(cd "$nested" && pwd -P)" ] || unverified "$nested is not its own git checkout"
+}
+# Print "-" when a commit in $2..origin/main has the same patch as commit $3, else "+". This is
+# git cherry's verdict, but git cherry ignores whitespace, and a dedent can change what code does.
+exact_cherry() {
+    local want ids
+    want="$(git -C "$1" diff-tree -p "$3" 2>/dev/null | git patch-id --verbatim 2>/dev/null)" || return 1
+    ids="$(git -C "$1" rev-list --no-merges "$2..origin/main" 2>/dev/null \
+        | git -C "$1" diff-tree --stdin -p 2>/dev/null | git patch-id --verbatim 2>/dev/null)" || return 1
+    if [ -n "$want" ] && [[ $'\n'"$ids" == *$'\n'"${want%% *} "* ]]; then echo "-"; else echo "+"; fi
+}
+# Exit 0 when origin/main holds the work on tip $2 of checkout $1, else 1. Ancestry alone cannot
+# answer: a squash-merged branch stays ahead of main for good. Anything git cannot prove merged
+# counts as unmerged.
+judge_tip() {
+    local nested="$1" tip="$2" branch shas main_tree out rc base squash undo back try_patch=1
+    git -C "$nested" fetch -q origin main 2>/dev/null || unverified "fetch of origin main failed in $nested"
+    shas="$(git -C "$nested" rev-list "origin/main..$tip" 2>/dev/null)" || unverified "$tip or origin/main is unresolvable in $nested"
+    [ -n "$shas" ] || merged "no commits ahead of origin/main"
+    main_tree="$(git -C "$nested" rev-parse 'origin/main^{tree}' 2>/dev/null)" || unverified "origin/main has no tree in $nested"
+    base="$(git -C "$nested" merge-base origin/main "$tip" 2>/dev/null)" || unverified "$tip shares no history with origin/main in $nested"
+    # Landed test 1: merging the branch into main would change nothing.
+    rc=0
+    out="$(git -C "$nested" merge-tree --write-tree origin/main "$tip" 2>/dev/null)" || rc=$?
+    [ "$rc" -le 1 ] || unverified "git merge-tree failed in $nested"
+    if [ "$rc" -eq 0 ]; then
+        if [ "${out%%$'\n'*}" = "$main_tree" ]; then
+            # A later commit that takes landed lines back out also merges to nothing, because
+            # main's side wins. So every file the branch touched must read the same on main.
+            # A failed listing or compare falls through to the patch test, never to "merged" here.
+            if { git -C "$nested" rev-list --no-merges "origin/main..$tip" \
+                    | git -C "$nested" diff-tree --stdin -r --no-commit-id --name-only --no-renames -z \
+                    && git -C "$nested" diff --name-only --no-renames -z "$base" "$tip"; } \
+                | xargs -0 -r git -C "$nested" --literal-pathspecs diff --quiet origin/main "$tip" --; then # two-dot-ok: the two tips must hold the same files
+                merged "origin/main already holds the content"
+            fi
+        else
+            # A clean merge that changes main means main lacks something, perhaps after a revert.
+            # An old squash commit in main's history must not vouch for it.
+            try_patch=0
+        fi
+    fi
+    # Landed test 2: main moved on over the same lines, but one commit there has the same patch.
+    if [ "$try_patch" -eq 1 ] \
+        && squash="$(git -C "$nested" -c user.name=jsb-native-wt -c user.email=jsb-native-wt@localhost \
+            commit-tree "$tip^{tree}" -p "$base" -m squash 2>/dev/null)" \
+        && out="$(exact_cherry "$nested" "$base" "$squash")" \
+        && [ "${out:0:1}" = "-" ] \
+        && undo="$(git -C "$nested" -c user.name=jsb-native-wt -c user.email=jsb-native-wt@localhost \
+            commit-tree "$base^{tree}" -p "$squash" -m undo 2>/dev/null)" \
+        && back="$(git -C "$nested" cherry origin/main "$undo" "$squash" 2>/dev/null)" \
+        && [ "${back:0:1}" = "+" ]; then
+        # The "+" means no commit on main has the opposite patch, so no single commit reverted it.
+        merged "a squash commit on origin/main has the same patch"
+    fi
+    branch="$(git -C "$nested" symbolic-ref --quiet --short "$tip" 2>/dev/null)" || branch="(detached HEAD)"
+    [ "$tip" = HEAD ] || branch="${tip#refs/heads/}"
+    echo "jsb-native unmerged: branch $branch in $nested holds commits that origin/main lacks:"
+    printf '%s\n' "$shas"
+    exit 1
+}
 SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$SCRIPT_ROOT/bin/lib/git-helpers.sh"
-WT="" BRANCH="" FULL=0
+source "$SCRIPT_ROOT/bin/lib/wt-guards.sh"
+WT="" BRANCH="" FULL=0 CHECK=0 CHECK_BRANCH=0
 for arg in "$@"; do
     case "$arg" in
-        -h|--help) sed -n '2,4s/^# //p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,6s/^# //p' "$0"; exit 0 ;;
         --with-recordings) FULL=1 ;;
+        --check-merged) CHECK=1 ;;
+        --check-branch) CHECK_BRANCH=1 ;;
         -*) usage ;;
         *) if [ -z "$WT" ]; then WT="$arg"; elif [ -z "$BRANCH" ]; then BRANCH="$arg"; else usage; fi ;;
     esac
 done
-{ [ -n "$WT" ] && [ -n "$BRANCH" ]; } || usage
-[ -d "$WT" ] || die "no such worktree: $WT"
+[ $((CHECK + CHECK_BRANCH)) -le 1 ] || usage
+if [ $((CHECK + CHECK_BRANCH)) -eq 1 ]; then
+    { [ -n "$WT" ] && [ -z "$BRANCH" ] && [ "$FULL" -eq 0 ]; } || usage
+else
+    { [ -n "$WT" ] && [ -n "$BRANCH" ]; } || usage
+fi
 SRC="$(resolve_canonical_root "$SCRIPT_ROOT")/jsb-native"
+[ "$CHECK_BRANCH" -eq 0 ] || check_branch "$WT"
+[ -d "$WT" ] || die "no such worktree: $WT"
+[ "$CHECK" -eq 0 ] || check_merged "$WT"
 DEST="$(cd "$WT" && pwd -P)/jsb-native"
 [ -e "$SRC/.git" ] || die "no jsb-native checkout at $SRC"
 [ ! -e "$DEST" ] || die "$DEST already exists"

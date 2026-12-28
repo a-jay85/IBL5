@@ -206,6 +206,31 @@ def test_topology_dropped(tmp_path, case):
     assert writer_files(tmp_path, build) == want
 
 
+@pytest.mark.parametrize("case", DROPPED)
+def test_review_base_covers_a_dropped_commit(tmp_path, case):
+    """The review must see every file that merges with the PR."""
+    build, want = DROPPED[case]
+    git = child_git(tmp_path, build)
+    assert set(want) <= set(git.changed_files(git.review_base().ref))
+
+
+def test_review_base_moves_to_origin_parent_for_a_stale_local_parent(tmp_path):
+    git = child_git(tmp_path, dropped_elsewhere)
+    base = git.review_base()
+    assert base.parent == "parent"
+    assert git.changed_files(base.ref) == ["B.txt", "E.txt"]
+
+
+def test_review_base_dropped_check_error_answers_master(tmp_path, monkeypatch):
+    git = child_git(tmp_path, dropped_elsewhere)
+
+    def boom(self, tip, ref):
+        raise HarnessError("git", "boom")
+
+    monkeypatch.setattr(LiveGit, "_holds_changes", boom)
+    assert git.review_base() == MASTER_REVIEW_BASE
+
+
 def test_dropped_with_an_older_sha_record_uses_the_resolved_parent(tmp_path, monkeypatch):
     """An old-style iblBase holds a SHA. Here it is older than iblBaseTip, so it names no
     branch. Only GitHub knows the parent then, and the stub gives that answer."""

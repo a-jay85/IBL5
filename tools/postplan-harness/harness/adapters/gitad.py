@@ -1453,8 +1453,17 @@ class LiveGit:
         unplanned-scope context). Fails closed to MASTER_REVIEW_BASE on an unstacked
         branch, any resolver or git error, a parent ref that is gone, a parent that
         already holds HEAD, a parent that has landed on master, or no candidate newer
-        than the master fork point. The review then never covers less than this PR."""
-        return self._stacked_base(for_copy=False)
+        than the master fork point. The review then never covers less than this PR. A
+        commit that origin/<parent> dropped merges with this PR, so the base then moves
+        down to origin/<parent>, as in copy_base, even while a stale local parent still
+        holds the commit. An error in that check also answers master."""
+        base = self._stacked_base(for_copy=False)
+        if base == MASTER_REVIEW_BASE:
+            return base
+        try:
+            return self._dropped_parent_base(base.ref, base.parent) or base
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            return MASTER_REVIEW_BASE  # fail closed
 
     def refresh_copy_parent(self) -> None:
         """Fetch the PR's declared parent before copy_base reads origin/<parent>. Phase 2

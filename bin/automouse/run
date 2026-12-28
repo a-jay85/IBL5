@@ -561,7 +561,7 @@ export CLAUDE_HEADLESS=1
 # the DIVERGED-CONFLICT|DIVERGED-DIRTY|BEHIND-DIRTY worktree skip keeps a worktree that holds
 # work a human must resolve.
 # The detached-HEAD skip is the third: it keeps commits no branch may name. The fourth
-# is dispose_dirty_presync_plan: post-plan refused the worktree over its unsaved changes.
+# is dispose_presync_refused_plan: post-plan refused a worktree a human must resolve.
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
@@ -2396,32 +2396,39 @@ remote_branch_ahead() {
     [ "$n" != 0 ]
 }
 
-# pp_log_dirty_presync <log_before>: print the presync verdict (DIVERGED-DIRTY or
-# BEHIND-DIRTY) when post-plan-now refused a dirty worktree in this phase's log slice.
-pp_log_dirty_presync() {
+# pp_log_presync_refusal <log_before>: print the presync verdict (DIVERGED-CONFLICT,
+# DIVERGED-DIRTY or BEHIND-DIRTY) when post-plan-now refused the worktree in this phase's
+# log slice.
+pp_log_presync_refusal() {
     tail -n +"$(( $1 + 1 ))" "$LOG" 2>/dev/null \
-        | sed -n 's/^RESULT: post-plan BLOCKED .*(presync \([A-Z-]*\)) kind=presync-dirty.*/\1/p' | tail -n 1
+        | sed -n 's/^RESULT: post-plan BLOCKED .*(presync \([A-Z][A-Z-]*\)).*/\1/p' | tail -n 1
 }
 
-# dispose_dirty_presync_plan <plan_name> <slug> <verdict> <worktree>: a retry cannot commit
-# or drop the worktree's unsaved changes, so skip the plan after one try and keep the worktree.
-dispose_dirty_presync_plan() {
-    local plan_name=$1 slug=$2 verdict=$3 wt=$4
-    echo "PRESYNC $verdict: post-plan refused the dirty worktree of $slug. Moving the plan to skipped/." >> "$LOG"
+# dispose_presync_refused_plan <plan_name> <slug> <verdict> <worktree>: a retry cannot resolve
+# a rebase conflict or commit unsaved changes, so skip the plan after one try and keep the
+# worktree. The impl phase skips a worktree with the same three verdicts.
+dispose_presync_refused_plan() {
+    local plan_name=$1 slug=$2 verdict=$3 wt=$4 state problem fix
+    if [ "$verdict" = DIVERGED-CONFLICT ]; then
+        state=conflicting problem="has rebase conflicts" fix="Resolve the rebase conflict"
+    else
+        state=dirty problem="has unsaved changes and its branch moved on GitHub" fix="Commit or drop the changes"
+    fi
+    echo "PRESYNC $verdict: post-plan refused the $state worktree of $slug. Moving the plan to skipped/." >> "$LOG"
     if ! dispose_entry "$plan_name" skipped 2>> "$LOG"; then
         echo "PRESYNC $verdict: could not move $slug to skipped/. It stays queued with its attempt counted." >> "$LOG"
-        note_failure "The worktree for $slug has unsaved changes ($verdict), so it did not ship, and the plan could not be moved out of the queue. Fix $wt."
+        note_failure "The worktree for $slug $problem ($verdict), so it did not ship, and the plan could not be moved out of the queue. Fix $wt."
         return 0
     fi
-    # reap-exempt: the worktree holds unsaved changes a human must commit or drop, so it stays.
+    # reap-exempt: the worktree holds work a human must resolve, so it stays.
     touch -h "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
     mkdir -p "$NIGHTLY_DIR/reports"
     {
         printf 'Plan "%s" skipped: worktree needs manual resolution (%s).\n\n' "$slug" "$verdict"
-        printf 'Post-plan did not run. Commit or drop the changes in %s, then requeue.\n' "$wt"
+        printf 'Post-plan did not run. %s in %s, then requeue.\n' "$fix" "$wt"
     } > "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$slug.md"
     rm -f "$HANDOFF_DIR/${plan_name}.json"
-    note_skip "The worktree for $slug has unsaved changes and its branch moved on GitHub ($verdict), so it did not ship. Fix $wt, then requeue it."
+    note_skip "The worktree for $slug $problem ($verdict), so it did not ship. Fix $wt, then requeue it."
 }
 
 # --- Agent problem report (ADR-0347) ---
@@ -4332,17 +4339,18 @@ fi
             note_failure "The pre-fire check refused $PLAN_SLUG, so it did not ship. The try was counted. The full log has the failing check."
         fi
         # postplan-rc9-refused: end
-        # postplan-dirty-presync: begin
-        # post-plan-now exit 1 with kind=presync-dirty = it refused a dirty worktree whose
-        # branch moved on GitHub. It exits in seconds, but a refund would stop the queue here
-        # on every run, and a PR lookup would file the plan as done with its edits unsaved.
-        PP_DIRTY_VERDICT=""
-        [ "$PP_STATUS" -ne 1 ] || PP_DIRTY_VERDICT=$(pp_log_dirty_presync "$PP_LOG_BEFORE") || PP_DIRTY_VERDICT=""
-        if [ -n "$PP_DIRTY_VERDICT" ]; then
+        # postplan-presync-refused: begin
+        # post-plan-now exit 1 with a "(presync <verdict>)" RESULT line = it refused a worktree
+        # with a rebase conflict or unsaved changes. It exits in seconds, but a refund would
+        # stop the queue here on every run, and a PR lookup would file the plan as done with
+        # its work unshipped.
+        PP_PRESYNC_REFUSAL=""
+        [ "$PP_STATUS" -ne 1 ] || PP_PRESYNC_REFUSAL=$(pp_log_presync_refusal "$PP_LOG_BEFORE") || PP_PRESYNC_REFUSAL=""
+        if [ -n "$PP_PRESYNC_REFUSAL" ]; then
             PP_TERMINAL=1
-            dispose_dirty_presync_plan "$PLAN_NAME" "$PLAN_SLUG" "$PP_DIRTY_VERDICT" "${PP_WORKTREE:-}"
+            dispose_presync_refused_plan "$PLAN_NAME" "$PLAN_SLUG" "$PP_PRESYNC_REFUSAL" "${PP_WORKTREE:-}"
         fi
-        # postplan-dirty-presync: end
+        # postplan-presync-refused: end
         # postplan-prefire-could-not-run: begin
         # post-plan-now exit 10 with PREFIRE-COULD-NOT-RUN = a pre-fire check could not run
         # (prefire-verify exit 5). Within PREFIRE_REFUND_LIMIT: refund, defer this plan for the
@@ -4473,8 +4481,10 @@ fi
         # held-open PR is post-plan's normal terminal state, not a failure. The
         # loop dispositions it rather than re-claiming the plan next iteration.
         # Fail-closed: gh error, no PR, or CLOSED-only ⇒ today's behaviour.
+        # A presync refusal whose move to skipped/ failed is still queued here with its work
+        # unshipped, so an open PR does not make it done.
         PP_PR_URL=""
-        if [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && plan_still_queued; then
+        if [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && [ -z "$PP_PRESYNC_REFUSAL" ] && plan_still_queued; then
             PP_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
             if PP_PR=$(automouse_pr_state "$PP_BRANCH"); then
                 PP_PR_STATE="${PP_PR%% *}"

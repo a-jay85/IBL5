@@ -1650,6 +1650,53 @@ if eb_want dirty-presync; then
     assert_present "dirty-presync: second plan ran to done"     "$E2_NDIR/done/pfb.md"
     assert_eq      "dirty-presync: no env-stop report"          "$(pf_envstops)" "0"
     assert_present "dirty-presync: the worktree is kept"        "$E2_PP_WT/post-plan-now"
+
+    echo ""
+    echo "# conflict-presync: a rebase-conflict refusal skips the plan and runs the next one"
+    rep_reset; pf_stub 0; pf_plan pfa; pf_plan pfb
+    sed 's/^    exit 10$/    echo "RESULT: post-plan BLOCKED — rebase conflict (presync DIVERGED-CONFLICT); nothing was changed"; exit 1/' \
+        "$PF_PPN" > "$E2_ROOT/ppn-conflict" && cat "$E2_ROOT/ppn-conflict" > "$PF_PPN"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    PF_REPORT="$(cat "$E2_NDIR/reports/"*-skipped-pfa.md 2>/dev/null || true)"
+    want           "conflict-presync: the refusal is logged"     "$PF_LOG" "PRESYNC DIVERGED-CONFLICT: post-plan refused the conflicting worktree"
+    assert_present "conflict-presync: plan moved to skipped/"    "$E2_NDIR/skipped/pfa.md"
+    assert_absent  "conflict-presync: plan is not filed as done" "$E2_NDIR/done/pfa.md"
+    want           "conflict-presync: report names the verdict"  "$PF_REPORT" "worktree needs manual resolution (DIVERGED-CONFLICT)"
+    want           "conflict-presync: report says what to do"    "$PF_REPORT" "Resolve the rebase conflict in"
+    assert_present "conflict-presync: second plan ran to done"   "$E2_NDIR/done/pfb.md"
+    assert_eq      "conflict-presync: no env-stop report"        "$(pf_envstops)" "0"
+
+    echo ""
+    echo "# presync-stuck: a refused plan that cannot move to skipped/ is not filed as done"
+    # A gh stub reports an open PR, and an mv stub refuses every move into skipped/.
+    PS_STUB="$E2_ROOT/ps-stub"
+    PS_RUNNER="$E2_ROOT/run-ps"
+    mkdir -p "$PS_STUB"
+    # The PR shows up only once post-plan was called, as in a real ship.
+    printf '#!/bin/bash\nMARKER=%q\n' "$E2_ROOT/postplan.marker" > "$PS_STUB/gh"
+    cat >> "$PS_STUB/gh" <<'PSGH'
+if [ -f "$MARKER" ] && [ "${1:-}" = "pr" ] && [ "${2:-}" = "list" ]; then
+    echo "OPEN https://github.com/a-jay85/IBL5/pull/4244"
+fi
+exit 0
+PSGH
+    cat > "$PS_STUB/mv" <<'PSMV'
+#!/bin/bash
+case "${*: -1}" in */skipped/*) echo "mv: refused by the test" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+PSMV
+    chmod +x "$PS_STUB/gh" "$PS_STUB/mv"
+    sed -e "s#^export PATH=\"#export PATH=\"$PS_STUB:#" "$E2_RUNNER" > "$PS_RUNNER"
+    chmod +x "$PS_RUNNER"
+    rep_reset; pf_stub 0; pf_plan pfa
+    cat "$E2_ROOT/ppn-dirty" > "$PF_PPN"
+    NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS" CLAUDE_HEADLESS=1 \
+        CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 timeout 60 "$PS_RUNNER" plan pfa > /dev/null 2>&1 || true
+    PF_LOG="$(e2_logtxt)"
+    want           "presync-stuck: the failed move is logged"  "$PF_LOG" "could not move pfa to skipped/"
+    assert_absent  "presync-stuck: plan is not filed as done"  "$E2_NDIR/done/pfa.md"
+    want_absent    "presync-stuck: no disposal to done/"       "$PF_LOG" "to done/"
 fi
 
 if eb_want PF1; then

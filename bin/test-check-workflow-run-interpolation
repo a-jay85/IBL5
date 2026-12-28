@@ -657,6 +657,35 @@ steps_case "denies a read below a key whose quote stays open" 1 "      - name: '
   run: '
         run: echo \${{ format('{0}{1}{2}', '[', toJSON(env), ']') }}"
 
+# The same holds in a flow mapping and in a single-quoted value that spans lines.
+sq_shapes() { # want expr
+  local e="${2//\'/\'\'}" word=denies step f
+  [ "$1" = 0 ] && word=allows
+  for step in "      - { run: 'echo \${{ $e }}' }" "      - {name: x, run: 'echo \${{ $e }}'}" \
+    "      - run: 'echo
+          \${{ $e }}'" "      - run:
+          'echo \${{ $e }}'"; do
+    f="$(write_wf "name: t
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        type: boolean
+      name:
+        type: string
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+$step")"
+    run_case "$word $2 in: $step" "$1" "$f"
+  done
+}
+for x in "${sq_near[@]}" "inputs['force']" "inputs.force"; do sq_shapes 0 "$x"; done
+for x in "${split_bracket_forms[@]}" "toJSON(env)" "toJSON(inputs)" "inputs['name']" "env['A']" "github['head_ref']"; do
+  sq_shapes 1 "$x"
+done
+
 f="$(write_wf 'name: t
 on:
   workflow_dispatch:

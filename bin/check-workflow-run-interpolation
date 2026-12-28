@@ -136,11 +136,12 @@ BEGIN {
 # lc=1 reads typedl[] (lower-cased names) for the canonical pass, which first
 # denies any env or inputs context not followed by a plain .name: toJSON(env),
 # join(inputs, ','), env.*, env[matrix.x]. No type exemption applies to those,
-# since the whole object or the picked key may hold a string.
+# since the whole object or the picked key may hold a string. Only pass 3 makes that
+# check: a raw line can hold '' for one quote, which would make a literal read as code.
 function envref(x, lc,    rest, off, abs, pc, ref, name, post) {
   rest = x
   off = 0
-  while (lc && match(rest, /env|inputs/)) {
+  while (lc && pass == 3 && match(rest, /env|inputs/)) {
     abs = off + RSTART
     pc = (abs > 1) ? substr(x, abs - 1, 1) : ""
     ref = substr(rest, RSTART, RLENGTH)

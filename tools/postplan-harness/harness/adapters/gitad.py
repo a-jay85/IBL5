@@ -1509,12 +1509,15 @@ class LiveGit:
 
     def _dropped_parent_base(self, ref: str, parent: str) -> ReviewBase | None:
         """The PR's own base, origin/<parent>, when the parent no longer has the changes
-        up to `ref`, so they merge with this branch (backlog#2747). None when HEAD does not
-        hold origin/<parent>: the run then restacks the branch and replays only its own
-        commits, so the dropped ones never reach the PR. None also when the parent still
+        up to `ref`, so they merge with this branch (backlog#2747). A HEAD without
+        origin/<parent> gets restacked, so the base is then the commit that replay starts
+        after. None when that is `ref`: the replay leaves the dropped commits out. An
+        earlier run can have moved the start below them, and the replay then carries them
+        into the PR. None also when the parent still
         has the changes, on origin or only in the local parent branch because it has not
         pushed them yet. A commit origin once held and lost counts as dropped even while a
-        stale local parent still holds it. None too when the PR no longer merges into
+        stale local parent still holds it, and even when `ref` is a newer commit that the
+        parent never pushed. None too when the PR no longer merges into
         <parent>: a merged and deleted parent leaves a stale origin/<parent> behind. Only
         that last check may ask GitHub, and only for a dropped commit."""
         if not parent:
@@ -1522,13 +1525,19 @@ class LiveGit:
         remote = f"refs/remotes/origin/{parent}"
         tip = self._run("rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}",
                         check=False).strip()
+        origin_tip = tip
+        if tip and not self._is_ancestor(tip, "HEAD") and not self._holds_changes(tip, ref):
+            start = self._replay_start(tip)
+            if start and start != ref and self._is_ancestor(start, ref):
+                tip = start  # the restack replays start..ref along with this branch
         if not tip or not self._is_ancestor(tip, "HEAD") or self._holds_changes(tip, ref):
             return None
         if not self._was_published(remote, ref):
             local = self._run("rev-parse", "--verify", "--quiet",
                               f"refs/heads/{parent}^{{commit}}", check=False).strip()
             if local and self._holds_changes(local, ref):
-                return None  # the parent has not pushed it yet
+                if not self._dropped_below(remote, origin_tip, tip, ref):
+                    return None  # the parent has not pushed it yet
         if self.merge_target() != f"origin/{parent}":
             return None  # the PR was retargeted: the restack replays only its own commits
         # Measured from the parent's tip. A HEAD that merged a newer master forks from it
@@ -1537,6 +1546,21 @@ class LiveGit:
         if tip == master_mb or not self._is_ancestor(master_mb, tip):
             return MASTER_REVIEW_BASE  # nothing of the parent is left below this branch
         return ReviewBase(tip, parent)
+
+    def _replay_start(self, target: str) -> str:
+        """The commit a restack onto `target` replays from, or "" when none is recorded.
+        Read-only: _replay_upstream can also switch a merged parent to master."""
+        rc, out = self._branch_base_lib("branch_base_replay_upstream", self.branch(), target)
+        return out.strip() if rc == 0 else ""
+
+    def _dropped_below(self, remote: str, origin_tip: str, start: str, ref: str) -> bool:
+        """True when the parent dropped a commit below an unpushed `ref`. Looks at the newest
+        commit in `start..ref` that origin once held. A parent that amended or rebased that
+        commit still has its changes."""
+        below = self._run("rev-list", "--topo-order", ref, f"^{start}", f"^{origin_tip}",
+                          "^origin/master").split()[1:]
+        pushed = next((c for c in below if self._was_published(remote, c)), "")
+        return bool(pushed) and not self._holds_changes(origin_tip, pushed)
 
     def _holds_changes(self, tip: str, ref: str) -> bool:
         """True when `tip` changed every file that `ref` changed since the two forked. A tip

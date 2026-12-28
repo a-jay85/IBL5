@@ -153,6 +153,42 @@ def dropped_middle_commit_unpushed(s):
     s.git("push", "-q", "--force", "origin", "HEAD~1:parent")
 
 
+def unpushed_above_dropped(s):
+    """The parent pushed E but not G. Another clone then dropped E on origin."""
+    s.commit("E.txt"); s.push(); s.commit("G.txt"); s.child(); s.drop_elsewhere()
+
+
+def unpushed_above_amended(s):
+    """The parent pushed E but not G. Another clone then amended E on origin."""
+    s.commit("E.txt"); s.push(); s.commit("G.txt"); s.child()
+    s.git("checkout", "-q", "-b", "scratch", "HEAD~1")
+    s.amend()
+    s.git("push", "-q", "--force", "origin", "scratch:parent")
+    s.git("checkout", "-q", "parent")
+
+
+def unpushed_above_amended_record_moved(s):
+    """As above, after a run that moved the record below both parent commits."""
+    unpushed_above_amended(s)
+    s.git("config", "branch.child.iblBaseTip", s.git("rev-parse", "HEAD~2"))
+
+
+def unpushed_above_pushed(s):
+    """The parent pushed E but not G, and dropped nothing."""
+    s.commit("E.txt"); s.push(); s.commit("G.txt"); s.child()
+
+
+def restacked_then_parent_moved(s):
+    """A run after the drop left E in the branch and moved the record to origin/parent.
+    The parent then pushed F from the other clone."""
+    dropped_elsewhere(s)
+    s.git("config", "branch.child.iblBaseTip", s.git("rev-parse", TRACKING))
+    other = s.root / "other"
+    s.commit("F.txt", cwd=other)
+    s.git("push", "-q", "origin", "parent", cwd=other)
+    s.git("fetch", "-q", "origin")
+
+
 def amended_file_removed(s):
     s.commit("E.txt", "X.txt"); s.push(); s.child()
     s.git("rm", "-q", "X.txt"); s.git("commit", "-q", "--amend", "--no-edit"); s.push()
@@ -163,6 +199,7 @@ KEPT = {f.__name__: (f, ["B.txt"]) for f in (
     rewritten,
     rewritten_no_local_parent, unpushed_at_tip, unpushed_advanced, unpushed_amended,
     unpushed_advanced_no_reflog, parent_ref_gone, landed_parent, unstacked,
+    unpushed_above_pushed, unpushed_above_amended, unpushed_above_amended_record_moved,
     # HEAD does not hold origin/parent: the restack replays only B
     dropped_then_new_commit, dropped_middle_commit, amended_file_removed)}
 DROPPED = {f.__name__: (f, files) for f, files in (
@@ -174,7 +211,9 @@ DROPPED = {f.__name__: (f, files) for f, files in (
     (dropped_after_later_push, ["B.txt", "E.txt"]),
     (dropped_unpushed_locally, ["B.txt", "E.txt"]),
     (dropped_then_new_commit_unpushed, ["B.txt", "E.txt"]),
-    (dropped_middle_commit_unpushed, ["B.txt", "E.txt", "G.txt"]))}
+    (dropped_middle_commit_unpushed, ["B.txt", "E.txt", "G.txt"]),
+    (unpushed_above_dropped, ["B.txt", "E.txt", "G.txt"]),
+    (restacked_then_parent_moved, ["B.txt", "E.txt"]))}
 
 
 def child_git(root, build):
@@ -212,6 +251,22 @@ def test_review_base_covers_a_dropped_commit(tmp_path, case):
     build, want = DROPPED[case]
     git = child_git(tmp_path, build)
     assert set(want) <= set(git.changed_files(git.review_base().ref))
+
+
+def test_second_run_lists_what_the_restack_replays(tmp_path):
+    """Two real runs. The first restack moves the record down to origin/parent."""
+    s = Stack(tmp_path)
+    dropped_elsewhere(s)
+    s.git("checkout", "-q", "child")
+    git = LiveGit(str(s.repo))
+    git.rebase_onto("origin/parent")
+    other = tmp_path / "other"
+    s.commit("F.txt", cwd=other)
+    s.git("push", "-q", "origin", "parent", cwd=other)
+    s.git("fetch", "-q", "origin")
+    copied = git.changed_files(git.copy_base().ref)
+    git.rebase_onto("origin/parent")
+    assert copied == git.changed_files("origin/parent") == ["B.txt", "E.txt"]
 
 
 def test_review_base_moves_to_origin_parent_for_a_stale_local_parent(tmp_path):

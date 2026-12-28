@@ -49,7 +49,7 @@ _reset() {
 # _run [VAR=value ...]: run the gate in the fixture; sets OUT and RC.
 _run() {
     OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF "$@" "$GATE" 2>&1)"
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF "$@" "$GATE" 2>&1)"
     RC=$?
 }
 # _flagged <label> <doc> <file>: exit 1 and one finding for that doc and file.
@@ -122,6 +122,48 @@ case_arrow_reason() {
     _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: old name -> new name mention -->"; _edit "$CI_YML"; _run
     _clean "marker reason that contains a >"
 }
+case_quoted_marker() {
+    _add visual-review-prs "\`$CI_YML\` takes \`<!-- paths-ok: <reason, 15+ characters> -->\` at the line end."
+    _edit "$CI_YML"; _run
+    _flagged "a marker quoted in a code span exempts nothing" visual-review-prs "$CI_YML"
+}
+case_marker_beside_quote() {
+    _add visual-review-prs "\`$CI_YML\` takes \`<!-- paths-ok: x -->\` <!-- paths-ok: only \`named\` in passing -->"
+    _edit "$CI_YML"; _run
+    _clean "a real marker after a quoted one still counts, code span in its reason included"
+}
+case_dot_slash() {
+    _add visual-review-prs "See \`./$CI_YML\`."; _edit "$CI_YML"; _run
+    _flagged "a leading ./ names the same file" visual-review-prs "$CI_YML"
+}
+case_dot_slash_named_before() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `./bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _clean "adding ./ to a file the rule already named is not a new name"
+    _add shell-pipefail-grep 'Read `./ibl5/design/a.css`.'; g add -A; g commit -q -m named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "dropping ./ from a file the rule already named is not a new name"
+}
+case_app_relative() {
+    _add shell-pipefail-grep 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _flagged "a name relative to ibl5/ names that file" shell-pipefail-grep ibl5/design/a.css
+}
+case_app_relative_covered() {
+    _add visual-review-prs 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a glob that covers the ibl5/ file covers its short name"
+}
+case_app_relative_named_before() {
+    _add shell-pipefail-grep 'See `design/a.css`.'; g commit -q -am named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'See `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "spelling out ibl5/ for a file already named is not a new name"
+}
+case_root_name_wins() {
+    mkdir -p "$REPO/ibl5/bin"; printf 'x\n' > "$REPO/ibl5/bin/plan"
+    _add visual-review-prs 'See `bin/plan`.'; _run
+    _clean "a repo-root file by that name is the one meant"
+}
 case_marker_ends_first() {
     _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: short --> some longer text <!-- note -->"; _edit "$CI_YML"; _run
     _flagged "reason stops at the first closing marker" visual-review-prs "$CI_YML"
@@ -193,6 +235,17 @@ case_moved_master_flags() {
     _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
     _flagged "the PR's own edit is still found" visual-review-prs "$CI_YML"
 }
+# A push run on master whose tip has since moved on, with no shared history left.
+case_moved_master_push() {
+    _add visual-review-prs 'Run `bin/plan`.'; _edit bin/plan; g commit -q -am first
+    local tip
+    tip="$(g commit-tree "$BASE^{tree}" -m tip </dev/null)"
+    g update-ref refs/remotes/origin/master "$tip"
+    _run GITHUB_ACTIONS=true GITHUB_REF=refs/heads/master
+    _clean "a push run does not read a later master commit backwards"
+    _run GITHUB_ACTIONS=true GITHUB_REF=refs/heads/other
+    _flagged "a run on another branch still compares with the tip" visual-review-prs bin/plan
+}
 # _merging: stop inside a merge of master, whose new commit edits a rule and the file it names.
 _merging() {
     g commit -q -am pr
@@ -221,7 +274,8 @@ case_base_ref() {
 }
 
 ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out short_reason arrow_reason
-    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
+    quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered
+    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
     moved_master moved_master_flags base_ref merging_master merging_master_flags)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
 for c in "${CASES[@]}"; do

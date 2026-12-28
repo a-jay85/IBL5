@@ -553,7 +553,7 @@ _ui_memo_pat_match() {
 # rc 0 when the base-ref e2e.paths list covers <path> (any include, no exclude).
 # Unknown magic counts as an include match and never as an exclude match.
 _ui_memo_covered() {
-    local path="$1" line magic pat m rc inc=0 exc=0
+    local memo_path="$1" line magic pat m rc inc=0 exc=0
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in ''|'#'*) continue ;; esac
         magic=""; pat="$line"
@@ -562,7 +562,7 @@ _ui_memo_covered() {
             ':!'*|':^'*) magic="exclude"; pat="${line#:?}" ;;
         esac
         m=",$magic,"; m="${m//,exclude,/,}"
-        rc=0; _ui_memo_pat_match "$path" "$pat" "$m" || rc=$?
+        rc=0; _ui_memo_pat_match "$memo_path" "$pat" "$m" || rc=$?
         case ",$magic," in
             *,exclude,*) if [ "$rc" = 0 ]; then exc=1; fi ;;
             *) if [ "$rc" != 1 ]; then inc=1; fi ;;

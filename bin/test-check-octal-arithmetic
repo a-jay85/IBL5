@@ -900,5 +900,110 @@ else
     fail "bogus_flag_exits_2 (rc=$RC, want 2; output: $OUT)"
 fi
 
+# Text is not code: words in a message, a comment or a heredoc change nothing.
+flagged_body assignment_in_message_flagged 5 <<'SH'
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+echo "set only if DAYS=30 is too short"
+echo $(( DAYS + 1 ))
+SH
+flagged_body assignment_in_comment_flagged 5 <<'SH'
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+echo hi # only if DAYS=30 is too short
+echo $(( DAYS + 1 ))
+SH
+passing_body assignment_in_substitution_still_read <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo "$(m=5; echo "$m") $(( n + 1 ))"
+SH
+flagged_body heredoc_exit_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+  cat >&2 <<MSG
+exit 2 means a bad value
+MSG
+fi
+echo $(( n + 1 ))
+SH
+passing_body heredoc_then_real_exit_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+  cat >&2 <<MSG
+bad value
+MSG
+  exit 2
+fi
+echo $(( n + 1 ))
+SH
+flagged_body heredoc_expansion_still_read 5 <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+cat <<MSG
+next is $(( n + 1 ))
+MSG
+SH
+
+# An exit in a subshell or a pipeline does not leave the script.
+flagged_body case_in_subshell_flagged 4 <<'SH'
+( case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac )
+echo $(( n + 1 ))
+SH
+flagged_body case_in_multiline_subshell_flagged 6 <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)
+echo $(( n + 1 ))
+SH
+flagged_body case_piped_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac | cat
+echo $(( n + 1 ))
+SH
+flagged_body case_redirected_then_piped_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac 2>&1 | cat
+echo $(( n + 1 ))
+SH
+flagged_body case_background_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac &
+echo $(( n + 1 ))
+SH
+flagged_body case_after_and_subshell_flagged 4 <<'SH'
+[ -n "$2" ] && (case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac)
+echo $(( n + 1 ))
+SH
+flagged_body if_piped_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi | cat
+echo $(( n + 1 ))
+SH
+passing_body case_redirected_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac 2>/dev/null
+echo $(( n + 1 ))
+SH
+passing_body case_then_other_pipeline_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac; echo hi | cat
+echo $(( n + 1 ))
+SH
+
+# A list operator above still guards the check across comments and a lone brace.
+flagged_body guard_above_comment_flagged 6 <<'SH'
+[ -n "$2" ] &&
+# why
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+flagged_body guard_above_blank_flagged 6 <<'SH'
+[ -n "$2" ] &&
+
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body guard_above_brace_flagged 5 <<'SH'
+[ -n "$2" ] &&
+{ case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac; }
+echo $(( n + 1 ))
+SH
+passing_body comment_above_unguarded_passes <<'SH'
+[ -n "$2" ] && echo hi
+# why
+
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -259,6 +259,69 @@ HOME="$T/h" bin/iso-reader
 EOF
 expect iso_absent 1 'IBL5_ISO_DIR'
 
+# Assignments with no command after them set nothing for a command.
+tree assign_only <<'EOF'
+PLAN_A="x" PLAN_B="y"
+PLAN_OUT="$(grep "foo bar" file)"
+f() { local IBL5_FOO=1 other=2; }
+g() { local a=1; local PLAN_C="$(cat "a b")" PLAN_D=2; }
+case "$1" in
+    x) PLAN_E=1 PLAN_F=2 ;;
+esac
+if true; then IBL5_G=1 IBL5_H=2; fi
+PLAN_I=1 PLAN_J=2  # both start empty
+EOF
+expect assign_only 0 'OK (1 harnesses'
+tree assign_then_command <<'EOF'
+PLAN_A="x" PLAN_B="y" bin/x
+EOF
+expect assign_then_command 1 '[set] PLAN_A'
+expect assign_then_command 1 '[set] PLAN_B'
+tree assign_nested_command <<'EOF'
+PLAN_A=1 PLAN_OUT="$(IBL5_FOO=1 bin/x "a b")"
+EOF
+expect assign_nested_command 1 '[set] IBL5_FOO'
+tree assign_as_arguments <<'EOF'
+run_scenario one IBL5_FOO=1 other=2
+EOF
+expect assign_as_arguments 1 '[set] IBL5_FOO'
+
+# A word in a trailing comment clears nothing, even after a quoted word on the same line.
+tree comment_unset <<'EOF'
+IBL5_FOO=1 bin/x
+echo hi  # we never unset IBL5_FOO here
+EOF
+expect comment_unset 1 '[set] IBL5_FOO'
+tree comment_unset_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi"  # we don't unset IBL5_FOO "yet"
+EOF
+expect comment_unset_quoted 1 '[set] IBL5_FOO'
+tree comment_env_i <<'EOF'
+IBL5_FOO=1 bin/x  # not under env -i
+EOF
+expect comment_env_i 1 '[set] IBL5_FOO'
+tree comment_home <<'EOF'
+HOME="$T/h" bin/install-shfmt  # no env -i here
+echo hi  # we never unset IBL5_SHFMT_CACHE here
+EOF
+expect comment_home 1 '[home] HOME is faked'
+tree string_hash_unset <<'EOF'
+IBL5_FOO=1 bin/x
+echo "a # b"; unset IBL5_FOO
+EOF
+expect string_hash_unset 0 'OK (1 harnesses'
+
+# Two scripts with one basename: each counts as a reader.
+tree same_basename </dev/null
+mkdir -p "$T/same_basename/bin/one" "$T/same_basename/bin/two"
+READER='d="${IBL5_TWIN_DIR:-$HOME/x}"'
+for d in one two; do printf '%s\n' "$READER" >"$T/same_basename/bin/$d/run"; done
+for d in one two; do
+    printf 'HOME="$T/h" bin/%s/run\n' "$d" >"$T/same_basename/bin/test-x"
+    expect same_basename 1 '[home] HOME is faked, but the caller'"'"'s IBL5_TWIN_DIR'
+done
+
 # Baseline: a listed hit passes, a line with no hit fails, a malformed line is a usage error.
 printf 'test-x set IBL5_FOO\n' >"$T/listed"
 printf 'test-x set IBL5_FOO\ntest-x set IBL5_GONE\n' >"$T/stale"

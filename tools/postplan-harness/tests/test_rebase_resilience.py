@@ -157,6 +157,7 @@ def test_diverged_content_rebase_fails_closed(tmp_path):
         ("fetch", "origin"): (0, ""),
         ("rev-parse", "--verify", f"{local_sha}^{{tree}}"): (0, tree_local + "\n"),
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_remote + "\n"),
+        ("rev-list", "--parents", "-n", "1", remote_sha): (0, f"{remote_sha} {local_sha}\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
     })
@@ -171,6 +172,7 @@ def test_diverged_content_rebase_fails_closed(tmp_path):
         ("fetch", "origin"): (0, ""),
         ("rev-parse", "--verify", f"{local_sha}^{{tree}}"): (0, tree_local + "\n"),
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_remote + "\n"),
+        ("rev-list", "--parents", "-n", "1", remote_sha): (0, f"{remote_sha} {local_sha}\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
     })
@@ -195,6 +197,7 @@ def test_diverged_content_rebase_fails_closed(tmp_path):
         ("fetch", "origin"): (0, ""),
         ("rev-parse", "--verify", f"{local_sha}^{{tree}}"): (0, tree_local + "\n"),
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_remote + "\n"),
+        ("rev-list", "--parents", "-n", "1", remote_sha): (0, f"{remote_sha} {local_sha}\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
     })
@@ -433,6 +436,7 @@ def test_pre_push_guard_blocks_push_on_divergence(tmp_path):
         ("fetch", "origin"): (0, ""),
         ("rev-parse", "--verify", f"{local_sha}^{{tree}}"): (0, tree_local + "\n"),
         ("rev-parse", "--verify", f"{remote_sha}^{{tree}}"): (0, tree_remote + "\n"),
+        ("rev-list", "--parents", "-n", "1", remote_sha): (0, f"{remote_sha} {local_sha}\n"),
         ("ls-remote", "origin", "refs/heads/feat-x"): (1, ""),
         ("rev-parse", "--abbrev-ref", "HEAD"): (0, "feat-x\n"),
     })
@@ -695,14 +699,16 @@ def _series_map(range_diff=_S_RANGE_DIFF_OK, n_local="3", n_remote="3"):
         ("rev-list", "--count", f"{_S_BL}..{_S_LOCAL}"): (0, n_local + "\n"),
         ("rev-list", "--count", f"{_S_BR}..{_S_REMOTE}"): (0, n_remote + "\n"),
         ("range-diff", "--no-color", f"{_S_BL}..{_S_LOCAL}", f"{_S_BR}..{_S_REMOTE}"): (0, range_diff),
+        ("merge-tree", "--write-tree", _S_BR, _S_LOCAL): (0, "TR" + "0" * 38 + "\n"),
+        ("rev-parse", f"{_S_REMOTE}^{{tree}}"): (0, "TR" + "0" * 38 + "\n"),
         ("status", "--porcelain", "--untracked-files=no"): (0, ""),
         ("reset", "--keep", "origin/feat-x"): (0, ""),
         ("rev-parse", "HEAD"): (0, _S_REMOTE + "\n"),
     }
 
 
-_S_ARM_KEYS = [k for k in _series_map() if k[0] in ("merge-base", "rev-list", "range-diff")]
-# 8 keys: 2 merge-base, 3 is-ancestor, 2 rev-list, 1 range-diff
+_S_ARM_KEYS = [k for k in _series_map() if k[0] in ("merge-base", "rev-list", "range-diff", "merge-tree")]
+# 9 keys: 2 merge-base, 3 is-ancestor, 2 rev-list, 1 range-diff, 1 merge-tree
 
 
 def _reconcile_series(tmp_path, run_git):

@@ -666,6 +666,8 @@ case_fix_claim_edges() {
         "hold|a-jay85|true|fixed by 1a2b3c4"
         "file|a-jay85|true|Not fixed in this PR."
         "file|a-jay85|true|Partially fixed in e98f5d865"
+        "file|a-jay85|true|Nothing was fixed in this PR."
+        "file|a-jay85|true|The finding is wrong.%nFixed in name only."
         "file|a-jay85|true|Fixed-width layout is deliberate."
         "file|a-jay85|true|Declined: out of scope.%nFixed in name only."
         "file|a-jay85|false|Fixed in e98f5d865."

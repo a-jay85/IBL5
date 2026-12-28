@@ -2379,6 +2379,9 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
     rederived_for = -1  # attempt slot whose restarted checks were already re-read
+    # (sha, reds, attempt) that a no-change attempt left red
+    given_up: tuple[str, set[str], int] | None = None
+    rerun_names: set[str] = set()  # checks whose failed job the probe really restarted
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2449,11 +2452,11 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 break
             all_red_names = list(outcome.failed)
             refs = cifix.failed_job_refs(gh.pr_checks_json(pr), all_red_names)
-            seen_run_ids = set()
+            rerun_ok: dict[str, bool] = {}
             for run_id, _job_id in refs.values():
-                if run_id not in seen_run_ids:
-                    seen_run_ids.add(run_id)
-                    gh.run_rerun_failed(run_id)
+                if run_id not in rerun_ok:
+                    rerun_ok[run_id] = gh.run_rerun_failed(run_id)
+            rerun_names = {n for n, (run_id, _job_id) in refs.items() if rerun_ok[run_id]}
             # Re-watch
             if mode != "replay":
                 for _ in range(10):
@@ -2492,8 +2495,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 return sha, probe_outcome
             if probe_outcome.exit_code != 8:
                 return sha, probe_outcome
-            # Probe still red — continue loop
+            # Probe still red — continue loop. When the attempt changed nothing, remember its
+            # reds, so the stop below can skip a second paid attempt on the same ones. A
+            # refused body proposal keeps its retry: the fixer can correct the body it wrote.
             outcome = probe_outcome
+            if last == "no-change" and not any(a == attempt for a, _r, _t in refused):
+                given_up = (sha, set(names), attempt)
             last = None
             continue
 
@@ -2575,6 +2582,21 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
                                           unsettled_names, run_started)
             continue
+
+        # No-change stop: the merged, remote-head and restarted-check gates above have run,
+        # so these are finished reds on the commit the fixer already gave up on.
+        if given_up and given_up[0] == sha and set(names) <= given_up[1]:
+            reran = [n for n in names if n in rerun_names]
+            not_rerun = [n for n in names if n not in rerun_names]
+            note = f"ci-fix stopped - attempt {given_up[2]} changed nothing"
+            if reran:
+                note += f"; still red after a rerun: {', '.join(reran)}"
+            if not_rerun:
+                note += f"; still red, not rerun: {', '.join(not_rerun)}"
+            note += f"; {attempt} LLM attempt(s) spent"
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
 
         # Fix attempt
         fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")
@@ -2810,7 +2832,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         survivors = survivors or list(outcome.failed)
     if survivors:
         _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
-    log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
+    log(f"phase7 ci-fix: ceiling reached - {attempt} attempt(s), survivors={survivors}")
     return sha, outcome
 
 

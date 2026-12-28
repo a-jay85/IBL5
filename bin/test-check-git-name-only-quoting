@@ -41,6 +41,9 @@ CASES=(
     since_rename_with_new_unsafe_line
     since_rename_changes_scan_kind
     since_rename_symlink_skips_target
+    since_added_symlink_skips_target
+    since_retargeted_symlink_skips_target
+    since_symlink_beside_unsafe_file
     since_move_out_of_excluded_path
     since_type_change_scans_whole
     since_type_change_to_symlink
@@ -51,9 +54,11 @@ CASES=(
     usage_errors
     all_mode_scans_tracked_tree
     all_mode_honors_excludes
+    all_mode_reads_through_symlink
+    all_mode_wired_in_tests_workflow
     all_mode_rejects_since
     all_mode_rejects_value_form
-    all_mode_flags_wt_up_without_z
+    all_mode_flags_git_helpers_without_z
     gate_common_reads_quoted_name
 )
 
@@ -636,6 +641,85 @@ case_since_rename_symlink_skips_target() {
     want_err "hits=1"
 }
 
+# A new symlink diffs as its link text, which git reports as line 1. The unsafe call sits on
+# line 1 of the target, so pairing that hunk with the target's lines flags it (backlog#2805).
+case_since_added_symlink_skips_target() {
+    local d
+    d="$(casedir since_added_symlink_skips_target)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'git ls-files | sort' >"$d/real.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    ln -s ../real.sh "$d/bin/new.sh"
+    commit_all "$d" add-link
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+}
+
+case_since_retargeted_symlink_skips_target() {
+    local d
+    d="$(casedir since_retargeted_symlink_skips_target)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'echo ok' >"$d/safe.sh"
+    printf '%s\n' 'git ls-files | sort' >"$d/real.sh"
+    ln -s ../safe.sh "$d/bin/l.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    ln -sfn ../real.sh "$d/bin/l.sh"
+    commit_all "$d" retarget
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+}
+
+# Skipping links must not hide real code in the same commit: a new unsafe file, and an
+# unsafe line added to a file that a new link points at. The latter is reported once, under
+# the file's own path.
+case_since_symlink_beside_unsafe_file() {
+    local d
+    d="$(casedir since_symlink_beside_unsafe_file)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'git ls-files | sort' >"$d/real.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo ok' >"$d/bin/t.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    ln -s ../real.sh "$d/bin/l.sh"
+    ln -s t.sh "$d/bin/in.sh"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/t.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/bin/new.sh"
+    commit_all "$d" links-and-code
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:2:" "bin/t.sh:3:"
+    want_err "hits=2"
+}
+
+# --since skips symlinks (backlog#2805), so --all is the run that blocks an unsafe target
+# reached only through a link. real.sh sits outside the scanned paths on purpose.
+case_all_mode_reads_through_symlink() {
+    local d
+    d="$(casedir all_mode_reads_through_symlink)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' >"$d/real.sh"
+    ln -s ../real.sh "$d/bin/l.sh"
+    commit_all "$d" base
+    in_dir "$d" --stats --all
+    want_rc 1
+    want_out "bin/l.sh:2:"
+    want_err "hits=1"
+}
+
+# The --since symlink skip is safe only while CI also runs --all on every pull request.
+case_all_mode_wired_in_tests_workflow() {
+    grep -qE '^[^#]*check-git-name-only-quoting[^#]*--all' "$ROOT/.github/workflows/tests.yml" \
+        || bad "tests.yml no longer runs check-git-name-only-quoting --all"
+}
+
 case_since_rename_quoted_filename() {
     local d
     d="$(casedir since_rename_quoted_filename)"
@@ -748,21 +832,21 @@ case_all_mode_scans_tracked_tree() {
     want_out "bin/foo:2:"
 }
 
-# Mutation case for the whole-tree run: drop -z from the bin/wt-up listing and
+# Mutation case for the whole-tree run: drop -z from the bin/lib/git-helpers.sh listing and
 # --all must name that line.
-case_all_mode_flags_wt_up_without_z() {
+case_all_mode_flags_git_helpers_without_z() {
     local d line
-    d="$(casedir all_mode_flags_wt_up_without_z)"
+    d="$(casedir all_mode_flags_git_helpers_without_z)"
     mkrepo "$d"
-    mkdir -p "$d/bin"
+    mkdir -p "$d/bin/lib"
     sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
-        "$ROOT/bin/wt-up" >"$d/bin/wt-up"
-    line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/wt-up" | cut -d: -f1)"
-    [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/wt-up, got lines '$line'"
+        "$ROOT/bin/lib/git-helpers.sh" >"$d/bin/lib/git-helpers.sh"
+    line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/lib/git-helpers.sh" | cut -d: -f1)"
+    [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/lib/git-helpers.sh, got lines '$line'"
     commit_all "$d" mutant
     in_dir "$d" --all
     want_rc 1
-    want_out "bin/wt-up:$line:"
+    want_out "bin/lib/git-helpers.sh:$line:"
 }
 
 # gate-common.php gateDiffNames reads a name git would quote (core.quotePath) whole.

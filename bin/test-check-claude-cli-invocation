@@ -27,6 +27,8 @@ ISOLATION_BIN="$HERE"
 [ -f "$ISOLATION_BIN/lib/usage-test-isolation.sh" ] || ISOLATION_BIN="$(git rev-parse --show-toplevel)/bin"
 . "$ISOLATION_BIN/lib/usage-test-isolation.sh"
 usage_test_isolate "$T/usage"
+# A caller's IBL5_SHFMT_CACHE must not decide whether the gate finds shfmt in any arm.
+unset IBL5_SHFMT_CACHE
 SCRIPT="$HERE/check-claude-cli-invocation"
 
 OUT=""

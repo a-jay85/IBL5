@@ -60,16 +60,6 @@ po_paths_hold() {
     if [ "$rc" -eq 0 ]; then echo held; else echo auto; fi
 }
 
-# po_plan_hold <plan.md>: `held` when line-1 frontmatter holds `auto_merge: false`
-# or the plan's Critical Files touch UI. The second test matches po_paths_hold,
-# so an issue and a plan are keyed the same way.
-po_plan_hold() {
-    local fm
-    fm=$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^auto_merge:[[:space:]]*false/{f=1} END{print (f?"held":"auto")}' "$1")
-    if [ "$fm" = held ]; then echo held; return 0; fi
-    po_paths_hold "$(po_plan_files "$1")"
-}
-
 po_usage() {
     echo "Usage: bash bin/lib/plan-overlap.sh --files <plan.md> | --groups <plan.md>..." >&2
 }

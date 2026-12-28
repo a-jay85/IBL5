@@ -20,6 +20,14 @@ use EventLog\EventLogger;
  */
 class TradingController implements TradingControllerInterface
 {
+    /**
+     * Highest row counter (players plus picks, both teams) a posted trade offer may send.
+     *
+     * The form has no fixed row count. The two largest real teams draw 66 rows, and every draft
+     * pick in the league plus two full rosters is under 400, so a real form never reaches this.
+     */
+    private const MAX_TRADE_FORM_ROWS = 500;
+
     private TradingServiceInterface $service;
     private TradeOfferRepositoryInterface $offerRepository;
     private TradeOfferInterface $tradeOffer;
@@ -168,6 +176,7 @@ class TradingController implements TradingControllerInterface
             return;
         }
 
+        $this->refuseOutOfRangeCounters($post, $sessionTeam);
         $tradeData = $this->buildTradeData($post, $sessionTeam);
         $this->requireKnownPartner($tradeData['listeningTeam'], $sessionTeam);
 
@@ -212,6 +221,40 @@ class TradingController implements TradingControllerInterface
         }
 
         return $sessionTeam;
+    }
+
+    /**
+     * Redirects (never returns) when a posted row counter could not come from the trade form.
+     *
+     * Both counters bound loops here, in TradeOffer and in TradeCapCalculator. A negative
+     * switchCounter is as costly as a huge one, because the partner-side loops start from it.
+     * The range is checked as a float so a value too big for an int is refused before any cast.
+     *
+     * @param array<string, mixed> $post
+     */
+    private function refuseOutOfRangeCounters(array $post, string $sessionTeam): void
+    {
+        foreach (['fieldsCounter', 'switchCounter'] as $field) {
+            $raw = $post[$field] ?? null;
+            if (!is_numeric($raw)) {
+                continue; // buildTradeData() reads these as 0
+            }
+
+            /** @infection-ignore-all Equivalent: PHP compares a numeric string as a number, so the bounds below read the same without the cast. */
+            $count = (float) $raw;
+            if ($count > -1.0 && $count < self::MAX_TRADE_FORM_ROWS + 1) {
+                continue;
+            }
+
+            $this->auditLogger->warning('trade_offer_counter_out_of_range', [
+                'team' => $sessionTeam,
+                'field' => $field,
+            ]);
+            $listeningTeam = is_string($post['listeningTeam'] ?? null) ? $post['listeningTeam'] : '';
+            // The partner goes into the redirect address, so it must be a real team first.
+            $this->requireKnownPartner($listeningTeam, $sessionTeam);
+            \Utilities\HtmxHelper::redirect('/ibl5/modules.php?name=Trading&op=offertrade&partner=' . rawurlencode($listeningTeam) . '&error=' . rawurlencode('Your trade offer was not sent because the form data was not valid. Reload the trade page and try again.'));
+        }
     }
 
     /**

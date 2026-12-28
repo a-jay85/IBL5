@@ -30,8 +30,9 @@ class DraftView implements DraftViewInterface
      */
     public function renderValidationError(string $errorMessage): string
     {
-        $errorMessage = HtmlSanitizer::safeHtmlOutput($errorMessage);
+        // Match on the raw message: escaping turns the apostrophe in "didn't" into &apos;.
         $retryInstructions = $this->getRetryInstructions($errorMessage);
+        $errorMessage = HtmlSanitizer::safeHtmlOutput($errorMessage);
 
         return '<div class="draft-error">
             <p>Oops, ' . $errorMessage . '</p>

@@ -53,3 +53,27 @@ def test_rebase_overlap_files_and_master_diff(tmp_path):
     assert "+MASTER ONE" in master_diff
     assert "PR SEVEN" not in master_diff
     assert "m.md" not in master_diff
+
+
+def test_rebase_overlap_pr_rename_master_edit(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "master")
+    _write(repo, "a.php", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "mv", "a.php", "b.php")
+    _git(repo, "commit", "-qm", "pr rename")
+    pre_head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "master")
+    _write(repo, "a.php", "MASTER ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+    _git(repo, "commit", "-qam", "master edits")
+    target = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "pr")
+    _git(repo, "rebase", "-q", "master")
+
+    files, master_diff = runner._rebase_overlap(str(repo), pre_head, target)
+
+    assert files == ["a.php", "b.php"]
+    assert "+MASTER ONE" in master_diff

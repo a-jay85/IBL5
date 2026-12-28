@@ -39,8 +39,8 @@
 #  20  a live runner's details (phase, pid, last progress, log link) print right
 #      under its queue row, and a queued plan gets none. A runner whose plan has
 #      no queue file gets its own row at the top of the queue
-#  21  queue rows carry MODEL / MERGE from the plan's frontmatter, with
-#      bin/automouse/queue's defaults (opus / true) when there is none, and the
+#  21  queue rows carry MODEL from the plan's frontmatter, with
+#      bin/automouse/queue's default (opus) when there is none, and the
 #      plan's title on its own indented line under the row
 #  22  characterization: the AUTOMOUSE QUEUE section sits between its header and
 #      UNACCOUNTED HEADLESS SESSIONS, still counts the 2 stale heartbeats, never
@@ -342,7 +342,6 @@ printf 'plan\n' > "$AM/queue/010-live-plan.md"
 cat > "$AM/queue/020-idle-plan.md" <<'PLAN'
 ---
 impl_model: sonnet
-auto_merge: false
 ---
 # Idle plan title
 PLAN
@@ -1094,31 +1093,31 @@ assert_has "automouse: attempts surfaced"     "$OUTPUT" 'attempt 2'
 
 # 7 — the lock DIRECTORY marks the plan in progress; no lock reads queued.
 assert_has "queue: lock dir marks plan in progress" \
-    "$OUTPUT" 'live-plan\.md +[^ ]+ +[^ ]+ +in progress'
+    "$OUTPUT" 'live-plan\.md +[^ ]+ +in progress'
 assert_has "queue: unlocked plan reads queued" \
-    "$OUTPUT" 'idle-plan\.md +[^ ]+ +[^ ]+ +queued'
+    "$OUTPUT" 'idle-plan\.md +[^ ]+ +queued'
 # A lock with no live runner is not work in progress.
 assert_has "queue: usage-gate hold with its marker reads paused" \
-    "$OUTPUT" '‖ +paused-plan\.md +[^ ]+ +[^ ]+ +paused \(usage limit\)$'
+    "$OUTPUT" '‖ +paused-plan\.md +[^ ]+ +paused \(usage limit\)$'
 assert_has "queue: usage-gate hold without its marker reads resumed" \
-    "$OUTPUT" '▶ #3006  resumed-plan\.md +[^ ]+ +[^ ]+ +resumed \(post-plan\)$'
+    "$OUTPUT" '▶ #3006  resumed-plan\.md +[^ ]+ +resumed \(post-plan\)$'
 assert_has "queue: resumed hold with no live post-plan reads stale" \
-    "$OUTPUT" '× +resumed-gone-plan\.md +[^ ]+ +[^ ]+ +stale lock \(post-plan gone\)$'
+    "$OUTPUT" '× +resumed-gone-plan\.md +[^ ]+ +stale lock \(post-plan gone\)$'
 assert_has "queue: lock with a dead runner and no hold reads stale" \
-    "$OUTPUT" '× +stale-lock-plan\.md +[^ ]+ +[^ ]+ +stale lock \(runner gone\)$'
+    "$OUTPUT" '× +stale-lock-plan\.md +[^ ]+ +stale lock \(runner gone\)$'
 assert_has "queue: dead lock on a merged PR says the runner clears it" \
-    "$OUTPUT" '× +merged-plan\.md +[^ ]+ +[^ ]+ +PR merged \(runner clears it\)$'
+    "$OUTPUT" '× +merged-plan\.md +[^ ]+ +PR merged \(runner clears it\)$'
 assert_lacks "queue: no dead-runner lock reads in progress" \
     "$OUTPUT" '(paused|resumed|resumed-gone|stale-lock|merged)-plan\.md .*in progress'
 
-# 21 — MODEL / MERGE / TITLE. The bare plan gets bin/automouse/queue's defaults;
+# 21 — MODEL / TITLE. The bare plan gets bin/automouse/queue's defaults;
 # the frontmatter plan gets its own values and its H1.
 assert_has "queue: header row names every column" \
-    "$OUTPUT" '# PR +PLAN +MODEL +MERGE +STATUS$'
-assert_has "queue: bare plan shows the default model and merge" \
-    "$OUTPUT" 'live-plan\.md +opus +true +in progress'
-assert_has "queue: frontmatter model and merge are read" \
-    "$OUTPUT" 'idle-plan\.md +sonnet +false +queued$'
+    "$OUTPUT" '# PR +PLAN +MODEL +STATUS$'
+assert_has "queue: bare plan shows the default model" \
+    "$OUTPUT" 'live-plan\.md +opus +in progress'
+assert_has "queue: frontmatter model is read" \
+    "$OUTPUT" 'idle-plan\.md +sonnet +queued$'
 # The title is the indented line right under its row. Joined to one line because
 # assert_has runs grep -E, which cannot see across lines.
 assert_has "queue: title sits on its own line under the row" \
@@ -1153,7 +1152,7 @@ assert_lacks "queue: a queued plan has no details under it" \
 # 7b — queue ORDER, not alphabetical. live-plan carries prefix 010, so it leads;
 # alphabetically idle-plan would. Collapsed to one line because assert_has runs
 # grep -E, which cannot see across lines.
-QUEUE_ORDER="$(grep -E '(live|idle)-plan\.md +[^ ]+ +[^ ]+ +(queued|in progress)' <<< "$OUTPUT" \
+QUEUE_ORDER="$(grep -E '(live|idle)-plan\.md +[^ ]+ +(queued|in progress)' <<< "$OUTPUT" \
     | sed -E 's/.*(live|idle)-plan\.md.*/\1/' | tr '\n' ' ')"
 assert_has "queue: rows follow queue order, not the alphabet" \
     "$QUEUE_ORDER" '^live idle '
@@ -1298,9 +1297,9 @@ assert_lacks "links: no OSC 8 escapes in a non-tty capture" "$OUTPUT" '\]8;;'
 # vscode://file scheme so the click opens an editor. Patterns use `[^ ]*` to hop
 # the ESC bytes rather than embedding them, since no URI here contains a space.
 assert_has "links: queue row links to the plan file" \
-    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/010-live-plan\.md[^ ]*live-plan\.md[^ ]* +opus +true +in progress'
+    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/010-live-plan\.md[^ ]*live-plan\.md[^ ]* +opus +in progress'
 assert_has "links: queued (unlocked) row links too" \
-    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/020-idle-plan\.md[^ ]*idle-plan\.md[^ ]* +sonnet +false +queued'
+    "$OUTPUT_LINKS" '8;;vscode://file[^ ]*queue/020-idle-plan\.md[^ ]*idle-plan\.md[^ ]* +sonnet +queued'
 # The scheme swap itself. A file:// URI anywhere on the page means some call site
 # was missed, and the whole point is that a click never reaches the OS file-type
 # association. One assertion covers every link at once.

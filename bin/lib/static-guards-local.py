@@ -119,7 +119,8 @@ def without_harness_lines(run):
 
 def select(steps, sha):
     """Return ([runnable step], [(name, why it is left to CI)])."""
-    known = {"github.event_name": "pull_request", "github.sha": sha}
+    # github.event.before is empty: only a step's push branch reads it, and this run acts as a pull request.
+    known = {"github.event_name": "pull_request", "github.sha": sha, "github.event.before": ""}
     guards, left = [], []
     for step in steps:
         run = step.get("run")

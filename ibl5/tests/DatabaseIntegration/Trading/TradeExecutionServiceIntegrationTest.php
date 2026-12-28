@@ -79,6 +79,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $this->db->query("DELETE FROM nuke_stories WHERE sid > 2");
 
         foreach ($this->createdOfferIds as $offerId) {
+            $this->db->query("DELETE FROM ibl_cash_considerations WHERE trade_offer_id = $offerId");
             $this->db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = $offerId");
             $this->db->query("DELETE FROM ibl_trade_cash WHERE trade_offer_id = $offerId");
             $this->db->query("DELETE FROM ibl_trade_offers WHERE id = $offerId");
@@ -381,9 +382,66 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $result['success'],
             'offseason cash leg must be validated on salary_yr2 (over the hard cap), not salary_yr1'
         );
-        self::assertArrayHasKey('errors', $result, 'must fail on the cap path, before the approval gate is in question');
+        self::assertStringContainsString(
+            'puts the Metros over the hard cap',
+            implode("\n", $result['errors'] ?? []),
+            'must fail on the cap check as well as the cash maximum'
+        );
         self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move when validation fails');
         self::assertSame(2, $this->getPlayerTeamId($pidB));
+    }
+
+    /** The offer was saved before the maximum existed, so only the accept can stop it. */
+    #[DataProvider('cashSenderProvider')]
+    public function testDiscordAcceptRefusesSavedCashAboveTheMaximumAndChangesNothing(string $sender, string $receiver, string $side): void
+    {
+        $pid = 200040068;
+        $this->seedEqualSalaryPlayer($pid, 'Cash Max', 1, 'PG');
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => 0, 'type' => TradeItemType::Cash->value, 'from' => $sender, 'to' => $receiver],
+        ], 'Stars');
+        $cashRepo = new TradeCashRepository($this->db);
+        $cashRepo->insertCashTradeOffer($offerId, $sender, $receiver, 0, 0, 0, 0, 0, 2001);
+        $cashBefore = $cashRepo->getCashTransactionByOffer($offerId, $sender);
+
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::once())
+            ->method('error')
+            ->with(409, 'trade_illegal', "This trade is illegal: the maximum amount of cash that $side can send in any one season is 2000.");
+        $responder->expects(self::never())->method('success');
+
+        $this->discordAcceptController(false)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        self::assertSame(1, $this->getPlayerTeamId($pid), 'no player may move on a refused accept');
+        self::assertSame(0, $this->countLedgerRows($offerId), 'no cash may be booked on a refused accept');
+        self::assertNotNull($cashBefore);
+        self::assertSame($cashBefore, $cashRepo->getCashTransactionByOffer($offerId, $sender));
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
+        self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
+    }
+
+    /** @return array<string, array{string, string, string}> */
+    public static function cashSenderProvider(): array
+    {
+        return [
+            'accepting team pays' => ['Stars', 'Metros', 'your team'],
+            'offering team pays' => ['Metros', 'Stars', 'the other team'],
+        ];
+    }
+
+    public function testAcceptBooksSavedCashAtTheMaximum(): void
+    {
+        $offerId = $this->seedPendingTrade([
+            ['id' => 0, 'type' => TradeItemType::Cash->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ], 'Stars');
+        (new TradeCashRepository($this->db))->insertCashTradeOffer($offerId, 'Metros', 'Stars', 0, 0, 0, 0, 0, 2000);
+
+        $result = $this->service->validateAndExecute($offerId, 'Stars');
+
+        self::assertTrue($result['success']);
+        self::assertSame(2, $this->countLedgerRows($offerId), 'one ledger row for each team');
     }
 
     // ── Helpers ─────────────────────────────────────────────────
@@ -491,6 +549,17 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $stmt->close();
 
         return $offerId;
+    }
+
+    private function countLedgerRows(int $offerId): int
+    {
+        $stmt = $this->db->prepare("SELECT COUNT(*) AS n FROM ibl_cash_considerations WHERE trade_offer_id = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $offerId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        return $row !== null ? (int) $row['n'] : -1;
     }
 
     private function getPlayerTeamId(int $pid): int

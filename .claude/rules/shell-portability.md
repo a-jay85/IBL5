@@ -1,6 +1,6 @@
 ---
 description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
-last_verified: 2026-12-22
+last_verified: 2026-12-27
 paths:
   - "bin/**"
   - ".claude/skills/**/*.md"
@@ -56,7 +56,7 @@ uutils mkdir, the default on Ubuntu 26.04, can report success to both of two rac
 
 - Take a lock with `mkdir "$d" 2>/dev/null && claim_file "$d/pid" printf '%s\n' "$$"`.
 - Remove a lock dir with `rm -rf`. `rmdir` fails once the dir holds a claim file.
-- Reclaim a stale lock with `claim_reclaim <lockdir> <claim-name> <stale-fn> [cmd...]` from the same file. Never run `rm -rf` and a fresh `mkdir` inline. Two runners can both judge one dead lock stale, and the second `rm -rf` then deletes the first runner's fresh lock. The helper takes the sibling mutex `<lockdir>.reclaim.lock`, runs `<stale-fn> <lockdir>` again under it, and only then removes and re-takes the lock. Each site passes its own predicate and claim file name. `bin/test-claim-file` case `reclaim_helper_race_one_owner` runs two real racers through a barrier.
+- Reclaim a stale lock with `claim_reclaim <lockdir> <claim-name> <stale-fn> [cmd...]` from the same file. Never run `rm -rf` and a fresh `mkdir` inline. Two runners can both judge one dead lock stale, and the second `rm -rf` then deletes the first runner's fresh lock. The helper takes the sibling mutex `<lockdir>.reclaim.lock`, runs `<stale-fn> <lockdir>` again under it, and only then removes and re-takes the lock. A mutex left by a killed run is removed through `claim_clear_orphan <mutexdir> <orphan-fn>`, which holds a perl `flock` on the parent directory and repeats the orphan check before it deletes. Without perl it refuses and says so on stderr. `bin/test-claim-file` case `reclaim_helper_race_one_owner` runs two real racers through a barrier. Cases `orphan_race_one_owner_claim` and `orphan_race_one_owner_wtlock` do the same for the orphaned mutex.
 - A launchd job string cannot source a repo file, so `ljob_submit_wrapper_text` claims its marker inline with `(set -C; : > "$marker")`.
 - Test a lock with `claim_file_lying_mkdir_stub`, which writes a `mkdir` that always exits 0. Put its dir first on PATH.
 
@@ -89,7 +89,7 @@ In `.claude/skills/**/*.md` skill files, every fenced `bash` block runs in a sep
 - Use a single block for the whole sequence, or
 - Persist state to a temp file between blocks.
 
-`bin/check-skill-bash-blocks` enforces this rule in CI for `.claude/skills/` and `.claude/review-shared/`. It flags a block that reads a variable it never assigns. It also flags `git` inside `$(...)`, backticks or `<(...)`, which an isolated-worktree session refuses. When a block needs a value the model fills in, write a literal `<placeholder>` or guard the variable as `${VAR:?set VAR first}`. Today's hits sit in a baseline inside the script, and a new hit fails the build.
+`bin/check-skill-bash-blocks` enforces this rule in CI for `.claude/skills/` and `.claude/review-shared/`. It flags a block that reads a variable it never assigns. It also flags `git` inside `$(...)`, backticks or `<(...)`, which an isolated-worktree session refuses. It also fails when a later block in the same file sets a variable to a different scratch directory than the first block did, such as `D=/tmp/a` and then `D=/tmp/b`. Give the second directory its own name, or write `D=<D>` to refer back to the first. When a block needs a value the model fills in, write a literal `<placeholder>` or guard the variable as `${VAR:?set VAR first}`. Today's hits sit in a baseline inside the script, and a new hit fails the build.
 
 **JSON output from skill bash:** use `printf` instead of `echo -e` for JSON strings. `echo -e` interprets escape sequences inconsistently across shells (`\n` in dash vs. bash). `printf '%s\n' "$json"` is safe everywhere.
 

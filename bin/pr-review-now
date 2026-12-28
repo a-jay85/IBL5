@@ -298,7 +298,7 @@ else
         BASH_MAX_TIMEOUT_MS=300000 \
         CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
         PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" PRF_CUT_SHORT_FLAG="$CUT_SHORT_FLAG" \
-        caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
+        caffeinate -s timeout --foreground 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
         --dangerously-skip-permissions \
         --model "$MODEL" --effort "$EFFORT" \
         --name "$LABEL" > "$LOG" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed review runner; the argv word is the prompt file text

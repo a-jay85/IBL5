@@ -6,8 +6,10 @@
 # quoted shell variable instead ("$NAME"). actionlint has no rule for this pattern.
 #
 # Boolean and number workflow inputs are exempt (read from `type:` in the same file):
-# their expansion is a fixed literal. Everything outside a `run:` body (with:, env:,
-# if:, name:, concurrency:) is out of scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
+# their expansion is a fixed literal. A whole-object or computed read of either context
+# (toJSON(inputs), env.*, env[matrix.x]) fails even when every input is typed.
+# Everything outside a `run:` body (with:, env:, if:, name:, concurrency:) is out of
+# scope, as are matrix/steps/needs/secrets and github fields off the deny-list.
 #
 # Deny-list: a github.* reference that overlaps an entry in the awk BEGIN block
 # fails in every run: or script: body, in workflows and composite actions alike.
@@ -23,6 +25,12 @@
 # run:, env:, name:, a comment or a block scalar. Write the character another way.
 # actionlint flags part of this list, in workflow files only.
 #
+# Decoded pass (ADR-0188 addendum, backlog#2393): bin/lib/workflow-run-bodies.py composes
+# each file with PyYAML, and awk pass 3 judges every run: and script: value after YAML
+# decoding. It also rejects explicit tags, a lone carriage return, U+0085, U+2028, U+2029,
+# a byte-order mark, non-UTF-8 text, an expression in a mapping key and a local action
+# outside .github/. It needs a python3 with PyYAML, and exits 2 when the decoder cannot run.
+#
 # Strict mode: a workflow whose top-level on: block names pull_request_target runs
 # with a write token on PR-author-controlled event data, so there ANY ${{ }} inside
 # a run: body fails, github.*, steps.* and needs.* included (ADR-0188 addendum).
@@ -32,7 +40,7 @@
 # repos (ADR-0223 addendum of 2026-11-09). Strict mode stays as defence in depth.
 #
 # Usage: bin/check-workflow-run-interpolation [file ...]
-#   default: .github/workflows/*.yml and .github/actions/*/action.yml
+#   default: .github/workflows/*.yml and *.yaml, and every action.yml or action.yaml under .github/
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -eu
 
@@ -41,6 +49,7 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 Usage: bin/check-workflow-run-interpolation [file ...]
 
 CI gate: no ${{ env.* }} or string-typed ${{ inputs.* }} expression inside a run: body.
+Reading either context whole, such as toJSON(inputs), fails whatever the input types are.
 Pass the value through env: and use a quoted "$NAME" in the shell.
 Strict mode: in a workflow whose on: block names pull_request_target, any ${{ }}
 expression inside a run: body fails.
@@ -50,9 +59,10 @@ Any line with a YAML escape for $ or {, or ending in $\ or ${\, fails.
 
 Arguments:
   [file ...]   workflow or action files to check
-               (default: .github/workflows/*.yml, .github/actions/*/action.yml)
+               (default: .github/workflows/*.yml and *.yaml, and every action.yml
+               or action.yaml under .github/)
 
-Exit codes: 0 = clean, 1 = violation found, 2 = bad usage
+Exit codes: 0 = clean, 1 = violation found, 2 = bad usage or the YAML decoder could not run
 EOF
     exit 0
 fi
@@ -71,18 +81,22 @@ for arg in "$@"; do
 done
 
 if [ "$#" -eq 0 ]; then
-    for f in .github/workflows/*.yml .github/actions/*/action.yml; do
-        [ -f "$f" ] && set -- "$@" "$f"
-    done
+    while IFS= read -r -d '' f; do
+        set -- "$@" "$f"
+    done < <({
+        find -L .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) -print0
+        find -L .github -type f \( -name action.yml -o -name action.yaml \) -print0
+    } 2>/dev/null | sort -zu)
 fi
 
 [ "$#" -gt 0 ] || { echo "check-workflow-run-interpolation: no files to scan" >&2; exit 0; }
 
 # POSIX awk only: Ubuntu's awk is mawk and macOS ships BSD awk.
 read -r -d '' PROG <<'AWK_EOF' || true
-# One file per awk run, passed twice. Pass 1 collects typed inputs, pass 2 scans.
-# typed[] holds only inputs declared type: boolean or type: number.
-FNR == 1 { pass++; inrun = 0; collecting = 1; lastkey = ""; bkey = "run"; pend = "" }
+# One file per awk run: the raw file twice, then its decoded records. Pass 1 collects
+# typed inputs, pass 2 scans raw lines, pass 3 judges the decoded bodies.
+# typed[] holds only inputs declared type: boolean or type: number. Pass 3 refills it.
+FNR == 1 { flush(); pass++; if (pass == 1) src = FILENAME; inrun = 0; collecting = 1; lastkey = ""; bkey = "run"; pend = "" }
 
 BEGIN {
   # Untrusted event data. Each entry denies itself and every descendant, and
@@ -119,8 +133,24 @@ BEGIN {
 }
 
 # envref(x, lc): first env.* or string inputs.* reference in x, else "".
-# lc=1 reads typedl[] (lower-cased names) for the canonical pass.
-function envref(x, lc,    rest, off, abs, pc, ref, name) {
+# lc=1 reads typedl[] (lower-cased names) for the canonical pass, which first
+# denies any env or inputs context not followed by a plain .name: toJSON(env),
+# join(inputs, ','), env.*, env[matrix.x]. No type exemption applies to those,
+# since the whole object or the picked key may hold a string. Only pass 3 makes that
+# check: a raw line can hold '' for one quote, which would make a literal read as code.
+function envref(x, lc,    rest, off, abs, pc, ref, name, post) {
+  rest = x
+  off = 0
+  while (lc && pass == 3 && match(rest, /env|inputs/)) {
+    abs = off + RSTART
+    pc = (abs > 1) ? substr(x, abs - 1, 1) : ""
+    ref = substr(rest, RSTART, RLENGTH)
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+    post = substr(rest, 1, 2)
+    if (pc ~ /[a-z0-9_.-]/ || post ~ /^([a-z0-9_-]|\.[a-z_])/) continue
+    return ref
+  }
   rest = x
   off = 0
   while (match(rest, /(env|inputs)\.[A-Za-z_][A-Za-z0-9_-]*/)) {
@@ -141,20 +171,40 @@ function envref(x, lc,    rest, off, abs, pc, ref, name) {
 }
 
 # canon(e): one spelling per reference. Lower-case; no blanks around . [ ];
-# ['name'] -> .name; [0] and [*] -> .*; leftover 'literals' -> ''.
-function canon(e,    c, inner) {
-  c = tolower(e)
+# ['name'] -> .name; [0] and [*] -> .*; other 'literals' -> ''.
+# Literals are walked left to right first, so a [ or ] inside one is never read as code.
+# A literal is a .name only when [ and ] sit directly around it. A character that no
+# plain name holds becomes _, so matrix['my env'] does not read as the env context.
+function canon(e,    c, i, j, n, rest, inner) {
+  e = tolower(e)
+  n = length(e)
+  c = ""
+  while ((i = index(e, "'")) > 0) {
+    for (j = i + 1; j <= n; j++) {
+      if (substr(e, j, 1) != "'") continue
+      if (substr(e, j + 1, 1) != "'") break
+      j++  # '' is an escaped quote inside the literal
+    }
+    if (j > n) break  # never closed: keep the rest as code, so it is still judged
+    c = c substr(e, 1, i - 1)
+    inner = substr(e, i + 1, j - i - 1)
+    rest = substr(e, j + 1)
+    if (c ~ /\[[[:space:]]*$/ && rest ~ /^[[:space:]]*\]/) {
+      sub(/\[[[:space:]]*$/, "", c)
+      sub(/^[[:space:]]*\]/, "", rest)
+      gsub(/[^a-z0-9_.*-]/, "_", inner)
+      c = c "." inner
+    } else c = c "''"
+    e = rest
+    n = length(e)
+  }
+  c = c e
   gsub(/[[:space:]]+/, " ", c)
   gsub(/ ?\. ?/, ".", c)
   gsub(/ ?\[ ?/, "[", c)
   gsub(/ ?\]/, "]", c)
-  while (match(c, /\['[^']*'\]/)) {
-    inner = substr(c, RSTART + 2, RLENGTH - 4)
-    c = substr(c, 1, RSTART - 1) "." inner substr(c, RSTART + RLENGTH)
-  }
   gsub(/\[[0-9]+\]/, ".*", c)
   gsub(/\[\*\]/, ".*", c)
-  gsub(/'[^']*'/, "''", c)
   return c
 }
 
@@ -188,31 +238,47 @@ function denyref(c,    rest, off, abs, pre, post, ref, i) {
 
 # check(e, lineno): judge one ${{ }} expression. Returns 1 when it reported.
 function check(e, lineno,    c, ref) {
+  if (pass == 3 && (lineno in seen)) return 0  # already failed on this line
   if (strict) {
-    printf "%s:%d: %s in a %s: body of a pull_request_target workflow; any ${{ }} there is shell-injectable, pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, e, bkey
+    printf "%s:%d: %s in a %s: body of a pull_request_target workflow; any ${{ }} there is shell-injectable, pass it through env: and use \"$NAME\" in the shell\n", src, lineno, e, bkey
     fail = 1
+    seen[lineno] = 1
     return 1
   }
   if (index(e, "\\")) {
-    printf "%s:%d: %s holds a backslash in a %s: body expression; a YAML escape there can spell any field, write it without one\n", FILENAME, lineno, e, bkey
+    printf "%s:%d: %s holds a backslash in a %s: body expression; a YAML escape there can spell any field, write it without one\n", src, lineno, e, bkey
     fail = 1
+    seen[lineno] = 1
     return 1
   }
   c = canon(e)
   ref = denyref(c)
   if (ref != "") {
-    printf "%s:%d: ${{ %s }} reads untrusted event data (deny-list entry %s) inside a %s: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref, hitd, bkey
+    printf "%s:%d: ${{ %s }} reads untrusted event data (deny-list entry %s) inside a %s: body; pass it through env: and use \"$NAME\" in the shell\n", src, lineno, ref, hitd, bkey
     fail = 1
+    seen[lineno] = 1
     return 1
   }
   ref = envref(e, 0)
   if (ref == "") ref = envref(canon(e), 1)
   if (ref != "") {
-    printf "%s:%d: ${{ %s }} interpolated into a %s: body; pass it through env: and use \"$NAME\" in the shell\n", FILENAME, lineno, ref, bkey
+    printf "%s:%d: ${{ %s }} interpolated into a %s: body; pass it through env: and use \"$NAME\" in the shell\n", src, lineno, ref, bkey
     fail = 1
+    seen[lineno] = 1
     return 1
   }
   return 0
+}
+
+# unsq(r): the value after a key. When it is a single-quoted YAML scalar that also ends on
+# this line, return the text YAML decodes it to, where '' is one quote. Anything else comes
+# back unchanged: a quote left open would need state that a decoy line could switch on.
+function unsq(r) {
+  if (r !~ /^[[:space:]]*'([^']|'')*'[[:space:]]*$/ && r !~ /^[[:space:]]*'([^']|'')*'[[:space:]]+#/) return r
+  match(r, /'([^']|'')*'/)
+  r = substr(r, RSTART + 1, RLENGTH - 2)
+  gsub(/''/, "'", r)
+  return r
 }
 
 # scanbody(s, lineno): walk s for ${{ ... }}, skipping '...' literals, so a }
@@ -245,11 +311,11 @@ function flush() {
 # They read no parse state, so no earlier line can switch them off.
 function openerrule(s, lineno) {
   if ((" " tolower(s)) ~ /[^\\](\\\\)*\\(x24|x7b|u0024|u007b|u00000024|u0000007b)/) {
-    printf "%s:%d: YAML escape for $ or {, which can spell ${{ once YAML decodes it; write the character another way (in a block script: printf '\\044' for $, '\\173' for {)\n", FILENAME, lineno
+    printf "%s:%d: YAML escape for $ or {, which can spell ${{ once YAML decodes it; write the character another way (in a block script: printf '\\044' for $, '\\173' for {)\n", src, lineno
     fail = 1
   }
   if (s ~ /[$][{]?\\\r/ || s ~ /[$][{]?\\$/) {
-    printf "%s:%d: line ends in $\\ or ${\\; a double-quoted YAML value joins the next line with no space, which can spell ${{\n", FILENAME, lineno
+    printf "%s:%d: line ends in $\\ or ${\\; a double-quoted YAML value joins the next line with no space, which can spell ${{\n", src, lineno
     fail = 1
   }
 }
@@ -303,11 +369,11 @@ pass == 2 {
     match(hdr, /["']?(run|script)["']?[[:space:]]*:$/)
     runind = RSTART - 1
     if (r ~ /^[[:space:]]*\*/) {
-      printf "%s:%d: %s: value is a YAML alias; inline the script so this gate can read it\n", FILENAME, FNR, bkey
+      printf "%s:%d: %s: value is a YAML alias; inline the script so this gate can read it\n", src, FNR, bkey
       fail = 1
       next
     }
-    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(r, FNR)
+    if (r !~ /^[[:space:]]*[|>]([1-9][-+]?|[-+][1-9]?)?[[:space:]]*(#.*)?$/) scanbody(unsq(r), FNR)
     inrun = (r ~ /^[[:space:]]*(#.*)?$/) ? 2 : 1
     next
   }
@@ -320,20 +386,64 @@ pass == 2 {
   }
 }
 
+# Pass 3 reads the walker's records: kind TAB line TAB text. It judges the text GitHub
+# sees after YAML decoding, with the same check() as pass 2. Its typed[] comes from the
+# parsed on: block alone. A name counts as typed when every trigger that declares it
+# types it boolean or number.
+pass == 3 {
+  kind = substr($0, 1, 1)
+  rest = substr($0, 3)
+  tab = index(rest, "\t")
+  ln = substr(rest, 1, tab - 1) + 0
+  txt = substr(rest, tab + 1)
+  if (kind == "H") { split("", typed); split("", typedl) }
+  else if (kind == "T") { typed[txt] = 1; typedl[tolower(txt)] = 1 }
+  else if (kind == "P") { strict = 1; if (!trigline) trigline = ln }
+  else if (kind == "R") { printf "%s:%d: %s\n", src, ln, txt; fail = 1 }
+  else if (kind == "B") { flush(); bkey = txt }
+  else if (kind == "L") scanbody(txt, ln)
+  else if (kind == "Z") done = 1
+  else { printf "%s: unknown decoder record\n", src; fail = 1 }
+}
+
 END {
   flush()
+  if (!done) { printf "%s: decoded output is incomplete; the YAML pass did not finish\n", src; fail = 1 }
   # Trigger deny: GitHub blocks pull_request_target by default for public repos.
   if (strict && trigline) {
-    printf "%s:%d: on: names pull_request_target, which GitHub blocks by default for public repos; use pull_request with an explicit permissions: block (ADR-0223 addendum)\n", FILENAME, trigline > "/dev/stderr"
+    printf "%s:%d: on: names pull_request_target, which GitHub blocks by default for public repos; use pull_request with an explicit permissions: block (ADR-0223 addendum)\n", src, trigline > "/dev/stderr"
     fail = 1
   }
   exit (fail ? 1 : 0)
 }
 AWK_EOF
 
+HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/workflow-run-bodies.py"
+# First interpreter that can import yaml. Homebrew python3 on the Mac ships without it,
+# and launchd job PATHs put Homebrew first. With none, python3 runs and prints why.
+PY=python3
+for c in python3 /usr/local/bin/python3 /usr/bin/python3; do
+    if "$c" -c 'import yaml' >/dev/null 2>&1; then PY="$c"; break; fi
+done
+DEC="$(mktemp -d)"
+trap 'rm -rf "$DEC"' EXIT
+if ! "$PY" "$HELPER" "$DEC" "$@"; then
+    echo "check-workflow-run-interpolation: YAML decoder failed, so no file was judged. It needs python3 with PyYAML (apt: python3-yaml)." >&2
+    exit 2
+fi
+
 rc=0
+i=0
 for f in "$@"; do
-    awk "$PROG" "$f" "$f" || rc=1
+    # An empty file has no records for awk to count passes on, and nothing to run.
+    # BSD awk aborts on bytes that are not UTF-8, so the shell reports that one itself.
+    if grep -q $'^R\t1\tfile is not UTF-8$' "$DEC/$i"; then
+        echo "$f:1: file is not UTF-8"
+        rc=1
+    elif [ -s "$f" ]; then
+        awk "$PROG" "$f" "$f" "$DEC/$i" || rc=1
+    fi
+    i=$((i + 1))
 done
 
 if [ "$rc" -ne 0 ]; then

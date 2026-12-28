@@ -28,8 +28,7 @@
 #                               #   by bin/burndown-loop). post-plan ALWAYS opens the
 #                               #   PR; whether auto-merge ARMS is decided later by the
 #                               #   slim review seat and the /pr-review done marker
-#                               #   (ADR-0328, 0332). A plan's
-#                               #   `auto_merge: false` holds neither post-plan nor the merge.
+#                               #   (ADR-0328, 0332).
 #   bin/post-plan-now --foreground   # run the engine in THIS shell instead of
 #                               #   detaching via launchd; exits with post-plan's own
 #                               #   status. For a supervising caller (bin/automouse/run)
@@ -75,7 +74,8 @@
 # refusal (cd into the right worktree), 9 pre-fire verification
 # refused (bin/lib/prefire-verify failed or is missing), 11 owner-request capture needs a
 # hand pick (bin/capture-intent --auto exit 5), 13 nothing to ship (clean tree, no commits
-# ahead of origin/master), 75 usage-gate pause, 76 GitHub unreachable (git or gh failed),
+# ahead of origin/master), 14 detached HEAD (for example mid-rebase),
+# 75 usage-gate pause, 76 GitHub unreachable (git or gh failed),
 # 143 SIGTERM. Any other value is the harness's crash rc: the run posts the failure comment,
 # sends the crash DM and stops.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -159,8 +159,8 @@ ppn_pause_result() {
 # print it as is. `-s` treats an empty file (a failed write) like a missing one and prints
 # a generic block of the same shape instead. The file is emitted with cat, never eval'd,
 # so its text stays inert. Shipped into the detached job via `declare -f`.
-# bin/automouse/run carries a copy of the generic block; keep the two in
-# step (both pinned by tests).
+# bin/automouse/run carries a copy of the generic block, with --plan added to
+# step 3 because it knows the plan file; keep the rest in step (both pinned by tests).
 blocked_ship_block() {
     local f="$1/blocked-ship.txt"
     if [ -s "$f" ]; then
@@ -414,7 +414,7 @@ Options:
 Exit codes: 0 success, 1 failure, 3 fail-closed wall (no fallback), 5 guard denied,
             7 refused (run from the main checkout, not a worktree),
             11 refused (the owner-request capture needs a hand pick),
-            13 nothing to ship.
+            13 nothing to ship, 14 detached HEAD.
 EOF
     exit 0
 fi
@@ -601,9 +601,15 @@ esac
 SLUG=$(git rev-parse --abbrev-ref HEAD)
 
 case "$SLUG" in
-    master|main|HEAD)
+    master|main)
         echo "post-plan-now: refusing to run on '$SLUG' — switch to the feature branch." >&2
-        exit 1 ;;
+        exit 1 ;; # on master or main
+    HEAD)
+        # Detached HEAD, for example mid-rebase. Its own code, because a retry never
+        # clears it and exit 1 is shared with many other failures (backlog#2761).
+        echo "post-plan-now: refusing to run on '$SLUG' — switch to the feature branch." >&2
+        echo "  The worktree is on a detached HEAD. Finish or abort any rebase, then check the branch out." >&2
+        exit 14 ;;
 esac
 
 # ADR-0062: post-plan commits and pushes. It must never do that in the main checkout.
@@ -644,9 +650,8 @@ fi
 # --auto is the impl agent's automatic closing action. One gate applies only here;
 # a bare (human) invocation always fires, because running it by hand IS the
 # decision to ship. post-plan ALWAYS opens the PR — a "risky" plan is no longer
-# held here; the merge-hold decision now lives in /post-plan's arm step (slim seat,
-# review verdict, /pr-review marker, outcome guard). The plan's `auto_merge: false`
-# is an advisory Phase 6.5 condition there. Either way the post-plan run itself
+# held here; the merge-hold decision now lives in /post-plan's arm step (plan-file
+# guard, slim seat, review verdict, /pr-review marker). Either way the post-plan run itself
 # always runs.
 if [ "$AUTO" -eq 1 ]; then
     # We're already inside a headless/automouse run — the automouse runner fires

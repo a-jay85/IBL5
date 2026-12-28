@@ -267,6 +267,190 @@ grep -rqE '(exit|return)[ (]*13([^0-9]|$)' --include='*.py' \
 nts_check "no harness module uses exit code 13" "$NTS_GREP_RC" 1
 [ "$NTS_FAIL" -eq 0 ] || exit 1
 # nothing-to-ship (post-plan-now rc=13, backlog#2594): end
+
+# post-plan refusals (rc=5 and rc=14, backlog#2761): begin
+NTS_PPN="${NTS_RUN%/automouse/run}/post-plan-now"
+# refusal_spawn <child-rc>: runs the shipped spawn block against a post-plan-now stub that
+# records its argv. Leaves $NTS_T/argv and $NTS_T/status.
+refusal_spawn() {
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/bin/automouse" "$NTS_T/wt" "$NTS_T/plans"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/argv"\nexit %s\n' "$NTS_T" "$1" > "$NTS_T/bin/post-plan-now"
+    chmod +x "$NTS_T/bin/post-plan-now"
+    {
+        printf 'set -euo pipefail\n'
+        printf 'SELF_DIR=%q\nPP_WORKTREE=%q\nPLANS_DIR=%q\n' "$NTS_T/bin/automouse" "$NTS_T/wt" "$NTS_T/plans"
+        printf 'PLAN_NAME=p1.md\nLOG=%q\nCMDPID_FILE=%q\nREMAINING_SECS=20\nPP_STATUS=0\n' "$NTS_T/run.log" "$NTS_T/cmdpid"
+        nts_block postplan-spawn
+        printf 'echo "$PP_STATUS" > %q\n' "$NTS_T/status"
+    } > "$NTS_T/drive.sh"
+    bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts spawn driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+}
+
+# Case: spawn passes --allow-test-only.
+nts_check "spawn: block extracted" "$([ -n "$(nts_block postplan-spawn)" ] && echo yes || echo no)" yes
+refusal_spawn 0
+nts_check "spawn passes --allow-test-only" "$(cat "$NTS_T/argv" 2>/dev/null || true)" \
+    "$(printf '%s\n' --foreground --plan "$NTS_T/plans/p1.md" --allow-test-only)"
+nts_check "spawn: clean child leaves status 0" "$(cat "$NTS_T/status" 2>/dev/null || true)" 0
+rm -rf "$NTS_T"
+
+# Case: spawn keeps the child's exit code.
+refusal_spawn 14
+nts_check "spawn keeps the child's exit code" "$(cat "$NTS_T/status" 2>/dev/null || true)" 14
+rm -rf "$NTS_T"
+
+# Case: the real test-only guard refuses without the flag and proceeds with it.
+NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+mkdir -p "$NTS_T/shim" "$NTS_T/repo/ibl5/tests"
+printf '#!/bin/sh\necho 77\n' > "$NTS_T/shim/gh"; chmod +x "$NTS_T/shim/gh"
+nts_git init -q -b feat "$NTS_T/repo"
+nts_git -C "$NTS_T/repo" commit -q --allow-empty -m base
+nts_git -C "$NTS_T/repo" update-ref refs/remotes/origin/master HEAD
+: > "$NTS_T/repo/ibl5/tests/FooTest.php"
+nts_git -C "$NTS_T/repo" add ibl5/tests/FooTest.php
+nts_git -C "$NTS_T/repo" commit -q -m "test only"
+{
+    printf 'set -euo pipefail\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\n'
+    sed -n '/^# A PR already exists and nothing production-facing changed?/,/^# Owner-request auto-capture (ADR-0339)\./p' "$NTS_PPN"
+} > "$NTS_T/guard.sh"
+nts_check "guard: block extracted" "$(nts_text "$NTS_T/guard.sh" 'exit 5')" yes
+refusal_guard() { # <allow-test-only>: sets NTS_GUARD_RC, writes $NTS_T/guard.err
+    NTS_GUARD_RC=0
+    (cd "$NTS_T/repo" && PATH="$NTS_T/shim:$PATH" FORCE=0 ALLOW_TEST_ONLY="$1" bash "$NTS_T/guard.sh") \
+        > /dev/null 2> "$NTS_T/guard.err" || NTS_GUARD_RC=$?
+}
+refusal_guard 0
+nts_check "test-only guard: refuses without the flag" "$NTS_GUARD_RC" 5
+refusal_guard 1
+nts_check "test-only guard: proceeds with the flag" "$NTS_GUARD_RC" 0
+nts_check "test-only guard: says it proceeds" "$(nts_text "$NTS_T/guard.err" 'working set is test-only; proceeding')" yes
+rm -rf "$NTS_T"
+
+# --- exit 14: detached HEAD ------------------------------------------------
+# rc14_case <kind>: builds a repo with a real linked worktree, runs the shipped rc14 and
+# env-breaker blocks, leaves results in $NTS_T.
+rc14_case() {
+    local kind="$1"
+    NTS_T=$(mktemp -d); NTS_T=$(cd "$NTS_T" && pwd -P)
+    mkdir -p "$NTS_T/night/queue" "$NTS_T/handoff" "$NTS_T/lock" "$NTS_T/wts"
+    : > "$NTS_T/night/queue/p1.md"; : > "$NTS_T/handoff/p1.md.json"; : > "$NTS_T/handoff-present"
+    printf 'earlier line\npost-plan-now: refusing to run on HEAD\n' > "$NTS_T/run.log"
+    nts_git init -q -b master "$NTS_T/repo"
+    echo base > "$NTS_T/repo/f.txt"
+    nts_git -C "$NTS_T/repo" add f.txt
+    nts_git -C "$NTS_T/repo" commit -q -m base
+    nts_git -C "$NTS_T/repo" update-ref refs/remotes/origin/master HEAD
+    nts_git -C "$NTS_T/repo" worktree add -q -b p1 "$NTS_T/wts/p1"
+    if [ "$kind" = rebase ]; then
+        echo branch > "$NTS_T/wts/p1/f.txt"
+        nts_git -C "$NTS_T/wts/p1" commit -q -am branch
+        echo other > "$NTS_T/repo/f.txt"
+        nts_git -C "$NTS_T/repo" commit -q -am other
+        nts_git -C "$NTS_T/wts/p1" rebase -q master > "$NTS_T/rebase.out" 2>&1 || true
+    else
+        nts_git -C "$NTS_T/wts/p1" checkout -q --detach
+        nts_git -C "$NTS_T/wts/p1" commit -q --allow-empty -m work
+        : > "$NTS_T/wts/p1/new.txt"
+    fi
+    {
+        cat <<'EOS'
+set -euo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+EOS
+        nts_fn automouse_branch_for_plan
+        nts_fn automouse_worktree_for_plan
+        nts_fn dispose_plan_postplan_detached_head
+        # An unreadable worktree: neither the handoff nor the slug resolves.
+        if [ "$kind" = unreadable ]; then echo 'automouse_worktree_for_plan() { return 1; }'; fi
+        cat <<'EOS'
+dispose_entry() { mkdir -p "$NIGHTLY_DIR/$2"; mv "$NIGHTLY_DIR/queue/$1" "$NIGHTLY_DIR/$2/$1"; }
+note_skip() { echo "$1" >> "$T/notes"; }
+note_stop() { :; }
+refund_attempt() { echo refund >> "$T/breaker"; }
+write_env_stop_report() { :; }
+phase_env_error() { return 1; }
+phase_stalled() { return 1; }
+REPO="$T"; NIGHTLY_DIR="$T/night"; HANDOFF_DIR="$T/handoff"; LOG="$T/run.log"; WORKTREES_ROOT="$T/wts"
+PLANS_DIR="$T/plans"
+ATTEMPT_FILE="$T/a"; FAILURE_FILE="$T/f"; CAP_REFUND_FILE="$T/c"; PREFIRE_REFUND_FILE="$T/p"
+PP_WORKTREE="$T/wts/p1"; PP_START_MARKER="$T/start"; CURRENT_LOCK="$T/lock"
+PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1; PP_STATUS=14; PP_TERMINAL=0
+PP_PREFIRE_DEFERRED=0; PP_DUR=1; MIN_VIABLE_SECS=60; STALL_KILL_SECS=60
+HANDOFF_FILE="$T/handoff-present"
+for _nts in 1; do
+EOS
+        nts_block postplan-rc14-detached-head
+        echo 'echo "$PP_TERMINAL" > "$T/terminal"'
+        nts_block postplan-env-breaker
+        printf 'echo next > "$T/continued"\ndone\n'
+    } > "$NTS_T/drive.sh"
+    (cd "$NTS_T/repo" && T="$NTS_T" bash "$NTS_T/drive.sh") > "$NTS_T/drive.out" 2>&1 \
+        || { echo "FAIL: nts rc14 $kind driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+    NTS_REPORT="$NTS_T/night/reports/$(date +%Y-%m-%d)-skipped-p1.md"
+}
+
+nts_check "rc14: block extracted" "$([ -n "$(nts_block postplan-rc14-detached-head)" ] && echo yes || echo no)" yes
+
+rc14_case detached
+NTS_SHA=$(nts_git -C "$NTS_T/wts/p1" rev-parse --short HEAD 2>/dev/null || echo gone)
+# rc14: plan moves to skipped/, breaker does not trip
+nts_check "rc14: verdict is terminal" "$(cat "$NTS_T/terminal" 2>/dev/null || true)" 1
+nts_check "rc14: plan moves to skipped/" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "rc14: plan left queue/" "$(nts_has "$NTS_T/night/queue/p1.md")" no
+nts_check "rc14: breaker does not trip" "$(nts_has "$NTS_T/breaker")" no
+nts_check "rc14: loop goes on" "$(nts_has "$NTS_T/continued")" yes
+nts_check "rc14: one skip note" "$(grep -c . "$NTS_T/notes" 2>/dev/null || true)" 1
+nts_check "rc14: plan lock released" "$(nts_has "$NTS_T/lock")" no
+nts_check "rc14: handoff removed" "$(nts_has "$NTS_T/handoff/p1.md.json")" no
+# rc14: worktree and its commit survive, report names them
+nts_check "rc14: worktree survives" "$(nts_has "$NTS_T/wts/p1")" yes
+nts_check "rc14: untracked file survives" "$(nts_has "$NTS_T/wts/p1/new.txt")" yes
+nts_check "rc14: detached commit survives" "$(nts_git -C "$NTS_T/wts/p1" log -1 --format=%s 2>/dev/null || true)" work
+nts_check "rc14: report carries the owner hold" "$(nts_line "$NTS_REPORT" 'automouse-hold: task-report')" yes
+nts_check "rc14: report names the worktree" "$(nts_line "$NTS_REPORT" "Worktree: $NTS_T/wts/p1")" yes
+nts_check "rc14: report names the branch" "$(nts_line "$NTS_REPORT" 'Branch: p1')" yes
+nts_check "rc14: report names the sha" "$(nts_line "$NTS_REPORT" "HEAD sha: $NTS_SHA")" yes
+nts_check "rc14: report counts commits ahead" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/master: 1')" yes
+nts_check "rc14: report counts uncommitted files" "$(nts_line "$NTS_REPORT" 'Uncommitted files: 1')" yes
+nts_check "rc14: re-run step names the plan file" "$(nts_line "$NTS_REPORT" "  4. bin/post-plan-now --plan $NTS_T/plans/p1.md")" yes
+nts_check "rc14: no rebase line without a rebase" "$(nts_text "$NTS_REPORT" 'A rebase is in progress.')" no
+rm -rf "$NTS_T"
+
+rc14_case rebase
+nts_check "rc14: rebase in progress is named" "$(nts_line "$NTS_REPORT" 'A rebase is in progress.')" yes
+rm -rf "$NTS_T"
+
+rc14_case unreadable
+nts_check "rc14: unreadable worktree still moves to skipped/" "$(nts_has "$NTS_T/night/skipped/p1.md")" yes
+nts_check "rc14: unreadable worktree does not abort the caller" "$(nts_has "$NTS_T/continued")" yes
+nts_check "rc14: unreadable sha reads unknown" "$(nts_line "$NTS_REPORT" 'HEAD sha: unknown')" yes
+nts_check "rc14: unreadable commits ahead reads unknown" "$(nts_line "$NTS_REPORT" 'Commits ahead of origin/master: unknown')" yes
+nts_check "rc14: unreadable uncommitted count reads unknown" "$(nts_line "$NTS_REPORT" 'Uncommitted files: unknown')" yes
+rm -rf "$NTS_T"
+
+# only 14 disposes
+NTS_T=$(mktemp -d)
+{
+    printf 'set -euo pipefail\n'
+    cat <<'EOS'
+dispose_plan_postplan_detached_head() { echo "$PP_STATUS" >> "$T/calls"; }
+note_skip() { :; }
+NIGHTLY_DIR="$T"; PLAN_NAME=p1.md; PLAN_SLUG=p1; PP_LOG_BEFORE=1
+for PP_STATUS in $(seq 0 255); do
+    PP_TERMINAL=0
+EOS
+    nts_block postplan-rc14-detached-head
+    printf 'done\n'
+} > "$NTS_T/drive.sh"
+T="$NTS_T" bash "$NTS_T/drive.sh" > "$NTS_T/drive.out" 2>&1 \
+    || { echo "FAIL: nts rc14 sweep driver exited nonzero"; cat "$NTS_T/drive.out"; NTS_FAIL=1; }
+nts_check "only 14 disposes" "$(cat "$NTS_T/calls" 2>/dev/null || true)" 14
+rm -rf "$NTS_T"
+
+[ "$NTS_FAIL" -eq 0 ] || exit 1
+# post-plan refusals (rc=5 and rc=14, backlog#2761): end
 set -u
 _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 [ -n "$(trap -p EXIT)" ] || trap 'rm -rf "$_USAGE_TMP"' EXIT
@@ -274,15 +458,12 @@ _USAGE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/usage-iso.XXXXXX")"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNNER="${RUNNER:-$SCRIPT_DIR/automouse/run}"
-PROMPT="$SCRIPT_DIR/automouse/prompt-postplan"
 FAILED=0
 
-for f in "$RUNNER" "$PROMPT"; do
-    if [ ! -f "$f" ]; then
-        echo "FAIL: cannot find $f"
-        exit 1
-    fi
-done
+if [ ! -f "$RUNNER" ]; then
+    echo "FAIL: cannot find $RUNNER"
+    exit 1
+fi
 
 # --- Extract each function from the runner --------------------------------
 # Same awk idiom as the family: from the column-0 definition line to the first
@@ -1211,60 +1392,19 @@ if [ -f "$H/nightly/queue/my-slug.md" ]; then echo "ok: h8-queue-untouched"
 else echo "FAIL: h8-queue-untouched"; FAILED=1; fi
 
 # ---------------------------------------------------------------------------
-# Group s — bin/automouse/prompt-postplan prose (Phase 6), static
+# Group s — bin/automouse/prompt-impl report names, static
 # ---------------------------------------------------------------------------
 
-# s1: the armed-and-waiting success outcome is named at least twice (Step 4 and Error
-# Handling), so a PR still waiting on checks is never routed to skipped/.
-s1_count=$(grep -c 'waiting on' "$PROMPT" || true)
-if [ "$s1_count" -ge 2 ]; then
-    echo "ok: s1-waiting-named-twice"
-else
-    echo "FAIL: s1-waiting-named-twice — count=$s1_count"
-    FAILED=1
-fi
-
-# s2: skipped/ route for genuine failures still present
-if grep -qF 'NIGHTLY_DIR/skipped/' "$PROMPT"; then
-    echo "ok: s2-skipped-route-intact"
-else
-    echo "FAIL: s2-skipped-route-intact — skipped/ route was removed"
-    FAILED=1
-fi
-
-# s3: code fences are balanced
-s3_odd=$(awk '/^```/{n++} END{print n%2}' "$PROMPT")
-if [ "$s3_odd" -eq 0 ]; then
-    echo "ok: s3-fences-balanced"
-else
-    echo "FAIL: s3-fences-balanced — odd number of fences"
-    FAILED=1
-fi
-
-# s4: Step 1 validates the handoff's required keys (same jq -e filter as prompt-impl)
-# Both grep -qF fragments are exact text on purpose: the filter must stay identical to
-# prompt-impl's, so reformatting those prompt lines should be a deliberate, reviewed change.
-# When you reformat them in prompt-postplan, update these two fragments to match.
-if grep -qF "jq -e '[.slug, .worktree, .branch, .plan_file]" "$PROMPT" \
-   && grep -qF '| all(type == "string" and length > 0)'"'"' "$HF" > /dev/null' "$PROMPT"; then
-    echo "ok: s4-handoff-key-filter-present"
-else
-    echo "FAIL: s4-handoff-key-filter-present — jq required-key filter missing from prompt-postplan"
-    FAILED=1
-fi
-
-# s5: both prompts name reports after the plan file. A title-derived name dropped a
+# s5: prompt-impl names reports after the plan file. A title-derived name dropped a
 # route slug's timestamp, so bin/jsb-parity-watch never saw the done report.
-for s5_prompt in "$SCRIPT_DIR/automouse/prompt-impl" "$PROMPT"; do
-    s5_name=$(basename "$s5_prompt")
-    if grep -qF '`<plan-name>` is `$PLAN_FILE` without `.md`' "$s5_prompt" \
-       && ! grep -qE -- '-(done|skipped|error)-<slug>' "$s5_prompt"; then
-        echo "ok: s5-report-names-use-plan-file ($s5_name)"
-    else
-        echo "FAIL: s5-report-names-use-plan-file — $s5_name must name reports after \$PLAN_FILE"
-        FAILED=1
-    fi
-done
+s5_prompt="$SCRIPT_DIR/automouse/prompt-impl"
+if grep -qF '`<plan-name>` is `$PLAN_FILE` without `.md`' "$s5_prompt" \
+   && ! grep -qE -- '-(done|skipped|error)-<slug>' "$s5_prompt"; then
+    echo "ok: s5-report-names-use-plan-file (prompt-impl)"
+else
+    echo "FAIL: s5-report-names-use-plan-file — prompt-impl must name reports after \$PLAN_FILE"
+    FAILED=1
+fi
 
 # ---------------------------------------------------------------------------
 # Group f — postplan_no_worktree_dispose_if_merged (stubbed collaborators)
@@ -2017,11 +2157,11 @@ else
     FAILED=1
 fi
 
-# classify_case <label> <status> <dur>: evals the classifier region in a subshell and prints
+# classify_case <label> <status> <dur> [<refused PR state>]: evals the classifier region in a subshell and prints
 # the call log, one word per call. The fixture is the 2026-11-04 attempt: handoff present,
 # MIN_VIABLE_SECS=60, the harness rc from 2026-11-04-8163.log.
 classify_case() {
-    local label="$1" status="$2" dur="$3" calls
+    local label="$1" status="$2" dur="$3" refused_pr="${4:-}" calls
     calls=$(mktemp)
     (
         # shellcheck disable=SC2034  # these vars are read by the eval'd region
@@ -2039,6 +2179,11 @@ classify_case() {
         phase_stalled() { return 1; }
         postplan_no_worktree_dispose_if_merged() { return 1; }
         usage_marker_find() { return 1; }
+        model_refusal_present() { [ -n "$refused_pr" ]; }
+        plan_still_queued() { return 0; }
+        automouse_pr_state() { AUTOMOUSE_PR_HIT="$refused_pr https://example.invalid/pr/1"; echo "$AUTOMOUSE_PR_HIT"; }
+        write_refusal_report() { echo refusal_report >> "$calls"; }
+        PP_REFUSAL_FILE="$calls.refusal"
         automouse_branch_for_plan() { :; }
         # shellcheck disable=SC2043  # one-pass loop gives the region's `break` a target
         for _once in 1; do
@@ -2082,6 +2227,32 @@ if grep -qF 'refund' <<< "$CLASSIFY_OUT" && grep -qF 'note_stop' <<< "$CLASSIFY_
     echo "ok: c3-rc76-95s-env-stop"
 else
     echo "FAIL: c3-rc76-95s-env-stop — $CLASSIFY_OUT"
+    FAILED=1
+fi
+
+# c4: a refused ship step that already has a PR is an outcome, even in under a minute with
+# the handoff still there. The breaker must not refund it and stop the run.
+classify_case c4 1 20 OPEN
+if [ "$CLASSIFY_OUT" = "refusal_report note_failure fellthrough " ]; then
+    echo "ok: c4-refused-open-pr-20s-keeps-running"
+else
+    echo "FAIL: c4-refused-open-pr-20s-keeps-running — $CLASSIFY_OUT"
+    FAILED=1
+fi
+classify_case c4 1 20 MERGED
+if [ "$CLASSIFY_OUT" = "fellthrough " ]; then
+    echo "ok: c4-refused-merged-pr-20s-keeps-running"
+else
+    echo "FAIL: c4-refused-merged-pr-20s-keeps-running — $CLASSIFY_OUT"
+    FAILED=1
+fi
+
+# c5: the same 20 s exit with no refusal still trips the breaker.
+classify_case c5 1 20
+if grep -qF 'env_stop' <<< "$CLASSIFY_OUT" && ! grep -qF 'fellthrough' <<< "$CLASSIFY_OUT"; then
+    echo "ok: c5-rc1-20s-not-refused-env-stop"
+else
+    echo "FAIL: c5-rc1-20s-not-refused-env-stop — $CLASSIFY_OUT"
     FAILED=1
 fi
 
@@ -2257,6 +2428,148 @@ if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl"
 else
     echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
 fi
+
+# ---------------------------------------------------------------------------
+# Group r: the post-plan arm for a refused ship step (backlog#2421)
+# ---------------------------------------------------------------------------
+PR_REGION=$(awk '/# postplan-refusal: begin/ {c=1; next} /# postplan-refusal: end/ {c=0} c' "$RUNNER")
+if [ -z "$PR_REGION" ]; then
+    echo "FAIL: r0-postplan-refusal-region-empty"; FAILED=1
+else
+    echo "ok: r0-postplan-refusal-region"
+fi
+PR_MRP=$(extract_fn model_refusal_present)
+[ -n "$PR_MRP" ] || { echo "FAIL: r0-model_refusal_present-extract"; FAILED=1; }
+
+# pr_case <label> <PP_STATUS> <marker yes|no> <gh mode> <want disposes> <want PP_TERMINAL> [<want open-PR reports>]
+pr_case() {
+    local label=$1 status=$2 marker=$3 mode=$4 want_calls=$5 want_term=$6 want_reports=${7:-0} d out rep
+    d=$(make_fixture)
+    rep="$d/reports/$(date +%Y-%m-%d)-skipped-p.md"
+    printf 'blocked report\n' > "$rep"
+    [ "$marker" = no ] || printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$d/.refusal"
+    out=$(
+        eval "$PR_MRP"
+        NIGHTLY_DIR=$d; QUEUE_DIR=$d/queue; HANDOFF_DIR=$d/handoff; LOG=$d/run.log
+        PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=$status; PP_TERMINAL=0; PP_LOG_BEFORE=0
+        PP_REFUSAL_FILE=$d/.refusal
+        export STUB_MODE=$mode
+        plan_still_queued() { return 0; }
+        dispose_refused_plan() { printf '%s\n' "$*" >> "$d/disposed"; }
+        write_refusal_report() { printf '%s\n' "$*" >> "$d/reported"; }
+        note_failure() { printf '%s\n' "$*" >> "$d/noted"; }
+        set -euo pipefail
+        eval "$PR_REGION"
+        printf '%s' "$PP_TERMINAL"
+    ) || out="rc=$?"
+    local calls=0
+    [ ! -f "$d/disposed" ] || calls=$(grep -c '^p.md .* postplan 0$' "$d/disposed" || true)
+    if [ "$out" = "$want_term" ] && [ "$calls" -eq "$want_calls" ] && [ ! -e "$d/.refusal" ]; then
+        echo "ok: $label"
+    else
+        echo "FAIL: $label (terminal=$out disposes=$calls)"; FAILED=1
+    fi
+    local reports=0 notes=0 url_reports=0
+    if [ -f "$d/reported" ]; then
+        reports=$(grep -c . "$d/reported" || true)
+        url_reports=$(grep -cF ' https://example.invalid/pr/1' "$d/reported" || true)
+    fi
+    [ ! -f "$d/noted" ] || notes=$(grep -c . "$d/noted" || true)
+    if [ "$reports" -eq "$want_reports" ] && [ "$url_reports" -eq "$want_reports" ] \
+       && [ "$notes" -eq "$want_reports" ]; then
+        echo "ok: $label-open-pr-report"
+    else
+        echo "FAIL: $label-open-pr-report (reports=$reports with-url=$url_reports notes=$notes)"; FAILED=1
+    fi
+    if [ "$status" -eq 3 ]; then
+        if grep -qF 'ship step was refused' "$rep"; then
+            echo "ok: $label-report-line"
+        else
+            echo "FAIL: $label-report-line"; FAILED=1
+        fi
+    fi
+    rm -rf "$d"
+}
+pr_case r1-status1-refused-no-pr 1 yes none 1 1
+pr_case r2-status1-refused-open-pr 1 yes open 0 1 1
+pr_case r3-status1-no-file 1 no none 0 0
+pr_case r4-status0-refused 0 yes none 0 0
+pr_case r5-status3-refused 3 yes none 0 0
+pr_case r7-status1-refused-gh-error 1 yes error 0 0
+pr_case r8-status1-refused-merged-pr 1 yes merged 0 1
+# r10: the PR is found once and every later lookup fails. The refusal is still reported.
+R10_REAL=$(extract_fn automouse_pr_state)
+automouse_pr_state() {
+    if [ -e "$NIGHTLY_DIR/.looked-up" ]; then AUTOMOUSE_PR_LOOKUP_FAILED=1; return 1; fi
+    : > "$NIGHTLY_DIR/.looked-up"
+    AUTOMOUSE_PR_LOOKUP_FAILED=0
+    AUTOMOUSE_PR_HIT="OPEN https://example.invalid/pr/1"
+    printf '%s\n' "$AUTOMOUSE_PR_HIT"
+}
+pr_case r10-status1-refused-open-pr-later-lookups-fail 1 yes open 0 1 1
+eval "$R10_REAL"
+
+# r6: the real disposal writes a held report that quotes the RESULT line.
+D=$(make_fixture)
+printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$D/.refusal"
+printf 'RESULT: example line\n' > "$D/run.log"
+(
+    for fn in model_refusal_present refusal_worktrees write_refusal_report dispose_refused_plan problem_hold_marker; do
+        eval "$(extract_fn "$fn")"
+    done
+    NIGHTLY_DIR=$D; QUEUE_DIR=$D/queue; HANDOFF_DIR=$D/handoff; LOG=$D/run.log; REPO=$D/IBL5
+    PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=1; PP_TERMINAL=0; PP_LOG_BEFORE=0
+    PP_REFUSAL_FILE=$D/.refusal
+    ATTEMPT_FILE=$D/queue/p.md.attempts; FAILURE_FILE=$D/queue/p.md.failure
+    CAP_REFUND_FILE=$D/queue/p.md.cap-refunds; PREFIRE_REFUND_FILE=$D/x1
+    PLAN_DEFECT_FILE=$D/x2; ENV_REPORT_FILE=$D/x3
+    PLANS_DIR=$D/plans; WORKTREES_ROOT=$D/worktrees
+    export STUB_MODE=none
+    plan_still_queued() { return 0; }
+    note_skip() { :; }
+    reap_empty_worktree() { :; }
+    set -euo pipefail
+    eval "$PR_REGION"
+) || { echo "FAIL: r6-real-dispose-rc"; FAILED=1; }
+PR_REP="$(report_of_skip() { local f; for f in "$D"/reports/*-skipped-p.md; do printf '%s' "$f"; return 0; done; }; report_of_skip)"
+if [ -e "$D/skipped/p.md" ] && [ ! -e "$D/handoff/p.md.json" ] \
+   && grep -qF 'Result line: RESULT: example line' "$PR_REP" \
+   && grep -qxF 'automouse-hold: task-report' "$PR_REP"; then
+    echo "ok: r6-real-dispose-report"
+else
+    echo "FAIL: r6-real-dispose-report"; cat "$PR_REP" 2>/dev/null; FAILED=1
+fi
+rm -rf "$D"
+
+# r9: with an open PR the real functions report the refusal and skip nothing.
+D=$(make_fixture)
+printf 'automouse-model-refusal: v1\nsignal=harness\n' > "$D/.refusal"
+(
+    for fn in model_refusal_present refusal_worktrees write_refusal_report dispose_refused_plan problem_hold_marker; do
+        eval "$(extract_fn "$fn")"
+    done
+    NIGHTLY_DIR=$D; QUEUE_DIR=$D/queue; HANDOFF_DIR=$D/handoff; LOG=$D/run.log; REPO=$D/IBL5
+    PLANS_DIR=$D/plans; WORKTREES_ROOT=$D/worktrees
+    PLAN_NAME=p.md; PLAN_SLUG=p; PP_STATUS=1; PP_TERMINAL=0; PP_LOG_BEFORE=0
+    PP_REFUSAL_FILE=$D/.refusal
+    export STUB_MODE=open
+    plan_still_queued() { return 0; }
+    note_failure() { :; }
+    set -euo pipefail
+    eval "$PR_REGION"
+) || { echo "FAIL: r9-open-pr-rc"; FAILED=1; }
+PR_REP=""
+for f in "$D"/reports/*-refused-p.md; do [ ! -f "$f" ] || PR_REP=$f; done
+if [ -e "$D/queue/010-p.md" ] && [ -n "$PR_REP" ] \
+   && grep -qF 'https://example.invalid/pr/1' "$PR_REP" \
+   && grep -qF 'may be unreviewed' "$PR_REP" \
+   && ! grep -qF 'The plan was skipped' "$PR_REP" \
+   && ! compgen -G "$D/skipped/*" > /dev/null; then
+    echo "ok: r9-open-pr-report"
+else
+    echo "FAIL: r9-open-pr-report"; [ -z "$PR_REP" ] || cat "$PR_REP"; FAILED=1
+fi
+rm -rf "$D"
 
 # ---------------------------------------------------------------------------
 # Group own — claim-time PR ownership (backlog#2528). Keep it last: it sets

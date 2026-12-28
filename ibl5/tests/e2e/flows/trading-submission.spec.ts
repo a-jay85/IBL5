@@ -356,6 +356,53 @@ test.describe('Trade submission: cash-only trade (API)', () => {
     createdOfferIds = await collectNewOfferIds(page, existingIds);
   });
 
+  test('submit the maximum cash amount via the form', async ({ appState, page }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+    // Collect ids first: the helper may leave the offer form.
+    const existingIds = await collectOfferIdSet(page);
+    const fd = await findPartner(page, () => true);
+    expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+    // A later season keeps the 2000 out of the current-season cap check.
+    expect(fd!.cashEndYear).toBeGreaterThan(fd!.cashStartYear);
+
+    const cashInput = page.locator(
+      `form[name="Trade_Offer"] input[name="userSendsCash${fd!.cashEndYear}"]`,
+    );
+    await expect(cashInput).toHaveAttribute('max', '2000');
+    // The cash inputs sit behind each team card's Cash tab; the user's card is first.
+    const cashTabs = page.locator('form[name="Trade_Offer"] button[data-panel="cash"]');
+    await cashTabs.nth(0).click();
+    await cashInput.fill('2000');
+    // The submit button stays disabled until both teams send something.
+    await cashTabs.nth(1).click();
+    await page
+      .locator(`form[name="Trade_Offer"] input[name="partnerSendsCash${fd!.cashEndYear}"]`)
+      .fill('100');
+
+    await submitFormAndAssertEffect(page, {
+      submit: async () => {
+        await Promise.all([
+          page.waitForURL(/result=offer_sent/),
+          page.locator('form[name="Trade_Offer"] button[type="submit"]').click(),
+        ]);
+      },
+      expectSameSpot: async () => {
+        await expect(page.locator('.ibl-alert--success')).toBeVisible();
+        await assertNoPhpErrors(page, 'after maximum cash submission');
+      },
+      readBack: async () => {
+        const newIds = await collectNewOfferIds(page, existingIds);
+        createdOfferIds.push(...newIds);
+        expect(newIds).toHaveLength(1);
+        const card = page
+          .locator('.trade-offer-card')
+          .filter({ has: page.locator(`[data-preview-offer="${newIds[0]}"]`) });
+        await expect(card).toContainText(/2,?000/);
+      },
+    });
+  });
+
   test.afterAll(async ({ request }) => {
     for (const id of createdOfferIds) {
       await rejectOfferSafe(request, id, '', '');
@@ -446,6 +493,29 @@ test.describe('Trade submission: validation errors', () => {
     await expect(page.locator('.ibl-alert--error')).toBeVisible();
     await assertNoPhpErrors(page, 'on trade error page');
   });
+
+  for (const { side, userAmount, partnerAmount, message } of [
+    { side: 'the user', userAmount: 5000, partnerAmount: 0, message: 'maximum amount of cash that your team can send' },
+    { side: 'the partner', userAmount: 0, partnerAmount: 2001, message: 'maximum amount of cash that the other team can send' },
+  ]) {
+    test(`cash above maximum from ${side} is refused and saves no offer`, async ({ appState, page, request }) => {
+      await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+
+      const existingIds = await collectOfferIdSet(page);
+      const fd = await findPartner(page, () => true);
+      expect(fd, 'CI seed must provide a trade partner').toBeTruthy();
+
+      const token = await getCsrfToken(page);
+      // Last cash season, so the hard cap cannot be what refuses the offer.
+      const cashYear = fd!.cashEndYear;
+      const body = buildFormBody(fd!, [], { [cashYear]: userAmount }, { [cashYear]: partnerAmount }, token);
+      const location = await submitOffer(request, body);
+
+      expect(location).not.toContain('result=offer_sent');
+      expect(decodeURIComponent(location)).toContain(message);
+      expect(await collectNewOfferIds(page, existingIds)).toEqual([]);
+    });
+  }
 
   test('empty offer is refused with an error', async ({
     appState,

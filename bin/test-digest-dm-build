@@ -245,7 +245,7 @@ DOTS="$(printf '·%.0s' $(seq 1 1200))"
 run "$SCRATCH/f11"
 _m="$(printf '%s\n' "$OUT" | sed -n 's/^\*\*What changed:\*\* //p')"
 eq "1000 characters" "${#_m}" "1000"
-printf '%s' "$_m" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+printf '%s' "$_m" | iconv -f UTF-8 -t UTF-8 2>/dev/null | cat >/dev/null \
     && ok || fail "truncated value is not valid UTF-8"
 jq -n --arg m "$_m" '{content:{message:$m}}' >/dev/null 2>&1 \
     && ok || fail "jq --arg rejected the truncated value"

@@ -72,6 +72,7 @@
 1 bin/test-pr-burndown-read
 1 bin/test-pr-ci-key
 1 bin/test-pr-fix-job-prompt
+1 bin/test-pr-fix-job-repeat-class
 1 bin/test-launchd-health-check
 1 bin/test-ci-checks-green
 1 bin/test-overlap-retest
@@ -158,6 +159,7 @@
 2 bin/test-architect-contract-split
 2 bin/test-after-merge-checklist
 2 bin/test-rehearsal-clone-fallback
+2 bin/test-wt-bring-up
 2 bin/test-wt-preview
 2 bin/test-launchd-health-cron-setup
 2 bin/test-check-xml-class-refs
@@ -178,12 +180,14 @@
 2 bin/test-check-workflow-checkout
 2 bin/test-check-workflow-concurrency-key
 2 bin/test-check-workflow-run-interpolation
+2 bin/test-workflow-run-bodies
 2 bin/test-default-branch-agnostic
 2 bin/test-check-e2e-fixture-drift
 2 bin/test-website-affecting
 2 bin/test-bug-pipeline-test-env
 2 bin/test-automouse-repeat-failure
 2 bin/test-check-registry-trigger-rows
+2 bin/test-check-rules-byte-budget
 2 bin/test-check-skill-bash-blocks
 2 bin/test-check-test-case-conventions
 2 ibl5/bin/test-flake-ledger

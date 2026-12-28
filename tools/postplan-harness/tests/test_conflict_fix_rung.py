@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from harness import conflict_fix
+from harness.conflict import resolve_one
 from harness.adapters.llm import MODEL_MAP
 from harness.conflict_fix import (
     FIX_SUMMARY_CAP,
@@ -35,6 +36,8 @@ from harness.conflict_ladder import (
 from harness.state import HarnessError
 from test_conflict_ladder import (  # noqa: F401  (key is a fixture)
     _KEEPME_PROOF,
+    _make_temp_file,
+    _StubRun,
     _a_repo,
     _build_merge_repo,
     _ctx,
@@ -383,6 +386,34 @@ def test_fix_rung_not_reached_after_usage_limit(tmp_path, key):
     assert not Path(marker_path(ctx.state_dir, key)).exists()
 
 
+def test_no_later_rung_after_refusal(tmp_path, key):
+    d, pre, master, merge, llm, ctx, _ = _fix_ladder(tmp_path, key, _OK_REPLY, _edit_keepme)
+
+    def refused(c, p):
+        raise HarnessError("llm-refusal", "refused")
+
+    out = run_ladder(ctx, _KEEPME_PROOF, (("session", refused), make_fix_rung("feat")))
+    assert list(out.trail) == ["session: llm-refusal: refused"]
+    assert llm.tooled_argvs == []
+    assert not Path(marker_path(ctx.state_dir, key)).exists()
+
+
+def test_refusal_in_resolve_loop_makes_one_call(tmp_path):
+    _make_temp_file(str(tmp_path), "a.txt", "resolved content\n")
+    calls = []
+
+    class _Refusing:
+        def call_tooled(self, purpose, model, prompt, *, cwd, **kw):
+            calls.append(purpose)
+            raise HarnessError("llm-refusal", "refused")
+
+    with pytest.raises(HarnessError) as err:
+        resolve_one(_Refusing(), _StubRun(str(tmp_path)), worktree=str(tmp_path),
+                    key="unused-refusal", path="a.txt")
+    assert err.value.kind == "llm-refusal"
+    assert len(calls) == 1
+
+
 def test_default_rungs_ends_with_fix():
     assert [name for name, _ in default_rungs("feat")] == [
         "regen", "opus-retry", "session", "sonnet-fix"]
@@ -554,6 +585,44 @@ def test_rebase_onto_fix_rung_failure_restores_branch(make_repo, tmp_path):
     assert _lgit(fx.d, "rev-parse", "HEAD").stdout.strip() == fx.pre
     assert _lgit(fx.d, "status", "--porcelain").stdout.strip() == ""
     assert live.last_conflict_rung == "exhausted"
+
+
+def test_rebase_onto_refusal_restores_branch(make_repo, tmp_path):
+    fx = _compose_repo(make_repo)
+    llm = _fix_handlers(fx, _writer(_COMPOSE, fx.full, reply=_OK_REPLY))
+
+    def refused(purpose, model, prompt, **kw):
+        raise HarnessError("llm-refusal", "refused")
+
+    llm.call_tooled = refused
+    live = LiveGit(fx.d, llm=llm, state_dir=str(tmp_path / "state"))
+
+    with pytest.raises(HarnessError) as ei:
+        live.rebase_onto()
+
+    assert ei.value.kind == "llm-refusal"
+    assert _lgit(fx.d, "rev-parse", "HEAD").stdout.strip() == fx.pre
+    assert _lgit(fx.d, "status", "--porcelain").stdout.strip() == ""
+    assert not (Path(fx.d) / ".git" / "rebase-merge").exists()
+
+
+def test_rebase_onto_ladder_refusal_keeps_its_kind(make_repo, tmp_path, monkeypatch):
+    fx = _compose_repo(make_repo)
+    llm = _fix_handlers(fx, _writer(_COMPOSE, fx.full, reply=_OK_REPLY))
+
+    def refused(c, p):
+        raise HarnessError("llm-refusal", "refused")
+
+    monkeypatch.setattr("harness.conflict_ladder.default_rungs",
+                        lambda branch: (("session", refused),))
+    live = LiveGit(fx.d, llm=llm, state_dir=str(tmp_path / "state"))
+
+    with pytest.raises(HarnessError) as ei:
+        live.rebase_onto()
+
+    assert ei.value.kind == "llm-refusal"
+    assert _lgit(fx.d, "rev-parse", "HEAD").stdout.strip() == fx.pre
+    assert _lgit(fx.d, "status", "--porcelain").stdout.strip() == ""
 
 
 def test_rebase_onto_omits_fix_summary_when_proof_never_ran(make_repo, tmp_path):

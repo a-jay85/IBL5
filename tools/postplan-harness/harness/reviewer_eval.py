@@ -34,10 +34,17 @@ from .state import Finding, HarnessError, UsageLedger
 
 LINE_WINDOW = 5
 SCORE_LINE_PREFIX = "reviewer-eval"
+# Inherited, these override `git -C` and point git at the caller's repo.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
 
 
 class EvalUsageError(ValueError):
     """Bad input or corpus; CLI maps this to exit 2."""
+
+
+def _base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
 
 
 def normalize_path(p: str) -> str:
@@ -201,7 +208,8 @@ def read_worktree(root: Path, rel: str) -> Optional[bytes]:
 
 
 def _git(root: Path, *argv: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, check=False)
+    return subprocess.run(["git", "-C", str(root), *argv], capture_output=True, check=False,
+                          env=_base_env())
 
 
 def read_git_ref(root: Path, ref: str, rel: str) -> Optional[bytes]:
@@ -426,7 +434,8 @@ _FIX_SUBJECT_RE = re.compile(r"^(fix|revert|Revert)")
 
 def _gitt(root: Path, *argv: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *argv],
-                          capture_output=True, text=True, errors="replace", check=False)
+                          capture_output=True, text=True, errors="replace", check=False,
+                          env=_base_env())
 
 
 def diff_line_sets(root: Path, commit: str, path: str,
@@ -675,7 +684,7 @@ def case_input(root: Path, commit: str) -> tuple[dict, str]:
 def extract_tree(root: Path, commit: str, dest: Path) -> None:
     """Write `commit`'s tree into `dest` with `git archive`; it reads the object store only."""
     p = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_base_env())
     try:
         with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
             if hasattr(tarfile, "data_filter"):
@@ -805,6 +814,12 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
             findings, degraded = run_case(root, case, llm, log, err=err)
         except EvalUsageError as e:
             findings, degraded = [], f"error: {e}"
+        except HarnessError as e:
+            # A refusal is about this case's input, so a re-run would stop here again. A usage
+            # limit or an expired login hits every case and still ends the run.
+            if e.kind != "llm-refusal":
+                raise
+            findings, degraded = [], e.kind
         if degraded:
             errored.append((case["id"], degraded))
         return findings, degraded
@@ -1230,11 +1245,12 @@ def _check_claim_strict(root: Path, base: str, head: str, body_loader: Callable[
     return 0
 
 
-def _gh_body_loader(gh: str, pr: str) -> Callable[[], str]:
+def _gh_body_loader(gh: str, pr: str, root: Path) -> Callable[[], str]:
     def load() -> str:
         try:
             r = subprocess.run([gh, "pr", "view", pr, "--json", "body", "-q", ".body"],
-                               capture_output=True, text=True, check=False)
+                               cwd=root, capture_output=True, text=True, check=False,
+                               env=_base_env())
         except OSError as e:
             raise EvalUsageError(f"gh failed for PR {pr}: {e}") from e
         if r.returncode != 0:
@@ -1290,7 +1306,7 @@ def check_claim_advisory(root: Path, base: str, head: str, body_loader: Callable
 
 def _cmd_check_claim(args: argparse.Namespace) -> int:
     root = _repo_root(args.repo)
-    loader = _gh_body_loader(args.gh, args.pr) if args.pr else _file_body_loader(args.body_file)
+    loader = _gh_body_loader(args.gh, args.pr, root) if args.pr else _file_body_loader(args.body_file)
     if args.advisory:
         return check_claim_advisory(root, args.base, args.head, loader,
                                     summary_path=os.environ.get("GITHUB_STEP_SUMMARY") or None)

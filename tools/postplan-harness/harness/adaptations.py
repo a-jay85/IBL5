@@ -407,7 +407,9 @@ def review_adaptations(
             denied_tools=("Bash", "Agent", "Write", "Edit"),
             add_dirs=(str(review_dir),),
         )
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "kind", "") == "llm-refusal":
+            raise  # a refusal is not a DENIED verdict: the ladder must not run after it
         reply = ""
     if not isinstance(reply, str):
         reply = ""
@@ -524,6 +526,8 @@ def accept_adapted_proof(
                        resolved_files=resolved_files, justifications=justifications,
                        merge_base=merge_base, master_sha=master_sha)
     except Exception as exc:
+        if getattr(exc, "kind", "") == "llm-refusal":
+            raise
         return False, f"adaptation check raised {type(exc).__name__}: {exc}"[:300], ()
 
 

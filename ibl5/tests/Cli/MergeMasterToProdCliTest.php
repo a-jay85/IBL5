@@ -100,6 +100,7 @@ final class MergeMasterToProdCliTest extends TestCase
     {
         $prodClone = $this->tmpDir . '/prod-pusher';
         exec('git clone ' . escapeshellarg($this->originDir) . ' ' . escapeshellarg($prodClone) . ' 2>&1');
+        $this->disableBackgroundMaintenance($prodClone);
         exec('git -C ' . escapeshellarg($prodClone) . ' checkout production 2>&1');
         exec('git -C ' . escapeshellarg($prodClone) . ' config user.email "test@test.com"');
         exec('git -C ' . escapeshellarg($prodClone) . ' config user.name "Test"');
@@ -345,6 +346,7 @@ final class MergeMasterToProdCliTest extends TestCase
         $this->recursiveRm($this->cloneDir);
         exec('git clone --depth 1 --no-single-branch ' . escapeshellarg('file://' . $this->originDir)
             . ' ' . escapeshellarg($this->cloneDir) . ' 2>&1');
+        $this->disableBackgroundMaintenance($this->cloneDir);
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' config user.email "test@test.com"');
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' config user.name "Test"');
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' checkout master 2>&1');
@@ -382,10 +384,12 @@ final class MergeMasterToProdCliTest extends TestCase
     private function createBareOrigin(): void
     {
         exec('git init --bare ' . escapeshellarg($this->originDir) . ' 2>&1');
+        $this->disableBackgroundMaintenance($this->originDir);
 
         $setup = $this->tmpDir . '/setup';
         mkdir($setup, 0755, true);
         exec('git clone ' . escapeshellarg($this->originDir) . ' ' . escapeshellarg($setup) . ' 2>&1');
+        $this->disableBackgroundMaintenance($setup);
         exec('git -C ' . escapeshellarg($setup) . ' config user.email "test@test.com"');
         exec('git -C ' . escapeshellarg($setup) . ' config user.name "Test"');
         exec('git -C ' . escapeshellarg($setup) . ' checkout -b master 2>&1');
@@ -406,9 +410,20 @@ final class MergeMasterToProdCliTest extends TestCase
         $this->recursiveRm($setup);
     }
 
+    /**
+     * Commits and pushes start a detached `git maintenance` run. It deletes its own
+     * lock files, so recursiveRm() can lose the race and warn on unlink().
+     */
+    private function disableBackgroundMaintenance(string $repoDir): void
+    {
+        exec('git -C ' . escapeshellarg($repoDir) . ' config maintenance.auto false');
+        exec('git -C ' . escapeshellarg($repoDir) . ' config gc.auto 0');
+    }
+
     private function createWorkingClone(): void
     {
         exec('git clone ' . escapeshellarg($this->originDir) . ' ' . escapeshellarg($this->cloneDir) . ' 2>&1');
+        $this->disableBackgroundMaintenance($this->cloneDir);
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' config user.email "test@test.com"');
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' config user.name "Test"');
         exec('git -C ' . escapeshellarg($this->cloneDir) . ' checkout master 2>&1');

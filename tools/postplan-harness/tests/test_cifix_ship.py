@@ -262,7 +262,7 @@ class RerunGh(CiFixGh):
         super().__init__(*a, **kw)
         self.reruns: list = []
 
-    def run_rerun_failed(self, run_id): self.reruns.append(run_id)
+    def run_rerun_failed(self, run_id): self.reruns.append(run_id); return True
 
 
 def test_char_probe_reruns_failed_run_on_no_change(monkeypatch, tmp_path):
@@ -302,6 +302,44 @@ def test_no_change_then_still_red_retries_only_with_something_new(
     assert gh.reruns == ["777"]
     assert r.out[1].exit_code == 8
     assert [t for _pr, t, _b in gh.comments] == [cifix.SURVIVOR_TITLE]
+
+
+@pytest.mark.parametrize("link, rerun_works, said, unsaid", [
+    ("https://github.com/a/b/actions/runs/777/job/7779", True,
+     "still red after a rerun: PHPUnit", "not rerun"),
+    ("https://github.com/a/b/actions/runs/777/job/7779", False,
+     "still red, not rerun: PHPUnit", "after a rerun"),
+    ("https://example.com/status", True, "still red, not rerun: PHPUnit", "after a rerun"),
+])
+def test_no_change_stop_note_says_whether_a_rerun_happened(
+        monkeypatch, tmp_path, link, rerun_works, said, unsaid):
+    class Gh(RerunGh):
+        def run_rerun_failed(self, run_id): return rerun_works
+
+    gh = Gh()
+    gh.checks = [{"name": "PHPUnit", "state": "FAILURE", "link": link}]
+    r = _run(monkeypatch, tmp_path, CiFixGit(), gh, ScriptedLlm(), failed=["PHPUnit"],
+             commit=("",), live_watch=CiOutcome(8, ["PHPUnit"], "red"))
+    assert said in _trail_text(gh)
+    assert unsaid not in _trail_text(gh)
+    assert _has(r.lines, "ceiling reached - 1 attempt(s)")
+
+
+def test_no_change_stop_note_names_the_attempt_that_gave_up(monkeypatch, tmp_path):
+    """Attempt 1 gives up on PHPUnit and the rerun adds Meta checks. Attempt 2 clears Meta
+    checks with a body edit, which moves no commit, so the stop must still name attempt 1."""
+    monkeypatch.setattr(cifix_ship, "wait_for_fresh_meta_run", lambda *a, **kw: "green")
+    gh = RerunGh(body=_BODY)
+    gh.checks = [{"name": "PHPUnit", "state": "FAILURE",
+                  "link": "https://github.com/a/b/actions/runs/777/job/7779"}]
+    better = _BODY.replace("Old summary paragraph.", "New, clearer summary paragraph.")
+    llm = ScriptedLlm([None, _write_proposal(better)])
+    r = _run(monkeypatch, tmp_path, CiFixGit(), gh, llm, failed=["PHPUnit"], commit=("", ""),
+             live_watch=CiOutcome(8, ["PHPUnit", _META], "red"))
+    assert len(llm.calls) == 2
+    assert _has(r.lines, "body proposal applied")
+    assert ("ci-fix stopped - attempt 1 changed nothing; still red after a rerun: PHPUnit; "
+            "2 LLM attempt(s) spent") in _trail_text(gh)
 
 
 def test_no_change_stop_waits_for_a_rerun_still_in_progress(monkeypatch, tmp_path):

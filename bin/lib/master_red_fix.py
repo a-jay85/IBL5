@@ -62,6 +62,8 @@ GATE_PATH_RE = re.compile(
     r"|^ibl5/bin/(?:db-query|flake-ledger-report|migrate|migrate-seed)$|^bin/db-query$"
     r"|^ibl5/classes/(?:Migration/Schema(?:Validator|Assertion|ValidationResult)|Maintenance/Coverage\w+"
     r"|Cli/Lighthouse\w+)\.php$"
+    # Scripts that decide whether a deploy goes through, or that run on the production host for it.
+    r"|^bin/(?:db-migrate|merge-master-to-prod|predeploy-db-snapshot|promote-master-to-production)$"
     # A record that a check compares with.
     r"|^ibl5/docs/retrospective-class-registry\.md$"
     # More settings a tool finds by itself.
@@ -441,12 +443,14 @@ def job_lines(folder, run):
     return out or ["no failed job listed"]
 
 
-def commit_lines(folder, run):
-    """The newest commit comes last, because `fit` keeps the end of a block."""
+def commit_lines(folder, run, sha, green):
+    """The newest commit comes last, because `fit` keeps the end of a block. `green` is None when
+    no green run is known."""
     data = read_json(os.path.join(folder, f"compare-{run}.json"))
     commits = data.get("commits") if isinstance(data, dict) else None
     if not isinstance(commits, list):
-        return [missing("commits since the last green run", run)]
+        path = f"compare/{green}...{sha}" if green else f"commits?sha={sha}"
+        return [f"commits since the last green run unavailable; read them with: gh api 'repos/{REPO}/{path}'"]
     out = []
     for row in commits[-COMMIT_CAP:]:
         if isinstance(row, dict):
@@ -529,11 +533,11 @@ def brief(args):
             continue
         attempt = row.get("attempt")
         attempt = attempt if isinstance(attempt, int) else "?"
-        green = green if SHA_RE.fullmatch(green) else "unknown"
-        print(f"- {clean(row.get('name'))}: run {run}, attempt {attempt}, red at {sha}, last green {green}, "
+        green = green if SHA_RE.fullmatch(green) else None
+        print(f"- {clean(row.get('name'))}: run {run}, attempt {attempt}, red at {sha}, last green {green or 'unknown'}, "
               f"https://github.com/{REPO}/actions/runs/{run}")
         runs.append([[f"== run {run} ==", *job_lines(args.dir, run)],
-                     ["commits since the last green run, newest last:", *commit_lines(args.dir, run)],
+                     ["commits since the last green run, newest last:", *commit_lines(args.dir, run, sha, green)],
                      *log_lines(args.dir, run)])
     print(f"<<<BEGIN UNTRUSTED {nonce}>>>")
     runs = [[safe_lines(block, nonce) for block in blocks] for blocks in runs]

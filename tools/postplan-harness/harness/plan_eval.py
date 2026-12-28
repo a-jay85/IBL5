@@ -75,6 +75,17 @@ PLAN_SURFACE_ENTRIES = (
     "bin/outcome-verdict",
     "bin/lib/outcome-exempt.txt",
     "tools/postplan-harness/harness/outcome_verdict.py",
+    # bin/check-plan gate [JCL] imports jsb_proof, which imports the rest.
+    "tools/postplan-harness/harness/armable.py",
+    "tools/postplan-harness/harness/classify.py",
+    "tools/postplan-harness/harness/jsb_proof.py",
+    "tools/postplan-harness/harness/manual_html.py",
+    "tools/postplan-harness/harness/manual_rows.py",
+    "tools/postplan-harness/harness/planfile.py",
+    "tools/postplan-harness/harness/sql_comments.py",
+    "tools/postplan-harness/harness/sql_equivalence.py",
+    "tools/postplan-harness/harness/state.py",
+    "tools/postplan-harness/harness/trace_pinned.py",
 )
 
 

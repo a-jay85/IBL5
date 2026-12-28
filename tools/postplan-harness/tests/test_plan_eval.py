@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -632,22 +633,37 @@ def test_overlay_probe_reports_nonzero_rc(tmp_path):
     assert len(errors) == 1 and "rc=1: check-plan: 1 violation" in errors[0]
 
 
-# "$SCRIPT_DIR/lib/x.sh", "$REPO_ROOT/bin/x" and "$(cd ... && pwd)/lib/x" all match.
-_GATE_REF_RE = re.compile(r'(?:\$\{?[A-Za-z_]+\}?|\))"?/((?:bin/|lib/)*\w[\w.-]*)')
+HARNESS_PKG = "tools/postplan-harness/harness"
+# "$SCRIPT_DIR/lib/x.sh", "$REPO_ROOT/bin/x", "$(cd ... && pwd)/lib/x" and
+# "$pkg/harness/x.py" all match.
+_GATE_REF_RE = re.compile(r'(?:\$\{?[A-Za-z_]+\}?|\))"?/((?:bin/|lib/|harness/)*\w[\w.-]*)')
 # Gate [NC] runs these two for a size advisory. A replay clone has no master ref,
 # so that gate skips before it reaches them.
 _NOT_IN_SURFACE = {"bin/check-rules-byte-budget", "bin/test-architect-contract-split"}
 
 
+def _module_refs(rel):
+    """Harness modules that one harness module needs before it can be imported."""
+    out = set()
+    for node in ast.parse((REPO_ROOT / rel).read_text()).body:
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            names = [node.module] if node.module else [a.name for a in node.names]
+            out.update(f"{HARNESS_PKG}/{n.replace('.', '/')}.py" for n in names)
+    return out
+
+
 def _gate_refs(rel):
-    """Files under bin/ that one script names through a directory variable."""
+    """Files that one gate loads: under bin/ by a directory variable, or a harness module."""
+    if rel.startswith(f"{HARNESS_PKG}/"):
+        return _module_refs(rel)
     out = set()
     for line in (REPO_ROOT / rel).read_text().splitlines():
         if line.lstrip().startswith("#"):
             continue
         for m in _GATE_REF_RE.finditer(line):
-            for cand in (m[1], f"{os.path.dirname(rel)}/{m[1]}", f"bin/{m[1]}", f"bin/lib/{m[1]}"):
-                if cand.startswith("bin/") and (REPO_ROOT / cand).is_file():
+            for cand in (m[1], f"{os.path.dirname(rel)}/{m[1]}", f"bin/{m[1]}", f"bin/lib/{m[1]}",
+                         f"tools/postplan-harness/{m[1]}"):
+                if cand.startswith(("bin/", f"{HARNESS_PKG}/")) and (REPO_ROOT / cand).is_file():
                     out.add(cand)
                     break
     return out
@@ -662,6 +678,8 @@ def test_surface_covers_every_file_the_gates_load():
         seen |= new
         queue.extend(new)
     assert "bin/lib/workflow-wiring.sh" in seen  # the scan still finds a known source line
+    assert f"{HARNESS_PKG}/jsb_proof.py" in seen  # and a harness module a gate imports
+    assert f"{HARNESS_PKG}/planfile.py" in seen  # and what that module imports
     assert sorted(seen - surface) == []
 
 
@@ -693,6 +711,14 @@ def test_surface_runs_alone_in_an_empty_repo(tmp_path):
                        capture_output=True, text=True)
     assert pe.shell_errors(r.stderr) == []
     assert "[OC]" not in r.stdout + r.stderr
+    assert "[JCL]" not in r.stdout + r.stderr
+    # jsb-native work with no commit line must still be reported. Gate [JCL] skips itself
+    # without a message when its harness module is absent.
+    plan.write_text(text.replace("## Critical Files\n",
+                                 "## Critical Files\n\n- `tools/vm/run.py` (new)\n"))
+    r = subprocess.run([str(clone / "bin/check-plan"), str(plan)], cwd=str(clone),
+                       capture_output=True, text=True)
+    assert "[JCL] the plan shows jsb-native work" in r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------------------

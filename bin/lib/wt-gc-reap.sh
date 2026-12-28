@@ -1491,44 +1491,61 @@ _gc_tmp_own_git() {
     return 1
 }
 
-# _gc_tmp_unsaved_file <copy> <scratch index> — 0 = <copy> holds a file whose
-# content neither main checkout has in git (GC_TMP_WHY), 1 = none, 2 = cannot
-# tell (keep). Files that .gitignore covers, such as vendor/, are not checked.
-# jsb-native/ and every nested clone are checked as roots of their own, because
-# the outer repo ignores or skips them.
+# _gc_tmp_unsaved_file <copy> — 0 = <copy> holds a file whose content neither
+# main checkout has in git (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
+# .gitignore is not consulted, because it also hides hand-written files. Only
+# installed packages (vendor/, node_modules/) are skipped. _gc_tmp_own_git and
+# _gc_tmp_stored_object read .git.
 _gc_tmp_unsaved_file() {
-    local copy="$1" index="$2" main dirs d ids
+    local ids
     GC_TMP_WHY=""
     command -v python3 >/dev/null 2>&1 || return 2
-    main="$(git -C "$WT_GC_REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
-    dirs="$(_gc_tmp_git_dirs "$copy")" || return 2
-    dirs="$(sed -n 's#/\.git$##p' <<< "$dirs")" || return 2
-    if [ -d "$copy/jsb-native" ]; then dirs="$dirs"$'\n'"$copy/jsb-native"; fi
-    while IFS= read -r d; do
-        [ -n "$d" ] || continue
-        # The index file does not exist, so git lists every file as untracked.
-        ids="$(set -o pipefail
-            GIT_INDEX_FILE="$index" git -C "$d" --git-dir="$main" --work-tree="$d" \
-                    ls-files -z --others --exclude-standard 2>/dev/null \
-                | python3 -I -c '
-import hashlib, os, sys
-root = os.fsencode(sys.argv[1])
-for name in filter(None, sys.stdin.buffer.read().split(b"\0")):
-    path = os.path.join(root, name)
-    if name.endswith(b"/") and os.path.lexists(path + b".git"):
-        continue  # a nested clone, checked as its own root
-    if os.path.islink(path):
-        data = os.readlink(path)
-    else:
-        with open(path, "rb") as fh:
-            data = fh.read()
-    print(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest())
-' "$d" 2>/dev/null)" || return 2
+    ids="$(python3 -I -c '
+import hashlib, os, stat, sys
+
+def fail(err):
+    raise err
+
+for root, dirs, files in os.walk(os.fsencode(sys.argv[1]), onerror=fail):
+    links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+    dirs[:] = [d for d in dirs if d not in (b".git", b"vendor", b"node_modules")]
+    for name in files + links:
+        if name == b".git":
+            continue
+        path = os.path.join(root, name)
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            data = os.readlink(path)
+        elif stat.S_ISREG(mode):
+            with open(path, "rb") as fh:
+                data = fh.read()
+        else:
+            sys.exit(1)  # a socket or pipe
+        print(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest())
+' "$1" 2>/dev/null)" || return 2
+    ids="$(_gc_not_in_main "$ids")" || return 2
+    [ -n "$ids" ] || return 1
+    GC_TMP_WHY="$(grep -c '' <<< "$ids") file version(s) not in git"
+}
+
+# _gc_tmp_stored_object <copy> — 0 = a repo inside <copy> stores an object that
+# neither main checkout holds (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
+# This finds staged content and dropped commits, which no ref or file shows. It
+# lists every object, so it runs last.
+_gc_tmp_stored_object() {
+    local found g ids
+    GC_TMP_WHY=""
+    found="$(_gc_tmp_git_dirs "$1")" || return 2
+    while IFS= read -r g; do
+        case "$g" in */HEAD) g="${g%/HEAD}" ;; esac
+        # A .git file points at a repo that _gc_tmp_git_dirs lists by itself, or
+        # at one outside <copy> that the delete does not touch.
+        [ -d "$g/objects" ] || continue
+        ids="$(git --git-dir="$g" cat-file --batch-all-objects --unordered \
+            --batch-check='%(objectname)' 2>/dev/null)" || return 2
         ids="$(_gc_not_in_main "$ids")" || return 2
-        if [ -n "$ids" ]; then
-            GC_TMP_WHY="$(grep -c '' <<< "$ids") file version(s) not in git"; return 0
-        fi
-    done <<< "$copy"$'\n'"$dirs"
+        if [ -n "$ids" ]; then GC_TMP_WHY="stores objects found nowhere else"; return 0; fi
+    done <<< "$found"
     return 1
 }
 
@@ -1628,7 +1645,8 @@ reap_tmp_copies() {
             last_kept="$copy"
             rc=0; _gc_tmp_foreign_entry "$copy" "$known" || rc=$?
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_own_git "$copy" || rc=$?; fi
-            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_unsaved_file "$copy" "$ref.index" || rc=$?; fi
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_unsaved_file "$copy" || rc=$?; fi
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_stored_object "$copy" || rc=$?; fi
             case "$rc" in
                 0) log "tmp-copies keep $copy: $GC_TMP_WHY"; continue ;;
                 1) ;;

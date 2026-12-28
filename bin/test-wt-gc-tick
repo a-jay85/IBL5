@@ -3037,6 +3037,7 @@ git -C "$ENV_MAIN" worktree add -q --detach "$R/reg" 2>/dev/null || note_err "wo
 mkdir -p "$R/reg/ibl5/classes"
 for c in known own; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
 git -C "$R/own" "${TCG[@]}" commit -q --allow-empty -m mine
+mkdir -p "$R/known/ibl5/vendor"; printf 'pkg\n' > "$R/known/ibl5/vendor/pkg.php"
 # The commit sits only on the detached HEAD of a worktree linked to the clone.
 git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/classes"
 git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null
@@ -3048,9 +3049,12 @@ mkdir -p "$R/draft/ibl5/classes" "$R/capture/parity/recordings" "$R/outer/ibl5/c
 printf 'new\n' > "$R/draft/ibl5/classes/New.php"
 printf '{}\n' > "$R/capture/parity/recordings/new.json"
 printf 'findings\n' > "$R/outer/report.md"; printf 'findings\n' > "$R/outer-x/report.md"
-for c in edited reset hub; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
+for c in edited reset hub ignored staged; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
 printf 'edit\n' > "$R/edited/ibl5/x"
 git -C "$R/reset" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/reset" reset -q --hard HEAD~1
+# An ignore rule hides the note, and only the index holds the staged edit.
+printf '*\n' > "$R/ignored/.git/info/exclude"; printf 'note\n' > "$R/ignored/ibl5/note.txt"
+printf 'staged\n' > "$R/staged/ibl5/x"; git -C "$R/staged" add ibl5/x; : > "$R/staged/ibl5/x"
 git -C "$R/hub" worktree add -q --detach "$CD/busy/wt" 2>/dev/null
 git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
 printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
@@ -3080,7 +3084,8 @@ chk_rc TC1 0
 for c in bare notes/repo jsb known; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
 for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
     mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
-    draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5; do
+    draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
+    ignored/ibl5 staged/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3090,10 +3095,11 @@ log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered wo
 log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
 log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"
 log_has "tmp-copies keep $R/hub: linked worktree $CD/busy/wt needs it" || note_err "outside worktree not named"
-for c in draft capture edited; do
+for c in draft capture edited ignored; do
     log_has "tmp-copies keep $R/$c: 1 file version\\(s\\) not in git" || note_err "$c unsaved file not named"
 done
 log_has "tmp-copies keep $R/linked: linked worktree $R/linkedwt needs it" || note_err "linked worktree not named"
+log_has "tmp-copies keep $R/staged: stores objects found nowhere else" || note_err "staged edit not named"
 for c in linkedwt barerepo reset; do
     log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
 done

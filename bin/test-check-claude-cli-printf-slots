@@ -146,6 +146,27 @@ FIX
 chk open_quote_flag_in_arg printf-unparsed <<'FIX'
 printf 'claude %s\n' "-p it's" > r.sh
 FIX
+chk open_quote_beside_flag_arg printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s\necho %s\n' --dangerously-skip-permissions "it's done" > r.sh
+FIX
+chk fallback_claude permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-claude}" > r.sh
+FIX
+chk fallback_claude_path permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' ${BIN:-/opt/bin/claude} > r.sh
+FIX
+chk fallback_other clean <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-claude-notes}" > r.sh
+FIX
+chk print_inside_a_name clean <<'FIX'
+printf '%s\n' "claude sprint $SPRINT_ID done" "claude key $FINGERPRINT" >&2
+FIX
+chk bracketed_label_in_format clean <<'FIX'
+printf '[%s] claude -p exited\n' "$ts" >&2
+FIX
+chk bracketed_label_in_arg clean <<'FIX'
+printf '%s\n' "[$ID] claude -p exited" >&2
+FIX
 chk open_quote_in_format printf-unparsed <<'FIX'
 printf "claude -p it's %s\n" x > r.sh
 FIX

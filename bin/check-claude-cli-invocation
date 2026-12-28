@@ -332,7 +332,7 @@ function ptok_ok(k,    t) {
     if (t ~ /^-/) return 1
     if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
     if (t ~ /^%[sd]$/ || t ~ /^%s\/|\/%s$/) return 1   # an unfilled printf slot, alone or as part of a path
-    if (inpf_an && t ~ /%s/ && t !~ /[:,;.!?)]$/) return 1   # a slot glued to other text ("${MINS}m"), as direct shell text with a variable would be
+    if (inpf_an && t ~ /%s/ && t !~ /[]:,;.!?)]$/) return 1   # a slot glued to other text ("${MINS}m"), as direct shell text with a variable would be
     return 0
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
@@ -1173,7 +1173,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         t = pf_read(i); k = pf_fk
         if (k == 0) continue
         npf++
-        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_line[npf] = tl[k]
+        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_argf[npf] = pf_flag; pf_line[npf] = tl[k]
         t = tolower(tx[k]); gsub(PF_SPLIT_RE, "", t)
         pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
@@ -1291,7 +1291,8 @@ function pf_slot(e,    v) {
     v = exp_name(e)
     if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "${TIMEOUT}"   # still a variable, so the timeout-group class does not read it as a bare timeout
     if (claude_value(tolower(e)) || index(tolower(v), "claude") || claude_alias_word(e)) return "claude"
-    if (v != "" && (index(tolower(v), "print") || (v in pvar))) return "-p"
+    # PRINT_FLAG and PRINTARGS name the flag; SPRINT_ID and FINGERPRINT only hold the letters.
+    if (v != "" && (tolower(v) ~ /(^|_)print(_|flag|arg|opt|mode|$)/ || (v in pvar))) return "-p"
     return "%s"
 }
 # pf_dq: the text of word t once the shell has removed its quotes, with each expansion replaced. As an
@@ -1326,6 +1327,7 @@ function pf_dq(t, f,    out, i, j, n, c, d, q) {
 # "claude". Any other lone variable is unknown (pf_known = 0).
 function pf_fill(j,    t, r) {
     pf_known = 1; t = tx[j]
+    if (tt[j] == "X" && t ~ /^"?\$\{[A-Za-z0-9_]+:?[-=]"?([^{}"]*\/)?claude"?\}"?$/) return "claude"   # "${BIN:-claude}"
     if (tt[j] == "X" && t ~ PF_LONE_RE) { if (is_claude_word(j)) return "claude"; pf_known = 0; return "" }
     r = pf_dq(t, 0)
     if (!pf_ok) return tv[j]
@@ -1333,9 +1335,10 @@ function pf_fill(j,    t, r) {
 }
 # pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
 # none. A format held in variables or command substitutions is read as '%s\n'. pf_only is the same text
-# with every slot left unfilled, and pf_args is the text of the arguments.
+# with every slot left unfilled, pf_args is the text of the arguments, and pf_flag is 1 when one of
+# them starts with "-".
 function pf_read(i,    j, n, w, na, k, r, owns) {
-    pf_only = pf_args = ""
+    pf_only = pf_args = ""; pf_flag = 0
     n = 0; pf_fk = 0
     for (j = i + 1; j <= ntk; j++) {
         if (tt[j] == "(") { j = skip_nested(j); continue }
@@ -1357,7 +1360,7 @@ function pf_read(i,    j, n, w, na, k, r, owns) {
     k = pw[w]; na = 0
     for (w++; w <= n; w++) { na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known }
     pf_fk = k
-    for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; pn[w] = pk[w]; pk[w] = 0 }
+    for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; if (pa[w] ~ /^-/) pf_flag = 1; pn[w] = pk[w]; pk[w] = 0 }
     pf_only = pf_text_of(k, na)
     for (w = 1; w <= na; w++) pk[w] = pn[w]
     return pf_text_of(k, na)
@@ -1471,11 +1474,12 @@ function finish_file(    p, n, txt, joined, nk, kl, q, low, bare) {
         if (index(tolower(joined), "claude") == 0) continue
         if (!pf_walk(p, txt)) {
             # An argument can hold an unbalanced quote ("it's done"). Read the format alone then, and
-            # report this class only for a call that the format alone does not spell.
+            # report this class only for a call that the format alone does not spell in full: an
+            # argument that spells a call or starts with "-" can add to it.
             low = tolower(txt); bare = pf_bare[p]
             n = (bare != txt && pf_walk(p, bare))
             # A claude-cli-ok marker with a reason silences this class like the others.
-            if (low ~ PF_CALL_RE && (!n || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
+            if (low ~ PF_CALL_RE && (!n || pf_argf[p] || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
             if (!n) continue
         }
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]

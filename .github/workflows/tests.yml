@@ -1386,6 +1386,10 @@ jobs:
         run: |
           bin/check-workflow-wiring-match --self-test
           bin/check-workflow-wiring-match
+      - name: Pinned test counts match their scripts
+        if: ${{ !cancelled() }}
+        run: |
+          bin/check-pinned-test-count
 
   # Picks the shell harnesses a PR can affect, once, for every harness-tests leg and for
   # harness-tests-isolated. bin/lib/harness-select.sh derives each harness's coverage from

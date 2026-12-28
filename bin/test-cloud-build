@@ -2159,6 +2159,20 @@ red="$(gh pr view "$pr_num" --json statusCheckRollup \
   --jq .x)"
 ```
 PLAN
+    # An apostrophe in a comment after a call must not open a quote that hides the next call's flags.
+    rule_case 'gh-words: a comment after a call opens no quote' \
+        $'```bash\ngh pr view 1 # don\'t\ngh pr list --jq \'.x\' -C y\n```' 'uses a gh pr list flag the cloud lacks: -C'
+    rule_case 'gh-words: a comment inside a substitution opens no quote' \
+        $'```bash\ngh pr view $(cat n # don\'t\n) --comments\n```' 'uses a gh pr view flag the cloud lacks: --comments'
+    tests_only_case 'gh-words: a flag in a trailing comment is no flag' $'```bash\ngh pr view 1 # not --comments\n```'
+    rule_case 'gh-words: a # inside a word opens no comment' 'Run `gh pr view a#1 --comments`.' \
+        'uses a gh pr view flag the cloud lacks: --comments'
+    read -r -d '' body <<'PLAN' || true
+```bash
+red="$(gh pr view "$pr_num" --json statusCheckRollup \
+  --jq .x)"
+```
+PLAN
     rule_case 'gh-words: call inside a quoted substitution' "$body" \
         'reads a PR field the cloud lacks: statusCheckRollup'
     rule_case 'gh-words: substitution behind env' 'Run `x="$(env -u A gh pr view "$n" --json mergeCommit)^"` now.' \

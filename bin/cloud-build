@@ -378,6 +378,12 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 if (quote != "") { if (c == quote) quote = ""; else if (c != " " && c != "\002") out = out c; continue }
                 if (c == "\047" || c == "\042") { quote = c; out = out "\042"; continue }
                 if (c == "`") break
+                # A # that starts a word opens a comment, so a quote mark after it is plain text.
+                if (code && c == "#" && index(" \001\002", ch[i-1])) {
+                    if (!depth) break
+                    while (i < n && ch[i+1] != "\002" && ch[i+1] != "`") i++
+                    continue
+                }
                 if (c == "(") depth++
                 if (index("|;&)\002", c) && !depth) break
                 if (c == ")") depth--

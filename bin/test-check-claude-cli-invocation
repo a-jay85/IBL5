@@ -2062,6 +2062,31 @@ printf '#!/bin/bash\nF="${F:--p}"\nclaude "$F" x\n' > "$T/print_dflt_whole_quote
 expect_class print_dflt_whole_quoted_hit "$T/print_dflt_whole_quoted_hit.sh" no-timeout 3
 printf '#!/bin/bash\nF="${F:--p --verbose}"\nclaude "$F" x\n' > "$T/print_dflt_split_quoted_pass.sh"
 expect print_dflt_split_quoted_pass "$T/print_dflt_split_quoted_pass.sh" 0
+# The same default written straight into the call, with no variable assigned from it.
+print_call_n=0
+while IFS= read -r c; do
+    print_call_n=$((print_call_n + 1)); t="$T/print_call_dflt_${print_call_n}"
+    printf '#!/bin/bash\n%s\n' "$c" > "${t}_hit.sh"
+    expect_class "print_call_dflt_${print_call_n}_hit" "${t}_hit.sh" no-timeout 2
+done <<'CASES'
+claude ${F:--p} "$prompt"
+claude ${F:+"--print"} x
+claude ${F:---verbose -p} x
+"$CLAUDE_BIN" ${F:--p} x
+CASES
+printf '#!/bin/bash\nfind . -exec claude ${F:--p} {} \\;\n' > "$T/print_call_dflt_exec_hit.sh"
+expect_class print_call_dflt_exec_hit "$T/print_call_dflt_exec_hit.sh" unrecognized-call 2
+print_call_n=0
+while IFS= read -r c; do
+    print_call_n=$((print_call_n + 1)); t="$T/print_call_dflt_${print_call_n}"
+    printf '#!/bin/bash\n%s\n' "$c" > "${t}_pass.sh"
+    expect "print_call_dflt_${print_call_n}_pass" "${t}_pass.sh" 0
+done <<'CASES'
+claude ${F:---verbose} x
+claude ${F:-$(mkdir -p x)} x
+claude ${F:---verbose -- -p} x
+claude x${F:--p} x
+CASES
 # A non-ASCII character inside the substitution. macOS awk crashes on it under a UTF-8 locale;
 # Linux awks do not, so the stub awk below also checks the locale the gate hands to awk.
 printf '#!/bin/bash\nF="--model $(echo \303\251\342\200\224x) -p"\nclaude $F x\n' > "$T/print_sub_utf8_hit.sh"

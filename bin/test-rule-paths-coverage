@@ -49,7 +49,7 @@ _reset() {
 # _run [VAR=value ...]: run the gate in the fixture; sets OUT and RC.
 _run() {
     OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF "$@" "$GATE" 2>&1)"
+        -u GITHUB_ACTIONS -u GITHUB_EVENT_NAME -u GITHUB_BASE_REF -u GITHUB_REF "$@" "$GATE" 2>&1)"
     RC=$?
 }
 # _flagged <label> <doc> <file>: exit 1 and one finding for that doc and file.
@@ -311,7 +311,7 @@ case_missing_base_local() {
     done
 }
 # _merge_ref: HEAD becomes a PR merge ref on BASE whose master has since moved on, with
-# no shared history left, as in a depth-2 checkout after a depth-1 fetch.
+# no shared history left: a shallow depth-2 checkout after a depth-1 fetch.
 _merge_ref() {
     local pr tip
     g commit -q -am pr
@@ -324,15 +324,16 @@ _merge_ref() {
     g update-ref refs/remotes/origin/master "$tip"
     g reset -q --hard "$BASE"
     g merge -q --no-ff -m merge "$pr"
+    printf '%s\n' "$BASE" "$pr" > "$(g rev-parse --absolute-git-dir)/shallow"
 }
 case_moved_master() {
     _edit bin/plan; _merge_ref
-    _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
+    _run GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=master
     _clean "master's later rename is not this PR's edit"
 }
 case_moved_master_flags() {
     _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"; _merge_ref
-    _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
+    _run GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=master
     _flagged "the PR's own edit is still found" visual-review-prs "$CI_YML"
 }
 # A push run on master whose tip has since moved on, with no shared history left.

@@ -29,6 +29,7 @@
 0 bin/test-rebuild-css-if-source-changed
 0 bin/test-bug-pipeline-check
 0 bin/test-tick-guards
+0 bin/test-rules-byte-budget-ci-base
 0 bin/test-automouse-concurrency
 0 bin/test-merge-line-select
 0 bin/test-pr-attack

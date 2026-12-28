@@ -58,6 +58,8 @@ Env vars:
   RULES_RESIDENT_BUDGET  per-file cap for always-loaded rules (default 5200)
   RULES_LAZY_BUDGET      per-file cap for path-scoped rules (default 16000)
   RULES_TOTAL_BUDGET     aggregate cap for path-unscoped rules (default 15500)
+  GITHUB_EVENT_NAME      set by Actions; "pull_request" makes Check 3 diff from HEAD^1
+  GITHUB_SHA             set by Actions; the merge commit to deepen in a shallow checkout
 EOF
     exit 0
 fi
@@ -283,29 +285,50 @@ fi
 # Locally origin/<base> already exists, so the fetch is unnecessary anyway; if it
 # somehow doesn't, the elif fetches it at FULL depth.
 _BASE_BRANCH="${GITHUB_BASE_REF:-master}"
+_PR_BASE=""
 if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
   git fetch --depth=1 origin "$_BASE_BRANCH" 2>/dev/null || true  # shallow-ok
+  # A PR job checks out the merge commit, and its first parent is the base the PR
+  # is tested against (ADR-0349). The branch tip fetched above can be newer, and a
+  # diff from it charges the base branch's later rule edits to this PR. HEAD^2
+  # proves HEAD is that merge commit. Stop when it is missing: a guessed base
+  # either blames this PR for another change or skips Check 3 without a word.
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+    git rev-parse -q --verify 'HEAD^2' >/dev/null \
+      || git fetch --no-tags --depth=2 origin "${GITHUB_SHA:-}" 2>/dev/null || true  # shallow-ok
+    if ! _PR_BASE="$(git rev-parse -q --verify 'HEAD^2' >/dev/null && git rev-parse 'HEAD^1')"; then
+      echo "check-rules-byte-budget: cannot resolve the pull request base (HEAD^1) in this shallow checkout" >&2
+      exit 2  # no pull request base
+    fi
+  fi
 elif ! git rev-parse --verify --quiet "origin/$_BASE_BRANCH" >/dev/null 2>&1; then
   git fetch origin "$_BASE_BRANCH" 2>/dev/null || true
 fi
-# Narrow to the merge-base so master's newer rules are not read as this branch's.
-# A shallow CI checkout can lack one: master moved on after the PR's merge ref was
-# built. There HEAD is that merge, and its first parent is the master it was built on.
-# A push run can lack one the same way. Its HEAD is already on the base branch, so its
-# merge-base is HEAD itself: the PR run checked that commit.
-# Without a merge-base in any other run it falls back to the tip fetched above.
+# Outside a shallow PR checkout, narrow to the merge-base so master's newer rules
+# are not read as this branch's.
 # While a merge is being committed the tree already holds the other side, so that side
 # counts too: with several commits, merge-base answers for the merge of all but the first.
-_HEADS=(HEAD)
-if git rev-parse --verify --quiet MERGE_HEAD >/dev/null 2>&1; then _HEADS+=(MERGE_HEAD); fi
-_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" "${_HEADS[@]}" 2>/dev/null || true)"
-if [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null 2>&1; then
-  _DIFF_BASE="$(git rev-parse --verify --quiet 'HEAD^1' 2>/dev/null || true)"
-elif [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ "${GITHUB_REF:-}" = "refs/heads/$_BASE_BRANCH" ]; then
+_DIFF_BASE="$_PR_BASE"
+if [ -z "$_DIFF_BASE" ]; then
+  _HEADS=(HEAD)
+  if git rev-parse --verify --quiet MERGE_HEAD >/dev/null 2>&1; then _HEADS+=(MERGE_HEAD); fi
+  _DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" "${_HEADS[@]}" 2>/dev/null || true)"
+fi
+# A shallow push checkout has no merge-base once master moves on. Its HEAD is already on
+# the base branch, so its merge-base is HEAD itself: the PR run checked that commit.
+# Without a merge-base in any other run it falls back to the tip fetched above.
+if [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ "${GITHUB_REF:-}" = "refs/heads/$_BASE_BRANCH" ]; then
   _DIFF_BASE="$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)"
 fi
 [ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
-_CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
+if ! _CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n')"; then
+  if [ -n "$_PR_BASE" ]; then
+    echo "check-rules-byte-budget: cannot diff against the pull request base $_PR_BASE" >&2
+    exit 2  # diff failed
+  fi
+  echo "NOTE: skipped glob reachability (Check 3): cannot diff against $_DIFF_BASE" >&2
+  _CHANGED_RULES=""
+fi
 
 glob_fail=0
 for f in "$RULES_DIR"/*.md; do

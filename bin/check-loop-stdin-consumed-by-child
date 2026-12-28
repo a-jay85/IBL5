@@ -101,10 +101,13 @@ LOOKUP_RE = re.compile(r"-[A-Za-z]*[vV]")
 # ssh options that take a value, as letters inside a bundle such as -tn.
 SSH_VALUE_OPTS = "BbcDEeFIiJLlmOopPQRSWw"
 SHELL_VALUE_OPTS = "oO"
+READ_FD_RE = re.compile(r"-[ers]*u")
 ASSIGN_EVAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_${}]*=")
+# Eval text that sets variables and does nothing else may hold these pieces too.
+EVAL_NO_READ = ("true", ":")
 # Compound commands that hand their own stdin to the commands inside them.
 GROUPS = ("paren", "brace", "case", "if", "loop")
-INTERACTIVE = ("-i", "-it", "-ti", "--interactive")
+INTERACTIVE_RE = re.compile(r"-[dtPq]*i[dtPq]*[euw]?|--interactive(?:=true)?")
 
 
 def die(message):
@@ -162,8 +165,49 @@ def ssh_has_n(options):
     return False
 
 
-def reader_is_safe(name, args):
-    """This use of a reader cannot read stdin."""
+def eval_pieces(text):
+    """The words of an eval text, cut at blanks, `;`, `&`, `|` and newlines that sit
+    outside quotes, `( )` and `{ }`."""
+    pieces, piece, quote, depth, i = [], "", "", 0, 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            piece += text[i:i + 2]
+            i += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "({":
+            depth += 1
+        elif char in ")}":
+            depth -= 1
+        elif depth <= 0 and char in " \t\n;&|":
+            pieces.append(piece)
+            piece, char = "", ""
+        piece += char
+        i += 1
+    return [piece for piece in pieces + [piece] if piece]
+
+
+def eval_only_assigns(words):
+    """The eval sets variables and runs nothing. `rc=0; ssh host` starts with an
+    assignment too, but the command after it reads stdin. A `$( )` that eval itself
+    expands (single-quoted or escaped) counts as a command."""
+    text = " ".join(word.value for word in words)
+    late = "".join(word.raw if word.dynamic else word.value.replace("$(", "\\$(").replace("`", "\\`")
+                   for word in words)
+    if re.search(r"\\(?:\$\((?!\()|`)", late):
+        return False
+    pieces = eval_pieces(text)
+    return bool(pieces) and ASSIGN_EVAL_RE.match(pieces[0]) is not None and all(
+        ASSIGN_EVAL_RE.match(piece) or piece in EVAL_NO_READ for piece in pieces
+    )
+
+
+def reader_is_safe(name, args, words):
+    """This use of a reader cannot read stdin. words holds args with their source text."""
     if name == "ssh":
         return ssh_has_n(leading_options(args, SSH_VALUE_OPTS))
     if name in SHELLS:
@@ -171,29 +215,32 @@ def reader_is_safe(name, args):
     if name in SQL_CLIENTS:
         return any(arg.split("=")[0] in ("-e", "--execute") for arg in args)
     if name == "eval":
-        return bool(args) and bool(ASSIGN_EVAL_RE.match(args[0]))
+        return eval_only_assigns(words)
     runs = "exec" in args or "run" in args
     if name == "docker":
         if any(a == "compose" and b in ("exec", "run") for a, b in zip(args, args[1:])):
             return False
         # All words, no option parsing: exec or run plus an interactive flag anywhere.
-        return not (runs and any(arg in INTERACTIVE for arg in args))
+        return not (runs and any(INTERACTIVE_RE.fullmatch(arg) for arg in args))
     if name == "docker-compose":
         return not runs
     return False
 
 
 def read_loops(script):
-    """The while and until loops whose test runs `read`."""
-    loops = set()
+    """{loop: its `read` uses the loop's own stdin} for each while and until loop whose
+    test runs `read`. `read -u 3` and `read <&3` take their lines from elsewhere."""
+    loops = {}
     for cmd in shell_gate.commands(script):
-        if command_name(cmd)[0] != "read":
+        name, args = command_name(cmd)
+        if name != "read":
             continue
         unit, region = cmd, None
         while unit is not None and unit.kind != "loop":
             region, unit = unit.region, unit.parent
         if unit is not None and region == "cond" and unit.keyword in ("while", "until"):
-            loops.add(unit)
+            other = shell_gate.stdin_fed(cmd) or any(READ_FD_RE.match(arg) for arg in args)
+            loops[unit] = loops.get(unit, False) or not other
     return loops
 
 
@@ -209,7 +256,7 @@ def scan_script(script):
         compound commands around it: `(while read -r f; do ...; done) < list`. The climb
         stops at an outer read loop, which draining_loop judges on its own."""
         group = unit
-        while is_read_loop(unit) and not shell_gate.stdin_fed(group):
+        while loops.get(unit) and not shell_gate.stdin_fed(group):
             group = group.parent
             if group is None or group.kind not in GROUPS or is_read_loop(group):
                 return False
@@ -248,7 +295,7 @@ def scan_script(script):
     hits = []
     for cmd in shell_gate.commands(script):
         name, args = command_name(cmd)
-        if name not in READERS or reader_is_safe(name, args):
+        if name not in READERS or reader_is_safe(name, args, cmd.words[len(cmd.words) - len(args):]):
             continue
         loop = draining_loop(cmd)
         if loop is None or is_marked(cmd):
@@ -287,11 +334,11 @@ def scan_files(files):
             texts.append((path, handle.read()))
     # Per path: the parsed scripts, each with a map from its own lines to file lines.
     parsed = {}
-    for path, script in zip(scripts, shell_gate.read_scripts(scripts, heredocs="skip")):
+    for path, script in zip(scripts, shell_gate.read_scripts(scripts, heredocs="substs")):
         if script.error is not None:
             raise shell_gate.GateError(f"{path}:{script.error}")
         parsed[path] = [(script, None)]
-    for path, steps in zip(workflows, shell_gate.read_workflows(texts, heredocs="skip")):
+    for path, steps in zip(workflows, shell_gate.read_workflows(texts, heredocs="substs")):
         parsed[path] = [(step.script, step.numbers) for step in steps if step.script]
 
     fed, results = 0, []

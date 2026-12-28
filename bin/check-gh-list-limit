@@ -259,7 +259,7 @@ def main(argv):
         return 2
     files = shell_files(root)
     try:
-        scripts = shell_gate.read_scripts([path for _, path in files])
+        scripts = shell_gate.read_scripts([path for _, path in files], heredocs="substs")
     except shell_gate.GateError as error:
         sys.stderr.write(f"check-gh-list-limit: {error}\n")
         return 2

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness.gate_backtest import (ALLOWED_PLACEHOLDERS, PLAN_REPLAY_TIMEOUT, REPLAY_SPECS,
                                    HistoricalPR, ReplaySpec, _PLACEHOLDER_RE,
                                    detect_gate_changes, expand_argv, expand_env, expand_stdin,
-                                   flag_lines, parse_head_oid, placeholder_names, resolve_spec)
+                                   flag_lines, lib_dependencies, parse_head_oid, placeholder_names, resolve_spec)
 from harness.gate_backtest import _parse_header
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -70,6 +70,14 @@ def test_detect_lib_chain_ignores_comments_other_names_and_cycles():
             "bin/lib/mid.sh": '. "$here/top.sh"\n'}
     assert _through_libs("bin/lib/deep.py", libs) == []
     assert _through_libs("bin/lib/mid.sh", libs) == ["bin/check-x"]
+
+
+def test_detect_lib_chain_does_not_pass_through_a_document():
+    libs = {"bin/lib/top.sh": 'see="$here/README.md"\n', "bin/lib/README.md": 'Run `"$here/deep.py"`.\n',
+            "bin/lib/deep.py": "x = 1\n"}
+    assert _through_libs("bin/lib/deep.py", libs) == []
+    assert _through_libs("bin/lib/README.md", libs) == ["bin/check-x"]
+    assert lib_dependencies({"bin/check-x": ". bin/lib/top.sh\n"}, libs) == ["bin/lib/top.sh", "bin/lib/README.md"]
 
 
 def test_shell_words_change_replays_the_gates_that_import_shell_gate():

@@ -386,6 +386,11 @@ def _names_sibling(text: str, name: str) -> bool:
     return re.search(r"""(?:["']|\$\w+/|\$\{\w+\}/)""" + re.escape(name) + _REF_AFTER, code) is not None
 
 
+def _is_prose(path: str) -> bool:
+    """A document names files without loading them, so no dependency passes through it."""
+    return path.endswith((".md", ".txt"))
+
+
 def _lib_dependents(path: str, lib_sources) -> list[str]:
     """`path` and every `bin/lib/` file that reaches it through other `bin/lib/` files."""
     found = [path]
@@ -393,7 +398,7 @@ def _lib_dependents(path: str, lib_sources) -> list[str]:
         needle, name = target[len("bin/"):], target[len("bin/lib/"):]
         for lib_path in sorted(lib_sources):
             text = lib_sources[lib_path]
-            if lib_path not in found and (_references_lib(text, needle) or _names_sibling(text, name)):
+            if lib_path not in found and not _is_prose(lib_path) and (_references_lib(text, needle) or _names_sibling(text, name)):
                 found.append(lib_path)
     return found
 
@@ -403,6 +408,8 @@ def lib_dependencies(sources: dict[str, str], lib_sources) -> list[str]:
     found: list[str] = []
     queue = list(sources.items())
     for path, text in queue:  # grows while it is read
+        if _is_prose(path):
+            continue
         beside = path.startswith("bin/lib/")
         for lib_path in sorted(lib_sources):
             if lib_path in found or lib_path in sources:

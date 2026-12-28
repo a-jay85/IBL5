@@ -5,7 +5,7 @@ once: bin/check-claude-cli-invocation, bin/check-pipefail-grep-q, bin/check-gh-l
 bin/check-pipe-without-pipefail and bin/check-loop-stdin-consumed-by-child.
 
 usage: python3 -I bin/lib/shell-words.py [--view=tokens|pipes] [--format=tsv|json]
-           [--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...
+           [--heredocs=skip|substs|parse|runner] [--parse-errors=fail|record] FILE...
        python3 -I bin/lib/shell-words.py --pin          # prints the pinned version
        python3 -I bin/lib/shell-words.py --check-shfmt  # exit 0 when the pinned shfmt resolves
 defaults: --view=tokens --format=tsv --heredocs=skip --parse-errors=fail
@@ -40,6 +40,9 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   runs the body. With parse, each $(...)
   that bash runs in an unquoted body but the re-parse missed follows in its own
   hdoc_open and hdoc_close pair.
+  --heredocs=substs reads no body as a script. It adds only each $(...) that bash runs
+  in an unquoted body, in place: after the heredoc's redir record and before its
+  delimiter word. The command that owns the heredoc therefore holds the $(...).
 
 pipes view, TSV, per file: 'file TAB path', then for every pipeline
   'pipe TAB line TAB end_line TAB nstages TAB heredoc' followed by nstages lines
@@ -69,7 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 USAGE = (
     "usage: shell-words.py [--view=tokens|pipes] [--format=tsv|json] "
-    "[--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...\n"
+    "[--heredocs=skip|substs|parse|runner] [--parse-errors=fail|record] FILE...\n"
     "       shell-words.py --pin | --check-shfmt\n"
 )
 
@@ -337,8 +340,9 @@ def collect_comments(node, found):
 
 
 class Tokens:
-    def __init__(self, src):
+    def __init__(self, src, heredoc_substs=False):
         self.src = src
+        self.heredoc_substs = heredoc_substs
         self.items = []
         self.seq = 0
 
@@ -415,6 +419,13 @@ class Tokens:
     def redir(self, r):
         n = r.get("N", {}).get("Value", "")
         self.add(r["OpPos"]["Offset"], 2, "redir", r["OpPos"]["Line"], n + r["Op"])
+        if self.heredoc_substs:
+            for node in subst_nodes(r.get("Hdoc", {}).get("Parts", [])):
+                sub = Tokens(self.src, True)
+                sub.subst(node)
+                # The body sits lines below. These records sort in just after the redir.
+                for rec in sub.finish():
+                    self.add(r["OpPos"]["Offset"], 2, *rec)
         if "Word" in r:
             self.word(r["Word"])
 
@@ -585,8 +596,8 @@ class Tokens:
             raise Unhandled(str(t))
 
 
-def tokens_view(src, tree):
-    tk = Tokens(src)
+def tokens_view(src, tree, heredoc_substs=False):
+    tk = Tokens(src, heredoc_substs)
     tk.stmts(tree.get("Stmts", []))
     found = {}
     collect_comments(tree, found)
@@ -1062,8 +1073,8 @@ def process(path, opts, shfmt):
         return [], msg, None
     try:
         if opts["view"] == "tokens":
-            recs = tokens_view(src, tree)
-            if opts["heredocs"] != "skip":
+            recs = tokens_view(src, tree, opts["heredocs"] == "substs")
+            if opts["heredocs"] not in ("skip", "substs"):
                 recs.extend(heredoc_records(src, tree, shfmt, opts["heredocs"], 0))
             lines = render_tokens(path, recs, opts["format"], None)
         else:
@@ -1078,7 +1089,7 @@ def parse_args(argv):
             "pin": False, "check": False, "files": []}
     choices = {"--view": ("view", ("tokens", "pipes")),
                "--format": ("format", ("tsv", "json")),
-               "--heredocs": ("heredocs", ("skip", "parse", "runner")),
+               "--heredocs": ("heredocs", ("skip", "substs", "parse", "runner")),
                "--parse-errors": ("parse_errors", ("fail", "record"))}
     i = 0
     while i < len(argv):

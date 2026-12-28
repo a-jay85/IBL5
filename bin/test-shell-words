@@ -30,7 +30,7 @@ pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version pa
 usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
 harness_leg_installs_shfmt
 tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
-tokens_runner_unparsed_record tokens_parse_live_substs tokens_live_subst_escapes tokens_index_substs heredocs_bogus_rejected
+tokens_runner_unparsed_record tokens_parse_live_substs tokens_live_subst_escapes tokens_index_substs tokens_substs_mode heredocs_bogus_rejected
 gate_words gate_two_line_string gate_loops gate_nesting gate_stdin_fed gate_lists gate_functions gate_function_in_case gate_statement_lines gate_heredocs
 gate_every_shape gate_batches gate_no_shfmt gate_parse_error
 gate_expressions gate_workflow_scripts gate_workflow_errors gate_coproc gate_index_substs"
@@ -472,6 +472,15 @@ case_tokens_runner_unparsed_record() {
     run --view=tokens --heredocs=runner "$T/tu.sh"
     h_eq "tokens_runner_unparsed_record: rc 0" 0 "$RC"
     has "tokens_runner_unparsed_record: flagged as naming claude" hdoc_unparsed 3 c RUNNER_EOF -
+}
+
+case_tokens_substs_mode() {
+    fx sm.sh 'a <<EOF && b' 'text $(c | d)' '\$(no) $(e <<IN' '$(f)' 'IN' ')' 'EOF' "g <<'Q'" '$(no)' 'Q' # pipefail-ok: quoted fixture text, never run here
+    run --view=tokens --heredocs=substs "$T/sm.sh"
+    h_eq "tokens_substs_mode: rc 0" 0 "$RC"
+    h_eq "tokens_substs_mode: each substitution sits before its delimiter word" \
+        "a:1 c:2 d:2 e:3 f:4 IN:3 EOF:1 b:1 g:8 Q:8 " \
+        "$(awk -F'\t' '$1 == "word" { printf "%s:%s ", $4, $2 }' <<< "$OUT")"
 }
 
 case_heredocs_bogus_rejected() {

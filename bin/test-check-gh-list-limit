@@ -370,6 +370,27 @@ gh pr list "$e"--state open
 EOF
 run_case glued_flag_read_past 1 "$T/glued_flag_read_past" "bin/x:3: gh pr list"
 
+# Bash runs a $( ) in an unquoted heredoc body. The rest of the body is text.
+mk heredoc_subst_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+gh pr list
+open: $(gh pr list --state open)
+MSG
+EOF
+run_case heredoc_subst_flagged 1 "$T/heredoc_subst_flagged" "bin/x:4: gh pr list has no --limit"
+
+mk heredoc_text_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<'MSG'
+open: $(gh pr list --state open)
+MSG
+cat <<MSG
+open: \$(gh pr list --state open)
+MSG
+EOF
+run_case heredoc_text_ok 0 "$T/heredoc_text_ok"
+
 # A missing library is an error, not a finding.
 mkdir -p "$T/nolib/bin"
 cp "$GATE" "$T/nolib/gate"

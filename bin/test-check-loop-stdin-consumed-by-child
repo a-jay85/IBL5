@@ -6,8 +6,8 @@ set -euo pipefail
 # Follows bin/test-check-shell-portability style.
 #
 # Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
-# Fixtures are written with quoted heredocs. The gate skips heredoc bodies, so it
-# passes over this file.
+# Fixtures are written with quoted heredocs. The gate reads only a $( ) in an unquoted
+# heredoc body, so it passes over this file.
 
 PASS=0
 FAIL=0
@@ -987,6 +987,63 @@ case "$RC" in
     0) pass c198-keyword-after-semicolon ;;
     *) fail "c198-keyword-after-semicolon (rc=$RC; output: $OUT)" ;;
 esac
+
+# one_reader <case> <rc> <line>: <line> is the body of a fed loop.
+one_reader() {
+    printf '%s\n' 'while read -r h; do' "$3" 'done < hosts' > "$T/$1.sh"
+    run_gate "$T/$1.sh"
+    if [ "$RC" -eq "$2" ] && { [ "$2" -eq 0 ] || [[ "$OUT" == *"$1.sh:2: "* ]]; }; then
+        pass "$1"
+    else
+        fail "$1 (want rc $2, got $RC; output: $OUT)"
+    fi
+}
+
+# An eval passes only when its whole text sets variables.
+one_reader c199-eval-assign-then-ssh 1 "  eval 'rc=0; ssh \"\$h\" uptime || rc=\$?'"
+one_reader c200-eval-assign-then-ssh-dq 1 '  eval "rc=0; ssh $h uptime"'
+one_reader c201-eval-env-prefix 1 '  eval "LC_ALL=C ssh $h uptime"'
+one_reader c202-eval-newline 1 '  eval "a=1"$'"'\\nssh h'"
+one_reader c203-eval-second-word 1 '  eval "a=1;" ssh "$h"'
+one_reader c204-eval-late-subst 1 "  eval 'up=\$(ssh h uptime)'"
+one_reader c205-eval-late-subst-escaped 1 '  eval "up=\$(ssh $h uptime)"'
+one_reader c206-eval-array-copy 0 '  eval "items=(\"\${$1[@]}\")"'
+one_reader c207-eval-default 0 '  eval "v=\"\${$h-}\""'
+one_reader c208-eval-two-assigns 0 '  eval "a=1; b=\$$h || true"'
+one_reader c209-eval-quoted-semicolon 0 "  eval \"a='x; y z'\""
+one_reader c210-eval-arithmetic 0 '  eval "n=\$((n + 1))"'
+
+# The -i flag has more than one spelling.
+one_reader c211-docker-interactive-true 1 '  docker exec --interactive=true "$h" uptime'
+one_reader c212-docker-iu 1 '  docker exec -iu root "$h" uptime'
+one_reader c213-docker-interactive-false 0 '  docker exec --interactive=false "$h" uptime'
+
+# Bash runs a $( ) in an unquoted heredoc body while the loop's input is still open.
+# body_reader <case> <rc> <line of the reader> <script line>...
+body_reader() {
+    local name="$1" want="$2" line="$3"
+    shift 3
+    printf '%s\n' "$@" > "$T/$name.sh"
+    run_gate "$T/$name.sh"
+    if [ "$RC" -eq "$want" ] && { [ "$want" -eq 0 ] || [[ "$OUT" == *"$name.sh:$line: "* ]]; }; then
+        pass "$name"
+    else
+        fail "$name (want rc $want, got $RC; output: $OUT)"
+    fi
+}
+body_reader c214-heredoc-subst 1 4 'while read -r h; do' '  cat <<EOF' 'up:' '$(ssh "$h" uptime)' 'EOF' 'done < hosts'
+body_reader c215-heredoc-subst-dash 1 3 'while read -r h; do' '  cat > "$h" <<-EOF | tr a b' '	it is `ssh "$h" uptime`' '	EOF' 'done < hosts'
+body_reader c216-heredoc-nested 1 5 'while read -r h; do' '  cat <<EOF' '$(cat <<IN' 'x' '$(ssh "$h" up)' 'IN' ')' 'EOF' 'done < hosts'
+body_reader c217-heredoc-quoted 0 0 'while read -r h; do' "  cat <<'EOF'" '$(ssh "$h" uptime)' 'EOF' 'done < hosts'
+body_reader c218-heredoc-escaped 0 0 'while read -r h; do' '  cat <<EOF' '\$(ssh "$h" uptime)' 'ssh "$h" uptime' 'EOF' 'done < hosts'
+body_reader c219-heredoc-devnull 0 0 'while read -r h; do' '  cat <<EOF' '$(ssh "$h" uptime </dev/null)' 'EOF' 'done < hosts'
+body_reader c220-heredoc-feeds-loop 0 0 'while read -r h; do' '  echo "$h"' 'done <<EOF' '$(ssh "$h" uptime)' 'EOF'
+body_reader c221-heredoc-outer-loop 1 5 'while read -r h; do' '  while read -r f; do' '    echo "$f"' '  done <<EOF' '$(ssh "$h" ls)' 'EOF' 'done < hosts'
+
+# A loop that reads its lines from fd 3 does not read what feeds the group around it.
+body_reader c222-read-other-fd 0 0 'cat x | {' 'while read -r f <&3; do' '  ssh h uptime' 'done 3< list' '}'
+body_reader c223-read-u3 0 0 'cat x | {' 'while read -ru3 f; do' '  ssh h uptime' 'done 3< list' '}'
+body_reader c224-read-group-stdin 1 3 'cat x | {' 'while read -r f; do' '  ssh h uptime' 'done 3< list' '}'
 
 # A missing library is an error, not a finding.
 mkdir -p "$T/nolib"

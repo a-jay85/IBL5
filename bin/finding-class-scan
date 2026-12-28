@@ -432,6 +432,10 @@ THREAD_STATE_MAX_IDS=100
 # the first form to the start of the reply, because ^ in jq matches every line.
 FIX_CLAIM_RE='\A\s*(Confirmed and )?[Ff]ixed( in | by |[.:])|[.] Fixed in [0-9a-f]{7,40}'
 
+# A reply can claim a fix and also say that part of the finding is still open.
+# Such a thread is not fixed. Matched without regard to case, anywhere in the reply.
+LEFT_OVER_RE='\A\s*declined\b|\b(remains?|still|left) (unfixed|open|unaddressed)\b|\bnot (yet )?(been )?(fixed|addressed) (here|yet|in this PR)\b|\bdeferred\b|\bfixed in part\b|\b(partly|partially) fixed\b|\bfollow-?up (PR|change|commit|issue)\b|\b(later|separate|another|different|future) PR\b|\b(covers?|fixes|handles) only\b|\bonly (covers?|fixes|handles)\b|\bout of scope\b|\boutside the editable\b|\bleft (unchanged|unedited|for)\b'
+
 # gh_graphql <outfile> <valid-jq-expr> <gh args...>: fail closed on a gh error,
 # an errors payload, or a payload missing the expected node.
 gh_graphql() {
@@ -815,10 +819,11 @@ single_pr_hold() {
         head -n 5 "$WORK/gh.err" >&2 || true
         die "thread state lookup failed; nothing filed"
     fi
-    HOLD_REASON="$(jq -r --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" --arg re "$FIX_CLAIM_RE" '
+    HOLD_REASON="$(jq -r --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" --arg re "$FIX_CLAIM_RE" --arg left "$LEFT_OVER_RE" '
         def trusted: (.author.login // "") as $l | $l == $owner or ($me != "" and $l == $me);
         def fix_claimed: .isResolved == true and (.comments.totalCount // 0) >= 2
-            and ((.comments.nodes // [])[-1] // {} | trusted and ((.body // "") | test($re)));
+            and ((.comments.nodes // [])[-1] // {} | trusted
+                 and ((.body // "") | test($re) and (test($left; "i") | not)));
         .data.nodes as $n
         | if any($n[]; .pullRequest.state == null) then ""
           elif any($n[]; .pullRequest.state == "OPEN") then "PR still open"

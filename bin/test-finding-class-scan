@@ -670,6 +670,13 @@ case_fix_claim_edges() {
         "file|a-jay85|true|Declined: out of scope.%nFixed in name only."
         "file|a-jay85|false|Fixed in e98f5d865."
         "file|mallory|true|Fixed in e98f5d865."
+        "file|a-jay85|true|Fixed in 64e314ee - The retry hints now include --pr; the similar omission at bin/db-test-up:116 is outside the editable file and remains unfixed."
+        "file|a-jay85|true|Fixed in 64e314ee. The second script is not checked and remains open."
+        "file|a-jay85|true|Fixed in a follow-up PR (backlog#1)."
+        "file|a-jay85|true|Fixed in part. The second path is deferred."
+        "file|a-jay85|true|Declined: out of scope for this PR. Fixed in 1234567 covers only the first case."
+        "file|a-jay85|true|Declined. Fixed in 1234567 on another branch."
+        "hold|a-jay85|true|Fixed in 64e314ee. Only a word at the start of a command counts now, so the remaining callers pass."
     )
     new_fixture
     set_payload "$EMPTY_PAYLOAD"

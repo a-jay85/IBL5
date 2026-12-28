@@ -142,4 +142,4 @@ def test_parse_phases_skips_undo_placeholder_near_misses():
     text = (f"## Phase 1: Notes\n\nSee `{_UNDO}NNN_notes.md` (example), `{_UNDO}nnn_add_thing.sql` (example) "
             f"and `{_UNDO}NNN_<slug>.sql` (example).\n")
     evidence = parse_phases(text)[0].evidence_paths
-    assert not [t for t in evidence if t == _UNDO + "NNN_notes.md" or "<slug>" in t]
+    assert evidence == []

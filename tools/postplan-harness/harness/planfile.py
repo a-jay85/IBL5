@@ -838,7 +838,7 @@ _UNDO_PLACEHOLDER_TOKEN = re.compile(r"^ibl5/scripts/undo/N{3,4}_(?P<suffix>[\w.
 # The two placeholder shapes the architect contract mandates for a not-yet-numbered
 # file (`.claude/skills/plan/_architect-contract.md` "Number placeholders"). They carry
 # ` (example)` for the staleness guard, yet they ARE the phase's deliverable, so they
-# alone survive the (example) skip below. Token side is the exact uppercase literal
+# and `_UNDO_PLACEHOLDER_TOKEN` alone survive the (example) skip below. Token side is the exact uppercase literal
 # (`NNN`/`NNNN` for a migration, `NNNN` for an ADR); `nnn`, `N{5}` and any other
 # directory are not placeholders and stay skipped like every other (example) token.
 # A migration placeholder may end `.sql` or `.php` (a PHP migration driver, as in

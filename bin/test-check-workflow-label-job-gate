@@ -138,6 +138,27 @@ own_bad own-label-negated-reversed "\${{ !('x' == github.event.label.name) }}"
 own_bad own-label-not-contains "\${{ !contains(github.event.label.name, 'x') }}"
 own_bad own-label-not-in-list "\${{ !contains(fromJSON('[\"x\"]'), github.event.label.name) }}"
 own_ok own-label-in-list "contains(fromJSON('[\"x\"]'), github.event.label.name)"
+# A mention that picks no value is not a gate (PR #5323 review).
+n=0
+for cond in 'github.event.label.name' 'github.event.action' 'github.event.label.name != vars.SKIP_LABEL' \
+  'vars.SKIP_LABEL != github.event.label.name' 'github.event.action != vars.SKIP_ACTION' \
+  '!(github.event.label.name == vars.SKIP_LABEL)' "github.event.label.name != format('{0}', 'x')" \
+  "contains(github.event.label.name, '')" "startsWith(github.event.label.name, '')" \
+  "github.event.label.name && github.actor == 'x'" "github.event.action || github.actor == 'x'" \
+  "contains(github.event.action, 'label')" "contains('unlabeled', github.event.action)" \
+  "startsWith(github.event.action, '')"; do
+  n=$((n + 1))
+  own_bad "own-unpicked-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in 'github.event.label.name == vars.RUN_LABEL' 'vars.RUN_LABEL == github.event.label.name' \
+  "startsWith(github.event.label.name, 'run-')" "contains(github.event.label.name, vars.RUN_LABEL)" \
+  "contains(fromJSON(vars.RUN_LABELS), github.event.label.name)" "endsWith(github.event.action, 'ed_for_review')" \
+  "contains(fromJSON('[\"opened\", \"reopened\"]'), github.event.action)" \
+  "github.event.label.name != 'y' && github.event.label.name == 'x'"; do
+  n=$((n + 1))
+  own_ok "own-picked-$n [$cond]" "\${{ $cond }}"
+done
 jobs_case needs-of-action-labeled 1 'job a: FAIL' "$ON_L" "$(j g "if: github.event.action == 'labeled'")
 $(j a '' 'needs: g')"
 jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \

@@ -324,8 +324,9 @@ _ui_lock_ok() {
 
 # ui_dev_patch_exempt <paths_file> <pr_author>: rc 0 when the PR is a Dependabot
 # patch or minor bump of ibl5 devDependencies that may skip the ui-paths verdict.
-# Env: UI_BASE_DIR (trusted base checkout root), UI_HEAD_DIR (PR head root).
-# The head tree is data only. rc 1 on every other input and on any failure.
+# Env: UI_BASE_DIR (trusted base checkout root), UI_HEAD_DIR (a directory that holds
+# the PR head's four manifest and lock files, written by hs_head_data).
+# The head files are data only. rc 1 on every other input and on any failure.
 ui_dev_patch_exempt() {
     local paths="$1" author="$2" base="${UI_BASE_DIR:-}" head="${UI_HEAD_DIR:-}"
     local line has_pkg=0 names name n=0 changes

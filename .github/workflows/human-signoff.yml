@@ -285,6 +285,13 @@ jobs:
     if: ${{ !cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && needs.mark-pending.outputs.ignored != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    # A job block zeroes every scope it omits. statuses: write is the only write here.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+      statuses: write
     # Each event's evaluate cancels and replaces the per-PR one. Three kinds of run
     # get their own group: the approving label run, so a racing sync run cannot
     # cancel it (ADR-0062 Update 2026-11-02, backlog#2028), a run whose head
@@ -297,6 +304,7 @@ jobs:
       cancel-in-progress: true
     outputs:
       state: ${{ steps.state.outputs.state }}
+      poster: ${{ steps.state.outputs.poster }}
       pr: ${{ steps.eval.outputs.pr }}
       labels: ${{ steps.eval.outputs.labels }}
       verdict: ${{ steps.eval.outputs.verdict }}
@@ -306,20 +314,11 @@ jobs:
       approved_at: ${{ steps.eval.outputs.approved_at }}
       stale_record: ${{ steps.eval.outputs.stale_record }}
     steps:
-      # Check out the PR HEAD (not the default refs/pull/N/merge), shallow. The
-      # eval step deepens history only for a UI PR holding the label, so the
-      # fingerprint is the PR's own diff against its merge base.
-      # The head tree is data only. ui_dev_patch_exempt parses its ibl5/package.json and ibl5/bun.lock with jq and diff.
-      - name: Checkout the PR head (diff fingerprint only)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.mark-pending.outputs.head_sha }}
-          fetch-depth: 1
+      # Master only. PR-head content arrives as git objects (hs_fetch_head, hs_head_data).
       # The gate logic comes from master, never the PR head. That stops a PR
       # from changing the classifier, bin/website-affecting, or a helper they
       # call; such an edit takes effect after merge. The default ref is
       # master's tip, the commit this workflow_run run belongs to.
-      # This checkout runs second because a root checkout cleans the workspace.
       - name: Checkout master (trusted classifier lib)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -359,7 +358,16 @@ jobs:
           # Every PR fact below comes from the API, never the event payload.
           MODE=run; [ -n "$PR_INPUT" ] && MODE=dispatch
           TRUST_RC=0
-          hs_trigger_trusted "$RUN_PATH" "$GITHUB_WORKSPACE/.hs-base" "$GITHUB_WORKSPACE" "$MODE" || TRUST_RC=$?
+          HS_REPO="$GITHUB_WORKSPACE/.hs-base"
+          # The fetches authenticate through the environment, so no token lands in .git/config.
+          # A throttled anonymous fetch would drop a live approval.
+          HS_BASIC=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$HS_BASIC"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $HS_BASIC"
+          # A failed fetch leaves the commit absent, so the trust call returns 2 and the PR holds.
+          hs_fetch_head "$HS_REPO" "$HEAD_SHA" || echo "::warning::could not fetch $HEAD_SHA; the PR holds"
+          hs_trigger_trusted "$RUN_PATH" "$HS_REPO" "$HS_REPO" "$MODE" "$HEAD_SHA" || TRUST_RC=$?
           hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
           if [ "$MODE" = dispatch ]; then PR="$PR_INPUT"; hs_pr_number_ok "$PR" || PR=""
           else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi
@@ -398,10 +406,13 @@ jobs:
             : > "$PATHS"   # empty list -> ui-unknown -> hold
           fi
           if [ "$(wc -l < "$PATHS")" -ge 3000 ]; then : > "$PATHS"; fi  # API cap: cannot tell
-          # ui_dev_patch_exempt reads ibl5/package.json and ibl5/bun.lock from
-          # both checkouts: the trusted base at .hs-base and the PR head at the root.
+          # ui_dev_patch_exempt reads ibl5/package.json and ibl5/bun.lock from two
+          # sides: the trusted base checkout at .hs-base, and a directory that holds
+          # only the PR head's four data files, read from git objects.
           # ui_composer_exempt reads ibl5/composer.json and ibl5/composer.lock the same way.
-          export UI_BASE_DIR="$GITHUB_WORKSPACE/.hs-base" UI_HEAD_DIR="$GITHUB_WORKSPACE"
+          HS_HEAD_DATA="$RUNNER_TEMP/hs-head-data"
+          hs_head_data "$HS_REPO" "$HEAD_SHA" "$HS_HEAD_DATA" || echo "::warning::could not read the head manifests; no Dependabot exemption"
+          export UI_BASE_DIR="$GITHUB_WORKSPACE/.hs-base" UI_HEAD_DIR="$HS_HEAD_DATA"
           # The memo-hit gallery fallback reads the E2E memo coverage list from the
           # base ref, never from PR-head code. A missing list has no include
           # patterns, so the fallback refuses and the PR holds.
@@ -454,13 +465,14 @@ jobs:
           FP=""
           COMMENTS="$RUNNER_TEMP/hs-comments.json"
           if hs_pr_cleared "$UI_VERDICT" "$LABELS" && { [ "$UI_VERDICT" != not-ui ] || hs_has_approval_label "$LABELS"; }; then
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --no-tags --quiet --unshallow origin || echo "::warning::could not deepen history"
+            if [ "$(git -C "$HS_REPO" rev-parse --is-shallow-repository)" = "true" ]; then
+              git -C "$HS_REPO" fetch --no-tags --no-recurse-submodules --quiet --unshallow origin "$HEAD_SHA" || echo "::warning::could not deepen history"
             fi
-            if ! git fetch --no-tags --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"; then
+            if ! git -C "$HS_REPO" fetch --no-tags --no-recurse-submodules --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"; then
               echo "::warning::could not fetch origin/$BASE_REF"
             fi
-            if FP=$(hs_diff_fingerprint "origin/$BASE_REF" "$HEAD_SHA"); then
+            # Runs in master's checkout: git diff reads .gitattributes from its working tree.
+            if FP=$(cd "$HS_REPO" && hs_diff_fingerprint "origin/$BASE_REF" "$HEAD_SHA"); then
               echo "Diff fingerprint: $FP (origin/$BASE_REF...$HEAD_SHA)"
             else
               FP=""
@@ -558,12 +570,43 @@ jobs:
           GATE_RED: ${{ steps.eval.outputs.gate_red }}
         run: |
           if ! source "$GITHUB_WORKSPACE/.hs-base/bin/lib/human-signoff-classifier.sh"; then
+            echo "poster=evaluate" >> "$GITHUB_OUTPUT"
             echo "state=failure" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          echo "poster=$(hs_status_poster "$VERDICT")" >> "$GITHUB_OUTPUT"
           echo "state=$(hs_status_state "$VERDICT" "$GATE_RED")" >> "$GITHUB_OUTPUT"
           echo "Human sign-off gate: ${VERDICT:-unset}"
+      # Posts here so a verdict that needs no write waits for no further runner.
+      # record and drop go to post-status, after the write job. A cancelled run
+      # posts nothing: the run that replaced it posts, or the head stays pending.
+      - name: Post the verdict from the deciding job
+        if: ${{ !cancelled() && steps.state.outputs.poster == 'evaluate' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          STATE: ${{ steps.state.outputs.state }}
+          VERDICT: ${{ steps.eval.outputs.verdict }}
+          PR: ${{ steps.eval.outputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$STATE" in success|failure) ;; *) STATE=error ;; esac
+          # keep rests on human-approved, so its success needs the label still on the PR.
+          case "$STATE:$VERDICT" in
+            success:keep)
+              LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq 'any(.labels[]; .name == "human-approved")') || LIVE=unknown
+              if [ "$LIVE" != true ]; then
+                echo "::warning::human-approved on PR #$PR is gone or unreadable ($LIVE); posting no success. If the head stays pending, run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+                exit 0
+              fi ;;
+          esac
+          if ! gh api --method POST "repos/$GH_REPO/statuses/$HEAD_SHA" -f state="$STATE" \
+            -f context=human-signoff -f description="verdict: ${VERDICT:-none}" -f target_url="$RUN_URL" >/dev/null; then
+            echo "::warning::Could not post human-signoff on $HEAD_SHA. The all-checks-settled sweep re-runs this gate once the head has been quiet for 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=${PR:-N}"
+          fi
 
-  # The only job that posts the verdict. It checks out nothing.
+  # Posts record and drop verdicts after the write job, and posts for an evaluate job
+  # whose runner died. Every other verdict is already on the head by now.
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
@@ -583,7 +626,9 @@ jobs:
       checks: read
     steps:
       - name: Post the verdict on the PR head
+        if: ${{ needs.human-signoff.outputs.poster != 'evaluate' }}
         env:
+          POSTER: ${{ needs.human-signoff.outputs.poster }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
@@ -595,6 +640,13 @@ jobs:
         run: |
           if [ "$VERDICT" = superseded ]; then echo "A newer head replaced this one; posting nothing."; exit 0; fi
           if [ -n "${HELD:-}" ]; then echo "The write job held the revoke ($HELD); the approving run posts this head's status. Posting nothing."; exit 0; fi
+          # No poster name means evaluate's runner died. Post for it, unless its own
+          # verdict already reached the head. A failed read posts (red, fail closed).
+          if [ -z "${POSTER:-}" ]; then
+            MINE=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/status?per_page=100" \
+              --jq '[.statuses[] | select(.context == "human-signoff" and .state != "pending" and .target_url == env.RUN_URL)] | length') || MINE=0
+            if [[ "$MINE" =~ ^[1-9][0-9]*$ ]]; then echo "Evaluate already posted this run's verdict; posting nothing."; exit 0; fi
+          fi
           case "$STATE" in success|failure) ;; *) STATE=error ;; esac
           # Only the evaluate job has a group, so an older run can finish after the
           # owner removed human-approved, and its success would replace the newer

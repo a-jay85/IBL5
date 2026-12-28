@@ -189,6 +189,21 @@ $(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
     done
     ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
 $(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    # The heading is inside the fence as well, so the row runners find no matrix.
+    ff_count "ff-gate1-tilde-heading-fenced" "[1] every Verification Matrix heading" 1 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~"
+    ff_count "ff-gate1-tilde-heading-example-plus-real" "[1]" 0 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~
+
+## Verification Matrix
+
+$FF_REAL"
     for _ff_n in plain tilde-example backtick-example closer-rule; do
         ff_count "ff-gate1-clean-$_ff_n" "[1] a code fence opened" 0 "$FF_FM
 $(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
@@ -6915,6 +6930,17 @@ ${_li_h} Verification Matrix
 | # | What to verify | Test type | Timing | Test file / location |
 |---|---|---|---|---|
 | 1 | mutation score | CLI-executable | post-impl | bin/mutation-diff origin/master |"
+# A heading inside a ~~~ block does not end the matrix section, and a backtick
+# line inside that block opens no fence.
+if h_shard_primary; then
+_li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '~~~' "${_li_h} Notes" "$_li_f3" '~~~' \
+    '| 1 | a | CLI-executable | post-impl | bin/mutation-diff |' \
+    | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+case "$_li_out" in
+    *'M'*'bin/mutation-diff'*) h_pass gate-LI-tilde-heading-keeps-section ;;
+    *) h_fail gate-LI-tilde-heading-keeps-section "no hit for the row below the ~~~ block: '$_li_out'" ;;
+esac
+fi
 # Matrix location cell running the harness: no hit from the helper.
 if h_shard_primary; then
 _li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '| 1 | a | CLI-executable | post-impl | bin/test-mutation-diff |' \

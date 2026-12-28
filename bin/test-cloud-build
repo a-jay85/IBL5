@@ -1524,6 +1524,9 @@ case_stack_blocked() {
         stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
         stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
     done
+    # A heading inside a fenced example above the row does not end the matrix section.
+    stack_blocked_case $'\n\n## Verification Matrix\n\n~~~\n## Notes\n~~~\n\n'"${head#*$'\n\n'}"'| 1 | it works | CLI-executable | post-impl | `bin/wt-up` |' \
+        'a matrix row or mutation check starts it'
     tests_only_case 'a row about the wt-up file' "$STACK_DB_STEP$head"'| 1 | `bin/wt-up` keeps its flag | CLI | CI | `bin/test-wt-up` |'
     start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'

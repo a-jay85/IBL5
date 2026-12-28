@@ -2768,6 +2768,12 @@ done < <(plan_matrix_rows "$PLAN_FILE" 2>/dev/null || true)
 if [ "$_g1_all_hidden" -eq 0 ]; then
     _g1_sw="$(plan_matrix_visible "$PLAN_FILE" 2>&1 >/dev/null)" \
         || viol "[1] $_g1_sw; close the fence with a bare run of its own character, at least as long as the opener, and keep the real matrix outside any fence"
+    # A fence around the heading too leaves plan_matrix_visible nothing to call
+    # hidden, but plan_matrix_rows then finds no matrix and refuses the plan.
+    if [ -z "$_g1_sw" ] && grep -q '^## Verification Matrix' "$PLAN_FILE" \
+        && [ "$(plan_matrix_visible "$PLAN_FILE" 2>/dev/null | grep -c '^## Verification Matrix')" -eq 0 ]; then  # fence-aware: compares raw headings against plan_matrix_visible output
+        viol "[1] every Verification Matrix heading sits inside a code fence; keep the real matrix outside any fence"
+    fi
 fi
 
 # ---------------------------------------------------------------------------

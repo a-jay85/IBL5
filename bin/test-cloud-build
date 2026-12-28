@@ -1089,6 +1089,29 @@ case_poll_paused() {
     h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
     run_cb --wait demo
     h_eq "poll-paused: wait accepted once the job is gone" 0 "$RC"
+
+    # The paused run resumed by itself, so post-plan-now refuses a second one with exit 6.
+    printf '6' > "$T/pp.rc"
+    OUT=$(cb_env -- bash "$H/.claude/cloud-build/jobs"/demo-* 2>&1)
+    RC=$?
+    h_eq "poll-paused: a resumed run is no failure" 0 "$RC"
+    h_contains "poll-paused: says the run resumed" "$OUT" "already resumed"
+    h_eq "poll-paused: no DM for a resumed run" 0 "$(calls dm.argv)"
+    h_contains "poll-paused: claim still says paused" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
+
+    # launchd refuses the wait job: the claim must still say that a run is paused.
+    printf '1' > "$T/launchctl.rc"
+    run_cb --wait demo
+    h_eq "poll-paused: launchd refused the wait" 6 "$RC"
+    h_contains "poll-paused: a refused wait keeps the claim" \
+        "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
+
+    # Any other status is still a failure.
+    printf '0' > "$T/launchctl.rc"
+    printf '1' > "$T/pp.rc"
+    run_cb --wait demo
+    poll_cb CLOUD_BUILD_PAUSED=1
+    h_eq "poll-paused: a real failure still fails" 8 "$RC"
 }
 
 case_poll_env() {
@@ -2210,6 +2233,18 @@ PLAN
     rule_case 'gh-words: nested call inside bash -c' \
         $'```bash\nbash -c \'gh pr view "$(gh pr list --head "$b" --bogus y)" --json body\'\n```' \
         'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after an escaped quote in a quoted script' \
+        $'```bash\nbash -c \'gh pr list --jq \'\\\'\'.x\'\\\'\' --bogus y\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a double-quoted quote in a quoted script' \
+        $'```bash\nbash -c \'gh pr list --jq \'"\'"\'.x\'"\'"\' --bogus y\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a nested call after an escaped quote' \
+        $'```bash\nbash -c \'gh pr view "$(echo \'\\\'\'a\'\\\'\'; gh pr list --bogus y)"\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a substitution with an escaped quote' \
+        $'```bash\nbash -c \'gh pr view "$(echo \'\\\'\'a)\'\\\'\')" --bogus y\'\n```' \
+        'uses a gh pr view flag the cloud lacks: --bogus'
     rule_case 'gh-words: a flag after a here-document in a substitution' \
         $'```bash\ngh pr create --title x --body "$(cat <<\'EOF\'\nIt isn\'t "done\nEOF\n)" --bogus y\n```' \
         'uses a gh pr create flag the cloud lacks: --bogus'

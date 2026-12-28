@@ -110,6 +110,7 @@ SKIPPED_DIR="$NIGHTLY_DIR/skipped"
 PLAN="$PLANS_DIR/$SLUG.md"
 MARKER="$SKIPPED_DIR/$SLUG.md.cloud"
 SHIPPED="$SKIPPED_DIR/$SLUG.md.cloud-shipped"
+PAUSED_CLAIM=""  # the text of a claim that --wait cleared while its post-plan run was paused
 
 REFUSALS=()
 PLAN_TEXT=""  # plan_text's output, set once by check_text
@@ -380,9 +381,17 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 line = ""
             }
         }
+        # A single-quoted string holds a quote mark of its own as four or five characters: it closes,
+        # adds an escaped or double-quoted mark, and opens again. Returns how many follow the first.
+        function held_mark(i, outer) {
+            if (outer != "\047" || ch[i] != outer) return 0
+            if (ch[i+1] == "\\" && ch[i+2] == outer && ch[i+3] == outer) return 3
+            if (ch[i+1] == "\042" && ch[i+2] == outer && ch[i+3] == "\042" && ch[i+4] == outer) return 4
+            return 0
+        }
         # "$( )" starts a fresh quoting context. This walks one from just after its "(", prints each
         # gh pr call in it, and returns where its ")" is, or n + 1 when it has none.
-        function inner(i, outer,    start, c, quote, depth, hash, text, k) {
+        function inner(i, outer,    start, c, quote, depth, hash, text, k, held) {
             start = i
             if (start in dead) return n + 1
             for (; i <= n; i++) {
@@ -396,6 +405,11 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 }
                 if (c == "\002") { hash = 0; continue }
                 if (text) continue
+                if (held = held_mark(i, outer)) {
+                    i += held
+                    if (quote != "\042") quote = (quote == "") ? c : ""
+                    continue
+                }
                 if (c == "\047" && outer == c) break  # the string around the whole call ends here
                 if (c == "`" && code == 1) break
                 if (quote == "\047") { if (c == quote) quote = ""; continue }
@@ -413,7 +427,7 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
             return n + 1
         }
         # text: the call sits in a comment or a here-document, so it ends with its line.
-        function command(i, outer, text,    out, quote, depth, c, esc, close_at) {  # prints one command; returns where it ended
+        function command(i, outer, text,    out, quote, depth, c, esc, close_at, held) {  # prints one command; returns where it ended
             for (; i <= n; i++) {
                 c = ch[i]
                 if (at_gh(i)) break
@@ -421,6 +435,7 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 if (text && c == "\047" && ch[i-1] ~ /[A-Za-z]/ && quote == "") continue  # as in: does not
                 esc = (c == "\\" && outer != "" && ch[i+1] == outer)
                 if (esc) { i++; c = outer }
+                else if (held = held_mark(i, outer)) { i += held; esc = 1 }
                 if (outer != "" && c == outer && !esc) break
                 if (c == "$" && ch[i+1] == "(" && quote != "\047" && code && !text) {
                     close_at = inner(i + 2, outer)
@@ -1384,6 +1399,8 @@ submit_wait() {  # write a runner and hand it to launchd; sets JOB_LOG
     path="/opt/homebrew/bin:/usr/local/bin:$PATH"
     if gh_path=$(command -v gh); then path="${gh_path%/*}:$path"; fi
     vars="PATH=$(shq "$path") NOTIFY=1 NIGHTLY_DIR=$(shq "$NIGHTLY_DIR") PLANS_DIR=$(shq "$PLANS_DIR")"
+    # The new wait job must know that a paused run can hold this PR again by now.
+    [ -z "$PAUSED_CLAIM" ] || vars+=" CLOUD_BUILD_PAUSED=1"
     vars+=" CLOUD_BUILD_MAIN_ROOT=$(shq "$MAIN_ROOT")"
     vars+=" CLOUD_BUILD_POLL_SECS=$(shq "$POLL_SECS") CLOUD_BUILD_WAIT_SECS=$(shq "$WAIT_SECS")"
     [ -z "${DISCORD_DM:-}" ] || vars+=" DISCORD_DM=$(shq "$DISCORD_DM")"
@@ -1406,6 +1423,7 @@ submit_or_exit() {
         echo "waiting for the PR in the background. Log: $JOB_LOG"
         exit 0
     fi
+    [ -z "$PAUSED_CLAIM" ] || claim_file "$SHIPPED" printf '%s\n' "$PAUSED_CLAIM" || true
     printf 'cloud-build: the session started but launchd refused the wait job. Run:\n  bin/cloud-build --wait %s\n' "$SLUG" >&2
     exit 6
 }
@@ -1430,7 +1448,8 @@ require_sent() {
     if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
         refuse_now 'post-plan is running on its PR now'
     fi
-    # The job that claimed the PR died before post-plan started, so its claim is void.
+    if grep -q '^paused=1$' "$SHIPPED"; then PAUSED_CLAIM=$(cat "$SHIPPED"); fi
+    # The job that claimed the PR ended before post-plan did, so its claim is void.
     rm -f "$SHIPPED"
 }
 
@@ -1518,6 +1537,10 @@ poll_and_ship() {
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
     # dry-run-ok: only --poll gets here, and it refuses --dry-run
     printf 'pid=%s\n' "$$" >> "$SHIPPED"
+    if [ "${CLOUD_BUILD_PAUSED:-}" = 1 ]; then
+        # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        echo 'paused=1' >> "$SHIPPED"
+    fi
     echo "PR $prs found. Running post-plan."
     # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
     # --foreground: this job stays until post-plan ends, so its claim holds for the whole
@@ -1529,6 +1552,10 @@ poll_and_ship() {
         # dry-run-ok: only --poll gets here, and it refuses --dry-run
         [ ! -e "$SHIPPED" ] || printf 'paused=1\n' >> "$SHIPPED"
         echo "post-plan is paused for the usage limit and resumes by itself."
+        exit 0
+    fi
+    if [ "$rc" -eq 6 ] && [ "${CLOUD_BUILD_PAUSED:-}" = 1 ]; then
+        echo "post-plan-now refused a second run: the paused one has already resumed."
         exit 0
     fi
     if [ "$rc" -ne 0 ]; then

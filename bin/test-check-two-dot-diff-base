@@ -500,14 +500,143 @@ FIX
 run t53
 flag "53 bin_two_dot_origin_inside_sub_and_reflog_still_hit" 4 "bin/s.sh:2: bin-unnarrowed-origin-diff"
 
-# 54 help_prints_whole_header: usage through exit codes, and no code after it
+# 54-60: a quote or a backslash right after origin/ (backlog#2763). Each two-dot
+# case has a three-dot twin.
+# 54 bin_two_dot_quote_after_origin
+bf t54 <<'FIX'
+git diff origin/"$BASE"..HEAD
+git diff origin/'x'..HEAD
+git diff "origin/"$BASE..HEAD
+git diff "origin/""$BASE" HEAD
+git diff origin/"$BASE" HEAD
+git diff origin/"${BASE:-master}"..HEAD
+git diff origin/"$(default_branch)"..HEAD
+git diff origin/"$A"-rc..HEAD
+bash -c 'git diff origin/'"$BASE"'..HEAD'
+git diff HEAD...origin/"$BASE"
+git diff origin/a...origin/"$B" origin/"$C"
+x="$(git diff origin/"$BASE")"...
+FIX
+run t54
+flag "54 bin_two_dot_quote_after_origin" 12 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 55 bin_three_dot_quote_after_origin
+bf t55 <<'FIX'
+git diff origin/"$BASE"...HEAD
+git diff origin/'x'...HEAD
+git diff "origin/"$BASE...HEAD
+git diff "origin/""$BASE"...HEAD
+git diff origin/"${BASE:-master}"...HEAD
+git diff origin/"$(cat ../base)"...HEAD
+git diff origin/"$A"-rc...HEAD
+git diff origin/"$A"/"$B"...HEAD
+bash -c 'git diff origin/'"$BASE"'...HEAD'
+FIX
+run t55
+accept "55 bin_three_dot_quote_after_origin"
+
+# 56 bin_two_dot_backslash_after_origin
+bf t56 <<'FIX'
+bash -c "git diff \"origin/\$BASE\" HEAD"
+bash -c "git diff \"origin/\$BASE\"..HEAD"
+bash -c "git diff origin/\$BASE..HEAD"
+bash -c "git diff origin/\${BASE:-master}..HEAD"
+bash -c "git diff origin/\$(default_branch)..HEAD"
+bash -c "git diff origin/\"\$BASE\"..HEAD"
+bash -c "git diff \"origin/\"\$BASE..HEAD"
+bash -c "git diff origin/\$A-\$B..HEAD"
+FIX
+run t56
+flag "56 bin_two_dot_backslash_after_origin" 8 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 57 bin_three_dot_backslash_after_origin
+bf t57 <<'FIX'
+bash -c "git diff \"origin/\$BASE\"...HEAD"
+bash -c "git diff \"origin/\$BASE...HEAD\""
+bash -c "git diff origin/\$BASE...HEAD"
+bash -c "git diff origin/\${REF%..*}...HEAD"
+bash -c "git diff origin/\$(cat ../base)...HEAD"
+bash -c "git diff origin/\"\$BASE\"...HEAD"
+bash -c "git diff \"origin/\"\$BASE...HEAD"
+bash -c "git diff origin/\$A-\$B...HEAD"
+bash -c "git diff \"origin/\$A\"-rc...HEAD"
+FIX
+run t57
+accept "57 bin_three_dot_backslash_after_origin"
+
+# 58 bin_three_dot_right_quote_after_origin
+# may open with several adjacent quotes, as in the last line
+bf t58 <<'FIX'
+git diff origin/a...origin/"$B"
+git diff origin/"$A"...origin/"$B"
+git diff origin/"$A"..."origin/"$B
+git diff origin/a...refs/remotes/origin/"$B"
+bash -c "git diff \"origin/\$A\"...\"origin/\$B\""
+bash -c 'git diff origin/a...'"origin/"$B
+FIX
+run t58
+accept "58 bin_three_dot_right_quote_after_origin"
+
+# 59 bin_quote_closes_after_origin
+# the string ends at origin/, so no ref follows. A quote or a backslash alone is
+# never enough for a hit.
+bf t59 <<'FIX'
+echo "names must not start with git diff origin/"
+echo "see 'git diff origin/'."
+printf '%s\n' "${MSG:-git diff origin/"}"
+echo "'git diff origin/'/x"
+echo "'git diff origin/'-x"
+cmd = "git diff origin/"+base
+echo "'git diff origin/'~ and 'git diff origin/'^ and 'git diff origin/'@"
+echo "git diff origin/\"." "git diff origin/\n"
+grep -q "git diff origin/\$" f
+grep -q 'git diff origin/'$ f
+x=("git diff origin/","y")
+FIX
+run t59
+accept "59 bin_quote_closes_after_origin"
+
+# 60 bin_backtick_after_quote_not_read
+# a known miss. A backtick there can close a code span in a message (last line).
+bf t60 <<'FIX'
+git diff origin/"`default_branch`"..HEAD
+bash -c "git diff origin/\`default_branch\`..HEAD"
+echo 'use `git diff "origin/"`, then `git log`'
+FIX
+run t60
+accept "60 bin_backtick_after_quote_not_read"
+
+# 61 help_prints_whole_header: usage through exit codes, and no code after it
 OUT="$("$GATE" --help </dev/null 2>&1)"; RC=$?
-want_rc "54 help_prints_whole_header" 0
-want "54 help usage" "Usage: bin/check-two-dot-diff-base [--root=DIR]"
-want "54 help rules" "Rules:"
-want "54 help marker syntax" 'two-dot-ok: <reason>'
-want "54 help exit codes" "Exit codes: 0 clean, 1 hits, 2 usage or internal error."
-refute "54 help stops at the header" "BASH_VERSINFO"
+want_rc "61 help_prints_whole_header" 0
+want "61 help usage" "Usage: bin/check-two-dot-diff-base [--root=DIR]"
+want "61 help rules" "Rules:"
+want "61 help marker syntax" 'two-dot-ok: <reason>'
+want "61 help exit codes" "Exit codes: 0 clean, 1 hits, 2 usage or internal error."
+refute "61 help stops at the header" "BASH_VERSINFO"
+
+# 62 bin_opened_ref_not_read: known misses, each named in the gate's header
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    printf '%s\n' "$line" | bf "t62_$n"
+    run "t62_$n"
+    accept "62 bin_opened_ref_not_read: $line"
+done <<'FIX'
+git diff origin/"$(a $(b $(c)))"..HEAD
+git diff origin/"$(echo "(")"..HEAD
+git diff origin/\$(a $(b $(c)))..HEAD
+git diff origin/"$@"..HEAD
+git diff origin/"$*"..HEAD
+git diff origin/\main..HEAD
+FIX
+
+# 63 bin_unquoted_deep_parens_hit: the same substitution with no quote is read
+bf t63 <<'FIX'
+git diff origin/$(a $(b $(c)))..HEAD
+FIX
+run t63
+want_rc "63 bin_unquoted_deep_parens_hit" 1
 
 printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -1387,12 +1387,15 @@ def render_markdown(rows: List[Row], held_failed: bool) -> str:
 
 # --- self-check and main --------------------------------------------------------
 
-def assert_clean(doc: str, fmt: str) -> None:
+def assert_clean(doc: str, fmt: str, media_paths: Sequence[str] = ()) -> None:
     """Last stop before the owner sees it: no commit hash, no button, fixed headers."""
     visible = re.sub(r"<[^>]*>", " ", doc)
     why = ""
     if fmt == "markdown":
         visible = MD_LINK_TARGET_RE.sub("]", visible)
+        # md_line links a media file by its local path, which is not text the owner reads.
+        for path in media_paths:
+            visible = visible.replace(f"]({quote(path)})", "]")
         headers_ok = markdown_header() in doc.split("\n")
     else:
         headers_ok = [html.unescape(h) for h in re.findall(r"<th[^>]*>(.*?)</th>", doc)] == list(COLUMNS)
@@ -1435,7 +1438,8 @@ def main(argv: List[str]) -> int:
 
     render = render_markdown if opts["--format"] == "markdown" else render_html
     doc = render(rows, held_failed)
-    assert_clean(doc, opts["--format"])
+    media_paths = [item["path"] for entry in entries for item in entry.get("media", [])]
+    assert_clean(doc, opts["--format"], media_paths)
     try:
         with open(out + ".tmp", "w", encoding="utf-8", errors="replace") as handle:
             handle.write(doc)

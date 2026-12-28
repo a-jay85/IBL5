@@ -359,7 +359,7 @@ begin_case
 clean_slots
 POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --jobs 3 >/dev/null 2>&1
 if [[ -f /tmp/post-plan-fleet-runner-1901.sh ]]; then
-    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
+    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" run_timed "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
         /tmp/post-plan-fleet-runner-1901.sh \
         || fail "runner-line-hand-started: runner lacks the post-plan-now line"
     grep -qxF "POSTPLAN_FIRED_BY=post-plan-fleet" /tmp/post-plan-fleet-runner-1901.sh \
@@ -441,7 +441,7 @@ _allow_stub_run() {  # $1 = runner path, $2 = stub argv output file
     chmod +x "$stub"
     ( ROOT=/tmp PR=1901 LOG=/dev/null RC=0 POST_PLAN_NOW_BIN="$stub"
       eval "$(grep -E '^(ALLOW_TEST_ONLY_ARG|STATE_CHANGED_ARG|REBASE_ONLY_ARG|RED_CI_RESCUE_ARG)=' "$runner")"
-      eval "$(grep -E '^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" timeout "\$PPN_TIMEOUT_SECS" ' "$runner" | sed 's/^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" timeout "\$PPN_TIMEOUT_SECS" //')" ) 2>/dev/null
+      eval "$(grep -E '^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" run_timed "\$PPN_TIMEOUT_SECS" ' "$runner" | sed 's/^POSTPLAN_FIRED_BY="\$POSTPLAN_FIRED_BY" run_timed "\$PPN_TIMEOUT_SECS" //')" ) 2>/dev/null
 }
 if should_run "runner-header-allow-test-only"; then
 begin_case
@@ -3762,8 +3762,11 @@ grep -qxF "PPN_TIMEOUT_SECS=$_c_ppn" /tmp/post-plan-fleet-runner-1901.sh 2>/dev/
     || fail "ceiling-covers-holdrepeat-fix: runner header lacks PPN_TIMEOUT_SECS=$_c_ppn"
 grep -qxF "HR_FIX_TIMEOUT_SECS=$_c_hr" /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
     || fail "ceiling-covers-holdrepeat-fix: runner header lacks HR_FIX_TIMEOUT_SECS=$_c_hr"
-grep -qF 'timeout "$HR_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --holdrepeat' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
+grep -qF 'run_timed "$HR_FIX_TIMEOUT_SECS" "$POSTPLAN_FIX_BIN" --holdrepeat' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
     || fail "ceiling-covers-holdrepeat-fix: runner fix line does not use HR_FIX_TIMEOUT_SECS"
+# The runner heredoc is quoted, so the stop-relay block reaches the runner unexpanded.
+grep -qF 'for p in $(jobs -p); do kill -TERM "$p"' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
+    || fail "ceiling-covers-holdrepeat-fix: runner stop-relay block is missing or was expanded"
 rm -f /tmp/post-plan-fleet-runner-1901.sh
 clean_slots
 end_case ceiling-covers-holdrepeat-fix

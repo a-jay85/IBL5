@@ -68,11 +68,11 @@ hid_idle_secs() {
 # all input, and the digit check runs before any arithmetic, as in
 # hid_idle_secs. 10# forces base 10 so a leading zero never parses as octal.
 free_disk_gb() {
-    local df="${1-}" path="${2-}" out="" raw=""
+    local df="${1-}" df_path="${2-}" out="" raw=""
     if [ -z "$df" ] || [ ! -x "$df" ]; then
         return 1
     fi
-    if ! out="$("$df" -Pk "$path" 2>/dev/null)"; then
+    if ! out="$("$df" -Pk "$df_path" 2>/dev/null)"; then
         printf '\n'
         return 2
     fi

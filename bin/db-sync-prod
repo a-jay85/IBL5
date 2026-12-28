@@ -316,7 +316,7 @@ dump_failed() {  # <pass-label> <exit-status>
 # A failed load can leave schema_migrations empty or holding prod's rows. The next
 # run would read that as the local history, skip the preserved-table replay, and
 # then mark those migrations applied. Put the pre-sync list back. An empty list
-# means a first load or an unreadable history, so there is nothing to put back.
+# means a first load, because a list that cannot be read stops the run before any load.
 # A failed backfill or preserved-table replay leaves the same trap, so both call this too.
 # The exception is a replay that returns 2: its history already matches the local tables.
 # On each of these paths the database may already hold the synced schema and data, while
@@ -359,8 +359,8 @@ COMMIT;" 2> >(db_strip_warnings >&2); then
 
 # Drops the preserved tables that were absent before this run. A failed load
 # can leave them created and empty, and the next sync would keep them as local
-# data. Call it only when the load itself failed or was interrupted. Always returns 0, so the
-# caller's exit status stands.
+# data. Call it only when the load failed, was interrupted, or was given up because prod's
+# schema moved or could not be read again. Always returns 0, so the caller's exit status stands.
 drop_tables_this_run_created() {
     local t list=""
     for t in $PRESERVE_ABSENT; do
@@ -394,6 +394,100 @@ print_replay_hint() {  # <backup-file>
         "$REPO_ROOT/bin/lib/db-helpers.sh" "$DB_CONTAINER" "$DB_ROOT_USER" "$DB_DEFAULT_NAME" "$1" >&2
 }
 
+# Prod's schema as text: every column, then every applied migration. The dump runs as
+# several passes in separate transactions, so a deploy between two of them mixes two
+# schemas (backlog#2727). A moved column breaks the load with ERROR 1136. A moved
+# migration row is worse: the load passes, and the backfill below then marks a migration
+# applied whose DDL the schema pass never saw. The caller compares two readings.
+# Returns 1 on a failed query or when either half is missing, so that an empty answer
+# is never read as "unchanged".
+prod_schema_state() {
+    local out
+    out="$(remote_query "/* schema-state */
+        SELECT 'C', table_name, ordinal_position, column_name, column_type,
+               is_nullable, column_default, extra, generation_expression
+        FROM information_schema.columns
+        WHERE table_schema='$REMOTE_DATABASE'
+        ORDER BY table_name, ordinal_position;
+        SELECT 'M', migration FROM migrations ORDER BY migration;")" || return 1
+    case $'\n'"$out" in *$'\nC\t'*) ;; *) return 1 ;; esac
+    case $'\n'"$out" in *$'\nM\t'*) ;; *) return 1 ;; esac
+    printf '%s\n' "$out"
+}
+
+# Ends the prod sync. Before the first load the target is intact and its history needs
+# no repair. After it, the target holds a partial or unverified copy.
+prod_sync_abort() {  # <reason>
+    printf 'ERROR: %s\n' "$1" >&2
+    if [ -z "$SYNC_STAGE" ]; then
+        printf 'Nothing was changed in %s.\n' "$DB_CONTAINER" >&2
+        exit 1
+    fi
+    printf 'ERROR: prod sync failed. %s holds a partial copy.\n' "$DB_CONTAINER" >&2
+    restore_pre_sync_history # prod load failed
+    drop_tables_this_run_created # after prod load failure
+    SYNC_STAGE=""      # cleaned up, so the EXIT trap has nothing left to undo
+    exit 1
+}
+
+# Reads prod's table list and splits it into the two data passes. Runs once per attempt,
+# so a retry sees tables the deploy created. PRESERVE_RE is fixed before the first
+# attempt: a table that attempt 1 created locally must not count as local-only later.
+#
+# Generated-column tables get their own pass, because their data needs the column-list
+# INSERTs that mariadb-dump emits with --no-create-info (ERROR 1906 otherwise).
+# Prod only. Snapshot mode must never contact prod.
+plan_prod_passes() {
+    local all_tables name t gen_re="" kept_gen=""
+    GENERATED_TABLES=$(remote_query "
+        SELECT DISTINCT table_name
+        FROM information_schema.columns
+        WHERE table_schema='$REMOTE_DATABASE'
+          AND extra LIKE '%GENERATED%'
+        ORDER BY table_name;
+    ") || return 1
+    # Fetch real tables (not views) in one round trip
+    all_tables=$(remote_query "
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema='$REMOTE_DATABASE'
+          AND engine IS NOT NULL
+        ORDER BY table_name;
+    ") || return 1
+
+    for t in $GENERATED_TABLES; do
+        gen_re="${gen_re:+$gen_re|}$t"
+    done
+    REGULAR_TABLES=""
+    for name in $all_tables; do
+        if [ -n "$gen_re" ] && grep -qE "^($gen_re)$" <<< "$name"; then
+            continue
+        fi
+        if [ -n "$PRESERVE_RE" ] && grep -qE "^($PRESERVE_RE)$" <<< "$name"; then
+            continue
+        fi
+        REGULAR_TABLES="$REGULAR_TABLES $name"
+    done
+    # Same filter on the generated-column pass. Without it the data INSERTs would
+    # still land on top of the preserved rows as duplicate-key errors.
+    if [ -n "$PRESERVE_RE" ]; then
+        for name in $GENERATED_TABLES; do
+            if grep -qE "^($PRESERVE_RE)$" <<< "$name"; then
+                continue
+            fi
+            kept_gen="$kept_gen $name"
+        done
+        GENERATED_TABLES="$kept_gen"
+    fi
+
+    TOTAL_STEPS=2
+    if [ -n "$GENERATED_TABLES" ]; then
+        TOTAL_STEPS=3
+        echo "  Generated-column tables:$(printf ' %s' $GENERATED_TABLES)"
+    fi
+    return 0
+}
+
 # Tables holding LOCAL-ONLY state that a prod sync must not destroy.
 #
 # Prod either has no rows here or has different ones, so the prod dump's
@@ -408,35 +502,6 @@ print_replay_hint() {  # <backup-file>
 # point; keeping the local bot working is.
 # PRESERVE_TABLES is loaded and validated near the top of this script, from bin/db-sync-preserve-tables.txt.
 
-# Detect STORED GENERATED column tables — their data needs dedicated column-list
-# INSERTs (mariadb-dump emits those with --no-create-info) to avoid ERROR 1906.
-#
-# Both round trips are prod-only. A snapshot is a single self-contained stream
-# with no per-table passes to plan, and snapshot mode must never contact prod —
-# unguarded, these two calls abort the whole run under `set -e` on any machine
-# without a mariadb client or prod credentials, which is the normal case for the
-# worktree the flag exists to serve.
-GENERATED_TABLES=""
-ALL_TABLES=""
-if [ -z "$SNAPSHOT" ]; then
-    GENERATED_TABLES=$(remote_query "
-        SELECT DISTINCT table_name
-        FROM information_schema.columns
-        WHERE table_schema='$REMOTE_DATABASE'
-          AND extra LIKE '%GENERATED%'
-        ORDER BY table_name;
-    ")
-
-    # Fetch real tables (not views) in one round trip
-    ALL_TABLES=$(remote_query "
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema='$REMOTE_DATABASE'
-          AND engine IS NOT NULL
-        ORDER BY table_name;
-    ")
-fi
-
 # Preserve-if-EXISTS. Only skip a table that is already present locally; on a
 # fresh container nothing is skipped, so the prod dump still creates everything.
 # That condition is load-bearing, because nothing else would create the table:
@@ -448,8 +513,26 @@ PRESERVE_ABSENT=""
 IGNORE_ARGS=""
 # Capture the local migration history before the sync replaces anything. The replay after
 # the backfill below needs it to tell "never applied here" from "applied here".
-PRE_SYNC_VERSIONS="$(db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -N -B \
-    -e "SELECT version FROM schema_migrations /* pre-sync */" 2>/dev/null || true)"
+# An empty list means a first load, so a failed read must never produce one (backlog#2778).
+# Only a printed 0 says that the table does not exist yet. The probe names no database, for
+# the reason given in the loop below, so a missing database also prints 0.
+history_unreadable() {  # <what went wrong>
+    printf 'ERROR: %s in %s. Aborting sync.\n' "$1" "$DB_CONTAINER" >&2
+    printf '  An unread migration list would pass for a first load, and preserved-table migrations would be skipped for good.\n' >&2
+    printf 'Nothing was changed in %s.\n' "$DB_CONTAINER" >&2
+    exit 1
+}
+_history="$(db_cmd "$DB_CONTAINER" mariadb -N -B \
+    -e "SELECT /* history-probe */ COUNT(*) FROM information_schema.tables
+        WHERE table_schema='$DB_DEFAULT_NAME' AND table_name='schema_migrations'" 2> >(db_strip_warnings >&2))" \
+    || history_unreadable "could not check for schema_migrations"
+case "$_history" in
+    0) PRE_SYNC_VERSIONS="" ;;
+    1) PRE_SYNC_VERSIONS="$(db_cmd "$DB_CONTAINER" mariadb "$DB_DEFAULT_NAME" -N -B \
+           -e "SELECT version FROM schema_migrations /* pre-sync */" 2> >(db_strip_warnings >&2))" \
+           || history_unreadable "could not read schema_migrations" ;;
+    *) history_unreadable "the check for schema_migrations gave an unexpected answer [$_history]" ;;
+esac
 for t in $PRESERVE_TABLES; do
     # No pipe into grep: under `set -o pipefail` an early grep exit SIGPIPEs the
     # docker call (141) and the `if` then reads "table absent" — which would drop
@@ -483,43 +566,10 @@ for t in $PRESERVE_EXISTING; do
     PRESERVE_RE="${PRESERVE_RE:+$PRESERVE_RE|}$t"
 done
 
-GEN_RE=""
-for t in $GENERATED_TABLES; do
-    GEN_RE="${GEN_RE:+$GEN_RE|}$t"
-done
-
-REGULAR_TABLES=""
-for name in $ALL_TABLES; do
-    if [ -n "$GEN_RE" ] && grep -qE "^($GEN_RE)$" <<< "$name"; then
-        continue
-    fi
-    if [ -n "$PRESERVE_RE" ] && grep -qE "^($PRESERVE_RE)$" <<< "$name"; then
-        continue
-    fi
-    REGULAR_TABLES="$REGULAR_TABLES $name"
-done
-
-# Same filter on the generated-column pass. Without it the data INSERTs would
-# still land on top of the preserved rows (a duplicate-key error db_import_sql
-# filters out — invisible, and wrong).
-if [ -n "$PRESERVE_RE" ]; then
-    _kept_gen=""
-    for name in $GENERATED_TABLES; do
-        if grep -qE "^($PRESERVE_RE)$" <<< "$name"; then
-            continue
-        fi
-        _kept_gen="$_kept_gen $name"
-    done
-    GENERATED_TABLES="$_kept_gen"
-fi
-
 if [ -n "$SNAPSHOT" ]; then
     echo "Loading snapshot → $DB_CONTAINER..."
 else
     echo "Dumping prod → $DB_CONTAINER..."
-fi
-if [ -n "$GENERATED_TABLES" ]; then
-    echo "  Generated-column tables:$(printf ' %s' $GENERATED_TABLES)"
 fi
 if [ -n "$PRESERVE_EXISTING" ]; then
     echo "  Preserved (local-only, not synced):$(printf ' %s' $PRESERVE_EXISTING)"
@@ -545,22 +595,44 @@ echo ""
 # stall can never tear the data load.
 SCHEMA_TIMEOUT=120    # metadata-only queries (SHOW CREATE TABLE); generous bound
 ROUTINES_TIMEOUT=30   # mysql.proc may be locked on prod — fail fast, stay non-fatal
+SYNC_MAX_ATTEMPTS=3   # full dump + load attempts when prod's schema moves mid-dump
+SYNC_RETRY_WAIT=15    # seconds between attempts, so the deploy can finish its migrations
+
+# Ctrl-C ends `docker exec` on this side only. The client in the container keeps running
+# the SQL it already read, which would undo the cleanup. So it is killed first: the load's
+# client, and the backfill's.
+stop_target_clients() {
+    # shellcheck disable=SC2016  # the container's shell expands these
+    docker exec "$DB_CONTAINER" sh -c '# stop-clients
+        for p in /proc/[0-9]*; do
+            cmd="$(tr "\0" " " < "$p/cmdline" 2>/dev/null)" || continue
+            case "$cmd" in
+                "mariadb --force "*|"mariadb "*"INSERT IGNORE INTO schema_migrations"*) kill -9 "${p#/proc/}" ;;
+            esac
+        done' >/dev/null 2>&1 || true
+}
 
 # A signal ends the script before the `||` branch of a load can clean up. Where the sync is
 # decides what the trap below undoes:
-#   load:   the load runs, so the tables it created may be empty.
+#   empty:  no load has started, so the target is untouched.
+#   load:   a load runs or is about to run again, so the tables it created may be empty.
 #   loaded: the load finished, but schema_migrations is not settled yet.
-#   empty:  nothing to undo.
+#   replay: the replay edits schema_migrations itself. Leaving halfway could keep prod's list
+#           without the replayed migration, so the signal is recorded and the replay goes on.
+#   settled: the data and the history match, so a signal only ends the run with its status.
 # bash runs the trap once the current pipeline ends. Further signals are ignored so the
 # cleanup finishes. A lost terminal or a dead `| tee` makes every message fail, so the
 # handler also ignores SIGPIPE and turns off `set -e`: a failed message must not stop the
 # cleanup. bash cannot trap a signal that the caller ignored, and then a dead reader ends the
 # script through `set -e` instead. So the EXIT trap runs the same cleanup when a step is still
 # open, and it closes the tunnel. A failure branch that has cleaned up sets SYNC_STAGE to empty.
-SYNC_STAGE=""
+SYNC_STAGE=""         # empty until a load starts
+SYNC_SIGNAL=0         # exit status of a signal that arrived during the replay
+PRE_SYNC_FILE=""      # the pre-sync migration list on disk, for a kill no trap can catch
 undo_open_sync() {
     trap '' HUP INT TERM PIPE
     set +e
+    [ "$SYNC_STAGE" != settled ] || SYNC_STAGE=""
     # The replay has matched history to the local tables, so a rewind would be wrong.
     if [ -n "$SYNC_STAGE" ] && [ -n "${REPLAY_HISTORY_SETTLED:-}" ]; then
         SYNC_STAGE=""
@@ -569,6 +641,7 @@ undo_open_sync() {
     fi
     if [ -n "$SYNC_STAGE" ]; then
         printf 'ERROR: the sync was interrupted. %s may hold a partial copy.\n' "$DB_CONTAINER" >&2
+        stop_target_clients
         if [ -n "${PRESERVE_TMP:-}" ] && [ -f "$PRESERVE_TMP" ]; then
             printf '  Preserved-tables backup retained at: %s\n' "$PRESERVE_TMP" >&2
             print_replay_hint "$PRESERVE_TMP"
@@ -581,13 +654,28 @@ undo_open_sync() {
     SYNC_STAGE=""
 }
 sync_interrupted() {  # <exit-status>
+    if [ "$SYNC_STAGE" = replay ]; then
+        SYNC_SIGNAL="$1"
+        return 0
+    fi
+    if [ -z "$SYNC_STAGE" ]; then
+        trap '' HUP INT TERM PIPE
+        set +e
+        printf 'ERROR: the sync was interrupted before the first load. Nothing was changed in %s.\n' "$DB_CONTAINER" >&2
+    elif [ "$SYNC_STAGE" = settled ]; then
+        trap '' HUP INT TERM PIPE
+        set +e
+        printf 'ERROR: the sync was interrupted after the data was loaded. The data and the migration history match.\n' >&2
+        printf '  Migrations that prod does not have yet may not have run. Please run the sync again.\n' >&2
+    fi
     undo_open_sync
     exit "$1"
 }
 sync_exit() {
     local rc=$?
     undo_open_sync
-    db_ssh_tunnel_close
+    db_ssh_tunnel_close # on every exit
+    [ -z "$PRE_SYNC_FILE" ] || rm -f "$PRE_SYNC_FILE"
     exit "$rc"
 }
 trap sync_exit EXIT
@@ -597,9 +685,12 @@ trap 'sync_interrupted 143' TERM
 # When a signal kills the whole pipeline, bash reports it on stderr before it runs a trap. With
 # stderr dead, that report raises SIGPIPE, which would end the script without the cleanup.
 trap 'sync_interrupted 141' PIPE
+if [ -n "$PRE_SYNC_VERSIONS" ]; then
+    PRE_SYNC_FILE="$(mktemp)"
+    printf '%s\n' "$PRE_SYNC_VERSIONS" > "$PRE_SYNC_FILE"
+    printf '  Pre-sync migration list kept at %s until this run ends.\n' "$PRE_SYNC_FILE" >&2
+fi
 
-TOTAL_STEPS=2
-[ -n "$GENERATED_TABLES" ] && TOTAL_STEPS=3
 STEP=0
 
 if [ -n "$SNAPSHOT" ]; then
@@ -664,35 +755,49 @@ if [ -n "$SNAPSHOT" ]; then
       rm -f "$PRESERVE_TMP"
   fi
 else
-  SYNC_STAGE=load
-  {
-      STEP=$((STEP + 1))
-      echo "  [$STEP/$TOTAL_STEPS] Schema (tables, views, triggers)..." >&2
-      # shellcheck disable=SC2086
-      remote_dump --triggers --no-data --max-statement-time="$SCHEMA_TIMEOUT" \
-          $IGNORE_ARGS "$REMOTE_DATABASE" || dump_failed schema "$?"
+  attempt=0
+  while :; do
+      attempt=$((attempt + 1))
+      STATE_BEFORE="$(prod_schema_state)" || prod_sync_abort "could not read prod's schema state before the dump."
+      plan_prod_passes || prod_sync_abort "could not read prod's table list."
 
-      STEP=$((STEP + 1))
-      echo "  [$STEP/$TOTAL_STEPS] Table data..." >&2
-      # shellcheck disable=SC2086
-      remote_dump --no-create-info --skip-triggers --skip-add-locks \
-          "$REMOTE_DATABASE" $REGULAR_TABLES || dump_failed "table data" "$?"
-
-      if [ -n "$GENERATED_TABLES" ]; then
+      SYNC_STAGE=load
+      load_rc=0
+      {
           STEP=$((STEP + 1))
-          echo "  [$STEP/$TOTAL_STEPS] Generated-column table data..." >&2
+          echo "  [$STEP/$TOTAL_STEPS] Schema (tables, views, triggers)..." >&2
+          # shellcheck disable=SC2086
+          remote_dump --triggers --no-data --max-statement-time="$SCHEMA_TIMEOUT" \
+              $IGNORE_ARGS "$REMOTE_DATABASE" || dump_failed schema "$?"
+
+          STEP=$((STEP + 1))
+          echo "  [$STEP/$TOTAL_STEPS] Table data..." >&2
           # shellcheck disable=SC2086
           remote_dump --no-create-info --skip-triggers --skip-add-locks \
-              "$REMOTE_DATABASE" $GENERATED_TABLES || dump_failed "generated-column table data" "$?"
+              "$REMOTE_DATABASE" $REGULAR_TABLES || dump_failed "table data" "$?"
+
+          if [ -n "$GENERATED_TABLES" ]; then
+              STEP=$((STEP + 1))
+              echo "  [$STEP/$TOTAL_STEPS] Generated-column table data..." >&2
+              # shellcheck disable=SC2086
+              remote_dump --no-create-info --skip-triggers --skip-add-locks \
+                  "$REMOTE_DATABASE" $GENERATED_TABLES || dump_failed "generated-column table data" "$?"
+          fi
+      } | db_import_sql "$DB_CONTAINER" || load_rc=$?
+
+      STATE_AFTER="$(prod_schema_state)" || prod_sync_abort "could not read prod's schema state after the dump."
+      if [ "$STATE_AFTER" = "$STATE_BEFORE" ]; then
+          [ "$load_rc" -ne 0 ] || break
+          prod_sync_abort "the dump or the load failed, and prod's schema did not change while it ran."
       fi
-  } | db_import_sql "$DB_CONTAINER" || {
-      printf 'ERROR: prod sync failed. %s holds a partial copy.\n' \
-          "$DB_CONTAINER" >&2
-      restore_pre_sync_history # prod load failed
-      drop_tables_this_run_created # after prod load failure
-      SYNC_STAGE=""
-      exit 1
-  }
+      # Prod moved, so this copy is wrong even when the load reported no error.
+      if [ "$attempt" -ge "$SYNC_MAX_ATTEMPTS" ]; then
+          prod_sync_abort "prod's schema changed during each of $SYNC_MAX_ATTEMPTS dump attempts. Wait for the deploy to finish."
+      fi
+      printf "NOTE: prod's schema changed during dump attempt %s of %s (a deploy is probably running migrations). Dumping again in %ss.\n" \
+          "$attempt" "$SYNC_MAX_ATTEMPTS" "$SYNC_RETRY_WAIT" >&2
+      sleep "$SYNC_RETRY_WAIT"
+  done
   SYNC_STAGE=loaded
 
   # Routines pass: separate, time-bounded, non-fatal. --no-create-info/--no-data
@@ -733,9 +838,11 @@ if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
 fi
 echo ""
 echo "Replaying migrations that touch preserved tables..."
-# Until the replay edits schema_migrations, the table still holds prod's list and an
-# interrupt must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
+# Until the replay edits schema_migrations, the table still holds prod's list, and leaving
+# then must rewind it. The replay sets REPLAY_HISTORY_SETTLED once its edit is in.
 REPLAY_HISTORY_SETTLED=""
+# The replay edits schema_migrations itself, so a signal waits until it is done.
+SYNC_STAGE=replay
 _replay_rc=0
 # shellcheck disable=SC2086  # PRESERVE_TABLES is a validated space-separated list
 replay_preserved_migrations "$DB_CONTAINER" "$DB_DEFAULT_NAME" "$MIG_DIR" \
@@ -744,6 +851,7 @@ if [ "$_replay_rc" -ne 0 ]; then
     echo "ERROR: preserved-table migration replay failed; the local bug tables may be behind prod's schema." >&2
     # Status 2 means the helper already left history matching the local tables.
     if [ "$_replay_rc" -ne 2 ]; then
+        SYNC_STAGE=loaded   # so a Ctrl-C that kills this restore runs it again
         restore_pre_sync_history # preserved-table replay failed
     else
         printf '  Fix the cause and run the sync again before any bin/db-migrate.\n' >&2
@@ -752,7 +860,12 @@ if [ "$_replay_rc" -ne 0 ]; then
     SYNC_STAGE=""
     exit 1
 fi
-SYNC_STAGE=""
+SYNC_STAGE=settled   # history matches the local tables again; a later signal needs no repair
+if [ "$SYNC_SIGNAL" -ne 0 ]; then
+    printf 'ERROR: the sync was interrupted during the preserved-table migration replay. That replay finished, so the data and the migration history match.\n' >&2
+    printf '  Migrations that prod does not have yet did not run. Please run the sync again before any bin/db-migrate.\n' >&2
+    exit "$SYNC_SIGNAL"
+fi
 
 if [ -n "$WORKTREE_PATH" ] && [ -d "$WORKTREE_PATH/ibl5/migrations" ]; then
     echo ""
@@ -769,3 +882,10 @@ SELECT CONCAT('  ibl_plr:              ', COUNT(*), ' rows') FROM ibl_plr;
 SELECT CONCAT('  ibl_box_scores:       ', COUNT(*), ' rows') FROM ibl_box_scores;
 SELECT CONCAT('  ibl_box_scores_teams: ', COUNT(*), ' rows') FROM ibl_box_scores_teams;
 " 2> >(db_strip_warnings >&2) || true
+
+# The database is whole again, so a failed start on record for this stack no longer holds.
+# bin/wt-up writes the record back if a later step of its own fails.
+if [ -n "$SLUG" ]; then
+    "$REPO_ROOT/bin/wt-stack" record-start "$SLUG" 0 "" \
+        || echo "WARNING: could not clear the failed-start record for ibl5-$SLUG" >&2
+fi

@@ -1,6 +1,6 @@
 ---
 description: Materialize vw_playoff_series_results and team season win/loss records into refresh-on-pipeline tables for indexed lookups
-last_verified: 2026-10-27
+last_verified: 2026-12-27
 ---
 
 # ADR-0015: Materialize Playoff Series and Team Season Aggregate Tables
@@ -33,5 +33,5 @@ Push the team filter into `getPlayoffResults()` SQL using `WHERE pr.winner = ? O
 - **Sidebar SQL goes from full-table scans to indexed lookups** — the dominant per-render cost on the team page.
 - **Staleness window = one sim cycle**, identical to `ibl_hist` (ADR-0006).
 - **Test fixture changes:** `DatabaseTestCase` gains `insertPlayoffSeriesResultRow()` and `insertTeamSeasonRecordRow()` helpers; `testGetPlayoffResultsReturnsPlayoffSeriesData` and `testGetRegularSeasonHistoryDependsOnBoxscoreView` insert directly into the new tables instead of relying on view materialization.
-- **`getPlayoffResults()` signature changes** to `getPlayoffResults(string $teamName)` — caller in `TeamService::preparePlayoffData()` updated, dead PHP-side filter removed.
-- **The `ibl_team_win_loss` and `ibl_heat_win_loss` views remain** — `FranchiseHistoryRepository`, `SeasonArchiveRepository`, `MaintenanceRepository`, and `RecordHoldersRepository` still consume them. Materializing those is a separate effort.
+- **`getPlayoffResults()` signature changes** to `getPlayoffResults(string $teamName)`. The caller in `TeamService::preparePlayoffData()` updated (as of 2026-12-27 that method lives on `TeamPageDataPreparer`), dead PHP-side filter removed.
+- **The `ibl_team_win_loss` and `ibl_heat_win_loss` views remain.** When this was decided, `FranchiseHistoryRepository`, `SeasonArchiveRepository`, `MaintenanceRepository`, and `RecordHoldersRepository` consumed them. As of 2026-12-27, `FranchiseHistoryRepository` and `SeasonArchiveRepository` read `ibl_heat_win_loss`, `MaintenanceRepository` reads `ibl_team_win_loss`, and the `RecordHolders` classes read neither. Materializing those is a separate effort.

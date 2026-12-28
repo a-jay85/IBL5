@@ -43,7 +43,10 @@
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
 # A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
 # one rescue, because a rerun on the same diff fails the same tests again. A check that could
-# not run (reason prefire-could-not-run:<check>) counts the same way.
+# not run (reason prefire-could-not-run:<check>) counts the same way. A thread rescue that
+# could not read the PR's threads (reason thread-rescue-retry) ran no fixer: it counts neither
+# as an attempt nor on the rescue chain, and strikes its own ledger, thread/strikes/, so two
+# failed reads stop thread rescues on that key without blocking a red-CI or conflict rescue.
 #
 # Red-CI rescue chain cap: red-CI rescues count per chain in rescue-chain/<pr>, at most
 # PCW_RESCUE_CHAIN_CAP (2). The rescue's own pushes keep the chain. An outside push or a plan
@@ -370,19 +373,21 @@ DECLINED_MSG='pr-cycle-watch: PR #%s on head %s was not rescued: post-plan holdr
 STRIKE_MSG='pr-cycle-watch: PR #%s on head %s: the rescue never reached post-plan %s times (last: %s %s %s). Skipping it until its diff changes.'
 PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a rebase-only push will re-qualify it. See the tick log.'
 PROBE_MSG='pr-cycle-watch: PR #%s on head %s: the conflict probe could not run (%s), so the PR re-fires on every new master tip as before, up to the daily cap. See the tick log.'
+THREAD_READ_MSG='pr-cycle-watch: PR #%s on head %s: the thread rescue could not read the review threads %s times, so no fixer ran (last: %s %s %s). Skipping thread rescues on it until its diff changes.'
 CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: %s after %s rescues on this chain (red-CI and thread rescues share the count). Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
 HALT_MSG='pr-cycle-watch: the last pr-cycle run halted before it fired (PRs %s), so no PR took a strike. The tick launches nothing for %s min, then tries one run. Another halt re-arms the wait with no new DM. To retry sooner: rm %s'
 
-# strike <pr> <sha> <key> <status> <outcome> <reason>: one no-op rescue; DM once when the cap is hit.
+# strike <pr> <sha> <key> <status> <outcome> <reason> [<ledger> <msg>]: one no-op rescue; DM once
+# when the cap is hit. <msg> takes the same six printf arguments as STRIKE_MSG.
 strike() {
-    local n msg
-    n="$(pcw_add_strike "$STATE" "$1" "$3" "$2")"
+    local n msg dir="${7:-$STATE}" fmt="${8:-$STRIKE_MSG}"
+    n="$(pcw_add_strike "$dir" "$1" "$3" "$2")"
     log "PR $1: no-op rescue strike $n/$PCW_STRIKE_CAP (head ${2:0:7}): $4 $5 $6"
-    if [[ "$n" -eq "$PCW_STRIKE_CAP" ]] && pcw_kind_dm_due "$STATE" strikes "$1" "$3" "$2"; then
+    if [[ "$n" -eq "$PCW_STRIKE_CAP" ]] && pcw_kind_dm_due "$dir" strikes "$1" "$3" "$2"; then
         # shellcheck disable=SC2059  # the message is a fixed printf template
-        msg="$(printf "$STRIKE_MSG" "$1" "${2:0:7}" "$PCW_STRIKE_CAP" "$4" "$5" "$6")"
+        msg="$(printf "$fmt" "$1" "${2:0:7}" "$PCW_STRIKE_CAP" "$4" "$5" "$6")"
         dm_error "$msg" || true
-        pcw_kind_mark_dm "$STATE" strikes "$1" "$3"
+        pcw_kind_mark_dm "$dir" strikes "$1" "$3"
     fi
 }
 
@@ -483,9 +488,12 @@ settle_row() {
         fired:paused|fired:stale) ;;
         fired:*|holdrepeat:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
     esac
-    # Red-CI rescue chain: every fired rescue but a paused one counts, and may have pushed.
-    case "$status:$outcome" in
-        fired:paused|fired:stale) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+    # Red-CI rescue chain: every fired rescue counts, and may have pushed, except a paused or
+    # stale one and a thread rescue that could not read the threads (no fixer ran, no push).
+    # That last run still got past Stage 1, so it clears the halt backoff.
+    case "$status:$outcome:$reason" in
+        fired:paused:*|fired:stale:*) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+        fired:rebased:thread-rescue-retry) pcw_chain_settle "$STATE" "$pr" "$sha" 0; RUN_FIRED=1 ;;
         fired:*) pcw_chain_settle "$STATE" "$pr" "$sha" 1; RUN_FIRED=1 ;;
         *) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
     esac
@@ -534,7 +542,8 @@ settle_row() {
                 pcw_record_attempt "$STATE/thread" "$pr" "$key"
                 log "PR $pr: thread rescue ran; thread attempt recorded (head ${sha:0:7})"
             elif [[ "$reason" == thread-rescue-retry ]]; then
-                log "PR $pr: thread rescue could not read the PR's threads; no attempt recorded, retrying next tick (head ${sha:0:7})"
+                log "PR $pr: thread rescue could not read the PR's threads; no attempt recorded (head ${sha:0:7})"
+                strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" "$STATE/thread" "$THREAD_READ_MSG"
             else
                 log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})"
             fi ;;
@@ -961,6 +970,10 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     fi
     if [[ "$(pcw_strike_count "$STATE" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
         skip "$pr" "no-op rescue cap (head ${sha:0:7})"; continue
+    fi
+    # Failed thread reads strike their own ledger, so only a thread rescue stops on them.
+    if [[ "$kind" == threads && "$(pcw_strike_count "$STATE/thread" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
+        skip "$pr" "thread read-failure cap (head ${sha:0:7})"; continue
     fi
     # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
     # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the

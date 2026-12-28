@@ -116,6 +116,15 @@ ALLOWLIST="agent-tiering auto-commit work-triage workflow-continuity"
 CAPPED_FILES="\
 .claude/skills/reset-ready/SKILL.md|28000"
 
+# The one residency test, shared by Check 1 and Check 4: a `paths:` key in the
+# frontmatter of $1 (between the first two `---` markers) means path-scoped. A
+# `paths:` line in the body does not count.
+_has_paths_key() {
+  local fm
+  fm="$(awk '/^---$/{c++; next} c==1{print} c>=2{exit}' "$1")"
+  grep -q '^paths:' <<< "$fm"
+}
+
 # Shared by Check 3 and --report-mode — the single paths: parser. Prints one glob
 # per line for $1; prints nothing when the file has no paths: key. Handles BOTH
 # shapes: scalar (`paths: "ibl5/**"`) and list (`paths:` + `  - "…"` lines).
@@ -193,13 +202,11 @@ fail=0
 total_bytes=0
 unscoped_names=()
 for f in "$RULES_DIR"/*.md; do
-  # Frontmatter = lines between the first two `---` markers.
-  fm="$(awk '/^---$/{c++; next} c==1{print} c>=2{exit}' "$f")"
   # Measure before branching so both tiers share one byte count.
   bytes="$(wc -c < "$f")"
   # A `paths:` key is the ONLY residency test: present -> lazy (path-scoped),
   # absent -> resident (always-loaded, in every session and every sub-agent).
-  if grep -q '^paths:' <<<"$fm"; then
+  if _has_paths_key "$f"; then
     if (( bytes > LAZY_MAX_BYTES )); then
       printf 'FAIL  %s  %d bytes  lazy (path-scoped) tier  cap %d  over by %d  -- compress this companion; do not raise the cap\n' \
         "$f" "$bytes" "$LAZY_MAX_BYTES" $(( bytes - LAZY_MAX_BYTES )) >&2
@@ -282,7 +289,7 @@ fi
 # A shallow CI checkout has no merge-base; it falls back to the tip fetched above.
 _DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
 [ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
-_CHANGED_RULES="$(git diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
+_CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
 
 glob_fail=0
 for f in "$RULES_DIR"/*.md; do
@@ -318,7 +325,8 @@ done
 # ─── Check 4: resident stub references ─────────────────────────────────────────
 # Left: a path-scoped rule. Right: the always-on file that MUST still name it, so
 # the payload stays exactly one Read away from any session. Deleting a pointer
-# strands the rule — invisible to Checks 1-3 and to bin/check-docs.
+# strands the rule — invisible to Checks 1-3 and to bin/check-docs. So does
+# path-scoping the referrer, which then stops loading in every session.
 STUB_REFS="\
 worktree-hostname.md|.claude/rules/workflow-continuity.md
 linear-history-squash-merge.md|.claude/rules/workflow-continuity.md
@@ -332,6 +340,18 @@ prose-style.md|.claude/rules/auto-commit.md"
 stub_fail=0
 while IFS='|' read -r scoped referrer; do
   [ -n "$scoped" ] || continue
+  if [ ! -f "$ROOT/$referrer" ]; then
+    printf 'FAIL  %s is path-scoped but %s no longer names it: that file is missing\n' \
+      "$scoped" "$referrer" >&2
+    stub_fail=1
+    continue
+  fi
+  # bin/pre-commit-hook matches "is path-scoped but ... no longer names it".
+  if _has_paths_key "$ROOT/$referrer"; then
+    printf 'FAIL  %s is path-scoped but %s no longer names it in every session: %s is now path-scoped, so the pointer is not visible to every session\n' \
+      "$scoped" "$referrer" "$referrer" >&2
+    stub_fail=1
+  fi
   # Skip frontmatter — check only the rule body, not the description field.
   body="$(awk '/^---$/{c++; if(c>=2){found=1;next}} found{print}' "$ROOT/$referrer")"
   if ! grep -qF "$scoped" <<< "$body"; then
@@ -367,7 +387,8 @@ One or more checks failed:
        RULES_RESIDENT_BUDGET=<n> RULES_LAZY_BUDGET=<n> RULES_TOTAL_BUDGET=<n>
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
-       unreachable). Restore the stub pointer in the always-on file.
+       unreachable), or that referrer is now path-scoped. Restore the stub pointer
+       in an always-on file.
   5.   A file marked "capped file" above is over its cap. Cut old or duplicated
        wording in that file. Trimming a rule does not clear it.
 MSG

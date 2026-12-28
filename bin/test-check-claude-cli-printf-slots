@@ -1,0 +1,467 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# <!-- no-adr: test harness for an existing gate; follows the bin/test-check-* pattern -->
+set -euo pipefail
+
+# Test harness for how bin/check-claude-cli-invocation reads printf arguments (backlog#2211).
+# Part 1 scans one-line fixtures. Part 2 runs the gate's own pf_* awk functions and compares
+# their output with what bash printf writes for the same format and arguments.
+#
+# Usage: bin/test-check-claude-cli-printf-slots
+
+PASS=0
+FAIL=0
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/lib/usage-test-isolation.sh"
+usage_test_isolate "$T/usage"
+SCRIPT="$HERE/check-claude-cli-invocation"
+
+# chk NAME WANT: stdin is the fixture body, which starts on line 2 of the scanned file.
+# WANT is "clean" (rc 0, no output) or the class of a finding reported at line 2.
+chk() {
+    local name="$1" want="$2" out rc=0
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" "$T/$name.sh" 2>&1) || rc=$?
+    if [ "$want" = clean ]; then
+        if [ "$rc" -eq 0 ] && [ -z "$out" ]; then pass "$name"; else fail "$name (rc=$rc, want clean; output: $out)"; fi
+        return 0
+    fi
+    case "$rc:$out" in
+        1:*"$name.sh:2: $want:"*) pass "$name" ;;
+        *) fail "$name (rc=$rc, want $want at line 2; output: $out)" ;;
+    esac
+}
+
+# --- the three shapes in backlog#2211 ---
+chk shape_a_quoted_arg permission <<'FIX'
+printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk shape_b_claude_bin permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$CLAUDE_BIN" > r.sh
+FIX
+chk shape_c_bare_claude permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' claude > r.sh
+FIX
+
+# --- any unfilled conversion can sit in front of claude ---
+chk slot_glued_number permission <<'FIX'
+printf 'timeout --foreground %dm claude -p x --dangerously-skip-permissions\n' "$MINS" > r.sh
+FIX
+chk slot_glued_q_path permission <<'FIX'
+printf '%q/wrap claude -p x --dangerously-skip-permissions\n' "$DIR" > r.sh
+FIX
+chk slot_b_before_claude permission <<'FIX'
+printf '%b claude -p x --dangerously-skip-permissions\n' "$PRE" > r.sh
+FIX
+chk slot_width_before_claude permission <<'FIX'
+printf '%-8s claude -p x --dangerously-skip-permissions\n' "$PRE" > r.sh
+FIX
+chk slot_number_with_timeout clean <<'FIX'
+printf 'timeout --foreground %dm claude -p x\n' "$MINS" > r.sh
+FIX
+# --- a lone variable that names claude, a print flag or a timeout ---
+chk lone_command_v_fallback permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-$(command -v claude)}" > r.sh
+FIX
+chk lone_print_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude %s x --dangerously-skip-permissions\n' "$PRINT_FLAG" > r.sh
+FIX
+chk lone_timeout_name clean <<'FIX'
+printf '%s claude -p x\n' "$TMO" > r.sh
+FIX
+chk lone_timeout_name_q clean <<'FIX'
+printf '%q claude -p x\n' "$TMO" > r.sh
+FIX
+chk builtin_printf permission <<'FIX'
+builtin printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+# --- an argument that leaves a quote open does not hide the other arguments ---
+chk open_quote_other_arg_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude -p %s\necho %s\n' "x --dangerously-skip-permissions" "it's done" > r.sh
+FIX
+chk open_quote_mid_arg_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s\necho %s\n' "$a --add-dir /" "it's done" > r.sh
+FIX
+chk open_quote_second_call permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x\n%s -p y --dangerously-skip-permissions\necho %s\n' "$CLAUDE_BIN" "it's done" > r.sh
+FIX
+chk open_quote_same_arg_flag printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p "%s"\necho hi\n' "x\" --dangerously-skip-permissions it's" > r.sh
+FIX
+chk open_paren_arg clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x\necho %s\n' "done (ok)" > r.sh
+FIX
+
+# cnt NAME CALLS HITS: stdin is the fixture; the --stats line must report those counts.
+cnt() {
+    local name="$1" want="$2 call sites, 0 escaped, $3 hits" out
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" --stats "$T/$name.sh" 2>&1) || true
+    case "$out" in
+        *", $want"*) pass "$name" ;;
+        *) fail "$name (want $want; output: $out)" ;;
+    esac
+}
+cnt count_calls_from_args 2 2 <<'FIX'
+printf '# claude job\n%s\n' 'claude -p a' 'claude -p b' > r.sh
+FIX
+cnt count_echo_claude_and_args 2 2 <<'FIX'
+printf 'echo claude; %s\n' 'claude -p a' 'claude -p b' > r.sh
+FIX
+cnt count_call_in_format_once 1 1 <<'FIX'
+printf 'claude -p %s\n' a b c > r.sh
+FIX
+cnt count_format_call_and_arg_call 2 2 <<'FIX'
+printf 'claude -p x\n%s\n' 'echo a' 'claude -p b' > r.sh
+FIX
+
+# --- other ways to fill a slot ---
+chk unquoted_format permission <<'FIX'
+printf %s 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk b_slot permission <<'FIX'
+printf '%b\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permission\x73' > r.sh
+FIX
+# --- a flag behind an unfilled slot, which is the bare flag when the value is empty ---
+chk flag_behind_expansion permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${E}--dangerously-skip-permissions" > r.sh
+FIX
+chk flag_behind_expansion_split_quotes permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x "$E"--dangerously-skip-permissions" > r.sh
+FIX
+chk flag_behind_format_slot permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s--dangerously-skip-permissions\n' "$E" > r.sh
+FIX
+chk slot_before_dashes_in_prose clean <<'FIX'
+printf 'timeout --foreground 600 claude -p "%s -- %s"\n' "$A" "$B" > r.sh
+FIX
+
+# --- a reused format whose calls are bad in only some of its rounds ---
+chk reuse_one_round_untimed no-timeout <<'FIX'
+printf '%s claude -p x\n' 'timeout --foreground 600' '' > r.sh
+FIX
+chk reuse_one_round_commented permission <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' '#' '' > r.sh
+FIX
+chk reuse_all_rounds_timed clean <<'FIX'
+printf '%s claude -p x\n' 'timeout --foreground 600' 'timeout --foreground 60' > r.sh
+FIX
+# stats NAME WANT: the call sites and hits that --stats counts for the fixture on stdin.
+stats() {
+    local name="$1" want="$2" out
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" --stats "$T/$name.sh" 2>&1) || true
+    case "$out" in
+        *"$want"*) pass "$name" ;;
+        *) fail "$name (want $want; output: $out)" ;;
+    esac
+}
+stats reuse_partial_counts_one_site '1 call sites, 0 escaped, 3 hits' <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' '#' '' > r.sh
+FIX
+stats reuse_bad_in_all_rounds_reports_once '1 call sites, 0 escaped, 1 hits' <<'FIX'
+printf '%s claude -p x\n' 'echo a;' 'echo b;' 'echo c;' > r.sh
+FIX
+
+chk format_reuse permission <<'FIX'
+printf '%s\n' 'echo hi' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk double_dash permission <<'FIX'
+printf -- '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk two_slots permission <<'FIX'
+printf '%s %s\n' 'claude' '-p x --dangerously-skip-permissions' > r.sh
+FIX
+chk dq_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk dq_escaped_subst permission <<'FIX'
+printf '%s\n' "v=\$(timeout --foreground 600 claude -p x --dangerously-skip-permissions)" > r.sh
+FIX
+chk ansi_c_arg permission <<'FIX'
+printf '%s\n' $'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk q_slots permission <<'FIX'
+printf '%q ' timeout --foreground 600 claude -p x --dangerously-skip-permissions > r.sh
+FIX
+chk number_slot_first permission <<'FIX'
+printf 'sleep %d\n%s\n' 3 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk redirect_first permission <<'FIX'
+printf > r.sh '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk missing_arg_joins_flag permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x --dangerously%s-skip-permissions\n' > r.sh
+FIX
+chk lookup_in_slot permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$(command -v claude)" > r.sh
+FIX
+chk into_variable permission <<'FIX'
+printf -v s '%s' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk variable_format permission <<'FIX'
+printf "$fmt" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+
+# --- must stay silent ---
+chk value_in_variable clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$M" > r.sh
+FIX
+chk value_with_default clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' "${M:-${D}}" > r.sh
+FIX
+chk value_from_command clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$(pick model)" > r.sh
+FIX
+chk no_slot_ignores_args clean <<'FIX'
+printf 'hi\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions'
+FIX
+chk lowercase_bin_is_2191 clean <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "$bin" > r.sh
+FIX
+chk marker_silences clean <<'FIX'
+printf '%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh # claude-cli-ok: fixture
+FIX
+
+# --- prose near misses: an argument gets the verdict the same words get as a format ---
+chk prose_no_flag clean <<'FIX'
+printf '%s\n' "claude exited 3" >&2
+FIX
+chk prose_flag_as_format no-timeout <<'FIX'
+printf 'claude -p exited\n' >&2
+FIX
+chk prose_flag_as_arg no-timeout <<'FIX'
+printf '%s\n' "claude -p exited" >&2
+FIX
+
+chk prose_dash clean <<'FIX'
+printf '%s\n' "couldn't start claude - retrying" >&2
+FIX
+chk prose_double_dash clean <<'FIX'
+printf '%s\n' "couldn't start claude -- retrying" >&2
+FIX
+
+# --- an argument with an unbalanced quote: the format is read alone ---
+chk open_quote_in_arg permission <<'FIX'
+printf 'timeout --foreground 600 claude "$1" -p --dangerously-skip-permissions\necho %s\n' "it's done" > r.sh
+FIX
+chk open_quote_good_call clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x\necho %s\n' "it's done" > r.sh
+FIX
+chk open_quote_call_in_arg printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p x\n%s\n' "claude -p it's" > r.sh
+FIX
+chk open_quote_flag_in_arg printf-unparsed <<'FIX'
+printf 'claude %s\n' "-p it's" > r.sh
+FIX
+chk open_quote_beside_flag_arg printf-unparsed <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s\necho %s\n' --dangerously-skip-permissions "it's done" > r.sh
+FIX
+chk fallback_claude permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-claude}" > r.sh
+FIX
+chk fallback_claude_path permission <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' ${BIN:-/opt/bin/claude} > r.sh
+FIX
+chk fallback_other clean <<'FIX'
+printf '%s -p x --dangerously-skip-permissions\n' "${BIN:-claude-notes}" > r.sh
+FIX
+chk print_inside_a_name clean <<'FIX'
+printf '%s\n' "claude sprint $SPRINT_ID done" "claude key $FINGERPRINT" >&2
+FIX
+chk bracketed_label_in_format clean <<'FIX'
+printf '[%s] claude -p exited\n' "$ts" >&2
+FIX
+chk bracketed_label_in_arg clean <<'FIX'
+printf '%s\n' "[$ID] claude -p exited" >&2
+FIX
+chk open_quote_in_format printf-unparsed <<'FIX'
+printf "claude -p it's %s\n" x > r.sh
+FIX
+
+# --- text pasted from the enclosing shell ---
+chk mixed_variable_value clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' "${prefix}-sonnet" > r.sh
+FIX
+chk mixed_two_variables clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' "$A-$B" > r.sh
+FIX
+chk mixed_path_value clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s --name %s\n' "$HOME/m" ${M}-latest > r.sh
+FIX
+chk mixed_flag_kept permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p $p --dangerously-skip-permissions" > r.sh
+FIX
+chk mixed_quotes_flag_kept permission <<'FIX'
+printf '%s\n' 'timeout --foreground 600 claude -p x '"$p"' --dangerously-skip-permissions' > r.sh
+FIX
+chk mixed_claude_bin permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 $CLAUDE_BIN -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk mixed_claude_lookup permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 $(command -v claude) -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk mixed_wrapper_path permission <<'FIX'
+printf '%s\n' "$D/wrap claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk mixed_timeout_name clean <<'FIX'
+printf '%s\n' "$RUN_TMO claude -p x" > r.sh
+FIX
+chk mixed_print_name no-timeout <<'FIX'
+printf '%s\n' "claude $PRINT_FLAG x" > r.sh
+FIX
+chk glued_minutes permission <<'FIX'
+printf 'timeout --foreground %s claude -p x --dangerously-skip-permissions\n' "${MINS}m" > r.sh
+FIX
+chk glued_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground ${T}m claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk glued_two_variables permission <<'FIX'
+printf 'timeout --foreground %s claude -p x --dangerously-skip-permissions\n' "$A$B" > r.sh
+FIX
+chk glued_text permission <<'FIX'
+printf '%s claude -p x --dangerously-skip-permissions\n' "${A}-$B" > r.sh
+FIX
+chk glued_claude_name permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x %s--dangerously-skip-permissions\n' "$CLAUDE_EXTRA" > r.sh
+FIX
+chk glued_claude_name_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${CLAUDE_EXTRA}--dangerously-skip-permissions" > r.sh
+FIX
+chk glued_claude_name_quoted permission <<'FIX'
+printf 'timeout --foreground 600 claude -p x "%s"--dangerously-skip-permissions\n' "$CLAUDE_EXTRA" > r.sh
+FIX
+chk glued_print_name_in_arg permission <<'FIX'
+printf '%s\n' "timeout --foreground 600 claude -p x ${PRINT_OPT}--dangerously-skip-permissions" > r.sh
+FIX
+chk claude_name_format_own_slot permission <<'FIX'
+printf "$X %s -p x --dangerously-skip-permissions\n" "$CLAUDE_BIN" > r.sh
+FIX
+chk glued_log_label clean <<'FIX'
+printf '%s\n' "job $ID: claude -p exited" >&2
+FIX
+chk timeout_name_with_suffix clean <<'FIX'
+printf '%s\n' "timeout --foreground ${TIMEOUT_S}s claude -p x" > r.sh
+FIX
+chk quoted_paren_in_subst permission <<'FIX'
+printf '%s\n' "$(printf ')') claude -p x --dangerously-skip-permissions" > r.sh
+FIX
+chk variable_in_format permission <<'FIX'
+printf "timeout --foreground 600 claude -p x $FLAGS\n" > r.sh
+FIX
+
+# --- a % inside an expansion in the format is not a conversion ---
+chk percent_in_subst permission <<'FIX'
+printf "out=log-$(date +%F)\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk percent_s_in_subst permission <<'FIX'
+printf "out=log-$(date +%s)\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk percent_in_backticks permission <<'FIX'
+printf "out=log-`date +%s`\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk percent_in_param permission <<'FIX'
+printf "out=${name%.sh}\n%s\n" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk percent_in_mixed_format permission <<'FIX'
+printf 'out='"${name%.sh}"'\n%s\n' 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+chk percent_in_single_quotes permission <<'FIX'
+printf 'out=$(date +%s)\n%s\n' 1 'timeout --foreground 600 claude -p x --dangerously-skip-permissions' > r.sh
+FIX
+
+# --- a redirect target is neither format nor argument ---
+chk subst_redirect_target clean <<'FIX'
+printf 'timeout --foreground 600 claude -p x --model %s\n' sonnet > "$(mktemp -d)/$n.sh"
+FIX
+chk subst_redirect_first permission <<'FIX'
+printf >>"$D/$(date +%F).sh" 'timeout --foreground 600 claude -p x --dangerously-skip-permissions\n'
+FIX
+
+# --- one call in a reused format is one site with one finding ---
+# count NAME LINES STATS: stdin is the fixture body. LINES is how many findings print, and STATS is
+# the site, escape and hit part of the --stats line.
+count() {
+    local name="$1" lines="$2" stats="$3" out n
+    { echo '#!/usr/bin/env bash'; cat; } > "$T/$name.sh"
+    out=$("$SCRIPT" --stats "$T/$name.sh" 2>&1) || true
+    n=$(grep -c "$name.sh:2: " <<< "$out" || true)
+    if [ "$n" = "$lines" ] && [[ "$out" == *"$stats"* ]]; then pass "$name"; else fail "$name (want $lines findings and '$stats'; output: $out)"; fi
+}
+count reuse_one_finding 1 '1 call sites, 0 escaped, 1 hits' <<'FIX'
+printf 'claude -p %s\n' a b c > r.sh
+FIX
+count reuse_same_line 1 '1 call sites, 0 escaped, 1 hits' <<'FIX'
+printf 'claude -p %s; ' a b c > r.sh
+FIX
+count reuse_escaped_once 0 '1 call sites, 1 escaped, 0 hits' <<'FIX'
+printf 'claude -p %s\n' a b c > r.sh # claude-cli-ok: fixture
+FIX
+# the skip flag alone carries two permission findings, plus the missing timeout
+count reuse_keeps_later_flag 3 '1 call sites, 0 escaped, 3 hits' <<'FIX'
+printf 'claude -p x %s\n' a --dangerously-skip-permissions > r.sh
+FIX
+count reuse_two_calls_in_args 2 '2 call sites, 0 escaped, 2 hits' <<'FIX'
+printf '%s\n' 'claude -p a' 'claude -p b' > r.sh
+FIX
+
+# --- part 2: compare pf_expand with bash printf ---
+EXP="$T/expand.awk"
+: > "$EXP"
+for fn in pf_decode pf_quote pf_expand; do
+    n="$(grep -c "^function $fn(" "$SCRIPT" || true)"
+    if [ "$n" = 1 ]; then pass "anchor_$fn"; else fail "anchor_$fn ($n definitions, want 1)"; fi
+    sed -n "/^function $fn(/,/^}/p" "$SCRIPT" >> "$EXP"
+done
+{
+    echo 'BEGIN { sq = sprintf("%c", 39)'
+    grep '^    PF_ESC\[' "$SCRIPT" || true
+    echo 'n = ENVIRON["PF_N"] + 0'
+    echo 'for (i = 1; i <= n; i++) { pa[i] = ENVIRON["PF_A" i]; pk[i] = 1 }'
+    echo 'printf "%s", pf_expand(ENVIRON["PF_F"], n) }'
+} >> "$EXP"
+
+# same NAME FORMAT [ARG...]: the trailing dot keeps final newlines in both captures.
+same() {
+    local name="$1" f="$2" want got a i=0
+    shift 2
+    local e=("PF_F=$f" "PF_N=$#")
+    for a in "$@"; do i=$((i + 1)); e+=("PF_A$i=$a"); done
+    # shellcheck disable=SC2059
+    want="$(printf -- "$f" "$@" 2> /dev/null; echo .)"
+    got="$(env "${e[@]}" awk -f "$EXP" 2>&1; echo .)"
+    if [ "$got" = "$want" ]; then pass "$name"; else fail "$name (want $(printf '%q' "$want"), got $(printf '%q' "$got"))"; fi
+}
+same bash_reuse '%s\n' a b c
+same bash_reuse_partial '%s-%s\n' a b c
+same bash_percent '%%s %s' x
+same bash_b_escapes '%b' 'a\tb\x41\0101\101'
+same bash_s_keeps_escapes '%s' 'a\tb'
+same bash_b_stop '%b|%s' 'x\cy' z
+same bash_b_dquote '%b' 'a\"b'
+same bash_b_squote '%b' "a\\'b"
+same bash_b_question '%b' 'a\?b'
+same bash_format_quotes 'a\"b\?c'
+same bash_width '[%5s][%-5s]' ab cd
+same bash_precision '%.3s' abcdef
+same bash_star_width '%*s|' 6 ab
+same bash_star_left '%-*s|' 6 ab
+same bash_star_negative '%*s|' -6 ab
+same bash_star_precision '%.*s|' 2 abcd
+same bash_zero_precision '%.0s-' 1 2 3
+same bash_escaped_percent '\x25s' q
+same bash_backslash_percent 'a\%s' q
+same bash_double_backslash '\\n%s' x
+same bash_chars '%c%c' xyz pq
+same bash_no_slot 'none' a b
+same bash_no_args '%s %s'
+same bash_q_plain '%q' plain
+same bash_format_c '%s\c%s' a b
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

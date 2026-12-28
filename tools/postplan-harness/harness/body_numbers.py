@@ -7,7 +7,7 @@ from typing import Callable
 
 from harness.classify import (FILES_CHANGED_BEGIN, FILES_CHANGED_END,
                               MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
-                              is_test_path, name_status_from_diff)
+                              first_unhidden, is_test_path, name_status_from_diff)
 
 
 @dataclass(frozen=True)
@@ -93,14 +93,11 @@ def _protected_spans(body: str) -> list[tuple[int, int]]:
             spans.append((begin, end + len(MERGE_DIGEST_END)))
 
     # 2. ## Manual Testing section
-    mt_match = re.search(r"^## Manual Testing\b", body, re.MULTILINE)
+    mt_match = first_unhidden(re.compile(r"^## Manual Testing\b", re.M), body)
     if mt_match:
         section_start = mt_match.start()
-        next_heading = re.search(r"^## ", body[mt_match.end():], re.MULTILINE)
-        if next_heading:
-            section_end = mt_match.end() + next_heading.start()
-        else:
-            section_end = len(body)
+        next_heading = first_unhidden(re.compile(r"^## ", re.M), body, mt_match.end())
+        section_end = next_heading.start() if next_heading else len(body)
         spans.append((section_start, section_end))
 
     # 3. ## After merge section (runner-owned)

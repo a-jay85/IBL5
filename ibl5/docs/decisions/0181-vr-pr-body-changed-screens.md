@@ -1,6 +1,6 @@
 ---
 description: Changed VR cells are published at the top of the PR body as cropped before/after pairs, the publish steps also run under update-baselines, manual-row shots gain a base-SHA before, and agents publish their own shots through bin/vr-review-comment.
-last_verified: 2026-10-27
+last_verified: 2026-12-27
 ---
 
 # ADR-0181: Publish cropped before/after pairs of changed VR screens in the PR body

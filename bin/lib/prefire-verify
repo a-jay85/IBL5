@@ -653,16 +653,35 @@ prefire_phpunit_drop_db_tests() { # <sorted list-file>
     rm -f "$kept"
 }
 
+# prefire_resolve_base <abort-fn>: sets RESOLVED_BASE (the diff base, rewritten to origin/<base>
+# when only that ref exists) and RESOLVED_MB (its merge-base with HEAD). On failure it calls
+# <abort-fn> with the reason and returns 1. Call it in the current shell, never inside $(...),
+# so the abort function's globals survive.
+RESOLVED_BASE=""
+RESOLVED_MB=""
+prefire_resolve_base() { # <abort-fn>
+    local abort="$1"
+    RESOLVED_MB=""
+    RESOLVED_BASE=$(prefire_phpunit_base)
+    if ! git rev-parse --verify -q "$RESOLVED_BASE^{commit}" >/dev/null 2>&1; then
+        if ! git rev-parse --verify -q "origin/$RESOLVED_BASE^{commit}" >/dev/null 2>&1; then
+            "$abort" "cannot resolve base '$RESOLVED_BASE'"
+            return 1
+        fi
+        RESOLVED_BASE="origin/$RESOLVED_BASE"
+    fi
+    if ! RESOLVED_MB=$(git merge-base "$RESOLVED_BASE" HEAD 2>/dev/null); then
+        "$abort" "no merge-base between $RESOLVED_BASE and HEAD"
+        return 1
+    fi
+}
+
 prefire_phpunit_select() { # <list-file>
     local out="$1" base mb changed status path before after
     PHPUNIT_MODE=""; PHPUNIT_REASON=""; PHPUNIT_DEFERRED=""; PHPUNIT_DEFERRED_N=0
     if [ "${PREFIRE_PHPUNIT_FULL:-}" = "1" ]; then phpunit_full "PREFIRE_PHPUNIT_FULL=1"; return 0; fi
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else phpunit_full "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { phpunit_full "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base phpunit_full || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-changed.XXXXXX") || { phpunit_full "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-status --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; phpunit_full "cannot diff the tree against $base"; return 0
@@ -801,12 +820,8 @@ pytest_merge_scripts() { # <list-file> <file of changed bin/ paths>; adds each p
 prefire_pytest_select() { # <list-file>
     local out="$1" base mb changed status path rel n before after
     PYTEST_MODE=""; PYTEST_REASON=""; PYTEST_DEFERRED=""; PYTEST_DEFERRED_N=0; PYTEST_TRIGGERED=0
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else pytest_abort "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { pytest_abort "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base pytest_abort || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-pychanged.XXXXXX") || { pytest_abort "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-status --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; pytest_abort "cannot diff the tree against $base"; return 0
@@ -1070,16 +1085,14 @@ matrix_static_harnesses() { # prints each bin/test-* a static-guards step runs; 
     ' "$MATRIX_CI_WORKFLOW"
 }
 
+matrix_hs_abort() { MATRIX_HS_ERR="$1"; }
+
 matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names; empty on any error
     local base mb changed selout
     [ "$MATRIX_HS_DONE" -eq 0 ] || return 0
     MATRIX_HS_DONE=1
-    base=$(prefire_phpunit_base) # matrix loop skip: same base as the shell stage
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else MATRIX_HS_ERR="cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base matrix_hs_abort || return 0 # matrix loop skip: same base as the shell stage
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
     selout="$changed.sel"
     if prefire_parent_gone; then
@@ -1182,12 +1195,8 @@ shell_new_bin_help() {
 prefire_shell_select() { # <list-file>
     local out="$1" base mb changed path h triggered=0
     SHELL_MODE=""; SHELL_REASON=""; SHELL_NOTES=""; SHELL_NOTES_N=0
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else shell_abort "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { shell_abort "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base shell_abort || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-shchanged.XXXXXX") || { shell_abort "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; shell_abort "cannot diff the tree against $base"; return 0
@@ -1228,18 +1237,27 @@ prefire_shell_select() { # <list-file>
 # $SHELL_DURATIONS, else SHELL_EST_DEFAULT) to the seconds already spent; a line that would pass
 # the budget is deferred to CI with a note. A started harness is never killed. The first red
 # line fails the stage.
-shell_estimate() { # <legs line>; prints the last measured seconds, else the default
-    local sec line est="$SHELL_EST_DEFAULT"
+# A caller can still kill the whole gate (a tool-call time cap does). So the stage appends
+# `started:<budget>` for a line before it runs and the measured seconds after. When the marker is
+# the line's last row, the earlier run never finished, and the estimate is that budget plus one:
+# the line defers until a run brings a bigger budget or someone deletes the row.
+shell_estimate() { # <legs line>; prints "<seconds>", or "<seconds> unfinished" after a start marker
+    local sec line est="$SHELL_EST_DEFAULT" mark=""
     if [ -f "$SHELL_DURATIONS" ]; then
         while IFS=$'\t' read -r sec line; do
-            if [ "$line" = "$1" ] && [[ $sec =~ ^[0-9]+$ ]]; then est="$sec"; fi
+            [ "$line" = "$1" ] || continue
+            if [[ $sec =~ ^[0-9]+$ ]]; then
+                est="$sec"; mark=""
+            elif [[ $sec =~ ^started:([1-9][0-9]{0,3})$ ]]; then
+                est=$((BASH_REMATCH[1] + 1)); mark=" unfinished"
+            fi
         done < "$SHELL_DURATIONS"
     fi
-    printf '%s' "$est"
+    printf '%s%s' "$est" "$mark"
 }
 
 stage_shell() {
-    local list log rc key="" line est start dur spent=0 ran=0 over=0
+    local list log rc key="" line est mark start dur how spent=0 ran=0 over=0
     local budget="${PREFIRE_SHELL_BUDGET:-$SHELL_BUDGET_DEFAULT}"
     local -a lines argv
     lines=()
@@ -1265,13 +1283,20 @@ stage_shell() {
     log="$STATE_DIR/$TREE.shell.log"
     : > "$log"
     for line in "${lines[@]}"; do
-        est=$(shell_estimate "$line")
+        read -r est mark <<< "$(shell_estimate "$line")"
         if [ $((spent + est)) -gt "$budget" ]; then # shell-budget
             say "shell deferred to CI: $line would pass the local budget (estimate ${est} s, spent ${spent} s of ${budget} s)"
+            if [ -n "$mark" ]; then
+                # The budget check rejects a number past 9999, so never suggest one.
+                how="set PREFIRE_SHELL_BUDGET to $((spent + est)) or more, or delete"
+                if [ $((spent + est)) -gt 9999 ]; then how="delete"; fi
+                say "shell note: an earlier run here started $line and never recorded a finish. CI runs it. To run it locally, $how its started row from $SHELL_DURATIONS"
+            fi
             over=$((over + 1)); continue
         fi
         read -r -a argv <<< "$line"
         printf -- '--- %s\n' "$line" >> "$log"
+        printf 'started:%s\t%s\n' "$budget" "$line" >> "$SHELL_DURATIONS"
         start=$SECONDS
         (env "${argv[@]}" </dev/null) >> "$log" 2>&1; rc=$?
         dur=$((SECONDS - start)); spent=$((spent + dur)); ran=$((ran + 1))

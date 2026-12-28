@@ -872,7 +872,7 @@ case_dm_layout() {
     jq -nc '{kind: "new", number: 300, title: ("Long `x` | [y](z) <@1> https://evil.example/a " + ("w" * 80)), added: 2, total: 2}' \
         >> "$W/dm-items.jsonl"
     for i in 1 2 3 4 5 6 7; do
-        jq -nc --arg k "none-$i" '{key: $k, title: ("None " + $k), thread_count: 9}' >> "$W/skipped-none.jsonl"
+        jq -nc --arg k "none-$i" '{key: $k, title: ("None " + $k + "||b"), thread_count: 9}' >> "$W/skipped-none.jsonl"
         jq -nc --arg k "none-$i" '{thread_id: "t", class_key: $k}' >> "$W/run-assignments.jsonl"
     done
     jq -nc '{key: "none-old", title: "None old", thread_count: 9}' >> "$W/skipped-none.jsonl"
@@ -895,7 +895,7 @@ case_dm_layout() {
     expect_lacks "dm: items past the cap are left out" "$out" "Grow 203"
     expect_has "dm: items past the cap are counted" "$out" "+3 more in the backlog"
     expect_has "dm: grown none count" "$out" "NO CHECK POSSIBLE: 8 classes, 7 grew this run"
-    expect_has "dm: top grown none class first" "$out" "None none-3: +2, now 9 threads"
+    expect_has "dm: top grown none class first, with || as OR" "$out" "None none-3 OR b: +2, now 9 threads"
     expect_lacks "dm: none classes past the cap are left out" "$out" "None none-7"
     expect_lacks "dm: a none class with no new threads is left out" "$out" "None old"
     expect_has "dm: backlog tally adds this run's filings" "$out" "BACKLOG: 2 open, 1 closed scan issues"
@@ -962,6 +962,12 @@ case_title_keeps_the_or_operator() {
     fns="$(sed -n '/^clean_inline()/,/^}/p; /^issue_title()/,/^}/p' "$FCS")"
     out="$("$BASH" -c "$fns; issue_title \"\$1\"" _ '{"title":"set -e in a subshell left of ||"}')"
     expect_eq "title: || becomes OR" "class-scan: set -e in a subshell left of OR" "$out"
+    out="$("$BASH" -c "$fns; issue_title \"\$1\"" _ '{"title":"cmd||true hides a failure"}')"
+    expect_eq "title: an unspaced || is padded" "class-scan: cmd OR true hides a failure" "$out"
+    out="$("$BASH" -c "$fns; issue_title \"\$1\"" _ '{"title":"x ||= y and a  ||  b"}')"
+    expect_eq "title: spaces around OR stay single" "class-scan: x OR = y and a OR b" "$out"
+    out="$("$BASH" -c "$fns; issue_title \"\$1\"" _ '{"title":"|| true swallows rc"}')"
+    expect_eq "title: a leading || leaves no gap" "class-scan: OR true swallows rc" "$out"
     out="$("$BASH" -c "$fns; issue_title \"\$1\"" _ '{"title":"Escape | and `x`"}')"
     expect_eq "title: a single pipe is still dropped" "class-scan: Escape  and x" "$out"
 }
@@ -1115,7 +1121,7 @@ run_cases() {
         FCS_CASE="$c"; FCS_CASE_N=0
         "$c"
         if [ -n "${FCS_ONLY:-}" ]; then
-            printf -- '--- last run: rc=%s\n--- stdout\n%s\n--- stderr\n%s\n' "$RC" "$OUT" "$ERR" >&2
+            printf -- '--- last run: rc=%s\n--- stdout\n%s\n--- stderr\n%s\n' "${RC:-}" "${OUT:-}" "${ERR:-}" >&2
         fi
     done
 }

@@ -1337,6 +1337,7 @@ D1_REPORT="$(cat "$E2_NDIR/reports/"*-skipped-divconf.md 2>/dev/null || true)"
 assert_eq   "D1: exactly one claim of the plan" \
             "$(printf '%s\n' "$D1_LOG" | grep -c 'divconf SKIPPING: worktree needs manual resolution' || true)" "1"
 want_absent "D1: no second attempt started" "$D1_LOG" "divconf.md (attempt 2)"
+want        "D1: report says to resolve the conflict" "$D1_REPORT" "Resolve the rebase conflict in $E2_WTROOT/divconf (run git rebase origin/"
 want        "D1: report names the DIVERGED verdict" "$D1_REPORT" "worktree needs manual resolution (DIVERGED-CONFLICT)"
 want_absent "D1: cap block did not overwrite the report" "$D1_REPORT" "failed attempts"
 assert_eq   "D1: queue/ holds no entry or attempt sidecar for the plan" \
@@ -1363,6 +1364,8 @@ assert_eq "D1b: exactly one claim of the plan" \
           "$(printf '%s\n' "$D1B_LOG" | grep -c 'divdirty SKIPPING: worktree needs manual resolution' || true)" "1"
 want      "D1b: report names the DIRTY verdict" \
           "$(cat "$E2_NDIR/reports/"*-skipped-divdirty.md 2>/dev/null || true)" "worktree needs manual resolution (DIVERGED-DIRTY)"
+want      "D1b: report says to commit and rebase" \
+          "$(cat "$E2_NDIR/reports/"*-skipped-divdirty.md 2>/dev/null || true)" "and run git rebase origin/"
 
 # ── D1c/D1d: BEHIND-DIRTY is skipped only when origin/<branch> has commits HEAD lacks ──
 D1C_WT="$E2_WTROOT/behdirty"
@@ -1385,6 +1388,9 @@ assert_eq "D1c: exactly one claim of the plan" \
           "$(printf '%s\n' "$D1C_LOG" | grep -c 'behdirty SKIPPING: worktree needs manual resolution' || true)" "1"
 want      "D1c: report names the BEHIND-DIRTY verdict" \
           "$(cat "$E2_NDIR/reports/"*-skipped-behdirty.md 2>/dev/null || true)" "worktree needs manual resolution (BEHIND-DIRTY)"
+want      "D1c: report says to commit and rebase" \
+          "$(cat "$E2_NDIR/reports/"*-skipped-behdirty.md 2>/dev/null || true)" \
+          "Commit or drop the changes in $D1C_WT and run git rebase origin/behdirty there, then requeue."
 assert_present "D1c: the worktree is kept" "$D1C_WT/.git"
 
 echo ""
@@ -1647,6 +1653,8 @@ if eb_want dirty-presync; then
     assert_absent  "dirty-presync: handoff removed"             "$E2_NDIR/handoff/pfa.md.json"
     want           "dirty-presync: report names the verdict" \
                    "$(cat "$E2_NDIR/reports/"*-skipped-pfa.md 2>/dev/null || true)" "worktree needs manual resolution (BEHIND-DIRTY)"
+    want           "dirty-presync: report says to commit and rebase" \
+                   "$(cat "$E2_NDIR/reports/"*-skipped-pfa.md 2>/dev/null || true)" "and run git rebase origin/"
     assert_present "dirty-presync: second plan ran to done"     "$E2_NDIR/done/pfb.md"
     assert_eq      "dirty-presync: no env-stop report"          "$(pf_envstops)" "0"
     assert_present "dirty-presync: the worktree is kept"        "$E2_PP_WT/post-plan-now"

@@ -2404,15 +2404,28 @@ pp_log_presync_refusal() {
         | sed -n 's/^RESULT: post-plan BLOCKED .*(presync \([A-Z][A-Z-]*\)).*/\1/p' | tail -n 1
 }
 
+# presync_fix_steps <verdict> <worktree>: what the owner must do before a requeue helps. All
+# three verdicts mean origin/<branch> has commits the worktree lacks, so a commit alone is
+# not enough: the next sync refuses the worktree again until it is rebased.
+presync_fix_steps() {
+    local branch
+    branch=$(git -C "$2" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch="<branch>"
+    if [ "$1" = DIVERGED-CONFLICT ]; then
+        printf 'Resolve the rebase conflict in %s (run git rebase origin/%s there)' "$2" "$branch"
+    else
+        printf 'Commit or drop the changes in %s and run git rebase origin/%s there' "$2" "$branch"
+    fi
+}
+
 # dispose_presync_refused_plan <plan_name> <slug> <verdict> <worktree>: a retry cannot resolve
 # a rebase conflict or commit unsaved changes, so skip the plan after one try and keep the
 # worktree. The impl phase skips a worktree with the same three verdicts.
 dispose_presync_refused_plan() {
-    local plan_name=$1 slug=$2 verdict=$3 wt=$4 state problem fix
+    local plan_name=$1 slug=$2 verdict=$3 wt=$4 state problem
     if [ "$verdict" = DIVERGED-CONFLICT ]; then
-        state=conflicting problem="has rebase conflicts" fix="Resolve the rebase conflict"
+        state=conflicting problem="has rebase conflicts"
     else
-        state=dirty problem="has unsaved changes and its branch moved on GitHub" fix="Commit or drop the changes"
+        state=dirty problem="has unsaved changes and its branch moved on GitHub"
     fi
     echo "PRESYNC $verdict: post-plan refused the $state worktree of $slug. Moving the plan to skipped/." >> "$LOG"
     if ! dispose_entry "$plan_name" skipped 2>> "$LOG"; then
@@ -2425,7 +2438,7 @@ dispose_presync_refused_plan() {
     mkdir -p "$NIGHTLY_DIR/reports"
     {
         printf 'Plan "%s" skipped: worktree needs manual resolution (%s).\n\n' "$slug" "$verdict"
-        printf 'Post-plan did not run. %s in %s, then requeue.\n' "$fix" "$wt"
+        printf 'Post-plan did not run. %s, then requeue.\n' "$(presync_fix_steps "$verdict" "$wt")"
     } > "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$slug.md"
     rm -f "$HANDOFF_DIR/${plan_name}.json"
     note_skip "The worktree for $slug $problem ($verdict), so it did not ship. Fix $wt, then requeue it."
@@ -3728,7 +3741,7 @@ while true; do
                     {
                         printf 'Plan "%s" skipped: worktree needs manual resolution (%s).\n\n' \
                             "$SLUG" "$WT_VERDICT"
-                        printf 'Resolve conflicts in %s, then requeue.\n' "$IMPL_WT"
+                        printf '%s, then requeue.\n' "$(presync_fix_steps "$WT_VERDICT" "$IMPL_WT")"
                     } > "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$SLUG.md"
                     if ! dispose_entry "$PLAN_NAME" skipped; then
                         # Queue lock held: nothing moved. Keep the attempt counted so

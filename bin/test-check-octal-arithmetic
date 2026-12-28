@@ -1087,5 +1087,91 @@ case "${1:?usage: ${0##*/} N}" in *[!0-9]*) exit 2 ;; esac
 echo $(( $1 + 1 ))
 SH
 
+# A ( inside ${...} is a pattern character and opens nothing.
+cat > "$T/paren_pattern_same_line.sh" <<'SH'
+base="${line%% (*}"; n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+expect paren_in_pattern_before_assignment_flagged "$T/paren_pattern_same_line.sh" 1 3
+
+# A command inside "$( )" runs, so its call sites and validators count.
+flagged_body call_in_quoted_substitution_flagged 5 <<'SH'
+secs() { echo $(( $1 * 86400 )); }
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo "secs: $(secs "$n")"
+SH
+flagged_body validator_in_quoted_substitution_flagged 5 <<'SH'
+is_num() { local v="${!1}"; case "$v" in ''|*[!0-9]*) echo no ;; *) echo yes ;; esac; }
+ok="$(is_num n)"; [ "$ok" = yes ] || exit 2
+echo $(( n + 1 ))
+SH
+passing_body call_in_single_quotes_passes <<'SH'
+secs() { echo $(( $1 * 86400 )); }
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo 'secs: $(secs "$n")'
+SH
+
+# A case inside "$( )" ends at its own esac and cannot reject for the script.
+flagged_body case_in_quoted_substitution_keeps_its_end_flagged 5 <<'SH'
+label="$(case "$n" in ''|*[!0-9]*) echo bad ;; *) echo ok ;; esac)"
+case "$2" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body case_in_quoted_substitution_over_lines_flagged 8 <<'SH'
+label="$(case "$n" in
+    ''|*[!0-9]*) echo 'no esac here' ;;
+    *) echo ok ;;
+esac)"
+case "$2" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body reject_in_quoted_substitution_flagged 5 <<'SH'
+label="$(case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac)"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+# A heredoc delimiter can hold a hyphen, a dot or a blank.
+for word in "'END-A'" '"END.A"' "'END A'" 'END-A' '\END.A'; do
+    bare=${word//[\'\"\\]/}
+    { printf '%s\n' '#!/usr/bin/env bash' "cat <<$word" "don't" "$bare" 'k="$2"'
+      printf '%s\n' "case \"\$k\" in ''|*[!0-9]*) exit 2 ;; esac" 'echo $(( k + 1 ))'
+      printf '%s\n' "cat <<$word" "can't" "$bare"; } > "$T/heredoc_word.sh"
+    expect "heredoc_word_${word}_flagged" "$T/heredoc_word.sh" 1 7
+done
+flagged_body shift_is_not_a_heredoc_flagged 6 <<'SH'
+while [ $# -gt 1 ]; do (( bits = 1 << shift ))
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+k=1
+echo $(( n + 1 ))
+shift
+done
+SH
+
+# A redirect or an operator can follow esac or fi with no blank.
+for tail in '>/dev/null' ' 2>/dev/null' '</dev/null' '|cat' '&' '&&true' '||true'; do
+    { printf '%s\n' '#!/usr/bin/env bash' 'n="$1"' "case \"\$n\" in ''|*[!0-9]*) exit 2 ;; esac$tail" 'm="$2"'
+      printf '%s\n' "case \"\$m\" in ''|*[!0-9]*|0*) exit 2 ;; esac" 'echo $(( n + 1 ))'; } > "$T/glued.sh"
+    expect "esac${tail}_ends_the_case_flagged" "$T/glued.sh" 1 6
+done
+flagged_body piped_reject_case_glued_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac|cat
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body piped_reject_if_glued_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi|cat
+echo $(( n + 1 ))
+SH
+passing_body redirected_reject_case_glued_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac>/dev/null
+echo $(( n + 1 ))
+SH
+passing_body redirected_reject_if_glued_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi>/dev/null
+echo $(( n + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

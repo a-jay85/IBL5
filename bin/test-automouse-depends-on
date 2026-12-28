@@ -65,6 +65,23 @@ setup() {
     mkdir -p "$TMP/automouse/queue" "$TMP/automouse/skipped" "$TMP/automouse/done" \
              "$TMP/plans" "$TMP/stub"
     make_gh fail
+    make_jsb 0
+}
+
+# make_jsb <rc>: stub bin/jsb-native-wt. Logs its arguments and exits <rc>, where
+# 1 means the plan's branch still holds unmerged jsb-native commits.
+# A claims repo of its own keeps this checkout's automouseclaim records out.
+export AUTOMOUSE_JSB_NATIVE_WT="$TMP/stub/jsb" WORKTREES_ROOT="$TMP/wts"
+export AUTOMOUSE_CLAIMS_REPO="$TMP/claims"
+git init -q "$AUTOMOUSE_CLAIMS_REPO"
+make_jsb() {
+    cat > "$TMP/stub/jsb" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/stub/jsb.args"
+echo "jsb-native verdict"
+exit $1
+STUB
+    chmod +x "$TMP/stub/jsb"
 }
 
 write_plan() {
@@ -357,6 +374,58 @@ STUB
     assert_eq "case 26: $live + archived entry → unmet" "$(evaluate p26)" "unmet:alpha"
 done
 
+# Case 27 — merged PR, but the skipped plan's jsb-native branch is unmerged → unmet
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"; make_jsb 1
+write_plan "p27" "depends_on: alpha"
+assert_eq "case 27: skipped slug + unmerged jsb-native work → unmet" "$(evaluate p27)" "unmet:alpha"
+assert_eq "case 27: judges the slug's branch" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" "--check-branch alpha"
+
+# Case 28 — the same hold applies once the runner archived the skipped entry
+setup; mark_archived skipped alpha; make_gh_row "$MERGED_ROW"; make_jsb 1
+write_plan "p28" "depends_on: alpha"
+assert_eq "case 28: archived skipped slug + unmerged jsb-native work → unmet" "$(evaluate p28)" "unmet:alpha"
+
+# Case 29 — the handoff's branch is the one judged, in its worktree when that exists
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"; make_jsb 1
+mkdir -p "$TMP/automouse/handoff" "$TMP/wts/title-slug"
+printf '{"branch":"title-slug"}\n' > "$TMP/automouse/handoff/alpha.md.json"
+write_plan "p29" "depends_on: alpha"
+assert_eq "case 29: handoff branch + unmerged jsb-native work → unmet" "$(evaluate p29)" "unmet:alpha"
+assert_eq "case 29: judges the handoff branch's worktree" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" \
+    "--check-merged $TMP/wts/title-slug"
+rm -rf "$TMP/wts"
+
+# Case 30 — no handoff, but the plan claimed another branch, and only that one holds
+# unmerged work → unmet. Another plan's claim is not judged.
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"
+cat > "$TMP/stub/jsb" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/stub/jsb.args"
+[ "\$2" != claimed-slug ]
+STUB
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.claimed-slug.plan alpha
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.other-slug.plan alpha-2
+write_plan "p30" "depends_on: alpha"
+assert_eq "case 30: claimed branch + unmerged jsb-native work → unmet" "$(evaluate p30)" "unmet:alpha"
+assert_eq "case 30: judges the slug's and the claimed branch" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" \
+    "$(printf '%s\n' '--check-branch alpha' '--check-branch claimed-slug')"
+make_jsb 0
+assert_eq "case 30: every branch landed → met" "$(evaluate p30)" "met"
+
+# Case 31 — the claim names the slug itself → judged once
+setup; mark_skipped alpha; make_gh_row "$MERGED_ROW"
+git -C "$AUTOMOUSE_CLAIMS_REPO" config --unset automouseclaim.claimed-slug.plan
+git -C "$AUTOMOUSE_CLAIMS_REPO" config automouseclaim.alpha.plan alpha
+write_plan "p31" "depends_on: alpha"
+assert_eq "case 31: a claim on the slug itself → met" "$(evaluate p31)" "met"
+assert_eq "case 31: the branch is judged once" "$(cat "$TMP/stub/jsb.args" 2>/dev/null)" "--check-branch alpha"
+
+# Case 32 — git cannot read the claims → the plan is not passed
+printf '[broken\n' > "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+assert_eq "case 32: unreadable claims → unmet" "$(evaluate p31)" "unmet:alpha"
+rm -f "$AUTOMOUSE_CLAIMS_REPO/.git/config"
+git init -q "$AUTOMOUSE_CLAIMS_REPO"
+
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 
 echo ""
@@ -496,6 +565,7 @@ write_heal_plan "hp7d" "depends_on: prereq7d"
 echo '# dep' > "$TMP/heal/plans/prereq7d.md"
 ln -s "$TMP/heal/plans/prereq7d.md" "$TMP/heal/skipped/prereq7d.md"
 make_gh_row "4102444800 https://example.invalid/pull/9"
+make_jsb 0
 HOLD7D="$TMP/heal/queue/hp7d.md.depends-hold"
 echo "unmet:prereq7d" > "$HOLD7D"
 GH="$TMP/stub/gh" AUTOMOUSE_GH=/usr/bin/false NIGHTLY_DIR="$TMP/heal" bash "$SELF_HEAL" > /dev/null 2>&1

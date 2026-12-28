@@ -346,4 +346,198 @@ run_watch --slug s1 --force --wait 1
 want "an old parked marker says nothing was sent" "$(cat "$T/dm.body" 2>/dev/null)" "never sent to the cloud. Run bin/automouse/queue s1"
 deny "an old parked marker claims no session" "$(cat "$T/dm.body" 2>/dev/null)" "went to a cloud session"
 
+# make_head_gh_stub <head> <num> [<head> <num>...] — $T/gh-stub logs its args and
+# returns every PR listed for a --head; any other head has none. A number may carry
+# a state, as in 8:CLOSED (default MERGED), and a closedAt date, as in 8:MERGED:2026-01-02;
+# the number "fail" makes that lookup fail.
+make_head_gh_stub() {
+    : > "$T/gh.prs"
+    while [ $# -ge 2 ]; do printf '%s %s\n' "$1" "$2" >> "$T/gh.prs"; shift 2; done
+    cat > "$T/gh-stub" <<'STUB'
+#!/bin/bash
+d=$(dirname "$0")
+printf '%s\n' "$*" >> "$d/gh.args"
+while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done
+out=
+while read -r h n; do
+    [ "$h" = "$head" ] || continue
+    [ "$n" != fail ] || exit 1
+    st=MERGED; at=null
+    case "$n" in *:*) st=${n#*:}; n=${n%%:*} ;; esac
+    case "$st" in *:*) at="\"${st#*:}T00:00:00Z\""; st=${st%%:*} ;; esac
+    out+=$(printf '%s{"number":%s,"url":"u/%s","state":"%s","title":"from %s","closedAt":%s}' "${out:+,}" "$n" "$n" "$st" "$h" "$at")
+done < "$d/gh.prs"
+printf '[%s]\n' "$out"
+STUB
+    chmod +x "$T/gh-stub"
+}
+# pr_case <name> — tree that is its own git repo (never the real one), plan s1-2614 done.
+pr_case() {
+    make_tree "$1"
+    h_git_repo "$T" --no-commit
+    touch "$AM/done/s1-2614.md"
+}
+# pr_body <label> <num> <head> [state] — run the watcher and compare the whole DM body.
+pr_body() {
+    WATCH_AUTOMOUSE_GH_BIN="$T/gh-stub" run_watch --slug s1-2614 --force
+    body_is "$1" "$(printf '%s\n\nPR #%s [%s] from %s\nu/%s\n\nlog: %s' \
+        '✅ automouse finished **s1-2614** — plan landed in done/.' "$2" "${4:-MERGED}" "$3" "$2" "$AM/logs/")"
+}
+# no_pr_body <label> — the DM is sent without a PR block.
+no_pr_body() {
+    WATCH_AUTOMOUSE_GH_BIN="$T/gh-stub" run_watch --slug s1-2614 --force
+    body_is "$1" "$(printf '%s\n\nlog: %s' \
+        '✅ automouse finished **s1-2614** — plan landed in done/.' "$AM/logs/")"
+}
+
+echo "== 25. the branch name differs from the plan slug"
+if [ "$HAVE_JQ" = 1 ]; then
+    pr_case c25
+    git -C "$T" config branch.s1.automousePlan s1-2614
+    make_head_gh_stub s1 42
+    pr_body "PR comes from the recorded branch" 42 s1
+    pr_case c25claim
+    git -C "$T" config automouseclaim.s1.plan s1-2614
+    make_head_gh_stub s1 42
+    pr_body "claim record alone is enough (branch deleted)" 42 s1
+else
+    echo "SKIP: case 25 needs jq"
+fi
+
+echo "== 26. several recorded branches"
+if [ "$HAVE_JQ" = 1 ]; then
+    for with_pr in aaa zzz; do
+        pr_case "c26$with_pr"
+        git -C "$T" config branch.aaa.automousePlan s1-2614
+        git -C "$T" config branch.zzz.automousePlan s1-2614
+        make_head_gh_stub "$with_pr" 7
+        pr_body "PR found on $with_pr only" 7 "$with_pr"
+    done
+    pr_case c26both
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    git -C "$T" config branch.zzz.automousePlan s1-2614
+    make_head_gh_stub aaa 8 zzz 9
+    pr_body "newest PR wins, last branch" 9 zzz
+    pr_case c26closed
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    git -C "$T" config branch.zzz.automousePlan s1-2614
+    make_head_gh_stub aaa 8 zzz 9:CLOSED
+    pr_body "a merged PR beats a newer closed one on another branch" 8 aaa
+    pr_case c26samehead
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    make_head_gh_stub aaa 9:CLOSED aaa 8:OPEN
+    pr_body "an open PR beats a newer closed one on the same branch" 8 aaa OPEN
+    pr_case c26allclosed
+    git -C "$T" config branch.s1-2614.automousePlan s1-2614
+    make_head_gh_stub s1-2614 8:CLOSED s1-2614 9:CLOSED
+    pr_body "the newest closed PR shows when none is live" 9 s1-2614 CLOSED
+    pr_case c26first
+    git -C "$T" config branch.aaa.automousePlan s1-2614
+    git -C "$T" config branch.zzz.automousePlan s1-2614
+    make_head_gh_stub aaa 9 zzz 8
+    pr_body "newest PR wins, first branch" 9 aaa
+    for bad in aaa zzz; do
+        pr_case "c26fail$bad"
+        git -C "$T" config branch.aaa.automousePlan s1-2614
+        git -C "$T" config branch.zzz.automousePlan s1-2614
+        case "$bad" in aaa) make_head_gh_stub aaa fail zzz 8 ;; *) make_head_gh_stub aaa 8 zzz fail ;; esac
+        no_pr_body "a failed lookup of $bad drops the PR block"
+    done
+else
+    echo "SKIP: case 26 needs jq"
+fi
+
+echo "== 27. no record for this plan: falls back to the slug"
+if [ "$HAVE_JQ" = 1 ]; then
+    pr_case c27
+    git -C "$T" config branch.other.automousePlan s1
+    make_head_gh_stub s1-2614 5 other 6
+    pr_body "slug is the head" 5 s1-2614
+    pr_case c27other
+    git -C "$T" config automouseclaim.s1-2614.plan other-plan
+    make_head_gh_stub s1-2614 5
+    no_pr_body "the slug branch of another plan is not asked about"
+else
+    echo "SKIP: case 27 needs jq"
+fi
+
+echo "== 28. a failed git probe still sends the DM"
+if [ "$HAVE_JQ" = 1 ]; then
+    make_tree c28
+    touch "$AM/done/s1-2614.md"
+    printf 'gitdir: %s/no-such-dir\n' "$T" > "$T/.git"
+    git -C "$T" config --get-regexp x > /dev/null 2>&1; probe_rc=$?
+    [ "$probe_rc" -gt 1 ] && pass "the probe really fails" || fail "the probe really fails (got $probe_rc)"
+    make_head_gh_stub s1-2614 5
+    pr_body "DM sent with the slug PR" 5 s1-2614
+else
+    echo "SKIP: case 28 needs jq"
+fi
+
+echo "== 29. a claim left by an abandoned attempt does not hide the slug branch"
+if [ "$HAVE_JQ" = 1 ]; then
+    pr_case c29none
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub s1-2614 12
+    pr_body "the recorded branch has no PR" 12 s1-2614
+    pr_case c29closed
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED s1-2614 12
+    pr_body "the recorded branch has only a closed PR" 12 s1-2614
+    pr_case c29onlyclosed
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED
+    pr_body "the closed PR shows when the slug branch has none" 8 old-name CLOSED
+    pr_case c29live
+    git -C "$T" config automouseclaim.new-name.plan s1-2614
+    make_head_gh_stub new-name 8 s1-2614 12
+    pr_body "a live recorded PR settles it" 8 new-name
+    pr_case c29other
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    git -C "$T" config automouseclaim.s1-2614.plan other-plan
+    make_head_gh_stub old-name 8:CLOSED s1-2614 12
+    pr_body "the slug branch belongs to another plan" 8 old-name CLOSED
+    pr_case c29numbered
+    git -C "$T" config automouseclaim.s1-2614-2.plan s1-2614
+    make_head_gh_stub s1-2614-2 8:CLOSED s1-2614 12
+    pr_body "a numbered record means the slug branch was taken" 8 s1-2614-2 CLOSED
+    pr_case c29fail
+    git -C "$T" config automouseclaim.old-name.plan s1-2614
+    make_head_gh_stub old-name 8:CLOSED s1-2614 fail
+    no_pr_body "a failed slug lookup drops the PR block"
+else
+    echo "SKIP: case 29 needs jq"
+fi
+
+echo "== 30. a PR from before the plan was queued is not this run's"
+if [ "$HAVE_JQ" = 1 ]; then
+    # queued_case <name> <queue-time>: the plan's old claim record is still there.
+    queued_case() {
+        pr_case "$1"
+        git -C "$T" config automouseclaim.old-name.plan s1-2614
+        mkdir -p "$AM/queued-at"
+        printf '%s\n' "$2" > "$AM/queued-at/s1-2614.md"
+    }
+    queued_case c30old 1767312000 # 2026-01-02T00:00:00Z
+    make_head_gh_stub old-name 8:MERGED:2026-01-01
+    no_pr_body "a PR merged before the queue time is dropped"
+    queued_case c30closed 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-01 old-name 9:CLOSED:2026-01-03
+    pr_body "this run's closed PR beats an earlier run's merged one" 9 old-name CLOSED
+    queued_case c30slug 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-01 s1-2614 12:MERGED:2026-01-03
+    pr_body "the slug branch is asked when only old PRs are recorded" 12 s1-2614
+    queued_case c30edge 1767312000
+    make_head_gh_stub old-name 8:MERGED:2026-01-02
+    pr_body "a PR merged at the queue time counts" 8 old-name
+    queued_case c30open 1767312000
+    make_head_gh_stub old-name 8:OPEN
+    pr_body "an open PR counts" 8 old-name OPEN
+    queued_case c30bad not-a-time
+    make_head_gh_stub old-name 8:MERGED:2026-01-01
+    pr_body "an unusable queue time drops nothing" 8 old-name
+else
+    echo "SKIP: case 30 needs jq"
+fi
+
 h_done

@@ -29,7 +29,7 @@ _LINE_STARTS = (
     rf"\*\*{_WORDS}\*\*", rf"{_WORDS}\b(?: \(re-review\))?",
     r"Auto-merge held: \d{1,3} important /pr-review finding\(s\) not on a diff line",
     r"Auto-merge held:(?: /pr-review degraded(?=\r?$))?", re.escape(fidelity.ARM_PENDING_PREFIX),
-    r"<!-- sticky-fp: v1 tree=", re.escape(fidelity.HOLD_RECORD_PREFIX) + " diff=",
+    r"<!-- sticky-fp: v1 tree=",
     r"\*\*Review kind:\*\* delta\b", r"\*\*Important findings \(\d{1,3}\):\*\*",
     r"\*\*(?:Reviewed tree|Reviewed diff|Own change|Plan hash):\*\*",
     *(re.escape(label) for label in fidelity.LABELS),

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
+from .gate_backtest_replay import _base_env
 from .reviewer_eval import (
     EvalUsageError,
     SurfaceError,
@@ -178,7 +179,8 @@ def validate_schema(corpus: object, corpus_dir: Path) -> list[str]:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          env=_base_env())
 
 
 def find_followups(repo: Path, case: dict, window_days: int) -> list[str]:
@@ -290,7 +292,8 @@ def corpus_digest(corpus: dict, corpus_dir: Path) -> str:
 def _repo_root(repo: Optional[str]) -> Path:
     if repo:
         return Path(repo).resolve()
-    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                       env=_base_env())
     if r.returncode != 0:
         raise EvalUsageError("not inside a git repository; pass --repo")
     return Path(r.stdout.strip())
@@ -525,7 +528,7 @@ def score_run(record: dict, case: dict) -> RunScore:
 
 def critical_files_of(plan_path: Path, check_plan_bin: Path) -> list[str]:
     r = subprocess.run([str(check_plan_bin), "--print-critical-files", str(plan_path)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=_base_env())
     if r.returncode != 0:
         return []
     # Lines are `MUST_APPEAR:<path>` or `EXEMPT:<path>` (reference or conditional rows);
@@ -704,7 +707,7 @@ class ReplayClone:
         try:
             r = subprocess.run(["git", "clone", "-q", "--local", "--no-checkout",
                                 str(self.repo), str(self.root)],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=_base_env())
             if r.returncode != 0:
                 raise SurfaceError(f"git clone failed: {r.stderr.strip()[-300:]}")
             _git_check(self.root, "checkout", "-q", "--detach", self.base_sha)
@@ -785,7 +788,7 @@ def overlay_probe(root: Path, corpus: dict) -> list[str]:
         shutil.copy2(root / CANNED_PLAN, plan)
         for tool in ("bin/check-plan", "bin/check-plan-staleness"):
             r = subprocess.run([str(rc.root / tool), str(plan)], cwd=str(rc.root),
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=_base_env())
             if r.returncode != 0:
                 errors.append(f"overlay probe: {tool} rc={r.returncode}: "
                               f"{_tail(r.stderr or r.stdout)}")
@@ -962,7 +965,7 @@ def write_record(cache_dir: Path, record: dict) -> Path:
 def _gate_rc(argv: list[str], cwd: Path) -> int:
     try:
         return subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True,
-                              timeout=GATE_TIMEOUT).returncode
+                              timeout=GATE_TIMEOUT, env=_base_env()).returncode
     except subprocess.TimeoutExpired:
         return 124
 
@@ -1003,7 +1006,7 @@ def run_case(case: dict, k: int, *, repo: Path, source_root: Path, corpus_dir: P
                     "--model", model, "--effort", "high", "--output-format", "stream-json",
                     "--verbose", "--session-id", str(uuid.uuid4()),
                     "--name", f"plan-eval {slug}"]
-            env = dict(os.environ)
+            env = _base_env()
             env["CLAUDE_HEADLESS"] = "1"
             env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
             env["PATH"] = f"{rc.stub_bin}{os.pathsep}{os.environ.get('PATH', '')}"
@@ -1171,7 +1174,7 @@ def launch_worker(spec: dict) -> int:
     """Start a detached `_worker` (own session, so it outlives this process); return its pid."""
     cache_dir = Path(spec["cache_dir"])
     key = f"{spec['case_id']}-r{spec['run']}"
-    env = dict(os.environ)
+    env = _base_env()
     prior = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(HARNESS_DIR) + (os.pathsep + prior if prior else "")
     env.update(spec.get("env") or {})
@@ -1389,7 +1392,7 @@ def _smoke_detached(root: Path, corpus_path: Path, case: dict, source_root: Path
             "timeout": 300, "source_ref": None, "source_root": str(source_root),
             "plans_home": str(plans_home),
             "env": {"PLAN_EVAL_CLAUDE": str(shim), "FAKE_CLAUDE_SLEEP": "3"}}
-    env = dict(os.environ)
+    env = _base_env()
     prior = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(HARNESS_DIR) + (os.pathsep + prior if prior else "")
     launcher = subprocess.Popen([sys.executable, "-m", "harness.plan_eval", "_smoke_launcher",

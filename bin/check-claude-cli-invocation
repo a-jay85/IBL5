@@ -6,11 +6,16 @@
 # gate-backtest-argv: --stats
 # gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
-# Eight flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
+# Nine flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
 # permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326,
 # runner-unparsed and unrecognized-call (both described below) from backlog#2312.
 #   no-timeout            the call has no timeout, gtimeout or perl-alarm wrapper, so
 #                         one hung session holds its caller forever.
+#   timeout-group         a timeout or gtimeout word at the call lacks --foreground, so it
+#                         leaves the job's process group and a launchd stop misses claude.
+#                         The class reads a timeout word written at the call. A prefix held
+#                         in a variable, array or wrapper function is covered by
+#                         bin/test-launchd-stop-kills-claude.
 #   stderr-merged-capture 2>&1 inside a $(...) capture mixes stderr text into the
 #                         verdict the caller parses.
 #   prompt-after-variadic a positional prompt follows --allowedTools, --disallowedTools
@@ -33,7 +38,8 @@
 #                           --add-dir, --agents, --plugin-dir, --plugin-url,
 #                           --permission-prompt-tool and --setting-sources (an empty value
 #                           written "" or '' passes)
-#                         - an argv expansion: "$@", "$*", NAME[@] (deny arrays included), an
+#                         - an argv expansion: "$@", "$*", "${NAME[@]}" (deny arrays included;
+#                           a quoted or escaped "[@]" text and "${#NAME[@]}" pass), an
 #                           unquoted $NAME, ${NAME} or $(...) anywhere in the word
 #                           (""$F, x$F, --model=$F), or a $@ inside a larger word even in
 #                           double quotes (x"$@", --model="$@", "${1+$@}")
@@ -41,9 +47,12 @@
 #                           word, flag words and --flag= values included (*.md, `cmd`,
 #                           --model=*.md, --add-di?, -[-]add-dir); quoted or escaped text
 #                           ("*.md", '*.md', \*.md) passes
+#                         - a flag behind an expansion that can be empty ("$E"--add-dir,
+#                           "$E--add-dir", "$E"-"$E"-add-dir) is read as that flag. Drop the
+#                           expansion, or write ${E:?} when it must never be empty.
 #                         Deny-list values are never read, but a word after a deny flag that
 #                         matches the argv expansion or the backtick and glob item is a finding.
-#   printf-unparsed       a printf format that names claude before a flag decodes to text
+#   printf-unparsed       a printf that names claude before a flag writes text
 #                         shfmt cannot parse, so its runner cannot be checked. Write
 #                         the runner as a file.
 #
@@ -52,13 +61,21 @@
 # (such as -pc) before any "--", at a real command position: the start of a
 # simple command, after timeout/caffeinate/env/exec/nohup/command/nice/perl wrappers,
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
-# printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
-# \xHH, %%) and read as the runner script it emits.
+# printf: the text it writes is read as the runner script it emits. The format is decoded the
+# way printf decodes it (\n, \t, octal, \xHH, %%), each argument fills its slot (%s, %b, %c, %q,
+# with width and precision), and the format repeats while arguments remain. A slot filled by
+# a variable with claude in its name ("$CLAUDE_BIN") or $(command -v claude) reads as claude. A slot
+# filled by any other lone variable stays as written, and any other expansion inside an argument
+# ("$HOME/m") reads as %s, since the shell expands it before printf writes the text. printf -v is
+# read too, and a format held in a variable is read as '%s\n'. A call that a reused format
+# repeats is one site.
 # A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
 # reads it, directly, behind a wrapper prefix (timeout 600 bash, env A=1 bash) or as a later
 # pipe stage (cat <<EOF | bash); one that names claude and does not parse is a
 # runner-unparsed finding.
-# Comments, usage strings, other heredoc bodies and other quoted text are never call sites.
+# Comments, usage strings, other heredoc bodies and other quoted text are never call sites. Log text
+# that printf writes is read like a runner, so a log line that spells a claude -p call needs a
+# claude-cli-ok marker.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the
 # perl `alarm shift; exec @ARGV` idiom) or an expansion named like TMO or TIMEOUT. For
@@ -70,7 +87,8 @@
 # permission class; the other four checks still run on that site.
 # '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
 # [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
-# name is not static). An ANSI-C escaped flag word is reported under argv and again under
+# name is not static). A tool or mode value that can split into more words is also
+# reported under argv, so the flag's key alone does not silence it. An ANSI-C escaped flag word is reported under argv and again under
 # its decoded flag name, so an argv key alone does not silence it.
 # unrecognized-call: a claude call with a print flag that the checks above cannot read
 # (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
@@ -81,6 +99,9 @@
 # Not traced (each can still widen a call; reviewers must catch these by hand):
 #   - a command held in a string and run later, such as CMD="claude -p"; $CMD x,
 #     env -S 'claude -p', bash -c "$S" or bash <<< 'claude -p'
+#   - a printf slot filled by a variable that neither spells claude nor is assigned from a
+#     claude value, such as printf '%s -p x' "$bin"
+#   - a printf argument that expands to several words ("$@", "${A[@]}"), read as one slot
 #   - flags appended to an array after its literal, such as CMD+=(--agents "$J")
 #   - flags that arrive only through "$@" (bin/burndown-loop passes --disallowedTools
 #     to bl_run_session), and the body of a function that execs an array
@@ -89,10 +110,14 @@
 #     carries a single flag word or splits into several
 #   - a backtick substitution inside double quotes ("`cmd`"), and extglob words such as
 #     @(--add-dir) or +(x) under shopt -s extglob
-#   - an empty expansion glued to the front of a flag, such as "$EMPTY"--add-dir
+#   - a short-flag cluster or attached value behind an expansion, such as "$E"-wfoo
+#   - flag text that a non-empty expansion supplies, such as "${X:+--add-dir}",
+#     "${X---add-dir}" or "$DASHES"add-dir
 #   - a name that neither spells claude nor is assigned from a claude value, such as
 #     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
+#   - a print flag split out of an array element that is itself an unquoted variable
+#     (F="-p --verbose"; A=($F); claude "${A[@]}" x)
 #   - an unrecognized call (find -exec, a sourced function) whose print flag comes after a
 #     plain word that is no flag's value, such as fn claude "$q" -p
 #   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
@@ -147,8 +172,10 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for eight flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for nine flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
+  timeout-group          a timeout written at the call lacks --foreground; a prefix held in a
+                         variable, array or wrapper is covered by bin/test-launchd-stop-kills-claude
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
@@ -179,6 +206,7 @@ function bname(s) { sub(/^.*\//, "", s); return s }
 #       S separator (; ;; | || |& & &&), R redirect, "(" and ")", AO array open, AC array close
 #   tx  the text as written       tv  the word as bash reads it once quotes are removed
 #   ta  1 when the word holds a $'...' part     tl  its line     tc  1 inside $(...) or backticks
+#   tg  the word's text when its expansions are empty, set only when that text starts with a dash
 # Reserved words and test operators become W words. Subshell parens, $( and (( become "(" and
 # the matching closers become ")". A NAME=value assignment becomes one word, and a redirect
 # such as 2>&1 becomes one R token.
@@ -190,16 +218,18 @@ function pdec(s,    out, i) {
 }
 
 function reset_tokens() {
-    ntk = 0; csp = 1; cs[1] = 0; fk[1] = "t"; pend = ""; pend_val = 0; lastr = 0
+    ntk = 0; csp = 1; cs[1] = 0; fk[1] = "t"; pend = ""; pend_val = 0; lastr = 0; glue = ""
 }
 
 function emit(ty, txt, ln, val, ans) {
     ntk++; tt[ntk] = ty; tx[ntk] = txt; tv[ntk] = val; ta[ntk] = ans; tc[ntk] = cs[csp]
+    tg[ntk] = ""
     tl[ntk] = (force_ln > 0) ? force_ln : ln
 }
 
 function emit_word(raw, val, fl, ln) {
     emit((fl != "-" || raw ~ RE_SPECIAL) ? "X" : "W", raw, ln, val, (fl ~ /a/) ? 1 : 0)
+    tg[ntk] = glue; glue = ""
 }
 
 # close_stmt: the walker ends every statement with a ";" record. A ")" right after one reads as a
@@ -214,16 +244,18 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         if (nfiles > 0) finish_file()
         nfiles++; cur = val
         split("", cmt)
-        split("", calias); split("", pvar); nhb = 0
+        split("", calias); split("", pvar); split("", psplit); nhb = 0
         reset_tokens()
         return
     }
     if (kind == "end_file" || kind == "end") return
     if (kind == "parse_error") { pf_perr = 1; return }
     if (kind == "comment") { if (!inpf) cmt[ln] = val; return }
+    if (kind == "glued") { glue = val; return }   # the next word's text when its expansions are empty
     if (pend != "") {
         if (kind == "word" && pend_val && csp == pend_csp) {
             note_assign(pend, val)
+            glue = ""   # NAME="$e"--x is an assignment, never a flag
             emit_word(pend raw, pend val, fl, pend_ln)
             pend = ""
             return
@@ -246,7 +278,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
     if (kind == "hdoc_unparsed") { if (fl ~ /c/) hdoc_bad[++nhb] = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
-        if (fk[csp] == "a" && (val == "-p" || val == "--print")) pvar[cur_arr] = 1
+        if (fk[csp] == "a") note_print(cur_arr, val)
         emit_word(raw, val, fl, ln)
     } else if (kind == "op") {
         if (val == "!") emit("W", "!", ln, "!", 0)
@@ -313,7 +345,9 @@ function ptok_ok(k,    t) {
     if (t in fn_def) return 1
     if (t ~ /^-/) return 1
     if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
-    if (t ~ /^%[sd]$/) return 1
+    if (t ~ /^%[sd]$/ || t ~ /^%s\/|\/%s$/) return 1   # an unfilled printf slot, alone or as part of a path
+    # any unfilled conversion (%d, %q, %-8s), alone or glued to other text ("${MINS}m", %dm, %q/wrap), as direct shell text with a variable would be
+    if (inpf_an && t ~ /%[-+#0]*([*]|[0-9]+)?([.]([*]|[0-9]+)?)?[hjlLtz]*[diouxXeEfFgGaAcsbqQ]/ && t !~ /[]:,;.!?)]$/) return 1
     return 0
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
@@ -363,6 +397,19 @@ function is_timeout_tok(k,    b, v) {
     }
     return 0
 }
+# leaves_group: the static timeout word k starts a new process group, because none of its
+# own flags is --foreground. c is the claude word. GNU timeout stops at the first operand.
+function leaves_group(k, c,    m, b) {
+    if (tt[k] != "W") return 0
+    b = bname(tx[k])
+    if (index(" " TIMEOUT_WORDS " ", " " b " ") == 0) return 0
+    for (m = k + 1; m < c; m++) {
+        if (tx[m] == "--foreground" || tx[m] == "-f") return 0
+        if (tx[m] ~ /^(-k|-s|--kill-after|--signal)$/) { m++; continue }
+        if (tx[m] !~ /^-/) return 1
+    }
+    return 1
+}
 # is_claude_word: the claude binary, by name or through a CLAUDE-named variable such as "$CLAUDE_BIN".
 function is_claude_word(k,    lv) {
     if (tt[k] == "W") return (bname(tx[k]) ~ CLAUDE_BASE_RE || glob_claude(tx[k]))
@@ -388,28 +435,102 @@ function claude_alias_word(t,    v) { v = exp_name(t); return (v != "" && (v in 
 function print_exp(k,    v) {
     if (tt[k] != "X") return 0
     v = exp_name(tx[k])
-    return (v != "" && (index(tolower(v), "print") > 0 || (v in pvar)))
+    if (v != "" && (index(tolower(v), "print") > 0 || (v in pvar) || (tx[k] !~ /^"/ && (v in psplit)))) return 1
+    return default_print(tx[k])
+}
+# default_print: 1 when t, an unquoted word of the call, can pass a print flag from a word written
+# in an expansion, as ${X:--p} does. A name that is set can still replace a ${X:-word}.
+function default_print(t,    n, i, w) {
+    if (t !~ /^\$\{/) return 0
+    n = split(open_defaults(sub_mask(t)), w, /[ \t\n]+/)
+    for (i = 1; i <= n && w[i] != "--"; i++) if (print_flag(w[i])) return 1
+    return 0
+}
+# claude_value: lowercased text that resolves to the claude binary, by name, through a CLAUDE-named
+# variable, or by a lookup with a redirect or fallback: $(command -v claude 2>/dev/null || true)
+function claude_value(lv) {
+    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) return 1
+    return (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/)
 }
 function note_assign(p, v,    nm, lv) {
     nm = p; sub(/\+?=$/, "", nm); sub(/\[.*$/, "", nm); lv = tolower(v)
-    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
-    # a lookup with a redirect or fallback after the name: $(command -v claude 2>/dev/null || true)
-    if (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/) calias[nm] = 1
-    if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
+    if (claude_value(lv)) calias[nm] = 1
+    note_print(nm, v)
 }
+# note_print: record that the variable or array nm holds a print flag. pvar: the value v is one
+# as it stands. psplit: v holds one among other words, so only an unquoted $nm, which bash
+# splits, passes it. Words inside a command substitution are not argv, so it is masked first,
+# and the word of ${X:-word} stands in for the whole expansion.
+function note_print(nm, v,    n, i, w) {
+    if (print_flag(v)) { pvar[nm] = 1; return }
+    v = open_defaults(sub_mask(v))
+    if (print_flag(v)) { pvar[nm] = 1; return }
+    n = split(v, w, /[ \t\n]+/)
+    for (i = 1; i <= n && w[i] != "--"; i++) if (print_flag(w[i])) { psplit[nm] = 1; return }
+}
+# sub_mask: v with each $(...) and backtick span replaced by the plain word x. From a span
+# whose end cannot be found, the text stays as it is, so a print flag after it still counts
+# unless that text holds a "--" word, which ends the scan in note_print.
+function sub_mask(v,    i, e, out) {
+    out = ""
+    for (i = 1; i <= length(v); i++) {
+        e = 0
+        if (substr(v, i, 2) == "$(") e = perm_sub_end(v, i + 1)
+        else if (substr(v, i, 1) == "`") e = perm_bt_end(v, i)
+        else { out = out substr(v, i, 1); continue }
+        if (!e) return out substr(v, i)
+        out = out "x"; i = e
+    }
+    return out
+}
+# open_defaults: v with each ${X-word}, ${X:-word}, and the = and + forms, replaced by word
+# without its quotes. An expansion whose end cannot be found stays as it is.
+function open_defaults(v,    i, e, m, out, d) {
+    out = ""
+    for (i = 1; i <= length(v); i++) {
+        if (substr(v, i, 1) == "\\") { out = out substr(v, i, 2); i++; continue }
+        e = 0
+        if (substr(v, i, 2) == "${" && match(substr(v, i), /^\$\{([A-Za-z0-9_]+(\[[^]]*\])?|[@*]):?[-=+]/)) {
+            m = RLENGTH
+            e = perm_sub_end(v, i + 1)
+            if (!e) e = perm_sub_end(v, i + 1, 3)
+        }
+        if (!e) { out = out substr(v, i, 1); continue }
+        d = substr(v, i + m, e - i - m)
+        gsub(/"/, "", d); gsub(sprintf("%c", 39), "", d)
+        out = out open_defaults(d); i = e
+    }
+    return out
+}
+# print_flag: 1 when w is a print_word, -p or a cluster of claude short flags holding p (-pc).
+function print_flag(w) { return (print_word(w) || w ~ /^-[cdhnrvw]*p[cdhnprvw]*$/) }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
 # <<<, >|, >&); 2>&1, >&2 and >&- carry their target inside the token.
 function redir_owns(k) { return (tx[k] ~ /[<>|&]$/ && (tt[k + 1] == "W" || tt[k + 1] == "X")) }
-# has_print: 1 when the words from k on hold --print, -p or a short-flag cluster holding p
+# print_word: 1 when w, a word as bash reads it, is --print or --print=..., or a print flag
+# broken the ways site_finish reports: a newline or blanks after --print, or a newline among
+# the dashes. The short flag counts the same way, alone or in a cluster of claude short flags
+# (-pc). A broken word still makes a call site, so every check runs on it.
+function print_word(w) {
+    if (w == "--print" || w ~ /^--print=/) return 1
+    if (w ~ /^--print[ \t\r]*\n/ || w ~ /^--print[ \t\r]+(=|$)/) return 1
+    if (w ~ /^-[cdhnrvw]*p[cdhnprvw]*([ \t\r]*\n|[ \t\r]+(=|$))/) return 1
+    return (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*([cdhnrvw]*p[cdhnprvw]*|print)(=|[ \t\r\n]*$)/)
+}
+# glue_print: 1 when word k is a print flag once its expansions are empty.
+function glue_print(k) { return tg[k] ~ /^(-p|--print(=.*)?)$/ }
+# has_print: 1 when the words from k on hold a print_word, -p or a short-flag cluster holding p
 # (-pc) before a "--". Redirects with their targets and $(...)/<(...) groups are skipped.
-function has_print(k,    w) {
+# With plain set, a print flag behind an expansion does not count. Only a plain print flag
+# marks the statement as sited, so the unrecognized-call scan still reads a glued-only one.
+function has_print(k, plain,    w) {
     while (k <= ntk) {
         if (tt[k] == "(") { k = skip_nested(k) + 1; continue }
         if (tt[k] == "R") { k += redir_owns(k) ? 2 : 1; continue }
         if (tt[k] != "W" && tt[k] != "X") return 0
         w = tv[k]
         if (w == "--") return 0
-        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k)) return 1
+        if (print_word(w) || w ~ /^-[A-Za-z]*p/ || print_exp(k) || glue_print(k) && !plain) return 1
         k++
     }
     return 0
@@ -420,7 +541,7 @@ function gather(j,    t) {
         if (t == "(") { j = skip_nested(j) + 1; continue }
         if (t == "R") { j += redir_owns(j) ? 2 : 1; continue }   # a redirect and its target are not argv
         if (t != "W" && t != "X") break
-        nav++; avt[nav] = t; avx[nav] = tx[j]; avv[nav] = tv[j]; ava[nav] = ta[j]; j++
+        nav++; avt[nav] = t; avx[nav] = tx[j]; avv[nav] = tv[j]; ava[nav] = ta[j]; avg[nav] = tg[j]; j++
     }
 }
 # merge_scan: 1 when stderr is merged into the captured stdout of the statement s..e.
@@ -494,11 +615,18 @@ function perm_range_hi(e,    k) {
 
 # report: print one finding. During pass 2 of the permission check (perm_pass2 = 1) a line
 # already printed for this file and line is dropped, so a quoted flag that pass 1 also saw
-# prints once.
+# prints once. A newline in detail (from an echoed argv word) prints as \n, so each finding
+# stays on one line; the dedupe key keeps the unescaped text.
 function report(f, ln, cls, detail,    key) {
     key = f SUBSEP ln SUBSEP cls SUBSEP detail
+    if (pf_count) { pf_seen[key]++; return }
+    # The first report of a key always prints: only some rounds of the format may be bad.
+    if (pf_once && pf_skip[key] > 0 && (key in rseen)) { pf_skip[key]--; return }
     if (perm_pass2 && (key in rseen)) return
     rseen[key] = 1
+    gsub(/\r/, "\\r", detail)   # a raw CR makes a terminal overwrite the file:line prefix
+    gsub(/\n/, "\\n", detail)
+    gsub(/[\001-\010\013-\037\177]/, "?", detail)   # ESC and backspace can erase the prefix too; tab stays
     printf "%s:%d: %s: %s\n", f, ln, cls, detail
     hits++
 }
@@ -850,12 +978,67 @@ function perm_glob(w,    sq, n, i, c, nx, q) {
     }
     return (q != "")   # glob: an open quote means a misread
 }
+# perm_at: 1 when word w holds a live array expansion that can split into several words, even in
+# double quotes: "${a[@]}", "x${a[@]:1}", "${!a[@]}", "${b:-${a[@]}}". Text bash does not expand
+# (a '...' string, \${a[@]}, a[@] with no "${"), the length "${#a[@]}", and an array used only
+# inside "$(..)", "`..`" or <(..) all stay one word and give 0. A quote or substitution that
+# cannot be followed gives 1. Every 1 needs the text "[@]" in the word.
+function perm_at(w,    n, i, c, nx, q, k) {
+    if (index(w, "[@]") == 0) return 0
+    n = length(w); q = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (c == "\\") { i++; continue }   # at: \$ is a literal dollar
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }   # at: $$ and $# are parameters
+        if (c == "$" && substr(w, i + 1, 2) == "\\\n") return 1   # at: not modeled
+        k = -1
+        if (c == "$" && nx == "{") {
+            k = perm_sub_end(w, i + 1, (q == "\"") ? 3 : 0)
+            if (k && perm_at_in(substr(w, i, k - i + 1))) return 1
+        } else if (c == "`" || (c == "$" && nx == "(")) {
+            if (q == "") return 1   # at: an unquoted substitution splits anyway
+            k = (c == "`") ? perm_bt_end(w, i) : perm_sub_end(w, i + 1)
+        } else if ((c == "<" || c == ">") && nx == "(" && q == "") k = perm_sub_end(w, i + 1, 2)
+        if (k == 0) return 1   # at: fail closed on an unmodeled form
+        if (k > 0) { i = k; continue }
+        if (q == "\"") { if (c == "\"") q = ""; continue }
+        if (c == "$" && nx == sq) { q = "a"; i++; continue }
+        if (c == sq || c == "\"") q = c
+    }
+    return (q != "")   # at: an open quote means a misread
+}
+# perm_at_in: perm_at for one whole ${...}, given as s. The operator decides whether a single
+# quote in there quotes, so quotes never hide an array here. $(..) and `..` are skipped only when
+# s holds no single quote, because a quoted "$(" would hide the text after it.
+function perm_at_in(s,    n, i, c, nx, r, k) {
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }
+        if (c == "$" && nx == "{") {
+            r = substr(s, i + 2)
+            if (r ~ /^[#!]?[A-Za-z0-9_]*\\\n/) return 1   # at: a line join inside the name
+            if (match(r, /^#[A-Za-z_][A-Za-z0-9_]*\[@\]\}/)) { i += RLENGTH + 1; continue }   # at: the array length
+            if (r ~ /^[#!]?[A-Za-z_][A-Za-z0-9_]*\[@\]/) return 1
+            i++; continue
+        }
+        if ((c == "`" || (c == "$" && nx == "(")) && index(s, sq) == 0) {
+            k = (c == "`") ? perm_bt_end(s, i) : perm_sub_end(s, i + 1)
+            if (!k) return 1
+            i = k
+        }
+    }
+    return 0
+}
 # perm_splits: 1 when an argv word can expand to several words or to a flag: "$@", "$*",
-# "${@}", "${@:2}", an array NAME[@], an unquoted expansion anywhere in the word
+# "${@}", "${@:2}", an array "${NAME[@]}" (see perm_at), an unquoted expansion anywhere in the word
 # ($FLAGS, ""$FLAGS, x$FLAGS, ${FLAGS} or $(cmd)), or an unquoted backtick or glob
 # (`cmd`, *.md, x?y, a[b]c).
 function perm_splits(v) {
-    if (v ~ /^"?\$[@*]"?$/ || index(v, "[@]") > 0) return 1
+    if (v ~ /^"?\$[@*]"?$/ || perm_at(v)) return 1
     return (perm_unq_exp(v) || perm_glob(v) || v ~ /^"?\$\{[@*]/)
 }
 # perm_inner_at: 1 when word v holds $@ or ${@ that no backslash escapes, as in "x$@",
@@ -897,6 +1080,8 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     }
     perm_rule(f, ln, cur, sfx)
 }
+# perm_argv: report word v under the argv key when bash can split it into more words.
+function perm_argv(f, ln, v, sfx) { if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx) }
 function perm_value(f, ln, fl, v, dv, sfx) {
     perm_key = fl   # perm_rule reports under the flag that carried the tool value
     if (!perm_static(v)) { perm_report(f, ln, fl, fl " value is not a static literal: " v sfx); return }
@@ -910,7 +1095,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+            perm_argv(f, ln, v, sfx)
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
@@ -921,7 +1106,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
         # One finding per word: the first check that sees it reports. The last one covers a glob or
         # backtick in a flag word or its --flag= value, which can expand to any flag (--add-di?,
         # -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips all three.
-        if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && (perm_unq_exp(val) || perm_at(val))) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (hasv && !perm_pass2 && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
@@ -933,6 +1118,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             if (!hasv) {
                 if (a + 1 > nav) { perm_report(f, ln, "--permission-mode", "--permission-mode has no value" sfx); continue }
                 a++; val = avx[a]; dval = avv[a]
+                perm_argv(f, ln, val, sfx)
             }
             if (!perm_static(val)) { perm_report(f, ln, "--permission-mode", "--permission-mode value is not a static literal: " val sfx); continue }
             mode = dval
@@ -945,7 +1131,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
+                perm_argv(f, ln, avx[a], sfx)
             }
             continue
         }
@@ -955,7 +1141,8 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
                 # Bash removes the quotes, so a quoted bare flag such as "--model" ends the list.
                 # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
                 if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
-                a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
+                # perm_argv covers a value word that can glob (*.md) as well as one that can split.
+                a++; perm_argv(f, ln, avx[a], sfx); perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue
         }
@@ -996,9 +1183,10 @@ function perm_brace_raw(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
     }
     return 0
 }
-# perm_check2: pass 2 of the permission check. Each quoted or escaped word that spells a
-# flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
-# Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
+# perm_check2: passes 2 and 3 of the permission check. Pass 2 rewrites each quoted or escaped
+# word that spells a flag to its unquoted form and runs perm_check again. Pass 3 does the same
+# for each glued flag. The argv is restored after both.
+# Pass 1 (perm_check over the argv as written) is unchanged, so passes 2 and 3 only add findings.
 function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
     if (perm_marker && !perm_narrow && perm_rl > 0) return
     psfx = (perm_marker && perm_rl == 0) ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
@@ -1018,6 +1206,14 @@ function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
         avt[a] = "W"; avx[a] = u; avv[a] = u; n++
     }
     if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
+    # Pass 3: read each glued flag as the bare flag bash passes when the expansion is empty. It runs
+    # after pass 2, because a rewritten word ends a tool list and could hide what pass 2 reports.
+    n = 0
+    for (a = 1; a <= nav; a++) {
+        if ((u = glue_flag(a)) == "") continue
+        avt[a] = "W"; avx[a] = u; avv[a] = u; n++
+    }
+    if (n > 0) { perm_pass2 = 1; perm_check(f, ln, sfx); perm_pass2 = 0 }
     for (a = 1; a <= nav; a++) { avt[a] = ot[a]; avx[a] = ox[a]; avv[a] = ov[a] }
 }
 # flag_word: the flag argv word a spells once bash removes its quotes, or "" when it spells none.
@@ -1027,8 +1223,20 @@ function flag_word(a,    w) {
     return (w ~ /^--?[A-Za-z][A-Za-z0-9-]*(=|$)/) ? w : ""
 }
 
+# glue_flag: the flag argv word a becomes when the expansions ahead of it are empty, or "".
+# "$e"--add-dir gives --add-dir. "$n-day report" and "$n-day" are prompts and give "". A
+# single-dash form counts only when it is exactly a known short flag, such as "$e"-w. A word that
+# already opens with a dash gives "": perm_check2 reports its flag name as not static.
+function glue_flag(a,    g) {
+    if (avv[a] ~ /^-/) return ""
+    g = avg[a]
+    if (g ~ /^--[A-Za-z][A-Za-z0-9-]*(=|$)/) return g
+    if (g ~ /^-[A-Za-z]$/ && (g in allowed)) return g
+    return ""
+}
+
 # site_finish: run the five call-site checks for one call site. av holds the argv tokens.
-function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
+function site_finish(f, ln, has_timeout, merged_capture, leaves,    a, fl, hq, sfx, vstate, cnt, prompt_after_variadic, flag, fw, w) {
     calls++
     sfx = ""
     if (site_marker) {
@@ -1043,24 +1251,40 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
             if (fl in variadic) { vstate = 1; cnt = hq ? 1 : 0 } else vstate = 0
             continue
         }
-        if (!vstate) continue
-        if (avx[a] ~ /^"?\$[@*]"?$/ || index(avx[a], "[@]") > 0) { vstate = 0; continue }
+        if (!vstate) {
+            # A glued flag can open a variadic run. It never ends one, because the expansion may hold text.
+            fl = glue_flag(a); hq = (index(fl, "=") > 0); sub(/=.*/, "", fl)
+            if (fl in variadic) { vstate = 1; cnt = hq ? 1 : 0 }
+            continue
+        }
+        if (avx[a] ~ /^"?\$[@*]"?$/ || perm_at(avx[a])) { vstate = 0; continue }
         cnt++
         if (cnt >= 2) prompt_after_variadic = 1
     }
     if (!has_timeout) report(f, ln, "no-timeout", "wrap the call in timeout, gtimeout or perl alarm" sfx)
+    # Plain GNU timeout leaves the job's process group, so a launchd stop misses claude
+    # (backlog#2745). Two files stop claude another way, and a test pins each one:
+    # bin/automouse/run defines its own timeout function (bin/test-launchd-stop-kills-claude)
+    # and bin/plan-now relays the signal (bin/test-plan-now).
+    if (leaves && f !~ /(^|\/)bin\/(automouse\/run|plan-now)$/) report(f, ln, "timeout-group", "add --foreground to timeout, so a launchd stop reaches claude" sfx)
     if (merged_capture) report(f, ln, "stderr-merged-capture", "send stderr to its own file inside $(...)" sfx)
     if (prompt_after_variadic) report(f, ln, "prompt-after-variadic", "put the prompt before the tool flags or on stdin" sfx)
     for (a = 1; a <= nav; a++) {
         if (perm_brace(avx[a])) { report(f, ln, "unknown-flag", "brace expansion hides the flag name: " avx[a] sfx); continue }
         flag = flag_word(a)
         if (flag == "") {
+            flag = glue_flag(a); sub(/=.*/, "", flag)
+            if (flag != "") {
+                w = avx[a]; gsub(/\n/, "\\n", w)
+                if (!(flag in allowed)) report(f, ln, "unknown-flag", flag " (behind an expansion that can be empty: " w ")" sfx)
+                continue
+            }
             # A flag name that bash keeps with a newline or blank after it (or a blank before =), or a newline
             # among the dashes and blanks before a lone name. A prompt such as "- fix\n..." has none
             # of these shapes.
             w = avv[a]
-            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx) }
-            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) { gsub(/\n/, "\\n", w); report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx) }
+            if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]*\n/ || (w ~ /^-[- \t\r]*\n/ && w ~ /^-[ \t\r\n]*-?[ \t\r\n]*[A-Za-z][A-Za-z0-9-]*(=|[ \t\r\n]*$)/)) report(f, ln, "unknown-flag", "flag word holds a newline: " w sfx)
+            else if (w ~ /^--?[A-Za-z][A-Za-z0-9-]*[ \t\r]+(=|$)/) report(f, ln, "unknown-flag", "whitespace after the flag name: [" w "]" sfx)
             continue
         }
         sub(/=.*/, "", flag)
@@ -1068,19 +1292,20 @@ function site_finish(f, ln, has_timeout, merged_capture,    a, fl, hq, sfx, vsta
         if (!(flag in allowed)) report(f, ln, "unknown-flag", flag sfx)
     }
     perm_check(f, ln, sfx)   # pass 1: the argv as written
-    perm_check2(f, ln, sfx)  # pass 2: quoted flag words read unquoted
+    perm_check2(f, ln, sfx)  # passes 2 and 3: quoted flag words, then glued flags
 }
 
-function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm) {
+function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, nexec, hasexec, mrg, ks, ke, w, t, nm, grp) {
     for (i = 1; i <= ntk; i++) {
         if (!is_claude_word(i)) continue
         if (tt[i] == "X" && is_timeout_tok(i) && is_claude_word(i + 1)) continue   # a CLAUDE-named timeout value
         if (!has_print(i + 1)) continue
-        prefix_ok = 1; hast = 0; j = i - 1
+        prefix_ok = 1; hast = 0; grp = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
             if (is_claude_word(j) && !is_timeout_tok(j)) { prefix_ok = 0; break }   # an earlier claude word owns the site
             if (is_timeout_tok(j) || (tt[j] == "W" && (tx[j] in fn_tmo))) hast = 1
+            if (leaves_group(j, i)) grp = 1
             j--
         }
         if (!prefix_ok) continue
@@ -1103,32 +1328,30 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
                 if (!inner) mk_range(tl[ks], range_hi(ke), perm_range_hi(ke))
             }
             if (!hasexec) hast = hast
-            if (!inner) sited[i] = 1
-            site_finish(f, tl[i], hast, mrg)
+            if (!inner && has_print(i + 1, 1)) sited[i] = 1
+            site_finish(f, tl[i], hast, mrg, grp)
         } else {
             s = stmt_start(i); e = stmt_end(i)
             gather(i + 1)
             if (!inner) mk_range(tl[s], range_hi(e), perm_range_hi(e))
             mrg = (tc[i] && merge_scan(s, e)) ? 1 : 0
-            if (!inner) sited[i] = 1
-            site_finish(f, tl[i], hast, mrg)
+            if (!inner && has_print(i + 1, 1)) sited[i] = 1
+            site_finish(f, tl[i], hast, mrg, grp)
         }
     }
     if (inner) return
-    # printf emitters: every quoted format is read as the runner it writes; analyze() decides whether it holds a call site
+    # printf emitters: the text each printf writes, with its slots filled, is read as the runner it writes; analyze() decides whether it holds a call site
     for (i = 1; i <= ntk; i++) {
         if (tt[i] != "W" || tx[i] != "printf") continue
         s = stmt_start(i); ok = 1
         for (j = s; j < i; j++) if (!ptok_ok(j)) { ok = 0; break }
         if (!ok) continue
-        k = i + 1
-        while (tt[k] == "W" && tx[k] ~ /^-/) k++
-        if (tt[k] != "X") continue
-        t = tx[k]
-        if (substr(t, 1, 1) != sq && substr(t, 1, 1) != "\"") continue
-        if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
+        t = pf_read(i); k = pf_fk
+        if (k == 0) continue
         npf++
-        pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]; pf_q[npf] = substr(t, 1, 1)
+        pf_text[npf] = t; pf_bare[npf] = pf_only; pf_argt[npf] = pf_args; pf_argf[npf] = pf_flag; pf_safe[npf] = pf_clean; pf_line[npf] = tl[k]
+        t = tolower(tx[k]); gsub(PF_SPLIT_RE, "", t)
+        pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
@@ -1136,30 +1359,19 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
     }
 }
 
-# pf_decode: the text printf writes for format s, read from a shell word quoted with q.
-# A "..." word first loses the backslash before \ " $ and ` (bash double-quote rules).
-# printf then decodes \\ \a \b \e \E \f \n \r \t \v \" \' \?, octal \NNN, \xHH,
-# \uHHHH, \UHHHHHHHH and %%. An escape for NUL or a code point above 127 stays as
-# written, since it cannot spell an ASCII flag character. Any other escape stays as written.
-function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
-    hex = "0123456789abcdef"
-    if (q == "\"") {
-        out = ""; n = length(s)
-        for (i = 1; i <= n; i++) {
-            c = substr(s, i, 1); nx = substr(s, i + 1, 1)
-            if (c == "\\" && nx != "" && index("\\\"$`", nx) > 0) { out = out nx; i++; continue }
-            out = out c
-        }
-        s = out
-    }
-    out = ""; n = length(s)
+# pf_decode: the backslash escapes in s, decoded as printf decodes a format (b = 0) or a %b argument
+# (b = 1): \\ \a \b \e \E \f \n \r \t \v, octal \NNN, \xHH, \uHHHH and \UHHHHHHHH. A format also decodes
+# \" \' \?. A %b argument keeps those three, reads \0NNN, and \c ends all output (pf_stop). An escape
+# for NUL or a code point above 127 stays as written, since it cannot spell an ASCII flag character.
+function pf_decode(s, b,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
+    hex = "0123456789abcdef"; out = ""; n = length(s)
     for (i = 1; i <= n; i++) {
         c = substr(s, i, 1)
-        if (c == "%" && substr(s, i + 1, 1) == "%") { out = out "%"; i++; continue }
         if (c != "\\" || i == n) { out = out c; continue }
         nx = substr(s, i + 1, 1)
-        if (nx in PF_ESC) { out = out PF_ESC[nx]; i++; continue }
-        if (nx ~ /[0-7]/) { base = 8; mx = 3; j = i + 1 }
+        if (b && nx == "c") { pf_stop = 1; return out }
+        if ((nx in PF_ESC) && !(b && index("\"?" sq, nx) > 0)) { out = out PF_ESC[nx]; i++; continue }
+        if (nx ~ /[0-7]/) { base = 8; mx = 3; j = i + 1; if (b && nx == "0") j++ }
         else if (nx == "x") { base = 16; mx = 2; j = i + 2 }
         else if (nx == "u") { base = 16; mx = 4; j = i + 2 }
         else if (nx == "U") { base = 16; mx = 8; j = i + 2 }
@@ -1174,6 +1386,185 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
         out = out sprintf("%c", v); i = j - 1
     }
     return out
+}
+# pf_quote: v as one shell word, for %q and %Q.
+function pf_quote(v,    out, i, c) {
+    if (v ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/ || v == "${TIMEOUT}") return v   # pf_slot's name for a timeout variable stays a variable
+    out = sq
+    for (i = 1; i <= length(v); i++) { c = substr(v, i, 1); out = out (c == sq ? sq "\\" sq sq : c) }
+    return out sq
+}
+# pf_expand: the text printf writes for format f and arguments pa[1..na]. pk[i] is 0 when the value of
+# argument i is unknown; its conversion then stays in the text as written, as number and date
+# conversions always do. The format repeats while arguments remain. A missing argument is empty.
+# Padding stops at 64 columns, because a longer run of blanks splits words the same way.
+function pf_expand(f, na,    out, run, n, i, c, a, used, cv, spec, wd, pr, hasp, v, kn, left, rest) {
+    out = ""; a = 0; n = length(f); pf_stop = 0; pf_rounds = 0
+    do {
+        used = 0; run = ""; pf_rounds++
+        for (i = 1; i <= n; i++) {
+            c = substr(f, i, 1)
+            if (c == "\\" && i < n && substr(f, i + 1, 1) != "%") { run = run substr(f, i, 2); i++; continue }
+            if (c != "%") { run = run c; continue }
+            if (substr(f, i + 1, 1) == "%") { out = out pf_decode(run, 0) "%"; run = ""; i++; continue }
+            rest = substr(f, i)
+            if (match(rest, /^%[-+ #0]*[0-9]*\([^)]*\)T/)) { out = out pf_decode(run, 0) substr(rest, 1, RLENGTH); run = ""; i += RLENGTH - 1; a++; used = 1; continue }
+            if (!match(rest, /^%[-+ #0]*([*]|[0-9]+)?([.]([*]|-?[0-9]+)?)?[hjlLtz]*[A-Za-z]/)) { run = run c; continue }
+            spec = substr(rest, 1, RLENGTH); i += RLENGTH - 1; cv = substr(spec, RLENGTH, 1)
+            out = out pf_decode(run, 0); run = ""; used = 1
+            wd = 0; pr = -1; hasp = index(spec, "."); left = (spec ~ /^%[+ #0]*-/)
+            v = hasp ? substr(spec, 1, hasp - 1) : spec
+            if (index(v, "*")) { a++; if (a <= na && pk[a] && pa[a] ~ /^-?[0-9]+$/) wd = pa[a] + 0; if (wd < 0) { left = 1; wd = -wd } }
+            else if (match(v, /[1-9][0-9]*/)) wd = substr(v, RSTART, RLENGTH) + 0
+            if (hasp) {
+                v = substr(spec, hasp + 1)
+                if (substr(v, 1, 1) == "*") { a++; if (a > na) pr = 0; else if (pk[a] && pa[a] ~ /^[0-9]+$/) pr = pa[a] + 0 }
+                else if (v !~ /^-/) pr = v + 0
+            }
+            a++
+            if (cv !~ /[sbcqQn]/) { out = out spec; continue }
+            if (cv == "n") continue
+            if (a > na) { v = ""; kn = 1 } else { v = pa[a]; kn = pk[a] }
+            if (!kn) { out = out spec; continue }
+            if (cv == "b") v = pf_decode(v, 1)
+            if (cv == "c") v = substr(v, 1, 1)
+            if (cv == "Q" && pr >= 0) v = substr(v, 1, pr)
+            if (cv == "q" || cv == "Q") { gsub(PF_VAL, "", v); v = pf_quote(v) }
+            else if (cv != "c" && pr >= 0) v = substr(v, 1, pr)
+            if (wd > 64) wd = 64
+            while (length(v) < wd) v = left ? v " " : " " v
+            out = out v
+            if (pf_stop) return out
+        }
+        out = out pf_decode(run, 0)
+    } while (used && a < na)
+    return out
+}
+# pf_exp_end: the last character of the expansion that starts at t[i] ($(...), ${...}, `...`, $name or
+# $1), or 0 when t[i] starts none. dq is 1 inside double quotes.
+function pf_exp_end(t, i, dq,    n, j, c, d) {
+    n = length(t); c = substr(t, i, 1)
+    if (c == "`") {
+        for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "\\") j++; else if (c == "`") return j }
+        return 0
+    }
+    if (c != "$") return 0
+    c = substr(t, i + 1, 1)
+    if (c == "{") { j = perm_sub_end(t, i + 1, dq ? 3 : 0); return j ? j : perm_dq_brace_end(t, i + 1) }
+    if (c == "(") {
+        if (j = perm_sub_end(t, i + 1)) return j
+        d = 0   # a substitution perm_sub_end does not model: count its parentheses
+        for (j = i + 1; j <= n; j++) { c = substr(t, j, 1); if (c == "(") d++; else if (c == ")" && --d == 0) return j }
+        return 0
+    }
+    if (c ~ /[0-9@*#?!$-]/) return i + 1
+    if (match(substr(t, i + 1), /^[A-Za-z_][A-Za-z0-9_]*/)) return i + RLENGTH
+    return 0
+}
+# pf_slot: the text that stands for the unknown value of expansion e. A name the checks read keeps its
+# meaning (timeout, claude, a print flag); any other value is %s, like an unfilled slot. The caller puts
+# PF_VAL after such a text, because the value may be empty: pf_glue then sees a long flag right behind it.
+function pf_slot(e,    v) {
+    v = exp_name(e)
+    if (v != "" && toupper(v) ~ TIMEOUT_VAR_RE) return "${TIMEOUT}"   # still a variable, so the timeout-group class does not read it as a bare timeout
+    if (claude_value(tolower(e)) || index(tolower(v), "claude") || claude_alias_word(e)) return "claude"
+    # PRINT_FLAG and PRINTARGS name the flag; SPRINT_ID and FINGERPRINT only hold the letters.
+    if (v != "" && (tolower(v) ~ /(^|_)print(_|flag|arg|opt|mode|$)/ || (v in pvar))) return "-p"
+    return "%s"
+}
+# pf_dq: the text of word t once the shell has removed its quotes, with each expansion replaced. As an
+# argument (f = 0) an expansion becomes its pf_slot text. In a format (f = 1) it stays as written with %
+# doubled, because printf never reads that % as a conversion. pf_ok is 0 when t holds no expansion.
+function pf_dq(t, f,    out, i, j, n, c, d, q) {
+    out = ""; n = length(t); pf_ok = 0; q = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(t, i, 1); d = substr(t, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; else out = out c; continue }
+        if (c == "\\") {
+            if (d == "\n") { i++; continue }
+            if (d != "" && (q == "" || index("\\\"$`", d) > 0)) { out = out d; i++; continue }
+        }
+        if (c == "\"") { q = (q == "") ? c : ""; continue }
+        if (c == sq && q == "") { q = sq; continue }
+        if (c == "$" && q == "" && d == "\"") continue
+        if (c == "$" && q == "" && d == sq) {
+            for (j = i + 2; j <= n && substr(t, j, 1) != sq; j++) if (substr(t, j, 1) == "\\") j++
+            out = out pf_decode(substr(t, i + 2, j - i - 2), 0); i = j; continue
+        }
+        j = pf_exp_end(t, i, q != "")
+        if (!j) { out = out c; continue }
+        pf_ok = 1; d = substr(t, i, j - i + 1)
+        if (f) { gsub(/%/, "%%", d); out = out d; i = j; continue }
+        if ((d = pf_slot(d)) != "%s") { out = out d PF_VAL; i = j; continue }
+        out = out "%s"; i = j; continue
+    }
+    return out
+}
+# pf_fill: the text argument word j puts in its slot. A word that names the claude binary reads as
+# "claude", and a name pf_slot knows reads as pf_slot's text. Any other lone variable is unknown (pf_known = 0).
+function pf_fill(j,    t, r) {
+    pf_known = 1; t = tx[j]
+    if (tt[j] == "X" && t ~ /^"?\$\{[A-Za-z0-9_]+:?[-=]"?([^{}"]*\/)?claude"?\}"?$/) return "claude"   # "${BIN:-claude}"
+    if (tt[j] == "X" && t ~ PF_LONE_RE && !is_claude_word(j)) {   # a print-flag or timeout name, or "${BIN:-$(command -v claude)}"
+        r = t; gsub(/^"|"$/, "", r); r = pf_slot(r)
+        if (r != "%s") return r
+    }
+    if (tt[j] == "X" && t ~ PF_LONE_RE) { if (is_claude_word(j)) return "claude"; pf_known = 0; return "" }
+    r = pf_dq(t, 0)
+    if (!pf_ok) return tv[j]
+    return r
+}
+# pf_read: the text the printf at token i writes. pf_fk is the token of its format, or 0 when it has
+# none. A format held in variables or command substitutions is read as '%s\n'. pf_only is the same text
+# with every slot left unfilled, pf_args is the text of the arguments, and pf_flag is 1 when one of
+# them starts with "-". pf_clean is the text with quotes and parentheses taken out of each argument that
+# leaves one open ("it's done"); a flag inside such an argument also sets pf_flag.
+function pf_odd(v, c,    n) { n = gsub(c, "", v); return n % 2 }
+function pf_read(i,    j, n, w, na, k, r, owns) {
+    pf_only = pf_args = pf_clean = ""; pf_flag = 0
+    n = 0; pf_fk = 0
+    for (j = i + 1; j <= ntk; j++) {
+        if (tt[j] == "(") { j = skip_nested(j); continue }
+        if (tt[j] == "R") {   # the substitutions in a target come before the target word
+            owns = (tx[j] ~ /[<>|&]$/)
+            while (owns && tt[j + 1] == "(") j = skip_nested(j + 1)
+            if (owns && (tt[j + 1] == "W" || tt[j + 1] == "X")) j++
+            continue
+        }
+        if (tt[j] != "W" && tt[j] != "X") break
+        pw[++n] = j
+    }
+    w = 1
+    while (w <= n && tt[pw[w]] == "W" && tx[pw[w]] ~ /^-/) {
+        if (tx[pw[w]] == "--") { w++; break }
+        w += (tx[pw[w]] == "-v") ? 2 : 1
+    }
+    if (w > n) return ""
+    k = pw[w]; na = 0
+    for (w++; w <= n; w++) {
+        na++; pa[na] = pf_fill(pw[w]); pk[na] = pf_known
+        if (tt[pw[w]] == "X" && tx[pw[w]] ~ PF_LONE_RE && pa[na] != "") pa[na] = pa[na] PF_VAL
+    }
+    pf_fk = k
+    for (w = 1; w <= na; w++) { pf_args = pf_args " " pa[w]; if (pa[w] ~ /^-/) pf_flag = 1; pn[w] = pk[w]; pk[w] = 0 }
+    pf_only = pf_text_of(k, na)
+    for (w = 1; w <= na; w++) {
+        pk[w] = pn[w]; pn[w] = pa[w]
+        if (!pk[w] || !(pf_odd(pa[w], sq) || pf_odd(pa[w], "\"") || pf_odd(pa[w], "`") || pa[w] ~ /[()]/)) continue
+        if (pa[w] ~ /[^A-Za-z0-9_-]--?[A-Za-z]/) pf_flag = 1
+        gsub("[()\"`\\\\" sq "]", "", pa[w])
+    }
+    pf_clean = pf_text_of(k, na)
+    for (w = 1; w <= na; w++) pa[w] = pn[w]
+    return pf_text_of(k, na)
+}
+# pf_text_of: the text format word k writes with the na arguments in pa.
+function pf_text_of(k, na,    r) {
+    r = pf_fill(k)
+    if ((tt[k] == "X" && tx[k] ~ PF_LONE_RE) || (tv[k] != r && index(tv[k], "%") == 0 && r ~ /^(%s|\\n)+$/)) return pf_expand("%s\\n", na)
+    r = pf_dq(tx[k], 1)
+    if (pf_ok) return pf_expand(r, na)
+    return pf_expand(tv[k], na)
 }
 
 # The fail-closed pass: a claude call the strict pass did not turn into a site.
@@ -1211,7 +1602,7 @@ function fb_print_after(k, e,    j) {
         if (tt[j] == "R") { j += redir_owns(j); continue }
         if (tt[j] != "W" && tt[j] != "X") return 0
         if (tv[j] == "--") return 0
-        if (tv[j] == "--print" || tv[j] ~ /^--print=/ || tv[j] ~ /^-[cdhnrvw]*p[cdhnprvw]*$/ || print_exp(j) || brace_print(j)) return 1
+        if (print_flag(tv[j]) || print_exp(j) || brace_print(j) || glue_print(j)) return 1
         if (tv[j] !~ /^-/ && !((tt[j - 1] == "W" || tt[j - 1] == "X") && tv[j - 1] ~ /^-/)) return 0
     }
     return 0
@@ -1239,7 +1630,57 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
     }
 }
 
-function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
+# pf_glue: txt with each unfilled slot that stands right before a long flag written as ${SLOT}. bash
+# passes the bare flag when the value is empty, so the glued-flag pass has to see an expansion there.
+# A variable that pf_slot reads as claude or as the print flag can be empty too. Every PF_VAL goes here.
+function pf_glue(txt,    out, m, e) {
+    out = ""
+    while (match(txt, PF_VAL_RE)) {
+        m = substr(txt, RSTART, RLENGTH); sub(/^(claude|-p)/, "", m); gsub(PF_VAL, "", m)
+        out = out substr(txt, 1, RSTART - 1) "${SLOT}" m
+        txt = substr(txt, RSTART + RLENGTH)
+    }
+    txt = out txt; out = ""
+    gsub(PF_VAL, "", txt)
+    while (match(txt, PF_GLUE_RE)) {
+        m = substr(txt, RSTART, RLENGTH)
+        match(m, /[a-zA-Z]/); e = RSTART   # the end of the slot itself
+        match(txt, PF_GLUE_RE)
+        out = out substr(txt, 1, RSTART - 1) "${SLOT}" substr(m, e + 1)
+        txt = substr(txt, RSTART + RLENGTH)
+    }
+    return out txt
+}
+# pf_walk: tokenize payload text txt of printf p. Returns 1 when it parses as shell.
+function pf_walk(p, txt,    pfn, cmd, rec, n, fld) {
+    pfn = PFDIR "/pf" (++pfcount) ".sh"
+    printf "%s\n", pf_glue(txt) > pfn
+    close(pfn)
+    reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
+    cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
+    while ((cmd | getline rec) > 0) {
+        n = split(rec, fld, "\t")
+        if (fld[1] == "end") pf_end = 1
+        rec_in(fld[1], fld[2], fld[3], pdec(fld[4]), pdec(fld[5]))
+    }
+    close(cmd)
+    inpf = 0; force_ln = 0
+    if (!pf_end) {
+        print "check-claude-cli-invocation: walker failed on a printf payload" > "/dev/stderr"
+        walker_fail = 1
+        exit 2
+    }
+    return !pf_perr
+}
+# pf_marks: the markers that cover printf p, for the calls in its payload.
+function pf_marks(p,    nk, kl, q) {
+    site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+    perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+    nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
+}
+# pf_extra: how many of n repeats a format written in r rounds adds to its first round.
+function pf_extra(n, r) { return n - int((n + r - 1) / r) }
+function finish_file(    p, n, txt, joined, q, low, bare, ok, ncalls, nesc, bcalls, besc) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
@@ -1248,39 +1689,46 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
     fallback_scan(cur)
     for (p = 1; p <= nhb; p++) if (!cli_ok_line(hdoc_bad[p])) report(cur, hdoc_bad[p], "runner-unparsed", "a runner heredoc that names claude is not parseable shell; fix its syntax or write the runner as a file")
     for (p = 1; p <= npf; p++) {
-        txt = pf_decode(pf_text[p], pf_q[p])
+        txt = pf_text[p]
         # Skip a payload that cannot name claude: drop quotes, backslashes, $ and newlines (which can split the word) and look for it.
         # One walker spawn per printf cost ~0.05s each, about 150s over bin/.
         joined = txt; gsub(PF_SPLIT_RE, "", joined)
         if (index(tolower(joined), "claude") == 0) continue
-        pfn = PFDIR "/pf" (++pfcount) ".sh"
-        printf "%s\n", txt > pfn
-        close(pfn)
-        reset_tokens(); force_ln = pf_line[p]; inpf = 1; pf_perr = 0; pf_end = 0
-        cmd = "python3 -I '" WALKER "' --view=tokens --format=tsv --parse-errors=record '" pfn "' 2>/dev/null"
-        while ((cmd | getline rec) > 0) {
-            n = split(rec, fld, "\t")
-            if (fld[1] == "end") pf_end = 1
-            rec_in(fld[1], fld[2], fld[3], pdec(fld[4]), pdec(fld[5]))
-        }
-        close(cmd)
-        inpf = 0; force_ln = 0
-        if (!pf_end) {
-            print "check-claude-cli-invocation: walker failed on a printf payload" > "/dev/stderr"
-            walker_fail = 1
-            exit 2
-        }
-        if (pf_perr) {
+        if (!pf_walk(p, txt)) {
+            # An argument can hold an unbalanced quote ("it's done"). Read the text without that
+            # argument's quotes then, or the format alone when even that does not parse. Report this
+            # class unless the first reading worked and the format alone spells the call in full: an
+            # argument that spells a call or starts with "-" can add to it.
+            low = tolower(txt); bare = pf_bare[p]
+            ok = (pf_safe[p] != txt && pf_walk(p, pf_safe[p]))
+            n = ok || (bare != txt && pf_walk(p, bare))
             # A claude-cli-ok marker with a reason silences this class like the others.
-            if (tolower(txt) ~ PF_CALL_RE && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
-            continue
+            if (low ~ PF_CALL_RE && (!ok || pf_argf[p] || tolower(pf_argt[p]) ~ PF_CALL_RE || tolower(bare) !~ PF_CALL_RE) && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
+            if (!n) continue
+            txt = ok ? pf_safe[p] : bare
         }
-        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
-        perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
-        nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
+        ncalls = calls; nesc = escaped
+        # A reused format writes its own calls once per round: report and count those once. The format
+        # is read alone first, to tell its calls from the calls that the arguments spell.
+        split("", pf_seen); split("", pf_skip); bcalls = besc = 0; pf_once = 0
+        if (pf_reps[p] > 1 && pf_walk(p, pf_bare[p])) {
+            pf_marks(p); pf_count = 1; force_ln = pf_line[p]; inpf_an = 1
+            analyze(cur, 1)
+            inpf_an = 0; force_ln = 0; pf_count = 0; pf_once = 1
+            bcalls = pf_extra(calls - ncalls, pf_reps[p]); besc = pf_extra(escaped - nesc, pf_reps[p])
+            for (q in pf_seen) pf_skip[q] = pf_extra(pf_seen[q], pf_reps[p])
+            calls = ncalls; escaped = nesc
+        }
+        if (pf_reps[p] > 1) pf_walk(p, txt)
+        pf_marks(p)
         force_ln = pf_line[p]
+        inpf_an = 1
         analyze(cur, 1)
-        force_ln = 0
+        inpf_an = 0
+        force_ln = 0; pf_once = 0
+        # A call that only some rounds write still counts once.
+        while (bcalls-- > 0 && calls - ncalls > 1) calls--
+        while (besc-- > 0 && escaped - nesc > 1) escaped--
     }
 }
 
@@ -1288,8 +1736,13 @@ BEGIN {
     sq = sprintf("%c", 39)
     RE_SPECIAL = "[" sq "\"$\\\\]"
     # An unparseable printf payload is a runner only when claude is followed by a flag; a log line naming claude is prose.
+    # one variable and nothing else: $x, "$x", "${x:-y}", "${x:-${y}}"
+    PF_LONE_RE = "^\"?\\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-]|\\{([^{}]|\\{[^{}]*\\})*\\})\"?$"
+    PF_VAL = "\001"
+    PF_VAL_RE = "(claude|-p)" PF_VAL "[\"" sq PF_VAL "]*--[a-zA-Z]"
+    PF_GLUE_RE = "%[-+ #0]*([*]|[0-9]+)?([.]([*]|-?[0-9]+)?)?[sbcqQdiu][\"" sq "]*--[a-zA-Z]"
     PF_SPLIT_RE = "[\"" sq "\\\\$\n]"
-    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq "]*[ \t]+-"   # matched against the lowercased payload
+    PF_CALL_RE = "(^|[^a-z0-9_])[a-z0-9_]*claude[a-z0-9_]*[}]?[\"" sq PF_VAL "]*[ \t]+--?[a-z$%]"   # matched against the lowercased payload; a dash with no letter is punctuation
     n = split(ALLOWED, la, " "); for (i = 1; i <= n; i++) allowed[la[i]] = 1
     n = split(VARIADIC, la, " "); for (i = 1; i <= n; i++) variadic[la[i]] = 1
     _n = split(PERM_SAFE_BINS, _pb, " "); for (_i = 1; _i <= _n; _i++) safebin[_pb[_i]] = 1
@@ -1297,7 +1750,7 @@ BEGIN {
     _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
     _n = split(PERM_NEUTRAL, _pn, " "); for (_i = 1; _i <= _n; _i++) neutral[_pn[_i]] = 1
     _n = split(PERM_BYNAME, _pb, " "); for (_i = 1; _i <= _n; _i++) byname[_pb[_i]] = 1
-    n = split("timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    n = split("timeout gtimeout caffeinate env exec nohup command builtin nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     CLAUDE_BASE_RE = "^claude(-code)?(@[^/]*)?$"
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
     n = split("echo printf : true test [ [[ grep egrep fgrep rg sed awk jq read case", la, " "); for (i = 1; i <= n; i++) NONEXEC[la[i]] = 1
@@ -1380,7 +1833,9 @@ main() {
     if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
-    awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
+    # LC_ALL=C: the program matches regexes on single bytes. Under a UTF-8 locale, macOS awk
+    # exits on half of a multibyte character (towc: multibyte conversion failure).
+    LC_ALL=C awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
         -v TIMEOUT_WORDS="$TIMEOUT_WORDS" -v TIMEOUT_VAR_RE="$TIMEOUT_VAR_RE" \
         -v MERGE_TOKEN="$MERGE_TOKEN" -v MARKER="$MARKER" \
         -v PERM_MARKER="$PERM_MARKER" -v PERM_SAFE_BINS="$PERM_SAFE_BINS" -v PERM_OK_MODES="$PERM_OK_MODES" \

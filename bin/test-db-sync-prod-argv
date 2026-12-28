@@ -8,13 +8,18 @@
 # count. docker is stubbed on PATH: no Docker, no MariaDB, no prod contact.
 #
 # Cases: D1 default argv, O1 env override, N1 ambient DB_NAME ignored, F1
-# fail-closed probe, S1 dump stdout/stderr separation, L1-L4 db_cmd unit cases,
+# fail-closed probe, H1-H7 pre-sync migration list absent,
+# empty or unreadable, S1 dump stdout/stderr separation, L1-L4 db_cmd unit cases,
 # M1-M3 DB_CMD composition in db-migrate/db-test-up/wt-up, E1 e2e-wt pin, P1 keep-list
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
 # list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
 # G1-G7 prod dump pass status, G8-G12 and S2-S3 migration history after a failed load,
 # S4-S7 and G13-G14 silent docker failures, S8 overrides in the recovery command, B1-B3 failed
-# backfill, R10 replay rerun, R11 failed replay, I1-I12 import stages,
+# backfill, R10 replay rerun, R11 failed replay, I1-I16 import stages,
+# RH0-RH4 history after a failed replay, PA1-PA7 preserved tables absent before the run,
+# PA8-PA20 an interrupted sync, PA21 give-up drops this run's tables once,
+# W1-W12 prod schema moves mid-dump, X1 failed table-list query,
+# Y1-Y16 a signal during the sync,
 # T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -45,10 +50,13 @@ cat > "$STUBBIN/docker" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$STUB_ARGV_LOG.docker"
 case "$1" in
-    ps)   printf 'ibl5-mariadb\n'; exit 0 ;;
+    ps)   printf 'ibl5-mariadb\nibl5-db-wtx\n'; exit 0 ;;
+    inspect) echo cid-wtx; exit 0 ;;
     exec)
         case "$*" in
+            *'# stop-clients'*) : ;;
             *'/* restore-history */'*)
+                stub-hold restore
                 if [ "${STUB_RESTORE_RC:-0}" -ne 0 ]; then
                     echo "ERROR 2002 (HY000): stub restore failure" >&2
                     exit "$STUB_RESTORE_RC"
@@ -56,15 +64,47 @@ case "$1" in
                 if [ -n "${STUB_HIST:-}" ]; then
                     sed -nE 's/.*VALUES (.*);$/\1/p' <<<"$*" | tr -d "()'" | tr ',' '\n' > "$STUB_HIST"
                 fi ;;
+            *'/* history-probe */'*)
+                if [ "${STUB_HISTPROBE_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 2002 (HY000): stub history probe failure" >&2
+                    exit "$STUB_HISTPROBE_RC"
+                fi
+                printf '%s\n' "${STUB_HISTPROBE-1}" ;;
             *'/* pre-sync */'*)
+                if [ -n "${STUB_PRE_ERROR:-}" ]; then echo "$STUB_PRE_ERROR" >&2; exit 1; fi
                 if [ -n "${STUB_HIST:-}" ]; then cat "$STUB_HIST"; else printf '%s' "${STUB_PRE_VERSIONS:-}"; fi ;;
-            *'/* post-backfill */'*) printf '%s' "${STUB_POST_VERSIONS:-}" ;;
+            *'/* post-backfill */'*)
+                stub-hold replay
+                # The load brought prod's list, so a later DELETE has to act on it.
+                if [ -n "${STUB_HIST:-}" ] && [ -n "${STUB_POST_VERSIONS:-}" ]; then
+                    printf '%s\n' "$STUB_POST_VERSIONS" > "$STUB_HIST"
+                fi
+                printf '%s' "${STUB_POST_VERSIONS:-}" ;;
+            *'/* created by this run */'*)
+                if [ "${STUB_DROP_RC:-0}" -ne 0 ]; then exit "$STUB_DROP_RC"; fi
+                if [ -n "${STUB_TABLES:-}" ]; then
+                    while IFS= read -r _t; do
+                        if [ -n "$_t" ] && ! grep -qw -- "$_t" <<<"$*"; then printf '%s\n' "$_t"; fi
+                    done < "$STUB_TABLES" > "$STUB_TABLES.new"
+                    mv "$STUB_TABLES.new" "$STUB_TABLES"
+                fi ;;
             *information_schema.tables*)
                 if [ "${STUB_PROBE_RC:-0}" -ne 0 ]; then
                     echo "ERROR 2002 (HY000): stub probe failure" >&2
                     exit "$STUB_PROBE_RC"
                 fi
-                printf '1\n' ;;
+                if [ -n "${STUB_PROBE_EMPTY:-}" ]; then
+                    :
+                elif [ -n "${STUB_TABLES:-}" ]; then
+                    # STUB_TABLES is a file with one existing table per line.
+                    _found=0
+                    while IFS= read -r _t; do
+                        if [ -n "$_t" ] && grep -qw -- "$_t" <<<"$*"; then _found=1; fi
+                    done < "$STUB_TABLES"
+                    echo "$_found"
+                else
+                    printf '1\n'
+                fi ;;
             *mariadb-dump*)
                 [ -n "${STUB_DUMP_STDERR:-}" ] && echo "$STUB_DUMP_STDERR" >&2
                 printf -- '-- stub dump body\nINSERT INTO ibl_api_keys VALUES (1);\n' ;;
@@ -72,34 +112,105 @@ case "$1" in
                 body=$(cat)
                 # STUB_HIST models schema_migrations: a load recreates the table empty.
                 if [ -n "${STUB_HIST:-}" ]; then : > "$STUB_HIST"; fi
-                if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
-                    echo "$STUB_IMPORT_ERROR"
+                if [ -n "${STUB_TABLES:-}" ] && [ -n "${STUB_LOAD_CREATES:-}" ]; then
+                    cat "$STUB_LOAD_CREATES" >> "$STUB_TABLES"
                 fi
+                if [ -n "${STUB_IMPORT_ERROR:-}" ] && [[ "$body" == *"${STUB_IMPORT_ERROR_IF:-}"* ]]; then
+                    for ((_i = 0; _i < ${STUB_IMPORT_ERROR_TIMES:-1}; _i++)); do printf '%s\n' "$STUB_IMPORT_ERROR"; done
+                fi
+                stub-hold load
                 if [ -n "${STUB_BODY_LOG:-}" ]; then printf '%s\n' "$body" > "$STUB_BODY_LOG"; fi
+                # STUB_SIGNAL_IF: signal the sync during the load that carries this text.
+                if [ -n "${STUB_SIGNAL_IF:-}" ] && [[ "$body" == *"$STUB_SIGNAL_IF"* ]]; then
+                    stub-signal
+                fi
                 if [ "${STUB_IMPORT_RC:-0}" -ne 0 ] && [[ "$body" == *"${STUB_IMPORT_RC_IF:-}"* ]]; then
                     exit "$STUB_IMPORT_RC"
                 fi ;;
             *'SELECT migration FROM migrations'*)
+                stub-hold backfill
                 if [ "${STUB_BACKFILL_RC:-0}" -ne 0 ]; then
                     echo "ERROR 1146 (42S02): stub backfill failure" >&2
                     exit "$STUB_BACKFILL_RC"
                 fi ;;
+            *'DELETE FROM schema_migrations WHERE version IN ('*)
+                if [ "${STUB_DELETE_RC:-0}" -ne 0 ]; then
+                    echo "ERROR 2002 (HY000): stub delete failure" >&2
+                    exit "$STUB_DELETE_RC"
+                fi
+                if [ -n "${STUB_HIST:-}" ]; then
+                    sed -nE 's/.*version IN \(([^)]*)\).*/\1/p' <<<"$*" | tr -d "' " | tr ',' '\n' > "$STUB_HIST.del"
+                    grep -vxF -f "$STUB_HIST.del" "$STUB_HIST" > "$STUB_HIST.new" || :
+                    mv "$STUB_HIST.new" "$STUB_HIST"
+                fi ;;
             *) : ;;
         esac
+        # STUB_SIGNAL_ON: the same, during the docker call whose arguments carry this text.
+        if [ -n "${STUB_SIGNAL_ON:-}" ] && [[ "$*" == *"$STUB_SIGNAL_ON"* ]]; then stub-signal; fi
         exit 0 ;;
     *) exit 0 ;;
 esac
 STUB
-chmod +x "$STUBBIN/docker"
+# Signals the sync that runs the calling stub: STUB_SIGNAL, TERM by default. Subshells share
+# the script's arguments, so the topmost match is the script. The walk stops at
+# STUB_HARNESS_PID, because a shell above it can name bin/db-sync-prod too. STUB_READER is a
+# file with the pid that reads the sync's stderr. That process dies first.
+cat > "$STUBBIN/stub-signal" <<'STUB'
+#!/bin/bash
+_pid=$PPID; _sync=""
+while [ "${_pid:-0}" -gt 1 ] && [ "$_pid" != "${STUB_HARNESS_PID:?}" ]; do
+    case "$(/bin/ps -o args= -p "$_pid")" in
+        *bash*/bin/db-sync-prod*) _sync=$_pid ;;
+    esac
+    _pid=$(/bin/ps -o ppid= -p "$_pid" | tr -d ' ')
+done
+if [ -n "${STUB_READER:-}" ]; then
+    _r=$(cat "$STUB_READER")
+    kill -KILL "$_r"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        case "$(/bin/ps -o stat= -p "$_r")" in ''|Z*) break ;; esac
+        sleep 0.1
+    done
+fi
+if [ -n "${STUB_SIGNAL_GROUP:-}" ]; then _sync="-$(/bin/ps -o pgid= -p "$_sync" | tr -d ' ')"; fi
+kill -"${STUB_SIGNAL:-TERM}" -- "$_sync"
+STUB
+chmod +x "$STUBBIN/docker" "$STUBBIN/stub-signal"
 
 # Host clients for the prod path. The dump stub names the pass from the argv,
 # logs it, and exits 3 when STUB_FAIL_PASS names that pass.
 cat > "$STUBBIN/mariadb" <<'STUB'
 #!/usr/bin/env bash
+state="$STUB_ARGV_LOG.state"
+# STUB_LIST_FAIL is a piece of the SQL text whose query must fail.
+if [ -n "${STUB_LIST_FAIL:-}" ] && [[ "$*" == *"$STUB_LIST_FAIL"* ]]; then
+    echo "ERROR 2013 (HY000): stub list failure" >&2; exit 1
+fi
 case "$*" in
+    # STUB_STATES holds one word per schema-state call; the last word repeats.
+    # <col>/<mig> prints a column row and a migration row, and an empty half omits that row.
+    # FAIL exits 1. EMPTY prints nothing and exits 0.
+    *'/* schema-state */'*)
+        printf '%s\n' "$*" >> "$STUB_ARGV_LOG.statesql"
+        stub-hold state
+        n=$(cat "$state" 2>/dev/null); n=$((${n:-0} + 1)); printf '%s\n' "$n" > "$state"
+        read -r -a words <<< "${STUB_STATES:-a/1}"
+        [ "$n" -le "${#words[@]}" ] || n=${#words[@]}
+        w="${words[n - 1]}"
+        case "$w" in
+            FAIL)  echo "ERROR 2013 (HY000): stub schema-state failure" >&2; exit 1 ;;
+            EMPTY) exit 0 ;;
+        esac
+        if [ -n "${w%%/*}" ]; then printf 'C\tibl_plr\t1\t%s\n' "${w%%/*}"; fi
+        if [ -n "${w#*/}" ]; then printf 'M\t%s.sql\n' "${w#*/}"; fi ;;
     *GENERATED*)            printf '%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
-    *'engine IS NOT NULL'*) printf 'ibl_plr\nibl_team_info\n%s\n' "${STUB_GEN_TABLES-ibl_box_scores}" ;;
+    *'engine IS NOT NULL'*)
+        printf 'ibl_plr\nibl_team_info\n%s\n' "${STUB_GEN_TABLES-ibl_box_scores}"
+        # Call 3 is the second attempt's first probe, so the table shows up on the retry only.
+        n=$(cat "$state" 2>/dev/null)
+        if [ -n "${STUB_NEW_TABLE:-}" ] && [ "${n:-0}" -ge 3 ]; then printf '%s\n' "$STUB_NEW_TABLE"; fi ;;
 esac
+exit 0
 STUB
 cat > "$STUBBIN/mariadb-dump" <<'STUB'
 #!/usr/bin/env bash
@@ -110,13 +221,39 @@ case " $* " in
     *)                    p=data ;;
 esac
 printf '%s\n' "$p" >> "$STUB_ARGV_LOG.dump"
-printf -- '-- stub %s dump\n' "$p"
-if [ "$p" = "${STUB_FAIL_PASS:-}" ]; then
+printf '%s\n' "$*" >> "$STUB_ARGV_LOG.dumpargv"
+n=$(grep -cx -- "$p" "$STUB_ARGV_LOG.dump")   # which run of this pass it is
+printf -- '-- stub %s dump #%s\n' "$p" "$n"
+if [ "$p" = "${STUB_FAIL_PASS:-}" ] && [ "$n" -le "${STUB_FAIL_TIMES:-99}" ]; then
     echo "mariadb-dump: Error 2013: Lost connection to server during query" >&2
     exit 3
 fi
 STUB
 chmod +x "$STUBBIN/mariadb" "$STUBBIN/mariadb-dump"
+
+# STUB_HOLD lists the points where a stub stops: load, backfill, replay, restore, state, sleep, migrate.
+# The stub marks the point held and waits for its go file, so a signal lands at a known step.
+# /bin/sleep by path, because the prod cases put a `sleep` stub first on PATH.
+cat > "$STUBBIN/stub-hold" <<'STUB'
+#!/usr/bin/env bash
+case " ${STUB_HOLD:-} " in *" $1 "*) ;; *) exit 0 ;; esac
+# bash drops a SIGINT when the sleep it waits for still ends normally. This trap makes sure
+# that a Ctrl-C ends the stub, by the signal, so the callers see it as interrupted.
+trap 'trap - INT; kill -INT $$' INT
+: > "$STUB_ARGV_LOG.held.$1"
+for ((i = 0; i < 1200; i++)); do
+    [ ! -e "$STUB_ARGV_LOG.go.$1" ] || exit 0
+    /bin/sleep 0.05
+done
+exit 1
+STUB
+chmod +x "$STUBBIN/stub-hold"
+
+# Prod-path cases only: record the retry pause and return at once.
+PRODBIN="$TMP/prodbin"
+mkdir -p "$PRODBIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "$STUB_ARGV_LOG.sleep"\nstub-hold sleep\n' > "$PRODBIN/sleep"
+chmod +x "$PRODBIN/sleep"
 
 # Sandbox checkout so REPO_ROOT inside db-sync-prod resolves here and
 # worktrees_parent_dir sees a git repo.
@@ -125,6 +262,7 @@ mkdir -p "$MAIN/bin/lib"
 cp "$REPO_ROOT/bin/lib/db-helpers.sh"  "$MAIN/bin/lib/db-helpers.sh"
 cp "$REPO_ROOT/bin/lib/git-helpers.sh" "$MAIN/bin/lib/git-helpers.sh"
 cp "$REPO_ROOT/bin/db-sync-prod"       "$MAIN/bin/db-sync-prod"
+cp "$REPO_ROOT/bin/wt-stack"           "$MAIN/bin/wt-stack"
 cp "$REPO_ROOT/bin/db-sync-preserve-tables.txt" "$MAIN/bin/db-sync-preserve-tables.txt"
 chmod +x "$MAIN/bin/db-sync-prod"
 h_git_repo "$MAIN" --no-commit
@@ -137,7 +275,7 @@ run_sync() {   # usage: run_sync [VAR=value ...] — extra env assignments for a
     : > "$STUB_ARGV_LOG.docker"
     set +e
     OUT=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
-          STUB_ARGV_LOG="$STUB_ARGV_LOG" "$@" \
+          STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HARNESS_PID=$$ "$@" \
           "$MAIN/bin/db-sync-prod" --snapshot "$TMP/snap.sql.gz" 2>"$TMP/err")
     RC=$?
     set -e
@@ -151,14 +289,18 @@ printf 'REMOTE_HOST=prod.example\nREMOTE_USER=stub\nREMOTE_PASSWORD=stub\nREMOTE
 run_prod() {   # usage: run_prod [VAR=value ...], the prod path with host clients stubbed
     : > "$STUB_ARGV_LOG.docker"
     : > "$STUB_ARGV_LOG.dump"
+    local f; for f in dumpargv state statesql sleep; do : > "$STUB_ARGV_LOG.$f"; done
     set +e
-    OUT=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
-          STUB_ARGV_LOG="$STUB_ARGV_LOG" "$@" "$MAIN/bin/db-sync-prod" 2>"$TMP/err")
+    OUT=$(cd "$TMP" && env -i PATH="$PRODBIN:$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
+          STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HARNESS_PID=$$ "$@" "$MAIN/bin/db-sync-prod" 2>"$TMP/err")
     RC=$?
     set -e
     ERR=$(cat "$TMP/err")
     LOG=$(cat "$STUB_ARGV_LOG.docker")
     DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
+    DUMPARGV=$(cat "$STUB_ARGV_LOG.dumpargv")
+    STATESQL=$(cat "$STUB_ARGV_LOG.statesql")
+    SLEEPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.sleep")
 }
 # A failed sync leaves an old or empty migration list next to new data, so it must say to
 # sync again before bin/db-migrate. A good sync, or an abort before any load, must not.
@@ -166,7 +308,7 @@ sync_first() {  # <label> <want-count>
     assert_eq "$1 sync-before-db-migrate lines" "$2" "$(count_in 'run the sync again before any bin/db-migrate' "$ERR")"
 }
 prod_case() {  # <label> <want-rc> <want-complete 0|1> <want-dump-passes>
-    printf 'VERDICT %s rc=%s complete=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")"
+    printf 'VERDICT %s rc=%s complete=%s passes=%s\n' "$1" "$RC" "$(count_in '=== Sync Complete ===' "$OUT")" "$DUMPS"
     assert_eq "$1 exit code" "$2" "$RC"
     assert_eq "$1 Sync Complete printed" "$3" "$(count_in '=== Sync Complete ===' "$OUT")"
     assert_eq "$1 dump passes run" "$4" "$DUMPS"
@@ -192,7 +334,7 @@ assert_default_argv() {  # <label>
     # The pre-sync read shares the `-N -B -e` form with the row-count call, so the count is 2.
     assert_eq "$l rowcount argv" "2" \
         "$(count_in 'exec ibl5-mariadb mariadb -uroot -proot iblhoops_ibl5 -N -B -e ' "$LOG")"
-    assert_eq "$l exec total" "13" "$(grep -c '^exec ' <<<"$LOG" || true)"
+    assert_eq "$l exec total" "14" "$(grep -c '^exec ' <<<"$LOG" || true)"
     assert_eq "$l two-token form absent" "0" "$(count_in '-u root' "$LOG")"
     assert_eq "$l password not echoed" "0" "$(grep -c proot <<<"$OUT$ERR" || true)"
     assert_match "$l snapshot banner" "Source: snapshot file" "$OUT"
@@ -208,7 +350,7 @@ run_sync DB_ROOT_USER=u1 DB_ROOT_PASS=sekret99 DB_DEFAULT_NAME=altdb
 assert_eq "O1 exit 0" "0" "$RC"
 assert_eq "O1 probe argv x7" "7" \
     "$(count_in 'exec ibl5-mariadb mariadb -uu1 -psekret99 -N -B -e SELECT COUNT(*)' "$LOG")"
-assert_eq "O1 probe schema altdb x7" "7" "$(count_in "table_schema='altdb'" "$LOG")"
+assert_eq "O1 probe schema altdb x8" "8" "$(count_in "table_schema='altdb'" "$LOG")"
 assert_eq "O1 dump argv" "1" \
     "$(count_in 'exec ibl5-mariadb mariadb-dump -uu1 -psekret99 --single-transaction --skip-lock-tables altdb ibl_api_keys' "$LOG")"
 assert_eq "O1 import argv x2" "2" \
@@ -226,13 +368,36 @@ run_sync DB_NAME=other
 assert_default_argv "N1"
 assert_eq "N1 ambient name absent from argv" "0" "$(count_in 'other' "$LOG")"
 
+# W1-W3: a sync that loads a worktree stack clears its failed-start record; a failed sync, or
+# one of the main stack, leaves it.
+mkdir -p "$TMP/IBL5-worktrees/x"
+echo wtx > "$TMP/IBL5-worktrees/x/.wt-slug"
+W_REC="$TMP/.cache/ibl5-wt-stack-failed/wtx"
+w_sync() {  # <args...>: a snapshot sync with a failed start on record for ibl5-php-wtx
+    mkdir -p "${W_REC%/*}"
+    printf 'cid-wtx\n1\n' > "$W_REC"
+    set +e
+    ERR=$(cd "$TMP" && env -i PATH="$STUBBIN:$(harness_bare_path "$TMP")" HOME="$TMP" TMPDIR="$TMP" \
+          STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HARNESS_PID=$$ ${W_ENV:+"$W_ENV"} \
+          "$MAIN/bin/db-sync-prod" "$@" --snapshot "$TMP/snap.sql.gz" 2>&1 >/dev/null)
+    RC=$?
+    set -e
+}
+w_record() { if [ -f "$W_REC" ]; then echo kept; else echo cleared; fi; }
+W_ENV="" w_sync x
+assert_eq "W1 worktree sync exit, record" "0 cleared" "$RC $(w_record)"
+W_ENV="STUB_IMPORT_RC=1" w_sync x
+assert_eq "W2 failed sync exit, record" "1 kept" "$RC $(w_record)"
+W_ENV="" w_sync
+assert_eq "W3 main stack sync exit, record" "0 kept" "$RC $(w_record)"
+
 # F1: fail-closed probe. A probe error aborts the sync and its cause stays on stderr.
 run_sync STUB_PROBE_RC=1
 assert_eq "F1 exit 1" "1" "$RC"
 assert_match "F1 abort message" "ERROR: preserve-tables probe failed for table ibl_api_keys" "$ERR"
 assert_match "F1 cause on stderr" "ERROR 2002" "$ERR"
 assert_eq "F1 cause not on stdout" "0" "$(grep -c 'ERROR 2002' <<<"$OUT" || true)"
-assert_eq "F1 stopped at first probe (after the pre-sync read)" "2" "$(grep -c '^exec ' <<<"$LOG" || true)"
+assert_eq "F1 stopped at first preserve probe (after the history probe and read)" "3" "$(grep -c '^exec ' <<<"$LOG" || true)"
 sync_first F1 0
 assert_eq "F1 nothing dumped" "0" "$(count_in 'mariadb-dump' "$LOG")"
 
@@ -420,6 +585,7 @@ done
 cat > "$TMP/db-migrate.stub" <<'STUB'
 #!/bin/bash
 { printf 'CALL %s %s\n' "$1" "${3:-}"; printf 'FILES %s\n' "$(ls "$2" | tr '\n' ' ')"; } >> "$STUB_ARGV_LOG.migrate"
+if [ -n "${STUB_MIGRATE_SIGNAL:-}" ]; then stub-signal; fi
 exit "${STUB_MIGRATE_RC:-0}"
 STUB
 R_198="198_bug_pipeline_dormant_and_operator_context.sql"
@@ -454,7 +620,7 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
 MLOG="$(cat "$STUB_ARGV_LOG.migrate")"
 if [ "$RC" -ne 0 ]; then pass "R6 exits non-zero"; else failcase "R6 exits non-zero" "rc=$RC"; fi
 assert_match "R6 names the refusal" "is not marked re-runnable" "$ERR"
-assert_eq "R6 no un-mark DELETE" "0" "$(count_in 'DELETE FROM schema_migrations WHERE version IN (' "$LOG")"
+assert_eq "R6 un-marks the pending migration" "1" "$(count_in "$R_DEL" "$LOG")"
 assert_eq "R6 no db-migrate call" "0" "$(count_in 'CALL' "$MLOG")"
 
 # R7 boundary: an empty pre-sync history skips the replay.
@@ -559,6 +725,77 @@ assert_eq "G12 rerun exits 0" "0" "$RC"
 assert_match "G12 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
 r_teardown
 
+# W1-W12: prod's schema moves while the dump runs (backlog#2727). One attempt reads the
+# state twice, so STUB_STATES pairs up as before/after, before/after.
+W_ONE="schema data generated"
+W_1136="ERROR 1136 (21S01) at line 9: Column count doesn't match value count at row 1"
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_IMPORT_ERROR="$W_1136" STUB_IMPORT_ERROR_IF="stub schema dump #1"
+prod_case W1 0 1 "$W_ONE $W_ONE routines"                    # the reported failure
+assert_match "W1 says why it retries" "NOTE: prod's schema changed during dump attempt 1 of 3 (a deploy is probably running migrations). Dumping again in 15s." "$ERR"
+assert_eq "W1 pauses once" "15" "$SLEEPS"
+
+run_prod STUB_STATES="a/1 a/2 a/2 a/2" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W2 0 1 "$W_ONE $W_ONE routines"                    # load passes, only a migration row moved
+assert_eq "W2 preserve probes run once, before attempt 1" "7" \
+    "$(count_in 'SELECT COUNT(*) FROM information_schema.tables' "$LOG")"
+assert_eq "W2 both schema passes skip the preserved table" "2" "$(count_in '.ibl_api_keys' "$DUMPARGV")"
+assert_eq "W2 the migration list is checked and read once" "1 1" \
+    "$(count_in '/* history-probe */' "$LOG") $(count_in '/* pre-sync */' "$LOG")"
+assert_eq "W2 one backfill" "1" "$(count_in 'Backfilling schema_migrations' "$OUT")"
+assert_eq "W2 history untouched after a good retry" "0" "$(count_in "$G_INS" "$LOG")"
+
+run_prod STUB_STATES="a/1 b/1 b/1 b/1"                       # only a column moved
+prod_case W3 0 1 "$W_ONE $W_ONE routines"
+
+run_prod STUB_STATES="a/1 a/2 a/3 a/4 a/5 a/6" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W4 1 0 "$W_ONE $W_ONE $W_ONE"                      # never settles
+assert_match "W4 names the cause" "ERROR: prod's schema changed during each of 3 dump attempts. Wait for the deploy to finish." "$ERR"
+assert_eq "W4 pauses between attempts only" "15 15" "$SLEEPS"
+assert_eq "W4 history restored once" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "W4 no backfill" "0" "$(count_in 'Backfilling schema_migrations' "$OUT")"
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_FAIL_PASS=data STUB_FAIL_TIMES=1
+prod_case W5 0 1 "schema data $W_ONE routines"               # DDL breaks the dump itself (error 1412)
+
+run_prod STUB_STATES="a/1 FAIL" STUB_PRE_VERSIONS="$R_PRE"
+prod_case W6 1 0 "$W_ONE"                                    # no second reading is not "unchanged"
+assert_match "W6 names the cause" "ERROR: could not read prod's schema state after the dump." "$ERR"
+assert_eq "W6 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+
+w_untouched() {  # <label> <STUB_STATES word>: a bad first reading stops the sync before any load
+    run_prod STUB_STATES="$2" STUB_PRE_VERSIONS="$R_PRE"
+    prod_case "$1" 1 0 ""
+    assert_match "$1 names the cause" "ERROR: could not read prod's schema state before the dump." "$ERR"
+    assert_match "$1 says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+    assert_eq "$1 no load" "0" "$(count_in ' --force ' "$LOG")"
+    assert_eq "$1 no history restore" "0" "$(count_in "$G_INS" "$LOG")"
+}
+w_untouched W7 FAIL
+w_untouched W8 EMPTY
+w_untouched W9 "a/"                                          # columns but no migration rows
+w_untouched W10 "/1"                                         # migration rows but no columns
+
+run_prod STUB_STATES="a/1 b/2 b/2 b/2" STUB_NEW_TABLE=ibl_new_tbl
+prod_case W11 0 1 "$W_ONE $W_ONE routines"
+assert_eq "W11 the retry dumps the table the deploy created" "1" "$(count_in ' ibl_new_tbl' "$DUMPARGV")"
+
+run_prod
+prod_case W12 0 1 "$W_ONE routines"                          # prod holds still: one attempt
+assert_eq "W12 two state reads" "2" "$(count_in '/* schema-state */' "$STATESQL")"
+assert_eq "W12 reads every column" "2" "$(count_in 'FROM information_schema.columns' "$STATESQL")"
+assert_eq "W12 reads applied migrations" "2" \
+    "$(count_in "SELECT 'M', migration FROM migrations ORDER BY migration;" "$STATESQL")"
+assert_eq "W12 no pause" "" "$SLEEPS"
+
+# X1: either table-list query failing stops the sync before any dump pass.
+for q in GENERATED 'engine IS NOT NULL'; do
+    run_prod STUB_LIST_FAIL="$q"
+    assert_eq "X1 [$q] exit 1" "1" "$RC"
+    assert_eq "X1 [$q] no dump pass" "" "$DUMPS"
+    assert_match "X1 [$q] names the cause" "ERROR: could not read prod's table list." "$ERR"
+done
+
 # S2: the snapshot load fails. S3: the load passes and the backup replay after it fails.
 run_sync STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_PRE_VERSIONS="$R_PRE"
 assert_eq "S2 exit 1" "1" "$RC"
@@ -637,6 +874,49 @@ assert_eq "B3 first load, exit 1" "1" "$RC"
 sync_first B3 1
 assert_eq "B3 empty history is not restored" "0" "$(count_in "$G_RESTORE" "$LOG")"
 
+# H1-H7: the read of the pre-sync migration list (backlog#2778). An absent table or database
+# is a first load. A failed read must stop the sync, or it would pass for a first load.
+HIST_1146="ERROR 1146 (42S02): Table 'iblhoops_ibl5.schema_migrations' doesn't exist"
+HIST_1049="ERROR 1049 (42000): Unknown database 'iblhoops_ibl5'"
+HIST_2013="ERROR 2013 (HY000): stub history read failure"
+HIST_SKIP="preserved-table migration replay skipped"
+run_prod STUB_HISTPROBE=0 STUB_PRE_ERROR="$HIST_1146"
+prod_case H1 0 1 "schema data generated routines"          # table absent
+assert_match "H1 treated as a first load" "$HIST_SKIP" "$ERR"
+run_prod STUB_HISTPROBE=0 STUB_PRE_ERROR="$HIST_1049"
+prod_case H2 0 1 "schema data generated routines"          # database absent
+assert_match "H2 treated as a first load" "$HIST_SKIP" "$ERR"
+run_prod
+prod_case H3 0 1 "schema data generated routines"          # table present and empty
+assert_match "H3 treated as a first load" "$HIST_SKIP" "$ERR"
+r_fixture "$R_OK_BODY"
+run_prod STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST"
+prod_case H4 0 1 "schema data generated routines"          # table present with rows
+assert_match "H4 the list reaches the replay" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+
+h_refused() {  # <label> <cause on stderr> [VAR=value ...]: both modes stop before any dump or load
+    local l="$1" cause="$2"
+    shift 2
+    run_prod "$@"
+    prod_case "$l" 1 0 ""
+    assert_match "$l names the cause" "$cause" "$ERR"
+    assert_match "$l says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+    assert_eq "$l no load" "0" "$(count_in ' --force ' "$LOG")"
+    assert_eq "$l no history restore" "0" "$(count_in "$G_RESTORE" "$LOG")"
+    sync_first "$l" 0
+    run_sync "$@"
+    assert_eq "$l snapshot mode exits 1" "1" "$RC"
+    assert_eq "$l snapshot mode loads nothing" "0" "$(count_in ' --force ' "$LOG")"
+}
+h_refused H5 "ERROR 2002 (HY000): stub history probe failure" STUB_HISTPROBE_RC=1 STUB_PRE_ERROR="$HIST_2013"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+h_refused H6 "$HIST_2013" STUB_PRE_ERROR="$HIST_2013" STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "H6 the list is left as it was" "$R_PRE" "$(cat "$TMP/hist")"
+run_prod STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_match "H6 the next good run still replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+h_refused H7 "ERROR: the check for schema_migrations gave an unexpected answer" STUB_HISTPROBE=
+r_teardown
+
 # R10: two real runs share $TMP/hist. Run 1 refuses an unmarked 198. Once 198 is fixed, run 2
 # must still see it as new to this database and replay it.
 r_fixture $'ALTER TABLE ibl_bug_reports ADD COLUMN z INT;\n'
@@ -657,9 +937,291 @@ run_sync STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST" STUB_MIGRATE_RC
 assert_eq "R11 exit 1" "1" "$RC"
 assert_eq "R11 no Replayed line" "0" "$(count_in 'Replayed 1 preserved-table' "$OUT")"
 assert_match "R11 names the failed replay" "bin/db-migrate failed (exit 1) while replaying 1 preserved-table migration(s): $R_198" "$ERR"
-assert_eq "R11 history restored" "1" "$(count_in "$G_INS" "$LOG")"
+assert_eq "R11 history not rewound" "0" "$(count_in "$G_INS" "$LOG")"
 sync_first R11 1
 r_teardown
+
+# RH0: the same refused replay, run twice with nothing fixed. Run 2 sees only the history run 1 left.
+r_fixture $'ALTER TABLE ibl_bug_reports ADD COLUMN z INT;\n'
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "RH0 first run refuses" "1" "$RC"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "RH0 unfixed rerun still refuses" "1" "$RC"
+assert_match "RH0 unfixed rerun names the migration again" "$R_198 changes a preserved table" "$ERR"
+r_teardown
+
+# RH1: one re-runnable and one unmarked preserved-table migration are pending, plus one that
+# touches no preserved table. The refusal drops only the two that did not run.
+RH_BAD="199_add_unmarked_column.sql"
+RH_OTHER="200_add_unrelated_column.sql"
+RH_POST="$R_POST"$'\n'"$RH_BAD"$'\n'"$RH_OTHER"
+rh_fixture() {
+    r_fixture "$R_OK_BODY" "$RH_BAD" $'ALTER TABLE ibl_bug_reports ADD COLUMN q INT;\n'
+    printf 'ALTER TABLE ibl_plr ADD COLUMN q INT;\n' > "$MAIN/ibl5/migrations/$RH_OTHER"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+}
+rh_fixture
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$RH_POST"
+RH_DEL=$(grep -F 'DELETE FROM schema_migrations WHERE version IN (' <<<"$LOG" || true)
+assert_eq "RH1 exit 1" "1" "$RC"
+assert_match "RH1 names the refused file" "$RH_BAD changes a preserved table" "$ERR"
+assert_match "RH1 un-marks the re-runnable one" "'$R_198'" "$RH_DEL"
+assert_match "RH1 un-marks the refused one" "'$RH_BAD'" "$RH_DEL"
+assert_eq "RH1 keeps the unrelated one out of the DELETE" "0" "$(count_in "$RH_OTHER" "$RH_DEL")"
+assert_eq "RH1 history names what the local tables have" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+assert_eq "RH1 no db-migrate call" "0" "$(count_in 'CALL' "$(cat "$STUB_ARGV_LOG.migrate")")"
+# Applying only the refused file would let the rerun replay 198 on top of it.
+assert_match "RH1 lists every pending file in number order" "    $R_198"$'\n'"    $RH_BAD" "$ERR"
+assert_eq "RH1 does not list the unrelated file" "0" "$(count_in "$RH_OTHER" "$ERR")"
+assert_match "RH1 says to apply them all in order" "Apply every one by hand against the local DB, in that order" "$ERR"
+assert_match "RH1 says to run only the preserved-table statements" "run only the statements that change a table listed in bin/db-sync-preserve-tables.txt" "$ERR"
+r_teardown
+
+# RH2: bin/db-migrate fails. The extra post name tells a narrowed history from a rewind.
+r_fixture "$R_OK_BODY"
+printf '#!/bin/bash\nexit 1\n' > "$MAIN/bin/db-migrate"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_OTHER"
+assert_eq "RH2 exit 1" "1" "$RC"
+assert_eq "RH2 history keeps the narrowed list" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+r_teardown
+
+# RH4: two migrations are pending and the first one fails once. The second must wait, or the
+# rerun would replay only the first and undo the second. The stub records what it runs.
+RH_LATER="201_widen_report_status.sql"
+r_fixture "$R_OK_BODY" "$RH_LATER" $'-- Re-runnable\nALTER TABLE ibl_bug_reports MODIFY status VARCHAR(40);\n'
+cat > "$MAIN/bin/db-migrate" <<'STUB'
+#!/usr/bin/env bash
+rc=0
+for f in "$2"/*.sql; do
+    b="${f##*/}"
+    if grep -qxF -- "$b" "$STUB_HIST"; then continue; fi
+    if [ "$b" = "${STUB_MIGRATE_FAIL:-}" ]; then rc=1; continue; fi
+    printf 'RAN %s\n' "$b" >> "$STUB_ARGV_LOG.migrate"
+    printf '%s\n' "$b" >> "$STUB_HIST"
+done
+exit "$rc"
+STUB
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_LATER" STUB_MIGRATE_FAIL="$R_198"
+assert_eq "RH4 exit 1" "1" "$RC"
+assert_eq "RH4 the later migration did not run" "" "$(cat "$STUB_ARGV_LOG.migrate")"
+assert_eq "RH4 history names neither" "$R_PRE" "$(cat "$TMP/hist")"
+assert_match "RH4 names the one that failed" "$R_198 failed, so the migrations after it did not run" "$ERR"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_LATER"
+assert_eq "RH4 rerun exits 0" "0" "$RC"
+assert_eq "RH4 rerun replays both in order" "RAN $R_198"$'\n'"RAN $RH_LATER" "$(cat "$STUB_ARGV_LOG.migrate")"
+r_teardown
+
+# RH3: the history DELETE itself fails, so the list still holds prod's rows and must be rewound.
+rh_fixture
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$RH_POST" STUB_DELETE_RC=1
+assert_eq "RH3 exit 1" "1" "$RC"
+assert_eq "RH3 history is rewound to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+r_teardown
+
+# PA1-PA7: preserved tables that were absent before the run. STUB_TABLES is the set the
+# container holds. A load, even a failed one, creates every name in STUB_LOAD_CREATES.
+PA_TABLES="$TMP/tables"
+PA_CREATES="$TMP/load-creates"
+grep -v -e '^#' -e '^$' "$KEEP_SRC" > "$PA_CREATES"
+PA_FIRST=$(sed -n '1p' "$PA_CREATES")
+PA_ENV=(STUB_TABLES="$PA_TABLES" STUB_LOAD_CREATES="$PA_CREATES")
+pa_drop() { grep -F '/* created by this run */' <<<"$LOG" || true; }
+pa_named() {  # <name> <drop-line>: 1 when the line names the table as a whole word
+    if grep -qw -- "$1" <<<"$2"; then echo 1; else echo 0; fi
+}
+pa_failed_first_load() {  # <label> <run_prod|run_sync> <failure VAR=value>
+    local l="$1" run="$2" t drop
+    : > "$PA_TABLES"
+    "$run" "${PA_ENV[@]}" "$3" DB_DEFAULT_NAME=altdb
+    drop=$(pa_drop)
+    assert_eq "$l exit 1" "1" "$RC"
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+    while IFS= read -r t; do
+        assert_eq "$l DROP names $t" "1" "$(pa_named "$t" "$drop")"
+    done < "$PA_CREATES"
+    assert_match "$l DROP passes the database" " altdb -e " "$drop"
+    "$run" "${PA_ENV[@]}"
+    assert_eq "$l rerun exits 0" "0" "$RC"
+    assert_eq "$l rerun keeps none of them" "" "$(grep -F 'Preserved (local-only' <<<"$OUT$ERR" || true)"
+}
+pa_failed_first_load PA1 run_prod STUB_FAIL_PASS=data
+pa_failed_first_load PA2 run_sync STUB_IMPORT_RC=1
+
+# PA3: a table that existed before the run is never dropped.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data
+PA_DROP=$(pa_drop)
+assert_eq "PA3 exit 1" "1" "$RC"
+assert_eq "PA3 DROP leaves the existing table out" "0" "$(pa_named "$PA_FIRST" "$PA_DROP")"
+while IFS= read -r t; do
+    assert_eq "PA3 DROP names $t" "1" "$(pa_named "$t" "$PA_DROP")"
+done < <(sed '1d' "$PA_CREATES")
+assert_match "PA3 the existing table survives" "$PA_FIRST" "$(cat "$PA_TABLES")"
+
+# PA4: an empty probe answer is not a 0.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data STUB_PROBE_EMPTY=1
+assert_eq "PA4 exit 1" "1" "$RC"
+assert_eq "PA4 no DROP" "" "$(pa_drop)"
+
+# PA5: the load succeeded, so a later failure drops nothing.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_IMPORT_ERROR="ERROR 1064 (42000): stub load failure" STUB_IMPORT_ERROR_IF="stub dump body"
+assert_eq "PA5a exit 1" "1" "$RC"
+assert_match "PA5a reaches the backup replay" "replay of preserved-tables backup failed" "$ERR"
+assert_eq "PA5a no DROP" "" "$(pa_drop)"
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_BACKFILL_RC=1
+assert_eq "PA5b exit 1" "1" "$RC"
+assert_match "PA5b reaches the backfill" "the schema_migrations backfill failed" "$ERR"
+assert_eq "PA5b no DROP" "" "$(pa_drop)"
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+r_fixture "$R_OK_BODY"
+run_sync "${PA_ENV[@]}" STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST" STUB_MIGRATE_RC=1
+assert_eq "PA5c exit 1" "1" "$RC"
+assert_match "PA5c reaches the migration replay" "preserved-table migration replay failed" "$ERR"
+assert_eq "PA5c no DROP" "" "$(pa_drop)"
+r_teardown
+
+# PA6: the DROP itself fails.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_FAIL_PASS=data STUB_DROP_RC=1
+assert_eq "PA6 exit 1" "1" "$RC"
+assert_match "PA6 says how to recover" \
+    "The next sync would keep them empty. Recreate the container before you sync again." "$ERR"
+assert_match "PA6 puts the cheaper fix first" "drop those tables by hand, then sync again" "$ERR"
+assert_eq "PA6 recreating is only for a failed hand drop" "0" \
+    "$(grep -F 'Recreate the container' <<<"$ERR" | grep -vcF 'Only if you cannot drop them' || true)"
+
+# PA7: a good sync into a fresh container drops nothing.
+: > "$PA_TABLES"
+run_sync "${PA_ENV[@]}"
+assert_eq "PA7 exit 0" "0" "$RC"
+assert_eq "PA7 no DROP" "" "$(pa_drop)"
+
+# PA8-PA11: TERM arrives during the sync. The run must clean up as a failed load does.
+pa_interrupted_load() {  # <label> <run_prod|run_sync> <text in the load>
+    local l="$1" run="$2"
+    : > "$PA_TABLES"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+    "$run" "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="$3"
+    assert_eq "$l exit 143" "143" "$RC"
+    assert_match "$l says it was interrupted" "the sync was interrupted" "$ERR"
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+    assert_eq "$l history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+    "$run" "${PA_ENV[@]}"
+    assert_eq "$l rerun exits 0" "0" "$RC"
+    assert_eq "$l rerun keeps none of them" "" "$(grep -F 'Preserved (local-only' <<<"$OUT$ERR" || true)"
+}
+pa_interrupted_load PA8 run_prod "stub schema dump"
+pa_interrupted_load PA9 run_sync "SELECT 1;"
+
+# PA10: the snapshot load is interrupted while a preserved table waits in the backup file.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="SELECT 1;"
+assert_eq "PA10 exit 143" "143" "$RC"
+assert_match "PA10 names the backup" "Preserved-tables backup retained at: " "$ERR"
+assert_match "PA10 says how to replay it" "Put the rows back before you run the sync again" "$ERR"
+assert_eq "PA10 DROP leaves the existing table out" "0" "$(pa_named "$PA_FIRST" "$(pa_drop)")"
+
+# PA11: the load finished and the backup replay is interrupted, so nothing is dropped.
+printf '%s\n' "$PA_FIRST" > "$PA_TABLES"
+run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="stub dump body"
+assert_eq "PA11 exit 143" "143" "$RC"
+assert_match "PA11 names the backup" "Preserved-tables backup retained at: " "$ERR"
+assert_eq "PA11 no DROP" "" "$(pa_drop)"
+sync_first PA11 1
+
+# PA12-PA13: stderr is dead when the signal arrives, so every message in the handler fails.
+# PA12 gets SIGPIPE, as when Ctrl-C also ends `2>&1 | tee`. PA13 gets a write error, as when
+# the terminal closes. The cleanup must run anyway. env runs the wrapper, which runs the sync.
+pa_dead_stderr() {  # <label> <signal> <want-rc> <shell setup>
+    local l="$1"
+    : > "$PA_TABLES"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+    # shellcheck disable=SC2016  # the wrapper's bash expands these
+    run_sync "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="SELECT 1;" \
+        STUB_SIGNAL="$2" STUB_READER="$TMP/reader" bash -c "$4"'
+            export STUB_HARNESS_PID=$$
+            "$@" 2> >(echo "$BASHPID" > "$STUB_READER"; exec cat > /dev/null)
+            echo "sync rc=$?"' wrapper
+    assert_match "$l exit $3" "sync rc=$3" "$OUT"
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+    assert_eq "$l history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+}
+pa_dead_stderr PA12 TERM 143 ""
+pa_dead_stderr PA13 HUP 129 "trap '' PIPE"
+
+# PA17-PA18: the signal goes to the whole process group, as when the terminal closes under
+# `2>&1 | tee`. bash then reports the killed pipeline to the dead stderr before it runs a trap.
+# PA19: only the reader dies, and the next message gets SIGPIPE. Signal 0 sends nothing.
+# PA20: the same when the caller ignores SIGPIPE, as GitHub Actions does. bash cannot trap it
+# then, so the message fails and `set -e` ends the script.
+pa_dead_reader() {  # <label> <signal> <STUB_SIGNAL_GROUP> [1: the caller ignores SIGPIPE]
+    local l="$1"
+    : > "$PA_TABLES"
+    printf '%s\n' "$R_PRE" > "$TMP/hist"
+    # shellcheck disable=SC2016  # the wrapper's bash expands these
+    run_sync "${PA_ENV[@]}" STUB_HIST="$TMP/hist" STUB_PRE_VERSIONS="$R_PRE" STUB_SIGNAL_IF="SELECT 1;" \
+        STUB_SIGNAL="$2" STUB_SIGNAL_GROUP="$3" STUB_IGNORE_PIPE="${4:-}" STUB_READER="$TMP/reader" bash -c '
+            export STUB_HARNESS_PID=$$
+            [ -z "${STUB_IGNORE_PIPE:-}" ] || trap "" PIPE
+            exec 3> >(echo "$BASHPID" > "$STUB_READER"; exec cat > /dev/null)
+            set -m
+            "$@" >&3 2>&3 3>&- &
+            exec 3>&-
+            rc=0; wait "$!" || rc=$?
+            [ "$rc" -eq 0 ] || echo "sync failed"' wrapper
+    assert_match "$l the sync fails" "sync failed" "$OUT"
+    assert_eq "$l history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+}
+for sig in HUP TERM; do
+    l=PA17; [ "$sig" = HUP ] || l=PA18
+    pa_dead_reader "$l" "$sig" 1
+    assert_eq "$l exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+done
+pa_dead_reader PA19 0 ""
+pa_dead_reader PA20 0 "" 1
+
+# PA14: TERM arrives when the replay has read prod's list but changed nothing yet. The replay
+# finishes first, so 198 is un-marked and run, and the list ends at the pre-sync list.
+r_fixture "$R_OK_BODY"
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST" STUB_SIGNAL_ON="/* post-backfill */"
+assert_eq "PA14 exit 143" "143" "$RC"
+assert_eq "PA14 history is back to the pre-sync list" "$R_PRE" "$(cat "$TMP/hist")"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"
+assert_eq "PA14 rerun exits 0" "0" "$RC"
+assert_match "PA14 rerun replays 198" "Replayed 1 preserved-table migration(s): $R_198" "$OUT"
+
+# PA15: bin/db-migrate is interrupted during the replay. History already matches the local
+# tables, so it keeps the unrelated migration and is not rewound.
+printf '%s\n' "$R_PRE" > "$TMP/hist"
+run_sync STUB_HIST="$TMP/hist" STUB_POST_VERSIONS="$R_POST"$'\n'"$RH_OTHER" STUB_MIGRATE_SIGNAL=1
+assert_eq "PA15 exit 143" "143" "$RC"
+assert_eq "PA15 history keeps the narrowed list" "$R_PRE"$'\n'"$RH_OTHER" "$(cat "$TMP/hist")"
+assert_match "PA15 says the replay was cut short" "interrupted during the preserved-table migration replay" "$ERR"
+sync_first PA15 1
+r_teardown
+
+# PA16: a shell above the harness names bin/db-sync-prod. The stub must signal the sync only.
+: > "$PA_TABLES"
+# shellcheck disable=SC2016  # the outer bash expands these
+run_sync "${PA_ENV[@]}" STUB_SIGNAL_IF="SELECT 1;" bash -c '
+    export STUB_HARNESS_PID=$$
+    "$@"
+    echo "outer shell alive, sync rc=$?"' /bin/db-sync-prod
+assert_match "PA16 only the sync is signalled" "outer shell alive, sync rc=143" "$OUT"
+
+# PA21: prod moves in every attempt. Giving up drops the tables this run created, once.
+: > "$PA_TABLES"
+run_prod "${PA_ENV[@]}" STUB_STATES="a/1 a/2 a/3 a/4 a/5 a/6"
+assert_eq "PA21 exit 1" "1" "$RC"
+assert_eq "PA21 exactly one DROP" "1" "$(count_in '/* created by this run */' "$LOG")"
+assert_match "PA21 DROP names $PA_FIRST" "$PA_FIRST" "$(pa_drop)"
 
 # I1-I12: db_import_sql on its own. Each case breaks one pipeline stage.
 I_BIN="$TMP/import-bin"
@@ -687,6 +1249,13 @@ assert_match "I5 names the stage" "docker exec 137" "$(cat "$TMP/i.err")"
 i_run "I6 docker 1, only 1906"   1 STUB_IMPORT_RC=1 STUB_IMPORT_ERROR="$I_1906" <<<'SELECT 1;'
 i_run "I7 docker 125, daemon text" 1 STUB_IMPORT_RC=125 STUB_IMPORT_ERROR="Cannot connect to the Docker daemon" <<<'SELECT 1;'
 i_run "I8 input read fails"      1 <"$TMP"
+# I13-I16: an error log bigger than a pipe buffer. 5000 copies stay in the stub, because an
+# environment variable that long is refused on Linux.
+I_1062="ERROR 1062 (23000) at line 5: Duplicate entry 'x' for key 'PRIMARY'"
+i_run "I13 5000 SQL errors"      1 STUB_IMPORT_ERROR="$I_1062" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
+assert_eq "I13 shows the first 20" "20" "$(count_in "$I_1062" "$(cat "$TMP/i.err")")"
+i_run "I14 1906 mixed with real errors" 1 STUB_IMPORT_ERROR="$I_1906"$'\n'"$I_1062" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
+i_run "I15 5000 lines, only 1906" 0 STUB_IMPORT_ERROR="$I_1906" STUB_IMPORT_ERROR_TIMES=5000 <<<'SELECT 1;'
 i_stub perl 'cat >/dev/null; exit 2'
 i_run "I9 perl fails"            1 <<<'SELECT 1;'
 i_stub grep 'case "$*" in "-i ERROR") cat >/dev/null; exit 2 ;; esac; exec /usr/bin/grep "$@"'
@@ -698,6 +1267,16 @@ rm -rf "$I_BIN"
 I12=$(PATH="$STUBBIN:$PATH" bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1; echo reached' \
     _ "$REPO_ROOT" <<<'SELECT 1;' || true)
 assert_eq "I12 healthy bare call under errexit returns" "reached" "$I12"
+# I16: a bare call under errexit with a large error log returns 1 and removes its temp file.
+mkdir "$TMP/i16"
+i_stub mktemp "exec /usr/bin/mktemp '$TMP/i16/x.XXXXXX'"
+I16_RC=0
+PATH="$I_BIN:$STUBBIN:$PATH" STUB_IMPORT_ERROR="$I_1062" STUB_IMPORT_ERROR_TIMES=5000 \
+    bash -c 'set -euo pipefail; . "$1/bin/lib/db-helpers.sh"; db_import_sql c1' \
+    _ "$REPO_ROOT" <<<'SELECT 1;' >/dev/null 2>&1 || I16_RC=$?
+assert_eq "I16 bare call returns 1" "1" "$I16_RC"
+rm -rf "$I_BIN"
+assert_eq "I16 no temp file left" "" "$(ls "$TMP/i16")"
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on
@@ -779,5 +1358,231 @@ assert_eq "T3 skips a busy port" "0 $((T_BASE + 1)) no" "$OUT"
 OUT="$(t_run "$T_BASE" STUB_SSH_RIVAL="$T_BASE" 2>/dev/null)"
 kill "$(cat "$STUB_SSH_LOG.rival")" 2>/dev/null || true
 assert_eq "T5 never adopts another process's listener" "0 $((T_BASE + 1)) no" "$OUT"
+
+# Y1-Y16: a signal during the sync (backlog#2779). y_start puts the sync in its own process
+# group (set -m), so a Ctrl-C can be sent to all of it. perl puts the four signals back to
+# their defaults first. A runner that starts this harness as a background job hands down an
+# ignored SIGINT, and bash cannot trap a signal that was ignored when it started. Every kill
+# below ends in `|| true`, so a sync that already died fails its assertions and not the harness.
+y_start() {  # <hold points> <prod|snapshot> [VAR=value ...], stderr to $Y_ERR
+    local hold="$1" mode="$2" f
+    local -a args=()
+    shift 2
+    if [ "$mode" = snapshot ]; then args=(--snapshot "$TMP/snap.sql.gz"); fi
+    for f in docker dump dumpargv state statesql sleep migrate; do : > "$STUB_ARGV_LOG.$f"; done
+    rm -f "$STUB_ARGV_LOG".held.* "$STUB_ARGV_LOG".go.*
+    set -m
+    # shellcheck disable=SC2016  # perl expands $_ and $SIG
+    (cd "$TMP" && exec perl -e '$SIG{$_} = "DEFAULT" for qw(HUP INT PIPE TERM); exec @ARGV or exit 127' \
+        env -i PATH="$PRODBIN:$STUBBIN:${Y_PATH:-}$(harness_bare_path "$TMP")" HOME="$TMP" \
+        TMPDIR="$TMP" STUB_ARGV_LOG="$STUB_ARGV_LOG" STUB_HOLD="$hold" "$@" \
+        "$MAIN/bin/db-sync-prod" ${args[@]+"${args[@]}"}) >"$TMP/out" 2>"${Y_ERR:-$TMP/err}" </dev/null &
+    Y_PID=$!
+    set +m
+}
+y_held() {  # <label> <point>: waits until the sync stops at the point
+    local i
+    for ((i = 0; i < 600; i++)); do
+        if [ -e "$STUB_ARGV_LOG.held.$2" ]; then pass "$1 reached $2"; return 0; fi
+        kill -0 "$Y_PID" 2>/dev/null || break   # the sync already ended
+        sleep 0.05
+    done
+    failcase "$1 reached $2" "the sync never got there: $(tail -5 "$TMP/err")"
+}
+y_go() { : > "$STUB_ARGV_LOG.go.$1"; }
+y_end() {  # <label> <want-rc>: collects the result, then clears what is left of the group
+    RC=0
+    wait "$Y_PID" 2>/dev/null || RC=$?
+    kill -KILL -- "-$Y_PID" 2>/dev/null || true
+    OUT=$(cat "$TMP/out"); ERR=$(cat "$TMP/err")
+    LOG=$(cat "$STUB_ARGV_LOG.docker")
+    DUMPS=$(paste -s -d ' ' - < "$STUB_ARGV_LOG.dump")
+    printf 'VERDICT %s rc=%s complete=%s restored=%s dropped=%s\n' "$1" "$RC" \
+        "$(count_in '=== Sync Complete ===' "$OUT")" "$(count_in "$G_INS" "$LOG")" \
+        "$(count_in '/* created by this run */' "$LOG")"
+    assert_eq "$1 exit code" "$2" "$RC"
+    assert_eq "$1 no Sync Complete" "0" "$(count_in '=== Sync Complete ===' "$OUT")"
+}
+y_repaired() {  # <label> <want-restores> <want-drops>
+    assert_eq "$1 history restores" "$2" "$(count_in "$G_INS" "$LOG")"
+    assert_eq "$1 DROPs of tables this run created" "$3" "$(count_in '/* created by this run */' "$LOG")"
+}
+y_list_file() { sed -n 's/.*Pre-sync migration list kept at \(.*\) until this run ends\./\1/p' "$TMP/err"; }
+
+# Y1: the pre-sync list is on disk while a load runs, and gone after a trapped exit.
+# PA8-PA20 check the cleanup itself.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y1 load
+Y_FILE=$(y_list_file)
+assert_eq "Y1 the list is on disk during the load" "$R_PRE" "$(cat "${Y_FILE:-/dev/null}")"
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go load
+y_end Y1 143
+if [ -n "$Y_FILE" ] && [ ! -e "$Y_FILE" ]; then pass "Y1 list file removed"; else failcase "Y1 list file removed" "[$Y_FILE]"; fi
+
+# Y2: Ctrl-C. The whole group gets SIGINT, so the load dies and nothing needs a go file.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y2 load
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y2 130
+y_repaired Y2 1 0
+assert_eq "Y2 stops the client in the container before the restore" "stop restore" \
+    "$(grep -oE '# stop-clients|/\* restore-history \*/' <<<"$LOG" | sed -E 's/.*(stop|restore).*/\1/' | paste -s -d ' ' -)"
+
+# Y3: the terminal closes during a snapshot load, so the reader of stderr is gone too.
+mkfifo "$TMP/errfifo"
+cat "$TMP/errfifo" > "$TMP/err" &
+Y_CAT=$!
+Y_ERR="$TMP/errfifo" y_start load snapshot STUB_PRE_VERSIONS="$R_PRE"
+y_held Y3 load
+kill "$Y_CAT" 2>/dev/null || true
+wait "$Y_CAT" 2>/dev/null || true
+kill -HUP -- "-$Y_PID" 2>/dev/null || true
+y_end Y3 129
+y_repaired Y3 1 0
+
+# Y4: before the first load there is nothing to repair.
+y_start state prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y4 state
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go state
+y_end Y4 143
+y_repaired Y4 0 0
+assert_match "Y4 says the target is intact" "Nothing was changed in ibl5-mariadb." "$ERR"
+assert_eq "Y4 no load" "0" "$(count_in ' --force ' "$LOG")"
+
+# Y5: during the pause between two dump attempts.
+y_start sleep prod STUB_PRE_VERSIONS="$R_PRE" STUB_STATES="a/1 b/2 b/2 b/2"
+y_held Y5 sleep
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y5 130
+y_repaired Y5 1 0
+assert_eq "Y5 no second attempt" "schema data generated" "$DUMPS"
+
+# Y6: during the backfill. The load finished, so the tables it created hold real rows.
+: > "$PA_TABLES"
+y_start backfill prod STUB_PRE_VERSIONS="$R_PRE" "${PA_ENV[@]}"
+y_held Y6 backfill
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go backfill
+y_end Y6 143
+y_repaired Y6 1 0
+
+# Y7: TERM while the replay reads the history, before it un-marked anything. Prod's list is
+# in place by now, so leaving here would mark 198 as applied for good. The replay finishes.
+r_fixture "$R_OK_BODY"
+Y_REPLAY=(STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_POST")
+y_start replay prod "${Y_REPLAY[@]}"
+y_held Y7 replay
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go replay
+y_end Y7 143
+y_repaired Y7 0 0
+assert_eq "Y7 migration 198 is replayed" "1" "$(count_in "FILES $R_198 " "$(cat "$STUB_ARGV_LOG.migrate")")"
+assert_match "Y7 says the history is complete" "so the data and the migration history match" "$ERR"
+
+# Y8: Ctrl-C while db-migrate runs. 198 is un-marked, so the history is not rewound.
+printf '#!/usr/bin/env bash\nstub-hold migrate\n' > "$MAIN/bin/db-migrate"
+y_start migrate prod "${Y_REPLAY[@]}"
+y_held Y8 migrate
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y8 1
+y_repaired Y8 0 0
+
+# Y11-Y13: Ctrl-C kills the child that a replay step waits for, and the script goes on. A dead
+# child must not read as "nothing to replay". y_kill_tool puts a stand-in on PATH that holds at
+# the call whose arguments contain <text>, so the group signal lands on exactly that call.
+y_kill_tool() {  # <tool> <text in its arguments>
+    local real
+    real="$(PATH=/usr/bin:/bin command -v "$1")"
+    rm -rf "$TMP/killbin"; mkdir -p "$TMP/killbin"
+    # shellcheck disable=SC2016  # the stand-in expands these
+    printf '#!/usr/bin/env bash\ncase "$*" in *%q*) stub-hold tool || exit 130 ;; esac\nexec %q "$@"\n' \
+        "$2" "$real" > "$TMP/killbin/$1"
+    chmod +x "$TMP/killbin/$1"
+}
+y_killed_scan() {  # <label> <tool> <text>: the history goes back to the pre-sync list
+    r_fixture "$R_OK_BODY"
+    y_kill_tool "$2" "$3"
+    Y_PATH="$TMP/killbin:" y_start tool prod "${Y_REPLAY[@]}"
+    y_held "$1" tool
+    kill -INT -- "-$Y_PID" 2>/dev/null || true
+    y_end "$1" 1
+    y_repaired "$1" 1 0
+    assert_eq "$1 un-marks nothing" "0" "$(count_in "$R_DEL" "$LOG")"
+    assert_eq "$1 never says the history matches" "0" "$(count_in 'the migration history match' "$ERR")"
+    assert_eq "$1 never says there is nothing to replay" "0" "$(count_in 'No preserved-table migrations' "$OUT")"
+}
+y_killed_scan Y11 grep "$R_198"
+assert_match "Y11 names the scan" "scan for preserved-table migrations did not finish" "$ERR"
+y_killed_scan Y12 grep "not[[:space:]]+re-?runnable"
+assert_match "Y12 names the check" "re-runnable check of $R_198 did not finish" "$ERR"
+
+# Y13: 198 is un-marked by now, so a dead copy must not count as a replayed migration.
+r_fixture "$R_OK_BODY"
+y_kill_tool cp "$R_198"
+Y_PATH="$TMP/killbin:" y_start tool prod "${Y_REPLAY[@]}"
+y_held Y13 tool
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_end Y13 1
+y_repaired Y13 0 0
+assert_eq "Y13 un-marks 198" "1" "$(count_in "$R_DEL" "$LOG")"
+assert_eq "Y13 never says it was replayed" "0" "$(count_in 'Replayed ' "$OUT")"
+rm -rf "$TMP/killbin"
+
+# Y14-Y15: the script alone is signalled while the last db-migrate runs. Nothing is left to
+# replay, so the only db-migrate call is the one after the history settled.
+y_late_signal() {  # <label> <signal> <want-rc>
+    r_fixture "$R_OK_BODY"
+    printf '#!/usr/bin/env bash\nstub-hold migrate\necho ended >> "$STUB_ARGV_LOG.migrate"\n' > "$MAIN/bin/db-migrate"
+    y_start migrate prod STUB_PRE_VERSIONS="$R_PRE" STUB_POST_VERSIONS="$R_PRE"
+    y_held "$1" migrate
+    kill "-$2" "$Y_PID" 2>/dev/null || true
+    sleep 0.3   # time for a script that does not wait for its child to end early
+    y_go migrate
+    y_end "$1" "$3"
+    y_repaired "$1" 0 0
+    assert_eq "$1 waits for db-migrate" "ended" "$(cat "$STUB_ARGV_LOG.migrate")"
+    assert_match "$1 says the data is in place" "interrupted after the data was loaded" "$ERR"
+    assert_eq "$1 never says nothing changed" "0" "$(count_in 'Nothing was changed' "$ERR")"
+}
+y_late_signal Y14 INT 130
+y_late_signal Y15 TERM 143
+
+# Y16: the replay failed, and Ctrl-C kills the restore that follows. The restore runs again.
+r_fixture "$R_OK_BODY"
+printf '%s\n' "$R_PRE" > "$TMP/y16.hist"
+y_start restore prod STUB_HIST="$TMP/y16.hist" STUB_POST_VERSIONS="$R_POST" STUB_DELETE_RC=1
+y_held Y16 restore
+kill -INT -- "-$Y_PID" 2>/dev/null || true
+y_go restore
+y_end Y16 130
+assert_eq "Y16 the history is back" "$R_PRE" "$(cat "$TMP/y16.hist")"
+r_teardown
+
+# Y9: SIGKILL runs no trap. The list file is what is left, and stderr named it.
+y_start load prod STUB_PRE_VERSIONS="$R_PRE"
+y_held Y9 load
+kill -KILL -- "-$Y_PID" 2>/dev/null || true
+y_end Y9 137
+y_repaired Y9 0 0
+Y_FILE=$(y_list_file)
+assert_eq "Y9 the named file holds the list" "$R_PRE" "$(cat "${Y_FILE:-/dev/null}")"
+
+# Y10: a signal closes the SSH tunnel. The ssh stub writes its own pid, then becomes the listener.
+cp "$T_BIN/ssh" "$T_BIN/ssh.real"
+printf '#!/usr/bin/env bash\necho "$$" > "$STUB_SSH_LOG.pid"\nexec "%s" "$@"\n' "$T_BIN/ssh.real" > "$T_BIN/ssh"
+printf 'REMOTE_HOST=prod.example\nREMOTE_USER=stub\nREMOTE_PASSWORD=stub\n' > "$MAIN/.env"
+Y_PATH="$T_BIN:$(dirname "$(command -v python3)"):" y_start load prod STUB_PRE_VERSIONS="$R_PRE" \
+    STUB_SSH_LOG="$STUB_SSH_LOG" DB_TUNNEL_BASE_PORT="$((T_BASE + 100))"
+y_held Y10 load
+Y_SSH=$(cat "$STUB_SSH_LOG.pid" 2>/dev/null) || true
+if kill -0 "$Y_SSH" 2>/dev/null; then pass "Y10 tunnel is up during the load"; else failcase "Y10 tunnel is up during the load" "pid $Y_SSH"; fi
+kill -TERM "$Y_PID" 2>/dev/null || true
+y_go load
+RC=0; wait "$Y_PID" 2>/dev/null || RC=$?
+if kill -0 "$Y_SSH" 2>/dev/null; then failcase "Y10 tunnel closed" "ssh $Y_SSH still runs"; else pass "Y10 tunnel closed"; fi
+assert_eq "Y10 exit code" "143" "$RC"
+kill -KILL -- "-$Y_PID" 2>/dev/null || true
 
 h_done

@@ -71,12 +71,15 @@ from harness.classify import (BACKLOG_REPO,
                               qualify_backlog_refs,
                               render_gate_fix, render_merge_digest,
                               render_residual_phases,
-                              extract_scope_reasons, numstat_counts,
+                              extract_scope_reasons, first_unhidden,
+                              indent_example_manual_headings,
+                              numstat_counts,
                               render_scope_notes,
-                              strip_change_blocks,
+                              strip_change_blocks, upsert_manual_confirmation,
+                              upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_merge_digest,
+                              remove_merge_digest, upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -86,13 +89,14 @@ from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
-from harness import slim_review
+from harness import slim_reuse, slim_review
 from harness import sticky_mask
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
+from harness import visible_text
 from harness import baseline_guard
 from harness.state import (OUTPUT_KEEP, PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
@@ -100,7 +104,9 @@ from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
                                     ReplayGit, classify_local_gate_denial,
-                                    cut_output, is_stale_base, is_stale_lease)
+                                    cut_output, is_stale_base, is_stale_lease,
+                                    DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
 from harness.adapters.verify import LiveVerify, ReplayVerify, aggregate, fail_log_lines, timing_log_line, tracks_log_line
@@ -577,8 +583,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
                                        files=copy_files, diff_body=copy_diff)
         summary, stripped = strip_manual_testing_section(copy["summary_md"])
+        copy["summary_md"] = indent_example_manual_headings(summary)
         if stripped:
-            copy["summary_md"] = summary
             log("phase2: stripped model-authored Manual Testing section from PR copy")
         if len(copy_cls.filtered_diff) > llm_calls.PR_COPY_DIFF_CAP:
             copy["summary_md"], hedges = strip_truncation_hedge(copy["summary_md"])
@@ -737,11 +743,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
         clearance, render_failed = manual_testing_state(body)
-        # A failed render reads HELD. When the raw body has no Manual Testing heading,
+        # A failed render reads HELD. When the raw body has no Manual Testing heading
+        # outside a fence or HTML block,
         # Phase 6 still writes the section so the plan's manual rows reach the PR, and
         # the state stays HELD: nothing clears on a body GitHub did not render.
         write_section = clearance == "UNKNOWN" or (
-            render_failed and not manual_html.RAW_HEADING_RE.search(body))
+            render_failed and not first_unhidden(manual_html.RAW_HEADING_RE, body))
         if write_section:
             if plan.found and not plan.truly_manual_rows:
                 # Zero executable rows is a static-only plan: claiming automated coverage
@@ -788,12 +795,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
-        # Hold notice: carries only the plan's Decision paragraph(s) and is
-        # positioned ahead of `## Manual Testing` — appending it after would
-        # truncate manual_testing_clearance's scan window. The order of upserts
-        # that follows (strip_change_blocks, gate_backtest) and the
-        # single pr_edit_body call are unchanged.
-        body = upsert_hold_notice(body, plan.hold_justification)
+        # The upserts that follow (strip_change_blocks, gate_backtest) share one
+        # pr_edit_body call.
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
                                    plan.proof_line if plan.found else None,
                                    jsb_proof.marker_lines(_slim_plan_text(plan))
@@ -805,7 +808,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             body, render_after_merge_block(
                 plan.post_merge_rows,
                 steps_dir=os.path.join(worktree or ".", "bin", "post-merge-steps")) if plan.found else "")
-        # Remove files-changed/tests-changed blocks left by older harness runs.
+        # Remove blocks left by older harness runs: the plan's merge question,
+        # reviewer-verification, and files-changed/tests-changed.
+        body = upsert_manual_confirmation(body, "")
+        body = upsert_reviewer_verification(body, "")
         body = strip_change_blocks(body)
         _gb = gate_backtest_result(worktree or ".", diff, pr=pr, live=live,
                                    fixture=fixture, log=log)
@@ -838,20 +844,38 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             except Exception:
                 own_id = ""   # fail closed: an unreadable own-change diff never carries
             reviewed_tree = git.head_tree()
-            try:
-                res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
-                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
-            except HarnessError as e:
-                # The run stops on a usage limit or an expired login. An earlier run's arm
-                # must not merge the commits Phase 2 just pushed, which no seat has read.
-                if e.kind in slim_review.TERMINAL_KINDS:
-                    try:
-                        gh.pr_disable_auto_merge(pr)
-                    except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
-                        log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
-                raise
+            anchors = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
+                       "own_id": own_id, "plan_hash": plan_hash}
+            harness_checks = jsb_proof.harness_section(res.jsb_proof)
+            # A refire with identical inputs reuses the earlier clean review (backlog#2239).
+            # Any doubt returns None and the seat runs.
+            fingerprint = slim_reuse.fingerprint(git.branch(), harness_checks)
+            prior_review, no_reuse = slim_reuse.reusable(state.slim_review, pr, anchors,
+                                                         fingerprint)
+            if prior_review is not None:
+                res.slim_review = prior_review
+                log(f"slim-review: reused the clean review from {prior_review['reused_from']}; "
+                    "no seat call")
+            else:
+                log(f"slim-review: running the seat ({no_reuse})")
+                try:
+                    res.slim_review = slim_review.run(
+                        llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                        (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                        harness_checks=harness_checks)
+                except HarnessError as e:
+                    # The run stops on a usage limit or an expired login. An earlier run's arm
+                    # must not merge the commits Phase 2 just pushed, which no seat has read.
+                    if e.kind in slim_review.TERMINAL_KINDS:
+                        try:
+                            gh.pr_disable_auto_merge(pr)
+                        except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
+                            log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
+                    raise
+                # Snapshot before apply_hold and before any delta review edits the record.
+                # A held or degraded review stores None and clears the older entry.
+                fresh = slim_reuse.entry(res.slim_review, pr, anchors, fingerprint, out_dir)
+                state.slim_review = fresh
             # After the seat replied, so the seat cannot drop the finding.
             res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
@@ -862,8 +886,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.slim_review["head"] = git.head()
             except Exception as exc_:  # an unknown head makes every arm site hold
                 log(f"slim-review: reviewed head unknown ({type(exc_).__name__})")
-            res.slim_review["anchors"] = {"reviewed_tree": reviewed_tree, "diff_id": diff_id,
-                                          "own_id": own_id, "plan_hash": plan_hash}
+            res.slim_review["anchors"] = dict(anchors)
             state.checkpoint("slim_review", res)
             _write_slim_done_marker(pr, res.slim_review, log)
 
@@ -1091,7 +1114,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                              verify_head=True,
                                              allow_stacked_child=(stacked_restarts == 0))
             if outcome.stacked_child is not None:
-                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg_ci)
+                _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg_ci)
             if outcome.diverged:
                 _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                            disarm=True, kind=outcome.error_kind)
@@ -1385,22 +1408,30 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
             None, log, None, phase,
             f"{remote}/{branch} was deleted (lease {lease[:8]}); refusing to recreate it",
             disarm=False, deleted_lease=lease)
-    why = gitutil.owned_remote_tip(lease, pre_head, tip, git.worktree, run_git=run_git)
+    errors: list[str] = []
+    # The ownership helpers fetch the live tip into the tracking ref before it is checked.
+    # A SIGTERM in that window must not list the tip's commits as this run's.
+    held = gitutil.hold_prior_heads(git.worktree, pre_head, lease, run_git=run_git)
+    why = gitutil.owned_remote_tip(lease, pre_head, tip, git.worktree, run_git=run_git, errors=errors)
     if not why:
         # the ownership helpers' `git fetch origin` may have moved the tracking ref to
         # the foreign tip; put it back before failing closed
-        gitutil.restore_tracking_ref(remote, branch, lease, git.worktree, run_git=run_git)
+        if gitutil.restore_tracking_ref(remote, branch, lease, git.worktree, run_git=run_git):
+            gitutil.settle_prior_heads(git.worktree, held)
+        evidence = (f"could not check remote head {tip[:8]} against lease {lease[:8] or 'none'} "
+                    f"and local {pre_head[:8]}: {errors[0]}; refusing to push over it" if errors else
+                    f"remote head {tip[:8]} diverged from lease {lease[:8] or 'none'} and "
+                    f"local {pre_head[:8]} with different content; refusing to push over it")
         _fail_closed_on_divergence(
-            None, log, None, phase,
-            f"remote head {tip[:8]} diverged from lease {lease[:8] or 'none'} and "
-            f"local {pre_head[:8]} with different content; refusing to push over it",
-            disarm=False)
+            None, log, None, phase, evidence, disarm=False,
+            kind=gitutil.SYNC_FAILED_KIND if errors else gitutil.REMOTE_DIVERGED_KIND)
     # the ownership helpers' fetch may already have moved the tracking ref to tip
     cur = gitutil.tracking_sha(branch, git.worktree, run_git=run_git, remote=remote)
     if cur != tip and not gitutil.adopt_tracking_ref(remote, branch, tip, cur,
                                                      git.worktree, run_git=run_git):
         log(f"{phase}: refs/remotes/{remote}/{branch} moved during adopt; keeping lease")
         return
+    gitutil.settle_prior_heads(git.worktree, held)
     log(f"{phase}: {remote}/{branch} moved {lease[:8] or 'none'} -> {tip[:8]} "
         f"({why}); lease refreshed")
 
@@ -1762,15 +1793,16 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
 
 class StackedChildAdopted(Exception):
     """A merged stacked child PR moved the remote head after the review pass. Deliberately
-    outside the HarnessError tree, so no inner `except HarnessError` can swallow it;
-    only run()'s outer handler catches it."""
+    outside the HarnessError tree, so no inner `except HarnessError` can swallow it.
+    run()'s outer handler ends it. The red-CI rescue notes it and raises it again."""
 
-    def __init__(self, phase, remote_sha, child_prs, evidence):
+    def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
+        self.prior_sha = prior_sha  # sha the call site passed; ciwatch may have followed a rebase since, so gitutil.prior_heads wins
 
 
-def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
+def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
     """Disarm, stop the old-tree CI watch, drop the old-tree review marker, then raise."""
     if pr:
         gh.pr_disable_auto_merge(pr)  # stacked child: disarm before restart
@@ -1784,7 +1816,7 @@ def _restart_for_stacked_child(gh, log, pr, phase, r, *, bg_ci=None):
     prs = ", ".join(f"#{n}" for n in r.child_prs)
     log(f"{phase}: stacked child PR(s) {prs} merged into this branch; auto-merge "
         f"disarmed; restarting review, CI and arming on {r.remote_sha[:8]}")
-    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence)
+    raise StackedChildAdopted(phase, r.remote_sha, r.child_prs, r.evidence, prior_sha)
 
 
 def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_restarts,
@@ -1795,7 +1827,7 @@ def _reconcile_or_restart(git, gh, log, pr, sha, worktree, phase, *, stacked_res
                                       gh_cmd=gh_cmd, run_git=run_git,
                                       allow_stacked_child=(stacked_restarts == 0))
     if r.action == "stacked-child":
-        _restart_for_stacked_child(gh, log, pr, phase, r, bg_ci=bg_ci)
+        _restart_for_stacked_child(gh, log, pr, phase, r, prior_sha=sha, bg_ci=bg_ci)
     return r
 
 
@@ -1823,7 +1855,8 @@ def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "",
                                kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
     """Remote PR head was rewritten with different content, or the sync to it was
-    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or it landed on a
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or a comparison with
+    it could not run (SYNC_FAILED_KIND), or it landed on a
     commit nobody checked (UNCHECKED_HEAD_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
@@ -1906,7 +1939,7 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
         outcome = ciwatch.watch_or_reuse(worktree, pr, sha, out_dir, bg,
                                          **({'verify_head': True, 'allow_stacked_child': stacked_restarts == 0} if _live_wt else {}))
         if outcome.stacked_child is not None:
-            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, bg_ci=bg)
+            _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha, bg_ci=bg)
         if outcome.diverged:
             ciwatch.reap_background_watch(bg)
             _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
@@ -2144,7 +2177,7 @@ def _phase7_rewatch(gh, log, res, worktree, pr, sha, out_dir, run_started,
     finally:
         ciwatch.reap_background_watch(bg)
     if outcome.stacked_child is not None:
-        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
     if outcome.diverged:
         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                    disarm=True, kind=outcome.error_kind)
@@ -2797,7 +2830,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     finally:
                         ciwatch.reap_background_watch(bg)
                     if outcome.stacked_child is not None:
-                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child)
+                        _restart_for_stacked_child(gh, log, pr, "phase7", outcome.stacked_child, prior_sha=sha)
                     if outcome.diverged:
                         _fail_closed_on_divergence(gh, log, pr, "phase7", outcome.evidence,
                                                    disarm=True, kind=outcome.error_kind)
@@ -2995,13 +3028,34 @@ def _trips_after_merge_prose_gate(body: str) -> bool:
     return rc != 0
 
 
+def _clear_pr_body_digest(gh, pr, cur, why, log) -> str:
+    """Remove an earlier run's digest block from the PR body. Returns skipped|cleared."""
+    new = remove_merge_digest(cur)
+    if new == cur or not new.strip():
+        # No block to clear, or the body is only the block; never write a blank body.
+        log(f"phase6.5: {why}; PR body digest left as is")
+        return "skipped"
+    gh.pr_edit_body(pr, new)
+    log(f"phase6.5: {why}; stale PR body digest removed")
+    return "cleared"
+
+
 def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
-    """Write the merge digest into the PR body. Returns skipped|unchanged|updated|failed.
+    """Write the merge digest into the PR body.
+
+    Returns skipped|unchanged|updated|cleared|failed. When this run's seat gave no usable
+    digest, or the prose gate rejects it, the block an earlier run left behind is removed.
+    The block does not record its head, so that includes a block from the same head.
+    A record with no degraded reason on itself or its digest says nothing bad about the older
+    block, so the block stays.
 
     Advisory: never raises and never touches the verdict, the hold or arming.
     """
     dg = (rec or {}).get("digest")
-    if not rows or not isinstance(dg, dict) or dg.get("degraded"):
+    digest_usable = bool(rows) and isinstance(dg, dict) and not dg.get("degraded")
+    digest_stale = bool((rec or {}).get("degraded")) or (
+        isinstance(dg, dict) and bool(dg.get("degraded")))
+    if not digest_usable and not digest_stale:
         log("phase6.5: merge digest unavailable; PR body digest left as is")
         return "skipped"
     try:
@@ -3010,14 +3064,16 @@ def _upsert_pr_body_digest(gh, pr, rec, rows, fid, log) -> str:
             # A failed read comes back blank; writing would replace the whole body.
             log("phase6.5: PR body read came back empty; PR body digest left as is")
             return "skipped"
+        if not digest_usable:
+            return _clear_pr_body_digest(gh, pr, cur, "merge digest unavailable", log)
         new = upsert_merge_digest(
             cur, render_merge_digest(fidelity.digest_rows_for_display(rows, fid)))
         if new == cur:
             return "unchanged"
         if _trips_after_merge_prose_gate(new) and not _trips_after_merge_prose_gate(cur):
-            log("phase6.5: merge digest would fail the after-merge prose gate "
-                "(bin/check-post-merge-recipe); PR body digest left as is")
-            return "skipped"
+            gate_why = ("merge digest would fail the after-merge prose gate "
+                        "(bin/check-post-merge-recipe)")
+            return _clear_pr_body_digest(gh, pr, cur, gate_why, log)
         gh.pr_edit_body(pr, new)
         log("phase6.5: PR body merge digest updated")
         return "updated"
@@ -3259,8 +3315,8 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
 def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
     """Rewrite a sticky that still reads as passing, so no later reader arms from it.
 
-    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
-    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    `bin/pr-triage` reads the banner suffix, and rebase-only and the rescue read the
+    verdict. The rewrite also drops legacy `pr-ready-holds` lines. Never raises.
     """
     try:
         if body is None:
@@ -4696,27 +4752,75 @@ _RULE_AND_SKILL_CAP_REMEDY = (
     "no --fix flag: trim the rule (or move detail into a path-scoped *-detail.md companion) "
     "and cut old or duplicated wording in the skill file, then re-run bin/post-plan-now.")
 
+# One row per kind of byte-budget failure: (start of bin/pre-commit-hook's guidance line,
+# action for the RESULT: line, block "Why" sentence, block "Fix" step).
+_BUDGET_KINDS = {
+    "rule": (
+        RULE_OVER_MARKER,
+        "trim the rule (or move detail into a path-scoped *-detail.md companion)",
+        "A rule file under .claude/rules is over its size limit.",
+        "Trim the rule file(s) above, or move detail into a *-detail.md file next to it"),
+    "skill": (
+        SKILL_OVER_MARKER,
+        "cut old or duplicated wording in the skill file",
+        "A skill file is over its size limit.",
+        "Cut old or duplicated wording in the skill file above"),
+    "dead-glob": (
+        DEAD_GLOB_MARKER,
+        "fix or remove each dead paths: glob so it matches a tracked file",
+        "A rule's paths: glob matches no tracked file.",
+        "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "stub": (
+        STUB_POINTER_MARKER,
+        "restore each missing stub pointer in its always-on file",
+        "An always-on rule no longer names a path-scoped rule it has to point to.",
+        "Name each unreachable file that bin/check-rules-byte-budget lists in the body of "
+        "the always-on file listed with it. If that always-on file was removed, use another "
+        "one and update the STUB_REFS rows in that script"),
+    "unlisted": (
+        UNLISTED_RULE_MARKER,
+        "add a paths: key to each unlisted rule, or add it to ALLOWLIST in "
+        "bin/check-rules-byte-budget with a reason",
+        "An always-loaded rule is not on the allowlist.",
+        "Add a paths: key to each rule that bin/check-rules-byte-budget lists as not in the "
+        "allowlist, or add it to ALLOWLIST in that script with a reason"),
+    "missing": (
+        MISSING_RULE_MARKER,
+        "restore each missing allowlisted rule with no paths: key, or remove it from "
+        "ALLOWLIST in bin/check-rules-byte-budget with a reason and update its STUB_REFS rows",
+        "An allowlisted rule is missing or now has a paths: key.",
+        "Restore each rule that bin/check-rules-byte-budget lists as missing, with no paths: "
+        "key, or remove it from ALLOWLIST in that script with a reason and point its "
+        "STUB_REFS rows at another always-on file"),
+}
+
 
 def _gate_text(res: RunResult) -> str:
     """Both kept slices of a hook denial: the 800-char head and the 4000-char tail."""
     return f"{res.error or ''}\n{res.error_output_tail or ''}"
 
 
-def _over_cap_kinds(res: RunResult) -> tuple[bool, bool]:
-    """(rule over, skill over) for a byte-budget denial. Reads the hook's own guidance
-    lines, which it echoes last, so the tail always holds them."""
+def _budget_kinds(res: RunResult) -> list[str]:
+    """_BUDGET_KINDS keys whose guidance line the hook printed, defaulting to an over-cap
+    rule. The hook echoes those lines last, so the tail always holds them."""
     text = _gate_text(res)
-    skill = SKILL_OVER_MARKER in text
-    return RULE_OVER_MARKER in text or not skill, skill
+    return [kind for kind, row in _BUDGET_KINDS.items() if row[0] in text] or ["rule"]
 
 
 def _gate_remedy(res: RunResult, gate_class: str) -> str:
-    """_GATE_REMEDY for the class, with the byte-budget arm naming the file kind to trim."""
-    if gate_class == "byte-budget":
-        rule, skill = _over_cap_kinds(res)
-        if skill:
-            return _RULE_AND_SKILL_CAP_REMEDY if rule else _SKILL_CAP_REMEDY
-    return _GATE_REMEDY[gate_class]
+    """_GATE_REMEDY for the class, with the byte-budget arm naming the action per failure."""
+    if gate_class != "byte-budget":
+        return _GATE_REMEDY[gate_class]
+    kinds = _budget_kinds(res)
+    if kinds == ["rule"]:
+        return _GATE_REMEDY[gate_class]
+    if kinds == ["skill"]:
+        return _SKILL_CAP_REMEDY
+    if kinds == ["rule", "skill"]:
+        return _RULE_AND_SKILL_CAP_REMEDY
+    actions = "; ".join(_BUDGET_KINDS[k][1] for k in kinds)
+    return (f"check-rules-byte-budget failed and has no --fix flag: {actions}; "
+            "then re-run bin/post-plan-now.")
 
 
 def _reported_gate_class(res: RunResult) -> str:
@@ -4743,7 +4847,8 @@ def exit_code_for(res: RunResult) -> int:
         branch was rewritten on GitHub with content the harness did not produce; a
         skill re-run would re-rebase and push over it. `uncommitted-edits`: the sync to a
         moved PR branch was refused to protect work in the worktree. `sync-failed`: git
-        could not make that update for another reason. `llm-usage-limit`: the Claude
+        could not compare the folder with the moved branch, or could not make that update
+        for another reason. `llm-usage-limit`: the Claude
         CLI returned a session/rate/API limit message; a skill re-run would hit the
         same wall immediately. `llm-auth-expired`: the Claude CLI login expired; the
         skill re-run uses the same login. All seven are deterministic walls the ~1M-token skill
@@ -4939,20 +5044,15 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         why = "master moved on GitHub and this branch is behind it."
         steps = ["git fetch origin master", "git rebase origin/master"]
     elif key == "gate-byte-budget":
-        rule_over, skill_over = _over_cap_kinds(res)
+        kinds = _budget_kinds(res)
         # The capped-file check prints last, so the 800-char head can miss its FAIL line.
         paths = _over_budget_paths(_gate_text(res))
-        trim_skill = "Cut old or duplicated wording in the skill file above"
-        if rule_over and skill_over:
-            why = "A rule file and a skill file are both over their size limits."
-            steps = ["Trim the rule file(s) above, or move detail into a *-detail.md file "
-                     "next to it", trim_skill]
-        elif skill_over:
-            why = "A skill file is over its size limit."
-            steps = [trim_skill]
-        else:
-            why = "A rule file under .claude/rules is over its size limit."
+        why = " ".join(_BUDGET_KINDS[k][2] for k in kinds)
+        steps = [_BUDGET_KINDS[k][3] for k in kinds]
+        if kinds == ["rule"]:
             steps = ["Trim the file(s) above, or move detail into a *-detail.md file next to it"]
+        elif kinds == ["rule", "skill"]:
+            why = "A rule file and a skill file are both over their size limits."
         steps.append("bin/check-rules-byte-budget")
     elif key == "gate-doc-staleness":
         why = "A doc changed but its last_verified date was not updated."
@@ -4984,10 +5084,16 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         steps = ["git status  (shows the edits and new files; if it fails, fix that first)",
                  "Commit them, or set them aside: git stash push --include-untracked"]
     elif key == gitutil.SYNC_FAILED_KIND:
-        why = ("This branch moved on GitHub, and git could not update this folder to "
-               "match. The cause is below.")
+        why = ("This branch moved on GitHub, and the run could not compare it with this folder "
+               "or update the folder to match. The cause is below.")
         steps = ["git status  (check the state of this folder)",
-                 "Fix the cause shown below"]
+                 "Fix what git's message reports; for a network error, wait and try again"]
+        if "its remote branch is unknown" in err:
+            # The harness's own cause: git printed no message to fix.
+            steps[1] = f"Check out this PR's branch here: git switch {res.slug or '<branch>'}"
+        elif "did not finish within" in err or "gh api " in err:
+            # Also the harness's words: a command timed out, or GitHub gave no usable answer.
+            steps[1] = "Wait a few minutes, then try again"
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]
@@ -5272,14 +5378,27 @@ def _sticky_gate_verdict(gh, pr, log) -> str | None:
 
 def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     """Files both the PR and the master commits a rebase pulled in changed, and master's
-    diff for them. Raises on a git failure; the caller holds on that."""
+    diff for them. Both listings skip rename detection, which would hide the old path; a
+    file the PR renamed also brings in its new path. Raises on a git failure; the caller
+    holds on that."""
     def run(*args):
         return subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True,
                               check=True, timeout=120).stdout
+
+    def names(a, b):
+        out = run("diff", "-z", "--no-renames", "--name-only", a, b)
+        return set(filter(None, out.split("\0")))
     old_base = run("merge-base", pre_head, target).strip()
-    master_files = set(filter(None, run("diff", "-z", "--name-only", old_base, target).split("\0")))
-    pr_files = set(filter(None, run("diff", "-z", "--name-only", target, "HEAD").split("\0")))
-    files = sorted(master_files & pr_files)
+    overlap = names(old_base, target) & names(target, "HEAD")
+    fields = iter(filter(None, run("diff", "-z", "--name-status", "-M", target, "HEAD").split("\0")))
+    renamed_to = set()
+    for status in fields:
+        path = next(fields)
+        if status.startswith("R"):  # status, old, new
+            new = next(fields)
+            if path in overlap:
+                renamed_to.add(new)
+    files = sorted(overlap | renamed_to)
     master_diff = run("diff", old_base, target, "--", *files) if files else ""
     return files, master_diff
 
@@ -5332,11 +5451,12 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
         meta = gh.pr_meta() or {}
         jsb = _jsb_proof_check(gh, plan, worktree, log)
         section = jsb_proof.harness_section(jsb)
+        checks = "\n\n".join(p for p in (slim_review.NO_DIGEST_SECTION, section) if p)
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
                               log, master_context=master_context,
                               **({"left_out": left_out} if left_out else {}),
-                              **({"harness_checks": section} if section else {}))
+                              harness_checks=checks)
         rec = jsb_proof.apply_hold(rec, jsb)
         out["findings"] = [str(f) for f in rec.get("important") or ()]
         out["important"] = len(out["findings"])
@@ -5490,8 +5610,23 @@ def _first_parent_commits(worktree, base, head, *, master="") -> list[str]:
     return [ln for ln in out.stdout.splitlines() if ln.strip()]
 
 
-def _red_ci_unreviewed_body(commits, where: str) -> str:
-    """The notice body; `where` is "the sticky comment's" or "this comment's"."""
+def _red_ci_adopted_note(adopted) -> str:
+    """What happens next when a stacked child's merge stopped ci-fix. The same run restarts
+    and may arm, so this text promises no hold."""
+    prs = ", ".join(f"#{n}" for n in adopted.child_prs)
+    return (f"Stacked child PR(s) {prs} merged into this branch during ci-fix, so this "
+            "run starts over on the new head. Auto-merge stays off until that pass "
+            "decides.")
+
+
+def _red_ci_unreviewed_body(commits, where: str, adopted=None) -> str:
+    """The notice body; `where` is "the sticky comment's" or "this comment's".
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did."""
+    if adopted:
+        next_step = _red_ci_adopted_note(adopted)
+    else:
+        next_step = ("This PR stays held. Auto-merge was not armed. "
+                     "The next post-plan cycle runs a full review.")
     items = []
     for c in commits:
         if c == RED_CI_COMMITS_UNKNOWN:
@@ -5503,8 +5638,7 @@ def _red_ci_unreviewed_body(commits, where: str) -> str:
             f"review and no fidelity pass. These commits are newer than {where} "
             "**Reviewed diff:** line:\n\n"
             + "\n".join(items)
-            + "\n\nThis PR stays held. Auto-merge was not armed. "
-            "The next post-plan cycle runs a full review.")
+            + "\n\n" + next_step)
 
 
 def _red_ci_mark_sticky(gh, log, pr, block) -> None:
@@ -5534,17 +5668,20 @@ def _pushed_head(git, worktree, local_head) -> str:
         return local_head
 
 
-def _red_ci_notice(gh, log, slug, pr, info) -> None:
-    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always."""
+def _red_ci_notice(gh, log, slug, pr, info, adopted=None) -> None:
+    """After ci-fix ran: a comment and a sticky block when it pushed commits, one DM always.
+    `adopted` is the StackedChildAdopted that stopped ci-fix, if one did: the same run then
+    restarts, so every notice says that and leaves out the next-cycle line."""
     commits = list(info.get("ci_fix_commits") or [])
     if commits:
         try:
             gh.post_review_summary(pr, RED_CI_UNREVIEWED_TITLE,
-                                   _red_ci_unreviewed_body(commits, "the sticky comment's"))
+                                   _red_ci_unreviewed_body(commits, "the sticky comment's",
+                                                           adopted))
         except (HarnessError, OSError, subprocess.SubprocessError):
             log("phase7 red-ci-rescue: unreviewed-commits comment not posted")
         block = ("### " + RED_CI_UNREVIEWED_TITLE + "\n\n"
-                 + _red_ci_unreviewed_body(commits, "this comment's"))
+                 + _red_ci_unreviewed_body(commits, "this comment's", adopted))
         _red_ci_mark_sticky(gh, log, pr, block)
     final = info.get("final_ci_exit")
     if final == 0:
@@ -5563,12 +5700,13 @@ def _red_ci_notice(gh, log, slug, pr, info) -> None:
     if commits:
         msg += f"Unreviewed ci-fix commits ({len(commits)}):\n"
         msg += "".join(f"  {c}\n" for c in commits)
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs a full review.\n")
     else:
         msg += "ci-fix pushed no commits.\n"
-        msg += ("The PR stays held and auto-merge is not armed. "
-                "The next post-plan cycle runs the full path.\n")
+    if adopted is not None:
+        msg += _red_ci_adopted_note(adopted) + "\n"
+    else:
+        msg += ("The PR stays held and auto-merge is not armed. The next post-plan cycle "
+                f"runs {'a full review' if commits else 'the full path'}.\n")
     msg += f"  {HOLD_REPEAT_PR_URL}{pr}"
     if not _dm(msg):
         log("phase7 red-ci-rescue: DM not sent")
@@ -5650,6 +5788,8 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     if gh.pr_auto_merge_armed(pr):  # re-check before ci-fix
         return end("armed")
     pre_fix = sha
+    adopted_child = None
+    loop_returned = False
     info["final_ci_exit"] = None
 
     def cleanup():
@@ -5657,14 +5797,24 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
+        # A reconcile that did not finish may have left the folder or the tracking ref on a
+        # commit nobody checked. End both lists at the heads recorded before that move. Only
+        # a stopped ci-fix reads the record: after a normal return these lists feed the
+        # review that allows arming, so they must come from the real heads.
+        prior = None if loop_returned else gitutil.prior_heads(worktree)
+        if prior is not None:
+            local_head, pushed_head = prior.local, prior.pushed
+        elif adopted_child is not None:
+            local_head = pushed_head = adopted_child.prior_sha
         master = _merge_target(git)
         info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
                                                        master=master)
         info["ci_fix_local_commits"] = _first_parent_commits(worktree, pushed_head,
                                                              local_head, master=master)
         res.red_ci_rescue = info
-        _red_ci_notice(gh, log, slug, pr, info)
+        _red_ci_notice(gh, log, slug, pr, info, adopted_child)
 
+    gitutil.forget_prior_heads(worktree)   # a record from before ci-fix says nothing here
     global _active_rescue_cleanup
     _active_rescue_cleanup = cleanup
     try:
@@ -5672,9 +5822,13 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
             out_dir=out_dir, mode=mode, fixture=fixture, run_started=run_started,
             md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
+        loop_returned = True
         _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                          state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
+    except StackedChildAdopted as sc:
+        adopted_child = sc  # read by cleanup()
+        raise
     finally:
         # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:
         # a repeated notice is better than a lost one.
@@ -6015,10 +6169,10 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         if res.error_kind == gitutil.SYNC_FAILED_KIND:
             ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
             evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
-            return (f"RESULT: post-plan BLOCKED — git could not update the folder to the "
-                    f"moved PR branch at {_stage_of(res)}; ERROR terminal=failed "
+            return (f"RESULT: post-plan BLOCKED — the run could not compare the folder with the "
+                    f"moved PR branch, or could not update it, at {_stage_of(res)}; ERROR terminal=failed "
                     f"kind={res.error_kind}{pr}. {evidence} "
-                    "Fix what git reports, then re-run bin/post-plan-now.")
+                    "Fix that cause, then re-run bin/post-plan-now.")
         if res.error_kind == "remote-head-diverged":
             ev = res.error or ""
             if ev.startswith("remote-head-diverged: "):

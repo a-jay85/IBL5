@@ -9,6 +9,10 @@
 #            narrows it to one shard member.
 # aggregate  Sum each shard's infection-summary.log, print a markdown table and
 #            a verdict line. Exit 1 below either bar, 3 on malformed results.
+#            A missing or malformed shard does not stop the run: the table lists
+#            the shards that parsed, then names the rest, with no aggregate row
+#            or verdict, and exits 3 (also under --report-only). A flat layout
+#            with several shards expected exits 3 at once.
 # Flags take --name=value only. <root> defaults to the current directory.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -85,6 +89,7 @@ if [ "$sub" = "aggregate" ]; then
     fi
     IFS=, read -r -a names <<< "$expect"
     rows='[]'
+    bad=()
     for name in "${names[@]}"; do
         log="$dir/mutation-shard-$name/infection-summary.log"
         # download-artifact drops the per-artifact folder when only one artifact
@@ -93,8 +98,13 @@ if [ "$sub" = "aggregate" ]; then
             log="$dir/infection-summary.log" # single-shard-flat
         fi
         if [ ! -f "$log" ]; then
+            if [ "${#names[@]}" -gt 1 ] && [ -f "$dir/infection-summary.log" ]; then
+                printf 'infection-shards: only one shard artifact was downloaded (flat layout); which shard it came from is unknown, expected %s shards\n' "${#names[@]}" >&2
+                exit 3 # flat-for-many
+            fi
             printf 'infection-shards: shard %s reported no results\n' "$name" >&2
-            exit 3 # shard-missing
+            bad+=("$name")
+            continue # shard-missing
         fi
         parsed=$(jq -Rn '
             def key: {
@@ -112,36 +122,51 @@ if [ "$sub" = "aggregate" ]; then
                  .[key[$e.k]] += ($e.v | tonumber))) as $n
             | $n + {unknown: $unknown, has_total: $has_total}' "$log") || {
             printf 'infection-shards: shard %s: unreadable summary\n' "$name" >&2
-            exit 3
+            bad+=("$name")
+            continue # unreadable-summary
         }
         unknown=$(jq -r '.unknown // empty' <<< "$parsed")
         if [ -n "$unknown" ]; then
             printf 'infection-shards: shard %s: unknown summary label %s\n' "$name" "$unknown" >&2
-            exit 3 # unknown-label
+            bad+=("$name")
+            continue # unknown-label
         fi
         if [ "$(jq -r '.has_total' <<< "$parsed")" = 0 ]; then
             printf 'infection-shards: shard %s: no Total line\n' "$name" >&2
-            exit 3 # no-total
+            bad+=("$name")
+            continue # no-total
         fi
         eff=$(jq -r '(.killed_tf + .killed_sa + .errored + .syntax + .escaped + .timed_out + .not_covered) as $eff | $eff' <<< "$parsed")
         if [ "$eff" = 0 ]; then
             printf 'infection-shards: shard %s: mutated zero mutants (filter matched no source)\n' "$name" >&2
-            exit 3 # zero-mutants
+            bad+=("$name")
+            continue # zero-mutants
         fi
         if ! jq -e --argjson eff "$eff" '.total == $eff or .total == ($eff + .skipped + .ignored)' <<< "$parsed" >/dev/null; then
             printf 'infection-shards: shard %s: summary drift: Total %s vs components %s\n' \
                 "$name" "$(jq -r '.total' <<< "$parsed")" "$eff" >&2
-            exit 3 # total-drift
+            bad+=("$name")
+            continue # total-drift
         fi
         rows=$(jq -c --arg n "$name" --argjson eff "$eff" --argjson parsed "$parsed" \
             '. + [($parsed | .shard = $n | .eff = $eff)]' <<< "$rows")
     done
-    agg_prog='
-        def total(k): map(.[k]) | add;
+    table_defs='
         def detected: .killed_tf + .killed_sa + .errored + .syntax + .timed_out;
         def msi: if .eff == 0 then 100 else 100 * (. | detected) / .eff end;
         def cmsi: (.eff - .not_covered) as $d | if $d == 0 then 100 else 100 * (. | detected) / $d end;
         def fl: (. * 100 | floor) / 100;
+        def row($label; $o): "| \($label) | \($o.eff) | \($o | detected) | \($o.escaped) | \($o.not_covered) | \($o | msi | fl)% | \($o | cmsi | fl)% |";
+        def header: "| shard | mutants | detected | escaped | not covered | MSI | covered MSI |", "|---|---|---|---|---|---|---|";'
+    # A partial set gets no aggregate row or verdict: it would read as a real score.
+    if [ "${#bad[@]}" -gt 0 ]; then
+        jq -r "$table_defs"' header, (.[] | row(.shard; .))' <<< "$rows"
+        printf '\ninfection-shards: run incomplete, no usable result from %s of %s expected shards: %s\n' \
+            "${#bad[@]}" "${#names[@]}" "${bad[*]}"
+        exit 3 # incomplete-run
+    fi
+    agg_prog="$table_defs"'
+        def total(k): map(.[k]) | add;
         . as $rows
         | ({eff: ($rows | total("eff")), not_covered: ($rows | total("not_covered")),
             killed_tf: ($rows | total("killed_tf")), killed_sa: ($rows | total("killed_sa")),
@@ -159,9 +184,7 @@ if [ "$sub" = "aggregate" ]; then
     if [ "$below" = "true" ]; then word=FAIL; fi
     if [ "$report_only" = 1 ]; then word=REPORT-ONLY; fi
     jq -r --arg bar "$min_msi" --arg cbar "$min_cmsi" --arg word "$word" "$agg_prog"'
-        | def row($label; $o): "| \($label) | \($o.eff) | \($o | detected) | \($o.escaped) | \($o.not_covered) | \($o | msi | fl)% | \($o | cmsi | fl)% |";
-        "| shard | mutants | detected | escaped | not covered | MSI | covered MSI |",
-        "|---|---|---|---|---|---|---|",
+        | header,
         ($rows[] | row(.shard; .)),
         row("aggregate"; $agg),
         "",

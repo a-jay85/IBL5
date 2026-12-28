@@ -179,6 +179,28 @@ def _group_gone(pgid: int, deadline: float) -> bool:
         time.sleep(0.01)
 
 
+@contextlib.contextmanager
+def _sigterm_deferred():
+    """Hold a SIGTERM until the block ends, then deliver it to the installed handler.
+
+    Between Popen's fork and the _LIVE_PGIDS add, the handler cannot see the new child,
+    and its os._exit would leave that child running. Python runs signal handlers on the
+    main thread and only lets that thread swap them, so a worker's spawn is not covered.
+    """
+    prev = signal.getsignal(signal.SIGTERM)
+    if threading.current_thread() is not threading.main_thread() or not callable(prev):
+        yield
+        return
+    pending = []
+    signal.signal(signal.SIGTERM, lambda signum, frame: pending.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+        if pending:
+            signal.raise_signal(signal.SIGTERM)
+
+
 def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     """Run argv with its own process group, always reaping the group on exit.
 
@@ -188,12 +210,13 @@ def _run_reaped(argv, stdin_text, timeout, cwd, env, errors=None, text=True):
     text=False returns bytes unchanged, for callers that write output back verbatim.
     """
     started = time.time()
-    proc = subprocess.Popen(
-        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
-    )
-    _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
-    _LIVE_PGIDS.add(proc.pid)
+    with _sigterm_deferred():
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=text, cwd=cwd, env=env, start_new_session=True, errors=errors if text else None,
+        )
+        _LIVE_CHILDREN[proc.pid] = (proc, list(argv), started)
+        _LIVE_PGIDS.add(proc.pid)
     try:
         out, err = proc.communicate(stdin_text, timeout=timeout)
         return subprocess.CompletedProcess(argv, proc.returncode, out, err)
@@ -238,9 +261,22 @@ def run_bounded(argv, *, step, timeout, cwd=None, stdin_text=None, env=None, err
 PERSIST_TOOLS = ("Write", "Edit", "NotebookEdit", "Bash")
 
 
+# Inherited, these point a child's git at the caller's repo instead of its cwd. Twin of
+# backlog_eval.GIT_LOCATION_ENV, which this module cannot import (backlog_eval leads back here).
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
+
+
+def _inherited_env() -> dict:
+    """The parent env a claude child starts from: headless, minus the git location variables."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+    env["CLAUDE_HEADLESS"] = "1"
+    return env
+
+
 def _tooled_env(allowed_tools, denied_tools) -> dict:
     """Subprocess env for a tooled call. Write-less calls opt out of the persist gate."""
-    env = {**os.environ, "CLAUDE_HEADLESS": "1"}
+    env = _inherited_env()
     usable = set(allowed_tools) - set(denied_tools or ())
     if usable.isdisjoint(PERSIST_TOOLS):
         env["PERSIST_GATE_SKIP"] = "1"
@@ -400,7 +436,7 @@ class ClaudeCli:
                     ["claude", "-p", "--model", model_id, "--output-format", "json",
                      "--max-turns", "1", "--tools", ""],
                     attempt_prompt, DEFAULT_TIMEOUT, self.workdir,
-                    self._child_env({**os.environ, "CLAUDE_HEADLESS": "1"}, model_id),
+                    self._child_env(_inherited_env(), model_id),
                 )
                 refused = refusal_in(proc.stdout)
                 note_refusal(refused, purpose, model)

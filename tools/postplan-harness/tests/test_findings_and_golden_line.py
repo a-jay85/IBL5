@@ -315,6 +315,13 @@ def test_unusable_golden_change_with_no_fallback_writes_nothing(monkeypatch, val
     assert _written(monkeypatch, value) is None
 
 
+def test_golden_change_comment_never_reaches_the_pr_body(monkeypatch):
+    assert _written(monkeypatch, "short # this comment pads it out") is None
+    assert _written(monkeypatch, "# explain the move here") is None
+    body = _written(monkeypatch, f"{GC_REASON} # note")
+    assert body == f"PR body\n\nGolden-change: {GC_REASON}\n"
+
+
 def test_good_golden_change_beats_every_fallback(monkeypatch):
     body = _written(monkeypatch, GC_REASON, lift=True, parity=True)
     assert body == f"PR body\n\nGolden-change: {GC_REASON}\n"

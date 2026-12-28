@@ -1,6 +1,6 @@
 ---
 description: Steps 4 and 5 of plan/SKILL.md (the matrix-validation gates and the plan-file write), Read on demand by the /plan orchestrator once at the start of Step 4 and never preloaded.
-last_verified: 2026-12-23
+last_verified: 2026-12-24
 ---
 
 This file is Read-on-demand only. The Step 4 and Step 5 stubs in `.claude/skills/plan/SKILL.md` cite it by name. Read it once, when the architect's last section has returned. You then hold it through Step 5.
@@ -45,7 +45,7 @@ After receiving the Plan agent's output, check these gates yourself. Do not dele
     - **(c) A correctly-authored manual row that covers something else.** The mere presence of a `Truly-manual` row does **not** satisfy this gate. A row about copy tone or visual polish is not coverage of whether the automation fires or the links resolve. Match rows to *behaviors*, never to counts. <!-- slop-ok -->
     - **(d) Named and never run.** A row whose CI check the PR's own diff never triggers. The matrix names a CI-run check (`bin/test-*`, `bin/check-*`, a workflow job), but the plan's changed-file set does not match the `changes:` path filter of the job that runs it, so the check never executes on the PR. The plan must either add the path to that job's filter or move the check to an always-run job, as a numbered phase.
 
-    **Resolution.** Dissolving this gate means building a pre-prod exercise path. Deleting the row, weakening it, or moving it to a non-gating note dissolves nothing. Apply the Step 4.5 **reducible / intrinsic** split verbatim, and expect the line to run *through the middle of one feature*:
+    **Resolution.** Dissolving this gate means building a pre-prod exercise path. Deleting the row, weakening it, or moving it to a non-gating note dissolves nothing. Split the feature into its **reducible** and **intrinsic** parts, and expect the line to run *through the middle of one feature*:
     - **Reducible — build the path.** The integration's **logic** is almost always reducible. Concretely: invoke the tick script's body one-shot against the worktree stack; add or use a `--dry-run` / `--once` flag (`bin/sim-recap-tick` already ships `--dry-run --sim=N`, which touches no queue row and performs no DB write — copy that shape rather than inventing one); a record-and-replay harness over a real captured response; a scoped live-service smoke run against a test channel/queue; `workflow_dispatch` / `workflow_call` on the PR branch; a `deploy-rehearsal`-style prod-clone dry-run; a DatabaseIntegration test for the migration half. <!-- slop-ok -->
     - **Intrinsic — narrow, and this is precisely what the marker is for.** Only two slices are genuinely intrinsic: **scheduling** (the launchd/cron registration itself firing on the prod box on its schedule — `bin/sim-recap-cron-setup`, `bin/bug-pipeline-cron-setup`) and the **network / credential boundary** (an endpoint reachable only on the prod tailnet; a secret that exists only in the prod environment). <!-- slop-ok -->
     - **Split the behavior — the move that dissolves most of these gaps.** A plan may claim the intrinsic exception for the scheduling / reachability slice **only**, and must still build the pre-prod path for the logic slice. "The daemon can't run on my laptop" is a claim about *registration*, not about the code the daemon runs. <!-- slop-ok -->
@@ -125,7 +125,7 @@ The implementation then runs at Sonnet (cheaper, verified-equivalent quality on 
 
 ### Merges and golden changes
 
-A plan carries no merge verdict. An interactive implementation session, once it verifies complete, auto-fires a detached `/post-plan` via `bin/post-plan-now --auto`, which opens the PR and runs one slim review seat and CI. Post-plan arms auto-merge unless the slim review seat holds the PR (ADR-0328), the /pr-review done marker is missing (ADR-0332) or the outcome verdict holds it (ADR-0336). Required checks, plus the `human-approved` label on a UI diff, decide the merge. When the plan changes a golden snapshot or a JSB capture, add `golden_change: <why the baseline moved>` to the **same** line-1 frontmatter block (15+ characters). For an engine golden or a JSB capture, post-plan copies it into the PR body's Golden-change line:
+A plan carries no merge verdict. An interactive implementation session, once it verifies complete, auto-fires a detached `/post-plan` via `bin/post-plan-now --auto`, which opens the PR and runs one slim review seat and CI. Post-plan arms auto-merge unless the slim review seat holds the PR (ADR-0328) or the /pr-review done marker is missing (ADR-0332). Required checks, plus the `human-approved` label on a UI diff, decide the merge. When the plan changes a golden snapshot or a JSB capture, add `golden_change: <why the baseline moved>` to the **same** line-1 frontmatter block (15+ characters). For an engine golden or a JSB capture, post-plan copies it into the PR body's Golden-change line:
 
 ```
 ---

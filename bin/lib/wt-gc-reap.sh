@@ -3,8 +3,8 @@
 # `bin/cleanup --all` (ADR-0165 and its successor ADR, see bin/wt-gc-tick).
 #
 # This file is SOURCED by bin/wt-gc-tick only. It defines functions and sets
-# no shell option; nothing runs at source time. Bash 3.2: no mapfile, no
-# associative arrays, no ${var,,}.
+# no shell option; nothing runs at source time. It needs Bash 4.2 or
+# newer for the printf time format.
 #
 # Globals read from the tick: DRY_RUN, TMP_STATUS, TMP_OUT, WT_GC_REPO_ROOT,
 # and every WT_GC_* seam; log() writes the tick's log line. When
@@ -1398,74 +1398,150 @@ reap_tmp_packs() {
 
 # ── Step: idle repo copies in the system temp dirs ────────────────────────────
 # Agent sessions copy a whole checkout into a temp dir and leave it there. Only
-# the copy is deleted. Notes beside it in the same scratch folder stay, and so
-# does a copy with a note at its own top level. Copies are found up to two
+# the copy is deleted, and only when git already has every commit and every file
+# version in it. Notes beside it in the same scratch folder stay. Copies are found up to two
 # folders below a temp root.
+# _gc_path_under <list> <dir> [prefix] — 0 = a line of <list> is <dir> or a path
+# below it, 1 = none is, 2 = the check failed (keep).
+_gc_path_under() {
+    local rc=0
+    WTG_D="${3:-}$2" awk 'BEGIN { d = ENVIRON["WTG_D"]; l = length(d) }
+        $0 == d || substr($0, 1, l + 1) == d "/" { f = 1 }
+        END { exit !f }' <<< "$1" || rc=$?
+    [ "$rc" -le 1 ] || rc=2
+    return "$rc"
+}
+
 # _gc_tmp_in_use <dir> — 0 = a process has a file or cwd under <dir>, or names
 # it in its arguments, 1 = none does, 2 = cannot tell (keep).
 _gc_tmp_in_use() {
-    local dir="$1" open args
+    local dir="$1" open args rc=0
     _gc_have "$WT_GC_LSOF" || return 2
     # lsof can exit 1 and still print the table. An answer with no path at all
     # is a failed probe.
     open="$("$WT_GC_LSOF" -nP -Fn 2>/dev/null)" || true
     grep -q '^n/' <<< "$open" || return 2
-    if WTG_D="$dir" awk 'BEGIN { d = "n" ENVIRON["WTG_D"]; l = length(d) }
-            $0 == d || substr($0, 1, l + 1) == d "/" { f = 1 }
-            END { exit !f }' <<< "$open"; then return 0; fi
+    _gc_path_under "$open" "$dir" n || rc=$?
+    [ "$rc" -eq 1 ] || return "$rc"
     args="$(ps -Awwo args= 2>/dev/null)" && [ -n "$args" ] || return 2
     # /tmp/x and /private/tmp/x name the same dir on macOS.
-    if grep -qF -- "${dir#/private}" <<< "$args"; then return 0; fi
-    return 1
+    rc=0; grep -qF -- "${dir#/private}" <<< "$args" || rc=$?
+    [ "$rc" -le 1 ] || rc=2
+    return "$rc"
 }
 
-# _gc_tmp_own_commits <copy> — 0 = a repo inside <copy> has a branch, stash or
-# HEAD commit that neither main checkout holds, 1 = none, 2 = cannot tell (keep).
-# Reads clones, bare repos (a HEAD file beside objects/), linked worktrees, and
-# the HEAD of every worktree linked to a repo it finds.
-_gc_tmp_own_commits() {
-    local copy="$1" found g shas head wts repo out
-    found="$(find "$copy" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null)" || return 2
+# _gc_not_in_main <object ids> — print the ids that neither main checkout holds.
+# Returns 2 when a lookup fails.
+_gc_not_in_main() {
+    local ids="$1" repo out
+    # An unborn HEAD is listed as all zeros.
+    ids="$(sed -e '/^$/d' -e '/^0*$/d' <<< "$ids")" || return 2
+    ids="$(sort -u <<< "$ids")" || return 2
+    for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
+        if [ -z "$ids" ]; then return 0; fi
+        [ -e "$repo/.git" ] || continue
+        out="$(git -C "$repo" cat-file --batch-check <<< "$ids" 2>/dev/null)" && [ -n "$out" ] || return 2
+        ids="$(sed -n 's/ missing$//p' <<< "$out")" || return 2
+    done
+    if [ -n "$ids" ]; then printf '%s\n' "$ids"; fi
+}
+
+# _gc_tmp_git_dirs <copy> — print every .git entry and every HEAD file in <copy>.
+_gc_tmp_git_dirs() {
+    find "$1" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null
+}
+
+# _gc_tmp_own_git <copy> — 0 = a repo inside <copy> holds something a delete
+# would lose, with the reason in GC_TMP_WHY, 1 = none, 2 = cannot tell (keep).
+# A loss is a commit (branch, stash, reflog, or the HEAD of any linked worktree)
+# that neither main checkout holds, or a linked worktree outside <copy>, which
+# needs the repo to work.
+_gc_tmp_own_git() {
+    local copy="$1" found g gd ids part wts wt
+    GC_TMP_WHY=""
+    found="$(_gc_tmp_git_dirs "$copy")" || return 2
     while IFS= read -r g; do
         [ -n "$g" ] || continue
         case "$g" in
             */HEAD) g="${g%/HEAD}"; [ -d "$g/objects" ] || continue ;;
         esac
         if [ -f "$g" ]; then
-            head="$(sed -n 's/^gitdir: //p' "$g")" && [ -n "$head" ] || return 2
-            case "$head" in /*) ;; *) head="${g%/*}/$head" ;; esac
+            gd="$(sed -n 's/^gitdir: //p' "$g")" && [ -n "$gd" ] || return 2
+            case "$gd" in /*) ;; *) gd="${g%/*}/$gd" ;; esac
             # The repo it pointed at is gone, so no commit is left to lose.
-            [ -e "$head" ] || continue
-            g="$head"
+            [ -e "$gd" ] || continue
+            ids="$(git --git-dir="$gd" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
+        else
+            [ ! -d "$g/modules" ] || return 2
+            ids="$(git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
+            part="$(git --git-dir="$g" reflog show --all --format=%H 2>/dev/null)" || return 2
+            wts="$(git --git-dir="$g" worktree list --porcelain 2>/dev/null)" || return 2
+            ids="$ids"$'\n'"$part"
+            part="$(sed -n 's/^HEAD //p' <<< "$wts")" || return 2
+            ids="$ids"$'\n'"$part"
+            wts="$(sed -n 's/^worktree //p' <<< "$wts")" && [ -n "$wts" ] || return 2
+            while IFS= read -r wt; do
+                case "$wt/" in "$copy"/*) continue ;; esac
+                if [ -e "$wt" ]; then GC_TMP_WHY="linked worktree $wt needs it"; return 0; fi
+            done <<< "$wts"
         fi
-        shas="$(git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
-        head="$(git --git-dir="$g" rev-parse --verify -q HEAD 2>/dev/null)" || head=""
-        wts="$(git --git-dir="$g" worktree list --porcelain 2>/dev/null)" || return 2
-        wts="$(sed -n 's/^HEAD //p' <<< "$wts")" || return 2
-        shas="$(sort -u <<< "$shas"$'\n'"$head"$'\n'"$wts")" || return 2
-        # An unborn HEAD is listed as all zeros.
-        shas="$(sed -e '/^$/d' -e '/^0*$/d' <<< "$shas")" || return 2
-        for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
-            if [ -z "$shas" ]; then break; fi
-            [ -e "$repo/.git" ] || continue
-            out="$(git -C "$repo" cat-file --batch-check <<< "$shas" 2>/dev/null)" && [ -n "$out" ] || return 2
-            shas="$(sed -n 's/ missing$//p' <<< "$out")" || return 2
-        done
-        if [ -n "$shas" ]; then return 0; fi
+        ids="$(_gc_not_in_main "$ids")" || return 2
+        if [ -n "$ids" ]; then GC_TMP_WHY="commits found nowhere else"; return 0; fi
     done <<< "$found"
     return 1
 }
 
+# _gc_tmp_unsaved_file <copy> <scratch index> — 0 = <copy> holds a file whose
+# content neither main checkout has in git (GC_TMP_WHY), 1 = none, 2 = cannot
+# tell (keep). Files that .gitignore covers, such as vendor/, are not checked.
+# jsb-native/ and every nested clone are checked as roots of their own, because
+# the outer repo ignores or skips them.
+_gc_tmp_unsaved_file() {
+    local copy="$1" index="$2" main dirs d ids
+    GC_TMP_WHY=""
+    command -v python3 >/dev/null 2>&1 || return 2
+    main="$(git -C "$WT_GC_REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" || return 2
+    dirs="$(_gc_tmp_git_dirs "$copy")" || return 2
+    dirs="$(sed -n 's#/\.git$##p' <<< "$dirs")" || return 2
+    if [ -d "$copy/jsb-native" ]; then dirs="$dirs"$'\n'"$copy/jsb-native"; fi
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        # The index file does not exist, so git lists every file as untracked.
+        ids="$(set -o pipefail
+            GIT_INDEX_FILE="$index" git -C "$d" --git-dir="$main" --work-tree="$d" \
+                    ls-files -z --others --exclude-standard 2>/dev/null \
+                | python3 -I -c '
+import hashlib, os, sys
+root = os.fsencode(sys.argv[1])
+for name in filter(None, sys.stdin.buffer.read().split(b"\0")):
+    path = os.path.join(root, name)
+    if name.endswith(b"/") and os.path.lexists(path + b".git"):
+        continue  # a nested clone, checked as its own root
+    if os.path.islink(path):
+        data = os.readlink(path)
+    else:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    print(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest())
+' "$d" 2>/dev/null)" || return 2
+        ids="$(_gc_not_in_main "$ids")" || return 2
+        if [ -n "$ids" ]; then
+            GC_TMP_WHY="$(grep -c '' <<< "$ids") file version(s) not in git"; return 0
+        fi
+    done <<< "$copy"$'\n'"$dirs"
+    return 1
+}
+
 # _gc_tmp_foreign_entry <copy> <known names> — 0 = <copy> holds a top-level
-# entry that neither repo tracks, such as a report (name in GC_TMP_FOREIGN),
+# entry that neither repo tracks, such as a report (GC_TMP_WHY),
 # 1 = it holds only repo entries, 2 = cannot tell (keep).
 _gc_tmp_foreign_entry() {
     local copy="$1" known="$2" list e
-    GC_TMP_FOREIGN=""
+    GC_TMP_WHY=""
     list="$(find "$copy" -mindepth 1 -maxdepth 1 2>/dev/null)" && [ -n "$list" ] || return 2
     while IFS= read -r e; do
         e="${e##*/}"
-        case $'\n.git\n'"$known"$'\n' in *$'\n'"$e"$'\n'*) ;; *) GC_TMP_FOREIGN="$e"; return 0 ;; esac
+        case $'\n.git\n'"$known"$'\n' in *$'\n'"$e"$'\n'*) ;; *) GC_TMP_WHY="holds $e, which is not a repo file"; return 0 ;; esac
     done <<< "$list"
     return 1
 }
@@ -1478,8 +1554,8 @@ reap_tmp_copies() {
     fi
     log "step tmp-copies threshold=${WT_GC_TMP_DAYS}d"
     local -a roots
-    local root real marks mark copy top name ref recent registered part repo tmp_now rc
-    local known="" last_top="" top_ok=0 n=0 failed=0
+    local root real marks copy top name ref recent registered part repo tmp_now rc
+    local known="" last_top="" last_kept="" top_ok=0 n=0 failed=0
     tmp_now="${WT_GC_TMP_NOW:-$(date +%s)}"
     case "$tmp_now" in ''|*[!0-9]*) log "invalid WT_GC_TMP_NOW '$tmp_now' — step skipped (fail-closed)"; return 1 ;; esac
     tmp_now=$((10#$tmp_now))
@@ -1511,10 +1587,19 @@ reap_tmp_copies() {
         # is not in the list, so it is kept.
         marks="$(find "$real" -mindepth 2 -maxdepth 4 \( -name .git -o -name node_modules \) -prune \
             -o -type d \( -path '*/ibl5/classes' -o -path '*/parity/recordings' \) -prune -print 2>/dev/null)" || true
-        while IFS= read -r mark <&3; do
-            [ -n "$mark" ] || continue
-            copy="${mark%/*/*}"
-            case "$copy" in "$real"/?*) ;; *) log "tmp-copies keep $mark: not in a scratch folder"; continue ;; esac
+        # Sorted with / as the lowest byte, so an outer copy is followed at once by
+        # the copies inside it: a, a/b, a-c.
+        marks="$(sed 's#/[^/]*/[^/]*$##' <<< "$marks")" || { rm -f "$ref"; return 1; }
+        marks="$(tr / '\001' <<< "$marks")" || { rm -f "$ref"; return 1; }
+        marks="$(LC_ALL=C sort -u <<< "$marks")" || { rm -f "$ref"; return 1; }
+        marks="$(tr '\001' / <<< "$marks")" || { rm -f "$ref"; return 1; }
+        last_kept=""
+        while IFS= read -r copy <&3; do
+            [ -n "$copy" ] || continue
+            case "$copy" in "$real"/?*) ;; *) log "tmp-copies keep $copy: not in a scratch folder"; continue ;; esac
+            if [ -n "$last_kept" ]; then
+                case "$copy" in "$last_kept"/*) continue ;; esac
+            fi
             name="${copy#"$real"/}"; top="$real/${name%%/*}"
             if [ "$top" != "$last_top" ]; then
                 last_top="$top"; top_ok=0
@@ -1523,11 +1608,12 @@ reap_tmp_copies() {
                     log "tmp-copies keep $top: unreadable"; continue
                 fi
                 if [ -n "$recent" ]; then log "tmp-copies keep $top: recent"; continue; fi
-                if WTG_D="$top" awk 'BEGIN { d = ENVIRON["WTG_D"]; l = length(d) }
-                        $0 == d || substr($0, 1, l + 1) == d "/" { f = 1 }
-                        END { exit !f }' <<< "$registered"; then
-                    log "tmp-copies keep $top: registered worktree"; continue
-                fi
+                rc=0; _gc_path_under "$registered" "$top" || rc=$?
+                case "$rc" in
+                    0) log "tmp-copies keep $top: registered worktree"; continue ;;
+                    1) ;;
+                    *) log "tmp-copies keep $top: probe error"; continue ;;
+                esac
                 rc=0; _gc_tmp_in_use "$top" || rc=$?
                 case "$rc" in
                     0) log "tmp-copies keep $top: in use"; continue ;;
@@ -1537,17 +1623,16 @@ reap_tmp_copies() {
                 top_ok=1
             fi
             [ "$top_ok" = 1 ] && [ -d "$copy" ] || continue
+            # Kept until every check below clears it, so nothing inside it is
+            # judged as a copy of its own.
+            last_kept="$copy"
             rc=0; _gc_tmp_foreign_entry "$copy" "$known" || rc=$?
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_own_git "$copy" || rc=$?; fi
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_unsaved_file "$copy" "$ref.index" || rc=$?; fi
             case "$rc" in
-                0) log "tmp-copies keep $copy: holds $GC_TMP_FOREIGN, which is not a repo file"; continue ;;
+                0) log "tmp-copies keep $copy: $GC_TMP_WHY"; continue ;;
                 1) ;;
-                *) log "tmp-copies keep $copy: unreadable"; continue ;;
-            esac
-            rc=0; _gc_tmp_own_commits "$copy" || rc=$?
-            case "$rc" in
-                0) log "tmp-copies keep $copy: commits found nowhere else"; continue ;;
-                1) ;;
-                *) log "tmp-copies keep $copy: git probe error"; continue ;;
+                *) log "tmp-copies keep $copy: probe error"; continue ;;
             esac
             if ! _gc_do rm -rf -- "$copy"; then log "tmp-copies delete failed $copy"; failed=1; continue; fi
             if [ "${DRY_RUN:-0}" != 1 ]; then n=$((n + 1)); log "tmp-copies deleted $copy"; fi

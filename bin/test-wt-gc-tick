@@ -3042,6 +3042,16 @@ git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/class
 git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null
 git -C "$R/linkedwt" "${TCG[@]}" commit -q --allow-empty -m mine
 mkdir -p "$R/linkedwt/ibl5/classes"
+# One folder per way a delete could lose work. Each must stay.
+mkdir -p "$R/draft/ibl5/classes" "$R/capture/parity/recordings" "$R/outer/ibl5/classes" \
+    "$R/outer/jsb-native/parity/recordings" "$R/outer-x/ibl5/classes" "$CD/busy"
+printf 'new\n' > "$R/draft/ibl5/classes/New.php"
+printf '{}\n' > "$R/capture/parity/recordings/new.json"
+printf 'findings\n' > "$R/outer/report.md"; printf 'findings\n' > "$R/outer-x/report.md"
+for c in edited reset hub; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
+printf 'edit\n' > "$R/edited/ibl5/x"
+git -C "$R/reset" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/reset" reset -q --hard HEAD~1
+git -C "$R/hub" worktree add -q --detach "$CD/busy/wt" 2>/dev/null
 git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
 printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
 printf 'p1\nn%s\n' "$R/held/x" > "$CD/lsof-held"
@@ -3069,7 +3079,8 @@ rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
 chk_rc TC1 0
 for c in bare notes/repo jsb known; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
 for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
-    mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r; do
+    mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
+    draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3078,15 +3089,20 @@ log_has "tmp-copies keep $R/named: in use" || note_err "process argument not nam
 log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered worktree not named"
 log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
 log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"
-for c in linked linkedwt barerepo; do
+log_has "tmp-copies keep $R/hub: linked worktree $CD/busy/wt needs it" || note_err "outside worktree not named"
+for c in draft capture edited; do
+    log_has "tmp-copies keep $R/$c: 1 file version\\(s\\) not in git" || note_err "$c unsaved file not named"
+done
+log_has "tmp-copies keep $R/linked: linked worktree $R/linkedwt needs it" || note_err "linked worktree not named"
+for c in linkedwt barerepo reset; do
     log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
 done
-log_has "tmp-copies keep $R/ibl5/classes: not in a scratch folder" || note_err "root-level copy not refused"
+log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
 log_has 'tmp-copies done deleted=4' || note_err "count is not 4"
 # A failing sort must read as "cannot tell", never as "no own commits".
-mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
+mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\n[ "${LC_ALL:-}" = C ] && exec /usr/bin/sort "$@"\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
 rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -- --force
-log_has "tmp-copies keep $R/own: git probe error" || note_err "failing sort not kept"
+log_has "tmp-copies keep $R/own: probe error" || note_err "failing sort not kept"
 [ -d "$R/own/ibl5" ] || note_err "a failing sort deleted own commits"
 kill "$SLEEPER_PID" 2>/dev/null; SLEEPER_PID=""
 mkdir -p "$R/stuck/ibl5/classes/ro"; : > "$R/stuck/ibl5/classes/ro/f"; chmod 555 "$R/stuck/ibl5/classes/ro"

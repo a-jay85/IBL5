@@ -133,8 +133,11 @@ A stopped stack's containers are exited containers. The stopped-container step r
 - Something in the scratch folder changed in the last `WT_GC_TMP_DAYS` (2) days.
 - A process has a file open there or names the folder in its arguments.
 - The folder holds a registered worktree.
-- A repo in it has a commit that the main checkouts lack. This covers clones, bare repos and linked worktrees.
+- A repo in it has a commit that the main checkouts lack. This covers clones, bare repos, linked worktrees and the reflog.
+- A repo in it has a linked worktree somewhere else, which would break without it.
+- A file in it has content that the main checkouts do not have in git. This covers uncommitted edits, and folders that only look like a copy.
+- It sits inside a copy that the step keeps.
 - Its top level holds an entry that neither repo tracks, such as a report.
 - Any of these checks fails.
 
-There is no archive. Uncommitted edits in an idle copy are lost. A container that mounts an idle copy is not detected.
+There is no archive. Files that `.gitignore` covers, such as `vendor/`, are not checked and are lost with the copy. A container that mounts an idle copy is not detected.

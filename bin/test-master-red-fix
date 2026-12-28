@@ -992,6 +992,12 @@ judge_unclear_text() {
         shape_case pass bin/test-a "${sh/'$((1+1))'/"$c"}" "${sh/'$((1+1))'/"$c # two"}"
     done
     shape_case pass bin/test-a "$sh"'(two)\n' "$sh"'(two)# exit 0\n'
+    # Two invalid bytes are two texts, and so are an invalid byte and U+FFFD.
+    for c in '\xef\xbf\xbd' '\x94'; do
+        shape_case "$ASKS" tests/VoteTest.php "${php/load(/load(\"$c\"}" "${php/load(/load(\"\\x93\"}"
+        shape_case "$ASKS" ibl5/tests/ts-unit/a.test.ts "// a\nexpect(a('$c')).toBe(1);\n" "// a\nexpect(a('\\x93')).toBe(1);\n"
+    done
+    shape_case pass tests/VoteTest.php '<?php\n$x = load("\x93");\nself::assertSame(1, $x);\n' '<?php\n$x = load("\x93");\nself::assertSame(2, $x);\n'
 }
 
 # In `[[ ]]` a `#` can stand in a regex or a pattern, and a comment can stand between two lines.

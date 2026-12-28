@@ -1468,8 +1468,8 @@ class LiveGit:
         ancestor: a parent that amended its last commit moves the merge-base below
         commits that are still the parent's. Neither wins when HEAD holds origin/<parent>
         and the parent dropped the commit: those changes merge with this branch, so the
-        base is then origin/<parent> (backlog#2747). Unstacked or no usable record:
-        the resolver's answer."""
+        base is then origin/<parent> (backlog#2747). Unstacked: the
+        resolver's answer. With no usable record, the dropped-commit check still runs on it."""
         rb = self._stacked_base(for_copy=True)
         rec = self._recorded_parent_base()
         base = rec if rb == MASTER_REVIEW_BASE else rb

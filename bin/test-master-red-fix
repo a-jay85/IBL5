@@ -256,7 +256,7 @@ judge_gate_path() {
         .shellcheckrc bin/lib/shellcheckrc .editorconfig ibl5/bunfig.toml pytest.ini tools/tox.ini setup.cfg pyproject.toml \
         bin/orphan-css-baseline.txt bin/regen-baselines ibl5/coverage-baseline.json ibl5/phpstan-baseline-counts.json \
         ibl5/phpstan-tests-baseline.neon ibl5/migrations/000_baseline_schema.sql ibl5/bin/check-baseline-drift \
-        ibl5/config/schema-assertions.php \
+        ibl5/config/schema-assertions.php ibl5/docs/schema/current-schema.sql bin/overlap-update-branch \
         bin/db-migrate bin/merge-master-to-prod bin/predeploy-db-snapshot bin/promote-master-to-production \
         ibl5/classes/Cli/LighthouseBaselineCommitResolver.php ibl5/classes/Maintenance/BaselineDriftChecker.php \
         ibl5/classes/Maintenance/PhpstanBaselineCounter.php .github/workflows/update-baselines.yml \
@@ -992,6 +992,22 @@ judge_unclear_text() {
         shape_case pass bin/test-a "${sh/'$((1+1))'/"$c"}" "${sh/'$((1+1))'/"$c # two"}"
     done
     shape_case pass bin/test-a "$sh"'(two)\n' "$sh"'(two)# exit 0\n'
+}
+
+# In `[[ ]]` a `#` can stand in a regex or a pattern, and a comment can stand between two lines.
+# shellcheck disable=SC2016 # the file texts keep their variables
+judge_hash_in_condition() {
+    local fewer="has fewer assertions than before" changed="changes more of a test than comments and expected literals" c lines
+    judge_repo; KEEP="$BASE"
+    for c in '[[ "$h" =~ ^(#+) ]]' '[[ "$h" =~ x|# ]]' '[[ "$h" =~ ^( #+) ]]' '[[ "$h" = @(#|x) ]]'; do
+        lines="$c || exit 1\\nh_eq rows 3 \"\$n\"\\n[[ -n \"\$z\" ]]\\nh_done\\n"
+        shape_case "$fewer" bin/test-a "$lines" "${lines/'h_eq rows 3 "$n"\n'/}"
+        shape_case "$EXITS" bin/test-a "$lines" "${lines/exit 1/exit 0}"
+        shape_case pass bin/test-a "$lines" "${lines/exit 1/exit 1 # two}"
+    done
+    lines='[[ -n "$out" && # both must be set\n    -n "$rc" ]] || BAD=1\nh_eq bad 0 "$BAD"\nh_done\n'
+    shape_case "$changed" bin/test-a "$lines" "${lines/'-n "$rc"'/-n x}"
+    shape_case pass bin/test-a "$lines" "${lines/both must/each has to}"
 }
 
 # edit <want> <file> <new text>: change one file of BASE. <want> is `pass` or the reason.
@@ -1935,7 +1951,7 @@ dry_run_usage() {
 }
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
-    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
+    judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_hash_in_condition judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
     brief_fence brief_missing_log brief_unreadable_runs brief_counts_lost_runs brief_missing_commits brief_keeps_new_commits brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none

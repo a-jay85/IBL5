@@ -87,6 +87,25 @@ case_named_before() {
     _edit .github/workflows/e2e.yml; _run
     _clean "base doc already names the file"
 }
+case_renamed_rule() {
+    g mv .claude/rules/visual-review-prs.md .claude/rules/visual-review.md
+    _edit bin/plan-now; _run
+    _clean "a renamed rule keeps the names it had"
+    _add visual-review "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "a renamed rule that names one more file" visual-review "$CI_YML"
+}
+case_moved_section() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'See visual-detail.md.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _clean "a section moved into a new detail rule"
+}
+case_copied_name() {
+    _add visual-review-prs 'One more line.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _flagged "a new rule that repeats a name another rule keeps" visual-detail bin/plan-now
+}
 case_prefix_name() {
     _add visual-review-prs '`bin/plan`'; _edit bin/plan; _run
     _flagged "bin/plan-now in the base does not count as bin/plan" visual-review-prs bin/plan
@@ -149,6 +168,31 @@ case_missing_base_local() {
         else h_fail "local skip is printed ($v)" "$OUT"; fi
     done
 }
+# _merge_ref: HEAD becomes a PR merge ref on BASE whose master has since moved on, with
+# no shared history left, as in a depth-2 checkout after a depth-1 fetch.
+_merge_ref() {
+    local pr tip
+    g commit -q -am pr
+    pr="$(g rev-parse HEAD)"
+    g reset -q --hard "$BASE"
+    g mv bin/plan-now bin/plan-later
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-later`.'
+    g add -A
+    tip="$(g commit-tree "$(g write-tree)" -m tip </dev/null)"
+    g update-ref refs/remotes/origin/master "$tip"
+    g reset -q --hard "$BASE"
+    g merge -q --no-ff -m merge "$pr"
+}
+case_moved_master() {
+    _edit bin/plan; _merge_ref
+    _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
+    _clean "master's later rename is not this PR's edit"
+}
+case_moved_master_flags() {
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"; _merge_ref
+    _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
+    _flagged "the PR's own edit is still found" visual-review-prs "$CI_YML"
+}
 case_base_ref() {
     _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
     g commit -q -am parent
@@ -157,8 +201,8 @@ case_base_ref() {
     _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
 }
 
-ALL=(pr4712 pr4657 glob_fix unchanged_file named_before prefix_name opt_out short_reason arrow_reason
-    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local base_ref)
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out short_reason arrow_reason
+    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local moved_master moved_master_flags base_ref)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
 for c in "${CASES[@]}"; do
     [[ " ${ALL[*]} " == *" $c "* ]] || { echo "unknown case: $c" >&2; exit 2; }

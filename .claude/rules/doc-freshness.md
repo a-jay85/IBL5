@@ -43,7 +43,7 @@ A companion with no live trigger is **Read-on-demand only**. That is legitimate 
 
 ### Paths coverage (`.claude/rules/*` only)
 
-Check 3b in `bin/check-rules-byte-budget` fails a change that edits a source file and newly names that file in a path-scoped rule whose globs miss it. Such a rule never loads for the file it describes. The check reads the words inside backticks in the rule body and skips fenced blocks. It ignores markdown targets, always-loaded rules, and files that the base version of the rule already names.
+Check 3b in `bin/check-rules-byte-budget` fails a change that edits a source file and newly names that file in a path-scoped rule whose globs miss it. Such a rule never loads for the file it describes. The check reads the words inside backticks in the rule body and skips fenced blocks. It ignores markdown targets, always-loaded rules, files that the base version of the rule already names, and files named on a line that the change removes from a rule, such as a moved section.
 
 To fix a hit, add the file or its directory to `paths:`. For a passing mention, end the line with `<!-- paths-ok: <reason, 15+ characters> -->`. One marker covers that file for the whole rule.
 

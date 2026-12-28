@@ -289,8 +289,13 @@ elif ! git rev-parse --verify --quiet "origin/$_BASE_BRANCH" >/dev/null 2>&1; th
   git fetch origin "$_BASE_BRANCH" 2>/dev/null || true
 fi
 # Narrow to the merge-base so master's newer rules are not read as this branch's.
-# A shallow CI checkout has no merge-base; it falls back to the tip fetched above.
+# A shallow CI checkout can lack one: master moved on after the PR's merge ref was
+# built. There HEAD is that merge, and its first parent is the master it was built on.
+# Without a merge-base or a merge ref it falls back to the tip fetched above.
 _DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
+if [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null 2>&1; then
+  _DIFF_BASE="$(git rev-parse --verify --quiet 'HEAD^1' 2>/dev/null || true)"
+fi
 [ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
 _CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
 
@@ -328,7 +333,8 @@ done
 # ─── Check 3b: paths coverage (CHANGESET-SCOPED) ───────────────────────────────
 # A path-scoped rule that describes a file none of its globs match never loads
 # when that file is edited. Flags a file when this change edits it, the rule body
-# names it in a code span, the base version of the rule did not name it, and no
+# names it in a code span, the base version of the rule did not name it, no line this
+# change removes from a rule named it (a renamed rule or a moved section), and no
 # paths: glob matches it. "New to the doc" stands in for "on an added line". Uses
 # Check 3's _DIFF_BASE, so both read one changeset. Untracked files count.
 #
@@ -396,10 +402,16 @@ _named_files() {
   ' "$1"
 }
 
+# _path_words: stdin split into path-like words, one per line, no trailing dots.
+_path_words() { tr -c 'A-Za-z0-9_./@+-' '\n' | sed 's/[.]*$//'; }
+
 cov_fail=0
 if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter=AMT "$_DIFF_BASE" -- 2>/dev/null | tr '\0' '\n')"; then
   _cov_new="$(git -C "$ROOT" ls-files -z --others --exclude-standard | tr '\0' '\n')" || _cov_new=''
   _cov_changed="$_cov_changed"$'\n'"$_cov_new"
+  # --no-renames shows a renamed rule as all lines removed.
+  _moved_words="$(git -C "$ROOT" diff -U0 --no-renames --no-color --no-ext-diff "$_DIFF_BASE" -- ':(glob).claude/rules/*.md' 2>/dev/null \
+    | awk '/^diff --git /{hunk=0} /^@@/{hunk=1; next} hunk && /^-/{print substr($0, 2)}' | _path_words)" || _moved_words=''
   while IFS= read -r _rel; do
     [[ "$_rel" =~ ^\.claude/rules/[^/]+\.md$ ]] || continue
     _globs="$(_rule_globs "$ROOT/$_rel")"
@@ -414,8 +426,9 @@ if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter
     if (( ${#_specs[@]} )); then
       _covered="$(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${_specs[@]}" | tr '\0' '\n')" || _covered=''
     fi
-    # Empty for a rule that is new in this change: every file it names is new to it.
-    _base_words="$(git -C "$ROOT" show "$_DIFF_BASE:$_rel" 2>/dev/null | tr -c 'A-Za-z0-9_./@+-' '\n' | sed 's/[.]*$//')" || _base_words=''
+    # A rule that is new in this change has only the words that moved out of a rule.
+    _base_words="$(git -C "$ROOT" show "$_DIFF_BASE:$_rel" 2>/dev/null | _path_words)" || _base_words=''
+    _base_words="$_base_words"$'\n'"$_moved_words"
     while IFS=$'\t' read -r _word _line _exempt; do
       [ "$_exempt" = no ] || continue
       grep -qxF -- "$_word" <<< "$_cov_changed" || continue

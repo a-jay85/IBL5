@@ -602,10 +602,12 @@ hs_trigger_trusted() {
 # rc 1 for anything but a full 40-hex SHA, or when the commit never arrives. nap_fn
 # replaces sleep in tests.
 hs_fetch_head() {
-  local dir="${1:-}" sha="${2:-}" nap="${3:-sleep}" try
+  local dir="${1:-}" sha="${2:-}" nap="${3:-sleep}" try depth=""
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # A depth-1 fetch cuts the history of a full clone, so only a shallow one gets it.
+  if [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then depth=--depth=1; fi # shallow-ok
   for try in 1 2 3; do
-    if git -C "$dir" fetch --no-tags --no-recurse-submodules --quiet --depth=1 origin "$sha" \
+    if git -C "$dir" fetch --no-tags --no-recurse-submodules --quiet ${depth:+"$depth"} origin "$sha" \
        && git -C "$dir" cat-file -e "$sha^{commit}"; then return 0; fi
     if [ "$try" -lt 3 ]; then "$nap" 5; fi
   done

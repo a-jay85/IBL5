@@ -159,6 +159,30 @@ if [ "$RC" -eq 0 ] && [ ! -f "$CASE/dm.log" ] && [ -f "$CASE/local/ibl5-2026-03-
   ok "g1 ssh fails 3 times then works -> copied, no DM"
 else fail g1 "rc=$RC out=$OUT"; fi
 
+# (g3) the clock is read after the pulls: hours can pass between two ssh attempts
+setup_case g3
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-14.sql.gz"   # 28.5h before NOW, 52.5h a day later
+echo 1 > "$CASE/rsync-fail-times"
+echo "$NOW_EPOCH" > "$CASE/clock"
+cat > "$CASE/bin/date" <<'STUB'
+#!/usr/bin/env bash
+# `date +%s` reads the case clock; every other call goes to the real date.
+[ "$*" = "+%s" ] && exec cat "$(dirname "$0")/../clock"
+PATH="${PATH#*:}" exec date "$@"
+STUB
+cat > "$CASE/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+# One retry wait moves the case clock a day on.
+clock="$(dirname "$0")/../clock"
+echo $(($(cat "$clock") + 86400)) > "$clock"
+STUB
+chmod +x "$CASE/bin/date" "$CASE/bin/sleep"
+unset DB_BACKUPS_PULL_NOW_EPOCH
+PATH="$CASE/bin:$PATH" run
+if [ "$RC" -eq 1 ] && grep -q 'STALE: .*is 52h old' <<< "$OUT" && grep -q 'ibl5-2026-03-14.sql.gz' "$CASE/dm.log" 2>/dev/null; then
+  ok "g3 a dump that went stale during the retries -> DM, exit 1"
+else fail g3 "rc=$RC out=$OUT"; fi
+
 # (g2) predeploy rsync failure still re-locks the already-pulled dailies
 setup_case g2
 mkgz "$CASE/remote/backups/db/ibl5-2026-03-15.sql.gz"

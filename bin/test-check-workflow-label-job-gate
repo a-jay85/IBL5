@@ -146,7 +146,8 @@ for cond in 'github.event.label.name' 'github.event.action' 'github.event.label.
   "contains(github.event.label.name, '')" "startsWith(github.event.label.name, '')" \
   "github.event.label.name && github.actor == 'x'" "github.event.action || github.actor == 'x'" \
   "contains(github.event.action, 'label')" "contains('unlabeled', github.event.action)" \
-  "startsWith(github.event.action, '')"; do
+  "startsWith(github.event.action, '')" \
+  "contains(github.event.pull_request.labels.*.name, github.event.label.name)"; do
   n=$((n + 1))
   own_bad "own-unpicked-$n [$cond]" "\${{ $cond }}"
 done
@@ -266,6 +267,39 @@ jobs_case trigger-both-one-named 1 'job a: FAIL' "$ON_BOTH" "$(j a "if: $NOT_PR"
 jobs_case trigger-both-named 0 'job a: pass (own if)' "$ON_BOTH" "$(j a "if: $NOT_PR && $NOT_T")"
 jobs_case trigger-flow-target 1 'job a: FAIL' 'on: { pull_request_target: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
 jobs_case trigger-flow-pr 0 'job a: pass (own if)' 'on: { pull_request: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
+
+# --- a list, prefix or substring test on the event name (PR #5323 review) ---
+n=0
+for cond in "contains(fromJSON('[\"push\",\"schedule\"]'), github.event_name)" \
+  "startsWith(github.event_name, 'workflow_')" "endsWith(github.event_name, 'dispatch')" \
+  "contains(github.event_name, 'schedule')" "contains('push schedule', github.event_name)" \
+  "contains(fromJSON('[\"pull_request_review\"]'), github.event_name)" \
+  "!contains(fromJSON('[\"pull_request\"]'), github.event_name)" "!startsWith(github.event_name, 'pull')" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) == true" \
+  "github.actor == 'y' && contains(fromJSON('[\"push\"]'), github.event_name)"; do
+  n=$((n + 1))
+  own_ok "event-call-gated-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in "contains(fromJSON('[\"push\",\"pull_request\"]'), github.event_name)" \
+  "contains(fromJSON('[\"push\",\"Pull_Request\"]'), github.event_name)" \
+  "startsWith(github.event_name, 'pull')" "endsWith(github.event_name, 'request')" \
+  "contains(github.event_name, 'request')" "contains(github.event_name, '')" \
+  "contains('push pull_request', github.event_name)" "contains(fromJSON(vars.EVENTS), github.event_name)" \
+  "contains(fromJSON('[\"pull\\u005frequest\"]'), github.event_name)" \
+  "startsWith(github.event_name, vars.EVENT)" "!contains(fromJSON('[\"push\"]'), github.event_name)" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) == false" \
+  "contains(fromJSON('[\"push\"]'), github.event_name) || github.actor == 'y'"; do
+  n=$((n + 1))
+  own_bad "event-call-open-$n [$cond]" "\${{ $cond }}"
+done
+NO_PR_CALL="!contains(fromJSON('[\"pull_request\"]'), github.event_name)"
+jobs_case event-call-target 1 'job a: FAIL' "$ON_T" "$(j a "if: \${{ $NO_PR_CALL }}")"
+jobs_case event-call-both-one-named 1 'job a: FAIL' "$ON_BOTH" "$(j a "if: \${{ $NO_PR_CALL }}")"
+jobs_case event-call-both-mixed 0 'job a: pass (own if)' "$ON_BOTH" "$(j a "if: \${{ $NO_PR_CALL && $NOT_T }}")"
+# A job with no needs: has no skipped need to run after.
+jobs_case always-without-needs 1 'job a: FAIL (its if: names no' "$ON_L" \
+  "$(j a "if: always() && github.actor == 'z'")"
 
 # --- needs results ---------------------------------------------------------------
 jobs_case result-gated 0 'job a: pass (result of gated needs)' "$ON_L" "$G

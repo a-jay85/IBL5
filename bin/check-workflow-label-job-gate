@@ -13,7 +13,8 @@
 #            negated test does not count, except action != 'labeled', and neither does an
 #            action test that admits 'labeled'), or tests
 #            github.event_name without admitting every pull_request event (a != test
-#            must name each trigger that lists labeled).
+#            must name each trigger that lists labeled; a contains(), startsWith() or
+#            endsWith() call must be false for each).
 #   needs:   it needs a gated job, and its if: cannot run after a skipped need.
 #   results: its if: does run after a skipped need (always(), !cancelled(), or a status
 #            function compared with == or !=), and every
@@ -202,6 +203,8 @@ function px_value(    t, d, word) {
 # owngate() rules on a != test against a literal, so that one is left in place.
 function picks(a, b, want,    lit) {
   if (b ~ /^-excludes-labeled/ || b ~ /^ *(== |!= *('|null))/ || a ~ / == *$/) return 1
+  # The label just added is already in the list of labels the pull request has.
+  if (a ~ /contains *\( *github\.event\.pull_request\.labels[^(),]*, *$/) return 0
   if (b ~ /^ *\)/ && a ~ /contains *\( *(fromJSON *\( *)?('[^']+'|[A-Za-z_][A-Za-z0-9_.*-]*) *\)? *, *$/)
     return want == "" || a !~ ("contains *\\( *'[^']*" want "[^']*' *, *$")
   if (a !~ /(contains|startsWith|endsWith) *\( *$/ || b !~ /^ *, *[^ ')]/ && b !~ /^ *, *'[^']+'/) return 0
@@ -262,6 +265,30 @@ function branches(s, j,    l, r) {
   return owngate(s) || (j != "" && resultgate(j, s))
 }
 
+# callout(s, e): one of the tests of s, joined by &&, is a contains(), startsWith() or
+# endsWith() call on github.event_name that is false when the event is e. The other
+# argument has to be a quoted string or a fromJSON() list written out in the call.
+function callout(s, e,    n, i, p, c, neg, fn, x, y, v) {
+  n = split(s, p, " && ")
+  for (i = 1; i <= n; i++) {
+    c = p[i]; neg = sub(/^!/, "", c)
+    if (c ~ /^contains\(fromJSON\('\[[^'\\]*\]'\), *github\.event_name\)$/) {
+      v = (index(tolower(c), "\"" e "\"") > 0)
+    } else if (c ~ /^(contains|startsWith|endsWith)\((github\.event_name, *'[^']*'|'[^']*', *github\.event_name)\)$/) {
+      fn = substr(c, 1, index(c, "(") - 1)
+      match(c, /'[^']*'/)
+      x = e; y = tolower(substr(c, RSTART + 1, RLENGTH - 2))
+      if (substr(c, length(fn) + 2, 1) == "'") { x = y; y = e }
+      if (fn == "contains") v = (y == "" || index(x, y) > 0)
+      else if (length(y) > length(x)) v = 0
+      else if (fn == "startsWith") v = (substr(x, 1, length(y)) == y)
+      else v = (substr(x, length(x) - length(y) + 1) == y)
+    } else continue
+    if (v == neg) return 1
+  }
+  return 0
+}
+
 # owngate(s): s, tests joined by && after pushnot(), keeps label events out.
 function owngate(s) {
   # A != test on the label name admits nearly every label event, so it gates nothing.
@@ -276,8 +303,8 @@ function owngate(s) {
   if (s ~ /github\.event\.action/ && s ~ /['"]labeled['"]/) return 0
   if (s ~ /github\.event\.action/) return 1
   # A != test counts only when it names every trigger that lists labeled.
-  if ((!onpr || s ~ /github\.event_name *!= *'pull_request'/) &&
-      (!ontarget || s ~ /github\.event_name *!= *'pull_request_target'/)) return 1
+  if ((!onpr || s ~ /github\.event_name *!= *'pull_request'/ || callout(s, "pull_request")) &&
+      (!ontarget || s ~ /github\.event_name *!= *'pull_request_target'/ || callout(s, "pull_request_target"))) return 1
   return s ~ /github\.event_name *== *'/ && s !~ /github\.event_name *== *'+pull_request(_target)?'/
 }
 
@@ -327,7 +354,7 @@ function resultgate(j, s,    id, head, tail, hit, i, c, a) {
 function reason(j) {
   if (iff[j] == "") return "no job-level if: and no needs: on a gated job"
   if (nn[j] == "") return "its if: is not an expression this check can read"
-  if (runsafter(j)) return "its if: runs even when gated needs are skipped"
+  if (need[j] != "" && runsafter(j)) return "its if: runs even when gated needs are skipped"
   return "its if: names no event, action or label gate"
 }
 

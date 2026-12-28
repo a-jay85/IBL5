@@ -320,12 +320,18 @@ function note_quoted_assignment(v, r,    x) {
     if (x != "" && x != v) { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
 }
 
-function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap) {
+# opens_script: the quote that ends s opens a script for bash -c, eval or trap.
+function opens_script(s) {
+    return s ~ /(^|[ \t;(){}&|])(-[A-Za-z]*c|eval|trap)[ \t]+["\047]$/
+}
+
+function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap, opens) {
     p = 1; last_end = 0
     while (match(substr(s, p), /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
         st = p + RSTART - 1; len = RLENGTH
         p = st + len
-        if (st > 1 && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
+        opens = opens_script(substr(s, 1, st - 1))
+        if (st > 1 && !opens && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
         # ${V=word} only supplies a default, so V still comes from outside.
         if (st > 2 && substr(s, st - 2, 2) == "${") continue
         quoted = in_quotes(i, st)
@@ -333,7 +339,7 @@ function scan_assignments(i, s,    p, q, st, len, last_end, pre, v, e, gap) {
         # A quoted script starts at its opening quote.
         q = 1
         if (quoted) for (q = st; q > 1 && in_text(i, q - 1); q--) { }
-        pre = substr(s, q, st - q)
+        pre = opens ? "" : substr(s, q, st - q)
         gap = last_end ? substr(s, last_end, st - last_end) : "x"
         if (gap !~ /^[ \t]*$/ && !command_position(pre)) continue
         v = substr(s, st, len - 1)

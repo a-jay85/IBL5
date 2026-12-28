@@ -1425,6 +1425,21 @@ SH
 flagged_body copy_in_quoted_script_flagged 3 <<'SH'
 bash -c 'set -e; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))' _ "$n"
 SH
+flagged_body copy_at_start_of_quoted_script_flagged 3 <<'SH'
+bash -c 'm="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))' _ "$n"
+SH
+flagged_body copy_at_start_of_eval_script_flagged 3 <<'SH'
+eval 'm=$1; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))'
+SH
+passing_body copy_at_start_that_normalizes_passes <<'SH'
+bash -c 'm="$1"; [[ "$m" =~ ^[0-9]+$ ]] || exit 2; m=$((10#$m)); echo $(( m + 1 ))' _ "$n"
+SH
+passing_body label_at_start_of_message_passes <<'SH'
+m=5
+[[ "$m" =~ ^[0-9]+$ ]] || exit 2
+echo "m=$1"
+echo $(( m + 1 ))
+SH
 passing_body quoted_script_that_rejects_zero_passes <<'SH'
 bash -c 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac; echo $(( n + 1 ))'
 SH

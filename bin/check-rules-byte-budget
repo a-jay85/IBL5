@@ -352,7 +352,7 @@ done
 # marker that opens inside a code span is an example of the syntax, so it exempts nothing.
 _named_files() {
   awk '
-    # Split a line into seg[]: even entries are code spans, odd ones the text around
+    # Split a paragraph into seg[]: even entries are code spans, odd ones the text around
     # them. Returns the entry count, always odd. A span closes at the next backtick
     # run of the same length, so ``x`` is read like `x`.
     function split_spans(s,   n, len, text, rest, pos) {
@@ -374,6 +374,46 @@ _named_files() {
       seg[++n] = text s
       return n
     }
+    # Read the held paragraph. Spans are paired over all of it, since a span may wrap onto
+    # the next line; words, line numbers and the marker are still taken line by line.
+    function flush(   n, i, j, m, p, at, part, piece, start, txt, ok, good, why, w, word) {
+      if (held == 0) return
+      n = split_spans(block); at = first; txt[at] = ""
+      # txt[]: each line with every "<" inside a code span blanked, so a quoted marker cannot match.
+      for (i = 1; i <= n; i++) {
+        start[i] = at
+        m = split(seg[i], piece, "\n")
+        for (p = 1; p <= m; p++) {
+          if (p > 1) txt[++at] = ""
+          part = piece[p]
+          if (i % 2 == 0) gsub(/</, " ", part)
+          txt[at] = txt[at] part
+        }
+      }
+      for (i = first; i <= at; i++) {
+        if (match(txt[i], /<!-- paths-ok:.*-->/)) {
+          why = substr(txt[i], RSTART + 14)
+          why = substr(why, 1, index(why, "-->") - 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", why)
+          ok = (length(why) >= 15)
+          if (ok) good[i] = 1
+        }
+      }
+      for (i = 2; i < n; i += 2) {
+        m = split(seg[i], piece, "\n")
+        for (p = 1; p <= m; p++) {
+          part = piece[p]; gsub(/[^A-Za-z0-9_.\/@+-]+/, " ", part)
+          at = split(part, word, " ")
+          for (j = 1; j <= at; j++) {
+            w = word[j]; sub(/[.]+$/, "", w); sub(/^([.]\/)+/, "", w)
+            if (w == "" || w ~ /[.]md$/) continue
+            if (!(w in line)) { line[w] = start[i] + p - 1; order[++total] = w }
+            if ((start[i] + p - 1) in good) exempt[w] = 1
+          }
+        }
+      }
+      held = 0
+    }
     /^---$/ && fm < 2 { fm++; next }
     fm < 2 { next }
     match($0, /^[[:space:]]*(```+|~~~+)/) {
@@ -381,40 +421,24 @@ _named_files() {
       rest = substr($0, RSTART + RLENGTH)
       # A backtick fence has no backtick after it; with one, the line is inline code.
       if (open != "" || run ~ /^~/ || rest !~ /`/) {
-        if (open == "") { open = run; next }
+        if (open == "") { flush(); open = run; next }
         if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
         next
       }
     }
     open != "" { next }
     {
-      n = split_spans($0)
-      # The line with every "<" inside a code span blanked, so a quoted marker cannot match.
-      text = seg[1]
-      for (i = 2; i <= n; i++) {
-        part = seg[i]
-        if (i % 2 == 0) gsub(/</, " ", part)
-        text = text part
-      }
-      ok = 0
-      if (match(text, /<!-- paths-ok:.*-->/)) {
-        why = substr(text, RSTART + 14)
-        why = substr(why, 1, index(why, "-->") - 1)
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", why)
-        ok = (length(why) >= 15)
-      }
-      for (i = 2; i < n; i += 2) {
-        gsub(/[^A-Za-z0-9_.\/@+-]+/, " ", seg[i])
-        m = split(seg[i], word, " ")
-        for (j = 1; j <= m; j++) {
-          w = word[j]; sub(/[.]+$/, "", w); sub(/^([.]\/)+/, "", w)
-          if (w == "" || w ~ /[.]md$/) continue
-          if (!(w in line)) { line[w] = FNR; order[++total] = w }
-          if (ok) exempt[w] = 1
-        }
-      }
+      line_text = $0
+      quoted = sub(/^[ \t]*>[> \t]*/, "", line_text)
+      if (line_text ~ /^[ \t]*$/) { flush(); next }
+      # A heading, a table row, a rule and a fence inside a quote each stand alone.
+      alone = (line_text ~ /^[ \t]*(#+([ \t]|$)|[|]|(---+|===+|[*][*][*]+|___+)[ \t]*$|~~~|```[^`]*$)/)
+      if (alone || (quoted && !in_quote) || line_text ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ || line_text ~ /^[ \t]*<!--/) flush()
+      if (held == 0) { first = FNR; block = line_text } else block = block "\n" line_text
+      held++; in_quote = quoted
+      if (alone || (block ~ /^[ \t]*<!--/ && line_text ~ /-->/)) flush()
     }
-    END { for (k = 1; k <= total; k++) { w = order[k]; printf "%s\t%d\t%s\n", w, line[w], (w in exempt) ? "ok" : "no" } }
+    END { flush(); for (k = 1; k <= total; k++) { w = order[k]; printf "%s\t%d\t%s\n", w, line[w], (w in exempt) ? "ok" : "no" } }
   ' "$1"
 }
 

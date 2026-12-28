@@ -196,6 +196,49 @@ case_fence_close() {
     _add visual-review-prs '```bash' 'x' '```' "\`$CI_YML\`"; _edit "$CI_YML"; _run
     _flagged "line after a closed fence is read" visual-review-prs "$CI_YML"
 }
+# A code span may wrap onto the next line.
+case_wrapped_span() {
+    _add visual-review-prs '' 'Set `A=1' 'B=2` and then edit `bin/plan` by hand.'; _edit bin/plan; _run
+    _flagged "a span after a wrapped one is read" visual-review-prs bin/plan
+}
+case_wrapped_span_prose() {
+    _add visual-review-prs '' 'Set `A=1' 'B=2` and then edit bin/plan in `design` by hand.'; _edit bin/plan; _run
+    _clean "a path after a wrapped span is prose"
+}
+case_wrapped_span_holds() {
+    _add visual-review-prs '' 'Run `A=1' 'bin/plan` by hand.'; _edit bin/plan; _run
+    local n; n="$(grep -n '^bin/plan` by hand' "$REPO/.claude/rules/visual-review-prs.md" | cut -d: -f1)"
+    _flagged "a path on a wrapped span's second line" visual-review-prs bin/plan
+    h_contains "the finding names that second line" "$OUT" "visual-review-prs.md:$n "
+}
+case_wrapped_span_marker() {
+    _add visual-review-prs '' 'Run `A=1' 'bin/plan` by hand. <!-- paths-ok: fifteen char ok -->'; _edit bin/plan; _run
+    _clean "a marker on a wrapped span's second line counts for that line"
+    _reset
+    _add visual-review-prs '' 'Run `bin/plan` first, <!-- paths-ok: fifteen char ok -->' "then \`$CI_YML\`."; _edit "$CI_YML"; _run
+    _flagged "a marker does not reach the next line of its paragraph" visual-review-prs "$CI_YML"
+}
+# An unclosed backtick stays in its own block: <label> <line...> then the named path.
+_unclosed_before() {
+    local label="$1"; shift
+    _reset
+    _add visual-review-prs '' "$@"; _edit bin/plan; _run
+    _flagged "$label" visual-review-prs bin/plan
+}
+case_unclosed_stays() {
+    _unclosed_before "blank line" 'One ` here.' '' 'Run `bin/plan`.'
+    _unclosed_before "heading" '## One ` here' 'Run `bin/plan`.'
+    _unclosed_before "list item" '- One ` here.' '- Run `bin/plan`.'
+    _unclosed_before "numbered item" '1. One ` here.' '2. Run `bin/plan`.'
+    _unclosed_before "table row" '| One ` here |' '| Run `bin/plan` |'
+    _unclosed_before "quote" 'One ` here.' '> Run `bin/plan`.'
+    _unclosed_before "comment line" '<!-- One ` here -->' 'Run `bin/plan`.'
+    _unclosed_before "fence" 'One ` here.' '```' 'x' '```' 'Run `bin/plan`.'
+}
+case_quoted_wrap() {
+    _add visual-review-prs '' '> Set `A=1' '> B=2` and then edit `bin/plan` by hand.'; _edit bin/plan; _run
+    _flagged "a span wrapped inside a quote" visual-review-prs bin/plan
+}
 case_md_file() { _add visual-review-prs '`bin/notes.md`'; _edit bin/notes.md; _run; _clean "markdown target is skipped"; }
 case_resident_rule() { _add auto-commit "\`$CI_YML\`"; _edit "$CI_YML"; _run; _clean "always-loaded rule is skipped"; }
 case_plain_prose() {
@@ -287,7 +330,8 @@ case_base_ref() {
 
 ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
     quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered
-    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
+    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close wrapped_span wrapped_span_prose
+    wrapped_span_holds wrapped_span_marker unclosed_stays quoted_wrap md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
     moved_master moved_master_flags base_ref merging_master merging_master_flags)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
 for c in "${CASES[@]}"; do

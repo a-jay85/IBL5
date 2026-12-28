@@ -1505,7 +1505,9 @@ class LiveGit:
         commits, so the dropped ones never reach the PR. None also when the parent still
         has the changes, on origin or only in the local parent branch because it has not
         pushed them yet. A commit origin once held and lost counts as dropped even while a
-        stale local parent still holds it. Offline."""
+        stale local parent still holds it. None too when the PR no longer merges into
+        <parent>: a merged and deleted parent leaves a stale origin/<parent> behind. Only
+        that last check may ask GitHub, and only for a dropped commit."""
         if not parent:
             return None
         remote = f"refs/remotes/origin/{parent}"
@@ -1518,6 +1520,8 @@ class LiveGit:
                               f"refs/heads/{parent}^{{commit}}", check=False).strip()
             if local and self._holds_changes(local, ref):
                 return None  # the parent has not pushed it yet
+        if self.merge_target() != f"origin/{parent}":
+            return None  # the PR was retargeted: the restack replays only its own commits
         master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
         if tip == master_mb or not self._is_ancestor(master_mb, tip):
             return MASTER_REVIEW_BASE  # nothing of the parent is left below this branch

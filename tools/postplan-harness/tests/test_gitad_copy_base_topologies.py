@@ -220,6 +220,34 @@ def test_dropped_with_an_older_sha_record_uses_the_resolved_parent(tmp_path, mon
     assert writer_files(tmp_path, legacy) == want
 
 
+def dropped_then_landed(s):
+    """The parent drops E, lands on master, and its branch is deleted elsewhere. The local
+    origin/parent ref is stale."""
+    dropped(s)
+    s.git("push", "-q", "origin", "--delete", "parent", cwd=_clone(s))
+    s.git("checkout", "-q", "master")
+    s.git("merge", "-q", "--squash", "parent")
+    s.git("commit", "-q", "-m", "parent (#1)")
+    s.git("push", "-q", "origin", "master")
+
+
+def _clone(s):
+    other = s.root / "other"
+    subprocess.run(["git", "clone", "-q", str(s.root / "origin.git"), str(other)], check=True)
+    return other
+
+
+def test_stale_ref_of_a_deleted_parent_is_not_the_base(tmp_path):
+    git = child_git(tmp_path, dropped_then_landed)
+    assert git._run("rev-parse", "--verify", TRACKING).strip()   # the stale ref is there
+    assert git.changed_files(git.copy_base().ref) == ["B.txt"]
+
+
+def test_retargeted_pr_does_not_use_the_stale_parent(tmp_path, monkeypatch):
+    monkeypatch.setattr(LiveGit, "merge_target", lambda self: "origin/master")
+    assert writer_files(tmp_path, dropped_then_landed) == ["B.txt"]
+
+
 def test_dropped_to_master_fork_answers_master(tmp_path):
     assert child_git(tmp_path, dropped_to_master_fork).copy_base() == MASTER_REVIEW_BASE
 

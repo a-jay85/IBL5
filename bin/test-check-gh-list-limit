@@ -362,6 +362,14 @@ other=(gh pr view 1) more=(list)
 EOF
 run_case array_head_ok 0 "$T/array_head_ok"
 
+# The word reader sends a `glued` record before a word like "$e"--limit. The gate reads on.
+mk glued_flag_read_past bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list "$e"--state open --limit 300
+gh pr list "$e"--state open
+EOF
+run_case glued_flag_read_past 1 "$T/glued_flag_read_past" "bin/x:3: gh pr list"
+
 # A missing library is an error, not a finding.
 mkdir -p "$T/nolib/bin"
 cp "$GATE" "$T/nolib/gate"

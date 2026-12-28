@@ -571,6 +571,117 @@ mask_mutant mask_m_fail_closed perm_q_sub_unmodeled_brace_hit \
 mask_mutant mask_m_one_string perm_q_sub_unmodeled_reopen_hit \
     '"[^"]*"$/ && w ~' '".*"$/ && w ~' "$BRACE"
 
+# a-jay85/IBL5-backlog#2697: a flag behind an expansion that can be empty.
+# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
+# state dir forwarded, skips this file. Each use still runs a bare env -i.
+ENV_I='-i'
+# glue_argv WORD  -- the first argv word bash makes of WORD with every variable unset
+glue_argv() { env "$ENV_I" PATH="$PATH" "$BASH" -c "set -- $1; printf '%s' \"\${1-}\""; }
+# glue_hit CASE WORD ARGV REST WANT  -- bash turns WORD into ARGV, and the gate prints WANT
+glue_hit() {
+    local got; got="$(glue_argv "$2")"
+    if [ "$got" != "$3" ]; then fail "$1 bash gives '$got', want '$3'"; return 0; fi
+    perm_hit "$1" "$2 $4" "$5"
+}
+# glue_pass CASE WORD ARGV  -- bash turns WORD into ARGV, and the gate stays silent
+glue_pass() {
+    local got; got="$(glue_argv "$2")"
+    if [ "$got" != "$3" ]; then fail "$1 bash gives '$got', want '$3'"; return 0; fi
+    perm_pass "$1" "$2"
+}
+
+ADD='permission: --add-dir widens file access past the working directory'
+glue_hit perm_g_subscript_hit '"${a[i+9]:---add-dir}"' --add-dir x "$ADD"
+perm_hit perm_g_indirect_hit '"${!x:---add-dir}"' "$ADD"
+glue_hit perm_g_cmdsub_hit '"$(:)"--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_var_hit '"$e"--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_braced_hit '"${e}"--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_backtick_hit '"`:`"--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_two_vars_hit '"$e""$f"--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_squote_flag_hit "\"\$e\"'--add-dir'" --add-dir x "$ADD"
+glue_hit perm_g_same_quotes_hit '"$e--add-dir"' --add-dir x "$ADD"
+glue_hit perm_g_between_dashes_hit '"$e"-"$e"-add-dir' --add-dir x "$ADD"
+glue_hit perm_g_ansi_hit "\"\$e\"\$'\\x2d-add-dir'" --add-dir x "$ADD"
+glue_hit perm_g_locale_hit '"$e"$"--add-dir"' --add-dir x "$ADD"
+glue_hit perm_g_backslash_hit '"$e"\--add-dir' --add-dir x "$ADD"
+glue_hit perm_g_nested_default_hit '"${e:-"--add-dir"}"' --add-dir x "$ADD"
+glue_hit perm_g_dash_default_hit '"${e:--}-add-dir"' --add-dir x "$ADD"
+glue_hit perm_g_dynamic_default_hit '"${e:-"$f"}--add-dir"' --add-dir x "$ADD"
+glue_hit perm_g_skip_hit '"${e:-}"--dangerously-skip-permissions' --dangerously-skip-permissions '' "$SKIPMSG"
+glue_hit perm_g_allow_bash_hit '"$e"--allowedTools' --allowedTools Bash "$BARE"
+glue_hit perm_g_eq_mode_hit '"$e"--permission-mode=bypassPermissions' \
+    --permission-mode=bypassPermissions '' "$OFF"
+glue_hit perm_g_eq_dynamic_hit '"$e"--permission-mode="$m"' --permission-mode= '' \
+    '--permission-mode value is not a static literal: $m'
+glue_hit perm_g_short_hit '"$e"-w' -w '' '[perm-key: -w]'
+glue_hit perm_g_unknown_hit '"$e"--bogus' --bogus '' 'unknown-flag: --bogus'
+glue_hit perm_g_variadic_hit '"$e"--allowedTools' --allowedTools 'Read "$q"' 'prompt-after-variadic'
+perm_hit perm_g_deny_hit '--disallowedTools Bash "$e"--add-dir x' "$ADD"
+perm_hit_line perm_g_print_hit 'timeout 600 claude "$e"-p "$p" --dangerously-skip-permissions' "$SKIPMSG"
+cat > "$T/perm_g_array_hit.sh" <<'FIX'
+#!/bin/bash
+CMD=(timeout 600 claude -p "$p" "$e"--add-dir x)
+"${CMD[@]}"
+FIX
+expect_class perm_g_array_hit "$T/perm_g_array_hit.sh" permission
+# A glued -p must not mark the statement as read, or the second claude in it goes unreported.
+UNREC='unrecognized-call: claude runs in a form the gate cannot check'
+perm_hit_line perm_g_keep_unrecognized_dashdash_hit 'timeout 600 claude "$e"-p x -- claude -p y' "$UNREC"
+perm_hit_line perm_g_keep_unrecognized_shell_hit 'timeout 600 claude "$e"-p bash -c "claude -p y"' "$UNREC"
+# The word already starts with a dash, and the empty expansion sits inside the flag name.
+for w in '-"$e"-print' '-"$e"p' '--pr"$e"int' '-p"$e"'; do
+    perm_hit_line "perm_g_dash_first_print_hit $w" "timeout 600 claude $w \"\$p\" --dangerously-skip-permissions" "$SKIPMSG"
+done
+for w in '"$e"-p' '-"$e"-print' '"$e"--print'; do
+    perm_hit_line "perm_g_find_exec_hit $w" "find . -exec claude $w x \\;" "$UNREC"
+done
+# Findings the gate printed before must survive the glued pass.
+perm_hit perm_g_keep_tool_value_hit '"--allowedTools" "$e"--model' '--allowedTools value is not a static literal'
+perm_hit perm_g_keep_variadic_hit '--allowedTools Read "$e"--model "$q"' 'prompt-after-variadic'
+perm_pass perm_g_marker_pass '"$e"--add-dir x # claude-perm-ok(--add-dir): fixture'
+perm_hit perm_g_marker_other_key_hit '"$e"--add-dir x # claude-perm-ok(argv): fixture' "$ADD"
+perm_fix g_dedupe '--permission-mode=bypassPermissions "$e"--model x'
+run_gate "$T/perm_g_dedupe.sh"
+n_off=$(grep -c 'off the safe mode list' <<< "$OUT") || n_off=0
+if [ "$RC" -eq 1 ] && [ "$n_off" -eq 1 ]; then pass perm_g_dedupe_once; else fail "perm_g_dedupe_once (rc=$RC, lines=$n_off; output: $OUT)"; fi
+
+# Near misses.
+glue_pass perm_g_plain_prompt_pass '"$x"' ''
+glue_pass perm_g_dash_prompt_pass '"$e- fix the thing"' '- fix the thing'
+glue_pass perm_g_path_pass '"$dir/--add-dir"' /--add-dir
+glue_pass perm_g_day_report_pass '"$n-day report"' '-day report'
+glue_pass perm_g_day_pass '"$n-day"' -day
+glue_pass perm_g_print_neutral_pass '"$e"-p' -p
+glue_pass perm_g_arith_pass '"$((0))"--add-dir' 0--add-dir
+glue_pass perm_g_count_pass '"$#--add-dir"' 0--add-dir
+glue_pass perm_g_word_default_pass '"${e:-main}--add-dir"' main--add-dir
+glue_pass perm_g_squoted_default_pass "\"\${e:-'--add-dir'}\"" "'--add-dir'"
+glue_pass perm_g_squoted_dollar_pass "'\$e--add-dir'" '$e--add-dir'
+glue_pass perm_g_escaped_dollar_pass '"\$e--add-dir"' '$e--add-dir'
+glue_pass perm_g_space_pass '"$e --add-dir"' ' --add-dir'
+glue_pass perm_g_sentence_pass '"$e--add-dir is the flag"' '--add-dir is the flag'
+perm_pass perm_g_model_neutral_pass '"$e"--model x'
+# bash stops on an unset ${e:?}, so there is no argv to compare.
+perm_pass perm_g_required_pass '"${e:?}--add-dir"'
+
+mask_mutant glue_m_attach perm_g_var_hit \
+    'tg[ntk] = glue' 'tg[ntk] = ""' 'widens file access'
+mask_mutant glue_m_pass3 perm_g_deny_hit \
+    'if ((u = glue_flag(a)) == "") continue' 'if (1) continue' 'widens file access'
+mask_mutant glue_m_variadic perm_g_variadic_hit \
+    'fl = glue_flag(a); hq' 'fl = ""; hq' 'prompt-after-variadic'
+mask_mutant glue_m_unknown perm_g_unknown_hit \
+    'flag = glue_flag(a)' 'flag = ""' 'unknown-flag: --bogus'
+mask_mutant glue_m_print perm_g_print_hit \
+    'print_exp(k) || glue_print(k)' 'print_exp(k) || 0' 'skips every permission check'
+mask_mutant glue_m_fallback 'perm_g_find_exec_hit "$e"-p' \
+    'brace_print(j) || glue_print(j)' 'brace_print(j)' 'unrecognized-call'
+mask_mutant glue_m_sited perm_g_keep_unrecognized_dashdash_hit \
+    'has_print(i + 1, 1)' 'has_print(i + 1)' 'unrecognized-call'
+mask_mutant glue_m_order perm_g_keep_tool_value_hit \
+    '        if (u !~ /^-/) continue' '        if (u !~ /^-/) { if ((u = glue_flag(a)) == "") continue }' \
+    'value is not a static literal'
+
 cat > "$T/perm_deny_assignment_pass.sh" <<'FIX'
 #!/bin/bash
 DENY='Bash(gh pr merge:*),Bash(python3:*),Bash(bash:*)'
@@ -1754,9 +1865,6 @@ EOF
 FIX
 expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
 # A shell after a wrapper's one-letter option is the command, not the option's value.
-# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
-# state dir forwarded, skips this file. The fixture still gets a bare env -i.
-ENV_I='-i'
 fx r3_env_i_bash_hdoc_hit <<FIX
 #!/bin/bash
 env $ENV_I bash <<'EOF'

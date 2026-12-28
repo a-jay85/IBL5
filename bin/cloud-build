@@ -368,16 +368,32 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
         function at_gh(i) {  # is there a gh pr call at character i
             return ch[i] == "g" && ch[i+1] == "h" && (ch[i] ch[i+1] ch[i+2] ch[i+3] ch[i+4] ch[i+5] ch[i+6] ch[i+7] ch[i+8] ch[i+9] ch[i+10] ch[i+11]) ~ GH
         }
-        function command(i, outer,    out, quote, depth, c, esc) {  # prints one command; returns where it ended
+        function heredoc(i,    word, line, last) {  # if << at i opens a here-document, sets body_from and body_to
+            for (i += 2; index("- \047\042\\", ch[i]); i++) if (i > n) return
+            for (; i <= n && ch[i] ~ /[A-Za-z0-9_]/; i++) word = word ch[i]
+            if (word == "") return
+            for (; i <= n && ch[i] != "\002"; i++) { }
+            for (last = i++; i <= n; i++) {
+                if (ch[i] != "\002") { line = line ch[i]; continue }
+                gsub(/ /, "", line)
+                if (line == word) { body_from = last; body_to = i; return }
+                line = ""
+            }
+        }
+        # text: the call sits in a comment or a here-document, so it ends with its line.
+        function command(i, outer, text,    out, quote, depth, c, esc) {  # prints one command; returns where it ended
             for (; i <= n; i++) {
                 c = ch[i]
                 if (at_gh(i)) break
+                if (text && c == "\002") break
+                if (text && c == "\047" && ch[i-1] ~ /[A-Za-z]/ && quote == "") continue  # as in: does not
                 esc = (c == "\\" && outer != "" && ch[i+1] == outer)
                 if (esc) { i++; c = outer }
                 if (outer != "" && c == outer && !esc) break
                 if (quote != "") { if (c == quote) quote = ""; else if (c != " " && c != "\002") out = out c; continue }
                 if (c == "\047" || c == "\042") { quote = c; out = out "\042"; continue }
                 if (c == "`") break
+                if (code == 2 && !text && c == "<" && ch[i+1] == "<" && ch[i+2] != "<" && ch[i-1] != "<") heredoc(i)
                 # A # that starts a word opens a comment, so a quote mark after it is plain text.
                 if (code && c == "#" && index(" \001\002", ch[i-1])) {
                     if (!depth) break
@@ -386,28 +402,33 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 }
                 if (c == "(") depth++
                 if (index("|;&)\002", c) && !depth) break
+                if (c == "\002" && i == body_from) i = body_to
                 if (c == ")") depth--
                 out = out (c == "\002" ? " " : c)
             }
-            print out
-            q = (quote != "" ? quote : outer)
+            if (!(out in seen)) print out
+            seen[out] = 1
+            q = text ? "" : (quote != "" ? quote : outer)
             return i
         }
         BEGIN { GH = "^gh pr (list|view|create)" }
-        {
-            if ($0 !~ /gh pr (list|view|create)/) next
-            split("", ch); n = split($0, ch, ""); q = ""; hash = 0; top = 0; i = 1
+        # Quote state past a line end is a guess: a string can go on, or a stray apostrophe can
+        # sit in the line. A wrong guess only cuts a call short, so this walks the block both ways.
+        function walk(carry,    i, c, p, text) {
+            q = ""; hash = 0; top = 0; i = 1; body_from = body_to = 0
             code = (ch[1] == "\001") ? 2 : 0  # 0 prose, 1 code span, 2 fence
             while (i <= n) {
                 c = ch[i]; p = (i > 1) ? ch[i-1] : " "
+                text = (hash || (i > body_from && i < body_to))
                 if (at_gh(i)) {
                     # An apostrophe in prose is no quote, so there only one right before gh counts.
-                    i = command(i + 6, code ? (p == "`" ? "" : q) : ((p == "\047" || p == "\042") ? p : ""))
+                    i = command(i + 6, (code && !text) ? (p == "`" ? "" : q) : ((p == "\047" || p == "\042") ? p : ""), text)
                     continue
                 }
                 if (c == "`" && code != 2) { code = !code; q = ""; hash = 0; top = 0 }
-                else if (c == "\002") { q = ""; hash = 0; top = 0 }
-                else if (!code || hash) { }
+                else if (c == "\002") { hash = 0; if (!carry && !(i >= body_from && i <= body_to)) { q = ""; top = 0 } }
+                else if (!code || text) { }
+                else if (code == 2 && q == "" && c == "<" && ch[i+1] == "<" && ch[i+2] != "<" && p != "<") heredoc(i)
                 # "$( )" starts a fresh quoting context, so a command inside it is not inside the outer quote.
                 else if (c == "$" && q != "\047" && ch[i+1] == "(") { sq[++top] = q; par[top] = 0; q = ""; i++ }
                 else if (top && q == "" && c == "(") par[top]++
@@ -418,6 +439,11 @@ gh_pr_commands() {  # one line per `gh pr list|view|create` in the plan: the ver
                 else if (c == "#" && index(" \001\002", p)) hash = 1
                 i++
             }
+        }
+        {
+            if ($0 !~ /gh pr (list|view|create)/) next
+            split("", ch); n = split($0, ch, ""); split("", seen)
+            walk(0); walk(1)
         }'
 }
 
@@ -1076,8 +1102,8 @@ stack_instructions() {  # <file>: each place that tells the reader to start a lo
     # \001 marks a line from a code fence, where the command itself is the instruction.
     re="^"$'\001'"([A-Z_]+=[^ ]* )*(cd [^&;]+ && )?(\./)?$start.{0,60}"
     re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Aa]nd )[*]{0,2}"
-    re+="$verb(( [a-z]+){0,4}:? ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?(cd [^&;\`]+ && )?(\./)?$start.{0,60}"
-    LC_ALL=C awk '
+    re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?(cd [^&;\`]+ && )?(\./)?$start.{0,60}"
+    LC_ALL=C awk "$FENCE_AWK"'
         # Quoted text is background: a "..." string, or a code span that does not start with a command.
         function flush(    part, k, i, s) {
             k = split(seg, part, "`")
@@ -1089,10 +1115,11 @@ stack_instructions() {  # <file>: each place that tells the reader to start a lo
             if (seg != "") print s
             seg = ""
         }
-        /^[ \t]*(```|~~~)/ { flush(); fence = !fence; next }
+        fence_line() { flush(); next }
         fence { sub(/^[ \t]*(\$ )?/, ""); print "\001" $0; next }
         /^[ \t]*($|#|\||[-*+] |[0-9]+[.)] )/ { flush() }
         { seg = seg $0 " " }
+        /^[ \t]*#+[ \t]/ { flush() }  # a heading ends with its line
         END { flush() }' "$1" | LC_ALL=C tr -s '[:blank:]' ' ' | LC_ALL=C grep -aoE -- "$re" | tr -d '\001'
 }
 

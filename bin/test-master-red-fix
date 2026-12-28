@@ -1185,6 +1185,34 @@ brief_missing_log() {
     h_contains "brief_missing_log: prints the command" "$OUT" "failed log unavailable; read it with: gh run view 100 --repo a-jay85/IBL5 --log-failed"
 }
 
+# A red-runs file that names no run fails the brief, so the caller prints its own fallback line.
+brief_unreadable_runs() {
+    local err="$ROOT/b/err" red
+    brief_files
+    for red in 'not json' '{"run_id": 100}' '[{"run_id": "x", "sha": "short"}]'; do
+        printf '%s\n' "$red" > "$ROOT/b/red.json"
+        brief 2> "$err"
+        h_eq "brief_unreadable_runs: exits 2 on $red" 2 "$RC"
+        h_eq "brief_unreadable_runs: prints no brief on $red" "" "$OUT"
+        h_contains "brief_unreadable_runs: says why on $red" "$(< "$err")" "master_red_fix: "
+    done
+    rm "$ROOT/b/red.json"
+    brief 2> "$err"
+    h_eq "brief_unreadable_runs: exits 2 on a missing file" 2 "$RC"
+    h_eq "brief_unreadable_runs: prints no brief on a missing file" "" "$OUT"
+}
+
+# One bad row costs only itself, and the brief says that a run is missing.
+brief_counts_lost_runs() {
+    brief_files
+    jq -c '. + [{run_id: "x", sha: "short"}]' "$ROOT/b/red.json" > "$ROOT/b/mixed.json"
+    mv "$ROOT/b/mixed.json" "$ROOT/b/red.json"
+    brief 2> "$ROOT/b/err"
+    h_eq "brief_counts_lost_runs: exits 0" 0 "$RC"
+    h_contains "brief_counts_lost_runs: counts the lost run" "$OUT" "- 1 more could not be read; list them with: gh run list"
+    h_contains "brief_counts_lost_runs: keeps the good run" "$OUT" "failed job: PHPUnit"
+}
+
 # The run log names no commits, so the hint for a missing list has to read the commits.
 brief_missing_commits() {
     brief_files
@@ -1908,7 +1936,7 @@ dry_run_usage() {
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
     judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
-    brief_fence brief_missing_log brief_missing_commits brief_keeps_new_commits brief_shares_the_cap
+    brief_fence brief_missing_log brief_unreadable_runs brief_counts_lost_runs brief_missing_commits brief_keeps_new_commits brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief

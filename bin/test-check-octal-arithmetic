@@ -687,6 +687,88 @@ passing_body() { # <name>, script lines on stdin
     expect "$1" "$T/$1.sh" 0
 }
 
+# A pipe after the whole if or case keeps the exit in a subshell, wherever its arms end.
+flagged_body if_else_piped_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; else :; fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_else_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; else :; fi
+echo $(( n + 1 ))
+SH
+flagged_body if_elif_lines_piped_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+elif true; then
+    :
+fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_elif_lines_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+elif true; then
+    :
+fi
+echo $(( n + 1 ))
+SH
+flagged_body if_else_nested_piped_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+else
+    if true; then echo if; fi
+fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_else_nested_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+else
+    if true; then echo if; fi
+fi
+echo $(( n + 1 ))
+SH
+flagged_body case_nested_piped_flagged 7 <<'SH'
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    5) case "$2" in a) : ;; esac ;;
+esac | cat
+echo $(( n + 1 ))
+SH
+passing_body case_nested_unpiped_passes <<'SH'
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    5) case "$2" in a) : ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+# A # inside a [[ ]] pattern is text, so what follows it on the line is still read.
+flagged_body hash_in_regex_group_flagged 5 <<'SH'
+[[ $1 =~ ^(#|$) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_regex_blank_group_flagged 5 <<'SH'
+[[ $1 =~ ^( #|$) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_regex_after_bar_flagged 5 <<'SH'
+[[ $1 =~ ^(a|#) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_extglob_flagged 5 <<'SH'
+[[ $1 == @(#|x) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+passing_body hash_comment_after_test_passes <<'SH'
+[[ $1 =~ ^a ]] || true;# k="$n"
+echo "$n"
+[[ $1 == a ]] && (# n=$(( n + 1 ))
+:)
+SH
 flagged_body if_body_guarded_exit_flagged 4 <<'SH'
 if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then [[ -n "$2" ]] && exit 2; echo warn; fi
 echo $(( n + 1 ))

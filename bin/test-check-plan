@@ -189,6 +189,36 @@ $(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
     done
     ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
 $(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    # A visible legend table under the heading is no matrix row, so it cannot stand in for one.
+    ff_count "ff-gate1-legend-above-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-above-visible-matrix" "[1]" 0 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+$FF_REAL
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-below-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+
+~~~
+$FF_REAL~~~
+
+| CI | runs in CI |"
     # The heading is inside the fence as well, so the row runners find no matrix.
     ff_count "ff-gate1-tilde-heading-fenced" "[1] every Verification Matrix heading" 1 "$FF_FM
 ~~~

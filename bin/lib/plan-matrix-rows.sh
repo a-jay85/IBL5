@@ -89,10 +89,11 @@ _PMR_VISIBLE_AWK='
             in_fence = 1; fence_len = n; open_char = run_char; open_line = NR
             hidden = 0; broken = 0; f_tab = tab; next
         }
-        if (is_matrix_heading($0)) { sec = 1; tab = 1 }
+        if (is_matrix_heading($0)) { sec = 1; tab = 1; in_tab = 0 }
         else if (is_heading($0)) { sec = 0; tab = 0 }
-        else if (is_matrix_header($0)) tab = 1
-        else if (sec && is_row($0)) sec_visible++
+        else if (is_matrix_header($0)) { tab = 1; in_tab = 1 }
+        else if ($0 !~ /^[ \t]*\|/) in_tab = 0
+        else if (sec && in_tab && is_row($0)) sec_visible++  # a legend table holds no matrix row
         print
     }
     END {

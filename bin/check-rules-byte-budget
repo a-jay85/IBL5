@@ -292,7 +292,11 @@ fi
 # A shallow CI checkout can lack one: master moved on after the PR's merge ref was
 # built. There HEAD is that merge, and its first parent is the master it was built on.
 # Without a merge-base or a merge ref it falls back to the tip fetched above.
-_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
+# While a merge is being committed the tree already holds the other side, so that side
+# counts too: with several commits, merge-base answers for the merge of all but the first.
+_HEADS=(HEAD)
+if git rev-parse --verify --quiet MERGE_HEAD >/dev/null 2>&1; then _HEADS+=(MERGE_HEAD); fi
+_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" "${_HEADS[@]}" 2>/dev/null || true)"
 if [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_BASE_REF:-}" ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null 2>&1; then
   _DIFF_BASE="$(git rev-parse --verify --quiet 'HEAD^1' 2>/dev/null || true)"
 fi

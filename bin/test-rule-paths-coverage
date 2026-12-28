@@ -193,6 +193,25 @@ case_moved_master_flags() {
     _run GITHUB_ACTIONS=true GITHUB_BASE_REF=master
     _flagged "the PR's own edit is still found" visual-review-prs "$CI_YML"
 }
+# _merging: stop inside a merge of master, whose new commit edits a rule and the file it names.
+_merging() {
+    g commit -q -am pr
+    local pr; pr="$(g rev-parse HEAD)"
+    g reset -q --hard "$BASE"
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
+    g commit -q -am master
+    g update-ref refs/remotes/origin/master HEAD
+    g reset -q --hard "$pr"
+    g merge -q --no-ff --no-commit origin/master >/dev/null
+}
+case_merging_master() {
+    _edit bin/plan; _merging
+    _run; _clean "master's edits are not this branch's while its merge is being committed"
+}
+case_merging_master_flags() {
+    _add shell-pipefail-grep 'See `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _merging
+    _run; _flagged "the branch's own edit is still found during a merge" shell-pipefail-grep ibl5/design/a.css
+}
 case_base_ref() {
     _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
     g commit -q -am parent
@@ -202,7 +221,8 @@ case_base_ref() {
 }
 
 ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section copied_name prefix_name opt_out short_reason arrow_reason
-    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local moved_master moved_master_flags base_ref)
+    marker_ends_first double_backtick inline_triple fence_skip fence_close md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
+    moved_master moved_master_flags base_ref merging_master merging_master_flags)
 if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
 for c in "${CASES[@]}"; do
     [[ " ${ALL[*]} " == *" $c "* ]] || { echo "unknown case: $c" >&2; exit 2; }

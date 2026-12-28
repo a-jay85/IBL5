@@ -45,7 +45,9 @@ matrix_split() {
 #   - a fence that hides a matrix row never closes, holds another opener of its
 #     own kind, or runs over the heading that follows the matrix;
 #   - every row under the matrix heading is fenced.
-# A closed fence that holds an example row beside visible rows is dropped.
+# A closed fence that holds an example row beside visible rows is dropped, unless it also
+# covers a `## ` line: that text reads the same as an unclosed fence that a later block
+# closes, so it is refused and the reason names the line.
 _PMR_VISIBLE_AWK='
     function fence_run(s,   t) {
         run_char = ""
@@ -62,7 +64,9 @@ _PMR_VISIBLE_AWK='
     # A row with the five cells plan_matrix_rows needs. Under the matrix heading that
     # function runs it whatever precedes it: a sub-heading, prose or another header.
     function is_full_row(s) { gsub(/\\[|]/, "", s); sub(/[|][ \t]*$/, "", s); return s ~ /^[|]/ && gsub(/[|]/, "", s) >= 5 }
-    function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden } }
+    # The first thing wrong with the open fence is the one to report.
+    function spoil(reason) { if (!broken) why = reason; broken = 1 }
+    function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden; bad_why = why } }
     # The first row can sit below a blank or comment line, or outside the table. A | line
     # there is a row of the matrix unless a |---| line follows, which makes it the header
     # of another table.
@@ -90,10 +94,10 @@ _PMR_VISIBLE_AWK='
         if (in_fence) {
             if (run_char == open_char && n >= fence_len) {
                 if (text ~ /^[ \t]*(`+|~+)[ \t]*$/) { judge(); in_fence = 0; next }
-                broken = 1  # an opener inside an open fence
+                spoil("holds another fence opener at line " NR ". Close the fence before that line")
             }
             if (is_matrix_heading($0) || is_matrix_header($0)) f_tab = 1
-            else if (is_heading($0)) { if (tab && hidden > 0) broken = 1; f_tab = 0 }
+            else if (is_heading($0)) { if (tab && hidden > 0) spoil("covers the heading at line " NR ". Close the fence before that heading, or move the example out of the matrix section"); f_tab = 0 }
             if (f_tab && is_row($0)) { hidden++; if (sec) sec_hidden++ }
             next
         }
@@ -113,9 +117,9 @@ _PMR_VISIBLE_AWK='
     }
     END {
         settle("")
-        if (in_fence) { broken = 1; judge() }
+        if (in_fence) { broken = 0; spoil("is never closed. Add its closing line"); judge() }
         if (bad_line) {
-            printf "a code fence opened at line %d hides %d matrix row(s) and is not closed before the text after them\n", bad_line, bad_rows > "/dev/stderr"
+            printf "a code fence opened at line %d hides %d matrix row(s) and %s\n", bad_line, bad_rows, bad_why > "/dev/stderr"
             exit 3
         }
         if (sec_hidden > 0 && sec_visible == 0) {

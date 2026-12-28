@@ -187,6 +187,21 @@ impl_model: opus
         ff_count "ff-gate1-partial-$_ff_n" "[1] a code fence opened" 1 "$FF_FM
 $(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
     done
+    # The reason says what is wrong with the fence: a closed one is not called unclosed.
+    ff_count "ff-gate1-why-unclosed" "and is never closed" 1 "$FF_FM
+$(cat "$FF_FIX/rows-unclosed.plan.txt")"
+    ff_count "ff-gate1-why-nested-opener" "and holds another fence opener at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-nested-opener.plan.txt")"
+    ff_count "ff-gate1-why-heading" "and covers the heading at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-swallowed-heading.plan.txt")"
+    ff_count "ff-gate1-why-closed-over-heading" "and covers the heading at line" 1 "$FF_FM
+## Verification Matrix
+
+$FF_REAL
+~~~markdown
+$FF_CLEAR
+## Phase 2
+~~~"
     ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
 $(cat "$FF_FIX/rows-all-fenced.plan.txt")"
     # A visible legend table under the heading is no matrix row, so it cannot stand in for one.

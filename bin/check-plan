@@ -2766,8 +2766,15 @@ done < <(plan_matrix_rows "$PLAN_FILE" 2>/dev/null || true)
 # visible, or a matrix wholly inside ~~~. plan_matrix_visible owns the rule, so
 # this gate and the row runners refuse the same plans (backlog#2310).
 if [ "$_g1_all_hidden" -eq 0 ]; then
-    _g1_sw="$(plan_matrix_visible "$PLAN_FILE" 2>&1 >/dev/null)" \
-        || viol "[1] $_g1_sw; close the fence with a bare run of its own character, at least as long as the opener, and keep the real matrix outside any fence"
+    if ! _g1_sw="$(plan_matrix_visible "$PLAN_FILE" 2>&1 >/dev/null)"; then
+        # Only an unclosed or a nested opener is cured by a closing run.
+        _g1_fix="keep the real matrix outside any fence"
+        case "$_g1_sw" in
+            *"is never closed"*|*"holds another fence opener"*)
+                _g1_fix="close the fence with a bare run of its own character, at least as long as the opener, and $_g1_fix" ;;
+        esac
+        viol "[1] $_g1_sw; $_g1_fix"
+    fi
     # A fence around the heading too leaves plan_matrix_visible nothing to call
     # hidden, but plan_matrix_rows then finds no matrix and refuses the plan.
     _g1_raw_head="$(grep -c '^## Verification Matrix' "$PLAN_FILE" || true)"  # fence-blind-ok: only compared with the visible heading count below

@@ -204,6 +204,11 @@ $FF_CLEAR
 ~~~"
     ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
 $(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    # The closing-run advice goes only to a fence that a closing run would cure.
+    for _ff_n in unclosed:1 nested-opener:1 swallowed-heading:0 all-fenced:0; do
+        ff_count "ff-gate1-fix-${_ff_n%:*}" "close the fence with a bare run" "${_ff_n#*:}" "$FF_FM
+$(cat "$FF_FIX/rows-${_ff_n%:*}.plan.txt")"
+    done
     # A visible legend table under the heading is no matrix row, so it cannot stand in for one.
     ff_count "ff-gate1-legend-above-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
 ## Verification Matrix

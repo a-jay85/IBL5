@@ -97,7 +97,8 @@ rows_self_test() {
     for plan in "$FIXTURE_DIR"/rows-*.plan.txt; do
         [ -e "$plan" ] || continue
         nrows=$((nrows + 1)); name="$(basename "$plan" .plan.txt)"; rc=0
-        got="$(plan_matrix_rows "$plan" 2>/dev/null)" || rc=$?
+        # The scan sets nocasematch, and no caller of the shared parser does.
+        got="$(shopt -u nocasematch; plan_matrix_rows "$plan" 2>/dev/null)" || rc=$?
         got="rc=$rc${got:+$'\n'$got}"
         want="$(cat "${plan%.plan.txt}.want.txt" 2>/dev/null)" || want="missing want file"
         if [ "$got" = "$want" ]; then printf 'ok %s\n' "$name"

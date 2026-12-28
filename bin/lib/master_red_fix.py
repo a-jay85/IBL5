@@ -73,16 +73,16 @@ GATE_PATH_RE = re.compile(
 LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
 LIB_USERS = ("bin", "ibl5/bin", ".github", "tools/postplan-harness/harness")
 TEST_PATH_RE = re.compile(
-    r"(?:^|/)tests?/|(?:^|/)bin/test-|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
+    rf"(?:^|/)tests?/|(?:^|/)bin/test-|{shape.RUNNERS}")
 # What tests read or load. No assertion shows what a change here does to them.
-SUPPORT_RE = re.compile(r"(?:^|/)(?:testdata|(?:[\w-]+-)?fixtures|__fixtures__|__mocks__)/|(?:^|/)conftest\.py$")
+SUPPORT_RE = re.compile(r"(?:^|/)(?:testdata|(?:[\w-]+-)?fixtures|__fixtures__|__mocks__)/|" + shape.CONFTEST)
 # The files a runner starts by name. Another file under tests/ feeds or configures them.
-RUNNER_RE = re.compile(r"(?:^|/)bin/test-[^/]+$|_test\.go$|Test\.php$|\.(?:spec|test)\.[jt]sx?$|(?:^|/)test_[^/]+\.py$")
+RUNNER_RE = re.compile(rf"(?:^|/)bin/test-[^/]+$|{shape.RUNNERS}")
 SUPPORT_REASON = "changes a file that tests load"
 SKIP_RE = re.compile(
-    r"markTest(?:Skipped|Incomplete)\b|\b(?:it|test|describe)\.(?:skip|only|fixme|todo)\b|->skip\(|\bt\.Skip"
+    r"markTest(?:Skipped|Incomplete)\b|->skip\(|\bt\.Skip"
     r"|\b(?:testInfo|test\.info\(\))\.(?:skip|fixme)\b"
-    r"|\btest\.fail\(|\b(?:it|test)\.fails\b|\.(?:skipIf|runIf)\(|\bself\.skipTest\(|\bpytest\.(?:skip|xfail|importorskip)\("
+    r"|\bself\.skipTest\(|\bpytest\.(?:skip|xfail|importorskip)\("
     r"|\braise\s+(?:unittest\.)?SkipTest\b|^\s*//go:build\s+ignore\b"
     r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
@@ -97,7 +97,8 @@ SKIP_RE = re.compile(
     r"|@(?:coversNothing|doesNotPerformAssertions)\b|#\[.*\b(?:CoversNothing|DoesNotPerformAssertions|WithoutErrorHandler|CodeCoverageIgnore"
     r"|Ignore(?:Class|Method|Function)ForCodeCoverage|Ignore(?:Phpunit)?(?:Deprecations|Warnings))\b"
     # Chained and rarer forms of the skip calls above.
-    r"|\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|only|fixme|todo)\b|\bmode:\s*['\"]skip\b|\btestInfo\.fail\(|\b(?:b|f|tb)\.Skip(?:Now|f)?\("
+    rf"|\b(?:it|test|describe|suite)(?:\.\w+)*\.{shape.JS_WORDS}\b|\.(?:skipIf|runIf)\("
+    r"|\bmode:\s*['\"]skip\b|\btestInfo\.fail\(|\b(?:b|f|tb)\.Skip(?:Now|f)?\("
     # The repo's own markers that do not end in `-ok`.
     r"|\bRETIRED-OK\b|\b(?:no-adr|rollback-incompatible|check-column-rename):|\bdestructive-migration(?:\[[^\]]*\])?:|\bmerge-line-skip\b|`\s*\(example\)")
 # An edit to a test gets these from the shape rules. Here they count in every other file.
@@ -108,13 +109,13 @@ DECL_RE = re.compile(
     r"^\s*(?:(?:final|public|static)\s+)*function\s+test\w*\s*\(|^\s*#\[Test\]|^\s*(?:it|test)\("
     r"|^func\s+(?:Test|Fuzz)\w+\(|^\s*(?:async\s+)?def\s+test_\w*\(")
 ASSERT_RE = re.compile(
-    r"\bassert\w*\s*\(|\bexpect\w*(?:\.(?:soft|poll))*\s*\(|^\s*assert\s|\bt\.(?:Error|Fatal)f?\(|^\s*(?:want|h_[a-z]+)\s"
+    shape.C_CHECK + r"|^\s*assert\s|^\s*(?:want|h_[a-z]+)\s"
     # A formatter may put `.poll(` on the line after `await expect`.
     r"|^\s*(?:await\s+)?expect\s*$")
 # Shell checks are commands, so a helper name counts where a command can start.
 SH_START = r"(?:[;&|{(]|\b(?:then|else|do)\b)"
 SH_HELPERS = r"(?:assert|expect|check|chk|want)(?:_\w+)?|h_\w+|t_ok|t_bad|ok|bad|fail|eq"
-SH_FUNC_RE = re.compile(r"^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)")
+SH_FUNC_RE = re.compile(r"^\s*" + shape.SH_NAMED)
 # Comments are dropped before tests and assertions are counted. Strings are matched first, so a
 # `/*` or `//` inside one opens no comment.
 QUOTED = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`"""
@@ -145,13 +146,13 @@ def git(repo, *args, stdin=None):
 
 
 def is_shell(path):
-    return not path.endswith((".php", ".py", ".go", *shape.JS_EXT))
+    return not path.endswith(shape.CODE_EXT)
 
 
 def runs_as_shell(path, *sides):
     """Data files under tests/ are no harness, so their text has no blocks to compare."""
-    return re.search(r"(?:^|/)bin/test-", path) or path.endswith((".sh", ".bash")) or any(
-        re.match(r"#!.*\b(?:ba|z|da|k)?sh\b", side[0]) for side in sides if side)
+    return re.search(r"(?:^|/)bin/test-", path) or any(
+        shape.language(path, side[0]) == "sh" for side in sides if side)
 
 
 def code_lines(path, lines):
@@ -182,7 +183,7 @@ def unclear_lines(path, lines):
 
 
 def shell_helpers(*sides):
-    names = {m[1] for side in sides for line in side if (m := SH_FUNC_RE.search(line))}
+    names = {re.escape(m[1] or m[2]) for side in sides for line in side if (m := SH_FUNC_RE.search(line))}
     return "|".join([SH_HELPERS, *sorted(names)])
 
 
@@ -210,7 +211,7 @@ def judge_file(status, path, old, new):
     # A new file with a build tag is code that no lint or test run sees.
     if path.endswith(".go") and status != "D" and shape.build_lines(old) != shape.build_lines(new):
         found.append(f"{shape.MARK_REASON}: {path}")
-    stops = (is_test or path.endswith("conftest.py")) and status != "D" and shape.stops_others(path, "\n".join(old), "\n".join(new))
+    stops = (is_test or re.search(shape.CONFTEST, path)) and status != "D" and shape.stops_others(path, "\n".join(old), "\n".join(new))
     if is_test and status not in "AD":
         if old[:1] != new[:1] and any(side and side[0].startswith("#!") for side in (old, new)):
             found.append(f"changes what runs a test file: {path}")
@@ -226,7 +227,7 @@ def judge_file(status, path, old, new):
                 lost = True
         # A lost assertion also changes the blocks. One finding says it.
         if not lost and (not sh or runs_as_shell(path, *(side.split("\n") for side in raw))):
-            reasons = shape.compare(path, *raw, helper)
+            reasons = shape.compare(path, *raw, helper, literals.expected)
             found += [f"{reason}: {path}" for reason in reasons]
     if not found and any(REQUIRES_RE.search(line) for line in added):
         found.append(f"adds a skip or ignore marker: {path}")
@@ -321,7 +322,7 @@ def named_by_check(repo, base, path):
         users = files_naming(repo, base, lib[1], re.compile(rf"^(?!\s*#).*(?<![\w.-]){name}(?![\w-])"), ["bin/lib"])
         if lib[1].endswith(".py"):
             stem = lib[1][:-3]
-            users |= files_naming(repo, base, stem, re.compile(rf"^\s*(?:from\s+|import\s+(?:.*,\s*)?){re.escape(stem)}\b"), ["bin/lib"])
+            users |= files_naming(repo, base, stem, shape.py_import(stem), ["bin/lib"])
         if any(GATE_PATH_RE.search(user) for user in users):
             return True
         todo += users - seen
@@ -341,6 +342,8 @@ def test_code(proof, status, path, old, new):
     if loads.NAME_RE.search(os.path.basename(path)) or not fine:
         return f"{SUPPORT_REASON}, or no production file loads it: {path}"
     name = None if is_new else proof.test_function(path, old, new)
+    if name == loads.UNNAMED:
+        return f"changes code in a function that the check can not name: {path}"
     return f"changes the function {name}, which no production file calls: {path}" if name else None
 
 
@@ -450,8 +453,11 @@ def log_lines(folder, run):
         if line.strip():
             job, tab, rest = line.partition("\t")
             jobs.setdefault(job if tab else "log", []).append(rest if tab else line)
-    return [[f"--- log of {job}, last {LOG_LINES} lines ---", *lines[-LOG_LINES:]]
-            for job, lines in list(jobs.items())[:LOG_JOBS]]
+    blocks = [[f"--- log of {job}, last {LOG_LINES} lines ---", *lines[-LOG_LINES:]]
+              for job, lines in list(jobs.items())[:LOG_JOBS]]
+    if (more := len(jobs) - LOG_JOBS) > 0:
+        blocks.append([missing(f"--- log of {more} more failed job{'s' * (more > 1)}", run)])
+    return blocks
 
 
 def size(lines):

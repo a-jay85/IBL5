@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(_HERE)); sys.path.insert(0, _HERE)
 import runner
 from harness import ciwatch, gitutil
 from harness.state import HarnessError, RunResult, TerminalState
+from test_stacked_child_merge import _fake_gh_api
 from test_update_branch_merge import (
     _advance_master, _build_scenario, _commit_file, _evil_update_branch_merge, _fake_gh,
     _force_push_peer_head, _seed_outcome, _sh, _side_branch_merge, _update_branch_merge)
@@ -174,6 +175,10 @@ def _binary_altered_both(s):
 
 DIV, SF, UE = gitutil.REMOTE_DIVERGED_KIND, gitutil.SYNC_FAILED_KIND, gitutil.UNCOMMITTED_KIND
 down = lambda f, m=_is_fetch, n=None: (lambda: _faulty(m, f, n))
+def _gh_failed(tmp, pulls, **kw):
+    return _fake_gh_api(tmp, pulls, rc=1, **kw)
+
+
 CASES = {  # name: (builder, action, kind)
     # verdicts this change must leave alone
     "foreign_push": (_plain(_push_foreign), "diverged", DIV),
@@ -185,7 +190,8 @@ CASES = {  # name: (builder, action, kind)
     "ls_remote_timeout_push": (_plain(_push_foreign, down(TIMEOUT, _is_sub("ls-remote"))), "diverged", DIV),
     "fetch_retry_push": (_plain(_push_foreign, down(FETCH_BLIP, n=1)), "diverged", DIV),
     "first_fetch_failed_rebased": (_plain(_rebase_remote, down(TIMEOUT, n=1), no_retry=True), "synced", "-"),
-    "stacked_child_unproven": (_plain(_push_foreign, allow=True), "diverged", DIV),
+    "stacked_child_unproven": (_plain(_push_foreign, allow=True, gh=_fake_gh_api), "diverged", DIV),
+    "stacked_child_gh_failed": (_plain(_push_foreign, allow=True, gh=_gh_failed), "diverged", SF),
     "rebased_remote_binary": (_binary_altered, "diverged", DIV),
     "both_altered_binary": (_binary_altered_both, "diverged", DIV),
     # backlog#2795: a comparison that could not run
@@ -222,7 +228,8 @@ def _run_case(name, tmp):
         gitutil.netretry.call_rc = lambda *a, **kw: a[0]()
     try:
         r = gitutil.reconcile_remote_head(
-            42, s["old_head"], c["local"], "feat", s["wt"], gh_cmd=_fake_gh(tmp, [c["remote"]]),
+            42, s["old_head"], c["local"], "feat", s["wt"],
+            gh_cmd=c["gh"](tmp, {}, head_sha=c["remote"]) if "gh" in c else _fake_gh(tmp, [c["remote"]]),
             run_git=c.get("run_git"), allow_stacked_child=c.get("allow", False))
     finally:
         gitutil.netretry.call_rc = real
@@ -258,7 +265,7 @@ HELPERS = {   # each helper called with local == expected, on a foreign push
 def test_errors_separate_no_from_not_run(helper, tmp_path):
     s = _build_scenario(tmp_path)
     remote = _push_foreign(s)
-    s["gh_cmd"] = _fake_gh(tmp_path, [remote])      # a bare SHA is not JSON
+    s["gh_cmd"] = _fake_gh_api(tmp_path, {})        # GitHub answers: no PR has this commit
     errors: list[str] = []
     assert not HELPERS[helper](s, remote, run_git=down(FETCH_DOWN)(), errors=errors)
     assert len(errors) == 1 and "Could not resolve host" in errors[0]
@@ -266,6 +273,35 @@ def test_errors_separate_no_from_not_run(helper, tmp_path):
     errors = []
     assert not HELPERS[helper](s, remote, errors=errors)
     assert errors == []
+
+
+@pytest.mark.parametrize("gh,cause", [
+    (dict(rc=1), "gh api exited 1"),
+    (dict(raw="not json"), "gh api did not answer with JSON"),
+    (dict(raw="\n"), "gh api did not answer with JSON"),
+    (dict(raw='{"message": "Not Found"}'), "gh api did not answer with a list of PRs"),
+    (dict(sleep_secs=5), "gh api did not finish within 0.5 seconds"),
+])
+def test_errors_record_a_gh_lookup_that_broke(gh, cause, tmp_path, monkeypatch):
+    s = _build_scenario(tmp_path)
+    remote = _push_foreign(s)
+    s["gh_cmd"] = _fake_gh_api(tmp_path, {}, **gh)
+    if "sleep_secs" in gh:
+        monkeypatch.setattr(gitutil, "GH_TIMEOUT", 0.5)
+    errors: list[str] = []
+    assert HELPERS["stacked_child_merge_equivalent"](s, remote, errors=errors) == ()
+    assert errors == [f"stacked_child_merge_equivalent: {cause}"]
+
+
+@pytest.mark.parametrize("helper", list(HELPERS))
+def test_errors_word_a_timeout_without_the_python_command(helper, tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _push_foreign(s)
+    s["gh_cmd"] = _fake_gh_api(tmp_path, {})
+    slow = subprocess.TimeoutExpired(cmd=["git", "fetch", "origin"], timeout=120)
+    errors: list[str] = []
+    assert not HELPERS[helper](s, remote, run_git=down(slow)(), errors=errors)
+    assert errors == [f"{helper}: git fetch did not finish within 120 seconds"]
 
 
 def _update_branch_remote(s):

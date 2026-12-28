@@ -67,6 +67,11 @@ def remote_head_matches(pr_number, local_sha, *, gh_cmd=None,
 def _note_not_compared(errors, helper: str, why) -> None:
     """Record that a comparison could not run. The helper still returns its fail-closed
     value; that value with nothing recorded means it compared and the answer was no."""
+    if isinstance(why, subprocess.TimeoutExpired):
+        # str(TimeoutExpired) is a Python list of the whole command.
+        cmd = why.cmd if isinstance(why.cmd, (list, tuple)) else [why.cmd]
+        what = " ".join(os.path.basename(str(c)) if i == 0 else str(c) for i, c in enumerate(cmd[:2]))
+        why = f"{what} did not finish within {why.timeout:g} seconds"
     if errors is not None:
         errors.append(f"{helper}: {why}")
 
@@ -279,20 +284,27 @@ def update_branch_merge_equivalent(expected_sha, remote_sha, worktree, *, run_gi
 STACKED_CHILD_CHAIN_CAP = 10
 
 
-def _merged_child_pr(sha, branch, worktree, *, gh_cmd=None):
+def _merged_child_pr(sha, branch, worktree, *, gh_cmd=None, errors=None):
     """Number of the one PR whose merge commit is sha and whose base is branch.
-    None on any doubt: gh error, timeout, non-JSON, no PR, open PR, other base."""
+    None on any doubt: gh error, timeout, non-JSON, no PR, open PR, other base.
+    A lookup that got no usable list is recorded in errors; a list without that PR is a no."""
+    def unknown(why):
+        _note_not_compared(errors, "stacked_child_merge_equivalent", why)
+        return None
     argv = list(gh_cmd or ["gh"]) + ["api", f"repos/{{owner}}/{{repo}}/commits/{sha}/pulls"]
     try:
         r = subprocess.run(argv, cwd=worktree, capture_output=True, text=True,
                            timeout=GH_TIMEOUT)
-        if r.returncode != 0 or not r.stdout.strip():  # gh error or empty answer
-            return None
+        if r.returncode != 0:
+            first = (r.stderr.strip().splitlines() or [""])[0]
+            return unknown(f"gh api exited {r.returncode}" + (f": {first}" if first else ""))
         pulls = json.loads(r.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError):  # gh timeout or non-JSON
-        return None
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return unknown(e)
+    except ValueError:  # empty or non-JSON
+        return unknown("gh api did not answer with JSON")
     if not isinstance(pulls, list):
-        return None
+        return unknown("gh api did not answer with a list of PRs")
     hits = [p for p in pulls
             if isinstance(p, dict)
             and p.get("merge_commit_sha") == sha
@@ -337,7 +349,7 @@ def stacked_child_merge_equivalent(expected_sha, local_sha, remote_sha, branch, 
         return ()
     prs = []
     for c in commits:
-        n = _merged_child_pr(c, branch, worktree, gh_cmd=gh_cmd)
+        n = _merged_child_pr(c, branch, worktree, gh_cmd=gh_cmd, errors=errors)
         if n is None:  # not a merged child PR of this branch
             return ()
         prs.append(n)
@@ -357,7 +369,9 @@ _LOCAL_WORK_REFUSALS = ("would be overwritten", "not uptodate", "would lose untr
 
 
 def sync_to_remote(branch, worktree, *, run_git=None) -> str:
-    """Reset the worktree HEAD to origin/<branch>. Precondition: content_equivalent, patch_series_equivalent, update_branch_merge_equivalent or stacked_child_merge_equivalent is True."""
+    """Reset the worktree HEAD to origin/<branch>. Precondition: one of
+    content_equivalent, update_branch_merge_equivalent or stacked_child_merge_equivalent
+    is True, or patch_series_equivalent and _same_tree_on_remote_base both are."""
     _run = run_git or _default_run_git
     try:
         netretry.call_rc(lambda: _run(["fetch", "origin"], worktree), label="git fetch origin")

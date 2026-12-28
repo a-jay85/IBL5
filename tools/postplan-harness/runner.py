@@ -5018,7 +5018,10 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
                  "Fix what git's message reports; for a network error, wait and try again"]
         if "its remote branch is unknown" in err:
             # The harness's own cause: git printed no message to fix.
-            steps[1] = "Check out this PR's branch here: git switch <branch>"
+            steps[1] = f"Check out this PR's branch here: git switch {res.slug or '<branch>'}"
+        elif "did not finish within" in err or "gh api " in err:
+            # Also the harness's words: a command timed out, or GitHub gave no usable answer.
+            steps[1] = "Wait a few minutes, then try again"
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]

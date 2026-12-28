@@ -638,10 +638,15 @@ case_open_pr_holds() {
     seed_class pr-closed phpstan 75 c-1 c-2
     set_thread_state c-1 CLOSED false 1 a-jay85 'Finding.'
     set_thread_state c-2 CLOSED false 1 a-jay85 'Finding.'
+    # The fix on a PR closed without merging never reached master.
+    seed_fixed_class closed-fixed phpstan 77 x-1 x-2
+    set_thread_state x-1 CLOSED true 2 a-jay85 "$FIX_REPLY"
+    set_thread_state x-2 CLOSED true 2 a-jay85 "$FIX_REPLY"
     fcs --dry-run
     expect_eq "open PR: run exits 0" 0 "$RC"
     expect_lacks "open PR: an unanswered class on an open PR waits" "$OUT" "Title for pr-open"
     expect_has "open PR: an unanswered class on a closed PR files" "$OUT" "Title for pr-closed"
+    expect_has "open PR: a fixed class on a closed PR files" "$OUT" "Title for closed-fixed"
 }
 
 case_second_pr_releases_hold() {
@@ -678,6 +683,19 @@ case_fix_claim_edges() {
         "file|a-jay85|true|Fixed in part. The second path is deferred."
         "file|a-jay85|true|Declined: out of scope for this PR. Fixed in 1234567 covers only the first case."
         "file|a-jay85|true|Declined. Fixed in 1234567 on another branch."
+        "file|a-jay85|true|Fixed in 7f74a221 - The README names the right table, but the same wrong name remains in LeagueControlPanelProcessor.php:265."
+        "file|a-jay85|true|Fixed in 7f74a221 - The README is right now. Line 265 was outside the files I could edit."
+        "file|a-jay85|true|Fixed in 7f74a221 - The README is right now. Line 265 still needs a fix."
+        "file|a-jay85|true|Fixed in b705664a - The patterns are wider and tested, though the bare 'bin/db-migrate' examples still pass."
+        "file|a-jay85|true|Fixed in d6640062. A red word outside the list can still pass."
+        "file|a-jay85|true|Fixed in e5269a95. One limit remains and is written in the comment above the function."
+        "file|a-jay85|true|Fixed in 5485eb61. One limit: a plain word followed by more words is left alone."
+        "file|a-jay85|true|Fixed in 7ff16930. The stop refund that leaves no sidecar is not covered."
+        "file|a-jay85|true|Fixed in 23538462. The other two rules are gate paths I did not edit."
+        "hold|a-jay85|true|Fixed in a7d7794c. A bare box no longer counts, while a real open row still holds."
+        "hold|a-jay85|true|Fixed in 51aabbcc. A true revert whose lines moved still passes, and other changes are still refused."
+        "hold|a-jay85|true|Fixed in 9ab8cdef. The PR#123 form stays whole and the mount stays read-only."
+        "hold|a-jay85|true|Fixed in 9ab8cdef. The docs cases stay hand-curated and the code did not change."
         "hold|a-jay85|true|Fixed in 64e314ee. Only a word at the start of a command counts now, so the remaining callers pass."
     )
     new_fixture

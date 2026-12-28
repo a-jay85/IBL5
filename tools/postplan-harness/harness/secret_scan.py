@@ -2,7 +2,7 @@
 
 gitleaks finds the secrets and this module replaces each finding's `Secret` value. Two
 secret shapes are kept here: `_GITHUB_TOKEN`, which widens a finding and never makes one, and
-`_PRIVATE_KEY`, which finds the keys that gitleaks cannot.
+`_private_keys`, which finds the keys that gitleaks cannot.
 Every failure raises `ScanUnavailable`, and the caller then withholds the text: a quote that
 was never scanned is never posted.
 
@@ -43,13 +43,12 @@ _GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
 # gitleaks needs a key's last line, and a log that stops partway through a key has none. Such
 # a key runs to the end of the text here. When a whole key follows a cut one, gitleaks stops
 # at the second BEGIN line, so this reads on to the END line. A BEGIN line with no END is a cut
-# key only when a long base64 run follows soon after. Text that just names the header has none.
+# key only when key text follows soon after. Text that just names the header has none.
 _PRIVATE_KEY_NAME = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
 # The window leaves room for the header lines of an encrypted or PGP key.
-_KEY_BODY_AHEAD = r"(?=[\s\S]{0,1000}?[A-Za-z0-9+/]{32})"
-_PRIVATE_KEY = re.compile(
-    rf"(?i)-----BEGIN{_PRIVATE_KEY_NAME}"
-    rf"(?:[\s\S]*?-----END{_PRIVATE_KEY_NAME}|{_KEY_BODY_AHEAD}[\s\S]*)")
+_KEY_BODY_WINDOW = 1000
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{32,}")
+_HEX_RUN = re.compile(r"[0-9A-Fa-f]+")
 _PRIVATE_KEY_EDGE = re.compile(rf"(?i)-----(BEGIN|END){_PRIVATE_KEY_NAME}")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
@@ -142,6 +141,37 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
     return "".join(out)
 
 
+def _key_body_follows(text: str, at: int) -> bool:
+    """Whether key text starts soon after `at`. About 2 in 5 characters of a key are capitals.
+    A commit SHA is hex, and a file path has few capitals, so neither counts."""
+    # The run may go on past the window: only its start must lie inside.
+    for run in _BASE64_RUN.finditer(text, at):
+        if run.start() > at + _KEY_BODY_WINDOW:
+            return False
+        capitals = sum("A" <= c <= "Z" for c in run[0])
+        if capitals * 5 >= len(run[0]) and not _HEX_RUN.fullmatch(run[0]):
+            return True
+    return False
+
+
+def _private_keys(text: str) -> list[str]:
+    """Every private key in `text`. One without its END line runs to the end of the text."""
+    keys, begin = [], None
+    for edge in _PRIVATE_KEY_EDGE.finditer(text):
+        if edge[1].upper() == "END":
+            if begin is not None:
+                keys.append(text[begin:edge.end()])
+            begin = None
+        elif begin is None:
+            begin = edge.start()
+    if begin is None:
+        return keys
+    for edge in _PRIVATE_KEY_EDGE.finditer(text, begin):
+        if _key_body_follows(text, edge.end()):
+            return keys + [text[edge.start():]]
+    return keys
+
+
 def open_private_key(text: str) -> str:
     """The BEGIN line of a private key that `text` starts and does not end, else ""."""
     last = None
@@ -170,7 +200,7 @@ def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[st
     # scan copy), so nothing can mask them.
     if any(secret not in plain for secret in secrets):
         raise ScanUnavailable("gitleaks reported a secret that is not in the text")
-    return _mask_spans(plain, secrets + _PRIVATE_KEY.findall(plain), keep=keep)
+    return _mask_spans(plain, secrets + _private_keys(plain), keep=keep)
 
 
 def _find_secrets(text: str, *, binary: Optional[str], config: Optional[str], timeout: float,

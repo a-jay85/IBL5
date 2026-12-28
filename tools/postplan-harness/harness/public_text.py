@@ -30,12 +30,12 @@ def _split(raw: bytes, max_bytes: int) -> tuple[bytes, bytes]:
 
 
 def _context(before: str) -> str:
-    """The one line of the cut-away text that the mask needs to judge what follows: the first
-    line of a private key that is still open, else the last line, which can end in a key name."""
+    """What the mask needs of the cut-away text to judge what follows, as one line: the first
+    line of a private key that is still open, and the last line, which can end in a key name."""
     from harness import secret_scan, visible_text
     before = visible_text.plain(before)
-    return (secret_scan.open_private_key(before)
-            or before.rstrip().rpartition("\n")[2][-_CONTEXT_CHARS:])
+    last = before.rstrip().rpartition("\n")[2][-_CONTEXT_CHARS:]
+    return f"{secret_scan.open_private_key(before)} {last}".strip()
 
 
 def _mask_after(before: str, text: str, redact) -> str:

@@ -723,6 +723,45 @@ def test_open_private_key():
     assert secret_scan.open_private_key(pem + "x " + begin + "\nabc") == begin
 
 
+def test_failure_body_masks_a_value_named_above_the_cut_when_a_key_looks_open(tmp_path):
+    """Both the open key header and the last line are context, not just the first of them."""
+    value = _LETTERS[:28]       # too short to look like key text
+    begin = _pem(1)[1].split("\n", 1)[0].encode()
+    kept = _colored(value.encode(), 80_000, b"\nlast line\n")
+    out = _failure_body(tmp_path, 1, log_text=b"looks for " + begin
+                        + b"\nbad bearer token:\n" + kept)
+    assert "last line" in out
+    assert "bearer" not in out
+    _assert_gone(value, out)
+
+
+_NOT_KEY_TEXT = {
+    "sha": "commit 0123456789abcdef0123456789abcdef01234567",
+    "sha-capitals": "commit 0123456789ABCDEF0123456789ABCDEF01234567",
+    "path": "at /Users/somebody/GitHub/IBL5/ibl5/classes/Trading/Contracts/index",
+}
+
+
+@pytest.mark.parametrize("line", _NOT_KEY_TEXT.values(), ids=_NOT_KEY_TEXT)
+@pytest.mark.parametrize("far", [False, True], ids=["near", "above-the-cut"])
+def test_failure_body_keeps_lines_after_a_named_key_header(tmp_path, line, far):
+    begin = _pem(1)[1].split("\n", 1)[0]
+    rest = f"{line}\nFAIL: the real cause\n".encode()
+    if far:
+        rest = _colored(rest, 80_000, b"\n")
+    out = _failure_body(tmp_path, 1,
+                        log_text=f"test_scan: looks for {begin} header\n".encode() + rest)
+    assert f"{line}\nFAIL: the real cause\n" in out
+
+
+def test_mask_secrets_masks_a_cut_key_after_a_named_header(monkeypatch):
+    monkeypatch.setattr(secret_scan, "_find_secrets", lambda t, **k: [])
+    lines, pem = _pem(5)
+    begin, cut = pem.split("\n", 1)[0], pem.split("-----END")[0]
+    text = f"scanner looks for {begin}\n" + "a plain step\n" * 200
+    assert secret_scan.mask_secrets(text + cut) == text + "***"
+
+
 def test_mask_secrets_keeps_text_that_only_names_a_key_header(monkeypatch):
     monkeypatch.setattr(secret_scan, "_find_secrets", lambda t, **k: [])
     begin = _pem(1)[1].split("\n", 1)[0]

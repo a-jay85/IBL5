@@ -206,29 +206,29 @@ PPEOF
     p10-no-ignore-aggregate)
       # Break the name in IGNORE_FAILED_CHECKS only; the pending knob stays intact.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check statuz/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check statuz,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-stale-recheck)
-      # Old pin: the list that still names the deleted recheck job.
+      # The valid list plus the deleted recheck job.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap,reviewer-eval-grow,deploy/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-reviewer-near-miss)
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow-foo,deploy/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow-foo,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-no-recap)
-      # The aggregate name alone, without recap.
+      # The valid list without recap.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-recap-near-miss)
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap-foo/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap-foo,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-no-deploy)
-      # Old pin: the three names without deploy (pre-backlog#2418).
+      # The valid list without deploy (backlog#2418 added it).
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p10-deploy-near-miss)
       # Capital-D Deploy is not the Pages check name; the compare is exact.
       tmp="$(mktemp)"
-      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow,Deploy/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recap,reviewer-eval-grow,Deploy,Hold overlapping PRs,Update overlapping PR/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p11-unlisted)        # block branches list after paths (cache-dependencies.yml shape)
       printf 'name: Doc Freshness Audit\non:\n  push:\n    paths: [%s]\n    branches:\n      - master\n' "'**.md'" > "$1/p11-docs-stub.yml" ;;
     p11-dangling)        # listed name with no workflow (Auto-Rebase rename drift)
@@ -702,11 +702,11 @@ else
   h_fail "P10 names workflow:IGNORE_FAILED_CHECKS when the workflow list lacks recap" "output: $out"
 fi
 
-# P10: merge script whose lists lack recap -> exit 1, names merge:IGNORE_FAILED_CHECKS
+# P10: merge script whose failed list lacks recap -> exit 1, names merge:IGNORE_FAILED_CHECKS
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 merge_no_recap="$TMP/merge-no-recap"
 # shellcheck disable=SC2016
-printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
 out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_recap" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
 expect "P10 rejects a merge script whose failed list lacks recap" 1 "$rc"
 if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then
@@ -738,7 +738,7 @@ fi
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 merge_no_deploy="$TMP/merge-no-deploy"
 # shellcheck disable=SC2016
-printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_deploy"
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_deploy"
 out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_deploy" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
 expect "P10 rejects a merge script whose failed list lacks deploy" 1 "$rc"
 if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then

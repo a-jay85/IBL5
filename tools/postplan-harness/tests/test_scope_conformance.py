@@ -344,11 +344,22 @@ def test_scope_notes_migration_number_resolves_to_changed_migration(tmp_path, nu
     assert unplanned == set()
 
 
+@pytest.mark.parametrize("number", ["NNN", "250"])
+def test_scope_notes_undo_number_resolves_to_changed_undo(tmp_path, number):
+    changed = ["ibl5/migrations/251_x.sql", "ibl5/scripts/undo/251_x.sql"]
+    notes = scope_notes(_plan(tmp_path, [f"ibl5/migrations/{number}_x.sql",
+                                         f"ibl5/scripts/undo/{number}_x.sql"]), changed, "", "")
+    assert _gaps(notes) == []
+    assert _unplanned(notes) == []
+
+
 @pytest.mark.parametrize("token, changed", [
     ("ibl5/docs/decisions/NNNN-x.md",
      ["ibl5/docs/decisions/0296-x.md", "ibl5/docs/decisions/0297-x.md"]),
     ("ibl5/migrations/NNN_x.sql", ["ibl5/migrations/231_x.sql", "ibl5/migrations/232_x.sql"]),
-], ids=["adr", "migration"])
+    ("ibl5/scripts/undo/NNN_x.sql",
+     ["ibl5/scripts/undo/231_x.sql", "ibl5/scripts/undo/232_x.sql"]),
+], ids=["adr", "migration", "undo"])
 def test_scope_notes_two_numbered_candidates_still_report(tmp_path, token, changed):
     gaps, unplanned = _numbered_notes(tmp_path, token, changed)
     assert gaps == {token}
@@ -371,7 +382,9 @@ def test_scope_notes_numbered_wrong_suffix_still_reports(tmp_path, token, change
     ("ibl5/docs/decisions/NNNN-x.md", "ibl5/docs/decisions/archive/0296-x.md"),
     ("ibl5/other/NNN_x.sql", "ibl5/other/231_x.sql"),
     (".claude/rules/NNNN-x.md", ".claude/rules/0296-x.md"),
-], ids=["docs", "adr-subdir", "other-sql", "claude"])
+    ("ibl5/scripts/undo/NNN_x.sql", "ibl5/migrations/231_x.sql"),
+    ("ibl5/migrations/NNN_x.sql", "ibl5/scripts/undo/231_x.sql"),
+], ids=["docs", "adr-subdir", "other-sql", "claude", "undo-to-migration", "migration-to-undo"])
 def test_scope_notes_numbered_wrong_directory_gets_no_tolerance(tmp_path, token, changed):
     gaps, unplanned = _numbered_notes(tmp_path, token, [changed])
     assert gaps == {token}

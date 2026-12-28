@@ -14,6 +14,7 @@
 #      - a com.ibl5.* launchd label ends in -<name> or .<name> (name or slug),
 #        or is com.ibl5.postplan-now-<name>-<number>. A short name can match an
 #        unrelated label; that only keeps a stack up.
+#    So does a stack that bin/wt-down cannot show to be this checkout's (exit 3).
 #    _pool-* slots are left alone.
 #    Nothing is stopped when this run goes to bin/wt-up and wt-up will build nothing
 #    (wt_build_skippable in bin/lib/git-helpers.sh), so the running preview survives.
@@ -182,7 +183,7 @@ will_skip_build() {
 }
 
 stop_others() {
-  local slug_file wt name slug why
+  local slug_file wt name slug why down_rc down_err
   for slug_file in "$WT_PARENT"/*/.wt-slug; do
     [ -f "$slug_file" ] || continue
     wt="${slug_file%/.wt-slug}"
@@ -196,11 +197,14 @@ stop_others() {
       echo "kept    $name: $why"
       continue
     fi
-    if "$BIN_DIR/wt-down" "$name" --stop >/dev/null 2>&1; then
-      echo "stopped $name (data kept)"
-    else
-      echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2
-    fi
+    down_rc=0
+    down_err=$("$BIN_DIR/wt-down" "$name" --stop 2>&1 >/dev/null) || down_rc=$?
+    case "$down_rc" in
+      0) echo "stopped $name (data kept)" ;;
+      # 3 = wt-down refused: the stack is not shown to be this checkout's.
+      3) echo "kept    $name: $(grep -m1 '^REFUSED: ' <<< "$down_err" || echo "bin/wt-down refused it")" ;;
+      *) echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2 ;;
+    esac
   done
 }
 

@@ -172,6 +172,31 @@ def test_waiting_jsb_check_still_holds_the_merge(state):
     assert runner._slim_hold(None, 7, _jsb_res(state), lambda m: None) is True
 
 
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_waiting_jsb_check_files_no_issue(state):
+    gh = _UpsertLog()
+    assert runner._file_unfixed_findings(gh, _jsb_res(state), None, 7, lambda m: None) is None
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_real_finding_beside_a_waiting_jsb_check_files_alone(state):
+    gh = _UpsertLog()
+    res = _jsb_res(state, "`a.php:3` real bug")
+    assert runner._file_unfixed_findings(gh, res, None, 7, lambda m: None) == 41
+    assert len(gh.calls) == 1
+    body = gh.calls[0][1]
+    assert "- `a.php:3` real bug\n" in body
+    assert "jsb-native tests not green" not in body
+
+
+@pytest.mark.parametrize("state", ["failed", "missing-job", "malformed-marker"])
+def test_settled_jsb_answer_still_files(state):
+    gh = _UpsertLog()
+    assert runner._file_unfixed_findings(gh, _jsb_res(state), None, 7, lambda m: None) == 41
+    assert f"- jsb-native tests not green: {state} on aaaaaaaaaaaa (x)." in gh.calls[0][1]
+
+
 class _BodyGh:
     def __init__(self, body=""):
         self.body = body

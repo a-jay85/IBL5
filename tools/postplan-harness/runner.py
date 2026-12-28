@@ -2863,8 +2863,14 @@ GOLDEN_LINE_RE = re.compile(r"^[ \t]*golden-change:", re.IGNORECASE | re.MULTILI
 
 
 def _unfixed_finding_items(res: RunResult, inputs) -> list[str]:
-    """The slim reviewer's important findings. Nits and a degraded seat file nothing."""
-    return list((res.slim_review or {}).get("important") or [])
+    """The slim reviewer's important findings. Nits and a degraded seat file nothing.
+
+    A jsb-native check with no answer yet files nothing either: a later run settles it, and
+    nothing would close the issue. It still holds the merge, because `_slim_hold` reads the
+    record itself.
+    """
+    important = (res.slim_review or {}).get("important") or []
+    return [i for i in important if not jsb_proof.is_transient_finding(i)]
 
 
 def _file_unfixed_findings(gh, res: RunResult, inputs, pr, log) -> int | None:

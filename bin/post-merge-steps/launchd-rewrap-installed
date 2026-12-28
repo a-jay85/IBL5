@@ -71,6 +71,8 @@ reload_after() {
     | bash "$REPO_ROOT/bin/discord-dm" -
   return 1
 }
+# Removes the marker that this run wrote, when nothing got rewrapped. One from an earlier stopped run stays.
+drop_new_marker() { [ "$2" = 1 ] || rm -f "$1.reload-owed"; }
 rc=0
 for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   [ -f "$plist" ] || continue
@@ -108,8 +110,14 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
   # The self waiter below has its own process group, so no stop reaches it and it needs no marker.
   if [ -n "$pid" ] && [ "$self" = 0 ]; then : > "$plist.reload-owed" || { echo "FAILED to write $plist.reload-owed" >&2; rc=1; continue; }; fi
   cp -p "$plist" "$plist.pre-rewrap"
-  if ! verdict="$(lsched_rewrap_plist "$plist")"; then mv -f "$plist.pre-rewrap" "$plist"; echo "FAILED to read: $label" >&2; rc=1; continue; fi
-  if [ "$verdict" != wrapped ]; then rm -f "$plist.pre-rewrap"; echo "$verdict: $label"; continue; fi
+  if ! verdict="$(lsched_rewrap_plist "$plist")"; then
+    mv -f "$plist.pre-rewrap" "$plist"; drop_new_marker "$plist" "$owed"
+    echo "FAILED to read: $label" >&2; rc=1; continue
+  fi
+  if [ "$verdict" != wrapped ]; then
+    rm -f "$plist.pre-rewrap"; drop_new_marker "$plist" "$owed"
+    echo "$verdict: $label"; continue
+  fi
   if [ -z "$pid" ]; then rm -f "$plist.pre-rewrap"; echo "wrapped (not loaded, file only): $label"; continue; fi
   if [ "$self" = 1 ]; then
     # bootout now would kill this run. set -m gives the waiter its own process

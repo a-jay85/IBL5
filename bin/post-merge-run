@@ -145,7 +145,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"; [ "$DRY_RUN" -eq 1 ] || rm -rf "$STATE/
 
 STEP_PID=""; STEP_WD=""; STEP_RESULT=""   # the running step (also its pgid), its watchdog, its result
 SPAWNING=0; STOP_RC=""                    # 1 from a launch until its pid is saved; a stop that landed meanwhile
-STOP_GRACE_TICKS=20                       # 0.1s each: TERM to KILL on a stop, well under launchd's 20s
+STOP_GRACE_TICKS=20                       # 0.1s each: TERM to KILL on a stop; launchd may allow as little as 5s
 stop_watchdog() {
     local kid kids
     [ -n "$STEP_WD" ] || return 0

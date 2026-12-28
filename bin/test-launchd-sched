@@ -722,6 +722,25 @@ else
   fail "rewrap-step-rerun-finishes-a-stopped-reload"
 fi
 
+# A rewrap that fails leaves no reload-owed marker of its own: a later run must not load an agent the owner
+# unloaded in between. A marker from an earlier stopped run stays, since that agent still needs its reload.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+mkdir "$TMP/agents/com.ibl5.idle.plist.rewrap-tmp"
+run_step --
+failed_out="$STEP_OUT"; failed_rc="$STEP_RC"
+new_marker=0; [ ! -e "$TMP/agents/com.ibl5.idle.plist.reload-owed" ] || new_marker=1
+: > "$TMP/agents/com.ibl5.idle.plist.reload-owed"
+run_step --
+old_marker=0; [ ! -f "$TMP/agents/com.ibl5.idle.plist.reload-owed" ] || old_marker=1
+if [ "$failed_rc" = 1 ] && grep -qF 'FAILED to read: com.ibl5.idle' <<<"$failed_out" \
+   && [ "$new_marker" = 0 ] && [ "$STEP_RC" = 1 ] && [ "$old_marker" = 1 ]; then
+  pass "rewrap-step-failed-rewrap-leaves-no-new-marker"
+else
+  printf '  rc=%s new=%s old=%s out=%s\n' "$failed_rc" "$new_marker" "$old_marker" "$failed_out" >&2
+  fail "rewrap-step-failed-rewrap-leaves-no-new-marker"
+fi
+
 # A running agent that needs no rewrap (system-led or already wrapped) is not deferred.
 step_agents
 rm -f "$TMP/agents/com.ibl5.busy.plist"

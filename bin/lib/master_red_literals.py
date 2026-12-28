@@ -10,8 +10,11 @@ comments and blank space, and a new literal as the expected value of an exact co
   Python      assert x == LIT, self.assertEqual(LIT, x)
   shell       h_eq LABEL LIT "$x", when the file does not define h_eq
 
-`normal` swaps each such literal for its kind and drops comments and blank space. The edit is
-harmless when both sides then read the same. A literal keeps its kind and is never empty.
+`normal` swaps each such literal for its kind and gives the lines that a tool can read. It drops
+empty lines, comments that no tool reads, and blanks inside a PHP, JS or Go line. The blanks in
+front of a line stay in every language: harness runners look for `^test_x()`, a check looks for
+`^func Test`, and PHP dies on a blank in front of `<?php`. The edit is harmless when both sides then
+read the same. A literal keeps its kind and is never empty.
 """
 
 import ast
@@ -23,6 +26,7 @@ import master_red_shape as shape
 
 REASON = "changes more of a test than comments and expected literals"
 
+UNREADABLE = (shape.ShapeError, SyntaxError, ValueError, RecursionError, IndexError, tokenize.TokenError)
 OPEN, CLOSE = "([{", ")]}"
 NUMBER = r"-?\d[\d_]*(?:\.\d+)?"
 LITERAL_C = re.compile(rf"(?P<number>{NUMBER})|(?P<text>'(?:\\.|[^'\\\n])+'|\"(?:\\.|[^\"\\\n])+\")")
@@ -137,17 +141,46 @@ def spans_sh(text, code, mask):
             yield at + words[2].start(), at + words[2].end()
 
 
-def tidy(code, mask):
-    """The code with one space for each run of blanks outside strings, or one line break."""
-    out, at = [], 0
-    for m in re.finditer(r"\s+", mask):
-        out += [code[at:m.start()], "\n" if "\n" in m[0] else " "]
-        at = m.end()
-    return "".join([*out, code[at:]]).strip()
+def readable(text, code, mask, lang):
+    """The lines a tool can read, each with the comment on it that a tool may read. A string or a
+    heredoc over several lines is part of one line, so its text stays exact."""
+    out, run, at = [], [], 0
 
+    def flush():
+        # Inside a comment that holds an annotation, `/**` or a blank line decides whether a tool sees it.
+        if any(DIRECTIVE.search(comment) for comment in run):
+            for comment in run:
+                opener = re.match(r"/\*+", comment)
+                if DIRECTIVE.search(comment) or opener or not comment:
+                    out.append(("", comment if DIRECTIVE.search(comment) else opener[0] if opener else ""))
+        run.clear()
 
-def directives(comments):
-    return [line.strip() for line in comments.split("\n") if DIRECTIVE.search(line)]
+    for line in mask.split("\n"):
+        end = at + len(line)
+        raw, kept = text[at:end], code[at:end]
+        at = end + 1
+        comment = "".join(t if c == " " else " " for t, c in zip(raw, kept)).strip()
+        if lang == "sh":
+            # Bash joins a line that ends in a backslash with the next one, and the mask blanks the
+            # backslash. So only a real comment goes, and the rest stays letter by letter.
+            starts = next((i for i, c in enumerate(raw) if c == "#" and kept[i] == " " and line[i] == " "), None)
+            comment = "" if starts is None else raw[starts:]
+            body = raw if starts is None else raw[:len(line[:starts].rstrip(" \t"))]
+        else:
+            stop = len(line.rstrip(" \t"))
+            front = len(line[:stop]) - len(line[:stop].lstrip(" \t"))
+            body, place = kept[:front], front
+            for blank in re.finditer(r"[ \t]+", line[front:stop]):
+                body += kept[place:front + blank.start()] + " "
+                place = front + blank.end()
+            body += kept[place:stop]
+        if body.strip(" \t" if lang == "sh" else " \t\r"):
+            flush()
+            out.append((body, comment if DIRECTIVE.search(comment) else ""))
+        else:
+            run.append(comment)
+    flush()
+    return out
 
 
 class ExpectedPy(ast.NodeTransformer):
@@ -173,34 +206,70 @@ class ExpectedPy(ast.NodeTransformer):
 
 
 def normal_py(text):
-    comments = [token.string for token in tokenize.generate_tokens(io.StringIO(text).readline) if token.type == tokenize.COMMENT]
-    return ast.dump(ExpectedPy().visit(ast.parse(text))), directives("\n".join(comments))
+    """The syntax tree, and the tokens with the blanks in front of each line. The tree has no
+    indentation and no comments, and a reader such as `^\\s*def test_` sees both."""
+    lines, layout = text.split("\n"), []
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type in (tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER):
+            continue
+        if token.type == tokenize.COMMENT and not DIRECTIVE.search(token.string):
+            continue
+        row, col = token.start
+        front = lines[row - 1][:col] if row <= len(lines) else ""
+        plain = token.type in (tokenize.NUMBER, tokenize.STRING, tokenize.NEWLINE)
+        layout.append((None if front.strip() else front, tokenize.tok_name[token.type] if plain else token.string))
+    return ast.dump(ExpectedPy().visit(ast.parse(text))), layout
 
 
-def normal(path, text):
-    """(code with its expected literals swapped for their kind, comments that a tool may read)."""
-    if path.endswith(".py"):
-        return normal_py(text)
-    if path.endswith((".php", ".go", *shape.JS_EXT)):
-        lang = "php" if path.endswith(".php") else "go" if path.endswith(".go") else "js"
-        code, mask = shape.mask_c(text, lang)
-        spans, rx = {"php": spans_php, "go": spans_go, "js": spans_js}[lang](code, mask), LITERAL_C
-    else:
+def literals_of(lang, text):
+    """(code, mask, [(start, end, kind)]) with the last expected literal first."""
+    if lang == "sh":
         masked = KeepDocs(text)
         code, mask = "".join(masked.code), "".join(masked.mask)
         spans, rx = spans_sh(text, code, mask), LITERAL_SH
+    else:
+        code, mask = shape.mask_c(text, lang)
+        spans, rx = {"php": spans_php, "go": spans_go, "js": spans_js}[lang](code, mask), LITERAL_C
+    return code, mask, [(a, b, kind) for a, b in sorted(set(spans), reverse=True) if (kind := kind_of(code[a:b], rx))]
+
+
+def expected(path, text):
+    """The text with each expected literal swapped for its kind, still valid code. A file that no
+    rule can read comes back as it is, so any edit in it stays an edit."""
+    lang = shape.language(path, text.split("\n", 1)[0])
+    try:
+        if lang == "py":
+            return ast.unparse(ExpectedPy().visit(ast.parse(text)))
+        for a, b, kind in literals_of(lang, text)[2] if lang else ():
+            text = text[:a] + (f"_{kind}_" if lang == "sh" else f'"<{kind}>"') + text[b:]
+    except UNREADABLE:
+        pass
+    return text
+
+
+def normal(path, text):
+    """What the tools read of the file, with its expected literals swapped for their kind."""
+    lang = shape.language(path, text.split("\n", 1)[0])
+    if lang == "py":
+        return normal_py(text)
+    if lang is None or path.endswith((".jsx", ".tsx")):
+        raise shape.ShapeError("no rule reads every blank of this file")
+    code, mask, spans = literals_of(lang, text)
+    # What stands outside the PHP tags is output, letter by letter.
+    if lang == "php" and (not re.match(r"<\?php\s", mask) or "?>" in mask):
+        raise shape.ShapeError("text outside the PHP tags")
     comments = "".join(t if t == "\n" or c.isspace() else " " for t, c in zip(text, code))
-    for a, b in sorted(set(spans), reverse=True):
-        if kind := kind_of(code[a:b], rx):
-            # The marker is no valid code in any of the languages, so no file can hold it.
-            code, mask = f"{code[:a]}\0{kind}\0{code[b:]}", f"{mask[:a]}\0{kind}\0{mask[b:]}"
-    if path.endswith(".go") and OUTPUT_GO.search(comments):
-        return tidy(code, mask), [line.strip() for line in comments.split("\n")]
-    return tidy(code, mask), directives(comments)
+    for a, b, kind in spans:
+        # The marker is no valid code in any of the languages, so no file can hold it.
+        text, code, mask = (f"{side[:a]}\0{kind}\0{side[b:]}" for side in (text, code, mask))
+    lines = readable(text, code, mask, lang)
+    if lang == "go" and OUTPUT_GO.search(comments):
+        return lines, [line.strip() for line in comments.split("\n")]
+    return lines
 
 
 def harmless(path, old, new):
     try:
         return normal(path, old) == normal(path, new)
-    except (shape.ShapeError, SyntaxError, ValueError, RecursionError, IndexError, tokenize.TokenError):
+    except UNREADABLE:
         return False

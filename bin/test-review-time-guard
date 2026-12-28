@@ -279,7 +279,7 @@ printf '%s' "$(hook_json bin/test-burndown a1)" | CLAUDE_PROJECT_DIR="$REPO_ROOT
 h_eq "T5: the settings.json command allows outside one" "0" "$?"
 
 echo "# T6: the cutoff leaves room before the session limit"
-limit="$(sed -nE 's/^ *caffeinate -s timeout ([0-9]+) .*/\1/p' "$RUNNER")"
+limit="$(sed -nE 's/^ *caffeinate -s timeout --foreground ([0-9]+) .*/\1/p' "$RUNNER")"
 cutoff="$(sed -nE 's/.*IBL5_REVIEW_CUTOFF_SECS=([0-9]+).*/\1/p' "$RUNNER")"
 cmd_ms="$(sed -nE 's/.*BASH_MAX_TIMEOUT_MS=([0-9]+).*/\1/p' "$RUNNER")"
 # 720 s is the longest score-and-post step in 52 long reviews (2026-12-22).

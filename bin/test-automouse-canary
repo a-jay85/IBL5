@@ -43,12 +43,11 @@
 # exits 1 on a GitHub API error and tests no code. Promoter cases P1-P4 cover
 # promoter-red (green), beside a real red (parks), beside a red `deploy`
 # (parks), and a near-miss name (parks).
-# Both lists also carry `recheck`, the only job of
-# .github/workflows/text-hold-recheck-run.yml. Superseded PR body edits
-# cancel it on master HEAD, and it tests no code. Case 12 pins it; cases
-# 22-25 drive the real script for recheck-cancelled (green),
-# recheck-cancelled plus real-red (parks), recheck-pending (green), and a
-# cancelled `recheck-foo` (parks: exact names only).
+# Both lists also carry `reviewer-eval-grow`. Case 12 pins it; cases
+# 22-25 drive the real script for it cancelled (green), cancelled plus
+# real-red (parks), pending (green), and a cancelled
+# `reviewer-eval-grow-foo` (parks: exact names only). Case 25b proves the
+# retired name `recheck` is no longer ignored.
 # Both lists also carry `recap`, the only job of
 # .github/workflows/sim-recap.yml. It SSHes to prod every 10 minutes and
 # tests no code; a transient SSH timeout leaves it red on master HEAD, and
@@ -421,8 +420,8 @@ fi
 setup_case "PASS: 3 check-run(s) all green" 0 0
 RC=0; run_between_plans_canary || RC=$?
 expect "ignore-list-stub-rc"         0 "$RC"
-same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env")"
-same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env-failed")"
+same   "canary-passes-exact-ignore-list" "deploy,Promote master to production,Aggregate check status,recap,reviewer-eval-grow,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env")"
+same   "canary-passes-exact-failed-ignore-list" "Keep the merge-line head current,Aggregate check status,recap,reviewer-eval-grow,Promote master to production,Hold overlapping PRs,Update overlapping PR" "$(cat "$SANDBOX/ci-env-failed")"
 
 # --- Cases 13-15: real script THROUGH the extracted canary function ----------
 # setup_case's stub is replaced by a wrapper that execs the real script against
@@ -548,34 +547,41 @@ expect "real-aggregate-pending-is-green"       0 "$RC"
 want   "real-aggregate-pending-logs-ignore"    "$(cat "$LOG")" "IGNORE_PENDING_CHECKS active — ignoring while pending: Aggregate check status"
 want   "real-aggregate-pending-logs-pass"      "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
 
-# 22. recheck cancelled twice (rapid PR body edits), real tests green -> rc 0
+# 22. reviewer-eval-grow cancelled twice (superseded runs), real tests green -> rc 0
 setup_case "unused" 0 0
-real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:01:00Z","started_at":"2026-11-16T10:00:30Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:01:00Z","started_at":"2026-11-16T10:00:30Z"},{"name":"reviewer-eval-grow","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-recheck-cancelled-is-green"     0 "$RC"
-want   "real-recheck-cancelled-logs-ignore"  "$(cat "$LOG")" "IGNORE_FAILED_CHECKS active — ignoring failed: recheck (cancelled)"
-want   "real-recheck-cancelled-logs-pass"    "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
+expect "real-reviewer-eval-grow-cancelled-is-green"     0 "$RC"
+want   "real-reviewer-eval-grow-cancelled-logs-ignore"  "$(cat "$LOG")" "IGNORE_FAILED_CHECKS active — ignoring failed: reviewer-eval-grow (cancelled)"
+want   "real-reviewer-eval-grow-cancelled-logs-pass"    "$(cat "$LOG")" "PASS: 1 check-run(s) all green"
 
-# 23. recheck cancelled AND phpunit failure -> the real one still parks (rc 1)
+# 23. reviewer-eval-grow cancelled AND phpunit failure -> the real one still parks (rc 1)
 setup_case "unused" 0 0
-real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-recheck-plus-real-red-parks"    1 "$RC"
-want   "real-recheck-plus-real-red-detail"   "$CANARY_DETAIL" "checks failed: phpunit (failure)"
+expect "real-reviewer-eval-grow-plus-real-red-parks"    1 "$RC"
+want   "real-reviewer-eval-grow-plus-real-red-detail"   "$CANARY_DETAIL" "checks failed: phpunit (failure)"
 
-# 24. recheck pending (newest run), real tests green -> rc 0, smoke runs
+# 24. reviewer-eval-grow pending (newest run), real tests green -> rc 0, smoke runs
 setup_case "unused" 0 0
-real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-11-16T10:02:00Z"}]}'
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-11-16T10:02:00Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-recheck-pending-is-green"       0 "$RC"
-want   "real-recheck-pending-logs-ignore"    "$(cat "$LOG")" "IGNORE_PENDING_CHECKS active — ignoring while pending: recheck"
+expect "real-reviewer-eval-grow-pending-is-green"       0 "$RC"
+want   "real-reviewer-eval-grow-pending-logs-ignore"    "$(cat "$LOG")" "IGNORE_PENDING_CHECKS active — ignoring while pending: reviewer-eval-grow"
 
-# 25. near-miss name: a cancelled `recheck-foo` is NOT ignored -> parks (rc 1)
+# 25. near-miss name: a cancelled `reviewer-eval-grow-foo` is NOT ignored -> parks (rc 1)
 setup_case "unused" 0 0
-real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck-foo","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"reviewer-eval-grow-foo","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
 RC=0; run_between_plans_canary || RC=$?
-expect "real-recheck-near-miss-parks"        1 "$RC"
-want   "real-recheck-near-miss-detail"       "$CANARY_DETAIL" "checks failed: recheck-foo (cancelled)"
+expect "real-reviewer-eval-grow-near-miss-parks"        1 "$RC"
+want   "real-reviewer-eval-grow-near-miss-detail"       "$CANARY_DETAIL" "checks failed: reviewer-eval-grow-foo (cancelled)"
+
+# 25b. retired name: a cancelled `recheck` is no longer ignored -> parks (rc 1)
+setup_case "unused" 0 0
+real_canary_case '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"recheck","status":"completed","conclusion":"cancelled","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}'
+RC=0; run_between_plans_canary || RC=$?
+expect "real-retired-recheck-parks"        1 "$RC"
+want   "real-retired-recheck-detail"       "$CANARY_DETAIL" "checks failed: recheck (cancelled)"
 
 # 26. recap failed (transient prod SSH timeout), real tests green -> rc 0
 setup_case "unused" 0 0

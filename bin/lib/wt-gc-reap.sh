@@ -374,6 +374,10 @@ _gc_wt_guard() {
 # `git worktree remove <path>` (never --force) replaces wt-remove.
 _gc_remove_wt_and_branch() {
     local tag="$1" name="$2" branch="$3" sha="$4" path="${5:-}"
+    local -a rm_flags=(--volumes)
+    # These two callers proved the uncommitted changes merged, or archived them.
+    # Without the flag wt-remove keeps a dirty worktree. In-use is still refused.
+    case "$tag" in dirty|closed) rm_flags+=(--changes-saved) ;; esac
     GC_REMOVED=0
     if ! _gc_tips_record "$sha" "refs/heads/$branch"; then
         log "$tag keep $name: tips write failed"
@@ -384,7 +388,7 @@ _gc_remove_wt_and_branch() {
             log "$tag keep $name: git worktree remove refused"
             return 0
         fi
-    elif ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
+    elif ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" "${rm_flags[@]}"; then
         log "$tag keep $name: wt-remove refused"
         return 0
     fi
@@ -615,7 +619,7 @@ _gc_reap_unborn_one() {
     if ! _gc_tips_record "$snap" "refs/heads/$branch"; then
         log "unborn keep $name: tips write failed"; return 0
     fi
-    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
+    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes --changes-saved; then
         log "unborn keep $name: wt-remove refused"; return 0
     fi
     [ "${DRY_RUN:-0}" = 1 ] || log "unborn reaped $name branch=$branch age=${age}d archive=$snap"

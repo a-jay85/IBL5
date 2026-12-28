@@ -318,6 +318,35 @@ stack_cases() {
     run_stub_rm "$WTS/s13-dir" --force
     h_eq "case S13: --force rc 0" 0 "$RC"
     h_absent "case S13: --force removes it" "$WTS/s13-dir"
+
+    # bin/wt-gc-tick's call for a worktree whose changes it archived.
+    echo "== case S14: --changes-saved removes a dirty worktree, but never one in use"
+    mkstack s14-dir s14-br
+    echo edit >> "$WTS/s14-dir/tracked.txt"
+    if command -v lsof >/dev/null 2>&1; then
+        (cd "$WTS/s14-dir" && exec sleep 30) &
+        local s14_pid=$! _
+        for _ in $(seq 1 50); do
+            lsof -a -p "$s14_pid" -d cwd -Fn 2>/dev/null | grep "s14-dir" >/dev/null && break
+            sleep 0.2
+        done
+        run_stub_rm "$WTS/s14-dir" --volumes --changes-saved
+        kill "$s14_pid" 2>/dev/null
+        wait "$s14_pid" 2>/dev/null
+        h_eq "case S14: in use rc 1" 1 "$RC"
+        h_contains "case S14: in use message" "$OUT" "in active use"
+        h_exists "case S14: in-use dir kept" "$WTS/s14-dir"
+    fi
+    run_stub_rm "$WTS/s14-dir" --volumes --changes-saved
+    h_eq "case S14: rc 0" 0 "$RC"
+    h_contains "case S14: stack torn down" "$LOG" "-p ibl5-s14-dir "
+    h_absent "case S14: dir removed" "$WTS/s14-dir"
+
+    echo "== case S15: --changes-saved cannot be combined with --if-empty"
+    mkstack s15-dir s15-br
+    run_stub_rm "$WTS/s15-dir" --if-empty --changes-saved
+    h_eq "case S15: rc 1" 1 "$RC"
+    h_exists "case S15: dir kept" "$WTS/s15-dir"
 }
 if [ "${WT_REMOVE_TEST_ONLY:-}" = nested ]; then nested_cases; echo "----"; h_done; exit $?; fi
 if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi

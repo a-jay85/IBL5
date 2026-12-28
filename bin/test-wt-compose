@@ -158,7 +158,9 @@ case "${1:-}" in
         exit 0 ;;
     ps)
         # The ownership lookup asks for working_dir labels; STUB_WORKDIR answers it.
+        # STUB_WORKDIR_ONLY=<project> answers it for that project alone.
         case "$*" in *project.working_dir*)
+            case "$* " in *"project=${STUB_WORKDIR_ONLY:-} "*) ;; *) [ -z "${STUB_WORKDIR_ONLY-}" ] || exit 0 ;; esac
             [ -z "${STUB_WORKDIR-}" ] || printf '%s|\n' "$STUB_WORKDIR"
             exit 0 ;;
         esac
@@ -237,9 +239,9 @@ new_fx() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
-    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR="" STUB_WORKDIR_ONLY=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
-    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR
+    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR STUB_WORKDIR_ONLY
 }
 
 # new_unit — a scratch REPO_ROOT (UR) holding docker/worktree-compose.yml, for the lib's
@@ -254,9 +256,9 @@ new_unit() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
-    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING="" STUB_WORKDIR="" STUB_WORKDIR_ONLY=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
-    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR
+    export STUB_VOLUMES STUB_INSPECT_MISSING STUB_WORKDIR STUB_WORKDIR_ONLY
 }
 
 # mk_wt <name> — a worktree dir that wt-up's config safety nets skip.
@@ -412,6 +414,32 @@ case_begin "down: orphan custom project volumes"
 chk_eq "exit code" 0 "$RC"
 chk_removed "volume rm custom-proj_db-data" "volume rm ibl5-foo_db-data" \
     "network rm custom-proj_default"
+case_end
+
+# Only the label project is shown to be ours. The slug's convention volume stays,
+# and the run says so.
+new_fx
+STUB_WORKDIR="$ROOT/docker" STUB_WORKDIR_ONLY=custom-proj
+STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=custom-proj
+STUB_VOLUMES=$'custom-proj_db-data custom-proj\nibl5-foo_db-data ibl5-foo'
+STUB_NETWORKS='custom-proj_default custom-proj'
+run_down foo
+case_begin "down: orphan custom project reports the convention volume it keeps"
+chk_eq "exit code" 3 "$RC"
+chk_removed "volume rm custom-proj_db-data" "network rm custom-proj_default"
+chk_match "names the kept volume" 'REFUSED: volume ibl5-foo_db-data kept: .*docker volume rm ibl5-foo_db-data' "$OUT"
+case_end
+
+# With no such volume there is nothing to report.
+new_fx
+STUB_WORKDIR="$ROOT/docker" STUB_WORKDIR_ONLY=custom-proj
+STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=custom-proj
+STUB_VOLUMES='custom-proj_db-data custom-proj'
+STUB_NETWORKS='custom-proj_default custom-proj'
+run_down foo
+case_begin "down: orphan custom project without a convention volume"
+chk_eq "exit code" 0 "$RC"
+chk_removed "volume rm custom-proj_db-data" "network rm custom-proj_default"
 case_end
 
 # Only the db container is left, so the php label read fails the way real docker does.

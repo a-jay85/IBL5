@@ -262,8 +262,13 @@ if [ ! -d "$WORKTREE_PATH" ]; then
                 continue
             fi
             vol_projects=("$project")
-            if [ "$project" != "ibl5-$slug" ] && wt_stack_teardown_ok "ibl5-$slug" "$MAIN_ROOT"; then
-                vol_projects+=("ibl5-$slug")
+            kept_why=""
+            if [ "$project" != "ibl5-$slug" ]; then
+                if wt_stack_teardown_ok "ibl5-$slug" "$MAIN_ROOT"; then
+                    vol_projects+=("ibl5-$slug")
+                else
+                    kept_why="$WT_STACK_WHY"
+                fi
             fi
             # Stop containers (no compose file, so use docker rm directly)
             for c in "$php_container" "$db_container" "$tailwind_container"; do
@@ -276,10 +281,20 @@ if [ ! -d "$WORKTREE_PATH" ]; then
             done
             # Remove volumes
             # Both names: the label project may differ from the ibl5-<slug> convention.
+            removed_vols=" "
             for vol in $(owned_resources volume db-data "${vol_projects[@]}"); do
                 echo "  Removing volume: $vol"
                 docker volume rm "$vol" 2>/dev/null || true
+                removed_vols="$removed_vols$vol "
             done
+            # The ibl5-<slug> name failed its own owner check: say which volumes stay.
+            if [ -n "$kept_why" ]; then
+                for vol in $(owned_resources volume db-data "ibl5-$slug"); do
+                    case "$removed_vols" in *" $vol "*) continue ;; esac
+                    echo "REFUSED: volume $vol kept: $kept_why. If it is yours, run: docker volume rm $vol" >&2
+                    refused=true
+                done
+            fi
             # Remove network
             for net in $(owned_resources network default "$project"); do
                 docker network rm "$net" 2>/dev/null || true

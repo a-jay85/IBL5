@@ -1098,17 +1098,20 @@ check_remote() {
 }
 
 stack_instructions() {  # <file>: each place that tells the reader to start a local stack
-    local start='(bin/wt-stack start|bin/wt-up)( |`|$)' verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute)' re
+    local start='(bin/wt-stack start|bin/wt-up)([.,;)]?( |`|$))' set='([A-Z_][A-Z0-9_]*=[^ `]* )*'
+    # A command can carry NAME=value settings, a cd and a shell name before the script.
+    local lead="$set(cd [^&;\`]+ && )?$set((ba|z)?sh )?(\./)?"
+    local verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute)' re
     # \001 marks a line from a code fence, where the command itself is the instruction.
-    re="^"$'\001'"([A-Z_]+=[^ ]* )*(cd [^&;]+ && )?(\./)?$start.{0,60}"
-    re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Aa]nd )[*]{0,2}"
-    re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?(cd [^&;\`]+ && )?(\./)?$start.{0,60}"
-    LC_ALL=C awk "$FENCE_AWK"'
+    re="^"$'\001'"$lead$start.{0,60}"
+    re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Yy]ou (will )?(need|have) to |[Aa]nd )[*]{0,2}"
+    re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?$lead$start.{0,60}"
+    LC_ALL=C awk -v lead="^${lead//\\/\\\\}bin/(wt-up|wt-stack start)" "$FENCE_AWK"'
         # Quoted text is background: a "..." string, or a code span that does not start with a command.
         function flush(    part, k, i, s) {
             k = split(seg, part, "`")
             for (i = 1; i <= k; i++) {
-                if (i % 2 == 0 && i < k && part[i] !~ /^(cd [^&;]+&& )?(\.\/)?bin\/(wt-up|wt-stack start)/) part[i] = ""
+                if (i % 2 == 0 && i < k && part[i] !~ lead) part[i] = ""
                 s = s (i > 1 ? "`" : "") part[i]
             }
             gsub(/"[^"]*"/, "\"\"", s)
@@ -1479,7 +1482,8 @@ poll_and_ship() {
     # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
     # --foreground: this job stays until post-plan ends, so its claim holds for the whole
     # run and a crash comes back as a non-zero status.
-    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --foreground --auto --pr "$prs" ) || rc=$?
+    # POSTPLAN_NOT_FLEET=1: refuse, with exit 6, while a fleet rescue holds this PR.
+    ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS POSTPLAN_NOT_FLEET=1 "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --foreground --auto --pr "$prs" ) || rc=$?
     if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
         # An owner who queued the plan again already cleared the claim.
         # dry-run-ok: only --poll gets here, and it refuses --dry-run

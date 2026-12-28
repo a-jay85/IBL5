@@ -92,7 +92,7 @@ cat >> "$T/logs/dm.msg"
 printf '\n' >> "$T/logs/dm.msg"
 EOF
     write_stub "$M/bin/post-plan-now" <<'EOF'
-printf '%s|headless=%s|pwd=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" >> "$T/logs/postplan.log"
+printf '%s|headless=%s|pwd=%s|not-fleet=%s\n' "$*" "${CLAUDE_HEADLESS-unset}" "$PWD" "${POSTPLAN_NOT_FLEET-unset}" >> "$T/logs/postplan.log"
 printf '%s' "$PLANS_DIR" > "$T/logs/postplan.plans"
 # The claim as it stands while post-plan runs.
 cat "$T/nightly/skipped/demo.md.cloud-shipped" > "$T/logs/claim.during" 2>/dev/null || :
@@ -856,7 +856,7 @@ case_poll_ship() {
     h_eq "poll-ship: exit 0" 0 "$RC"
     h_eq "poll-ship: post-plan once" 1 "$(calls postplan.log)"
     log=$(slurp "$L/postplan.log")
-    h_eq "poll-ship: args, env and dir" "--allow-test-only --foreground --auto --pr 77|headless=unset|pwd=$M" "$log"
+    h_eq "poll-ship: args, env and dir" "--allow-test-only --foreground --auto --pr 77|headless=unset|pwd=$M|not-fleet=1" "$log"
     # The claim holds while post-plan runs, and records the end only after it.
     h_contains "claim holds while post-plan runs: pid" "$(slurp "$L/claim.during")" "pid="
     h_not_contains "claim holds while post-plan runs: not ended" "$(slurp "$L/claim.during")" "started=1"
@@ -2210,7 +2210,13 @@ case_shared_stack() {  # a shared context file that tells the reader to start a 
         $'- ```bash\n  echo hi\n  ```\n\nRun `bin/wt-up foo` before the tests.' \
         $'> ```bash\n> echo hi\n> ```\n\nRun `bin/wt-up foo` before the tests.' \
         $'````md\n```bash\necho hi\n````\n\nRun `bin/wt-up foo` before the tests.' \
-        'Set "seed" data, then run `bin/wt-up foo`.'; do
+        'Set "seed" data, then run `bin/wt-up foo`.' \
+        'Run `bash bin/wt-up foo` first.' \
+        'Run `SEED=1 bin/wt-up foo` first.' \
+        'Run `cd ibl5 && SEED=1 sh ./bin/wt-up foo` first.' \
+        'Run bin/wt-up.' \
+        $'```bash\nbash bin/wt-up foo\n```' \
+        'You need to run `bin/wt-up foo`.'; do
         new_env
         mk_plan 'Add one test.'
         printf '%s\n' "$body" > "$P/demo-shared-context.md"
@@ -2229,7 +2235,10 @@ case_shared_stack() {  # a shared context file that tells the reader to start a 
         'job.out ends in `FAIL DB unreachable. Start the worktree stack (bin/wt-stack start <slug>)`.' \
         'Do not **run** `bin/wt-up foo` here.' \
         $'````md\n```bash\n```\nRun `bin/wt-up foo` before the tests.\n````' \
-        'Do not run specs after `bin/wt-up` here.'; do
+        'Do not run specs after `bin/wt-up` here.' \
+        'You do not need to run `bin/wt-up` here.' \
+        '`bash bin/wt-up foo` starts the containers.' \
+        'Run the check in bin/wt-up.test instead.'; do
         new_env
         mk_plan 'Add one test.'
         printf '%s\n' "$body" > "$P/demo-shared-context.md"

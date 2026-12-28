@@ -746,9 +746,9 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     exit 6
   fi
   # A fleet rescue holds com.ibl5.post-plan-fleet-<PR> and runs this script with
-  # --foreground. Only a detaching run checks for one: the fleet's own runner is the
-  # --foreground caller and must not refuse its own slot.
-  if [ "${FOREGROUND:-0}" -eq 0 ]; then
+  # --foreground. The fleet's own runner must not refuse its own slot, so a --foreground
+  # run checks only when its caller says it is not the fleet (bin/cloud-build does).
+  if [ "${FOREGROUND:-0}" -eq 0 ] || [ "${POSTPLAN_NOT_FLEET:-}" = 1 ]; then
     FLEET_LABEL=$(postplan_fleet_slot_label "$SLUG" "${PR_NUM:-}")
     if [ -n "$FLEET_LABEL" ]; then
       echo "post-plan-now: a fleet rescue for PR #${FLEET_LABEL##*-} is already in flight ($FLEET_LABEL)."
@@ -757,6 +757,7 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     fi
   fi
 fi
+unset POSTPLAN_NOT_FLEET  # for this run only, not for a run that a child starts
 
 # Overridable ONLY so tools/postplan-harness/tests/test_post_plan_now_fallback.py,
 # bin/test-post-plan-now-pr-creates-worktree and bin/test-post-plan-now-worktree-lock can

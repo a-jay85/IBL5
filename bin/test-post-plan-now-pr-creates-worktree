@@ -693,6 +693,15 @@ grep -qF -- "foreground mode" <<< "$F_OUT" \
     || fail "fleet-slot-foreground: run never reached foreground mode (out: $F_OUT)"
 [ "$H_FAIL" -eq "$FAIL_BEFORE" ] && pass "fleet-slot-foreground: the fleet runner is not self-refused"
 
+# 15.3b a --foreground caller that says it is not the fleet (bin/cloud-build) is refused
+FAIL_BEFORE=$H_FAIL
+printf '%s\t%s\t%s\n' 40477 0 'com.ibl5.post-plan-fleet-777' > "$LAUNCHCTL_LIST_STATE"
+export POSTPLAN_NOT_FLEET=1
+run_fleet_case --pr 777 --foreground
+unset POSTPLAN_NOT_FLEET
+[ "$F_RC" -eq 6 ] || fail "fleet-slot-not-fleet: exited $F_RC, want 6 (out: $F_OUT)"
+[ "$H_FAIL" -eq "$FAIL_BEFORE" ] && pass "fleet-slot-not-fleet: a foreground run from outside the fleet is refused"
+
 # 15.4 --force bypasses
 FAIL_BEFORE=$H_FAIL
 printf '%s\t%s\t%s\n' 40477 0 'com.ibl5.post-plan-fleet-777' > "$LAUNCHCTL_LIST_STATE"

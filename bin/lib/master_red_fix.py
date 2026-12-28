@@ -93,7 +93,9 @@ SKIP_RE = re.compile(
     r"|\braise\s+(?:unittest\.)?SkipTest\b|^\s*//go:build\s+ignore\b"
     r"|pytest\.mark\.(?:skip|xfail)|unittest\.skip|@phpstan-ignore|phpcs:(?:ignore|disable)|(?:eslint|stylelint)-disable"
     r"|@ts-(?:ignore|nocheck|expect-error)|//\s*nolint|shellcheck disable=|@codeCoverageIgnore|continue-on-error"
-    r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->)"
+    r"|#\s*type:\s*ignore|#\s*noqa|\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?::|\s*-->|\([^()]*\):)"
+    # Some checks read the marker alone, so a comment that opens with one counts without a reason.
+    r"|(?://|#|/\*|<!--)\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*-ok(?![\w-])"
     # The reason after an `-allow` marker is what a check reads. `access-control-allow-origin:` is a header.
     r"|(?://|#|/\*|<!--)\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*-allow(?:-[a-z0-9]+)*:"
     # What else each tool in CI reads: Infection, gitleaks, phpcs, ESLint, coverage, staticcheck and golangci-lint, CodeQL, shellcheck.

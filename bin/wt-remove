@@ -4,7 +4,7 @@
 # Uses --force for git because symlinked files (vendor, config.php, .env.test,
 # node_modules) appear as untracked changes and block normal removal.
 #
-# Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty]
+# Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty] [--changes-saved]
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -16,7 +16,7 @@ PATH="$PATH:/usr/sbin:/sbin"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
-Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty]
+Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty] [--changes-saved]
 
 Remove a git worktree and its Docker environment. Tears down Docker containers
 first (if running), then removes the worktree directory and git tracking.
@@ -33,6 +33,13 @@ Options:
               Never removes _pool-* slots or an in-use worktree. A refusal
               prints one "kept" line and exits 0. Also deletes the local
               branch when it has no origin/<branch> and sits on origin/master.
+  --changes-saved
+              The caller already saved the uncommitted changes (bin/wt-gc-tick
+              archives them), so they do not keep the worktree. Unlike --force,
+              an in-use worktree is still refused.
+Exit status 3: bin/wt-down refused the Docker stack; nothing was removed.
+Without --force, any other bin/wt-down failure (such as uncommitted changes
+without --changes-saved) also keeps the worktree and exits 1.
 EOF
     exit 0
 fi
@@ -47,24 +54,31 @@ NAME=""
 FORCE=false
 VOLUMES=false
 IF_EMPTY=false
+CHANGES_SAVED=false
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE=true ;;
         --volumes) VOLUMES=true ;;
         --if-empty) IF_EMPTY=true ;;
+        --changes-saved) CHANGES_SAVED=true ;;
         -*) echo "Unknown option: $arg" >&2; exit 1 ;;
         *) NAME="$arg" ;;
     esac
 done
 
 if [ -z "$NAME" ]; then
-    echo "Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty]" >&2
+    echo "Usage: bin/wt-remove <worktree-name> [--force] [--volumes] [--if-empty] [--changes-saved]" >&2
     exit 1
 fi
 
 # --force skips the in-use check, which --if-empty must never skip.
 if [ "$IF_EMPTY" = true ] && [ "$FORCE" = true ]; then
     echo "Error: --if-empty cannot be combined with --force" >&2
+    exit 1
+fi
+# --if-empty removes only a worktree with no changes, so there is nothing to have saved.
+if [ "$IF_EMPTY" = true ] && [ "$CHANGES_SAVED" = true ]; then
+    echo "Error: --if-empty cannot be combined with --changes-saved" >&2
     exit 1
 fi
 
@@ -141,11 +155,27 @@ if [ -f "$WT_PATH/.wt-slug" ]; then
     echo "Tearing down Docker environment..."
     DOWN_FLAGS=""
     [ "$VOLUMES" = true ] && DOWN_FLAGS="$DOWN_FLAGS --volumes"
-    [ "$FORCE" = true ] && DOWN_FLAGS="$DOWN_FLAGS --force"
+    # wt-down --force skips only its uncommitted-changes check, never its owner check.
+    if [ "$FORCE" = true ] || [ "$CHANGES_SAVED" = true ]; then DOWN_FLAGS="$DOWN_FLAGS --force"; fi
     # Pass the directory this script removes below. A bare name could resolve
     # to a different worktree inside wt-down (backlog#2366).
+    down_rc=0
     # shellcheck disable=SC2086
-    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || true
+    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || down_rc=$?
+    # 3 = wt-down could not show the stack is this checkout's. Keep the worktree, with
+    # or without --force.
+    if [ "$down_rc" -eq 3 ]; then
+        [ "$IF_EMPTY" = true ] && keep "its Docker stack is not shown to be this checkout's"
+        echo "Error: '$NAME' not removed: its Docker stack is not shown to be this checkout's" >&2
+        exit 3
+    fi
+    # wt-down exits 1 when tracked files have uncommitted changes, and prints them.
+    # Only --force may go on from here: the removal below would delete those changes.
+    if [ "$down_rc" -ne 0 ] && [ "$FORCE" != true ]; then
+        [ "$IF_EMPTY" = true ] && keep "bin/wt-down failed (exit $down_rc)"
+        echo "Error: '$NAME' not removed: bin/wt-down failed (exit $down_rc). Use --force to remove anyway." >&2
+        exit 1
+    fi
 fi
 
 echo "Removing worktree '$NAME'..."

@@ -1,6 +1,6 @@
 ---
 description: On this day module. Ranks past league-calendar moments from the latest sim's dates for the homepage card and a post-sim Discord line, and never repeats a moment shown in an earlier sim.
-last_verified: 2026-10-28
+last_verified: 2026-12-28
 ---
 
 # OnThisDay
@@ -37,7 +37,8 @@ Every player-game query groups on `(game_date, visitor_teamid, home_teamid, pid)
 |------|-------|
 | 50-point game | 100, plus 2 per point above 50 |
 | Triple-double | 60, plus points + rebounds + assists above 30; a quadruple-double adds 40 |
-| Record game | 150 |
+| Record game, points | 110, plus 2 per point above 50; at least 150 while the record still stands |
+| Record game, other stats | 150 while the record still stands, 110 once broken |
 | Series clincher | 70; the Finals add 30 and a game 7 adds 15 |
 | Trade | 40, plus 5 per player moved, counting at most 6 |
 

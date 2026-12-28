@@ -249,14 +249,42 @@ class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
         $this->assertForgedOfferRejected($offseason);
     }
 
+    /** A signing leaves the player at contract year 0 with the pay in year 1. */
+    public function testOverCapOfferByTeamWithContractYearZeroPlayerIsRejectedInSeason(): void
+    {
+        $filler = League::HARD_CAP_MAX - $this->salaryRepo()->getTeamTotalSalary('Metros');
+        $this->seedOverCapPlayers(offeringYr1: $filler, offeringYr2: 0, offeringContractYear: 0);
+
+        $this->assertForgedOfferRejected(null);
+    }
+
+    public function testSendingContractYearZeroPlayerCountsHisSalaryInSeason(): void
+    {
+        $this->seedOverCapPlayers(offeringYr1: 640, offeringYr2: 0, offeringContractYear: 0);
+        $tradeData = $this->forgedTradeData();
+        $tradeData['switchCounter'] = 1;
+        $tradeData['index'] = [0 => (string) self::OFFERING_FILLER_PID];
+
+        $calculator = new TradeCapCalculator(
+            $this->salaryRepo(),
+            new \Season\Season($this->db),
+            new TradeValidator($this->db),
+        );
+        $capData = $calculator->calculateSalaryCapData($tradeData);
+
+        self::assertSame(640, $capData['userCapSentToPartner']);
+        self::assertSame(0, $capData['partnerCapSentToUser']);
+    }
+
     /** One Metros player carrying the team to the hard cap, and one Stars player to ask for. */
-    private function seedOverCapPlayers(int $offeringYr1, int $offeringYr2): void
+    private function seedOverCapPlayers(int $offeringYr1, int $offeringYr2, int $offeringContractYear = 1): void
     {
         $partnerTid = (new \Repositories\TeamIdentityRepository($this->db))->getTidFromTeamname('Stars');
         self::assertNotNull($partnerTid);
 
         $this->insertTestPlayer(self::OFFERING_FILLER_PID, 'Cap Filler', [
             'teamid' => self::METROS_TID,
+            'cy' => $offeringContractYear,
             'salary_yr1' => $offeringYr1,
             'salary_yr2' => $offeringYr2,
         ]);

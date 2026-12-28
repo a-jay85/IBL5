@@ -59,9 +59,13 @@ _PMR_VISIBLE_AWK='
     function is_matrix_heading(s) { return s ~ /^## Verification Matrix/ }  # fence-aware: this walk tracks fences itself
     function is_matrix_header(s) { return tolower(s) ~ /\|[ \t]*what to verify[ \t]*\|/ }  # fence-aware: this walk tracks fences itself
     function is_row(s) { return s ~ /^[ \t]*\|[ \t]*[^-:|# \t]/ && !is_matrix_header(s) }
+    # A row with the five cells plan_matrix_rows needs. Under the matrix heading that
+    # function runs it whatever precedes it: a sub-heading, prose or another header.
+    function is_full_row(s) { gsub(/\\[|]/, "", s); sub(/[|][ \t]*$/, "", s); return s ~ /^[|]/ && gsub(/[|]/, "", s) >= 5 }
     function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden } }
-    # The first row can sit below a blank or comment line. A | line there is a row of the
-    # matrix unless a |---| line follows, which makes it the header of another table.
+    # The first row can sit below a blank or comment line, or outside the table. A | line
+    # there is a row of the matrix unless a |---| line follows, which makes it the header
+    # of another table.
     function settle(s) {
         if (!pend) return
         if (s ~ /^[ \t]*\|[ \t:|]*-[ \t:|-]*$/) in_tab = 0
@@ -104,6 +108,7 @@ _PMR_VISIBLE_AWK='
         else if (in_tab && (note || $0 ~ /^[ \t]*(<!--|$)/)) { gap = 1; note = ($0 !~ /-->/ && (note || $0 ~ /<!--/)) }
         else if ($0 !~ /^[ \t]*\|/) in_tab = 0
         else if (sec && in_tab && is_row($0)) { if (gap) pend = 1; else sec_visible++ }  # a legend table holds no matrix row
+        else if (sec && is_row($0) && is_full_row($0)) pend = 1
         print
     }
     END {

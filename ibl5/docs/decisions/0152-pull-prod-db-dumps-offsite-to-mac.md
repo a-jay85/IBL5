@@ -14,7 +14,7 @@ last_verified: 2026-12-27
 
 ## Decision
 
-Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-backups-pull`). It rsyncs `backups/db/` and `backups/db-predeploy/` from prod into `~/Backups/ibl5-db` (mode 700). It never passes `--delete`, so a compromised host cannot wipe the offsite copy. It verifies each file with `gzip -t`. A file that fails sends a Discord DM and makes the run exit 1. Retention keeps the newest 30 dailies plus the earliest dump of every month, and the newest 20 pre-deploy dumps. After the pull it checks the newest dump date. If that dump is older than 36 hours, it sends a Discord DM through `bin/discord-dm` and exits 1. When SSH itself fails (rsync exit 255), the job tries again up to 10 times, 60 seconds apart, because launchd can start it before the Mac has a network. An rsync that still fails, or an empty local dump dir, also sends a DM and exits 1. Every exit re-locks the local copy to owner-only, including a failed pull. `bin/test-db-backups-pull` covers the behavior in CI.
+Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-backups-pull`). It rsyncs `backups/db/` and `backups/db-predeploy/` from prod into `~/Backups/ibl5-db` (mode 700). It never passes `--delete`, so a compromised host cannot wipe the offsite copy. It verifies each file with `gzip -t`. A file that fails sends a Discord DM and makes the run exit 1. Retention keeps the newest 30 dailies plus the earliest dump of every month, and the newest 20 pre-deploy dumps. After the pull it checks the newest dump date. If that dump is older than 36 hours, it sends a Discord DM through `bin/discord-dm` and exits 1. A failed rsync, or an empty local dump dir, also sends a DM and exits 1. Every exit re-locks the local copy to owner-only, including a failed pull. `bin/test-db-backups-pull` covers the behavior in CI.
 
 ## Alternatives Considered
 
@@ -37,3 +37,7 @@ Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-
 - `bin/db-sync-cron-setup`: the launchd schedule pattern reused here.
 - `bin/lib/launchd-expected-jobs.sh`: lists the job for the health check.
 - `.github/workflows/db-backup.yml`: writes the dumps on the prod host.
+
+## Addendum: SSH connect retries (2026-12-27)
+
+The original decision sent a DM and exited 1 on the first failed rsync. launchd can start the job before the Mac has a network, so that first failure was sometimes a false alarm. When SSH itself fails (rsync exit 255), `bin/db-backups-pull` now makes up to 10 attempts, 60 seconds apart, for each of the two pulls. If the last attempt fails, it sends the DM and exits 1 as before. Other rsync exit codes are not retried.

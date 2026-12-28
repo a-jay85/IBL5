@@ -19,9 +19,9 @@
 #            function compared with == or !=), and every
 #            needs.<id>.result it reads is a gated job's, compared so that skipped is false.
 #
-# Limits: the gate moves negations inward (`!(a || b)`, `x == false`) and then matches
-# text. It does not evaluate expressions, so `gate || true` passes. YAML or an if: it
-# cannot read fails.
+# Limits: the gate moves negations inward (`!(a || b)`, `x == false`), wants a gate on
+# each side of every `||`, and then matches text. It does not evaluate expressions, so
+# `gate || false` fails. YAML or an if: it cannot read fails.
 #
 # Allowlist: job trigger in human-signoff-trigger.yml runs on label events on purpose.
 # An unused entry is not an error.
@@ -222,7 +222,47 @@ function picked(s, name, want,    i, a, n) {
   return a s
 }
 
-# owngate(s): s, an if: after pushnot(), keeps label events out.
+# halves(s): 1 when s is an && or || group as pushnot() writes it, "(left op right)".
+# Sets HL, HO and HR. Quoted text and call arguments are skipped.
+function halves(s,    i, c, d, q) {
+  if (substr(s, 1, 1) != "(") return 0
+  d = q = 0
+  for (i = 2; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "'") q = !q
+    if (q) continue
+    if (c == "(" || c == "[") d++
+    if (c == ")" || c == "]") d--
+    if (d == 0 && substr(s, i, 4) ~ /^ (&&|\|\|) $/) {
+      HL = substr(s, 2, i - 2); HO = substr(s, i + 1, 2)
+      HR = substr(s, i + 4, length(s) - i - 4)
+      return 1
+    }
+  }
+  return 0
+}
+
+# andtext(s): the tests of s that must all hold, without the || groups among them.
+function andtext(s,    l, r) {
+  if (!halves(s)) return s
+  if (HO == "||") return ""
+  l = HL; r = HR
+  return andtext(l) " && " andtext(r)
+}
+
+# branches(s, j): s keeps label events out whichever side of each || is true. With a job
+# j, a test on the result of a gated need counts too.
+function branches(s, j,    l, r) {
+  if (halves(s)) {
+    l = HL; r = HR
+    if (HO == "||") return branches(l, j) && branches(r, j)
+    if (branches(l, j) || branches(r, j)) return 1
+    s = andtext(s)
+  }
+  return owngate(s) || (j != "" && resultgate(j, s))
+}
+
+# owngate(s): s, tests joined by && after pushnot(), keeps label events out.
 function owngate(s) {
   # A != test on the label name admits nearly every label event, so it gates nothing.
   gsub(/github\.event\.label\.name *!= *('[^']*'|null)/, "", s)
@@ -232,7 +272,7 @@ function owngate(s) {
   s = picked(s, "github.event.label.name", "")
   s = picked(s, "github.event.action", "labeled")
   if (s ~ /github\.event\.label\.name/) return 1
-  # What is left that names 'labeled' admits every label event, whatever it is joined to.
+  # What is left that names 'labeled' admits every label event.
   if (s ~ /github\.event\.action/ && s ~ /['"]labeled['"]/) return 0
   if (s ~ /github\.event\.action/) return 1
   # A != test counts only when it names every trigger that lists labeled.
@@ -260,9 +300,9 @@ function runsafter(j,    s) {
   return survives(iff[j]) || survives(s)
 }
 
-# resultgate(j): every needs result that j's if: reads is false for a skipped gated job.
-function resultgate(j,    s, id, head, tail, hit, i, c, a) {
-  s = nn[j]
+# resultgate(j, s): every needs result that s, tests of job j joined by &&, reads is false
+# for a skipped gated job.
+function resultgate(j, s,    id, head, tail, hit, i, c, a) {
   hit = 0
   while (match(s, /needs\.[A-Za-z0-9_*-]+\.result/)) {
     id = substr(s, RSTART + 6, RLENGTH - 13)
@@ -376,7 +416,7 @@ END {
     if (!(j in need)) need[j] = ""
     gsub(/[][,"']/, " ", need[j])
     nn[j] = (iff[j] == "") ? "" : pushnot(exprof(iff[j], block[j]))
-    if (owngate(nn[j])) { gated[j] = 1; why[j] = "own if" }
+    if (branches(nn[j], "")) { gated[j] = 1; why[j] = "own if" }
   }
   do {
     ch = 0
@@ -384,7 +424,7 @@ END {
       j = jobs[i]
       if (gated[j]) continue
       if (runsafter(j)) {
-        if (resultgate(j)) { gated[j] = 1; why[j] = "result of gated needs"; ch = 1 }
+        if (branches(nn[j], j)) { gated[j] = 1; why[j] = "result of gated needs"; ch = 1 }
         continue
       }
       c = split(need[j], a, " ")

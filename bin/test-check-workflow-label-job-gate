@@ -159,6 +159,27 @@ for cond in 'github.event.label.name == vars.RUN_LABEL' 'vars.RUN_LABEL == githu
   n=$((n + 1))
   own_ok "own-picked-$n [$cond]" "\${{ $cond }}"
 done
+# Each side of an || needs a gate of its own (PR #5323 review).
+n=0
+for cond in "github.event_name != 'pull_request' || github.event.pull_request.draft == false" \
+  "github.event.action == 'labeled' || github.event.label.name == 'x'" \
+  "github.event.label.name == 'x' || github.actor == 'y'" "github.actor == 'y' || github.event.label.name == 'x'" \
+  "github.event.label.name == 'x' || true" \
+  "github.ref == 'z' && (github.event.label.name == 'x' || github.actor == 'y')" \
+  "!(github.event.label.name != 'x' && github.actor != 'y')" \
+  "github.event.label.name == 'x' || github.actor == 'a || b'"; do
+  n=$((n + 1))
+  own_bad "own-or-open-$n [$cond]" "\${{ $cond }}"
+done
+n=0
+for cond in "github.event_name != 'pull_request' || github.event.label.name == 'x'" \
+  "github.event_name == 'push' || (github.event.action != 'labeled' && github.actor == 'y')" \
+  "github.event.label.name == 'x' && (github.actor == 'y' || github.actor == 'z')" \
+  "(github.actor == 'y' || github.actor == 'z') && github.actor != 'w' && github.event.label.name == 'x'" \
+  "github.event.label.name == 'a || b'" "github.event.label.name == 'it''s (' || github.event.action == 'closed'"; do
+  n=$((n + 1))
+  own_ok "own-or-gated-$n [$cond]" "\${{ $cond }}"
+done
 jobs_case needs-of-action-labeled 1 'job a: FAIL' "$ON_L" "$(j g "if: github.event.action == 'labeled'")
 $(j a '' 'needs: g')"
 jobs_case folded-if 0 'job a: pass (own if)' "$ON_L" \
@@ -263,6 +284,17 @@ $(j a "if: always() && $cond" 'needs: g')"
 done
 for cond in "!(needs.g.result == 'skipped')" "'success' == needs.g.result" "(needs.g.result == 'success') == true"; do
   jobs_case "result-kept [$cond]" 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "(needs.g.result == 'success' || github.actor == 'y')" \
+  "(github.actor == 'y' || contains(needs.*.result, 'failure'))"; do
+  jobs_case "result-or-open [$cond]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "(needs.g.result == 'success' || needs.g.result == 'failure')" \
+  "(needs.g.result == 'success' || github.event.label.name == 'x')" \
+  "needs.g.result == 'success' && (github.actor == 'y' || github.actor == 'z')"; do
+  jobs_case "result-or-gated [$cond]" 0 'job a: pass (result of gated needs)' "$ON_L" "$G
 $(j a "if: always() && $cond" 'needs: g')"
 done
 jobs_case result-not-success 1 'job a: FAIL' "$ON_L" "$G

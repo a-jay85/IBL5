@@ -433,7 +433,8 @@ def test_hostile_merge_digest_line_neutralized():
 
 
 def test_neutralize_drops_control_characters_and_clips():
-    assert cr.neutralize("a\tb\nc\x00d\x1b[", 50) == "a b cd&#91;"
+    assert cr.neutralize("a\tb\nc\x00d\x07[", 50) == "a b cd&#91;"
+    assert cr.neutralize("a\x1b[31mb", 50) == "ab"     # a terminal colour code goes whole
     assert cr.neutralize("x" * 10, 4) == "xxxx..."
 
 

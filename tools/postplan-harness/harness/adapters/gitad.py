@@ -62,7 +62,7 @@ _MERGE_TARGET_RE = re.compile(r"origin/[A-Za-z0-9][A-Za-z0-9._/-]*")
 # kind lets exit_code_for() emit the fail-closed 3 sentinel, so the run stops for a
 # human instead of burning tokens on a guaranteed re-denial.
 # Markers are the hooks' own output: bin/pre-push-adr-hook's prefix and its base-check
-# line, the three guidance lines bin/pre-commit-hook echoes, and
+# line, the guidance lines bin/pre-commit-hook echoes, and
 # bin/check-rules-byte-budget's summary line.
 _ZERO_SHA = "0" * 40
 
@@ -116,6 +116,11 @@ def _raise_if_plan_rows(out: str, cmd: str) -> None:
 # both when both kinds are over.
 RULE_OVER_MARKER = "Trim the rule(s) above"
 SKILL_OVER_MARKER = "Trim the skill file(s) above"
+# Its guidance for the byte gate's other failures. runner.py's _BUDGET_KINDS reads these.
+DEAD_GLOB_MARKER = "Fix or remove the dead paths: glob(s) above"
+STUB_POINTER_MARKER = "Restore the stub pointer(s) above"
+UNLISTED_RULE_MARKER = "Scope the unlisted rule(s) above"
+MISSING_RULE_MARKER = "Restore the allowlisted rule(s) above"
 
 _LOCAL_GATE_MARKERS = (
     "pre-push-adr-hook:",
@@ -125,6 +130,10 @@ _LOCAL_GATE_MARKERS = (
     "Bump last_verified",
     RULE_OVER_MARKER,
     SKILL_OVER_MARKER,
+    DEAD_GLOB_MARKER,
+    STUB_POINTER_MARKER,
+    UNLISTED_RULE_MARKER,
+    MISSING_RULE_MARKER,
 )
 
 # Sub-classes of a local-gate denial, in SAFETY order (not frequency order). Only
@@ -140,6 +149,10 @@ _GATE_CLASSES = (
     ("adr", "pre-commit-adr-gate:"),
     ("byte-budget", RULE_OVER_MARKER),
     ("byte-budget", SKILL_OVER_MARKER),
+    ("byte-budget", DEAD_GLOB_MARKER),
+    ("byte-budget", STUB_POINTER_MARKER),
+    ("byte-budget", UNLISTED_RULE_MARKER),
+    ("byte-budget", MISSING_RULE_MARKER),
     ("doc-staleness", "Bump last_verified"),
 )
 

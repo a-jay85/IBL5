@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+# gate-backtest-argv:
+"""Fail when a pinned test count differs from the count its script defines.
+
+Two pin families:
+  workflow  'ALL <N> ... PASSED' in .github/workflows/*.yml, resolved against the
+            one bin/test-* script named in the same step.
+  harness   'hard=<N>' in bin/test-run-meta-checks-local, resolved against the
+            hard steps in the pre-push block of bin/run-meta-checks-local.
+
+Counts come from the shfmt syntax tree. Comments, strings and heredocs are never
+counted. A counted call inside a loop, condition, pipeline or wrapper function
+cannot be resolved, and that fails the gate.
+
+Not modelled: an early return or exit between cases, a case function called
+through a variable or eval, and counters defined in a sourced file. The runtime
+grep and the golden comparison still cover those.
+
+Exit: 0 every pin matches   1 mismatch, unresolved pin, or a family with no pins
+      2 usage error or shfmt missing
+"""
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from collections import namedtuple
+from pathlib import Path
+
+JSON_FLAG = "--to-json"
+WF_PIN = re.compile(r"\bALL (\d+)\b([^'\"\n]*?)\bPASSED\b")
+STEP = re.compile(r"^(\s*)- (?:name|uses|run|id|if|env|shell|with|working-directory|timeout-minutes"
+                  r"|continue-on-error):")
+SCRIPT = re.compile(r"\bbin/test-[\w-]+")
+STMT_LISTS = ("Stmts", "Cond", "Then", "Do")
+# Builtins that write the variables named as their arguments.
+WRITERS = {"read", "unset", "mapfile", "readarray", "getopts"}
+Call = namedtuple("Call", "node trail func direct pos line")
+
+
+class Unresolved(Exception):
+    pass
+
+
+def installed_shfmt():
+    """Return the pinned shfmt path from the installer beside this script."""
+    installer = Path(__file__).resolve().parent / "install-shfmt"
+    run = subprocess.run([str(installer), "--print-path"], capture_output=True, text=True)
+    return [run.stdout.strip()] if run.returncode == 0 else []
+
+
+class Script:
+    def __init__(self, path, shfmt):
+        if not path.is_file():
+            raise Unresolved(f"{path.name} does not exist")
+        self.name = path.name
+        self.data = path.read_bytes()
+        run = subprocess.run([shfmt, "-ln=bash", JSON_FLAG], input=self.data,
+                             capture_output=True)
+        if run.returncode != 0:
+            raise Unresolved(f"shfmt cannot parse {path.name}: "
+                             f"{run.stderr.decode().strip()}")
+        self.tree = json.loads(run.stdout)
+        self.bodies = {}
+        self.conds = {}  # id of a Then list -> text of the condition that guards it
+        self.lets = []   # text of every let command
+        self.names = []  # (variable, text) of each declare, loop and ++ or -- change
+        self.calls = sorted(self._calls(self.tree), key=lambda c: c.pos)
+
+    def _calls(self, node, trail=(), func="", direct=False):
+        """Yield every simple command. trail lists the enclosing statement lists."""
+        if isinstance(node, list):
+            for item in node:
+                yield from self._calls(item, trail, func)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("Type") == "FuncDecl":
+            func = node["Name"]["Value"]
+            body = (node["Body"].get("Cmd") or {}).get("Stmts")
+            self.bodies[func] = id(body)
+        if node.get("Type") == "LetClause":
+            self.lets.append(self.text(node))
+        self.names += self._named(node)
+        if node.get("Then") and node.get("Cond"):
+            self.conds[id(node["Then"])] = " ; ".join(map(self.text, node["Cond"]))
+        if node.get("Type") == "CallExpr":
+            pos = node["Pos"]
+            yield Call(node, trail, func, direct, pos.get("Offset", 0), pos["Line"])
+        for key, val in node.items():
+            if key in STMT_LISTS and isinstance(val, list):
+                here = trail + ((id(val), key),)
+                for stmt in val:
+                    plain = not stmt.get("Background") and not stmt.get("Negated")
+                    yield from self._calls(stmt.get("Cmd"), here, func, plain)
+                    yield from self._calls(stmt.get("Redirs"), here, func)
+            else:
+                yield from self._calls(val, trail, func)
+
+    def _named(self, node):
+        """Return (variable, text) for each variable this node declares, loops or steps."""
+        kind = node.get("Type")
+        if kind == "DeclClause":
+            args = [self.text(a).replace('"', "").replace("'", "") for a in node.get("Args") or []]
+            names = [a.split("=")[0].rstrip("+") for a in args]
+            if any(re.match(r"-\w*n", a) for a in args):  # declare -n ref=VAR
+                names += [a.split("=")[1] for a in args if "=" in a]
+        elif kind == "WordIter":
+            names = [node["Name"]["Value"]]
+        elif kind == "UnaryArithm":
+            step = re.fullmatch(r"(?:\+\+|--)\s*(\w+)|(\w+)\s*(?:\+\+|--)", self.text(node))
+            names = [step.group(1) or step.group(2)] if step else []
+        else:
+            names = []
+        return [(name, self.text(node)) for name in names]
+
+    def text(self, node):
+        raw = self.data[node["Pos"].get("Offset", 0):node["End"]["Offset"]].decode()
+        if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "'\"":
+            return raw[1:-1]
+        return raw
+
+    def words(self, call):
+        return [self.text(w) for w in call.node.get("Args") or []]
+
+    def code(self):
+        """Return the source with comments, quoted text and heredoc text blanked."""
+        out = bytearray(self.data)
+
+        def walk(node, quoted):
+            if isinstance(node, list):
+                for item in node:
+                    walk(item, quoted)
+                return
+            if not isinstance(node, dict):
+                return
+            kind = node.get("Type")
+            if "Hash" in node or kind == "SglQuoted" or (kind == "Lit" and quoted):
+                start, end = node["Pos"].get("Offset", 0), node["End"]["Offset"]
+                out[start:end] = re.sub(rb"[^\n]", b" ", out[start:end])
+                return
+            inside = quoted if kind is None else kind == "DblQuoted"
+            for key, val in node.items():
+                walk(val, inside or key == "Hdoc")
+
+        walk(self.tree, False)
+        return out.decode()
+
+
+def odd_change(script, var):
+    """Return the text of a change to var that the counter cannot follow, or ''."""
+    name = rf"(?<![\w$\{{]){var}\b"
+    source = script.code()
+    for changed, text in script.names:
+        if changed == var:
+            return text
+    for text in script.lets:
+        if re.search(name, text):
+            return text
+    plain = set()
+    for c in script.calls:
+        plain.update(a["Name"]["Pos"].get("Offset", 0)
+                     for a in c.node.get("Assigns") or [] if not a.get("Append"))
+        words = script.words(c)
+        verb = next((w for w in words if w not in ("builtin", "command")), "")
+        if verb in WRITERS and var in words:
+            return " ".join(words)
+        if verb == "eval" and re.search(name, " ".join(words)):
+            return " ".join(words)
+        if "printf" in words and (f"-v{var}" in words
+                                  or ("-v", var) in zip(words, words[1:])):
+            return " ".join(words)
+    # An assignment that is not a plain VAR=value word sits inside (( )) or $(( )).
+    raw = source.encode()
+    change = rf"{name}\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)"
+    for m in re.finditer(change.encode(), raw):
+        if m.start() not in plain:
+            return m.group(0).decode()
+    return ""
+
+
+def summary_count(script, label):
+    """Count the cases that run before the 'ALL $VAR<label>PASSED' line."""
+    want = re.compile(r"\bALL \$\{?(\w+)\}?" + re.escape(label) + "PASSED")
+    hits = [(c, m.group(1)) for c in script.calls for w in script.words(c)
+            for m in [want.search(w)] if m]
+    if len(hits) != 1:
+        raise Unresolved(f"{len(hits)} commands print 'ALL $VAR{label}PASSED', need 1")
+    echo, var = hits[0]
+    if echo.func or any(key == "Do" for _, key in echo.trail):
+        raise Unresolved(f"the summary at line {echo.line} sits in a function or loop")
+    odd = odd_change(script, var)
+    if odd:
+        raise Unresolved(f"{var} is changed by an unsupported form: {odd!r}")
+
+    plus_one = re.compile(rf"\$\(\(\s*\$?{var}\s*\+\s*1\s*\)\)")
+    bumps, counters, resets = set(), {}, []
+    for c in script.calls:
+        for a in c.node.get("Assigns") or []:
+            if a["Name"]["Value"] != var:
+                continue
+            value = script.text(a["Value"]) if a.get("Value") else ""
+            if plus_one.fullmatch(value):
+                bumps.add(c.pos)
+                if c.func:
+                    top = c.direct and c.trail[-1][0] == script.bodies[c.func]
+                    if not top or c.func in counters:
+                        raise Unresolved(f"{c.func} does not add exactly 1 to {var}")
+                    counters[c.func] = 1
+            elif value != "0" or c.func or c.trail != echo.trail[:1]:
+                raise Unresolved(f"{var} is set to {value!r} at line {c.line}")
+            elif c.pos < echo.pos:
+                resets.append(c)
+
+    total = 0
+    for c in script.calls:
+        args = script.words(c)
+        is_counter = bool(args) and args[0] in counters
+        if c.func:
+            if is_counter:
+                raise Unresolved(f"function {c.func} wraps the counter {args[0]}")
+            continue
+        if c.pos >= echo.pos or not (is_counter or c.pos in bumps):
+            continue
+        if not c.direct or c.trail != echo.trail[:len(c.trail)]:
+            raise Unresolved(f"the case at line {c.line} runs inside a loop, "
+                             "condition or pipeline")
+        for r in resets:
+            if r.pos > c.pos:
+                raise Unresolved(f"{var} is set back to 0 at line {r.line}, after the "
+                                 f"case at line {c.line}")
+        total += 1
+    if total == 0:
+        raise Unresolved(f"no counted case runs before line {echo.line}")
+    return total
+
+
+def workflow_pins(root):
+    """Yield (relative path, line, pinned, label, script names in the step)."""
+    folder = root / ".github/workflows"
+    for path in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
+        lines = path.read_text().splitlines()
+        live = [("" if ln.lstrip().startswith("#") else ln) for ln in lines]
+        for i, line in enumerate(live):
+            for m in WF_PIN.finditer(line):
+                start = i
+                while start > 0 and not STEP.match(live[start]):
+                    start -= 1
+                head = STEP.match(live[start])
+                indent = len(head.group(1)) if head else 0
+                end = i + 1
+                while end < len(live):
+                    nxt = STEP.match(live[end])
+                    if nxt and len(nxt.group(1)) <= indent:
+                        break
+                    # A line left of the step's dash belongs to the next job.
+                    if live[end].strip() and len(live[end]) - len(live[end].lstrip()) < indent:
+                        break
+                    end += 1
+                names = {s for ln in live[start:end] for s in SCRIPT.findall(ln)}
+                yield (str(path.relative_to(root)), i + 1, int(m.group(1)),
+                       m.group(2), sorted(names))
+
+
+HARNESS = "bin/test-run-meta-checks-local"
+RUNNER = "bin/run-meta-checks-local"
+HARNESS_PIN = re.compile(r"(?:\bstage=(\S+) )?\bhard=(\d+)\b")
+EXPECTED_STAGE = "pre-push"
+# Step function -> index of its severity word.
+SEVERITY_AT = {"run_step": 2, "queue_step": 2, "run_filtered_step": 2,
+               "run_pr_bypass_gate": 3}
+# Step function -> index of its filter word. The runner skips the step when the
+# filter is false, and a filter that the workflow lacks is false.
+FILTER_AT = {"run_filtered_step": 3, "run_pr_bypass_gate": 2}
+# Workflow text in the harness that the golden run uses.
+FIXTURE = "FIXTURE_WORKFLOW_ALL"
+# Helpers that add no hard step in the harness fixture (no PR, no body file).
+ZERO_HELPERS = {
+    "adr_append_only_step": "advisory without a PR body",
+    "pr_body_guards_step": "runs only with a PR",
+    "run_group_end": "reports steps that queue_step already named",
+}
+# Hard steps behind a condition the fixture does not meet.
+NOT_RUN_IN_FIXTURE = {"check-pr-manual-testing", "check-post-merge-recipe",
+                      "reviewer-eval-validate"}
+
+
+STAGE_TEST = re.compile(r"\[\[? \"?\$\{?STAGE\}?\"? ==? [\"']?([\w-]+)[\"']? \]")
+
+
+def other_stage(script, trail):
+    """True when an enclosing condition lets only another stage through."""
+    for key, _ in trail:
+        cond = script.conds.get(key, "")
+        test = STAGE_TEST.match(cond)
+        if test and "||" not in cond and " ; " not in cond:
+            if test.group(1) != EXPECTED_STAGE:
+                return True
+    return False
+
+
+def fixture_filters(harness):
+    """Return {filter: True when it matches every file} from the golden fixture."""
+    values = [harness.text(a["Value"]) for c in harness.calls
+              for a in c.node.get("Assigns") or []
+              if a["Name"]["Value"] == FIXTURE and a.get("Value")]
+    if len(values) != 1:
+        raise Unresolved(f"{harness.name} sets {FIXTURE} {len(values)} times, need 1")
+    block = values[0].replace("'\"'\"'", "'").partition("filters: |\n")[2]
+    filters, key = {}, None
+    for line in block.splitlines():
+        head = re.fullmatch(r"\s+([\w-]+):\s*", line)
+        if head:
+            key = head.group(1)
+            filters[key] = False
+        elif key and line.strip() in ("- '**'", '- "**"', "- **"):
+            filters[key] = True
+    return filters
+
+
+def skipped_by_filter(call_words, line, harness):
+    """True when the golden run skips this step because its filter is false."""
+    at = FILTER_AT.get(call_words[0])
+    if at is None:
+        return False
+    key = call_words[at] if len(call_words) > at else ""
+    if not re.fullmatch(r"[\w-]+", key):
+        raise Unresolved(f"filter {key!r} at line {line} is not a literal")
+    filters = fixture_filters(harness)
+    if key in filters and not filters[key]:
+        raise Unresolved(f"filter {key} in {FIXTURE} does not match every file")
+    return key not in filters
+
+
+def hard_step_count(script, harness):
+    """Count the hard steps that the golden run in the harness reports.
+
+    They sit in the one statement list that calls queue_step."""
+    known = set(SEVERITY_AT) | set(ZERO_HELPERS)
+    named = [(c, script.words(c)) for c in script.calls if c.node.get("Args")]
+    regions = {c.trail: c.func for c, w in named
+               if w[0] == "queue_step" and c.func not in known}
+    if len(regions) != 1:
+        raise Unresolved(f"{len(regions)} blocks call queue_step, need 1")
+    region, func = next(iter(regions.items()))
+
+    reaching = known | {"report_step", "exec_step"}
+    while True:
+        more = {c.func for c, w in named if c.func and w[0] in reaching} - reaching
+        if not more:
+            break
+        reaching |= more
+
+    total = 0
+    for c, w in named:
+        if c.func != func or w[0] not in reaching:
+            continue
+        inside = c.trail[:len(region)] == region
+        if not inside:
+            if other_stage(script, c.trail):
+                continue
+            raise Unresolved(f"{w[0]} at line {c.line} runs outside the counted block")
+        if w[0] in ZERO_HELPERS:
+            continue
+        if w[0] not in SEVERITY_AT:
+            raise Unresolved(f"unknown step helper {w[0]} at line {c.line}")
+        at = SEVERITY_AT[w[0]]
+        severity = w[at] if len(w) > at else ""
+        if severity == "advisory":
+            continue
+        if severity != "hard":
+            raise Unresolved(f"severity {severity!r} at line {c.line} is not a literal")
+        if w[0] == "run_pr_bypass_gate" and w[4:5] == ["1"]:
+            continue
+        if not c.direct or c.trail != region:
+            if w[1] in NOT_RUN_IN_FIXTURE:
+                continue
+            raise Unresolved(f"hard step {w[1]} at line {c.line} is conditional")
+        if skipped_by_filter(w, c.line, harness):
+            continue
+        total += 1
+    return total
+
+
+def harness_pins(root):
+    path = root / HARNESS
+    if not path.is_file():
+        return
+    for i, line in enumerate(path.read_text().splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in HARNESS_PIN.finditer(line):
+            yield HARNESS, i, int(m.group(2)), m.group(1)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--shfmt", default="")
+    opts = ap.parse_args(argv)
+    root = Path(opts.root)
+    if not root.is_dir():
+        ap.error(f"--root is not a directory: {opts.root}")
+    found = [opts.shfmt] if opts.shfmt else [*installed_shfmt(), "shfmt"]
+    shfmt = next((p for p in map(shutil.which, found) if p), None)
+    if not shfmt:
+        print("check-pinned-test-count: shfmt not found, run bin/install-shfmt",
+              file=sys.stderr)
+        return 2
+
+    jobs = []
+    for rel, line, pinned, label, names in workflow_pins(root):
+        def resolve(label=label, names=names):
+            if len(names) != 1:
+                raise Unresolved(f"the step names {len(names)} bin/test-* scripts, need 1")
+            return names[0], summary_count(Script(root / names[0], shfmt), label)
+        jobs.append(("workflow", rel, line, pinned, resolve))
+    for rel, line, pinned, stage in harness_pins(root):
+        def resolve(stage=stage):
+            if stage != EXPECTED_STAGE:
+                raise Unresolved(f"no counting rule for stage {stage}")
+            return RUNNER, hard_step_count(Script(root / RUNNER, shfmt),
+                                           Script(root / HARNESS, shfmt))
+        jobs.append(("harness", rel, line, pinned, resolve))
+
+    bad = 0
+    seen = {"workflow": 0, "harness": 0}
+    for family, rel, line, pinned, resolve in jobs:
+        seen[family] += 1
+        try:
+            owner, counted = resolve()
+        except Unresolved as why:
+            print(f"UNRESOLVED {rel}:{line}: pins {pinned}, {why}")
+            bad += 1
+            continue
+        if pinned != counted:
+            print(f"FAIL {rel}:{line}: pins {pinned} but {owner} defines {counted}. "
+                  f"Set the pin to {counted}.")
+            bad += 1
+    for family, count in seen.items():
+        if count == 0:
+            print(f"FAIL matched 0 {family} pins. When the last pin was removed on "
+                  "purpose, remove that family from this script in the same PR.")
+            bad += 1
+    if bad:
+        return 1
+    print(f"OK {seen['workflow']} workflow and {seen['harness']} harness pins match")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

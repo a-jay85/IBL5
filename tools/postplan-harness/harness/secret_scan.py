@@ -1,11 +1,13 @@
 """Mask secrets with gitleaks before post-plan quotes agent text in public (backlog#2078).
 
 gitleaks finds the secrets and this module replaces each finding's `Secret` value, plus the
-encoded original when gitleaks decoded the value first. The harness keeps no secret regexes
-of its own. A scan that did not run raises `ScanUnavailable`, and callers that quote text
-then withhold it. A scan that ran masks all it can place. A finding it cannot place raises
-the subclass `SecretNotLocated`, which carries the text with the other findings masked. The
-sticky comment is the one caller that still posts: it holds the lines that stop a merge.
+encoded original when gitleaks decoded the value first. Two secret shapes are kept here:
+`_GITHUB_TOKEN`, which widens a finding and never makes one, and `_private_keys`, which finds
+the keys that gitleaks cannot. A scan that did not run raises `ScanUnavailable`, and callers
+that quote text then withhold it. A scan that ran masks all it can place. A finding it cannot
+place raises the subclass `SecretNotLocated`, which carries the text with the other findings
+masked. The sticky comment is the one caller that still posts: it holds the lines that stop a
+merge.
 
 Pure helper. Never imports runner (circular).
 """
@@ -24,6 +26,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
 from . import gitutil
+
+from . import visible_text
 
 MASK = "***"
 SCAN_TIMEOUT = 30
@@ -46,6 +50,18 @@ _TABLE_HEADER = re.compile(r"\s*\[\[?\s*([A-Za-z0-9_. \t-]+?)\s*\]\]?\s*(?:#.*)?
 # An allowlist spelled as a key or a quoted table name, which the stripper cannot remove.
 _LEFTOVER_ALLOWLIST = re.compile(
     r"""(?im)^[ \t]*(?:\[[^\n#]*allowlist|(?:[\w"'-]+[ \t]*\.[ \t]*)*["']?allowlists?["']?[ \t]*[.=])""")
+# gitleaks reports a fixed length of a GitHub token, so a longer one would keep its tail.
+_GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
+# gitleaks needs a key's last line, and a log that stops partway through a key has none. Such
+# a key runs to the end of the text here. When a whole key follows a cut one, gitleaks stops
+# at the second BEGIN line, so this reads on to the END line. A BEGIN line with no END is a cut
+# key only when key text follows soon after. Text that just names the header has none.
+_PRIVATE_KEY_NAME = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
+# The window leaves room for the header lines of an encrypted or PGP key.
+_KEY_BODY_WINDOW = 1000
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{32,}")
+_HEX_RUN = re.compile(r"[0-9A-Fa-f]+")
+_PRIVATE_KEY_EDGE = re.compile(rf"(?i)-----(BEGIN|END){_PRIVATE_KEY_NAME}")
 _AFTER_VALUE = ",.;:)]*"
 _MIN_BARE = 6
 # gitleaks reads stdin in chunks of this many bytes. It can miss a secret at the end of one,
@@ -203,7 +219,9 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
     for secret in secrets:
         at = haystack.find(secret)
         while at != -1:
-            spans += _outside(at, at + len(secret), holes)
+            token = _GITHUB_TOKEN.match(haystack, at)
+            end = max(at + len(secret), token.end() if token else 0)
+            spans += _outside(at, end, holes)
             at = haystack.find(secret, at + 1)
     out, pos = [], 0
     for start, end in sorted(spans):
@@ -214,6 +232,45 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
         pos = end          # start < pos: the previous mask already stands for this span
     out.append(text[pos:])
     return "".join(out)
+
+
+def _key_body_follows(text: str, at: int) -> bool:
+    """Whether key text starts soon after `at`. About 2 in 5 characters of a key are capitals.
+    A commit SHA is hex, and a file path has few capitals, so neither counts."""
+    # The run may go on past the window: only its start must lie inside.
+    for run in _BASE64_RUN.finditer(text, at):
+        if run.start() > at + _KEY_BODY_WINDOW:
+            return False
+        capitals = sum("A" <= c <= "Z" for c in run[0])
+        if capitals * 5 >= len(run[0]) and not _HEX_RUN.fullmatch(run[0]):
+            return True
+    return False
+
+
+def _private_keys(text: str) -> list[str]:
+    """Every private key in `text`. One without its END line runs to the end of the text."""
+    keys, begin = [], None
+    for edge in _PRIVATE_KEY_EDGE.finditer(text):
+        if edge[1].upper() == "END":
+            if begin is not None:
+                keys.append(text[begin:edge.end()])
+            begin = None
+        elif begin is None:
+            begin = edge.start()
+    if begin is None:
+        return keys
+    for edge in _PRIVATE_KEY_EDGE.finditer(text, begin):
+        if _key_body_follows(text, edge.end()):
+            return keys + [text[edge.start():]]
+    return keys
+
+
+def open_private_key(text: str) -> str:
+    """The BEGIN line of a private key that `text` starts and does not end, else ""."""
+    last = None
+    for last in _PRIVATE_KEY_EDGE.finditer(text):
+        pass
+    return last[0] if last and last[1].upper() == "BEGIN" else ""
 
 
 def _windows(data: bytes) -> list[str]:
@@ -328,25 +385,49 @@ def _public_config(config: Optional[str]) -> str:
     return _strip_allowlists(source + "\n" + extra)
 
 
+def _find_secrets(copy: str, *, binary: Optional[str], config: Optional[str], timeout: float,
+                  run: Callable) -> list[_Finding]:
+    """Every gitleaks finding in `copy`, under the public-post rules."""
+    scanned = _scan([copy], binary=binary, source=_public_config(config), timeout=timeout, run=run)
+    return [f for _, found in scanned for f in found]
+
+
+def _public_copy(text: str) -> str:
+    """`_scan_copy`, with the words broken too that drop a finding. The length stays."""
+    return _scan_copy(_BUILTIN_GLOBAL_ALLOW.sub(
+        lambda m: m[0][:-1] + ("X" if m[0][-1].isupper() else "x"), text))
+
+
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,
                  timeout: float = SCAN_TIMEOUT, run: Callable = subprocess.run,
                  keep: Optional[re.Pattern] = None) -> str:
-    """Return `text` with every gitleaks finding replaced by `MASK`. Never logs a value.
+    """Return `visible_text.plain(text)` with every gitleaks finding and every private key,
+    also one without its last line, replaced by `MASK`, so no later step can drop a character
+    and join a secret. Never logs a value.
     For a value gitleaks decoded, the encoded original is replaced as well.
     `keep` matches fixed text of the harness's own that machines read. It is scanned like
     the rest and never replaced, so it must not match text a model can choose.
     Raises ScanUnavailable when the scan did not run. Raises SecretNotLocated, with the
     other findings masked in it, when a finding matches no place in the text."""
-    copy = _BUILTIN_GLOBAL_ALLOW.sub(
-        lambda m: m[0][:-1] + ("X" if m[0][-1].isupper() else "x"), text)
-    scanned = _scan([copy], binary=binary, source=_public_config(config), timeout=timeout, run=run)
-    copy, found = _scan_copy(copy), [f for _, chunk_found in scanned for f in chunk_found]
+    scan = {"binary": binary, "config": config, "timeout": timeout, "run": run}
+    plain, spaced = visible_text.plain(text), visible_text.spaced(text)
+    copy = _public_copy(plain)
+    found = _find_secrets(copy, **scan)
     secrets = {s for f in found for s in f.spellings}
+    if spaced != plain:
+        extra = _find_secrets(_public_copy(spaced), **scan)
+        found = found + extra
+        for secret in {s for f in extra for s in f.spellings}:
+            # A finding over several words can hold a space that `plain` lacks. Its short
+            # words would mask ordinary text.
+            secrets.update([secret] if secret in copy else [w for w in secret.split() if len(w) > 3])
+    placed = all(f.placed for f in found) and all(s in copy for s in secrets)
     # A value found with the comma or dot after it can stand elsewhere without it.
     bare = {s.rstrip(_AFTER_VALUE) for s in secrets}
-    secrets = sorted({*secrets, *(b for b in bare if len(b) >= _MIN_BARE)}, key=len, reverse=True)
-    masked = _mask_spans(text, secrets, found_in=copy, keep=keep)
-    if not all(f.placed for f in found):
+    secrets = sorted({*secrets, *(b for b in bare if len(b) >= _MIN_BARE), *_private_keys(copy)},
+                     key=len, reverse=True)
+    masked = _mask_spans(plain, secrets, found_in=copy, keep=keep)
+    if not placed:
         raise SecretNotLocated("gitleaks reported a secret that is not in the text", masked)
     return masked
 

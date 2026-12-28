@@ -1,6 +1,6 @@
 ---
 description: Wires up the application container and executes ordered bootstrap steps for web, API, and test environments.
-last_verified: 2026-12-19
+last_verified: 2026-12-27
 ---
 
 # Bootstrap
@@ -15,6 +15,7 @@ Provides the composition root for the application. `Application` orchestrates a 
 | `ApiApplicationFactory` | Composition root for API requests |
 | `TestApplicationFactory` | Composition root for test environments |
 | `*Bootstrap.php` (20) | Individual steps that populate the container |
+| `LocalClassLoader` | Makes a CLI script load classes from its own checkout; scripts require it by path |
 
 ## SharedSeasonBootstrap
 

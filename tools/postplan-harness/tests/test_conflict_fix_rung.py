@@ -421,7 +421,7 @@ def test_default_rungs_ends_with_fix():
 
 def test_summarize_strips_and_caps():
     assert summarize("one\n\ntwo\nthree\nfour\n") == "two / three / four"
-    assert summarize("a\x1b[31m b\x00\tc​") == "a[31m b c"
+    assert summarize("a\x1b[31m b\x00\tc​") == "a b c"
     assert summarize(None) == ""
     capped = summarize("x" * 1000)
     assert len(capped) == FIX_SUMMARY_CAP

@@ -55,6 +55,8 @@ Env vars:
   RULES_RESIDENT_BUDGET  per-file cap for always-loaded rules (default 5200)
   RULES_LAZY_BUDGET      per-file cap for path-scoped rules (default 16000)
   RULES_TOTAL_BUDGET     aggregate cap for path-unscoped rules (default 15500)
+  GITHUB_EVENT_NAME      set by Actions; "pull_request" makes Check 3 diff from HEAD^1
+  GITHUB_SHA             set by Actions; the merge commit to deepen in a shallow checkout
 EOF
     exit 0
 fi
@@ -115,6 +117,15 @@ ALLOWLIST="agent-tiering auto-commit work-triage workflow-continuity"
 # Read by Check 5 and --print-caps. An absent file is skipped (test fixtures).
 CAPPED_FILES="\
 .claude/skills/reset-ready/SKILL.md|28000"
+
+# The one residency test, shared by Check 1 and Check 4: a `paths:` key in the
+# frontmatter of $1 (between the first two `---` markers) means path-scoped. A
+# `paths:` line in the body does not count.
+_has_paths_key() {
+  local fm
+  fm="$(awk '/^---$/{c++; next} c==1{print} c>=2{exit}' "$1")"
+  grep -q '^paths:' <<< "$fm"
+}
 
 # Shared by Check 3 and --report-mode — the single paths: parser. Prints one glob
 # per line for $1; prints nothing when the file has no paths: key. Handles BOTH
@@ -193,13 +204,11 @@ fail=0
 total_bytes=0
 unscoped_names=()
 for f in "$RULES_DIR"/*.md; do
-  # Frontmatter = lines between the first two `---` markers.
-  fm="$(awk '/^---$/{c++; next} c==1{print} c>=2{exit}' "$f")"
   # Measure before branching so both tiers share one byte count.
   bytes="$(wc -c < "$f")"
   # A `paths:` key is the ONLY residency test: present -> lazy (path-scoped),
   # absent -> resident (always-loaded, in every session and every sub-agent).
-  if grep -q '^paths:' <<<"$fm"; then
+  if _has_paths_key "$f"; then
     if (( bytes > LAZY_MAX_BYTES )); then
       printf 'FAIL  %s  %d bytes  lazy (path-scoped) tier  cap %d  over by %d  -- compress this companion; do not raise the cap\n' \
         "$f" "$bytes" "$LAZY_MAX_BYTES" $(( bytes - LAZY_MAX_BYTES )) >&2
@@ -273,16 +282,38 @@ fi
 # Locally origin/<base> already exists, so the fetch is unnecessary anyway; if it
 # somehow doesn't, the elif fetches it at FULL depth.
 _BASE_BRANCH="${GITHUB_BASE_REF:-master}"
+_PR_BASE=""
 if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
   git fetch --depth=1 origin "$_BASE_BRANCH" 2>/dev/null || true  # shallow-ok
+  # A PR job checks out the merge commit, and its first parent is the base the PR
+  # is tested against (ADR-0349). The branch tip fetched above can be newer, and a
+  # diff from it charges the base branch's later rule edits to this PR. HEAD^2
+  # proves HEAD is that merge commit. Stop when it is missing: a guessed base
+  # either blames this PR for another change or skips Check 3 without a word.
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+    git rev-parse -q --verify 'HEAD^2' >/dev/null \
+      || git fetch --no-tags --depth=2 origin "${GITHUB_SHA:-}" 2>/dev/null || true  # shallow-ok
+    if ! _PR_BASE="$(git rev-parse -q --verify 'HEAD^2' >/dev/null && git rev-parse 'HEAD^1')"; then
+      echo "check-rules-byte-budget: cannot resolve the pull request base (HEAD^1) in this shallow checkout" >&2
+      exit 2  # no pull request base
+    fi
+  fi
 elif ! git rev-parse --verify --quiet "origin/$_BASE_BRANCH" >/dev/null 2>&1; then
   git fetch origin "$_BASE_BRANCH" 2>/dev/null || true
 fi
-# Narrow to the merge-base so master's newer rules are not read as this branch's.
-# A shallow CI checkout has no merge-base; it falls back to the tip fetched above.
-_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
+# Outside a shallow PR checkout, narrow to the merge-base so master's newer rules
+# are not read as this branch's. A shallow push checkout has no merge-base; it
+# falls back to the tip fetched above, which is the pushed commit itself.
+_DIFF_BASE="${_PR_BASE:-$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)}"
 [ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
-_CHANGED_RULES="$(git diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
+if ! _CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n')"; then
+  if [ -n "$_PR_BASE" ]; then
+    echo "check-rules-byte-budget: cannot diff against the pull request base $_PR_BASE" >&2
+    exit 2  # diff failed
+  fi
+  echo "NOTE: skipped glob reachability (Check 3): cannot diff against $_DIFF_BASE" >&2
+  _CHANGED_RULES=""
+fi
 
 glob_fail=0
 for f in "$RULES_DIR"/*.md; do
@@ -318,7 +349,8 @@ done
 # ─── Check 4: resident stub references ─────────────────────────────────────────
 # Left: a path-scoped rule. Right: the always-on file that MUST still name it, so
 # the payload stays exactly one Read away from any session. Deleting a pointer
-# strands the rule — invisible to Checks 1-3 and to bin/check-docs.
+# strands the rule — invisible to Checks 1-3 and to bin/check-docs. So does
+# path-scoping the referrer, which then stops loading in every session.
 STUB_REFS="\
 worktree-hostname.md|.claude/rules/workflow-continuity.md
 linear-history-squash-merge.md|.claude/rules/workflow-continuity.md
@@ -332,6 +364,18 @@ prose-style.md|.claude/rules/auto-commit.md"
 stub_fail=0
 while IFS='|' read -r scoped referrer; do
   [ -n "$scoped" ] || continue
+  if [ ! -f "$ROOT/$referrer" ]; then
+    printf 'FAIL  %s is path-scoped but %s no longer names it: that file is missing\n' \
+      "$scoped" "$referrer" >&2
+    stub_fail=1
+    continue
+  fi
+  # bin/pre-commit-hook matches "is path-scoped but ... no longer names it".
+  if _has_paths_key "$ROOT/$referrer"; then
+    printf 'FAIL  %s is path-scoped but %s no longer names it in every session: %s is now path-scoped, so the pointer is not visible to every session\n' \
+      "$scoped" "$referrer" "$referrer" >&2
+    stub_fail=1
+  fi
   # Skip frontmatter — check only the rule body, not the description field.
   body="$(awk '/^---$/{c++; if(c>=2){found=1;next}} found{print}' "$ROOT/$referrer")"
   if ! grep -qF "$scoped" <<< "$body"; then
@@ -367,7 +411,8 @@ One or more checks failed:
        RULES_RESIDENT_BUDGET=<n> RULES_LAZY_BUDGET=<n> RULES_TOTAL_BUDGET=<n>
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
-       unreachable). Restore the stub pointer in the always-on file.
+       unreachable), or that referrer is now path-scoped. Restore the stub pointer
+       in an always-on file.
   5.   A file marked "capped file" above is over its cap. Cut old or duplicated
        wording in that file. Trimming a rule does not clear it.
 MSG

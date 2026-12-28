@@ -2378,6 +2378,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
     rederived_for = -1  # attempt slot whose restarted checks were already re-read
+    given_up: tuple[str, set[str]] | None = None  # (sha, reds) a no-change attempt left red
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2491,8 +2492,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 return sha, probe_outcome
             if probe_outcome.exit_code != 8:
                 return sha, probe_outcome
-            # Probe still red — continue loop
+            # Probe still red — continue loop. When the attempt changed nothing, remember its
+            # reds, so the stop below can skip a second paid attempt on the same ones. A
+            # refused body proposal keeps its retry: the fixer can correct the body it wrote.
             outcome = probe_outcome
+            if last == "no-change" and not any(a == attempt for a, _r, _t in refused):
+                given_up = (sha, set(names))
             last = None
             continue
 
@@ -2574,6 +2579,15 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
                                           unsettled_names, run_started)
             continue
+
+        # No-change stop: the merged, remote-head and restarted-check gates above have run,
+        # so these are finished reds on the commit the fixer already gave up on.
+        if given_up and given_up[0] == sha and set(names) <= given_up[1]:
+            note = (f"ci-fix stopped - attempt {attempt} changed nothing and a rerun left "
+                    f"{', '.join(names)} red; {attempt} LLM attempt(s) spent")
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
 
         # Fix attempt
         fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")

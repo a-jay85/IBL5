@@ -2194,6 +2194,51 @@ PLAN
         'reads a PR field the cloud lacks: statusCheckRollup'
     rule_case 'gh-words: substitution behind env' 'Run `x="$(env -u A gh pr view "$n" --json mergeCommit)^"` now.' \
         'reads a PR field the cloud lacks: mergeCommit'
+    # "$( )" inside another call starts its own quoting, so quotes in it close nothing outside it.
+    rule_case 'gh-words: call nested in a quoted substitution of a call' \
+        $'```bash\ngh pr view "$(gh pr list --head "$b" --json statusCheckRollup)" --json body\n```' \
+        'reads a PR field the cloud lacks: statusCheckRollup'
+    rule_case 'gh-words: the outer call goes on after a nested call' \
+        $'```bash\ngh pr view "$(gh pr list --head "$b" --json number)" --json mergeCommit\n```' \
+        'reads a PR field the cloud lacks: mergeCommit'
+    rule_case 'gh-words: nested call after another command' \
+        $'```bash\ngh pr view "$(echo "a" | jq "x"; gh pr list --head "$b" --bogus y)" --json body\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: nested call two levels down' \
+        $'```bash\ngh pr view "$(echo "$(gh pr list --head "$b" --bogus y)")" --json body\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: nested call inside bash -c' \
+        $'```bash\nbash -c \'gh pr view "$(gh pr list --head "$b" --bogus y)" --json body\'\n```' \
+        'uses a gh pr list flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a flag after a here-document in a substitution' \
+        $'```bash\ngh pr create --title x --body "$(cat <<\'EOF\'\nIt isn\'t "done\nEOF\n)" --bogus y\n```' \
+        'uses a gh pr create flag the cloud lacks: --bogus'
+    rule_case 'gh-words: a substitution that never closes hides no later call' \
+        $'```bash\ngh pr view "$(echo\ngh pr list --bogus y\n```' 'uses a gh pr list flag the cloud lacks: --bogus'
+    tests_only_case 'gh-words: a flag of another command in a substitution is no flag' \
+        $'```bash\ngh pr view "$(jq -r --bogus "x" f)" --json body\n```'
+}
+
+# A text tool that fails while a shared context file is read must not read as "no stack in it".
+case_shared_stack_unreadable() {
+    local tool
+    for tool in grep tr awk; do
+        new_env
+        mk_plan 'Add one test.'
+        printf 'Run `bin/wt-up foo` before the tests.\n' > "$P/demo-shared-context.md"
+        cat > "$B/$tool" <<EOF
+#!/usr/bin/env bash
+case "$tool \$*" in
+    grep*\$'\001'* | "tr -d \\001" | awk*'wt-up|wt-stack start'*) cat > /dev/null; exit 2 ;;
+esac
+exec $(command -v "$tool") "\$@"
+EOF
+        chmod +x "$B/$tool"
+        run_cb demo --dry-run
+        h_eq "shared-stack $tool fails: exit 3" 3 "$RC"
+        h_contains "shared-stack $tool fails: refused" "$OUT" \
+            'refuse: a text tool failed, so this plan could not be checked'
+    done
 }
 
 case_shared_stack() {  # a shared context file that tells the reader to start a local stack is refused
@@ -2259,7 +2304,7 @@ case_shared_stack() {  # a shared context file that tells the reader to start a 
 }
 
 ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
-    model state state-gh dry-run creds payload shared-stack fire secret
+    model state state-gh dry-run creds payload shared-stack shared-stack-unreadable fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused
     poll-env wait-cmd docs bare-env)

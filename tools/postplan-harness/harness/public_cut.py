@@ -17,11 +17,14 @@ WITHHELD = "(text withheld: the secret scan did not clear it)"
 _VALUE = r"""(?:[^\s"'`<>\[\](){}\\,]|\\/)"""
 _GLUE = r"""(?:\\(?:u[0-9a-f]{4}|[nrt])|[\s:\\"'`<\[({]|=>?|[\])}](?=\s*[:=]))"""
 
-# No rule starts with a word edge: in JSON a line break is `\n`, so an `n` stands before the
+# No rule needs a word edge: in JSON a line break is `\n`, so an `n` stands before the
 # secret. `*` counts as a part of a value, so one the scan masked only in part goes whole.
 _REDACT_RULES = (
     (re.compile(r"(:(?:\\?/){2})[^/\s]+@"), r"\1***@"),
-    (re.compile(r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
+    # After a letter, as in `highs_leaderboard_pagination`, the rest must hold a capital, a digit
+    # or a `*`. Every token does. The letter of an escape such as `\n` does not count.
+    (re.compile(r"(?:(?<![A-Za-z])|(?<=\\[A-Za-z])|(?=gh[pousr]_[a-z_.-]{0,200}[A-Z0-9*]))"
+                r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
     (re.compile(r"github_pat_[A-Za-z0-9_*]{20,}"), "***"),
     # The word `token` stays when a value follows it: gitleaks needs it as a key name. After
     # only blanks, the next word counts as a value if it has a digit or 20 characters.

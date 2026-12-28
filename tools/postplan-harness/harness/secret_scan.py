@@ -46,6 +46,7 @@ _GITHUB_TOKEN = re.compile(r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_.-]+")
 _PRIVATE_KEY_NAME = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
 _PRIVATE_KEY = re.compile(
     rf"(?i)-----BEGIN{_PRIVATE_KEY_NAME}(?:[\s\S]*?-----END{_PRIVATE_KEY_NAME}|[\s\S]*)")
+_PRIVATE_KEY_EDGE = re.compile(rf"(?i)-----(BEGIN|END){_PRIVATE_KEY_NAME}")
 _OK_EXITS = (0, 1)           # 1 = leaks found, which is the normal case here
 
 
@@ -135,6 +136,14 @@ def _mask_spans(text: str, secrets: list[str], found_in: Optional[str] = None,
         pos = end          # start < pos: the previous mask already stands for this span
     out.append(text[pos:])
     return "".join(out)
+
+
+def open_private_key(text: str) -> str:
+    """The BEGIN line of a private key that `text` starts and does not end, else ""."""
+    last = None
+    for last in _PRIVATE_KEY_EDGE.finditer(text):
+        pass
+    return last[0] if last and last[1].upper() == "BEGIN" else ""
 
 
 def mask_secrets(text: str, *, binary: Optional[str] = None, config: Optional[str] = None,

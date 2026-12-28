@@ -156,7 +156,7 @@ def test_redact_masks_a_server_token_with_dots(redact):
 @_REDACTORS
 @pytest.mark.parametrize("unit", [
     "a", "a.", "bearer", "bearer ", "bearer token ", "bearer token:", "bearer=token=", "bearer]", " ",
-    ":", "=", "=>", "] ", "\\/", "://", "://a", "://@", "gh" + "p_", '"', "z@"])
+    ":", "=", "=>", "] ", "\\/", "://", "://a", "://@", "gh" + "p_", "agh" + "p_", '"', "z@"])
 @pytest.mark.parametrize("lead", ["", "bearer", "bearer token", "bearer token ", "://"])
 def test_redact_is_fast_on_a_long_line(redact, unit, lead):
     text = lead + unit * (80_000 // len(unit))
@@ -170,6 +170,38 @@ def test_the_two_redact_copies_are_equal():
     def spelled(rules):
         return [(p.pattern, p.flags, repl) for p, repl in rules]
     assert spelled(runner._REDACT_RULES) == spelled(public_cut._REDACT_RULES)
+    # The two functions, not only their rules: colors, escapes and every rule once.
+    texts = [
+        "", "plain text", "a\0b\x1b[31mc\x1b[0m\u200bd _\bx",
+        "https://me:" + _RAND40 + "@host/x", "x\\n" + "gh" + "p_" + _RAND40,
+        "gh" + "\x1b[0m" + "p_" + _RAND40, "github" + "_pat_" + _RAND40,
+        "Bearer \x1b[1m" + _RAND40, "bearer token: '" + _RAND40 + "'", _SEASON_HIGHS,
+        *(line.decode("utf-8", errors="replace") for line in _HIDDEN_SHAPES.values()),
+    ]
+    assert [runner._redact(t) for t in texts] == [public_cut.redact(t) for t in texts]
+
+
+_SEASON_HIGHS = "FAIL bin/test-season-highs_leaderboard_pagination (exit 1)"
+
+
+@_REDACTORS
+def test_redact_keeps_a_name_that_only_holds_a_token_prefix(redact):
+    assert redact(_SEASON_HIGHS) == _SEASON_HIGHS
+    assert cifix_ship.mask_public(_SEASON_HIGHS, redact) == _SEASON_HIGHS
+
+
+@_REDACTORS
+@pytest.mark.parametrize("kind", "pousr")
+def test_redact_masks_a_token_glued_to_what_stands_before_it(redact, kind):
+    lower = "abcdefghij" * 4      # no real token is like this: the rule still takes it at an edge
+    for lead in ("", " ", "=", "/", "_", "-", ".", ":", '"', "\\n", "\\t", "\\r", "9"):
+        for value in (_RAND40, _LETTERS, lower):
+            out = redact("see" + lead * 2 + "gh" + kind + "_" + value + " end")
+            if lead:
+                assert out == "see" + lead * 2 + "*** end", lead
+    for lead in ("x", "X", "high", "%0A", "\\u000a"):
+        for value in (_RAND40, _LETTERS, "abcdefghijklmnopqrstuvwxy7", "abcdefghijklmnopqr***"):
+            assert redact(lead + "gh" + kind + "_" + value + " end") == lead + "*** end"
 
 
 @_REDACTORS
@@ -489,9 +521,9 @@ def test_failure_body_fits_in_one_comment(tmp_path, filler):
     """GitHub rejects a comment over 65,536 characters, and the script hides that failure."""
     head, end = '{"out": "', ' the deciding words"}\n'
     width = len(filler.encode())
-    line = head + filler * ((80_001 - len(head) - len(end)) // width)
-    line += "." * (80_001 - len((line + end).encode())) + end
-    assert len(line.encode()) == 80_001
+    line = head + filler * ((80_000 - len(head) - len(end)) // width)
+    line += "." * (80_000 - len((line + end).encode())) + end
+    assert len(line.encode()) == 80_000
     out = _failure_body(tmp_path, 1, log_text=line)
     assert len(out) < 60_000
     assert end in out
@@ -601,6 +633,70 @@ def test_public_text_cli_max_bytes_keeps_a_whole_first_line():
     assert _cli("one\ntwo\nthree\n", "--max-bytes", "10").stdout == "two\nthree\n"
     assert _cli("one\ntwo\nthree\n", "--max-bytes", "9").stdout == "three\n"
     assert _cli("one\ntwo\n", "--max-bytes", "8").stdout == "one\ntwo\n"
+
+
+_NO_COLOR = b"\x1b[0m"        # a reader sees nothing, so the text shrinks under --max-chars
+
+
+def _colored(start, size, end=b""):
+    """`size` bytes that show as `start`, a few dots and `end`."""
+    room = size - len(start) - len(end)
+    return start + _NO_COLOR * (room // 4) + b"." * (room % 4) + end
+
+
+@pytest.mark.parametrize("end", [b"\n", b""], ids=["newline", "no-newline"])
+def test_failure_body_drops_a_cut_line_that_is_the_only_one(tmp_path, end):
+    kept = _colored(_PW.encode() + b" ", 80_000, b" last words" + end)
+    out = _failure_body(tmp_path, 1, log_text=b"MYSQL_PWD=" + kept)
+    _assert_gone(_PW, out)
+    assert f"\n~~~\n{public_text.LONG_LINE_NOTE}\n~~~\n" in out
+    assert "Re-run with" in out
+
+
+@pytest.mark.parametrize("text,kept", [
+    ("abcdefghij", ""), ("abcdefghij\n", ""), ("one\nabcdefghij", ""), ("abcdefghij\n \n", ""),
+    ("one\nabcd\n", "abcd\n"), ("one\nabcde", "abcde\n"), ("one\na\nbcd", "a\nbcd\n"),
+])
+def test_public_text_cli_max_bytes_drops_only_a_line_that_lost_its_start(text, kept):
+    assert _cli(text, "--max-bytes", "5").stdout == (kept or public_text.LONG_LINE_NOTE + "\n")
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["with-end-line", "without-end-line"])
+def test_failure_body_masks_a_key_whose_begin_line_is_cut_away(tmp_path, closed):
+    """The rest of the key has no header, so no rule knows it for a key."""
+    lines, pem = _pem(40)
+    begin, end = pem.split("\n", 1)[0].encode(), pem.splitlines()[-1].encode()
+    body = b"".join(_colored(ln.encode(), 2_500, b"\n") for ln in lines)
+    assert len(body) > 80_000
+    log = begin + b"\n" + body + (end + b"\nlast line\n" if closed else b"")
+    out = _failure_body(tmp_path, 1, log_text=log)
+    assert "Last log lines:" in out
+    assert not [ln for ln in lines if ln in out]
+    assert ("last line" in out) == closed
+
+
+def test_failure_body_shows_lines_after_a_key_that_ended_above_the_cut(tmp_path):
+    out = _failure_body(tmp_path, 1, log_text=_pem(3)[1] + "a plain step\n" * 8_000)
+    assert "a plain step\n" * 5 in out
+
+
+@pytest.mark.parametrize("name", [
+    b"bad bearer token:\n", b"bad bearer token:\n\n", b"x" * 5_000 + b" bearer token:\n",
+    b"bad bearer \x1b[1mto\0ken:\x1b[0m\n"], ids=["plain", "blank-line", "long", "hidden"])
+def test_failure_body_masks_a_value_whose_name_is_the_line_above_the_cut(tmp_path, name):
+    kept = _colored(_LETTERS.encode(), 80_000, b"\nlast line\n")
+    out = _failure_body(tmp_path, 1, log_text=name + kept)
+    assert "last line" in out
+    assert "bearer" not in out          # what the cut took away is read, never printed
+    _assert_gone(_LETTERS, out)
+
+
+def test_open_private_key():
+    pem = _pem(2)[1]
+    begin = pem.split("\n", 1)[0]
+    assert secret_scan.open_private_key("no key") == ""
+    assert secret_scan.open_private_key(pem) == ""
+    assert secret_scan.open_private_key(pem + "x " + begin + "\nabc") == begin
 
 
 def test_mask_secrets_finds_a_value_only_visible_with_a_blank(monkeypatch):

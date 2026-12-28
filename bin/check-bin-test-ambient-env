@@ -190,8 +190,12 @@ def strip_comments(text):
 
 
 def word_of(command, name):
-    """Match NAME as a word of its own after command. A read such as $NAME is no match."""
-    return rf"\b{command}\b(?:[^;&|\n]*[ \t])?(?<=[ \t])[\"']?{name}\b"
+    """Match NAME as a word of its own after command. A read such as $NAME is no match.
+
+    A $(...) or `...` in between is crossed whole: a word inside it belongs to another command.
+    """
+    skipped = r"(?:" + SUBST + r"|`[^`]*`|\$(?!\()|[^;&|\n$`])*"
+    return rf"\b{command}\b(?:{skipped}[ \t])?(?<=[ \t])[\"']?{name}\b"
 
 
 def covered(body, name):

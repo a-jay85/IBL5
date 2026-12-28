@@ -164,6 +164,22 @@ unset "$IBL5_FOO"
 IBL5_FOO=1 bin/x
 EOF
 expect export_reads 1 'bin/test-x:4: [set] IBL5_FOO'
+# A name set or cleared inside a substitution is not a word of the export around it.
+tree export_subst_sets <<'EOF'
+IBL5_FOO=1 bin/x
+export OUT="$(env IBL5_FOO=2 bin/x)"
+EOF
+expect export_subst_sets 1 'bin/test-x:1: [set] IBL5_FOO'
+tree export_backtick_sets <<'EOF'
+IBL5_FOO=1 bin/x
+export OUT=`env IBL5_FOO=2 bin/x`
+EOF
+expect export_backtick_sets 1 'bin/test-x:1: [set] IBL5_FOO'
+tree export_after_subst <<'EOF'
+export A="$(pwd; echo "$HOME")" B=`pwd` IBL5_FOO=1
+IBL5_FOO=2 bin/x
+EOF
+expect export_after_subst 0 'OK (1 harnesses'
 tree unset_next_line <<'EOF'
 unset OTHER
 IBL5_FOO=1 bin/x
@@ -403,7 +419,7 @@ EOF
 expect home_read_only 1 '[home] HOME is faked'
 tree home_set_and_read <<'EOF'
 IBL5_SHFMT_CACHE="$T/c" HOME="$T/h" bin/install-shfmt; echo "$IBL5_SHFMT_CACHE"
-unset IBL5_SHFMT_CACHE
+f() { unset IBL5_SHFMT_CACHE; }
 EOF
 expect home_set_and_read 0 'OK (1 harnesses'
 

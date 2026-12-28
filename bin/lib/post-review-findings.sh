@@ -239,7 +239,7 @@ _prf_roll_up() {
 #   "answer_quote": "<text>"}. When every PRF_JQ_ROLLUP check passes it becomes a reply
 #   on its newest earlier thread and leaves every count. Otherwise it posts as usual.
 post_review_findings() {
-    local prf_imp=0 prf_unanch=0 _prf_in_findings=1
+    local prf_imp=0 prf_unanch=0 prf_rolled=0 _prf_in_findings=1
     local pr="$1" head_sha="$2" title="$3" findings_file="$4"
     local tmp; tmp="$(mktemp -d)"
     # `trap ... RETURN` is bash-only.  This file is SOURCED, and /pr-review
@@ -259,13 +259,13 @@ post_review_findings() {
     # Security-audit findings never roll up: only the "Code review" title qualifies.
     if [ "$title" = "Code review" ] && _prf_roll_up "$pr" "$head_sha" "$findings_file" "$tmp"; then
         findings_file="$tmp/kept.json"
-        local prf_rolled; prf_rolled="$(cat "$tmp/rolled.count")"
+        prf_rolled="$(cat "$tmp/rolled.count")"
         if [ "$prf_rolled" -gt 0 ] && [ "$(jq 'length' "$findings_file")" -eq 0 ]; then
             # Nothing is left to post, so the summary path writes the pr-review-done marker.
             unset _prf_in_findings
             rm -rf "$tmp"
             post_review_summary "$pr" "$title" \
-                "No new issues found. ${prf_rolled} finding(s) repeat a class this PR already answered, and each is a reply on its earlier thread." "$head_sha"
+                "No issues found that are new. ${prf_rolled} finding(s) repeat a class this PR already answered, and each is a reply on its earlier thread." "$head_sha"
             return
         fi
     fi
@@ -553,6 +553,8 @@ prf_post_review_done() {
     fi
     if line=$(prf_review_done_line "${tree:-}" "$imp" "$unanch" "$deg" "$fp"); then
         visible="/pr-review finished on tree \`${tree:0:12}\`: ${imp} important, ${unanch} not on a diff line"
+        # Set by post_review_findings (dynamic scope); a direct call has none.
+        [ "${prf_rolled:-0}" -gt 0 ] && visible="${visible}, ${prf_rolled} answered on earlier threads"
         [ "$deg" = 1 ] && visible="${visible}, review degraded"
         _prf_cut_short && visible="${visible} (the time limit stopped a reviewer)"
         [ -n "$notes" ] && visible="${visible}"$'\n\n'"**Not checked**"$'\n\n'"${notes}"

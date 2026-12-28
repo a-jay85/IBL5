@@ -459,10 +459,19 @@ ru_history "$(ru_node 701 500 true 10 fence-parse \
     "Deferred to a-jay85/IBL5-backlog" "$RU_NOTE")"
 assert_jq "hist-5: near misses give no answer" '(.threads | length) == 1 and .threads[0].answers == []' "$RU_HIST"
 
+# rollup-0: a roll-up beside a finding that still posts shows in the finish line.
+rollup_run "$RU_BASE" "$RU_F"$'\n'"$(ru_finding 12 quote-escape "$RU_TEXT")"
+h_eq "rollup-0: one rolls up and one posts" "rc=0 lines=[12] replies=702 " "rc=$RU_RC lines=$RU_LINES replies=$RU_REPLIES"
+assert_contains "rollup-0: the finish line counts the roll-up" "$DONE_OUT" "not on a diff line, 1 answered on earlier threads"
+rollup_run "$RU_BASE" "$(ru_finding 12 quote-escape "$RU_TEXT")"
+assert_not_contains "rollup-0: no roll-up, no count" "$DONE_OUT" "answered on earlier threads"
+
 # rollup-1: an answered repeat becomes one reply on the newest earlier thread.
 rollup_run "$RU_BASE" "$RU_F"
 h_eq "rollup-1: one reply on the newest thread, no inline thread" "rc=0 lines=none replies=702 " "rc=$RU_RC lines=$RU_LINES replies=$RU_REPLIES"
 h_eq "rollup-1: one marker, nothing important" "important=0 unanchored=0 degraded=0" "$RU_DONE"
+assert_contains "rollup-1: the finish line counts it" "$DONE_OUT" "0 important, 0 not on a diff line, 1 answered on earlier threads"
+assert_contains "rollup-1: pr-burndown-read reads the summary as clean" "$COMMENT_OUT" "No issues found"
 assert_contains "rollup-1: the note" "$REPLY_OUT" "**Roll-up** · bug class: \`fence-parse\`"
 assert_contains "rollup-1: the note keeps the finding" "$REPLY_OUT" "$RU_TEXT"
 assert_contains "rollup-1: the note quotes the answer" "$REPLY_OUT" "Earlier answer: \"$RU_QUOTE\""

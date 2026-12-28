@@ -1473,6 +1473,22 @@ _gc_tmp_git_dirs() {
     find "$1" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null
 }
 
+# _gc_tmp_other_repo <worktree> <git dir> — 0 = <worktree> belongs to a repo other
+# than <git dir>. cp -R of a repo also copies its worktree list, so the copy names
+# worktrees that use the original. Anything unclear is 1, which keeps the copy.
+_gc_tmp_other_repo() {
+    local gd adm
+    [ -f "$1/.git" ] || return 1
+    gd="$(sed -n 's/^gitdir: //p' "$1/.git" 2>/dev/null)" && [ -n "$gd" ] || return 1
+    case "$gd" in /*) ;; *) gd="$1/$gd" ;; esac
+    [ -e "$gd/HEAD" ] || return 1
+    for adm in "$2"/worktrees/*; do
+        # -ef sees through a symlinked path such as /tmp on macOS.
+        if [ "$adm" -ef "$gd" ]; then return 1; fi
+    done
+    return 0
+}
+
 # _gc_tmp_own_git <copy> — 0 = a repo inside <copy> holds something a delete
 # would lose, with the reason in GC_TMP_WHY, 1 = none, 2 = cannot tell (keep).
 # A loss is a commit (branch, stash, reflog, or the HEAD of any linked worktree)
@@ -1493,6 +1509,9 @@ _gc_tmp_own_git() {
             # The repo it pointed at is gone, so no commit is left to lose.
             [ -e "$gd" ] || continue
             ids="$(git --git-dir="$gd" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
+            # A commit that a detached HEAD left behind is only in this reflog.
+            part="$(git --git-dir="$gd" reflog show --format=%H HEAD 2>/dev/null)" || return 2
+            ids="$ids"$'\n'"$part"
         else
             [ ! -d "$g/modules" ] || return 2
             ids="$(git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
@@ -1504,6 +1523,7 @@ _gc_tmp_own_git() {
             wts="$(sed -n 's/^worktree //p' <<< "$wts")" && [ -n "$wts" ] || return 2
             while IFS= read -r wt; do
                 case "$wt/" in "$copy"/*) continue ;; esac
+                if _gc_tmp_other_repo "$wt" "$g"; then continue; fi
                 if [ -e "$wt" ]; then GC_TMP_WHY="linked worktree $wt needs it"; return 0; fi
             done <<< "$wts"
         fi
@@ -1529,8 +1549,8 @@ def fail(err):
     raise err
 
 for root, dirs, files in os.walk(os.fsencode(sys.argv[1]), onerror=fail):
-    links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
     dirs[:] = [d for d in dirs if d not in (b".git", b"vendor", b"node_modules")]
+    links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
     for name in files + links:
         if name == b".git":
             continue

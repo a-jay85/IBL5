@@ -3038,7 +3038,8 @@ mkdir -p "$R/reg/ibl5/classes"
 for c in known own; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
 git -C "$R/own" "${TCG[@]}" commit -q --allow-empty -m mine
 mkdir -p "$R/known/ibl5/vendor"; printf 'pkg\n' > "$R/known/ibl5/vendor/pkg.php"
-printf 'vendor/\n' > "$R/known/.git/info/exclude"
+ln -s "$ENV_MAIN" "$R/known/ibl5/node_modules"
+printf 'vendor/\nnode_modules\n' > "$R/known/.git/info/exclude"
 # The commit sits only on the detached HEAD of a worktree linked to the clone.
 git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/classes"
 git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null
@@ -3063,6 +3064,17 @@ GONE="$(git -C "$ENV_MAIN" "${TCG[@]}" commit-tree -p HEAD -m gone 'HEAD^{tree}'
 git clone -q "$ENV_MAIN" "$R/unref" 2>/dev/null; mkdir -p "$R/unref/ibl5/classes"
 git -C "$R/unref" branch wip "$GONE" || note_err "unref setup failed"
 git -C "$R/hub" worktree add -q --detach "$CD/busy/wt" 2>/dev/null
+# cp -R also copies the worktree list, but that worktree uses the original.
+git clone -q "$ENV_MAIN" "$CD/orig" 2>/dev/null; mkdir -p "$CD/orig/ibl5/classes"
+git -C "$CD/orig" worktree add -q --detach "$CD/busy/origwt" 2>/dev/null
+cp -R "$CD/orig" "$R/cprepo"
+# Same list, but the worktree cannot be tied to a repo that still exists.
+git clone -q "$ENV_MAIN" "$CD/gone" 2>/dev/null; mkdir -p "$CD/gone/ibl5/classes"
+git -C "$CD/gone" worktree add -q --detach "$CD/busy/gonewt" 2>/dev/null
+mv "$CD/gone" "$R/moverepo"
+# A commit that the detached worktree left is only in its HEAD reflog.
+git -C "$CD/orig" worktree add -q --detach "$R/leftwt" 2>/dev/null; mkdir -p "$R/leftwt/ibl5/classes"
+git -C "$R/leftwt" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/leftwt" checkout -q --detach HEAD~1
 git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
 printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
 printf 'p1\nn%s\n' "$R/held/x" > "$CD/lsof-held"
@@ -3088,11 +3100,11 @@ log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "no DRY-RUN rm line"
 same || note_err "dry run deleted something"
 rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
 chk_rc TC1 0
-for c in bare notes/repo jsb known; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
+for c in bare notes/repo jsb known cprepo; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
 for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
     mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
     draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
-    ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5; do
+    ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3110,11 +3122,12 @@ for c in staged moved; do
     log_has "tmp-copies keep $R/$c: uncommitted changes" || note_err "$c change not named"
 done
 log_has "tmp-copies keep $R/dropped: stores objects found nowhere else" || note_err "dropped edit not named"
-for c in linkedwt barerepo reset unref; do
+log_has "tmp-copies keep $R/moverepo: linked worktree $CD/busy/gonewt needs it" || note_err "moved repo not named"
+for c in linkedwt barerepo reset unref leftwt; do
     log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
 done
 log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
-log_has 'tmp-copies done deleted=4' || note_err "count is not 4"
+log_has 'tmp-copies done deleted=5' || note_err "count is not 5"
 # A failing sort must read as "cannot tell", never as "no own commits".
 mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\n[ "${LC_ALL:-}" = C ] && exec /usr/bin/sort "$@"\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
 rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -- --force

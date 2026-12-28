@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-26
+last_verified: 2026-12-28
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -103,13 +103,13 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR only when the slim review seat passes (ADR-0328) and the /pr-review done marker exists (ADR-0332). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
-`bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile unless the slim review seat holds that PR. Once armed, the required checks decide each merge.
+the PR. Phase 6.5 then arms it by the rule in the section above.
+`bin/docfix-split` opens one PR per non-empty pile. The same arming rule covers each pile.
 
 ## Ad-hoc branches
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
-not an error. Post-plan arms the PR at Phase 6.5 unless the slim review seat holds it. A UI-touching diff still waits for human-signoff.
+not an error. The same arming rule applies.
 
 A plan-blind `bin/post-plan-now` fire runs `bin/capture-intent --auto` itself, before it
 detaches. It refuses with exit 11 only from a shell that has a session id. In any other shell

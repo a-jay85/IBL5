@@ -97,6 +97,15 @@ def test_detect_here_exec_form_is_transitive():
     assert _transitive(src) == ["bin/check-x"]
 
 
+def test_detect_shell_scripts_lib_replays_the_loop_stdin_gate():
+    """The detector finds a lib by its `lib/<name>` path, so the gate must write it joined."""
+    gate, lib = "bin/check-loop-stdin-consumed-by-child", "bin/lib/shell-scripts.sh"
+    with open(os.path.join(REPO_ROOT, gate), encoding="utf-8") as handle:
+        source = handle.read()
+    out = _detect([("M", lib)], check_sources={gate: source})
+    assert [(c.path, c.kind) for c in out] == [(gate, "transitive")]
+
+
 def test_detect_root_bin_lib_form_is_transitive():
     src = 'ROOT="$(git rev-parse --show-toplevel)"\nout=$("$ROOT/bin/lib/prefire-verify")\n'
     assert _transitive(src) == ["bin/check-x"]

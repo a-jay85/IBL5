@@ -270,7 +270,7 @@ def default_files():
     os.chdir(os.fsdecode(run(["git", "rev-parse", "--show-toplevel"]).rstrip(b"\n")))
     listing = "".join(f"{name}\n" for name in tracked("bin"))
     picked = run(
-        [os.path.join(HERE, "lib", "shell-scripts.sh"), "--filter"],
+        [os.path.join(HERE, "lib/shell-scripts.sh"), "--filter"],
         input=os.fsencode(listing),
     )
     names = os.fsdecode(picked).split("\n") + tracked(".github/workflows/*.yml")

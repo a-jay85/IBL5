@@ -1,6 +1,6 @@
 ---
 description: ADR-0300. The JSB parity loop commits captures and ports to one local branch, jsb-parity-integration, and opens one owner-held PR per fully matched sim day. It replaces the per-row capture and port PRs.
-last_verified: 2026-12-03
+last_verified: 2026-12-27
 ---
 
 # ADR-0300: JSB parity local mode
@@ -49,3 +49,13 @@ A day PR mixes captures and engine ports on a branch that is neither `jsb-port-`
 ## Update 2026-12-03: day PRs no longer wait for the owner
 
 Post-plan arms every PR it opens, so a parity day PR no longer holds for owner review. A day PR that changes golden files needs a `Golden-change:` line in its body. See [ADR-0323](0323-ci-decides-merges.md).
+
+## Update 2026-12-27: a port after a landed route earns the row another route
+
+A row is exhausted when it has three or more ports, and its last port changed no engine logic and named no missing capture field. The loop asks for a route plan for such a row. It used to park the row whenever its last route had closed at the current miss.
+
+The loop now also compares port counts. It still hands the row to an upstream owner, or holds it for a same-run capture, before it applies this rule.
+If the route landed and the row has ported since, the loop routes the same row again.
+The failed port is evidence that the earlier route did not have. A row with no port since that route still parks until the miss moves, so each port earns at most one more route.
+
+On 2026-12-08 the old rule parked pl-0011, which owned the miss at day 1 draw 1514. The loop then routed pl-0031, which does not feed pl-0011. That route plan ended up describing work in pl-0011's code. The rule lives in `_stuck_route` in jsb-native's `tools/parity_loop/loop.py` (backlog 2301).

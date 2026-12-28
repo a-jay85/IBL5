@@ -9,11 +9,18 @@ use Repositories\Contracts\SalaryCapRepositoryInterface;
 
 class SalaryCapRepository extends \Database\BaseMysqliRepository implements SalaryCapRepositoryInterface
 {
+    /**
+     * In-season salary of one vw_current_salary row. A waiver or free agent signing writes
+     * contract year 0 with its pay in year 1, and the view's current_salary is 0 for year 0.
+     * Year 0 reads year 1 here, as in the trade form and PlayerContractCalculator.
+     */
+    private const IN_SEASON_SALARY = 'CASE WHEN COALESCE(cy, 0) = 0 THEN COALESCE(cy1, 0) ELSE current_salary END';
+
     public function getTeamTotalSalary(string $teamName): int
     {
         /** @var array{total_salary: int|null}|null $result */
         $result = $this->fetchOne(
-            "SELECT SUM(current_salary) AS total_salary
+            "SELECT SUM(" . self::IN_SEASON_SALARY . ") AS total_salary
             FROM vw_current_salary
             WHERE teamname = ?",
             "s",
@@ -27,7 +34,7 @@ class SalaryCapRepository extends \Database\BaseMysqliRepository implements Sala
     {
         /** @var array{current_salary: int|null}|null $result */
         $result = $this->fetchOne(
-            "SELECT current_salary
+            "SELECT " . self::IN_SEASON_SALARY . " AS current_salary
             FROM vw_current_salary
             WHERE pid = ?",
             "i",

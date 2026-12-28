@@ -790,8 +790,8 @@ hp_live() {
 if [ "${HS_ONLY:-}" = live ]; then
     hp_live
     rm -rf "${HP_DIR:?}"
-    h_done
 fi
+if [ "${HS_ONLY:-}" = live ]; then h_done; fi
 
 # Fixture origin: master plus one branch per head shape. master gets two commits after
 # the branches leave it, and .hs-base is a depth-1 clone of its tip.

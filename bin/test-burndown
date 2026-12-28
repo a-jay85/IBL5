@@ -2771,6 +2771,64 @@ rm -f "$T/fx/issue-193.json"
     && ok "RETIRE2: failed issue view keeps STALE-PLAN, row untouched" \
     || fail "RETIRE2: failed issue view keeps STALE-PLAN, row untouched (got: $OUT)"
 
+# RETIRE3: a queued row whose PR closed unmerged is retired once its issue is closed,
+# and kept on an open issue, a failed view, a queue entry, or a non-queued status.
+printf '[{"url":"https://github.com/a-jay85/IBL5/pull/1193","state":"CLOSED"}]\n' > "$T/fx/pr-stale-193.json"
+rt_run() { # <issue-state> [gh-fail-on]
+    printf '{"state":"%s"}' "$1" > "$T/fx/issue-193.json"
+    OUT="$(BURNDOWN_NOW=$SW_NOW GH_FAIL_ON="${2:-}" bd_home "$SW" burndown-sweep 2>&1)"; RC=$?
+    rm -f "$T/fx/issue-193.json"
+}
+rt_kept() { # <label> <status>
+    [ "$(sw_item "$SW_OLD" 193 status)" = "$2" ] \
+        && grep -qF "(unmerged; item stays $2)" <<< "$OUT" && ! grep -qF 'RETIRED #193' <<< "$OUT" \
+        && ok "$1" || fail "$1 (got $RC: $OUT)"
+}
+sw_reset; rt_run CLOSED
+[ "$RC" -eq 0 ] && [ "$(sw_item "$SW_OLD" 193 status)" = "skipped" ] \
+    && [ "$(sw_item "$SW_OLD" 193 cost)" = "0" ] \
+    && ok "RETIRE3: closed-unmerged PR with closed issue flipped to skipped, cost 0" \
+    || fail "RETIRE3: closed-unmerged PR with closed issue flipped to skipped, cost 0 (got $RC: $OUT)"
+want "RETIRE3: RETIRED line names the issue" "$OUT" "RETIRED #193 stale-193 -> skipped"
+rt_run CLOSED
+! grep -qF '#193' <<< "$OUT" \
+    && ok "RETIRE3: next sweep is silent on the retired row" || fail "RETIRE3: next sweep is silent on the retired row (got: $OUT)"
+sw_reset; rt_run OPEN
+rt_kept "RETIRE3: open issue keeps the row" queued
+sw_reset; rt_run CLOSED "issue view 193"
+rt_kept "RETIRE3: failed issue view keeps the row" queued
+sw_reset; touch "$SWQ/stale-193.md"; rt_run CLOSED
+rt_kept "RETIRE3: slug still in the queue keeps the row" queued
+sw_reset
+jq '(.items[] | select(.issue_num==193) | .status) = "shipped"' "$SW_OLD" > "$T/sw-tmp.json" && cp "$T/sw-tmp.json" "$SW_OLD"
+rt_run CLOSED
+rt_kept "RETIRE3: non-queued status keeps the row" shipped
+
+# RETIRE4: a grouped row is retired only when every issue in the group is closed.
+rt_group() { # <also_closes-issue-state, empty for a failed view>
+    sw_reset
+    jq '(.items[] | select(.issue_num==193) | .also_closes) = [99193]' "$SW_OLD" > "$T/sw-tmp.json" \
+        && cp "$T/sw-tmp.json" "$SW_OLD"
+    rm -f "$T/fx/issue-99193.json"
+    [ -z "$1" ] || printf '{"state":"%s"}' "$1" > "$T/fx/issue-99193.json"
+    if [ -n "$1" ]; then rt_run CLOSED; else rt_run CLOSED "issue view 99193"; fi
+    rm -f "$T/fx/issue-99193.json"
+}
+rt_group OPEN
+rt_kept "RETIRE4: closed-unmerged PR, open grouped issue keeps the row" queued
+rt_group ""
+rt_kept "RETIRE4: closed-unmerged PR, failed grouped view keeps the row" queued
+rt_group CLOSED
+[ "$(sw_item "$SW_OLD" 193 status)" = "skipped" ] && grep -qF 'RETIRED #193' <<< "$OUT" \
+    && ok "RETIRE4: whole group closed retires the row" \
+    || fail "RETIRE4: whole group closed retires the row (got $RC: $OUT)"
+printf '[]\n' > "$T/fx/pr-stale-193.json"
+rt_group OPEN
+[ "$(sw_item "$SW_OLD" 193 status)" = "queued" ] && grep -qF 'STALE-PLAN #193' <<< "$OUT" \
+    && ok "RETIRE4: stale plan, open grouped issue keeps STALE-PLAN" \
+    || fail "RETIRE4: stale plan, open grouped issue keeps STALE-PLAN (got $RC: $OUT)"
+sw_reset
+
 sw_reset
 printf '{"not_items":1}\n' > "$SW/claude-plans/_reports/burndown-batch-20260930T000000.json"
 cp "$SW_OLD" "$T/sw-old.before"

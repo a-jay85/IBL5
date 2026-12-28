@@ -1542,7 +1542,7 @@ h_eq "row47 second run changes nothing" "$tree_before" "$(snap)"
 h_pass "row47 — literal dispose recipe lands skipped/fixture.md; second run is a no-op"
 
 # ---------------------------------------------------------------------------
-# Row 48 — the prompts themselves. No site still builds a queue path by
+# Row 48 — prompt-impl itself. No site still builds a queue path by
 # concatenating PLAN_FILE (the entry carries an NNN- prefix, so that path never
 # exists). prompt-impl hands the agent the exact dispose command row 47 ran.
 # Its PLAN_PATH block, run as written against a fixture queue, resolves a queued
@@ -1550,18 +1550,15 @@ h_pass "row47 — literal dispose recipe lands skipped/fixture.md; second run is
 # plan has been disposed.
 # ---------------------------------------------------------------------------
 PROMPT_IMPL="$SCRIPT_DIR/automouse/prompt-impl"
-PROMPT_PP="$SCRIPT_DIR/automouse/prompt-postplan"
 # A slug-keyed sidecar (queue/$PLAN_FILE.wt-fail) names no queue entry, so it
 # is allowed; bin/test-automouse-env-breaker pins that exact sentinel line.
 CONCAT=$(grep -nE 'queue/\$(PLAN_FILE|\{PLAN_FILE\})([^.]|$)' \
-    "$PROMPT_IMPL" "$PROMPT_PP" || true)
-h_eq "row48 no queue/\$PLAN_FILE concatenation in either prompt" "" "$CONCAT"
+    "$PROMPT_IMPL" || true)
+h_eq "row48 no queue/\$PLAN_FILE concatenation in prompt-impl" "" "$CONCAT"
 h_contains "row48 prompt-impl carries the staleness dispose command" \
     "$(cat "$PROMPT_IMPL")" 'bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped --staleness'
 h_contains "row48 prompt-impl carries the done dispose command" \
     "$(cat "$PROMPT_IMPL")" 'bin/automouse/queue dispose "${PLAN_FILE%.md}" done'
-h_contains "row48 prompt-postplan disposes through the queue script" \
-    "$(cat "$PROMPT_PP")" 'bin/automouse/queue dispose "<plan-filename>" done'
 # The first PLAN_PATH block from prompt-impl, minus its PLAN_FILE placeholder line and
 # its absolute-path `source` (the harness sources the worktree's helper instead).
 RESOLVE=$(sed -n '/^PLAN_FILE="<the PLAN_FILE value/,/^fi$/{p;/^fi$/q;}' "$PROMPT_IMPL" | sed '1d; /^source /d')

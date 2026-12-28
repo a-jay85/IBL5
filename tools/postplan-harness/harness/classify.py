@@ -689,7 +689,7 @@ def _neutralize_headings(text: str) -> list[str]:
     counterfeit clearance window in the PR body (a `- [x]` inside quoted prose
     would read as the sentinel). `> ` prefixing makes every emitted line fail
     both `^#`-anchored scans. Same reason classify.strip_manual_testing_section
-    (`^#{1,6}\\s`) cannot be tricked into excising the wrong span.
+    (`^#{1,6}(?:\\s|$)`) cannot be tricked into excising the wrong span.
     """
     return [("> " + l) if l.strip() else ">" for l in text.splitlines()]
 
@@ -1313,12 +1313,14 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
-_NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
+_NEXT_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)", re.M)
 # Section span for the body edits, never for the arming gate, which reads GitHub's
 # rendered HTML (harness/manual_html.py). Its users are the restore below, the
-# upserts that place a block by it, and the tick sentinel. It ends the `## Manual Testing` window at the next `^## ` line only; a
-# `###` line is inside the window (backlog#1188), so its end regex is this one,
-# never _NEXT_HEADING_RE. Every restored body that is posted goes through
+# upserts that place a block by it, the tick sentinel and
+# strip_manual_testing_section. It ends the `## Manual Testing` window at the next
+# `^## ` line only; a `###` line is inside the window (backlog#1188), so its end
+# regex is this one, never _NEXT_HEADING_RE, which only the strip passes. Every
+# restored body that is posted goes through
 # manual_html.guard_section, which compares the rendered section before and
 # after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
@@ -1327,26 +1329,35 @@ _NEXT_SUBHEADING_RE = re.compile(r"^#{2,6}\s*\S", re.M)
 
 
 def strip_manual_testing_section(body: str) -> tuple[str, bool]:
-    """Remove a `## Manual Testing` section from a PR body.
+    """Remove the first visible Manual Testing section from a PR body.
 
-    Scans for a heading matching `^#{2,6}\\s*Manual\\s+Testing\\b` and drops
-    from that heading up to (not including) the next heading or EOF.
-    Returns `(new_body, stripped)`. Fence-blind and unconditional — a fenced
-    example of the heading is not a case worth preserving.
+    Finds the section with `_manual_testing_span` and drops it from its heading
+    up to (not including) the next heading of any level, or EOF.
+    Returns `(new_body, stripped)`. A heading inside a fence or an HTML comment
+    neither starts nor ends the section, so a fenced example stays whole
+    (backlog#2738). Past the point where `_top_level_lines` cannot tell what is fenced,
+    any heading counts: a section left in a PR body can clear the manual-testing hold.
     """
-    m = _MANUAL_HEADING_RE.search(body)
-    if not m:
-        return body, False
-    start = m.start()
-    # find the next heading after this one
-    rest = body[m.end():]
-    next_m = _NEXT_HEADING_RE.search(rest)
-    if next_m:
-        end = m.end() + next_m.start()
-    else:
-        end = len(body)
-    new_body = body[:start] + body[end:]
-    return new_body, True
+    span = _manual_testing_span(body, _NEXT_HEADING_RE)
+    if span is None:
+        m = first_unhidden(_MANUAL_HEADING_RE, body)
+        if not m:
+            return body, False
+        n = first_unhidden(_NEXT_HEADING_RE, body, m.end())
+        span = m.start(), n.start() if n else len(body)
+    return body[:span[0]] + body[span[1]:], True
+
+
+def indent_example_manual_headings(body: str) -> str:
+    """Put one space before each Manual Testing heading that is inside a fence or HTML block.
+
+    `strip_manual_testing_section` keeps such an example. The later readers of the PR body
+    (owner_intent, body_edits, vr-manual-rows.ts, vr-pr-body.ts) go line by line and would
+    take it for the real section. They all want the `#` in column 0.
+    """
+    hidden = hidden_line_starts(body)
+    return _MANUAL_HEADING_RE.sub(
+        lambda m: (" " if m.start() in hidden else "") + m[0], body)
 
 
 _TRUNC_WORD_RE = re.compile(r"\btruncat", re.I)
@@ -1622,18 +1633,39 @@ def _top_level_lines(body: str) -> Iterator[tuple[str, bool | None]]:
             para = None
 
 
+def hidden_line_starts(body: str) -> set[int]:
+    """Start offsets of the lines `_top_level_lines` is sure are in a fence or HTML block."""
+    hidden: set[int] = set()
+    pos = 0
+    for line, visible in _top_level_lines(body):
+        if visible is False:
+            hidden.add(pos)
+        pos += len(line)
+    return hidden
+
+
+def first_unhidden(pattern: re.Pattern[str], body: str, pos: int = 0) -> re.Match[str] | None:
+    """The first match of a `^`-anchored heading pattern at or after `pos` that does not
+    start on a line known to be inside a fence or HTML block. A line the scanner cannot
+    judge counts, so a real heading is never missed.
+    """
+    hidden = hidden_line_starts(body)
+    return next((m for m in pattern.finditer(body, pos) if m.start() not in hidden), None)
+
+
 def _manual_testing_span(
         body: str, end_re: re.Pattern[str] = _NEXT_SECTION_RE) -> tuple[int, int] | None:
     """`(start, end)` of the section's edit window: the first `_MANUAL_HEADING_RE` line
     outside a fence or HTML block, to the next such `end_re` line (`^## ` by default) or
     EOF. upsert_reviewer_verification passes its own `end_re`;
-    strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+    strip_manual_testing_section passes `_NEXT_HEADING_RE`.
 
     A fenced `## rerun` line does not end the span, so the rows after it stay protected
     from fixer edits. None when there is no such heading, and also when
     `_top_level_lines` cannot tell what is fenced: callers then append at the end or
-    leave the body alone, so no edit splits a code block. An append after a fence that
-    never closes still lands inside that fence.
+    leave the body alone, so no edit splits a code block. The strip is the exception: it
+    falls back to `first_unhidden`. An append after a fence that never closes still lands
+    inside that fence.
     """
     start = None
     pos = 0

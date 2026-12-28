@@ -1,6 +1,6 @@
 ---
 description: Retire the IBL6 SvelteKit frontend after porting its one page (the game boxscore) into IBL5 as a PHP module; the site stays server-rendered PHP with HTMX and there is no second frontend stack.
-last_verified: 2026-11-21
+last_verified: 2026-12-28
 ---
 
 # ADR-0095: Retire the IBL6 SvelteKit frontend; the site stays PHP-rendered with HTMX
@@ -50,3 +50,21 @@ This ADR supersedes the IBL6-specific provisions of four prior decisions **only*
 - **Narrows ADR-0039** (smoke on-box loopback gate): the IBL6 on-box `/health` loopback smoke and its restart recovery are removed. ADR-0039's IBL5 on-box loopback prober stands.
 - **Narrows ADR-0089** (scheduled npm-audit-fix): the sweep's IBL6 arm is removed — the workflow now covers `ibl5` and `ibl5/IBLbot` only. ADR-0089's schedule, PR-per-run mechanics, and IBL5/IBLbot coverage stand.
 - **Completes the two-PR program opened by PR 1** (`ibl6-retirement-1-boxscore-php-port`, merged 2026-07-24): PR 1 ported the page, this PR removes the stack it came from.
+
+## Addendum 2026-12-28: the subdomain is gone
+
+Decision item 4 kept `ibl6.iblhoops.net` alive as a redirect for old box score links. The owner has now had the whole subdomain removed, on the condition that nothing actively used it.
+
+**Why.** Bots flooded the address and its catch-all redirect sent them to the IBL5 home page. The address took 21,496 requests on 2026-12-24 and 35,779 on 2026-12-27. Most days before the flood had 1 to 17.
+
+**Evidence that nobody used it.** The December 2026 server logs hold 62,099 requests.
+
+- No visitor address that hit ibl6 also sent a form, or opened the lineup, trade or waiver pages, on the main site.
+- Box score requests came with no Referer or with ibl6 itself as the Referer.
+- No row in `nuke_stories` links to it.
+
+The logs cover December only, and a click from the Discord app can arrive with no Referer.
+
+**Cost.** Box score links that IBLbot posted in Discord before the retirement no longer open. The same games are still at `modules.php?name=GameBoxscore&date=<YYYY-MM-DD>&game=<n>`.
+
+The host steps and the backup path are in `ibl5/docs/OPERATIONS_RUNBOOK.md`, under "Subdomain removed 2026-12-28". The dead IBL6 rebuild step in `bin/post-merge-hook` went in the same change.

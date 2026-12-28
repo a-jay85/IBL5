@@ -1,6 +1,6 @@
 ---
 description: Why nightly prod DB dumps are pulled offsite to the owner's Mac by a launchd job, with grandfather-father-son retention and a freshness alert.
-last_verified: 2026-11-30
+last_verified: 2026-12-27
 ---
 
 # ADR-0152: Pull prod DB dumps offsite to the owner's Mac
@@ -14,7 +14,7 @@ last_verified: 2026-11-30
 
 ## Decision
 
-Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-backups-pull`). It rsyncs `backups/db/` and `backups/db-predeploy/` from prod into `~/Backups/ibl5-db` (mode 700). It never passes `--delete`, so a compromised host cannot wipe the offsite copy. It verifies each file with `gzip -t`. A file that fails sends a Discord DM and makes the run exit 1. Retention keeps the newest 30 dailies plus the earliest dump of every month, and the newest 20 pre-deploy dumps. After the pull it checks the newest dump date. If that dump is older than 36 hours, it sends a Discord DM through `bin/discord-dm` and exits 1. A failed rsync, or an empty local dump dir, also sends a DM and exits 1. Every exit re-locks the local copy to owner-only, including a failed pull. `bin/test-db-backups-pull` covers the behavior in CI.
+Run `bin/db-backups-pull` daily at 10:30 local from a launchd job (`com.ibl5.db-backups-pull`). It rsyncs `backups/db/` and `backups/db-predeploy/` from prod into `~/Backups/ibl5-db` (mode 700). It never passes `--delete`, so a compromised host cannot wipe the offsite copy. It verifies each file with `gzip -t`. A file that fails sends a Discord DM and makes the run exit 1. Retention keeps the newest 30 dailies plus the earliest dump of every month, and the newest 20 pre-deploy dumps. After the pull it checks the newest dump date. If that dump is older than 36 hours, it sends a Discord DM through `bin/discord-dm` and exits 1. When SSH itself fails (rsync exit 255), the job tries again up to 10 times, 60 seconds apart, because launchd can start it before the Mac has a network. An rsync that still fails, or an empty local dump dir, also sends a DM and exits 1. Every exit re-locks the local copy to owner-only, including a failed pull. `bin/test-db-backups-pull` covers the behavior in CI.
 
 ## Alternatives Considered
 

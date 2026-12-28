@@ -31,6 +31,13 @@ printf '%s\n' "$*" >> "$CASE_DIR/rsync-args.log"
 for a in "$@"; do
   [ "$a" = "--delete" ] && { echo "stub: --delete passed" >> "$CASE_DIR/delete-seen"; }
 done
+if [ -s "$CASE_DIR/rsync-fail-times" ]; then
+  left="$(cat "$CASE_DIR/rsync-fail-times")"
+  if [ "$left" -gt 0 ]; then
+    echo $((left - 1)) > "$CASE_DIR/rsync-fail-times"
+    echo "ssh: connect to host: Undefined error: 0" >&2; exit 255
+  fi
+fi
 [ -f "$CASE_DIR/rsync-fail" ] && { echo "ssh: connection refused" >&2; exit 255; }
 src="${*: -2:1}"; dst="${*: -1}"
 case "$src" in *db-predeploy*) [ -f "$CASE_DIR/rsync-fail-predeploy" ] && { echo "ssh: connection reset" >&2; exit 12; } ;; esac
@@ -58,6 +65,7 @@ STUB
   export DISCORD_DM_BIN="$CASE/dm-stub"
   export DB_BACKUPS_PULL_NOW_EPOCH="$NOW_EPOCH"
   export IBL5_DB_BACKUP_DIR="$CASE/local"
+  export DB_BACKUPS_PULL_RETRY_SECS=0
   unset DB_BACKUP_MAX_AGE_HOURS
 }
 
@@ -137,7 +145,19 @@ else fail f "rc=$RC out=$OUT dm=$(cat "$CASE/dm.log" 2>&1)"; fi
 setup_case g
 touch "$CASE/rsync-fail"
 run
-if [ "$RC" -eq 1 ] && [ -f "$CASE/dm.log" ]; then ok "g rsync failure -> DM, exit 1"; else fail g "rc=$RC out=$OUT"; fi
+calls="$(wc -l < "$CASE/rsync-args.log" | tr -d ' ')"
+if [ "$RC" -eq 1 ] && [ "$(grep -c '^CALL' "$CASE/dm.log")" -eq 1 ] && [ "$calls" -eq 10 ]; then
+  ok "g ssh failure -> 10 attempts, one DM, exit 1"
+else fail g "rc=$RC calls=$calls out=$OUT"; fi
+
+# (g1) ssh fails while the network comes up, then works -> dump copied, no DM
+setup_case g1
+mkgz "$CASE/remote/backups/db/ibl5-2026-03-15.sql.gz"
+echo 3 > "$CASE/rsync-fail-times"
+run
+if [ "$RC" -eq 0 ] && [ ! -f "$CASE/dm.log" ] && [ -f "$CASE/local/ibl5-2026-03-15.sql.gz" ]; then
+  ok "g1 ssh fails 3 times then works -> copied, no DM"
+else fail g1 "rc=$RC out=$OUT"; fi
 
 # (g2) predeploy rsync failure still re-locks the already-pulled dailies
 setup_case g2
@@ -147,9 +167,10 @@ touch "$CASE/rsync-fail-predeploy"
 run
 mode="$(stat -c %a "$CASE/local" 2>/dev/null || stat -f %Lp "$CASE/local")"
 fmode="$(stat -c %a "$CASE/local/ibl5-2026-03-15.sql.gz" 2>/dev/null || stat -f %Lp "$CASE/local/ibl5-2026-03-15.sql.gz")"
-if [ "$RC" -eq 1 ] && [ -f "$CASE/dm.log" ] && [ "$mode" = 700 ] && [ "$fmode" = 600 ]; then
-  ok "g2 predeploy rsync failure -> DM, exit 1, modes re-locked"
-else fail g2 "rc=$RC mode=$mode fmode=$fmode out=$OUT"; fi
+calls="$(grep -c 'db-predeploy' "$CASE/rsync-args.log")"
+if [ "$RC" -eq 1 ] && [ -f "$CASE/dm.log" ] && [ "$mode" = 700 ] && [ "$fmode" = 600 ] && [ "$calls" -eq 1 ]; then
+  ok "g2 predeploy rsync failure -> DM, exit 1, modes re-locked, no retry on exit 12"
+else fail g2 "rc=$RC calls=$calls mode=$mode fmode=$fmode out=$OUT"; fi
 
 # (h) missing remote predeploy dir is not an error
 setup_case h

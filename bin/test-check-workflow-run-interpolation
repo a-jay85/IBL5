@@ -609,6 +609,99 @@ for tok in ":6:" "untrusted event data" "deny-list entry github.head_ref"; do
   grep -qF -- "$tok" <<< "$out" || h_fail "composite deny report names $tok" "got: $out"
 done
 
+# --- whole-object env / inputs reads (backlog#2878) ---
+whole_forms=(
+  "toJSON(env)" "toJSON(inputs)" "tojson(ENV)" "TOJSON(Inputs)" "toJSON ( env )"
+  "toJSON( inputs )" "env.*" "inputs.*" "Inputs . *" "env[*]" "inputs[ * ]"
+  "join(inputs.*, ' ')" "join(env.*, ' ')" "format('{0}', toJSON(env))"
+  "fromJSON(toJSON(inputs)).x"
+  "toJSON((inputs))" "toJSON(inputs || x)" "join(env, ',')" "env[matrix.x]"
+)
+for x in "${whole_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
+
+# A [ or ] inside a string literal is text. It must not pair with one in a later literal
+# and hide the code between them.
+split_bracket_forms=(
+  "format('{0}{1}{2}', '[', toJSON(env), ']')" "format('{0}{1}{2}', '[', toJSON(inputs), ']')"
+  "format('{0}{1}{2}', '[', env[matrix.x], ']')" "format('{0}{1}{2}', '[', github.head_ref, ']')"
+  "format('it''s [', toJSON(env), ']')" "format('[''', toJSON(env), ''']')"
+  "format('[', github [ 'head_ref' ], ']')" "github[('head_ref')]"
+)
+for x in "${split_bracket_forms[@]}"; do expr_case "denies $x" 1 "$x"; done
+
+whole_near=(
+  steps.x.outputs.env needs.a.inputs matrix.env "steps.x.outputs['env']"
+  "toJSON(envfoo)" "toJSON(inputsfoo)" "toJSON(matrix.env)" "toJSON(needs.a.inputs)"
+  "toJSON(github.event.pull_request.number)" "join(matrix.env.*, ' ')"
+  "join(needs.a.inputs.*, ' ')" "join(my-env.*, ' ')" "join(my_inputs.*, ' ')"
+  "format('toJSON(env) inputs.* {0}', github.sha)"
+  "matrix['my env']" "matrix['my env'].x" "matrix['env inputs']"
+  "format('[{0}]', github.sha)" "format('{0}{1}{2}', '[', github.sha, ']')"
+)
+for x in "${whole_near[@]}"; do expr_case "allows $x" 0 "$x"; done
+
+# In a single-quoted YAML value each quote of the expression is written twice.
+sq_case() { # want expr [text after the closing quote]
+  local tail="${3:-}"
+  steps_case "$([ "$1" = 0 ] && echo allows || echo denies) $2 in a single-quoted run:$tail" "$1" \
+    "      - run: 'echo \${{ ${2//\'/\'\'} }}'$tail"
+}
+sq_near=("format('env {0}', github.sha)" "matrix.os == 'inputs'" "matrix['my env']" "format('{0}}', github.sha)")
+for x in "${sq_near[@]}"; do sq_case 0 "$x"; sq_case 0 "$x" " # it's a note"; done
+for x in "${split_bracket_forms[@]}" "github['head_ref']" "toJSON(env)"; do sq_case 1 "$x"; done
+sq_case 1 "format('{0}', github.head_ref)" " # it's a note"
+# A decoy that leaves its quote open must not change how the next line is read.
+steps_case "denies a read after a decoy that opens a single quote" 1 "      - name: '{a, run: ''b'
+        run: echo \${{ format('{0}{1}{2}', '[', toJSON(env), ']') }}"
+steps_case "denies a read below a key whose quote stays open" 1 "      - name: 'a
+  run: '
+        run: echo \${{ format('{0}{1}{2}', '[', toJSON(env), ']') }}"
+
+# The same holds in a flow mapping and in a single-quoted value that spans lines.
+sq_shapes() { # want expr
+  local e="${2//\'/\'\'}" word=denies step f
+  [ "$1" = 0 ] && word=allows
+  for step in "      - { run: 'echo \${{ $e }}' }" "      - {name: x, run: 'echo \${{ $e }}'}" \
+    "      - run: 'echo
+          \${{ $e }}'" "      - run:
+          'echo \${{ $e }}'"; do
+    f="$(write_wf "name: t
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        type: boolean
+      name:
+        type: string
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+$step")"
+    run_case "$word $2 in: $step" "$1" "$f"
+  done
+}
+for x in "${sq_near[@]}" "inputs['force']" "inputs.force"; do sq_shapes 0 "$x"; done
+for x in "${split_bracket_forms[@]}" "toJSON(env)" "toJSON(inputs)" "inputs['name']" "env['A']" "github['head_ref']"; do
+  sq_shapes 1 "$x"
+done
+
+f="$(write_wf 'name: t
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        type: boolean
+      count:
+        type: number
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ toJSON(inputs) }}')"
+run_case "denies toJSON(inputs) even when every input is typed" 1 "$f"
+grep -qF -- "{{ inputs }}" <<< "$out" || h_fail "whole-object report names the read" "got: $out"
+
 # --- body shapes: script:, scalar styles, key spellings, flow, split and aliased values ---
 steps_case "denies untrusted data in a github-script script: body" 1 '      - uses: actions/github-script@v7
         with:

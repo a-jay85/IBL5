@@ -575,7 +575,7 @@ stop_case stop_pid_int pid INT plain
 stop_case stop_pid_hup pid HUP plain
 
 # limited (jsb-parity-switch): the limit must reach the command's own children, not only the command.
-sed -n '/^tree_pids() {/,/^}/p; /^limited() {/,/^}/p' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" > "$SCRATCH/limited.sh"
+sed -n '/^tree_pids() {/,/^}/p; /^limited() {/,/^}/p; /^freeze_tree() {/,/^}/p' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" > "$SCRATCH/limited.sh"
 cat > "$SCRATCH/deep.sh" <<'EOF'
 #!/bin/bash
 [ "$2" != deaf ] || trap '' TERM
@@ -602,6 +602,21 @@ cp "$SCRATCH/orphan.sh" "$SCRATCH/deep.sh"
 limited_case orphan
 h_eq "jsb-parity-switch: no pipe waits on a limited command" 0 \
     "$(grep -vE '^[[:space:]]*#' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" | grep -cE '(\$\(|`).*limited [0-9]|limited [0-9].*[^|]\|[^|]')"
+# A command that ignores TERM can start children during the grace; the KILL must reach those too.
+cat > "$SCRATCH/spawner.sh" <<'EOF'
+#!/bin/bash
+trap '' TERM
+while :; do sleep 60 & echo $! >> "$1"; sleep 1; done
+EOF
+rc=0; bash -c '. "$1"; limited 1 bash "$2" "$3"' limited "$SCRATCH/limited.sh" "$SCRATCH/spawner.sh" "$SCRATCH/spawned" >/dev/null || rc=$?
+left=0; while read -r p; do if alive "$p"; then left=$((left + 1)); kill -KILL "$p" 2>/dev/null; fi; done < "$SCRATCH/spawned"
+h_eq "limited: children started during the grace are dead too" "124 0" "$rc $left"
+h_eq "limited: the spawner started children during the grace" 1 "$([ "$(wc -l < "$SCRATCH/spawned")" -ge 4 ] && echo 1 || echo 0)"
+# The limit is real time: a slow ps must not stretch it.
+mkdir -p "$SCRATCH/slowps"
+printf '#!/bin/bash\nsleep 1\nPATH="%s" exec ps "$@"\n' "$PATH" > "$SCRATCH/slowps/ps"; chmod +x "$SCRATCH/slowps/ps"
+t0=$SECONDS; rc=0; PATH="$SCRATCH/slowps:$PATH" bash -c '. "$1"; limited 4 sleep 60' limited "$SCRATCH/limited.sh" || rc=$?
+h_eq "limited: a slow process listing does not stretch the limit" "124 1" "$rc $([ $((SECONDS - t0)) -lt 18 ] && echo 1 || echo 0)"
 rc=0; out="$(bash -c '. "$1"; limited 20 bash -c "echo hi; exit 3"' limited "$SCRATCH/limited.sh")" || rc=$?
 h_eq "limited: a command inside the limit keeps its output and status" "hi 3" "$out $rc"
 

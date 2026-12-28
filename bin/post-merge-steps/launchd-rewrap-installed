@@ -31,13 +31,16 @@ bootstrap_retry() {
   done
   launchctl bootstrap "gui/$uid" "$1"
 }
+# <plist>.reload-owed exists from before a loaded agent's file is wrapped until the agent is
+# loaded again. A stop of the runner can kill this step in between, and then a rerun finds the
+# file wrapped and the agent maybe not loaded. The marker tells the rerun to finish the reload.
 # reload_job <label> <plist> - reload a wrapped plist; restore <plist>.pre-rewrap on failure.
 reload_job() {
   local label="$1" plist="$2"
   launchctl bootout "gui/$uid/$label" 2>/dev/null || true
-  if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap"; echo "wrapped and reloaded: $label"; return 0; fi
-  mv -f "$plist.pre-rewrap" "$plist" # restore the original
-  if bootstrap_retry "$plist"; then echo "FAILED to reload, original restored: $label" >&2
+  if bootstrap_retry "$plist"; then rm -f "$plist.pre-rewrap" "$plist.reload-owed"; echo "wrapped and reloaded: $label"; return 0; fi
+  [ ! -f "$plist.pre-rewrap" ] || mv -f "$plist.pre-rewrap" "$plist" # restore the original
+  if bootstrap_retry "$plist"; then rm -f "$plist.reload-owed"; echo "FAILED to reload, original restored: $label" >&2
   else echo "FAILED to reload, original restored but NOT loaded: $label (run: launchctl bootstrap gui/$uid $plist)" >&2; fi
   return 1
 }
@@ -77,7 +80,8 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
     rm -f "$plist.dry-rewrap"; echo "FAILED to read: $label" >&2; rc=1; continue
   fi
   rm -f "$plist.dry-rewrap"
-  if [ "$verdict" != wrapped ]; then echo "$verdict: $label"; continue; fi
+  owed=0; [ ! -f "$plist.reload-owed" ] || owed=1
+  if [ "$verdict" != wrapped ] && [ "$owed" = 0 ]; then echo "$verdict: $label"; continue; fi
   # Fresh read per agent: a job can start while an earlier agent is retrying.
   if ! table="$(launchctl list)"; then
     echo "launchd-rewrap-installed: launchctl list failed; stopped before $label" >&2; exit 1
@@ -89,7 +93,20 @@ for plist in "$AGENTS_DIR"/com.ibl5.*.plist; do
     if is_ancestor "$pid"; then self=1
     else echo "deferred (running, pid $pid): $label"; rc=1; continue; fi
   fi
-  if [ "$DRY_RUN" = 1 ]; then echo "wrapped: $label"; continue; fi
+  if [ "$DRY_RUN" = 1 ]; then
+    if [ "$owed" = 1 ]; then echo "reload owed: $label"; else echo "wrapped: $label"; fi
+    continue
+  fi
+  if [ "$verdict" != wrapped ]; then
+    # A stopped run left this one half done: the file is wrapped, the reload is not finished.
+    if [ "$self" = 1 ]; then echo "$verdict, loads at the next login: $label"; continue; fi
+    reload_job "$label" "$plist" || rc=1
+    continue
+  fi
+  # An agent that a stopped run had booted out is not in the table, but it was loaded.
+  if [ "$owed" = 1 ] && [ -z "$pid" ]; then pid=-; fi
+  # The self waiter below has its own process group, so no stop reaches it and it needs no marker.
+  if [ -n "$pid" ] && [ "$self" = 0 ]; then : > "$plist.reload-owed" || { echo "FAILED to write $plist.reload-owed" >&2; rc=1; continue; }; fi
   cp -p "$plist" "$plist.pre-rewrap"
   if ! verdict="$(lsched_rewrap_plist "$plist")"; then mv -f "$plist.pre-rewrap" "$plist"; echo "FAILED to read: $label" >&2; rc=1; continue; fi
   if [ "$verdict" != wrapped ]; then rm -f "$plist.pre-rewrap"; echo "$verdict: $label"; continue; fi

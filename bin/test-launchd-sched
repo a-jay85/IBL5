@@ -643,6 +643,8 @@ case "$1" in
     [ "$(grep -c '^bootstrap ' "$STUB_LOG")" -le "${STUB_BOOTSTRAP_FAILS:-0}" ] && exit 5
     exit 0 ;;
 esac
+# A stop of the runner kills the step in the middle of a reload.
+[ "$1" = "${STUB_KILL_ON:-none}" ] && kill -KILL "$PPID"
 exit 0
 STUBEOF
 chmod +x "$TMP/stubbin/launchctl"
@@ -691,6 +693,33 @@ if [ "$STEP_RC" = 0 ] && ! grep -qE 'bootout|bootstrap' "$TMP/agents.log"; then
 else
   printf '  rc=%s out=%s\n' "$STEP_RC" "$STEP_OUT" >&2
   fail "rewrap-step-rerun-noop"
+fi
+
+# A step killed between bootout and bootstrap leaves the agent unloaded with a wrapped file.
+# The rerun loads it, leaves the never-loaded agent alone, and a third run does nothing.
+step_agents
+rm -f "$TMP/agents/com.ibl5.busy.plist"
+run_step STUB_KILL_ON=bootout -- 2>/dev/null
+killed_rc="$STEP_RC"
+grep -v 'com.ibl5.idle' "$TMP/agents.table" > "$TMP/agents.table2"; cp "$TMP/agents.table2" "$TMP/agents.table"
+: > "$TMP/agents.log"
+run_step -- --dry-run
+dry_out="$STEP_OUT"
+run_step --
+first_out="$STEP_OUT"; first_rc="$STEP_RC"
+first_loads="$(grep -c '^bootstrap .*com.ibl5.idle' "$TMP/agents.log")"
+: > "$TMP/agents.log"
+run_step --
+if [ "$killed_rc" = 137 ] && [ "$first_rc" = 0 ] && [ "$first_loads" = 1 ] \
+   && grep -qF 'reload owed: com.ibl5.idle' <<<"$dry_out" \
+   && grep -qF 'wrapped and reloaded: com.ibl5.idle' <<<"$first_out" \
+   && grep -qF 'wrapped (not loaded, file only): com.ibl5.unloaded' <<<"$first_out" \
+   && [ "$STEP_RC" = 0 ] && ! grep -qE 'bootout|bootstrap' "$TMP/agents.log" \
+   && [ ! -f "$TMP/agents/com.ibl5.idle.plist.reload-owed" ]; then
+  pass "rewrap-step-rerun-finishes-a-stopped-reload"
+else
+  printf '  killed=%s rc=%s loads=%s out=%s\n' "$killed_rc" "$first_rc" "$first_loads" "$first_out" >&2
+  fail "rewrap-step-rerun-finishes-a-stopped-reload"
 fi
 
 # A running agent that needs no rewrap (system-led or already wrapped) is not deferred.

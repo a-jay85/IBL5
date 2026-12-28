@@ -169,34 +169,46 @@ tree_pids() {
 # Plain `timeout` moves the command to a new process group, which a stop of the runner never signals.
 # `timeout --foreground` keeps the group but signals the command alone, so its children run on.
 limited() {
-    local secs="$1" pid pids="" more i=0; shift
+    local pid pids="" more deadline=$((SECONDS + $1)); shift
     "$@" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         # shellcheck disable=SC2086  # a list of pids
         pids="$(tree_pids "$pid" $pids)"
-        if [ "$i" -ge $((secs * 5)) ]; then
-            # Freeze the tree before the TERM, so nothing forks away between the listing and the signal.
-            # shellcheck disable=SC2086
-            while more="$(tree_pids "$pid" $pids)"; [ "$more" != "$pids" ]; do
-                pids="$more"
-                # shellcheck disable=SC2086  # a list of pids
-                kill -STOP $pids 2>/dev/null
-            done
+        # The clock, not a poll count: a poll takes longer than its sleep on a busy machine.
+        if [ "$SECONDS" -gt "$deadline" ]; then
+            freeze_tree
             [ -n "$pids" ] || break
             # shellcheck disable=SC2086
             { kill -TERM $pids; kill -CONT $pids; } 2>/dev/null
-            i=0
+            deadline=$((SECONDS + 5))
+            # The command can ignore TERM and go on starting children, so list the tree here too.
+            while [ -n "$pids" ] && [ "$SECONDS" -le "$deadline" ]; do
+                sleep 0.2
+                # shellcheck disable=SC2086
+                pids="$(tree_pids "$pid" $pids)"
+            done
+            freeze_tree
             # shellcheck disable=SC2086
-            while [ "$i" -lt 25 ] && kill -0 $pids 2>/dev/null; do sleep 0.2; i=$((i + 1)); done
-            # shellcheck disable=SC2086
-            kill -KILL $pids 2>/dev/null
+            [ -z "$pids" ] || kill -KILL $pids 2>/dev/null
             wait "$pid" 2>/dev/null
             return 124
         fi
-        sleep 0.2; i=$((i + 1))
+        sleep 0.2
     done
     wait "$pid"
+}
+# freeze_tree: stop every process of limited's tree, so nothing forks away between the listing and
+# the signal. Uses and updates limited's pid and pids.
+freeze_tree() {
+    # shellcheck disable=SC2086  # a list of pids
+    while more="$(tree_pids "$pid" $pids)"; [ "$more" != "$pids" ]; do
+        pids="$more"
+        # shellcheck disable=SC2086
+        [ -z "$pids" ] || kill -STOP $pids 2>/dev/null
+    done
+    # shellcheck disable=SC2086
+    [ -z "$pids" ] || kill -STOP $pids 2>/dev/null
 }
 
 step_h() {

@@ -133,12 +133,13 @@ A stopped stack's containers are exited containers. The stopped-container step r
 - Something in the scratch folder changed in the last `WT_GC_TMP_DAYS` (2) days.
 - A process has a file open there or names the folder in its arguments.
 - The folder holds a registered worktree.
-- A repo in it has a commit that the main checkouts lack. This covers clones, bare repos, linked worktrees and the reflog.
+- A repo in it has a commit that no ref in the main checkouts reaches. An unreferenced commit there does not count, because `git gc` can drop it. This covers clones, bare repos, linked worktrees and the reflog.
 - A repo in it has a linked worktree somewhere else, which would break without it.
-- A file in it has content that the main checkouts do not have in git. This covers uncommitted edits, files that `.gitignore` hides, and folders that only look like a copy.
-- A repo in it stores an object that the main checkouts lack, such as a staged edit or a dropped commit.
+- A file in it has content that no ref in the main checkouts reaches. This covers new or edited files, files that `.gitignore` hides, and folders that only look like a copy.
+- A repo in it has uncommitted changes to tracked files, including deletes, renames and mode changes.
+- A repo in it stores an object that the main checkouts lack, such as an edit that was staged and then dropped.
 - It sits inside a copy that the step keeps.
 - Its top level holds an entry that neither repo tracks, such as a report.
 - Any of these checks fails.
 
-There is no archive. Installed packages in `vendor/` and `node_modules/` are not checked and are lost with the copy. A container that mounts an idle copy is not detected.
+There is no archive. A copy with no working `.git` has no commit to compare with, so a delete or rename in it is not noticed. Installed packages in `vendor/` and `node_modules/` are not checked and are lost with the copy. A container that mounts an idle copy is not detected.

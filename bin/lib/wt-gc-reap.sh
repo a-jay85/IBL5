@@ -1446,6 +1446,28 @@ _gc_not_in_main() {
     if [ -n "$ids" ]; then printf '%s\n' "$ids"; fi
 }
 
+# _gc_not_saved_in_main <object ids> — print the ids that no ref in either main
+# checkout reaches. git gc can drop such an object even when it exists there now.
+# Returns 2 when a lookup fails. The list of saved objects is built once, in the
+# file that GC_TMP_SAVED names.
+_gc_not_saved_in_main() {
+    local ids="$1" repo
+    if [ ! -s "$GC_TMP_SAVED" ]; then
+        (set -o pipefail
+        for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
+            if [ "$repo" != "$WT_GC_REPO_ROOT" ] && [ ! -e "$repo/.git" ]; then continue; fi
+            git -C "$repo" rev-list --objects --no-object-names --all 2>/dev/null || exit 1
+        done | LC_ALL=C sort -u > "$GC_TMP_SAVED.part") || return 2
+        mv -f "$GC_TMP_SAVED.part" "$GC_TMP_SAVED" || return 2
+        [ -s "$GC_TMP_SAVED" ] || return 2
+    fi
+    # An unborn HEAD is listed as all zeros.
+    ids="$(sed -e '/^$/d' -e '/^0*$/d' <<< "$ids")" || return 2
+    [ -n "$ids" ] || return 0
+    ids="$(sort -u <<< "$ids")" || return 2
+    LC_ALL=C comm -23 - "$GC_TMP_SAVED" <<< "$ids" || return 2
+}
+
 # _gc_tmp_git_dirs <copy> — print every .git entry and every HEAD file in <copy>.
 _gc_tmp_git_dirs() {
     find "$1" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null
@@ -1454,7 +1476,7 @@ _gc_tmp_git_dirs() {
 # _gc_tmp_own_git <copy> — 0 = a repo inside <copy> holds something a delete
 # would lose, with the reason in GC_TMP_WHY, 1 = none, 2 = cannot tell (keep).
 # A loss is a commit (branch, stash, reflog, or the HEAD of any linked worktree)
-# that neither main checkout holds, or a linked worktree outside <copy>, which
+# that no ref in a main checkout reaches, or a linked worktree outside <copy>, which
 # needs the repo to work.
 _gc_tmp_own_git() {
     local copy="$1" found g gd ids part wts wt
@@ -1485,14 +1507,14 @@ _gc_tmp_own_git() {
                 if [ -e "$wt" ]; then GC_TMP_WHY="linked worktree $wt needs it"; return 0; fi
             done <<< "$wts"
         fi
-        ids="$(_gc_not_in_main "$ids")" || return 2
+        ids="$(_gc_not_saved_in_main "$ids")" || return 2
         if [ -n "$ids" ]; then GC_TMP_WHY="commits found nowhere else"; return 0; fi
     done <<< "$found"
     return 1
 }
 
 # _gc_tmp_unsaved_file <copy> — 0 = <copy> holds a file whose content neither
-# main checkout has in git (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
+# main checkout has on a ref (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
 # .gitignore is not consulted, because it also hides hand-written files. Only
 # installed packages (vendor/, node_modules/) are skipped. _gc_tmp_own_git and
 # _gc_tmp_stored_object read .git.
@@ -1523,15 +1545,41 @@ for root, dirs, files in os.walk(os.fsencode(sys.argv[1]), onerror=fail):
             sys.exit(1)  # a socket or pipe
         print(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest())
 ' "$1" 2>/dev/null)" || return 2
-    ids="$(_gc_not_in_main "$ids")" || return 2
+    ids="$(_gc_not_saved_in_main "$ids")" || return 2
     [ -n "$ids" ] || return 1
     GC_TMP_WHY="$(grep -c '' <<< "$ids") file version(s) not in git"
 }
 
+# _gc_tmp_uncommitted <copy> — 0 = a repo inside <copy> has uncommitted changes to
+# tracked files (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). A delete, a
+# rename, a mode change or a return to an old version adds no new content, so
+# only git status shows it.
+_gc_tmp_uncommitted() {
+    local found g gd out
+    GC_TMP_WHY=""
+    found="$(_gc_tmp_git_dirs "$1")" || return 2
+    while IFS= read -r g; do
+        case "$g" in */.git) ;; *) continue ;; esac
+        if [ -f "$g" ]; then
+            gd="$(sed -n 's/^gitdir: //p' "$g")" && [ -n "$gd" ] || return 2
+            case "$gd" in /*) ;; *) gd="${g%/*}/$gd" ;; esac
+            [ -e "$gd" ] || continue
+        else
+            gd="$g"
+        fi
+        out="$(GIT_OPTIONAL_LOCKS=0 git -C "${g%/*}" --git-dir="$gd" --work-tree="${g%/*}" \
+            -c core.fsmonitor=false -c core.fileMode=true \
+            status --porcelain --untracked-files=no --ignore-submodules=none 2>/dev/null)" || return 2
+        if [ -n "$out" ]; then GC_TMP_WHY="uncommitted changes"; return 0; fi
+    done <<< "$found"
+    return 1
+}
+
 # _gc_tmp_stored_object <copy> — 0 = a repo inside <copy> stores an object that
 # neither main checkout holds (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
-# This finds staged content and dropped commits, which no ref or file shows. It
-# lists every object, so it runs last.
+# This finds dropped content that no ref or file shows. Nothing in <copy> points
+# at it, so it is enough that a main checkout holds it at all. The check lists
+# every object, so it runs last.
 _gc_tmp_stored_object() {
     local found g ids
     GC_TMP_WHY=""
@@ -1595,6 +1643,7 @@ reap_tmp_copies() {
     if ! TZ=UTC0 touch -t "$(TZ=UTC0 printf '%(%Y%m%d%H%M.%S)T' "$((tmp_now - WT_GC_TMP_DAYS * 86400))")" "$ref"; then
         rm -f "$ref"; return 1
     fi
+    GC_TMP_SAVED="$ref.saved"
     IFS=: read -r -a roots <<< "$WT_GC_TMP_ROOTS"
     for root in ${roots[@]+"${roots[@]}"}; do
         case "$root" in /*) ;; *) continue ;; esac
@@ -1606,10 +1655,10 @@ reap_tmp_copies() {
             -o -type d \( -path '*/ibl5/classes' -o -path '*/parity/recordings' \) -prune -print 2>/dev/null)" || true
         # Sorted with / as the lowest byte, so an outer copy is followed at once by
         # the copies inside it: a, a/b, a-c.
-        marks="$(sed 's#/[^/]*/[^/]*$##' <<< "$marks")" || { rm -f "$ref"; return 1; }
-        marks="$(tr / '\001' <<< "$marks")" || { rm -f "$ref"; return 1; }
-        marks="$(LC_ALL=C sort -u <<< "$marks")" || { rm -f "$ref"; return 1; }
-        marks="$(tr '\001' / <<< "$marks")" || { rm -f "$ref"; return 1; }
+        marks="$(sed 's#/[^/]*/[^/]*$##' <<< "$marks")" || { rm -f "$ref" "$ref.saved" "$ref.saved.part"; return 1; }
+        marks="$(tr / '\001' <<< "$marks")" || { rm -f "$ref" "$ref.saved" "$ref.saved.part"; return 1; }
+        marks="$(LC_ALL=C sort -u <<< "$marks")" || { rm -f "$ref" "$ref.saved" "$ref.saved.part"; return 1; }
+        marks="$(tr '\001' / <<< "$marks")" || { rm -f "$ref" "$ref.saved" "$ref.saved.part"; return 1; }
         last_kept=""
         while IFS= read -r copy <&3; do
             [ -n "$copy" ] || continue
@@ -1646,6 +1695,7 @@ reap_tmp_copies() {
             rc=0; _gc_tmp_foreign_entry "$copy" "$known" || rc=$?
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_own_git "$copy" || rc=$?; fi
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_unsaved_file "$copy" || rc=$?; fi
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_uncommitted "$copy" || rc=$?; fi
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_stored_object "$copy" || rc=$?; fi
             case "$rc" in
                 0) log "tmp-copies keep $copy: $GC_TMP_WHY"; continue ;;
@@ -1656,7 +1706,7 @@ reap_tmp_copies() {
             if [ "${DRY_RUN:-0}" != 1 ]; then n=$((n + 1)); log "tmp-copies deleted $copy"; fi
         done 3<<< "$marks"
     done
-    rm -f "$ref"
+    rm -f "$ref" "$ref.saved" "$ref.saved.part"
     log "tmp-copies done deleted=$n"
     return "$failed"
 }

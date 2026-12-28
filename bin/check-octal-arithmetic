@@ -293,13 +293,15 @@ function reads_base10(r, v,    p, k) {
     return p && substr(r, p + length(k), 1) ~ /[}:?=-]/
 }
 
-function note_assignment(v, r,    x) {
+function note_assignment(v, r,    x, lit) {
     if (reads_base10(r, v) || index(r, strip_tok)) fixed[v] = 1
     x = copy_source(r)
     if (x == v) return
     assigned[v] = 1
-    # A plain number with no leading zero cannot undo a 0* check.
-    if (unquote(r) !~ /^(0|[1-9][0-9]*)?$/) values[v]++
+    # A plain number with no leading zero cannot undo a 0* check, in either quote form.
+    lit = unquote(r)
+    if (lit ~ /^\047[^\047]*\047$/) lit = substr(lit, 2, length(lit) - 2)
+    if (lit !~ /^(0|[1-9][0-9]*)?$/) values[v]++
     if (x != "") { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
 }
 
@@ -464,8 +466,17 @@ function piped(s) {
 # guarded: the command after pre (masked) on line i runs only when an earlier one in the
 # same list allows it, as in [ -n "$2" ] && case, or && { case. The list operator
 # may also end a line above, with comments or a lone { in between. A command in a
-# subshell counts too, because its exit does not leave the script.
-function guarded(pre, i) {
+# subshell counts too, because its exit does not leave the script. For a subshell that
+# spans lines it returns 2 and sets g_region, because the exit still guards the rest of
+# that subshell.
+function guarded(pre, i,    col) {
+    col = length(pre) + 1
+    if (list_guarded(pre, i)) return 1
+    g_region = region_at(i, col)
+    return g_region ? 2 : 0
+}
+
+function list_guarded(pre, i) {
     # The } of a ${...} does not close the block.
     while (gsub(/\$\{[^{}]*\}/, "_", pre)) { }
     if (open_paren(pre)) return 1
@@ -476,6 +487,97 @@ function guarded(pre, i) {
         sub(/__$/, "", pre)
     }
     return pre ~ /((&&|\|)[ \t]*(\{[ \t]*)?|\([ \t]*)$/
+}
+
+# scan_regions: record the blocks whose commands run in a subshell: ( ... ), and a
+# { }, loop, if or case that a pipe feeds, or that ends in a pipe or in the background.
+# A closer that does not fit the innermost open block closes nothing, which is also how
+# the lone ) of a case arm is read.
+function scan_regions(    i, s, k, len, c, w, pre, top, opener, rest, last) {
+    top = 0; last = ""; nregion = 0
+    for (i = 1; i <= n; i++) {
+        s = live_mask(i)
+        while (match(s, /\$\{[^{}]*\}/))
+            s = substr(s, 1, RSTART - 1) blank_out(RLENGTH) substr(s, RSTART + RLENGTH)
+        len = length(s)
+        for (k = 1; k <= len; k++) {
+            c = substr(s, k, 1)
+            if (c !~ /[(){}a-z[]/) continue
+            pre = substr(s, 1, k - 1)
+            if (c == "(") {
+                top++; r_word[top] = c; r_line[top] = i; r_col[top] = k; r_sub[top] = 1
+                continue
+            }
+            if (c == ")") {
+                if (top && r_word[top] == "(") { add_region(top, i, k); top-- }
+                continue
+            }
+            w = c
+            if (c ~ /[a-z[]/) {
+                match(substr(s, k), /^([a-z]+|\[+)/)
+                w = substr(s, k, RLENGTH)
+            }
+            if (pre !~ /(^|[ \t;&|(){}])$/) { k += length(w) - 1; continue }
+            if (w == "[[") {
+                # The parens and pipes of a test open nothing.
+                if (match(substr(s, k), /[ \t]\]\]([ \t;&|)]|$)/)) k += RSTART + 1
+                else k = len
+                continue
+            }
+            k += length(w) - 1
+            rest = substr(s, k + 1)
+            if (pre !~ word_pos_re && !(w == "{" && pre ~ /(^|[ \t;])function[ \t]+[^ \t]+[ \t]*$/)) continue
+            if (w in shut_by && rest ~ /^([ \t]|$)/) {
+                top++; r_word[top] = w; r_line[top] = i; r_col[top] = k
+                r_sub[top] = pre ~ /(^|[^|])\|&?[ \t]*$/ || (pre ~ /^[ \t]*$/ && last ~ /(^|[^|])\|&?[ \t]*$/)
+            } else if (top && r_word[top] != "(" && w == shut_by[r_word[top]] && rest ~ /^([ \t;)|&<>]|$)/) {
+                if (sub(/__$/, "", rest) && i < n) rest = rest live_mask(i + 1)
+                if (r_sub[top] || piped(rest)) add_region(top, i, k)
+                top--
+            }
+        }
+        sub(/__$/, "", s)
+        if (s !~ /^[ \t]*$/) last = s
+    }
+}
+
+function blank_out(len,    out) {
+    out = ""
+    while (len-- > 0) out = out "_"
+    return out
+}
+
+function add_region(t, i, k) {
+    nregion++
+    reg_from[nregion] = r_line[t]; reg_from_col[nregion] = r_col[t]
+    reg_to[nregion] = i; reg_to_col[nregion] = k
+}
+
+# region_at: the innermost region around offset col of line i, or 0. An inner region
+# closes first, so it has the lower number.
+function region_at(i, col,    r) {
+    for (r = 1; r <= nregion; r++) {
+        if (i < reg_from[r] || (i == reg_from[r] && col <= reg_from_col[r])) continue
+        if (i > reg_to[r] || (i == reg_to[r] && col >= reg_to_col[r])) continue
+        return r
+    }
+    return 0
+}
+
+# clear_name: a 0* reject on line i covers v, in the whole file or, when how is 2, only
+# from there to the end of the subshell that the reject is in.
+function clear_name(v, i, how) {
+    if (how != 2) fixed[v] = 1
+    else if (!((v, g_region) in reg_fixed)) reg_fixed[v, g_region] = i
+}
+
+function region_cleared(v, i,    r) {
+    for (r = 1; r <= nregion; r++) {
+        if (!((v, r) in reg_fixed) || i < reg_fixed[v, r] || i > reg_to[r]) continue
+        # A name after the closer on the last line is outside.
+        if (i < reg_to[r] || !index(substr(code[i], reg_to_col[r] + 1), v)) return 1
+    }
+    return 0
 }
 
 # always_exits: a top-level command of body is exit, return, continue or die.
@@ -529,8 +631,10 @@ function block_tail(j, s, opens, shuts,    d, at, w, pre, word_re) {
 
 # test_rejects: the [[ ]] test between pre and rest (both masked) sends a match out of the code
 # that follows: [[ ]] && exit, [[ ]] && { ...; exit; }, or if [[ ]]; then ... exit.
-function test_rejects(pre, rest, i,    j, stop, tail, is_if) {
-    if (guarded(pre, i)) return 0
+# It returns 2 when that clears the name only inside the subshell around it.
+function test_rejects(pre, rest, i,    j, stop, tail, is_if, how) {
+    how = guarded(pre, i)
+    if (how == 1) return 0
     if (pre ~ /(^|[ \t;])if[ \t]+$/) {
         if (rest !~ /^[ \t]*(;[ \t]*then([ \t]|$)|;?[ \t]*$)/) return 0
         stop = "(^|[ \t\n;])(fi|else|elif)([ \t\n;)|&<>]|$)"
@@ -552,10 +656,19 @@ function test_rejects(pre, rest, i,    j, stop, tail, is_if) {
         rest = substr(rest, 1, RSTART - 1)
     }
     sub(/^[ \t]*&&[ \t]*(\{[ \t]*)?/, "", rest)
-    return always_exits(rest)
+    return always_exits(rest) ? (how ? how : 1) : 0
 }
 
-# text_to_esac: the code from offset st of line i up to the first esac the shell runs.
+# code_text: offsets from to to of line j, with quoted text and comments as _.
+function code_text(j, from, to,    k, out) {
+    if (kind[j] == "") return substr(code[j], from, to - from + 1)
+    out = ""
+    for (k = from; k <= to; k++) out = out (in_text(j, k) ? "_" : substr(code[j], k, 1))
+    return out
+}
+
+# text_to_esac: the code from offset st of line i up to the first esac the shell runs,
+# without the text of strings and comments.
 function text_to_esac(i, st,    j, s, p, at, raw) {
     raw = ""
     for (j = i; j <= n; j++) {
@@ -563,15 +676,16 @@ function text_to_esac(i, st,    j, s, p, at, raw) {
         while (match(substr(s, at), /(^|[^A-Za-z0-9_])esac([^A-Za-z0-9_]|$)/)) {
             at += RSTART - 1
             if (substr(s, at, 4) != "esac") at++
-            if (!in_text(j, at)) return raw substr(s, p, at - p)
+            if (!in_text(j, at)) return raw code_text(j, p, at - 1)
             at += 4
         }
-        raw = raw substr(s, p) "\n"
+        if (s != "") raw = raw code_text(j, p, length(s))
+        raw = raw "\n"
     }
     return raw
 }
 
-function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail) {
+function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail, how) {
     s = code[i]; at = 0
     while (match(substr(s, at + 1), /(^|[ \t;&|(){}])case[ \t]+/)) {
         st = at + RSTART + (substr(s, at + RSTART, 5) !~ /^case[ \t]/)
@@ -589,26 +703,31 @@ function case_checks(i,    s, v, raw, win, j, t, head, st, at, e, tail) {
             if (index(raw, "0[0-9]") || index(raw, "0?*")) fixed[v] = 1
             continue
         }
-        # raw is the case as written and win is the same lines masked.
-        raw = substr(s, st); win = substr(mask[i], st)
+        # win is the case masked, so an esac or a pattern in a string or a comment is text.
+        win = substr(mask[i], st)
         head = at - st + 1
         t = win
         for (j = i + 1; j <= n && t !~ /(^|[ \t;])esac([ \t;)|&<>]|$)/; j++) {
-            t = live_mask(j); win = win "\n" t; raw = raw "\n" live(j)
+            t = live_mask(j); win = win "\n" t
         }
         tail = ""
-        if (match(raw, /[ \t;\n]esac([ \t;)|&<>].*)?$/)) raw = substr(raw, 1, RSTART - 1)
         if (match(win, /[ \t;\n]esac([ \t;)|&<>].*)?$/)) {
             tail = substr(win, RSTART + 5)
             win = substr(win, 1, RSTART - 1)
             # An inner case may close first, so look for the esac of this one.
             if (block_tail(i, substr(mask[i], head + st), "case", "esac")) tail = btail
         }
-        if (index(raw, "[!0-9]")) validated[v] = 1
-        if (index(raw, "0[0-9]") || index(raw, "0?*")) fixed[v] = 1
-        if (rebound(v) || guarded(substr(mask[i], 1, st - 1), i) || piped(tail)) continue
+        if (index(win, "[!0-9]")) validated[v] = 1
+        if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+        if (rebound(v) || piped(tail)) continue
+        how = guarded(substr(mask[i], 1, st - 1), i)
+        if (how == 1) continue
         # A positional means something else in each function, so 0* clears one
         # only in a file that defines no function.
+        if (how == 2) {
+            if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) clear_name(v, i, how)
+            continue
+        }
         if ((v !~ pos_re || !nfn) && rejects_zero(substr(win, head + 1))) fixed[v] = 1
     }
 }
@@ -647,7 +766,7 @@ function note_test(left, op, rhs, lead,    v) {
 # A test joined only by || that compares a name with both *[!0-9]* and 0* sends a
 # leading zero the same way as a non-number, like one case arm with both. It
 # clears the name only when that way leaves the code, as test_rejects decides.
-function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, only_or, v) {
+function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, only_or, v, how) {
     s = code[i]; len = length(s); p = 1
     while (match(substr(s, p), /\[\[[ \t]/)) {
         st = p + RSTART + 1
@@ -673,9 +792,10 @@ function test_checks(i,    s, p, open_at, st, e, len, w, two, left, op, lead, on
             w = substr(s, st, e - st)
             if (w == "]]") {
                 if (!only_or) break
-                if (!test_rejects(substr(mask[i], 1, open_at - 1), substr(mask[i], e), i)) break
+                how = test_rejects(substr(mask[i], 1, open_at - 1), substr(mask[i], e), i)
+                if (!how) break
                 for (v in nd_seen)
-                    if ((v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) fixed[v] = 1
+                    if ((v in zero_seen) && !rebound(v) && !(v ~ pos_re && nfn)) clear_name(v, i, how)
                 break
             }
             if (w == "!") only_or = 0
@@ -796,7 +916,7 @@ function is_seam(v) {
     return v ~ env_name_re && !(v in assigned)
 }
 
-function reportable(v) { return (v in validated) && !(v in fixed) && is_seam(v) }
+function reportable(v, i) { return (v in validated) && !(v in fixed) && is_seam(v) && !region_cleared(v, i) }
 
 function hit(i, msg) {
     printf "%s:%d: %s\n", path, i, msg
@@ -822,6 +942,9 @@ END {
     n = NR
     quote_re = "[\"\047A]"
     case_pos_re = "(^|[;&|({)!]|(^|[^A-Za-z0-9_])(then|do|else|if|while|until))[ \t]*$"
+    word_pos_re = "(^|[;&|(){}])[ \\t]*((then|do|else|elif|if|while|until|time|!)[ \\t]+)*$"
+    shut_by["{"] = "}"; shut_by["if"] = "fi"; shut_by["case"] = "esac"
+    shut_by["while"] = shut_by["until"] = shut_by["for"] = shut_by["select"] = "done"
     non_digit_re = "^-?([a-z]-[a-z]|[A-Z]-[A-Z]|[A-Za-z_.,:=@%+/]|\\[:(alpha|lower|upper|space|blank):\\])+-?$"
 
     # Pass 0: blank comment lines and quoted-heredoc bodies. hdoc[] marks the body
@@ -854,6 +977,8 @@ END {
         }
         if (stk == "") break
     }
+
+    scan_regions()
 
     # Pass 1a: function bodies.
     for (i = 1; i <= n; i++) {
@@ -931,7 +1056,7 @@ END {
         let_words(line)
         test_operands(line)
         for (v in ops)
-            if (reportable(v)) {
+            if (reportable(v, i)) {
                 said[v] = 1
                 hit(i, v " reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8)")
             }
@@ -949,7 +1074,7 @@ END {
                 if (!((f, pos "") in fn_arg)) continue
                 if (a !~ /^"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"?$/) continue
                 gsub(/["${}]/, "", a)
-                if (reportable(a) && !(a in said)) {
+                if (reportable(a, i) && !(a in said)) {
                     said[a] = 1
                     hit(i, a " passed as $" pos " to " f ", which uses $" pos " in arithmetic at line " fn_arg[f, pos ""])
                 }

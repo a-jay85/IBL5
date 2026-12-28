@@ -1255,5 +1255,145 @@ if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi>/dev/null
 echo $(( n + 1 ))
 SH
 
+# An exit in a subshell that spans lines does not leave the script, so a reject there
+# clears the name only up to the end of that subshell.
+flagged_body multiline_subshell_reject_flagged 9 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo ok
+)
+echo $(( n + 1 ))
+SH
+flagged_body multiline_subshell_reject_test_flagged 7 <<'SH'
+(
+    cd /tmp
+    [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+)
+echo $(( n + 1 ))
+SH
+flagged_body multiline_group_piped_reject_flagged 7 <<'SH'
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} 2>&1 | cat
+echo $(( n + 1 ))
+SH
+flagged_body multiline_group_piped_on_next_line_flagged 8 <<'SH'
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} \
+    | cat
+echo $(( n + 1 ))
+SH
+flagged_body piped_loop_reject_flagged 7 <<'SH'
+printf 'x\n' | while read -r line; do
+    echo "$line"
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+done
+echo $(( n + 1 ))
+SH
+flagged_body piped_loop_after_line_break_flagged 8 <<'SH'
+printf 'x\n' |
+while read -r line; do
+    echo "$line"
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+done
+echo $(( n + 1 ))
+SH
+flagged_body background_if_reject_flagged 7 <<'SH'
+if true; then
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+fi &
+echo $(( n + 1 ))
+SH
+flagged_body reject_use_after_the_closer_flagged 6 <<'SH'
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo ok ); echo $(( n + 1 ))
+SH
+passing_body reject_guards_the_rest_of_its_subshell_passes <<'SH'
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 ))
+)
+SH
+flagged_body use_before_the_reject_in_a_subshell_flagged 5 <<'SH'
+(
+    cd /tmp
+    echo $(( n + 1 ))
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)
+SH
+passing_body reject_after_a_closed_subshell_passes <<'SH'
+( cd /tmp
+  case "$1" in (a) echo a ;; b) echo b ;; esac
+)
+printf 'x\n' | while read -r line; do
+    echo "$line"
+done
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} >/dev/null
+echo $(( n + 1 ))
+SH
+passing_body reject_in_an_arm_of_a_plain_case_passes <<'SH'
+case "$#" in
+    1)
+        [[ "$n" =~ ^(a|b)$ ]] && echo x
+        case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac ;;
+    *) exit 1 ;;
+esac
+echo $(( n + 1 ))
+SH
+
+# Both quote forms of a plain number are the same value.
+passing_body single_quoted_plain_value_keeps_the_reject_passes <<'SH'
+m=''
+m="$1"
+case "$m" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( m + 1 ))
+SH
+flagged_body single_quoted_padded_value_counts_flagged 6 <<'SH'
+m='010'
+m="$1"
+case "$m" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( m + 1 ))
+SH
+
+# A string or a comment is text, so it neither ends a case nor holds a pattern of it.
+flagged_body esac_in_a_string_does_not_end_the_case_flagged 7 <<'SH'
+case "$n" in
+    help) echo "see esac docs" ;;
+    ''|*[!0-9]*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_comment_flagged 6 <<'SH'
+case "$n" in
+    ''|*[!0-9]*) exit 2 ;; # TODO also reject 0?*
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_message_flagged 6 <<'SH'
+case "$n" in
+    ''|*[!0-9]*) echo "not a number (0[0-9] is octal)"; exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_comment_of_a_hidden_case_flagged 7 <<'SH'
+out="$(
+    case "$n" in ''|*[!0-9]*) echo bad ;; # and 0?*
+    esac
+)"
+echo $(( n + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

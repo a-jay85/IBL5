@@ -75,7 +75,7 @@ from harness.classify import (BACKLOG_REPO,
                               indent_example_manual_headings,
                               numstat_counts,
                               render_scope_notes,
-                              plain_summary, strip_change_blocks, upsert_manual_confirmation,
+                              strip_change_blocks, upsert_manual_confirmation,
                               upsert_reviewer_verification,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
@@ -88,7 +88,7 @@ from harness import merge_danger
 from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
-from harness.plain_brackets import plain_brackets
+from harness.plain_brackets import plain_brackets, plain_summary
 from harness import review_done
 from harness import slim_reuse, slim_review
 from harness import sticky_mask
@@ -3195,7 +3195,7 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
         current = gh.pr_body() or ""
         if GOLDEN_LINE_RE.search(current):
             return False
-        gh.pr_edit_body(pr, current.rstrip("\n") + f"\n\nGolden-change: {plain_brackets(reason)}\n")
+        gh.pr_edit_body(pr, current.rstrip("\n") + "\n\n" + plain_brackets(f"Golden-change: {reason}\n"))
     except Exception as exc:  # the guard stays red; a human adds the line
         log(f"phase6.5 golden-change line: FAILED ({type(exc).__name__}: {exc})")
         return False

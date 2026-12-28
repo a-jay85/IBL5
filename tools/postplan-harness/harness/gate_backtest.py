@@ -187,6 +187,7 @@ _ARMING_PATHS = (
     "tools/postplan-harness/harness/manual_html.py",
     # The writers pass copied text through this so it opens no box in the verdict above.
     "tools/postplan-harness/harness/plain_brackets.py",
+    "tools/postplan-harness/harness/md_scan.py",
     "bin/lib/pr-armable.sh",
     "tools/postplan-harness/harness/owner_intent.py",
     "tools/postplan-harness/harness/fidelity.py",

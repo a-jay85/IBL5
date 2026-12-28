@@ -421,7 +421,8 @@ def merge_verdicts(
 
 
 def render_merge_danger(md: MergeDanger) -> str:
-    why = _clean_why(md.why)[:WHY_MAX]
+    # cleaned again after the cut, which can drop the backtick that closes a code span
+    why = plain_brackets(_clean_why(md.why)[:WHY_MAX])
     seg = " · Self-governing: yes" if md.self_governing else ""
     return f"{FIELD_PREFIX} Door: {md.door} · Blast radius: {md.blast}{seg} · Why: {why}"
 

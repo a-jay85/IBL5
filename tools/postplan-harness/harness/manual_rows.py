@@ -70,12 +70,12 @@ def render_rows(rows: list[ManualRow]) -> str:
 
 def _after_merge_line(r: ManualRow) -> str:
     tag = f" [{r.tag}]" if r.tag else ""
-    return f"- **Row {r.number}**{tag} — {plain_brackets(r.text)}"
+    return f"- **Row {r.number}**{tag} — {r.text}"
 
 
 def render_after_merge(rows: list[ManualRow]) -> str:
     """Plain bullets for the ## After merge section; no checkbox brackets."""
-    result = "\n".join(_after_merge_line(r) for r in rows)
+    result = plain_brackets("\n".join(_after_merge_line(r) for r in rows))
     _assert_no_sentinel(result)
     return result
 

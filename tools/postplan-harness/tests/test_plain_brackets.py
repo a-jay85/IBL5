@@ -9,13 +9,14 @@ from harness import gate_backtest, how_to_revert, merge_danger, owner_intent, sa
 from harness.adapters.probe import FixtureProbe
 from harness.adapters.llm import FixtureLlm
 from harness.armable import manual_testing_verdict
-from harness.classify import (MANUAL_TESTING_SENTINEL, plain_summary, render_after_merge_block,
+from harness.classify import (MANUAL_TESTING_SENTINEL, render_after_merge_block,
                               render_close_calls, render_gate_fix, render_manual_confirmation,
                               render_merge_digest, render_residual_phases, render_scope_notes,
                               upsert_after_merge, upsert_close_calls, upsert_gate_fix,
                               upsert_merge_digest, upsert_outcome_line)
 from harness.manual_rows import ManualRow, render_rows
-from harness.plain_brackets import plain_brackets
+from harness.md_scan import code_ranges
+from harness.plain_brackets import plain_brackets, plain_summary
 from harness.state import UsageLedger
 
 from tests.test_owner_intent import BRANCH, _forge, _turn, home  # noqa: F401
@@ -49,7 +50,8 @@ def _owner_body(home, text, body=BODY):  # noqa: F811
     ("| [] | [ ] | [x] |", "| () | ( ) | (x) |"),
     ("[]\n[][]", "()\n()()"),
     ("returns [] here, and [].", "returns () here, and ()."),
-    ("code `- [ ] x` and `[ ]`", "code `- ( ) x` and `( )`"),
+    ("code `- [ ] x` and [ ]", "code `- [ ] x` and ( )"),
+    ("[&emsp;] [&#8195;] [&#x2003;]", "(&emsp;) (&#8195;) (&#x2003;)"),
     (r"\[ \] and \[x\]", r"\( \) and \(x\)"),
     ("&#91; &#93; and &lbrack;&nbsp;&rbrack;", "( ) and (&nbsp;)"),
     ("[\u00a0] [\t] [   ]", "(\u00a0) (\t) (   )"),
@@ -190,7 +192,7 @@ def test_saved_merge_danger_line_from_an_older_run_still_counts_as_ours(tmp_path
 
 def test_summary_table_cell_and_quote_with_a_box_clear():
     summary = ("## Summary\n\n| Input | Verdict |\n|---|---|\n| [] | held |\n| [ ] | held |\n\n"
-               "> - [ ] add the column\n\nA mid-line [ ] box.\n\n```\n- [ ] sample\n```\n")
+               "> The owner asked about [ ] rows.\n\nA mid-line [ ] box.\n\n```\n- [ ] sample\n```\n")
     body = plain_summary(summary) + "\n" + SECTION
     assert manual_testing_verdict(body) == "CLEARED"
     assert "| () | held |\n| ( ) | held |" in body
@@ -200,10 +202,160 @@ def test_summary_table_cell_and_quote_with_a_box_clear():
 
 @pytest.mark.parametrize("row,want", [
     ("- [ ] do x", None), ("[ ] do x", None), ("1. [ ] do x", None),
+    ("- [\t] do x", None),
+    ("[ ][ ] do x", None),  # `[ ]( )` would be a link, and the box would be gone
     ("- [x] ran it, not [ ]", "- [x] ran it, not ( )"),
 ])
 def test_summary_keeps_the_box_that_opens_a_row(row, want):
     assert plain_summary(f"## Summary\n\n{row}\n") == f"## Summary\n\n{want or row}\n"
+
+
+# --- The shared rule: judge a bracket the way the gate does ------------------
+
+def _verdict(text):
+    return manual_testing_verdict(f"## Summary\n\n{text}\n\n{SECTION}")
+
+
+STEP_ROWS = [
+    "- [  ] verify prod by hand",        # the reviewer's two inputs
+    "- [&nbsp;] verify prod by hand",
+    "- [\u00a0] a typed no-break space", "- [ \t ] a mix",
+    "- [&#32;&#32;] numeric entities", "- [&#xA0;] a hex entity", "- [&emsp;] an em space",
+    "- &#91; ] an entity bracket", "- \\[ ] an escaped bracket",
+    "* [  ] a star", "+ [  ] a plus", "1. [  ] a number", "2) [  ] a number and a paren",
+    "[  ] no mark", "  [  ] indented", "- a\n\n  - [  ] nested", "- a\n  [  ] a second line",
+    "> - [  ] in a quote", "> [  ] in a quote, no mark", "- > [ ] a quote in a list",
+    "- **[  ] bold**", "### [ ] a heading", "<br>[ ] after a tag", "- [ ][ ] two boxes",
+]
+
+
+@pytest.mark.parametrize("row", STEP_ROWS)
+def test_summary_row_keeps_its_verdict(row):
+    assert _verdict(row) == "HELD"
+    assert _verdict(plain_summary(row)) == "HELD"
+
+
+REAL_CODE = "`k = [ ]`"
+CODE = [
+    "`bin/x | jq '.rows | .[]'` prints rows",   # the reviewer's two inputs
+    "~~~~text\nx = []\n~~~~",
+    "```\n- [ ] sample\nx = []\n```", "- a\n\n  ```\n  [ ] in a list\n  ```",
+    "- ```\n  [ ] on the marker line\n  ```", "> ```\n> [ ] in a quote\n> ```",
+    "1. a\n\n    ```\n    [ ] deep\n    ```", "    [ ] indented code",
+    "``a ` [ ]`` a longer run", "`a\n[ ]` over two lines", "<code>[ ]</code> as a tag",
+    "| a |\n|---|\n| `[ ]` |", "[docs](https://example.com/a) and `[ ]`",
+]
+
+
+@pytest.mark.parametrize("text", CODE)
+def test_code_comes_out_byte_for_byte(text):
+    assert plain_brackets(text) == text
+    assert plain_summary(text) == text
+    assert _verdict(text) == "CLEARED"
+
+
+NOT_CODE = [
+    "```\n[ ] never closed", "a ` [ ] b", "a `` [ ] ` b", "\\`[ ] b`", "`a\n\n[ ] b`",
+    "- ```\n[ ] left the list\n  ```", "```math\n[ ]\n```", "$`[ ]`$",
+    "https://example.com/`[ ]`", "[a](u \"`\") [ ] `", "<a title=\"`\">b</a> [ ] `",
+    "| a |\n|---|\n| `b | [ ] ` |", "a\n    [ ] still the paragraph", "<div>\n`[ ]`\n</div>",
+    "[a]: b\n```  [ ]` c ``",
+]
+
+
+@pytest.mark.parametrize("text", NOT_CODE)
+def test_text_that_only_looks_like_code_is_rewritten(text):
+    out = plain_brackets(f"{REAL_CODE}\n\n{text}")
+    assert out.startswith(f"{REAL_CODE}\n\n")
+    assert "[ ]" not in out.removeprefix(REAL_CODE)
+    assert plain_brackets(out) == out
+    # last in the body, so an unclosed fence swallows no Manual Testing section
+    assert manual_testing_verdict(f"{SECTION}\n## Notes\n\n{out}\n") == "CLEARED"
+
+
+# Guards the code reader itself, which the old writers did not have.
+@pytest.mark.parametrize("text", [
+    "`a` [^1]\n\n[^1]: note\n\n    [ ] in the footnote",
+    "`a` [b]\n\n[b]: c\n---\n    [ ] still the paragraph",
+])
+def test_no_code_is_claimed_where_the_reader_cannot_tell(text):
+    assert code_ranges(text) == []
+    assert _verdict(plain_brackets(text)) == "CLEARED"
+
+
+def _outcome(text):
+    return upsert_outcome_line(BODY, None, text)
+
+
+def _revert(text):
+    return how_to_revert.inject_how_to_revert(BODY, how_to_revert.resolve_how_to_revert(
+        text, how_to_revert.PLAIN + "."))
+
+
+_CODE_WRITERS = {
+    "proof": _outcome,
+    "outcome": lambda t: upsert_outcome_line(BODY, t),
+    "residual-phases": lambda t: render_residual_phases([f"MISSING-PHASE: {t}"]) + "\n\n" + BODY,
+    "scope-reason": lambda t: render_scope_notes(["unplanned a/b.py"], reasons={"a/b.py": t}) + "\n\n" + BODY,
+    "merge-digest": lambda t: upsert_merge_digest(BODY, render_merge_digest([t])),
+    "manual-confirmation": lambda t: render_manual_confirmation(t) + "\n\n" + BODY,
+    "close-call": lambda t: upsert_close_calls(BODY, render_close_calls([(t, t, t)])),
+    "after-merge": lambda t: upsert_after_merge(BODY, render_after_merge_block(
+        [ManualRow("3", t, "raw", "after deploy", "manual")])),
+    "how-to-revert": _revert,
+    "merge-danger": lambda t: merge_danger.render_merge_danger(
+        merge_danger.MergeDanger("two-way", "localized", t)) + "\n\n" + BODY,
+}
+
+
+@pytest.mark.parametrize("name", _CODE_WRITERS)
+def test_writer_keeps_code_and_rewrites_the_rest(name):
+    body = _CODE_WRITERS[name]("Runs `jq '.[]' a[ ]` on a [ ] row")
+    assert "`jq '.[]' a[ ]` on a ( ) row" in body
+    assert manual_testing_verdict(body) == "CLEARED"
+
+
+def test_gate_output_comes_out_as_printed():
+    out = render_gate_fix({"status": "fixed", "retry": "passed", "failed_cmd": "git",
+                           "gate_class": "c", "gate_excerpt": "x = []\n- [ ] row"})
+    assert "~~~~text\nx = []\n- [ ] row\n~~~~" in out
+    assert manual_testing_verdict(out + "\n\n" + BODY) == "CLEARED"
+
+
+def test_owner_message_keeps_its_code(home):  # noqa: F811
+    text = "Run this:\n\n```\nx = []\n- [ ] row\n```"
+    body = _owner_body(home, text)
+    assert "> x = []\n> - [ ] row\n" in body
+    assert "typed text, byte for byte.\n" in body
+    assert manual_testing_verdict(body) == "CLEARED"
+
+
+def test_owner_message_is_judged_with_its_quote_marks(home):  # noqa: F811
+    # `> ` eats part of the tab, so the line is text on the page and not indented code
+    body = _owner_body(home, f"{REAL_CODE}\n\n\t[ ] row")
+    assert f"> {REAL_CODE}\n" in body
+    assert "> \t( ) row" in body
+    assert manual_testing_verdict(body) == "CLEARED"
+
+
+@pytest.mark.parametrize("write", [
+    lambda: _outcome(f"{REAL_CODE} ```\n[ ] a"),   # a label leads the line, so no fence opens
+    lambda: upsert_outcome_line(BODY, f"{REAL_CODE} a ` b", "`c [ ] d`"),
+    lambda: _revert(f"{REAL_CODE} " + "a " * 130 + "`" + "b" * 10 + " [ ] " + "c" * 30 + "` d"),
+    lambda: merge_danger.render_merge_danger(merge_danger.MergeDanger(
+        "two-way", "localized", f"{REAL_CODE} " + "a " * 85 + "`b [ ] " + "c" * 30 + "` d"))
+    + "\n\n" + BODY,
+    lambda: how_to_revert.inject_how_to_revert(
+        merge_danger.render_merge_danger(merge_danger.MergeDanger(
+            "two-way", "localized", f"{REAL_CODE} and a stray ` in the why")) + "\n\n" + BODY,
+        "Run `x [ ] y` then revert it."),
+], ids=["fence-after-label", "pair-across-rows", "cut-revert", "cut-danger", "pair-across-lines"])
+def test_code_is_judged_on_the_line_as_written(write):
+    body = write()
+    assert REAL_CODE in body
+    assert "[ ]" not in body.replace(REAL_CODE, "")
+    assert "( )" in body
+    assert manual_testing_verdict(body) == "CLEARED"
 
 
 def _run(tmp_path, summary, **fixture):

@@ -170,8 +170,15 @@ def pr_section(branch: str) -> str:
         provenance = (f"The harness copied these messages from session `{data['session']}` "
                       "with `bin/capture-intent`.")
     changes = _changes_sentences(turns)
-    texts = [plain_brackets(t["text"]) for t in turns]
-    if texts != [t["text"] for t in turns]:
+    quoted = []
+    for turn in turns:
+        origin = f" (session `{turn['session'][:8]}`)" if v2 else ""
+        lines = [f"> **Message at {turn['timestamp']}**{origin}", ">"]
+        lines += [f"> {ln}" if ln else ">" for ln in turn["text"].split("\n")]
+        quoted.append("\n".join(lines))
+    written = "\n\n".join(quoted)
+    plain = plain_brackets(written)
+    if plain != written:
         changes.append("It changed square checkbox brackets to round ones, so the Manual "
                        "Testing gate counts no open step here.")
     if changes:
@@ -179,13 +186,7 @@ def pr_section(branch: str) -> str:
                        "except for these changes. " + " ".join(changes))
     else:
         provenance += " The text below is the owner's typed text, byte for byte."
-    quoted = []
-    for turn, text in zip(turns, texts):
-        origin = f" (session `{turn['session'][:8]}`)" if v2 else ""
-        lines = [f"> **Message at {turn['timestamp']}**{origin}", ">"]
-        lines += [f"> {ln}" if ln else ">" for ln in text.split("\n")]
-        quoted.append("\n".join(lines))
-    return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n" + "\n\n".join(quoted) + "\n"
+    return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n{plain}\n"
 
 
 def _next_section(body: str, pos: int) -> int:

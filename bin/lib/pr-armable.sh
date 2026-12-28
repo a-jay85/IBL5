@@ -264,17 +264,17 @@ pr_docs_refresh_path_ok() {
 #   a second hunk, any non-` `/-/+ body line, a second changed line, a date line
 #   outside the frontmatter, a non-date line, an equal or backward date.
 pr_docs_refresh_rules_date_only() {
-    local path="$1" diff_file="$2" line tag text in_sec=0 seen=0 hunk=0 n=0
+    local doc_path="$1" diff_file="$2" line tag text in_sec=0 seen=0 hunk=0 n=0
     local minus=0 plus=0 prev="" old_line="" new_line="" have_new=0
     local fm_open=0 fm_closed=0 in_fm=0 old_date new_date
     local date_re='^last_verified: [0-9]{4}-[0-9]{2}-[0-9]{2}$'
     local index_re='^index [0-9a-f]+\.\.[0-9a-f]+ 100644$'
     local hunk_re='^@@ -1(,[0-9]+)? \+1(,[0-9]+)? @@'
-    case "$path" in
+    case "$doc_path" in
         *.md) ;;
         *) return 1 ;;
     esac
-    case "$path" in
+    case "$doc_path" in
         .claude/rules/*|engine/.claude/rules/*) ;;
         *) return 1 ;;
     esac
@@ -282,7 +282,7 @@ pr_docs_refresh_rules_date_only() {
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             "diff --git "*)
-                if [ "$line" = "diff --git a/$path b/$path" ]; then
+                if [ "$line" = "diff --git a/$doc_path b/$doc_path" ]; then
                     [ "$seen" -eq 1 ] && return 1
                     in_sec=1; seen=1
                 else
@@ -292,7 +292,7 @@ pr_docs_refresh_rules_date_only() {
         esac
         [ "$in_sec" -eq 1 ] || continue
         if [ "$hunk" -eq 0 ]; then
-            if [[ "$line" =~ $index_re ]] || [ "$line" = "--- a/$path" ] || [ "$line" = "+++ b/$path" ]; then
+            if [[ "$line" =~ $index_re ]] || [ "$line" = "--- a/$doc_path" ] || [ "$line" = "+++ b/$doc_path" ]; then
                 continue
             fi
             [[ "$line" =~ $hunk_re ]] || return 1

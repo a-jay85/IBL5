@@ -809,7 +809,8 @@ def _interdiff_stub(monkeypatch, *, important=0, degraded=False, diff_tree_raise
     """Stub the slim seat, the git calls and the ci-fix commit list; keep the rescue's logic."""
     calls: list[dict] = []
 
-    def fake_slim(llm, worktree, diff, plan, pr, title, body, branch, log, master_context=""):
+    def fake_slim(llm, worktree, diff, plan, pr, title, body, branch, log, master_context="",
+                  harness_checks=""):
         calls.append({"diff": diff, "master_context": master_context})
         return {"verdict": "", "important": [""] * important, "nits": [],
                 "degraded": "x" if degraded else None}

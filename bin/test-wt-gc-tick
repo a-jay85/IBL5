@@ -1782,7 +1782,7 @@ FILES="$(git -C "$ENV_MAIN" ls-tree -r --name-only "$SNAP" 2>/dev/null)"
 grep -qxF 'notes/a.md' <<< "$FILES" || note_err "notes/a.md not in the snapshot"
 grep -qxF 'b.txt' <<< "$FILES" || note_err "b.txt not in the snapshot"
 tips_has "$SNAP refs/heads/br/ub-old" || note_err "tips lacks the snapshot"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes --changes-saved"
 [ -d "$(wt_dir ub-old)" ] && note_err "worktree still present"
 log_has 'reap done steps_failed=0' || note_err "a step failed"
 finish_case
@@ -1910,7 +1910,7 @@ rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 chk_rc D2 0
 log_has 'dirty reaped d2 paths=1' || note_err "not reaped"
 [ -d "$(wt_dir d2)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
 has_branch d2 && note_err "branch still present"
 tips_has "$SHA refs/heads/d2" || note_err "tips lacks sha"
 finish_case
@@ -2330,6 +2330,7 @@ c_wt cl2 untracked-diff
 epoch_ago 10 > "$CD/gh/9.json"
 rt "${CL_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 log_has 'closed reaped cl2' || note_err "not reaped"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes\n--changes-saved' "$(wt_dir cl2)")" ] || note_err "wt-remove argv"
 git -C "$ENV_MAIN" cat-file -e refs/wt-gc-archive/1700000000/wt/cl2:new.txt 2>/dev/null || note_err "untracked file missing from archive"
 finish_case
 fi
@@ -3979,6 +3980,35 @@ log_has 'DRY-RUN would: .*/bin/wt-down --stop s20' || note_err "no dry-run would
 finish_case
 fi
 
+# wt-down exit 3 means it refused a stack it cannot show is ours (backlog#2718).
+# The tick reports the stack as kept and does not count the step as failed.
+if should_run ST21-refused-stack-kept; then
+fx ST21-refused-stack-kept
+mk_wt s21 s21-br; dk_stack s21 s21 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=3 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s21" ] || note_err "wt-down argv != '--stop s21'"
+log_has 'stack kept s21: ' || note_err "no 'stack kept s21: ' line"
+! log_has 'stack stop failed s21' || note_err "refusal logged as a failed stop"
+! log_has 'stack stopped s21' || note_err "refused stack logged as stopped"
+chk_rc "refused stack" 0
+st_nodestruct
+finish_case
+fi
+
+# Any other non-zero wt-down exit is still a failed stop and fails the step.
+if should_run ST22-failed-stop-reported; then
+fx ST22-failed-stop-reported
+mk_wt s22 s22-br; dk_stack s22 s22 true "$(iso_secs_ago $((25 * 3600)))"
+rt "${ST_ON[@]}" STUB_WT_DOWN_RC=1 -- --force
+[ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "--stop s22" ] || note_err "wt-down argv != '--stop s22'"
+log_has 'stack stop failed s22' || note_err "no 'stack stop failed s22' line"
+! log_has 'stack kept s22: ' || note_err "failure logged as a kept stack"
+! log_has 'stack stopped s22' || note_err "failed stop logged as stopped"
+chk_rc "failed stop" 1
+st_nodestruct
+finish_case
+fi
+
 # ══════════════════════════════════════════════════════════════════════════════
 # LD — low-disk bypass of the idle gate (previews kept)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4154,14 +4184,14 @@ real_wt_remove() {
     cp "$(dirname "$TICK")"/lib/*.sh "$ENV_MAIN/bin/lib/"
     printf '.wt-slug\n' >> "$ENV_MAIN/.git/info/exclude"
 }
-# bn_check <victim> — the victim directory is gone, the bystander is intact,
+# bn_check <victim> [extra wt-down flags] — the victim directory is gone, the bystander is intact,
 # and wt-down was aimed at the victim directory only.
 bn_check() {
     [ -d "$(wt_dir "$1")" ] && note_err "target $1 still present"
     [ -f "$(wt_dir bystander)/README.md" ] || note_err "bystander removed"
     [ "$(git -C "$(wt_dir bystander)" symbolic-ref --short HEAD 2>/dev/null)" = "$1" ] \
         || note_err "bystander lost its branch"
-    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes" ] \
+    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes${2:+ $2}" ] \
         || note_err "wt-down argv: $(cat "$CD/wt-down-argv" 2>/dev/null)"
 }
 # bn_bystander <branch> — a worktree holding <branch>, plus a .wt-slug each.
@@ -4195,7 +4225,7 @@ bn_bystander ub-old
 rt "${UB_ON[@]}" -- --force
 chk_rc BN2 0
 log_has 'unborn reaped ub-old' || note_err "no reaped line"
-bn_check ub-old
+bn_check ub-old --force
 finish_case
 fi
 

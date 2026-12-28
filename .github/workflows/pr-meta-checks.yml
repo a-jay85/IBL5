@@ -282,6 +282,10 @@ jobs:
       - name: Install pinned shfmt
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: bin/install-shfmt
+      # Printf-slot cases for the claude -p call-site gate (backlog#2211). It needs the shfmt above.
+      - name: Run bin/test-check-claude-cli-printf-slots
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: bin/test-check-claude-cli-printf-slots
       - name: Run bin/check-pipefail-grep-q (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |

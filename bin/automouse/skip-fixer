@@ -875,7 +875,7 @@ RULE=$rule
 SCOPE=$scope
 CAUSE=$CAUSE"
 # shellcheck disable=SC2086
-if ! (cd "$WT" && CLAUDE_HEADLESS=1 $caff timeout 3600 claude -p "$prompt" --dangerously-skip-permissions --model opus --effort high --name "skip-fixer-$slug" --disallowedTools "Bash(bin/post-plan-now:*),Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(git checkout:*),Bash(git switch:*),Agent"); then # claude-perm-ok: headless fixer edits the plan and tests; the wrapper gates the result and owns commit and ship
+if ! (cd "$WT" && CLAUDE_HEADLESS=1 $caff timeout --foreground 3600 claude -p "$prompt" --dangerously-skip-permissions --model opus --effort high --name "skip-fixer-$slug" --disallowedTools "Bash(bin/post-plan-now:*),Bash(git commit:*),Bash(git push:*),Bash(git reset:*),Bash(git checkout:*),Bash(git switch:*),Agent"); then # claude-perm-ok: headless fixer edits the plan and tests; the wrapper gates the result and owns commit and ship
     git_admin_check
     fail_fix "claude session" "claude exited nonzero"
 fi

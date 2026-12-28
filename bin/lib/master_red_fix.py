@@ -69,9 +69,12 @@ GATE_PATH_RE = re.compile(
     r"|\.?phpcs\.xml[^/]*|\.?phpstan[^/]*\.php|\.stylelintrc[^/]*|stylelint\.config\.\w+|\.(?:eslint|stylelint|prettier)ignore"
     r"|\.?codecov\.ya?ml|\.pre-commit-config\.yaml|\.gremlins\.ya?ml|\.infection[^/]*|infection\.json5?[^/]*)$")
 # A library is part of a check when a gate file names it, or when another such library does.
-# `git grep` reads the base.
+# `git grep` reads the whole base, so a new place that runs checks needs no entry here.
 LIB_RE = re.compile(r"^bin/lib/(?!README\.md$)(.+)$")
-LIB_USERS = ("bin", "ibl5/bin", ".github", "tools/postplan-harness/harness")
+# This file starts the Claude hooks. It can name a script, or put its folder on a hook's path.
+HOOK_SETTINGS = ".claude/settings.json"
+# Gate files that name a file without running it. Prose, plain lists and test data are the others.
+MENTION_RE = re.compile(r"(?:^|/)(?!check-)[^/]*allowlist$|\.lock$|(?:^|/)\.gitattributes$|-snapshots/|\.golden(?:\.|$)")
 TEST_PATH_RE = re.compile(
     rf"(?:^|/)tests?/|(?:^|/)bin/test-|{shape.RUNNERS}")
 # What tests read or load. No assertion shows what a change here does to them.
@@ -307,6 +310,20 @@ def files_naming(repo, base, text, name, paths):
     return {where[len(base) + 1:] for where, _, line in hits if name.search(line)}
 
 
+def runs_checks(path):
+    """Whether a gate file runs what it names."""
+    return bool(GATE_PATH_RE.search(path)) and not any(rx.search(path) for rx in (MENTION_RE, loads.LISTS_RE, TEST_PATH_RE, SUPPORT_RE))
+
+
+def run_by_hook(repo, base, path):
+    """Whether the Claude settings name this script, or put its folder on a hook's path."""
+    folder = os.path.dirname(path)
+    # `/usr/bin:` is no folder of this repo, so a folder counts only at the start or behind a variable.
+    name = re.compile(rf"(?<![\w.-]){re.escape(path)}(?![\w./-])"
+                      rf"|(?:(?<![\w./-])|\$\{{?\w+\}}?(?:\\?\")?/){re.escape(folder)}/?(?=[:;\"\\\s]|$)")
+    return bool(folder) and bool(files_naming(repo, base, folder, name, [HOOK_SETTINGS]))
+
+
 def named_by_check(repo, base, path):
     """Whether a check runs this library, itself or through the libraries that name it."""
     seen, todo = {path}, [path]
@@ -314,16 +331,16 @@ def named_by_check(repo, base, path):
         lib = LIB_RE.search(todo.pop())
         if not lib:
             continue
+        # A caller may keep the folder in a variable, so the name alone counts. A name with no
+        # ending can be a plain word, so outside bin/lib it needs a slash in front.
         name = re.escape(lib[1])
-        named = files_naming(repo, base, f"lib/{lib[1]}", re.compile(rf"^(?!\s*#).*\blib/{name}(?![\w-])"), LIB_USERS)
-        if any(GATE_PATH_RE.search(user) for user in named):
-            return True
-        # Libraries sit side by side, so one names another without its folder, or imports it.
-        users = files_naming(repo, base, lib[1], re.compile(rf"^(?!\s*#).*(?<![\w.-]){name}(?![\w-])"), ["bin/lib"])
+        users = files_naming(repo, base, lib[1], re.compile(rf"{loads.COMMENT}.*(?<![\w.-]){name}(?![\w-])"), ["bin/lib"])
+        slash = "" if "." in lib[1] else "(?<=/)"
+        users |= files_naming(repo, base, lib[1], re.compile(rf"{loads.COMMENT}.*(?<![\w.-]){slash}{name}(?![\w-])"), ["."])
         if lib[1].endswith(".py"):
             stem = lib[1][:-3]
-            users |= files_naming(repo, base, stem, shape.py_import(stem), ["bin/lib"])
-        if any(GATE_PATH_RE.search(user) for user in users):
+            users |= files_naming(repo, base, stem, shape.py_import(stem), ["."])
+        if any(runs_checks(user) for user in users):
             return True
         todo += users - seen
         seen |= users
@@ -378,7 +395,7 @@ def judge(args):
         # A runner skips a harness that lost its exec bit, and a link runs another file.
         if TEST_PATH_RE.search(path) and status not in "AD" and old_mode != new_mode and new_mode != "100755":
             reasons.append(f"changes the file mode of a test: {path}")
-        if not GATE_PATH_RE.search(path) and named_by_check(args.repo, args.base, path):
+        if not GATE_PATH_RE.search(path) and (run_by_hook(args.repo, args.base, path) or named_by_check(args.repo, args.base, path)):
             reasons.insert(0, f"changes a check or gate file: {path}")
         elif reason := test_code(proof, status, path, old, new):
             reasons.append(reason)

@@ -137,11 +137,11 @@ ASSIGN = re.compile(r"\w+\+?=(" + VALUE + ")")
 ASSIGN_ONLY = re.compile(
     CMD_START + r"(\w+\+?=" + VALUE + r"(?:\s+\w+\+?=" + VALUE + r")*)(?=\s*(?:$|[;&|)])|\s+(?:\}|#))"
 )
-# HOME=v before a command, as a statement of its own, in a declaration, or in an array.
+# HOME=v before a command, as a statement of its own (also in a case arm), in a declaration, or in an array.
 # HOME is already exported, so a bare HOME=v fakes it for every later command.
 FAKE_HOME = re.compile(
     BEFORE + "HOME=" + VALUE + THEN_CMD
-    + r"|(?:^|[;&|({]|\b(?:then|do|else)\s)\s*(?:\w+=" + VALUE + r"\s+)*HOME="
+    + r"|(?:^|[;&|({]|\b(?:then|do|else)\s|^\s*\(?[^()]*\))\s*(?:\w+=" + VALUE + r"\s+)*HOME="
     + r"|\b(?:export|local|declare)\s(?:[^;&|\n]*\s)?HOME="
     + r"|\w\+?=\((?:[^)]*\s)?HOME="
 )

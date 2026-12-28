@@ -114,6 +114,9 @@ home_form() {
 }
 home_form home_bare 'HOME="$T/nohome"'
 home_form home_subshell '(HOME="$T/nohome"; bin/install-shfmt)'
+home_form home_case_arm 'x) HOME="$T/h" ;;'
+home_form home_case_arm_spaced '"a b" | c) HOME="$T/h" ;;'
+home_form home_case_arm_paren '(x) HOME="$T/h" ;;'
 home_form home_export_list 'export GIT_AUTHOR_NAME=t HOME="$T/h"'
 home_form home_array 'envs=(HOME="$T/h")'
 home_form home_array_later 'envs+=(A=1 HOME="$T/h")'

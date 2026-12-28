@@ -10,9 +10,9 @@
 #         ${NAME:-$HOME...}. The caller's NAME still wins over the fake HOME, so the
 #         command must name NAME, or the file must unset or export it at column 0
 #         (PR 4601).
-# A column-0 usage_test_isolate call, or a column-0 source of bin/lib/harness.sh (which
-# makes that call), clears every NAME that bin/lib/usage-test-isolation.sh exports or
-# unsets, for both rules.
+# A column-0 usage_test_isolate call (also after a ";" on the column-0 line that sources
+# the library), or a column-0 source of bin/lib/harness.sh (which makes that call),
+# clears every NAME that bin/lib/usage-test-isolation.sh exports or unsets, for both rules.
 # NAME must start with IBL5_, IBL_, AUTOMOUSE_, POSTPLAN_, CLAUDE_ or PLAN_.
 # Known limits: text matching only. It reads heredoc bodies and quoted prose as code,
 # it misses env "NAME=v", and an unset anywhere in the file clears the set rule.
@@ -76,7 +76,6 @@ test-jsb-parity-watch home AUTOMOUSE_STATE_DIR
 test-jsb-parity-watch set CLAUDE_HEADLESS
 test-launchd-sched home AUTOMOUSE_STATE_DIR
 test-launchd-sched home IBL5_DB_BACKUP_DIR
-test-launchd-sched home IBL5_USAGE_GATE_STATE_DIR
 test-matrix-assertion-check set PLAN_PATH
 test-matrix-assertion-check set POSTPLAN_CORPUS_DIFF
 test-merge-line-select set IBL5_GH_RETRY_DELAYS
@@ -135,7 +134,11 @@ HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
 PATH_TOKEN = re.compile(r"[\w$./{}-]*/[\w.-]+")
 # A tail with a quote in it may be string text, so it stays.
 TRAILING_COMMENT = re.compile(r"""\s#\s[^"'\n]*$""", re.M)
-ISOLATES = re.compile(r"(?m)^(?:usage_test_isolate\s|(?:\.|source)\s[^\n]*/lib/harness\.sh\b)")
+ISOLATES = re.compile(
+    r"(?m)^(?:usage_test_isolate\s|(?:\.|source)\s[^\n]*/lib/harness\.sh\b"
+    # The one-line source-then-call form. A "#" before the call makes it a comment.
+    r"""|(?:\.|source)\s(?:(?![\s;]#)[^\n])*?/lib/usage-test-isolation\.sh["']?[ \t]*;[ \t]*usage_test_isolate\s)"""
+)
 WAIVER = re.compile(r"#\s*ambient-env-ok:\s*\S.{14,}")
 
 

@@ -239,6 +239,14 @@ expect iso_call 0 '1 baseline hits left' --baseline "$T/iso_other"
 # Printed, not a heredoc: bin/test-harness-lib takes a line that sources the library for a real use.
 iso_tree iso_harness_lib < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'HOME="$T/h" bin/iso-reader')
 expect iso_harness_lib 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_one_line < <(printf '%s\n' '. "$(cd "$(dirname "$0")" && pwd)/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_one_line_comment < <(printf '%s\n' '. "$REPO/bin/lib/other.sh" # was $REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_comment 1 'IBL5_ISO_DIR'
+iso_tree iso_one_line_commented_out < <(printf '%s\n' '# . "$REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_commented_out 1 'IBL5_ISO_DIR'
+iso_tree iso_one_line_indented < <(printf '%s\n' 'f() {' '    . "$REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' '}' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_indented 1 'IBL5_ISO_DIR'
 iso_tree iso_in_function <<'EOF'
 f() {
     usage_test_isolate "$T/usage"

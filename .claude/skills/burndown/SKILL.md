@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 ---
 
 # /burndown
@@ -54,6 +54,9 @@ the probe failed. The sweep never changes either; ship the worktree or remove it
 A `STALE-PLAN` line names a queued item that has a plan file but no queue entry and no PR.
 When the issue is already closed, the sweep retires the row to skipped and prints `RETIRED`
 in place of `STALE-PLAN`. A failed issue lookup keeps the `STALE-PLAN` line.
+A queued item whose recorded PR was closed unmerged is also retired with a `RETIRED` line once
+its issue is closed and it has no queue entry; otherwise the `CLOSED` line stays.
+A grouped item is retired only when every issue in its group is closed.
 An `OPEN-BY-ISSUE` line names a queued item whose issue an open PR closes from a branch
 automouse did not record. A `PR-UNKNOWN` line means the open-PR lookup failed, and the
 sweep exits 1. Neither line changes the ledger.

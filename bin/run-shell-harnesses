@@ -24,6 +24,8 @@
 #        bin/run-shell-harnesses --select FILE --event E [--out OUT]
 #        bin/run-shell-harnesses --select-from-merge --event E --attempt N [--out OUT]
 #        bin/run-shell-harnesses --self-test
+#        bin/run-shell-harnesses [-j N] --list FILE --leg N [--only "<names>"] --inert-tripwire
+#        bin/run-shell-harnesses [-j N] --probe-inert OUT [<script> ...]
 #   --only "<names>"   run only the leg entries whose script is in names (ALL, NONE,
 #                      or a list; empty runs every entry); a leg with none exits 0
 #   --select FILE   print the harnesses the changed paths in FILE can affect
@@ -32,10 +34,15 @@
 #   --attempt N   the CI run attempt; above 1 selects every harness
 #   --out OUT   write the selection (ALL, NONE, or the harness list) to OUT
 #   --self-test   run the selector's fixture cases
+#   --inert-tripwire   run each listed non-reader in a checkout that fails it on an inert read (Linux)
+#   --probe-inert OUT   write the always-run harnesses that read no inert directory to OUT (Linux)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 # shellcheck source=bin/lib/harness-select.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/harness-select.sh"
+TW_LIB="$(cd "$(dirname "$0")" && pwd)/lib/inert-tripwire.sh"; export TW_LIB
+# shellcheck source=bin/lib/inert-tripwire.sh
+. "$TW_LIB"
 
 usage() { sed -n '/^# Usage:/,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
@@ -147,6 +154,7 @@ END {
 jobs_n=""
 list_file="" leg="" cov_file="" leg_count="" union_spec=""
 select_file="" select_merge="" event="" attempt="" out_file="" only="" only_set=""
+tripwire="" probe_out=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
@@ -165,6 +173,8 @@ while [ $# -gt 0 ]; do
         --attempt) attempt="${2:?--attempt needs a number}"; shift 2 ;;
         --out) out_file="${2:?--out needs a file}"; shift 2 ;;
         --only) [ $# -ge 2 ] || { echo "Usage: --only needs a value" >&2; exit 2; }; only="$2"; only_set=1; shift 2 ;;
+        --inert-tripwire) tripwire=1; shift ;;
+        --probe-inert) probe_out="${2:?--probe-inert needs an output file}"; shift 2 ;;
         --self-test) hs_self_test "$0"; exit $? ;;
         --) shift; break ;;
         -*) echo "Usage: unknown flag $1" >&2; exit 2 ;;
@@ -173,6 +183,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$select_file$select_merge" ] || [ -z "$event$attempt$out_file" ] || { echo "Usage: --event, --attempt and --out go with --select or --select-from-merge" >&2; exit 2; }
 [ -z "$only_set" ] || { [ -n "$list_file" ] && [ -n "$leg" ]; } || { echo "Usage: --only goes with --list and --leg" >&2; exit 2; }
+[ -z "$tripwire" ] || { [ -n "$list_file" ] && [ -n "$leg" ]; } || { echo "Usage: --inert-tripwire goes with --list and --leg" >&2; exit 2; }
+[ -z "$probe_out" ] || [ -z "$list_file$leg$cov_file$union_spec$select_file$select_merge$tripwire" ] || { echo "Usage: --probe-inert takes only -j and scripts" >&2; exit 2; }
+[ -z "$tripwire$probe_out" ] || [ "$(uname -s)" = Linux ] || { echo "run-shell-harnesses: the inert tripwire needs Linux" >&2; exit 2; }
 if [ -n "$select_file$select_merge" ]; then
     [ -z "$select_file" ] || [ -z "$select_merge" ] || { echo "Usage: --select and --select-from-merge are exclusive" >&2; exit 2; }
     [ -n "$event" ] || { echo "Usage: --select and --select-from-merge need --event" >&2; exit 2; }
@@ -207,6 +220,11 @@ if [ -n "$list_file" ] || [ -n "$leg" ]; then
     fi
     set --
     while IFS= read -r e; do set -- "$@" "$e"; done <<<"$entries"
+fi
+if [ -n "$probe_out" ] && [ $# -eq 0 ]; then
+    while IFS= read -r e; do set -- "$@" "$e"; done < <(awk '$1 ~ /^[0-9]+$/ { sub(/^[^[:space:]]+[[:space:]]+/, ""); print }' "$HS_LEGS")
+fi
+if [ -n "$list_file$probe_out" ]; then
     # A harness that reaches a shell gate needs the pinned shfmt, and the gate exits 2
     # without it. Install it once here, and put it on PATH so a harness that moves HOME
     # still finds it.
@@ -226,9 +244,65 @@ fi
 [ -n "$jobs_n" ] || jobs_n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 
 HARNESS_RUN_DIR="$(mktemp -d)"
-trap 'rm -rf "$HARNESS_RUN_DIR"' EXIT
+TW_ROOT=""
+trap 'rm -rf "$HARNESS_RUN_DIR" ${TW_ROOT:+"$TW_ROOT"}' EXIT
 export HARNESS_RUN_DIR
 : >"$HARNESS_RUN_DIR/results.tsv"
+
+entry_script() { # <leg entry>; prints its script path, past any VAR=value words
+    local w
+    for w in $1; do
+        case "$w" in [A-Za-z_]*=*) continue ;; esac
+        printf '%s' "$w"; return 0
+    done
+}
+tripwire_setup() { # <entry ...>; builds one checkout per worker when a listed entry will run
+    local e s i n=0 src dirty t=$SECONDS
+    TW_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/inert-tripwire.XXXXXX")" || return 1
+    for e in "$@"; do
+        s="$(entry_script "$e")"
+        if [ -n "$probe_out" ] || hs_nonreader "$s"; then printf '%s\n' "$s" >>"$TW_ROOT/listed.txt"; n=$((n + 1)); fi
+    done
+    if [ "$n" -eq 0 ]; then rm -rf "$TW_ROOT"; TW_ROOT=""; return 0; fi
+    src="$(git rev-parse --show-toplevel)"
+    dirty="$(git status --porcelain --untracked-files=no)" || { echo "tripwire: git status failed" >&2; return 1; } # untracked-ok: guards a build from HEAD, never gates a removal
+    [ -z "$dirty" ] || { echo "tripwire: commit first, because each checkout is built from HEAD" >&2; return 1; }
+    hs_inert_paths >"$TW_ROOT/inert.txt"
+    [ -s "$TW_ROOT/inert.txt" ] || { echo "tripwire: $HS_COVERS lists no inert path" >&2; return 1; }
+    [ "$n" -le "$jobs_n" ] || n="$jobs_n"
+    for ((i = 1; i <= n; i++)); do
+        tw_slot_make "$src" "$TW_ROOT/slot-$i" || { echo "tripwire: cannot build checkout $i" >&2; return 1; }
+        tw_canary "$TW_ROOT/slot-$i" || return 1
+    done
+    export TW_ROOT
+    echo "tripwire: $n checkouts ready in $((SECONDS - t))s"
+}
+probe_report() { # <entry ...>; prints one verdict per entry and writes the proven non-readers to probe_out
+    local e s key log rc trip ok bad=" " cov
+    for e in "$@"; do
+        s="$(entry_script "$e")"
+        key="$(printf '%s' "$e" | tr '/ =' '___')"; log="$HARNESS_RUN_DIR/$key.log"
+        rc="$(awk -F'\t' -v e="$e" '$1 == e { print $2; exit }' "$HARNESS_RUN_DIR/results.tsv")"
+        trip="$(tr '\n' ' ' 2>/dev/null <"$log.trip" || echo '(no tripwire record)')"
+        ok=0
+        if [ -n "$trip" ]; then echo "READER $e $trip"
+        elif [ "$rc" != 0 ]; then echo "UNKNOWN $e rc=${rc:-none}"; tail -n 5 "$log" | sed 's/^/    /'
+        elif grep -qE '^[[:space:]]*(skip|skipping|SKIP)' "$log"; then echo "UNKNOWN $e self-skip"; tail -n 5 "$log" | sed 's/^/    /'
+        else echo "NONREADER $e"; ok=1; fi
+        [ "$ok" = 1 ] || bad="$bad$s "
+    done
+    hs_cache_open || return 1
+    for e in "$@"; do
+        s="$(entry_script "$e")"
+        case "$bad" in *" $s "*) continue ;; esac
+        hs_nonreader_eligible "$s" || continue
+        cov="$(hs_coverage "$s")" || continue
+        case "$cov" in ALWAYS\ *) printf '%s\n' "$s" ;; esac
+    done | LC_ALL=C sort -u >"$probe_out"
+    hs_cache_close
+    echo "probe: $(wc -l <"$probe_out" | tr -d ' ') proven non-readers written to $probe_out"
+}
+[ -z "$tripwire$probe_out" ] || tripwire_setup "$@" || exit 1
 
 run_one() {
     local script="$1" key log start rc dur
@@ -238,7 +312,13 @@ run_one() {
     log="$HARNESS_RUN_DIR/$key.log"
     start=$SECONDS
     rc=0
-    env "${argv[@]}" >"$log" 2>&1 </dev/null || rc=$?
+    if [ -n "${TW_ROOT:-}" ] && grep -qxF -- "$(entry_script "$script")" "$TW_ROOT/listed.txt"; then
+        # shellcheck source=bin/lib/inert-tripwire.sh
+        . "$TW_LIB"
+        tw_run "$(entry_script "$script")" "$log" "${argv[@]}" || rc=$?
+    else
+        env "${argv[@]}" >"$log" 2>&1 </dev/null || rc=$?
+    fi
     dur=$((SECONDS - start))
     # A noclobber create is an atomic lock; keeps each group block contiguous across
     # workers. Not mkdir: uutils mkdir (Ubuntu 26.04) lets two racing callers both win.
@@ -253,11 +333,12 @@ run_one() {
     rm -f "$HARNESS_RUN_DIR/lock"
     printf '%s\t%s\t%s\n' "$script" "$rc" "$dur" >>"$HARNESS_RUN_DIR/results.tsv"
 }
-export -f run_one
+export -f run_one entry_script
 
 t0=$SECONDS
 printf '%s\0' "$@" | xargs -0 -n 1 -P "$jobs_n" bash -c 'run_one "$1"' _ || true
 wall=$((SECONDS - t0))
+[ -z "$probe_out" ] || { probe_report "$@"; exit $?; }
 
 echo
 printf '%-6s %6s  %s\n' RESULT SECS SCRIPT

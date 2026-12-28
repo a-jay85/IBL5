@@ -411,6 +411,9 @@ h_contains "held_corrupt: corrupt marker is DM'd" "$(dms)" "PR #26"
 h_exists "held_corrupt: done marker written" "$STATE/done/26.row1"
 
 # --- 21: usage errors, watchdog, concurrent lock ------------------------------------
+HELP_OUT="$("$BASH" "$RUN_SRC" --help)"
+h_contains "--help prints the whole exit-code list" "$HELP_OUT" "129, 130 or 143 stopped by HUP, INT or TERM."
+h_eq "--help stops at the exit codes" 0 "$(printf '%s\n' "$HELP_OUT" | grep -c 'Portable\|BASH_VERSINFO')"
 mk_case usage; set_since 0
 run_exec --bogus
 h_eq "usage: --bogus exits 2" 2 "$RC"
@@ -474,6 +477,197 @@ mk_prs 15 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac agent-row] — 
 run_exec --step-timeout 1
 h_contains "cap_hung: a hung agent-row step still times out" "$(dms)" "Row 1 [auto:mac agent-row]: timeout"
 unset PMR_USAGE_ZONE
+
+# --- 21c: a stopped runner takes its step with it, then drops the lock -------------
+# A launchd stop signals the job's process group, and the step runs in its own group.
+# alive <pid>: a zombie counts as dead.
+alive() {
+    local s; s="$(ps -o stat= -p "$1" 2>/dev/null)" || return 1
+    case "$s" in ''|*Z*) return 1 ;; esac
+}
+# group_alive <pgid>: live pids in the group; zombies do not count here either.
+group_alive() { ps -A -o pid= -o pgid= -o stat= | awk -v g="$1" '$2 == g && $3 !~ /Z/ { print $1 }'; }
+# stop_case <name> <group|parent|pid> <signal> <plain|deaf>
+#   group  signal the runner's process group
+#   parent the runner is a child of a trap-less shell, as under bin/pr-cycle-tick
+#   pid    signal the runner alone, so only its own trap can reach the step and watchdog
+#   deaf   the step ignores the signals, so the runner must escalate to KILL
+stop_case() {
+    local name="$1" how="$2" sig="$3" deaf="" job child="" runner="" sgrp="" early=0 rc=0 _i
+    local cmd
+    [ "$4" = deaf ] && deaf="trap '' TERM INT HUP"
+    mk_case "$name"; set_since 0
+    printf '#!/bin/bash\n%s\nsleep 60 &\necho $! > "$HOME/stop.tmp" && mv "$HOME/stop.tmp" "$HOME/stop.pid"\nwait\n' "$deaf" > "$T/bin/post-merge-steps/slow-step"
+    mk_prs 16 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac slow-step] — x' '- **Row 2** [auto:mac ok-step] — x')"
+    cmd=("$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json")
+    # shellcheck disable=SC2016  # expanded by the parent shell; the `; :` stops it from exec'ing the runner
+    [ "$how" != parent ] || cmd=("$BASH" -c '"$@"; :' parent "${cmd[@]}")
+    HOME="$T/home" perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec @ARGV or exit 127' "${cmd[@]}" > "$T/run.out" 2>&1 &
+    job=$!
+    for _i in $(seq 1 100); do [ -s "$T/home/stop.pid" ] && break; sleep 0.1; done
+    child="$(cat "$T/home/stop.pid" 2>/dev/null || true)"
+    runner="$(cat "$STATE/lock/pid" 2>/dev/null || true)"
+    if [ -z "$child" ] || [ -z "$runner" ]; then
+        h_fail "$name: the step never started: $(cat "$T/run.out")"
+        kill -KILL -- "-$job" 2>/dev/null; wait "$job" 2>/dev/null; return 0
+    fi
+    sgrp="$(ps -o pgid= -p "$child" | tr -d ' ')"
+    case "$how" in
+        group) kill -"$sig" -- "-$job" ;;
+        parent) kill -"$sig" "$job"; kill -"$sig" -- "-$job" ;;
+        pid) kill -"$sig" "$runner" ;;
+    esac
+    # Read the lock first, then the child: a gone lock with a live child is an early release.
+    for _i in $(seq 1 100); do
+        if [ ! -e "$STATE/lock" ] && alive "$child"; then early=1; fi
+        if ! alive "$runner" && ! alive "$child"; then break; fi
+        sleep 0.05
+    done
+    h_eq "$name: step child is dead" 0 "$(alive "$child" && echo 1 || echo 0)"
+    h_eq "$name: runner exited" 0 "$(alive "$runner" && echo 1 || echo 0)"
+    h_eq "$name: lock never released while the step child lived" 0 "$early"
+    h_absent "$name: lock released" "$STATE/lock"
+    h_eq "$name: nothing left in the runner's group (watchdog gone)" "" "$(group_alive "$job")"
+    h_absent "$name: stopped row has no done marker" "$STATE/done/16.row1"
+    h_eq "$name: the next row did not run" "" "$(calls)"
+    h_eq "$name: a stop sends no DM" "" "$(dms)"
+    kill -KILL -- "-$sgrp" 2>/dev/null; kill -KILL -- "-$job" 2>/dev/null
+    wait "$job" 2>/dev/null || rc=$?
+    # Under `parent` the status belongs to the parent shell, not the runner.
+    [ "$how" = parent ] || h_eq "$name: runner exit status" "$((128 + $(kill -l "$sig")))" "$rc"
+}
+# A plain `timeout` puts its command in a new process group, which the stop never signals.
+# bare_timeouts <file>...: each call without --foreground; comments and sqlite's `.timeout` do not count.
+# It reads one call at a time, and an option that takes a value (-s, -k) does not end the call.
+bare_timeouts() {
+    awk '
+        /^[[:space:]]*#/ { next }
+        {
+            rest = $0; prev = ""
+            while (match(rest, /g?timeout[[:space:]]+/)) {
+                before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : prev
+                rest = substr(rest, RSTART + RLENGTH); prev = " "
+                if (before ~ /[[:alnum:]_.-]/) continue
+                fg = 0; tail = rest
+                while (tail ~ /^-/) {
+                    opt = tail; sub(/[[:space:]].*/, "", opt)
+                    if (opt == "--foreground" || opt ~ /^-[a-z]*f/) fg = 1
+                    if (!sub(/^[^[:space:]]+[[:space:]]+/, "", tail)) tail = ""
+                    if (opt ~ /^-[a-z]*[sk]$/ || opt == "--signal" || opt == "--kill-after")
+                        if (!sub(/^[^[:space:]]+[[:space:]]+/, "", tail)) tail = ""
+                }
+                if (!fg && tail ~ /^[0-9"$\047]/) print FILENAME ":" FNR ": " $0
+            }
+        }' "$@"
+}
+printf '%s\n' 'timeout 600 python3 x' 'x="$(cd y && gtimeout -k 5 "$N" z)"' 'timeout -s KILL 600 c' \
+    'timeout --signal TERM 600 c' 'timeout --foreground 9 a; timeout 600 b' 'timeout --kill-after=5 9 a' > "$SCRATCH/bare-timeouts"
+h_eq "bare_timeouts: finds every plain call" "1 2 3 4 5 6" "$(bare_timeouts "$SCRATCH/bare-timeouts" | cut -d: -f2 | xargs)"
+printf '%s\n' 'timeout --foreground 9 a' 'timeout -k 5 --foreground 9 a' 'timeout --signal KILL --foreground 9 a' '# timeout 5 b' \
+    'q -cmd ".timeout 5000"' 'log "timeout reached"' > "$SCRATCH/foreground-timeouts"
+h_eq "bare_timeouts: passes foreground calls, comments and prose" "" "$(bare_timeouts "$SCRATCH/foreground-timeouts")"
+h_eq "no post-merge step hides a command from a stop behind plain timeout" "" "$(bare_timeouts "$SCRIPT_DIR"/post-merge-steps/*)"
+stop_case stop_group group TERM plain
+stop_case stop_group_deaf group TERM deaf
+stop_case stop_parent parent TERM deaf
+stop_case stop_pid_term pid TERM plain
+stop_case stop_pid_int pid INT plain
+stop_case stop_pid_hup pid HUP plain
+
+# limited (jsb-parity-switch): the limit must reach the command's own children, not only the command.
+sed -n '/^tree_pids() {/,/^}/p; /^limited() {/,/^}/p; /^freeze_tree() {/,/^}/p' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" > "$SCRATCH/limited.sh"
+cat > "$SCRATCH/deep.sh" <<'EOF'
+#!/bin/bash
+[ "$2" != deaf ] || trap '' TERM
+bash -c 'sleep 60 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait' deep "$1" &
+while :; do wait; sleep 0.1; done
+EOF
+limited_case() {   # <plain|deaf>
+    local rc=0 pidf="$SCRATCH/deep.$1.pid"
+    bash -c '. "$1"; limited 2 bash "$2" "$3" "$4"' limited "$SCRATCH/limited.sh" "$SCRATCH/deep.sh" "$pidf" "$1" >/dev/null || rc=$?
+    h_eq "limited $1: past the limit it returns 124" 124 "$rc"
+    h_exists "limited $1: the grandchild had started" "$pidf"
+    h_eq "limited $1: the grandchild is dead too" 0 "$(alive "$(cat "$pidf")" && echo 1 || echo 0)"
+    kill -KILL "$(cat "$pidf")" 2>/dev/null
+}
+cat > "$SCRATCH/orphan.sh" <<'EOF'
+#!/bin/bash
+# The middle process exits, so the sleep is no longer below this script.
+bash -c 'sleep 60 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; sleep 1' orphan "$1" &
+while :; do wait; sleep 0.1; done
+EOF
+limited_case plain
+limited_case deaf
+cp "$SCRATCH/orphan.sh" "$SCRATCH/deep.sh"
+limited_case orphan
+h_eq "jsb-parity-switch: no pipe waits on a limited command" 0 \
+    "$(grep -vE '^[[:space:]]*#' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" | grep -cE '(\$\(|`).*limited [0-9]|limited [0-9].*[^|]\|[^|]')"
+# A command that ignores TERM can start children during the grace; the KILL must reach those too.
+cat > "$SCRATCH/spawner.sh" <<'EOF'
+#!/bin/bash
+trap '' TERM
+while :; do sleep 60 & echo $! >> "$1"; sleep 1; done
+EOF
+rc=0; bash -c '. "$1"; limited 1 bash "$2" "$3"' limited "$SCRATCH/limited.sh" "$SCRATCH/spawner.sh" "$SCRATCH/spawned" >/dev/null || rc=$?
+left=0; while read -r p; do if alive "$p"; then left=$((left + 1)); kill -KILL "$p" 2>/dev/null; fi; done < "$SCRATCH/spawned"
+h_eq "limited: children started during the grace are dead too" "124 0" "$rc $left"
+h_eq "limited: the spawner started children during the grace" 1 "$([ "$(wc -l < "$SCRATCH/spawned")" -ge 4 ] && echo 1 || echo 0)"
+# The limit is real time: a slow ps must not stretch it.
+mkdir -p "$SCRATCH/slowps"
+printf '#!/bin/bash\nsleep 1\nPATH="%s" exec ps "$@"\n' "$PATH" > "$SCRATCH/slowps/ps"; chmod +x "$SCRATCH/slowps/ps"
+t0=$SECONDS; rc=0; PATH="$SCRATCH/slowps:$PATH" bash -c '. "$1"; limited 4 sleep 60' limited "$SCRATCH/limited.sh" || rc=$?
+h_eq "limited: a slow process listing does not stretch the limit" "124 1" "$rc $([ $((SECONDS - t0)) -lt 18 ] && echo 1 || echo 0)"
+rc=0; out="$(bash -c '. "$1"; limited 20 bash -c "echo hi; exit 3"' limited "$SCRATCH/limited.sh")" || rc=$?
+h_eq "limited: a command inside the limit keeps its output and status" "hi 3" "$out $rc"
+
+# A stop must not lose the DM for a failure whose done marker is already written.
+mk_case stop_owed; set_since 0
+printf '#!/bin/bash\nsleep 60 &\necho $! > "$HOME/stop.tmp" && mv "$HOME/stop.tmp" "$HOME/stop.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
+printf '#!/bin/bash\nexit 1\n' > "$T/bin/post-merge-steps/ok-step"
+mk_prs 17 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x' '- **Row 2** [auto:mac slow-step] — x')"
+HOME="$T/home" "$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json" > "$T/run.out" 2>&1 &
+job=$!
+for _i in $(seq 1 100); do [ -s "$T/home/stop.pid" ] && break; sleep 0.1; done
+kill -TERM "$job"; wait "$job" 2>/dev/null
+h_exists "stop_owed: row 1 has its done marker" "$STATE/done/17.row1"
+h_absent "stop_owed: the stopped row has none" "$STATE/done/17.row2"
+h_contains "stop_owed: row 1's failure is saved for the next tick" "$(cat "$STATE"/pending-dm/17.*.txt 2>/dev/null)" "Row 1 [auto:mac ok-step]: exit-1"
+
+# The same for a held row: its marker is written, then the stop lands during the DM.
+mk_case stop_owed_held; set_since 0; mkdir -p "$STATE/held"
+printf '%s\n' "$((NOW - 90 * 86400))" > "$STATE/held/18.row2"
+printf '#!/bin/bash\ncat > /dev/null\nkill -TERM "$PPID"\nexit 1\n' > "$T/bin/discord-dm"; chmod +x "$T/bin/discord-dm"
+printf '[]\n' > "$T/prs.json"
+HOME="$T/home" "$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json" > "$T/run.out" 2>&1
+h_exists "stop_owed_held: the row has its done marker" "$STATE/done/18.row2"
+h_contains "stop_owed_held: its DM is saved for the next tick" "$(cat "$STATE"/pending-dm/18.row2.*.txt 2>/dev/null)" "Row 2 [auto:mac agent-row]: held-expired"
+
+# spawn_stop_case <name> <STEP_PID|STEP_WD>: TERM lands after a launch and before that pid is saved.
+# The case's own copy of the runner signals itself on the line before the assignment.
+spawn_stop_case() {
+    local name="$1" var="$2" job child="" rc=0 _i
+    mk_case "$name"; set_since 0
+    printf '#!/bin/bash\nsleep 60 &\necho $! > "$HOME/stop.tmp" && mv "$HOME/stop.tmp" "$HOME/stop.pid"\nwait\n' > "$T/bin/post-merge-steps/slow-step"
+    mk_prs 16 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac slow-step] — x')"
+    awk -v v="$var" 'index($0, v "=$!") {
+        print "for _s in $(seq 1 100); do [ -s \"$HOME/stop.pid\" ] && break; sleep 0.1; done; : > \"$HOME/injected\"; kill -TERM $$"
+    } { print }' "$T/bin/post-merge-run" > "$T/runner.tmp" && cat "$T/runner.tmp" > "$T/bin/post-merge-run"
+    HOME="$T/home" perl -e 'setpgrp(0, 0); exec @ARGV or exit 127' "$BASH" "$T/bin/post-merge-run" --tick --prs-json "$T/prs.json" > "$T/run.out" 2>&1 &
+    job=$!
+    for _i in $(seq 1 200); do alive "$job" || break; sleep 0.1; done
+    child="$(cat "$T/home/stop.pid" 2>/dev/null || true)"
+    h_eq "$name: the stop was injected once the step ran" 1 "$([ -n "$child" ] && [ -e "$T/home/injected" ] && echo 1 || echo 0)"
+    h_eq "$name: step child is dead" 0 "$([ -n "$child" ] && alive "$child" && echo 1 || echo 0)"
+    h_eq "$name: nothing left in the runner's group (watchdog gone)" "" "$(group_alive "$job")"
+    h_absent "$name: lock released" "$STATE/lock"
+    h_absent "$name: stopped row has no done marker" "$STATE/done/16.row1"
+    [ -z "$child" ] || kill -KILL "$child" 2>/dev/null
+    kill -KILL -- "-$job" 2>/dev/null
+    wait "$job" 2>/dev/null || rc=$?
+    h_eq "$name: runner exit status" 143 "$rc"
+}
+spawn_stop_case stop_spawn_step STEP_PID
+spawn_stop_case stop_spawn_watchdog STEP_WD
 
 mk_case lock_live; set_since 0
 mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"

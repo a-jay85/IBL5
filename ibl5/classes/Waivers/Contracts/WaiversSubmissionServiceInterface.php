@@ -18,6 +18,11 @@ namespace Waivers\Contracts;
 interface WaiversSubmissionServiceInterface
 {
     /**
+     * Shown whenever a waiver move or the Waivers page is requested in Olympics context.
+     */
+    public const OLYMPICS_REFUSAL = 'Waiver moves are not available in the Olympics.';
+
+    /**
      * Process a waiver add/waive submission on behalf of the verified acting team.
      *
      * Roster counts are recomputed server-side from the verified team's roster (backlog#1538);

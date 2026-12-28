@@ -110,7 +110,12 @@ echo "Running migrations..."
 "$REPO_ROOT/bin/db-migrate" "$DB_CONTAINER" "$MIGRATIONS_DIR" "$TEST_DB"
 
 echo "Applying db-seed.sql..."
-db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD "$TEST_DB" < "$DB_SEED"
+if ! db_exec_stdin_stream "$DB_CONTAINER" $DB_CMD "$TEST_DB" < "$DB_SEED"; then
+    echo "Error: importing db-seed.sql into $TEST_DB on $DB_CONTAINER failed. The database is missing seed data." >&2
+    echo "  Fix the error printed above (if there is none, check the container: docker logs $DB_CONTAINER)." >&2
+    echo "  Then re-run: bin/db-test-up${WORKTREE_NAME:+ $WORKTREE_NAME}" >&2
+    exit 1
+fi
 
 echo ""
 echo "=== $TEST_DB database ready ==="

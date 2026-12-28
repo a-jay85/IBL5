@@ -708,7 +708,7 @@ usage_session_started() {
 # rc 0: start. rc 10: paused before start (marker written).
 # No usable usage data fails open.
 usage_prestart_gate() {
-    local runner="${1:-}" sid="${2:-}" rbin="${3:-}" body rc zone blind=0
+    local runner="${1:-}" sid="${2:-}" rbin="${3:-}" body rc zone blind=0 holder
     body=$(usage_fetch 45); rc=$?
     if [ "$rc" -eq 1 ] || [ -z "$body" ]; then
         usage_log "prestart-fail-open reason=no-usage runner=$runner"
@@ -730,10 +730,12 @@ usage_prestart_gate() {
     [ "$blind" -eq 1 ] || usage_episode_end stale-usage "stale-usage episode end"
     zone=$(usage_zone "$body")
     [ "$zone" = "normal" ] && return 0
-    [ "$(usage_token_holder)" = "$sid" ] && return 0
+    # Read once, so the logged holder is the value that decided.
+    holder=$(usage_token_holder)
+    [ "$holder" = "$sid" ] && return 0
     if usage_marker_write "$sid" "$runner" "$rbin" usage-pause "$zone" \
         "$(usage_zone_pct "$body")" seven_day "$(usage_resets_epoch "$body" seven_day)"; then
-        usage_log "prestart-pause runner=$runner sid=$sid zone=$zone"
+        usage_log "prestart-pause runner=$runner sid=$sid zone=$zone holder=${holder:-none}"
         return 10
     fi
     usage_log "prestart-fail-open reason=marker-write-failed runner=$runner"

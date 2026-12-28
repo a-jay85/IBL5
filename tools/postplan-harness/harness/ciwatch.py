@@ -122,6 +122,7 @@ class CiOutcome:
     head_sha: str = ""
     diverged: bool = False
     stacked_child: object = None   # gitutil.Reconcile when a merged stacked child moved the head; caller restarts review
+    error_kind: str = "remote-head-diverged"   # meaningful only when diverged
 
 
 CI_TERMINAL = ("success", "failure")     # statuses that may be reused at Phase 7
@@ -153,6 +154,7 @@ class BackgroundWatch:
     status: str = ""
     failed: list[str] = field(default_factory=list)
     evidence: str = ""
+    error_kind: str = "remote-head-diverged"   # meaningful only when status == "diverged"
     verify_head: bool = False
     gh_cmd: "list[str] | None" = None
     remote_sha: str = ""
@@ -586,7 +588,7 @@ def start_background_watch(worktree: str, pr: int | None, sha: str | None,
         if r.action == "diverged":
             bg = BackgroundWatch(sha=sha, pr=int(pr), worktree=worktree,
                                  path=outcome_path(out_dir, sha), started=time.time(),
-                                 remote_sha=r.remote_sha)
+                                 remote_sha=r.remote_sha, error_kind=r.error_kind)
             _write_outcome(bg, "diverged", [], r.evidence)
             return bg
         if r.action == "synced":
@@ -736,7 +738,8 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
             pr, sha, local_head, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
             allow_stacked_child=allow_stacked_child and local_head == sha)
         if r.action == "diverged":
-            return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, diverged=True)
+            return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, diverged=True,
+                             error_kind=r.error_kind)
         if r.action == "stacked-child":  # worktree already reset to the child merge
             return CiOutcome(-1, [], r.evidence, head_sha=r.remote_sha, stacked_child=r)
         if r.action == "synced":
@@ -770,7 +773,8 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
             pr, sha, restart_local, None, worktree, gh_cmd=gh_cmd, run_git=run_git,
             allow_stacked_child=allow_stacked_child and restart_local == sha)
         if r2.action == "diverged":
-            return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, diverged=True)
+            return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, diverged=True,
+                             error_kind=r2.error_kind)
         if r2.action == "stacked-child":
             return CiOutcome(-1, [], r2.evidence, head_sha=r2.remote_sha, stacked_child=r2)
         new_sha = r2.remote_sha if r2.remote_sha else sha
@@ -786,7 +790,8 @@ def watch_or_reuse(worktree: str, pr: int, sha: str | None, out_dir: str | None,
         bg2.done.wait(timeout=max(remaining2, 0))
         reap_background_watch(bg2)
         if bg2.status == "diverged":
-            return CiOutcome(-1, [], bg2.evidence, head_sha=bg2.remote_sha, diverged=True)
+            return CiOutcome(-1, [], bg2.evidence, head_sha=bg2.remote_sha, diverged=True,
+                             error_kind=bg2.error_kind)
         sha = bg2.sha
         got2 = read_outcome(out_dir, sha)
         if got2 is not None:

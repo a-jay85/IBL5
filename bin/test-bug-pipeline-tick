@@ -451,8 +451,8 @@ fi
 
 # ── P6: the driver writes a liveness heartbeat at tick start ──────────────────
 # bin/bug-pipeline-check reads this file; without it launchctl can report 1828 clean
-# ticks while the driver never actually started. Epoch-only by contract — a formatted
-# timestamp here would re-import the host-local date -j skew the checker exists to detect.
+# ticks while the driver never actually started. Epoch-only by contract, so the checker
+# compares it by integer subtraction and never has to parse a timestamp.
 bpt_reset
 export BUG_PIPELINE_TICK_HEARTBEAT="$STUB/tick-heartbeat"
 rm -f "$BUG_PIPELINE_TICK_HEARTBEAT"

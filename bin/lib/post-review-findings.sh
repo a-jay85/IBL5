@@ -1,7 +1,12 @@
 # Shared posting helper for code-review & security-audit findings — converts a
 # JSON findings array into resolvable inline GitHub review threads (important
 # findings on a diff line) and one plain issue comment for every other finding.
-# Sourced by /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
+# Sourced by /pr-review Step 7 and /security-audit Step 7 to post findings.
+# The post-plan harness (tools/postplan-harness/harness/adapters/ghad.py) sources
+# it only for review threads: prf_review_threads, list_trusted_open_threads,
+# resolve_review_finding and reply_review_thread. Post-plan writes its own findings
+# into its sticky verdict comment from Python (harness/fidelity.py compose_sticky),
+# so routing changes here do not affect them.
 #
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #
@@ -56,11 +61,42 @@ def prf_safe: gsub("<!--"; "<!\u200b--");
 def prf_bc: (.bug_class | if type == "string" then prf_safe else "" end);
 def prf_oi: (.other_instances | if type == "array" then map(select(type == "string") | prf_safe) else [] end);
 def prf_agent_line: ((.agent // "") | tostring | if test("^[A-Za-z0-9_-]{1,32}$") then "<!-- agent: " + . + " -->\n" else "" end);
-def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + "**" + prf_word + "**"
+def prf_headline: "**" + prf_word + "**"
   + (if (prf_bc | length) > 0 then " · bug class: `" + prf_bc + "`" else "" end)
   + (if (prf_oi | length) > 0 then " · other instances: " + (prf_oi | map("`" + . + "`") | join(", ")) else "" end)
   + "\n\n";
+def prf_header_with($agent_line): "<!-- label: " + prf_label + " -->\n<!-- score: " + (prf_score|tostring) + " -->\n" + $agent_line + prf_headline;
 def prf_header: prf_header_with("");'
+
+# A finding is already in an open thread when path, line and bug class all match.
+# The class is read back from the header prf_header_with writes, so a thread some
+# other tool or a person opened never matches. A finding with no class never matches,
+# because the header then names no class.
+# shellcheck disable=SC2016  # jq program, not shell expansion
+PRF_JQ_DUP='def prf_thread_head: ((.body // "") | gsub("\r\n"; "\n")) as $b
+  | "\\A<!-- label: important -->\n<!-- score: [0-9.]+ -->\n(<!-- agent: [A-Za-z0-9_-]{1,32} -->\n)?" as $re
+  | if ($b | test($re)) then ($b | sub($re; "")) else "" end;
+def prf_in_thread($t): prf_bc as $bc
+  | ("**Important** · bug class: `" + $bc + "`") as $h
+  | ($t | prf_thread_head) as $head
+  | ($t.path == .path)
+    and (($t.line | tostring) == (.line | tostring))
+    and (($head | startswith($h + "\n")) or ($head | startswith($h + " · other instances: ")));'
+
+# _prf_pr_diff PR_NUMBER
+#   The PR diff on stdout, gh's error on stderr, gh's return code. gh refuses a
+#   diff with terminal escape sequences without --allow-escape-sequences; a gh
+#   that predates the flag rejects it, so that case retries the plain call.
+#   Redirect stdout to a file or a pipe: the diff is raw.
+_prf_pr_diff() {
+    local err rc=0
+    { err="$("$GH_CMD" pr diff "$1" --allow-escape-sequences 2>&1 1>&3 3>&-)" || rc=$?; } 3>&1
+    case "$err" in
+        *'unknown flag: --allow-escape-sequences'*) "$GH_CMD" pr diff "$1"; return ;;
+    esac
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$rc"
+}
 
 # prf_diff_right_lines PR_NUMBER
 #   Emits "path<TAB>line" for every right-side (context or added) line in the
@@ -72,7 +108,7 @@ prf_diff_right_lines() {
     if [ -n "$diff_file" ]; then
         cat "$diff_file"
     else
-        "$GH_CMD" pr diff "$pr"
+        _prf_pr_diff "$pr"
     fi | awk -v mode="$mode" '
         /^diff --git / { cur_file = "" }
         /^\+\+\+ b\// {
@@ -101,9 +137,30 @@ prf_diff_right_lines() {
     '
 }
 
+# _prf_split_open_dups PR INLINE_FILE DUP_FILE
+#   Moves each finding that an open trusted thread already carries from
+#   INLINE_FILE to DUP_FILE. When the threads cannot be listed (API error, the
+#   100-thread cap, a jq error) INLINE_FILE stays as it is and every finding
+#   posts: a second thread costs less than a lost finding. Always returns 0.
+_prf_split_open_dups() {
+    local pr="$1" inline="$2" dup="$3" threads
+    printf '[]\n' > "$dup"
+    if ! threads=$(list_trusted_open_threads "$pr") \
+        || ! printf '%s\n' "$threads" > "$dup.threads" \
+        || ! jq --slurpfile threads "$dup.threads" "$PRF_JQ_LABEL$PRF_JQ_DUP"'
+                map(. as $f | . + {_dup: any($threads[]; . as $t | $f | prf_in_thread($t))})' \
+            "$inline" > "$dup.marked"; then
+        printf 'WARN: could not compare findings with the open threads on PR %s; posting every inline finding.\n' "$pr" >&2
+        return 0
+    fi
+    jq '[.[] | select(._dup) | del(._dup)]' "$dup.marked" > "$dup"
+    jq '[.[] | select(._dup | not) | del(._dup)]' "$dup.marked" > "$inline"
+}
+
 # post_review_findings PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
 #   Partitions findings by label and by whether path:line is in the PR diff.
 #   Important and on-diff → one atomic batch review POST (inline threads).
+#   An important finding an open trusted thread already carries → the plain comment.
 #   Everything else (nit, pre-existing, file-level line 0, out-of-diff) → one
 #     plain gh pr comment naming the file for every entry (only the nit cap
 #     drops findings, and nothing is anchored by guess).
@@ -147,8 +204,12 @@ post_review_findings() {
     # built from this one file.
     local diff_file="$tmp/pr.diff"
     local added_file="$tmp/added.json" demoted_file="$tmp/demoted.json"
-    if ! "$GH_CMD" pr diff "$pr" > "$diff_file" 2>/dev/null || [ ! -s "$diff_file" ]; then
-        printf 'WARN: could not fetch diff for PR %s; labeling pre-existing findings as important.\n' "$pr" >&2
+    local diff_err="$tmp/pr.diff.err"
+    if ! _prf_pr_diff "$pr" > "$diff_file" 2> "$diff_err" || [ ! -s "$diff_file" ]; then
+        local diff_reason=""
+        IFS= read -r diff_reason < "$diff_err" || true
+        printf 'WARN: could not fetch diff for PR %s (%s); labeling pre-existing findings as important.\n' \
+            "$pr" "${diff_reason:-empty diff}" >&2
         : > "$diff_file"
         jq 'map(if .label == "pre-existing" then .label = "important" else . end)' \
             "$findings_file" > "$demoted_file"
@@ -215,6 +276,12 @@ post_review_findings() {
     jq "$prf_keep_imp" "$file_file" > "$file_imp_file"
     jq "$PRF_JQ_LABEL"'[.[] | select(prf_label != "important")]' "$findings_file" > "$low_file"
 
+    # An important finding that an open trusted thread already carries opens no
+    # second thread. It moves to the plain comment, so its text is never lost.
+    local dup_file="$tmp/dup.json" dup_count
+    _prf_split_open_dups "$pr" "$inline_file" "$dup_file"
+    dup_count=$(jq 'length' "$dup_file")
+
     local on_count off_count file_count low_count
     on_count=$(jq 'length' "$inline_file")
     off_count=$(jq 'length' "$off_imp_file")
@@ -254,16 +321,17 @@ ${PRF_FOOTER}"
             "repos/${REPO_SLUG}/pulls/${pr}/reviews" \
             --input "$payload_file"; then
             # The inline review never posted, so no thread anchors these findings.
-            prf_unanch=$(( prf_unanch + prf_on_imp ))
+            # A duplicate keeps its open thread, so only the new ones count.
+            prf_unanch=$(( prf_unanch + on_count ))
             prf_rc=1
         fi
     fi
 
     # One plain comment for everything that opens no inline thread: important
     # findings off a diff line, and every nit or pre-existing finding.
-    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ] || [ "$low_count" -gt 0 ]; then
+    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ] || [ "$low_count" -gt 0 ] || [ "$dup_count" -gt 0 ]; then
         local fallback_file="$tmp/fallback.txt"
-        local fallback_count=$((file_count + off_count + low_count))
+        local fallback_count=$((file_count + off_count + low_count + dup_count))
         {
             printf '### %s\n\n' "$title"
             printf 'Found %d issue(s) not posted as inline threads:\n\n' "$fallback_count"
@@ -275,6 +343,12 @@ ${PRF_FOOTER}"
             if [ "$off_count" -gt 0 ]; then
                 printf '**Findings on lines not present in the diff**\n\n'
                 jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_imp_file"
+                printf '\n'
+            fi
+            if [ "$dup_count" -gt 0 ]; then
+                # No label or score marker here: the open thread is the record.
+                printf '**Already in an open review thread**\n\n'
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line | tostring | prf_safe)` — " + (.value|prf_headline) + (.value.body // "" | tostring | prf_safe) + "\n"' "$dup_file"
                 printf '\n'
             fi
             if [ "$low_count" -gt 0 ]; then

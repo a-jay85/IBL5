@@ -1,6 +1,6 @@
 ---
 description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only when the slim review seat is clean, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-22
+last_verified: 2026-12-23
 ---
 
 # Auto-Commit
@@ -13,7 +13,7 @@ If the auto-commit Stop hook nudges you mid-task, answer in one line and stop.
 
 ## Closing a backlog issue
 
-When a PR fully fixes a backlog issue, its body needs `Closes a-jay85/IBL5-backlog#N`, one keyword per issue. Post-plan writes it only from a plan's `closes` bullets. With no plan, add it with `gh pr edit` once the PR is open, and check it. Syntax and check: `.claude/skills/backlog/SKILL.md` § Close on merge.
+When a PR fully fixes a backlog issue, its body needs `Closes a-jay85/IBL5-backlog#N`, one keyword per issue. Post-plan writes it from a plan's `closes` bullets. With no plan, fire `bin/post-plan-now --auto --closes <N>`. Syntax and check: `.claude/skills/backlog/SKILL.md` § Close on merge.
 
 ## Amend vs new commit
 

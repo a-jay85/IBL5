@@ -51,7 +51,7 @@ class WaiversSubmissionService implements WaiversSubmissionServiceInterface
         // backlog#2671: waivers are IBL-only. In Olympics context the roster count, cap total and
         // team lock would read Olympics tables, so refuse before any lock, read or write.
         if ($this->leagueContext->isOlympics()) {
-            return ['success' => false, 'error' => 'Waiver moves are not available in the Olympics.'];
+            return ['success' => false, 'error' => self::OLYMPICS_REFUSAL];
         }
 
         // Acting team is the verified session team — never read from POST (IDOR fix D-08).

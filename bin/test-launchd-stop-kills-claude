@@ -1,0 +1,427 @@
+#!/usr/bin/env bash
+# Stop-behaviour harness for the runners that call claude, post-plan-now or
+# postplan-fix under a time limit (backlog#2745). Removing a launchd job signals
+# the job's shell and its process group. Plain GNU timeout leaves that group, so
+# its command survives. Every case takes its code from the production file.
+#
+# Usage: bin/test-launchd-stop-kills-claude [--case <name>] [--launchd]
+#   no --launchd  emulates the stop (own session, TERM the shell, signal the group)
+#   --launchd     uses a real launchctl submit / remove (macOS only)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+CASES=(direct-sites helper-sites fleet-relay fleet-rc fleet-tree-list fleet-callsites
+    automouse-run-function automouse-run-detached)
+LAUNCHD=0
+ONLY=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --launchd) LAUNCHD=1; shift ;;
+        --case) [ "$#" -ge 2 ] || { echo "--case needs a name" >&2; exit 2; }; ONLY="$2"; shift 2 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+if [ -n "$ONLY" ]; then
+    known=0
+    for c in "${CASES[@]}"; do [ "$c" = "$ONLY" ] && known=1; done
+    [ "$known" = 1 ] || { echo "unknown case: $ONLY" >&2; exit 2; }
+fi
+if [ "$LAUNCHD" = 1 ] && [ "$(uname -s)" != Darwin ]; then
+    echo "SKIP: --launchd needs macOS"
+    exit 0
+fi
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$(mktemp -d)"
+STUBBIN="$WORK/stubbin"
+STUB="$WORK/stub-claude"
+STUB_PPN="$WORK/stub-ppn"
+JOB_PATH="$STUBBIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+FLEET="$REPO/bin/post-plan-fleet"
+FAILED=0
+# Seconds to wait for the stub to die after the stop. The emulated stop has already
+# signalled the group, so a survivor shows at once, and a failing case must end inside
+# the 30 s that plan-checks allows. launchctl remove returns before its job is gone.
+DEATH_WAIT_SECS=8
+[ "$LAUNCHD" = 0 ] || DEATH_WAIT_SECS=35
+# The stubs stand in for post-plan-now; keep the usage gate off the real state anyway.
+. "$REPO/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$WORK/usage"
+
+cleanup() {
+    local f pid
+    for f in "$WORK"/*.label; do
+        [ -e "$f" ] || continue
+        launchctl remove "$(cat "$f")" 2>/dev/null || true
+    done
+    for f in "$WORK"/*.jobpid; do
+        [ -e "$f" ] || continue
+        pid="$(cat "$f")"
+        kill -KILL -- "-$pid" 2>/dev/null || true
+    done
+    for f in "$WORK"/*.pid; do
+        [ -e "$f" ] || continue
+        pid="$(cat "$f")"
+        [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null || true
+    done
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# ── stubs ────────────────────────────────────────────────────────────────────
+mkdir -p "$STUBBIN"
+cat > "$STUB" <<'EOS'
+#!/usr/bin/env bash
+echo $$ > "$PIDFILE"
+exec sleep 60
+EOS
+# Runs claude the way tools/postplan-harness/harness/adapters/llm.py does: its own
+# session, killed in finally.
+cat > "$WORK/stub-harness.py" <<'EOS'
+import os, signal, subprocess, sys, time
+child = subprocess.Popen([os.environ["STUB"]], start_new_session=True)
+
+def slow_cleanup(*_):
+    """Like runner.py's SIGTERM handler: kill claude first, then clean up for a while."""
+    os.killpg(child.pid, signal.SIGKILL)
+    time.sleep(7)
+    open(os.environ["PIDFILE"] + ".cleaned", "w").close()
+    os._exit(143)
+
+if os.environ.get("HARNESS_MODE") == "ignore":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+elif os.environ.get("HARNESS_MODE") == "slow":
+    signal.signal(signal.SIGTERM, slow_cleanup)
+else:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+try:
+    child.wait()
+finally:
+    os.killpg(child.pid, signal.SIGKILL)
+EOS
+cat > "$STUB_PPN" <<EOS
+#!/usr/bin/env bash
+python3 "$WORK/stub-harness.py"
+rc=\$?
+exit "\$rc"
+EOS
+chmod +x "$STUB" "$STUB_PPN"
+
+host_has() { PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH" command -v "$1" >/dev/null 2>&1; }
+if ! host_has caffeinate; then
+    printf '#!/usr/bin/env bash\n[ "$1" = -s ] && shift\nexec "$@"\n' > "$STUBBIN/caffeinate"
+    chmod +x "$STUBBIN/caffeinate"
+fi
+if ! host_has gtimeout && host_has timeout; then
+    ln -s "$(PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH" command -v timeout)" "$STUBBIN/gtimeout"
+fi
+
+# ── job driver ───────────────────────────────────────────────────────────────
+JOB_LABEL=""
+JOB_PID=""
+start_job() { # <script> <name>
+    if [ "$LAUNCHD" = 1 ]; then
+        JOB_LABEL="com.ibl5.test-stop.$$.$2"
+        echo "$JOB_LABEL" > "$WORK/$2.label"
+        launchctl submit -l "$JOB_LABEL" -- "$BASH" "$1"
+    else
+        python3 -c 'import os,sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$BASH" "$1" &
+        JOB_PID=$!
+        echo "$JOB_PID" > "$WORK/$2.jobpid"
+    fi
+}
+# launchd force-kills a submitted job 5 s after its TERM (`launchctl print` shows
+# "exit timeout = 5"), so the emulated stop gives a relay trap the same 5 s.
+stop_job() { # <grace secs>
+    local n
+    if [ "$LAUNCHD" = 1 ]; then launchctl remove "$JOB_LABEL"; return 0; fi
+    kill -TERM "$JOB_PID" 2>/dev/null || true
+    for ((n = 0; n < $1; n++)); do kill -0 "$JOB_PID" 2>/dev/null || break; sleep 1; done
+    kill -KILL "$JOB_PID" 2>/dev/null || true
+    kill -TERM -- "-$JOB_PID" 2>/dev/null || true
+    sleep 1
+    kill -KILL -- "-$JOB_PID" 2>/dev/null || true
+    wait "$JOB_PID" 2>/dev/null || true
+}
+
+# job_script <name>: writes the job's preamble; the caller appends the body.
+# A launchd job inherits no environment. `launchctl submit` also restarts a job
+# that exits, so a second start removes its own label.
+job_script() { # <name>
+    {
+        printf 'if [ -e %q ]; then launchctl remove %q 2>/dev/null; exit 0; fi\n' \
+            "$WORK/$1.pid" "com.ibl5.test-stop.$$.$1"
+        printf 'export PATH=%q\n' "$JOB_PATH"
+        printf 'export PIDFILE=%q STUB=%q STUB_PPN=%q\n' "$WORK/$1.pid" "$STUB" "$STUB_PPN"
+    } > "$WORK/$1.sh"
+}
+
+# stop_case <name> <grace> <label>: runs $WORK/<name>.sh, stops it, and requires
+# the stub claude to be dead. Writes one PASS/FAIL line to $WORK/<name>.result.
+stop_case() {
+    local name="$1" grace="$2" label="$3" n pid=""
+    start_job "$WORK/$name.sh" "$name"
+    for ((n = 0; n < 100; n++)); do
+        [ -s "$WORK/$name.pid" ] && break
+        sleep 0.1
+    done
+    [ -s "$WORK/$name.pid" ] && pid="$(cat "$WORK/$name.pid")"
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        stop_job "$grace"
+        echo "FAIL $label: the stub claude never started" > "$WORK/$name.result"
+        return 0
+    fi
+    stop_job "$grace"
+    for ((n = 0; n < DEATH_WAIT_SECS; n++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+        echo "FAIL $label: claude is still alive after the job was stopped" > "$WORK/$name.result"
+    else
+        echo "PASS $label" > "$WORK/$name.result"
+    fi
+}
+
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; FAILED=1; }
+
+# Prints the result files of the named stop cases, in order.
+report() {
+    local name line
+    for name in "$@"; do
+        line="$(cat "$WORK/$name.result" 2>/dev/null || echo "FAIL $name: no result")"
+        echo "$line"
+        case "$line" in PASS*) ;; *) FAILED=1 ;; esac
+    done
+}
+
+# ── direct-sites ─────────────────────────────────────────────────────────────
+# runner|seconds operand|job shape
+SITES=(
+    'bin/automouse/skip-fixer|3600|trap'
+    'bin/jsb-port-local|21600|none'
+    'bin/sim-recap-tick|"$SIM_RECAP_CLAUDE_TIMEOUT"|none'
+    'bin/bug-pipeline-tick|"$CLAUDE_TIMEOUT"|none'
+    'bin/bug-pipeline-tick|"$HUNTER_TIMEOUT_SECS"|none'
+    'bin/college-lookup-tick|"$CLAUDE_TIMEOUT_S"|none'
+    'bin/pr-review-now|3600|trap'
+    'bin/post-plan-fleet|90|none'
+    'bin/pr-cycle|90|none'
+)
+
+case_direct_sites() {
+    local i=0 row runner operand shape esc found count names=()
+    for row in "${SITES[@]}"; do
+        IFS='|' read -r runner operand shape <<< "$row"
+        i=$((i + 1))
+        names+=("direct$i")
+        esc="$(printf '%s' "$operand" | sed -E 's/[][\.^$*+?(){}|]/\\&/g')"
+        found="$(grep -vE '^[[:space:]]*#' "$REPO/$runner" \
+            | grep -oE "(\\\$caff |caffeinate -s )?timeout( -[^ ]+)* $esc( |\$)" || true)"
+        count="$(printf '%s' "$found" | grep -c . || true)"
+        if [ "$count" != 1 ]; then
+            echo "FAIL $runner $operand: expected 1 timeout call, found $count" > "$WORK/direct$i.result"
+            continue
+        fi
+        job_script "direct$i"
+        {
+            echo 'caff="caffeinate -s"'
+            echo 'SIM_RECAP_CLAUDE_TIMEOUT=60 CLAUDE_TIMEOUT=60 HUNTER_TIMEOUT_SECS=60 CLAUDE_TIMEOUT_S=60'
+            [ "$shape" = trap ] && echo "trap 'exit 143' TERM"
+            printf '( cd /tmp && %s "$STUB" )\n' "$found"
+            echo 'true'
+        } >> "$WORK/direct$i.sh"
+        stop_case "direct$i" 2 "$runner $operand" &
+    done
+    wait
+    report "${names[@]}"
+}
+
+# ── helper-sites ─────────────────────────────────────────────────────────────
+helper_job() { # <name> <runner> <awk start regex> <end regex> <setup line> <call line> <label>
+    local name="$1" block
+    block="$(awk -v s="$3" -v e="$4" '$0 ~ s {on = 1} on {print} on && $0 ~ e {exit}' "$REPO/$2")"
+    case "$block" in
+        *timeout*|*TIMEOUT_BIN*) ;;
+        *)
+            echo "FAIL $7: the helper was not found in $2" > "$WORK/$name.result"
+            return 0 ;;
+    esac
+    job_script "$name"
+    {
+        printf '%s\n' "$5"
+        printf '%s\n' "$block"
+        printf '%s\n' "$6"
+        echo 'true'
+    } >> "$WORK/$name.sh"
+    stop_case "$name" 2 "$7" &
+}
+
+case_helper_sites() {
+    helper_job helper1 bin/finding-class-scan '^with_timeout[(][)] [{]' '^}' \
+        'TIMEOUT_BIN=timeout' '( cd /tmp && with_timeout 60 "$STUB" )' 'bin/finding-class-scan with_timeout'
+    helper_job helper2 bin/code-slice-review '^with_timeout[(][)] [{]' '^}' \
+        'TIMEOUT_BIN=timeout' '( cd /tmp && with_timeout 60 "$STUB" )' 'bin/code-slice-review with_timeout'
+    helper_job helper3 bin/postplan-fix '^_pf_timeout_argv[(][)] [{]' '^}' \
+        ':' '_pf_timeout_argv 60; ( cd /tmp && ${TMO[@]+"${TMO[@]}"} "$STUB" )' 'bin/postplan-fix _pf_timeout_argv'
+    helper_job helper4 bin/events-review '^TIMEOUT=[(][)]' '^fi' \
+        'EVENTS_REVIEW_CLAUDE_TIMEOUT=60; log() { :; }' '( cd /tmp && ${TIMEOUT[@]+"${TIMEOUT[@]}"} "$STUB" )' 'bin/events-review TIMEOUT array'
+    wait
+    report helper1 helper2 helper3 helper4
+}
+
+# ── fleet ────────────────────────────────────────────────────────────────────
+relay_block() { sed -n '/^# stop-relay:begin/,/^# stop-relay:end/p' "$FLEET"; }
+
+need_relay() { # <case>
+    [ -n "$(relay_block)" ] && return 0
+    fail "$1: no stop-relay block in bin/post-plan-fleet"
+    return 1
+}
+
+case_fleet_relay() {
+    need_relay fleet-relay || return 0
+    local mode name n
+    for mode in exit ignore slow; do
+        name="relay-$mode"
+        job_script "$name"
+        {
+            printf 'export HARNESS_MODE=%q\n' "$mode"
+            [ "$mode" = ignore ] && echo 'export FLEET_STOP_CLEANUP_SECS=6'
+            echo 'set -euo pipefail'
+            relay_block
+            echo 'run_timed 60 "$STUB_PPN"'
+            echo 'true'
+        } >> "$WORK/$name.sh"
+        stop_case "$name" 5 "fleet-relay (harness TERM: $mode)" &
+    done
+    wait
+    report relay-exit relay-ignore relay-slow
+    # The slow harness cleans up for 7 s, past launchd's 5 s force-kill of the runner.
+    for ((n = 0; n < DEATH_WAIT_SECS; n++)); do
+        [ -e "$WORK/relay-slow.pid.cleaned" ] && break
+        sleep 1
+    done
+    if [ -e "$WORK/relay-slow.pid.cleaned" ]; then
+        pass "fleet-relay: a slow harness cleanup finishes after the stop"
+    else
+        fail "fleet-relay: the harness was killed before its cleanup finished"
+    fi
+}
+
+case_fleet_rc() {
+    need_relay fleet-rc || return 0
+    local out
+    {
+        printf 'export PATH=%q\n' "$JOB_PATH"
+        echo 'set -euo pipefail'
+        relay_block
+        echo 'a=0; run_timed 1 sleep 5 || a=$?'
+        echo "b=0; run_timed 5 bash -c 'exit 7' || b=\$?"
+        echo 'echo "$a $b"'
+    } > "$WORK/rc.sh"
+    out="$("$BASH" "$WORK/rc.sh" 2>&1 || true)"
+    if [ "$out" = "124 7" ]; then
+        pass "fleet-rc"
+    else
+        fail "fleet-rc: wanted '124 7', got '$out'"
+    fi
+}
+
+case_fleet_tree_list() {
+    need_relay fleet-tree-list || return 0
+    local n other want got
+    printf 'echo $$ > %q\n%q %q\ntrue\n' "$WORK/tree1.pid" "$BASH" "$WORK/tree2.sh" > "$WORK/tree1.sh"
+    printf 'echo $$ > %q\nsleep 30 &\necho $! > %q\nwait\n' "$WORK/tree2.pid" "$WORK/tree3.pid" > "$WORK/tree2.sh"
+    sleep 30 &
+    other=$!
+    echo "$other" > "$WORK/tree-other.pid"
+    "$BASH" "$WORK/tree1.sh" 2>/dev/null &
+    for ((n = 0; n < 100; n++)); do
+        [ -s "$WORK/tree3.pid" ] && break
+        sleep 0.1
+    done
+    {
+        echo 'set -euo pipefail'
+        relay_block
+        echo '_run_tree "$1"'
+    } > "$WORK/tree.sh"
+    want="$(cat "$WORK/tree1.pid" "$WORK/tree2.pid" "$WORK/tree3.pid" | sort -n | tr '\n' ' ')"
+    got="$("$BASH" "$WORK/tree.sh" "$(cat "$WORK/tree1.pid")" 2>&1 | tr ' ' '\n' | sed '/^$/d' | sort -n | tr '\n' ' ' || true)"
+    kill -KILL "$(cat "$WORK/tree3.pid")" "$other" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -f "$WORK"/tree*.pid
+    if [ "$got" = "$want" ]; then
+        pass "fleet-tree-list"
+    else
+        fail "fleet-tree-list: wanted '$want', got '$got'"
+    fi
+}
+
+case_fleet_callsites() {
+    local code relayed bare
+    code="$(grep -vE '^[[:space:]]*#' "$FLEET")"
+    relayed="$(printf '%s\n' "$code" \
+        | grep -cE 'run_timed "\$[A-Z_]+_SECS" "\$(POST_PLAN_NOW_BIN|POSTPLAN_FIX_BIN)"' || true)"
+    bare="$(printf '%s\n' "$code" \
+        | grep -cE '(^|[^_A-Za-z-])g?timeout( -[^ ]+)* [^ ]+ "\$(POST_PLAN_NOW_BIN|POSTPLAN_FIX_BIN)"' || true)"
+    if [ "$relayed" = 4 ] && [ "$bare" = 0 ]; then
+        pass "fleet-callsites"
+    else
+        fail "fleet-callsites: wanted 4 run_timed calls and 0 bare timeout calls, got $relayed and $bare"
+    fi
+}
+
+# ── automouse-run ────────────────────────────────────────────────────────────
+# bin/automouse/run defines its own timeout function twice, one per host shape.
+# The function takes no flags, so these cases pin that it keeps its command in
+# the job's process group.
+AUTOMOUSE_RUN="$REPO/bin/automouse/run"
+run_timeout_def() { # <definition number>
+    awk -v want="$1" '/^    timeout[(][)] [{]/ {seen++; if (seen == want) on = 1}
+        on {print} on && /^    [}]/ {exit}' "$AUTOMOUSE_RUN"
+}
+
+need_two_defs() { # <case>
+    local count
+    count="$(grep -cE '^    timeout\(\) \{' "$AUTOMOUSE_RUN" || true)"
+    [ "$count" = 2 ] && return 0
+    fail "$1: expected 2 timeout functions in bin/automouse/run, found $count"
+    return 1
+}
+
+automouse_job() { # <name> <definition number> <command> <grace> <label>
+    job_script "$1"
+    {
+        echo 'unset HARNESS_MODE'
+        run_timeout_def "$2"
+        printf '( cd /tmp && timeout 60 "%s" )\n' "$3"
+        echo 'true'
+    } >> "$WORK/$1.sh"
+    stop_case "$1" "$4" "$5" &
+}
+
+case_automouse_run_function() {
+    need_two_defs automouse-run-function || return 0
+    automouse_job amfn1 1 '$STUB' 2 'bin/automouse/run timeout function 1'
+    automouse_job amfn2 2 '$STUB' 2 'bin/automouse/run timeout function 2'
+    wait
+    report amfn1 amfn2
+}
+
+# The post-plan path: the function starts post-plan-now, and the harness's claude
+# sits in its own session.
+case_automouse_run_detached() {
+    need_two_defs automouse-run-detached || return 0
+    automouse_job amdet 1 '$STUB_PPN' 5 'bin/automouse/run detached post-plan'
+    wait
+    report amdet
+}
+
+for c in "${CASES[@]}"; do
+    [ -z "$ONLY" ] || [ "$ONLY" = "$c" ] || continue
+    "case_${c//-/_}"
+done
+exit "$FAILED"

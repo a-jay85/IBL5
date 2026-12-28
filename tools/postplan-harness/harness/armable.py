@@ -29,7 +29,6 @@ from typing import Callable, Optional, Sequence
 
 from . import manual_html
 from .classify import GOLDEN_PATHS, JSB_CAPTURE_PREFIX
-from .sql_comments import migration_sections, strip_added_sql_comments
 from .state import ArmDecision, Classification, ConditionResult
 
 
@@ -103,19 +102,12 @@ def _uncomment_lines(body: str) -> list[str]:
 
 
 # Destructive-SQL hold-trigger surface. Condition (18) merge danger imports it.
-# Former condition (9) used it through deterministic_safety_holds, which evaluate no longer calls.
-# Raw regex: it matches SQL comment text too, so both callers blank comments with
-# sql_comments.strip_added_sql_comments first. Condition (9) scans only the added lines of up
-# .sql migrations (Classification.migration_diff minus *.down.sql), and it defers to merge
-# danger: a diff whose merge_danger_state is TWO-WAY (prove_revertible, PR #3915) does not
-# hold here. Condition (18) still holds every other state.
+# Raw regex: it matches SQL comment text too, so merge danger blanks comments in .sql migrations
+# with sql_comments.strip_added_sql_comments first. It matches .php migration text raw.
 DESTRUCTIVE_SQL = re.compile(
     r"^\+.*\b(DROP\s+TABLE|DROP\s+COLUMN|ALTER\s+TABLE\s+\S+\s+RENAME|RENAME\s+COLUMN|TRUNCATE)\b",
     re.IGNORECASE | re.MULTILINE,
 )
-# Up .sql migrations only. A .down.sql file runs at revert time, never at deploy, and merge
-# danger trigger 1 still scans it (an unpaired or unproven down file keeps (18) held).
-_UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$")
 
 
 def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[str, bool]:
@@ -265,23 +257,6 @@ def parity_lane_lifts(inp) -> bool:
     """True only on a jsb-port-*/jsb-capture-* branch whose path fence said "ok"
     (ADR-0292). Lifts condition (5). Fails closed."""
     return is_parity_branch(inp.branch) and inp.parity_lane == "ok"
-
-
-def deterministic_safety_holds(cls: Classification, title: str, *,
-                               merge_danger_state: str = "MISSING") -> list[str]:
-    """Former condition (9)'s hold-triggers. evaluate no longer calls this (PR #4617); only tests do.
-
-    Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
-    code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,
-    merge danger trigger 1 already ran this scan and prove_revertible released it, so (9)
-    defers. Any other state, the fail-closed default included, holds."""
-    holds: list[str] = []
-    if merge_danger_state == "TWO-WAY":
-        return holds
-    sql = strip_added_sql_comments(migration_sections(cls.migration_diff or "", _UP_SQL_MIGRATION_RE))
-    if cls.has_migration and DESTRUCTIVE_SQL.search(sql):
-        holds.append("destructive/schema-tightening migration in realized diff")
-    return holds
 
 
 @dataclass

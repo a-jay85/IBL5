@@ -93,9 +93,92 @@ if [ ${#SCAN_FILES[@]} -eq 0 ]; then
   exit 0
 fi
 
+# Comment stripper. Matchers scan its output, so a comment can neither hide a
+# hit nor fake one. Every comment character becomes a space and every newline
+# stays, so line numbers and code columns do not move (CRLF becomes LF). It
+# tracks strings, template literals with nested ${}, and regex literals, because
+# specs hold '/*' globs and /\/\// patterns. $re_ok says whether a `/` here
+# starts a regex or divides. Text it cannot read exits 3 with a line number.
+read -r -d '' STRIP_PL <<'PERL' || true
+my $s = $_;
+$s =~ s/\r\n/\n/g;
+my ($out, $re_ok, $prev, $tpl) = ('', 1, '', 0);
+my (@br, @pa);
+my $bad = sub {
+  print STDERR "line ", 1 + (substr($s, 0, $_[1]) =~ tr/\n//), ": $_[0]\n";
+  exit 3;
+};
+my $blank = sub { (my $c = $_[0]) =~ tr/\n/\x01/c; $c };
+pos($s) = 0;
+$out .= $1 if $s =~ /\G(#![^\n]*)/gc;
+while (pos($s) < length $s) {
+  my $at = pos $s;
+  if ($tpl) {
+    $out .= $1 if $s =~ /\G((?:[^`\\\$]++|\\.|\$(?!\{))++)/gcs;
+    if ($s =~ /\G`/gc) { $out .= '`'; ($tpl, $re_ok, $prev) = (0, 0, '`'); }
+    elsif ($s =~ /\G\$\{/gc) { $out .= '${'; push @br, 1; ($tpl, $re_ok, $prev) = (0, 1, '{'); }
+    else { $bad->('unterminated template literal', $at); }
+    next;
+  }
+  if ($s =~ /\G(\s+)/gc) { $out .= $1; next; }
+  if ($s =~ m{\G(//[^\n\r]*)}gc) { $out .= $blank->($1); next; }
+  if ($s =~ m{\G/\*}gc) {
+    my $end = index $s, '*/', pos $s;
+    $bad->('unterminated block comment', $at) if $end < 0;
+    $out .= $blank->(substr $s, $at, $end + 2 - $at);
+    pos($s) = $end + 2;
+    next;
+  }
+  if ($s =~ /\G('(?:[^'\\\n]++|\\.)*+'|"(?:[^"\\\n]++|\\.)*+")/gcs) {
+    $out .= $1; ($re_ok, $prev) = (0, 'str'); next;
+  }
+  $bad->('unterminated string', $at) if $s =~ /\G['"]/;
+  if ($s =~ /\G`/gc) { $out .= '`'; $tpl = 1; next; }
+  if ($s =~ /\G([\w\$\x80-\xff]+)/gc) {
+    $out .= $1;
+    $prev = $prev eq '.' ? 'member' : $1;
+    $re_ok = $prev =~ /^(?:return|typeof|case|in|of|delete|void|throw|new|else|do|await|yield|instanceof|default)$/ ? 1 : 0;
+    next;
+  }
+  if ($re_ok && substr($s, $at, 1) eq '/') {
+    $s =~ m{\G(/(?:[^\\/\[\n]|\\[^\n]|\[(?:[^\]\\\n]|\\[^\n])*+\])++/)}gc
+      or $bad->('unterminated regex literal', $at);
+    $out .= $1; ($re_ok, $prev) = (0, 'regex'); next;
+  }
+  # A postfix ++, -- or ! leaves a value behind, so a `/` after it divides.
+  if (!$re_ok && $s =~ /\G(\+\+|--|!(?!=))/gc) { $out .= $1; next; }
+  my $c = substr $s, $at, 1;
+  pos($s) = $at + 1;
+  $out .= $c;
+  $re_ok = $c eq ']' ? 0 : 1;
+  if ($c eq '(') { push @pa, $prev =~ /^(?:if|while|for|with)$/ ? 1 : 0; }
+  elsif ($c eq ')') { $re_ok = @pa ? pop @pa : 0; }
+  elsif ($c eq '{') { push @br, 0; }
+  elsif ($c eq '}' && @br && pop @br) { $tpl = 1; }
+  $prev = $c;
+}
+$bad->('unterminated template literal', length $s) if $tpl || grep { $_ } @br;
+# .count(/* all */) reads as .count(), so the matchers' literal () still hits.
+$out =~ s/\(([ \t]*\x01[ \t\x01]*)\)/'()' . ' ' x length $1/ge;
+$out =~ tr/\x01/ /;
+print $out;
+PERL
+
+STRIP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/e2e-hygiene.XXXXXX")
+trap 'rm -rf "$STRIP_DIR"' EXIT
+declare -A STRIPPED=()
+for f in "${SCAN_FILES[@]}"; do
+  stripped="$STRIP_DIR/${#STRIPPED[@]}"
+  if ! perl -0777 -ne "$STRIP_PL" < "$f" > "$stripped"; then
+    echo "check-e2e-hygiene: cannot strip comments from ${f#"$ROOT/"} (see the line above)" >&2
+    exit 2
+  fi
+  STRIPPED["$f"]="$stripped"
+done
+
 # --- Shared helpers ---
 has_inline_allow() {
-  local line="$1"
+  local line="${1%$'\r'}"   # a CRLF spec's CR is not part of the reason
   local file="$2"
   local lineno="$3"
 
@@ -105,6 +188,7 @@ has_inline_allow() {
   if [ "$lineno" -gt 1 ]; then
     local prev
     prev=$(sed -n "$((lineno - 1))p" "$file")
+    prev="${prev%$'\r'}"
     if grep -qE '// e2e-hygiene-allow: .{20,}' <<< "$prev"; then
       return 0
     fi
@@ -115,6 +199,17 @@ has_inline_allow() {
 # --- Pattern runners ---
 BLOCKING_HITS=()
 BLOCKING_TOTAL=0
+
+# record_hit <label> <file> <lineno>: add one blocking hit. The allow check and
+# the report read the original file, because the allow marker is a comment.
+record_hit() {
+  local line
+  line=$(sed -n "${3}p" "$2")
+  line="${line%$'\r'}"
+  if has_inline_allow "$line" "$2" "$3"; then return 0; fi
+  BLOCKING_HITS+=("[$1] ${2#"$ROOT/"}:$3: $line")
+  BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+}
 
 run_pattern() {
   local severity="$1"
@@ -127,72 +222,23 @@ run_pattern() {
   fi
 
   for f in "${SCAN_FILES[@]}"; do
-    while IFS=: read -r line_num matched_line; do
+    while IFS=: read -r line_num _; do
       [ -z "$line_num" ] && continue
-      if has_inline_allow "$matched_line" "$f" "$line_num"; then
-        continue
-      fi
-      local rel="${f#"$ROOT/"}"
-      local entry="[$label] $rel:$line_num: $matched_line"
-      BLOCKING_HITS+=("$entry")
-      BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
-    done < <(grep -nE "${grep_args[@]}" "$f" 2>/dev/null || true)
+      record_hit "$label" "$f" "$line_num"
+    done < <(grep -nE "${grep_args[@]}" "${STRIPPED[$f]}" 2>/dev/null || true)
   done
 }
 
-# --- Silent-pass: if (count > 0) with no else ---
-check_count_no_else() {
-  local label="silent-pass count>0"
+# --- Silent-pass: an if on count() or isVisible() with no else in 20 lines ---
+check_no_else() {
+  local label="$1" pattern="$2" f line_num block
   for f in "${SCAN_FILES[@]}"; do
-    while IFS=: read -r line_num matched_line; do
+    while IFS=: read -r line_num _; do
       [ -z "$line_num" ] && continue
-      if has_inline_allow "$matched_line" "$f" "$line_num"; then
-        continue
-      fi
-      local has_else=false
-      local end_line=$((line_num + 20))
-      local file_lines
-      file_lines=$(wc -l < "$f" | tr -d ' ')
-      [ "$end_line" -gt "$file_lines" ] && end_line=$file_lines
-      local block
-      block=$(sed -n "${line_num},${end_line}p" "$f")
-      if grep -qE '}\s*else\s*\{' <<< "$block"; then
-        has_else=true
-      fi
-      if [ "$has_else" = false ]; then
-        local rel="${f#"$ROOT/"}"
-        BLOCKING_HITS+=("[$label] $rel:$line_num: $matched_line")
-        BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
-      fi
-    done < <(grep -nE 'if\s*\(.*\.count\(\).*>\s*0\s*\)' "$f" 2>/dev/null || true)
-  done
-}
-
-# --- Silent-pass: if (await isVisible()) with no else ---
-check_visible_no_else() {
-  local label="silent-pass isVisible"
-  for f in "${SCAN_FILES[@]}"; do
-    while IFS=: read -r line_num matched_line; do
-      [ -z "$line_num" ] && continue
-      if has_inline_allow "$matched_line" "$f" "$line_num"; then
-        continue
-      fi
-      local has_else=false
-      local end_line=$((line_num + 20))
-      local file_lines
-      file_lines=$(wc -l < "$f" | tr -d ' ')
-      [ "$end_line" -gt "$file_lines" ] && end_line=$file_lines
-      local block
-      block=$(sed -n "${line_num},${end_line}p" "$f")
-      if grep -qE '}\s*else\s*\{' <<< "$block"; then
-        has_else=true
-      fi
-      if [ "$has_else" = false ]; then
-        local rel="${f#"$ROOT/"}"
-        BLOCKING_HITS+=("[$label] $rel:$line_num: $matched_line")
-        BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
-      fi
-    done < <(grep -nE 'if\s*\(await\s+.*\.isVisible\(\)\)' "$f" 2>/dev/null || true)
+      block=$(sed -n "${line_num},$((line_num + 20))p" "${STRIPPED[$f]}")
+      if grep -qE '}\s*else\s*\{' <<< "$block"; then continue; fi
+      record_hit "$label" "$f" "$line_num"
+    done < <(grep -nE "$pattern" "${STRIPPED[$f]}" 2>/dev/null || true)
   done
 }
 
@@ -201,44 +247,40 @@ check_visible_no_else() {
 # render late. The statement may span lines: `expect(` alone on one line, then
 # `await rows.count(),` and a message on the next. For each line holding
 # `expect(` or `expect.soft(`, the text after the last such call is joined with
-# up to three following lines, cut at the first `;`, and tested. The hit
+# up to three following non-blank lines, cut at the first `;`, and tested. The hit
 # reports the `expect(` line, so the line-above allow comment works as for
 # every other label. `expect.poll(() => loc.count())` never matches because
 # `.poll(` is neither `(` nor `.soft(`. A count inside a toPass body is still
-# flagged: give it an allow comment. Comment lines (// or *) are skipped.
-# Bash [[ =~ ]] with POSIX classes only, so macOS and Linux agree. A trailing
-# CR is stripped from every line before matching and reporting.
+# flagged: give it an allow comment.
+# Bash [[ =~ ]] with POSIX classes only, so macOS and Linux agree.
+# Lines come from the stripped copy, so comments and CRs are already gone.
 check_count_no_retry() {
   local label="count-no-retry"
   local open_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\('
-  local comment_re='^[[:space:]]*(//|\*)'
   local count_re='^[[:space:]]*await[[:space:]].*\.count\(\)'
-  local cr=$'\r'
-  local f i j n line tail window rel
+  local blank_re='^[[:space:]]*$'
+  local f i j n joined line tail window
   local -a lines
   for f in "${SCAN_FILES[@]}"; do
-    grep -qF '.count()' "$f" || continue
-    mapfile -t lines < "$f"
+    grep -qF '.count()' "${STRIPPED[$f]}" || continue
+    mapfile -t lines < "${STRIPPED[$f]}"
     n=${#lines[@]}
     for ((i = 0; i < n; i++)); do
-      line="${lines[i]%"$cr"}"
+      line="${lines[i]}"
       [[ "$line" =~ $open_re ]] || continue
-      [[ "$line" =~ $comment_re ]] && continue
       tail="${line//"expect.soft("/"expect("}"
       tail="${tail##*"expect("}"
       window="$tail"
-      for ((j = i + 1; j <= i + 3 && j < n; j++)); do
+      joined=0
+      for ((j = i + 1; joined < 3 && j < n; j++)); do
         [[ "$window" == *';'* ]] && break
-        window+=" ${lines[j]%"$cr"}"
+        if [[ "${lines[j]}" =~ $blank_re ]]; then continue; fi
+        window+=" ${lines[j]}"
+        joined=$((joined + 1))
       done
       window="${window%%;*}"
       [[ "$window" =~ $count_re ]] || continue
-      if has_inline_allow "$line" "$f" "$((i + 1))"; then
-        continue
-      fi
-      rel="${f#"$ROOT/"}"
-      BLOCKING_HITS+=("[$label] $rel:$((i + 1)): $line")
-      BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+      record_hit "$label" "$f" "$((i + 1))"
     done
   done
 }
@@ -251,13 +293,16 @@ check_count_no_retry() {
 #   load-after-click         .click(...); then waitForLoadState('load')
 #   load-raced-with-click    Promise.all([waitForLoadState('load'), x.click()])
 #   unscoped-op-api-wait     waitForResponse matcher tests op=api and no module
+# The input is the stripped copy, so a comment between two statements is already
+# whitespace. $gap still needs one newline between the click and the wait.
 read -r -d '' WAIT_SCAN_PL <<'PERL' || true
 sub line_at { return 1 + (substr($_[0], 0, $_[1]) =~ tr/\n//); }
 my $src = $_;
-while ($src =~ /\.click\([^;()]*\)\s*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s[^;]*?(\.waitFor\(\s*\{\s*state:\s*['"]visible['"]\s*\}\s*\))/g) {
+my $gap = qr{[ \t]*\n\s*};
+while ($src =~ /\.click\([^;()]*\)\s*;${gap}await\s[^;]*?(\.waitFor\(\s*\{\s*state:\s*['"]visible['"]\s*\}\s*\))/g) {
   print "click-then-visible-wait\t", line_at($src, $-[1]), "\n";
 }
-while ($src =~ /\.click\([^;]*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s+page\.(waitForLoadState\(\s*(?:['"]load['"]\s*)?\))/g) {
+while ($src =~ /\.click\([^;]*;${gap}await\s+page\.(waitForLoadState\(\s*(?:['"]load['"]\s*)?\))/g) {
   print "load-after-click\t", line_at($src, $-[1]), "\n";
 }
 while ($src =~ /Promise\.all\(\s*\[((?:(?!\]\s*\)).)*?)\]\s*\)/gs) {
@@ -279,18 +324,12 @@ PERL
 # command substitution, so under set -e a missing perl (127) or a perl
 # compile error aborts the gate non-zero instead of passing silently.
 check_multiline_waits() {
-  local f hits label line_num matched_line rel
+  local f hits label line_num
   for f in "${SCAN_FILES[@]}"; do
-    hits=$(perl -0777 -ne "$WAIT_SCAN_PL" "$f")
+    hits=$(perl -0777 -ne "$WAIT_SCAN_PL" "${STRIPPED[$f]}")
     [ -n "$hits" ] || continue
     while IFS=$'\t' read -r label line_num; do
-      matched_line=$(sed -n "${line_num}p" "$f")
-      if has_inline_allow "$matched_line" "$f" "$line_num"; then
-        continue
-      fi
-      rel="${f#"$ROOT/"}"
-      BLOCKING_HITS+=("[$label] $rel:$line_num: $matched_line")
-      BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+      record_hit "$label" "$f" "$line_num"
     done <<< "$hits"
   done
 }
@@ -304,50 +343,47 @@ check_multiline_waits() {
 # first token of the first argument to expect( or expect.soft(, so a count used
 # only as a loop bound, an if guard, a matcher argument (a baseline), or a
 # divisor inside another value never matches. A lone `expect(` line is joined
-# with the next line. expect.poll( never matches, and a declaration inside a
+# with the next non-blank line. expect.poll( never matches, and a declaration inside a
 # poll callback ends at the callback's closing line. The hit reports the
 # declaration line, so the allow comment goes on or above the declaration.
-# Comment lines (// or *) are skipped. A use on the declaration's own line and
+# A use on the declaration's own line and
 # a declaration split across lines are out of reach of this scan.
 check_count_stored_no_retry() {
   local label="count-stored-no-retry"
-  local decl_re='^([[:space:]]*)(const|let)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*await[[:space:]].*\.count\(\)'
-  local comment_re='^[[:space:]]*(//|\*)'
+  local decl_re='^[[:space:]]*(const|let)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*await[[:space:]].*\.count\(\)'
   local lone_open_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\([[:space:]]*$'
   local lead_re='^([[:space:]]*)'
   local blank_re='^[[:space:]]*$'
-  local cr=$'\r'
-  local f i j n line next name indent next_indent window use_re redecl_re rel
-  local -a lines
+  local f i j k n next name indent window use_re redecl_re
+  local -a lines orig
   for f in "${SCAN_FILES[@]}"; do
-    grep -qF '.count()' "$f" || continue
-    mapfile -t lines < "$f"
+    grep -qF '.count()' "${STRIPPED[$f]}" || continue
+    mapfile -t lines < "${STRIPPED[$f]}"
+    mapfile -t orig < "$f"
     n=${#lines[@]}
     for ((i = 0; i < n; i++)); do
-      line="${lines[i]%"$cr"}"
-      [[ "$line" =~ $decl_re ]] || continue
+      [[ "${lines[i]}" =~ $decl_re ]] || continue
+      name="${BASH_REMATCH[2]}"
+      [[ "${orig[i]}" =~ $lead_re ]]
       indent=${#BASH_REMATCH[1]}
-      name="${BASH_REMATCH[3]}"
       use_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\([[:space:]]*'"$name"'([^A-Za-z0-9_$]|$)'
       redecl_re='(const|let|var)[[:space:]]+'"$name"'([^A-Za-z0-9_$]|$)'
       for ((j = i + 1; j < n; j++)); do
-        next="${lines[j]%"$cr"}"
+        next="${lines[j]}"
         if [[ "$next" =~ $blank_re ]]; then continue; fi
-        [[ "$next" =~ $lead_re ]]
-        next_indent=${#BASH_REMATCH[1]}
-        if (( next_indent < indent )); then break; fi
-        if [[ "$next" =~ $comment_re ]]; then continue; fi
+        [[ "${orig[j]}" =~ $lead_re ]]
+        if (( ${#BASH_REMATCH[1]} < indent )); then break; fi
         if [[ "$next" =~ $redecl_re ]]; then break; fi
         window="$next"
-        if [[ "$next" =~ $lone_open_re ]] && (( j + 1 < n )); then
-          window+=" ${lines[j + 1]%"$cr"}"
+        if [[ "$next" =~ $lone_open_re ]]; then
+          for ((k = j + 1; k < n; k++)); do
+            if [[ "${lines[k]}" =~ $blank_re ]]; then continue; fi
+            window+=" ${lines[k]}"
+            break
+          done
         fi
         [[ "$window" =~ $use_re ]] || continue
-        if ! has_inline_allow "$line" "$f" "$((i + 1))"; then
-          rel="${f#"$ROOT/"}"
-          BLOCKING_HITS+=("[$label] $rel:$((i + 1)): $line")
-          BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
-        fi
+        record_hit "$label" "$f" "$((i + 1))"
         break
       done
     done
@@ -376,8 +412,8 @@ run_pattern blocking "weak-gte-zero" \
 run_pattern blocking "weak-gt-neg1" \
   'toBeGreaterThan\(-1\)'
 
-check_count_no_else
-check_visible_no_else
+check_no_else 'silent-pass count>0' 'if\s*\(.*\.count\(\).*>\s*0\s*\)'
+check_no_else 'silent-pass isVisible' 'if\s*\(await\s+.*\.isVisible\(\)\)'
 check_count_no_retry
 check_count_stored_no_retry
 check_multiline_waits

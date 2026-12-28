@@ -717,6 +717,11 @@ test_db_sync_prod_snapshot_load_is_offline_and_preserves_local_tables() {
         echo "DROP TABLE IF EXISTS ibl_team_info;"
         echo "CREATE TABLE ibl_team_info (teamid INT PRIMARY KEY);"
         echo "INSERT INTO ibl_team_info VALUES (7);"
+        # bin/rehearsal-prod-dump dumps every base table, so a real snapshot has this one.
+        # db-sync-prod reads it to backfill schema_migrations and stops if it is missing.
+        echo "DROP TABLE IF EXISTS migrations;"
+        echo "CREATE TABLE migrations (id INT PRIMARY KEY, migration VARCHAR(255) NOT NULL, batch INT NOT NULL);"
+        echo "INSERT INTO migrations VALUES (1, '000_baseline_schema.sql', 0);"
     } | gzip -9 > "$snap"
 
     # Shim the host mariadb clients so ANY attempt to reach prod is loud and fatal.
@@ -769,6 +774,15 @@ SHIM_EOF
         ok "$label: snapshot rows actually landed"
     else
         fail "$label: snapshot rows actually landed" "ibl_team_info teamid='$loaded', want '7'"
+    fi
+
+    local backfilled
+    backfilled="$(docker exec "$cname" mariadb -uroot -proot iblhoops_ibl5 -N -B \
+        -e "SELECT version FROM schema_migrations" 2>/dev/null || echo TABLE_GONE)"
+    if [ "$backfilled" = "000_baseline_schema.sql" ]; then
+        ok "$label: schema_migrations backfilled from the snapshot"
+    else
+        fail "$label: schema_migrations backfilled from the snapshot" "got '$backfilled', want '000_baseline_schema.sql'"
     fi
 
     snaptest_cleanup

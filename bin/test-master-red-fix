@@ -217,6 +217,10 @@ t.Skip("later")
 // eslint-disable-next-line
 x=1 # shellcheck disable=SC2086
 git stash # portability-ok: later
+git fetch --depth=1 origin master  # shallow-ok
+claude -p hi # claude-perm-ok(argv): later
+claude -p hi # claude-perm-ok(--add-dir,argv): later
+<!-- literal-ok see the row above
 await page.waitForTimeout(9); // e2e-hygiene-allow: the page has no other signal
 // phpunit-hygiene-allow: the suite needs this for now
 // phpunit-hygiene-allow-no-db-group: the suite needs this for now

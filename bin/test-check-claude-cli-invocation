@@ -2060,6 +2060,175 @@ fx r5_quoted_eval_hit <<'FIX'
 FIX
 expect_class "[r5_quoted_eval_hit]" "$T/r5_quoted_eval_hit.sh" unrecognized-call 2
 
+# ---- backlog#2758: a print flag broken by a newline or blank still makes a call site
+fx print_newline_hit <<'FIX'
+#!/usr/bin/env bash
+claude "--print
+" x --no-such-flag
+FIX
+expect_stats print_newline_site "$T/print_newline_hit.sh" '1 call sites, 0 escaped, 3 hits'
+expect_class print_newline_no_timeout "$T/print_newline_hit.sh" no-timeout 2
+need print_newline_flag_text 'unknown-flag: flag word holds a newline: --print\n'
+need print_newline_other_checks_run 'unknown-flag: --no-such-flag'
+# Each line is the only print flag of its call, so the call is checked only if that word counts.
+print_broken_n=0
+for fw in '--print \n' '--print\t\n' '--print ' '--print\t' '--print =v' '--print\n=v' '--print\nx' \
+    '--\nprint' '-\n-print' '-\np' '-\npc' '-\ncp'; do
+    print_broken_n=$((print_broken_n + 1))
+    printf "#!/bin/bash\ntimeout 600 claude \"$fw\" x\n" > "$T/print_broken_$print_broken_n.sh"
+    expect_class "print_broken_$print_broken_n" "$T/print_broken_$print_broken_n.sh" unknown-flag 2
+done
+# The same word held in a variable, an array literal, or handed to a form the gate cannot check.
+printf '#!/bin/bash\nF="--print\n"\nclaude "$F" x\n' > "$T/print_newline_var_hit.sh"
+expect_class print_newline_var_hit "$T/print_newline_var_hit.sh" no-timeout 4
+printf '#!/bin/bash\nA=("--print\n")\nclaude "${A[@]}" x\n' > "$T/print_newline_array_hit.sh"
+expect_class print_newline_array_hit "$T/print_newline_array_hit.sh" no-timeout 4
+printf '#!/bin/bash\nfind . -exec claude "--print\n" {} \\;\n' > "$T/print_newline_exec_hit.sh"
+expect_class print_newline_exec_hit "$T/print_newline_exec_hit.sh" unrecognized-call 2
+# The short flag, alone or in a cluster, broken the same way. An unquoted $F splits into a plain -p.
+print_short_n=0
+for fw in '-p\n' '-p \n' '-p ' '-p\t' '-p =v' '-pc\n' '-cp\n'; do
+    print_short_n=$((print_short_n + 1)); t="$T/print_short_$print_short_n"
+    # The call sits one line lower when the word holds a newline.
+    case "$fw" in *'\n') ln=4 ;; *) ln=3 ;; esac
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \$F x\n" > "${t}_split.sh"
+    expect_class "print_short_${print_short_n}_split" "${t}_split.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \"\$F\" x\n" > "${t}_var.sh"
+    expect_class "print_short_${print_short_n}_var" "${t}_var.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nA=(\"$fw\")\nclaude \"\${A[@]}\" x\n" > "${t}_array.sh"
+    expect_class "print_short_${print_short_n}_array" "${t}_array.sh" no-timeout "$ln"
+    printf "#!/bin/bash\nfind . -exec claude \"$fw\" {} \\\\;\n" > "${t}_exec.sh"
+    expect_class "print_short_${print_short_n}_exec" "${t}_exec.sh" unrecognized-call 2
+done
+# A print flag among other words of a variable: bash splits an unquoted $F, so claude gets it.
+print_split_n=0
+for fw in '-p --verbose' ' -p' '-p --model opus' '--model opus -pc' '--verbose\t--print'; do
+    print_split_n=$((print_split_n + 1)); t="$T/print_split_$print_split_n"
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \$F x\n" > "${t}_hit.sh"
+    expect_class "print_split_${print_split_n}_hit" "${t}_hit.sh" no-timeout 3
+    printf "#!/bin/bash\nA=(\"$fw\")\nclaude \${A[@]} x\n" > "${t}_array_hit.sh"
+    expect_class "print_split_${print_split_n}_array_hit" "${t}_array_hit.sh" no-timeout 3
+    # Quoted, it stays one word and is no print flag.
+    printf "#!/bin/bash\nF=\"$fw\"\nclaude \"\$F\" x\n" > "${t}_quoted_pass.sh"
+    expect "print_split_${print_split_n}_quoted_pass" "${t}_quoted_pass.sh" 0
+done
+printf '#!/bin/bash\nF="$(mkdir -p x)"\nG="--verbose -- -p"\nclaude $F $G x\n' > "$T/print_split_other_pass.sh"
+expect print_split_other_pass "$T/print_split_other_pass.sh" 0
+# A print flag outside a command substitution in the value still reaches claude; one inside does not.
+print_sub_n=0
+while IFS= read -r fw; do
+    print_sub_n=$((print_sub_n + 1)); t="$T/print_sub_$print_sub_n"
+    printf '#!/bin/bash\nF="%s"\nclaude $F x\n' "$fw" > "${t}_hit.sh"
+    expect_class "print_sub_${print_sub_n}_hit" "${t}_hit.sh" no-timeout 3
+    printf '#!/bin/bash\nA=("%s")\nclaude ${A[@]} x\n' "$fw" > "${t}_array_hit.sh"
+    expect_class "print_sub_${print_sub_n}_array_hit" "${t}_array_hit.sh" no-timeout 3
+done <<'CASES'
+-p --model $(cat m)
+--model $(cat m) -p
+--model $(cat $(ls m)) --print
+--model `cat m` -p
+--model $(cat "a) b" -- c) -pc
+CASES
+while IFS= read -r fw; do
+    print_sub_n=$((print_sub_n + 1)); t="$T/print_sub_$print_sub_n"
+    printf '#!/bin/bash\nF="%s"\nclaude $F x\n' "$fw" > "${t}_pass.sh"
+    expect "print_sub_${print_sub_n}_pass" "${t}_pass.sh" 0
+done <<'CASES'
+--model $(mkdir -p x)
+--model $(cat $(mkdir -p x) -p m) --verbose
+--model `mkdir -p x` --verbose
+CASES
+# A print flag in the default word of an expansion.
+print_dflt_n=0
+while IFS= read -r fw; do
+    print_dflt_n=$((print_dflt_n + 1)); t="$T/print_dflt_$print_dflt_n"
+    printf '#!/bin/bash\nF=%s\nclaude $F x\n' "$fw" > "${t}_hit.sh"
+    expect_class "print_dflt_${print_dflt_n}_hit" "${t}_hit.sh" no-timeout 3
+    printf '#!/bin/bash\nA=(%s)\nclaude ${A[@]} x\n' "$fw" > "${t}_array_hit.sh"
+    expect_class "print_dflt_${print_dflt_n}_array_hit" "${t}_array_hit.sh" no-timeout 3
+done <<'CASES'
+"${F:--p --model opus}"
+"${1:---model opus --print}"
+${1:-"-p --verbose"}
+"${F--p --verbose}"
+"${CI:+--verbose -p}"
+"--verbose ${F:=-p}"
+"${F:-${G:--p --verbose}}"
+"${F:---model $(cat m) -p}"
+CASES
+while IFS= read -r fw; do
+    print_dflt_n=$((print_dflt_n + 1)); t="$T/print_dflt_$print_dflt_n"
+    printf '#!/bin/bash\nF=%s\nclaude $F x\n' "$fw" > "${t}_pass.sh"
+    expect "print_dflt_${print_dflt_n}_pass" "${t}_pass.sh" 0
+done <<'CASES'
+"${F:---model opus}"
+"${F:-$(mkdir -p x)}"
+"${F:---verbose -- -p}"
+"x${F:--p}"
+"${F#-p }"
+CASES
+# As the only word, the default is a print flag quoted or not. Among others, quotes hold it.
+printf '#!/bin/bash\nF="${F:--p}"\nclaude "$F" x\n' > "$T/print_dflt_whole_quoted_hit.sh"
+expect_class print_dflt_whole_quoted_hit "$T/print_dflt_whole_quoted_hit.sh" no-timeout 3
+printf '#!/bin/bash\nF="${F:--p --verbose}"\nclaude "$F" x\n' > "$T/print_dflt_split_quoted_pass.sh"
+expect print_dflt_split_quoted_pass "$T/print_dflt_split_quoted_pass.sh" 0
+# The same default written straight into the call, with no variable assigned from it.
+print_call_n=0
+while IFS= read -r c; do
+    print_call_n=$((print_call_n + 1)); t="$T/print_call_dflt_${print_call_n}"
+    printf '#!/bin/bash\n%s\n' "$c" > "${t}_hit.sh"
+    expect_class "print_call_dflt_${print_call_n}_hit" "${t}_hit.sh" no-timeout 2
+done <<'CASES'
+claude ${F:--p} "$prompt"
+claude ${F:+"--print"} x
+claude ${F:---verbose -p} x
+"$CLAUDE_BIN" ${F:--p} x
+CASES
+printf '#!/bin/bash\nfind . -exec claude ${F:--p} {} \\;\n' > "$T/print_call_dflt_exec_hit.sh"
+expect_class print_call_dflt_exec_hit "$T/print_call_dflt_exec_hit.sh" unrecognized-call 2
+print_call_n=0
+while IFS= read -r c; do
+    print_call_n=$((print_call_n + 1)); t="$T/print_call_dflt_${print_call_n}"
+    printf '#!/bin/bash\n%s\n' "$c" > "${t}_pass.sh"
+    expect "print_call_dflt_${print_call_n}_pass" "${t}_pass.sh" 0
+done <<'CASES'
+claude ${F:---verbose} x
+claude ${F:-$(mkdir -p x)} x
+claude ${F:---verbose -- -p} x
+claude x${F:--p} x
+CASES
+# A non-ASCII character inside the substitution. macOS awk crashes on it under a UTF-8 locale;
+# Linux awks do not, so the stub awk below also checks the locale the gate hands to awk.
+printf '#!/bin/bash\nF="--model $(echo \303\251\342\200\224x) -p"\nclaude $F x\n' > "$T/print_sub_utf8_hit.sh"
+expect_class print_sub_utf8_hit "$T/print_sub_utf8_hit.sh" no-timeout 3
+mkdir "$T/awkstub"
+cat > "$T/awkstub/awk" <<'STUB'
+#!/bin/sh
+printf '%s\n' "${LC_ALL:-unset}" >> "$AWK_LOCALE_LOG"
+exec "$REAL_AWK" "$@"
+STUB
+chmod +x "$T/awkstub/awk"
+real_awk="$(command -v awk)"
+rc=0
+LC_ALL=en_US.UTF-8 REAL_AWK="$real_awk" AWK_LOCALE_LOG="$T/awk_locale.log" PATH="$T/awkstub:$PATH" \
+    "$SCRIPT" "$T/print_sub_utf8_hit.sh" > /dev/null 2>&1 || rc=$?
+awk_locale="$(sort -u "$T/awk_locale.log" 2>/dev/null || true)"
+if [ "$rc" -eq 1 ] && [ "$awk_locale" = "C" ]; then
+    pass awk_runs_in_c_locale
+else
+    fail "awk_runs_in_c_locale (rc=$rc, want 1; awk ran with LC_ALL=$awk_locale, want C)"
+fi
+# A whole cluster held in a variable or an array literal.
+printf '#!/bin/bash\nF="-pc"\nclaude "$F" x\n' > "$T/print_cluster_var_hit.sh"
+expect_class print_cluster_var_hit "$T/print_cluster_var_hit.sh" no-timeout 3
+printf '#!/bin/bash\nA=(-pc)\nclaude "${A[@]}" x\n' > "$T/print_cluster_array_hit.sh"
+expect_class print_cluster_array_hit "$T/print_cluster_array_hit.sh" no-timeout 3
+# A broken word whose letters are not claude short flags is no print flag.
+printf '#!/bin/bash\nfind . -exec claude "-type\n" {} \\;\n' > "$T/print_short_other_pass.sh"
+expect print_short_other_pass "$T/print_short_other_pass.sh" 0
+printf '#!/bin/bash\nclaude "--printer\n" x\n' > "$T/print_newline_other_word_pass.sh"
+expect print_newline_other_word_pass "$T/print_newline_other_word_pass.sh" 0
+
 # ----------------------------------------------------------------- timeout-group (backlog#2745)
 # tg_fix NAME LINE: write $T/NAME.sh holding LINE as its only statement.
 tg_fix() { printf '#!/bin/bash\n%s\n' "$2" > "$T/$1.sh"; }

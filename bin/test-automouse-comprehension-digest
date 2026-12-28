@@ -303,7 +303,55 @@ case_over_cap_keeps_every_title() {
   assert_eq "over cap: GM body keeps 600" 1 "$(awk '/^  body: G+$/ && length($0) == 608' "$f" | wc -l | tr -d ' ')"
 }
 
-# Still over the cap with empty tooling bodies: the owner is told, with the count of cut-off PRs.
+# Tooling PRs with long path lists overflow the cap even with empty bodies, so the lists shrink too.
+case_over_cap_shortens_paths() {
+  reset_case
+  jq -n '[range(1;301) | {number: (1000 + .), title: "chore: tool \(.)", body: ("W" * 400),
+    files: [range(0;12) | {path: "bin/some/long/directory/name/file-\(.)"}], autoMergeRequest: {enabledAt: "x"}, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]
+    + [{number: 1, title: "fix(trade): y", body: "b", files: [range(0;12) | {path: "ibl5/classes/Y\(.).php"}],
+    autoMergeRequest: null, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]' > "$T/prs.json"
+  run_cdd --date 2026-10-03 >/dev/null 2>&1
+  local f="$T/claude.stdin"
+  assert_eq "long paths: every tooling title kept" 300 "$(grep -c '^#1[0-9]* \[auto-armed\]' "$f")"
+  assert_eq "long paths: tooling lists cut to 3" 300 "$(grep -c '^  paths: bin/.*file-0, .*file-2 (+9 more)$' "$f")"
+  assert_contains "long paths: GM list keeps 10" "ibl5/classes/Y9.php" "$(cat "$f")"
+  assert_not_contains "long paths: no truncation note" "data truncated" "$(cat "$f")"
+  assert_not_contains "long paths: no owner warning" "was cut at" "$(cat "$T/dm.out")"
+}
+
+# CI puts a long block of screenshot links on top of a UI PR's body. The model must see the summary.
+case_vr_block_stripped() {
+  reset_case
+  jq -n '[{number: 1, title: "fix(draft): y",
+    body: ("<!-- vr-new-screens:begin -->\n\n" + ("VRJUNK <a href=\"x\">\n" * 3000) + "<!-- vr-new-screens:end -->\n\n<!-- merge-digest:begin -->\n## Merge digest\n\nREALSUMMARY"),
+    files: [{path: "ibl5/classes/Y.php"}], autoMergeRequest: null, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]' > "$T/prs.json"
+  local rc=0
+  run_cdd --date 2026-10-03 >/dev/null 2>&1 || rc=$?
+  assert_eq "vr block: exit" 0 "$rc"
+  assert_contains "vr block: summary starts the body" "  body: REALSUMMARY" "$(cat "$T/claude.stdin")"
+  assert_not_contains "vr block: screenshot links removed" "VRJUNK" "$(cat "$T/claude.stdin")"
+}
+
+# gh lists at most 100 of a PR's paths, so the "more" count must come from changedFiles.
+case_over_cap_counts_changed_files() {
+  reset_case
+  jq -n '[range(1;301) | {number: (1000 + .), title: "chore: tool \(.)", body: "b", changedFiles: 110,
+    files: [range(0;12) | {path: "bin/some/long/directory/name/file-\(.)"}], autoMergeRequest: {enabledAt: "x"}, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]' > "$T/prs.json"
+  run_cdd --date 2026-10-03 >/dev/null 2>&1
+  assert_eq "changed files: count of the rest" 300 "$(grep -c '^  paths: bin/.*file-2 (+107 more)$' "$T/claude.stdin")"
+}
+
+# A summary that only quotes the block markers keeps all of its text.
+case_quoted_markers_kept() {
+  reset_case
+  jq -n '[{number: 1, title: "fix(draft): y",
+    body: "Cuts `<!-- vr-new-screens:begin -->` KEEPME `<!-- vr-new-screens:end -->` TAIL",
+    files: [{path: "ibl5/classes/Y.php"}], autoMergeRequest: null, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]' > "$T/prs.json"
+  run_cdd --date 2026-10-03 >/dev/null 2>&1
+  assert_contains "quoted markers: text kept" "KEEPME" "$(cat "$T/claude.stdin")"
+}
+
+# Still over the cap with empty tooling bodies and one path each: the owner is told, with the count of cut-off PRs.
 case_over_cap_warns_owner() {
   reset_case
   # The last PR's body forges a title-line marker, which must not inflate the count.
@@ -522,6 +570,8 @@ for c in case_classify_buckets case_window_edges case_rejected_flags case_dry_ru
          case_degraded_claude_fail case_degraded_empty case_degraded_malformed \
          case_default_gate_zone case_fence_integrity case_zero_prs case_gh_failure \
          case_gm_visible_facts case_gm_data_order_and_rules case_over_cap_keeps_every_title \
+         case_over_cap_shortens_paths case_vr_block_stripped \
+         case_over_cap_counts_changed_files case_quoted_markers_kept \
          case_over_cap_warns_owner case_over_cap_cuts_details_only \
          case_degraded_no_gm_heading \
          case_limit_warning case_env_unset_vs_empty case_empty_env case_reviews_webhook case_at_reset case_help case_cron_setup; do

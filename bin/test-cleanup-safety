@@ -112,6 +112,23 @@ cat > "$STUBBIN/docker" << 'DOCKERSTUB'
 [ -n "${DOCKER_ARGV_LOG:-}" ] && printf '%s\n' "$*" >> "$DOCKER_ARGV_LOG"
 [ -z "$DOCKER_FIXTURE" ] && exit 0
 args="$*"
+# A fixture with a "live" row forgets what a removal names; the others are static.
+if grep -q '^live' "$DOCKER_FIXTURE"; then
+    case "$args" in
+        "rm "*|"rmi "*|"volume rm "*)
+            for _gone in "$@"; do
+                awk -F'\t' -v g="$_gone" '$2!=g' "$DOCKER_FIXTURE" > "$DOCKER_FIXTURE.new"
+                mv "$DOCKER_FIXTURE.new" "$DOCKER_FIXTURE"
+            done
+            exit 0 ;;
+        *'label=com.docker.compose.project='*working_dir*) ;;
+        *'label=com.docker.compose.project='*)
+            _p=$(printf '%s' "$args" | grep -oE 'project=[^"[:space:]]+' | cut -d= -f2)
+            if [ "$1" = ps ]; then _k=project; else _k=vol; fi
+            awk -F'\t' -v k="$_k" -v p="$_p" '$1==k && ($2==p || index($2, p "_")==1) {print $2}' "$DOCKER_FIXTURE"
+            exit 0 ;;
+    esac
+fi
 if [ "$1" = inspect ] && [[ "$args" == *'.Config.Labels'* ]]; then
     exit 1   # no php container: wt_project_name falls back to ibl5-<slug>
 elif [[ "$args" == *'com.docker.compose.project.working_dir'* ]]; then
@@ -908,6 +925,28 @@ assert_absent "stack-real-run-spares-other-checkout" '^(rm|rmi|volume rm|network
 assert_match "stack-real-run-control-removed" '^rmi ibl5-ctl-php' "$(cat "$DOCKER_LOG")"
 assert_has "stack-real-run-record-names-owner" "$(phys "$a")" \
     "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-far" 2>/dev/null)"
+
+# A record goes with the last of its stack, whichever pass removes that.
+forgets() {   # <case> <project> <fixture row>...
+    local name="$1" project="$2" env fx
+    shift 2
+    env="$(new_env)"
+    own_record "$env" "$project"
+    fx="$(stack_fx 'live\t-' "$@")"
+    own_workdir "$env" "$fx" "$project"
+    run_cleanup_docker_real "$env" "$fx" >/dev/null
+    if [ -e "$IBL5_STACK_RECORD_DIR/$project" ]; then failcase "$name"; else pass "$name"; fi
+}
+forgets "stack-record-goes-with-its-containers" ibl5-gone1 \
+    'project\tibl5-gone1' 'image\tibl5-gone1-php' 'vol\tibl5-gone1_db-data'
+forgets "stack-record-goes-with-its-last-image" ibl5-gone2 'image\tibl5-gone2-php'
+forgets "stack-record-goes-with-its-last-volume" ibl5-gone3 'vol\tibl5-gone3_db-data'
+
+e="$(new_env)"
+own_record "$e" ibl5-stuck
+run_cleanup_docker_real "$e" "$(stack_fx 'image\tibl5-stuck-php')" >/dev/null
+assert_has "stack-record-stays-with-an-image-that-would-not-go" "$(phys "$e")" \
+    "$(cat "$IBL5_STACK_RECORD_DIR/ibl5-stuck" 2>/dev/null)"
 
 e="$(new_env)"
 fx="$(stack_fx 'project\tibl5-dry')"

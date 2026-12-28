@@ -91,6 +91,25 @@ wt_stack_record() {
     { printf '%s\n' "$2" > "$file.tmp.$$" && mv -f "$file.tmp.$$" "$file"; } 2>/dev/null
 }
 
+# wt_stack_forget <project>: drop the record after a teardown, so that it cannot
+# block another checkout that uses the same name later. A record stays while any
+# container, volume or built image is left, or when docker cannot say: cleanup's
+# later sweep needs it as proof. Always 0.
+wt_stack_forget() {
+    local file left
+    file=$(wt_stack_record_file "$1") || return 0
+    [ -f "$file" ] || return 0
+    left=$(docker ps -a --filter "label=com.docker.compose.project=$1" --format '{{.ID}}' 2>/dev/null) || return 0
+    [ -z "$left" ] || return 0
+    left=$(docker volume ls --format '{{.Name}}' 2>/dev/null) || return 0
+    case $'\n'"$left" in *$'\n'"$1"_*) return 0 ;; esac
+    left=$(docker images --format '{{.Repository}}' 2>/dev/null) || return 0
+    case $'\n'"$left"$'\n' in
+        *$'\n'"$1"-php$'\n'*|*$'\n'"$1"-tailwind$'\n'*|*$'\n'"$1"-browsersync$'\n'*) return 0 ;;
+    esac
+    rm -f "$file" 2>/dev/null || true
+}
+
 # wt_stack_lookup <project>: set WT_STACK_ROOT (checkout path, or empty) and
 # WT_STACK_SOURCE (containers | record | mixed | none | error). Containers
 # always beat the record. The trailing | keeps a blank label visible.

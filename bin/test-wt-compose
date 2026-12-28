@@ -666,6 +666,26 @@ own_run "$OWN_DOWN" mine --force
 case_begin "down-foreign-record"
 chk_eq "exit code" 3 "$RC"
 chk_log_absent 'down -v'
+[ -f "$own/records/ibl5-mine" ] || note_fail "a refused teardown dropped the record"
+case_end
+
+own_reset
+own_record_for ibl5-mine "$own_main"
+own_record_for ibl5-mine-2 "$own_other"
+own_run "$OWN_DOWN" mine --force
+case_begin "down-forgets-own-record"
+chk_eq "exit code" 0 "$RC"
+[ ! -e "$own/records/ibl5-mine" ] || note_fail "the record outlived its stack"
+[ -f "$own/records/ibl5-mine-2" ] || note_fail "another project's record is gone"
+case_end
+
+own_reset
+own_record_for ibl5-mine "$own_main"
+OWN_VOLS="ibl5-mine_db-data"
+own_run "$OWN_DOWN" mine --force
+case_begin "down-keeps-record-while-a-volume-is-left"
+chk_eq "exit code" 0 "$RC"
+[ -f "$own/records/ibl5-mine" ] || note_fail "the record of a leftover volume is gone"
 case_end
 
 own_reset

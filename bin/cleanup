@@ -968,6 +968,7 @@ if [ "$ALL" = true ]; then
                         docker rmi "$img" 2>/dev/null || true
                     fi
                 done
+                wt_stack_forget "$project"
             fi
             CLEANED=$((CLEANED + 1))
         done < <(docker ps -a \
@@ -996,6 +997,7 @@ if [ "$ALL" = true ]; then
             else
                 echo "  Removing orphaned image: $img"
                 docker rmi "$img" 2>/dev/null || true
+                wt_stack_forget "${img%-*}"
             fi
             CLEANED=$((CLEANED + 1))
         done < <(docker images --format '{{.Repository}}' \
@@ -1022,6 +1024,7 @@ if [ "$ALL" = true ]; then
             else
                 echo "  Removing orphaned volume: $vol"
                 docker volume rm "$vol" 2>/dev/null || true
+                wt_stack_forget "${vol%_*}"
             fi
             CLEANED=$((CLEANED + 1))
         done < <(docker volume ls --format '{{.Name}}' \

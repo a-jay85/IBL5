@@ -165,6 +165,7 @@ teardown_worktree() {
     # --rmi local removes images built by compose (php, tailwind) while
     # preserving pinned images like mariadb:10.11 shared across worktrees.
     wt_compose "$project" down -v --rmi local
+    wt_stack_forget "$project"
 
     rm -f "$slug_file"
 
@@ -307,6 +308,7 @@ if [ ! -d "$WORKTREE_PATH" ]; then
                     docker rmi "$img" 2>/dev/null || true
                 fi
             done
+            for owned in "${vol_projects[@]}"; do wt_stack_forget "$owned"; done
             echo "  Done."
         fi
     done

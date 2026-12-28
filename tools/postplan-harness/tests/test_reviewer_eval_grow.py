@@ -1,6 +1,9 @@
 """grow, compare and weekly: how the reviewer-eval corpus grows and how a drop is judged."""
 import dataclasses
 import json
+import subprocess
+import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -209,11 +212,14 @@ SCORE = re_.Score(v="0" * 12, c="1" * 12, hits=1, scored=2, false_alarms=0,
 
 
 class _Run:
-    def __init__(self, rc=0, errored=(), unscored=(), misses=()):
+    def __init__(self, rc=0, errored=(), unscored=(), misses=(), case_results=None,
+                 reused=()):
         self.rc = rc
         self.misses = set(misses)
         self.errored = list(errored)
         self.unscored = list(unscored)
+        self.case_results = case_results
+        self.reused = list(reused)
         self.calls = []
         self.firsts = []
 
@@ -229,6 +235,9 @@ class _Run:
                                    {i: i not in self.misses for i in ids})
             doc["errored"] = self.errored
             doc["unscored"] = self.unscored
+            if self.case_results is not None:
+                doc["case_results"] = self.case_results
+                doc["reused"] = self.reused
             json_out.write_text(re_.dump_baseline(doc))
         return self.rc
 
@@ -411,3 +420,90 @@ def test_weekly_passes_new_ids_first(tmp_path, monkeypatch):
     run_fn = _Run()
     _week(r, tmp_path, run_fn)
     assert run_fn.firsts == [["bug-pr101-x", "bug-pr102-x"]]
+
+
+_RESULTS = {"cases": {"b1": re_.cache_entry("k1", "c" * 40, [], int(NOW))}, "clean": {}}
+_SEEDED = b"known bytes\n"
+
+
+def _seed_results(r):
+    path = r["root"] / re_.CASE_CACHE_PATH
+    path.write_bytes(_SEEDED)
+    return path
+
+
+def test_weekly_writes_case_results(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    rc, _, _ = _week(r, tmp_path, _Run(case_results=_RESULTS))
+    assert rc == 0
+    assert re_.load_case_cache(r["root"] / re_.CASE_CACHE_PATH) == _RESULTS
+
+
+def test_weekly_baseline_excludes_case_results(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    _week(r, tmp_path, _Run(case_results=_RESULTS, reused=("b1",)))
+    assert sorted(json.loads(r["baseline"].read_text())) == [
+        "cases", "schema_version", "score_line"]
+
+
+@pytest.mark.parametrize("reused", [("b1",), ()])
+def test_weekly_body_names_reused_count(tmp_path, monkeypatch, reused):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    _, out, _ = _week(r, tmp_path, _Run(case_results=_RESULTS, reused=reused))
+    body = (out / "pr-body.md").read_text()
+    if reused:
+        assert "Case results reused from earlier runs: 1" in body
+    else:
+        assert "reused from earlier runs" not in body
+    (after,) = [ln for ln in body.splitlines() if ln.startswith(re_.AFTER_LABEL)]
+    assert re_.parse_score_line(after[len(re_.AFTER_LABEL):].strip()) == SCORE
+
+
+def test_weekly_no_new_case_left_keeps_case_results(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    path = _seed_results(r)
+    run_fn = _Run(rc=1, errored=["bug-pr101-x"], case_results=_RESULTS)
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert outcome["ran"] is False
+    assert path.read_bytes() == _SEEDED
+
+
+def test_weekly_stopped_run_keeps_case_results(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    path = _seed_results(r)
+    rc, _, outcome = _week(r, tmp_path, _Run(rc=3, case_results=_RESULTS))
+    assert rc == 3
+    assert outcome["ran"] is False
+    assert path.read_bytes() == _SEEDED
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_workflow_stages_case_results(tmp_path, present):
+    checkout = Path(__file__).resolve().parents[3]
+    workflow = (checkout / ".github" / "workflows" / "reviewer-eval-grow.yml").read_text()
+    lines = workflow.splitlines()
+    fixtures = "tools/postplan-harness/fixtures/reviewer-eval"
+    start = next(i for i, ln in enumerate(lines)
+                 if ln.strip().startswith(f"git add {fixtures}/corpus.json"))
+    end = next(i for i in range(start, len(lines))
+               if lines[i].strip() == 'git commit -m "$title"')
+    snippet = textwrap.dedent("\n".join(lines[start:end]))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    wanted = [f"{fixtures}/corpus.json", f"{fixtures}/baseline.json"]
+    if present:
+        wanted.append(re_.CASE_CACHE_PATH)
+    for rel in wanted:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("{}\n")
+    ran = subprocess.run(["bash", "-e", "-c", snippet], cwd=repo, capture_output=True,
+                         text=True)
+    assert ran.returncode == 0, ran.stderr
+    staged = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=repo, check=True,
+                            capture_output=True, text=True).stdout.split()
+    assert sorted(staged) == sorted(wanted)
+    ignored = subprocess.run(["git", "check-ignore", "-q", re_.CASE_CACHE_PATH], cwd=checkout)
+    assert ignored.returncode == 1

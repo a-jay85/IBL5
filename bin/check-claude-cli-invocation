@@ -38,7 +38,8 @@
 #                           --add-dir, --agents, --plugin-dir, --plugin-url,
 #                           --permission-prompt-tool and --setting-sources (an empty value
 #                           written "" or '' passes)
-#                         - an argv expansion: "$@", "$*", NAME[@] (deny arrays included), an
+#                         - an argv expansion: "$@", "$*", "${NAME[@]}" (deny arrays included;
+#                           a quoted or escaped "[@]" text and "${#NAME[@]}" pass), an
 #                           unquoted $NAME, ${NAME} or $(...) anywhere in the word
 #                           (""$F, x$F, --model=$F), or a $@ inside a larger word even in
 #                           double quotes (x"$@", --model="$@", "${1+$@}")
@@ -78,7 +79,8 @@
 # permission class; the other four checks still run on that site.
 # '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
 # [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
-# name is not static). An ANSI-C escaped flag word is reported under argv and again under
+# name is not static). A tool or mode value that can split into more words is also
+# reported under argv, so the flag's key alone does not silence it. An ANSI-C escaped flag word is reported under argv and again under
 # its decoded flag name, so an argv key alone does not silence it.
 # unrecognized-call: a claude call with a print flag that the checks above cannot read
 # (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
@@ -956,12 +958,67 @@ function perm_glob(w,    sq, n, i, c, nx, q) {
     }
     return (q != "")   # glob: an open quote means a misread
 }
+# perm_at: 1 when word w holds a live array expansion that can split into several words, even in
+# double quotes: "${a[@]}", "x${a[@]:1}", "${!a[@]}", "${b:-${a[@]}}". Text bash does not expand
+# (a '...' string, \${a[@]}, a[@] with no "${"), the length "${#a[@]}", and an array used only
+# inside "$(..)", "`..`" or <(..) all stay one word and give 0. A quote or substitution that
+# cannot be followed gives 1. Every 1 needs the text "[@]" in the word.
+function perm_at(w,    n, i, c, nx, q, k) {
+    if (index(w, "[@]") == 0) return 0
+    n = length(w); q = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (c == "\\") { i++; continue }   # at: \$ is a literal dollar
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }   # at: $$ and $# are parameters
+        if (c == "$" && substr(w, i + 1, 2) == "\\\n") return 1   # at: not modeled
+        k = -1
+        if (c == "$" && nx == "{") {
+            k = perm_sub_end(w, i + 1, (q == "\"") ? 3 : 0)
+            if (k && perm_at_in(substr(w, i, k - i + 1))) return 1
+        } else if (c == "`" || (c == "$" && nx == "(")) {
+            if (q == "") return 1   # at: an unquoted substitution splits anyway
+            k = (c == "`") ? perm_bt_end(w, i) : perm_sub_end(w, i + 1)
+        } else if ((c == "<" || c == ">") && nx == "(" && q == "") k = perm_sub_end(w, i + 1, 2)
+        if (k == 0) return 1   # at: fail closed on an unmodeled form
+        if (k > 0) { i = k; continue }
+        if (q == "\"") { if (c == "\"") q = ""; continue }
+        if (c == "$" && nx == sq) { q = "a"; i++; continue }
+        if (c == sq || c == "\"") q = c
+    }
+    return (q != "")   # at: an open quote means a misread
+}
+# perm_at_in: perm_at for one whole ${...}, given as s. The operator decides whether a single
+# quote in there quotes, so quotes never hide an array here. $(..) and `..` are skipped only when
+# s holds no single quote, because a quoted "$(" would hide the text after it.
+function perm_at_in(s,    n, i, c, nx, r, k) {
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }
+        if (c == "$" && nx == "{") {
+            r = substr(s, i + 2)
+            if (r ~ /^[#!]?[A-Za-z0-9_]*\\\n/) return 1   # at: a line join inside the name
+            if (match(r, /^#[A-Za-z_][A-Za-z0-9_]*\[@\]\}/)) { i += RLENGTH + 1; continue }   # at: the array length
+            if (r ~ /^[#!]?[A-Za-z_][A-Za-z0-9_]*\[@\]/) return 1
+            i++; continue
+        }
+        if ((c == "`" || (c == "$" && nx == "(")) && index(s, sq) == 0) {
+            k = (c == "`") ? perm_bt_end(s, i) : perm_sub_end(s, i + 1)
+            if (!k) return 1
+            i = k
+        }
+    }
+    return 0
+}
 # perm_splits: 1 when an argv word can expand to several words or to a flag: "$@", "$*",
-# "${@}", "${@:2}", an array NAME[@], an unquoted expansion anywhere in the word
+# "${@}", "${@:2}", an array "${NAME[@]}" (see perm_at), an unquoted expansion anywhere in the word
 # ($FLAGS, ""$FLAGS, x$FLAGS, ${FLAGS} or $(cmd)), or an unquoted backtick or glob
 # (`cmd`, *.md, x?y, a[b]c).
 function perm_splits(v) {
-    if (v ~ /^"?\$[@*]"?$/ || index(v, "[@]") > 0) return 1
+    if (v ~ /^"?\$[@*]"?$/ || perm_at(v)) return 1
     return (perm_unq_exp(v) || perm_glob(v) || v ~ /^"?\$\{[@*]/)
 }
 # perm_inner_at: 1 when word v holds $@ or ${@ that no backslash escapes, as in "x$@",
@@ -1003,6 +1060,8 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     }
     perm_rule(f, ln, cur, sfx)
 }
+# perm_argv: report word v under the argv key when bash can split it into more words.
+function perm_argv(f, ln, v, sfx) { if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx) }
 function perm_value(f, ln, fl, v, dv, sfx) {
     perm_key = fl   # perm_rule reports under the flag that carried the tool value
     if (!perm_static(v)) { perm_report(f, ln, fl, fl " value is not a static literal: " v sfx); return }
@@ -1016,7 +1075,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+            perm_argv(f, ln, v, sfx)
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
@@ -1027,7 +1086,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
         # One finding per word: the first check that sees it reports. The last one covers a glob or
         # backtick in a flag word or its --flag= value, which can expand to any flag (--add-di?,
         # -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips all three.
-        if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && (perm_unq_exp(val) || perm_at(val))) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (hasv && !perm_pass2 && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         else if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
@@ -1039,6 +1098,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             if (!hasv) {
                 if (a + 1 > nav) { perm_report(f, ln, "--permission-mode", "--permission-mode has no value" sfx); continue }
                 a++; val = avx[a]; dval = avv[a]
+                perm_argv(f, ln, val, sfx)
             }
             if (!perm_static(val)) { perm_report(f, ln, "--permission-mode", "--permission-mode value is not a static literal: " val sfx); continue }
             mode = dval
@@ -1051,7 +1111,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
+                perm_argv(f, ln, avx[a], sfx)
             }
             continue
         }
@@ -1061,9 +1121,8 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
                 # Bash removes the quotes, so a quoted bare flag such as "--model" ends the list.
                 # A quoted "--name=value" stays a tool value; pass 2 reads the flag itself.
                 if (avt[a + 1] == "X" && avv[a + 1] ~ /^--?[A-Za-z][A-Za-z0-9-]*$/) break
-                a++; perm_value(f, ln, fl, avx[a], avv[a], sfx)
-                # A value word of its own can glob too. Pass 1 reports it, so pass 2 does not.
-                if (!perm_pass2 && perm_glob(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
+                # perm_argv covers a value word that can glob (*.md) as well as one that can split.
+                a++; perm_argv(f, ln, avx[a], sfx); perm_value(f, ln, fl, avx[a], avv[a], sfx)
             }
             continue
         }
@@ -1178,7 +1237,7 @@ function site_finish(f, ln, has_timeout, merged_capture, leaves,    a, fl, hq, s
             if (fl in variadic) { vstate = 1; cnt = hq ? 1 : 0 }
             continue
         }
-        if (avx[a] ~ /^"?\$[@*]"?$/ || index(avx[a], "[@]") > 0) { vstate = 0; continue }
+        if (avx[a] ~ /^"?\$[@*]"?$/ || perm_at(avx[a])) { vstate = 0; continue }
         cnt++
         if (cnt >= 2) prompt_after_variadic = 1
     }

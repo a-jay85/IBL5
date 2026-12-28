@@ -27,7 +27,9 @@
 #   effect is a read-only gh query: `gh pr view` when a dependency is a PR
 #   number, `gh pr list --head <branch>` when a slug dependency is in done/ or
 #   skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
-#   icebox/. A slug in none of these is `unmet` with no gh call.
+#   icebox/. A slug in none of these is `unmet` with no gh call. A merged PR found
+#   for a skipped plan is followed by bin/jsb-native-wt's landing check, which
+#   fetches the jsb-native repo.
 #
 # Why "always return 0": both call sites run under set -euo pipefail. A function
 # returning non-zero inside RESULT=$(plan_depends_on_status ...) aborts the entire
@@ -37,18 +39,62 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 
-# skipped_plan_merged_pr <gh> <skipped dir> <handoff dir> <plan name>: print the
-# URL of a MERGED PR on the skipped plan's branch and return 0. The branch is the
-# handoff's "branch" field when one is left, else the slug. Only a PR merged after
-# the plan file was written counts. Any gh error, or no such PR, prints nothing
-# and returns 1. Also called by the merged sweep in bin/automouse/self-heal.
-skipped_plan_merged_pr() {
-    local gh=$1 skipped_dir=$2 handoff="$3/$4.json" name=$4
-    local slug="${4%.md}" branch="" url row merged_at plan_mtime
+# skipped_plan_branch <handoff dir> <plan name>: print the branch a skipped plan
+# used, which is the handoff's "branch" field when one is left, else the slug.
+skipped_plan_branch() {
+    local handoff="$1/$2.json" branch=""
     if [ -f "$handoff" ]; then
         branch=$(jq -r '.branch // empty' "$handoff" 2>/dev/null) || branch=""
     fi
-    { [ -n "$branch" ] && [ "$branch" != "null" ]; } || branch=$slug
+    { [ -n "$branch" ] && [ "$branch" != "null" ]; } || branch="${2%.md}"
+    printf '%s\n' "$branch"
+}
+
+# claimed_plan_branches <repo> <plan name>: print each branch the plan claimed, one
+# per line, from the automouseclaim.<branch>.plan records bin/automouse/branch-slug
+# writes. No record prints nothing and returns 0. A failed read returns 1.
+claimed_plan_branches() {
+    local records rc=0
+    records=$(git -C "$1" config --get-regexp '^automouseclaim\..*\.plan$' 2>/dev/null) || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    printf '%s\n' "$records" | awk -v p="${2%.md}" \
+        '$2 == p { sub(/^automouseclaim\./, "", $1); sub(/\.plan$/, "", $1); print $1 }'
+}
+
+# skipped_plan_jsb_landed <handoff dir> <plan name>: return 0 when no branch the
+# plan used leaves unmerged jsb-native work. A merged IBL5 PR says nothing about
+# the jsb-native repo. A held plan can have no handoff, so the branches it claimed
+# are judged too. Prints the verdicts, up to the first branch that holds work. Any
+# failure to run the check returns non-zero. Also called by the merged sweep in
+# bin/automouse/self-heal.
+skipped_plan_jsb_landed() {
+    local lib_dir helper root claimed branch seen=$'\n'
+    lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+    helper="${AUTOMOUSE_JSB_NATIVE_WT:-$lib_dir/../jsb-native-wt}"
+    root="${WORKTREES_ROOT:-$(dirname "${lib_dir%/bin/lib}")/IBL5-worktrees}"
+    claimed=$(claimed_plan_branches "${AUTOMOUSE_CLAIMS_REPO:-${lib_dir%/bin/lib}}" "$2") || {
+        echo "jsb-native unverified: git cannot read the branches ${2%.md} claimed"
+        return 1
+    }
+    while IFS= read -r branch; do
+        case "$seen" in *$'\n'"$branch"$'\n'*) continue ;; esac
+        seen+="$branch"$'\n'
+        if [ -d "$root/$branch" ]; then
+            "$helper" --check-merged "$root/$branch" 2>&1 </dev/null || return 1
+        else
+            "$helper" --check-branch "$branch" 2>&1 </dev/null || return 1
+        fi
+    done <<< "$(skipped_plan_branch "$1" "$2")${claimed:+$'\n'$claimed}"
+}
+
+# skipped_plan_merged_pr <gh> <skipped dir> <handoff dir> <plan name>: print the
+# URL of a MERGED PR on the skipped plan's branch and return 0. Only a PR merged after
+# the plan file was written counts. Any gh error, or no such PR, prints nothing
+# and returns 1. Also called by the merged sweep in bin/automouse/self-heal.
+skipped_plan_merged_pr() {
+    local gh=$1 skipped_dir=$2 name=$4
+    local branch url row merged_at plan_mtime
+    branch=$(skipped_plan_branch "$3" "$name")
     plan_mtime=$(stat -L -c %Y "$skipped_dir/$name" 2>/dev/null \
                  || stat -L -f %m "$skipped_dir/$name" 2>/dev/null) || return 1
     # gh prints "<merged epoch> <url>". A PR merged before the plan file was
@@ -68,7 +114,9 @@ skipped_plan_merged_pr() {
 # archived_plan_merged <gh> <automouse dir> <plan name>: return 0 when the runner
 # archived the plan's done/ or skipped/ entry and skipped_plan_merged_pr finds its
 # merged PR. A plan that is live again (queue/, icebox/ or skipped/) never counts:
-# re-queueing leaves the old archive entry behind.
+# re-queueing leaves the old archive entry behind. A skipped.archive/ entry also
+# needs its jsb-native work landed. A done.archive/ entry is not checked again: it
+# counts as finished, as a done/ entry does, whichever path filed it.
 archived_plan_merged() {
     local gh=$1 dir=$2 name=$3 f sub
     for f in "$dir"/{queue,icebox}/[0-9][0-9][0-9]-"$name" \
@@ -77,9 +125,11 @@ archived_plan_merged() {
     done
     for sub in done.archive skipped.archive; do
         [ -e "$dir/$sub/$name" ] || continue
-        if skipped_plan_merged_pr "$gh" "$dir/$sub" "$dir/handoff" "$name" >/dev/null; then
-            return 0
+        skipped_plan_merged_pr "$gh" "$dir/$sub" "$dir/handoff" "$name" >/dev/null || continue
+        if [ "$sub" = skipped.archive ]; then
+            skipped_plan_jsb_landed "$dir/handoff" "$name" >/dev/null || continue
         fi
+        return 0
     done
     return 1
 }
@@ -200,7 +250,8 @@ plan_depends_on_status() {
             # done/, but `run plan <slug>` never calls self-heal, so ask here too.
             if [ -e "$nightly_dir/skipped/$dep.md" ] \
                && skipped_plan_merged_pr "$GH" "$nightly_dir/skipped" \
-                      "$nightly_dir/handoff" "$dep.md" >/dev/null; then
+                      "$nightly_dir/handoff" "$dep.md" >/dev/null \
+               && skipped_plan_jsb_landed "$nightly_dir/handoff" "$dep.md" >/dev/null; then
                 continue
             fi
             if archived_plan_merged "$GH" "$nightly_dir" "$dep.md"; then

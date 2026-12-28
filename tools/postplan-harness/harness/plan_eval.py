@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, TextIO
 
+from .gate_backtest_replay import _base_env
 from .reviewer_eval import (
     EvalUsageError,
     SurfaceError,
@@ -184,15 +185,6 @@ def validate_schema(corpus: object, corpus_dir: Path) -> list[str]:
         errors.append(f"core: core cases must cover every tier, missing "
                       f"{sorted(set(TIERS) - core_tiers)}")
     return errors
-
-
-# Copy of backlog_eval's (which imports this module). Inherited, these override `git -C`.
-GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                    "GIT_OBJECT_DIRECTORY")
-
-
-def _base_env() -> dict:
-    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -1207,7 +1199,7 @@ def launch_worker(spec: dict) -> int:
     """Start a detached `_worker` (own session, so it outlives this process); return its pid."""
     cache_dir = Path(spec["cache_dir"])
     key = f"{spec['case_id']}-r{spec['run']}"
-    env = dict(os.environ)
+    env = _base_env()
     prior = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(HARNESS_DIR) + (os.pathsep + prior if prior else "")
     env.update(spec.get("env") or {})
@@ -1425,7 +1417,7 @@ def _smoke_detached(root: Path, corpus_path: Path, case: dict, source_root: Path
             "timeout": 300, "source_ref": None, "source_root": str(source_root),
             "plans_home": str(plans_home),
             "env": {"PLAN_EVAL_CLAUDE": str(shim), "FAKE_CLAUDE_SLEEP": "3"}}
-    env = dict(os.environ)
+    env = _base_env()
     prior = env.get("PYTHONPATH")
     env["PYTHONPATH"] = str(HARNESS_DIR) + (os.pathsep + prior if prior else "")
     launcher = subprocess.Popen([sys.executable, "-m", "harness.plan_eval", "_smoke_launcher",

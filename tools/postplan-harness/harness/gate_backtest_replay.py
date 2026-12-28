@@ -27,7 +27,7 @@ from harness.gate_backtest import (GATE_BACKTEST_BEGIN, GATE_BACKTEST_END, HEAD_
                                    changes_from_unified_diff, classify_truth, compute_verdict,
                                    detect_gate_changes, flag_lines, lines_introduced, lines_not_in_base,
                                    parse_head_oid, expand_argv, expand_env, expand_stdin, is_check_script, is_tree_wide,
-                                   render_gate_backtest, resolve_spec)
+                                   lib_dependencies, render_gate_backtest, resolve_spec)
 
 REPO_SLUG = "a-jay85/IBL5"
 PER_REPLAY_TIMEOUT = 60
@@ -808,6 +808,27 @@ def _detect(repo: str, head: str, changes: list[tuple[str, str]], *,
     return detect_gate_changes(changes, read_candidate, check_sources, lib_sources)
 
 
+def _overlay_loaded_libs(repo: str, rev: str, overlay_files: dict[str, tuple[bytes, int]]) -> None:
+    """Add to `overlay_files` each `bin/lib/` file at `rev` that its files load.
+
+    An older PR's tree can lack a library the gate moved to since, and a gate that cannot
+    load its library errors on every replay.
+    """
+    try:
+        listing = make_git(repo)(["ls-tree", "-z", "-r", "--name-only", rev, "--", "bin/lib"]).split("\0")
+    except (subprocess.CalledProcessError, OSError):
+        return  # the replays run without the libraries and count their load errors
+    libs = {}
+    for path in filter(None, listing):
+        try:
+            libs[path] = _git_bytes(repo, ["show", f"{rev}:{path}"])
+        except subprocess.CalledProcessError:
+            pass
+    texts = {p: data.decode("utf-8", "replace") for p, (data, _) in overlay_files.items()}
+    for path in lib_dependencies(texts, {p: d.decode("utf-8", "replace") for p, d in libs.items()}):
+        overlay_files[path] = (libs[path], _file_mode(repo, rev, path))
+
+
 def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
                      gh_json=live_gh_json, fetch: bool = True, plans_dir: str = "",
                      limit: int = HISTORY_LIMIT, per_replay_timeout: int = PER_REPLAY_TIMEOUT,
@@ -866,6 +887,7 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
     plan_sample: tuple[int, int] | None = None
     if any(g.state == "replayable" for g in gates):
         try:
+            _overlay_loaded_libs(repo, forced_gate[1] if forced_gate else head, overlay_files)
             if fetch:
                 git(["fetch", "--quiet", "origin", "master"])
             bodies: dict[int, str] = {}

@@ -383,6 +383,20 @@ expect heredoc_hash 1 "FLAG $W:7 no-pipefail"
 step ok_heredoc_quoted_prose '' "cat <<'EOF'" 'Build log (last 40 lines):' "\$(make $P $TL -40)" 'EOF'
 expect_silent ok_heredoc_quoted_prose
 
+# A body that a shell runs has to parse. Prose for another command does not.
+n=0
+for cmd in 'ssh h' 'ssh -p 22 u@h' 'ssh h "bash -s"' 'bash' 'sudo bash -s x' 'docker exec -i box sh' "cat $P ssh h"; do
+    n=$((n + 1))
+    step "heredoc_run_unparsed_$n" '' "${cmd/ $P/ <<'EOF' $P}$([[ $cmd == *"$P"* ]] || echo " <<'EOF'")" "foo $P $TL" 'fi' 'EOF'
+    expect "heredoc_run_unparsed_$n" 2 'does not parse'
+done
+n=0
+for cmd in 'ssh h "cat > notes"' 'bash load.sh' "bash -c 'cat > notes'" 'docker exec -i box tee notes' 'tee sh'; do
+    n=$((n + 1))
+    step "ok_heredoc_data_$n" '' "$cmd <<'EOF'" "foo $P $TL" 'fi' 'EOF'
+    expect_silent "ok_heredoc_data_$n"
+done
+
 # The escape inside a $( ) stays, so the command is one site and not two.
 step heredoc_escaped_subst '' 'cat <<EOF' "\$(make \\\$x $P $TL -1)" 'EOF'
 expect heredoc_escaped_subst 1 "FLAG $W:7 no-pipefail"

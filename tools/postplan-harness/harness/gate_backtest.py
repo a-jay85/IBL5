@@ -398,6 +398,22 @@ def _lib_dependents(path: str, lib_sources) -> list[str]:
     return found
 
 
+def lib_dependencies(sources: dict[str, str], lib_sources) -> list[str]:
+    """The `bin/lib/` files that `sources` (path to text) load, directly or through another one."""
+    found: list[str] = []
+    queue = list(sources.items())
+    for path, text in queue:  # grows while it is read
+        beside = path.startswith("bin/lib/")
+        for lib_path in sorted(lib_sources):
+            if lib_path in found or lib_path in sources:
+                continue
+            if _references_lib(text, lib_path[len("bin/"):]) or (
+                    beside and _names_sibling(text, lib_path[len("bin/lib/"):])):
+                found.append(lib_path)
+                queue.append((lib_path, lib_sources[lib_path]))
+    return found
+
+
 def detect_gate_changes(changed, read_candidate, check_sources, lib_sources=None) -> list[GateChange]:
     """Classify a diff's changed paths into gate changes. `[]` means no gate was touched.
 

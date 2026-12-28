@@ -407,7 +407,9 @@ class _Grouper:
         elif rec == "hdoc_close":
             self.close("heredoc", tok["line"])
         elif rec == "hdoc_unparsed":
-            pass  # prose; any $( ) bash runs in it follows as its own heredoc
+            # Prose is skipped; any $( ) bash runs in it follows as its own heredoc.
+            if tok["raw"] == "run" and self.script.error is None:
+                self.script.error = f"{tok['line']}:a heredoc body that a shell runs does not parse"
         else:
             self.bad(f"unhandled record {rec}", tok.get("line", 0))
 

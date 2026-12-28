@@ -34,7 +34,8 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   or dash) and --heredocs=parse (every heredoc) re-parse the bodies and add,
   before end_file, hdoc_open (value = delimiter), the body records on file
   lines, then hdoc_close. A body shfmt cannot parse gives one hdoc_unparsed
-  record instead, with flags 'c' when it names claude. With parse, each $(...)
+  record instead, with flags 'c' when it names claude and raw 'run' when a shell
+  runs the body. With parse, each $(...)
   that bash runs in an unquoted body but the re-parse missed follows in its own
   hdoc_open and hdoc_close pair.
 
@@ -781,10 +782,53 @@ def stmt_command_name(src, st):
     return command_name(src, st.get("Cmd")) if isinstance(st, dict) else ""
 
 
-def heredoc_redirs(src, node, found, fed=""):
-    """Collect (redirect, command name) for every redirect carrying a heredoc. A
+_SSH_VALUE_OPT_RE = re.compile(r"^-[46AaCfGgKkMNnqsTtVvXxYy]*[BbcDEeFIiJLlmOoPpQRSWw]$")
+
+_SHELL_HOSTS = ("docker", "podman", "docker-compose", "kubectl", "su")
+
+
+def runs_stdin(src, cmd):
+    """True when the command hands its stdin to a shell as a script: bash, sudo bash -s,
+    docker exec -i box sh, ssh host, ssh host 'bash -s'. False when the shell has a
+    script of its own (bash x.sh, bash -c '...') and stdin is data."""
+    if not (isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args")):
+        return False
+    words = []
+    for arg in cmd["Args"]:
+        value, _raw, dyn, _ansi = decode_word(src, arg)
+        words.append("$dynamic" if dyn else value)
+    name = command_name(src, cmd)
+    if name == "ssh":
+        rest = words[[os.path.basename(w) for w in words].index("ssh") + 1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2 if _SSH_VALUE_OPT_RE.match(rest[0]) else 1:]
+        if len(rest) == 1:
+            return True  # only a host: the login shell reads stdin
+        words = " ".join(rest[1:]).split()
+    elif name not in _RUNNER_SHELLS + _SHELL_HOSTS:
+        return False
+    for i, word in enumerate(words):
+        if os.path.basename(word) in _RUNNER_SHELLS:
+            args = words[i + 1:]
+            while args and args[0].startswith("-") and args[0] != "-":
+                if args[0].startswith("--"):
+                    args = args[1:]
+                elif "c" in args[0]:
+                    return False
+                elif "s" in args[0]:
+                    return True
+                else:
+                    args = args[2 if args[0][-1] in "oO" else 1:]
+            return not args or args[0] == "-"
+    return False
+
+
+def heredoc_redirs(src, node, found, fed="", run=False):
+    """Collect (redirect, command name, whether a shell runs the body) for every redirect
+    carrying a heredoc. A
     heredoc in a pipe stage that feeds a later shell stage (cat <<EOF | bash) takes
-    that shell's name; fed carries it into the stage."""
+    that shell's name; fed carries it into the stage, and run says that a later stage
+    runs its stdin."""
     if isinstance(node, dict):
         if is_pipe(node.get("Cmd")):
             stages = []
@@ -792,23 +836,24 @@ def heredoc_redirs(src, node, found, fed=""):
             names = [stmt_command_name(src, st) for st in stages]
             for i, st in enumerate(stages):
                 later = next((n for n in names[i + 1:] if n in _RUNNER_SHELLS), "")
-                heredoc_redirs(src, st, found, later or fed)
+                heredoc_redirs(src, st, found, later or fed, run or any(
+                    runs_stdin(src, s.get("Cmd")) for s in stages[i + 1:]))
             for r in node.get("Redirs") or []:
                 if "Hdoc" in r:
-                    found.append((r, fed))
+                    found.append((r, fed, run))
             return
         redirs = node.get("Redirs")
         if redirs:
             first = fed or command_name(src, node.get("Cmd"))
             for r in redirs:
                 if "Hdoc" in r:
-                    found.append((r, first))
+                    found.append((r, first, run or runs_stdin(src, node.get("Cmd"))))
         for v in node.values():
             if isinstance(v, (dict, list)):
-                heredoc_redirs(src, v, found, fed)
+                heredoc_redirs(src, v, found, fed, run)
     elif isinstance(node, list):
         for v in node:
-            heredoc_redirs(src, v, found, fed)
+            heredoc_redirs(src, v, found, fed, run)
 
 
 def live_substs(src, hd, line_off):
@@ -833,7 +878,7 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
     heredoc_redirs(src, tree, found)
     found.sort(key=lambda it: it[0]["OpPos"]["Offset"])
     out = []
-    for r, first in found:
+    for r, first, run in found:
         word = r.get("Word", {})
         delim = decode_word(src, word)[0] if word else ""
         if heredocs != "parse" and not is_runner_heredoc(delim, first):
@@ -848,7 +893,7 @@ def heredoc_records(src, tree, shfmt, heredocs, line_off):
         start = len(out)
         if sub is None:
             flag = "c" if b"claude" in body.lower() else "-"
-            out.append(("hdoc_unparsed", opener, delim, "-", flag, False))
+            out.append(("hdoc_unparsed", opener, delim, "run" if run else "-", flag, False))
         else:
             out.append(("hdoc_open", opener, delim, "-", False, False))
             for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):

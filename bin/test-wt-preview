@@ -71,6 +71,10 @@ STUB
   cat > "$T/bin/wt-down" <<'STUB'
 #!/usr/bin/env bash
 echo "wt-down $*" >> "$STATE/calls"
+if [ "${STUB_WT_DOWN_RC:-0}" != 0 ]; then
+  echo "${STUB_WT_DOWN_ERR:-}" >&2
+  exit "$STUB_WT_DOWN_RC"
+fi
 s=$(head -n 1 "$WT_PREVIEW_PARENT/$1/.wt-slug")
 echo stopped > "$STATE/st-$s"
 exit 0
@@ -103,7 +107,7 @@ reset_case() {
   CASES=$((CASES + 1))
   rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/wts"
   mkdir -p "$T/state" "$T/home/queue" "$T/wts"
-  unset STUB_START_RC STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL STUB_GIT_DIFF_RC
+  unset STUB_START_RC STUB_WT_DOWN_RC STUB_WT_DOWN_ERR STUB_WT_UP_RC STUB_WT_UP_SKIP STUB_WT_UP_SIGNAL STUB_GIT_DIFF_RC
   write_stubs
   cp "$REPO/bin/wt-preview" "$T/bin/wt-preview"
   cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
@@ -155,6 +159,29 @@ case_switch_resumes_target() {
   want switch "docker start call" "$(calls)" "docker start ibl5-php-b"
   expect_eq switch "a state" "$(state_of a)" stopped
   expect_eq switch "b state" "$(state_of b)" running
+}
+
+case_refused_stop_kept() {
+  reset_case
+  add_wt a a running
+  add_wt b b stopped
+  export STUB_WT_DOWN_RC=3 STUB_WT_DOWN_ERR="REFUSED: a (stack a): started by /other/clone. Nothing was stopped or removed."
+  run_wp b
+  expect_eq refused "exit" "$RC" 0
+  want refused "kept with the reason" "$OUT" "kept    a: $STUB_WT_DOWN_ERR"
+  expect_eq refused "no warning" "$ERR" ""
+  want refused "b resumed" "$OUT" "resumed b (same DB)"
+}
+
+case_failed_stop_warns() {
+  reset_case
+  add_wt a a running
+  add_wt b b stopped
+  export STUB_WT_DOWN_RC=1
+  run_wp b
+  expect_eq failed-stop "exit" "$RC" 0
+  want failed-stop "warning" "$ERR" "WARNING: could not stop a; run bin/wt-down a --stop"
+  want failed-stop "b resumed" "$OUT" "resumed b (same DB)"
 }
 
 case_agent_marker_kept() {
@@ -547,6 +574,8 @@ case_pr_number_no_worktree() {
 case_switch_resumes_target
 case_pr_number_resolves
 case_pr_number_no_worktree
+case_refused_stop_kept
+case_failed_stop_warns
 case_agent_marker_kept
 case_stale_marker_stopped
 case_queue_and_launchd_kept

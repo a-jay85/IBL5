@@ -583,15 +583,25 @@ bash -c 'sleep 60 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait' deep "$1" &
 while :; do wait; sleep 0.1; done
 EOF
 limited_case() {   # <plain|deaf>
-    local rc=0 pidf="$SCRATCH/deep.$1.pid" out
-    out="$(bash -c '. "$1"; limited 2 bash "$2" "$3" "$4"' limited "$SCRATCH/limited.sh" "$SCRATCH/deep.sh" "$pidf" "$1")" || rc=$?
+    local rc=0 pidf="$SCRATCH/deep.$1.pid"
+    bash -c '. "$1"; limited 2 bash "$2" "$3" "$4"' limited "$SCRATCH/limited.sh" "$SCRATCH/deep.sh" "$pidf" "$1" >/dev/null || rc=$?
     h_eq "limited $1: past the limit it returns 124" 124 "$rc"
     h_exists "limited $1: the grandchild had started" "$pidf"
     h_eq "limited $1: the grandchild is dead too" 0 "$(alive "$(cat "$pidf")" && echo 1 || echo 0)"
     kill -KILL "$(cat "$pidf")" 2>/dev/null
 }
+cat > "$SCRATCH/orphan.sh" <<'EOF'
+#!/bin/bash
+# The middle process exits, so the sleep is no longer below this script.
+bash -c 'sleep 60 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; sleep 1' orphan "$1" &
+while :; do wait; sleep 0.1; done
+EOF
 limited_case plain
 limited_case deaf
+cp "$SCRATCH/orphan.sh" "$SCRATCH/deep.sh"
+limited_case orphan
+h_eq "jsb-parity-switch: no pipe waits on a limited command" 0 \
+    "$(grep -vE '^[[:space:]]*#' "$SCRIPT_DIR/post-merge-steps/jsb-parity-switch" | grep -cE '(\$\(|`).*limited [0-9]|limited [0-9].*[^|]\|[^|]')"
 rc=0; out="$(bash -c '. "$1"; limited 20 bash -c "echo hi; exit 3"' limited "$SCRATCH/limited.sh")" || rc=$?
 h_eq "limited: a command inside the limit keeps its output and status" "hi 3" "$out $rc"
 

@@ -150,17 +150,22 @@ step_g() {
     note "stored prompt replaced (backup $bak)"
 }
 
-# tree_pids <pid>: that pid and every live descendant.
+# tree_pids <pid>...: those of the pids that are alive, and every live descendant of them.
 tree_pids() {
-    ps -A -o pid= -o ppid= | awk -v root="$1" '
-        { kids[$2] = kids[$2] " " $1; if ($1 == root) seen = 1 }
+    ps -A -o pid= -o ppid= | awk -v roots="$*" '
+        { kids[$2] = kids[$2] " " $1; live[$1] = 1 }
         END {
-            if (!seen) exit
-            n = 1; q[1] = root
-            for (i = 1; i <= n; i++) { print q[i]; m = split(kids[q[i]] "", k, " "); for (j = 1; j <= m; j++) q[++n] = k[j] }
+            r = split(roots, k, " ")
+            for (j = 1; j <= r; j++) if ((k[j] in live) && !(k[j] in got)) { got[k[j]] = 1; q[++n] = k[j] }
+            for (i = 1; i <= n; i++) {
+                print q[i]; m = split(kids[q[i]] "", k, " ")
+                for (j = 1; j <= m; j++) if (!(k[j] in got)) { got[k[j]] = 1; q[++n] = k[j] }
+            }
         }'
 }
-# limited <secs> <command...>: run it, and past the limit stop it with every descendant; returns 124.
+# limited <secs> <command...>: run it, and past the limit stop it with its descendants; returns 124.
+# Each poll adds the tree to the list, so a process whose parent has exited is still stopped. One that
+# starts and loses its parent between two polls is missed, so a caller must not wait on a pipe it holds.
 # Plain `timeout` moves the command to a new process group, which a stop of the runner never signals.
 # `timeout --foreground` keeps the group but signals the command alone, so its children run on.
 limited() {
@@ -168,9 +173,12 @@ limited() {
     "$@" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
+        # shellcheck disable=SC2086  # a list of pids
+        pids="$(tree_pids "$pid" $pids)"
         if [ "$i" -ge $((secs * 5)) ]; then
             # Freeze the tree before the TERM, so nothing forks away between the listing and the signal.
-            while more="$(tree_pids "$pid")"; [ "$more" != "$pids" ]; do
+            # shellcheck disable=SC2086
+            while more="$(tree_pids "$pid" $pids)"; [ "$more" != "$pids" ]; do
                 pids="$more"
                 # shellcheck disable=SC2086  # a list of pids
                 kill -STOP $pids 2>/dev/null
@@ -192,9 +200,13 @@ limited() {
 }
 
 step_h() {
-    local out status
-    out="$(cd "$JSBN" && limited 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay)" || { log "begin dry run failed"; return 1; }
-    status="$(printf '%s' "$out" | jq -rs '.[-1].status // empty')" || return 1
+    local out status rc=0
+    # A file, not $(...): a process the run left behind would hold the pipe open past the limit.
+    out="$(mktemp)" || return 1
+    (cd "$JSBN" && limited 600 python3 "$LOOP_PY" begin --ibl5 "$MAIN" --stop-after-replay) >"$out" || rc=$?
+    status="$(jq -rs '.[-1].status // empty' "$out")" || status=""
+    rm -f "$out"
+    [ "$rc" -eq 0 ] || { log "begin dry run failed"; return 1; }
     case "$status" in
         ''|waiting|blocked) log "begin dry run status: ${status:-none}"; return 1 ;;
     esac

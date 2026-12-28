@@ -312,6 +312,62 @@ echo "a # b"; unset IBL5_FOO
 EOF
 expect string_hash_unset 0 'OK (1 harnesses'
 
+# A } inside a value does not end the command.
+tree brace_value <<'EOF'
+IBL5_FOO=1 IBL5_BAR=${T}/state bin/x
+EOF
+expect brace_value 1 '[set] IBL5_FOO'
+tree brace_value_alone <<'EOF'
+{ IBL5_FOO=1 IBL5_BAR=${T}/state; }
+f() { IBL5_FOO=1 IBL5_BAR=2 }
+EOF
+expect brace_value_alone 0 'OK (1 harnesses'
+# A comment needs no space after its #.
+tree comment_tight <<'EOF'
+IBL5_FOO=1 bin/x
+echo hi #unset IBL5_FOO
+EOF
+expect comment_tight 1 '[set] IBL5_FOO'
+tree comment_tight_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi" #don't unset IBL5_FOO "yet"
+EOF
+expect comment_tight_quoted 1 '[set] IBL5_FOO'
+tree hash_in_word <<'EOF'
+IBL5_FOO=1 bin/x
+echo a#b "$#" "${#x}"; unset IBL5_FOO
+EOF
+expect hash_in_word 0 'OK (1 harnesses'
+# env -i clears only the command that it runs.
+tree env_i_then_other <<'EOF'
+env -i true; IBL5_FOO=1 bin/x
+EOF
+expect env_i_then_other 1 '[set] IBL5_FOO'
+tree env_i_after <<'EOF'
+IBL5_FOO=1 bin/x || env -i bin/y
+EOF
+expect env_i_after 1 '[set] IBL5_FOO'
+tree env_i_home <<'EOF'
+env -i true; HOME="$T/h" bin/install-shfmt
+EOF
+expect env_i_home 1 '[home] HOME is faked'
+tree env_i_wraps <<'EOF'
+OUT=$(env -i A="$(id)" IBL5_FOO=1 bash -c 'x; IBL5_FOO=2 bin/x' 2>&1)
+IBL5_FOO=1 env -i bin/x
+env -i HOME="$T/h" bin/install-shfmt
+EOF
+expect env_i_wraps 0 'OK (1 harnesses'
+# Reading the variable does not clear it.
+tree home_read_only <<'EOF'
+HOME="$T/h" bin/install-shfmt; echo "$IBL5_SHFMT_CACHE ${IBL5_SHFMT_CACHE:-}"
+EOF
+expect home_read_only 1 '[home] HOME is faked'
+tree home_set_and_read <<'EOF'
+IBL5_SHFMT_CACHE="$T/c" HOME="$T/h" bin/install-shfmt; echo "$IBL5_SHFMT_CACHE"
+unset IBL5_SHFMT_CACHE
+EOF
+expect home_set_and_read 0 'OK (1 harnesses'
+
 # Two scripts with one basename: each counts as a reader.
 tree same_basename </dev/null
 mkdir -p "$T/same_basename/bin/one" "$T/same_basename/bin/two"

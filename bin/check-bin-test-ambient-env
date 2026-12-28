@@ -131,7 +131,7 @@ DECL = re.compile(
 # A command that is only assignments sets nothing for another command.
 ASSIGN = re.compile(r"\w+\+?=(" + VALUE + ")")
 ASSIGN_ONLY = re.compile(
-    CMD_START + r"(\w+\+?=" + VALUE + r"(?:\s+\w+\+?=" + VALUE + r")*)(?=\s*(?:$|[;&|)}]|#\s))"
+    CMD_START + r"(\w+\+?=" + VALUE + r"(?:\s+\w+\+?=" + VALUE + r")*)(?=\s*(?:$|[;&|)])|\s+(?:\}|#))"
 )
 # HOME=v before a command, as a statement of its own, in a declaration, or in an array.
 # HOME is already exported, so a bare HOME=v fakes it for every later command.
@@ -144,10 +144,15 @@ FAKE_HOME = re.compile(
 HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
 PATH_TOKEN = re.compile(r"[\w$./{}-]*/[\w.-]+")
 # A tail with a quote in it may be string text, so it stays unless every quote before it is closed.
-TRAILING_COMMENT = re.compile(r"""\s#\s[^"'\n]*$""", re.M)
+TRAILING_COMMENT = re.compile(r"""\s#[^"'\n]*$""", re.M)
 CLOSED_THEN_COMMENT = re.compile(
-    r"""(?m)^((?:[^"'\\#\s]|(?<!\s)#|[^\S\n](?!#\s)|\\.|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')*)\s#\s.*$"""
+    r"""(?m)^((?:[^"'\\#\s]|(?<!\s)#|[^\S\n](?!#)|\\.|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')*)\s#.*$"""
 )
+# One command run by env -i, up to the separator that ends it. A quote left open runs to the end.
+CLEAN_ENV = re.compile(
+    r"\benv -i\b(?:" + DQUOTE + "|" + SQUOTE + "|" + SUBST + r"""|[^"'();&|]|"[^"]*$|'[^']*$)*"""
+)
+READ = re.compile(r"\$\{?[!#]?" + NAME)
 ISOLATES = re.compile(
     r"(?m)^(?:usage_test_isolate\s|(?:\.|source)\s[^\n]*/lib/harness\.sh\b"
     # The one-line source-then-call form. A "#" before the call makes it a comment.
@@ -216,9 +221,7 @@ def set_hits(stmts, body):
     for n, stmt in stmts:
         if WAIVER.search(stmt):
             continue
-        stmt = strip_comments(stmt)
-        if "env -i" in stmt:
-            continue
+        stmt = CLEAN_ENV.sub("", strip_comments(stmt))
         stmt = DECL.sub(r"\1", stmt)
         # The values stay: a $(...) in one may set a name for a command of its own.
         stmt = ASSIGN_ONLY.sub(lambda m: m[1] + ASSIGN.sub(r"\1", m[2]), stmt)
@@ -260,9 +263,11 @@ def home_hits(stmts, body, text, readers):
     for n, stmt in stmts:
         if WAIVER.search(stmt):
             continue
-        stmt = strip_comments(stmt)
-        if "env -i" in stmt or not FAKE_HOME.search(stmt):
+        stmt = CLEAN_ENV.sub("", strip_comments(stmt))
+        if not FAKE_HOME.search(stmt):
             continue
+        # Reading a variable does not clear it.
+        stmt = READ.sub("", stmt)
         for name in names:
             if re.search(rf"\b{name}\b", stmt):
                 continue

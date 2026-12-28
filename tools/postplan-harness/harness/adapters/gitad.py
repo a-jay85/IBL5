@@ -2444,10 +2444,19 @@ class LiveGit:
         # A remote squash gives new patch ids, but a tree this branch once had holds no new
         # work. gitutil.owned_remote_tip accepts such a tip before the local rebase.
         # `known` already covers a lease that is itself an old tip.
-        if dropped and any(self._run_out("diff-tree", "--quiet", tip, lease)[0] == 0
-                           for tip in reflog[1:] if tip != lease):
-            return []
+        # Tips run newest first. Once the lease builds on a tip, an equal tree from that tip
+        # or an older one means somebody reverted this branch's work there, so stop looking.
+        for tip in reflog[1:] if dropped else []:
+            if any(self._is_ancestor(tip, base) for base in known_base):
+                continue  # a reset to master or the parent: not this branch's own work
+            if self._is_ancestor(tip, lease):
+                break
+            if self._run_out("diff-tree", "--quiet", tip, lease)[0] == 0:
+                return []
         return dropped
+
+    def _is_ancestor(self, old: str, new: str) -> bool:
+        return self._run_out("merge-base", "--is-ancestor", old, new)[0] == 0
 
     def _merge_has_own_edits(self, sha: str) -> bool:
         """True when the merge commit differs from what git's own merge of its parents gives.

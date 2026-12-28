@@ -264,6 +264,47 @@ def _child_on_remote_squash(fx: Fx) -> list[str]:
     return ["feat: squashed on the remote", *outside]
 
 
+def _revert_on_remote(fx: Fx, count: int) -> list[str]:
+    """The outside writer reverts the newest `count` commits, and HEAD moves on."""
+    fx.other_on("feat")
+    _sh(fx.other, "revert", "--no-edit", *(f"HEAD~{i}" for i in range(count)))
+    _sh(fx.other, "push", "origin", "feat")
+    reverts = _out(fx.other, "log", f"-{count}", "--format=%s").splitlines()
+    fx.fetch()
+    fx.edit_commit(fx.wt, "c.txt", 10, "c10 local", "feat: R")
+    return reverts
+
+
+def _remote_revert(fx: Fx) -> list[str]:
+    """The revert gives the remote the tree of P, an older tip the remote builds on."""
+    fx.edit_commit(fx.wt, "b.txt", 4, "b4 local", "feat: Q")
+    _sh(fx.wt, "push", "origin", "feat")
+    return _revert_on_remote(fx, 1)
+
+
+def _remote_revert_all(fx: Fx) -> list[str]:
+    """Reverting everything gives the remote the tree of master."""
+    fx.edit_commit(fx.wt, "b.txt", 4, "b4 local", "feat: Q")
+    _sh(fx.wt, "push", "origin", "feat")
+    return _revert_on_remote(fx, 2)
+
+
+def _remote_revert_after_reword(fx: Fx) -> list[str]:
+    """The tree also equals P before its reword, a tip the remote does not build on."""
+    _sh(fx.wt, "commit", "--amend", "-m", "feat: P reworded")
+    fx.edit_commit(fx.wt, "b.txt", 4, "b4 local", "feat: Q")
+    _sh(fx.wt, "push", "--force", "origin", "feat")
+    return _revert_on_remote(fx, 1)
+
+
+def _remote_squash_after_reset(fx: Fx) -> list[str]:
+    """A reset to master on the local branch must not hide the squashed older tip."""
+    _remote_same_tree(fx)
+    _sh(fx.wt, "reset", "--hard", "origin/master")
+    fx.edit_commit(fx.wt, "c.txt", 10, "c10 local", "feat: R")
+    return []
+
+
 def _child_declined_sync(fx: Fx) -> list[str]:
     outside = fx.other_pushes_child("a.txt", 10)
     fx.edit(fx.wt, "a.txt", 5, "a5 uncommitted")
@@ -359,6 +400,10 @@ SCENARIOS = [
     ("remote_rewrite_then_context_change", _remote_rewrite_then_context_change,
      "pushed", "pushed"),
     ("child_on_remote_squash", _child_on_remote_squash, "pushed", "refused"),
+    ("remote_squash_after_reset", _remote_squash_after_reset, "pushed", "pushed"),
+    ("remote_revert", _remote_revert, "pushed", "refused"),
+    ("remote_revert_all", _remote_revert_all, "pushed", "refused"),
+    ("remote_revert_after_reword", _remote_revert_after_reword, "pushed", "refused"),
     ("child_declined_sync", _child_declined_sync, "pushed", "refused"),
     ("child_fetched_mid_run", _child_fetched_mid_run, "pushed", "refused"),
     ("child_detached_visit", _child_detached_visit, "pushed", "refused"),

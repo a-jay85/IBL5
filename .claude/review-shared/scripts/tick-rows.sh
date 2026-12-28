@@ -4,6 +4,9 @@ set -euo pipefail
 [ -z "${2:-}" ] && { echo "STOP: arg2 (worktree slug) required — was the site rewritten with the literal?"; exit 1; }
 WT="/Users/ajaynicolas/GitHub/IBL5-worktrees/$2"
 [ -d "$WT" ] || { echo "STOP: worktree $WT does not exist — wrong slug?"; exit 1; }
+# Resolve before the cd, since $0 can be a relative path.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+MAIN_HARNESS="/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness"
 cd "$WT"
 
 TMPFILE="/tmp/pr-ready-manual-rows-${1}.txt"
@@ -13,7 +16,7 @@ BODY_FILE="/tmp/pr-ready-tick-body-${1}.txt"
 PASS_IDS=()
 if [ -f "$TMPFILE" ]; then
   while IFS= read -r line; do
-    if printf '%s' "$line" | grep -qE '^ROW .+ PASS$'; then
+    if grep -qE '^ROW .+ PASS$' <<< "$line"; then
       row_id=$(printf '%s' "$line" | sed 's/^ROW \(.*\) PASS$/\1/')
       PASS_IDS+=("$row_id")
     fi
@@ -32,10 +35,35 @@ fi
 # Prefix each stdin line with V, or with H when it is in a code fence or an HTML block.
 # GitHub shows such a line as text, so a row in it is an example, not a check to run or tick.
 # The harness does the parsing, so this script and pending_rows hide the same lines.
-# The harness sets both variables to its own copy. The defaults are for a run by hand.
+# The harness sets both variables to its own copy. With no POSTPLAN_HARNESS_DIR, use the copy
+# in this script's own tree, then the main checkout, then origin/master. The last one covers a
+# script loaded from origin/master into /tmp while the main checkout is still behind.
+# Returns 3 when none of them has the module.
 mark_hidden_lines() {
-  (cd "${POSTPLAN_HARNESS_DIR:-/Users/ajaynicolas/GitHub/IBL5/tools/postplan-harness}" &&
-    "${POSTPLAN_PYTHON:-python3}" -m harness.hidden_lines)
+  (
+    dir="${POSTPLAN_HARNESS_DIR:-}"
+    if [ -z "$dir" ]; then
+      tmp=$(mktemp -d) || exit 1
+      trap 'rm -rf "$tmp"' EXIT
+      for dir in "$SCRIPT_DIR/../../../tools/postplan-harness" "$MAIN_HARNESS" "$tmp/tools/postplan-harness"; do
+        [ "$dir" != "$tmp/tools/postplan-harness" ] ||
+          git archive origin/master tools/postplan-harness/harness 2>/dev/null | tar -xf - -C "$tmp" 2>/dev/null || true
+        [ ! -f "$dir/harness/hidden_lines.py" ] || break
+      done
+      [ -f "$dir/harness/hidden_lines.py" ] || exit 3
+    fi
+    cd "$dir" && "${POSTPLAN_PYTHON:-python3}" -m harness.hidden_lines
+  )
+}
+
+# Say why the body could not be read, and stop. Never treat every line as a real row instead.
+stop_unmarked() {
+  if [ "$1" -eq 3 ]; then
+    echo "STOP: found no harness/hidden_lines.py, so example rows look like real ones. The main checkout is behind. Update /Users/ajaynicolas/GitHub/IBL5 to origin/master, then run this again."
+  else
+    echo "STOP: could not tell example rows from real ones"
+  fi
+  exit 1
 }
 
 # Re-fetch body fresh — never reuse manual-rows.sh's copy;
@@ -44,7 +72,7 @@ BODY=$(gh pr view "$1" --json body --jq '.body') || { echo "STOP: gh pr view fai
 
 # Flip - [ ] **<id>** to - [x] **<id>** for each PASS id, on visible lines only.
 # Ids go through the environment and match as plain text, so no character in one is special.
-MARKED=$(printf '%s\n' "$BODY" | mark_hidden_lines) || { echo "STOP: could not tell example rows from real ones"; exit 1; }
+MARKED=$(printf '%s\n' "$BODY" | mark_hidden_lines) || stop_unmarked $?
 printf '%s\n' "$MARKED" |
   IDS=$(printf '%s\n' "${PASS_IDS[@]}") awk '
     BEGIN { n = split(ENVIRON["IDS"], ids, "\n") }

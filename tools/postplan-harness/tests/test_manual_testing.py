@@ -1,6 +1,7 @@
 """Tests for harness.manual_testing — Phase 6.7 execution logic."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 import types
@@ -286,10 +287,12 @@ def test_pending_rows_skips_a_hidden_row_in_the_section(opener, closer):
 SCRIPTS = Path(__file__).resolve().parents[3] / ".claude/review-shared/scripts"
 
 
-def _run_row_script(tmp_path, name, body):
+def _run_row_script(tmp_path, name, body, *, script_dir=None, harness_env=True):
     """Run a row script with its machine paths moved to tmp_path and fake `gh` and `curl`.
+    `harness_env=False` leaves POSTPLAN_HARNESS_DIR unset, so the script looks for the module.
     Returns (stdout, the body `gh pr edit` was given or None)."""
     text = (SCRIPTS / name).read_text()
+    text = text.replace("/Users/ajaynicolas/GitHub/IBL5/", f"{tmp_path}/main/")
     text = text.replace('"/tmp/', f'"{tmp_path}/')
     text = text.replace("/Users/ajaynicolas/GitHub/IBL5-worktrees", str(tmp_path / "wts"))
     (tmp_path / "wts/slug").mkdir(parents=True, exist_ok=True)
@@ -300,10 +303,15 @@ def _run_row_script(tmp_path, name, body):
     for tool, line in fakes.items():
         (tmp_path / "bin" / tool).write_text(f"#!/bin/sh\n{line}\n")
         (tmp_path / "bin" / tool).chmod(0o755)
-    (tmp_path / name).write_text(text)
+    script = (script_dir or tmp_path) / name
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(text)
     env = {**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}",
            "POSTPLAN_HARNESS_DIR": mt.HARNESS_DIR, "POSTPLAN_PYTHON": sys.executable}
-    out = subprocess.run(["bash", str(tmp_path / name), "7", "slug"], env=env, check=True,
+    if not harness_env:
+        del env["POSTPLAN_HARNESS_DIR"]
+    # A relative path from the script's folder: the script must resolve it before its own cd.
+    out = subprocess.run(["bash", name, "7", "slug"], env=env, check=True, cwd=script.parent,
                          capture_output=True, text=True, timeout=30).stdout
     edited = tmp_path / "edited"
     return out, edited.read_text() if edited.exists() else None
@@ -337,9 +345,72 @@ def test_tick_reads_an_id_as_plain_text(tmp_path):
 
 
 def test_both_row_scripts_hide_the_same_lines():
-    bodies = [re.search(r"^mark_hidden_lines\(\) \{.*?^\}", (SCRIPTS / n).read_text(), re.M | re.S)[0]
-              for n in ("manual-rows.sh", "tick-rows.sh")]
-    assert bodies[0] == bodies[1]
+    """The harness loads each script alone into /tmp, so they cannot share a file."""
+    parts = (r"^SCRIPT_DIR=.*?^cd ", r"^mark_hidden_lines\(\) \{.*?^\}", r"^stop_unmarked\(\) \{.*?^\}")
+    for part in parts:
+        a, b = (re.search(part, (SCRIPTS / n).read_text(), re.M | re.S)[0]
+                for n in ("manual-rows.sh", "tick-rows.sh"))
+        assert a == b
+
+
+_LOOKUP_BODY = ("```\n- [ ] **Row 1** — example\n```\n\n## Manual Testing\n\n"
+                "```\n- [ ] **Row 2** — /ibl5/example.php\n```\n\n- [ ] **Row 1** — /ibl5/index.php loads\n")
+
+
+def _add_harness(root):
+    shutil.copytree(Path(mt.HARNESS_DIR) / "harness", root / "tools/postplan-harness/harness",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+
+
+def _assert_rows_run_and_tick(tmp_path, **kw):
+    out, _ = _run_row_script(tmp_path, "manual-rows.sh", _LOOKUP_BODY, harness_env=False, **kw)
+    assert out.splitlines() == ["ROW Row 1 PASS", "MANUAL-ROWS-COMPLETE"]
+    _, edited = _run_row_script(tmp_path, "tick-rows.sh", _LOOKUP_BODY, harness_env=False, **kw)
+    assert edited == _LOOKUP_BODY.replace("[ ] **Row 1** — /", "[x] **Row 1** — /")
+
+
+def test_a_row_script_uses_the_module_in_its_own_tree(tmp_path):
+    """The main checkout is still old: it has a harness but no hidden_lines.py."""
+    (tmp_path / "main/tools/postplan-harness/harness").mkdir(parents=True)
+    _add_harness(tmp_path / "own")
+    _assert_rows_run_and_tick(tmp_path, script_dir=tmp_path / "own/.claude/review-shared/scripts")
+
+
+def test_a_row_script_prefers_its_own_tree_to_the_main_checkout(tmp_path):
+    main = tmp_path / "main/tools/postplan-harness/harness"
+    main.mkdir(parents=True)
+    (main / "hidden_lines.py").write_text("raise SystemExit('the wrong copy ran')\n")
+    _add_harness(tmp_path / "own")
+    _assert_rows_run_and_tick(tmp_path, script_dir=tmp_path / "own/.claude/review-shared/scripts")
+
+
+def test_a_row_script_alone_in_tmp_uses_the_main_checkout(tmp_path):
+    _add_harness(tmp_path / "main")
+    _assert_rows_run_and_tick(tmp_path, script_dir=tmp_path / "a/b/c/d")
+
+
+def test_a_row_script_alone_in_tmp_uses_origin_master_when_the_main_checkout_is_old(tmp_path):
+    """Right after a merge, an old harness loads the new script into /tmp and sets no variable."""
+    (tmp_path / "main/tools/postplan-harness/harness").mkdir(parents=True)
+    wt = tmp_path / "wts/slug"
+    _add_harness(wt)
+    for args in (["init", "-q"], ["add", "."],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                  "commit", "-q", "--no-verify", "-m", "x"],
+                 ["update-ref", "refs/remotes/origin/master", "HEAD"]):
+        subprocess.run(["git", *args], cwd=wt, check=True, capture_output=True)
+    shutil.rmtree(wt / "tools")
+    _assert_rows_run_and_tick(tmp_path, script_dir=tmp_path / "a/b/c/d")
+
+
+@pytest.mark.parametrize("name", ["manual-rows.sh", "tick-rows.sh"])
+def test_a_row_script_stops_when_no_tree_has_the_module(tmp_path, name):
+    (tmp_path / "pr-ready-manual-rows-7.txt").write_text("ROW Row 1 PASS\n")
+    with pytest.raises(subprocess.CalledProcessError) as e:
+        _run_row_script(tmp_path, name, _LOOKUP_BODY, script_dir=tmp_path / "a/b/c/d", harness_env=False)
+    assert "The main checkout is behind. Update " in e.value.stdout
+    assert e.value.stdout.startswith("STOP: ") and len(e.value.stdout.splitlines()) == 1
+    assert not (tmp_path / "edited").exists()
 
 
 @pytest.mark.parametrize("before", [

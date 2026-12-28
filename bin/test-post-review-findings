@@ -9,7 +9,7 @@
 #   • mixed partition → each finding lands in the right channel
 #   • no-issues path → evidence comment with footer, no review POST
 #   • score marker <!-- score: N --> encoded in every finding body
-#   • empty findings array → complete no-op
+#   • empty findings array → no findings posted
 #   • both skill callers (/pr-review and /security-audit) reference post-review-findings.sh (structural)
 #   • /pr-review & /security-audit Step 1 guards check PR reviews (structural)
 #   • list_open_review_findings lists only UNRESOLVED threads, with score/line

@@ -128,7 +128,12 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 - Description: add any rule citation or separate failing input that only another report gave.
 - Which agents reported it and the `severity` each one gave. Step 5 needs both.
 
-**Reuse earlier class names.** When a finding is the same kind of mistake as an earlier thread on the same file, copy that thread's `bugClass` into `bug class` exactly. Another corner case of the same parser or escape rule is the same kind of mistake. When several earlier names fit, copy the name on the oldest thread. Keep the reviewer's own name when the mistake is of a different kind.
+**Reuse earlier class names.** When a finding is the same kind of mistake as an earlier thread on the same file, decide by the thread's `isResolved`:
+
+- The thread is resolved: copy its `bugClass` into `bug class` exactly. Another corner case of the same parser or escape rule is the same kind of mistake. When several resolved threads fit, copy the name on the oldest one.
+- The thread is still open: copy its `bugClass` only when the finding names the same failing input. For a different input, use a class name that no open thread on that file has. `post_review_findings` treats a finding with the same line and class as an open thread as a duplicate, so a copied name would hide the new defect.
+
+Keep the reviewer's own name when the mistake is of a different kind.
 
 **Then score.** Wait until every reviewer has reported. Launch a **single Haiku agent** with the description `Score findings`, exactly that text, because `bin/lib/review-time-guard.py` turns its cutoff off when it sees it. Pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md`. Leave out the Scoring scale, the full Automatic Zero list and the false-positive list. The filter above already applied both lists to Agent B's findings, and the prompts for Agents A and E carry their own limits. Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
@@ -139,6 +144,7 @@ Parse the JSON response and assign scores back to each issue.
 **Then check earlier rounds.** Do this yourself after scoring. For each finding that will post as `important`, look for earlier threads with the same file and the same bug class. When at least two exist, read their answers and decide one thing: does this finding name an input that an earlier fix claims to cover?
 
 - Yes, or you are unsure: the earlier fix is broken. Leave `rollup` out. The finding posts as `important`.
+- No, and no answer states this limit: the input is new. Leave `rollup` out. The finding posts as `important`.
 - No, because an answer already states this limit or made the code fail closed for it: add `"rollup": {"earlier_fix_broken": false, "answer_quote": "<20 or more characters copied from answers[].evidence>"}`. Quote the sentence that states the limit. The `evidence` field leaves out the reply's `Fixed in <sha>` or `Deferred to a-jay85/IBL5-backlog#N` opening, so a quote that includes the opening matches nothing.
 
 `post_review_findings` checks the rest and posts the finding as `important` when any check fails: two or more earlier rounds, every matching thread resolved with a trusted answer, and the quote present in one of them. Keep `label` as `important` either way. Never lower it by hand.

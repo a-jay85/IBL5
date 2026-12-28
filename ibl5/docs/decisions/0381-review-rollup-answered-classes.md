@@ -1,6 +1,6 @@
 ---
 description: An important /pr-review finding that repeats a bug class this PR already answered in two earlier rounds becomes a reply on the earlier thread and leaves the important count.
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 ---
 
 # ADR-0381: Roll up repeated review findings that the PR already answered
@@ -25,7 +25,7 @@ PR 5101 took six fix rounds and PR 5076 took eleven. Most of the later findings 
 - Every one of those threads is resolved and has a trusted answer that opens with `Fixed in <sha>` or `Deferred to a-jay85/IBL5-backlog#N`.
 - The quote has at least 20 characters and appears in one of those answers. The sha of a `Fixed in` answer does not count.
 
-A rolled-up finding becomes a reply on the newest of those threads and leaves the `important=` count in the `pr-review-done` marker. Arming reads that count under ADR-0328 and ADR-0332. When a check fails, the history cannot be read, or the reply does not post, the finding posts as `important`.
+A rolled-up finding becomes a reply on the newest of those threads and leaves the `important=` count in the `pr-review-done` marker. The finding opens no review thread, so no unresolved thread blocks the merge. When a check fails, the history cannot be read, or the reply does not post, the finding posts as `important`.
 
 The roll-up runs first and handles earlier threads that are answered. The duplicate split from PR 5200 runs next and handles threads that are still open.
 
@@ -42,8 +42,8 @@ Two questions stay with the model: whether the finding shows that an earlier fix
 
 - Positive: a repeat that the PR already answered no longer holds the PR, and the finding stays visible on its thread.
 - Positive: every doubtful case posts as it did before, and the `rollup` group in `bin/test-post-review-findings` tests each one.
-- Negative: a wrong "not broken" answer from the model can take a real defect out of the count that arming reads. No check settles that. The slim review seat, the required CI checks and the note on the thread remain.
-- Negative: the rule may rarely fire. A replay over 93 real `important` threads from 32 PRs, with the model's question always answered "not broken", rolled up none. No class on PR 5101 or PR 5076 repeated in three reviews, and 47 of their 83 `important` threads had no recognized answer. Step 4 now tells the reviewer to reuse earlier class names, which should make repeats match.
+- Negative: a wrong "not broken" answer from the model can leave a real defect without an open thread to hold the merge. No check settles that. The slim review seat, the required CI checks and the note on the thread remain.
+- Negative: the rule may rarely fire. A replay over 93 real `important` threads from 32 PRs, with the model's question always answered "not broken", rolled up none. No class on PR 5101 or PR 5076 repeated in three reviews, and 47 of their 83 `important` threads had no recognized answer. Step 4 now tells the reviewer to reuse the class names of resolved threads, which should make repeats match.
 - Negative: a repeat in another file, a similar class name and a security-audit finding never roll up.
 
 ## References

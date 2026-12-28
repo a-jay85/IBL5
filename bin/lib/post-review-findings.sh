@@ -234,7 +234,8 @@ _prf_roll_up() {
 #   Everything else (nit, pre-existing, file-level line 0, out-of-diff) → one
 #     plain gh pr comment naming the file for every entry (only the nit cap
 #     drops findings, and nothing is anchored by guess).
-#   Empty findings array → no-op.
+#   Empty findings array → no findings posted. The "Code review" title still posts its
+#     done marker with important=0.
 #   A "Code review" finding may carry "rollup": {"earlier_fix_broken": false,
 #   "answer_quote": "<text>"}. When every PRF_JQ_ROLLUP check passes it becomes a reply
 #   on its newest earlier thread and leaves every count. Otherwise it posts as usual.

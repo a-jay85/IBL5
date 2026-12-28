@@ -1005,5 +1005,87 @@ passing_body comment_above_unguarded_passes <<'SH'
 echo $(( n + 1 ))
 SH
 
+# Quotes carry from one line to the next, and quoted or commented text is not code.
+flagged_body heredoc_mark_in_text_flagged 6 <<'SH'
+echo "usage: run <<EOF"
+n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $((n+1))
+cat <<EOF
+text
+EOF
+SH
+flagged_body heredoc_mark_in_comment_flagged 6 <<'SH'
+true # run <<EOF
+n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $((n+1))
+cat <<EOF
+text
+EOF
+SH
+flagged_body multi_line_awk_then_assign_flagged 7 <<'SH'
+x=$(awk '
+{print}
+' f); k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+passing_body multi_line_awk_then_count_passes <<'SH'
+x=$(awk '
+{print}
+' f); TOTAL=$(wc -l < f)
+echo $(( TOTAL + 1 ))
+SH
+flagged_body ansi_quote_apostrophe_flagged 5 <<'SH'
+x=$'don\'t'; k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body default_value_apostrophe_flagged 5 <<'SH'
+x="${x:-it's}"; k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body reject_in_comment_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+true; # [[ $n == *[!0-9]* || $n == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+flagged_body reject_in_string_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo 'case "$n" in 0*) exit 2 ;; esac'
+echo $(( n + 1 ))
+SH
+flagged_body case_in_substitution_flagged 7 <<'SH'
+x="$(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+# An earlier arm keeps a padded number from the reject only if it can match one.
+passing_body one_digit_arm_first_passes <<'SH'
+case "$n" in [0-9]) echo one ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+passing_body letter_arm_first_passes <<'SH'
+case "$n" in [a-z]*) exit 3 ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body two_digit_arm_first_flagged 4 <<'SH'
+case "$n" in [0-9][0-9]) echo two ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body digit_star_arm_first_flagged 4 <<'SH'
+case "$n" in [0-9]*) echo some ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body nested_braces_in_checked_name_flagged 4 <<'SH'
+case "${1:?usage: ${0##*/} N}" in *[!0-9]*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

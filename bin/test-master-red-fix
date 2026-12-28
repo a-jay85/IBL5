@@ -257,6 +257,7 @@ judge_gate_path() {
         bin/orphan-css-baseline.txt bin/regen-baselines ibl5/coverage-baseline.json ibl5/phpstan-baseline-counts.json \
         ibl5/phpstan-tests-baseline.neon ibl5/migrations/000_baseline_schema.sql ibl5/bin/check-baseline-drift \
         ibl5/config/schema-assertions.php \
+        bin/db-migrate bin/merge-master-to-prod bin/predeploy-db-snapshot bin/promote-master-to-production \
         ibl5/classes/Cli/LighthouseBaselineCommitResolver.php ibl5/classes/Maintenance/BaselineDriftChecker.php \
         ibl5/classes/Maintenance/PhpstanBaselineCounter.php .github/workflows/update-baselines.yml \
         engine/internal/validate/testdata/calibration-5.60-20260717-possession-clock-baseline.json \
@@ -1184,6 +1185,19 @@ brief_missing_log() {
     h_contains "brief_missing_log: prints the command" "$OUT" "failed log unavailable; read it with: gh run view 100 --repo a-jay85/IBL5 --log-failed"
 }
 
+# The run log names no commits, so the hint for a missing list has to read the commits.
+brief_missing_commits() {
+    brief_files
+    rm "$ROOT/b/compare-100.json"
+    brief
+    h_eq "brief_missing_commits: exits 0" 0 "$RC"
+    h_contains "brief_missing_commits: compares with the green commit" "$OUT" "read them with: gh api 'repos/a-jay85/IBL5/compare/$GREEN_SHA...$RED_SHA'"
+    jq -c 'del(.[0].green_sha)' "$ROOT/b/red.json" > "$ROOT/b/red2.json" && mv "$ROOT/b/red2.json" "$ROOT/b/red.json"
+    brief
+    h_contains "brief_missing_commits: no green commit is known" "$OUT" "last green unknown, "
+    h_contains "brief_missing_commits: lists back from the red commit" "$OUT" "read them with: gh api 'repos/a-jay85/IBL5/commits?sha=$RED_SHA'"
+}
+
 # A long commit list loses its oldest commits. The newest one may have turned master red.
 brief_keeps_new_commits() {
     local run
@@ -1894,7 +1908,7 @@ dry_run_usage() {
 
 cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library judge_fewer_assertions judge_weaker_assertion judge_dropped_row judge_shell_assertions judge_own_helper judge_helper_calls judge_reads_file judge_playwright_forms
     judge_added_exit judge_guarded_return judge_test_markers judge_harness_status judge_new_file_stops_others judge_new_file_changes_others judge_dead_code judge_swallowed_failure judge_harmless_edit judge_unclear_text judge_test_library judge_disabled_check judge_revert judge_near_miss judge_git_error
-    brief_fence brief_missing_log brief_keeps_new_commits brief_shares_the_cap
+    brief_fence brief_missing_log brief_missing_commits brief_keeps_new_commits brief_shares_the_cap
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief

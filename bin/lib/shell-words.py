@@ -298,6 +298,9 @@ def empty_text(src, parts, in_dq, out=""):
         t = p.get("Type")
         if t == "DblQuoted":
             out = empty_text(src, p.get("Parts", []), True, out)
+        elif t == "SglQuoted" and in_dq and not p.get("Dollar"):
+            # bash keeps these quotes: "${e:-'--add-dir'}" gives '--add-dir', quotes included.
+            out += slice_node(src, p)
         elif t not in DYN_PARTS:
             out += decode_parts(src, [p], in_dq)[0]
         elif t == "ExtGlob" or FLAG_EQ.match(out):

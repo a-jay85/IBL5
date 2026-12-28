@@ -142,13 +142,16 @@ case_dynamic() {
         run "$T/g.sh"
         has "dynamic: glued from $w" glued 1 - --add-dir ''
     done
+    fx g.sh "x \${e:-'--add-dir'}"
+    run "$T/g.sh"
+    has "dynamic: glued unquoted default in single quotes" glued 1 - --add-dir ''
     fx g.sh 'x "$e"--model="$m"'
     run "$T/g.sh"
     has "dynamic: glued keeps a dynamic value" glued 1 - '--model=$m' ''
 
     local near
     for near in '"$x"' '"$((0))"--add-dir' '"$#--add-dir"' '"${e:?}--add-dir"' \
-        '"${e:-main}--add-dir"' "'\$e--add-dir'" '"${a[$i]:?}--add-dir"' '"${a[i+9]:?}--add-dir"' \
+        '"${e:-main}--add-dir"' "\"\${e:-'--add-dir'}\"" "'\$e--add-dir'" '"${a[$i]:?}--add-dir"' '"${a[i+9]:?}--add-dir"' \
         '"${!x:?}--add-dir"' '"${#a[@]}--add-dir"' '"$$--add-dir"' '"${?}--add-dir"' '--model="$m"'; do
         fx g.sh "x $near"
         run "$T/g.sh"

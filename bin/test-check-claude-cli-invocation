@@ -653,6 +653,7 @@ glue_pass perm_g_print_neutral_pass '"$e"-p' -p
 glue_pass perm_g_arith_pass '"$((0))"--add-dir' 0--add-dir
 glue_pass perm_g_count_pass '"$#--add-dir"' 0--add-dir
 glue_pass perm_g_word_default_pass '"${e:-main}--add-dir"' main--add-dir
+glue_pass perm_g_squoted_default_pass "\"\${e:-'--add-dir'}\"" "'--add-dir'"
 glue_pass perm_g_squoted_dollar_pass "'\$e--add-dir'" '$e--add-dir'
 glue_pass perm_g_escaped_dollar_pass '"\$e--add-dir"' '$e--add-dir'
 glue_pass perm_g_space_pass '"$e --add-dir"' ' --add-dir'

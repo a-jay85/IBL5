@@ -37,6 +37,12 @@ MARKER_RE = re.compile(r"^\*\*jsb-native commit:\*\*[ \t]+([0-9a-f]{40})[ \t]*$"
 MARKER_PREFIX_RE = re.compile(r"^\*\*jsb-native commit:\*\*", re.M)
 CLEAR = ("pass",)
 NEUTRAL = ("none",)                # every state outside CLEAR and NEUTRAL holds
+TRANSIENT = ("pending", "could-not-run")
+# These two hold like any other state, but a later run can clear them with no fix to the PR.
+FINDING_PREFIX = "jsb-native tests not green: "
+_TRANSIENT_FINDING_RE = re.compile(
+    re.escape(FINDING_PREFIX) + "(?:" + "|".join(map(re.escape, TRANSIENT)) + ") on "
+    r"(?:[0-9a-f]{1,12}|no named commit) \(.*\)\.", re.S)
 SECTION_TITLE = "## jsb-native test result (harness)"
 FIX_NO_MARKER = ("Add **jsb-native commit:** <40-hex main sha> under ## Outcome in the plan "
                  "after the jsb-native PR merges.")
@@ -481,12 +487,20 @@ def apply_hold(rec, result):
     """
     if rec is None or result is None or result.state in CLEAR or result.state in NEUTRAL:
         return rec
-    finding = (f"jsb-native tests not green: {result.state} on "
+    finding = (f"{FINDING_PREFIX}{result.state} on "
                f"{result.patch_key[:12] or 'no named commit'} ({result.reason}).")
     if result.state == "no-marker":
         finding += " " + FIX_NO_MARKER
     return {**rec, "verdict": "NOT READY",
             "important": [*(rec.get("important") or ()), finding]}
+
+
+def is_transient_finding(text: str) -> bool:
+    """True for the finding `apply_hold` writes when the jsb-native check has no answer yet.
+
+    The whole text must match, so a reviewer's own finding that quotes this wording is kept.
+    """
+    return bool(_TRANSIENT_FINDING_RE.fullmatch(text))
 
 
 def main(argv=None) -> int:

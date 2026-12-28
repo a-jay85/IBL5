@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import followcap, planfile
+from harness import followcap, jsb_proof, planfile
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.state import Finding
 
@@ -147,6 +147,29 @@ def test_no_issue_when_only_nits_left(monkeypatch):
     assert runner._file_unfixed_findings(Gh(), res, _unfixed_inputs(monkeypatch), 7,
                                          lambda m: None) is None
     assert calls == []
+
+
+def _jsb_res(state, *important):
+    """A run whose record carries the jsb-native line. `jsb_proof` stays None because the
+    second review path adds that line from its own check."""
+    result = SimpleNamespace(state=state, patch_key="a" * 40, reason="x")
+    rec = {"verdict": "READY", "important": list(important), "nits": [], "degraded": ""}
+    return SimpleNamespace(findings=[], pr_number=7, jsb_proof=None,
+                           slim_review=jsb_proof.apply_hold(rec, result))
+
+
+class _UpsertLog:
+    def __init__(self):
+        self.calls = []
+
+    def followup_upsert(self, title, body, label):
+        self.calls.append((title, body, label))
+        return 41
+
+
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_waiting_jsb_check_still_holds_the_merge(state):
+    assert runner._slim_hold(None, 7, _jsb_res(state), lambda m: None) is True
 
 
 class _BodyGh:

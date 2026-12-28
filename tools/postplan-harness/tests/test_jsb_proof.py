@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -491,6 +492,37 @@ def test_harness_section_omits_logs(world):
     assert held["important"][1].startswith(
         f"jsb-native tests not green: failed on {world.sha[:12]} (")
     assert "SECRET" not in section + json.dumps(held)
+
+
+def _held_text(state, patch_key="a" * 40):
+    result = SimpleNamespace(state=state, patch_key=patch_key,
+                             reason="no answer (attempt 2)\nyet")
+    return jsb_proof.apply_hold({"verdict": "READY", "important": []}, result)["important"][-1]
+
+
+@pytest.mark.parametrize("patch_key", ["a" * 40, ""])
+@pytest.mark.parametrize("state", ["pending", "could-not-run"])
+def test_transient_states_match_their_own_finding(state, patch_key):
+    assert jsb_proof.is_transient_finding(_held_text(state, patch_key)) is True
+
+
+@pytest.mark.parametrize("state", [
+    "missing-job", "failed", "proof-ambiguous", "proof-missing", "pre-gate", "skipped",
+    "stale", "no-marker", "malformed-marker"])
+def test_settled_states_are_not_transient(state):
+    assert jsb_proof.is_transient_finding(_held_text(state)) is False
+    assert jsb_proof.is_transient_finding(_held_text(state, "")) is False
+
+
+@pytest.mark.parametrize("text", [
+    "jsb-native tests not green: pending on aaaaaaaaaaaa (x). Also `a.php:3` drops the lock",
+    "`a.php:3` says jsb-native tests not green: pending on aaaaaaaaaaaa (x).",
+    "jsb-native tests not green: pending on the owner's reply (see the thread).",
+    "jsb-native tests not green: pending-review on aaaaaaaaaaaa (x).",
+    "",
+])
+def test_near_miss_text_is_not_transient(text):
+    assert jsb_proof.is_transient_finding(text) is False
 
 
 def test_cli_rejects_unknown_flag(tmp_path):

@@ -373,7 +373,7 @@ _gc_wt_guard() {
 # With <path>, a worktree outside IBL5-worktrees has no Docker stack, so
 # `git worktree remove <path>` (never --force) replaces wt-remove.
 _gc_remove_wt_and_branch() {
-    local tag="$1" name="$2" branch="$3" sha="$4" path="${5:-}"
+    local tag="$1" name="$2" branch="$3" sha="$4" gc_wt_path="${5:-}"
     local -a rm_flags=(--volumes)
     # These two callers proved the uncommitted changes merged, or archived them.
     # Without the flag wt-remove keeps a dirty worktree. In-use is still refused.
@@ -383,8 +383,8 @@ _gc_remove_wt_and_branch() {
         log "$tag keep $name: tips write failed"
         return 1
     fi
-    if [ -n "$path" ]; then
-        if ! _gc_do git -C "$WT_GC_REPO_ROOT" worktree remove "$path"; then
+    if [ -n "$gc_wt_path" ]; then
+        if ! _gc_do git -C "$WT_GC_REPO_ROOT" worktree remove "$gc_wt_path"; then
             log "$tag keep $name: git worktree remove refused"
             return 0
         fi
@@ -846,19 +846,19 @@ _gc_reap_dirty_one() {
 reap_detached_snapshots() {
     _gc_valid_days WT_GC_DETACHED_DAYS || return 1
     log "step detached threshold=${WT_GC_DETACHED_DAYS}d"
-    local parent pphys listing rows sha path rc=0
+    local parent pphys listing rows sha gc_wt_path rc=0
     parent="$(_gc_wt_parent)" || return 1
     pphys="$(cd "$parent" 2>/dev/null && pwd -P)" || pphys="$parent"
     listing="$(git -C "$WT_GC_REPO_ROOT" worktree list --porcelain)" || return 1
     rows="$(awk '/^worktree /{p=substr($0,10); h=""} /^HEAD /{h=$2} /^detached$/{print h "\t" p}' <<< "$listing")"
     [ -n "$rows" ] || return 0
-    while IFS=$'\t' read -r sha path <&3; do
-        [ -n "$path" ] || continue
-        case "$(dirname "$path")" in
+    while IFS=$'\t' read -r sha gc_wt_path <&3; do
+        [ -n "$gc_wt_path" ] || continue
+        case "$(dirname "$gc_wt_path")" in
             "$parent"|"$pphys") ;;
             *) continue ;;
         esac
-        _gc_reap_detached_one "$(basename "$path")" "$path" "$sha" || rc=1
+        _gc_reap_detached_one "$(basename "$gc_wt_path")" "$gc_wt_path" "$sha" || rc=1
     done 3<<< "$rows"
     return "$rc"
 }

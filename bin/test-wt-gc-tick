@@ -231,6 +231,8 @@ else
     exit 1
 fi
 if [ -n "$key" ] && [ -f "$d/by-head/$key.json" ]; then cat "$d/by-head/$key.json"; exit 0; fi
+# The open-PR listing carries no --head.
+if [ "$sub" = list ] && [ -z "$key" ] && [ -f "$d/open-prs" ]; then cat "$d/open-prs"; exit 0; fi
 if [ "$sub" = list ]; then echo none; exit 0; fi
 echo '[]'
 SH
@@ -410,6 +412,9 @@ run_tick() {
         WT_GC_REF_FALLBACK=0
         WT_GC_REAP_REFS=0
         WT_GC_REAP_TMP_PACK=0
+        WT_GC_REAP_TMP_COPIES=0
+        WT_GC_TMP_ROOTS="$CD/tmproot"
+        WT_GC_PLAN_NOW_LOG_DIR="$CD/plan-now"
         WT_GC_DOCKER_PRUNE=0
         WT_GC_DOCKER_CONTAINERS=0
         WT_GC_STOP_IDLE_STACKS=0
@@ -992,7 +997,7 @@ G12_ENV=(PATH="$STUBBIN:$(harness_bare_path "$ROOT")" WT_GC_BIN_DIRS="$STUBBIN" 
     IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR"
     WT_GC_LOCK_DIR="$CD/state" WT_GC_IOREG="$STUBBIN/ioreg"
     WT_GC_CLEANUP="$STUBBIN/cleanup-stub" WT_GC_WT_STATUS="$STUBBIN/wt-status-stub"
-    WT_GC_REPO_ROOT="$G10_MAIN")
+    WT_GC_REPO_ROOT="$G10_MAIN" WT_GC_TMP_ROOTS="$CD/tmproot")
 docker_guard "${G12_ENV[@]}"
 env -i "${G12_ENV[@]}" bash -euo pipefail "$TICK" --dry-run --force > "$CD/out" 2>&1
 RC=$?
@@ -1312,12 +1317,64 @@ if should_run E4-launchd-kept; then
 fx E4-launchd-kept
 mk_wt e-old e-old age_days=10; row EMPTY e-old
 printf '123\t0\tcom.ibl5.postplan-now-e-old-1-2\n' > "$CD/labels1"
-printf -- '-\t0\tcom.ibl5.pr-cycle-1-2\n' > "$CD/labels2"
 rt "${E_ON[@]}" STUB_LAUNCHCTL_LIST="$CD/labels1" -- --force
 log_has 'live-work e-old: launchd label' || note_err "slug label not seen"
-rt "${E_ON[@]}" STUB_LAUNCHCTL_LIST="$CD/labels2" -- --force
-log_has 'unattributable live job com.ibl5.pr-cycle-1-2' || note_err "slug-less label not deferring"
 [ -d "$(wt_dir e-old)" ] || note_err "removed"
+finish_case
+fi
+
+# E4b — a live pr-cycle keeps a worktree only when an open PR owns it.
+if should_run E4b-pr-cycle-attributed; then
+fx E4b-pr-cycle-attributed
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+printf -- '-\t0\tcom.ibl5.pr-cycle-1-2\n' > "$CD/labels"
+L=(STUB_LAUNCHCTL_LIST="$CD/labels")
+rt "${E_ON[@]}" "${L[@]}" STUB_GH_FAIL=1 -- --force
+log_has 'live-work probe error e-old: open PRs unknown while com.ibl5.pr-cycle-1-2 runs' || note_err "gh failure not kept"
+rt "${E_ON[@]}" "${L[@]}" WT_GC_GH= -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "missing gh not kept"
+: > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "blank gh answer not kept"
+{ echo ok; for ((i = 0; i < 1000; i++)); do printf 'b%d\ns%d\n' "$i" "$i"; done; } > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: open PRs unknown' || note_err "full page not kept"
+printf 'ok\ne-old\n123\n' > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: open PR while com.ibl5.pr-cycle-1-2 runs' || note_err "open PR branch not kept"
+printf 'ok\nother\n%s\n' "$(git -C "$(wt_dir e-old)" rev-parse HEAD)" > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: open PR while' || note_err "open PR head commit not kept"
+[ -d "$(wt_dir e-old)" ] || note_err "removed too early"
+printf 'ok\ne-old-2\n123\n' > "$CD/gh/open-prs"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+chk_rc E4b 0
+log_has 'empty reaped e-old' || note_err "unrelated worktree still deferred"
+[ -d "$(wt_dir e-old)" ] && note_err "still present"
+finish_case
+fi
+
+# E4c — a live plan-now keeps a worktree only when its prompt names it.
+if should_run E4c-plan-now-attributed; then
+fx E4c-plan-now-attributed
+mk_wt e-old br/e2 age_days=10; row EMPTY e-old
+mkdir -p "$CD/plan-now"
+printf '9\t0\tcom.ibl5.plan-now-20261228-1-2\n' > "$CD/labels"
+P="$CD/plan-now/plan-now-20261228-1-2.prompt"
+L=(STUB_LAUNCHCTL_LIST="$CD/labels")
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work probe error e-old: prompt of com.ibl5.plan-now-20261228-1-2 unreadable' || note_err "missing prompt not kept"
+printf 'stack on `e-old`\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: named in the prompt of com.ibl5.plan-now-20261228-1-2' || note_err "slug in prompt not kept"
+printf 'base: br/e2\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+log_has 'live-work e-old: named in the prompt' || note_err "branch in prompt not kept"
+[ -d "$(wt_dir e-old)" ] || note_err "removed too early"
+printf 'something else\n' > "$P"
+rt "${E_ON[@]}" "${L[@]}" -- --force
+chk_rc E4c 0
+[ -d "$(wt_dir e-old)" ] && note_err "unrelated worktree still deferred"
 finish_case
 fi
 
@@ -2957,6 +3014,87 @@ chk_rc T4 0
 [ -f "$PACK/tmp_pack_old" ] && note_err "T4 leftover pack kept"
 [ -f "$PACK/pack-abc.pack" ] || note_err "T4 pack-* sibling deleted"
 [ -f "$PACK/tmp_pack_new" ] || note_err "T4 fresh pack deleted"
+finish_case
+fi
+
+# ── Idle repo copies in the temp dirs ─────────────────────────────────────────
+# ctime cannot be backdated, so WT_GC_TMP_NOW moves "now" three days ahead.
+if should_run TC1-tmp-copies; then
+fx TC1-tmp-copies
+R="$CD/tmproot"
+TCG=(-c user.name=t -c user.email=t@t)
+mkdir -p "$ENV_MAIN/ibl5" "$ENV_MAIN/parity"; : > "$ENV_MAIN/ibl5/x"; : > "$ENV_MAIN/parity/x"
+git -C "$ENV_MAIN" add ibl5/x parity/x
+git -C "$ENV_MAIN" "${TCG[@]}" commit -q -m dirs -- ibl5/x parity/x || note_err "fixture commit failed"
+mkdir -p "$R/bare/ibl5/classes" "$R/notes/repo/ibl5/classes" "$R/jsb/parity/recordings" "$R/plain/src" \
+    "$R/ibl5/classes" "$R/held/ibl5/classes" "$CD/outside/ibl5/classes" "$R/named/ibl5/classes" \
+    "$R/mixed/ibl5/classes" "$R/barerepo/ibl5/classes"
+printf 'findings\n' > "$R/mixed/corpus.txt"
+: > "$R/named/run.sh"
+printf 'keep me\n' > "$R/notes/report.md"
+ln -s "$CD/outside" "$R/link"
+git -C "$ENV_MAIN" worktree add -q --detach "$R/reg" 2>/dev/null || note_err "worktree setup failed"
+mkdir -p "$R/reg/ibl5/classes"
+for c in known own; do git clone -q "$ENV_MAIN" "$R/$c" 2>/dev/null; mkdir -p "$R/$c/ibl5/classes"; done
+git -C "$R/own" "${TCG[@]}" commit -q --allow-empty -m mine
+# The commit sits only on the detached HEAD of a worktree linked to the clone.
+git clone -q "$ENV_MAIN" "$R/linked" 2>/dev/null; mkdir -p "$R/linked/ibl5/classes"
+git -C "$R/linked" worktree add -q --detach "$R/linkedwt" 2>/dev/null
+git -C "$R/linkedwt" "${TCG[@]}" commit -q --allow-empty -m mine
+mkdir -p "$R/linkedwt/ibl5/classes"
+git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
+printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
+printf 'p1\nn%s\n' "$R/held/x" > "$CD/lsof-held"
+tail -f "$R/named/run.sh" > /dev/null 2>&1 & SLEEPER_PID=$!
+TC=(WT_GC_REAP_TMP_COPIES=1 WT_GC_TMP_NOW="$(( $(date +%s) + 3 * 86400 ))")
+ALL_TC="$(cd "$R" && find . | sort)"
+same() { [ "$(cd "$R" && find . | sort)" = "$ALL_TC" ]; }
+rt WT_GC_REAP_TMP_COPIES=1 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+log_has "tmp-copies keep $R/bare: recent" || note_err "fresh copy not kept"
+same || note_err "fresh run deleted something"
+rt "${TC[@]}" STUB_LSOF_ERR=1 -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "lsof failure not kept"
+rt "${TC[@]}" WT_GC_LSOF= -- --force
+log_has "tmp-copies keep $R/bare: probe error" || note_err "missing lsof not kept"
+same || note_err "a failed probe deleted something"
+rt "${TC[@]}" WT_GC_TMP_DAYS=0 STUB_LSOF_OUT="$CD/lsof-none" -- --force
+chk_rc "TMP_DAYS=0" 1
+rt "${TC[@]}" WT_GC_TMP_DAYS= STUB_LSOF_OUT="$CD/lsof-none" -- --force
+chk_rc "TMP_DAYS empty" 1
+same || note_err "a bad age deleted something"
+rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
+log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "no DRY-RUN rm line"
+same || note_err "dry run deleted something"
+rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+chk_rc TC1 0
+for c in bare notes/repo jsb known; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
+for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
+    mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r; do
+    [ -e "$R/$c" ] || note_err "$c deleted"
+done
+[ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
+log_has "tmp-copies keep $R/held: in use" || note_err "open file not named"
+log_has "tmp-copies keep $R/named: in use" || note_err "process argument not named"
+log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered worktree not named"
+log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
+log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"
+for c in linked linkedwt barerepo; do
+    log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
+done
+log_has "tmp-copies keep $R/ibl5/classes: not in a scratch folder" || note_err "root-level copy not refused"
+log_has 'tmp-copies done deleted=4' || note_err "count is not 4"
+# A failing sort must read as "cannot tell", never as "no own commits".
+mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
+rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+log_has "tmp-copies keep $R/own: git probe error" || note_err "failing sort not kept"
+[ -d "$R/own/ibl5" ] || note_err "a failing sort deleted own commits"
+kill "$SLEEPER_PID" 2>/dev/null; SLEEPER_PID=""
+mkdir -p "$R/stuck/ibl5/classes/ro"; : > "$R/stuck/ibl5/classes/ro/f"; chmod 555 "$R/stuck/ibl5/classes/ro"
+if [ "$(id -u)" != 0 ]; then
+    rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+    chk_rc "failed delete" 1
+fi
+chmod 755 "$R/stuck/ibl5/classes/ro"
 finish_case
 fi
 

@@ -23,8 +23,8 @@
 #     each delete; a failed archive write keeps the item. The container step
 #     archives a JSON file in the tips dir instead. The empty-worktree reap
 #     (tip already in master) also writes a heads/<branch> keep-ref via
-#     the tips record; the tmp-pack reap, the docker image and builder
-#     prunes, and prune_archives itself write no archive.
+#     the tips record; the tmp-pack and tmp-copies reaps, the docker image and
+#     builder prunes, and prune_archives itself write no archive.
 
 # _gc_do <argv...> — single choke point for every destructive command.
 _gc_do() {
@@ -216,13 +216,58 @@ _gc_protected_ref() {
     return 1
 }
 
+# _gc_open_pr_wt <branch> <wt_path> — does an open PR own this worktree?
+# bin/pr-cycle works only on open PRs and finds a worktree by the PR's branch.
+# 0 = the branch, or the worktree's HEAD commit, is the head of an open PR,
+# 1 = it is not, 2 = unknown (keep). One gh call per step, cached in GC_OPEN_PRS.
+_gc_open_pr_wt() {
+    local branch="$1" wt="$2" head count limit=1000
+    if [ -z "${GC_OPEN_PRS_STATE:-}" ]; then
+        GC_OPEN_PRS_STATE=error
+        if _gc_have "$WT_GC_GH" && GC_OPEN_PRS="$("$WT_GC_GH" pr list --repo a-jay85/IBL5 --state open \
+                --limit "$limit" --json headRefName,headRefOid \
+                --jq '"ok", (.[] | .headRefName, .headRefOid)' 2>/dev/null)"; then
+            # "ok" proves gh answered. A full page may hide more PRs. Each PR is
+            # two lines after the "ok" line.
+            count=$(( $(grep -c '' <<< "$GC_OPEN_PRS") / 2 ))
+            if [ "${GC_OPEN_PRS%%$'\n'*}" = ok ] && [ "$count" -lt "$limit" ]; then
+                GC_OPEN_PRS_STATE=ok
+            fi
+        fi
+    fi
+    [ "$GC_OPEN_PRS_STATE" = ok ] || return 2
+    if [ -n "$branch" ] && grep -qxF -- "$branch" <<< "$GC_OPEN_PRS"; then return 0; fi
+    head="$(git -C "$wt" rev-parse --verify -q HEAD 2>/dev/null)" || head=""
+    if [ -n "$head" ]; then
+        if grep -qxF -- "$head" <<< "$GC_OPEN_PRS"; then return 0; fi
+    elif [ -z "$branch" ]; then
+        return 2
+    fi
+    return 1
+}
+
+# _gc_plan_now_names <plan-now-TS> <slug> <branch> — does that run's prompt
+# (kept by bin/plan-now next to its log) name this worktree? 0 = yes, 1 = no,
+# 2 = no readable prompt (keep). A substring hit is enough, so it over-keeps.
+# The run itself works in the main checkout or shows up in the later probes.
+_gc_plan_now_names() {
+    local prompt="$WT_GC_PLAN_NOW_LOG_DIR/$1.prompt" rc=0
+    [ -s "$prompt" ] && [ -r "$prompt" ] || return 2
+    grep -qF -- "$2" "$prompt" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 1 ] && [ -n "$3" ]; then
+        rc=0; grep -qF -- "$3" "$prompt" 2>/dev/null || rc=$?
+    fi
+    [ "$rc" -le 1 ] || return 2
+    return "$rc"
+}
+
 # _gc_live_work <slug> <branch> <wt_path> — 0 = live work (keep), 1 = no
 # signal, 2 = probe error (keep). Probes in order: running preview (only when
 # WT_GC_KEEP_PREVIEWS=1, a low-disk sweep with the operator present, see
 # has_live_preview in wt-guards.sh), automouse queue, loaded launchd labels,
 # Claude session registry, is_worktree_in_use.
 _gc_live_work() {
-    local slug="$1" branch="$2" wt="$3" listing entry labels label branches prc=0
+    local slug="$1" branch="$2" wt="$3" listing entry labels label branches prc=0 orc
     # 0. Preview. Rc 0 (running) and rc 2 (cannot tell) both keep the worktree.
     if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
         has_live_preview "$wt" || prc=$?
@@ -244,8 +289,8 @@ _gc_live_work() {
             esac
         done <<< "$listing"
     fi
-    # 2. launchd. Slug-less plan-now-*/pr-cycle-* labels cannot be attributed
-    # to a worktree, so they defer every worktree reap this sweep.
+    # 2. launchd. A plan-now-* or pr-cycle-* label carries no slug, so ask what
+    # the job owns. An answer that cannot be read keeps the worktree.
     if ! labels="$("$WT_GC_LAUNCHCTL" list 2>/dev/null)"; then
         log "live-work probe error $slug: launchctl list failed"
         return 2
@@ -253,9 +298,20 @@ _gc_live_work() {
     while IFS= read -r entry; do
         label="${entry##*[[:space:]]}"
         case "$label" in
-            com.ibl5.plan-now-*|com.ibl5.pr-cycle-*)
-                log "unattributable live job $label — worktree reaps deferred this sweep"
-                return 0 ;;
+            com.ibl5.pr-cycle-*)
+                orc=0; _gc_open_pr_wt "$branch" "$wt" || orc=$?
+                case "$orc" in
+                    0) log "live-work $slug: open PR while $label runs"; return 0 ;;
+                    1) ;;
+                    *) log "live-work probe error $slug: open PRs unknown while $label runs"; return 2 ;;
+                esac ;;
+            com.ibl5.plan-now-*)
+                orc=0; _gc_plan_now_names "${label#com.ibl5.}" "$slug" "$branch" || orc=$?
+                case "$orc" in
+                    0) log "live-work $slug: named in the prompt of $label"; return 0 ;;
+                    1) ;;
+                    *) log "live-work probe error $slug: prompt of $label unreadable"; return 2 ;;
+                esac ;;
             *"$slug"*)
                 log "live-work $slug: launchd label $label"
                 return 0 ;;
@@ -1338,6 +1394,168 @@ reap_tmp_packs() {
     done 3<<< "$files"
     rm -f "$errf"
     return 0
+}
+
+# ── Step: idle repo copies in the system temp dirs ────────────────────────────
+# Agent sessions copy a whole checkout into a temp dir and leave it there. Only
+# the copy is deleted. Notes beside it in the same scratch folder stay, and so
+# does a copy with a note at its own top level. Copies are found up to two
+# folders below a temp root.
+# _gc_tmp_in_use <dir> — 0 = a process has a file or cwd under <dir>, or names
+# it in its arguments, 1 = none does, 2 = cannot tell (keep).
+_gc_tmp_in_use() {
+    local dir="$1" open args
+    _gc_have "$WT_GC_LSOF" || return 2
+    # lsof can exit 1 and still print the table. An answer with no path at all
+    # is a failed probe.
+    open="$("$WT_GC_LSOF" -nP -Fn 2>/dev/null)" || true
+    grep -q '^n/' <<< "$open" || return 2
+    if WTG_D="$dir" awk 'BEGIN { d = "n" ENVIRON["WTG_D"]; l = length(d) }
+            $0 == d || substr($0, 1, l + 1) == d "/" { f = 1 }
+            END { exit !f }' <<< "$open"; then return 0; fi
+    args="$(ps -Awwo args= 2>/dev/null)" && [ -n "$args" ] || return 2
+    # /tmp/x and /private/tmp/x name the same dir on macOS.
+    if grep -qF -- "${dir#/private}" <<< "$args"; then return 0; fi
+    return 1
+}
+
+# _gc_tmp_own_commits <copy> — 0 = a repo inside <copy> has a branch, stash or
+# HEAD commit that neither main checkout holds, 1 = none, 2 = cannot tell (keep).
+# Reads clones, bare repos (a HEAD file beside objects/), linked worktrees, and
+# the HEAD of every worktree linked to a repo it finds.
+_gc_tmp_own_commits() {
+    local copy="$1" found g shas head wts repo out
+    found="$(find "$copy" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null)" || return 2
+    while IFS= read -r g; do
+        [ -n "$g" ] || continue
+        case "$g" in
+            */HEAD) g="${g%/HEAD}"; [ -d "$g/objects" ] || continue ;;
+        esac
+        if [ -f "$g" ]; then
+            head="$(sed -n 's/^gitdir: //p' "$g")" && [ -n "$head" ] || return 2
+            case "$head" in /*) ;; *) head="${g%/*}/$head" ;; esac
+            # The repo it pointed at is gone, so no commit is left to lose.
+            [ -e "$head" ] || continue
+            g="$head"
+        fi
+        shas="$(git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
+        head="$(git --git-dir="$g" rev-parse --verify -q HEAD 2>/dev/null)" || head=""
+        wts="$(git --git-dir="$g" worktree list --porcelain 2>/dev/null)" || return 2
+        wts="$(sed -n 's/^HEAD //p' <<< "$wts")" || return 2
+        shas="$(sort -u <<< "$shas"$'\n'"$head"$'\n'"$wts")" || return 2
+        # An unborn HEAD is listed as all zeros.
+        shas="$(sed -e '/^$/d' -e '/^0*$/d' <<< "$shas")" || return 2
+        for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
+            if [ -z "$shas" ]; then break; fi
+            [ -e "$repo/.git" ] || continue
+            out="$(git -C "$repo" cat-file --batch-check <<< "$shas" 2>/dev/null)" && [ -n "$out" ] || return 2
+            shas="$(sed -n 's/ missing$//p' <<< "$out")" || return 2
+        done
+        if [ -n "$shas" ]; then return 0; fi
+    done <<< "$found"
+    return 1
+}
+
+# _gc_tmp_foreign_entry <copy> <known names> — 0 = <copy> holds a top-level
+# entry that neither repo tracks, such as a report (name in GC_TMP_FOREIGN),
+# 1 = it holds only repo entries, 2 = cannot tell (keep).
+_gc_tmp_foreign_entry() {
+    local copy="$1" known="$2" list e
+    GC_TMP_FOREIGN=""
+    list="$(find "$copy" -mindepth 1 -maxdepth 1 2>/dev/null)" && [ -n "$list" ] || return 2
+    while IFS= read -r e; do
+        e="${e##*/}"
+        case $'\n.git\n'"$known"$'\n' in *$'\n'"$e"$'\n'*) ;; *) GC_TMP_FOREIGN="$e"; return 0 ;; esac
+    done <<< "$list"
+    return 1
+}
+
+reap_tmp_copies() {
+    _gc_valid_days WT_GC_TMP_DAYS || return 1
+    if [ "$WT_GC_TMP_DAYS" -eq 0 ]; then
+        log "invalid WT_GC_TMP_DAYS '0' — step skipped (fail-closed)"
+        return 1
+    fi
+    log "step tmp-copies threshold=${WT_GC_TMP_DAYS}d"
+    local -a roots
+    local root real marks mark copy top name ref recent registered part repo tmp_now rc
+    local known="" last_top="" top_ok=0 n=0 failed=0
+    tmp_now="${WT_GC_TMP_NOW:-$(date +%s)}"
+    case "$tmp_now" in ''|*[!0-9]*) log "invalid WT_GC_TMP_NOW '$tmp_now' — step skipped (fail-closed)"; return 1 ;; esac
+    tmp_now=$((10#$tmp_now))
+    registered=""
+    for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
+        if [ "$repo" != "$WT_GC_REPO_ROOT" ] && [ ! -e "$repo/.git" ]; then continue; fi
+        part="$(git -C "$repo" worktree list --porcelain 2>/dev/null)" || {
+            log "tmp-copies: worktree list failed for $repo — step skipped (fail-closed)"; return 1; }
+        registered="$registered$part"$'\n'
+        part="$(git -C "$repo" ls-tree --name-only HEAD 2>/dev/null)" || part=""  # git-names-ok: a quoted name matches no entry, so that copy is kept
+        if [ -z "$part" ]; then
+            log "tmp-copies: ls-tree failed for $repo — step skipped (fail-closed)"; return 1
+        fi
+        known="$known$part"$'\n'
+    done
+    registered="$(sed -n 's/^worktree //p' <<< "$registered")"
+    # A file whose mtime is the cutoff: find -cnewer then asks "changed since?"
+    # on BSD and GNU alike. ctime, because cp -p keeps the source's old mtime.
+    ref="$(mktemp "${TMPDIR:-/tmp}/wt-gc-cutoff.XXXXXX")" || return 1
+    if ! TZ=UTC0 touch -t "$(TZ=UTC0 printf '%(%Y%m%d%H%M.%S)T' "$((tmp_now - WT_GC_TMP_DAYS * 86400))")" "$ref"; then
+        rm -f "$ref"; return 1
+    fi
+    IFS=: read -r -a roots <<< "$WT_GC_TMP_ROOTS"
+    for root in ${roots[@]+"${roots[@]}"}; do
+        case "$root" in /*) ;; *) continue ;; esac
+        real="$(cd "$root" 2>/dev/null && pwd -P)" || continue
+        case "$real" in /|"$HOME") log "tmp-copies: root $root refused"; continue ;; esac
+        # find exits 1 on Apple folders it may not read. A folder it cannot read
+        # is not in the list, so it is kept.
+        marks="$(find "$real" -mindepth 2 -maxdepth 4 \( -name .git -o -name node_modules \) -prune \
+            -o -type d \( -path '*/ibl5/classes' -o -path '*/parity/recordings' \) -prune -print 2>/dev/null)" || true
+        while IFS= read -r mark <&3; do
+            [ -n "$mark" ] || continue
+            copy="${mark%/*/*}"
+            case "$copy" in "$real"/?*) ;; *) log "tmp-copies keep $mark: not in a scratch folder"; continue ;; esac
+            name="${copy#"$real"/}"; top="$real/${name%%/*}"
+            if [ "$top" != "$last_top" ]; then
+                last_top="$top"; top_ok=0
+                if [ ! -O "$top" ]; then log "tmp-copies keep $top: not ours"; continue; fi
+                if ! recent="$(find "$top" -cnewer "$ref" -print -quit 2>/dev/null)"; then
+                    log "tmp-copies keep $top: unreadable"; continue
+                fi
+                if [ -n "$recent" ]; then log "tmp-copies keep $top: recent"; continue; fi
+                if WTG_D="$top" awk 'BEGIN { d = ENVIRON["WTG_D"]; l = length(d) }
+                        $0 == d || substr($0, 1, l + 1) == d "/" { f = 1 }
+                        END { exit !f }' <<< "$registered"; then
+                    log "tmp-copies keep $top: registered worktree"; continue
+                fi
+                rc=0; _gc_tmp_in_use "$top" || rc=$?
+                case "$rc" in
+                    0) log "tmp-copies keep $top: in use"; continue ;;
+                    1) ;;
+                    *) log "tmp-copies keep $top: probe error"; continue ;;
+                esac
+                top_ok=1
+            fi
+            [ "$top_ok" = 1 ] && [ -d "$copy" ] || continue
+            rc=0; _gc_tmp_foreign_entry "$copy" "$known" || rc=$?
+            case "$rc" in
+                0) log "tmp-copies keep $copy: holds $GC_TMP_FOREIGN, which is not a repo file"; continue ;;
+                1) ;;
+                *) log "tmp-copies keep $copy: unreadable"; continue ;;
+            esac
+            rc=0; _gc_tmp_own_commits "$copy" || rc=$?
+            case "$rc" in
+                0) log "tmp-copies keep $copy: commits found nowhere else"; continue ;;
+                1) ;;
+                *) log "tmp-copies keep $copy: git probe error"; continue ;;
+            esac
+            if ! _gc_do rm -rf -- "$copy"; then log "tmp-copies delete failed $copy"; failed=1; continue; fi
+            if [ "${DRY_RUN:-0}" != 1 ]; then n=$((n + 1)); log "tmp-copies deleted $copy"; fi
+        done 3<<< "$marks"
+    done
+    rm -f "$ref"
+    log "tmp-copies done deleted=$n"
+    return "$failed"
 }
 
 # _gc_iso_epoch <rfc3339> — epoch seconds of a Docker timestamp such as

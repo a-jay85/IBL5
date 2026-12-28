@@ -1,6 +1,6 @@
 ---
 description: Scheduled launchd sweep that reaps merged worktrees via bin/cleanup --all and only surfaces stalled, unpushed and empty ones. The EMPTY rejection is superseded in part by ADR-0212. Safe-class reaping with archive-first restore added 2026-11-01.
-last_verified: 2026-12-14
+last_verified: 2026-12-28
 ---
 
 # ADR-0165: Scheduled merged-worktree GC
@@ -117,3 +117,24 @@ A stopped stack's containers are exited containers. The stopped-container step r
 **Unchanged.** The 6h minimum-interval stamp still applies to a low-disk sweep, so at most one runs per 6 hours. Idle sweeps and `--force` sweeps still stop preview helpers on merged worktrees, as before.
 
 **Dry run.** `--dry-run` now kills nothing. `kill_infra_processes` takes a dry-run flag. It removes no pid file and prints one `infra-kill: would stop pid=<pid>` line for each process it would have stopped. Because nothing is stopped, a dry run can skip a worktree on the in-use check that a real run would have cleaned after the stop.
+
+## Addendum 2026-12-28: live jobs are matched to worktrees, and old repo copies in the temp dirs are deleted
+
+**What happened.** Until now a loaded `com.ibl5.pr-cycle-*` or `com.ibl5.plan-now-*` job kept every worktree, because its label names none. All 17 sweeps that finished from 2026-12-22 to 2026-12-28 hit such a job and put off worktree reaps. Agent sessions had also left about 90 GB of scratch folders in the system temp dirs, and no step looked there.
+
+**The rule for live jobs.**
+
+- **pr-cycle** works only on open PRs. While it runs, the tick keeps a worktree whose branch or HEAD commit is the head of an open PR. The tick asks GitHub once per step.
+- **plan-now** keeps its prompt at `plan-now-<TS>.prompt` in `WT_GC_PLAN_NOW_LOG_DIR` (default `/tmp`). While it runs, the tick keeps a worktree whose name or branch appears in that prompt.
+- A failed GitHub call, a list too long to be complete, or a missing prompt keeps every worktree, as before. The queue, session, process and post-plan checks still run as well.
+
+**The new step.** `tmp-copies` (`WT_GC_REAP_TMP_COPIES`) looks in `WT_GC_TMP_ROOTS` (default `/tmp` and `$TMPDIR`) for copies of this repo or of jsb-native, up to two folders below each root. It deletes the copy and leaves other files in the same scratch folder. It keeps a copy in each of these cases:
+
+- Something in the scratch folder changed in the last `WT_GC_TMP_DAYS` (2) days.
+- A process has a file open there or names the folder in its arguments.
+- The folder holds a registered worktree.
+- A repo in it has a commit that the main checkouts lack. This covers clones, bare repos and linked worktrees.
+- Its top level holds an entry that neither repo tracks, such as a report.
+- Any of these checks fails.
+
+There is no archive. Uncommitted edits in an idle copy are lost. A container that mounts an idle copy is not detected.

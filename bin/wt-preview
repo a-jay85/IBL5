@@ -15,12 +15,18 @@
 #        or is com.ibl5.postplan-now-<name>-<number>. A short name can match an
 #        unrelated label; that only keeps a stack up.
 #    _pool-* slots are left alone.
-# 2. Brings <worktree-name> up:
+#    Nothing is stopped when this run goes to bin/wt-up and wt-up will build nothing
+#    (wt_build_skippable in bin/lib/git-helpers.sh), so the running preview survives.
+# 2. Brings <worktree-name> up; a stack from a failed start is refused, running or stopped;
+#    --fresh rebuilds it:
 #      - already running: left as is;
 #      - stopped containers exist: docker start them (same DB as before);
 #      - otherwise, or with --fresh or any wt-up args: bin/wt-up (fresh DB).
+#        bin/wt-up builds nothing when the branch has no website-affecting change;
+#        that is reported with no URL, and --force (passed to wt-up) builds anyway.
+#        wt-up signals the skip by writing the file named in WT_UP_SKIP_MARKER.
 #
-# Exit: 0 ok or --help; 2 usage error; otherwise the docker start or wt-up exit code.
+# Exit: 0 ok or --help; 1 the stack came from a failed start; 2 usage error; otherwise the docker start or wt-up exit code.
 # A failed stop of another stack is reported and does not block the switch.
 # Test: bin/test-wt-preview.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -32,10 +38,13 @@ QUEUE_DIR="${WT_PREVIEW_QUEUE_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-Git
 LAUNCHCTL="${WT_PREVIEW_LAUNCHCTL:-/bin/launchctl}"
 GH="${WT_PREVIEW_GH:-gh}"
 GIT="${WT_PREVIEW_GIT:-git}"
+# shellcheck source=bin/lib/git-helpers.sh
+source "$BIN_DIR/lib/git-helpers.sh"
 
 print_usage() {
   echo "usage: bin/wt-preview <worktree-name | PR number> [--fresh] [bin/wt-up args...]"
   echo "  Stops the other worktree previews (data kept) and brings this one up."
+  echo "  Stops nothing when bin/wt-up will build nothing, such as on a docs-only branch."
   echo "  --fresh  rebuild with bin/wt-up (fresh DB) instead of restarting stopped containers"
 }
 usage() { print_usage >&2; exit 2; }
@@ -45,9 +54,7 @@ case "${1:-}" in -h|--help) print_usage; exit 0 ;; esac
 if [ -n "${WT_PREVIEW_PARENT:-}" ]; then
   WT_PARENT="$WT_PREVIEW_PARENT"
 else
-  # shellcheck source=bin/lib/git-helpers.sh
-  source "$BIN_DIR/lib/git-helpers.sh"
-  WT_PARENT="$(worktrees_parent_dir "$BIN_DIR/..")"
+  WT_PARENT="$(worktrees_parent_dir "$(cd "$BIN_DIR/.." && pwd)")"
 fi
 
 [ "$#" -ge 1 ] || usage
@@ -102,6 +109,29 @@ stack_running() {
   php_running "$1" && [ "$(docker inspect -f '{{.State.Running}}' "ibl5-db-$1" 2>/dev/null)" = true ]
 }
 
+# refuse_failed_start <slug> <url>: exits 1 when bin/wt-stack has a failed start on record for
+# the container that exists now. A running and a stopped container both keep their ID.
+refuse_failed_start() {
+  local why check_rc a hint="bin/wt-preview $TARGET --fresh --force"
+  why=$("$BIN_DIR/wt-stack" check-start "$1" 2>/dev/null)
+  check_rc=$?
+  [ "$check_rc" -eq 3 ] || return 0
+  echo "ERROR: $TARGET came from a failed start, or its bin/wt-up is still running, so its database may be half loaded: $2" >&2
+  echo "  $why" >&2
+  # Repeat the caller's flags, or the pasted line builds with other data or another slug.
+  for a in ${UP_ARGS[@]+"${UP_ARGS[@]}"}; do
+    [ "$a" = --force ] || hint+=" $(printf '%q' "$a")"
+  done
+  # With no flags, only the slug tells how the stack was built.
+  if [ "${#UP_ARGS[@]}" -eq 0 ] && [ "$1" != "$TARGET" ] && [[ "$1" =~ ^pr-[0-9]+$ ]]; then hint+=" --pr"; fi
+  echo "  Rebuild it: $hint" >&2
+  if [ "${#UP_ARGS[@]}" -eq 0 ]; then
+    echo "  That loads production data; add --seed, --no-data or --snapshot <file> if the stack was built with it." >&2
+  fi
+  echo "  If you repaired the database by hand, delete the record file named above." >&2
+  exit 1
+}
+
 # in_use <name> <slug>: prints why an agent may be using the stack; returns 1 when idle.
 in_use() {
   local name="$1" slug="$2" recorded live entry label
@@ -126,60 +156,105 @@ in_use() {
   return 1
 }
 
+# resume_ids <slug>: the container IDs docker start would resume; prints nothing when none.
+resume_ids() {
+  local project
+  docker inspect "ibl5-php-$1" >/dev/null 2>&1 || return 0
+  project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "ibl5-php-$1" 2>/dev/null)
+  [ -n "$project" ] || project="ibl5-$1"
+  docker ps -aq --filter "label=com.docker.compose.project=$project"
+}
+
+# will_skip_build: true when this run goes to bin/wt-up and wt-up will build nothing.
+will_skip_build() {
+  local a target_slug
+  for a in ${UP_ARGS[@]+"${UP_ARGS[@]}"}; do
+    [ "$a" = --force ] && return 1
+  done
+  if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
+    # A running or resumable stack never reaches wt-up.
+    target_slug=$(slug_of "$TARGET_WT")
+    stack_running "$target_slug" && return 1
+    [ -z "$(resume_ids "$target_slug")" ] || return 1
+  fi
+  # The canonical root, so this runs the same website-affecting as wt-up.
+  wt_build_skippable "$TARGET_WT" "$(resolve_canonical_root "$BIN_DIR/..")"
+}
+
+stop_others() {
+  local slug_file wt name slug why
+  for slug_file in "$WT_PARENT"/*/.wt-slug; do
+    [ -f "$slug_file" ] || continue
+    wt="${slug_file%/.wt-slug}"
+    name="${wt##*/}"
+    [ "$name" = "$TARGET" ] && continue
+    case "$name" in _pool-*) continue ;; esac
+    slug=$(slug_of "$wt")
+    [[ "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+    php_running "$slug" || continue
+    if why=$(in_use "$name" "$slug"); then
+      echo "kept    $name: $why"
+      continue
+    fi
+    if "$BIN_DIR/wt-down" "$name" --stop >/dev/null 2>&1; then
+      echo "stopped $name (data kept)"
+    else
+      echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2
+    fi
+  done
+}
+
 # ── 1. Stop the other previews ────────────────────────────────────────────────
-for slug_file in "$WT_PARENT"/*/.wt-slug; do
-  [ -f "$slug_file" ] || continue
-  wt="${slug_file%/.wt-slug}"
-  name="${wt##*/}"
-  [ "$name" = "$TARGET" ] && continue
-  case "$name" in _pool-*) continue ;; esac
-  slug=$(slug_of "$wt")
-  [[ "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
-  php_running "$slug" || continue
-  if why=$(in_use "$name" "$slug"); then
-    echo "kept    $name: $why"
-    continue
-  fi
-  if "$BIN_DIR/wt-down" "$name" --stop >/dev/null 2>&1; then
-    echo "stopped $name (data kept)"
-  else
-    echo "WARNING: could not stop $name; run bin/wt-down $name --stop" >&2
-  fi
-done
+will_skip_build || stop_others
 
 # ── 2. Bring the target up ────────────────────────────────────────────────────
 slug=$(slug_of "$TARGET_WT")
 url="http://$slug.localhost/ibl5/"
 
 if [ "$FRESH" = false ] && [ "${#UP_ARGS[@]}" -eq 0 ]; then
+  refuse_failed_start "$slug" "$url"
   if stack_running "$slug"; then
     echo "already up: $url"
     exit 0
   fi
-  if docker inspect "ibl5-php-$slug" >/dev/null 2>&1; then
-    project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "ibl5-php-$slug" 2>/dev/null)
-    [ -n "$project" ] || project="ibl5-$slug"
-    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
-    if [ -n "$ids" ]; then
-      # shellcheck disable=SC2086 # ids is a whitespace-separated list of container IDs
-      rc=0
-      docker start $ids >/dev/null || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        echo "resumed $TARGET (same DB): $url (Apache takes ~10s to answer)"
-        exit 0
-      fi
-      echo "ERROR: docker start failed (rc=$rc); try bin/wt-preview $TARGET --fresh" >&2
-      exit "$rc"
+  ids=$(resume_ids "$slug")
+  if [ -n "$ids" ]; then
+    rc=0
+    # shellcheck disable=SC2086 # ids is a whitespace-separated list of container IDs
+    docker start $ids >/dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "resumed $TARGET (same DB): $url (Apache takes ~10s to answer)"
+      exit 0
     fi
+    echo "ERROR: docker start failed (rc=$rc); try bin/wt-preview $TARGET --fresh" >&2
+    exit "$rc"
   fi
 fi
 
-"$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
+before=$(docker inspect -f '{{.Id}}' "ibl5-php-$slug" 2>/dev/null | head -n 1)
+skip_marker=$(mktemp) || exit 1
+trap 'rm -f "$skip_marker"' EXIT
+# A trapped signal keeps this shell alive when wt-up is interrupted, so the half-built stack
+# is still recorded. wt-up gets the default action back and dies as before.
+trap ':' INT TERM HUP
+WT_UP_SKIP_MARKER="$skip_marker" "$BIN_DIR/wt-up" "$TARGET" ${UP_ARGS[@]+"${UP_ARGS[@]}"}
 rc=$?
+# wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
+slug=$(slug_of "$TARGET_WT")
+url="http://$slug.localhost/ibl5/"
+"$BIN_DIR/wt-stack" record-start "$slug" "$rc" "$before" \
+  || echo "WARNING: could not record the start result for $TARGET" >&2
 if [ "$rc" -eq 0 ]; then
-  # wt-up may have written or changed .wt-slug (first build, --pr), so re-read it.
-  slug=$(slug_of "$TARGET_WT")
-  url="http://$slug.localhost/ibl5/"
+  # Exit 0 can also mean wt-up skipped the build and left a half-loaded stack in place.
+  refuse_failed_start "$slug" "$url"
+fi
+if [ "$rc" -eq 0 ] && [ -s "$skip_marker" ]; then
+  echo "nothing built for $TARGET: no website-affecting changes vs master"
+  # Repeat the caller's flags, or the pasted line builds with other data or another slug.
+  hint="bin/wt-preview $TARGET"
+  for a in ${UP_ARGS[@]+"${UP_ARGS[@]}"}; do hint+=" $(printf '%q' "$a")"; done
+  echo "to build anyway: $hint --force"
+elif [ "$rc" -eq 0 ]; then
   echo "started $TARGET (fresh DB): $url"
 fi
 exit "$rc"

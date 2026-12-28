@@ -229,6 +229,7 @@ want_out_lacks() { if grep -qF -- "$1" <<< "$OUT"; then note "output has '$1'"; 
 # shell_case: new_case plus a committed harness-legs.txt and stub harnesses on master, then branch feat.
 # Every stub appends "<name>:<SHELL_SHARD>" to $CNT/shell_runs; test-red exits 1;
 # test-slow-a sleeps STUB_SLOW_A_SLEEP seconds, then appends "test-slow-a:end".
+# With STUB_KILL_GATE_PID set, the first stub to run kills that pid and exits.
 shell_case() {
     new_case
     (
@@ -251,6 +252,7 @@ LEGS
         cat > bin/test-caller <<'STUB'
 #!/usr/bin/env bash
 printf '%s:%s\n' "${0##*/}" "${SHELL_SHARD:-}" >> "$CNT/shell_runs"
+[ -z "${STUB_KILL_GATE_PID:-}" ] || { kill -9 "$STUB_KILL_GATE_PID"; exit 0; }
 case "${0##*/}" in
     test-slow-a) sleep "${STUB_SLOW_A_SLEEP:-0}"; printf 'test-slow-a:end\n' >> "$CNT/shell_runs" ;;
     test-red) exit 1 ;;
@@ -783,6 +785,120 @@ case_shell_budget_deferral() {
     want_rc 0
     want_runs "test-slow-a:" "test-slow-a:end" "test-slow-a:" "test-slow-a:end" "test-slow-b:"
     [ "$(pass_files '\.shell\.subset-' | wc -l | tr -d ' ')" -eq 1 ] || note "expected one shell subset pass file after the full rerun"
+}
+
+# run_gate_killed: run_gate, except that the first stub harness to start kills the gate with
+# SIGKILL, as a tool-call time cap does. exec keeps the pid, so $$ is the gate's own pid.
+run_gate_killed() {
+    OUT=$(cd "$R" && bash -c 'export STUB_KILL_GATE_PID=$$; exec "$0" "$@"' "$GATE" --base master "$@" 2>&1); RC=$?
+}
+last_row() { tail -n 1 "$(state_dir)/shell-durations.tsv" 2>/dev/null; }
+
+case_shell_killed_run_defers_next() {
+    local want
+    shell_case
+    edit_bin bin/slow-a bin/slow-b
+    run_gate_killed --stage shell
+    want_rc 137
+    want_runs "test-slow-a:"
+    want=$(printf 'started:300\tbin/test-slow-a')
+    [ "$(last_row)" = "$want" ] || note "expected last row '$want', got '$(last_row)'"
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-slow-a:" "test-slow-b:"
+    want_out "shell deferred to CI: bin/test-slow-a would pass the local budget (estimate 301 s, spent 0 s of 300 s)"
+    want_out "shell note: an earlier run here started bin/test-slow-a and never recorded a finish. CI runs it. To run it locally, set PREFIRE_SHELL_BUDGET to 301 or more, or delete its started row from "
+    want_out "shell passed (1 harness lines run, 1 deferred to CI over the budget)"
+    [ -z "$(pass_files '\.shell\..*\.pass$')" ] || note "shell pass record written after a deferral"
+}
+
+case_shell_started_row_recovers() {
+    local d
+    shell_case
+    d=$(state_dir); mkdir -p "$d"
+    printf '1\tbin/test-slow-a\nstarted:300\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    edit_bin bin/slow-a
+    PREFIRE_SHELL_BUDGET=300 run_gate --stage shell
+    want_rc 0
+    want_runs
+    want_out "never recorded a finish"
+    # Recovery 1: delete the row.
+    printf '1\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-slow-a:" "test-slow-a:end"
+    # Recovery 2: a budget one second above the interrupted one.
+    rm -f "$d"/*.pass "$CNT/shell_runs"
+    printf 'started:300\tbin/test-slow-a\n' >> "$d/shell-durations.tsv"
+    PREFIRE_SHELL_BUDGET=301 run_gate --stage shell
+    want_rc 0
+    want_runs "test-slow-a:" "test-slow-a:end"
+    [ "$(pass_files '\.shell\.subset-' | wc -l | tr -d ' ')" -eq 1 ] || note "expected one shell pass record after the recovery run"
+    # The finished run cleared the marker, so the default budget starts it again.
+    rm -f "$d"/*.pass "$CNT/shell_runs"
+    run_gate --stage shell
+    want_rc 0
+    want_runs "test-slow-a:" "test-slow-a:end"
+    refute_out "never recorded a finish"
+    # A measured row after the marker wins, over-budget included: deferred, with no note.
+    rm -f "$d"/*.pass "$CNT/shell_runs"
+    printf 'started:300\tbin/test-slow-a\n400\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_runs
+    want_out "(estimate 400 s, spent 0 s of 300 s)"
+    refute_out "never recorded a finish"
+}
+
+case_shell_started_row_near_misses() {
+    local d v
+    shell_case
+    d=$(state_dir); mkdir -p "$d"
+    edit_bin bin/slow-a
+    for v in started started: started:abc started:300x xstarted:300 'started 300' started:0 started:0300 started:99999; do
+        rm -f "$d"/*.pass "$CNT/shell_runs"
+        printf '1\tbin/test-slow-a\n%s\tbin/test-slow-a\nstarted:300\tbin/test-slow-a-extra\n' "$v" > "$d/shell-durations.tsv"
+        run_gate --stage shell
+        want_rc 0
+        want_runs "test-slow-a:" "test-slow-a:end"
+        refute_out "never recorded a finish"
+    done
+}
+
+# The note names a budget only when the budget check would take it (1 to 9999).
+case_shell_note_budget_in_range() {
+    local d
+    shell_case
+    d=$(state_dir); mkdir -p "$d"
+    edit_bin bin/slow-a bin/slow-b
+    printf 'started:9998\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, set PREFIRE_SHELL_BUDGET to 9999 or more, or delete its started row from "
+    printf 'started:9999\tbin/test-slow-a\n' > "$d/shell-durations.tsv"
+    run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, delete its started row from "
+    refute_out "set PREFIRE_SHELL_BUDGET to"
+    # Seconds spent on an earlier harness can push the sum past the limit too.
+    printf 'started:9998\tbin/test-slow-b\n' > "$d/shell-durations.tsv"
+    STUB_SLOW_A_SLEEP=2 run_gate --stage shell
+    want_rc 0
+    want_out "To run it locally, delete its started row from "
+    refute_out "set PREFIRE_SHELL_BUDGET to"
+}
+
+case_shell_red_records_finish() {
+    shell_case
+    edit_bin bin/red
+    run_gate --stage shell
+    want_rc 1
+    local re=$'^[0-9]+\tbin/test-red$'
+    [[ $(last_row) =~ $re ]] || note "expected a measured last row for test-red, got '$(last_row)'"
+    run_gate --stage shell
+    want_rc 1
+    want_out "FAIL shell: bin/test-red red (exit 1)"
+    want_runs "test-red:" "test-red:"
 }
 
 case_shell_budget_default_estimate() {
@@ -3388,6 +3504,125 @@ test_phpunit_bad_base_runs_full() {
     want_args "0:"
 }
 
+# Base-resolution cases: the four selectors (phpunit, pytest, shell, matrix loop) share one
+# resolver. Each selector is pinned on an unknown base, a base with no common history, and a
+# base that exists only as origin/<name>.
+orphan_base() { # adds branch "orphan", a root commit with no common history
+    (cd "$R" && git branch orphan "$(git commit-tree 'HEAD^{tree}' -m orphan)") \
+        || { echo "HARNESS-SETUP: orphan ref failed" >&2; exit 2; }
+}
+remote_only_base() { # adds refs/remotes/origin/par at master, with no local "par"
+    (cd "$R" && git update-ref refs/remotes/origin/par master) \
+        || { echo "HARNESS-SETUP: remote ref failed" >&2; exit 2; }
+}
+
+case_base_no_merge_base_phpunit() {
+    subset_case
+    orphan_base
+    touch_file ibl5/classes/Foo/Bar.php
+    run_gate_nobase --base orphan --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: full (no merge-base between orphan and HEAD)"
+    want_args "0:"
+}
+
+case_base_no_merge_base_pytest() {
+    pytest_case
+    orphan_base
+    touch_file tools/postplan-harness/tests/test_unrelated.py
+    run_gate_nobase --base orphan --stage pytest
+    want_rc 0
+    want_out "pytest deferred to CI: no merge-base between orphan and HEAD"
+    want_cnt pytest 0
+}
+
+case_base_unknown_shell() {
+    shell_case
+    edit_bin bin/caller
+    run_gate_nobase --base no-such-ref --stage shell
+    want_rc 0
+    want_out "shell deferred to CI: cannot resolve base 'no-such-ref'"
+    want_out "shell mode: skipped (deferred to CI: cannot resolve base 'no-such-ref')"
+    want_runs
+}
+
+case_base_no_merge_base_shell() {
+    shell_case
+    orphan_base
+    edit_bin bin/caller
+    run_gate_nobase --base orphan --stage shell
+    want_rc 0
+    want_out "shell deferred to CI: no merge-base between orphan and HEAD"
+    want_out "shell mode: skipped (deferred to CI: no merge-base between orphan and HEAD)"
+    want_runs
+}
+
+case_base_unknown_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base no-such-ref --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "harness loop runs locally (cannot resolve base 'no-such-ref')"
+    want_cnt famRun 2
+}
+
+case_base_no_merge_base_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    orphan_base
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base orphan --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "harness loop runs locally (no merge-base between orphan and HEAD)"
+    want_cnt famRun 2
+}
+
+case_base_origin_fallback_phpunit() {
+    subset_case
+    remote_only_base
+    run_gate_nobase --base par --stage phpunit
+    want_rc 0
+    want_out "phpunit mode: skipped (no PHPUnit-relevant file changed against origin/par)"
+}
+
+case_base_origin_fallback_pytest() {
+    pytest_case
+    remote_only_base
+    run_gate_nobase --base par --stage pytest
+    want_rc 0
+    want_out "pytest mode: skipped (no harness trigger path changed against origin/par)"
+}
+
+case_base_origin_fallback_shell() {
+    shell_case
+    remote_only_base
+    run_gate_nobase --base par --stage shell
+    want_rc 0
+    want_out "shell mode: skipped (no bin/ path changed against origin/par)"
+}
+
+case_base_origin_fallback_matrix() {
+    new_case
+    mk_loop_fixture bin/lib/fam.sh fam-one fam-two
+    remote_only_base
+    write_plan "$(row 1 "$LOOP_FAM_ESC")"
+    run_gate_nobase --base par --plan "$PLAN" --stage matrix
+    want_rc 0
+    want_out "matrix row 1: skipped, CI covers bin/test-fam-one bin/test-fam-two"
+    want_cnt famRun 0
+}
+
+case_base_resolver_single_copy() {
+    local fn body
+    R="$TMP"; OUT=""
+    for fn in prefire_phpunit_select prefire_pytest_select matrix_hs_select prefire_shell_select; do
+        body=$(awk -v s="$fn() {" 'index($0, s) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$GATE")
+        grep -qE '^    prefire_resolve_base [a-z_]+ \|\| return 0' <<< "$body" || note "$fn does not call prefire_resolve_base"
+        if grep -qE 'git (merge-base|rev-parse --verify)' <<< "$body"; then note "$fn resolves the base itself"; fi
+    done
+}
+
 test_phpunit_unmapped_class_only_skips() {
     subset_case
     touch_file ibl5/classes/Foo/Lonely.php
@@ -5301,6 +5536,17 @@ case_rehearse_unlanded_parent_step_is_judged() {
 }
 
 ALL_CASES="
+case_base_no_merge_base_phpunit
+case_base_no_merge_base_pytest
+case_base_unknown_shell
+case_base_no_merge_base_shell
+case_base_unknown_matrix
+case_base_no_merge_base_matrix
+case_base_origin_fallback_phpunit
+case_base_origin_fallback_pytest
+case_base_origin_fallback_shell
+case_base_origin_fallback_matrix
+case_base_resolver_single_copy
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
 test_matrix_extract_skips_near_miss_rows
@@ -5446,6 +5692,11 @@ case_shell_exempt_lines
 case_shell_no_bin_change_skips
 case_shell_budget_deferral
 case_shell_budget_default_estimate
+case_shell_killed_run_defers_next
+case_shell_started_row_recovers
+case_shell_started_row_near_misses
+case_shell_note_budget_in_range
+case_shell_red_records_finish
 case_shell_pass_record_reuse
 case_shell_red_fails_closed
 case_shell_budget_unset

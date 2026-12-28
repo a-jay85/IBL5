@@ -1,6 +1,6 @@
 ---
 description: Automouse workflow detail. The plan autonomy contract (stop_condition and evidence frontmatter), the cost ledger columns, environmental stops and attempt refunds, and the delegate effort trial. Companion to automouse-workflow.md; attaches on the same paths.
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 paths: "bin/automouse/**"
 ---
 
@@ -19,7 +19,7 @@ Two **optional** line-1 fields let a plan declare *when it is done*, so `/post-p
 
 **`evidence:`** is a **single line** (not a YAML block list) of comma-separated repo-relative path tokens. Surrounding whitespace is ignored. It needs **one token minimum**, and each token must appear in the PR's changed-file list at post-plan time. Name the **deliverable artifacts**, never Verification Matrix rows.
 
-**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. `auto_merge: false` holds no merge. An important slim-review finding or a degraded seat leaves the PR unarmed and held for the owner (ADR-0328). Once armed, only required checks, plus human-signoff on UI diffs, hold a PR.
+**Neither field grants merge authority.** An unmet contract only **adds** a hold; a satisfied one never arms a PR. A plan carries no merge verdict. An important slim-review finding or a degraded seat leaves the PR unarmed and held for the owner (ADR-0328). Once armed, only required checks, plus human-signoff on UI diffs, hold a PR.
 
 **Malformed values fail at authoring time**, before a run is spent. `bin/check-plan` `[K]` names the specific defect. Unknown keys stay **silently ignored**. This adds two *recognised* keys and no reject-unknown-key rule.
 
@@ -43,6 +43,10 @@ Every parser is **line-1-anchored** (frontmatter only, to the closing `---`), so
 ## Post-plan exit 76: GitHub unreachable
 
 When the post-plan harness cannot reach GitHub, it stops with kind `remote-unreachable` and exit 76. A failed `git fetch`, `push`, `ls-remote` or `pull` raises it once netretry gives up on an outage shape (publickey, DNS, timeout, HTTP 5xx). `bin/lib/branch-base.sh` raises it by returning 2 when a base lookup could not ask GitHub. `bin/post-plan-now` passes 76 through. `bin/automouse/run` treats 76 as environmental at any duration. It refunds the attempt, writes the env-stop report and stops the loop with the plan still queued, so the next run claims it first. A base that origin reports absent, a rebase conflict and a local gate denial still exit 3 and move the plan to skipped/.
+
+## Post-plan exit 14: detached HEAD
+
+Exit 14 means the worktree is on a detached HEAD, for example mid-rebase. The loop moves the plan to `skipped/`, writes a report, keeps the worktree, and starts the next plan. The spawn passes `--allow-test-only`, so the exit 5 refusal for an open PR with test-only changes cannot reach the loop.
 
 ## Orphan watcher reaping
 

@@ -1,6 +1,6 @@
 ---
 description: Script code that reads a git path listing passes -z and splits on NUL; bin/check-git-name-only-quoting enforces it on added and touched lines.
-last_verified: 2026-12-02
+last_verified: 2026-12-26
 ---
 
 # ADR-0308: Git name listings are NUL-delimited
@@ -46,3 +46,17 @@ Exempt: comments, quoted text outside `$(...)`, `[ -n "$(git ...)" ]` emptiness 
 - `bin/check-loop-stdin-consumed-by-child`
 - `.github/workflows/tests.yml`
 - `.github/workflows/pr-meta-checks.yml`
+
+## Addendum 2026-12-26: renames are diffed against the old path
+
+The third Consequences bullet no longer describes renames. It said the wrapper diffs each file by its new path only, so a plain `git mv` turns every old site into a hit.
+
+The wrapper now passes both paths to `git diff -M` for a rename, so unchanged lines do not block. Harness case `since_rename_skips_old_sites` pins this. It replaces `since_rename_reports_old_sites`, which no longer exists.
+
+Some files are still treated differently:
+
+- A rename that changes how the file is scanned, such as `notes.txt` to `notes.sh`, is scanned whole.
+- A copy is diffed by its new path only and scanned whole.
+- A renamed symlink is skipped.
+
+The Decision section also says the gate enforces on added and touched lines only. The `static-guards` job in `.github/workflows/tests.yml` now also runs `bin/check-git-name-only-quoting --all --stats` on the whole tree (backlog#2201). A site on an untouched line blocks too.

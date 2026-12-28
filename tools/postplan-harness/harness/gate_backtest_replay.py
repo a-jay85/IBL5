@@ -40,12 +40,21 @@ FETCH_CAP = 250  # merged PRs fetched; the newest HISTORY_LIMIT settled ones are
 # executing against historical trees.
 _GIT_QUIET = ["-c", "core.hooksPath=/dev/null"]
 
+# Inherited (a git hook in a linked worktree exports them), these override `git -C`.
+# plan_eval imports _base_env; backlog_eval, which imports plan_eval, holds its own copy.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY")
+
+
+def _base_env() -> dict:
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+
 
 def make_git(repo: str):
     """Return git(argv) -> stdout, run inside `repo`. Raises CalledProcessError on failure."""
     def git(argv: list[str]) -> str:
         proc = subprocess.run(["git", "-C", repo, *argv], capture_output=True, text=True,
-                              check=True)
+                              check=True, env=_base_env())
         return proc.stdout
     return git
 
@@ -255,14 +264,15 @@ def ensure_pr_heads(repo: str, prs, timeout: float = 60.0) -> int:
         if not pr.head_oid:
             continue
         probe = subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{pr.head_oid}^{{commit}}"],
-                               capture_output=True)
+                               capture_output=True, env=_base_env())
         if probe.returncode != 0:
             missing.append(f"refs/pull/{pr.number}/head")
     if not missing:
         return 0
     try:
         subprocess.run(["git", *_GIT_QUIET, "-C", repo, "fetch", "--no-tags", "--quiet", "origin",
-                        *missing], capture_output=True, timeout=timeout, check=False)
+                        *missing], capture_output=True, timeout=timeout, check=False,
+                       env=_base_env())
     except (subprocess.TimeoutExpired, OSError):
         pass
     return len(missing)
@@ -279,7 +289,7 @@ class ScratchTree:
     @staticmethod
     def _git(where: str, argv: list[str]) -> subprocess.CompletedProcess:
         return subprocess.run(["git", *_GIT_QUIET, "-C", where, *argv],
-                              capture_output=True, text=True, check=True)
+                              capture_output=True, text=True, check=True, env=_base_env())
 
     def __enter__(self) -> "ScratchTree":
         self.dir = tempfile.mkdtemp(prefix="gate-backtest-")
@@ -308,7 +318,8 @@ class ScratchTree:
     def apply_patch(self, patch: bytes) -> bool:
         """Apply a binary diff to the tree. git apply is all-or-nothing, so False leaves it untouched."""
         proc = subprocess.run(["git", *_GIT_QUIET, "-C", self.dir, "apply", "--binary",
-                               "--whitespace=nowarn", "-"], input=patch, capture_output=True)
+                               "--whitespace=nowarn", "-"], input=patch, capture_output=True,
+                              env=_base_env())
         return proc.returncode == 0
 
     def apply_patch_per_file(self, patch: bytes) -> tuple[list[str], list[str]]:
@@ -343,10 +354,11 @@ class ScratchTree:
             return
         for step in (
             lambda: subprocess.run(["git", *_GIT_QUIET, "-C", self.repo, "worktree", "remove",
-                                    "--force", directory], capture_output=True, text=True),
+                                    "--force", directory], capture_output=True, text=True,
+                                   env=_base_env()),
             lambda: shutil.rmtree(directory, ignore_errors=True),
             lambda: subprocess.run(["git", *_GIT_QUIET, "-C", self.repo, "worktree", "prune"],
-                                   capture_output=True, text=True),
+                                   capture_output=True, text=True, env=_base_env()),
         ):
             try:
                 step()
@@ -491,7 +503,7 @@ def run_backtest(repo: str, candidate_head: str, gates: list[GateChange],
 
         Returns (outcome, detail, flag_lines, attempt_secs). attempt_secs is empty
         unless a retry ran, so a replay that never timed out reports as before."""
-        env = dict(os.environ)
+        env = _base_env()
         env.update(expand_env(spec, ctx))
         stdin_path = expand_stdin(spec, ctx)
         argv = [os.path.join(ctx["tree"], gate_path), *expand_argv(spec, ctx)]
@@ -721,7 +733,8 @@ def _parse_name_status_z(out: str) -> list[tuple[str, str, str | None]]:
 
 
 def _git_bytes(repo: str, argv: list[str]) -> bytes:
-    return subprocess.run(["git", "-C", repo, *argv], capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", repo, *argv], capture_output=True, check=True,
+                          env=_base_env()).stdout
 
 
 def _file_mode(repo: str, rev: str, path: str) -> int:

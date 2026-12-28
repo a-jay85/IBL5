@@ -67,43 +67,52 @@ db_cmd() {
 # comment does not match, and the trailing class keeps `ibl_bug_reports` from matching a
 # longer name such as `ibl_bug_reports_archive`. Table names come from the validated
 # keep-list (bin/db-sync-preserve-tables.txt), so they are safe inside the pattern.
+# Returns non-zero when a scan did not finish (Ctrl-C kills the grep), because the list is
+# then short.
 #
 # Usage: preserved_table_migrations <migrations-dir> <table>...
 preserved_table_migrations() {
-    local dir="$1" alt="" t f
+    local dir="$1" alt="" t f st
     shift
     for t in "$@"; do alt="${alt:+$alt|}$t"; done
     [ -n "$alt" ] || return 0
     for f in "$dir"/[0-9][0-9][0-9]_*.sql; do
         [ -f "$f" ] || continue
-        if grep -qiE "^[[:space:]]*(ALTER[[:space:]]+TABLE|UPDATE|INSERT([[:space:]]+IGNORE)?[[:space:]]+INTO|CREATE[[:space:]]+TABLE([[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS)?|DELETE[[:space:]]+FROM|DROP[[:space:]]+TABLE([[:space:]]+IF[[:space:]]+EXISTS)?|RENAME[[:space:]]+TABLE)[[:space:]]+\`?($alt)\`?([[:space:](;]|\$)" "$f"; then
-            basename "$f"
-        fi
+        st=0
+        grep -qiE "^[[:space:]]*(ALTER[[:space:]]+TABLE|UPDATE|INSERT([[:space:]]+IGNORE)?[[:space:]]+INTO|CREATE[[:space:]]+TABLE([[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS)?|DELETE[[:space:]]+FROM|DROP[[:space:]]+TABLE([[:space:]]+IF[[:space:]]+EXISTS)?|RENAME[[:space:]]+TABLE)[[:space:]]+\`?($alt)\`?([[:space:](;]|\$)" "$f" || st=$?
+        case "$st" in
+            0) printf '%s\n' "${f##*/}" ;;
+            1) ;;
+            *) exit "$st" ;;   # ends the pipeline's subshell only
+        esac
     done | sort
+    [ "${PIPESTATUS[*]}" = "0 0" ]
 }
 
 # Return 0 when a migration can safely run a second time:
 #  (a) a `--` comment says re-runnable / idempotent, with no negation in a `--` comment; or
 #  (b) it has no line-start ALTER/UPDATE/INSERT/DELETE/DROP/RENAME and every CREATE TABLE
 #      carries IF NOT EXISTS.
-# Anything else returns 1.
+# Anything else returns 1. Returns 2 when a check did not finish, so the answer is unknown.
 #
 # Usage: migration_is_rerunnable <file>
 migration_is_rerunnable() {
-    local f="$1" comments
-    comments="$(grep -E '^[[:space:]]*--' "$f" || true)"
-    if grep -qiE 're-?runnable|idempotent' <<<"$comments" \
-        && ! grep -qiE 'not[[:space:]]+re-?runnable|non-?idempotent|not[[:space:]]+idempotent' <<<"$comments"; then
-        return 0
-    fi
-    if grep -qiE '^[[:space:]]*(ALTER|UPDATE|INSERT|DELETE|DROP|RENAME)([[:space:]]|$)' "$f"; then
-        return 1
-    fi
-    if grep -iE '^[[:space:]]*CREATE[[:space:]]+TABLE' "$f" \
-        | grep -qviE 'IF[[:space:]]+NOT[[:space:]]+EXISTS'; then
-        return 1
-    fi
-    return 0
+    local f="$1" comments creates marked=0 negated=0 st=0
+    comments="$(grep -E '^[[:space:]]*--' "$f")" || st=$?
+    [ "$st" -le 1 ] || return 2
+    grep -qiE 're-?runnable|idempotent' <<<"$comments" || marked=$?
+    grep -qiE 'not[[:space:]]+re-?runnable|non-?idempotent|not[[:space:]]+idempotent' <<<"$comments" || negated=$?
+    if [ "$marked" -gt 1 ] || [ "$negated" -gt 1 ]; then return 2; fi
+    if [ "$marked" -eq 0 ] && [ "$negated" -eq 1 ]; then return 0; fi
+    st=0
+    grep -qiE '^[[:space:]]*(ALTER|UPDATE|INSERT|DELETE|DROP|RENAME)([[:space:]]|$)' "$f" || st=$?
+    case "$st" in 0) return 1 ;; 1) ;; *) return 2 ;; esac
+    st=0
+    creates="$(grep -iE '^[[:space:]]*CREATE[[:space:]]+TABLE' "$f")" || st=$?
+    case "$st" in 0) ;; 1) return 0 ;; *) return 2 ;; esac
+    st=0
+    grep -qviE 'IF[[:space:]]+NOT[[:space:]]+EXISTS' <<<"$creates" || st=$?
+    case "$st" in 0) return 1 ;; 1) return 0 ;; *) return 2 ;; esac
 }
 
 # Re-apply the migrations that change a preserved table, prod has applied, and the local DB
@@ -113,7 +122,8 @@ migration_is_rerunnable() {
 # Local-only: every call goes through db_cmd on <container>.
 #
 # Return 0: nothing pending, or every pending migration was replayed.
-# Return 1: history could not be read or changed, or a migration name is bad.
+# Return 1: history could not be read or changed, a migration name is bad, or a check of the
+#   migration files did not finish (Ctrl-C kills the grep but not the caller, which traps it).
 #   schema_migrations still holds prod's list. The caller rewinds it.
 # Return 2: a pending migration is not re-runnable, or bin/db-migrate failed. Migrations
 #   run in order, and none runs after the first failure.
@@ -137,20 +147,30 @@ replay_preserved_migrations() {
         echo "ERROR: could not read schema_migrations after the backfill; refusing to replay." >&2
         return 1
     fi
-    local candidates="" bad=0 norerun=0 all
-    all="$(preserved_table_migrations "$dir" "$@")"
+    local candidates="" bad=0 norerun=0 all st nl=$'\n'
+    if ! all="$(preserved_table_migrations "$dir" "$@")"; then
+        echo "ERROR: the scan for preserved-table migrations did not finish; refusing to replay." >&2
+        return 1
+    fi
     while IFS= read -r v; do
         [ -n "$v" ] || continue
         case "$v" in 000_*) continue ;; esac
-        if grep -qxF -- "$v" <<<"$pre"; then continue; fi
-        if ! grep -qxF -- "$v" <<<"$post"; then continue; fi
+        # Matched in bash, because a killed grep would read as "not in the list".
+        case "$nl$pre$nl" in *"$nl$v$nl"*) continue ;; esac
+        case "$nl$post$nl" in *"$nl$v$nl"*) ;; *) continue ;; esac
         if ! grep -qE '^[0-9]{3}_[a-z0-9_]+\.sql$' <<<"$v"; then
             echo "ERROR: unexpected migration name $v; refusing to build SQL from it" >&2
             bad=1
             continue
         fi
-        if ! migration_is_rerunnable "$dir/$v"; then
-            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it. Apply it by hand against the local DB, add its name to the local schema_migrations table, then rerun the sync." >&2
+        st=0
+        migration_is_rerunnable "$dir/$v" || st=$?
+        if [ "$st" -gt 1 ]; then
+            echo "ERROR: the re-runnable check of $v did not finish; refusing to replay." >&2
+            return 1
+        fi
+        if [ "$st" -ne 0 ]; then
+            echo "ERROR: $v changes a preserved table and prod has applied it, but it is not marked re-runnable. The local preserved copy never received it." >&2
             norerun=1
         fi
         candidates="${candidates:+$candidates
@@ -173,15 +193,24 @@ replay_preserved_migrations() {
     fi
     # shellcheck disable=SC2034  # read by the interrupt handler in bin/db-sync-prod
     REPLAY_HISTORY_SETTLED=1
-    [ "$norerun" -eq 0 ] || return 2
+    if [ "$norerun" -ne 0 ]; then
+        # All candidates are un-marked above. Applying only the refused file would let the
+        # rerun replay an earlier pending one on top of it, so name every one.
+        echo "ERROR: $n preserved-table migration(s) are pending (re-runnable ones included), in number order:" >&2
+        while IFS= read -r v; do echo "    $v" >&2; done <<<"$candidates"
+        echo "Apply every one by hand against the local DB, in that order. After each, add its name to the local schema_migrations table. Then rerun the sync." >&2
+        echo "In each file, run only the statements that change a table listed in bin/db-sync-preserve-tables.txt. The sync already reloaded every other table, so rerunning a statement on one of those can fail and skip the rest of the file. Record the file name even if you skipped statements." >&2
+        return 2
+    fi
     local tmpdir _bin_dir rc=0
     _bin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    tmpdir="$(mktemp -d)"
+    tmpdir="$(mktemp -d)" || return 2
     # bin/db-migrate goes on after a failed file. Hand it one file at a time and stop at the
     # first failure, or the rerun would replay an old migration on top of a newer one.
     while IFS= read -r v <&3; do
-        cp "$dir/$v" "$tmpdir/$v"
-        "$_bin_dir/db-migrate" "$container" "$tmpdir" "$db" || rc=$?
+        # A failed copy would leave db-migrate an empty directory, which it reports as success.
+        cp "$dir/$v" "$tmpdir/$v" || rc=$?
+        [ "$rc" -ne 0 ] || "$_bin_dir/db-migrate" "$container" "$tmpdir" "$db" || rc=$?
         rm -f "$tmpdir/$v"
         if [ "$rc" -ne 0 ]; then
             echo "ERROR: $v failed, so the migrations after it did not run." >&2
@@ -190,7 +219,7 @@ replay_preserved_migrations() {
     done 3<<<"$candidates"
     rm -rf "$tmpdir"
     if [ "$rc" -ne 0 ]; then
-        echo "ERROR: bin/db-migrate failed (exit $rc) while replaying $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')" >&2
+        echo "ERROR: the copy or bin/db-migrate failed (exit $rc) while replaying $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')" >&2
     fi
     [ "$rc" -eq 0 ] || return 2
     echo "Replayed $n preserved-table migration(s): $(printf '%s' "$candidates" | tr '\n' ' ')"
@@ -298,9 +327,12 @@ db_import_sql() {
         rc=1
     fi
     if [ -s "$error_log" ]; then
-        if grep -v 'ERROR 1906' "$error_log" | grep -qi 'ERROR'; then
+        # Every line here already matched ERROR. One grep reads the file: with a pipe, the
+        # second command stops early, the first dies of SIGPIPE, and pipefail reads a large
+        # log of real errors as clean (.claude/rules/shell-pipefail-grep.md).
+        if grep -qv 'ERROR 1906' "$error_log"; then
             echo "ERROR: Import had fatal errors:" >&2
-            grep -v 'ERROR 1906' "$error_log" | head -20 >&2
+            grep -v -m 20 'ERROR 1906' "$error_log" >&2
             rc=1
         fi
         local warn_count

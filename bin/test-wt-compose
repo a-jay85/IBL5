@@ -138,6 +138,10 @@ fi
 echo "ARGV $*" >> "$DOCKER_LOG"
 case "${1:-}" in
     compose)
+        case " $* " in *" up "*)
+            # STUB_PHP_ID names a file that holds the php container ID. A build replaces it.
+            if [ -n "${STUB_PHP_ID-}" ]; then echo new-id > "$STUB_PHP_ID"; fi ;;
+        esac
         exit "${STUB_COMPOSE_RC:-0}" ;;
     network|volume)
         # STUB_NETWORKS / STUB_VOLUMES lines are "<name> [<compose project label>]"; the
@@ -157,6 +161,9 @@ case "${1:-}" in
         exit 0 ;;
     inspect)
         case " $* " in
+            *" -f {{.Id}} ibl5-php-"*)
+                [ -n "${STUB_PHP_ID-}" ] && cat "$STUB_PHP_ID" 2>/dev/null
+                exit $? ;;
             *" --format "*)
                 if [ "${STUB_INSPECT_FAIL-}" = 1 ]; then echo; exit 1; fi
                 # Like real docker: a missing container prints an empty line, then fails.
@@ -193,7 +200,7 @@ export PATH="$STUB:$PATH"
 # ---------------------------------------------------------------------------
 TEMPLATE="$TMP/template"
 mkdir -p "$TEMPLATE/bin/lib" "$TEMPLATE/docker" "$TEMPLATE/ibl5/themes/IBL/style"
-for s in wt-up wt-down wt-new e2e-wt; do
+for s in wt-up wt-down wt-new e2e-wt wt-stack; do
     cp "$SCRIPT_DIR/$s" "$TEMPLATE/bin/$s"
     chmod +x "$TEMPLATE/bin/$s"
 done
@@ -581,6 +588,54 @@ case_begin "up: unwritable record warns and continues"
 chk_eq "exit code" 0 "$RC"
 chk_match "stderr" "could not record who started ibl5-alpha" "$ERR"
 chk_up_sequence alpha ""
+case_end
+
+# A direct bin/wt-up keeps the failed-start record that bin/wt-stack check-start reads.
+FAILED_REC() { cat "$HOME/.cache/ibl5-wt-stack-failed/$1" 2>/dev/null | tr '\n' ' '; }
+# up_migrate <body>: replace the db-migrate stub, which runs after the containers are up.
+up_migrate() { printf '#!/bin/bash\n%s\n' "$1" > "$ROOT/bin/db-migrate"; }
+
+for flag in "" --pr; do
+    new_fx
+    mk_wt alpha
+    STUB_PR=4242 STUB_PHP_ID="$BASE/php-id"
+    export STUB_PHP_ID
+    slug=alpha; [ -z "$flag" ] || slug=pr-4242
+    case_begin "up: failed start is recorded under $slug"
+    up_migrate 'cp "$HOME/.cache/ibl5-wt-stack-failed/'"$slug"'" "'"$BASE"'/during"; exit 5'
+    # shellcheck disable=SC2086 # flag is empty or one word
+    run_up alpha $flag
+    chk_eq "exit code" 5 "$RC"
+    chk_eq "record while loading" "new-id 1 " "$(tr '\n' ' ' < "$BASE/during" 2>/dev/null)"
+    chk_eq "record" "new-id 5 " "$(FAILED_REC "$slug")"
+    up_migrate 'exit 0'
+    echo old-id > "$STUB_PHP_ID"
+    # shellcheck disable=SC2086
+    run_up alpha $flag
+    chk_eq "second run exit code" 0 "$RC"
+    chk_eq "record after a good run" "" "$(FAILED_REC "$slug")"
+    case_end
+done
+
+for sig in KILL TERM; do
+    new_fx
+    mk_wt alpha
+    STUB_PHP_ID="$BASE/php-id"
+    up_migrate 'kill -'"$sig"' "$PPID"; sleep 1'
+    run_up alpha
+    case_begin "up: SIG$sig while loading leaves a record"
+    chk_match "record" '^new-id [1-9][0-9]* $' "$(FAILED_REC alpha)"
+    case_end
+done
+unset STUB_PHP_ID
+
+new_fx
+mk_wt alpha
+mkdir -p "$TMP/nowrite"; : > "$TMP/nowrite/.cache"
+STUB_PHP_ID="$BASE/php-id" HOME="$TMP/nowrite" IBL5_STACK_RECORD_DIR="$TMP/recs" run_up alpha
+case_begin "up: unwritable failed-start record warns and continues"
+chk_eq "exit code" 0 "$RC"
+chk_match "stderr" "could not record the start result for ibl5-alpha" "$ERR"
 case_end
 
 new_fx

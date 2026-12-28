@@ -377,6 +377,22 @@ wt_resolve_target() {
     printf '%s\n' "${path:-$parent/$target}"
 }
 
+# wt_build_skippable <worktree dir> <canonical repo root>
+# Return 0 if bin/wt-up without --force builds nothing: no file changed since the master
+# merge-base, committed or not, affects the website (<root>/bin/website-affecting exits 1).
+# A rename counts as both of its paths. Fails toward building (returns 1) on a git
+# failure, no committed change, or any other predicate status.
+# Shared by bin/wt-up (the skip) and bin/wt-preview (stop nothing when it will skip).
+wt_build_skippable() {
+    local changed dirty untracked rc=0
+    changed=$(set -o pipefail; git -C "$1" -c diff.renames=false diff -z --name-only master...HEAD 2>/dev/null | tr '\0' '\n') || return 1
+    [ -n "$changed" ] || return 1
+    dirty=$(set -o pipefail; git -C "$1" -c diff.renames=false diff -z --name-only HEAD 2>/dev/null | tr '\0' '\n') || return 1
+    untracked=$(set -o pipefail; git -C "$1" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n') || return 1
+    printf '%s\n' "$changed" ${dirty:+"$dirty"} ${untracked:+"$untracked"} | "$2/bin/website-affecting" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 1 ]
+}
+
 # Read `git <sub> -z --name-status` on stdin; print STATUS<TAB>PATH, or
 # STATUS<TAB>OLD<TAB>NEW for R*/C*. Returns 1 on a truncated record.
 git_name_status_z_to_tsv() {

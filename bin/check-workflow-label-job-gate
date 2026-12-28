@@ -11,14 +11,16 @@
 #   own if:  its if: names github.event.label.name (a != or negated test does not
 #            count) or github.event.action (a test that admits 'labeled' does not
 #            count, and a != test counts only against 'labeled'), or tests
-#            github.event_name without admitting every pull_request event.
+#            github.event_name without admitting every pull_request event (a != test
+#            must name each trigger that lists labeled).
 #   needs:   it needs a gated job, and its if: cannot run after a skipped need.
 #   results: its if: does run after a skipped need (always(), !cancelled(), or a status
 #            function compared with == or !=), and every
 #            needs.<id>.result it reads is a gated job's, compared so that skipped is false.
 #
-# Limits: the gate matches text and does not evaluate expressions, so `gate || true`
-# passes. YAML it cannot read fails.
+# Limits: the gate moves negations inward (`!(a || b)`, `x == false`) and then matches
+# text. It does not evaluate expressions, so `gate || true` passes. YAML or an if: it
+# cannot read fails.
 #
 # Allowlist: job trigger in human-signoff-trigger.yml runs on label events on purpose.
 # An unused entry is not an error.
@@ -66,29 +68,147 @@ function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function plain(s) { sub(/^#.*$/, "", s); sub(/[ \t]+#.*$/, "", s); return trim(s) }
 function hasword(s, w) { return (" " s " ") ~ ("[^A-Za-z0-9_-]" w "[^A-Za-z0-9_-]") }
 
+# exprof(s, block): the expression inside an if: value, without YAML quotes or ${{ }}.
+function exprof(s, block,    q) {
+  q = substr(s, 1, 1)
+  if (!block && (q == "'" || q == "\"")) {
+    s = substr(s, 2, length(s) - 2)
+    if (q == "'") gsub(/''/, "'", s)
+    else gsub(/\\"/, "\"", s)
+    s = trim(s)
+  }
+  if (substr(s, 1, 3) == "${{" && substr(s, length(s) - 1) == "}}") s = substr(s, 4, length(s) - 5)
+  return s
+}
+
+# pushnot(s): s with every negation moved inward, so !(a == 'x' || b) reads
+# a != 'x' && !b. The tests below match text, and a negated group or a compare with
+# false would hide from them. Each px_ function parses one precedence level and leaves
+# its text in PP, the text of its opposite in PN, and in PB whether it is a boolean.
+function pushnot(s) {
+  PE = s; PX = 0
+  px_tok(); px_or()
+  if (PT != "") PX = 1
+  return PX ? "" : PP
+}
+
+function px_tok() {
+  sub(/^[ \t]+/, "", PE)
+  if (match(PE, /^'[^']*'/)) {
+    # A doubled quote is a quote inside the string.
+    PT = substr(PE, 1, RLENGTH); PE = substr(PE, RLENGTH + 1)
+    while (match(PE, /^'[^']*'/)) { PT = PT substr(PE, 1, RLENGTH); PE = substr(PE, RLENGTH + 1) }
+    return
+  }
+  if (!match(PE, /^(&&|\|\||==|!=|<=|>=)/) && !match(PE, /^[A-Za-z0-9_.*+-]+/)) RLENGTH = 1
+  PT = substr(PE, 1, RLENGTH); PE = substr(PE, RLENGTH + 1)
+}
+
+# px_opaque(t): a value this check cannot follow. It names no gate, and it counts as a
+# negated status call when it holds a status call.
+function px_opaque(t) {
+  PP = (t ~ /(always|cancelled|failure|success) *\(/) ? "!failure()" : "opaque"
+  PN = PP; PB = 1
+}
+
+function px_or(    p, n) {
+  px_and()
+  while (PT == "||" && !PX) {
+    p = PP; n = PN; px_tok(); px_and()
+    PP = "(" p " || " PP ")"; PN = "(" n " && " PN ")"; PB = 1
+  }
+}
+
+function px_and(    p, n) {
+  px_cmp()
+  while (PT == "&&" && !PX) {
+    p = PP; n = PN; px_tok(); px_cmp()
+    PP = "(" p " && " PP ")"; PN = "(" n " || " PN ")"; PB = 1
+  }
+}
+
+function px_cmp(    op, p, n, b, r, q) {
+  px_not()
+  while (PT ~ /^([=!<>]=|[<>])$/ && !PX) {
+    op = PT; p = PP; n = PN; b = PB; px_tok(); px_not()
+    if (b || PB) {
+      if (op !~ /^[=!]=$/) { px_opaque(p " " PP); continue }
+      if (!PB && PP ~ /^(true|false)$/) r = PP
+      else if (!b && p ~ /^(true|false)$/) { r = p; p = PP; n = PN }
+      else { px_opaque(p " " PP); continue }
+      if ((op == "==") != (r == "true")) { q = p; p = n; n = q }
+      PP = p; PN = n; PB = 1
+      continue
+    }
+    # The value being tested goes on the left.
+    if (px_lit(p) && !px_lit(PP)) {
+      q = p; p = PP; PP = q
+      if (op ~ /^</) sub(/^</, ">", op)
+      else sub(/^>/, "<", op)
+    }
+    q = PP; PP = p " " op " " q
+    if (op == "==") op = "!="
+    else if (op == "!=") op = "=="
+    else if (op ~ /^</) op = (op == "<") ? ">=" : ">"
+    else op = (op == ">") ? "<=" : "<"
+    PN = p " " op " " q; PB = 1
+  }
+}
+
+function px_lit(t) { return t ~ /^'/ || t ~ /^(null|true|false|[+-]?[0-9.]+)$/ }
+
+function px_not(    q) {
+  if (PT != "!") { px_value(); return }
+  px_tok(); px_not()
+  q = PP; PP = PN; PN = q; PB = 1
+}
+
+function px_value(    t, d, word) {
+  if (PT == "(") {
+    px_tok(); px_or()
+    if (PT != ")") PX = 1
+    px_tok()
+    if (PT != "[" && PT !~ /^\./) return
+    t = PP
+  } else if (PT ~ /^'/ || PT ~ /^[A-Za-z0-9_.*+-]/) {
+    t = PT; word = (PT !~ /^'/); px_tok()
+  } else { PX = 1; PP = PN = ""; return }
+  PB = (word && PT == "(" && t ~ /^(contains|startsWith|endsWith|always|cancelled|failure|success)$/)
+  # Call arguments and indexes are copied as written.
+  while (((PT == "(" || PT == "[") && word) || PT ~ /^\./) {
+    if (PT ~ /^\./) { t = t PT; px_tok(); continue }
+    d = 0
+    do {
+      if (PT == "") { PX = 1; break }
+      if (PT == "(" || PT == "[") d++
+      if (PT == ")" || PT == "]") d--
+      t = t (PT ~ /^(&&|\|\||[=!<>]=|[<>])$/ ? " " PT " " : PT) (PT == "," ? " " : "")
+      px_tok()
+    } while (d > 0)
+    if (PT ~ /^\./) PB = 0
+  }
+  PP = t; PN = "!" t
+  if (t !~ /^(contains|startsWith|endsWith)\(/) return
+  # A negated name list admits every event it does not name. One on the action still keeps
+  # label events out when it names 'labeled'.
+  if (t ~ /github\.event\.label\.name/) PN = "opaque"
+  else if (t ~ /github\.event\.action/) PN = (t ~ /['"]labeled['"]/) ? "github.event.action-excludes-labeled" : "opaque"
+}
+
+# owngate(s): s, an if: after pushnot(), keeps label events out.
 function owngate(s) {
   # A != test on the label name admits nearly every label event, so it gates nothing.
-  # Neither does its reversed form or a negated test on one name.
   gsub(/github\.event\.label\.name *!= *('[^']*'|null)/, "", s)
-  gsub(/('[^']*'|null) *!= *github\.event\.label\.name/, "", s)
-  gsub(/! *\( *github\.event\.label\.name *== *('+[^']*'+|null) *\)/, "", s)
-  gsub(/! *\( *('+[^']*'+|null) *== *github\.event\.label\.name *\)/, "", s)
-  gsub(/! *(contains|startsWith|endsWith) *\( *github\.event\.label\.name *,[^()]*\)/, "", s)
-  gsub(/! *contains *\( *fromJSON *\([^()]*\) *, *github\.event\.label\.name *\)/, "", s)
   # Same for an action test, except != 'labeled', which does keep label events out.
   gsub(/github\.event\.action *!= *'+labeled'/, "github.event.action-excludes-labeled", s)
-  gsub(/'+labeled'+ *!= *github\.event\.action/, "github.event.action-excludes-labeled", s)
-  gsub(/! *\( *github\.event\.action *== *'+labeled'+ *\)/, "github.event.action-excludes-labeled", s)
-  gsub(/! *\( *'+labeled'+ *== *github\.event\.action *\)/, "github.event.action-excludes-labeled", s)
   gsub(/github\.event\.action *!= *('[^']*'|null)/, "", s)
-  gsub(/('[^']*'|null) *!= *github\.event\.action/, "", s)
-  gsub(/! *\( *github\.event\.action *== *('+[^']*'+|null) *\)/, "", s)
-  gsub(/! *\( *('+[^']*'+|null) *== *github\.event\.action *\)/, "", s)
   if (s ~ /github\.event\.label\.name/) return 1
   # What is left that names 'labeled' admits every label event, whatever it is joined to.
   if (s ~ /github\.event\.action/ && s ~ /['"]labeled['"]/) return 0
   if (s ~ /github\.event\.action/) return 1
-  if (s ~ /github\.event_name *!= *'+pull_request(_target)?'/) return 1
+  # A != test counts only when it names every trigger that lists labeled.
+  if ((!onpr || s ~ /github\.event_name *!= *'pull_request'/) &&
+      (!ontarget || s ~ /github\.event_name *!= *'pull_request_target'/)) return 1
   return s ~ /github\.event_name *== *'/ && s !~ /github\.event_name *== *'+pull_request(_target)?'/
 }
 
@@ -103,9 +223,17 @@ function survives(s) {
   return s ~ /(cancelled|failure|success) *\( *\)/ && s ~ /\|\|/
 }
 
+# runsafter(j): survives() for the if: of j as written, or with its negations moved
+# inward. Moving one turns && into ||, which says nothing about a skipped need.
+function runsafter(j,    s) {
+  s = nn[j]
+  gsub(/\|\|/, "or", s)
+  return survives(iff[j]) || survives(s)
+}
+
 # resultgate(j): every needs result that j's if: reads is false for a skipped gated job.
 function resultgate(j,    s, id, head, tail, hit, i, c, a) {
-  s = iff[j]
+  s = nn[j]
   hit = 0
   while (match(s, /needs\.[A-Za-z0-9_*-]+\.result/)) {
     id = substr(s, RSTART + 6, RLENGTH - 13)
@@ -129,8 +257,15 @@ function resultgate(j,    s, id, head, tail, hit, i, c, a) {
 
 function reason(j) {
   if (iff[j] == "") return "no job-level if: and no needs: on a gated job"
-  if (survives(iff[j])) return "its if: runs even when gated needs are skipped"
+  if (nn[j] == "") return "its if: is not an expression this check can read"
+  if (runsafter(j)) return "its if: runs even when gated needs are skipped"
   return "its if: names no event, action or label gate"
+}
+
+# seen(l): the pull request triggers a flow-style on: names.
+function seen(l) {
+  if (hasword(l, "pull_request")) onpr = 1
+  if (hasword(l, "pull_request_target")) ontarget = 1
 }
 
 # bad(w): buffered, because on: may come after jobs: and scope is known only at END.
@@ -149,6 +284,7 @@ ind == 0 {
   job = ""; key = ""; jind = 0; eind = 0; inpr = 0
   if (sect == "on") {
     onflow = (rest ~ /^\{/)
+    seen(rest)
     if (rest ~ /pull_request/ && hasword(rest, "labeled")) scope = 1
   }
   if (sect == "jobs" && rest != "") bad("jobs: is not a block mapping")
@@ -158,7 +294,12 @@ ind == 0 {
 sect == "on" {
   l = plain($0)
   if (!eind) eind = ind
-  if (ind == eind) inpr = (l ~ /^["']?pull_request(_target)?["']?:/)
+  if (ind == eind) {
+    inpr = (l ~ /^["']?pull_request(_target)?["']?:/)
+    istarget = (l ~ /^["']?pull_request_target/)
+  }
+  if (onflow) seen(l)
+  else if (inpr && (hasword(l, "labeled") || l ~ /: *\*/)) { if (istarget) ontarget = 1; else onpr = 1 }
   if ((inpr || onflow) && hasword(l, "labeled")) scope = 1
   # An alias can hide the types list, so treat it as labeled.
   if (inpr && l ~ /^["']?(pull_request|pull_request_target|types)["']?: *\*/) scope = 1
@@ -184,7 +325,7 @@ sect == "jobs" {
     if (val ~ /^[*&]/) { bad(key ": uses an anchor or alias"); next }
     lit = (key == "if" && val ~ /^[|>]/)
     val = lit ? "" : plain(val)
-    if (key == "if") iff[job] = val
+    if (key == "if") { iff[job] = val; block[job] = lit }
     else need[job] = val
     next
   }
@@ -196,21 +337,24 @@ sect == "jobs" {
 END {
   if (!scope) exit 0
   if (!nj && !nb) bad("no jobs found")
+  if (!onpr && !ontarget) onpr = ontarget = 1
   for (i = 1; i <= nb; i++) { printf "%s: %s\n", FILENAME, msg[i]; f = 1 }
   for (i = 1; i <= nj; i++) {
     j = jobs[i]
     # gawk 5.3 aborts when an array element that was never set is a function argument.
     if (!(j in iff)) iff[j] = ""
+    if (!(j in block)) block[j] = 0
     if (!(j in need)) need[j] = ""
     gsub(/[][,"']/, " ", need[j])
-    if (owngate(iff[j])) { gated[j] = 1; why[j] = "own if" }
+    nn[j] = (iff[j] == "") ? "" : pushnot(exprof(iff[j], block[j]))
+    if (owngate(nn[j])) { gated[j] = 1; why[j] = "own if" }
   }
   do {
     ch = 0
     for (i = 1; i <= nj; i++) {
       j = jobs[i]
       if (gated[j]) continue
-      if (survives(iff[j])) {
+      if (runsafter(j)) {
         if (resultgate(j)) { gated[j] = 1; why[j] = "result of gated needs"; ch = 1 }
         continue
       }

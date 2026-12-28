@@ -176,6 +176,55 @@ done
 jobs_case chain-cancelled-only 0 'job a: pass (needs g)' "$ON_L" "$G
 $(j a "if: cancelled() && github.actor == 'x'" 'needs: g')"
 
+# --- negated groups (PR #5323 review): a negation around a gate opens it ---
+for cond in "!(github.event.action == 'closed' || github.event.action == 'opened')" \
+  "!contains(fromJSON('[\"closed\"]'), github.event.action)" "!(github.event_name == 'schedule')" \
+  "contains(github.event.label.name, 'wip') == false" "false == (github.event.label.name == 'x')" \
+  "(github.event.label.name == 'x') != true" "!(github.event.label.name == 'x' && github.actor == 'y')" \
+  "(github.event.label.name == 'x') == (github.actor == 'y')" "(github.event.label.name == 'x') == 0"; do
+  jobs_case "negated [$cond]" 1 'job a: FAIL (its if: names no' "$ON_L" "$(j a "if: \${{ $cond }}")"
+done
+for cond in "!!(github.event.label.name == 'x')" "!(github.event.label.name != 'x')" \
+  "(github.event.label.name == 'x') == true" "(github.event.label.name != 'x') == false" \
+  "'push' == github.event_name" "'pull_request' != github.event_name" \
+  "!contains(fromJSON('[\"labeled\"]'), github.event.action)" \
+  "!(github.event_name == 'pull_request' || github.actor == 'y')"; do
+  jobs_case "still-gated [$cond]" 0 'job a: pass (own if)' "$ON_L" "$(j a "if: \${{ $cond }}")"
+done
+jobs_case yaml-quoted-if 0 'job a: pass (own if)' "$ON_L" "$(j a "if: 'github.event.label.name == ''x'''")"
+jobs_case yaml-quoted-negated 1 'job a: FAIL' "$ON_L" "$(j a "if: '!(github.event.label.name == ''x'')'")"
+jobs_case yaml-double-quoted-negated 1 'job a: FAIL' "$ON_L" "$(j a "if: \"!(github.event.label.name == 'x')\"")"
+jobs_case unreadable-if 1 'job a: FAIL (its if: is not an expression' "$ON_L" "$(j a "if: (github.event.label.name == 'x'")"
+jobs_case text-around-expression 1 'job a: FAIL (its if: is not an expression' "$ON_L" \
+  "$(j a "if: \${{ github.event.label.name == 'x' }} && \${{ true }}")"
+jobs_case chain-nested-negation 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: \${{ !((github.actor == 'z') && failure()) }}" 'needs: g')"
+jobs_case chain-compared-group 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: (failure() && github.actor == 'z') == (github.ref == 'y')" 'needs: g')"
+
+# --- a != test on the event name must name the trigger that lists labeled ---
+ON_T='on:
+  pull_request_target:
+    types: [labeled]'
+ON_BOTH="$ON_L
+  pull_request_target:
+    types:
+      - labeled"
+ON_ONE="$ON_L
+  pull_request_target:
+    types: [opened]"
+NOT_PR="github.event_name != 'pull_request'"
+NOT_T="github.event_name != 'pull_request_target'"
+jobs_case trigger-target-not-pr 1 'job a: FAIL' "$ON_T" "$(j a "if: $NOT_PR")"
+jobs_case trigger-pr-not-target 1 'job a: FAIL' "$ON_L" "$(j a "if: $NOT_T")"
+jobs_case trigger-target-not-target 0 'job a: pass (own if)' "$ON_T" "$(j a "if: $NOT_T")"
+jobs_case trigger-pr-not-pr 0 'job a: pass (own if)' "$ON_L" "$(j a "if: $NOT_PR")"
+jobs_case trigger-one-labeled 0 'job a: pass (own if)' "$ON_ONE" "$(j a "if: $NOT_PR")"
+jobs_case trigger-both-one-named 1 'job a: FAIL' "$ON_BOTH" "$(j a "if: $NOT_PR")"
+jobs_case trigger-both-named 0 'job a: pass (own if)' "$ON_BOTH" "$(j a "if: $NOT_PR && $NOT_T")"
+jobs_case trigger-flow-target 1 'job a: FAIL' 'on: { pull_request_target: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
+jobs_case trigger-flow-pr 0 'job a: pass (own if)' 'on: { pull_request: { types: [labeled] } }' "$(j a "if: $NOT_PR")"
+
 # --- needs results ---------------------------------------------------------------
 jobs_case result-gated 0 'job a: pass (result of gated needs)' "$ON_L" "$G
 $(j a "if: always() && needs.g.result == 'success'" 'needs: g')"
@@ -186,6 +235,15 @@ $(j a "if: always() && !contains(needs.*.result, 'failure')" 'needs: g')"
 jobs_case result-of-ungated 1 'job a: FAIL' "$ON_L" "$G
 $(j u)
 $(j a "if: always() && needs.u.result == 'success'" 'needs: [g, u]')"
+for cond in "!(needs.g.result == 'success')" "(needs.g.result == 'success') == false" \
+  "!(needs.g.result == 'success' || github.actor == 'x')" "!(needs.g.result != 'skipped')"; do
+  jobs_case "result-negated [$cond]" 1 'job a: FAIL (its if: runs even when' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
+for cond in "!(needs.g.result == 'skipped')" "'success' == needs.g.result" "(needs.g.result == 'success') == true"; do
+  jobs_case "result-kept [$cond]" 0 'job a: pass (result of gated needs)' "$ON_L" "$G
+$(j a "if: always() && $cond" 'needs: g')"
+done
 jobs_case result-not-success 1 'job a: FAIL' "$ON_L" "$G
 $(j a "if: always() && needs.g.result != 'success'" 'needs: g')"
 

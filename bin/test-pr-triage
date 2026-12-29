@@ -1844,6 +1844,14 @@ echo "$$" > "$FIX/lockwt/.git/post-plan-now.lock/pid"
 printf 'worktree %s\nHEAD abc\nbranch refs/heads/feat/card-309\n\n' "$FIX/lockwt" > "$FIX/wtl.txt"
 PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 309
 assert_match  "K6b lock shown as live"       "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+# A mid-rebase worktree is listed as detached; the rebase's head-name names its branch.
+mkdir -p "$FIX/lockwt/.git/rebase-merge"
+echo "refs/heads/feat/card-309" > "$FIX/lockwt/.git/rebase-merge/head-name"
+printf 'worktree %s\nHEAD abc\ndetached\n\n' "$FIX/lockwt" > "$FIX/wtl-detached.txt"
+PR_TRIAGE_WTL="$FIX/wtl-detached.txt" run_triage "$FIX" --card 309
+assert_match  "K6b rebasing worktree live"   "live-run: post-plan-now\.lock \(pid $$\)\$" "$OUT"
+assert_match  "K6b rebasing worktree path"   '^worktree: .*/lockwt$' "$OUT"
+rm -rf "$FIX/lockwt/.git/rebase-merge"
 sleep 0 & k6_dead=$!
 wait "$k6_dead"
 echo "$k6_dead" > "$FIX/lockwt/.git/post-plan-now.lock/pid"

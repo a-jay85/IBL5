@@ -29,10 +29,10 @@ from .state import Finding, HarnessError, UsageLedger
 
 _LOC_RE = re.compile(
     r"(?<![\w:/.])(?P<path>/?(?:[\w.@+~-]+/)*[\w.@+~-]*\w):(?P<line>\d+)(?:[-\u2013]\d+)?(?!\w)")
-_EXT_RE = re.compile(r"\.[A-Za-z]\w*$")
-# Root files that have no extension to tell them from a word.
-_EXTENSIONLESS = frozenset(
-    "CODEOWNERS Dockerfile Gemfile Jenkinsfile LICENSE Makefile Procfile Rakefile Vagrantfile".split())
+# An extension, or the whole name of a root file that has none to tell it from a word.
+_EXT_RE = re.compile(
+    r"\.[A-Za-z]\w*$|^(?:CODEOWNERS|Dockerfile|Gemfile|Jenkinsfile|LICENSE|Makefile|Procfile"
+    r"|Rakefile|Vagrantfile)$")
 _META_RE = re.compile(
     r"severity:\s*(?P<sev>important|nit)\b[^\u00b7|]*"
     r"\u00b7\s*pre-existing:\s*(?P<pre>yes|no)\b[^\u00b7|]*"
@@ -233,9 +233,8 @@ def _quotes_clean(line):
 
 def _first_loc(text):
     for m in _LOC_RE.finditer(text):
-        path = m["path"]                                    # drops 12:30 and localhost:8080
-        if "/" in path or _EXT_RE.search(path) or path in _EXTENSIONLESS:
-            return path, int(m["line"]), m.start()
+        if "/" in m["path"] or _EXT_RE.search(m["path"]):   # drops 12:30 and localhost:8080
+            return m["path"], int(m["line"]), m.start()
     return None
 
 

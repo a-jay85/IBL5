@@ -214,6 +214,10 @@ else
     # Record which Claude session created this branch (see wt_write_session).
     # Skipped for --existing, whose branch can carry earlier work.
     wt_write_session "$WT_ROOT"
+
+    # bin/wt-gc-tick deletes branches with `git update-ref -d`, which keeps the branch.<name> config
+    # section. Drop its stored closing list so this new branch cannot close an old issue (backlog#2629).
+    git -C "$WT_ROOT" config --unset-all "branch.$BRANCH_NAME.postplan-closes" 2>/dev/null || true
 fi
 
 # Persist the base so the pre-push ADR gate and bin/wt-rebase can later resolve this

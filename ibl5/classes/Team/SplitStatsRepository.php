@@ -85,6 +85,7 @@ class SplitStatsRepository extends \Database\BaseMysqliRepository implements Spl
             AND (bs.home_teamid = ? OR bs.visitor_teamid = ?)
             AND " . $this->playedCondition('bs') . "
             AND p.teamid = ?
+            AND bs.teamid = p.teamid
             AND p.retired = 0
             AND bs.game_type = 1
             " . $splitCondition['where'] . "
@@ -148,6 +149,7 @@ class SplitStatsRepository extends \Database\BaseMysqliRepository implements Spl
                 OR bs.visitor_teamid = ? )
             AND bs.game_min > 0
             AND p.teamid = ?
+            AND bs.teamid = p.teamid
             AND p.retired = 0
             " . $pidFilterClause . "
         GROUP  BY p.name, bs.pos, bs.pid

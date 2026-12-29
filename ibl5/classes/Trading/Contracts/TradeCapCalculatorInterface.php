@@ -20,8 +20,10 @@ interface TradeCapCalculatorInterface
     /**
      * Calculate salary cap data for both teams in a trade offer.
      *
-     * Returns each team's current-season cap total (contracts + cash records +
-     * new cash considerations) and the amounts being sent between teams.
+     * Returns each team's current-season cap total (database total + new cash
+     * considerations) and the amounts being sent between teams. Team totals and
+     * sent salaries are read from `vw_current_salary`, which includes stored cash
+     * rows. The posted `contract` values are ignored.
      * For self-trades (offeringTeam === listeningTeam), sent amounts are zeroed.
      *
      * @param TradeFormData $tradeData

@@ -54,3 +54,32 @@ def test_arm_body_ignores_quoted_copy(tmp_path):
     gh._gh = lambda *a, **k: payload
     assert gh.pr_arm_sticky_body(1) == REAL
     assert gh.pr_sticky_body(1) == REAL
+
+
+# The footer the local gh shim appends to a comment body (backlog#2699).
+FOOT = "\n\n<!-- claude-attribution --><sub>Written by Claude Code</sub>"
+
+
+def test_stamped_sticky_is_sticky():
+    assert _is_verdict_sticky(REAL + FOOT)
+    assert _is_verdict_sticky(REAL + FOOT + "\n")
+    assert _is_verdict_sticky((REAL + FOOT).replace("\n", "\r\n"))
+
+
+def test_footer_does_not_loosen_the_anchor():
+    assert not _is_verdict_sticky(f"> READY\n> {PR_STICKY_MARKER}{FOOT}")
+    assert not _is_verdict_sticky(f"see `{PR_STICKY_MARKER}`{FOOT}")
+    assert not _is_verdict_sticky(REAL + FOOT + "\nmore prose")
+    assert not _is_verdict_sticky(REAL + FOOT + FOOT)
+    assert not _is_verdict_sticky(FOOT)
+
+
+def test_sticky_bodies_come_back_without_the_footer(tmp_path):
+    payload = json.dumps({"comments": [
+        {"body": REAL + FOOT, "viewerDidAuthor": True, "authorAssociation": "OWNER"},
+        {"body": REAL + FOOT, "viewerDidAuthor": False, "authorAssociation": "NONE"},
+    ]})
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    gh._gh = lambda *a, **k: payload
+    assert gh.pr_arm_sticky_body(1) == REAL
+    assert gh.pr_sticky_body(1) == REAL

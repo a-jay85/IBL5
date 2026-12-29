@@ -182,7 +182,7 @@ def test_sticky_marker_constants_agree():
 
 def test_slim_sticky_records_reviewed_tree_and_holds():
     # The runner's post-ADR-0328 shape: anchors from the slim block, no digest rows,
-    # the slim terminal word. text-hold-recheck and pr-cycle read these audit lines.
+    # the slim terminal word. pr-cycle reads these audit lines.
     from harness.state import ConditionResult
     tree = "a" * 40
     diff_id = "b" * 40
@@ -196,7 +196,6 @@ def test_slim_sticky_records_reviewed_tree_and_holds():
     lines = body.splitlines()
     assert f"**Reviewed tree:** {tree}" in lines
     assert "**Reviewed tree:** unrecorded" not in lines
-    assert fidelity.machine_hold_record(decision.holds, diff_id) in lines
     assert slim_review.hold_line(slim) in lines
     assert "### Merge digest" not in body
     assert "· auto-merge armed" in lines[0]

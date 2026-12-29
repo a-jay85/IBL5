@@ -41,6 +41,8 @@ def _git(monkeypatch, *, push, ls_remote=(), lease=LEASE):
 
     def _run_out(*args):
         git.calls.append(args)
+        if args[0] == "diff-tree":  # lost-commit check: same tree, nothing to drop
+            return 0, ""
         return scripts[args[0]].pop(0)
 
     monkeypatch.setattr(git, "_run_out", _run_out)

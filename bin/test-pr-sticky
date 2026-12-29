@@ -57,6 +57,17 @@ h_eq "quoted_marker_not_found" "" "$(pr_sticky_find 7 "$M")"
 fixture $'> READY\n> '"$M"$'\n\nquoted above'
 h_eq "blockquoted_marker_not_found" "" "$(pr_sticky_find 7 "$M")"
 
+ATTR=$'\n\n<!-- claude-attribution --><sub>Written by Claude</sub>'
+fixture "plain" $'READY\n'"$M$ATTR"
+h_eq "stamped_last_line_found" "102" "$(pr_sticky_find 7 "$M")"
+pr_sticky_upsert 7 "$M" $'READY\n'"$M"
+h_eq "stamped_upsert_edits_in_place" "1" "$(grep -c -- '--method PATCH' "$PS_LOG")"
+h_eq "stamped_upsert_posts_no_twin" "0" "$(grep -c -- '^pr comment' "$PS_LOG")"
+fixture $'READY\n'"$M"$'\n\nquoted above'"$ATTR"
+h_eq "stamped_quoted_marker_not_found" "" "$(pr_sticky_find 7 "$M")"
+fixture $'READY\n'"$M$ATTR"$'\n\nlater prose'
+h_eq "footer_then_prose_not_found" "" "$(pr_sticky_find 7 "$M")"
+
 fixture "plain" $'READY\n'"$M"
 h_eq "last_line_marker_found" "102" "$(pr_sticky_find 7 "$M")"
 

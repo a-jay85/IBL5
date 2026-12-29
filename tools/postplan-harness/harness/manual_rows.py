@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass
 
 from .armable import SENTINEL_RE
+from .plain_brackets import plain_brackets
 
 NOISE = {"", "-", "--", "—", "n/a", "na", "manual", "none", "human"}
 CLASS_RE = re.compile(r"truly.?manual", re.I)
@@ -55,7 +56,10 @@ def row_from_cells(cells: list[str], ordinal: int, in_matrix: bool = True) -> Ma
     if in_matrix and len(cells) > LOC_CELL_INDEX:
         m = POST_MERGE_RE.search(cells[LOC_CELL_INDEX])
         reason = m.group("reason").strip() if m else ""
-    return ManualRow(number=number, text=text, raw=raw, post_merge_reason=reason)
+    # A Truly-manual row needs a person. Untagged means "auto:mac agent-row" to
+    # pmr_parse_row (ADR-0198 Update 2026-12-07), so a post-merge row says so here.
+    return ManualRow(number=number, text=text, raw=raw, post_merge_reason=reason,
+                     tag="manual" if reason else "")
 
 
 def render_rows(rows: list[ManualRow]) -> str:
@@ -71,7 +75,7 @@ def _after_merge_line(r: ManualRow) -> str:
 
 def render_after_merge(rows: list[ManualRow]) -> str:
     """Plain bullets for the ## After merge section; no checkbox brackets."""
-    result = "\n".join(_after_merge_line(r) for r in rows)
+    result = plain_brackets("\n".join(_after_merge_line(r) for r in rows))
     _assert_no_sentinel(result)
     return result
 

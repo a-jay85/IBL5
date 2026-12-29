@@ -1,0 +1,33 @@
+Fix job on PR #101 (branch plain-branch), @DATE@. fixes the red check
+This PR has no plan.
+1. Work only in the PR worktree: @TMP@/wts/plain-branch .
+   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-plain-branch-[0-9]{8}-[0-9]{6}-|post-plan-fleet-101$)', the post-plan-running label on the PR, and pgrep -f @TMP@/wts/plain-branch for a process that is not yours.
+   Then read <PR head sha>, all 40 characters: gh pr view 101 --json headRefOid --jq .headRefOid.
+   If a run is live, do not touch the worktree. Write "blocked: post-plan run live, head <PR head sha>" to @TMP@/pins/jobs/p101.result and stop.
+   The launch already posted this job's "pr-burndown fix round" comment on the PR. Do not post another one.
+2. Rebase onto origin/master: git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)".
+   bin/pre-push-adr-hook refuses to push a branch that lacks origin/master, and ~/.claude/hooks/bash-guard.sh denies a local merge of master.
+   No conflicts are expected.
+   If the rebase conflicts, follow the conflict notes above first. A trivial keep-both needs no note. On any conflict the notes do not cover or do not settle, run git rebase --abort, write "blocked: rebase conflict with master, head <PR head sha>" to @TMP@/pins/jobs/p101.result, name each conflicted file on the next line, and stop.
+3. Chores:
+   1. fix the thing in bin/foo
+   2. add a test
+   Do all of this for each review finding, in every round:
+   a. Before you edit, name the cause behind the finding in one sentence.
+   b. Search the code for every place the same cause can bite: other readers, writers, callers, input shapes and end states. The finding's "other instances" line is a starting point and may be incomplete.
+   c. Fix every place that this PR causes, makes reachable or makes worse, in this same round. Where the file can be tested, add a test for each distinct case and see it fail without the fix.
+   d. Keep an older bug out of the PR when the PR neither causes it nor makes it worse. Run bin/backlog search for it, and file it with bin/backlog new if it is not there. Filing it does not settle a review thread about it.
+   e. After the 5 lines of the .result, add one short line for the finding: the cause, the places checked, and what happened to each.
+   Resolve a thread only after a commit changes the code it points at (or you verified an existing commit on this branch already does, and you reply naming that commit), or after the owner defers it: then reply "Deferred to a-jay85/IBL5-backlog#M" and resolve it.
+   If a chore needs a judgment the plan does not settle, do not guess an owner answer: comment on the PR saying what is open, write it as "blocked:" in the result and stop.
+4. Run the checks for the touched files, in the worktree. Run composer run analyse in the worktree's Docker when PHP changed. If Docker or the DB is down, run bin/wt-stack start plain-branch and retry. Leave it up for step 5. Fix what broke.
+   Do not push until every check passes. If a failure is outside this PR's diff and also fails on master, write that in the .result and stop.
+5. This PR has no plan, so skip the matrix check.
+   Then commit and push (force-with-lease after a rebase). Leave the worktree stack up and its DB as the plan's checks need it. A push can start a post-plan run on its own (bin/pr-cycle), and that run's pre-fire checks call the worktree's pages and DB.
+6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
+7. Fix and arm: list the PR's open review threads and resolve each one you fixed. File each finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M", and resolve the thread. Master refuses any merge while a review thread is open (ci-gotchas.md § Conversation resolution). Then run: gh pr merge 101 --squash --auto --match-head-commit <pushed head sha>. Name any thread still open in the .result.
+   If anything blocks, do not arm. Comment on the PR saying what blocks.
+Never write production secrets, .env contents or production row data into a commit, PR text or comment: the repo is public. Never touch the production database. Never edit the main checkout /Users/ajaynicolas/GitHub/IBL5.
+Write a 5-line outcome to @TMP@/pins/jobs/p101.result. Line 1 must start with one status word:
+"pass:" when every step above is done and pushed, "blocked:" when something stops you, "fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on "pass:". Then give the head SHA and CI, what changed, what blocks, live URLs. The lines from step 3e go after these.
+Then stop.

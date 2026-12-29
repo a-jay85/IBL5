@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# Fixture self-test for bin/check-pinned-test-count. The workflow and harness
+# groups reproduce the two real occurrences (PR #4362 and PR #4482).
+#
+# Usage: bin/test-check-pinned-test-count [group]   (default: all)
+# Exit codes: 0 = all cases passed, 1 = a case failed, 2 = usage error.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+GROUP="${1:-all}"
+case "$GROUP" in
+    all|clean|workflow|harness|straightline|ignored|nearmiss|nested|filtered|helper|zero|cli) ;;
+    *) printf 'unknown group: %s\n' "$GROUP" >&2; exit 2 ;;
+esac
+want_group() { [ "$GROUP" = all ] || [ "$GROUP" = "$1" ]; }
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GATE="$SCRIPT_DIR/check-pinned-test-count"
+"$SCRIPT_DIR/install-shfmt" > /dev/null
+
+WF=.github/workflows/migration-safety.yml
+SUT=bin/test-check-old-code-compat
+RUNNER=bin/run-meta-checks-local
+GOLDEN=bin/test-run-meta-checks-local
+# Line of the SUT fixture that new cases are inserted after.
+LAST_DB_CASE='    run_case F2'
+# Line of the runner fixture that new steps are inserted after.
+LAST_STEP='    adr_append_only_step queue'
+
+# Text of the golden fixture that a new filter is inserted after.
+LAST_FILTER=$'            adr:\n              - \'"\'"\'**\'"\'"\''
+
+# mk_root <dir>: write a fixture tree that passes the gate.
+mk_root() {
+    local root="$1" i
+    mkdir -p "$root/bin" "$root/.github/workflows"
+    cat > "$root/$WF" <<'EOF'
+name: Migration safety
+on: pull_request
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Old-code compat self-test
+        run: |
+          bin/test-check-old-code-compat --db | tee out.txt
+          grep -qx 'ALL 7 DB CASES PASSED' out.txt
+      - name: Unrelated step
+        run: echo done
+EOF
+    cat > "$root/$SUT" <<'EOF'
+#!/usr/bin/env bash
+TOTAL=0
+run_case() {
+    TOTAL=$((TOTAL + 1))
+}
+if [ "$MODE" = "db" ]; then
+    run_case A
+    run_case B
+    run_case C
+    run_case D
+    run_case E
+    run_case F1
+    run_case F2
+    if [ "$H_FAIL" -eq 0 ]; then
+        echo "ALL $TOTAL DB CASES PASSED"
+        exit 0
+    fi
+    exit 1
+fi
+run_case V1
+run_case V2
+run_case V3
+EOF
+    {
+        cat <<'EOF'
+#!/usr/bin/env bash
+run_step() { :; }
+queue_step() { :; }
+run_filtered_step() { :; }
+run_pr_bypass_gate() { :; }
+adr_append_only_step() { :; }
+if [ "$STAGE" = "pre-push" ]; then
+EOF
+        for ((i = 1; i <= 26; i++)); do
+            printf '    queue_step "step-%s" hard true\n' "$i"
+        done
+        cat <<'EOF'
+    queue_step "advisory-step" advisory true
+    adr_append_only_step queue
+    if [ -n "$PR" ]; then
+        run_step "check-pr-manual-testing" hard true
+    fi
+fi
+EOF
+    } > "$root/$RUNNER"
+    cat > "$root/$GOLDEN" <<'EOF'
+#!/usr/bin/env bash
+FIXTURE_WORKFLOW_ALL='on: pull_request
+jobs:
+  meta-checks:
+    steps:
+      - uses: dorny/paths-filter@abc
+        with:
+          filters: |
+            adr:
+              - '"'"'**'"'"'
+'
+want "summary one" "$OUT" "META-CHECKS: stage=pre-push hard=26"
+want "summary two" "$OUT" "META-CHECKS: stage=pre-push hard=26"
+EOF
+}
+
+# edit <file> <old> <new>: replace the first copy of <old>; a miss is a broken fixture.
+edit() {
+    local file="$1" old="$2" new="$3" body
+    body="$(cat "$file")"
+    case "$body" in
+        *"$old"*) ;;
+        *) printf 'HARNESS-SETUP: %s does not contain: %s\n' "$file" "$old" >&2; exit 2 ;;
+    esac
+    printf '%s\n' "${body/"$old"/"$new"}" > "$file"
+}
+
+# add_after <file> <anchor> <line>
+add_after() { edit "$1" "$2" "$2"$'\n'"$3"; }
+
+run_gate() {
+    RC=0
+    OUT=$("$GATE" "$@" 2>&1) || RC=$?
+}
+
+# expect <label> <exit code> <message>
+expect() {
+    h_eq "$1: exit code" "$2" "$RC"
+    h_contains "$1: message" "$OUT" "$3"
+}
+
+# new_root <var>: a fresh passing fixture tree, removed on exit.
+new_root() {
+    local _dir
+    h_tmp _dir
+    mk_root "$_dir"
+    printf -v "$1" '%s' "$_dir"
+}
+
+if want_group clean; then
+    new_root R
+    run_gate --root="$R"
+    expect "clean" 0 "OK 1 workflow and 2 harness pins match"
+fi
+
+if want_group workflow; then
+    # Occurrence 1 (PR #4362): the self-test gains a case, the workflow keeps 7.
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" '    run_case G'
+    run_gate --root="$R"
+    expect "workflow" 1 "pins 7 but bin/test-check-old-code-compat defines 8"
+fi
+
+if want_group harness; then
+    # Occurrence 2 (PR #4482): a 27th hard step, both golden lines keep 26.
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" '    queue_step "step-27" hard true'
+    run_gate --root="$R"
+    expect "harness" 1 "pins 26 but bin/run-meta-checks-local defines 27"
+    h_eq "harness: both golden lines reported" 2 \
+        "$(grep -c 'pins 26 but bin/run-meta-checks-local defines 27' <<< "$OUT" || true)"
+fi
+
+if want_group straightline; then
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    for x in 1 2; do\n        run_case "$x"\n    done'
+    run_gate --root="$R"
+    expect "straightline loop" 1 "UNRESOLVED"
+
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    if [ -n "$SLOW" ]; then\n        run_case G\n    fi'
+    run_gate --root="$R"
+    expect "straightline condition" 1 "UNRESOLVED"
+
+    new_root R
+    edit "$R/$SUT" 'if [ "$MODE" = "db" ]; then' $'wrap() { run_case "$1"; }\nif [ "$MODE" = "db" ]; then'
+    add_after "$R/$SUT" "$LAST_DB_CASE" '    wrap G'
+    run_gate --root="$R"
+    expect "straightline wrapper" 1 "UNRESOLVED"
+
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" '    echo "$((TOTAL++))"'
+    run_gate --root="$R"
+    expect "straightline counter bumped in a string" 1 "TOTAL is changed by an unsupported form"
+
+    for change in '((TOTAL = TOTAL + 1))' ': $((TOTAL=TOTAL+1))' '((TOTAL *= 2))' \
+        '((TOTAL += 1))' 'printf -v TOTAL %s 9' 'printf -v "TOTAL" %s 9' \
+        'let "TOTAL += 1"' 'getopts ab TOTAL' 'read -r "TOTAL"' 'unset "TOTAL"' \
+        'eval "TOTAL=9"' 'local TOTAL' 'declare "TOTAL=9"' 'declare -n ref=TOTAL' \
+        'command read -r x TOTAL' 'for TOTAL in 1 2; do :; done' ': $((--TOTAL))'; do
+        new_root R
+        add_after "$R/$SUT" "$LAST_DB_CASE" "    $change"
+        run_gate --root="$R"
+        expect "straightline change: $change" 1 "TOTAL is changed by an unsupported form"
+    done
+
+    # The first case no longer counts at run time, so 8 calls would print 7.
+    new_root R
+    edit "$R/$SUT" 'if [ "$MODE" = "db" ]; then' $'run_case Z\nTOTAL=0\nif [ "$MODE" = "db" ]; then'
+    run_gate --root="$R"
+    expect "straightline reset after a case" 1 "TOTAL is set back to 0"
+
+    # A read of the counter, or a comparison, changes nothing.
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    export SHOWN="$TOTAL"\n    ((TOTAL == 7)) || exit 1\n    [ $TOTAL = 7 ] || exit 1'
+    run_gate --root="$R"
+    expect "straightline counter only read" 0 "OK 1 workflow and 2 harness pins match"
+
+    for reading in 'declare x=$((TOTAL + 1))' 'for ((i = 0; i < TOTAL; i++)); do :; done' \
+        'echo $TOTAL --verbose' 'read -r x; echo TOTAL' 'x=$((-TOTAL))' 'export' 'declare -p'; do
+        new_root R
+        add_after "$R/$SUT" "$LAST_DB_CASE" "    $reading"
+        run_gate --root="$R"
+        expect "straightline read: $reading" 0 "OK 1 workflow and 2 harness pins match"
+    done
+fi
+
+if want_group ignored; then
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    # run_case G\n    cat <<NOTE\nrun_case H\nNOTE'
+    run_gate --root="$R"
+    expect "ignored comment and heredoc" 0 "OK 1 workflow and 2 harness pins match"
+
+    # A counter name after "let" or "read" in plain text is not a counter change.
+    new_root R
+    add_after "$R/$SUT" "$LAST_DB_CASE" $'    # let the reader know TOTAL is printed below\n    echo "read TOTAL" \'unset TOTAL\'\n    cat <<NOTE\nexport TOTAL\nNOTE'
+    run_gate --root="$R"
+    expect "ignored counter name in text" 0 "OK 1 workflow and 2 harness pins match"
+fi
+
+if want_group nearmiss; then
+    new_root R
+    edit "$R/$WF" 'ALL 7 DB CASES PASSED' 'ALL 7 and 4 CASES PASSED'
+    run_gate --root="$R"
+    expect "nearmiss summary text" 1 "UNRESOLVED"
+
+    new_root R
+    edit "$R/$WF" 'bin/test-check-old-code-compat --db | tee out.txt' 'make self-test | tee out.txt'
+    run_gate --root="$R"
+    expect "nearmiss no script" 1 "UNRESOLVED"
+
+    # The pinned step is the last of its job. The next job's header is not part of it.
+    new_root R
+    edit "$R/$WF" $'      - name: Unrelated step\n        run: echo done' \
+        $'\n  # Next job.\n  later:\n    env:\n      LATER: bin/test-something-else\n    steps:\n      - run: echo done'
+    run_gate --root="$R"
+    expect "nearmiss next job names a script" 0 "OK 1 workflow and 2 harness pins match"
+
+    # A script named further down the same step still counts.
+    new_root R
+    edit "$R/$WF" $'out.txt\n      - name' $'out.txt\n\n          bin/test-something-else\n      - name'
+    run_gate --root="$R"
+    expect "nearmiss two scripts in one step" 1 "the step names 2 bin/test-* scripts"
+fi
+
+if want_group nested; then
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" $'    if [ -n "$EXTRA" ]; then\n        run_step "extra-step" hard true\n    fi'
+    run_gate --root="$R"
+    expect "nested" 1 "is conditional"
+
+    # A sibling block outside the counted one can still run before a push.
+    for cond in '[ -n "$EXTRA" ]' '[ "$STAGE" = "pre-push" ]' \
+        '[ "$STAGE" = "post-pr" ] || [ -n "$EXTRA" ]'; do
+        new_root R
+        printf 'if %s; then\n    run_step "late" hard true\nfi\n' "$cond" >> "$R/$RUNNER"
+        run_gate --root="$R"
+        expect "nested sibling: $cond" 1 "runs outside the counted block"
+    done
+
+    new_root R
+    printf 'if [ "$STAGE" = "post-pr" ]; then\n    run_step "late" hard true\nelse\n    run_step "other" hard true\nfi\n' >> "$R/$RUNNER"
+    run_gate --root="$R"
+    expect "nested sibling else" 1 "runs outside the counted block"
+
+    new_root R
+    printf 'if [ "$STAGE" = "post-pr" ]; then\n    run_step "late" hard true\nfi\n' >> "$R/$RUNNER"
+    run_gate --root="$R"
+    expect "nested other stage" 0 "OK 1 workflow and 2 harness pins match"
+fi
+
+if want_group filtered; then
+    # The golden run skips a filtered step unless its fixture workflow has the filter.
+    for step in 'run_filtered_step "new-step" hard "surface" true' \
+        'run_pr_bypass_gate "new-step" surface hard 0 true'; do
+        new_root R
+        add_after "$R/$RUNNER" "$LAST_STEP" "    $step"
+        run_gate --root="$R"
+        expect "filtered, not in the fixture: $step" 0 "OK 1 workflow and 2 harness pins match"
+
+        add_after "$R/$GOLDEN" "$LAST_FILTER" $'            surface:\n              - \'"\'"\'**\'"\'"\''
+        run_gate --root="$R"
+        expect "filtered, in the fixture: $step" 1 "pins 26 but bin/run-meta-checks-local defines 27"
+
+        edit "$R/$GOLDEN" $'surface:\n              - \'"\'"\'**' $'surface:\n              - \'"\'"\'docs/**'
+        run_gate --root="$R"
+        expect "filtered, narrow fixture filter: $step" 1 "does not match every file"
+    done
+
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" '    run_filtered_step "new-step" hard "$KEY" true'
+    run_gate --root="$R"
+    expect "filtered by a variable" 1 "is not a literal"
+
+    new_root R
+    add_after "$R/$RUNNER" "$LAST_STEP" '    run_filtered_step "new-step" hard "surface" true'
+    edit "$R/$GOLDEN" 'FIXTURE_WORKFLOW_ALL=' 'RENAMED='
+    run_gate --root="$R"
+    expect "filtered without a fixture" 1 "sets FIXTURE_WORKFLOW_ALL 0 times"
+fi
+
+if want_group helper; then
+    new_root R
+    edit "$R/$RUNNER" 'adr_append_only_step() { :; }' $'adr_append_only_step() { :; }\nnew_helper() { run_step "inner" hard true; }'
+    add_after "$R/$RUNNER" "$LAST_STEP" '    new_helper'
+    run_gate --root="$R"
+    expect "helper" 1 "unknown step helper"
+fi
+
+if want_group zero; then
+    new_root R
+    edit "$R/$WF" "grep -qx 'ALL 7 DB CASES PASSED' out.txt" "echo 'all 7 cases passed'"
+    run_gate --root="$R"
+    expect "zero workflow pins" 1 "matched 0 workflow pins"
+
+    new_root R
+    printf '#!/usr/bin/env bash\n' > "$R/$GOLDEN"
+    run_gate --root="$R"
+    expect "zero harness pins" 1 "matched 0 harness pins"
+fi
+
+if want_group cli; then
+    new_root R
+    run_gate --bogus
+    expect "cli unknown flag" 2 "unrecognized arguments"
+    run_gate --root=/nonexistent
+    expect "cli missing root" 2 "--root is not a directory"
+    run_gate --root="$R" --shfmt=/nonexistent
+    expect "cli missing shfmt" 2 "shfmt not found, run bin/install-shfmt"
+fi
+
+h_done

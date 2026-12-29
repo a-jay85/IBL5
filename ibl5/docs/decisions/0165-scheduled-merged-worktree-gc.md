@@ -131,13 +131,14 @@ A stopped stack's containers are exited containers. The stopped-container step r
 **The new step.** `tmp-copies` (`WT_GC_REAP_TMP_COPIES`) looks in `WT_GC_TMP_ROOTS` (default `/tmp` and `$TMPDIR`) for copies of this repo or of jsb-native, up to two folders below each root. It deletes the copy and leaves other files in the same scratch folder. It keeps a copy in each of these cases:
 
 - Something in the scratch folder changed in the last `WT_GC_TMP_DAYS` (2) days.
-- A process has a file open there or names the folder in its arguments.
+- A process has a file open there or names the folder in its arguments. A folder whose name has a backslash or a character outside plain ASCII is always kept, because `lsof` and `ps` escape such a name.
 - The folder holds a registered worktree.
 - A repo in it has a commit that no ref in the main checkouts reaches. An unreferenced commit there does not count, because `git gc` can drop it. This covers clones, bare repos, linked worktrees and the reflog.
 - A repo in it has a linked worktree somewhere else, which would break without it.
-- A file in it has content that no ref in the main checkouts reaches. This covers new or edited files, files that `.gitignore` hides, and folders that only look like a copy.
+- A file in it has content that no ref in the main checkouts reaches. This covers new or edited files, files that `.gitignore` hides, and folders that only look like a copy. A ref under `refs/wt-gc-archive/` does not count, because it expires.
 - A repo in it has uncommitted changes, including deletes, renames, mode changes and new files.
 - A repo in it stores an object that the main checkouts lack, such as an edit that was staged and then dropped.
+- Another repo in the temp dirs borrows its objects (`git clone --shared` or `--reference`). A borrower outside the temp dirs is not detected.
 - It sits inside a copy that the step keeps.
 - Its top level holds an entry that neither repo tracks, such as a report.
 - Any of these checks fails.

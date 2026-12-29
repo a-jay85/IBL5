@@ -3076,6 +3076,13 @@ mv "$CD/gone" "$R/moverepo"
 git -C "$CD/orig" worktree add -q --detach "$R/leftwt" 2>/dev/null; mkdir -p "$R/leftwt/ibl5/classes"
 git -C "$R/leftwt" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/leftwt" checkout -q --detach HEAD~1
 git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
+# Another repo borrows the objects of this clone.
+git clone -q "$ENV_MAIN" "$R/lender" 2>/dev/null; mkdir -p "$R/lender/ibl5/classes"
+git clone -q --shared "$R/lender" "$R/borrow" 2>/dev/null || note_err "borrow setup failed"
+# Only an archive ref, which expires, holds this file's content.
+mkdir -p "$R/archived/ibl5/classes"; printf 'archived\n' > "$R/archived/ibl5/classes/A.php"
+git -C "$ENV_MAIN" update-ref refs/wt-gc-archive/1/a \
+    "$(git -C "$ENV_MAIN" hash-object -w "$R/archived/ibl5/classes/A.php")" || note_err "archive setup failed"
 printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
 # lsof escapes a byte that its locale cannot print, so this open file never
 # matches the folder's real name.
@@ -3107,7 +3114,8 @@ for c in bare notes/repo jsb known cprepo; do [ -e "$R/$c" ] && note_err "$c not
 for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
     mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
     draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
-    ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5; do
+    ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5 \
+    lender/ibl5 archived/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3120,7 +3128,7 @@ log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered wo
 log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
 log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"
 log_has "tmp-copies keep $R/hub: linked worktree $CD/busy/wt needs it" || note_err "outside worktree not named"
-for c in draft capture edited ignored; do
+for c in draft capture edited ignored archived; do
     log_has "tmp-copies keep $R/$c: 1 file version\\(s\\) not in git" || note_err "$c unsaved file not named"
 done
 log_has "tmp-copies keep $R/linked: linked worktree $R/linkedwt needs it" || note_err "linked worktree not named"
@@ -3132,6 +3140,7 @@ log_has "tmp-copies keep $R/moverepo: linked worktree $CD/busy/gonewt needs it" 
 for c in linkedwt barerepo reset unref leftwt; do
     log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
 done
+log_has "tmp-copies keep $R/lender: $R/borrow/.git borrows its objects" || note_err "borrower not named"
 log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
 log_has 'tmp-copies done deleted=5' || note_err "count is not 5"
 # A failing sort must read as "cannot tell", never as "no own commits".
@@ -3140,12 +3149,17 @@ rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -
 log_has "tmp-copies keep $R/own: probe error" || note_err "failing sort not kept"
 [ -d "$R/own/ibl5" ] || note_err "a failing sort deleted own commits"
 kill "$SLEEPER_PID" 2>/dev/null; SLEEPER_PID=""
-mkdir -p "$R/stuck/ibl5/classes/ro"; : > "$R/stuck/ibl5/classes/ro/f"; chmod 555 "$R/stuck/ibl5/classes/ro"
+mkdir -p "$R/stuck/ibl5/classes" "$R/stuck/ibl5/ro"; : > "$R/stuck/ibl5/ro/f"; chmod 555 "$R/stuck/ibl5/ro"
 if [ "$(id -u)" != 0 ]; then
     rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
     chk_rc "failed delete" 1
+    [ -e "$R/stuck/ibl5/ro/f" ] || note_err "the read-only folder did not stop the delete"
+    # The next run must find the leftover again.
+    rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
+    chk_rc "failed delete, next run" 1
+    log_has "tmp-copies delete failed $R/stuck" || note_err "leftover not found by the next run"
 fi
-chmod 755 "$R/stuck/ibl5/classes/ro"
+chmod 755 "$R/stuck/ibl5/ro"
 finish_case
 fi
 

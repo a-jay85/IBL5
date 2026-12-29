@@ -1449,6 +1449,7 @@ _gc_not_in_main() {
 
 # _gc_not_saved_in_main <object ids> — print the ids that no ref in either main
 # checkout reaches. git gc can drop such an object even when it exists there now.
+# refs/wt-gc-archive/ does not count, because prune_archives deletes those refs.
 # Returns 2 when a lookup fails. The list of saved objects is built once, in the
 # file that GC_TMP_SAVED names.
 _gc_not_saved_in_main() {
@@ -1457,7 +1458,8 @@ _gc_not_saved_in_main() {
         (set -o pipefail
         for repo in "$WT_GC_REPO_ROOT" "$WT_GC_REPO_ROOT/jsb-native"; do
             if [ "$repo" != "$WT_GC_REPO_ROOT" ] && [ ! -e "$repo/.git" ]; then continue; fi
-            git -C "$repo" rev-list --objects --no-object-names --all 2>/dev/null || exit 1
+            git -C "$repo" rev-list --objects --no-object-names \
+                --exclude='refs/wt-gc-archive/*' --all 2>/dev/null || exit 1
         done | LC_ALL=C sort -u > "$GC_TMP_SAVED.part") || return 2
         mv -f "$GC_TMP_SAVED.part" "$GC_TMP_SAVED" || return 2
         [ -s "$GC_TMP_SAVED" ] || return 2
@@ -1618,6 +1620,40 @@ _gc_tmp_stored_object() {
     return 1
 }
 
+# _gc_tmp_lends <copy> <real root>... — 0 = a repo outside <copy> borrows objects
+# from one inside it (git clone --shared or --reference) and would break without
+# it (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). Only repos below the temp
+# roots are searched. The search takes seconds, so it runs once, for the first copy
+# that every other check cleared. GC_TMP_LENT holds "<borrower>TAB<object dir>" lines.
+_gc_tmp_lends() {
+    local copy="$1" list f line dir
+    shift
+    GC_TMP_WHY=""
+    if [ -z "$GC_TMP_LENT" ]; then
+        # find exits 1 on Apple folders it may not read.
+        list="$(find "$@" \( -name node_modules -o -name vendor -o -path '*/objects/pack' \
+            -o -path '*/objects/??' \) -prune -o -type f -path '*/objects/info/alternates' -print 2>/dev/null)" || true
+        GC_TMP_LENT=$'\n'
+        while IFS= read -r f; do
+            # A borrower that is gone by now needs nothing.
+            [ -f "$f" ] || continue
+            if [ ! -r "$f" ]; then GC_TMP_LENT=""; return 2; fi
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in ''|'#'*) continue ;; /*) ;; *) line="${f%/info/alternates}/$line" ;; esac
+                # A source that does not resolve is already gone.
+                dir="$(cd "$line" 2>/dev/null && pwd -P)" || continue
+                GC_TMP_LENT="$GC_TMP_LENT${f%/objects/info/alternates}"$'\t'"$dir"$'\n'
+            done < "$f"
+        done <<< "$list"
+    fi
+    while IFS=$'\t' read -r f dir; do
+        case "$dir" in "$copy"/*) ;; *) continue ;; esac
+        case "$f" in "$copy"/*) continue ;; esac
+        GC_TMP_WHY="$f borrows its objects"; return 0
+    done <<< "$GC_TMP_LENT"
+    return 1
+}
+
 # _gc_tmp_foreign_entry <copy> <known names> — 0 = <copy> holds a top-level
 # entry that neither repo tracks, such as a report (GC_TMP_WHY),
 # 1 = it holds only repo entries, 2 = cannot tell (keep).
@@ -1639,7 +1675,7 @@ reap_tmp_copies() {
         return 1
     fi
     log "step tmp-copies threshold=${WT_GC_TMP_DAYS}d"
-    local -a roots
+    local -a roots reals=()
     local root real marks copy top name ref recent registered part repo tmp_now rc
     local known="" last_top="" last_kept="" top_ok=0 n=0 failed=0
     tmp_now="${WT_GC_TMP_NOW:-$(date +%s)}"
@@ -1665,7 +1701,14 @@ reap_tmp_copies() {
         rm -f "$ref"; return 1
     fi
     GC_TMP_SAVED="$ref.saved"
+    GC_TMP_LENT=""
     IFS=: read -r -a roots <<< "$WT_GC_TMP_ROOTS"
+    for root in ${roots[@]+"${roots[@]}"}; do
+        case "$root" in /*) ;; *) continue ;; esac
+        real="$(cd "$root" 2>/dev/null && pwd -P)" || continue
+        case "$real" in /|"$HOME") continue ;; esac
+        reals+=("$real")
+    done
     for root in ${roots[@]+"${roots[@]}"}; do
         case "$root" in /*) ;; *) continue ;; esac
         real="$(cd "$root" 2>/dev/null && pwd -P)" || continue
@@ -1722,12 +1765,20 @@ reap_tmp_copies() {
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_unsaved_file "$copy" || rc=$?; fi
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_uncommitted "$copy" || rc=$?; fi
             if [ "$rc" = 1 ]; then rc=0; _gc_tmp_stored_object "$copy" || rc=$?; fi
+            if [ "$rc" = 1 ]; then rc=0; _gc_tmp_lends "$copy" "${reals[@]}" || rc=$?; fi
             case "$rc" in
                 0) log "tmp-copies keep $copy: $GC_TMP_WHY"; continue ;;
                 1) ;;
                 *) log "tmp-copies keep $copy: probe error"; continue ;;
             esac
-            if ! _gc_do rm -rf -- "$copy"; then log "tmp-copies delete failed $copy"; failed=1; continue; fi
+            if ! _gc_do rm -rf -- "$copy"; then
+                log "tmp-copies delete failed $copy"; failed=1
+                # rm may have removed the folder that marks a copy. Put it back, or
+                # no later run looks at what is left.
+                [ ! -d "$copy" ] || _gc_do mkdir -p "$copy/ibl5/classes" 2>/dev/null \
+                    || log "tmp-copies leftover $copy: later runs may not see it"
+                continue
+            fi
             if [ "${DRY_RUN:-0}" != 1 ]; then n=$((n + 1)); log "tmp-copies deleted $copy"; fi
         done 3<<< "$marks"
     done

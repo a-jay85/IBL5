@@ -41,7 +41,8 @@ interface TradeExecutionServiceInterface
      * Run authz + N-party validation, then execute the trade atomically.
      *
      * Sequence: authz gate -> approval gate (only the team in the pending rows'
-     * `approval` column may accept) -> build per-party cap/roster deltas from the offer's
+     * `approval` column may accept) -> check the saved cash against the per-season
+     * limits -> build per-party cap/roster deltas from the offer's
      * trade_info rows -> validate every party's resulting cap and roster -> on
      * success call processTrade() (which owns the write transaction). On any
      * failure processTrade() is never entered.
@@ -53,13 +54,13 @@ interface TradeExecutionServiceInterface
     public function validateAndExecute(int $offerId, string $actingTeam): array;
 
     /**
-     * Run N-party cap + roster validation, then execute the trade atomically.
+     * Run cash limit and N-party cap + roster validation, then execute the trade atomically.
      *
      * Does NO authorization. The caller must already have proved that the acting
      * user may accept this offer (TradeAcceptController does so by Discord ID).
      * Session-based callers use validateAndExecute() instead.
      *
-     * A cap, roster or unknown-team refusal returns `errors`; every other failure returns `error`.
+     * A cash, cap, roster or unknown-team refusal returns `errors`; every other failure returns `error`.
      *
      * @param int $offerId Trade offer ID
      * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}

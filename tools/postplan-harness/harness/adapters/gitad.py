@@ -117,6 +117,7 @@ RULE_OVER_MARKER = "Trim the rule(s) above"
 SKILL_OVER_MARKER = "Trim the skill file(s) above"
 # Its guidance for the byte gate's other failures. runner.py's _BUDGET_KINDS reads these.
 DEAD_GLOB_MARKER = "Fix or remove the dead paths: glob(s) above"
+UNCOVERED_FILE_MARKER = "Add each changed file named above"
 STUB_POINTER_MARKER = "Restore the stub pointer(s) above"
 UNLISTED_RULE_MARKER = "Scope the unlisted rule(s) above"
 MISSING_RULE_MARKER = "Restore the allowlisted rule(s) above"
@@ -130,6 +131,7 @@ _LOCAL_GATE_MARKERS = (
     RULE_OVER_MARKER,
     SKILL_OVER_MARKER,
     DEAD_GLOB_MARKER,
+    UNCOVERED_FILE_MARKER,
     STUB_POINTER_MARKER,
     UNLISTED_RULE_MARKER,
     MISSING_RULE_MARKER,
@@ -149,6 +151,7 @@ _GATE_CLASSES = (
     ("byte-budget", RULE_OVER_MARKER),
     ("byte-budget", SKILL_OVER_MARKER),
     ("byte-budget", DEAD_GLOB_MARKER),
+    ("byte-budget", UNCOVERED_FILE_MARKER),
     ("byte-budget", STUB_POINTER_MARKER),
     ("byte-budget", UNLISTED_RULE_MARKER),
     ("byte-budget", MISSING_RULE_MARKER),
@@ -1453,8 +1456,29 @@ class LiveGit:
         unplanned-scope context). Fails closed to MASTER_REVIEW_BASE on an unstacked
         branch, any resolver or git error, a parent ref that is gone, a parent that
         already holds HEAD, a parent that has landed on master, or no candidate newer
-        than the master fork point. The review then never covers less than this PR."""
-        return self._stacked_base(for_copy=False)
+        than the master fork point. The review then never covers less than this PR. A
+        commit that origin/<parent> dropped merges with this PR, so the base then moves
+        down to origin/<parent>, as in copy_base, even while a stale local parent still
+        holds the commit. An error in that check also answers master."""
+        base = self._stacked_base(for_copy=False)
+        if base == MASTER_REVIEW_BASE:
+            return base
+        try:
+            return self._dropped_parent_base(base.ref, base.parent) or base
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            return MASTER_REVIEW_BASE  # fail closed
+
+    def refresh_copy_parent(self) -> None:
+        """Fetch the PR's declared parent before copy_base reads origin/<parent>. Phase 2
+        fetches only origin/master, so a parent that another clone force-pushed would
+        still look as if it held the commits it dropped. Does nothing on an unstacked
+        branch or in a run that may not push. Raises HarnessError when the base does not
+        resolve or the fetch fails, for example when the parent branch is gone."""
+        if self.push_remote is None:
+            return
+        target = self.merge_target()
+        if target != "origin/master":
+            self.fetch_base(target)
 
     def copy_base(self) -> ReviewBase:
         """The base for the Phase 2 PR writer's diff (backlog#2386): commit message,
@@ -1466,18 +1490,113 @@ class LiveGit:
         error), a branch with a recorded parent uses its recorded tip instead
         (backlog#2537). The recorded tip also wins when the resolver's base is its
         ancestor: a parent that amended its last commit moves the merge-base below
-        commits that are still the parent's. Unstacked or no usable record:
-        the resolver's answer."""
+        commits that are still the parent's. Neither wins when HEAD holds origin/<parent>
+        and the parent dropped the commit: those changes merge with this branch, so the
+        base is then origin/<parent> (backlog#2747). Unstacked: the
+        resolver's answer. With no usable record, the dropped-commit check still runs on it."""
         rb = self._stacked_base(for_copy=True)
-        if rb != MASTER_REVIEW_BASE:
-            rec = self._recorded_parent_base()
-            if rec != MASTER_REVIEW_BASE and rec.ref != rb.ref:
-                try:
-                    if self._is_ancestor(rb.ref, rec.ref):
-                        return rec
-                except (HarnessError, OSError, subprocess.SubprocessError):
-                    return rb
-        return rb if rb != MASTER_REVIEW_BASE else self._recorded_parent_base()
+        rec = self._recorded_parent_base()
+        base = rec if rb == MASTER_REVIEW_BASE else rb
+        if base == MASTER_REVIEW_BASE:
+            return base
+        try:
+            if MASTER_REVIEW_BASE not in (rb, rec):
+                if rec.ref != rb.ref and self._is_ancestor(rb.ref, rec.ref):
+                    base = rec
+            # the recorded parent's name first; a legacy SHA record has none
+            parent = next((b.parent for b in (rec, rb) if b != MASTER_REVIEW_BASE
+                           and b.parent != "recorded-tip"), "")
+            return self._dropped_parent_base(base.ref, parent) or base
+        except (HarnessError, OSError, subprocess.SubprocessError):
+            return base  # the ownership check failed: keep the answer from before it
+
+    def _dropped_parent_base(self, ref: str, parent: str) -> ReviewBase | None:
+        """The PR's own base, origin/<parent>, when the parent no longer has the changes
+        up to `ref`, so they merge with this branch (backlog#2747). A HEAD without
+        origin/<parent> gets restacked, so the base is then the commit that replay starts
+        after. None when that is `ref`: the replay leaves the dropped commits out. An
+        earlier run can have moved the start below them, and the replay then carries them
+        into the PR. None also when the parent still
+        has the changes, on origin or only in the local parent branch because it has not
+        pushed them yet. A commit origin once held and lost counts as dropped even while a
+        stale local parent still holds it, and even when `ref` is a newer commit that the
+        parent never pushed. None too when the PR no longer merges into
+        <parent>: a merged and deleted parent leaves a stale origin/<parent> behind. Only
+        that last check may ask GitHub, and only for a dropped commit."""
+        if not parent:
+            return None
+        remote = f"refs/remotes/origin/{parent}"
+        tip = self._run("rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}",
+                        check=False).strip()
+        origin_tip = tip
+        if tip and not self._is_ancestor(tip, "HEAD") and not self._holds_changes(tip, ref):
+            start = self._replay_start(tip)
+            if start and start != ref and self._is_ancestor(start, ref):
+                tip = start  # the restack replays start..ref along with this branch
+        if not tip or not self._is_ancestor(tip, "HEAD") or self._holds_changes(tip, ref):
+            return None
+        if not self._was_published(remote, ref):
+            local = self._run("rev-parse", "--verify", "--quiet",
+                              f"refs/heads/{parent}^{{commit}}", check=False).strip()
+            if local and self._holds_changes(local, ref):
+                if not self._dropped_below(remote, origin_tip, tip, ref):
+                    return None  # the parent has not pushed it yet
+        if self.merge_target() != f"origin/{parent}":
+            return None  # the PR was retargeted: the restack replays only its own commits
+        # Measured from the parent's tip. A HEAD that merged a newer master forks from it
+        # above `tip`, even when the parent still has commits of its own below this branch.
+        master_mb = self._run("merge-base", tip, "origin/master").strip()
+        if tip == master_mb or not self._is_ancestor(master_mb, tip):
+            return MASTER_REVIEW_BASE  # nothing of the parent is left below this branch
+        return ReviewBase(tip, parent)
+
+    def _replay_start(self, target: str) -> str:
+        """The commit a restack onto `target` replays from, or "" when none is recorded.
+        Read-only: _replay_upstream can also switch a merged parent to master."""
+        rc, out = self._branch_base_lib("branch_base_replay_upstream", self.branch(), target)
+        return out.strip() if rc == 0 else ""
+
+    def _dropped_below(self, remote: str, origin_tip: str, start: str, ref: str) -> bool:
+        """True when the parent dropped a commit below an unpushed `ref`. Looks at the newest
+        commit in `start..ref` that origin once held. A parent that amended or rebased that
+        commit still has its changes."""
+        below = self._run("rev-list", "--topo-order", ref, f"^{start}", f"^{origin_tip}",
+                          "^origin/master").split()[1:]
+        pushed = next((c for c in below if self._was_published(remote, c)), "")
+        return bool(pushed) and not self._holds_changes(origin_tip, pushed)
+
+    def _holds_changes(self, tip: str, ref: str) -> bool:
+        """True when `tip` changed every file that `ref` changed since the two forked. A tip
+        that contains `ref` forks at `ref` itself, which leaves no file to look for."""
+        fork = self._run("merge-base", ref, tip).strip()
+        mine, theirs = (
+            set(filter(None, self._run("diff", "-z", "--no-renames", "--name-only",
+                                       fork, c).split("\0"))) for c in (ref, tip))
+        if self._rolled_back(fork, ref, tip):
+            return False
+        return mine <= theirs
+
+    def _rolled_back(self, fork: str, ref: str, tip: str) -> bool:
+        """True when a file in `tip` is as it was partway through `fork..ref`, so `tip`
+        dropped a later edit of a file it still changes. A parent that drops a commit and
+        commits a new edit of the same file looks like an amend, and this misses it."""
+        def entries(*cmd: str) -> list[tuple[str, str, str]]:
+            out = self._run(*cmd, "--raw", "-z", "--no-abbrev", "--no-renames")
+            return re.findall(r":\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]\0([^\0]+)", out)
+        # equal blobs are a mode-only change: the parent still has the content
+        now = {(path, new) for old, new, path in entries("diff", ref, tip) if old != new}
+        return bool(now & {(path, new) for _, new, path in
+                           entries("log", "--format=", f"{fork}..{ref}")})
+
+    def _was_published(self, remote: str, ref: str) -> bool:
+        """True when the reflog of the tracking ref shows that origin once held `ref`."""
+        seen = self._run("log", "-g", "--format=%H", remote, "--", check=False).split()
+        if not seen:
+            return False
+        # @{N} on an N-entry reflog is the value before its oldest entry
+        oldest = self._run("rev-parse", "--verify", "--quiet",
+                           f"{remote}@{{{len(seen)}}}", check=False).strip()
+        return any(self._is_ancestor(ref, c) for c in dict.fromkeys([*seen, oldest]) if c)
 
     def _recorded_parent_base(self) -> ReviewBase:
         """copy_base's view from the record: the parent tip bin/wt-new recorded (iblBaseTip, read by
@@ -1502,8 +1621,9 @@ class LiveGit:
             master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
             if recorded == master_mb or not self._is_ancestor(master_mb, recorded):
                 return MASTER_REVIEW_BASE  # nothing newer than master
-            # a legacy iblBase holds the SHA itself, so there is no name to show
-            return ReviewBase(recorded, "recorded-tip" if parent == recorded else parent)
+            # a legacy iblBase holds a SHA, which can be older than iblBaseTip: no name to show
+            nameless = re.fullmatch(r"[0-9a-f]{40}", parent)
+            return ReviewBase(recorded, "recorded-tip" if nameless else parent)
         except (HarnessError, OSError, subprocess.SubprocessError):
             return MASTER_REVIEW_BASE  # fail closed
 
@@ -2392,6 +2512,81 @@ class LiveGit:
         tip = out.split()[0] if out.strip() else ""
         return (bool(tip) and tip == self.head(), None)
 
+    def _rev_shas(self, *args: str) -> list[str]:
+        rc, out = self._run_out(*args)
+        if rc != 0:  # fail closed on an unreadable range
+            raise HarnessError("push-failed", f"lost-commit check could not read history: {out[:300]}",
+                               output=out)
+        # _run_out may carry stderr warnings; keep full SHAs only.
+        return [s for s in out.split() if len(s) == 40 and set(s) <= set("0123456789abcdef")]
+
+    def _commits_push_would_drop(self, remote: str, branch: str, lease: str) -> list[str]:
+        """Commits on the lease tip that this push would erase and this branch never held.
+
+        The lease only proves the remote has not moved since the last fetch. A fetch that
+        saw someone else's commits (a merged stacked child, backlog#2685) satisfies it.
+        A commit is safe when HEAD, any past tip of this local branch, master, or the
+        declared parent branch reaches it, or when one of those tips holds the same patch.
+        That keeps rebases, amends, squashes and GitHub update-branch merges pushable.
+        A clean merge commit is not listed itself; the commits it brings in are. A merge
+        commit with its own edits (a conflict resolution, a hand edit) is listed too."""
+        rc, _ = self._run_out("diff-tree", "--quiet", lease, "HEAD")
+        if rc == 0:  # same tree: nothing to lose
+            return []
+        # A HEAD log also records detached visits and aborted rebases, so it proves nothing.
+        rc, out = self._run_out("reflog", "show", "--format=%H",
+                                f"refs/heads/{branch}")  # branch log only
+        reflog = list(dict.fromkeys(
+            s for s in out.split() if len(s) == 40)) if rc == 0 else []
+        known = ["HEAD", *reflog]
+        master_ref = f"refs/remotes/{remote}/master"
+        rc, _ = self._run_out("rev-parse", "--verify", "--quiet", master_ref)
+        known_base = [master_ref] if rc == 0 else []
+        # A stacked branch also takes commits from its declared parent (name, or a legacy SHA).
+        rc, out = self._run_out("config", "--get", f"branch.{branch}.iblBase")
+        parent = out.strip() if rc == 0 else ""
+        if parent not in ("", "master"):
+            for ref in (f"refs/remotes/{remote}/{parent}", parent):
+                rc, _ = self._run_out("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+                if rc == 0:
+                    known_base.append(ref)  # parent commits stay on the parent
+                    break
+        at_risk = self._rev_shas("rev-list", "--no-merges", lease, "--not", *known, *known_base)
+        for tip in known:
+            if not at_risk:
+                break
+            unmatched = set(self._rev_shas(
+                "rev-list", "--no-merges", "--cherry-pick", "--right-only",
+                f"{tip}...{lease}", *(["--not", *known_base] if known_base else [])))
+            at_risk = [s for s in at_risk if s in unmatched]
+        merges = self._rev_shas("rev-list", "--merges", lease, "--not", *known, *known_base)
+        dropped = at_risk + [m for m in merges if self._merge_has_own_edits(m)]
+        # A remote squash gives new patch ids, but a tree this branch once had holds no new
+        # work. gitutil.owned_remote_tip accepts such a tip before the local rebase.
+        # `known` already covers a lease that is itself an old tip.
+        # Tips run newest first. Once the lease builds on a tip, an equal tree from that tip
+        # or an older one means somebody reverted this branch's work there, so stop looking.
+        for tip in reflog[1:] if dropped else []:
+            if any(self._is_ancestor(tip, base) for base in known_base):
+                continue  # a reset to master or the parent: not this branch's own work
+            if self._is_ancestor(tip, lease):
+                break
+            if self._run_out("diff-tree", "--quiet", tip, lease)[0] == 0:
+                return []
+        return dropped
+
+    def _is_ancestor(self, old: str, new: str) -> bool:
+        return self._run_out("merge-base", "--is-ancestor", old, new)[0] == 0
+
+    def _merge_has_own_edits(self, sha: str) -> bool:
+        """True when the merge commit differs from what git's own merge of its parents gives.
+        No commit list shows such an edit, so a push that drops the merge loses it."""
+        try:
+            return bool(self._run("show", "--remerge-diff", "--format=", sha).strip())
+        except HarnessError as exc:  # fail closed: an unreadable merge may hold edits
+            raise HarnessError("push-failed", f"lost-commit check could not read merge {sha[:12]}: "
+                               f"{exc}"[:400]) from exc
+
     def push(self) -> None:
         if not self.push_remote:
             raise HarnessError("push-disabled",
@@ -2421,6 +2616,16 @@ class LiveGit:
                                    f"stale-lease: {remote} holds refs/heads/{branch} ({sha}) "
                                    f"but this worktree has no refs/remotes/{remote}/{branch}")
             lease = _ZERO_SHA
+
+        if lease != _ZERO_SHA:
+            would_drop = self._commits_push_would_drop(remote, branch, lease)
+            if would_drop:
+                shown = ", ".join(s[:12] for s in would_drop[:5])
+                raise HarnessError(
+                    "remote-head-diverged",  # terminal: never retried as a stale lease
+                    f"{remote}/{branch} ({lease[:12]}) holds {len(would_drop)} commit(s) this "
+                    f"branch never had: {shown}. Pushing would erase them. "
+                    f"Run `git rebase {remote}/{branch}`, then re-run post-plan.")
 
         def _push_once() -> None:
             rc, out = self._run_out("push", f"--force-with-lease=refs/heads/{branch}:{lease}",

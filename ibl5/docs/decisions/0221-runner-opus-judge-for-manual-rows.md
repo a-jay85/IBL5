@@ -1,6 +1,6 @@
 ---
 description: A plan whose only Opus reason is Truly-manual rows runs its implementation on Sonnet when it declares manual_judge opus; the automouse runner then spawns a read-only Opus judge that rules on opus-judge rows, reviews the diff, and holds the plan to skipped on any non-pass outcome.
-last_verified: 2026-10-28
+last_verified: 2026-12-28
 owner: ajaynicolas
 ---
 
@@ -21,6 +21,13 @@ A plan may declare the line-1 key `manual_judge: opus` (closed value set). Gate 
 After the impl run writes its handoff, `bin/automouse/run` spawns `claude -p --model claude-opus-5-5` in the worktree with `bin/automouse/prompt-judge`. The model is hardcoded and never derived from the plan. The spawn runs with `Edit`, `Write`, `NotebookEdit` and `Agent` disallowed. It runs for a plan declaring `manual_judge: opus`, and for a non-Opus plan carrying a Truly-manual row. The runner reads the verdict only from its own capture of that spawn's stream-json result, and the last line must be exactly `JUDGE_VERDICT: pass`. A pass lets post-plan fire. A `fail`, a missing or malformed marker, a crash, or a script error in the consistency helper moves the plan to `skipped/` with a `skipped-<slug>` report. The judge never ticks a row. Gate 14(a) keeps `auto_merge: false` for every manual-row plan, and a judge pass never releases that hold.
 
 An explicit `impl_model: opus` now needs one reason from a closed list: a phase's design is unresolved; the diff edits executable ship-pipeline gate code of the gate-14(e) class; or the plan carries Truly-manual rows without `manual_judge: opus`. This list is prose in `.claude/skills/plan/_validate-and-write.md`. No `bin/check-plan` code reads it.
+
+## Addendum — judge model, tools, verdicts and merge hold (2026-12-28) <!-- slop-ok -->
+
+- **Model.** The Decision names `claude-opus-5-5`. `bin/automouse/run` now sets `JUDGE_MODEL=claude-opus-5-6`.
+- **Disallowed tools.** The Decision lists four: `Edit`, `Write`, `NotebookEdit` and `Agent`. The spawn now also disallows `Monitor`.
+- **Verdicts.** The Decision has the judge end on `pass` to proceed and holds every other outcome in `skipped/`. `bin/automouse/prompt-judge` now also allows `JUDGE_VERDICT: blocked` with a problem report. A usage limit, auth error, stall or capped environment report now refunds the attempt and keeps the handoff, so the judge runs again later.
+- **Merge hold.** The Decision says gate 14(a) keeps `auto_merge: false` for every manual-row plan. Since [#5062](https://github.com/a-jay85/IBL5/pull/5062), plans carry no merge verdict and `bin/check-plan` ignores `auto_merge`.
 
 ## Alternatives Considered
 

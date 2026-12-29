@@ -1,0 +1,477 @@
+#!/usr/bin/env bash
+# Fixture harness for the gate that stops bin/ harness cases inheriting caller env vars.
+# Occurrences A and B are the pre-fix lines from PR 4463 and PR 4601.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-bin-test-ambient-env"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+# The fixtures name real entry points and `env -i`, so bin/test-harness-lib wants
+# the usage gate isolated here. The second line stops the run if that failed.
+. "$(dirname "$GATE")/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+: "${IBL5_USAGE_GATE_STATE_DIR:?usage gate is not isolated}"
+pass=0
+fails=0
+
+# tree <case>: the harness body comes on stdin.
+tree() {
+    mkdir -p "$T/$1/bin"
+    cat >"$T/$1/bin/test-x"
+    printf '%s\n' 'cache="${IBL5_SHFMT_CACHE:-$HOME/.cache/ibl5}"' >"$T/$1/bin/install-shfmt"
+}
+
+# expect <case> <exit code> <token in output> [gate args...]
+expect() {
+    local name=$1 want_rc=$2 token=$3 out rc
+    shift 3
+    out=$("$GATE" --root "$T/$name" "$@" 2>&1)
+    rc=$?
+    if [ "$rc" -eq "$want_rc" ] && grep -qF -- "$token" <<<"$out"; then
+        pass=$((pass + 1))
+    else
+        fails=$((fails + 1))
+        printf 'FAIL %s: want rc=%s and "%s", got rc=%s:\n%s\n' "$name" "$want_rc" "$token" "$rc" "$out"
+    fi
+}
+
+# Occurrence A: the unset arm passes nothing, so the caller's value leaks in.
+tree occurrence_a <<'EOF'
+case "$MODE" in
+    unset) ;;
+    *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
+esac
+env "${envs[@]}" "$SCRIPT"
+EOF
+expect occurrence_a 1 'bin/test-x:3: [set] AUTOMOUSE_SKIP_FIXER'
+
+tree occurrence_a_fixed <<'EOF'
+case "$MODE" in
+    unset) drop=(-u AUTOMOUSE_SKIP_FIXER) ;;
+    *) envs+=(AUTOMOUSE_SKIP_FIXER="$MODE") ;;
+esac
+env "${drop[@]}" "${envs[@]}" "$SCRIPT"
+EOF
+expect occurrence_a_fixed 0 'OK (1 harnesses'
+
+# Occurrence B: HOME is faked to hide shfmt, and the caller's cache path survives.
+tree occurrence_b <<'EOF'
+SCRIPT=bin/install-shfmt
+run_gate_noshfmt() { OUT=$(PATH="$(noshfmt_path)" HOME="$T/nohome" "$SCRIPT" "$@" 2>&1); RC=$?; }
+EOF
+expect occurrence_b 1 'bin/test-x:2: [home] HOME is faked'
+expect occurrence_b 1 'IBL5_SHFMT_CACHE still overrides the path (read in bin/install-shfmt)'
+
+tree occurrence_b_fixed <<'EOF'
+SCRIPT=bin/install-shfmt
+run_gate_noshfmt() { OUT=$(env -u IBL5_SHFMT_CACHE PATH="$(noshfmt_path)" HOME="$T/nohome" "$SCRIPT" "$@" 2>&1); RC=$?; }
+EOF
+expect occurrence_b_fixed 0 'OK (1 harnesses'
+
+# A second arm is judged on its own, even when another arm clears the var.
+tree home_second_arm <<'EOF'
+good() { env -u IBL5_SHFMT_CACHE HOME="$T/a" bin/install-shfmt; }
+bad() { HOME="$T/b" bin/install-shfmt; }
+EOF
+expect home_second_arm 1 'bin/test-x:2: [home]'
+
+tree home_top_unset <<'EOF'
+unset IBL5_SHFMT_CACHE
+HOME="$T/b" bin/install-shfmt
+EOF
+expect home_top_unset 0 'OK (1 harnesses'
+
+tree home_unrelated_script <<'EOF'
+HOME="$T/b" bin/other
+EOF
+expect home_unrelated_script 0 'OK (1 harnesses'
+
+# A script with a one-word name is matched with its folder, not by the bare word.
+tree home_generic_name <<'EOF'
+HOME="$T/h" "$T/harness/run"
+EOF
+mkdir -p "$T/home_generic_name/bin/automouse"
+printf '%s\n' 'd="${AUTOMOUSE_STATE_DIR:-$HOME/.x}"' >"$T/home_generic_name/bin/automouse/run"
+expect home_generic_name 0 'OK (1 harnesses'
+tree home_generic_path <<'EOF'
+HOME="$T/h" bin/automouse/run
+EOF
+mkdir -p "$T/home_generic_path/bin/automouse"
+cp "$T/home_generic_name/bin/automouse/run" "$T/home_generic_path/bin/automouse/run"
+expect home_generic_path 1 '[home] HOME is faked, but the caller'"'"'s AUTOMOUSE_STATE_DIR'
+
+# A script named only in a comment is not run by the harness.
+tree home_comment_only <<'EOF'
+# unrelated to bin/install-shfmt
+HOME="$T/h" bin/other  # not bin/install-shfmt
+EOF
+expect home_comment_only 0 'OK (1 harnesses'
+
+# Every way to fake HOME counts, not only a prefix on the command itself.
+home_form() {
+    printf '%s\n' "$2" 'bin/install-shfmt' | tree "$1"
+    expect "$1" 1 'bin/test-x:1: [home]'
+}
+home_form home_bare 'HOME="$T/nohome"'
+home_form home_subshell '(HOME="$T/nohome"; bin/install-shfmt)'
+home_form home_case_arm 'x) HOME="$T/h" ;;'
+home_form home_case_arm_spaced '"a b" | c) HOME="$T/h" ;;'
+home_form home_case_arm_paren '(x) HOME="$T/h" ;;'
+home_form home_export_list 'export GIT_AUTHOR_NAME=t HOME="$T/h"'
+home_form home_array 'envs=(HOME="$T/h")'
+home_form home_array_later 'envs+=(A=1 HOME="$T/h")'
+tree home_other_name <<'EOF'
+MY_HOME="$T/h"
+bin/install-shfmt "$HOME"
+EOF
+expect home_other_name 0 'OK (1 harnesses'
+
+# Reading NAME on an export or unset line clears nothing.
+tree home_export_reads <<'EOF'
+export OUT="$IBL5_SHFMT_CACHE"
+HOME="$T/h" bin/install-shfmt
+EOF
+expect home_export_reads 1 'bin/test-x:2: [home]'
+
+tree continuation <<'EOF'
+env -u IBL5_SHFMT_CACHE \
+    HOME="$T/h" bin/install-shfmt
+EOF
+expect continuation 0 'OK (1 harnesses'
+
+tree set_prefix <<'EOF'
+IBL5_FOO=1 bin/x
+EOF
+expect set_prefix 1 'bin/test-x:1: [set] IBL5_FOO'
+
+# Near misses that must pass.
+tree near_misses <<'EOF'
+# IBL5_FOO=1 bin/x
+IBL5_FOO=1
+MY_IBL5_FOO=1 bin/x
+IBL5_FOO=1 && bin/x
+env -i IBL5_FOO=1 bin/x
+EOF
+expect near_misses 0 'OK (1 harnesses'
+
+tree export_covers <<'EOF'
+export IBL5_FOO=1
+IBL5_FOO=2 bin/x
+EOF
+expect export_covers 0 'OK (1 harnesses'
+
+tree export_reads <<'EOF'
+export OUT="$IBL5_FOO"
+export PATH="${IBL5_FOO}/bin:$PATH"
+unset "$IBL5_FOO"
+IBL5_FOO=1 bin/x
+EOF
+expect export_reads 1 'bin/test-x:4: [set] IBL5_FOO'
+# A name set or cleared inside a substitution is not a word of the export around it.
+tree export_subst_sets <<'EOF'
+IBL5_FOO=1 bin/x
+export OUT="$(env IBL5_FOO=2 bin/x)"
+EOF
+expect export_subst_sets 1 'bin/test-x:1: [set] IBL5_FOO'
+tree export_backtick_sets <<'EOF'
+IBL5_FOO=1 bin/x
+export OUT=`env IBL5_FOO=2 bin/x`
+EOF
+expect export_backtick_sets 1 'bin/test-x:1: [set] IBL5_FOO'
+tree export_after_subst <<'EOF'
+export A="$(pwd; echo "$HOME")" B=`pwd` IBL5_FOO=1
+IBL5_FOO=2 bin/x
+EOF
+expect export_after_subst 0 'OK (1 harnesses'
+tree unset_next_line <<'EOF'
+unset OTHER
+IBL5_FOO=1 bin/x
+EOF
+expect unset_next_line 1 'bin/test-x:2: [set] IBL5_FOO'
+tree unset_list <<'EOF'
+unset -v OTHER IBL5_FOO
+IBL5_FOO=1 bin/x
+EOF
+expect unset_list 0 'OK (1 harnesses'
+
+# Clearing a longer name does not clear the shorter one.
+tree longer_name <<'EOF'
+env -u IBL5_FOO_BAR bin/x
+IBL5_FOO=1 bin/x
+EOF
+expect longer_name 1 '[set] IBL5_FOO is set'
+
+# Quoted prose reads as code. That is a known limit, and the waiver is the way out.
+tree prose <<'EOF'
+echo "set IBL5_FOO=1 first"
+EOF
+expect prose 1 '[set] IBL5_FOO'
+tree waived <<'EOF'
+echo "set IBL5_FOO=1 first"  # ambient-env-ok: printed text, nothing runs
+EOF
+expect waived 0 'OK (1 harnesses'
+tree waiver_too_short <<'EOF'
+echo "set IBL5_FOO=1 first"  # ambient-env-ok: fine
+EOF
+expect waiver_too_short 1 '[set] IBL5_FOO'
+
+# A declaration exempts its own words only. Later commands on the line still count.
+tree decl_then_set <<'EOF'
+f() { :; }
+    local rc=0; IBL5_B=1 bin/x || rc=$?
+EOF
+expect decl_then_set 1 'bin/test-x:2: [set] IBL5_B'
+tree decl_subst <<'EOF'
+    local out=$(IBL5_A=1 bin/x)
+EOF
+expect decl_subst 1 'bin/test-x:1: [set] IBL5_A'
+tree decl_quoted_subst <<'EOF'
+    local out="got $(IBL5_A=1 bin/x)"
+EOF
+expect decl_quoted_subst 1 'bin/test-x:1: [set] IBL5_A'
+# A command inside a declared value stays scanned wherever it stands in the value.
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    printf '%s\n' "$line" | tree "decl_inner_$n"
+    expect "decl_inner_$n" 1 'bin/test-x:1: [set] IBL5_A'
+done <<'EOF'
+    local out=a:$(IBL5_A=1 bin/x)
+    local out=${y:-$(IBL5_A=1 bin/x)}
+export out=`IBL5_A=1 bin/x`
+export out="got `IBL5_A=1 bin/x`"
+    local one=1 out=a"b"$(IBL5_A=1 bin/x) two=2
+    local out=$(pwd)/$(IBL5_A=1 bin/x)
+EOF
+# The declared names, a name alone in a substitution, and single-quoted text set nothing.
+tree decl_inner_clean <<'EOF'
+    local PLAN_A=a:$(pwd) PLAN_B=`pwd` PLAN_C=$(cat "a b") other=x
+    local out=$(local IBL5_A=1 b=2; bin/x)
+    local text='$(IBL5_A=1 bin/x)' more=1
+PLAN_D=`date +%s`
+EOF
+expect decl_inner_clean 0 'OK (1 harnesses'
+tree decl_array <<'EOF'
+    local -a envs=(IBL5_C=1)
+EOF
+expect decl_array 1 'bin/test-x:1: [set] IBL5_C'
+tree decl_words <<'EOF'
+    local IBL5_D=1 other="x y"
+EOF
+expect decl_words 0 'OK (1 harnesses'
+
+# The usage isolation library clears the names it exports or unsets, for both rules.
+iso_tree() {
+    tree "$1"
+    mkdir -p "$T/$1/bin/lib"
+    printf '%s\n' 'echo "${IBL5_ISO_DIR:-$HOME/.x}" "${IBL5_OTHER_DIR:-$HOME/.y}"' >"$T/$1/bin/iso-reader"
+    printf '%s\n' 'usage_test_isolate() {' '    unset IBL5_ISO_PCT IBL5_ISO_STOP' \
+        '    export IBL5_ISO_DIR="$1/state"' '}' >"$T/$1/bin/lib/usage-test-isolation.sh"
+}
+iso_tree iso_call <<'EOF'
+usage_test_isolate "$T/usage" || exit 1
+HOME="$T/h" bin/iso-reader
+IBL5_ISO_STOP=5 bin/iso-reader
+EOF
+expect iso_call 1 'bin/test-x:2: [home] HOME is faked, but the caller'"'"'s IBL5_OTHER_DIR'
+expect iso_call 0 'test-x home IBL5_OTHER_DIR' --print-hits
+printf 'test-x home IBL5_OTHER_DIR\n' >"$T/iso_other"
+expect iso_call 0 '1 baseline hits left' --baseline "$T/iso_other"
+# Printed, not a heredoc: bin/test-harness-lib takes a line that sources the library for a real use.
+iso_tree iso_harness_lib < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'HOME="$T/h" bin/iso-reader')
+expect iso_harness_lib 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_one_line < <(printf '%s\n' '. "$(cd "$(dirname "$0")" && pwd)/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line 0 '1 baseline hits left' --baseline "$T/iso_other"
+iso_tree iso_one_line_comment < <(printf '%s\n' '. "$REPO/bin/lib/other.sh" # was $REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_comment 1 'IBL5_ISO_DIR'
+iso_tree iso_one_line_commented_out < <(printf '%s\n' '# . "$REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_commented_out 1 'IBL5_ISO_DIR'
+iso_tree iso_one_line_indented < <(printf '%s\n' 'f() {' '    . "$REPO/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"' '}' 'HOME="$T/h" bin/iso-reader')
+expect iso_one_line_indented 1 'IBL5_ISO_DIR'
+iso_tree iso_in_function <<'EOF'
+f() {
+    usage_test_isolate "$T/usage"
+}
+HOME="$T/h" bin/iso-reader
+EOF
+expect iso_in_function 1 'IBL5_ISO_DIR'
+iso_tree iso_absent <<'EOF'
+HOME="$T/h" bin/iso-reader
+EOF
+expect iso_absent 1 'IBL5_ISO_DIR'
+
+# Assignments with no command after them set nothing for a command.
+tree assign_only <<'EOF'
+PLAN_A="x" PLAN_B="y"
+PLAN_OUT="$(grep "foo bar" file)"
+f() { local IBL5_FOO=1 other=2; }
+g() { local a=1; local PLAN_C="$(cat "a b")" PLAN_D=2; }
+case "$1" in
+    x) PLAN_E=1 PLAN_F=2 ;;
+esac
+if true; then IBL5_G=1 IBL5_H=2; fi
+PLAN_I=1 PLAN_J=2  # both start empty
+EOF
+expect assign_only 0 'OK (1 harnesses'
+tree assign_then_command <<'EOF'
+PLAN_A="x" PLAN_B="y" bin/x
+EOF
+expect assign_then_command 1 '[set] PLAN_A'
+expect assign_then_command 1 '[set] PLAN_B'
+tree assign_nested_command <<'EOF'
+PLAN_A=1 PLAN_OUT="$(IBL5_FOO=1 bin/x "a b")"
+EOF
+expect assign_nested_command 1 '[set] IBL5_FOO'
+tree assign_as_arguments <<'EOF'
+run_scenario one IBL5_FOO=1 other=2
+EOF
+expect assign_as_arguments 1 '[set] IBL5_FOO'
+
+# A word in a trailing comment clears nothing, even after a quoted word on the same line.
+tree comment_unset <<'EOF'
+IBL5_FOO=1 bin/x
+echo hi  # we never unset IBL5_FOO here
+EOF
+expect comment_unset 1 '[set] IBL5_FOO'
+tree comment_unset_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi"  # we don't unset IBL5_FOO "yet"
+EOF
+expect comment_unset_quoted 1 '[set] IBL5_FOO'
+tree comment_env_i <<'EOF'
+IBL5_FOO=1 bin/x  # not under env -i
+EOF
+expect comment_env_i 1 '[set] IBL5_FOO'
+tree comment_home <<'EOF'
+HOME="$T/h" bin/install-shfmt  # no env -i here
+echo hi  # we never unset IBL5_SHFMT_CACHE here
+EOF
+expect comment_home 1 '[home] HOME is faked'
+tree string_hash_unset <<'EOF'
+IBL5_FOO=1 bin/x
+echo "a # b"; unset IBL5_FOO
+EOF
+expect string_hash_unset 0 'OK (1 harnesses'
+
+# A } inside a value does not end the command.
+tree brace_value <<'EOF'
+IBL5_FOO=1 IBL5_BAR=${T}/state bin/x
+EOF
+expect brace_value 1 '[set] IBL5_FOO'
+tree brace_value_alone <<'EOF'
+{ IBL5_FOO=1 IBL5_BAR=${T}/state; }
+f() { IBL5_FOO=1 IBL5_BAR=2 }
+EOF
+expect brace_value_alone 0 'OK (1 harnesses'
+# A comment needs no space after its #.
+tree comment_tight <<'EOF'
+IBL5_FOO=1 bin/x
+echo hi #unset IBL5_FOO
+EOF
+expect comment_tight 1 '[set] IBL5_FOO'
+tree comment_tight_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi" #don't unset IBL5_FOO "yet"
+EOF
+expect comment_tight_quoted 1 '[set] IBL5_FOO'
+tree hash_in_word <<'EOF'
+IBL5_FOO=1 bin/x
+echo a#b "$#" "${#x}"; unset IBL5_FOO
+EOF
+expect hash_in_word 0 'OK (1 harnesses'
+
+# bin/lib/harness.sh unsets names of its own when it is sourced. Only its column-0 lines count.
+hlib_tree() {
+    tree "$1"
+    mkdir -p "$T/$1/bin/lib"
+    printf '%s\n' 'unset GIT_DIR' 'unset IBL5_HLIB_RUN  # not IBL5_HLIB_NOTE' 'f() {' '    unset IBL5_HLIB_LATER' '}' \
+        >"$T/$1/bin/lib/harness.sh"
+}
+hlib_tree hlib_sourced < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_RUN=1 bin/x')
+expect hlib_sourced 0 'OK (1 harnesses'
+hlib_tree hlib_not_sourced < <(printf '%s\n' 'usage_test_isolate "$T/usage"' 'IBL5_HLIB_RUN=1 bin/x')
+expect hlib_not_sourced 1 '[set] IBL5_HLIB_RUN'
+hlib_tree hlib_in_function < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_LATER=1 bin/x')
+expect hlib_in_function 1 '[set] IBL5_HLIB_LATER'
+hlib_tree hlib_in_comment < <(printf '%s\n' '. "$REPO/bin/lib/harness.sh"' 'IBL5_HLIB_NOTE=1 bin/x')
+expect hlib_in_comment 1 '[set] IBL5_HLIB_NOTE'
+
+# A # in a string inside $(...) starts no comment, so the command after it still counts.
+tree hash_in_subst <<'EOF'
+out="$(printf "a # b")"; IBL5_FOO=1 bin/x
+EOF
+expect hash_in_subst 1 '[set] IBL5_FOO'
+tree hash_in_subst_home <<'EOF'
+out="$(printf "a # b")"; HOME="$T/h" bin/install-shfmt
+EOF
+expect hash_in_subst_home 1 '[home] HOME is faked'
+
+# A comment right after a semicolon clears nothing, with and without a quoted word in it.
+tree comment_semicolon <<'EOF'
+IBL5_FOO=1 bin/x
+true;# unset IBL5_FOO
+EOF
+expect comment_semicolon 1 '[set] IBL5_FOO'
+tree comment_semicolon_quoted <<'EOF'
+IBL5_FOO=1 bin/x
+echo "hi";# don't unset IBL5_FOO "yet"
+EOF
+expect comment_semicolon_quoted 1 '[set] IBL5_FOO'
+
+# env -i clears only the command that it runs.
+tree env_i_then_other <<'EOF'
+env -i true; IBL5_FOO=1 bin/x
+EOF
+expect env_i_then_other 1 '[set] IBL5_FOO'
+tree env_i_after <<'EOF'
+IBL5_FOO=1 bin/x || env -i bin/y
+EOF
+expect env_i_after 1 '[set] IBL5_FOO'
+tree env_i_home <<'EOF'
+env -i true; HOME="$T/h" bin/install-shfmt
+EOF
+expect env_i_home 1 '[home] HOME is faked'
+tree env_i_wraps <<'EOF'
+OUT=$(env -i A="$(id)" IBL5_FOO=1 bash -c 'x; IBL5_FOO=2 bin/x' 2>&1)
+IBL5_FOO=1 env -i bin/x
+env -i HOME="$T/h" bin/install-shfmt
+EOF
+expect env_i_wraps 0 'OK (1 harnesses'
+# Reading the variable does not clear it.
+tree home_read_only <<'EOF'
+HOME="$T/h" bin/install-shfmt; echo "$IBL5_SHFMT_CACHE ${IBL5_SHFMT_CACHE:-}"
+EOF
+expect home_read_only 1 '[home] HOME is faked'
+tree home_set_and_read <<'EOF'
+IBL5_SHFMT_CACHE="$T/c" HOME="$T/h" bin/install-shfmt; echo "$IBL5_SHFMT_CACHE"
+f() { unset IBL5_SHFMT_CACHE; }
+EOF
+expect home_set_and_read 0 'OK (1 harnesses'
+
+# Two scripts with one basename: each counts as a reader.
+tree same_basename </dev/null
+mkdir -p "$T/same_basename/bin/one" "$T/same_basename/bin/two"
+READER='d="${IBL5_TWIN_DIR:-$HOME/x}"'
+for d in one two; do printf '%s\n' "$READER" >"$T/same_basename/bin/$d/run"; done
+for d in one two; do
+    printf 'HOME="$T/h" bin/%s/run\n' "$d" >"$T/same_basename/bin/test-x"
+    expect same_basename 1 '[home] HOME is faked, but the caller'"'"'s IBL5_TWIN_DIR'
+done
+
+# Baseline: a listed hit passes, a line with no hit fails, a malformed line is a usage error.
+printf 'test-x set IBL5_FOO\n' >"$T/listed"
+printf 'test-x set IBL5_FOO\ntest-x set IBL5_GONE\n' >"$T/stale"
+printf 'test-x IBL5_FOO\n' >"$T/malformed"
+expect set_prefix 0 '1 baseline hits left' --baseline "$T/listed"
+expect set_prefix 1 'stale baseline line, delete it from BASELINE: test-x set IBL5_GONE' --baseline "$T/stale"
+expect set_prefix 2 'bad baseline line' --baseline "$T/malformed"
+expect set_prefix 2 'cannot read baseline' --baseline "$T/missing"
+expect set_prefix 0 'test-x set IBL5_FOO' --print-hits
+
+# Usage errors.
+expect set_prefix 2 'unrecognized arguments' --bogus
+mkdir -p "$T/empty/bin"
+expect empty 2 'no test-* files under'
+
+echo "test-check-bin-test-ambient-env: $pass passed, $fails failed"
+[ "$fails" -eq 0 ]

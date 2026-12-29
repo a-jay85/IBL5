@@ -71,7 +71,9 @@ from harness.classify import (BACKLOG_REPO,
                               qualify_backlog_refs,
                               render_gate_fix, render_merge_digest,
                               render_residual_phases,
-                              extract_scope_reasons, numstat_counts,
+                              extract_scope_reasons, first_unhidden,
+                              indent_example_manual_headings,
+                              numstat_counts,
                               render_scope_notes,
                               strip_change_blocks, upsert_manual_confirmation,
                               upsert_reviewer_verification,
@@ -93,6 +95,7 @@ from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
+from harness import visible_text
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
@@ -102,6 +105,7 @@ from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND,
                                     ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease,
                                     DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNCOVERED_FILE_MARKER,
                                     UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -578,8 +582,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
                                        files=copy_files, diff_body=copy_diff)
         summary, stripped = strip_manual_testing_section(copy["summary_md"])
+        copy["summary_md"] = indent_example_manual_headings(summary)
         if stripped:
-            copy["summary_md"] = summary
             log("phase2: stripped model-authored Manual Testing section from PR copy")
         if len(copy_cls.filtered_diff) > llm_calls.PR_COPY_DIFF_CAP:
             copy["summary_md"], hedges = strip_truncation_hedge(copy["summary_md"])
@@ -737,11 +741,12 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
         clearance, render_failed = manual_testing_state(body)
-        # A failed render reads HELD. When the raw body has no Manual Testing heading,
+        # A failed render reads HELD. When the raw body has no Manual Testing heading
+        # outside a fence or HTML block,
         # Phase 6 still writes the section so the plan's manual rows reach the PR, and
         # the state stays HELD: nothing clears on a body GitHub did not render.
         write_section = clearance == "UNKNOWN" or (
-            render_failed and not manual_html.RAW_HEADING_RE.search(body))
+            render_failed and not first_unhidden(manual_html.RAW_HEADING_RE, body))
         if write_section:
             if plan.found and not plan.truly_manual_rows:
                 # Zero executable rows is a static-only plan: claiming automated coverage
@@ -1401,22 +1406,30 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
             None, log, None, phase,
             f"{remote}/{branch} was deleted (lease {lease[:8]}); refusing to recreate it",
             disarm=False, deleted_lease=lease)
-    why = gitutil.owned_remote_tip(lease, pre_head, tip, git.worktree, run_git=run_git)
+    errors: list[str] = []
+    # The ownership helpers fetch the live tip into the tracking ref before it is checked.
+    # A SIGTERM in that window must not list the tip's commits as this run's.
+    held = gitutil.hold_prior_heads(git.worktree, pre_head, lease, run_git=run_git)
+    why = gitutil.owned_remote_tip(lease, pre_head, tip, git.worktree, run_git=run_git, errors=errors)
     if not why:
         # the ownership helpers' `git fetch origin` may have moved the tracking ref to
         # the foreign tip; put it back before failing closed
-        gitutil.restore_tracking_ref(remote, branch, lease, git.worktree, run_git=run_git)
+        if gitutil.restore_tracking_ref(remote, branch, lease, git.worktree, run_git=run_git):
+            gitutil.settle_prior_heads(git.worktree, held)
+        evidence = (f"could not check remote head {tip[:8]} against lease {lease[:8] or 'none'} "
+                    f"and local {pre_head[:8]}: {errors[0]}; refusing to push over it" if errors else
+                    f"remote head {tip[:8]} diverged from lease {lease[:8] or 'none'} and "
+                    f"local {pre_head[:8]} with different content; refusing to push over it")
         _fail_closed_on_divergence(
-            None, log, None, phase,
-            f"remote head {tip[:8]} diverged from lease {lease[:8] or 'none'} and "
-            f"local {pre_head[:8]} with different content; refusing to push over it",
-            disarm=False)
+            None, log, None, phase, evidence, disarm=False,
+            kind=gitutil.SYNC_FAILED_KIND if errors else gitutil.REMOTE_DIVERGED_KIND)
     # the ownership helpers' fetch may already have moved the tracking ref to tip
     cur = gitutil.tracking_sha(branch, git.worktree, run_git=run_git, remote=remote)
     if cur != tip and not gitutil.adopt_tracking_ref(remote, branch, tip, cur,
                                                      git.worktree, run_git=run_git):
         log(f"{phase}: refs/remotes/{remote}/{branch} moved during adopt; keeping lease")
         return
+    gitutil.settle_prior_heads(git.worktree, held)
     log(f"{phase}: {remote}/{branch} moved {lease[:8] or 'none'} -> {tip[:8]} "
         f"({why}); lease refreshed")
 
@@ -1733,7 +1746,7 @@ class StackedChildAdopted(Exception):
     def __init__(self, phase, remote_sha, child_prs, evidence, prior_sha):
         super().__init__(evidence)
         self.phase, self.remote_sha, self.child_prs = phase, remote_sha, tuple(child_prs)
-        self.prior_sha = prior_sha  # branch head this run knew before the child merged
+        self.prior_sha = prior_sha  # sha the call site passed; ciwatch may have followed a rebase since, so gitutil.prior_heads wins
 
 
 def _restart_for_stacked_child(gh, log, pr, phase, r, *, prior_sha, bg_ci=None):
@@ -1789,7 +1802,8 @@ def _fail_closed_on_divergence(gh, log, pr, phase: str, evidence: str, *,
                                disarm: bool, deleted_lease: str = "",
                                kind: str = gitutil.REMOTE_DIVERGED_KIND) -> None:
     """Remote PR head was rewritten with different content, or the sync to it was
-    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or it landed on a
+    refused or failed (`kind` = UNCOMMITTED_KIND / SYNC_FAILED_KIND), or a comparison with
+    it could not run (SYNC_FAILED_KIND), or it landed on a
     commit nobody checked (UNCHECKED_HEAD_KIND). Never push over it.
     `deleted_lease`: the branch is gone from the remote; the full lease SHA rides on
     the error so `_already_shipped` can check whether GitHub merged exactly it."""
@@ -2366,6 +2380,9 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
     rederived_for = -1  # attempt slot whose restarted checks were already re-read
+    # (sha, reds, attempt) that a no-change attempt left red
+    given_up: tuple[str, set[str], int] | None = None
+    rerun_names: set[str] = set()  # checks whose failed job the probe really restarted
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2436,11 +2453,11 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 break
             all_red_names = list(outcome.failed)
             refs = cifix.failed_job_refs(gh.pr_checks_json(pr), all_red_names)
-            seen_run_ids = set()
+            rerun_ok: dict[str, bool] = {}
             for run_id, _job_id in refs.values():
-                if run_id not in seen_run_ids:
-                    seen_run_ids.add(run_id)
-                    gh.run_rerun_failed(run_id)
+                if run_id not in rerun_ok:
+                    rerun_ok[run_id] = gh.run_rerun_failed(run_id)
+            rerun_names = {n for n, (run_id, _job_id) in refs.items() if rerun_ok[run_id]}
             # Re-watch
             if mode != "replay":
                 for _ in range(10):
@@ -2479,8 +2496,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 return sha, probe_outcome
             if probe_outcome.exit_code != 8:
                 return sha, probe_outcome
-            # Probe still red — continue loop
+            # Probe still red — continue loop. When the attempt changed nothing, remember its
+            # reds, so the stop below can skip a second paid attempt on the same ones. A
+            # refused body proposal keeps its retry: the fixer can correct the body it wrote.
             outcome = probe_outcome
+            if last == "no-change" and not any(a == attempt for a, _r, _t in refused):
+                given_up = (sha, set(names), attempt)
             last = None
             continue
 
@@ -2562,6 +2583,21 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
                                           unsettled_names, run_started)
             continue
+
+        # No-change stop: the merged, remote-head and restarted-check gates above have run,
+        # so these are finished reds on the commit the fixer already gave up on.
+        if given_up and given_up[0] == sha and set(names) <= given_up[1]:
+            reran = [n for n in names if n in rerun_names]
+            not_rerun = [n for n in names if n not in rerun_names]
+            note = f"ci-fix stopped - attempt {given_up[2]} changed nothing"
+            if reran:
+                note += f"; still red after a rerun: {', '.join(reran)}"
+            if not_rerun:
+                note += f"; still red, not rerun: {', '.join(not_rerun)}"
+            note += f"; {attempt} LLM attempt(s) spent"
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
 
         # Fix attempt
         fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")
@@ -2797,7 +2833,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         survivors = survivors or list(outcome.failed)
     if survivors:
         _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
-    log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
+    log(f"phase7 ci-fix: ceiling reached - {attempt} attempt(s), survivors={survivors}")
     return sha, outcome
 
 
@@ -2863,8 +2899,14 @@ GOLDEN_LINE_RE = re.compile(r"^[ \t]*golden-change:", re.IGNORECASE | re.MULTILI
 
 
 def _unfixed_finding_items(res: RunResult, inputs) -> list[str]:
-    """The slim reviewer's important findings. Nits and a degraded seat file nothing."""
-    return list((res.slim_review or {}).get("important") or [])
+    """The slim reviewer's important findings. Nits and a degraded seat file nothing.
+
+    A jsb-native check with no answer yet files nothing either: a later run settles it, and
+    nothing would close the issue. It still holds the merge, because `_slim_hold` reads the
+    record itself.
+    """
+    important = (res.slim_review or {}).get("important") or []
+    return [i for i in important if not jsb_proof.is_transient_finding(i)]
 
 
 def _file_unfixed_findings(gh, res: RunResult, inputs, pr, log) -> int | None:
@@ -3232,8 +3274,8 @@ def _write_slim_done_marker(pr, rec: dict | None, log) -> None:
 def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None:
     """Rewrite a sticky that still reads as passing, so no later reader arms from it.
 
-    `bin/pr-triage` reads the banner suffix, rebase-only and the rescue read the verdict,
-    and `bin/text-hold-recheck` reads the holds record. Never raises.
+    `bin/pr-triage` reads the banner suffix, and rebase-only and the rescue read the
+    verdict. The rewrite also drops legacy `pr-ready-holds` lines. Never raises.
     """
     try:
         if body is None:
@@ -4116,6 +4158,12 @@ def _copy_inputs(git, cls, files, diff, log):
     unstacked branch, a double without copy_base, an empty parent-scoped diff or a git
     error gets the master objects back unchanged. res.classification, merge-danger and
     every arming input keep the master diff."""
+    refresh = getattr(git, "refresh_copy_parent", None)
+    if callable(refresh):
+        try:
+            refresh()
+        except (HarnessError, OSError) as e:
+            log(f"phase2: parent refresh failed ({e}); pr-copy base uses the local origin refs")
     try:
         fn = getattr(git, "copy_base", None)
         rb = fn() if callable(fn) else MASTER_REVIEW_BASE
@@ -4680,6 +4728,14 @@ _BUDGET_KINDS = {
         "fix or remove each dead paths: glob so it matches a tracked file",
         "A rule's paths: glob matches no tracked file.",
         "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "uncovered": (
+        UNCOVERED_FILE_MARKER,
+        "add each changed file a rule newly names to that rule's paths:, or end the line "
+        "with <!-- paths-ok: <reason, 15+ characters> -->",
+        "A rule names a file this change edits, but none of the rule's paths: globs match it.",
+        "Add each file that bin/check-rules-byte-budget lists (or its directory) to that "
+        "rule's paths:, or end the line that names it with "
+        "<!-- paths-ok: <reason, 15+ characters> -->"),
     "stub": (
         STUB_POINTER_MARKER,
         "restore each missing stub pointer in its always-on file",
@@ -4757,7 +4813,8 @@ def exit_code_for(res: RunResult) -> int:
         branch was rewritten on GitHub with content the harness did not produce; a
         skill re-run would re-rebase and push over it. `uncommitted-edits`: the sync to a
         moved PR branch was refused to protect work in the worktree. `sync-failed`: git
-        could not make that update for another reason. `llm-usage-limit`: the Claude
+        could not compare the folder with the moved branch, or could not make that update
+        for another reason. `llm-usage-limit`: the Claude
         CLI returned a session/rate/API limit message; a skill re-run would hit the
         same wall immediately. `llm-auth-expired`: the Claude CLI login expired; the
         skill re-run uses the same login. All seven are deterministic walls the ~1M-token skill
@@ -4812,17 +4869,32 @@ _TAIL_LINE_LEN = 160
 _TAIL_MAX = 300
 _CMD_MAX = 160
 
+# A character of a value after `bearer`, and what may stand between the two.
+_VALUE = r"""(?:[^\s"'`<>\[\](){}\\,]|\\/)"""
+_GLUE = r"""(?:\\(?:u[0-9a-f]{4}|[nrt])|[\s:\\"'`<\[({]|=>?|[\])}](?=\s*[:=]))"""
+
+# No rule needs a word edge: in JSON a line break is `\n`, so an `n` stands before the
+# secret. `*` counts as a part of a value, so one the scan masked only in part goes whole.
 _REDACT_RULES = (
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), r"\1***@"),
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "***"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
+    (re.compile(r"(:(?:\\?/){2})[^/\s]+@"), r"\1***@"),
+    # After a letter, as in `highs_leaderboard_pagination`, the rest must hold a capital, a digit
+    # or a `*`. Every token does. The letter of an escape such as `\n` does not count.
+    (re.compile(r"(?:(?<![A-Za-z])|(?<=\\[A-Za-z])|(?=gh[pousr]_[a-z_.-]{0,200}[A-Z0-9*]))"
+                r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
+    (re.compile(r"github_pat_[A-Za-z0-9_*]{20,}"), "***"),
+    # The word `token` stays when a value follows it: gitleaks needs it as a key name. After
+    # only blanks, the next word counts as a value if it has a digit or 20 characters.
+    (re.compile(rf"""(?i)(bearer(?:(?:{_GLUE}+|[_-]?)tokens?(?:\s*(?!\s){_GLUE}+"""
+                rf"""|\s+(?={_VALUE}*\d|{_VALUE}{{20}}))|{_GLUE}+"""
+                rf"""|(?={_VALUE}{{0,30}}\d)(?={_VALUE}{{20}}))){_VALUE}+"""), r"\1***"),
 )
 _STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
 def _redact(text: str) -> str:
-    """Strip credentials from text that is about to reach the RESULT line, block, or DM."""
+    """Strip credentials from text that is about to reach the RESULT line, block, or DM.
+    Invisible characters go first, because a rule cannot see a value past one."""
+    text = visible_text.plain(text)
     for pattern, repl in _REDACT_RULES:
         text = pattern.sub(repl, text)
     return text
@@ -5002,10 +5074,16 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         steps = ["git status  (shows the edits and new files; if it fails, fix that first)",
                  "Commit them, or set them aside: git stash push --include-untracked"]
     elif key == gitutil.SYNC_FAILED_KIND:
-        why = ("This branch moved on GitHub, and git could not update this folder to "
-               "match. The cause is below.")
+        why = ("This branch moved on GitHub, and the run could not compare it with this folder "
+               "or update the folder to match. The cause is below.")
         steps = ["git status  (check the state of this folder)",
-                 "Fix the cause shown below"]
+                 "Fix what git's message reports; for a network error, wait and try again"]
+        if "its remote branch is unknown" in err:
+            # The harness's own cause: git printed no message to fix.
+            steps[1] = f"Check out this PR's branch here: git switch {res.slug or '<branch>'}"
+        elif "did not finish within" in err or "gh api " in err:
+            # Also the harness's words: a command timed out, or GitHub gave no usable answer.
+            steps[1] = "Wait a few minutes, then try again"
     elif key in ("llm-usage-limit", "usage-pause-unconfirmed"):
         why = "The Claude usage limit was reached before the ship step finished."
         steps = ["Wait for the limit to reset (the log shows the reset time)"]
@@ -5701,6 +5779,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         return end("armed")
     pre_fix = sha
     adopted_child = None
+    loop_returned = False
     info["final_ci_exit"] = None
 
     def cleanup():
@@ -5708,9 +5787,14 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         gh.pr_disable_auto_merge(pr)  # red-CI rescue disarm
         local_head = git.head()
         pushed_head = _pushed_head(git, worktree, local_head)
-        if adopted_child is not None:
-            # The adoption reset the worktree to the child PR's commit, which is no ci-fix
-            # commit. End both lists at the head this run knew before the child merged.
+        # A reconcile that did not finish may have left the folder or the tracking ref on a
+        # commit nobody checked. End both lists at the heads recorded before that move. Only
+        # a stopped ci-fix reads the record: after a normal return these lists feed the
+        # review that allows arming, so they must come from the real heads.
+        prior = None if loop_returned else gitutil.prior_heads(worktree)
+        if prior is not None:
+            local_head, pushed_head = prior.local, prior.pushed
+        elif adopted_child is not None:
             local_head = pushed_head = adopted_child.prior_sha
         master = _merge_target(git)
         info["ci_fix_commits"] = _first_parent_commits(worktree, pre_fix, pushed_head,
@@ -5720,6 +5804,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
         res.red_ci_rescue = info
         _red_ci_notice(gh, log, slug, pr, info, adopted_child)
 
+    gitutil.forget_prior_heads(worktree)   # a record from before ci-fix says nothing here
     global _active_rescue_cleanup
     _active_rescue_cleanup = cleanup
     try:
@@ -5727,6 +5812,7 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
             out_dir=out_dir, mode=mode, fixture=fixture, run_started=run_started,
             md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
+        loop_returned = True
         _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                          state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
@@ -6055,10 +6141,10 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         if res.error_kind == gitutil.SYNC_FAILED_KIND:
             ev = (res.error or "").removeprefix(f"{res.error_kind}: ")
             evidence = " ".join(_error_tail(ev)) or "no evidence recorded"
-            return (f"RESULT: post-plan BLOCKED — git could not update the folder to the "
-                    f"moved PR branch at {_stage_of(res)}; ERROR terminal=failed "
+            return (f"RESULT: post-plan BLOCKED — the run could not compare the folder with the "
+                    f"moved PR branch, or could not update it, at {_stage_of(res)}; ERROR terminal=failed "
                     f"kind={res.error_kind}{pr}. {evidence} "
-                    "Fix what git reports, then re-run bin/post-plan-now.")
+                    "Fix that cause, then re-run bin/post-plan-now.")
         if res.error_kind == "remote-head-diverged":
             ev = res.error or ""
             if ev.startswith("remote-head-diverged: "):

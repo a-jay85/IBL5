@@ -556,10 +556,12 @@ export CLAUDE_HEADLESS=1
 # work, a _pool-* slot, or an in-use one prints one "kept" line and stays. A
 # plan skipped before Step 5 has no claim, so nothing is touched.
 # Never fails the run. Called at every terminal skipped/ disposal after an attempt,
-# including a plan the impl agent moved to skipped/ itself. Two skips are marked
+# including a plan the impl agent moved to skipped/ itself. Four skips are marked
 # reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
-# the DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds
+# the DIVERGED-CONFLICT|DIVERGED-DIRTY|BEHIND-DIRTY worktree skip keeps a worktree that holds
 # work a human must resolve.
+# The detached-HEAD skip is the third: it keeps commits no branch may name. The fourth
+# is dispose_presync_refused_plan: post-plan refused a worktree a human must resolve.
 # Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
 # looks a bare name up as a branch first, so a slug could reach another
 # worktree that holds a branch of that name (backlog#2531).
@@ -1753,6 +1755,65 @@ dispose_plan_postplan_nothing_to_ship() {
     fi
 }
 
+# Disposition for a post-plan-now exit 14: the IBL5 worktree is on a detached HEAD,
+# for example mid-rebase. A retry gives the same answer, so the plan goes to skipped/
+# and the loop goes on. The worktree, branch and stack are left as they are.
+# Args: plan_name plan_slug log_before.
+dispose_plan_postplan_detached_head() {
+    local plan_name="$1" plan_slug="$2" log_before="$3"
+    local reports_dir
+    # Resolved first: the housekeeping below deletes the handoff these two read.
+    local wt br gd held="" head ahead dirty
+    wt=$(automouse_worktree_for_plan "$1" "$2") || wt=""
+    # git -C "" runs in the current directory, which is the runner's own checkout.
+    [ -n "$wt" ] || wt="/worktree-unknown"
+    br=$(automouse_branch_for_plan "$1" "$2") || br=""
+    head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null) || head="unknown"
+    ahead=$(git -C "$wt" rev-list --count origin/master..HEAD 2>/dev/null) || ahead="unknown"
+    if dirty=$(git -C "$wt" status --porcelain 2>/dev/null); then
+        dirty=$(printf '%s' "$dirty" | grep -c '' || true)
+    else
+        dirty="unknown"
+    fi
+    for gd in rebase-merge rebase-apply; do
+        gd=$(git -C "$wt" rev-parse --path-format=absolute --git-path "$gd" 2>/dev/null) || continue
+        [ -d "$gd" ] && held="A rebase is in progress."
+    done
+    printf '[%s] %s postplan terminal (rc=14, detached HEAD) — moving to skipped/\n' \
+        "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"
+    reports_dir="$NIGHTLY_DIR/reports"
+    mkdir -p "$NIGHTLY_DIR/skipped" "$reports_dir"
+    dispose_entry "$plan_name" skipped
+    # reap-exempt: a detached HEAD can hold commits that no branch names, so the worktree stays.
+    touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
+          "${HANDOFF_DIR:?}/${plan_name:?}.json"
+    {
+        printf 'Plan "%s" was skipped. post-plan-now refused because its worktree is on a detached HEAD (exit 14). Running it again will not change that.\n\n' \
+            "$plan_slug"
+        # Exact line skip_report_is_owner_hold matches: no skip fixer takes this plan.
+        printf 'automouse-hold: task-report\n\n'
+        printf 'Worktree: %s\n' "$wt"
+        printf 'Branch: %s\n' "${br:-unknown}"
+        printf 'HEAD sha: %s\n' "$head"
+        printf 'Commits ahead of origin/master: %s\n' "$ahead"
+        printf 'Uncommitted files: %s\n\n' "$dirty"
+        if [ -n "$held" ]; then printf '%s\n\n' "$held"; fi
+        printf 'The worktree was kept. No PR was opened by this run.\n\n'
+        # --plan is needed because the branch name can differ from the plan file name.
+        printf 'Fix:\n  1. cd %s\n  2. If a rebase is open, finish it with git rebase --continue, or drop it with git rebase --abort\n  3. Make sure the branch is checked out and holds the commits\n  4. bin/post-plan-now --plan %s\n\n' "$wt" "$PLANS_DIR/$plan_name"
+        printf '## Post-plan log tail\n\n```\n'
+        sed -n "$(( log_before + 1 )),\$p" "$LOG" 2>/dev/null | tail -30
+        printf '\n```\n'
+    } > "$reports_dir/$(date +%Y-%m-%d)-skipped-${plan_slug}.md"
+    rm -f "${PP_START_MARKER:-}"
+    if [ -n "${CURRENT_LOCK:-}" ]; then
+        rm -rf "${CURRENT_LOCK:?}" 2>/dev/null || true
+        CURRENT_LOCK=""
+    fi
+    # Worktree kept on purpose: a detached HEAD can hold commits that no branch names.
+}
+
 # Disposition for a post-plan-now exit 3 (a ship block: a rebase
 # conflict the auto-resolver refused, or a local pre-commit/pre-push gate denial;
 # see bin/post-plan-now's exit-code header). Retrying never clears either cause.
@@ -1775,8 +1836,8 @@ dispose_plan_postplan_blocked() {
         /^=== end blocked ship ===$/       { if (inb) exit }
         inb' || true)
     if [ -z "$pp_block" ]; then
-        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
-            "$plan_slug" "${PP_WORKTREE:-unknown}" "$LOG" "$REPO" "$plan_slug")
+        pp_block=$(printf '%s did not ship. No PR opened.\n\nWhy: the ship step stopped and the log has the reason.\n\nFix:\n  1. cd %s\n  2. Read the log named on the Log line below and fix what it reports\n  3. bin/post-plan-now --plan %s\n\nLog: %s\nOr paste this to have Claude fix it:\n%s/bin/postplan-fix %s' \
+            "$plan_slug" "${PP_WORKTREE:-unknown}" "$PLANS_DIR/$plan_name" "$LOG" "$REPO" "$plan_slug")
     fi
     printf '[%s] %s postplan terminal (rc=3) — moving to skipped/\n' \
         "$(date +%H:%M:%S)" "$plan_slug" >> "$LOG"
@@ -2324,6 +2385,65 @@ pp_log_has_prefire_marker() {
     awk -v from="$1" 'NR > from && index($0, "PREFIRE-COULD-NOT-RUN") { found = 1 } END { exit !found }' "$LOG"
 }
 
+# remote_branch_ahead <worktree>: exit 0 when origin/<its branch> holds commits its HEAD
+# lacks. post-plan-now stops a BEHIND-DIRTY worktree on the same test
+# (ppn_behind_dirty_blocks); a worktree that is only behind master still ships.
+remote_branch_ahead() {
+    local branch n
+    branch=$(git -C "$1" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
+    git -C "$1" rev-parse --verify -q "refs/remotes/origin/$branch^{commit}" >/dev/null 2>&1 || return 1
+    n=$(git -C "$1" rev-list --count "HEAD..refs/remotes/origin/$branch" 2>/dev/null) || return 0
+    [ "$n" != 0 ]
+}
+
+# pp_log_presync_refusal <log_before>: print the presync verdict (DIVERGED-CONFLICT,
+# DIVERGED-DIRTY or BEHIND-DIRTY) when post-plan-now refused the worktree in this phase's
+# log slice.
+pp_log_presync_refusal() {
+    tail -n +"$(( $1 + 1 ))" "$LOG" 2>/dev/null \
+        | sed -n 's/^RESULT: post-plan BLOCKED .*(presync \([A-Z][A-Z-]*\)).*/\1/p' | tail -n 1
+}
+
+# presync_fix_steps <verdict> <worktree>: what the owner must do before a requeue helps. All
+# three verdicts mean origin/<branch> has commits the worktree lacks, so a commit alone is
+# not enough: the next sync refuses the worktree again until it is rebased.
+presync_fix_steps() {
+    local branch
+    branch=$(git -C "$2" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch="<branch>"
+    if [ "$1" = DIVERGED-CONFLICT ]; then
+        printf 'Resolve the rebase conflict in %s (run git rebase origin/%s there)' "$2" "$branch"
+    else
+        printf 'Commit or drop the changes in %s and run git rebase origin/%s there' "$2" "$branch"
+    fi
+}
+
+# dispose_presync_refused_plan <plan_name> <slug> <verdict> <worktree>: a retry cannot resolve
+# a rebase conflict or commit unsaved changes, so skip the plan after one try and keep the
+# worktree. The impl phase skips a worktree with the same three verdicts.
+dispose_presync_refused_plan() {
+    local plan_name=$1 slug=$2 verdict=$3 wt=$4 state problem
+    if [ "$verdict" = DIVERGED-CONFLICT ]; then
+        state=conflicting problem="has rebase conflicts"
+    else
+        state=dirty problem="has unsaved changes and its branch moved on GitHub"
+    fi
+    echo "PRESYNC $verdict: post-plan refused the $state worktree of $slug. Moving the plan to skipped/." >> "$LOG"
+    if ! dispose_entry "$plan_name" skipped 2>> "$LOG"; then
+        echo "PRESYNC $verdict: could not move $slug to skipped/. It stays queued with its attempt counted." >> "$LOG"
+        note_failure "The worktree for $slug $problem ($verdict), so it did not ship, and the plan could not be moved out of the queue. Fix $wt."
+        return 0
+    fi
+    # reap-exempt: the worktree holds work a human must resolve, so it stays.
+    touch -h "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
+    mkdir -p "$NIGHTLY_DIR/reports"
+    {
+        printf 'Plan "%s" skipped: worktree needs manual resolution (%s).\n\n' "$slug" "$verdict"
+        printf 'Post-plan did not run. %s, then requeue.\n' "$(presync_fix_steps "$verdict" "$wt")"
+    } > "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$slug.md"
+    rm -f "$HANDOFF_DIR/${plan_name}.json"
+    note_skip "The worktree for $slug $problem ($verdict), so it did not ship. Fix $wt, then requeue it."
+}
+
 # --- Agent problem report (ADR-0347) ---
 # An impl or judge session writes this file when the environment or the task is
 # broken. Line 1 is the fixed marker, line 2 the kind, line 3 a non-empty reason;
@@ -2828,7 +2948,7 @@ run_manual_judge() {
           --output-format stream-json \
           --verbose \
           --name "automouse-judge-$(date +%Y-%m-%d-%H%M)" ) \
-      2>> "$LOG" | # claude-perm-ok: unattended manual-judge run in a disposable worktree with no human to answer a prompt; the deny list blocks Edit, Write, NotebookEdit, Agent and Monitor
+      2>> "$LOG" | # claude-perm-ok(--dangerously-skip-permissions): unattended manual-judge run in a disposable worktree with no human to answer a prompt; the deny list blocks Edit, Write, NotebookEdit, Agent and Monitor
       tee "$out_file" \
       | bin/lib/automouse-stream-filter.sh "$NIGHTLY_DIR/.heartbeat-$$-judge" "" "$PLAN_SLUG" judge "" "${JUDGE_REFUSAL_FILE:-}" \
       >> "$LOG" || true
@@ -3601,8 +3721,12 @@ while true; do
             WT_VERDICT="$("$REPO/bin/wt-sync-tick" --only "$IMPL_WT" 2>/dev/null || true)"
             printf '[%s] %s wt-sync --only: %s\n' \
                 "$(date +%H:%M:%S)" "$PLAN_SLUG" "${WT_VERDICT:-<none>}" >> "$LOG"
-            case "$WT_VERDICT" in
-                DIVERGED-CONFLICT|DIVERGED-DIRTY)
+            WT_STUCK=$WT_VERDICT
+            if [ "$WT_VERDICT" = BEHIND-DIRTY ] && ! remote_branch_ahead "$IMPL_WT"; then
+                WT_STUCK=""  # only behind master: post-plan rebases it
+            fi
+            case "$WT_STUCK" in
+                DIVERGED-CONFLICT|DIVERGED-DIRTY|BEHIND-DIRTY)
                     printf '[%s] %s SKIPPING: worktree needs manual resolution (%s)\n' \
                         "$(date +%H:%M:%S)" "$PLAN_SLUG" "$WT_VERDICT" >> "$LOG"
                     # A diverged worktree cannot fix itself on a retry, so this verdict is
@@ -3617,7 +3741,7 @@ while true; do
                     {
                         printf 'Plan "%s" skipped: worktree needs manual resolution (%s).\n\n' \
                             "$SLUG" "$WT_VERDICT"
-                        printf 'Resolve conflicts in %s, then requeue.\n' "$IMPL_WT"
+                        printf '%s, then requeue.\n' "$(presync_fix_steps "$WT_VERDICT" "$IMPL_WT")"
                     } > "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$SLUG.md"
                     if ! dispose_entry "$PLAN_NAME" skipped; then
                         # Queue lock held: nothing moved. Keep the attempt counted so
@@ -3731,7 +3855,7 @@ while true; do
                 --output-format stream-json \
                 --verbose \
                 --name "automouse-impl-$(date +%Y-%m-%d-%H%M)" \
-            2> >(grep -v 'thinking.type=enabled' >> "$LOG") | # claude-perm-ok: unattended automouse impl run in its own worktree with no human to answer a prompt; the session-args array holds only --resume or --session-id
+            2> >(grep -v 'thinking.type=enabled' >> "$LOG") | # claude-perm-ok(--dangerously-skip-permissions,argv): unattended automouse impl run in its own worktree with no human to answer a prompt; the session-args array holds only --resume or --session-id
             bin/lib/automouse-stream-filter.sh "$HEARTBEAT_FILE" "$CMDPID_FILE" "$PLAN_SLUG" impl "$FAILSIG_FILE" "$REFUSAL_FILE" \
             >> "$LOG"
         ) &
@@ -4135,7 +4259,7 @@ fi
         # shell (see the impl-phase comment above for why the ceiling cannot); that
         # is what bash-guard.sh check 17 is for.
         # bin/automouse/run is cd'd to $REPO (master) and post-plan-now hard-refuses master,
-        # so the worktree cd that prompt-postplan Step 2 used to do must happen here. The
+        # so this spawn must cd into the worktree first. The
         # path is the "worktree" key bin/automouse/prompt-impl Step 7 writes into the handoff.
         # Sibling-relative, never $REPO/bin: a worktree copy of `run` must invoke its own
         # checkout's post-plan-now, matching append_cost_row's pricer resolution. HARNESS is
@@ -4153,13 +4277,18 @@ fi
                 PP_STATUS=1
             fi
         else
+            # postplan-spawn: begin
+            # --allow-test-only: an open PR whose working set is test-only would make
+            # post-plan-now exit 5 and tell a person to commit and push by hand. No person
+            # is here, and a retry never clears it (backlog#2761).
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
             NIGHTLY_CMDPID_FILE="$CMDPID_FILE" \
             POSTPLAN_FIRED_BY=automouse \
             timeout "$REMAINING_SECS" \
-                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3"' _ \
+                bash -c 'cd "$1" && exec "$2" --foreground --plan "$3" --allow-test-only' _ \
                     "$PP_WORKTREE" "$SELF_DIR/../post-plan-now" "$PLANS_DIR/$PLAN_NAME" \
                 >> "$LOG" 2>&1 || PP_STATUS=$?
+            # postplan-spawn: end
         fi
         unset POSTPLAN_REFUSAL_FILE
 
@@ -4194,6 +4323,16 @@ fi
             note_skip "$PLAN_SLUG had nothing to ship from its IBL5 worktree, so no PR was opened. It was moved to skipped/. Any jsb-native work left in the worktree is described in $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
         fi
         # postplan-rc13-nothing-to-ship: end
+        # postplan-rc14-detached-head: begin
+        # post-plan-now exit 14 = the worktree is on a detached HEAD, for example mid-rebase.
+        # It exits in about a second with the handoff present, which the breaker below would
+        # read as environmental and refund forever (backlog#2761). The worktree is kept.
+        if [ "$PP_STATUS" -eq 14 ]; then
+            PP_TERMINAL=1 # rc=14 is a verdict on the plan
+            dispose_plan_postplan_detached_head "$PLAN_NAME" "$PLAN_SLUG" "$PP_LOG_BEFORE"
+            note_skip "$PLAN_SLUG is on a detached HEAD, for example a rebase that never finished, so it did not ship. It was moved to skipped/ and its worktree was kept. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-$PLAN_SLUG.md"
+        fi
+        # postplan-rc14-detached-head: end
         # postplan-rc8-declined: begin
         # post-plan-now exit 8 = it declined a repeat hold (holdrepeat or held-unfixable
         # marker). Nothing ran, so a sub-minute exit with the handoff present is not environmental.
@@ -4213,6 +4352,18 @@ fi
             note_failure "The pre-fire check refused $PLAN_SLUG, so it did not ship. The try was counted. The full log has the failing check."
         fi
         # postplan-rc9-refused: end
+        # postplan-presync-refused: begin
+        # post-plan-now exit 1 with a "(presync <verdict>)" RESULT line = it refused a worktree
+        # with a rebase conflict or unsaved changes. It exits in seconds, but a refund would
+        # stop the queue here on every run, and a PR lookup would file the plan as done with
+        # its work unshipped.
+        PP_PRESYNC_REFUSAL=""
+        [ "$PP_STATUS" -ne 1 ] || PP_PRESYNC_REFUSAL=$(pp_log_presync_refusal "$PP_LOG_BEFORE") || PP_PRESYNC_REFUSAL=""
+        if [ -n "$PP_PRESYNC_REFUSAL" ]; then
+            PP_TERMINAL=1
+            dispose_presync_refused_plan "$PLAN_NAME" "$PLAN_SLUG" "$PP_PRESYNC_REFUSAL" "${PP_WORKTREE:-}"
+        fi
+        # postplan-presync-refused: end
         # postplan-prefire-could-not-run: begin
         # post-plan-now exit 10 with PREFIRE-COULD-NOT-RUN = a pre-fire check could not run
         # (prefire-verify exit 5). Within PREFIRE_REFUND_LIMIT: refund, defer this plan for the
@@ -4343,8 +4494,10 @@ fi
         # held-open PR is post-plan's normal terminal state, not a failure. The
         # loop dispositions it rather than re-claiming the plan next iteration.
         # Fail-closed: gh error, no PR, or CLOSED-only ⇒ today's behaviour.
+        # A presync refusal whose move to skipped/ failed is still queued here with its work
+        # unshipped, so an open PR does not make it done.
         PP_PR_URL=""
-        if [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && plan_still_queued; then
+        if [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && [ -z "$PP_PRESYNC_REFUSAL" ] && plan_still_queued; then
             PP_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
             if PP_PR=$(automouse_pr_state "$PP_BRANCH"); then
                 PP_PR_STATE="${PP_PR%% *}"

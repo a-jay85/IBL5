@@ -222,7 +222,7 @@ lookup_one() {
         --model "$CLAUDE_MODEL" --output-format json \
         --tools "WebSearch,WebFetch" --strict-mcp-config --setting-sources "" \
         --allowedTools "WebSearch,WebFetch" ) \
-        > "$src" 2> "$err" || rc=$? # claude-perm-ok: the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
+        > "$src" 2> "$err" || rc=$? # claude-perm-ok(--tools,--allowedTools): the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
     # The classifiers read stdout and stderr together; the JSON parse reads
     # stdout only, so a stderr warning cannot break it.
     out="$(cat "$src" "$err")"

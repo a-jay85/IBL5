@@ -31,6 +31,12 @@ def test_reinserts_live_manual_block_before_next_h2():
     assert out.index(MANUAL) < out.index("## Notes")
 
 
+def test_manual_block_goes_in_the_real_section_not_a_fenced_example():
+    body = "```markdown\n## Manual Testing\n\n## Example\n```\n\n" + BODY
+    out = carry_ci_blocks(body, body + "\n" + MANUAL + "\n")
+    assert out == body.replace("## Notes", MANUAL + "\n\n## Notes")
+
+
 def test_reinserts_live_manual_block_at_end_without_later_h2():
     body = "## Summary\n\nx\n\n## Manual Testing\n\n- [ ] **Row 1** look. vr: label=a\n"
     out = carry_ci_blocks(body, body + "\n" + MANUAL + "\n")

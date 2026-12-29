@@ -1145,7 +1145,7 @@ ew_run_claude() {
     local sid="$1" name="$2" prompt="$3"
     perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
       --session-id "$sid" --name "$name" --dangerously-skip-permissions \
-      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" # claude-perm-ok(--dangerously-skip-permissions): same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
 }
 
 # ew_verdict <out file> <exit code>: the verdict on the last non-empty line, or NO_VERDICT.

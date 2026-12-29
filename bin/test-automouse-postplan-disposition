@@ -994,8 +994,8 @@ else
     echo "ok: e2-no-continue-break-in-postpostplan"
 fi
 
-# e3: disposition is guarded by plan_still_queued (was [ -e "$NEXT_PLAN" ])
-if grep -qE '^[[:space:]]*if \[ "\$PP_PREFIRE_DEFERRED" -eq 0 \] && plan_still_queued; then' "$RUNNER"; then
+# e3: disposition is guarded by plan_still_queued, and skipped after a presync refusal
+if grep -qE '^[[:space:]]*if \[ "\$PP_PREFIRE_DEFERRED" -eq 0 \] && \[ -z "\$PP_PRESYNC_REFUSAL" \] && plan_still_queued; then' "$RUNNER"; then
     echo "ok: e3-next-plan-guard"
 else
     echo "FAIL: e3-next-plan-guard — missing plan_still_queued gate"

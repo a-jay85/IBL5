@@ -236,6 +236,704 @@ echo $(( X + 1 ))
 SH
 expect unvalidated_seam_not_flagged "$T/unvalidated.sh" 0
 
+# backlog#2354 item 1: a [[ ]] digit check that is not the first comparison.
+cat > "$T/and_pos.sh" <<'SH'
+#!/usr/bin/env bash
+[[ -n "$1" && "$1" =~ ^[0-9]+$ ]] || exit 2
+echo $(( $1 + 1 ))
+SH
+expect and_digit_check_flagged "$T/and_pos.sh" 1 3
+
+cat > "$T/or_glob.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ -z "$n" || ( "$n" = *[!0-9]* ) ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect or_group_glob_check_flagged "$T/or_glob.sh" 1 4
+
+# A ]] or && inside quotes, and a | or ( inside a regex, do not end the test.
+cat > "$T/quoted_close.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "$2" != " ]] && " && "$1" =~ ^[0-9]+$ ]] || exit 2
+echo $(( $1 + 1 ))
+SH
+expect quoted_close_does_not_end_test "$T/quoted_close.sh" 1 3
+
+cat > "$T/regex_meta.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "$2" =~ ^[^|]+(a|b)[(]x && "$1" =~ ^[0-9]+$ ]] || exit 2
+echo $(( $1 + 1 ))
+SH
+expect regex_metachars_do_not_end_test "$T/regex_meta.sh" 1 3
+
+# Words after the closing ]] are not part of the test.
+cat > "$T/after_close.sh" <<'SH'
+#!/usr/bin/env bash
+[[ -n "$1" ]] && echo "$1" =~ ^[0-9]+$
+echo $(( $1 + 1 ))
+SH
+expect words_after_close_ignored "$T/after_close.sh" 0
+
+cat > "$T/or_nz.sh" <<'SH'
+#!/usr/bin/env bash
+n="${1:-}"
+[[ -z $n || ! $n =~ ^[1-9][0-9]*$ ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect or_nonzero_validator_passes "$T/or_nz.sh" 0
+
+# A later ^[1-9] test must not clear a name that a digit check already marked.
+cat > "$T/later_nz.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*) exit 2 ;; esac
+[[ -n "$2" && "$1" =~ ^[1-9] ]] && echo big
+echo $(( $1 + 1 ))
+SH
+expect later_nonzero_test_does_not_clear "$T/later_nz.sh" 1 4
+
+# backlog#2354 item 2: ${2:?msg} and ${2?msg} are outside values.
+cat > "$T/req_colon.sh" <<'SH'
+#!/usr/bin/env bash
+DAYS="${2:?need days}"
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+echo $(( DAYS + 1 ))
+SH
+expect required_positional_flagged "$T/req_colon.sh" 1 4
+
+cat > "$T/req_plain.sh" <<'SH'
+#!/usr/bin/env bash
+case "${2?need days}" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( ${2?need days} + 1 ))
+SH
+expect required_positional_inline_flagged "$T/req_plain.sh" 1 3
+
+cat > "$T/req_fixed.sh" <<'SH'
+#!/usr/bin/env bash
+DAYS="${2:?need days}"
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+DAYS=$((10#${DAYS?}))
+echo $(( DAYS + 1 ))
+SH
+expect required_positional_normalized_passes "$T/req_fixed.sh" 0
+
+# backlog#2354 item 3: 0* beside *[!0-9]* in one arm rejects a leading zero.
+cat > "$T/zero_arm.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_star_reject_passes "$T/zero_arm.sh" 0
+
+cat > "$T/zero_pos_top.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+expect zero_star_positional_passes "$T/zero_pos_top.sh" 0
+
+# $1 means something else in each function, so one function's arm clears nothing.
+cat > "$T/zero_pos_fn.sh" <<'SH'
+#!/usr/bin/env bash
+need() { case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac; }
+later() { echo $(( $1 * 60 )); }
+need "$2" && later "$3"
+SH
+expect zero_star_positional_in_function_flagged "$T/zero_pos_fn.sh" 1 3
+
+# Near misses: 0* in its own arm, and patterns that only contain 0*.
+cat > "$T/zero_own_arm.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; 0*) echo padded ;; esac
+echo $(( n + 1 ))
+SH
+expect zero_star_own_arm_flagged "$T/zero_own_arm.sh" 1 4
+
+cat > "$T/ten_star.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in ''|*[!0-9]*|10*|*0*0) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+expect ten_star_flagged "$T/ten_star.sh" 1 4
+
+# A nested case on another name says nothing about the outer one.
+cat > "$T/zero_nested_case_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*) case "$2" in ''|*[!0-9]*) exit 3 ;; *[!0-9]*|0*) exit 4 ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_nested_case_flagged "$T/zero_nested_case_flagged.sh" 1 6
+
+# The outer arm still counts when a nested case follows it.
+cat > "$T/zero_arm_before_nested_case_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    *) case "$2" in x) exit 3 ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_before_nested_case_passes "$T/zero_arm_before_nested_case_passes.sh" 0
+
+# A ) in a trailing comment is not the end of a pattern list.
+cat > "$T/zero_arm_after_comment_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    all) echo all ;; # every row (slow)
+    ''|*[!0-9]*|0*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_after_comment_passes "$T/zero_arm_after_comment_passes.sh" 0
+
+# After shift, $1 is another value.
+cat > "$T/zero_shifted_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+shift
+case "$1" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+expect zero_shifted_positional_flagged "$T/zero_shifted_positional_flagged.sh" 1 5
+
+# set -- replaces every positional.
+cat > "$T/zero_set_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+set -- "$3"
+echo $(( $1 + 1 ))
+SH
+expect zero_set_positional_flagged "$T/zero_set_positional_flagged.sh" 1 4
+
+# A function that does not start its line has its own $1.
+cat > "$T/zero_inline_function_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+[ -n "$2" ] && later() { echo $(( $1 * 60 )); }
+later "$2"
+SH
+expect zero_inline_function_flagged "$T/zero_inline_function_flagged.sh" 1 3
+
+# getopts gives OPTARG a new value on each pass.
+cat > "$T/zero_optarg_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+while getopts a:b: o; do
+    case "$o" in
+        a) case "$OPTARG" in ''|*[!0-9]*|0*) exit 2 ;; esac ;;
+        b) echo $(( OPTARG + 1 )) ;;
+    esac
+done
+SH
+expect zero_optarg_flagged "$T/zero_optarg_flagged.sh" 1 5
+
+# The [[ ]] form of the same rejection.
+cat > "$T/zero_or_test_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ -z "$n" || "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_or_test_passes "$T/zero_or_test_passes.sh" 0
+
+# With && in the test, a padded number can pass.
+cat > "$T/zero_and_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$n" == 0* && -n "$2" ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_and_test_flagged "$T/zero_and_test_flagged.sh" 1 4
+
+# 0* on another name clears nothing.
+cat > "$T/zero_other_name_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$2" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_other_name_flagged "$T/zero_other_name_flagged.sh" 1 4
+
+# A quoted 0* is the literal text.
+cat > "$T/zero_quoted_star_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$n" == "0*" ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_quoted_star_flagged "$T/zero_quoted_star_flagged.sh" 1 4
+
+# A negated 0* accepts the padded value.
+cat > "$T/zero_negated_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || ! "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_negated_test_flagged "$T/zero_negated_test_flagged.sh" 1 4
+
+# Two tests may take two paths.
+cat > "$T/zero_separate_tests_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* ]] && exit 2; [[ "$n" == 0* ]] && echo padded
+echo $(( n + 1 ))
+SH
+expect zero_separate_tests_flagged "$T/zero_separate_tests_flagged.sh" 1 4
+
+# The [[ ]] form follows the same positional rule.
+cat > "$T/zero_or_positional_shift_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == *[!0-9]* || "$1" == 0* ]] && exit 2
+shift
+echo $(( $1 + 1 ))
+SH
+expect zero_or_positional_shift_flagged "$T/zero_or_positional_shift_flagged.sh" 1 4
+
+# A local of the same name in another function holds another value.
+cat > "$T/zero_two_locals_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+need() { local n="$1"; case "$n" in ''|*[!0-9]*|0*) return 1 ;; esac; }
+later() {
+    local n="$1"
+    case "$n" in ''|*[!0-9]*) return 1 ;; esac
+    echo $(( n * 60 ))
+}
+need "$1" && later "$2"
+SH
+expect zero_two_locals_flagged "$T/zero_two_locals_flagged.sh" 1 6
+
+# A name set again after the check holds another value.
+cat > "$T/zero_reassigned_name_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+n="$2"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+expect zero_reassigned_name_flagged "$T/zero_reassigned_name_flagged.sh" 1 6
+
+# A literal default with no leading zero is not a second value.
+cat > "$T/zero_default_then_set_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n=14
+[ $# -gt 0 ] && n="$1"
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+expect zero_default_then_set_passes "$T/zero_default_then_set_passes.sh" 0
+
+# The checked name is the first expansion in the case word.
+cat > "$T/zero_case_word_with_dollar_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "${1:?usage: $0 days}" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+expect zero_case_word_with_dollar_flagged "$T/zero_case_word_with_dollar_flagged.sh" 1 3
+
+# A # inside quotes does not hide the end of an arm.
+cat > "$T/zero_arm_after_quoted_hash_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    all) echo "all # rows" ;;
+    ''|*[!0-9]*|0*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_after_quoted_hash_passes "$T/zero_arm_after_quoted_hash_passes.sh" 0
+
+# An arm inside quoted text is not an arm.
+cat > "$T/zero_arm_in_quotes_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+case "$n" in
+    ''|*[!0-9]*) echo "x ;; *[!0-9]*|0*) y"; exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+expect zero_arm_in_quotes_flagged "$T/zero_arm_in_quotes_flagged.sh" 1 6
+
+# A test that only prints rejects nothing.
+cat > "$T/zero_or_test_note_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && echo note
+echo $(( n + 1 ))
+SH
+expect zero_or_test_note_flagged "$T/zero_or_test_note_flagged.sh" 1 4
+
+# An exit after the ; is not part of the rejection.
+cat > "$T/zero_or_test_later_exit_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+later() { [[ "$n" == *[!0-9]* || "$n" == 0* ]] && echo note; return 0; }
+echo $(( n + 1 ))
+SH
+expect zero_or_test_later_exit_flagged "$T/zero_or_test_later_exit_flagged.sh" 1 4
+
+# The word exit in a message rejects nothing.
+cat > "$T/zero_or_test_word_exit_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then echo "x; exit 2"; fi
+echo $(( n + 1 ))
+SH
+expect zero_or_test_word_exit_flagged "$T/zero_or_test_word_exit_flagged.sh" 1 4
+
+# A negated test sends the good value out.
+cat > "$T/zero_or_test_negated_if_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+if ! [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 0; fi
+echo $(( n + 1 ))
+SH
+expect zero_or_test_negated_if_flagged "$T/zero_or_test_negated_if_flagged.sh" 1 4
+
+# A test that runs only after another one does not always run.
+cat > "$T/zero_or_test_guarded_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ -n "$2" ]] && [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+expect zero_or_test_guarded_flagged "$T/zero_or_test_guarded_flagged.sh" 1 4
+
+# An exit in the else branch is for the good value.
+cat > "$T/zero_or_test_else_exit_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    echo note
+else
+    exit 2
+fi
+echo $(( n + 1 ))
+SH
+expect zero_or_test_else_exit_flagged "$T/zero_or_test_else_exit_flagged.sh" 1 8
+
+# The if form, over several lines.
+cat > "$T/zero_or_if_block_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+if [[ -z "$n" || "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    echo "bad value" >&2
+    exit 2
+fi
+echo $(( n + 1 ))
+SH
+expect zero_or_if_block_passes "$T/zero_or_if_block_passes.sh" 0
+
+# The brace form.
+cat > "$T/zero_or_brace_block_passes.sh" <<'SH'
+#!/usr/bin/env bash
+n="$1"
+[[ -z "$n" || "$n" == *[!0-9]* || "$n" == 0* ]] && { echo bad >&2; exit 2; }
+echo $(( n + 1 ))
+SH
+expect zero_or_brace_block_passes "$T/zero_or_brace_block_passes.sh" 0
+
+# set - and set -f also replace the positionals.
+cat > "$T/zero_set_dash_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+set - "$3"
+echo $(( $1 + 1 ))
+SH
+expect zero_set_dash_positional_flagged "$T/zero_set_dash_positional_flagged.sh" 1 4
+
+cat > "$T/zero_set_option_positional_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+set -f $2
+echo $(( $1 + 1 ))
+SH
+expect zero_set_option_positional_flagged "$T/zero_set_option_positional_flagged.sh" 1 4
+
+# ${N:=5} and ${N=5} are outside values too.
+cat > "$T/assign_default_case_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+case "${N:=5}" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( ${N:=5} + 1 ))
+SH
+expect assign_default_case_flagged "$T/assign_default_case_flagged.sh" 1 3
+
+# The same, in a [[ ]] test.
+cat > "$T/assign_default_test_flagged.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "${N=5}" =~ ^[0-9]+$ ]] || exit 2
+echo $(( ${N=5} + 1 ))
+SH
+expect assign_default_test_flagged "$T/assign_default_test_flagged.sh" 1 3
+
+# An exit that may not run rejects nothing, and neither does a case or an if that
+# may not run. Each body is lines 3 and up; the arithmetic is the last line.
+flagged_body() { # <name> <hit line>, script lines on stdin
+    { printf '#!/usr/bin/env bash\nn="$1"\n'; cat; } > "$T/$1.sh"
+    expect "$1" "$T/$1.sh" 1 "$2"
+}
+passing_body() { # <name>, script lines on stdin
+    { printf '#!/usr/bin/env bash\nn="$1"\n'; cat; } > "$T/$1.sh"
+    expect "$1" "$T/$1.sh" 0
+}
+
+# A pipe after the whole if or case keeps the exit in a subshell, wherever its arms end.
+flagged_body if_else_piped_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; else :; fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_else_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; else :; fi
+echo $(( n + 1 ))
+SH
+flagged_body if_elif_lines_piped_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+elif true; then
+    :
+fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_elif_lines_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+elif true; then
+    :
+fi
+echo $(( n + 1 ))
+SH
+flagged_body if_else_nested_piped_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+else
+    if true; then echo if; fi
+fi | cat
+echo $(( n + 1 ))
+SH
+passing_body if_else_nested_unpiped_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2
+else
+    if true; then echo if; fi
+fi
+echo $(( n + 1 ))
+SH
+flagged_body case_nested_piped_flagged 7 <<'SH'
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    5) case "$2" in a) : ;; esac ;;
+esac | cat
+echo $(( n + 1 ))
+SH
+passing_body case_nested_unpiped_passes <<'SH'
+case "$n" in
+    ''|*[!0-9]*|0*) exit 2 ;;
+    5) case "$2" in a) : ;; esac ;;
+esac
+echo $(( n + 1 ))
+SH
+# A # inside a [[ ]] pattern is text, so what follows it on the line is still read.
+flagged_body hash_in_regex_group_flagged 5 <<'SH'
+[[ $1 =~ ^(#|$) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_regex_blank_group_flagged 5 <<'SH'
+[[ $1 =~ ^( #|$) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_regex_after_bar_flagged 5 <<'SH'
+[[ $1 =~ ^(a|#) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body hash_in_extglob_flagged 5 <<'SH'
+[[ $1 == @(#|x) ]] || k="$n"
+case "$k" in *[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+passing_body hash_comment_after_test_passes <<'SH'
+[[ $1 =~ ^a ]] || true;# k="$n"
+echo "$n"
+[[ $1 == a ]] && (# n=$(( n + 1 ))
+:)
+SH
+flagged_body if_body_guarded_exit_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then [[ -n "$2" ]] && exit 2; echo warn; fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_or_block_exit_flagged 6 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    [[ -n "$2" ]] || { echo x; exit 2; }
+fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_subshell_exit_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then ( echo x; exit 2 ); fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_piped_exit_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2 | cat; fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_list_on_next_line_flagged 7 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    [ -n "$2" ] &&
+        exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+flagged_body brace_body_guarded_exit_flagged 4 <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && { [ -n "$2" ] && exit 2; }
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_if_flagged 4 <<'SH'
+[ -n "$2" ] && if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_brace_test_flagged 4 <<'SH'
+[ -n "$2" ] && { [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; }
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_case_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+[ -n "$2" ] && case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_case_in_brace_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+[ -n "$2" ] || { case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac; }
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_case_next_line_flagged 6 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+[ -n "$2" ] &&
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+flagged_body if_condition_assignment_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+if n="$2"; then echo $(( n + 1 )); fi
+SH
+
+flagged_body while_condition_assignment_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+while ! n="$2"; do :; done
+echo $(( n + 1 ))
+SH
+
+flagged_body elif_condition_assignment_flagged 6 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+if false; then :
+elif n=$(cat f); then :; fi
+echo $(( n + 1 ))
+SH
+
+flagged_body padded_arm_before_reject_flagged 4 <<'SH'
+case "$n" in [0-9]*[0-9]) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+passing_body if_body_message_then_exit_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    [ -t 2 ] && echo "bad (n); value"
+    echo "usage: $(basename "$0") N" >&2
+    exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+passing_body test_and_die_redirect_passes <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && die "bad" >&2
+echo $(( n + 1 ))
+SH
+
+passing_body case_after_list_passes <<'SH'
+[ -n "$2" ] && echo x; case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+passing_body zero_literal_arm_before_reject_passes <<'SH'
+case "$n" in 0|[1-9]*[1-9]) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+flagged_body guarded_brace_with_expansion_flagged 4 <<'SH'
+[ -n "$2" ] && { m=${3}; [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; }
+echo $(( n + 1 ))
+SH
+
+# A command split with a trailing backslash is still one command.
+flagged_body if_body_continued_exit_flagged 7 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    [ -n "$2" ] && \
+        exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+flagged_body if_body_continued_pipe_flagged 7 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    exit 2 \
+        | cat
+fi
+echo $(( n + 1 ))
+SH
+
+passing_body if_body_continued_message_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+    echo "bad value" \
+        "for N" >&2
+    exit 2
+fi
+echo $(( n + 1 ))
+SH
+
+# An arm above the reject that a padded number can match, whatever its shape.
+while IFS='~' read -r name arm; do
+    flagged_body "$name" 4 <<SH
+case "\$n" in $arm) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo \$(( n + 1 ))
+SH
+done <<'ARMS'
+literal_end_arm_flagged~*8
+literal_zero_end_arm_flagged~*0
+literal_padded_arm_flagged~08
+quoted_digit_arm_flagged~*"8"
+quoted_zero_glob_arm_flagged~"0"*
+zero_glob_arm_flagged~0*
+digit_class_arm_flagged~[[:digit:]]*
+extended_glob_arm_flagged~+([0-9])
+expansion_arm_flagged~"$2"
+ARMS
+
+passing_body non_number_arms_before_reject_pass <<'SH'
+case "$n" in ''|0|-h|--help|*.txt|"all"|[1-9]) : ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
 # A UTF-8 locale must not crash the scan on non-ASCII text. macOS awk exits 2
 # with "multibyte conversion failure" on an em-dash glued to name=$VAR (the
 # bin/test-merge-line-select shape). A crash also hides the hit on line 4.
@@ -251,12 +949,766 @@ else
     fail "utf8_locale_non_ascii_scanned (rc=$RC, want 1 with bytes.sh:4: ; output: $OUT)"
 fi
 
+# A comment line inside a [[ ]] if body must not crash gawk, the awk on the CI
+# runners. The gate exited 2 on this shape (bin/check-registry-trigger-rows).
+# Other awks pass either way, so gawk is used when it is installed.
+cat > "$T/comment_in_if_body.sh" <<'SH'
+line2="| 2026-09-16 | #9999 | class: foo | routed to: (section: Some Section, anchor: \"\"): text |"
+rest2="${line2#*, anchor: \"}"
+anchor2="${rest2%%\"*}"
+if [[ -n "$anchor2" ]]; then
+    echo "SELF-TEST FAIL: empty anchor should be empty string, got '$anchor2'" >&2
+section3="${head_part3##*(section: }"
+    # section3 changed means (section: was found
+    echo "SELF-TEST FAIL: absent (section: should leave section unchanged, got '$section3'" >&2
+SH
+if command -v gawk >/dev/null 2>&1; then
+    mkdir "$T/gawk-bin"
+    ln -s "$(command -v gawk)" "$T/gawk-bin/awk"
+    set +e; OUT=$(PATH="$T/gawk-bin:$PATH" "$SCRIPT" "$T/comment_in_if_body.sh" 2>&1); RC=$?; set -e
+    if [ "$RC" -eq 0 ]; then
+        pass comment_in_if_body_gawk
+    else
+        fail "comment_in_if_body_gawk (rc=$RC, want 0; output: $OUT)"
+    fi
+else
+    expect comment_in_if_body "$T/comment_in_if_body.sh" 0
+fi
+
 run_gate --bogus
 if [ "$RC" -eq 2 ]; then
     pass bogus_flag_exits_2
 else
     fail "bogus_flag_exits_2 (rc=$RC, want 2; output: $OUT)"
 fi
+
+# Text is not code: words in a message, a comment or a heredoc change nothing.
+flagged_body assignment_in_message_flagged 5 <<'SH'
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+echo "set only if DAYS=30 is too short"
+echo $(( DAYS + 1 ))
+SH
+flagged_body assignment_in_comment_flagged 5 <<'SH'
+[[ "$DAYS" =~ ^[0-9]+$ ]] || exit 2
+echo hi # only if DAYS=30 is too short
+echo $(( DAYS + 1 ))
+SH
+passing_body assignment_in_substitution_still_read <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo "$(m=5; echo "$m") $(( n + 1 ))"
+SH
+flagged_body heredoc_exit_flagged 8 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+  cat >&2 <<MSG
+exit 2 means a bad value
+MSG
+fi
+echo $(( n + 1 ))
+SH
+passing_body heredoc_then_real_exit_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then
+  cat >&2 <<MSG
+bad value
+MSG
+  exit 2
+fi
+echo $(( n + 1 ))
+SH
+flagged_body heredoc_expansion_still_read 5 <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+cat <<MSG
+next is $(( n + 1 ))
+MSG
+SH
+
+# An exit in a subshell or a pipeline does not leave the script.
+flagged_body case_in_subshell_flagged 4 <<'SH'
+( case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac )
+echo $(( n + 1 ))
+SH
+flagged_body case_in_multiline_subshell_flagged 6 <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)
+echo $(( n + 1 ))
+SH
+flagged_body case_piped_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac | cat
+echo $(( n + 1 ))
+SH
+flagged_body case_redirected_then_piped_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac 2>&1 | cat
+echo $(( n + 1 ))
+SH
+flagged_body case_background_flagged 4 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac &
+echo $(( n + 1 ))
+SH
+flagged_body case_after_and_subshell_flagged 4 <<'SH'
+[ -n "$2" ] && (case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac)
+echo $(( n + 1 ))
+SH
+flagged_body if_piped_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi | cat
+echo $(( n + 1 ))
+SH
+passing_body case_redirected_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac 2>/dev/null
+echo $(( n + 1 ))
+SH
+passing_body case_then_other_pipeline_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac; echo hi | cat
+echo $(( n + 1 ))
+SH
+
+# A list operator above still guards the check across comments and a lone brace.
+flagged_body guard_above_comment_flagged 6 <<'SH'
+[ -n "$2" ] &&
+# why
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+flagged_body guard_above_blank_flagged 6 <<'SH'
+[ -n "$2" ] &&
+
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body guard_above_brace_flagged 5 <<'SH'
+[ -n "$2" ] &&
+{ case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac; }
+echo $(( n + 1 ))
+SH
+passing_body comment_above_unguarded_passes <<'SH'
+[ -n "$2" ] && echo hi
+# why
+
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+
+# Quotes carry from one line to the next, and quoted or commented text is not code.
+flagged_body heredoc_mark_in_text_flagged 6 <<'SH'
+echo "usage: run <<EOF"
+n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $((n+1))
+cat <<EOF
+text
+EOF
+SH
+flagged_body heredoc_mark_in_comment_flagged 6 <<'SH'
+true # run <<EOF
+n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $((n+1))
+cat <<EOF
+text
+EOF
+SH
+flagged_body multi_line_awk_then_assign_flagged 7 <<'SH'
+x=$(awk '
+{print}
+' f); k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+passing_body multi_line_awk_then_count_passes <<'SH'
+x=$(awk '
+{print}
+' f); TOTAL=$(wc -l < f)
+echo $(( TOTAL + 1 ))
+SH
+flagged_body ansi_quote_apostrophe_flagged 5 <<'SH'
+x=$'don\'t'; k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body default_value_apostrophe_flagged 5 <<'SH'
+x="${x:-it's}"; k="$1"
+case "$k" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( k + 1 ))
+SH
+flagged_body reject_in_comment_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+true; # [[ $n == *[!0-9]* || $n == 0* ]] && exit 2
+echo $(( n + 1 ))
+SH
+flagged_body reject_in_string_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo 'case "$n" in 0*) exit 2 ;; esac'
+echo $(( n + 1 ))
+SH
+flagged_body case_in_substitution_flagged 7 <<'SH'
+x="$(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+# An earlier arm keeps a padded number from the reject only if it can match one.
+passing_body one_digit_arm_first_passes <<'SH'
+case "$n" in [0-9]) echo one ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+passing_body letter_arm_first_passes <<'SH'
+case "$n" in [a-z]*) exit 3 ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body two_digit_arm_first_flagged 4 <<'SH'
+case "$n" in [0-9][0-9]) echo two ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body digit_star_arm_first_flagged 4 <<'SH'
+case "$n" in [0-9]*) echo some ;; ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body nested_braces_in_checked_name_flagged 4 <<'SH'
+case "${1:?usage: ${0##*/} N}" in *[!0-9]*) exit 2 ;; esac
+echo $(( $1 + 1 ))
+SH
+
+# A ( inside ${...} is a pattern character and opens nothing.
+cat > "$T/paren_pattern_same_line.sh" <<'SH'
+base="${line%% (*}"; n="$1"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+expect paren_in_pattern_before_assignment_flagged "$T/paren_pattern_same_line.sh" 1 3
+
+# A command inside "$( )" runs, so its call sites and validators count.
+flagged_body call_in_quoted_substitution_flagged 5 <<'SH'
+secs() { echo $(( $1 * 86400 )); }
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo "secs: $(secs "$n")"
+SH
+flagged_body validator_in_quoted_substitution_flagged 5 <<'SH'
+is_num() { local v="${!1}"; case "$v" in ''|*[!0-9]*) echo no ;; *) echo yes ;; esac; }
+ok="$(is_num n)"; [ "$ok" = yes ] || exit 2
+echo $(( n + 1 ))
+SH
+passing_body call_in_single_quotes_passes <<'SH'
+secs() { echo $(( $1 * 86400 )); }
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo 'secs: $(secs "$n")'
+SH
+
+# A case inside "$( )" ends at its own esac and cannot reject for the script.
+flagged_body case_in_quoted_substitution_keeps_its_end_flagged 5 <<'SH'
+label="$(case "$n" in ''|*[!0-9]*) echo bad ;; *) echo ok ;; esac)"
+case "$2" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body case_in_quoted_substitution_over_lines_flagged 8 <<'SH'
+label="$(case "$n" in
+    ''|*[!0-9]*) echo 'no esac here' ;;
+    *) echo ok ;;
+esac)"
+case "$2" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body reject_in_quoted_substitution_flagged 5 <<'SH'
+label="$(case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac)"
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+
+# A heredoc delimiter can hold a hyphen, a dot or a blank.
+for word in "'END-A'" '"END.A"' "'END A'" 'END-A' '\END.A'; do
+    bare=${word//[\'\"\\]/}
+    { printf '%s\n' '#!/usr/bin/env bash' "cat <<$word" "don't" "$bare" 'k="$2"'
+      printf '%s\n' "case \"\$k\" in ''|*[!0-9]*) exit 2 ;; esac" 'echo $(( k + 1 ))'
+      printf '%s\n' "cat <<$word" "can't" "$bare"; } > "$T/heredoc_word.sh"
+    expect "heredoc_word_${word}_flagged" "$T/heredoc_word.sh" 1 7
+done
+flagged_body shift_is_not_a_heredoc_flagged 6 <<'SH'
+while [ $# -gt 1 ]; do (( bits = 1 << shift ))
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+k=1
+echo $(( n + 1 ))
+shift
+done
+SH
+
+# A redirect or an operator can follow esac or fi with no blank.
+for tail in '>/dev/null' ' 2>/dev/null' '</dev/null' '|cat' '&' '&&true' '||true'; do
+    { printf '%s\n' '#!/usr/bin/env bash' 'n="$1"' "case \"\$n\" in ''|*[!0-9]*) exit 2 ;; esac$tail" 'm="$2"'
+      printf '%s\n' "case \"\$m\" in ''|*[!0-9]*|0*) exit 2 ;; esac" 'echo $(( n + 1 ))'; } > "$T/glued.sh"
+    expect "esac${tail}_ends_the_case_flagged" "$T/glued.sh" 1 6
+done
+flagged_body piped_reject_case_glued_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac|cat
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+flagged_body piped_reject_if_glued_flagged 4 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi|cat
+echo $(( n + 1 ))
+SH
+passing_body redirected_reject_case_glued_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac>/dev/null
+echo $(( n + 1 ))
+SH
+passing_body redirected_reject_if_glued_passes <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi>/dev/null
+echo $(( n + 1 ))
+SH
+
+# An exit in a subshell that spans lines does not leave the script, so a reject there
+# clears the name only up to the end of that subshell.
+flagged_body multiline_subshell_reject_flagged 9 <<'SH'
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo ok
+)
+echo $(( n + 1 ))
+SH
+flagged_body multiline_subshell_reject_test_flagged 7 <<'SH'
+(
+    cd /tmp
+    [[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2
+)
+echo $(( n + 1 ))
+SH
+flagged_body multiline_group_piped_reject_flagged 7 <<'SH'
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} 2>&1 | cat
+echo $(( n + 1 ))
+SH
+flagged_body multiline_group_piped_on_next_line_flagged 8 <<'SH'
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} \
+    | cat
+echo $(( n + 1 ))
+SH
+flagged_body piped_loop_reject_flagged 7 <<'SH'
+printf 'x\n' | while read -r line; do
+    echo "$line"
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+done
+echo $(( n + 1 ))
+SH
+flagged_body piped_loop_after_line_break_flagged 8 <<'SH'
+printf 'x\n' |
+while read -r line; do
+    echo "$line"
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+done
+echo $(( n + 1 ))
+SH
+flagged_body background_if_reject_flagged 7 <<'SH'
+if true; then
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+fi &
+echo $(( n + 1 ))
+SH
+flagged_body reject_use_after_the_closer_flagged 6 <<'SH'
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo ok ); echo $(( n + 1 ))
+SH
+passing_body reject_guards_the_rest_of_its_subshell_passes <<'SH'
+(
+    cd /tmp
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 ))
+)
+SH
+flagged_body use_before_the_reject_in_a_subshell_flagged 5 <<'SH'
+(
+    cd /tmp
+    echo $(( n + 1 ))
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+)
+SH
+passing_body reject_after_a_closed_subshell_passes <<'SH'
+( cd /tmp
+  case "$1" in (a) echo a ;; b) echo b ;; esac
+)
+printf 'x\n' | while read -r line; do
+    echo "$line"
+done
+{
+    echo start
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+} >/dev/null
+echo $(( n + 1 ))
+SH
+passing_body reject_in_an_arm_of_a_plain_case_passes <<'SH'
+case "$#" in
+    1)
+        [[ "$n" =~ ^(a|b)$ ]] && echo x
+        case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac ;;
+    *) exit 1 ;;
+esac
+echo $(( n + 1 ))
+SH
+
+# Both quote forms of a plain number are the same value.
+passing_body single_quoted_plain_value_keeps_the_reject_passes <<'SH'
+m=''
+m="$1"
+case "$m" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( m + 1 ))
+SH
+flagged_body single_quoted_padded_value_counts_flagged 6 <<'SH'
+m='010'
+m="$1"
+case "$m" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( m + 1 ))
+SH
+
+# A string or a comment is text, so it neither ends a case nor holds a pattern of it.
+flagged_body esac_in_a_string_does_not_end_the_case_flagged 7 <<'SH'
+case "$n" in
+    help) echo "see esac docs" ;;
+    ''|*[!0-9]*) exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_comment_flagged 6 <<'SH'
+case "$n" in
+    ''|*[!0-9]*) exit 2 ;; # TODO also reject 0?*
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_message_flagged 6 <<'SH'
+case "$n" in
+    ''|*[!0-9]*) echo "not a number (0[0-9] is octal)"; exit 2 ;;
+esac
+echo $(( n + 1 ))
+SH
+flagged_body zero_pattern_in_a_comment_of_a_hidden_case_flagged 7 <<'SH'
+out="$(
+    case "$n" in ''|*[!0-9]*) echo bad ;; # and 0?*
+    esac
+)"
+echo $(( n + 1 ))
+SH
+
+# shift, set and a function definition in a comment or a string do not move the positionals.
+cat > "$T/moves_word_in_text.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac   # no shift here, no set -- and no f() either
+echo "do not shift or set -- here; no f() here"
+echo $(( $1 + 1 ))
+SH
+expect moves_word_in_text_passes "$T/moves_word_in_text.sh" 0
+cat > "$T/shift_after_paren.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in ''|*[!0-9]*|0*) exit 2 ;; esac
+[ -n "$2" ] &&shift
+echo $(( $1 + 1 ))
+SH
+expect shift_right_after_operator_flagged "$T/shift_after_paren.sh" 1 4
+
+# A digit check in a quoted script counts for the arithmetic in it.
+flagged_body test_in_quoted_script_flagged 3 <<'SH'
+trap '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))' EXIT
+SH
+flagged_body case_in_quoted_script_flagged 6 <<'SH'
+docker exec x bash -c '
+case "$n" in ""|*[!0-9]*) exit 2 ;; esac
+# next
+echo $(( n + 1 ))
+'
+SH
+flagged_body copy_in_quoted_script_flagged 3 <<'SH'
+bash -c 'set -e; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))' _ "$n"
+SH
+flagged_body copy_at_start_of_quoted_script_flagged 3 <<'SH'
+bash -c 'm="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))' _ "$n"
+SH
+flagged_body copy_at_start_of_eval_script_flagged 3 <<'SH'
+eval 'm=$1; [[ "$m" =~ ^[0-9]+$ ]] && echo $(( m + 1 ))'
+SH
+passing_body copy_at_start_that_normalizes_passes <<'SH'
+bash -c 'm="$1"; [[ "$m" =~ ^[0-9]+$ ]] || exit 2; m=$((10#$m)); echo $(( m + 1 ))' _ "$n"
+SH
+passing_body label_at_start_of_message_passes <<'SH'
+m=5
+[[ "$m" =~ ^[0-9]+$ ]] || exit 2
+echo "m=$1"
+echo $(( m + 1 ))
+SH
+passing_body quoted_script_that_rejects_zero_passes <<'SH'
+bash -c 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+passing_body quoted_test_that_rejects_zero_passes <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; echo $(( n + 1 ))'
+SH
+passing_body quoted_script_that_normalizes_passes <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] || exit 2; n=$((10#$n)); echo $(( n + 1 ))'
+SH
+flagged_body quoted_reject_does_not_clear_the_code_flagged 5 <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+bash -c 'case "$n" in *[!0-9]*|0*) exit 2 ;; esac; n=$((10#$n))'
+echo $(( n + 1 ))
+SH
+passing_body digit_check_in_comment_passes <<'SH'
+:   # [[ "$n" =~ ^[0-9]+$ ]] and case "$n" in *[!0-9]*) ;; esac
+echo $(( n + 1 ))
+SH
+
+passing_body quoted_script_that_sets_the_name_passes <<'SH'
+bash -c 'set -e; TOTAL=$(wc -l < f); [[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+passing_body first_word_of_ssh_script_sets_the_name_passes <<'SH'
+ssh host 'TOTAL=$(wc -l < f); [[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+passing_body multi_line_quoted_script_that_sets_the_name_passes <<'SH'
+docker exec x bash -c '
+TOTAL=$(wc -l < f)
+
+# next
+case "$TOTAL" in ""|*[!0-9]*) exit 2 ;; esac
+echo $((TOTAL + 1))
+'
+SH
+passing_body builtins_in_quoted_scripts_set_the_name_passes <<'SH'
+bash -c 'read -r ROWS < f; [[ "$ROWS" =~ ^[0-9]+$ ]] && echo $((ROWS + 1))'
+bash -c 'for K in 1 2; do [[ "$K" =~ ^[0-9]+$ ]] && echo $((K + 1)); done'
+bash -c 'printf -v PAD %s 5; [[ "$PAD" =~ ^[0-9]+$ ]] && echo $((PAD + 1))'
+SH
+flagged_body another_quoted_script_does_not_set_the_name_flagged 4 <<'SH'
+bash -c 'TOTAL=$(wc -l < f); echo "$TOTAL"'
+bash -c '[[ "$TOTAL" =~ ^[0-9]+$ ]] && echo $((TOTAL + 1))'
+SH
+flagged_body quoted_loop_over_arguments_flagged 3 <<'SH'
+bash -c 'for K in "$@"; do [[ "$K" =~ ^[0-9]+$ ]] && echo $((K + 1)); done' _ "$n"
+SH
+flagged_body quoted_copy_after_own_value_flagged 3 <<'SH'
+bash -c 'm=5; m="$1"; [[ "$m" =~ ^[0-9]+$ ]] && echo $((m + 1))' _ "$n"
+SH
+
+# Each quoted script is checked as a program of its own.
+flagged_body reject_in_another_quoted_script_does_not_count_flagged 4 <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))'
+SH
+flagged_body base10_in_another_quoted_script_does_not_count_flagged 4 <<'SH'
+bash -c 'n=$((10#$n)); echo "$n"'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_arm_that_only_prints_flagged 3 <<'SH'
+bash -c 'set -e; case "$n" in ""|*[!0-9]*) exit 2 ;; 0*) echo padded ;; esac; echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_glob_after_the_case_flagged 3 <<'SH'
+bash -c 'set -e; case "$n" in ""|*[!0-9]*) exit 2 ;; esac; ls 0*; echo $(( n + 1 ))'
+SH
+flagged_body quoted_script_that_opens_with_case_flagged 3 <<'SH'
+bash -c 'case "$n" in ""|*[!0-9]*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+flagged_body quoted_zero_test_that_does_not_exit_flagged 3 <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] || exit 2; [[ "$n" == *[!0-9]* || "$n" == 0* ]] && echo note; echo $(( n + 1 ))'
+SH
+flagged_body double_quoted_script_with_escapes_flagged 3 <<'SH'
+bash -c "case \"\$n\" in *[!0-9]*) exit 2 ;; esac; echo \$(( n + 1 ))"
+SH
+flagged_body script_with_a_spliced_quote_flagged 3 <<'SH'
+bash -c 'case "$n" in '\'''\''|*[!0-9]*) exit 2 ;; esac; echo $(( n + 1 ))'
+SH
+passing_body quoted_reject_over_several_lines_passes <<'SH'
+bash -c '[[ "$n" == *[!0-9]* || "$n" == 0* ]] && {
+    exit 2
+}; echo $(( n + 1 ))'
+SH
+passing_body marker_after_the_closing_quote_passes <<'SH'
+bash -c '[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))' # octal-ok: the caller strips zeros
+SH
+
+# A long quoted script takes time in step with its length. When every quote was found
+# by walking back to the start, this one took close to a minute.
+{
+    printf '#!/usr/bin/env bash\nn="$1"\nbash -c '\''\n'
+    for ((k = 0; k < 4000; k++)); do
+        printf 'case "$n" in *[!0-9]*) echo "a" "b" "c" ;; esac\n'
+    done
+    printf 'echo $(( n + 1 ))\n'\''\n'
+} > "$T/long_quoted_script.sh"
+began=$SECONDS
+expect long_quoted_script_flagged "$T/long_quoted_script.sh" 1 4004
+took=$((SECONDS - began))
+if [ "$took" -le 10 ]; then pass long_quoted_script_is_quick; else fail "long_quoted_script_is_quick (${took}s)"; fi
+
+# Cutting the front off a checked name can leave a leading zero, as in 202608 to 08.
+flagged_body prefix_cut_after_the_reject_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+n=${n#????}
+echo $(( n + 1 ))
+SH
+flagged_body prefix_cut_on_the_line_of_the_reject_flagged 3 <<'SH'
+[[ "$n" == *[!0-9]* || "$n" == 0* ]] && exit 2; n="${n##*0}"; echo $(( n + 1 ))
+SH
+passing_body prefix_cut_before_the_reject_passes <<'SH'
+n=${n#v}; case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 ))
+SH
+passing_body suffix_cut_after_the_reject_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+n=${n%??}
+echo $(( n + 1 ))
+SH
+
+# Only the whole name after the ) of a subshell is a use outside it.
+passing_body name_inside_a_word_after_the_subshell_passes <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ) && echo done
+SH
+passing_body reject_right_after_the_open_paren_passes <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 )) ) # done
+SH
+flagged_body reject_right_after_the_open_paren_stays_inside_flagged 6 <<'SH'
+(
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+echo $(( n + 1 )) )
+echo $(( n + 2 ))
+SH
+passing_body name_in_a_comment_after_the_subshell_passes <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ) # n is done
+SH
+flagged_body name_after_the_subshell_flagged 6 <<'SH'
+(
+    :
+    case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+    echo $(( n + 1 )) ); echo $(( n + 2 ))
+SH
+
+# bash runs a $( ) in the body of an unquoted heredoc, so a check in it counts.
+flagged_body case_in_heredoc_substitution_flagged 4 <<'SH'
+cat <<EOF
+wait: $(case "$n" in ''|*[!0-9]*) echo none ;; *) echo $(( n * 60 )) ;; esac)
+EOF
+SH
+flagged_body multi_line_heredoc_substitution_flagged 7 <<'SH'
+cat <<EOF
+it's "open: $(
+    case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+    # the wait
+    echo $(( n * 60 )))
+EOF
+SH
+flagged_body heredoc_test_counts_for_later_code_flagged 6 <<'SH'
+cat <<EOF
+$([[ "$n" =~ ^[0-9]+$ ]] && echo digits)
+EOF
+echo $(( n + 1 ))
+SH
+passing_body heredoc_substitution_that_rejects_zero_passes <<'SH'
+cat <<EOF
+wait: $(case "$n" in ''|*[!0-9]*|0[0-9]*) echo none ;; *) echo $(( n * 60 )) ;; esac)
+EOF
+SH
+passing_body check_in_heredoc_text_passes <<'SH'
+cat <<EOF
+usage: $(basename "$0") [[ "$n" =~ ^[0-9]+$ ]] and case "$n" in *[!0-9]*) no ;; esac
+EOF
+echo $(( n + 1 ))
+SH
+flagged_body quote_in_heredoc_text_opens_nothing_flagged 7 <<'SH'
+x="$(cat <<EOF
+don't say "$(date)
+EOF
+)"
+[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))
+SH
+passing_body heredoc_text_calls_no_function_passes <<'SH'
+mins() { echo $(( $1 / 60 )); }
+n="$1"
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+cat <<EOF
+mins "$n"
+EOF
+SH
+
+# eval runs its string in the current shell.
+flagged_body check_in_eval_string_flagged 4 <<'SH'
+eval '[[ "$n" =~ ^[0-9]+$ ]] || exit 2'
+echo $(( n + 1 ))
+SH
+flagged_body check_in_double_quoted_eval_flagged 4 <<'SH'
+eval "case \"\$n\" in ''|*[!0-9]*) exit 2 ;; esac"
+echo $(( n + 1 ))
+SH
+flagged_body check_in_multi_line_eval_flagged 7 <<'SH'
+if true; then eval '
+    # digits only
+    case "$n" in ""|*[!0-9]*) exit 2 ;; esac
+'; fi
+echo $(( n + 1 ))
+SH
+passing_body eval_that_rejects_zero_passes <<'SH'
+eval 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac'
+echo $(( n + 1 ))
+SH
+passing_body eval_before_operator_that_rejects_zero_passes <<'SH'
+eval 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac;' || exit 2
+echo $(( n + 1 ))
+SH
+passing_body eval_that_sets_base_ten_passes <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+eval 'n=$((10#$n))'
+echo $(( n + 1 ))
+SH
+passing_body eval_named_in_text_passes <<'SH'
+echo "run eval '[[ "'$n'" =~ ^[0-9]+$ ]]'"
+echo $(( n + 1 ))
+SH
+# The scan of a quoted script starts from its own lines, whatever an eval above it did.
+flagged_body check_in_script_below_eval_flagged 6 <<'SH'
+eval "$(ssh-agent -s)"
+bash -c '
+case "$1" in ""|*[!0-9]*) exit 2 ;; esac
+echo $(($1+1))
+' _ "$1"
+SH
+
+# A pipe on a continuation line still puts the exit in a subshell.
+flagged_body case_piped_on_continuation_line_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac \
+    | cat
+echo $(( n + 1 ))
+SH
+flagged_body if_piped_on_continuation_line_flagged 5 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi \
+    | cat
+echo $(( n + 1 ))
+SH
+passing_body case_with_continued_or_list_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac \
+    || exit 3
+echo $(( n + 1 ))
+SH
+
+# A # line may close a string that is still open. The code after it runs.
+flagged_body code_after_quote_closed_on_hash_line_flagged 7 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+x=$(printf '
+# header'); n="$2"
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+echo $(( n + 1 ))
+SH
+passing_body text_of_quoted_hash_line_passes <<'SH'
+x='
+# [[ "$n" =~ ^[0-9]+$ ]]'; y=2
+echo $(( n + 1 ))
+SH
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

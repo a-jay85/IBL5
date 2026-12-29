@@ -1,6 +1,6 @@
 ---
 description: Rivalries module, scoring franchise and GM head-to-head pairs and rendering league, pair, GM, and Team-card views.
-last_verified: 2026-10-29
+last_verified: 2026-12-29
 ---
 
 # Rivalries

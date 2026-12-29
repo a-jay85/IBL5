@@ -1,6 +1,6 @@
 ---
 description: Docker setup, dependency management, testing commands, and database connection details.
-last_verified: 2026-10-29
+last_verified: 2026-12-29
 ---
 
 # IBL5 Development Environment Setup

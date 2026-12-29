@@ -1170,6 +1170,8 @@ stack_instructions() {  # <file>: each place that tells the reader to start a lo
     local lead="$set(cd [^&;\`]+ && )?$set((ba|z)?sh )?(\./)?"
     local verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute|[Bb]ring up|[Ss]pin up|[Ll]aunch|[Bb]oot)' re
     # \001 marks a line from a code fence, where the command itself is the instruction.
+    # Every tool here runs in the C locale. grep cuts its match by bytes, which can split a
+    # character, and BSD tr stops at a split character in a UTF-8 locale.
     re="^"$'\001'"$lead$start.{0,60}"
     re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Yy]ou (will )?(need|have) to |[Aa]nd )[*]{0,2}"
     re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?$lead$start.{0,60}"
@@ -1197,7 +1199,7 @@ stack_instructions() {  # <file>: each place that tells the reader to start a lo
         /^[ \t]*($|#|\||[-*+] |[0-9]+[.)] )/ { flush() }
         { seg = seg $0 " " }
         /^[ \t]*#+[ \t]/ { flush() }  # a heading ends with its line
-        END { flush() }' "$1" | LC_ALL=C tr -s '[:blank:]' ' ' | LC_ALL=C grep -aoE -- "$re" | tr -d '\001'
+        END { flush() }' "$1" | LC_ALL=C tr -s '[:blank:]' ' ' | LC_ALL=C grep -aoE -- "$re" | LC_ALL=C tr -d '\001'
     codes=("${PIPESTATUS[@]}")
     # grep exits 1 when it finds nothing, which is the good answer here.
     [ "${codes[0]}${codes[1]}${codes[3]}" = 000 ] && [ "${codes[2]}" -le 1 ]
@@ -1216,7 +1218,7 @@ gather_context() {  # writes $WORK/context
             REFUSALS+=("names a shared context file that is missing: $name")
             continue
         fi
-        hit=$(stack_instructions "$PLANS_DIR/$name" | sed -n 1p) || REFUSALS+=("$UNREADABLE")
+        hit=$(stack_instructions "$PLANS_DIR/$name" | LC_ALL=C sed -n 1p) || REFUSALS+=("$UNREADABLE")
         [ -z "$hit" ] || REFUSALS+=("a shared context file starts a local stack: $name: ${hit:0:60}")
         [ ! -s "$WORK/context" ] || printf '\n\n' >> "$WORK/context"  # dry-run-ok: this run's temp dir
         # dry-run-ok: writes only to this run's temp dir, which on_exit removes

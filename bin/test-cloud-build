@@ -2421,6 +2421,33 @@ EOF
     done
 }
 
+# grep cuts its match by bytes, which can split a character. The next tool must not choke on it.
+case_shared_stack_split_char() {
+    local loc="" name all a arrows
+    # GNU tr reads bytes in every locale, so only BSD tr shows the old bug.
+    all=$(locale -a 2>/dev/null) || all=""
+    for name in C.UTF-8 en_US.UTF-8 C.utf8 en_US.utf8; do
+        if grep -qxF -- "$name" <<< "$all"; then loc=$name; break; fi
+    done
+    if [ -z "$loc" ]; then
+        echo "SKIP: shared-stack split character: NO UTF-8 LOCALE on this machine, so nothing was checked"
+        return 0
+    fi
+    a=$(printf 'a%.0s' {1..58})
+    arrows=$(printf '→%.0s' {1..25})
+    for name in "$a→ then test." "a$arrows then test."; do
+        new_env
+        mk_plan 'Add one test.'
+        printf 'Run bin/wt-up %s\n' "$name" > "$P/demo-shared-context.md"
+        OUT=$(cb_env LC_ALL="$loc" LANG="$loc" -- "$CB" demo --dry-run 2>&1)
+        RC=$?
+        h_eq "shared-stack split character ${name:0:3}: exit 3" 3 "$RC"
+        h_contains "shared-stack split character ${name:0:3}: the real reason" "$OUT" \
+            'refuse: a shared context file starts a local stack: demo-shared-context.md: Run bin/wt-up a'
+        h_not_contains "shared-stack split character ${name:0:3}: no false tool error" "$OUT" 'a text tool failed'
+    done
+}
+
 case_shared_stack() {  # a shared context file that tells the reader to start a local stack is refused
     local body
     for body in 'Run `bin/wt-up foo` before the tests.' \
@@ -2484,7 +2511,7 @@ case_shared_stack() {  # a shared context file that tells the reader to start a 
 }
 
 ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
-    model state state-gh dry-run creds payload shared-stack shared-stack-unreadable fire secret
+    model state state-gh dry-run creds payload shared-stack shared-stack-split-char shared-stack-unreadable fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused poll-other-run poll-locked
     poll-env wait-cmd docs bare-env)

@@ -535,6 +535,8 @@ case_bash_guard_for_split_denies() {
         'F="a b"; F=x true; for f in $F; do :; done'
         'F="a b"; (F=(x y)); for f in $F; do :; done'
         'F="a b"; export F; for f in $F; do :; done'
+        'F="a b"; export G="F=x"; for f in $F; do :; done'
+        'F="a b"; : $(( ${#F} == 1 )); for f in $F; do :; done'
         'F="a b"; case $1 in x) echo;; esac; for f in $F; do :; done'
         'X=$(F="a b"; for f in $F; do echo $f; done)'
         # A closed function, if, loop or test before the loop hides nothing.
@@ -571,6 +573,10 @@ case_bash_guard_for_split_allows() {
     new_sandbox
     local c
     local -a allow=(
+        'F="a b"; export "F=x"; for f in $F; do :; done'
+        "F='a b'; typeset -g 'F=x'; for f in \$F; do :; done"
+        'F="a b"; : $(( F = 1 )); for f in $F; do :; done'
+        'F="a b"; : $((F++)); for f in $F; do :; done'
         'F="a b"; for f in ${=F}; do :; done'
         'F="a b"; for f in ${(s: :)F}; do :; done'
         'F="a b"; for f in ${#F}; do :; done'

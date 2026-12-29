@@ -432,7 +432,10 @@ if [ -n "$cmd" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
           output($s)
         }
         sub expand { # after a $; returns the text and the variable when the whole string comes through
-          if ($t =~ /\G\(\(/gc) { skip_to("(", ")"); $t =~ /\G\)/gc or exit; return "x" }
+          if ($t =~ /\G\(\(/gc) { # $(( F = 1 )) and F++ set the name too
+            my $b = pos $t; skip_to("(", ")"); $t =~ /\G\)/gc or exit;
+            forget(substr($t, $b, pos($t) - $b) =~ /($N)\s*(?:[-+*\/%&|^<>]*=(?!=)|\+\+|--)/g); return "x";
+          }
           return sub_shell() if $t =~ /\G\(/gc;
           if ($t =~ /\G\{/gc) {
             my $b = pos $t; $t =~ /\G#/gc;
@@ -588,6 +591,8 @@ if [ -n "$cmd" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
             else {
               (my $u = $w) =~ s/^(["\x27])(.*)\1$/$2/s;
               forget($1) if $u =~ /^($N)(?:\?|$)/ && $cmd !~ /^(?:export|readonly)$/;
+              # export "F=x": the quotes hide the assignment from the match above.
+              forget($1) if $decl && $u =~ /^($N)\+?=/;
             }
             $close->("{") if $shut;
           }

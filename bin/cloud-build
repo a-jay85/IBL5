@@ -1153,20 +1153,27 @@ stack_instructions() {  # <file>: each place that tells the reader to start a lo
     local start='(bin/wt-stack start|bin/wt-up)([.,;)]?( |`|$))' set='([A-Z_][A-Z0-9_]*=[^ `]* )*'
     # A command can carry NAME=value settings, a cd and a shell name before the script.
     local lead="$set(cd [^&;\`]+ && )?$set((ba|z)?sh )?(\./)?"
-    local verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute)' re
+    local verb='([Rr]un|[Ss]tart|[Uu]se|[Ee]xecute|[Bb]ring up|[Ss]pin up|[Ll]aunch|[Bb]oot)' re
     # \001 marks a line from a code fence, where the command itself is the instruction.
     re="^"$'\001'"$lead$start.{0,60}"
     re+="|(^ ?([-*+] |[0-9]+[.)] )?(\[[ x]\] )?|[.;:,(] |[*][*] |[Tt]hen |[Ff]irst |[Mm]ust |[Ss]hould |[Pp]lease |[Yy]ou |[Yy]ou (will )?(need|have) to |[Aa]nd )[*]{0,2}"
     re+="${verb}[*]{0,2}(( [a-z]+){0,4}:?[*]{0,2} ?\(?|( [^.;]{0,90})? (after|worktree stack [(]) ?)\`?$lead$start.{0,60}"
     LC_ALL=C awk -v lead="^${lead//\\/\\\\}bin/(wt-up|wt-stack start)" "$FENCE_AWK"'
         # Quoted text is background: a "..." string, or a code span that does not start with a command.
-        function flush(    part, k, i, s) {
+        function flush(    part, k, i, s, c) {
             k = split(seg, part, "`")
             for (i = 1; i <= k; i++) {
                 if (i % 2 == 0 && i < k && part[i] !~ lead) part[i] = ""
                 s = s (i > 1 ? "`" : "") part[i]
             }
             gsub(/"[^"]*"/, "\"\"", s)
+            # A list item that is only the command is marked like a fence line. A longer
+            # regex for this makes BSD grep crash.
+            if (match(s, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ x]\][ \t]+)?`/)) {
+                c = substr(s, RLENGTH + 1)
+                sub(/[.;,]?[ \t]*$/, "", c)
+                if (c ~ lead && c ~ /^[^`]*`$/) { sub(/`$/, "", c); s = "\001" c }
+            }
             if (seg != "") print s
             seg = ""
         }

@@ -248,6 +248,8 @@ case_rules() {
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
     rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
+    rule_case 'stack bare list item' '1. `bin/wt-stack start demo`' 'starts a local stack'
+    rule_case 'stack bring up' 'Bring up the stack: `bin/wt-up demo`.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
     rule_case 'run wt-preview' 'Run `bin/wt-preview demo` so the owner can compare both views.' 'starts a local stack'
     rule_case 'wt-preview of a PR' 'Then `bin/wt-preview #3890`.' 'starts a local stack'

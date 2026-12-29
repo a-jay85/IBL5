@@ -95,6 +95,7 @@ from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
+from harness import visible_text
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
@@ -2379,6 +2380,9 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
     dep_caught_up = False
     refused: list[tuple[int, str, str]] = []
     rederived_for = -1  # attempt slot whose restarted checks were already re-read
+    # (sha, reds, attempt) that a no-change attempt left red
+    given_up: tuple[str, set[str], int] | None = None
+    rerun_names: set[str] = set()  # checks whose failed job the probe really restarted
 
     while True:
         kind, names = cifix.triage(outcome.failed)
@@ -2449,11 +2453,11 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 break
             all_red_names = list(outcome.failed)
             refs = cifix.failed_job_refs(gh.pr_checks_json(pr), all_red_names)
-            seen_run_ids = set()
+            rerun_ok: dict[str, bool] = {}
             for run_id, _job_id in refs.values():
-                if run_id not in seen_run_ids:
-                    seen_run_ids.add(run_id)
-                    gh.run_rerun_failed(run_id)
+                if run_id not in rerun_ok:
+                    rerun_ok[run_id] = gh.run_rerun_failed(run_id)
+            rerun_names = {n for n, (run_id, _job_id) in refs.items() if rerun_ok[run_id]}
             # Re-watch
             if mode != "replay":
                 for _ in range(10):
@@ -2492,8 +2496,12 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 return sha, probe_outcome
             if probe_outcome.exit_code != 8:
                 return sha, probe_outcome
-            # Probe still red — continue loop
+            # Probe still red — continue loop. When the attempt changed nothing, remember its
+            # reds, so the stop below can skip a second paid attempt on the same ones. A
+            # refused body proposal keeps its retry: the fixer can correct the body it wrote.
             outcome = probe_outcome
+            if last == "no-change" and not any(a == attempt for a, _r, _t in refused):
+                given_up = (sha, set(names), attempt)
             last = None
             continue
 
@@ -2575,6 +2583,21 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             outcome = _rederive_unsettled(log, worktree, pr, sha, outcome,
                                           unsettled_names, run_started)
             continue
+
+        # No-change stop: the merged, remote-head and restarted-check gates above have run,
+        # so these are finished reds on the commit the fixer already gave up on.
+        if given_up and given_up[0] == sha and set(names) <= given_up[1]:
+            reran = [n for n in names if n in rerun_names]
+            not_rerun = [n for n in names if n not in rerun_names]
+            note = f"ci-fix stopped - attempt {given_up[2]} changed nothing"
+            if reran:
+                note += f"; still red after a rerun: {', '.join(reran)}"
+            if not_rerun:
+                note += f"; still red, not rerun: {', '.join(not_rerun)}"
+            note += f"; {attempt} LLM attempt(s) spent"
+            log(f"phase7 {note}")
+            trail.append(note)
+            break
 
         # Fix attempt
         fix_dir = os.path.join(out_dir, f"ci-fix-{attempt + 1}")
@@ -2810,7 +2833,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         survivors = survivors or list(outcome.failed)
     if survivors:
         _post_ci_survivor(gh, pr, survivors, trail, probed, refused, log, replies=replies)
-    log(f"phase7 ci-fix: ceiling reached - {len(trail)} attempt(s), survivors={survivors}")
+    log(f"phase7 ci-fix: ceiling reached - {attempt} attempt(s), survivors={survivors}")
     return sha, outcome
 
 
@@ -4834,17 +4857,32 @@ _TAIL_LINE_LEN = 160
 _TAIL_MAX = 300
 _CMD_MAX = 160
 
+# A character of a value after `bearer`, and what may stand between the two.
+_VALUE = r"""(?:[^\s"'`<>\[\](){}\\,]|\\/)"""
+_GLUE = r"""(?:\\(?:u[0-9a-f]{4}|[nrt])|[\s:\\"'`<\[({]|=>?|[\])}](?=\s*[:=]))"""
+
+# No rule needs a word edge: in JSON a line break is `\n`, so an `n` stands before the
+# secret. `*` counts as a part of a value, so one the scan masked only in part goes whole.
 _REDACT_RULES = (
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), r"\1***@"),
-    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "***"),
-    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "***"),
-    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
+    (re.compile(r"(:(?:\\?/){2})[^/\s]+@"), r"\1***@"),
+    # After a letter, as in `highs_leaderboard_pagination`, the rest must hold a capital, a digit
+    # or a `*`. Every token does. The letter of an escape such as `\n` does not count.
+    (re.compile(r"(?:(?<![A-Za-z])|(?<=\\[A-Za-z])|(?=gh[pousr]_[a-z_.-]{0,200}[A-Z0-9*]))"
+                r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
+    (re.compile(r"github_pat_[A-Za-z0-9_*]{20,}"), "***"),
+    # The word `token` stays when a value follows it: gitleaks needs it as a key name. After
+    # only blanks, the next word counts as a value if it has a digit or 20 characters.
+    (re.compile(rf"""(?i)(bearer(?:(?:{_GLUE}+|[_-]?)tokens?(?:\s*(?!\s){_GLUE}+"""
+                rf"""|\s+(?={_VALUE}*\d|{_VALUE}{{20}}))|{_GLUE}+"""
+                rf"""|(?={_VALUE}{{0,30}}\d)(?={_VALUE}{{20}}))){_VALUE}+"""), r"\1***"),
 )
 _STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
 def _redact(text: str) -> str:
-    """Strip credentials from text that is about to reach the RESULT line, block, or DM."""
+    """Strip credentials from text that is about to reach the RESULT line, block, or DM.
+    Invisible characters go first, because a rule cannot see a value past one."""
+    text = visible_text.plain(text)
     for pattern, repl in _REDACT_RULES:
         text = pattern.sub(repl, text)
     return text

@@ -288,9 +288,9 @@ def _record_failure_context(res: RunResult, e: HarnessError) -> None:
     """Copy the failing command and its output tail from a HarnessError onto the result.
     Both fields are redacted before storage. res.error stays raw in memory for the
     classifiers; _finish redacts it when writing result.json."""
-    res.error_cmd = _redact(e.cmd) or None
+    res.error_cmd = public_cut.stored(e.cmd) or None
     # Mask the whole output, then keep its tail: a cut can leave half a secret behind.
-    res.error_output_tail = _redact(cut_output(e.full_output, OUTPUT_KEEP, tail=True)) or None
+    res.error_output_tail = public_cut.stored(e.full_output, OUTPUT_KEEP) or None
 
 
 
@@ -1506,11 +1506,11 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
         log(f"phase4.5: thread ingestion failed ({e.kind}: {e.detail}); continuing, "
             "condition (11) keeps the hold")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
-               "error": _redact(f"{e.kind}: {e.detail}")}
+               "error": public_cut.stored(f"{e.kind}: {e.detail}")}
     except Exception as e:  # noqa: BLE001 - never block the run on this step
         log(f"phase4.5: thread ingestion failed ({e!r}); continuing")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
-               "error": _redact(repr(e))}
+               "error": public_cut.stored(repr(e))}
     if outcome_log_path:
         try:
             rows = gh.review_threads_all(pr)
@@ -3202,13 +3202,13 @@ def _write_sticky(gh, pr, body: str, log) -> str:
     A scan that ran masks every finding it can place, also when another one has no place.
     Only when the scan did not run at all is the body posted with just the token patterns
     masked: withholding it would drop the hold lines that keep a held PR from merging."""
-    body = sticky_mask.redact(body)
     try:
         body = sticky_mask.mask(body)
     except secret_scan.SecretNotLocated as exc:
         body = exc.masked
         log(f"sticky: one finding has no place in the text for PR #{pr}; every other one is masked")
     except secret_scan.ScanUnavailable as exc:
+        body = sticky_mask.redact(body)
         log(f"sticky: secret scan could not run for PR #{pr} ({exc}); token patterns masked only")
     result = gh.pr_sticky_verdict(pr, body)
     dispatch = getattr(gh, "dispatch_settle", None)

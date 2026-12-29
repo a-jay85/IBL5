@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import itertools
 import os
 import re
 import stat
@@ -18,6 +19,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HARNESS_ROOT))
 sys.path.insert(0, HARNESS_ROOT)
 
 from harness import owner_intent, slim_review
+from harness.adapters import llm as llm_adapter
 
 AGENT_DEF = os.path.join(REPO_ROOT, ".claude", "agents", "pr-slim-reviewer.md")
 
@@ -95,6 +97,24 @@ def test_seat_tools_read_only(tmp_path):
     names = {n.strip() for n in line.split(":", 1)[1].split(",")}
     for tool in ("Bash", "Write", "Edit", "NotebookEdit"):
         assert tool in names, tool
+
+
+@pytest.mark.parametrize("diff_bytes", [200, slim_review.DIFF_INLINE_CAP + 1],
+                         ids=["inline", "spilled"])
+def test_seat_loads_no_connectors(tmp_path, diff_bytes):
+    header = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+"
+    diff = header + "y" * diff_bytes + "\n"
+    llm = _RecordingLlm()
+    slim_review.run(llm, str(tmp_path), diff, "", 1, "t", "b", "", None)
+    kw = llm.calls[0][3]
+    assert ("add_dirs" in kw) == (diff_bytes > slim_review.DIFF_INLINE_CAP)
+    assert kw["minimal_context"] is True
+    argv = llm_adapter._tooled_argv(
+        "opus", agent=kw["agent"], allowed_tools=kw["allowed_tools"],
+        denied_tools=kw["denied_tools"], add_dirs=kw.get("add_dirs", ()),
+        append_system_prompt=None, setting_sources="user,project", max_turns=1,
+        minimal_context=kw["minimal_context"])
+    assert "--strict-mcp-config" in argv
 
 
 def test_prompt_carries_security_checklist():
@@ -256,7 +276,8 @@ def test_under_cap_run_passes_no_add_dirs(tmp_path):
     slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None)
     kw = llm.calls[0][3]
     assert "add_dirs" not in kw
-    assert sorted(kw) == ['agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)
+    assert sorted(kw) == ['agent', 'allowed_tools', 'cwd', 'denied_tools',
+                          'minimal_context'], sorted(kw)
 
 
 def test_over_cap_prompt_names_diff_file_and_ranges():
@@ -610,6 +631,99 @@ def test_digest_after_last_nit_never_folds_into_it(tmp_path):
     rec = slim_review.run(_RecordingLlm(reply=_VERDICT_BLOCK + _BLOCK), str(tmp_path), "d",
                           "", 1, "T", "B", "", None)
     assert rec["nits"] == ["`a.py:1` tidy this"]
+
+
+_MALFORMED_REASONS = ("duplicate MERGE DIGEST block", "unterminated MERGE DIGEST block",
+                      "MERGE DIGEST block holds verdict lines")
+
+
+@pytest.mark.parametrize("tail, reason", [
+    ("MERGE DIGEST:\n**What changed:** x\n**Why:** y\nmore why\n**Watch:** z\n",
+     "unterminated MERGE DIGEST block"),
+    ("MERGE DIGEST:\n**What changed:** x\n**Why:** y\n**Watch:** z\nEND MERGE DIGEST\n"
+     "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n**Watch:** z\nEND MERGE DIGEST\n",
+     "duplicate MERGE DIGEST block"),
+], ids=["unterminated", "duplicate"])
+def test_malformed_digest_after_verdict_never_folds_into_nit(tail, reason):
+    rest, digest = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS:\n- `a:1` nit\n" + tail)
+    rec = slim_review.parse(rest)
+    assert rec["nits"] == ["`a:1` nit"]
+    assert rec["degraded"] == ""
+    assert digest == {"rows": [], "degraded": reason}
+
+
+def test_malformed_digest_after_empty_nits_header_reads_ready():
+    rest, digest = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+        "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n**Watch:** z\n")
+    rec = slim_review.parse(rest)
+    assert digest["degraded"] == "unterminated MERGE DIGEST block"
+    assert rec == {"verdict": "READY", "important": [], "nits": [], "degraded": ""}
+
+
+@pytest.mark.parametrize("second, reason", [
+    # The headers repeat too, and parse() stops at a repeated header before it counts verdicts.
+    ("VERDICT: READY\nIMPORTANT: none\nNITS: none\n", "duplicate IMPORTANT header"),
+    ("VERDICT: READY\n", "missing or duplicated VERDICT line"),
+], ids=["whole-verdict-block", "verdict-line-only"])
+def test_verdict_lines_inside_digest_still_hold(second, reason):
+    rest, digest = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+        "MERGE DIGEST:\n**What changed:** x\n" + second + "END MERGE DIGEST\n")
+    assert digest["degraded"] == "MERGE DIGEST block holds verdict lines"
+    assert slim_review.parse(rest)["degraded"] == reason
+
+
+def test_malformed_digest_keeps_findings():
+    tail = ("IMPORTANT:\nMERGE DIGEST:\n**What changed:** x\n"
+            "- `a.php:3` SQL unbound\nNITS: none\n")
+    rest, _ = slim_review.split_digest("VERDICT: NOT READY\n" + tail)
+    rec = slim_review.parse(rest)
+    assert rec["important"] == ["`a.php:3` SQL unbound"]
+    assert rec["degraded"] == ""
+    rest, _ = slim_review.split_digest("VERDICT: READY\n" + tail)
+    assert slim_review.parse(rest)["degraded"] == "READY with important findings"
+
+
+def test_malformed_digest_keeps_prose_before_label():
+    rest, _ = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+        "MERGE DIGEST:\nThis query is unbound\n**Watch:** z\n")
+    assert slim_review.parse(rest)["degraded"] == "NITS header followed by prose"
+
+
+def test_malformed_digest_keeps_prose_after_a_blank_line():
+    # A blank line ends the label's paragraph. What follows may be a finding, so it holds.
+    rest, digest = slim_review.split_digest(
+        "VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+        "MERGE DIGEST:\n**What changed:** x\n\nThis query is unbound\n")
+    assert digest["degraded"] == "unterminated MERGE DIGEST block"
+    assert "This query is unbound" in rest.splitlines()
+    assert slim_review.parse(rest)["degraded"] == "NITS header followed by prose"
+
+
+def test_split_digest_unicode_line_break_keeps_verdict():
+    rest, digest = slim_review.split_digest(
+        "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n"
+        "**Watch:** z\u2028VERDICT: NOT READY\nEND MERGE DIGEST\n")
+    assert digest["degraded"] == "MERGE DIGEST block holds verdict lines"
+    assert "VERDICT: NOT READY" in rest.splitlines()
+
+
+def test_malformed_digest_keeps_every_verdict_line():
+    pieces = ("MERGE DIGEST:", "END MERGE DIGEST", "**Why:** y", "- item", "VERDICT: READY",
+              "IMPORTANT:", "NITS: none", "loose prose", "")
+    protected = {"- item", "VERDICT: READY", "IMPORTANT:", "NITS: none"}
+    checked = 0
+    for combo in itertools.product(pieces, repeat=4):
+        rest, digest = slim_review.split_digest("\n".join(combo))
+        if digest["degraded"] not in _MALFORMED_REASONS:
+            continue
+        checked += 1
+        assert ([ln for ln in rest.splitlines() if ln in protected]
+                == [ln for ln in combo if ln in protected]), combo
+    assert checked > 0
 
 
 def test_seat_labels_match_fidelity():

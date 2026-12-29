@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use Repositories\Contracts\SalaryCapRepositoryInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Tests\WideUnit\Mocks\MockDatabase;
@@ -43,7 +44,9 @@ class TradeOfferTest extends TestCase
         $cashRepoStub = $cashRepo ?? self::createStub(TradeCashRepositoryInterface::class);
         $cashConsiderationRepoStub = $cashConsiderationRepo ?? self::createStub(BuyoutLedgerRepositoryInterface::class);
 
-        return new class ($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, $discord, $cashRepoStub, $cashConsiderationRepoStub) extends TradeOffer {
+        $salaryCapRepoStub = self::createStub(SalaryCapRepositoryInterface::class);
+
+        return new class ($offerRepository, $assetRepository, $validator, $cashHandler, $commonRepo, $season, $discord, $cashRepoStub, $cashConsiderationRepoStub, $salaryCapRepoStub) extends TradeOffer {
             // @phpstan-ignore constructor.missingParentCall (intentional: TradeOffer's real constructor wires concrete Season/TradeValidator/CashTransactionHandler/Discord against a live DB; this double skips it to inject test stubs directly)
             public function __construct(
                 TradeOfferRepositoryInterface $offerRepository,
@@ -55,6 +58,7 @@ class TradeOfferTest extends TestCase
                 ?Discord $discord,
                 TradeCashRepositoryInterface $cashRepo,
                 BuyoutLedgerRepositoryInterface $cashConsiderationRepo,
+                SalaryCapRepositoryInterface $salaryCapRepo,
             ) {
                 // Skip parent constructor — inject directly
                 $this->db = new MockDatabase();
@@ -66,6 +70,7 @@ class TradeOfferTest extends TestCase
                 $this->season = $season;
                 $this->cashHandler = $cashHandler;
                 $this->validator = $validator;
+                $this->salaryCapRepository = $salaryCapRepo;
                 $this->discord = $discord;
                 $this->logger = \Logging\LoggerFactory::getChannel('trade');
             }
@@ -383,6 +388,84 @@ class TradeOfferTest extends TestCase
         $offerRepository->expects($this->once())->method('insertTradeItem')->willReturn(1);
 
         $result = $this->makePassingOffer($offerRepository, $this->assetsKnownOnlyById(), false)
+            ->createTradeOffer($tradeData);
+
+        $this->assertTrue($result['success']);
+    }
+
+    /** @return array<string, array{int, array<int, string>, array<int, string>}> */
+    public static function sameAssetTwiceOnOneSide(): array
+    {
+        return [
+            'offering side player' => [2, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']],
+            'listening side player' => [0, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']],
+            'offering side pick' => [2, [0 => '100', 1 => '100'], [0 => '0', 1 => '0']],
+            'same id spelled two ways' => [2, [0 => '100', 1 => '0100'], [0 => '1', 1 => '1']],
+        ];
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    #[DataProvider('sameAssetTwiceOnOneSide')]
+    public function testRefusesTheSameAssetCheckedTwiceOnOneSide(int $switchCounter, array $index, array $type): void
+    {
+        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = $index;
+        $tradeData['type'] = $type;
+
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->never())->method('generateNextTradeOfferId');
+        $offerRepository->expects($this->never())->method('insertTradeItem');
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
+            ->createTradeOffer($tradeData);
+
+        $this->assertSame(['success' => false, 'error' => TradeOffer::REPEATED_ASSET_ERROR], $result);
+    }
+
+    /** @return array<string, array{array<int, string>, array<int, string>}> */
+    public static function differentAssets(): array
+    {
+        return [
+            'two players' => [[0 => '100', 1 => '200'], [0 => '1', 1 => '1']],
+            'a pick and a player with the same id' => [[0 => '100', 1 => '100'], [0 => '0', 1 => '1']],
+        ];
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    #[DataProvider('differentAssets')]
+    public function testSavesDifferentAssetsFromOneSide(array $index, array $type): void
+    {
+        $this->assertSavesTwoRows(2, $index, $type);
+    }
+
+    public function testSavesTheSamePlayerOnceOnEachSide(): void
+    {
+        $this->assertSavesTwoRows(1, [0 => '100', 1 => '100'], [0 => '1', 1 => '1']);
+    }
+
+    /**
+     * @param array<int, string> $index
+     * @param array<int, string> $type
+     */
+    private function assertSavesTwoRows(int $switchCounter, array $index, array $type): void
+    {
+        $tradeData = $this->makeTradeData($switchCounter, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = $index;
+        $tradeData['type'] = $type;
+
+        $offerRepository = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepository->expects($this->once())->method('generateNextTradeOfferId')->willReturn(1);
+        $offerRepository->expects($this->exactly(2))->method('insertTradeItem')->willReturn(1);
+
+        $result = $this->makePassingOffer($offerRepository, $this->assetsForEveryId(), false)
             ->createTradeOffer($tradeData);
 
         $this->assertTrue($result['success']);
@@ -725,44 +808,38 @@ class TradeOfferTest extends TestCase
         $this->assertTrue($result['success']);
     }
 
-    // ── Characterization pin — PRE-IMPL — do not edit ────────────
+    // ── Cap pins through TradeOffer's default calculator ─────────
 
     /**
-     * Exposes the protected calculateSalaryCapData() for the characterization pin.
-     * The test double sets only the four props that method reads; it never sets
-     * tradeCapCalculator (added later) — the Phase-4 delegator must tolerate this.
+     * Cap-pin subject: team totals by name, player salaries by id, in-season or
+     * offseason, and caller-supplied new cash.
+     *
+     * @param array<string, int> $teamTotals
+     * @param array<int, int> $salaries
+     * @param array{cashSentToThem: int, cashSentToMe: int} $cashConsiderations
      */
     private function makeCapPinSubject(
-        \Repositories\Contracts\TeamIdentityRepositoryInterface $commonRepo,
-        BuyoutLedgerRepositoryInterface $cashConsiderationRepo,
-        Season $season,
-        TradeValidator $validator
+        array $teamTotals = [],
+        array $salaries = [],
+        bool $advances = false,
+        array $cashConsiderations = ['cashSentToThem' => 0, 'cashSentToMe' => 0],
     ): TradeOfferCapPinDouble {
-        return new TradeOfferCapPinDouble($commonRepo, $cashConsiderationRepo, $season, $validator);
+        $salaryCapRepo = self::createStub(SalaryCapRepositoryInterface::class);
+        $total = static fn (string $team): int => $teamTotals[$team] ?? 0;
+        $salary = static fn (int $pid): int => $salaries[$pid] ?? 0;
+        $salaryCapRepo->method($advances ? 'getTeamNextYearSalary' : 'getTeamTotalSalary')->willReturnCallback($total);
+        $salaryCapRepo->method($advances ? 'getPlayerNextYearSalary' : 'getPlayerCurrentSalary')->willReturnCallback($salary);
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn($advances);
+        $validator = self::createStub(TradeValidator::class);
+        $validator->method('getCurrentSeasonCashConsiderations')->willReturn($cashConsiderations);
+
+        return new TradeOfferCapPinDouble($salaryCapRepo, $season, $validator);
     }
 
-    /**
-     * @return array{cy: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int}
-     */
-    private function makeDiscriminatorRow(): array
-    {
-        // yr1=100, yr2=500: yr1 ≠ yr2 proves cy-offset changes the sum
-        return ['cy' => 1, 'salary_yr1' => 100, 'salary_yr2' => 500, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0];
-    }
-
-    /** V1: advances=true → cy 1→2 → yr2=500 per team */
     public function testCapPinCalculateSalaryCapDataAdvancesTrue(): void
     {
-        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn(1);
-        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
-        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturn([$this->makeDiscriminatorRow()]);
-        $season = self::createStub(Season::class);
-        $season->method('advancesContractYears')->willReturn(true);
-        $validator = self::createStub(TradeValidator::class);
-        $validator->method('getCurrentSeasonCashConsiderations')->willReturn(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
-
-        $subject = $this->makeCapPinSubject($commonRepo, $cashConsiderationRepo, $season, $validator);
+        $subject = $this->makeCapPinSubject(['Lakers' => 500, 'Celtics' => 500], advances: true);
 
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => 500, 'partnerCurrentSeasonCapTotal' => 500, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
@@ -770,19 +847,9 @@ class TradeOfferTest extends TestCase
         );
     }
 
-    /** V2: advances=false → cy stays 1 → yr1=100 per team */
     public function testCapPinCalculateSalaryCapDataAdvancesFalse(): void
     {
-        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn(1);
-        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
-        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturn([$this->makeDiscriminatorRow()]);
-        $season = self::createStub(Season::class);
-        $season->method('advancesContractYears')->willReturn(false);
-        $validator = self::createStub(TradeValidator::class);
-        $validator->method('getCurrentSeasonCashConsiderations')->willReturn(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
-
-        $subject = $this->makeCapPinSubject($commonRepo, $cashConsiderationRepo, $season, $validator);
+        $subject = $this->makeCapPinSubject(['Lakers' => 100, 'Celtics' => 100]);
 
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => 100, 'partnerCurrentSeasonCapTotal' => 100, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
@@ -790,102 +857,33 @@ class TradeOfferTest extends TestCase
         );
     }
 
-    /** V3: self-trade (offeringTeam === listeningTeam) zeroes sent keys despite checked contracts */
+    /** Self-trade (offeringTeam === listeningTeam) zeroes sent keys despite checked players. */
     public function testCapPinSelfTradeZeroesCapSentKeys(): void
     {
-        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn(1);
-        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
-        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturn([]);
-        $season = self::createStub(Season::class);
-        $season->method('advancesContractYears')->willReturn(false);
-        $validator = self::createStub(TradeValidator::class);
-        $validator->method('getCurrentSeasonCashConsiderations')->willReturn(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
-
-        $subject = $this->makeCapPinSubject($commonRepo, $cashConsiderationRepo, $season, $validator);
+        $subject = $this->makeCapPinSubject(['Lakers' => 1100], [1 => 500, 2 => 600]);
         $tradeData = $this->makeTradeData(1, 2);
         $tradeData['offeringTeam'] = 'Lakers';
         $tradeData['listeningTeam'] = 'Lakers';
         $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['index'] = [0 => '1', 1 => '2'];
         $tradeData['type'] = [0 => '1', 1 => '1'];
-        $tradeData['contract'] = [0 => '500', 1 => '600'];
 
         $this->assertSame(
-            ['userCurrentSeasonCapTotal' => 500, 'partnerCurrentSeasonCapTotal' => 600, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
+            ['userCurrentSeasonCapTotal' => 1100, 'partnerCurrentSeasonCapTotal' => 1100, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
             $subject->exposeCalculateSalaryCapData($tradeData)
         );
     }
 
-    /** V4: cash record CY-offset row summed into cap total alongside contracts */
-    public function testCapPinCashRecordCyOffsetIncludedInTotal(): void
-    {
-        // advances=true → cy 1→2 → yr2=500 per team; contracts 300 (user), 400 (partner)
-        // user total = 300+500=800, partner total = 400+500=900, sent = 300, received = 400
-        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn(1);
-        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
-        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturn([$this->makeDiscriminatorRow()]);
-        $season = self::createStub(Season::class);
-        $season->method('advancesContractYears')->willReturn(true);
-        $validator = self::createStub(TradeValidator::class);
-        $validator->method('getCurrentSeasonCashConsiderations')->willReturn(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
-
-        $subject = $this->makeCapPinSubject($commonRepo, $cashConsiderationRepo, $season, $validator);
-        $tradeData = $this->makeTradeData(1, 2);
-        $tradeData['check'] = [0 => 'on', 1 => 'on'];
-        $tradeData['type'] = [0 => '1', 1 => '1'];
-        $tradeData['contract'] = [0 => '300', 1 => '400'];
-
-        $this->assertSame(
-            ['userCurrentSeasonCapTotal' => 800, 'partnerCurrentSeasonCapTotal' => 900, 'userCapSentToPartner' => 300, 'partnerCapSentToUser' => 400],
-            $subject->exposeCalculateSalaryCapData($tradeData)
-        );
-    }
-
-    // ── Additive cap-math pins (gaps the V1–V4 pins above do not cover) ──
-    // V1–V4 pin self-trade zeroing, both cy branches, and the cash-record
-    // cy-offset. The pins below add: the switchCounter checked/unchecked split,
-    // the empty-offer boundary, the new-cash-consideration direction (both ways),
-    // and the null-team-id fallback. No DB, no Discord.
-
-    /**
-     * Build a cap-pin subject with no cash records, in-season (advances=false),
-     * a fixed tid, and caller-supplied new-cash considerations.
-     *
-     * @param array{cashSentToThem: int, cashSentToMe: int} $cashConsiderations
-     */
-    private function makeNoCashRecordSubject(array $cashConsiderations, ?int $tid = 1): TradeOfferCapPinDouble
-    {
-        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
-        $commonRepo->method('getTidFromTeamname')->willReturn($tid);
-        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
-        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturn([]);
-        $season = self::createStub(Season::class);
-        $season->method('advancesContractYears')->willReturn(false);
-        $validator = self::createStub(TradeValidator::class);
-        $validator->method('getCurrentSeasonCashConsiderations')->willReturn($cashConsiderations);
-
-        return $this->makeCapPinSubject($commonRepo, $cashConsiderationRepo, $season, $validator);
-    }
-
-    /**
-     * Pins the switchCounter boundary AND the checked/unchecked split for the
-     * sent/received keys: user contracts are indices < switchCounter, partner
-     * contracts are indices >= switchCounter; only "on"-checked contracts add to
-     * the sent/received totals while ALL contracts add to the season totals.
-     */
+    /** Only "on"-checked rows add to sent/received; rows below switchCounter belong to the offering side. */
     public function testCapPinMultiPlayerSplitAcrossSwitchCounter(): void
     {
-        $subject = $this->makeNoCashRecordSubject(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
+        $subject = $this->makeCapPinSubject(['Lakers' => 1700, 'Celtics' => 1000], [1 => 500, 2 => 1200, 3 => 700, 4 => 300]);
 
-        // switchCounter=2 (indices 0,1 = user), fieldsCounter=4 (indices 2,3 = partner)
         $tradeData = $this->makeTradeData(2, 4);
         $tradeData['check'] = [0 => 'on', 1 => null, 2 => 'on', 3 => null];
+        $tradeData['index'] = [0 => '1', 1 => '2', 2 => '3', 3 => '4'];
         $tradeData['type'] = [0 => '1', 1 => '1', 2 => '1', 3 => '1'];
-        $tradeData['contract'] = [0 => '500', 1 => '1200', 2 => '700', 3 => '300'];
 
-        // user total = 500+1200=1700, sent = 500 (only index 0 checked)
-        // partner total = 700+300=1000, received = 700 (only index 2 checked)
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => 1700, 'partnerCurrentSeasonCapTotal' => 1000, 'userCapSentToPartner' => 500, 'partnerCapSentToUser' => 700],
             $subject->exposeCalculateSalaryCapData($tradeData)
@@ -895,18 +893,16 @@ class TradeOfferTest extends TestCase
     /** Boundary: an empty offer (no players, no cash) freezes all four keys to 0. */
     public function testCapPinEmptyOfferAllZeros(): void
     {
-        $subject = $this->makeNoCashRecordSubject(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
-
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => 0, 'partnerCurrentSeasonCapTotal' => 0, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
-            $subject->exposeCalculateSalaryCapData($this->makeTradeData())
+            $this->makeCapPinSubject()->exposeCalculateSalaryCapData($this->makeTradeData())
         );
     }
 
     /** New cash the user SENDS raises the user total and lowers the partner total. */
     public function testCapPinCashSentToThemRaisesUserLowersPartner(): void
     {
-        $subject = $this->makeNoCashRecordSubject(['cashSentToThem' => 250, 'cashSentToMe' => 0]);
+        $subject = $this->makeCapPinSubject(cashConsiderations: ['cashSentToThem' => 250, 'cashSentToMe' => 0]);
 
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => 250, 'partnerCurrentSeasonCapTotal' => -250, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
@@ -917,7 +913,7 @@ class TradeOfferTest extends TestCase
     /** New cash the user RECEIVES lowers the user total and raises the partner total. */
     public function testCapPinCashSentToMeLowersUserRaisesPartner(): void
     {
-        $subject = $this->makeNoCashRecordSubject(['cashSentToThem' => 0, 'cashSentToMe' => 400]);
+        $subject = $this->makeCapPinSubject(cashConsiderations: ['cashSentToThem' => 0, 'cashSentToMe' => 400]);
 
         $this->assertSame(
             ['userCurrentSeasonCapTotal' => -400, 'partnerCurrentSeasonCapTotal' => 400, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
@@ -925,19 +921,14 @@ class TradeOfferTest extends TestCase
         );
     }
 
-    /**
-     * Negative/fallback: when getTidFromTeamname() returns null (e.g. an unknown
-     * or Free-Agents team), the `?? 0` fallback resolves the tid to 0 and the cap
-     * math proceeds without exception.
-     */
-    public function testCapPinNullTeamIdResolvesToZero(): void
+    public function testCapDataNeedsASalaryCapRepositoryOrACalculator(): void
     {
-        $subject = $this->makeNoCashRecordSubject(['cashSentToThem' => 0, 'cashSentToMe' => 0], tid: null);
+        $subject = new TradeOfferCapPinDouble(null, self::createStub(Season::class), self::createStub(TradeValidator::class));
 
-        $this->assertSame(
-            ['userCurrentSeasonCapTotal' => 0, 'partnerCurrentSeasonCapTotal' => 0, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
-            $subject->exposeCalculateSalaryCapData($this->makeTradeData())
-        );
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessageIs('TradeOffer needs a salary cap repository or a cap calculator');
+
+        $subject->exposeCalculateSalaryCapData($this->makeTradeData());
     }
 
     /**
@@ -954,25 +945,22 @@ class TradeOfferTest extends TestCase
 }
 
 /**
- * Test double for the characterization pin: exposes the protected
- * calculateSalaryCapData() without going through the real constructor.
- * Sets only the four props that method reads; never sets tradeCapCalculator
- * (added in Phase 4) — the fallback delegator must tolerate this.
+ * Test double for the cap pins: exposes the protected calculateSalaryCapData()
+ * without the real constructor. Sets only what that method reads and never sets
+ * tradeCapCalculator, so the fallback delegator builds it.
  *
  * @phpstan-import-type TradeFormData from \Trading\TradeOffer
  */
 class TradeOfferCapPinDouble extends TradeOffer
 {
-    // @phpstan-ignore constructor.missingParentCall (test double: skip real ctor, inject the four cap collaborators directly)
+    // @phpstan-ignore constructor.missingParentCall (test double: skip real ctor, inject the three cap collaborators directly)
     public function __construct(
-        \Repositories\Contracts\TeamIdentityRepositoryInterface $commonRepo,
-        \Trading\Contracts\BuyoutLedgerRepositoryInterface $cashConsiderationRepo,
+        ?SalaryCapRepositoryInterface $salaryCapRepo,
         Season $season,
         TradeValidator $validator
     ) {
         $this->db = new MockDatabase();
-        $this->commonRepository = $commonRepo;
-        $this->cashConsiderationRepository = $cashConsiderationRepo;
+        $this->salaryCapRepository = $salaryCapRepo;
         $this->season = $season;
         $this->validator = $validator;
         $this->logger = \Logging\LoggerFactory::getChannel('trade');

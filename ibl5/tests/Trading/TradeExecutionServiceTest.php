@@ -16,7 +16,9 @@ use Trading\Contracts\TradeProcessorInterface;
 use Trading\Contracts\TradeValidatorInterface;
 use Trading\TradeExecutionService;
 use Trading\TradeItemType;
+use Trading\TradeValidator;
 use Validation\ValidationError;
+use Validation\ValidationResult;
 use Validation\ValidationResultWithContext;
 
 /**
@@ -498,6 +500,7 @@ class TradeExecutionServiceTest extends TestCase
 
         $captured = [];
         $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCapsForParties')->willReturnCallback(
             function (array $deltas) use (&$captured): ValidationResultWithContext {
                 $captured = $deltas;
@@ -650,6 +653,7 @@ class TradeExecutionServiceTest extends TestCase
         $capDeltas = null;
         $rosterDeltas = null;
         $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCapsForParties')->willReturnCallback(
             static function (array $deltas) use (&$capDeltas): ValidationResultWithContext {
                 $capDeltas = $deltas;
@@ -700,6 +704,7 @@ class TradeExecutionServiceTest extends TestCase
 
         $capDeltas = null;
         $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCapsForParties')->willReturnCallback(
             static function (array $deltas) use (&$capDeltas): ValidationResultWithContext {
                 $capDeltas = $deltas;
@@ -856,6 +861,7 @@ class TradeExecutionServiceTest extends TestCase
 
         $captured = [];
         $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateMinimumCashAmounts')->willReturn(ValidationResult::success());
         $validator->method('validateSalaryCapsForParties')->willReturnCallback(
             function (array $deltas) use (&$captured): ValidationResultWithContext {
                 $captured = $deltas;
@@ -998,6 +1004,79 @@ class TradeExecutionServiceTest extends TestCase
         $result = $this->buildService($rows, processor: $processor)->executeAuthorizedOffer(1);
 
         self::assertSame(['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR], $result);
+    }
+
+    /**
+     * Metros accepts. The real validator judges the saved cash, so these prove the
+     * accept path meets the same limits as a new offer.
+     */
+    #[DataProvider('overLimitCashProvider')]
+    public function testAcceptRefusesSavedCashAboveTheMaximum(string $sender, string $column, string $side): void
+    {
+        $expected = [
+            'success' => false,
+            'errors' => ["This trade is illegal: the maximum amount of cash that {$side} can send in any one season is 2000."],
+        ];
+        $savedCash = [$sender => [$column => 2001]];
+
+        self::assertSame($expected, $this->buildCashSwapService($savedCash, processes: 0)->validateAndExecute(1, 'Metros'));
+        self::assertSame($expected, $this->buildCashSwapService($savedCash, processes: 0)->executeAuthorizedOffer(1));
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function overLimitCashProvider(): iterable
+    {
+        foreach (['Metros' => 'your team', 'Stars' => 'the other team'] as $sender => $side) {
+            for ($year = 1; $year <= 6; $year++) {
+                yield "$sender sends in year $year" => [$sender, "salary_yr$year", $side];
+            }
+        }
+    }
+
+    public function testAcceptAllowsSavedCashAtTheMaximumInEverySeason(): void
+    {
+        $maximum = array_fill_keys(['salary_yr1', 'salary_yr2', 'salary_yr3', 'salary_yr4', 'salary_yr5', 'salary_yr6'], 2000);
+
+        $service = $this->buildCashSwapService(['Metros' => $maximum, 'Stars' => $maximum], processes: 1);
+
+        self::assertSame(['success' => true], $service->validateAndExecute(1, 'Metros'));
+    }
+
+    public function testAcceptAllowsAnOfferWithNoCash(): void
+    {
+        $service = $this->buildCashSwapService([], processes: 1);
+
+        self::assertSame(['success' => true], $service->validateAndExecute(1, 'Metros'));
+    }
+
+    /**
+     * A Metros/Stars player swap plus one cash leg per sender in $savedCash, judged by the real
+     * cash rule with cap and roster always passing.
+     *
+     * @param array<string, array<string, int>> $savedCash sending team => cash columns
+     */
+    private function buildCashSwapService(array $savedCash, int $processes): TradeExecutionService
+    {
+        $rows = [$this->playerRow(1, 'Metros', 'Stars'), $this->playerRow(2, 'Stars', 'Metros')];
+        foreach (array_keys($savedCash) as $sender) {
+            $rows[] = $this->cashRow($sender, $sender === 'Metros' ? 'Stars' : 'Metros');
+        }
+
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $cashRepo->method('getCashTransactionByOffer')->willReturnCallback(
+            static fn (int $offerId, string $team): ?array => $savedCash[$team] ?? null
+        );
+
+        $cashRule = new TradeValidator(self::createStub(\mysqli::class));
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateMinimumCashAmounts')->willReturnCallback($cashRule->validateMinimumCashAmounts(...));
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::exactly($processes))->method('processTrade')->willReturn(['success' => true]);
+
+        return $this->buildService($rows, processor: $processor, validator: $validator, cashRepo: $cashRepo);
     }
 
     /**

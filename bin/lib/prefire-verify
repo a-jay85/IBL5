@@ -14,6 +14,9 @@
 # It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
 # The static-guards stage runs the guards of CI's Static guards job (ADR-0369), read from
 # .github/workflows/tests.yml, in a throwaway clone of the working tree.
+# The rehearse stage runs "<step> --rehearse" on each new or changed bin/post-merge-steps/ step
+# that declares "# pmr-step: check", and refuses a step that declares nothing. It runs fresh on
+# every call and writes no pass record.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
 # CI job, unless the row's file: is in jsb-native/. "all" runs the rest in the local-mutations
 # stage (bin/lib/plan-checks-block local), behind the DB probe when a check needs the DB. The
@@ -28,7 +31,7 @@
 # a row fails on the findings CI fails on and passes on the info notes CI ignores.
 # A row that sets SHELLCHECK_OPTS inline overrides it.
 #
-# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all]
+# Usage: bin/lib/prefire-verify [--plan <path>] [--stage matrix|phases|phpunit|pytest|shell|static-guards|rehearse|exec-mutations|local-mutations|review|all]
 #                               [--base <ref>] [--bypass <reason>] [--fire-point] [--dispositions <path>]
 #   review: pre-fire code review (main-checkout harness); 0 clean, 1 findings printed, 3 no record
 #   --dispositions  review only: JSON list of {path, line, action: fixed|declined, reason}
@@ -40,7 +43,7 @@
 #   static-guards under --fire-point only warns when gh shows an open PR for the branch: that
 #                 PR is already in CI, and a refusal here would block the re-fire that fixes it.
 #                 A pushed branch with no PR, a detached HEAD or a failed gh call still fails
-#   --base        base ref for the phpunit, pytest, shell and static-guards stages (default: git config
+#   --base        base ref for the phpunit, pytest, shell, static-guards and rehearse stages (default: git config
 #                 branch.<name>.iblBase, else origin/master; a recorded parent that is gone
 #                 also means origin/master, minus the files already identical there)
 # Exit codes:
@@ -49,6 +52,7 @@
 #   1  a check failed (the message names the matrix row or the stage)
 #      (an exec-mutations row that did not trip, or a mutation revert that failed)
 #      (a phpunit subset run whose log reports No tests executed!)
+#      (a post-merge step with no pmr-step line, or a rehearsal that exited non-zero)
 #   2  usage error, including --plan with an empty value (omit the flag when there is no plan)
 #   3  prerequisite missing: vendor/bin/phpunit, python3 -m pytest, docker, the DB container, gtimeout/timeout
 #   4  the checks changed the working tree, so no pass record was written
@@ -148,9 +152,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "$STAGE" in
-    matrix|phases|phpunit|pytest|shell|static-guards|exec-mutations|local-mutations|review|all) : ;;
+    matrix|phases|phpunit|pytest|shell|static-guards|rehearse|exec-mutations|local-mutations|review|all) : ;;
     infection) die 2 "--stage infection was removed; CI's required check \"Infection PHP (per-PR diff)\" covers mutation testing, so skip this call" ;;
-    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
+    *) die 2 "--stage must be matrix, phases, phpunit, pytest, shell, static-guards, rehearse, exec-mutations, local-mutations, review, or all (got '$STAGE')" ;;
 esac
 case "${PREFIRE_PHPUNIT_FULL:-}" in
     ''|0|1) : ;;
@@ -389,7 +393,7 @@ stage_matrix() {
 
     rows=$(plan_matrix_rows "$PLAN"); rows_rc=$?
     if [ "$rows_rc" -eq 2 ]; then
-        say "FAIL plan has no Verification Matrix; no evidence to check" >&2
+        say "FAIL plan has no Verification Matrix, or a code fence hides its rows; no evidence to check" >&2
         return 1
     fi
     # row_runs_in_ci reads the whole row set to tell whether another row reads
@@ -649,16 +653,35 @@ prefire_phpunit_drop_db_tests() { # <sorted list-file>
     rm -f "$kept"
 }
 
+# prefire_resolve_base <abort-fn>: sets RESOLVED_BASE (the diff base, rewritten to origin/<base>
+# when only that ref exists) and RESOLVED_MB (its merge-base with HEAD). On failure it calls
+# <abort-fn> with the reason and returns 1. Call it in the current shell, never inside $(...),
+# so the abort function's globals survive.
+RESOLVED_BASE=""
+RESOLVED_MB=""
+prefire_resolve_base() { # <abort-fn>
+    local abort="$1"
+    RESOLVED_MB=""
+    RESOLVED_BASE=$(prefire_phpunit_base)
+    if ! git rev-parse --verify -q "$RESOLVED_BASE^{commit}" >/dev/null 2>&1; then
+        if ! git rev-parse --verify -q "origin/$RESOLVED_BASE^{commit}" >/dev/null 2>&1; then
+            "$abort" "cannot resolve base '$RESOLVED_BASE'"
+            return 1
+        fi
+        RESOLVED_BASE="origin/$RESOLVED_BASE"
+    fi
+    if ! RESOLVED_MB=$(git merge-base "$RESOLVED_BASE" HEAD 2>/dev/null); then
+        "$abort" "no merge-base between $RESOLVED_BASE and HEAD"
+        return 1
+    fi
+}
+
 prefire_phpunit_select() { # <list-file>
     local out="$1" base mb changed status path before after
     PHPUNIT_MODE=""; PHPUNIT_REASON=""; PHPUNIT_DEFERRED=""; PHPUNIT_DEFERRED_N=0
     if [ "${PREFIRE_PHPUNIT_FULL:-}" = "1" ]; then phpunit_full "PREFIRE_PHPUNIT_FULL=1"; return 0; fi
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else phpunit_full "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { phpunit_full "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base phpunit_full || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-changed.XXXXXX") || { phpunit_full "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-status --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; phpunit_full "cannot diff the tree against $base"; return 0
@@ -797,12 +820,8 @@ pytest_merge_scripts() { # <list-file> <file of changed bin/ paths>; adds each p
 prefire_pytest_select() { # <list-file>
     local out="$1" base mb changed status path rel n before after
     PYTEST_MODE=""; PYTEST_REASON=""; PYTEST_DEFERRED=""; PYTEST_DEFERRED_N=0; PYTEST_TRIGGERED=0
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else pytest_abort "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { pytest_abort "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base pytest_abort || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-pychanged.XXXXXX") || { pytest_abort "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-status --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; pytest_abort "cannot diff the tree against $base"; return 0
@@ -1066,16 +1085,14 @@ matrix_static_harnesses() { # prints each bin/test-* a static-guards step runs; 
     ' "$MATRIX_CI_WORKFLOW"
 }
 
+matrix_hs_abort() { MATRIX_HS_ERR="$1"; }
+
 matrix_hs_select() { # once per run: MATRIX_HS_SEL = ALL, NONE or harness names; empty on any error
     local base mb changed selout
     [ "$MATRIX_HS_DONE" -eq 0 ] || return 0
     MATRIX_HS_DONE=1
-    base=$(prefire_phpunit_base) # matrix loop skip: same base as the shell stage
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else MATRIX_HS_ERR="cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { MATRIX_HS_ERR="no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base matrix_hs_abort || return 0 # matrix loop skip: same base as the shell stage
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-loopchg.XXXXXX") || { MATRIX_HS_ERR="cannot create a temp file"; return 0; }
     selout="$changed.sel"
     if prefire_parent_gone; then
@@ -1178,12 +1195,8 @@ shell_new_bin_help() {
 prefire_shell_select() { # <list-file>
     local out="$1" base mb changed path h triggered=0
     SHELL_MODE=""; SHELL_REASON=""; SHELL_NOTES=""; SHELL_NOTES_N=0
-    base=$(prefire_phpunit_base)
-    if ! git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
-        if git rev-parse --verify -q "origin/$base^{commit}" >/dev/null 2>&1; then base="origin/$base"
-        else shell_abort "cannot resolve base '$base'"; return 0; fi
-    fi
-    mb=$(git merge-base "$base" HEAD 2>/dev/null) || { shell_abort "no merge-base between $base and HEAD"; return 0; }
+    prefire_resolve_base shell_abort || return 0
+    base="$RESOLVED_BASE"; mb="$RESOLVED_MB"
     changed=$(mktemp "${TMPDIR:-/tmp}/prefire-shchanged.XXXXXX") || { shell_abort "cannot create a temp file"; return 0; }
     if ! git -c core.quotePath=false diff --name-only --no-renames "$mb" -- > "$changed" 2>/dev/null; then
         rm -f "$changed"; shell_abort "cannot diff the tree against $base"; return 0
@@ -1224,18 +1237,27 @@ prefire_shell_select() { # <list-file>
 # $SHELL_DURATIONS, else SHELL_EST_DEFAULT) to the seconds already spent; a line that would pass
 # the budget is deferred to CI with a note. A started harness is never killed. The first red
 # line fails the stage.
-shell_estimate() { # <legs line>; prints the last measured seconds, else the default
-    local sec line est="$SHELL_EST_DEFAULT"
+# A caller can still kill the whole gate (a tool-call time cap does). So the stage appends
+# `started:<budget>` for a line before it runs and the measured seconds after. When the marker is
+# the line's last row, the earlier run never finished, and the estimate is that budget plus one:
+# the line defers until a run brings a bigger budget or someone deletes the row.
+shell_estimate() { # <legs line>; prints "<seconds>", or "<seconds> unfinished" after a start marker
+    local sec line est="$SHELL_EST_DEFAULT" mark=""
     if [ -f "$SHELL_DURATIONS" ]; then
         while IFS=$'\t' read -r sec line; do
-            if [ "$line" = "$1" ] && [[ $sec =~ ^[0-9]+$ ]]; then est="$sec"; fi
+            [ "$line" = "$1" ] || continue
+            if [[ $sec =~ ^[0-9]+$ ]]; then
+                est="$sec"; mark=""
+            elif [[ $sec =~ ^started:([1-9][0-9]{0,3})$ ]]; then
+                est=$((BASH_REMATCH[1] + 1)); mark=" unfinished"
+            fi
         done < "$SHELL_DURATIONS"
     fi
-    printf '%s' "$est"
+    printf '%s%s' "$est" "$mark"
 }
 
 stage_shell() {
-    local list log rc key="" line est start dur spent=0 ran=0 over=0
+    local list log rc key="" line est mark start dur how spent=0 ran=0 over=0
     local budget="${PREFIRE_SHELL_BUDGET:-$SHELL_BUDGET_DEFAULT}"
     local -a lines argv
     lines=()
@@ -1261,13 +1283,20 @@ stage_shell() {
     log="$STATE_DIR/$TREE.shell.log"
     : > "$log"
     for line in "${lines[@]}"; do
-        est=$(shell_estimate "$line")
+        read -r est mark <<< "$(shell_estimate "$line")"
         if [ $((spent + est)) -gt "$budget" ]; then # shell-budget
             say "shell deferred to CI: $line would pass the local budget (estimate ${est} s, spent ${spent} s of ${budget} s)"
+            if [ -n "$mark" ]; then
+                # The budget check rejects a number past 9999, so never suggest one.
+                how="set PREFIRE_SHELL_BUDGET to $((spent + est)) or more, or delete"
+                if [ $((spent + est)) -gt 9999 ]; then how="delete"; fi
+                say "shell note: an earlier run here started $line and never recorded a finish. CI runs it. To run it locally, $how its started row from $SHELL_DURATIONS"
+            fi
             over=$((over + 1)); continue
         fi
         read -r -a argv <<< "$line"
         printf -- '--- %s\n' "$line" >> "$log"
+        printf 'started:%s\t%s\n' "$budget" "$line" >> "$SHELL_DURATIONS"
         start=$SECONDS
         (env "${argv[@]}" </dev/null) >> "$log" 2>&1; rc=$?
         dur=$((SECONDS - start)); spent=$((spent + dur)); ran=$((ran + 1))
@@ -1547,9 +1576,107 @@ stage_phases() {
     return 3
 }
 
+# --- rehearse stage ---------------------------------------------------------
+# Rehearses each post-merge step the branch adds or changes, before the merge. A step declares
+# itself with one line, "# pmr-step: action" or "# pmr-step: check". A check step compares a value
+# it reads with a value it expects, so it takes --rehearse: run the decision code locally, write
+# nothing, skip what only works after the merge, exit non-zero when the two values differ. A check
+# step with nothing to rehearse carries "# pmr-rehearse-waiver: <15+ chars>". Action and waived
+# steps never run here, nor does a check step that does not name the flag. Every non-zero
+# rehearsal is exit 1, a timeout included, because a rehearsal is local by contract.
+REHEARSE_DIR=bin/post-merge-steps
+REHEARSE_TIMEOUT=60
+
+# rehearse_supports <step>: true when --rehearse appears as a whole word outside a comment.
+rehearse_supports() {
+    awk '{ sub(/(^|[ \t])#.*$/, "") } /--rehearse([^A-Za-z0-9_-]|$)/ { f = 1 } END { exit !f }' "$1"
+}
+
+rehearse_one() { # <step>; 0 passed, waived or not needed, 1 refused or red, 3 no timeout binary
+    local step="$1" n kind reason rtbin rc
+    n=$(grep -c '^# pmr-step:' "$step")
+    kind=$(sed -nE 's/^# pmr-step: (action|check)[[:space:]]*$/\1/p' "$step")
+    if [ "$n" != 1 ] || [ -z "$kind" ]; then
+        say "FAIL rehearse $step needs exactly one header line, '# pmr-step: action' or '# pmr-step: check' (found ${n:-0} pmr-step line(s)). Use check when the step compares a value it reads with a value it expects" >&2
+        return 1
+    fi
+    if [ "$kind" = action ]; then
+        say "rehearse not needed: $step is an action step"
+        return 0
+    fi
+    n=$(grep -c '^# pmr-rehearse-waiver:' "$step")
+    if [ "$n" != 0 ]; then
+        reason=$(sed -nE '/^# pmr-rehearse-waiver:/{s/^[^:]*:[[:space:]]*//;s/[[:space:]]+$//;p;}' "$step")
+        if [ "$n" != 1 ] || [ "${#reason}" -lt 15 ]; then
+            say "FAIL rehearse $step needs one waiver line with a reason of 15 or more characters: '# pmr-rehearse-waiver: <15+ chars>'" >&2
+            return 1
+        fi
+        say "rehearse waived: $step: $reason"
+        return 0
+    fi
+    if ! rehearse_supports "$step"; then
+        say "FAIL rehearse $step is a check step with no --rehearse flag, so it was not run. Add the flag, or add '# pmr-rehearse-waiver: <15+ chars>'" >&2
+        return 1
+    fi
+    if command -v gtimeout >/dev/null 2>&1; then rtbin="gtimeout"
+    elif command -v timeout >/dev/null 2>&1; then rtbin="timeout"
+    else
+        say "FAIL rehearse prerequisite missing: gtimeout or timeout (brew install coreutils)" >&2
+        return 3
+    fi
+    "$rtbin" -k 5 "$REHEARSE_TIMEOUT" bash "$step" --rehearse </dev/null; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        say "FAIL rehearse $step --rehearse exited $rc (124 means it ran past $REHEARSE_TIMEOUT s). Fix the expected value or the decision code before the merge" >&2
+        return 1
+    fi
+    say "rehearsed: $step"
+}
+
+stage_rehearse() {
+    local rbase mb list path rc=0 seen=0 failed=0
+    if [ ! -d "$REHEARSE_DIR" ]; then
+        say "SKIP rehearse: no $REHEARSE_DIR directory"
+        return 0
+    fi
+    rbase=$(prefire_phpunit_base)
+    if ! git rev-parse --verify -q "$rbase^{commit}" >/dev/null 2>&1; then
+        if git rev-parse --verify -q "origin/$rbase^{commit}" >/dev/null 2>&1; then rbase="origin/$rbase"
+        else say "FAIL rehearse cannot resolve base '$rbase'; fetch it or pass --base <ref>" >&2; return 3; fi
+    fi
+    mb=$(git merge-base "$rbase" HEAD 2>/dev/null) || { say "FAIL rehearse found no merge-base between $rbase and HEAD" >&2; return 3; }
+    list=$(mktemp "${TMPDIR:-/tmp}/prefire-rehearse.XXXXXX") || { say "FAIL rehearse cannot create a temp file" >&2; return 3; }
+    git diff -z --name-only --no-renames "$mb" -- "$REHEARSE_DIR" > "$list" 2>/dev/null || rc=1
+    git ls-files -z --others --exclude-standard -- "$REHEARSE_DIR" >> "$list" 2>/dev/null || rc=1
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$list"; say "FAIL rehearse cannot list the changed steps against $rbase" >&2; return 3
+    fi
+    # The parent filters below read one path per line.
+    if ! tr '\0' '\n' < "$list" > "$list.nl" || ! mv -f "$list.nl" "$list"; then
+        rm -f "$list" "$list.nl"; say "FAIL rehearse cannot rewrite the step list" >&2; return 3
+    fi
+    prefire_add_tip_paths "$list" --name-only
+    prefire_drop_landed "$list" # rehearse
+    while IFS= read -r path; do
+        case "$path" in "$REHEARSE_DIR"/*) : ;; *) continue ;; esac # the tip diff is not path-limited
+        case "${path#"$REHEARSE_DIR"/}" in */*|*.md) continue ;; esac
+        [ -f "$path" ] || continue # rehearse: a deleted step has nothing to run
+        seen=$((seen + 1))
+        rehearse_one "$path"; rc=$?
+        if [ "$rc" -eq 3 ]; then rm -f "$list"; return 3; fi
+        [ "$rc" -eq 0 ] || failed=1
+    done < "$list"
+    rm -f "$list"
+    [ "$failed" -eq 0 ] || return 1
+    if [ "$seen" -eq 0 ]; then
+        say "SKIP rehearse: no new or changed step under $REHEARSE_DIR against $rbase"
+        return 0
+    fi
+    say "rehearse passed ($seen step(s))"
+}
+
 # --- run --------------------------------------------------------------------
 case "$STAGE" in
-    all) STAGES="phases matrix phpunit pytest shell static-guards local-mutations" ;;
+    all) STAGES="phases matrix phpunit pytest shell static-guards rehearse local-mutations" ;;
     *)   STAGES="$STAGE" ;;
 esac
 

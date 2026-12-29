@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# bin/test-wt-bring-up: behavior cases for .claude/review-shared/scripts/wt-bring-up.sh, run
+# against the real bin/wt-stack with docker, curl, sleep, wt-up and wt-down stubbed.
+# Runs on any host; touches no real container and no real $HOME.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+SCRIPT="$T/wt-bring-up.sh"
+WT="$T/worktrees/probe"
+UP_LINE="BRINGUP: UP http://probe.localhost/ibl5/"
+FAILED_RC1_LINE="BRINGUP: FAILED stack start exited rc=1; the database may be partly seeded"
+NO_CONTAINER_LINE="BRINGUP: FAILED containers did not start"
+
+FAILS=0
+CASES=0
+OUT=""
+RC=0
+UP_MODE=rebuild
+UP_RC=0
+HTTP=200
+
+fail() {
+  echo "FAIL: $1: $2"
+  FAILS=$((FAILS + 1))
+}
+
+mkdir -p "$T/stub"
+cat > "$T/stub/docker" <<'STUB'
+#!/usr/bin/env bash
+[ "$1" = inspect ] || exit 1
+fmt="$3"; shift 3; rc=0
+for n in "$@"; do
+  s=${n#ibl5-php-}; s=${s#ibl5-db-}
+  if [ -f "$STATE/id-$s" ]; then
+    case "$fmt" in *Id*) cat "$STATE/id-$s" ;; *) echo true ;; esac
+  else
+    rc=1
+  fi
+done
+exit "$rc"
+STUB
+cat > "$T/stub/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s' "$STUB_HTTP"
+STUB
+printf '#!/usr/bin/env bash\nexit 0\n' > "$T/stub/sleep"
+chmod +x "$T/stub/docker" "$T/stub/curl" "$T/stub/sleep"
+
+sed -e "s|/Users/ajaynicolas/GitHub/IBL5-worktrees|$T/worktrees|g" \
+    -e "s|/Users/ajaynicolas/GitHub/IBL5/|$T/main/|g" \
+    "$REPO/.claude/review-shared/scripts/wt-bring-up.sh" > "$SCRIPT"
+if grep -q '/Users/ajaynicolas' "$SCRIPT"; then
+  echo "FAIL: the script copy still names a real path"
+  exit 1
+fi
+
+# reset_state: fresh worktree, HOME, container state and main-checkout bin/.
+reset_state() {
+  rm -rf "${T:?}/state" "${T:?}/home" "${T:?}/main" "${T:?}/worktrees"
+  mkdir -p "$T/state" "$T/home" "$T/main/bin" "$WT"
+  git init -q "$WT"
+  cp "$REPO/bin/wt-stack" "$T/main/bin/wt-stack"
+  cat > "$T/main/bin/wt-up" <<'STUB'
+#!/usr/bin/env bash
+echo "wt-up $*" >> "$STATE/calls"
+if [ "$STUB_UP_MODE" = rebuild ]; then
+  n=$(( $(cat "$STATE/counter" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$STATE/counter"
+  echo "cid$n" > "$STATE/id-$1"
+fi
+exit "$STUB_UP_RC"
+STUB
+  printf '#!/usr/bin/env bash\nrm -f "$STATE/id-$1"\n' > "$T/main/bin/wt-down"
+  chmod +x "$T/main/bin/wt-stack" "$T/main/bin/wt-up" "$T/main/bin/wt-down"
+  UP_MODE=rebuild
+  UP_RC=0
+  HTTP=200
+}
+
+run_bringup() {
+  CASES=$((CASES + 1))
+  RC=0
+  OUT=$(env HOME="$T/home" STATE="$T/state" PATH="$T/stub:$(dirname "$BASH"):$PATH" \
+    STUB_UP_MODE="$UP_MODE" STUB_UP_RC="$UP_RC" STUB_HTTP="$HTTP" \
+    bash "$SCRIPT" 1 probe 2>"$T/err") || RC=$?
+}
+
+# verdict: the one BRINGUP: line.
+verdict() { printf '%s\n' "$OUT" | grep '^BRINGUP: ' || echo NONE; }
+
+expect_shape() { # case
+  [ "$RC" -eq 0 ] || fail "$1" "exit $RC"
+  [ "$(printf '%s\n' "$OUT" | tail -n 1)" = BRINGUP-COMPLETE ] || fail "$1" "last line is not BRINGUP-COMPLETE: $OUT"
+}
+
+expect_line() { # case want
+  expect_shape "$1"
+  [ "$(verdict)" = "$2" ] || fail "$1" "got '$(verdict)', want '$2'"
+}
+
+case_failed_start_and_rerun() {
+  reset_state
+  UP_RC=1
+  run_bringup
+  expect_line failed_start "$FAILED_RC1_LINE"
+  run_bringup
+  expect_shape failed_start_rerun
+  case "$(verdict)" in
+    "BRINGUP: FAILED running stack came from a failed start"*) ;;
+    *) fail failed_start_rerun "got '$(verdict)'" ;;
+  esac
+}
+
+case_good_start_and_rerun() {
+  reset_state
+  run_bringup
+  expect_line good_start "$UP_LINE"
+  run_bringup
+  expect_line good_rerun "BRINGUP: ALREADY-UP"
+}
+
+case_skip_rc0() {
+  reset_state
+  UP_MODE=skip
+  run_bringup
+  expect_line skip_rc0 "$NO_CONTAINER_LINE"
+}
+
+case_failed_no_containers() {
+  reset_state
+  UP_MODE=skip
+  UP_RC=1
+  run_bringup
+  expect_line failed_no_containers "$NO_CONTAINER_LINE"
+}
+
+case_not_ready() {
+  reset_state
+  HTTP=500
+  run_bringup
+  expect_line not_ready "BRINGUP: NOT-READY"
+}
+
+# A main checkout that predates check-start answers it with a usage error.
+case_old_wt_stack() {
+  reset_state
+  echo cid1 > "$T/state/id-probe"
+  printf '#!/usr/bin/env bash\nexit 2\n' > "$T/main/bin/wt-stack"
+  run_bringup
+  expect_line old_wt_stack "BRINGUP: ALREADY-UP"
+}
+
+case_no_wt_stack_failed() {
+  reset_state
+  rm -f "$T/main/bin/wt-stack"
+  UP_RC=1
+  run_bringup
+  expect_line no_wt_stack_failed "$FAILED_RC1_LINE"
+}
+
+case_peer_dirty() {
+  reset_state
+  : > "$WT/untracked"
+  run_bringup
+  expect_line peer_dirty "BRINGUP: SKIP peer-dirty"
+  [ ! -f "$T/state/calls" ] || fail peer_dirty "wt-up was called"
+}
+
+case_failed_start_and_rerun
+case_good_start_and_rerun
+case_skip_rc0
+case_failed_no_containers
+case_not_ready
+case_old_wt_stack
+case_no_wt_stack_failed
+case_peer_dirty
+
+if [ "$FAILS" -eq 0 ]; then
+  echo "PASS: test-wt-bring-up ($CASES cases)"
+  exit 0
+fi
+echo "FAIL: test-wt-bring-up ($FAILS failures in $CASES cases)"
+exit 1

@@ -1,0 +1,198 @@
+# Extra gitleaks rules for text post-plan is about to post in public (backlog#2127).
+# harness/secret_scan.py appends this file to a copy of .gitleaks.toml. The CI secret scan
+# never reads it: these rules mask any quoted value, which is too broad for a repo scan.
+# Only [[rules]] tables belong here. gitleaks re-runs each regex on the match with outer
+# newlines trimmed, so no regex may begin or end by consuming a newline.
+
+[[rules]]
+id = "public-post-annotation"
+description = "Annotated assignment: mask everything after the colon"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["'\]]{0,2}[ \t]*:[ \t]*([^\n]*=[ \t]*[a-z]{0,2}["'][^\n]*)'''
+
+[[rules]]
+id = "public-post-next-line"
+description = "Assignment whose quoted value sits on the next line"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["'\]]{0,2}[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*[(\[]?[ \t]*\r?\n[+>-]?[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-yaml-block"
+description = "YAML block scalar"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["'\]]{0,2}[ \t]*:[ \t]*[|>][+\-0-9]{0,2}[ \t]*\r?\n((?:[ \t]*\n)*[+>-]?[ \t]+[^\n]*(?:\n(?:[ \t]*\n)*[+>-]?[ \t]+[^\n]*)*)'''
+
+[[rules]]
+id = "public-post-fallback"
+description = "Quoted fallback after ?: ?? or ||"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)[^\n]{0,80}?(?:\?:|\?\?=?|\|\|)[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-authorization"
+description = "Authorization header with a known scheme, or a long bare value"
+regex = '''(?im)\bauthorization["'\]]{0,2}[ \t]*(?:=>|:=|=|:|,)[ \t]*["']?(?:(?:bot|api-?key|token|basic|key|sso-key|bearer)[ \t]+([^\s"']{4,})|([\w~+/=-]{16,}(?:\.[\w~+/=-]{6,})*|(?:[\w~+/=-]+\.)+[\w~+/=-]{16,})(?:\.?(?:[ \t\r"'`,;:)\]}<>|*\\]|$)))'''
+
+[[rules]]
+id = "public-post-flag"
+description = "Secret passed as a command-line flag"
+regex = '''(?i)--(?:[\w-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["']?(?:[ \t]*,[ \t]*|[ \t]+|=)(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'-]\S{3,}))'''
+
+[[rules]]
+id = "public-post-mysql-p"
+description = "mysql client password glued to -p (a spaced word is a database name)"
+regex = '''\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b(?:"(?:\\.|[^"\\])*"|'[^']*'|\\(?:\r?\n|.)|[^\n|;&])*?(?:[ \t]|\\\r?\n)["']?-p(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()*](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}))'''
+
+[[rules]]
+id = "public-post-session-cookie"
+description = "PHP session cookie value"
+regex = '''(?i)\bPHPSESSID=([a-z0-9,-]{6,})'''
+
+[[rules]]
+id = "public-post-db-connect"
+description = "Password passed by position to PDO or mysqli: host or DSN, user, password"
+regex = '''(?i)\b(?:mysqli_real_connect[ \t]*\(\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^()"'\n])*\)|[^()"'\n])*\)|[^,()"'\n])+\s*,|(?:PDO::connect|PDO|mysqli_connect|mysqli|real_connect)\b)(?:[ \t]*\()?\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^()"'\n])*\)|[^()"'\n])*\)|[^,()"'\n])+\s*,\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^()"'\n])*\)|[^()"'\n])*\)|[^,()"'\n])+\s*,\s*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-assign"
+description = "Quoted assignment on one line"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["'\]]{0,2}[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*[a-z]{0,2}(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-pwd"
+description = "NAME_PWD value of any shape, quoted or bare"
+regex = '''(?i)\b[\w-]*_pwd["'\]]{0,2}[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|["']?(\S{4,}))'''
+
+# A bare value runs to the next space, or to a quote or backtick that ends the word, so
+# `$ & ; ,` and a quote with more value after it stay part of it. A value that starts with one of `$ < { (` is a reference or a slot and is left alone.
+[[rules]]
+id = "public-post-bare-password"
+description = "Unquoted password: NAME=value with no spaces"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|(?:[\w-]*_)?pass)(?:[_-][\w-]*|[0-9]+)?(?:=(?:([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[\s"'`]|$)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}[0-9])\)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[()][^\s"'`()](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){5,})))'''
+
+[[rules]]
+id = "public-post-colon-password"
+description = "Unquoted password: name: value ending the line"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_pass)(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[ \t\r]*$|[ \t]+#|`)'''
+
+# `tests pass: confirmed` is prose. After other words, a bare `pass:` needs a value that is
+# not a plain lower-case word.
+[[rules]]
+id = "public-post-colon-pass"
+description = "pass: value ending the line"
+regex = '''(?im)(?:^[ \t+>-]*["']?pass(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[ \t\r]*$|[ \t]+#|`)|\bpass(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+((?-i:[^a-z\s"'`$<>{}()|\\=&;,\[][^\s"'`]{7,}|[a-z]{1,6}[A-Z0-9@#%^+~$&!*][^\s"'`]{6,}|[a-z]{7,}[A-Z0-9@#%^+~$&!*][^\s"'`]*))(?:[ \t\r]*$|[ \t]+#|`))'''
+
+# Prose gives no sign of where a value ends or whether it is one. These rules mask a word only
+# when it looks made up: 7 or more characters with a digit or symbol, or case that goes up
+# twice. A plain lower-case word reads the same as `password: required, then ...` and stays.
+[[rules]]
+id = "public-post-prose-password"
+description = "password: value, password = value or password is value, with more words after it"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?(?:[*_"'\]`]{0,4}[ \t]*(?:=>|:=|:|=)[*_]{0,2}|[*_`]{0,3}[ \t]+(?:is|was):?)[ \t]+\*{0,2}`{0,2}(?:([0-9](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}|[^\s"'`()][0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){4,}|[^\s"'`()]{2}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}|[^\s"'`()]{3}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}|[^\s"'`()]{4}[0-9@#%^+~$&][^\s"'`()]+|(?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}))[)\]]?|([^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[()](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[0-9](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[^\s"'`(),.;:|]))[*`,.;:]*(?:[ \t\r]|$)'''
+
+# An upper-case name in the backticks is a reference, and so is a call. Both stay.
+[[rules]]
+id = "public-post-backtick-password"
+description = "password: value, with the value in backticks"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?[*_"'\]`]{0,4}[ \t]*(?:(?:=>|:=|:)[*_]{0,2}[ \t]*|=[ \t]+)\*{0,2}`{1,2}((?-i:[A-Z_]*[^A-Z_\s`$<{()\n][^`()\n]{6,}|[A-Z_]{6,}[^A-Z_`()\n][^`()\n]*))`'''
+
+[[rules]]
+id = "public-post-table-password"
+description = "Markdown table row: a password name, then its value in the next cell"
+regex = '''(?im)\|[^|\n]{0,60}\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_(?:pass|pwd))(?:[_-][\w-]*|[0-9]+)?[ \t*`]*\|[ \t*`]*([0-9](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}|[^\s"'`()|][0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){4,}|[^\s"'`()|]{2}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}|[^\s"'`()|]{3}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|(?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[()](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[0-9](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+# Two rules, because one match holds one value and a row can show the old and the new one.
+[[rules]]
+id = "public-post-table-env"
+description = "Markdown table row: an upper-case secret name, then its value in a later cell"
+regex = '''(?im)\|[ \t*`]*(?-i:(?:[A-Z0-9_]*(?:PASSW(?:OR)?D|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|(?:API|ACCESS|PRIVATE|AUTH|SIGNING|ENCRYPTION)_?KEY)|(?:[A-Z0-9_]*_)?(?:PASS|PWD)|SSHPASS)(?:_[A-Z0-9_]+|[0-9]+)?)[ \t*`]*\|(?:[^|\n]*\|){0,4}?[ \t*`]*([0-9](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}|[^\s"'`()|][0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){4,}|[^\s"'`()|]{2}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}|[^\s"'`()|]{3}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|(?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[()](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[0-9](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+[[rules]]
+id = "public-post-table-env-last"
+description = "The same row, reading its last value"
+regex = '''(?im)\|[ \t*`]*(?-i:(?:[A-Z0-9_]*(?:PASSW(?:OR)?D|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|(?:API|ACCESS|PRIVATE|AUTH|SIGNING|ENCRYPTION)_?KEY)|(?:[A-Z0-9_]*_)?(?:PASS|PWD)|SSHPASS)(?:_[A-Z0-9_]+|[0-9]+)?)[ \t*`]*\|(?:[^|\n]*\|){0,4}[ \t*`]*([0-9](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}|[^\s"'`()|][0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){4,}|[^\s"'`()|]{2}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}|[^\s"'`()|]{3}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}|[^\s"'`()|]{4}[0-9@#%^+~$&][^\s"'`()|]+|(?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}[0-9@#%^+~$&](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()|]|["'`]+[^\s"'`,;:.)\]}<>|]){2,})|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[()](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[0-9](?:[^\s"'`|]|["'`]+[^\s"'`,;:.)\]}<>|])*[^\s"'`(),.;:|])[ \t*`]*(?:\||$)'''
+
+# Only sshpass options may sit before -p, because `sshpass -f file ssh -p 2222` is a port. A
+# spaced bare word counts when a command, a backtick or the line end follows it.
+[[rules]]
+id = "public-post-sshpass"
+description = "sshpass password: -p value, glued, quoted or spaced, and SSHPASS=value"
+regex = '''(?m)\b(?:sshpass(?:[ \t]+(?:-v|-P[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'-]\S*)))*[ \t]+-v?p(?:[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')|([^\s"'`$<>{}()*-](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){3,})|[ \t]+([^\s"'`$<>{}()*-](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){3,})[ \t]+(?:\S*/)?(?:ssh|scp|sftp|rsync|sudo|env|-)|[ \t]+([^\s"'`$<>{}()*-](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){5,})(?:[ \t\r]*$|`)|[ \t]+([0-9](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}|[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}|[^\s"'`()][0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){4,}|[^\s"'`()]{2}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}|[^\s"'`()]{3}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){2,}|[^\s"'`()]{4}[0-9@#%^+~$&][^\s"'`()]+|(?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}[0-9@#%^+~$&](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*)|(?-i:[^\s"'`$<>{}()|\\=&;,\[*/~#-](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|])*[a-z][A-Z](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){2,})))|SSHPASS=([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){3,}))'''
+
+[[rules]]
+id = "public-post-bare-env"
+description = "Unquoted environment assignment whose upper-case name says it is a secret"
+regex = '''\b(?:[A-Z0-9_]*(?:PASSW(?:OR)?D|PASSPHRASE|SECRET|TOKEN|CREDENTIALS?|(?:API|ACCESS|PRIVATE|AUTH|SIGNING|ENCRYPTION)_?KEY)|(?:[A-Z0-9_]*_)?PASS)(?:_[A-Z0-9_]+|[0-9]+)?=([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){5,})'''
+
+[[rules]]
+id = "public-post-define"
+description = "define(), env() and similar calls that take a secret name, then its value"
+regex = '''(?i)\b(?:define|env|getenv|setenv|config)[ \t]*\([ \t]*["'](?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)["'][ \t]*,[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-setter"
+description = "Secret passed to a method named for it, as in ->password()"
+regex = '''(?i)(?:->|::)[ \t]*(?:[\w-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)[ \t]*\([ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-identified-by"
+description = "SQL IDENTIFIED BY password"
+regex = '''(?i)\bidentified[ \t]+(?:with[ \t]+["']?\w+["']?[ \t]+)?(?:by|as)[ \t]+(?:password[ \t]+)?(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-escaped"
+description = "Assignment with an escaped quoted value, as in code or JSON held in JSON"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)(?:\\?["'])?\]?[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*[a-z]{0,2}(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
+
+[[rules]]
+id = "public-post-escaped-call"
+description = "define(), env() or ->password() with escaped quotes"
+regex = '''(?i)(?:\b(?:define|env|getenv|setenv|config)[ \t]*\([ \t]*\\["'](?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)\\["'][ \t]*,|(?:->|::)[ \t]*(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)[ \t]*\()[ \t]*(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
+
+[[rules]]
+id = "public-post-escaped-db-connect"
+description = "PDO or mysqli password by position, with escaped quotes"
+regex = '''(?i)\b(?:PDO::connect|PDO|mysqli_real_connect|mysqli_connect|mysqli|real_connect)\b(?:[ \t]*\()?[ \t]*(?:(?:\\["'][^\n]*?\\["']|[^,()"'\\\n]+)[ \t]*,[ \t]*){2}(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
+
+[[rules]]
+id = "public-post-discord-webhook"
+description = "Discord webhook URL token"
+regex = '''(?i)\bdiscord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/([\w-]{16,})'''
+
+# As in the prose rules, a bare word here needs a digit or symbol, so `password for root is required` stays.
+[[rules]]
+id = "public-post-password-for"
+description = "password for USER is value"
+regex = '''(?i)\b(?:password|passphrase)[ \t]+for[ \t]+[^\s:=]{1,60}(?:[ \t]+(?:is|was):?|[ \t]*[:=])[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|`([^`\n]{4,})`|([^\s"'`$<>{}()]*[0-9@#%^+~$&*][^\s"'`<>{}()]*[^\s"'`<>{}(),.;:]))'''
+
+[[rules]]
+id = "public-post-sql-password"
+description = "SQL PASSWORD('value')"
+regex = '''(?i)\bpassword[ \t]*\([ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-mysqladmin-password"
+description = "mysqladmin password NEW"
+regex = '''\b(?:mysqladmin|mariadb-admin)\b[^\n|;&]*?[ \t]password[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+[[rules]]
+id = "public-post-client-flag"
+description = "redis-cli -a and docker login -p"
+regex = '''\b(?:redis-cli\b[^\n|;&]*?[ \t]-a|docker[ \t]+login\b[^\n|;&]*?[ \t]-p)[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+[[rules]]
+id = "public-post-chpasswd"
+description = "user:value piped or fed to chpasswd"
+regex = '''\b(?:echo|printf)[ \t]+(?:-[a-zA-Z]+[ \t]+)?(?:"[\w.-]+:((?:\\.|[^"\\\n$]){4,}?)(?:\\n)?"|'[\w.-]+:((?:\\.|[^'\\\n]){4,}?)(?:\\n)?'|[\w.-]+:([^\s"'`$|]{4,}))[ \t]*\|[^\n|;&]*?\bchpasswd\b'''
+
+[[rules]]
+id = "public-post-htpasswd"
+description = "htpasswd -b FILE USER value, or -nb USER value"
+regex = '''\bhtpasswd[ \t]+(?:-[a-zA-Z0-9]+[ \t]+)*?(?:-[a-zA-Z]*n[a-zA-Z]*b[a-zA-Z]*|-[a-zA-Z]*b[a-zA-Z]*n[a-zA-Z]*|-[a-mo-zA-Z]*b[a-mo-zA-Z]*(?:[ \t]+-[a-zA-Z0-9]+)*[ \t]+[^\s-]\S*)[ \t]+(?:-[a-zA-Z0-9]+[ \t]+)*[^\s-]\S*[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+# `pwd:` often names a folder, so a value that starts like a path or a variable stays.
+[[rules]]
+id = "public-post-pwd-colon"
+description = "pwd: value"
+regex = '''(?im)\bpwd[ \t]*:[ \t]+(?:"([^"/~$\\\n.][^"\\\n]{3,})"|'([^'/~$\\\n.][^'\\\n]{3,})'|([^\s"'`$<>{}()/~.\[\\-][^\s"'`/]{3,})(?:[ \t\r]|$))'''
+
+[[rules]]
+id = "public-post-lftp"
+description = "lftp -u user,value"
+regex = '''\blftp\b[^\n|;&]*?[ \t]-u[ \t]*(?:"[^",\n]+,((?:\\.|[^"\\\n]){4,})"|'[^',\n]+,((?:\\.|[^'\\\n]){4,})'|[^\s,"']+,(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()][^\s"'`]{3,})))'''

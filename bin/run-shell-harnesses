@@ -234,7 +234,7 @@ if [ -n "$list_file$probe_out" ]; then
             case "$w" in [A-Za-z_]*=*) continue ;; esac
             break
         done
-        [ -f "$w" ] && grep -qE 'check-claude-cli-invocation|check-pipefail-grep-q|shell-words' "$w" || continue
+        [ -f "$w" ] && grep -qE 'check-claude-cli-invocation|check-pipefail-grep-q|check-gh-list-limit|check-loop-stdin-consumed-by-child|check-pipe-without-pipefail|shell-words' "$w" || continue
         shfmt_bin="$("$(cd "$(dirname "$0")" && pwd)/install-shfmt")" || { echo "run-shell-harnesses: bin/install-shfmt failed, and $w needs shfmt" >&2; exit 1; }
         export PATH="${shfmt_bin%/*}:$PATH"
         break

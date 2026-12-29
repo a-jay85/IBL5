@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Discord\Discord;
 use Logging\LoggerFactory;
 use Monolog\Handler\TestHandler;
@@ -381,12 +382,12 @@ class TradeOfferEffectsTest extends TestCase
         $this->makeOffer(calculator: $calculator, validator: $validator)->createTradeOffer(self::tradeData());
     }
 
-    public function testDefaultCapCalculatorReadsTheInjectedLedger(): void
+    public function testDefaultCapCalculatorReadsTheInjectedSalaryRepository(): void
     {
-        $ledger = $this->createMock(BuyoutLedgerRepositoryInterface::class);
-        $ledger->expects($this->atLeastOnce())->method('getTeamCashForSalary')->willReturn([]);
+        $salaryCap = $this->createMock(SalaryCapRepositoryInterface::class);
+        $salaryCap->expects($this->atLeastOnce())->method('getTeamTotalSalary')->willReturn(0);
 
-        $this->makeOffer(ledger: $ledger)->createTradeOffer(self::tradeData());
+        $this->makeOffer(salaryCap: $salaryCap)->createTradeOffer(self::tradeData());
     }
 
     // ── Discord notice ───────────────────────────────────────────
@@ -466,6 +467,7 @@ class TradeOfferEffectsTest extends TestCase
         ?int $discordId = null,
         ?string $pickNotes = null,
         bool $assetsExist = true,
+        ?SalaryCapRepositoryInterface $salaryCap = null,
     ): TradeOfferEffectsDouble {
         $teams = self::createStub(TeamIdentityRepositoryInterface::class);
         $teams->method('getTidFromTeamname')->willReturnCallback(
@@ -530,6 +532,7 @@ class TradeOfferEffectsTest extends TestCase
             $validator,
             $logger ?? self::createStub(LoggerInterface::class),
             $calculator,
+            $salaryCap ?? self::createStub(SalaryCapRepositoryInterface::class),
         );
     }
 

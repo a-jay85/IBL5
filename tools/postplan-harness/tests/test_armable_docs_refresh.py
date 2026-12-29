@@ -16,7 +16,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.armable import docs_refresh_rules_date_only
-from harness.planfile import frontmatter_auto_merge_false, frontmatter_auto_merge_value
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PR_ARMABLE = REPO_ROOT / "bin" / "lib" / "pr-armable.sh"
@@ -261,27 +260,3 @@ def test_review_branch_with_allowlisted_paths_holds_on_branch_clause():
     """bin/docfix-split's review pile: only allowlisted paths, held by the branch clause alone."""
     assert _shell(REVIEW_BRANCH, ["ibl5/docs/x.md"], "TWO-WAY", "READY") == [
         f"docs-refresh:branch:{REVIEW_BRANCH}"]
-
-
-# --- `auto_merge:` frontmatter reader ------------------------------------------------------
-
-def test_frontmatter_auto_merge_value_absent_false_true_token():
-    assert frontmatter_auto_merge_value("# no frontmatter\n") is None
-    assert frontmatter_auto_merge_value("") is None
-    assert frontmatter_auto_merge_value("---\ntitle: x\n---\nbody\n") is None
-    assert frontmatter_auto_merge_value("---\nauto_merge: false\n---\n") == "false"
-    assert frontmatter_auto_merge_value("---\nauto_merge: true\n---\n") == "true"
-    assert frontmatter_auto_merge_value(
-        "---\nauto_merge: docs-only-ready\n---\n") == "docs-only-ready"
-    assert frontmatter_auto_merge_value("---\nauto_merge:   docs-only-ready  \n---\n") \
-        == "docs-only-ready"
-    # never lowercased: `False` is an unknown value
-    assert frontmatter_auto_merge_value("---\nauto_merge: False\n---\n") == "False"
-    # a body line after the closing fence cannot self-select
-    assert frontmatter_auto_merge_value("---\ntitle: x\n---\nauto_merge: false\n") is None
-    assert frontmatter_auto_merge_value("# h\n---\nauto_merge: false\n---\n") is None
-    assert frontmatter_auto_merge_false("---\nauto_merge: false\n---\n") is True
-    assert frontmatter_auto_merge_false("---\nauto_merge: true\n---\n") is False
-    assert frontmatter_auto_merge_false("---\nauto_merge: False\n---\n") is False
-    assert frontmatter_auto_merge_false("---\nauto_merge: docs-only-ready\n---\n") is False
-    assert frontmatter_auto_merge_false("no frontmatter") is False

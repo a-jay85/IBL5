@@ -699,7 +699,7 @@ case_waiting_lists_say_each_blocker_once() {
     write_card "$dir" 74 mss=DIRTY title='Owner holds'
     cat > "$dir/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
-#71  https://github.com/a-jay85/IBL5/pull/71  Restyle a page  manual-testing rows unticked; ui-awaiting-signoff; human-signoff check failing; post-plan has not armed it yet: waiting for /pr-review (no /pr-review done marker for tree cc05d862ed8d)
+#71  https://github.com/a-jay85/IBL5/pull/71  Restyle a page  open box in or around Manual Testing; ui-awaiting-signoff; human-signoff check failing; post-plan has not armed it yet: waiting for /pr-review (no /pr-review done marker for tree cc05d862ed8d)
 #72  https://github.com/a-jay85/IBL5/pull/72  Armed then off  post-plan armed it, but auto-merge was turned off after
 #73  https://github.com/a-jay85/IBL5/pull/73  Red twice  fix-first (All checks settled, Plan checks); red checks: Plan checks (failure), Infection PHP (per-PR diff) (failure); All checks settled check failing
 #74  https://github.com/a-jay85/IBL5/pull/74  Owner holds  merge conflict (DIRTY); post-plan held: a brand new kind of hold; post-plan held: 1 important /pr-review finding(s) not on a diff line
@@ -709,7 +709,7 @@ HELD
     doc="$(cat "$out")" || return 1
     lacks "Why it's held" "$doc" output || return 1
     card="$(line_of card 71 "$doc")" || return 1
-    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li><li>Tick the manual test boxes</li></ul><h4>Waiting on the bot</h4><ul><li>The second review has not finished</li></ul>' \
+    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li><li>Tick the open boxes in or around Manual Testing</li></ul><h4>Waiting on the bot</h4><ul><li>The second review has not finished</li></ul>' \
         "$card" "71 card" || return 1
     lacks 'READY' "$card" "71 card" || return 1
     card="$(line_of card 72 "$doc")" || return 1
@@ -1032,6 +1032,22 @@ case_media_missing_file_refused() {
 case_media_wrong_type_refused() {
     rejects_judgment jpgmedia 'must end in .mp4, .png, .webm' \
         "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/a.txt\", \"caption\": \"Text\"}]")"
+}
+
+# A file name is never card wording, so "(1)" in it is not a hold code.
+case_media_path_with_parens_renders() {
+    cp "$TMP/close.png" "$TMP/shot (1).png"
+    renders_judgment parenpath "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/shot (1).png\", \"caption\": \"Close up\"}]")"
+}
+
+case_media_bad_path_refused() {
+    local bad
+    for bad in '7:must be a string' '"":must be a non-empty string'; do
+        rejects_judgment badpath "media[0].path: ${bad#*:}" \
+            "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": ${bad%%:*}, \"caption\": \"Close up\"}]")" || return 1
+    done
+    rejects_judgment nopath 'media[0].path: required' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"caption\": \"Close up\"}]")"
 }
 
 case_media_in_collapsed_card() {
@@ -1371,6 +1387,35 @@ case_markdown_escapes_pipe() {
     has 'a \| b' "$row" "4250 row"
 }
 
+# A media link target is a local file path, so a hex-like directory name in it is not a commit hash.
+case_markdown_hex_media_path_renders() {
+    local dir="$TMP/1a2b3c4d-0000" out="$TMP/out/hexpath.md" log doc
+    mkdir -p "$dir"
+    fake_png "$dir/shot.png" 1400 700
+    write_judgment "$TMP/hexpath.json" \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$dir/shot.png\", \"caption\": \"Close-up\"}]")"
+    log="$(run_gadget "$FIX" "$TMP/hexpath.json" "$out" --format=markdown 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    has '/1a2b3c4d-0000/shot.png) Close-up' "$doc" "markdown media link"
+}
+
+# Only the validated media targets are exempt; visible text and other link targets are still scanned.
+case_markdown_visible_sha_refused() {
+    local res
+    res="$(gadget_py '
+media = ["/tmp/x/1a2b3c4d-0000/shot.png"]
+link = "![shot](/tmp/x/1a2b3c4d-0000/shot.png)"
+for extra in ("", " at 3f9e2b1", " [3f9e2b1](/tmp/x/1a2b3c4d-0000/shot.png)",
+              " ![3f9e2b1](/tmp/x/1a2b3c4d-0000/shot.png)", " /tmp/x/1a2b3c4d-0000/shot.png",
+              " [log](/tmp/x/3f9e2b1/log.txt)"):
+    try:
+        g.assert_clean(g.markdown_header() + "\n" + link + extra + "\n", "markdown", media)
+        print("ok")
+    except SystemExit as stop:
+        print(stop.code)' 2>/dev/null)" || { echo "python failed: $res"; return 1; }
+    [ "$res" = $'ok\n3\n3\n3\n3\n3' ] || { echo "got [${res//$'\n'/,}], want [ok,3,3,3,3,3]"; return 1; }
+}
+
 case_zero_rows_message() {
     local dir="$TMP/fix-zero" out="$TMP/out/zero.html" log doc
     need_main || return 1
@@ -1615,13 +1660,14 @@ CASES=(
     options_require_merges merges_must_be_bool
     screenshot_description_missing screenshot_description_stale_key
     visual_change_needs_media no_picture_reason_shown no_picture_refused_with_visuals media_too_big_refused media_missing_file_refused
-    media_wrong_type_refused media_in_collapsed_card
+    media_wrong_type_refused media_in_collapsed_card media_path_with_parens_renders media_bad_path_refused
     png_renders_inline_image gallery_anchor_png_stays_link
     ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
     card_without_failing_tests_renders held_row_fix_first_renders
     judgment_requires_options judgment_rejects_unknown_key cli_rejects_unknown_flag
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept
+    markdown_hex_media_path_renders markdown_visible_sha_refused
     near_miss_hold_code_accepted owner_gates_only_ci_fine pending_signoff_not_ui_diff empty_env_runs
     stale_sha_link_refused card_listed_merge_key_passes link_commit_near_miss
     vr_missing_goes_to_fix_pile ui_vr_keeps_owner_cell unread_verdict_owner_note ui_verdict_parse

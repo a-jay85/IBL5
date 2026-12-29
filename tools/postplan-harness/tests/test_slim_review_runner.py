@@ -5,6 +5,7 @@ test_runner_replay.py. The DM command is a script that appends one line per call
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -20,11 +21,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 from harness import review_done, slim_review
+from harness.adapters.llm import FixtureLlm
 from harness.jsb_proof import StageResult
-from harness.state import TerminalState
+from harness.state import TerminalState, UsageLedger
 from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
-from test_runner_replay import _LiveShapedGit, _actions, _run_live_shaped_with
+from test_runner_replay import CANNED, _LiveShapedGit, _actions, _run_live_shaped_with
 
 IMPORTANT_REPLY = ("VERDICT: NOT READY\nIMPORTANT:\n- `ibl5/a.php:3` SQL built by concat\n"
                    "NITS:\n- `b.md:1` typo\n")
@@ -463,9 +465,14 @@ def test_pr_body_digest_replaces_stale_block():
 def test_pr_body_digest_skips_degraded():
     bad = _good_rec()
     bad["digest"] = {"rows": [], "degraded": "missing **Watch:**"}
+    gh, logs = _BodyGh(), []
+    # The body is read, because an older digest block there would be stale.
+    assert runner._upsert_pr_body_digest(gh, 5, bad, _rows(bad), {}, logs.append) == "skipped"
+    assert gh.reads == 1 and gh.edits == []
+    assert any("PR body digest left as is" in ln for ln in logs), logs
     missing = _good_rec()
     del missing["digest"]
-    for rec, rows in ((bad, _rows(bad)), (missing, _rows(missing)), (_good_rec(), [])):
+    for rec, rows in ((missing, _rows(missing)), (_good_rec(), [])):
         gh, logs = _BodyGh(), []
         assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
         assert gh.reads == 0 and gh.edits == []
@@ -502,6 +509,68 @@ def test_pr_body_digest_skips_rows_that_trip_the_after_merge_prose_gate():
     assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
     assert gh.edits == []
     assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def _stale_body(rest="Summary text.\n"):
+    from harness.classify import render_merge_digest
+    block = render_merge_digest(["**What changed:** OLD-ROW"])
+    return block + "\n\n" + rest if rest else block
+
+
+def _degraded_digest_rec():
+    rec = _good_rec()
+    rec["digest"] = {"rows": [], "degraded": "missing **Watch:**"}
+    return rec
+
+
+def test_degraded_digest_clears_stale_pr_body_block():
+    gh, logs, rec = _BodyGh(body=_stale_body()), [], _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+    assert any("stale PR body digest removed" in ln for ln in logs), logs
+
+
+def test_failed_seat_clears_stale_pr_body_block():
+    gh = _BodyGh(body=_stale_body())
+    rec = {"verdict": "NOT READY", "important": [], "nits": [],
+           "degraded": "seat error: RuntimeError"}
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+
+
+def test_carried_record_without_digest_keeps_pr_body_block():
+    carried = _good_rec()
+    del carried["digest"]
+    for rec, rows in ((carried, _rows(carried)), (None, [])):
+        gh = _BodyGh(body=_stale_body())
+        assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "skipped"
+        assert gh.edits == []
+        assert gh.body == _stale_body()
+
+
+def test_prose_gate_drop_clears_stale_pr_body_block():
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh, logs = _BodyGh(body=_stale_body()), []
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "cleared"
+    assert gh.edits == ["Summary text.\n"]
+    assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def test_degraded_digest_without_block_leaves_pr_body():
+    gh, rec = _BodyGh(), _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "skipped"
+    assert gh.edits == []
+
+
+def test_degraded_digest_never_blanks_a_digest_only_body():
+    gh, rec = _BodyGh(body=_stale_body(rest="")), _degraded_digest_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "skipped"
+    assert gh.edits == []
 
 
 def test_pr_body_digest_prose_gate_passes_with_an_after_merge_row():
@@ -681,6 +750,94 @@ def test_write_sticky_dispatches_after_write():
     assert order == []
 
 
+def _posted_sticky(body, logs=None):
+    posted = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: posted.append(b) or "9")
+    runner._write_sticky(gh, 7, body, (logs if logs is not None else []).append)
+    return posted[0]
+
+
+def test_write_sticky_masks_a_short_secret_and_keeps_machine_lines():
+    token = "ghp_" + "a1B2c3D4e5" * 4
+    password = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    keep = ["**READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->",
+            f"<!-- sticky-fp: v1 tree={T_} fp={'3' * 40} -->", runner.fidelity.STICKY_MARKER]
+    body = "\n".join(keep[:2] + [f"Auto-merge held: GITHUB_TOKEN={token}",
+                                 f"API_KEY={password}"] + keep[2:]) + "\n"
+    out = _posted_sticky(body)
+    assert token not in out and password not in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert _posted_sticky(out) == out   # a rewrite of a posted sticky changes nothing
+
+
+@pytest.mark.parametrize("value", ["slim", "important", "verdict", "degraded", "review", "held"])
+def test_a_found_value_cannot_rewrite_the_machine_lines(value):
+    keep = ["**NOT READY** · auto-merge held", "Auto-merge held: 2 important /pr-review finding(s) "
+            "not on a diff line", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    out = _posted_sticky("\n".join([*keep[:3], f'the diff has password = "{value}" in it',
+                                    *keep[3:]]) + "\n")
+    assert 'password = "***"' in out
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+
+
+def test_a_copied_marker_cannot_carry_a_secret():
+    secret = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+    for line in (f"<!-- slim-review: v1 important={secret} degraded=0 -->",
+                 f"**Reviewed tree:** {secret}", f"Auto-merge held: {secret}",
+                 f"<!-- slim-review: v1 important=1 degraded=0 --> {secret}"):
+        assert secret not in _posted_sticky(f"MYSQL_PWD={secret}\n{line}\n")
+
+
+def test_a_token_word_before_a_marker_line_does_not_eat_it():
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    assert _posted_sticky(f"it sends Bearer\n{hold}\n") == f"it sends Bearer\n{hold}\n"
+
+
+_PLAIN_PW = "".join(("Zq8", "vN3x", "Lw7Rk2"))
+_BASIC = base64.b64encode(f"admin:{_PLAIN_PW}".encode()).decode()
+_B64_PW = base64.b64encode(_PLAIN_PW.encode()).decode()
+
+
+@pytest.mark.parametrize("lines", [
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}"], id="plain"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f"Authorization: Basic {_BASIC}"], id="plain_and_basic"),
+    pytest.param([f"DB_PASSWORD={_PLAIN_PW}", f'password="{_B64_PW}"'], id="plain_and_base64"),
+    pytest.param([f'password="{_B64_PW}"'], id="base64"),
+])
+def test_an_encoded_secret_does_not_stop_the_sticky_mask(lines):
+    keep = ["**NOT READY** · auto-merge held", runner.fidelity.ARM_HELD_MARKER,
+            "<!-- slim-review: v1 important=1 degraded=0 -->", runner.fidelity.STICKY_MARKER]
+    logs = []
+    out = _posted_sticky("\n".join([*keep[:2], *lines, *keep[2:]]) + "\n", logs)
+    assert not [v for v in (_PLAIN_PW, _BASIC, _B64_PW) if v in out]
+    assert [ln for ln in out.splitlines() if ln in keep] == keep
+    assert logs == []
+
+
+def test_write_sticky_masks_the_rest_when_one_finding_has_no_place(monkeypatch):
+    hold = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    real = runner.secret_scan._locate
+    monkeypatch.setattr(runner.secret_scan, "_locate", lambda *a: [
+        *real(*a), runner.secret_scan._Finding("gone", (), False)])
+    logs = []
+    assert _posted_sticky(f"DB_PASSWORD={_PLAIN_PW}\n{hold}\n", logs) == f"DB_PASSWORD=***\n{hold}\n"
+    assert logs == ["sticky: one finding has no place in the text for PR #7; "
+                    "every other one is masked"]
+
+
+def test_write_sticky_keeps_the_hold_when_the_scan_cannot_run(monkeypatch):
+    def no_scan(text, **_kw):
+        raise runner.secret_scan.ScanUnavailable("gitleaks not found")
+    monkeypatch.setattr(runner.secret_scan, "mask_secrets", no_scan)
+    token, hold, logs = "ghp_" + "a1B2c3D4e5" * 4, "<!-- slim-review: v1 important=1 degraded=0 -->", []
+    out = _posted_sticky(f"held: {token}\n{hold}\n", logs)
+    assert out == f"held: ***\n{hold}\n"
+    assert logs == ["sticky: secret scan could not run for PR #7 (gitleaks not found); "
+                    "token patterns masked only"]
+
+
 def test_write_sticky_without_dispatch_method_just_writes():
     gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "9")
     assert runner._write_sticky(gh, 7, "body", lambda m: None) == "9"
@@ -807,16 +964,17 @@ def _partial_repo(tmp_path):
     return repo
 
 
-def _partial_review(monkeypatch, repo, files):
+def _partial_review(monkeypatch, repo, files, *, section="",
+                    reply="VERDICT: READY\nIMPORTANT: none\nNITS: none\n"):
     prompts = []
 
     class _PromptLLM:
         def call_tooled(self, stage, model, prompt, **kw):
             prompts.append(prompt)
-            return "VERDICT: READY\nIMPORTANT: none\nNITS: none\n"
+            return reply
 
     monkeypatch.setattr(runner, "_jsb_proof_check", lambda *a, **k: None)
-    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda _r: "")
+    monkeypatch.setattr(runner.jsb_proof, "harness_section", lambda _r: section)
     monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, _r: rec)
     git = SimpleNamespace(merge_target=lambda: "main", branch=lambda: "")
     gh = SimpleNamespace(pr_meta=lambda: {"title": "t"}, pr_body=lambda: "adds tests/test_a.py")
@@ -832,6 +990,33 @@ def test_delta_review_prompt_names_the_left_out_pr_files(monkeypatch, tmp_path):
     listed = note.split("```text\n", 1)[1].split("\n```", 1)[0].splitlines()
     assert listed == ["D gone.txt", "M lib.py", "A new_name.py", "D old_name.py",
                       "A tests/test_a.py"]
+
+
+def test_partial_review_prompt_skips_digest(monkeypatch, tmp_path):
+    out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
+    assert out["degraded"] is False
+    assert slim_review.NO_DIGEST_SECTION in prompts[0]
+    # Only the partial-review path may name the note: the main review needs its digest.
+    plain = slim_review.build_prompt("d", "", "", "t", "b", ".")
+    assert slim_review.NO_DIGEST_SECTION not in plain
+    with open(runner.__file__, encoding="utf-8") as fh:
+        assert fh.read().count("NO_DIGEST_SECTION") == 1
+
+
+def test_partial_review_keeps_jsb_section_beside_the_note(monkeypatch, tmp_path):
+    _out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"],
+                                    section="JSB-SECTION")
+    assert slim_review.NO_DIGEST_SECTION in prompts[0]
+    assert "JSB-SECTION" in prompts[0]
+
+
+def test_partial_review_survives_an_ignored_note(monkeypatch, tmp_path):
+    out, _prompts = _partial_review(
+        monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"],
+        reply=("VERDICT: READY\nIMPORTANT: none\nNITS:\n"
+               "MERGE DIGEST:\n**What changed:** x\n**Why:** y\n"))
+    assert out["degraded"] is False
+    assert out["findings"] == []
 
 
 def test_delta_review_of_every_pr_file_has_no_partial_note(monkeypatch, tmp_path):
@@ -850,3 +1035,122 @@ def test_delta_review_holds_when_the_file_list_fails(monkeypatch, tmp_path):
     out, prompts = _partial_review(monkeypatch, _partial_repo(tmp_path), ["bin/check-plan"])
     assert out["degraded"] is True
     assert prompts == []
+
+
+# ---------------------------------------------------------------- refire on the same PR
+
+_OWN_DIFF = ("diff --git a/ibl5/x.php b/ibl5/x.php\n--- a/ibl5/x.php\n+++ b/ibl5/x.php\n"
+             "@@ -1,2 +1,2 @@\n <?php\n-echo 1;\n+echo 2;\n")
+
+
+def _run_twice(monkeypatch, tmp_path, replies=(NITS_REPLY, NITS_REPLY),
+               trees=("a" * 40, "a" * 40), plan_found=True, before_second=None):
+    """Two runs of one slug and PR on one state dir. Returns (results, seat calls per run)."""
+    from harness.adapters.probe import FixtureProbe
+
+    _dm_log(monkeypatch, tmp_path)
+    fx = _armable_fixture()
+    _live_stubs(monkeypatch, tmp_path, fx)
+    monkeypatch.setattr(runner.ciwatch, "start_background_watch", lambda *a, **k: None)
+    plan_file = tmp_path / "plan.md"
+    plan_file.write_text(fx["plan_content"])
+    real_locate = runner.locate_plan
+
+    def locate(*a, **k):
+        plan = real_locate(*a, **k)
+        plan.found = plan_found
+        plan.path = str(plan_file) if plan_found else None
+        return plan
+
+    monkeypatch.setattr(runner, "locate_plan", locate)
+    results, calls = [], []
+    for i in range(2):
+        if i == 1 and before_second is not None:
+            before_second()
+
+        class _Git(_LiveShapedGit):
+            tree = trees[i]
+
+            def head_tree(self):
+                return self.tree
+
+            def own_change_diff(self, base="origin/master"):
+                return _OWN_DIFF
+
+        monkeypatch.setattr(runner, "ReplayGit", _Git)
+        llm = FixtureLlm(UsageLedger(), dict(CANNED, **{"slim-review": replies[i]}))
+        run_fx = json.loads(json.dumps(fx))
+        results.append(runner.run(run_fx, str(tmp_path / f"out{i + 1}"), llm, mode="replay",
+                                  headless=True, live=True, probe=FixtureProbe(run_fx),
+                                  state_dir=str(tmp_path / "state")))
+        calls.append(sum(1 for stage, _argv in llm.tooled_argvs if stage == slim_review.STAGE))
+    return results, calls
+
+
+def test_refire_on_changed_tree_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, trees=("a" * 40, "b" * 40))
+    assert calls == [1, 1]
+    # The tree is the only anchor that moved, so the tree alone decided it.
+    first, second = (r.slim_review["anchors"] for r in results)
+    assert all(first.values()) and all(second.values()), (first, second)
+    assert {k for k in first if first[k] != second[k]} == {"reviewed_tree"}
+
+
+def test_refire_on_held_record_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, replies=(IMPORTANT_REPLY,) * 2)
+    assert calls == [1, 1]
+    assert results[0].slim_review["anchors"] == results[1].slim_review["anchors"]
+    assert all(results[0].slim_review["anchors"].values())
+
+
+def test_plan_blind_refire_runs_seat_again(monkeypatch, tmp_path):
+    results, calls = _run_twice(monkeypatch, tmp_path, plan_found=False)
+    assert calls == [1, 1]
+    anchors = results[1].slim_review["anchors"]
+    assert results[0].slim_review["anchors"] == anchors
+    assert [k for k, v in anchors.items() if not v] == ["plan_hash"]
+
+
+def _stored_review(tmp_path):
+    (path,) = (tmp_path / "state").glob("inline-phase6-test.json")
+    return json.loads(path.read_text())["slim_review"]
+
+
+def test_refire_with_identical_inputs_reuses_clean_review(monkeypatch, tmp_path):
+    marked = []
+    monkeypatch.setattr(runner, "_write_slim_done_marker",
+                        lambda pr, rec, log: marked.append(json.loads(json.dumps(rec))))
+    results, calls = _run_twice(monkeypatch, tmp_path)
+    assert calls == [1, 0]
+    first, second = (json.loads(json.dumps(r.slim_review)) for r in results)
+    assert second.pop("reused_from") == str(tmp_path / "out1")
+    assert second == first
+    assert slim_review.hold_line(second) == "<!-- slim-review: v1 important=0 degraded=0 -->"
+    assert [m.get("reused_from") for m in marked] == [None, str(tmp_path / "out1")]
+    assert marked[0] == first
+    # The sticky and the arm site read the reused record the way they read a fresh one.
+    assert results[0].terminal == results[1].terminal == TerminalState.SHIPPED_ARMED
+    stickies = [a for a in _actions(str(tmp_path / "out2")) if a["action"] == "pr_sticky_verdict"]
+    assert slim_review.hold_line(second) in stickies[-1]["body"]
+
+
+def test_reused_review_still_gets_this_runs_jsb_hold(monkeypatch, tmp_path):
+    def hold_from_now_on():
+        monkeypatch.setattr(runner.jsb_proof, "apply_hold", lambda rec, _res: {
+            **rec, "verdict": "NOT READY", "important": [*rec["important"], "jsb hold"]})
+
+    results, calls = _run_twice(monkeypatch, tmp_path, before_second=hold_from_now_on)
+    assert calls == [1, 0]
+    assert results[1].slim_review["important"] == ["jsb hold"]
+    assert results[1].terminal == TerminalState.SHIPPED_HELD
+    assert _stored_review(tmp_path)["record"]["important"] == []
+
+
+def test_held_review_clears_stored_entry(monkeypatch, tmp_path):
+    stored = []
+    _results, calls = _run_twice(monkeypatch, tmp_path, replies=(NITS_REPLY, IMPORTANT_REPLY),
+                                 trees=("a" * 40, "b" * 40),
+                                 before_second=lambda: stored.append(_stored_review(tmp_path)))
+    assert calls == [1, 1]
+    assert stored[0]["record"]["verdict"] == "READY"
+    assert _stored_review(tmp_path) is None

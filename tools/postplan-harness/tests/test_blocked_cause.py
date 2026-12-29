@@ -412,6 +412,58 @@ def test_skill_named_when_its_fail_line_is_past_the_kept_head(tmp_path):
     assert f"  {_SKILL}\n" in text
 
 
+DEAD_GLOB_FAIL = "FAIL  zz-dead.md  paths: glob matches no tracked file: no/such/dir/**"
+UNCOVERED_FAIL = ("FAIL  .claude/rules/x.md:7  now names bin/foo, which this change also edits, "
+                  "but no paths: glob matches it")
+STUB_FAIL = ("FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no longer "
+             "names it — payload unreachable")
+UNLISTED_FAIL = ("FAIL  always-loaded rule NOT in allowlist (add a paths: key to scope it, or "
+                 "extend ALLOWLIST with justification):")
+MISSING_FAIL = "FAIL  allowlisted always-loaded rule missing or newly path-scoped:"
+AGGREGATE_FAIL = "FAIL  aggregate path-unscoped rules: 16000 bytes  (total budget 15500)"
+
+
+@pytest.mark.parametrize("fail,action,why,step", [
+    pytest.param(DEAD_GLOB_FAIL, "fix or remove each dead paths: glob",
+                 "A rule's paths: glob matches no tracked file.",
+                 "Fix or remove each dead paths: glob", id="dead-glob"),
+    pytest.param(UNCOVERED_FAIL, "add each changed file a rule newly names to that rule's paths:",
+                 "none of the rule's paths: globs match it.",
+                 "Add each file that bin/check-rules-byte-budget lists", id="uncovered"),
+    pytest.param(STUB_FAIL, "restore each missing stub pointer",
+                 "no longer names a path-scoped rule", "Name each unreachable file", id="stub"),
+    pytest.param(UNLISTED_FAIL, "add a paths: key to each unlisted rule",
+                 "is not on the allowlist.", "Add a paths: key", id="unlisted"),
+    pytest.param(MISSING_FAIL, "restore each missing allowlisted rule",
+                 "is missing or now has a paths: key.", "Restore each rule", id="missing"),
+])
+def test_non_cap_denial_names_its_own_action(tmp_path, fail, action, why, step):
+    line, text = _byte_budget_messages(tmp_path, fail)
+    assert action in line
+    assert why in text and step in text
+    for message in (line, text):
+        for advice in ("trim a rule", "Trim the", "trim the", "over its size limit",
+                       "over cap", _SKILL_ADVICE):
+            assert advice not in message
+
+
+def test_mixed_denial_gives_every_action(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, AGGREGATE_FAIL, DEAD_GLOB_FAIL, STUB_FAIL)
+    assert "trim the rule (or move detail" in line
+    assert "dead paths: glob" in line and "stub pointer" in line
+    assert "Trim the rule file(s) above" in text
+    assert "Fix or remove each dead paths: glob" in text
+    assert "Name each unreachable file" in text
+    for message in (line, text):
+        assert _SKILL_ADVICE not in message
+
+
+def test_over_cap_rule_and_uncovered_file_denial_gives_both_actions(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL, UNCOVERED_FAIL)
+    assert "trim the rule (or move detail" in line and "newly names to that rule's paths:" in line
+    assert "Trim the rule file(s) above" in text and "paths-ok:" in text
+
+
 def test_fallback_names_stage_when_no_command():
     line = runner.verdict_line(_failed(None, "phase3: something odd"), 3, "")
     assert "cause unknown (stage: phase3)" in line

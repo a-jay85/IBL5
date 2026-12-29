@@ -1157,7 +1157,7 @@ ew_handle() { # <key>
     ew_rc=0
     perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
       --session-id "$sid" --name "errors-watch: $key" --dangerously-skip-permissions \
-      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok(--dangerously-skip-permissions): same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
     unset IBL5_ERRORS_HANDLER_RUN
     last=$(ew_plain "$run/out.txt" | awk 'NF {l = $0} END {print l}') || last=""
     verdict="NO_VERDICT"
@@ -1246,6 +1246,13 @@ ew_tick() {
     ew_seed_cursor && exit 0
     ew_fetch_pages
     if ew_have_work; then ew_dispatch; fi
+    # Dispatch can add a post to a run whose handler is already dead. Flag it before any emoji goes out.
+    local f key
+    for f in "$EW_STATE"/keys/*/pending.json; do
+        [[ -e "$f" ]] || continue
+        key="${f%/pending.json}"
+        ew_mark_dead "${key##*/}"
+    done
     # Called with ||, so a Discord problem here never counts as a failed tick.
     ew_sync_marks || true
 }

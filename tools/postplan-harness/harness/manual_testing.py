@@ -6,11 +6,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from harness import body_cap
+from harness import body_cap, public_cut
 from harness.adapters import probe as probe_mod
 
 # Main-checkout helper, called by absolute path like wt-bring-up.sh calls wt-up. A copy
@@ -26,6 +27,9 @@ ROWS_SCRIPT_PATHS = (
 TICK_SCRIPT_PATHS = (
     ".claude/review-shared/scripts/tick-rows.sh",
 )
+
+# The row scripts run harness.hidden_lines from here, with this interpreter.
+HARNESS_DIR = str(Path(__file__).resolve().parents[1])
 
 WORKTREES_ROOT = "/Users/ajaynicolas/GitHub/IBL5-worktrees"
 BRINGUP_TIMEOUT_S = 120
@@ -64,17 +68,29 @@ class ManualTestingResult:
 
 
 def pending_rows(body: str) -> list[tuple[str, str, bool]]:
-    """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section."""
-    lines = (body or "").splitlines()
+    """Return (row_id, row_text, already_ticked) for each harness row in the Manual Testing section.
+
+    A heading inside a fence or HTML block neither starts nor ends the section, and a row
+    there is an example. The two row scripts hide the same lines, through harness.hidden_lines.
+    """
+    from harness.classify import _MD_LINE_RE, hidden_line_starts
+
+    body = body or ""
+    hidden = hidden_line_starts(body)
     section: list[str] = []
     in_sec = False
-    for line in lines:
-        if re.match(r"^## Manual Testing", line):
+    pos = 0
+    for raw in _MD_LINE_RE.findall(body):
+        line = raw.rstrip("\r\n")
+        is_hidden = pos in hidden
+        is_heading = line.startswith("## ") and not is_hidden
+        pos += len(raw)
+        if is_heading and line.startswith("## Manual Testing"):
             in_sec = True
             continue
-        if in_sec and re.match(r"^## ", line):
+        if in_sec and is_heading:
             break
-        if in_sec:
+        if in_sec and not is_hidden:
             section.append(line)
     result: list[tuple[str, str, bool]] = []
     for line in section:
@@ -145,6 +161,8 @@ def _run_script(
             text=True,
             errors="replace",
             cwd=cwd,
+            env={**os.environ, "POSTPLAN_HARNESS_DIR": HARNESS_DIR,
+                 "POSTPLAN_PYTHON": sys.executable},
             timeout=timeout_s,
         )
         return proc.returncode, proc.stdout, proc.stderr
@@ -218,7 +236,7 @@ def run_http_rows(
         m = RESULT_RE.match(line.strip())
         if m:
             row_id, verdict, detail = m.group(1), m.group(2), m.group(3) or ""
-            rows.append({"id": row_id, "verdict": verdict, "detail": detail[:200], "source": "http"})
+            rows.append({"id": row_id, "verdict": verdict, "detail": public_cut.cut(detail, 200), "source": "http"})
     return rows, ""
 
 
@@ -253,7 +271,7 @@ def run_cli_rows(
             continue
         ok, detail = probe.run(argv, timeout=ROW_TIMEOUT_S)
         verdict = "PASS" if ok else "FAIL"
-        rows.append({"id": row_id, "verdict": verdict, "detail": detail[:200], "source": "cli"})
+        rows.append({"id": row_id, "verdict": verdict, "detail": public_cut.cut(detail, 200), "source": "cli"})
     return rows
 
 

@@ -92,6 +92,14 @@ def test_manual_testing_section_numbers_are_never_rewritten():
     assert "3 files changed" not in result
 
 
+def test_real_manual_testing_section_is_protected_after_a_fenced_example():
+    body = ("```markdown\n## Manual Testing\n\n## Example\n```\n\n"
+            "## Manual Testing\n2 files changed\n\n## Summary\n2 files changed\n")
+    result = correct_body_numbers(body, _NAME_STATUS, _NUMSTAT)
+    assert "## Manual Testing\n2 files changed\n" in result
+    assert "## Summary\n3 files changed\n" in result
+
+
 def test_body_number_facts_extracts_all_fields():
     facts = body_number_facts(_NAME_STATUS, _NUMSTAT)
     assert isinstance(facts, BodyNumberFacts)

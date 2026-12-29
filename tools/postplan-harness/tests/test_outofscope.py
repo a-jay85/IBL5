@@ -354,3 +354,37 @@ def test_corpus_review_exclusions_are_not_hits(item):
 def test_plain_deferral_still_hits_after_exclusions():
     plan = "# Plan\n\n## Out of Scope\n\n- Retire the old CSV endpoint in a follow-up PR.\n"
     assert len(extract_deferral_hits(plan, SLUG)) == 1
+
+
+# --- Non-goals that read like deferrals (backlog#2872) ------------------------
+
+def _one_item_hits(item):
+    return extract_deferral_hits(f"# Plan\n\n## Out of Scope\n\n- {item}\n", SLUG)
+
+
+def test_past_tense_own_pr_is_not_a_hit():
+    assert _one_item_hits(
+        "Repairing the 10 old entries. They record what their own PR proved.") == []
+
+
+def test_no_follow_up_ticket_is_not_a_hit():
+    assert _one_item_hits(
+        "**Repairing cy values already advanced twice.** This PR adds no backfill. The issue "
+        "describes a failure path found in code review and reports no bad row, so there is no "
+        "known corruption to repair and no follow-up ticket.") == []
+
+
+@pytest.mark.parametrize("item", [
+    "That lands in its own PR.",
+    "Do it in their own PR.",
+    "Their own PR will prove the parser.",
+    "File a follow-up ticket for X.",
+    "No schema change here; follow-up PR adds the column.",
+    "No backfill here, file a follow-up ticket.",
+    "There is no follow-up ticket yet.",
+    "There is no follow-up issue, so this one gets a separate plan.",
+    "They record what their own PR proved. The backfill lands in a follow-up PR.",
+    "The CSV path gets no follow-up ticket. The XML path moves to a separate PR.",
+])
+def test_real_deferral_next_to_non_goal_wording_still_hits(item):
+    assert len(_one_item_hits(item)) == 1

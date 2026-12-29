@@ -334,6 +334,8 @@ def test_pre_commit_hook_byte_budget_advice_matches_the_file_kind(tmp_path, fail
 @pytest.mark.parametrize("fail,marker", [
     pytest.param("FAIL  zz-dead.md  paths: glob matches no tracked file: no/such/dir/**",
                  gitad.DEAD_GLOB_MARKER, id="dead-glob"),
+    pytest.param("FAIL  .claude/rules/x.md:7  now names bin/foo, which this change also edits, "
+                 "but no paths: glob matches it", gitad.UNCOVERED_FILE_MARKER, id="uncovered"),
     pytest.param("FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no "
                  "longer names it", gitad.STUB_POINTER_MARKER, id="stub"),
     pytest.param("FAIL  always-loaded rule NOT in allowlist",

@@ -105,6 +105,7 @@ from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND,
                                     ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease,
                                     DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
+                                    UNCOVERED_FILE_MARKER,
                                     UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -4721,6 +4722,14 @@ _BUDGET_KINDS = {
         "fix or remove each dead paths: glob so it matches a tracked file",
         "A rule's paths: glob matches no tracked file.",
         "Fix or remove each dead paths: glob that bin/check-rules-byte-budget lists"),
+    "uncovered": (
+        UNCOVERED_FILE_MARKER,
+        "add each changed file a rule newly names to that rule's paths:, or end the line "
+        "with <!-- paths-ok: <reason, 15+ characters> -->",
+        "A rule names a file this change edits, but none of the rule's paths: globs match it.",
+        "Add each file that bin/check-rules-byte-budget lists (or its directory) to that "
+        "rule's paths:, or end the line that names it with "
+        "<!-- paths-ok: <reason, 15+ characters> -->"),
     "stub": (
         STUB_POINTER_MARKER,
         "restore each missing stub pointer in its always-on file",

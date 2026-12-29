@@ -1590,5 +1590,100 @@ flagged_body name_after_the_subshell_flagged 6 <<'SH'
     echo $(( n + 1 )) ); echo $(( n + 2 ))
 SH
 
+# bash runs a $( ) in the body of an unquoted heredoc, so a check in it counts.
+flagged_body case_in_heredoc_substitution_flagged 4 <<'SH'
+cat <<EOF
+wait: $(case "$n" in ''|*[!0-9]*) echo none ;; *) echo $(( n * 60 )) ;; esac)
+EOF
+SH
+flagged_body multi_line_heredoc_substitution_flagged 7 <<'SH'
+cat <<EOF
+it's "open: $(
+    case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+    # the wait
+    echo $(( n * 60 )))
+EOF
+SH
+flagged_body heredoc_test_counts_for_later_code_flagged 6 <<'SH'
+cat <<EOF
+$([[ "$n" =~ ^[0-9]+$ ]] && echo digits)
+EOF
+echo $(( n + 1 ))
+SH
+passing_body heredoc_substitution_that_rejects_zero_passes <<'SH'
+cat <<EOF
+wait: $(case "$n" in ''|*[!0-9]*|0[0-9]*) echo none ;; *) echo $(( n * 60 )) ;; esac)
+EOF
+SH
+passing_body check_in_heredoc_text_passes <<'SH'
+cat <<EOF
+usage: $(basename "$0") [[ "$n" =~ ^[0-9]+$ ]] and case "$n" in *[!0-9]*) no ;; esac
+EOF
+echo $(( n + 1 ))
+SH
+flagged_body quote_in_heredoc_text_opens_nothing_flagged 7 <<'SH'
+x="$(cat <<EOF
+don't say "$(date)
+EOF
+)"
+[[ "$n" =~ ^[0-9]+$ ]] && echo $(( n + 1 ))
+SH
+passing_body heredoc_text_calls_no_function_passes <<'SH'
+mins() { echo $(( $1 / 60 )); }
+n="$1"
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+cat <<EOF
+mins "$n"
+EOF
+SH
+
+# eval runs its string in the current shell.
+flagged_body check_in_eval_string_flagged 4 <<'SH'
+eval '[[ "$n" =~ ^[0-9]+$ ]] || exit 2'
+echo $(( n + 1 ))
+SH
+flagged_body check_in_double_quoted_eval_flagged 4 <<'SH'
+eval "case \"\$n\" in ''|*[!0-9]*) exit 2 ;; esac"
+echo $(( n + 1 ))
+SH
+flagged_body check_in_multi_line_eval_flagged 7 <<'SH'
+if true; then eval '
+    # digits only
+    case "$n" in ""|*[!0-9]*) exit 2 ;; esac
+'; fi
+echo $(( n + 1 ))
+SH
+passing_body eval_that_rejects_zero_passes <<'SH'
+eval 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac'
+echo $(( n + 1 ))
+SH
+passing_body eval_before_operator_that_rejects_zero_passes <<'SH'
+eval 'case "$n" in ""|*[!0-9]*|0*) exit 2 ;; esac;' || exit 2
+echo $(( n + 1 ))
+SH
+passing_body eval_that_sets_base_ten_passes <<'SH'
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+eval 'n=$((10#$n))'
+echo $(( n + 1 ))
+SH
+passing_body eval_named_in_text_passes <<'SH'
+echo "run eval '[[ "'$n'" =~ ^[0-9]+$ ]]'"
+echo $(( n + 1 ))
+SH
+
+# A # line may close a string that is still open. The code after it runs.
+flagged_body code_after_quote_closed_on_hash_line_flagged 7 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac
+x=$(printf '
+# header'); n="$2"
+[[ "$n" =~ ^[0-9]+$ ]] || exit 2
+echo $(( n + 1 ))
+SH
+passing_body text_of_quoted_hash_line_passes <<'SH'
+x='
+# [[ "$n" =~ ^[0-9]+$ ]]'; y=2
+echo $(( n + 1 ))
+SH
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

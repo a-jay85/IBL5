@@ -1,6 +1,6 @@
 ---
 description: ADR-0344. A CI lint gate, bin/check-octal-arithmetic, fails a shell script that checks an outside value as digits and then does bash arithmetic on it without forcing base 10, because bash reads 010 as octal 8 and fails on 08.
-last_verified: 2026-12-26
+last_verified: 2026-12-28
 ---
 
 # ADR-0344: CI gate for digit-checked values that reach bash arithmetic as octal
@@ -133,3 +133,15 @@ The reject has to run every time. An exit that sits in an inner block, a subshel
 The gate does not track blocks that span lines. A check inside an `if` or a function that may not run still clears the name.
 
 One false negative comes with the third change. An arm that lists both patterns and then goes on to use the value is treated as a reject.
+
+## Addendum 2026-12-28: heredoc bodies, eval and `#` lines inside a string
+
+Review found three places where bash runs a check that the gate did not read.
+
+- A `$( )` in the body of an unquoted heredoc is code, so a check inside it counts. The rest of the body is text. A name or a quote in that text no longer counts as a call or opens a string.
+- `eval '...'` runs its string in the current shell. The gate reads that string in place, so it can mark a name as digit-checked or clear it. An `eval` with more than one word is still not read.
+- A line that starts with `#` can close a string that an earlier line opened. The code after the closing quote now counts.
+
+The addendum of 2026-12-26 says that the gate does not track blocks that span lines. That is now true only for blocks that run in the same shell, such as an `if`. A block that spans lines and runs in a subshell is tracked, and a check inside it does not clear a name.
+
+Two scripts accepted `00` for a time limit, where zero means no limit: `LOGIN_PROBE_TIMEOUT_S` in `bin/lib/login-preflight.sh` and `--scale` in `bin/lib/plan-exec-mutations`. Both now treat a leading zero as an invalid value.

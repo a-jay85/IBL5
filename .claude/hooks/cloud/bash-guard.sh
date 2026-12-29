@@ -589,7 +589,10 @@ if [ -n "$cmd" ] && [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
             elsif ($cmd eq "set" && $w =~ /^-[A-Za-z]*y/) { $blind = 1 }
             # A command handed the name may set it, quoted or not: read F, unset F, printf -v "F", read "F?prompt".
             else {
-              (my $u = $w) =~ s/^(["\x27])(.*)\1$/$2/s;
+              # zsh drops quotes and backslashes anywhere in a name: read F\?p, read "F"?p, unset \F.
+              # echo and print show their words, so only an outer pair of quotes comes off there.
+              my $u = $w;
+              if ($cmd =~ /^(?:echo|print)$/) { $u =~ s/^(["\x27])(.*)\1$/$2/s } else { $u =~ tr/"\x27\\//d }
               forget($1) if $u =~ /^($N)(?:\?|$)/ && $cmd !~ /^(?:export|readonly)$/;
               # export "F=x": the quotes hide the assignment from the match above.
               forget($1) if $decl && $u =~ /^($N)\+?=/;

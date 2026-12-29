@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import tomllib
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
@@ -552,6 +553,22 @@ def scan_commits(worktree: str, base: str, *, run_git=None, find=find_secrets) -
     return "secret scan found a secret" if found else ""
 
 
+def _config_changes(run, worktree: str, revs: list[str]) -> Counter:
+    """(subject, patch of the scan config) of each commit of `revs` that touches it. A rebase
+    moves the blob ids and line numbers, so they are left out. The context lines stay: they
+    show which table of the file a line went into."""
+    out = Counter()
+    for entry in _git_out(run, ["log", "--format=%H %s", *revs, "--", *SCAN_CONFIG_FILES],
+                          worktree).splitlines():
+        sha, _, subject = entry.partition(" ")
+        patch = _git_out(run, ["show", "-p", "--format=", "--unified=3", "--no-color",
+                               "--no-ext-diff", "--no-textconv", "--text", "--no-renames",
+                               "--diff-merges=first-parent", sha, "--", *SCAN_CONFIG_FILES],
+                         worktree)
+        out[subject, re.sub(r"(?m)^(?:index .*|@@ .*)$", "", patch)] += 1
+    return out
+
+
 def scan_unpublished(worktree: str, branch: str, *, remote: str = "origin",
                      agent_subject: Optional[re.Pattern] = None, run_git=None,
                      find=find_secrets) -> str:
@@ -560,21 +577,24 @@ def scan_unpublished(worktree: str, branch: str, *, remote: str = "origin",
     refused on the next. `agent_subject` marks commits an agent wrote: those may not change
     the scan config, while a person's commit may. Nothing to publish is "".
 
-    A secret that `remote`/`branch` already holds does not count, because a rebase gives a
-    published commit a new sha. After the owner pushes a false alarm by hand, runs pass."""
+    A secret or a config commit that `remote`/`branch` already holds does not count, because a
+    rebase gives a published commit a new sha. After the owner pushes a false alarm by hand,
+    runs pass. A config commit must have the same subject and patch as the published one."""
     run = run_git or _run_git_keep_cr
     new = ["HEAD", "--not", f"--remotes={remote}"]
     try:
         text = _commit_text(run, worktree, new)
         if not text:
             return ""
-        config = _git_out(run, ["log", "--format=%s", *new, "--", *SCAN_CONFIG_FILES], worktree)
-        if agent_subject and any(agent_subject.match(s) for s in config.splitlines()):
+        own = [f"refs/remotes/{remote}/{branch}", "--not", f"refs/remotes/{remote}/master"]
+        known = run(["rev-parse", "--verify", "--quiet", own[0]], worktree).returncode == 0
+        config = _config_changes(run, worktree, new) if agent_subject else Counter()
+        if config and known:
+            config -= _config_changes(run, worktree, own)
+        if any(agent_subject.match(subject) for subject, _ in config):
             return "commit changes the secret-scan config"
         found = find(text, _head_config(run, worktree))
         if found:
-            own = [f"refs/remotes/{remote}/{branch}", "--not", f"refs/remotes/{remote}/master"]
-            known = run(["rev-parse", "--verify", "--quiet", own[0]], worktree).returncode == 0
             published = "\n".join(_commit_text(run, worktree, own)) if known else ""
             found = [s for s in found if s not in published]
     except (OSError, subprocess.SubprocessError, UnicodeError) as e:

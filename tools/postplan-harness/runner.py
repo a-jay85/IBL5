@@ -4484,7 +4484,7 @@ def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
     log(f"{phase}: local-gate denial at {e.cmd or 'git'} - running one headless "
         f"gate fixer (model={gatefix.GATEFIX_MODEL})")
     return gatefix.attempt_gate_fix(llm, worktree, gate_text=e.full_output or e.detail or "",
-                                    failed_cmd=e.cmd or "git", log=log, redact=_redact)
+                                    failed_cmd=e.cmd or "git", log=log)
 
 
 def _head_sha(worktree) -> str:

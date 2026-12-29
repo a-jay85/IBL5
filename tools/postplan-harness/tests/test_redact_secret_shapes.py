@@ -1215,6 +1215,49 @@ def test_push_scan_uses_the_allowlist_committed_at_head(tmp_path, subject, expec
     assert _scan_push(repo) == expected
 
 
+_HELD = "commit changes the secret-scan config"
+
+
+def _table_config(first=b"", second=b""):
+    """A config with one line in one of two tables that lie far apart."""
+    gap = b"# gap\n" * 8
+    return _CONFIG.encode() + b"\n# one\n" + gap + first + b"# two\n" + gap + second
+
+
+@pytest.mark.parametrize("rebased,expected", [
+    pytest.param([(_table_config(first=b"# x\n"), _AGENT)], "", id="same_commit"),
+    pytest.param([(_table_config(first=b"# x\n"), _AGENT + "y")], _HELD, id="other_subject"),
+    pytest.param([(_table_config(first=b"# z\n"), _AGENT)], _HELD, id="other_line"),
+    pytest.param([(_table_config(second=b"# x\n"), _AGENT)], _HELD, id="other_table"),
+    pytest.param([(_table_config(first=b"# x\n"), _AGENT), (_table_config(), "chore: undo"),
+                  (_table_config(first=b"# x\n"), _AGENT)], _HELD, id="same_commit_twice"),
+])
+def test_push_scan_knows_a_published_config_commit(tmp_path, rebased, expected):
+    """The owner reads the held commit and pushes it by hand. A rebase gives it a new sha."""
+    repo = _published_repo(tmp_path)
+    _commit(repo, ".gitleaks.toml", _table_config(), "chore: two tables")
+    _git(repo, "push", "-q", "origin", "work", "work:master")
+    base = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, ".gitleaks.toml", _table_config(first=b"# x\n"), _AGENT)
+    assert _scan_push(repo) == _HELD
+    _git(repo, "push", "-q", "origin", "work")
+    _git(repo, "reset", "-q", "--hard", base)
+    _commit(repo, "a", b"clean\n", "x")
+    for data, subject in rebased:
+        _commit(repo, ".gitleaks.toml", data, subject)
+    assert _scan_push(repo) == expected
+
+
+def test_push_scan_holds_an_agent_copy_of_a_published_person_commit(tmp_path):
+    repo = _published_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, ".gitleaks.toml", _ALLOW, "chore: allow a fixture")
+    _git(repo, "push", "-q", "origin", "work")
+    _git(repo, "reset", "-q", "--hard", base)
+    _commit(repo, ".gitleaks.toml", _ALLOW, _AGENT)
+    assert _scan_push(repo) == _HELD
+
+
 def test_push_scan_ignores_an_uncommitted_config(tmp_path):
     repo = _published_repo(tmp_path)
     _commit(repo, "fixture", _LEAK, "x")

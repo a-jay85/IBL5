@@ -379,14 +379,13 @@ def _ledger_cost(llm, n0: int):
 
 
 def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
-                     home=None, run=subprocess.run, redact=None) -> FixOutcome:
+                     home=None, run=subprocess.run) -> FixOutcome:
     """One headless fixer attempt. Every non-`fixed` outcome leaves the tree as it was."""
-    redact = redact or (lambda t: t)
     gate_class = gitad.classify_local_gate_denial(gate_text)
     # The excerpt reaches the public PR body. Mask the whole text before the cut, so a
     # secret split by the cut cannot slip past the scan.
     try:
-        excerpt = cifix_ship.mask_public(gate_text, redact)[-GATE_EXCERPT_LIMIT:]
+        excerpt = cifix_ship.mask_public(gate_text, public_cut.redact)[-GATE_EXCERPT_LIMIT:]
     except secret_scan.ScanUnavailable:
         excerpt = EXCERPT_WITHHELD
 

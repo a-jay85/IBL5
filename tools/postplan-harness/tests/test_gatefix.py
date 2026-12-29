@@ -370,6 +370,16 @@ def test_attempt_passing_edit_returns_fixed(repo, home):
     assert any(line.startswith("gatefix: fixed") for line in logs)
 
 
+@pytest.mark.parametrize("tail", [0, gatefix.GATE_EXCERPT_LIMIT - 20], ids=["short", "cut_in_value"])
+def test_attempt_excerpt_masks_before_the_cut(repo, home, tail):
+    """The excerpt goes into the public PR body. The cut can leave a value without its key."""
+    value = "Zk4" + "Tq9w" * 9
+    text = 'DB_PASS' + 'WORD="' + value + '"\n' + "x" * tail
+    out, _ = _attempt(repo, home, WritingLlm(), text=text)
+    assert out.gate_excerpt
+    assert value[-12:] not in out.gate_excerpt
+
+
 def test_attempt_gate_path_edit_reverts(repo, home):
     def edit(cwd):
         (cwd / "bin/check-docs").write_text("exit 0\n")
@@ -515,8 +525,7 @@ def test_excerpt_is_redacted_before_the_cut(monkeypatch):
     token = "ghp" + "_" + "A1b2C3d4" * 5
     pad = "x" * (gatefix.GATE_EXCERPT_LIMIT - 20)
     outcome = gatefix.attempt_gate_fix(None, ".", gate_text=token + " " + pad,
-                                       failed_cmd="git push", log=lambda m: None,
-                                       redact=runner._redact)
+                                       failed_cmd="git push", log=lambda m: None)
     assert token[-10:] not in repr(outcome)
 
 
@@ -526,7 +535,7 @@ def _snapshot_fails(*args, **kwargs):
 
 def _excerpt_of(text: str) -> str:
     return gatefix.attempt_gate_fix(None, ".", gate_text=text, failed_cmd="git push",
-                                    log=lambda m: None, redact=runner._redact).gate_excerpt
+                                    log=lambda m: None).gate_excerpt
 
 
 def test_excerpt_is_secret_masked(monkeypatch):

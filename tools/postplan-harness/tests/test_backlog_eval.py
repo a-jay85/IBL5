@@ -510,6 +510,32 @@ def test_planted_module_is_not_imported():
     assert ["issue", "create"] in [json.loads(ln)[:2] for ln in log.splitlines()], proc.stderr
 
 
+def test_sandbox_ignores_inherited_git_dir(tmp_path, monkeypatch):
+    """Inside a git hook GIT_DIR names a linked worktree; `git init` must not re-init that repo."""
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean["GIT_CONFIG_GLOBAL"] = clean["GIT_CONFIG_SYSTEM"] = os.devnull
+    repo = tmp_path / "repo"
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=tmp_path, env=clean, check=True,
+                              capture_output=True, text=True, timeout=60).stdout.strip()
+
+    git("init", "-q", str(repo))
+    git("-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+        "commit", "-q", "--allow-empty", "-m", "seed")
+    git("-C", str(repo), "worktree", "add", "-q", str(tmp_path / "linked"))
+    assert git("-C", str(repo), "config", "core.bare") == "false"
+
+    location = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git/worktrees/linked"))
+    with backlog_eval.sandbox(None) as sb:
+        assert git("-C", str(repo), "config", "core.bare") == "false"
+        assert (sb.work / ".git").is_dir()
+        for name in location[1:]:
+            monkeypatch.setenv(name, str(tmp_path / name))
+        assert not set(location) & set(backlog_eval.build_env(sb))
+
+
 def test_sandbox_code_is_read_only():
     harness = "tools/postplan-harness/harness"
     with backlog_eval.sandbox(None) as sb:

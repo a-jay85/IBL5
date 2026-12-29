@@ -196,4 +196,38 @@ else
     fail "usage_pause_result_line: rc=$PPN_RC line='$LINE' out=$(cat "$TMP/ppn.out") err=$(cat "$TMP/ppn.err") gate=$(cat "$PAUSE_GATE/usage-gate.log" 2>/dev/null)"
 fi
 
+# ---------------------------------------------------------------- branch-name refusal arm
+# A throwaway repo of its own, run with the exact argv the automouse spawn sends
+# (bin/automouse/run), so these cases also prove the real parser accepts it.
+ARMREPO="$TMP/armrepo"
+mkdir -p "$ARMREPO"
+git -C "$ARMREPO" init -b master >/dev/null 2>&1
+git -C "$ARMREPO" config user.email "test@example.com"
+git -C "$ARMREPO" config user.name "Test"
+git -C "$ARMREPO" commit --quiet --allow-empty -m "init"
+: > "$TMP/arm-plan.md"
+run_arm() {
+    RC=0; ERR=""
+    set +e
+    ERR="$(cd "$ARMREPO" && POST_PLAN_MAIN_ROOT="$MAIN" POST_PLAN_SELF_BIN="$MAIN/bin" HOME="$TMP" \
+           "$REPO/bin/post-plan-now" --foreground --plan "$TMP/arm-plan.md" --allow-test-only 2>&1 >/dev/null)"
+    RC=$?
+    set -e
+}
+
+run_arm
+if [ "$RC" -eq 1 ] && grep -qF "refusing to run on 'master'" <<< "$ERR"; then
+    pass "master branch: still exits 1"
+else
+    fail "master branch: expected rc=1 + refusal line, got rc=$RC: $ERR"
+fi
+
+git -C "$ARMREPO" checkout --quiet --detach
+run_arm
+if [ "$RC" -eq 14 ] && grep -qF "refusing to run on 'HEAD'" <<< "$ERR"; then
+    pass "detached HEAD: exits 14"
+else
+    fail "detached HEAD: expected rc=14 + refusal line, got rc=$RC: $ERR"
+fi
+
 h_done

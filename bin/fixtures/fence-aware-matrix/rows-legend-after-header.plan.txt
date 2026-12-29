@@ -1,0 +1,12 @@
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+```
+| 2 | check 2 | CLI-executable | post-impl | `false` |
+```

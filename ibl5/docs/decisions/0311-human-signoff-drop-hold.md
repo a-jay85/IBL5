@@ -1,6 +1,6 @@
 ---
 description: A human-signoff drop re-reads the PR in its write job and holds the revoke while a matching record exists or an approving run is still in flight.
-last_verified: 2026-12-13
+last_verified: 2026-12-28
 ---
 
 # ADR-0311: Hold a human-signoff drop while the approval is still recording
@@ -83,3 +83,7 @@ The approving run now closes the gap. Its write job publishes `recorded=true` on
 Three bounds keep the dispatch safe. A dispatch run never defers its drop, so the approving run dispatches only after its record is on the PR, and a skipped or failed record dispatches nothing. Only a `workflow_run` run dispatches, so a dispatched run never dispatches again. The dispatch carries `head_sha`, so the sweep's per-head re-run count and its in-flight check see it. A run with a read-only token, such as a Dependabot-triggered run, cannot dispatch. It warns, and the sweep recovers the head as before.
 
 Premise: the `rescued` path was reproduced on 2026-12-12 with `hs_drop_hold` and a record naming H1. The `deferred` path was read from code only.
+
+## Addendum 2026-12-28: evaluate posts the verdicts that need no write (backlog#2990)
+
+The evaluate job now posts `pass`, `hold` and `keep` itself. The held-drop rule is unchanged. `post-status` still waits for the write job on `drop` and `record`, and it posts nothing when that job held the revoke. The [2026-12-28 update in ADR-0062](0062-human-signoff-gate-for-feature-prs.md) lists who posts each verdict.

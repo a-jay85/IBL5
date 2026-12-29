@@ -711,12 +711,11 @@ else
   # "master not green", so all three promote callers must ignore it in both
   # IGNORE_PENDING_CHECKS and IGNORE_FAILED_CHECKS. It stays out of SKIP_CHECKS
   # because P7 and P8 pin that list to the promote workflow's job names.
-  # `recheck` (text-hold-recheck-run.yml) is pinned in the same value for the same reason.
   # `recap` (sim-recap.yml, cron on master, tests no code) is pinned the same way.
   # `reviewer-eval-grow` (reviewer-eval-grow.yml, weekly cron on master, tests no code) too.
   # `deploy` (pages-deploy.yml, dispatched with --ref master by e2e-tests.yml and vr-refresh.yml, tests no code) too.
   # `Hold overlapping PRs` and `Update overlapping PR` (overlap-retest.yml, cron and dispatch on master, test no code) too.
-  p10_val="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"
+  p10_val="Aggregate check status,recap,reviewer-eval-grow,deploy,Hold overlapping PRs,Update overlapping PR"
   p10_bad=""
   for var in IGNORE_PENDING_CHECKS IGNORE_FAILED_CHECKS; do
     wf_val="$(sed -n "s/^ *${var}: *//p" "$pp_file" | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//')"

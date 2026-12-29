@@ -452,6 +452,18 @@ run_guard() {
     esac
     OUT="$(printf '%s' "$3" | "${cmd[@]}" "$hook" 2>/dev/null)"
 }
+# guard_all <command>...: runs bash-guard on each one, four at a time, into $SB/guard.<index>.
+guard_all() {
+    local c i=0
+    for c in "$@"; do
+        ( run_guard unset "$HOOKS/bash-guard.sh" "$(payload "$c")"; printf '%s' "$OUT" > "$SB/guard.$i" ) &
+        i=$((i + 1))
+        if [ $((i % 4)) = 0 ]; then wait; fi
+    done
+    wait
+}
+# guard_out <index>: sets OUT. A run that left no file fails a deny check and an allow check alike.
+guard_out() { OUT="$(cat "$SB/guard.$1")" || OUT='no result, so neither allow nor "deny"'; }
 denied() { h_contains "$1" "$OUT" '"deny"'; }
 allowed() { h_not_contains "$1" "$OUT" '"deny"'; }
 
@@ -470,6 +482,386 @@ case_bash_guard_cloud() {
     done
     run_guard true "$HOOKS/bash-guard.sh" "$(payload "$C_FORCE")"
     denied "bash-guard denies a bare force push in the cloud"
+}
+
+# The for-loop form of Check 25c. zsh runs the loop once; bash splits, so text for another shell passes.
+# shellcheck disable=SC2016  # these commands must stay unexpanded
+case_bash_guard_for_split_denies() {
+    new_sandbox
+    local c
+    local -a deny=(
+        'FILES="a.php b.php"; for f in $FILES; do echo $f; done'
+        "F='a b'; for f in \${F}; do echo \$f; done"
+        $'F="a b"\nfor f in $F\ndo echo $f; done'
+        'F="a b"; for f in ${F[@]}; do :; done'
+        'F="a b"; for f in ${F[*]}; do :; done'
+        'F="a b"; for f in ${F:-x}; do :; done'
+        'F="a b"; for f in ${F%.php}; do :; done'
+        'F="a b"; for f in x $F; do :; done'
+        'F="a b"; for f in $F.bak; do :; done'
+        $'F="a\nb"; for f in $F; do :; done'
+        'F="a b" && for f in $F; do :; done'
+        'F="a b"; if true; then :; fi; for f in $F; do :; done'
+        'if true; then F="a b"; fi; for f in $F; do :; done'
+        'for x in 1 2; do F="a b"; done; for f in $F; do :; done'
+        $'true &&\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true ||\n:\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true || :; F="a b"; for f in $F; do :; done'
+        'for d in x y; do F="a b"; for f in $F; do :; done; done'
+        'F="$A $B"; for f in $F; do :; done'
+        'F=one; F="a b"; for f in $F; do :; done'
+        'export F="a b"; for f in $F; do :; done'
+        'F="a b"; F=$(echo $F | tr " " "\n" | sort -u); for f in $F; do :; done'
+        'F="a b"; F=$(echo "$F" | tr " " "\n"); for f in $F; do :; done'
+        'F="a b"; F="$(echo $F | tr " " "\n")"; for f in $F; do :; done'
+        'F="a b"; F="$(echo "$F" | tr " " "\n")"; for f in $F; do :; done'
+        'F="a b"; F=$( (echo "${F}") | sort); for f in $F; do :; done'
+        $'# don\'t\nF="a b"; for f in $F; do :; done'
+        $'cd /tmp;# don\'t\nF="a b"; for f in $F; do :; done; echo \'x\''
+        $'true &# don\'t\nF="a b"; for f in $F; do :; done; echo \'x\''
+        $'true |# don\'t\ncat; F="a b"; for f in $F; do :; done; echo \'x\''
+        'F="a b"; for f in $(echo x) $F; do :; done'
+        $'F="a b"; for f in \\\n $F; do :; done'
+        'F="a b"; (for f in $F; do :; done)'
+        'F="a b"; if true; then for f in $F; do :; done; fi'
+        $'cat > /tmp/x <<\'EOF\'\nhi\nEOF\nF="a b"; for f in $F; do :; done'
+        $'cat > /tmp/x <<EOF\nhi\nEOF\nF="a b"; for f in $F; do :; done\nbash <<EOF\nuptime\nEOF'
+        $'cat > /tmp/x <<EOF\nemulate\nEOF\nF="a b"; for f in $F; do :; done'
+        'F=""; F+="a "; F+="b "; for f in $F; do :; done'
+        'F=; F+="a b"; for f in $F; do :; done'
+        'F=""; for x in a b; do F+="$x "; done; for f in $F; do :; done'
+        'F="a b"; F+=c; for f in $F; do :; done'
+        'F=""; for x in a b; do F="$F $x"; done; for f in $F; do :; done'
+        # A # right after ( opens a comment, so its apostrophe opens no string.
+        $'(# don\'t\nF="a b"; for f in $F; do :; done); echo \'x\''
+        $'X=$(# don\'t\nF="a b"; for f in $F; do :; done); echo \'x\''
+        $'F=(# don\'t\nx y); G="a b"; for f in $G; do :; done; echo \'x\''
+        # Rebuilt from itself, in every spelling, and copied to another name.
+        'F="a.php b.php"; F=${F//.php/}; for f in $F; do :; done'
+        'F="a.txt b.txt"; F="${F%.txt}"; for f in $F; do :; done'
+        'F="a b"; F=`echo $F | tr " " "\n"`; for f in $F; do :; done'
+        'F="a b"; F="`echo $F | sort`"; for f in $F; do :; done'
+        'F="a b"; G=$F; for f in $G; do :; done'
+        # Another command that only prints or borrows the name leaves the real value alone.
+        'F="a b"; echo F=x; for f in $F; do :; done'
+        'F="a b"; F=x true; for f in $F; do :; done'
+        'F="a b"; (F=(x y)); for f in $F; do :; done'
+        'F="a b"; export F; for f in $F; do :; done'
+        'F="a b"; export G="F=x"; for f in $F; do :; done'
+        'F="a b"; : $(( ${#F} == 1 )); for f in $F; do :; done'
+        'F="a b"; case $1 in x) echo;; esac; for f in $F; do :; done'
+        'X=$(F="a b"; for f in $F; do echo $f; done)'
+        # A closed function, if, loop or test before the loop hides nothing.
+        'g() { local G="x y" }; F="a b"; for f in $F; do :; done'
+        'g() { echo a}; F="a b"; for f in $F; do :; done'
+        'if true; then { echo a } fi; F="a b"; for f in $F; do :; done'
+        'if [[ a ]] then G=1 fi; F="a b"; for f in $F; do :; done'
+        'while [[ -n $G ]] do G= done; F="a b"; for f in $F; do :; done'
+        'while ((G)) do G=0 done; F="a b"; for f in $F; do :; done'
+        'for x (1 2) { echo $x }; F="a b"; for f in $F; do :; done'
+        'for ((i=0;i<2;i++)) { echo $i }; F="a b"; for f in $F; do :; done'
+        '{ F="a b" }; for f in $F; do :; done'
+        'g() { { echo a }}; F="a b"; for f in $F; do :; done'
+        'g() { { echo a; }}; F="a b"; for f in $F; do :; done'
+        'if true; then F="a b" fi; for f in $F; do :; done'
+        'case x in x) F="a b" esac; for f in $F; do :; done'
+        'F="a b"; { echo a > /dev/null}; for f in $F; do :; done'
+        # A } that is quoted, escaped or inside a word closes nothing.
+        'g() { echo "}" \} ${x} {a,b} a}b {} x{y}; F="a b"; for f in $F; do :; done }'
+        # The loop sits inside an open scope, and a later eval does not hide it.
+        'g() { F="a b"; for f in $F; do eval "$f"; done }'
+        'F="a b"; if true; then for f in $F; do eval "$f"; done; fi'
+        # The command looks like an assignment but leaves this shell's F alone.
+        'F="a b"; noglob F=z; for f in $F; do :; done'
+        'F="a b"; - F=z; for f in $F; do :; done'
+        'F="a b"; noglob echo F=z; for f in $F; do :; done'
+        'F="a b"; F=z :; for f in $F; do :; done'
+        'F="a b"; print -vF x | cat; for f in $F; do :; done'
+        'F="a b"; read F <<< z | cat; for f in $F; do :; done'
+        'F="a b"; read F <<< z & wait; for f in $F; do :; done'
+        'F="a b"; : ${F::=z} | cat; for f in $F; do :; done'
+        'F="a b"; n=F; export $n=z | cat; for f in $F; do :; done'
+        'F="a b"; X=$(n=F; export $n=z); for f in $F; do :; done'
+        'F="a b"; (n=F; export $n=z); for f in $F; do :; done'
+        'F="a b"; n=F; export $n=z; F="c d"; for f in $F; do :; done'
+        'F="a b"; print -- -vF; for f in $F; do :; done'
+        'F="a b"; print x -vF; for f in $F; do :; done'
+        'F="a b"; printf "%s\n" F=3; for f in $F; do :; done'
+        'F="a b"; cat <<< ${F::=z}; for f in $F; do :; done'
+        $'F="a b"; cat <<E\n${F::=z}\nE\n:; for f in $F; do :; done'
+        $'F="a b"; : <<\'E\'\n${F::=z}\nE\n:; for f in $F; do :; done'
+        'F="a b"; integer G=3; for f in $F; do :; done'
+        'F="a b"; integer F=3; unset F; F="a b"; for f in $F; do :; done'
+        'F="a b"; g() { integer G=3; }; g; for f in $F; do :; done'
+        'F="a b"; read "G?F: " <<< z; for f in $F; do :; done'
+        'F="a b"; read -t $n G <<< z; for f in $F; do :; done'
+        'F="a b"; read -r G <<< "$F"; for f in $F; do :; done'
+        'F="a b"; print -v G "$F"; for f in $F; do :; done'
+        'F="a b"; print -r -- "$F"; for f in $F; do :; done'
+        'F="a b"; unset G; for f in $F; do :; done'
+        'F="a b"; set -- $F; for f in $F; do :; done'
+        'F="a b"; set -e; for f in $F; do :; done'
+        'F="a b"; export PATH="$PATH"; for f in $F; do :; done'
+        'F="a b"; export "G=$HOME"; for f in $F; do :; done'
+        'F="a b"; : ${F: -1}; for f in $F; do :; done'
+        'F="a b"; : $(( ${#F} <= 1 )); for f in $F; do :; done'
+        'F="a b"; G=${F/a=/b}; for f in $F; do :; done'
+        'F="a b"; G=${(j:,:)F}; for f in $F; do :; done'
+        'F="a b"; G=${(s:e:)F}; for f in $F; do :; done'
+        'F="a b"; [[ ${#F} -gt 2 ]]; for f in $F; do :; done'
+        'F="a b"; let "G = $n + 1"; for f in $F; do :; done'
+        'F="a b"; g() { local "$1=x"; }; F="a b"; g G; for f in $F; do :; done'
+        $'F="a b"; trap \'F=z\' EXIT; for f in $F; do :; done'
+        'F="a b"; typeset -F G; for f in $F; do :; done'
+        'F="a b"; git config x.y F=z; for f in $F; do :; done'
+        'F="a b"; grep -F x /dev/null; for f in $F; do :; done'
+    )
+    guard_all "${deny[@]}"
+    for c in "${!deny[@]}"; do
+        guard_out "$c"; c="${deny[$c]}"
+        h_contains "bash-guard denies the unsplit loop [$c]" "$OUT" 'runs once'
+    done
+    run_guard empty "$HOOKS/bash-guard.sh" "$(payload "${deny[0]}")"
+    denied "bash-guard denies the unsplit loop (empty CLAUDE_CODE_REMOTE)"
+}
+
+# shellcheck disable=SC2016  # these commands must stay unexpanded
+case_bash_guard_for_split_allows() {
+    new_sandbox
+    local c
+    local -a allow=(
+        'F="a b"; export "F=x"; for f in $F; do :; done'
+        "F='a b'; typeset -g 'F=x'; for f in \$F; do :; done"
+        'F="a b"; : $(( F = 1 )); for f in $F; do :; done'
+        'F="a b"; : $((F++)); for f in $F; do :; done'
+        'F="a b"; for f in ${=F}; do :; done'
+        'F="a b"; for f in ${(s: :)F}; do :; done'
+        'F="a b"; for f in ${#F}; do :; done'
+        'F="a b"; for f in ${F:+x}; do :; done'
+        'F="a b"; for f in ${F[1]}; do :; done'
+        'F=(a b); for f in ${F[@]}; do :; done'
+        'F=(a b); for f in $F; do :; done'
+        'F="a b"; F=(a b); for f in $F; do :; done'
+        'F="a b"; for f in "$F"; do :; done'
+        'F="ab"; for f in $F; do :; done'
+        'F=ab; for f in $F; do :; done'
+        "bash -c 'F=\"a b\"; for f in \$F; do echo \$f; done'"
+        "bash -c 'x=1; F=\"a b\"; for f in \$F; do echo \$f; done'"
+        "bash -c \"x=1; F='a b'; for f in \\\$F; do echo \\\$f; done\""
+        $'sh -c \'x=1; F="a b"\nfor f in $F; do echo $f; done\''
+        "ssh h 'x=1; F=\"a b\"; for f in \$F; do :; done'"
+        'F="a b"; bash -c "for f in $F; do echo; done"'
+        $'bash <<\'EOF\'\nF="a b"\nfor f in $F; do :; done\nEOF'
+        $'ssh h bash -s <<\'EOF\'\nF="a b"\nfor f in $F; do :; done\nEOF'
+        $'cat > /tmp/x.sh <<\\EOF\nF="a b"\nfor f in $F; do :; done\nEOF'
+        $'ssh h bash -s <<\'END-SCRIPT\'\nF="a b"\nfor f in $F; do :; done\nEND-SCRIPT'
+        'F="a b"; for f in $(echo $F); do :; done'
+        'F="a b"; for f in `echo $F`; do :; done'
+        'F="a b"; for f in "$(echo "$F")"; do :; done'
+        'F="$(git diff --name-only)"; for f in $F; do :; done'
+        'F="a b"; F=$(ls); for f in $F; do :; done'
+        'F="a b"; echo wait for it in $F'
+        'F="a b"; echo "for f in $F"'
+        'F="a b"; # for f in $F; do'
+        'F="a b"; for f in \$F; do :; done'
+        'F="a b"; for f in $FILES; do :; done'
+        'F="a b"; for f in $F[1]; do :; done'
+        'F="a b"; for F in x y; do :; done; for g in $F; do :; done'
+        'for f in a b; do echo $f; done'
+        'setopt shwordsplit; F="a b"; for f in $F; do :; done'
+        'F=""; F+="a"; F+="b"; for f in $F; do :; done'
+        'F=(); F+="a b"; for f in $F; do :; done'
+        'F=(); F+=("a b"); for f in $F; do :; done'
+        'F=""; F+="a "; F=(a b); for f in $F; do :; done'
+        # Text that looks like an assignment but sets nothing in this shell.
+        'F=(x y); echo F="a b"; for f in $F; do :; done'
+        'docker run -e OPTS="-a -b" img; for f in $OPTS; do :; done'
+        'F=(x y); F="a b" true; for f in $F; do :; done'
+        'F=(x y); (F="a b"); for f in $F; do :; done'
+        'F=(x y); X=$(F="a b"; echo $F); for f in $F; do :; done'
+        'F=(x y); F="a b" | cat; for f in $F; do :; done'
+        'F=(x y); { F="a b"; } | cat; for f in $F; do :; done'
+        'F=(x y); g() { local F="a b"; }; for f in $F; do :; done'
+        'F=(x y); [ -n "$1" ] && F="a b"; for f in $F; do :; done'
+        'F=(x y); if [ -n "$1" ]; then F="a b"; fi; for f in $F; do :; done'
+        'F=(x y); while read -r l; do F="a b"; done < f; for f in $F; do :; done'
+        # The list goes on past a newline after && || or |, so the assignment still may not run.
+        $'F=(x y); true ||\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); false &&\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true || # note\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); false && # note\n\n  # more\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true || \\\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true || echo a |\nF="a b"; for f in $F; do :; done'
+        $'F=(x y); true || cat <<E ||\nhi\nE\nF="a b"; for f in $F; do :; done'
+        # A separator inside a compound command does not end the list around it.
+        'F=(x y); true || while :; do F="a b"; break; done; for f in $F; do :; done'
+        $'F=(x y); true || for i in 1\ndo F="a b"; done; for f in $F; do :; done'
+        'F=(x y); true || { :; } | F="a b"; for f in $F; do :; done'
+        # zsh takes a closer right after an assignment, and } after the arguments of a command.
+        'F=(x y); if false; then F="a b" fi; for f in $F; do echo $f; done'
+        'g() { F=(x y) }; F="a b"; g; for f in $F; do echo $f; done'
+        'F=(x y); g() { local F="a b" }; for f in $F; do echo $f; done'
+        'F=(x y); while false; do F="a b" done; for f in $F; do echo $f; done'
+        'F=(x y); case a in b) F="a b" esac; for f in $F; do echo $f; done'
+        'F=(x y); g() { local F="a b"; echo a}; for f in $F; do echo $f; done'
+        'F=(x y); g() { local F="a b"; echo "a"}; for f in $F; do echo $f; done'
+        'F=(x y); g() { local F="a b"; echo a >/dev/null}; for f in $F; do echo $f; done'
+        'F=(x y); g() { local F="a b"; if true; then :; fi}; for f in $F; do echo $f; done'
+        'F=(x y); g() {local F="a b" }; for f in $F; do echo $f; done'
+        'F=(x y); g() { { local F="a b"; }}; for f in $F; do echo $f; done'
+        'F="a b"; g() { F=(x y); echo a}; g; for f in $F; do echo $f; done'
+        # then and do need no ; after an assignment, [[ ]] or (( )).
+        'F="a b"; if F=(x y) then :; fi; for f in $F; do echo $f; done'
+        'F="a b"; if [[ a ]] then F=(x y) fi; for f in $F; do echo $f; done'
+        'F="a b"; while [[ $F == "a b" ]] do F=(x y) done; for f in $F; do echo $f; done'
+        'F="a b"; n=1; while ((n)) do n=0 F=(x y) done; for f in $F; do echo $f; done'
+        # A scope the scanner never sees closed: the count is in doubt, so the command passes.
+        'F=(x y); if [[ a == b ]] { F="a b" }; for f in $F; do echo $f; done'
+        # Another command set the name.
+        $'F="a b"; printf \'x\\n\' | while read -r F; do for x in $F; do :; done; done'
+        'F="a b"; read -r F < f; for f in $F; do :; done'
+        'F="a b"; unset F; for f in $F; do :; done'
+        'F="a b"; printf -v F %s x; for f in $F; do :; done'
+        'F="a b"; printf -v "F" %s x; for f in $F; do :; done'
+        'F="a b"; read -r "F" <<< z; for f in $F; do :; done'
+        'F="a b"; read "F?prompt"; for f in $F; do :; done'
+        'F="a b"; read "F?p: " <<< c; for f in $F; do :; done'
+        'F="a b"; read -r F\?p <<< c; for f in $F; do :; done'
+        'F="a b"; read -r "F"?p <<< c; for f in $F; do :; done'
+        'F="a b"; unset \F; for f in $F; do :; done'
+        'F="a b"; let F=1; for f in $F; do :; done'
+        'F="a b"; integer F=3; for f in $F; do :; done'
+        'F="a b"; builtin typeset F=z; for f in $F; do :; done'
+        'F="a b"; noglob typeset F=z; for f in $F; do :; done'
+        'F="a b"; nocorrect F=z; for f in $F; do :; done'
+        'F="a b"; nocorrect noglob typeset F=z; for f in $F; do :; done'
+        'F="a b"; : ${F::=single}; for f in $F; do :; done'
+        'F="a b"; : "${F::=single}"; for f in $F; do :; done'
+        'F="a b"; print -vF x; for f in $F; do :; done'
+        'F="a b"; print -rvF x; for f in $F; do :; done'
+        'set -y; F="a b"; for f in $F; do :; done'
+        # Another way to set F, or one the scanner cannot read. Each was run in real zsh 5.9.
+        'F="a b"; - typeset F=z; for f in $F; do :; done'
+        'F="a b"; \typeset F=z; for f in $F; do :; done'
+        $'F="a b"; \'typeset\' F=z; for f in $F; do :; done'
+        'F="a b"; \eval F=z; for f in $F; do :; done'
+        'F="a b"; X=typeset; $X F=z; for f in $F; do :; done'
+        'F="a b"; F=z $X; for f in $F; do :; done'
+        'F="a b"; F=z $(true); for f in $F; do :; done'
+        'F="a b"; print -v"F" x; for f in $F; do :; done'
+        'F="a b"; n=F; print -v $n x; for f in $F; do :; done'
+        'F="a b"; n=F; printf -v $n x; for f in $F; do :; done'
+        'F="a b"; n=F; read $n <<< z; for f in $F; do :; done'
+        'F="a b"; n=F; typeset $n=z; for f in $F; do :; done'
+        'F="a b"; n=F; export "$n"=z; for f in $F; do :; done'
+        'F="a b"; n=F; unset $n; for f in $F; do :; done'
+        'F="a b"; n=F; let $n=3; for f in $F; do :; done'
+        'F="a b"; export $(echo F=z); for f in $F; do :; done'
+        'F="a b"; n=F; : ${(P)n::=z}; for f in $F; do :; done'
+        $'F="a b"; G=\'${F::=z}\'; : ${(e)G}; for f in $F; do :; done'
+        'F="a b"; : ${G:=${F::=z}}; for f in $F; do :; done'
+        'F="a b"; : $[F=1]; for f in $F; do :; done'
+        'F="a b"; : "$[F=1]"; for f in $F; do :; done'
+        'F="a b"; : $(( ++F )); for f in $F; do :; done'
+        'F="a b"; a=(1 2); : ${a[F=1]}; for f in $F; do :; done'
+        'F="a b"; a=(1 2); : "$a[F=1]"; for f in $F; do :; done'
+        'F="a b"; a=(1 2); a[F=1]=3; for f in $F; do :; done'
+        'F="a b"; G=abc; : ${G: F=1}; for f in $F; do :; done'
+        'F="a b"; [[ F=1 -eq 1 ]]; for f in $F; do :; done'
+        'F="a b"; integer G=F=3; for f in $F; do :; done'
+        'F="a b"; typeset -i G="F=3"; for f in $F; do :; done'
+        'F="a b"; printf "%d\n" F=3; for f in $F; do :; done'
+        'F="a b"; print -f "%d\n" F=3; for f in $F; do :; done'
+        'F="a b"; shift F=0; for f in $F; do :; done'
+        'F="a b"; exec {F}>/dev/null; for f in $F; do :; done'
+        $'F="a b"; a=(*(e:\'F=z\':)); for f in $F; do :; done'
+        'F="a b"; set -AF x y; for f in $F; do :; done'
+        'F="a b"; n=F; set -A $n x; for f in $F; do :; done'
+        'F="a b"; set "-y"; for f in $F; do :; done'
+        'F="a b"; setopt -y; for f in $F; do :; done'
+        'F="a b"; x=-y; set $x; for f in $F; do :; done'
+        'F="a b"; x=shwordsplit; setopt $x; for f in $F; do :; done'
+        $'F="a b"; unset -m \'F*\'; for f in $F; do :; done'
+        $'F="a b"; read \'F[1,3]\' <<< z; for f in $F; do :; done'
+        'F="a b"; typeset {F,G}=z; for f in $F; do :; done'
+        'F="a b"; read {F,G} <<< "x y"; for f in $F; do :; done'
+        'F="a b"; typeset F{,2}=z; for f in $F; do :; done'
+        'F="a b"; zparseopts v=F; for f in $F; do :; done'
+        'F="a b"; zparseopts -aF v; for f in $F; do :; done'
+        'F="a b"; strftime -sF %Y 0; for f in $F; do :; done'
+        'F="a b"; zstat -AF +size /etc/hosts; for f in $F; do :; done'
+        'F="a b"; sysopen -uF /etc/hosts; for f in $F; do :; done'
+        'F="a b"; : <<< ${F::=z}; for f in $F; do :; done'
+        $'F="a b"; : <<E\n${F::=z}\nE\n:; for f in $F; do :; done'
+        'F="a b"; integer F=3; F="1 + 2"; for f in $F; do :; done'
+        'F="a b"; typeset -i F; F="1 + 2"; for f in $F; do :; done'
+        'F="a b"; typeset -T F f; F="a b"; f=(x); for f in $F; do :; done'
+        'F="a b"; g() { print -vF x; }; g; for f in $F; do :; done'
+        'F="a b"; g() { n=F; typeset -g $n=z; }; g; for f in $F; do :; done'
+        $'F="a b"; functions[g]=\'F=z\'; g; for f in $F; do :; done'
+        $'F="a b"; trap \'F=z\' DEBUG; for f in $F; do :; done'
+        'F="a b"; echo z | print -vF x; for f in $F; do :; done'
+        'REPLY="a b"; read <<< z; for f in $REPLY; do :; done'
+        'OPTARG="a b"; getopts a: o; for f in $OPTARG; do :; done'
+        'MATCH="a b"; [[ xy =~ x ]]; for f in $MATCH; do :; done'
+        'F="a b"; set -A F x y; for f in $F; do :; done'
+        'F="a b"; g() { F=(x y); }; g; for f in $F; do :; done'
+        'F="a b"; case $1 in (x) F=(x y);; esac; for f in $F; do :; done'
+        'F="a b"; eval "F=(x y)"; for f in $F; do :; done'
+        # The use does not keep the whole string, or the command may print one word.
+        'F="a b"; for f in ${F%% *}; do :; done'
+        'F="a b"; for f in ${F/ /,}; do :; done'
+        'F="a b"; for f in ${F#a}; do :; done'
+        'F="a b"; for f in $F/*; do :; done'
+        'S="$HOME/Library/Application Support"; for d in $S/Claude $S/Code; do :; done'
+        'S="a b"; for d in ${S}/x; do :; done'
+        'S="a b"; for d in $S"/x"; do :; done'
+        'S="a b"; for d in $S'"'"'/x'"'"'; do :; done'
+        'S="a b"; for d in $S\/x; do :; done'
+        "S=\"a b\"; for d in \$S\$'/x'; do :; done"
+        'F="a b"; F=$(echo $F | wc -w); for f in $F; do :; done'
+        'F="a b"; F=$(echo $F | tr -d " "); for f in $F; do :; done'
+    )
+    guard_all "${allow[@]}"
+    for c in "${!allow[@]}"; do
+        guard_out "$c"; c="${allow[$c]}"
+        allowed "bash-guard allows [$c]"
+    done
+    run_guard true "$HOOKS/bash-guard.sh" "$(payload 'F="a b"; for f in $F; do :; done')"
+    allowed "bash-guard allows the loop in the cloud, where the shell is bash"
+}
+
+# Perl gives up on a repeated group after about 65,000 rounds. The scanner must have no such limit.
+# timeout is a stop for a hang, not a speed target.
+# shellcheck disable=SC2016  # these commands must stay unexpanded
+case_bash_guard_long_commands() {
+    new_sandbox
+    local n=200000 pad esc loop='; for f in $F; do :; done' name json
+    pad="$(printf '%*s' "$n" '' | tr ' ' a)"
+    esc="$(printf '%*s' "$((n / 2))" '' | sed 's/ /\\"/g')"
+    local -A long=(
+        [value]="F=\"a $pad\"$loop"
+        [earlier-string]="echo \"$pad\"; F=\"a b\"$loop"
+        [escaped-quotes]="echo \"$esc\"; F=\"a b\"$loop"
+        [array-stays-allowed]="echo \"$pad\"; F=(a b)$loop"
+    )
+    for name in "${!long[@]}"; do
+        json="$SB/$name.json"
+        printf '%s' "${long[$name]}" | jq -Rs '{tool_input:{command:.},cwd:"/tmp"}' > "$json"
+        env -u CLAUDE_CODE_REMOTE ${REAL_TIMEOUT:+"$REAL_TIMEOUT" 60} "$HOOKS/bash-guard.sh" \
+            < "$json" > "$SB/long.$name.out" 2> "$SB/long.$name.err" &
+        printf '%s\n' "$!" > "$SB/long.$name.pid"
+    done
+    for name in "${!long[@]}"; do
+        wait "$(cat "$SB/long.$name.pid")"; RC=$?
+        h_eq "a $n-character command finishes [$name]" 0 "$RC"
+        h_eq "a $n-character command prints no error [$name]" "" "$(cat "$SB/long.$name.err")"
+        OUT="$(cat "$SB/long.$name.out")"
+        case "$name" in
+            array*) h_eq "a $n-character command is allowed [$name]" "" "$OUT" ;;
+            *) h_contains "a $n-character command is denied [$name]" "$OUT" 'runs once' ;;
+        esac
+    done
 }
 
 case_output_guard_cloud() {
@@ -525,6 +917,92 @@ case_hooks_sync() {
     h_eq "--update exits 0" 0 "$RC"
     OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
     h_eq "files are equal after --update" 0 "$RC"
+    # A repo-only fix must survive, even when the laptop file was edited later.
+    echo '# repo edit' >> "$SB/repo/.claude/hooks/cloud/bash-guard.sh"
+    echo '# later laptop edit' >> "$SB/home/.claude/hooks/bash-guard.sh"
+    touch -t 203001010000 "$SB/home/.claude/hooks/bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
+    h_eq "a changed repo copy exits 1" 1 "$RC"
+    h_contains "a changed repo copy is named" "$OUT" "BEHIND: "
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "--update refuses to drop a repo edit" 1 "$RC"
+    h_contains "the repo edit is still there" "$(tail -1 "$SB/repo/.claude/hooks/cloud/bash-guard.sh")" "# repo edit"
+    # With no record of a shared version, --update cannot tell which side is ahead.
+    rm -rf "$SB/home/.claude/hooks/.cloud-sync"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "--update refuses with no sync record" 1 "$RC"
+    # Matching the files by hand records them, so the next laptop edit copies in.
+    cp "$SB/repo/.claude/hooks/cloud/bash-guard.sh" "$SB/home/.claude/hooks/bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
+    h_eq "matched files exit 0" 0 "$RC"
+    echo '# next laptop edit' >> "$SB/home/.claude/hooks/bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "--update takes a laptop edit after a match" 0 "$RC"
+    # Two checkouts share the laptop's record. One still at an older shared version is not ahead of it.
+    local other="$SB/repo-b/bin/cloud-hooks-sync" live="$SB/home/.claude/hooks/bash-guard.sh"
+    mkdir -p "$SB/repo-b/bin" "$SB/repo-b/.claude/hooks/cloud"
+    cp "$sync" "$other"; cp "$SB/repo/.claude/hooks/cloud/"*.sh "$SB/repo-b/.claude/hooks/cloud/"
+    echo '# laptop v2' >> "$live"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "checkout A takes v2" 0 "$RC"
+    echo '# laptop v3' >> "$live"
+    OUT="$(HOME="$SB/home" "$other" 2>&1)"; RC=$?
+    h_contains "checkout B, still at v1, is named as drift" "$OUT" "DRIFT: bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$other" --update 2>&1)"; RC=$?
+    h_eq "checkout B goes from v1 to v3" 0 "$RC"
+    h_eq "checkout B holds v3" "$(cat "$live")" "$(cat "$SB/repo-b/.claude/hooks/cloud/bash-guard.sh")"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "checkout A then goes from v2 to v3" 0 "$RC"
+    echo '# checkout B edit' >> "$SB/repo-b/.claude/hooks/cloud/bash-guard.sh"
+    echo '# laptop v4' >> "$live"
+    OUT="$(HOME="$SB/home" "$other" --update 2>&1)"; RC=$?
+    h_eq "checkout B's own edit is still refused" 1 "$RC"
+    h_contains "checkout B's own edit is still there" "$(tail -1 "$SB/repo-b/.claude/hooks/cloud/bash-guard.sh")" "# checkout B edit"
+    # A checkout that committed a later version and then went back to an older one keeps the older one.
+    local c="$SB/repo-c" copy="$SB/repo-c/.claude/hooks/cloud/bash-guard.sh"
+    mkdir -p "$c/bin" "$c/.claude/hooks/cloud"
+    cp "$sync" "$c/bin/"; cp "$SB/repo/.claude/hooks/cloud/"*.sh "$c/.claude/hooks/cloud/"
+    cp "$copy" "$live"
+    git -C "$c" init -q
+    save() { git -C "$c" add -- .claude && git -C "$c" -c user.name=t -c user.email=t@example.com commit -q -m "$1"; }
+    save one
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" 2>&1)"; RC=$?
+    h_eq "checkout C starts equal" 0 "$RC"
+    cp "$copy" "$SB/older"
+    echo '# laptop v5' >> "$live"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    h_eq "checkout C takes v5" 0 "$RC"
+    save two; cp "$SB/older" "$copy"; save revert
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    h_eq "--update refuses to undo a revert" 1 "$RC"
+    h_contains "a revert is named" "$OUT" "BEHIND: "
+    h_eq "the reverted file is untouched" "$(cat "$SB/older")" "$(cat "$copy")"
+    # Once the laptop takes the revert too, the next laptop edit copies in.
+    cp "$copy" "$live"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" 2>&1)"; RC=$?
+    h_eq "the revert matches on both sides" 0 "$RC"
+    echo '# laptop v6' >> "$live"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    h_eq "a laptop edit after a shared revert copies in" 0 "$RC"
+    h_eq "checkout C holds v6" "$(cat "$live")" "$(cat "$copy")"
+    # The laptop goes back to a version that a checkout held before its current one. That checkout reverted nothing.
+    printf '# laptop v7\n' >> "$live"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    save seven; cp "$live" "$SB/seven"
+    printf '# laptop v8\n' >> "$live"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    save eight
+    cp "$SB/seven" "$live"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "checkout A follows the laptop back to v7" 0 "$RC"
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    h_eq "checkout C, unedited at v8, follows it too" 0 "$RC"
+    h_eq "checkout C holds v7" "$(cat "$live")" "$(cat "$copy")"
+    # The same checkout putting v8 back on its own is a repo-only change, although the laptop once held v8.
+    save seven-again; git -C "$c" show HEAD~1:.claude/hooks/cloud/bash-guard.sh > "$copy"; save eight-again
+    OUT="$(HOME="$SB/home" "$c/bin/cloud-hooks-sync" --update 2>&1)"; RC=$?
+    h_eq "--update keeps v8 when the repo put it back" 1 "$RC"
+    h_contains "the v8 put back is still there" "$(tail -1 "$copy")" "# laptop v8"
     OUT="$(HOME="$SB/nowhere" "$sync" 2>&1)"; RC=$?
     h_eq "a missing source folder exits 0" 0 "$RC"
     h_contains "a missing source folder is reported" "$OUT" "SKIP:"
@@ -681,7 +1159,7 @@ case_live() {
 CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history vendor_fetch_has_overall_limit
     changed_migration_reloads
     migrations_run_in_order side_by_side_jobs failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
-    test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
+    test_group_default laptop_noop bash_guard_cloud bash_guard_for_split_denies bash_guard_for_split_allows bash_guard_long_commands output_guard_cloud hooks_sync
     settings_commands merged_pr_push_denied outputs_ignored rule_points_at_howto)
 
 if [ $# -gt 0 ]; then

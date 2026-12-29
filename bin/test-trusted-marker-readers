@@ -188,12 +188,10 @@ footer_pattern_parity() {
 2 bin/lib/burndown.sh
 2 bin/lib/held-prs.sh
 1 bin/lib/pr-sticky.sh
-2 bin/lib/text-hold-recheck.sh
 3 .claude/review-shared/scripts/review-owed.sh
 3 .claude/review-shared/scripts/skip-review.sh
 2 bin/pr-cycle
 2 .github/workflows/merge-digest-notify.yml
-1 bin/text-hold-recheck
 SITES
     is "$1 review_done.py" "$(grep -cF -- 'r"\s*<!-- claude-attribution --><sub>[^\n]*</sub>\s*\Z"' "$ROOT/tools/postplan-harness/harness/review_done.py")" 1
 }

@@ -204,6 +204,13 @@ def test_fail_log_lines_names_each_failed_track():
     ]
 
 
+def test_fail_log_lines_masks_a_value_named_on_the_line_before():
+    """The last line alone does not say that it is a password."""
+    value = "hunter" + "twoabc"
+    out = fail_log_lines([TrackResult("go", "fail", f"boom\n'db_password' =>\n    '{value}'\n")])
+    assert out == ["phase5 FAIL go: '***'"]
+
+
 def test_fail_log_lines_empty_when_nothing_failed():
     tracks = [
         TrackResult("phpunit", "pass", "boom FAILURES!"),

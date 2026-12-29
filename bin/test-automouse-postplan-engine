@@ -528,7 +528,7 @@ run_span "$PP_TERMINAL_SPAN"
 RPT=$(skipped_report)
 assert_contains "$(cat "$RPT" 2>/dev/null)" "test-plan did not ship. No PR opened." "row 12e: fallback block names the plan"
 assert_contains "$(cat "$RPT" 2>/dev/null)" "  1. cd $SB/worktree" "row 12e: fallback block names the worktree to cd into"
-assert_contains "$(cat "$RPT" 2>/dev/null)" "  3. bin/post-plan-now" "row 12e: fallback block has the re-run step"
+assert_contains "$(cat "$RPT" 2>/dev/null)" "  3. bin/post-plan-now --plan $PLANS_DIR/$PLAN_NAME" "row 12e: fallback block's re-run step names the plan file"
 assert_contains "$(cat "$RPT" 2>/dev/null)" "Log: $LOG" "row 12e: fallback block names the log"
 assert_contains "$(cat "$RPT" 2>/dev/null)" "$REPO/bin/postplan-fix test-plan" "row 12e: fallback block ends with the postplan-fix paste line"
 assert_not_contains "$(cat "$RPT" 2>/dev/null)" "Or open Claude in that folder" "row 12e: old open-Claude sentence is gone"

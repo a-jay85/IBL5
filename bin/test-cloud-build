@@ -312,6 +312,11 @@ case_matrix() {
     ln -s "$P/demo.md" "$N/queue/010-demo.md"
     run_cb demo --dry-run
     assert_refused 'matrix missing' 'has no Verification Matrix'
+    new_env
+    { printf -- '---\nimpl_model: sonnet\n---\n'; cat "$REPO/bin/fixtures/fence-aware-matrix/rows-unclosed.plan.txt"; } > "$P/demo.md"
+    ln -s "$P/demo.md" "$N/queue/010-demo.md"
+    run_cb demo --dry-run
+    assert_refused 'matrix rows fenced' 'has no Verification Matrix, or a code fence hides its rows'
     # The gate leaves these to CI or never starts a stack for them.
     for cmd in 'bin/e2e-wt demo' 'bin/db-test-up demo' 'bash -n bin/db-test-up' \
         'bin/test-db-query-target' 'bin/test-cloud-build matrix'; do
@@ -1346,6 +1351,9 @@ stack_nested_commands() {
     done
 }
 
+# An unclosed fence also hides a matrix below it, so those cases bring theirs above the fence.
+MATRIX_FIRST=$'## Verification Matrix\n\n## Phase 1\n\n'
+
 # A quote that ends takes its open fence with it, so the text below is read as prose.
 stack_unclosed_quoted_fence() {
     local after
@@ -1355,7 +1363,7 @@ stack_unclosed_quoted_fence() {
     done
     stack_blocked_case $'> ```bash\nbin/check-docs\n\nClick Save on the roster.\n\n```bash\nbin/check-docs\n```' 'acts on the site'
     tests_only_case 'quote ends an open fence' "$STACK_DB_STEP"$'> ```bash\n> bin/check-docs\n\nEdit the roster class.\n\n```bash\nbin/check-docs\n```'
-    stack_blocked_case $'> ```bash\n> bin/check-docs\n\n```bash\nbin/check-docs\n\nEdit the roster class.' 'a code fence on line'
+    stack_blocked_case "$MATRIX_FIRST"$'> ```bash\n> bin/check-docs\n\n```bash\nbin/check-docs\n\nEdit the roster class.' 'a code fence on line'
 }
 
 # The blank-text check must not slow down with the square of the plan size.
@@ -1516,6 +1524,9 @@ case_stack_blocked() {
         stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
         stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
     done
+    # A heading inside a fenced example above the row does not end the matrix section.
+    stack_blocked_case $'\n\n## Verification Matrix\n\n~~~\n## Notes\n~~~\n\n'"${head#*$'\n\n'}"'| 1 | it works | CLI-executable | post-impl | `bin/wt-up` |' \
+        'a matrix row or mutation check starts it'
     tests_only_case 'a row about the wt-up file' "$STACK_DB_STEP$head"'| 1 | `bin/wt-up` keeps its flag | CLI | CI | `bin/test-wt-up` |'
     start_cmd='bin/wt-up demo'
     stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
@@ -2022,9 +2033,9 @@ case_stack_slips() {
         tests_only_case "quoted fence [$step]" "$STACK_DB_STEP$step"$'\n\n## Phase 2\n\nEdit the roster class.'
     done
     # A quote mark is text inside a fence that no quote opened.
-    stack_blocked_case $'```bash\nbin/check-docs\n> ```\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+    stack_blocked_case "$MATRIX_FIRST"$'```bash\nbin/check-docs\n> ```\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
     stack_blocked_case 'Then run it against the prod db.' 'uses real data'
-    stack_blocked_case $'```bash\nbin/check-docs\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
+    stack_blocked_case "$MATRIX_FIRST"$'```bash\nbin/check-docs\n\n## Phase 2\n\nEdit the roster class.' 'a code fence on line'
 
     for step in 'before and after the change' 'before and after' 'before and after your edit' 'before/after the fix' \
         'before and after you implement it'; do

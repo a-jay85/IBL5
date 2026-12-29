@@ -369,6 +369,16 @@ def test_attempt_passing_edit_returns_fixed(repo, home):
     assert any(line.startswith("gatefix: fixed") for line in logs)
 
 
+@pytest.mark.parametrize("tail", [0, gatefix.GATE_EXCERPT_LIMIT - 20], ids=["short", "cut_in_value"])
+def test_attempt_excerpt_masks_before_the_cut(repo, home, tail):
+    """The excerpt goes into the public PR body. The cut can leave a value without its key."""
+    value = "Zk4" + "Tq9w" * 9
+    text = 'DB_PASS' + 'WORD="' + value + '"\n' + "x" * tail
+    out, _ = _attempt(repo, home, WritingLlm(), text=text)
+    assert out.gate_excerpt
+    assert value[-12:] not in out.gate_excerpt
+
+
 def test_attempt_gate_path_edit_reverts(repo, home):
     def edit(cwd):
         (cwd / "bin/check-docs").write_text("exit 0\n")

@@ -699,7 +699,7 @@ case_waiting_lists_say_each_blocker_once() {
     write_card "$dir" 74 mss=DIRTY title='Owner holds'
     cat > "$dir/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
-#71  https://github.com/a-jay85/IBL5/pull/71  Restyle a page  manual-testing rows unticked; ui-awaiting-signoff; human-signoff check failing; post-plan has not armed it yet: waiting for /pr-review (no /pr-review done marker for tree cc05d862ed8d)
+#71  https://github.com/a-jay85/IBL5/pull/71  Restyle a page  open box in or around Manual Testing; ui-awaiting-signoff; human-signoff check failing; post-plan has not armed it yet: waiting for /pr-review (no /pr-review done marker for tree cc05d862ed8d)
 #72  https://github.com/a-jay85/IBL5/pull/72  Armed then off  post-plan armed it, but auto-merge was turned off after
 #73  https://github.com/a-jay85/IBL5/pull/73  Red twice  fix-first (All checks settled, Plan checks); red checks: Plan checks (failure), Infection PHP (per-PR diff) (failure); All checks settled check failing
 #74  https://github.com/a-jay85/IBL5/pull/74  Owner holds  merge conflict (DIRTY); post-plan held: a brand new kind of hold; post-plan held: 1 important /pr-review finding(s) not on a diff line
@@ -709,7 +709,7 @@ HELD
     doc="$(cat "$out")" || return 1
     lacks "Why it's held" "$doc" output || return 1
     card="$(line_of card 71 "$doc")" || return 1
-    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li><li>Tick the manual test boxes</li></ul><h4>Waiting on the bot</h4><ul><li>The second review has not finished</li></ul>' \
+    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li><li>Tick the open boxes in or around Manual Testing</li></ul><h4>Waiting on the bot</h4><ul><li>The second review has not finished</li></ul>' \
         "$card" "71 card" || return 1
     lacks 'READY' "$card" "71 card" || return 1
     card="$(line_of card 72 "$doc")" || return 1

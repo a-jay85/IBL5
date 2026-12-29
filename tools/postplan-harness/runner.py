@@ -88,6 +88,7 @@ from harness import merge_danger
 from harness import savedline
 from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
+from harness.plain_brackets import plain_brackets, plain_summary
 from harness import review_done
 from harness import slim_reuse, slim_review
 from harness import sticky_mask
@@ -599,6 +600,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       diff=None if copy_rb == MASTER_REVIEW_BASE else copy_diff)
         if copy["summary_md"] and check.get("corrected_body"):
             copy["summary_md"] = check["corrected_body"]
+        copy["summary_md"] = plain_summary(copy["summary_md"] or "")
         # Stacked: a file only the parent changed must not mark a child phase delivered
         # (backlog#2748). Body section only; conformance.check keeps the master list.
         # Not copy_files: it drops the old path of a rename.
@@ -743,7 +745,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
-        clearance, render_failed = manual_testing_state(body)
+        clearance, render_failed, open_outside = manual_testing_state(body)
         # A failed render reads HELD. When the raw body has no Manual Testing heading
         # outside a fence or HTML block,
         # Phase 6 still writes the section so the plan's manual rows reach the PR, and
@@ -791,6 +793,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     body += f"\n\n## Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
                     clearance = "CLEARED"
                 log(f"phase6 (plan-blind): {len(manual)} truly-manual steps -> {clearance}")
+            # The section just written says nothing about a box the author left open
+            # elsewhere, whatever heading it sits under. The posted body reads HELD too.
+            if open_outside and clearance == "CLEARED":
+                clearance = "HELD"
+                log(f"phase6: {open_outside} open box(es) outside Manual Testing — state kept HELD")
             if render_failed:
                 clearance = "HELD"
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
@@ -3188,7 +3195,7 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
         current = gh.pr_body() or ""
         if GOLDEN_LINE_RE.search(current):
             return False
-        gh.pr_edit_body(pr, current.rstrip("\n") + f"\n\nGolden-change: {reason}\n")
+        gh.pr_edit_body(pr, current.rstrip("\n") + "\n\n" + plain_brackets(f"Golden-change: {reason}\n"))
     except Exception as exc:  # the guard stays red; a human adds the line
         log(f"phase6.5 golden-change line: FAILED ({type(exc).__name__}: {exc})")
         return False
@@ -4116,6 +4123,8 @@ def _door_owner(phase: str, body: str, round_start_body, state_dir, slug: str, l
         except merge_danger.MalformedMergeDanger:
             start_md = None
         saved = savedline.load_line(state_dir, slug)
+        # the re-rendered line below has round checkbox brackets; an older saved line may not
+        saved = saved and plain_brackets(saved)
         owned = saved is not None and start_md is not None and render_merge_danger(start_md) == saved
         if saved is not None and start_md is not None and not owned:
             savedline.mark_human(state_dir, slug)

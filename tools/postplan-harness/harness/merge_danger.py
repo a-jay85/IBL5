@@ -40,6 +40,7 @@ from harness.gate_backtest import GateChange, changes_from_unified_diff, detect_
 # alias would mean another edit to a file several open PRs touch.
 from harness.gate_backtest import _ARMING_PATHS, _SEAT_FEED_PATH, _SEAT_FEED_RE
 from harness import arming_replay
+from harness.plain_brackets import plain_brackets
 
 # Files the replay itself runs from. Editing one changes how every later arming edit is judged,
 # so each is an arming-path trigger that the replay never clears.
@@ -300,7 +301,7 @@ def _rank(value: str | None, scale: tuple[str, ...]) -> int:
 
 
 def _clean_why(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip()
+    return plain_brackets(re.sub(r"\s+", " ", (text or "").replace("|", " ")).strip())
 
 
 _MECH_PREFIX_RE = re.compile(r"^(?:mechanical: .*?(?:\. |$))+")
@@ -420,7 +421,8 @@ def merge_verdicts(
 
 
 def render_merge_danger(md: MergeDanger) -> str:
-    why = _clean_why(md.why)[:WHY_MAX]
+    # cleaned again after the cut, which can drop the backtick that closes a code span
+    why = plain_brackets(_clean_why(md.why)[:WHY_MAX])
     seg = " · Self-governing: yes" if md.self_governing else ""
     return f"{FIELD_PREFIX} Door: {md.door} · Blast radius: {md.blast}{seg} · Why: {why}"
 

@@ -15,7 +15,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fidelity, public_cut, rules_budget_carveout
+from . import cifix_ship, fidelity, public_cut, rules_budget_carveout, secret_scan
 from .adapters import gitad
 from .adapters.llm import MODEL_MAP
 from .state import HarnessError
@@ -28,6 +28,7 @@ GATEFIX_ALLOWED = ("Read", "Grep", "Glob", "Edit", "Write")
 GATEFIX_DENIED = ("Bash", "Agent", "NotebookEdit", "WebFetch", "WebSearch")
 GATE_TEXT_LIMIT = 8000          # chars of gate output passed to the prompt
 GATE_EXCERPT_LIMIT = 600        # chars of gate output kept in the record
+EXCERPT_WITHHELD = "(Gate output withheld: the gitleaks secret scan could not run.)"
 
 _IGNORED_ROOTS = (".claude", ".githooks", "bin", "tools/postplan-harness")
 
@@ -381,9 +382,12 @@ def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
                      home=None, run=subprocess.run) -> FixOutcome:
     """One headless fixer attempt. Every non-`fixed` outcome leaves the tree as it was."""
     gate_class = gitad.classify_local_gate_denial(gate_text)
-    # The PR body shows the excerpt. The mask reads the whole text, because a cut could leave
-    # a value without the key name or prefix that a rule needs.
-    excerpt = public_cut.mask(gate_text)[-GATE_EXCERPT_LIMIT:]
+    # The excerpt reaches the public PR body. Mask the whole text before the cut, so a
+    # secret split by the cut cannot slip past the scan.
+    try:
+        excerpt = cifix_ship.mask_public(gate_text, public_cut.redact)[-GATE_EXCERPT_LIMIT:]
+    except secret_scan.ScanUnavailable:
+        excerpt = EXCERPT_WITHHELD
 
     def _outcome(status, reason, cost=None, files=()):
         out = FixOutcome(status, reason, GATEFIX_MODEL, cost, tuple(files), gate_class,
@@ -396,7 +400,7 @@ def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
     try:
         before = snapshot(worktree, home=home, run=run)
     except HarnessError as exc:
-        return _outcome("snapshot-failed", str(exc)[:200])
+        return _outcome("snapshot-failed", public_cut.cut(str(exc), 200))
     ledger = getattr(llm, "ledger", None)
     n0 = len(ledger.calls) if ledger is not None else 0
     prompt = gate_fix_prompt((gate_text or "")[-GATE_TEXT_LIMIT:], failed_cmd,
@@ -410,7 +414,7 @@ def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
                             timeout=GATEFIX_TIMEOUT, max_turns=GATEFIX_MAX_TURNS)
         except Exception as exc:  # noqa: BLE001 - llm-tooled-*, llm-usage-limit, or a bug
             kind = getattr(exc, "kind", type(exc).__name__)
-            outcome = ("fixer-error", f"{kind}: {str(exc)[:200]}", ())
+            outcome = ("fixer-error", f"{kind}: {public_cut.cut(str(exc), 200)}", ())
         if outcome is None:
             after = snapshot(worktree, home=home, run=run)
             verdict = guard(worktree, before, after, run=run)
@@ -424,7 +428,7 @@ def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
                 outcome = ("fixed", f"{len(verdict.changed)} file(s)",
                            tuple(verdict.changed))
     except Exception as exc:  # noqa: BLE001 - a post-spawn snapshot failure reverts
-        outcome = ("fixer-error", f"{type(exc).__name__}: {str(exc)[:200]}", ())
+        outcome = ("fixer-error", f"{type(exc).__name__}: {public_cut.cut(str(exc), 200)}", ())
     finally:
         # Runs on UsagePause too (a BaseException nobody catches here): the tree is
         # restored first, then the pause propagates to exit 75.

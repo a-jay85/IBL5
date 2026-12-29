@@ -81,6 +81,8 @@ PLAN_SURFACE_ENTRIES = (
     "tools/postplan-harness/harness/jsb_proof.py",
     "tools/postplan-harness/harness/manual_html.py",
     "tools/postplan-harness/harness/manual_rows.py",
+    "tools/postplan-harness/harness/md_scan.py",
+    "tools/postplan-harness/harness/plain_brackets.py",
     "tools/postplan-harness/harness/planfile.py",
     "tools/postplan-harness/harness/sql_comments.py",
     "tools/postplan-harness/harness/sql_equivalence.py",

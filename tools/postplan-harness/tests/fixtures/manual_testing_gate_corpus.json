@@ -1,0 +1,450 @@
+[
+ {
+  "id": "two-sections-first-prose",
+  "source": "4895201353",
+  "verdict": "HELD no-rows",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nRan it.\n\n## Notes\n\nx\n\n## Manual Testing\n\n- [x] **Row 2** b\n"
+ },
+ {
+  "id": "second-section-open",
+  "source": "4898122821",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n## Manual Testing\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "fenced-h2",
+  "source": "4898122828",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n```bash\n## rerun by hand\n```\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "marker-star",
+  "source": "4898122830",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n* [ ] look\n"
+ },
+ {
+  "id": "marker-plus",
+  "source": "4898122830",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n+ [ ] look\n"
+ },
+ {
+  "id": "marker-ordered",
+  "source": "4898122830",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n1. [ ] look\n"
+ },
+ {
+  "id": "marker-wide-marker",
+  "source": "4898122830",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n-  [ ] look\n"
+ },
+ {
+  "id": "quoted-box",
+  "source": "4900107948",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n> - [ ] look\n"
+ },
+ {
+  "id": "mixed-fence",
+  "source": "4900107939",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n~~~\n```bash\n## rerun\n~~~\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "comment-h2",
+  "source": "4902871344",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n<!--\n## note\n-->\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "code-span-comment",
+  "source": "4903029146",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** strip `<!--` markers\n- [ ] **Row 2** look\n- [x] **Row 3** and `-->` too\n"
+ },
+ {
+  "id": "inline-triple-backtick",
+  "source": "4903155935",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n```x``` inline\n\n```\n## rerun\n```\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "indented-backticks",
+  "source": "4903155935",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\nText\n\n    ```\n    code\n\n```\n## rerun\n```\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "nested-bullet",
+  "source": "4903155946",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- - [ ] look\n"
+ },
+ {
+  "id": "nested-ordered",
+  "source": "4903155946",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n1. - [ ] look\n"
+ },
+ {
+  "id": "nested-tab",
+  "source": "4903155946",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- [\t] look\n"
+ },
+ {
+  "id": "details-h2",
+  "source": "4903155954",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n<details>\n<summary>log</summary>\n\n## rerun\n\n</details>\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "pre-h2",
+  "source": "4903155954",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n<pre>\n## rerun\n</pre>\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "prose-then-h1",
+  "source": "4903155955",
+  "verdict": "HELD no-rows",
+  "check_exit": 1,
+  "body": "## Manual Testing\n\nLook at it by hand.\n\n# Notes\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "prose-then-indented-h2",
+  "source": "4903155955",
+  "verdict": "HELD no-rows",
+  "check_exit": 1,
+  "body": "## Manual Testing\n\nLook at it by hand.\n\n ## Notes\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "prose-then-setext",
+  "source": "4903155955",
+  "verdict": "HELD no-rows",
+  "check_exit": 1,
+  "body": "## Manual Testing\n\nLook at it by hand.\n\nNotes\n---\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "swallowed-after-br",
+  "source": "4905149382",
+  "verdict": "HELD render-failed",
+  "check_exit": 2,
+  "body": "## Summary\n\n<br>\n## Manual Testing\n\n- [ ] eyeball\n"
+ },
+ {
+  "id": "swallowed-after-details",
+  "source": "4905149382",
+  "verdict": "HELD render-failed",
+  "check_exit": 2,
+  "body": "## Summary\n\n<details><summary>x</summary>y</details>\n## Manual Testing\n\n- [ ] eyeball\n"
+ },
+ {
+  "id": "open-after-setext-h2",
+  "source": "4905878507",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **R1** done\n\nRemaining\n---\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "open-after-setext-h1",
+  "source": "4905878507",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **R1** done\n\nRemaining\n===\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "open-after-h1",
+  "source": "4905878507",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **R1** done\n\n# rerun\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "open-after-raw-h2",
+  "source": "4905878507",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **R1** done\n\n<h2>rerun</h2>\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "literal-two-spaces",
+  "source": "4905774557",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- [  ] **Row 2**\n"
+ },
+ {
+  "id": "literal-empty",
+  "source": "4905774557",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- [] **Row 2**\n"
+ },
+ {
+  "id": "literal-midline",
+  "source": "4905774557",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- **Row 2** [ ] check by hand\n"
+ },
+ {
+  "id": "pooled-sections",
+  "source": "4906035870",
+  "verdict": "HELD no-rows",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nVerify the trade page by hand.\n\n## Notes\n\nx\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "second-heading-swallowed",
+  "source": "4905476314",
+  "verdict": "HELD render-failed",
+  "check_exit": 2,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n## Notes\n\n<br>\n## Manual Testing\n\n- [ ] eyeball\n"
+ },
+ {
+  "id": "code-span-masks-swallowed",
+  "source": "4905476320",
+  "verdict": "HELD render-failed",
+  "check_exit": 2,
+  "body": "Fixes the `## Manual Testing` reader and its `<!--` case.\n\n<br>\n## Manual Testing\n\n- [ ] eyeball\n"
+ },
+ {
+  "id": "code-led-sentinel",
+  "source": "4905476323",
+  "verdict": "HELD no-rows",
+  "check_exit": 1,
+  "body": "## Manual Testing\n\n`ibl5/bin/tool` no manual testing needed, but please eyeball the standings page.\n"
+ },
+ {
+  "id": "struck-led-sentinel",
+  "source": "4905476323",
+  "verdict": "HELD no-rows",
+  "check_exit": 1,
+  "body": "## Manual Testing\n\n~~Old:~~ No manual testing needed\n"
+ },
+ {
+  "id": "empty-heading-h2",
+  "source": "4905569424",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n\n##\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "empty-heading-h1",
+  "source": "4905569424",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n\n#\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "empty-heading-raw-h2",
+  "source": "4905569424",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n\n<h2></h2>\n\n- [ ] **Row 2** look\n"
+ },
+ {
+  "id": "near-miss-lower",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## manual testing\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-upper",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## MANUAL TESTING\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-h3",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "### Manual Testing\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-h4",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "#### Manual Testing\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-bold",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "**Manual Testing**\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-h1",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "# Manual Testing\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-reworded",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "## Testing by hand\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-no-heading",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "Some prose.\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-swallowed-lower",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "<br>\n## manual testing\n\n- [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-text-box",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "### Manual Testing\n\n- **Row 1** [ ] open\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "near-miss-ticked-row",
+  "source": "near-miss",
+  "verdict": "HELD unchecked",
+  "check_exit": 0,
+  "body": "### Manual Testing\n\n- [ ] open\n\n## Manual Testing\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "before-near-miss-ticked",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "### Manual Testing\n\n- [x] open\n\n## Manual Testing\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "before-ticked",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Test plan\n\n- [x] ran it\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "before-fenced",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Summary\n\n```\n- [ ] sample\n```\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "before-code-span",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "Reads `- [ ]` rows.\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "before-code-span-then-brackets",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Summary\n\n- `int`[] typing added\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "before-empty-brackets",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "Returns [] on a miss.\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "before-comment",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "<!--\n### Manual Testing\n- [ ] open\n-->\n\n## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "plain-sentinel",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+ },
+ {
+  "id": "ticked-row",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n"
+ },
+ {
+  "id": "fenced-box",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n```\n- [ ] x\n```\n"
+ },
+ {
+  "id": "commented-box",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n<!--\n- [ ] x\n-->\n"
+ },
+ {
+  "id": "glyph-box",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n- ☐ look\n"
+ },
+ {
+  "id": "raw-input",
+  "source": "no-over-hold",
+  "verdict": "CLEARED",
+  "check_exit": 0,
+  "body": "## Manual Testing\n\n- [x] **Row 1** a\n\n<input type=\"checkbox\"> look\n"
+ },
+ {
+  "id": "h3-only",
+  "source": "no-section",
+  "verdict": "UNKNOWN",
+  "check_exit": 0,
+  "body": "### Manual Testing\n\n- [ ] look\n"
+ },
+ {
+  "id": "fenced-heading-only",
+  "source": "no-section",
+  "verdict": "UNKNOWN",
+  "check_exit": 0,
+  "body": "## Summary\n\nText.\n\n```md\n## Manual Testing\n\n- [ ] step\n```\n"
+ }
+]

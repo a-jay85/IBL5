@@ -1670,6 +1670,31 @@ passing_body eval_named_in_text_passes <<'SH'
 echo "run eval '[[ "'$n'" =~ ^[0-9]+$ ]]'"
 echo $(( n + 1 ))
 SH
+# The scan of a quoted script starts from its own lines, whatever an eval above it did.
+flagged_body check_in_script_below_eval_flagged 6 <<'SH'
+eval "$(ssh-agent -s)"
+bash -c '
+case "$1" in ""|*[!0-9]*) exit 2 ;; esac
+echo $(($1+1))
+' _ "$1"
+SH
+
+# A pipe on a continuation line still puts the exit in a subshell.
+flagged_body case_piped_on_continuation_line_flagged 5 <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac \
+    | cat
+echo $(( n + 1 ))
+SH
+flagged_body if_piped_on_continuation_line_flagged 5 <<'SH'
+if [[ "$n" == *[!0-9]* || "$n" == 0* ]]; then exit 2; fi \
+    | cat
+echo $(( n + 1 ))
+SH
+passing_body case_with_continued_or_list_passes <<'SH'
+case "$n" in ''|*[!0-9]*|0*) exit 2 ;; esac \
+    || exit 3
+echo $(( n + 1 ))
+SH
 
 # A # line may close a string that is still open. The code after it runs.
 flagged_body code_after_quote_closed_on_hash_line_flagged 7 <<'SH'

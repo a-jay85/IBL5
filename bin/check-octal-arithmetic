@@ -774,7 +774,12 @@ function block_tail(j, s, opens, shuts,    d, at, w, pre, word_re) {
             # As an argument, as in echo fi, the word is plain text.
             if (pre ~ /(^|[;&|(){}])[ \t]*((then|do|else|elif|if|while|until|time|!)[ \t]+)*$/) {
                 d += (w == opens) ? 1 : -1
-                if (d == 0) { btail = s; return 1 }
+                if (d == 0) {
+                    # A backslash at the end of the line joins the next one.
+                    while (j < n && sub(/__$/, "", s)) s = s live_mask(++j)
+                    btail = s
+                    return 1
+                }
             }
             pre = pre w
         }
@@ -1123,6 +1128,9 @@ function scan(    carry, hd, i, j, k, m, p, c, q, t, w, line, f, a, v, indent, e
     # to a function that changes its parameter.
     # A quote still open at the end means a line was misread, so that file is read
     # again with every line starting outside quotes.
+    # raw_line[] holds the lines of this script that inline_eval changed. The scan
+    # before this one may have left lines of another script in it.
+    split("", raw_line)
     for (carry = 1; carry >= 0; carry--) {
         hd = ""; stk = ""; nword = 0; nscript = first - 1
         for (i in raw_line) L[i] = raw_line[i]

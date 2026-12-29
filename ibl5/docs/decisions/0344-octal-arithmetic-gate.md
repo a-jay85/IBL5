@@ -144,4 +144,4 @@ Review found three places where bash runs a check that the gate did not read.
 
 The addendum of 2026-12-26 says that the gate does not track blocks that span lines. That is now true only for blocks that run in the same shell, such as an `if`. A block that spans lines and runs in a subshell is tracked, and a check inside it does not clear a name.
 
-Two scripts accepted `00` for a time limit, where zero means no limit: `LOGIN_PROBE_TIMEOUT_S` in `bin/lib/login-preflight.sh` and `--scale` in `bin/lib/plan-exec-mutations`. Both now treat a leading zero as an invalid value.
+Two scripts accepted `00` where a value of zero makes no sense: `LOGIN_PROBE_TIMEOUT_S` in `bin/lib/login-preflight.sh`, where zero means no time limit, and `--scale` in `bin/lib/plan-exec-mutations`, where it cut each limit to the `--timeout` floor. Both now treat a leading zero as an invalid value.

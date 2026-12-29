@@ -354,7 +354,7 @@ mr_finish() {
             fi
             if [[ "$head" != "$(mr_p '.tries[-1].judged_sha')" && "$head" != "$(mr_p '.tries[-1].closing_sha')" && "$(mr_p '.tries[-1].rejected_sha // ""')" == "" ]]; then
                 if ! mr_judge "$pr" "$head" closing; then
-                    mr_unlabel "$pr" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
+                    mr_withdraw "$pr" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
                     return 1
                 fi
                 # A push since the listing leaves the head unread: the next tick reads it.
@@ -409,7 +409,7 @@ mr_drop_stale_label() {
     [[ -n "$judged" ]] || return 0
     mr_pr_of "$branch" || return 0
     jq -e --arg h "$judged" '.state == "OPEN" and .headRefOid != $h' <<< "$MR_PR" > /dev/null 2>&1 || return 0
-    mr_unlabel "$(jq -r .number <<< "$MR_PR")" \
+    mr_withdraw "$(jq -r .number <<< "$MR_PR")" \
         || MR_WHAT="$MR_WHAT, and $(jq -r .url <<< "$MR_PR") still has the hotfix label on a head nobody checked"
 }
 
@@ -442,8 +442,9 @@ mr_step() {
         finish) mr_finish; return ;;
         judge)
             # No verdict on a new head: the label from an older head comes off until there is one.
+            # The old pass is forgotten too, so a branch that moves back to that head is judged again.
             if ! mr_judge "$(jq -r .number <<< "$MR_PR")" "$(jq -r .headRefOid <<< "$MR_PR")"; then
-                mr_unlabel "$(jq -r .number <<< "$MR_PR")" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
+                mr_withdraw "$(jq -r .number <<< "$MR_PR")" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
                 return 1
             fi ;;
         held) mr_once held "master is red. I start no session because $MR_WHY." || return 1 ;;

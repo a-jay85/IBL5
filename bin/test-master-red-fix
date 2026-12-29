@@ -1631,6 +1631,66 @@ moved_head_loses_label() {
     h_eq "moved_head_loses_label: the next tick judges the new head" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
 }
 
+# list_head <sha>: the PR list shows this head from now on.
+list_head() {
+    jq --arg h "$1" '.[0].headRefOid = $h' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+}
+
+# back_to_old_head <case>: the branch moves back to the head that passed before.
+back_to_old_head() {
+    h_eq "$1: the label is gone" "" "$(labels)"
+    serve_head "$FIX"
+    list_head "$FIX"
+}
+
+# The check of a new head fails, then the branch goes back to the head that passed.
+old_head_returns_after_failed_check() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    bad_head
+    list_head "$BAD"
+    git -C "$REPO" remote set-url origin "$ROOT/no-such-repo"
+    later 180; tick
+    git -C "$REPO" remote set-url origin "$H_ORIGIN"
+    back_to_old_head old_head_returns_after_failed_check
+    later 180; tick
+    h_eq "old_head_returns_after_failed_check: it is judged again and labeled" hotfix "$(labels)"
+    h_eq "old_head_returns_after_failed_check: the pass is told once" 1 "$(count 'passed my diff check' "$ROOT/calls.dm")"
+}
+
+# The same with master green when the check fails, and red again afterwards.
+old_head_returns_after_failed_closing() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    bad_head
+    list_head "$BAD"
+    runs tests.yml "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED")"
+    git -C "$REPO" remote set-url origin "$ROOT/no-such-repo"
+    later 180; tick
+    git -C "$REPO" remote set-url origin "$H_ORIGIN"
+    back_to_old_head old_head_returns_after_failed_closing
+    runs tests.yml "$(run 140 failure 2 "$RED")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED")"
+    later 180; tick
+    h_eq "old_head_returns_after_failed_closing: it is judged again and labeled" hotfix "$(labels)"
+}
+
+# The same when the master runs could not be read.
+old_head_returns_after_unread_master() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    export FAKE_GH_FAIL='actions/workflows/'
+    bad_head
+    list_head "$BAD"
+    later 180; tick
+    export FAKE_GH_FAIL=""
+    back_to_old_head old_head_returns_after_unread_master
+    later 180; tick
+    h_eq "old_head_returns_after_unread_master: it is judged again and labeled" hotfix "$(labels)"
+}
+
 # The master runs cannot be read, so no head is judged. A label from an older head comes off.
 unread_master_drops_stale_label() {
     fix_scene
@@ -2171,7 +2231,7 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
-    label_after_pass reject_gets_no_label new_head_judged_again moved_head_loses_label unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
+    label_after_pass reject_gets_no_label new_head_judged_again moved_head_loses_label old_head_returns_after_failed_check old_head_returns_after_failed_closing old_head_returns_after_unread_master unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms closed_fix_loses_label close_drops_label_of_closed_pr close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_names_the_real_branch dry_run_sees_green dry_run_usage

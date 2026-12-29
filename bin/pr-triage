@@ -113,6 +113,8 @@ source "$SCRIPT_DIR/lib/held-prs.sh"
 source "$SCRIPT_DIR/lib/burndown-memory.sh"
 # shellcheck source=bin/lib/review-size.sh
 . "$SCRIPT_DIR/lib/review-size.sh"
+# shellcheck source=bin/lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 
 usage() {
     cat <<'EOF'
@@ -868,7 +870,7 @@ card_main() {
     if [ "$view_ok" = 1 ]; then
         line="$(grep -m1 -E '^\*\*Merge danger:\*\*' <<< "$body" || true)"
         if [ -n "$line" ]; then echo "merge-danger: ${line#\*\*Merge danger:\*\* }"; else echo "merge-danger: missing"; fi
-        local flat snap lc_ok=1 found="" label _p _s
+        local flat snap lc_ok=1 found="" label _p _s lock_wt holder lock_rc=1
         flat="$(printf '%s' "$branch" | tr -cs 'A-Za-z0-9._-' '-')"
         snap="$($PR_TRIAGE_LAUNCHCTL_CMD list 2>/dev/null)" || lc_ok=0
         if [ "$lc_ok" = 1 ]; then
@@ -878,7 +880,18 @@ card_main() {
                         found="${found:+$found, }$label" ;;
                 esac
             done <<< "$snap"
-            echo "live-run: ${found:-none}"
+        fi
+        # A `post-plan-now --foreground` run has no label; its worktree lock is the only sign.
+        lock_wt="$(wt_for_branch "$branch")"
+        if [ -n "$lock_wt" ]; then
+            lock_rc=0
+            holder="$(wtlock_wt_live "$lock_wt")" || lock_rc=$?
+            [ "$lock_rc" != 0 ] || found="${found:+$found, }post-plan-now.lock (pid $holder)"
+        fi
+        if [ -n "$found" ]; then
+            echo "live-run: $found"
+        elif [ "$lc_ok" = 1 ] && [ "$lock_rc" != 2 ]; then
+            echo "live-run: none"
         else
             card_unknown live-run
         fi

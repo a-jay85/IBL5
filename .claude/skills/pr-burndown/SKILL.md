@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-27
+last_verified: 2026-12-29
 ---
 
 # /pr-burndown
@@ -825,7 +825,10 @@ else bm_post "$n" complaint "$sha" "$text"; fi
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
   Use the flattened branch slug for `<branch>`: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`.
-  If one is listed, don't touch the worktree. Wait for it to end.
+  A foreground run has no launchd job, so also check the worktree lock, with the real branch name:
+  `bash -c '. "$1/bin/lib/worktree-lock.sh" || exit 3; wtlock_branch_live "$2" "$1"' _ <worktree> <branch>`.
+  Exit 1 means no run holds it. Any other exit means a run may be live.
+  If a job is listed or the lock check does not exit 1, don't touch the worktree. Wait for the run to end.
 
 When a `.result` lands, read it and report it in one line at the top of the next reply. If
 the owner's request changes a PR that other PRs copy (for example a shared style used by

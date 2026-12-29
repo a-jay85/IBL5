@@ -92,6 +92,8 @@ STUB
 cmd="${3:-}"
 [ "$cmd" = -c ] && cmd="${5:-}"
 [ "$cmd" = ls-files ] && exit 0
+# bin/lib/worktree-lock.sh runs plain `git -C <wt> rev-parse --absolute-git-dir`.
+[ "$cmd" = rev-parse ] && { echo "$2/.gitdir"; exit 0; }
 if [ "$cmd" = diff ]; then
   [ -f "$STATE/diff-${2##*/}" ] && tr '\n' '\0' < "$STATE/diff-${2##*/}"
   exit "${STUB_GIT_DIFF_RC:-0}"
@@ -113,7 +115,7 @@ reset_case() {
   cp "$REPO/bin/wt-stack" "$T/bin/wt-stack"
   chmod +x "$T/bin/wt-preview" "$T/bin/wt-stack"
   mkdir -p "$T/bin/lib"
-  cp "$REPO/bin/lib/git-helpers.sh" "$T/bin/lib/"
+  cp "$REPO/bin/lib/git-helpers.sh" "$REPO/bin/lib/worktree-lock.sh" "$REPO/bin/lib/claim-file.sh" "$T/bin/lib/"
   cp "$REPO/bin/website-affecting" "$T/bin/website-affecting"
 }
 
@@ -226,6 +228,27 @@ case_queue_and_launchd_kept() {
   expect_eq queue-launchd "pr-7 state" "$(state_of pr-7)" running
 }
 
+# A --foreground post-plan run has only its worktree lock. A cloud-build job has its own label shape.
+case_postplan_lock_and_cloud_build_kept() {
+  reset_case
+  add_wt a a running
+  add_wt c c running
+  add_wt d d running
+  add_wt b b running
+  mkdir -p "$T/wts/a/.gitdir/post-plan-now.lock" "$T/wts/d/.gitdir/post-plan-now.lock"
+  echo "$$" > "$T/wts/a/.gitdir/post-plan-now.lock/pid"
+  sleep 0 & local dead=$!
+  wait "$dead"
+  echo "$dead" > "$T/wts/d/.gitdir/post-plan-now.lock/pid"
+  printf '%s\t%s\t%s\n' 123 0 com.ibl5.cloud-build-c-20261229120000 > "$T/state/launchctl"
+  run_wp b
+  want postplan-lock "lock kept" "$OUT" "kept    a: post-plan-now run (pid $$)"
+  want postplan-lock "cloud-build kept" "$OUT" "kept    c: launchd job com.ibl5.cloud-build-c-20261229120000"
+  expect_eq postplan-lock "a state" "$(state_of a)" running
+  expect_eq postplan-lock "c state" "$(state_of c)" running
+  expect_eq postplan-lock "d (stale lock) state" "$(state_of d)" stopped
+}
+
 case_never_built_runs_wt_up() {
   reset_case
   add_wt b
@@ -320,7 +343,7 @@ case_worktrees_folder_resolved() {
   local dir="$T/checkouts/IBL5"
   mkdir -p "$dir/.git" "$dir/bin/lib" "$T/checkouts/IBL5-worktrees/b"
   cp "$T/bin/wt-preview" "$T/bin/wt-stack" "$dir/bin/"
-  cp "$REPO/bin/lib/git-helpers.sh" "$dir/bin/lib/"
+  cp "$REPO/bin/lib/git-helpers.sh" "$REPO/bin/lib/worktree-lock.sh" "$REPO/bin/lib/claim-file.sh" "$dir/bin/lib/"
   echo b > "$T/checkouts/IBL5-worktrees/b/.wt-slug"
   echo running > "$T/state/st-b"
   RC=0
@@ -579,6 +602,7 @@ case_failed_stop_warns
 case_agent_marker_kept
 case_stale_marker_stopped
 case_queue_and_launchd_kept
+case_postplan_lock_and_cloud_build_kept
 case_never_built_runs_wt_up
 case_fresh_and_args_run_wt_up
 case_pr_slug_and_pool

@@ -520,6 +520,42 @@ if should_run wtlock_vanished_lock_spares_new_taker; then
     reset_lock
 fi
 
+# The live-run probes other tools call. A --foreground run leaves only this lock.
+if should_run lib-branch-live; then
+    probe() { RC=0; OUT=$("$@") || RC=$?; }
+    reset_lock
+    probe wtlock_branch_live feat-a "$TMP/r"
+    h_eq "lib-branch-live: no lock (rc 1)" "1:" "$RC:$OUT"
+    plant "$LIVE"
+    probe wtlock_branch_live feat-a "$TMP/r"
+    h_eq "lib-branch-live: live holder (rc 0, pid)" "0:$LIVE" "$RC:$OUT"
+    probe wtlock_wt_live "$TMP/wt-a"
+    h_eq "lib-branch-live: live holder by worktree" "0:$LIVE" "$RC:$OUT"
+    probe wtlock_branch_live feat-ab "$TMP/r"
+    h_eq "lib-branch-live: the lock of a prefix branch does not count" "1:" "$RC:$OUT"
+    probe wtlock_branch_live no-such "$TMP/r"
+    h_eq "lib-branch-live: branch with no worktree (rc 1)" "1:" "$RC:$OUT"
+    # A run that rebases detaches its worktree while it still holds the lock.
+    git -C "$TMP/wt-a" checkout -q --detach
+    mkdir "$(dirname "$L")/rebase-merge"
+    echo refs/heads/feat-a > "$(dirname "$L")/rebase-merge/head-name"
+    probe wtlock_branch_live feat-a "$TMP/r"
+    h_eq "lib-branch-live: live holder in the middle of a rebase" "0:$LIVE" "$RC:$OUT"
+    rm -rf "$(dirname "$L")/rebase-merge"
+    git -C "$TMP/wt-a" checkout -q feat-a
+    plant "$DEAD"
+    probe wtlock_branch_live feat-a "$TMP/r"
+    h_eq "lib-branch-live: dead holder reads free" "1:" "$RC:$OUT"
+    reset_lock
+    mkdir "$TMP/plain"
+    probe wtlock_branch_live feat-a "$TMP/plain"
+    h_eq "lib-branch-live: a failed worktree list reads held" "0:unknown" "$RC:$OUT"
+    probe wtlock_wt_live "$TMP/plain"
+    h_eq "lib-branch-live: a dir that is no repo (rc 2)" "2:" "$RC:$OUT"
+    probe wtlock_wt_live "$TMP/gone-dir"
+    h_eq "lib-branch-live: a missing dir (rc 1)" "1:" "$RC:$OUT"
+fi
+
 # --- later phases add their cases above this line ---
 
 check_only_cases

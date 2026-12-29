@@ -6,15 +6,6 @@
     "bug-pr2418-draftrepository": {
       "hit": false
     },
-    "bug-pr2945-teamqueryrepository": {
-      "hit": false
-    },
-    "bug-pr2988-teamrepository": {
-      "hit": false
-    },
-    "bug-pr3073-teamrecordrepository": {
-      "hit": false
-    },
     "bug-pr3282-index": {
       "hit": false
     },
@@ -62,5 +53,5 @@
     }
   },
   "schema_version": 1,
-  "score_line": "reviewer-eval v=0185d3c5b76f c=342b3547a465 recall=2/20 false_alarms=0 clean_flagged=0/14 degraded=0"
+  "score_line": "reviewer-eval v=0185d3c5b76f c=4fce68cf689c recall=2/17 false_alarms=0 clean_flagged=0/14 degraded=0"
 }

@@ -215,13 +215,13 @@
     {
       "id": "bug-pr3073-teamrecordrepository",
       "kind": "bug",
-      "status": "confirmed",
+      "status": "unconfirmed",
       "pr": 3073,
       "commit": "9fddac6d61fbd7191b6923d0d4a8bec92315d89b",
       "fix_pr": 4283,
       "fix_commit": "94f2ff1bd279a4753c38d9eb2c2201dd3b963e99",
       "expected": [{"path": "ibl5/classes/RecordHolders/TeamRecordRepository.php", "start": 90, "end": 90}],
-      "description": "Fixed by: fix(stats): correct scores and half records for NULL-quarter games (#4283)"
+      "description": "Fixed by: fix(stats): correct scores and half records for NULL-quarter games (#4283). Half scores already lacked the IS NOT NULL filter before this PR. It only split the string to add a sort column."
     },
     {
       "id": "bug-pr4320-jsbexportrepository",
@@ -237,24 +237,24 @@
     {
       "id": "bug-pr2945-teamqueryrepository",
       "kind": "bug",
-      "status": "confirmed",
+      "status": "unconfirmed",
       "pr": 2945,
       "commit": "da3b02552aafab38f8661ad5a29e7984adccaf4c",
       "fix_pr": 4379,
       "fix_commit": "2e389455d3cd9dfa0a15e7f1e6dae74e1a9b06aa",
       "expected": [{"path": "ibl5/classes/Team/TeamQueryRepository.php", "start": 257, "end": 257}],
-      "description": "Fixed by: fix(depth-chart): keep old-team charts out of Next Sim and engine (#4379)"
+      "description": "Fixed by: fix(depth-chart): keep old-team charts out of Next Sim and engine (#4379). The fix filters on dc_teamid, which did not exist yet at this commit."
     },
     {
       "id": "bug-pr2988-teamrepository",
       "kind": "bug",
-      "status": "confirmed",
+      "status": "unconfirmed",
       "pr": 2988,
       "commit": "21fd331d1371770451954fca8ad011e30b606fad",
       "fix_pr": 4495,
       "fix_commit": "11a2267359edf1163446fb517063ad6095cd0b49",
       "expected": [{"path": "ibl5/classes/Team/TeamRepository.php", "start": 85, "end": 85}, {"path": "ibl5/classes/Team/TeamRepository.php", "start": 107, "end": 107}],
-      "description": "Fixed by: fix(team): match Standings tie order on Team page division and conference (#4495)"
+      "description": "Fixed by: fix(team): match Standings tie order on Team page division and conference (#4495). The tie order already differed from Standings before this PR. It only added teamid to the end of the sort."
     },
     {
       "id": "bug-pr4379-enginebundlerepository",

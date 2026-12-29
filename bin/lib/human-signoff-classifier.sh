@@ -578,18 +578,70 @@ hs_ignore_safe() {
   return 1
 }
 
-# hs_trigger_trusted <run_path> <base_dir> <head_dir> [run|dispatch]
+# hs_trigger_trusted <run_path> <base_dir> <head_dir> [run|dispatch] [head_commit]
+# head_commit (default HEAD) is read from head_dir's object store, so head_dir may be the
+# base checkout once hs_fetch_head put the PR head there.
 # rc 0 trusted; rc 1 the run came from another workflow file; rc 2 the head changed the stub,
-# or (dispatch mode) has none, so that PR holds until it is updated.
+# or the head commit cannot be read, or (dispatch mode) the head has no stub, so that PR
+# holds until it is updated.
 hs_trigger_trusted() {
-  local run_path="${1:-}" base_dir="$2" head_dir="$3" mode="${4:-run}" base_blob head_blob
+  local run_path="${1:-}" base_dir="$2" head_dir="$3" mode="${4:-run}" base_blob head_blob head_ref="${5:-HEAD}" head_line
   if [ "$mode" = run ] && [ "$run_path" != "$HS_TRIGGER_PATH" ]; then return 1; fi
   base_blob=$(git -C "$base_dir" rev-parse -q --verify "HEAD:$HS_TRIGGER_PATH" 2>/dev/null) || return 2
-  if ! head_blob=$(git -C "$head_dir" rev-parse -q --verify "HEAD:$HS_TRIGGER_PATH" 2>/dev/null); then
+  head_line=$(git -C "$head_dir" ls-tree --full-tree "$head_ref" -- "$HS_TRIGGER_PATH" 2>/dev/null) || return 2 # unreadable head holds
+  if [ -z "$head_line" ]; then
     if [ "$mode" = run ]; then return 0; fi
     return 2
   fi
+  read -r _ _ head_blob _ <<< "$head_line"
   [ "$head_blob" = "$base_blob" ] || return 2
+}
+
+# hs_fetch_head <repo_dir> <sha> [nap_fn]: puts the PR head commit into the object store
+# of repo_dir and leaves its working tree alone. Tries three times, 5 seconds apart.
+# rc 1 for anything but a full 40-hex SHA, or when the commit never arrives. nap_fn
+# replaces sleep in tests.
+hs_fetch_head() {
+  local dir="${1:-}" sha="${2:-}" nap="${3:-sleep}" try depth=""
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # A depth-1 fetch cuts the history of a full clone, so only a shallow one gets it.
+  if [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then depth=--depth=1; fi # shallow-ok
+  for try in 1 2 3; do
+    if git -C "$dir" fetch --no-tags --no-recurse-submodules --quiet ${depth:+"$depth"} origin "$sha" \
+       && git -C "$dir" cat-file -e "$sha^{commit}"; then return 0; fi
+    if [ "$try" -lt 3 ]; then "$nap" 5; fi
+  done
+  return 1
+}
+
+# hs_head_data <repo_dir> <sha> <out_dir>: writes the PR head's four manifest and lock
+# files from git objects to out_dir, which must not exist yet. The Dependabot exemptions
+# in bin/lib/ui-change-classifier.sh read them there. Only a regular-file blob is
+# written. A symlink, a submodule and a path under a symlinked ibl5 are left out, so the
+# exemptions see a missing file and hold. rc 1 on a failed git read, and out_dir is gone.
+hs_head_data() {
+  local dir="${1:-}" sha="${2:-}" out="${3:-}" p line mode type blob
+  if [ -z "$out" ] || [ -e "$out" ]; then return 1; fi
+  mkdir -p "$out/ibl5" || return 1
+  for p in ibl5/package.json ibl5/bun.lock ibl5/composer.json ibl5/composer.lock; do
+    line=$(git -C "$dir" ls-tree --full-tree "$sha" -- "$p") || { rm -rf "$out"; return 1; }
+    [ -n "$line" ] || continue
+    read -r mode type blob _ <<< "$line"
+    case "$mode:$type" in 100644:blob|100755:blob) ;; *) continue ;; esac
+    git -C "$dir" cat-file blob "$blob" > "$out/$p" || { rm -rf "$out"; return 1; }
+  done
+}
+
+# hs_status_poster <verdict>: which job posts the human-signoff status (backlog#2990).
+# evaluate: the evaluate job posts it. after-write: a record or drop waits for the write
+# job, then post-status posts it. none: nobody posts. An empty or unknown verdict is
+# evaluate, so a crash still turns the head red.
+hs_status_poster() {
+  case "${1:-}" in
+    record|drop) echo after-write ;;
+    superseded|skip-merged) echo none ;;
+    *) echo evaluate ;;
+  esac
 }
 
 # hs_resolve_pr <head_sha> <fetch_fn>: fetch_fn <sha> prints GET repos/<repo>/commits/<sha>/pulls.

@@ -739,27 +739,46 @@ def _number_worded_places(lines):
     return out
 
 
+def _fence_end(lines, start, nested):
+    """The index of the marker that closes the fence at `start`, or None. `nested` counts a
+    marker with an info string as opening a block of its own, as a wrapped finding's code does."""
+    run, depth = _FENCE_RE.match(lines[start])["run"], 1
+    for j in range(start + 1, len(lines)):
+        m = _FENCE_RE.match(lines[j])
+        if not m or not m["run"].startswith(run):
+            continue
+        if not m["info"].strip():
+            depth -= 1
+        elif nested:
+            depth += 1
+        if depth == 0:
+            return j
+    return None
+
+
 def _unfence(lines):
     """`lines` without fence markers. Code in a fence is indented, so a `#` comment or a
     numbered line there opens no entry. A fence that holds a metadata line wraps findings,
     and its lines stay as they are."""
-    out, i = [], 0
+    def has_meta(end):
+        return end is not None and any(
+            _META_LEAD_RE.match(x.replace("*", "").replace("`", "")) for x in lines[i + 1:end])
+
+    out, i, closers = [], 0, set()           # closers: the end markers of wrapping fences
     while i < len(lines):
-        m = _FENCE_RE.match(lines[i])
-        if not m:
-            out.append(lines[i])
+        if i in closers or not _FENCE_RE.match(lines[i]):
+            if i not in closers:
+                out.append(lines[i])
             i += 1
             continue
-        end = next((j for j in range(i + 1, len(lines))
-                    if (c := _FENCE_RE.match(lines[j])) and not c["info"].strip()
-                    and c["run"].startswith(m["run"])), None)
-        inner = lines[i + 1:end] if end is not None else []
-        if end is None or any(_META_LEAD_RE.match(x.replace("*", "").replace("`", ""))
-                              for x in inner):
-            i += 1                           # drop this marker only
-            continue
-        out.extend(f"    {x}" for x in inner)
-        i = end + 1
+        end = _fence_end(lines, i, nested=False)
+        wrap = _fence_end(lines, i, nested=True)
+        if has_meta(wrap):
+            closers.add(wrap)
+        elif end is not None and not has_meta(end):
+            out.extend(f"    {x}" for x in lines[i + 1:end])
+            i = end
+        i += 1                               # drop this marker
     return out
 
 

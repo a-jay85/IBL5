@@ -245,6 +245,21 @@ def test_parser_body_lines_do_not_start_a_finding(title, body):
     assert (found.path, found.line) == ("a.js", 10)
 
 
+_NO_META = "**2. Row skipped.**\n`b.js:99`"
+_PHP_BLOCK = "```php\n$x = 1;\n```"
+
+
+@pytest.mark.parametrize("wrapped", [
+    f"```\n{REAL}\n```", f"```markdown\n{REAL}\n```", f"````\n{REAL}\n````",
+    f"```\n**1. Added twice.**\n`a.js:10`\n{_PHP_BLOCK}\n{META}\n```",
+], ids=["bare", "info", "long", "own-code"])
+@pytest.mark.parametrize("code", [_PHP_BLOCK, "```\n$x = 1;\n```"], ids=["info", "bare"])
+def test_parser_wrapping_fence_does_not_hide_a_later_finding(wrapped, code):
+    assert len(seats.parse_seat_output(f"{wrapped}\n\n{code}\n", "A")) == 1
+    with pytest.raises(rev.EvalUsageError):
+        seats.parse_seat_output(f"{wrapped}\n\n{_NO_META}\n\n{code}\n", "A")
+
+
 @pytest.mark.parametrize("body", ["#### `b.js:99`\nThe caller.", "**`b.js:99`** is the caller."],
                          ids=["deeper-heading", "bold-line"])
 def test_parser_minor_heading_stays_in_the_body(body):

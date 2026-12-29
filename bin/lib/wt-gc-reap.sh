@@ -1399,8 +1399,9 @@ reap_tmp_packs() {
 # ── Step: idle repo copies in the system temp dirs ────────────────────────────
 # Agent sessions copy a whole checkout into a temp dir and leave it there. Only
 # the copy is deleted, and only when git already has every commit and every file
-# version in it. Notes beside it in the same scratch folder stay. Copies are found up to two
-# folders below a temp root.
+# version in it. Not checked, and lost with the copy: installed packages (vendor/,
+# node_modules/) and plain files that someone put inside .git/. Notes beside the copy
+# in the same scratch folder stay. Copies are found up to two folders below a temp root.
 # _gc_path_under <list> <dir> [prefix] — 0 = a line of <list> is <dir> or a path
 # below it, 1 = none is, 2 = the check failed (keep).
 _gc_path_under() {
@@ -1537,7 +1538,7 @@ _gc_tmp_own_git() {
 # main checkout has on a ref (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep).
 # .gitignore is not consulted, because it also hides hand-written files. Only
 # installed packages (vendor/, node_modules/) are skipped. _gc_tmp_own_git and
-# _gc_tmp_stored_object read .git.
+# _gc_tmp_stored_object read the commits and objects in .git, but no other file there.
 _gc_tmp_unsaved_file() {
     local ids
     GC_TMP_WHY=""

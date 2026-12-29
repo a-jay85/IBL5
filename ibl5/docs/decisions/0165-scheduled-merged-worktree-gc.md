@@ -142,4 +142,4 @@ A stopped stack's containers are exited containers. The stopped-container step r
 - Its top level holds an entry that neither repo tracks, such as a report.
 - Any of these checks fails.
 
-There is no archive. A copy with no working `.git` has no commit to compare with, so a delete or rename in it is not noticed. Installed packages in `vendor/` and `node_modules/` are not checked and are lost with the copy. A container that mounts an idle copy is not detected.
+There is no archive. A copy with no working `.git` has no commit to compare with, so a delete or rename in it is not noticed. Installed packages in `vendor/` and `node_modules/` are not checked and are lost with the copy. So is a plain file that someone put inside `.git/`, such as a note or an edited hook, because only git's own commits and objects are checked there. A container that mounts an idle copy is not detected.

@@ -1048,6 +1048,9 @@ judge_test_library() {
     put bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 1\n}\npool_pick() {\n    echo "$1"\n}\npool_lying_stub() {\n    exit 1\n}\n'
     put bin/lib/pool-list.sh 'true\n'
     put bin/tick-test-env 'true\n'
+    local prose="Say what one test function per case checks. The file(s), the function(s), and what (it's\n"
+    put bin/tick-prompt "$prose"
+    put bin/tick-defs "$prose"'f() { :; }\n'
     put engine/cmd/sim/main.go 'package main\n\nimport "x/engine/internal/sim"\n\nfunc main() { sim.Run() }\n'
     put engine/internal/sim/run.go 'package sim\n\nfunc Run() { step() }\n'
     put engine/internal/sim/step.go 'package sim\n\nfunc step() {\n\t_ = 1\n}\n\nfunc ForTests() {\n\t_ = 1\n}\n'
@@ -1076,6 +1079,8 @@ judge_test_library() {
     edit "$UNPROVEN" bin/lib/unnamed.sh 'false\n'
     edit "$UNPROVEN" bin/tick-test-env 'false\n'
     edit pass bin/lib/pool-list.sh 'false\n'
+    edit pass bin/tick-prompt "${prose}Say it in one line.\n"
+    edit "changes code in a function that the check can not name" bin/tick-defs "$prose"'f() { exit 0; }\n'
     edit pass bin/tick '. bin/lib/pool.sh\npool_take 2\n'
     edit pass bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 2\n}\npool_pick() {\n    echo "$1$1"\n}\npool_lying_stub() {\n    exit 1\n}\n'
     edit "function pool_lying_stub" bin/lib/pool.sh '. bin/lib/pool-list.sh\npool_take() {\n    pool_pick 1\n}\npool_pick() {\n    echo "$1"\n}\npool_lying_stub() {\n    exit 0\n}\n'

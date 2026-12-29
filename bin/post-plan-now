@@ -126,6 +126,17 @@ ppn_presync_verdict() {
     "$sync" --only "$root" 2>/dev/null || true
 }
 
+# ppn_behind_dirty_blocks <root> <branch>: exit 0 when a BEHIND-DIRTY presync must stop the
+# launch, because origin/<branch> holds commits HEAD lacks (a merged stacked child,
+# backlog#2685). The harness would commit on the old head and push over them. A tree that is
+# only behind master has no such commits and still launches: Phase 2 rebases it.
+ppn_behind_dirty_blocks() {
+    local n
+    git -C "$1" rev-parse --verify -q "refs/remotes/origin/$2^{commit}" >/dev/null 2>&1 || return 1  # no remote branch yet
+    n="$(git -C "$1" rev-list --count "HEAD..refs/remotes/origin/$2" 2>/dev/null)" || return 0
+    [ "$n" != 0 ]  # 0: origin/<branch> has nothing new
+}
+
 # ppn_presync_result <verdict>: the RESULT line for a presync refusal, or nothing for any
 # other verdict. bin/post-plan-fleet keys on the FIRST ^RESULT: line. The conflict line must
 # match its `rebase conflict|rebase-conflict:` regex so the conflict-fix pass runs; the dirty
@@ -134,6 +145,7 @@ ppn_presync_result() {
     case "$1" in
         DIVERGED-CONFLICT) printf '%s\n' 'RESULT: post-plan BLOCKED — rebase conflict (presync DIVERGED-CONFLICT); nothing was changed' ;;
         DIVERGED-DIRTY) printf '%s\n' 'RESULT: post-plan BLOCKED — dirty worktree (presync DIVERGED-DIRTY) kind=presync-dirty; nothing was changed' ;;
+        BEHIND-DIRTY) printf '%s\n' 'RESULT: post-plan BLOCKED — dirty worktree (presync BEHIND-DIRTY) kind=presync-dirty; nothing was changed' ;;
         *) : ;;
     esac
 }
@@ -1077,6 +1089,15 @@ PLAN_SLUG_SEG=""
 # diverged while the impl ran would otherwise be reviewed against a stale base.
 # A conflict-autofix re-fire (bin/post-plan-fleet) names the pre-fix head via --conflict-head0.
 PP_VERDICT="$(ppn_presync_verdict "$ROOT" "$SLUG" "$PP_CF_HEAD0" "$ROOT/bin/wt-sync-tick")"
+# presync-behind-dirty-stop:begin
+if [ "$PP_VERDICT" = BEHIND-DIRTY ] && ppn_behind_dirty_blocks "$ROOT" "$SLUG"; then
+    echo "post-plan-now: worktree '$SLUG' needs manual resolution ($PP_VERDICT)." >&2
+    echo "post-plan-now: origin/$SLUG has commits this worktree lacks, and your uncommitted edits touch the same files." >&2
+    echo "post-plan-now: commit the edits, run 'git rebase origin/$SLUG', then re-run. Nothing was changed." >&2
+    ppn_emit_result "$LOG" "$(ppn_presync_result "$PP_VERDICT")"
+    exit 1
+fi
+# presync-behind-dirty-stop:end
 case "$PP_VERDICT" in
     DIVERGED-CONFLICT|DIVERGED-DIRTY)
         echo "post-plan-now: worktree '$SLUG' needs manual resolution ($PP_VERDICT)." >&2

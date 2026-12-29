@@ -6,6 +6,8 @@
 set -u
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+# run_heal sets these per command; drop a value the caller exported.
+unset AUTOMOUSE_JSB_NATIVE_WT AUTOMOUSE_CLAIMS_REPO
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$SCRIPT_DIR/automouse/self-heal"

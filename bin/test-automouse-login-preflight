@@ -314,6 +314,10 @@ eq "timeout-env: empty gives 30" "30" "$(tail -1 "$T/perl.argv")"
 export LOGIN_PROBE_TIMEOUT_S=abc
 login_probe > /dev/null
 eq "timeout-env: abc gives 30" "30" "$(tail -1 "$T/perl.argv")"
+# alarm 00 is no alarm at all, so a leading zero falls back too.
+export LOGIN_PROBE_TIMEOUT_S=00
+login_probe > /dev/null
+eq "timeout-env: 00 gives 30" "30" "$(tail -1 "$T/perl.argv")"
 export LOGIN_PROBE_TIMEOUT_S=5
 login_probe > /dev/null
 eq "timeout-env: 5 gives 5" "5" "$(tail -1 "$T/perl.argv")"

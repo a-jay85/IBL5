@@ -17,32 +17,34 @@
 # gate-backtest-argv:
 # gate-backtest-reads: bin/*
 #
-# Exit codes: 0 = pass, 1 = findings, 2 = usage error or missing anchor.
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error, missing anchor, no pinned
+# shfmt (run bin/install-shfmt) or a script that does not parse.
 
+# Commands come from the shfmt syntax tree through bin/lib/shell_gate.py (ADR-0326).
 # Runs on Python 3.9, the macOS system interpreter.
 
 import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+try:
+    import shell_gate
+except ImportError as err:
+    print(f"{os.path.basename(__file__)}: cannot load bin/lib/shell_gate.py: {err}", file=sys.stderr)
+    sys.exit(2)
+
 WINDOW = 40
 MARKER = "# gh-list-limit-ok:"
 MARKER_MIN_LEN = 15
 FLAG_DEFAULT_LIMIT = True
 COUNT_TOKEN_RE = re.compile(r"count|COUNT|length|wc -l|grep -c|\$\{#")
-HEAD_RE = re.compile(r"(?:^|\s)--head(?:\s|=|$)")
-LIMIT_RE = re.compile(r"(?:^|\s)(?:--limit|-L)(?:\s+|=)(\S+)")
 
-CMDPOS = r"(?:^|[;&|({!]|\$\(|\b(?:then|do|else|if|elif|while|until)\b)\s*"
-ENV = r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-WRAPPER = r"(?:(?:gh_retry|run)\s+)?"
 GH_RE = r'(?:gh|"?\$\{?[A-Za-z0-9_]*GH[A-Za-z0-9_]*(?::-gh)?\}?"?)'
-CALL_RE = re.compile(CMDPOS + ENV + WRAPPER + GH_RE + r"\s+(pr|issue)\s+list\b")
+GH_WORD_RE = re.compile(GH_RE)
 
 SHEBANG_RE = re.compile(r"^#!.*\b(?:ba|z)?sh\b")
-DQ_NAME_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9#?@*!$-])")
-HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)")
-HEREDOC_WORD_RE = re.compile(r"""<<-?\s*\\?(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
 VAR_RE = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
 
 
@@ -69,160 +71,6 @@ def parse_args(argv):
     return root
 
 
-def brace_end(text, i):
-    """Index just past the `}` that closes the `${` starting at i."""
-    depth = 0
-    j = i + 1
-    while j < len(text):
-        if text[j] == "{":
-            depth += 1
-        elif text[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return j + 1
-        j += 1
-    return len(text)
-
-
-def mask_quotes(stmt):
-    """Blank quoted text and trailing comments, keeping every offset.
-
-    Variable names and `$(...)` command text inside double quotes stay
-    readable, so `"$(gh ...)"` and `"$GH_BIN"` are still seen as calls.
-    """
-    out = list(stmt)
-    stack = [["top", 0]]
-    i = 0
-    n = len(stmt)
-
-    def blank(start, stop):
-        for k in range(start, min(stop, n)):
-            out[k] = " "
-
-    while i < n:
-        ch = stmt[i]
-        ctx = stack[-1][0]
-        if ctx == "sq":
-            if ch == "'":
-                stack.pop()
-            else:
-                blank(i, i + 1)
-            i += 1
-            continue
-        if ctx == "ansi":
-            if ch == "\\":
-                blank(i, i + 2)
-                i += 2
-                continue
-            if ch == "'":
-                stack.pop()
-            else:
-                blank(i, i + 1)
-            i += 1
-            continue
-        if ch == "\\":
-            if ctx == "dq":
-                blank(i, i + 2)
-            i += 2
-            continue
-        if stmt.startswith("$((", i):
-            stack.append(["cmd", 2])
-            i += 3
-            continue
-        if stmt.startswith("$(", i):
-            stack.append(["cmd", 1])
-            i += 2
-            continue
-        if ctx == "dq":
-            if ch == '"':
-                stack.pop()
-                i += 1
-                continue
-            if stmt.startswith("${", i):
-                i = brace_end(stmt, i)
-                continue
-            name = DQ_NAME_RE.match(stmt, i)
-            if name:
-                i = name.end()
-                continue
-            blank(i, i + 1)
-            i += 1
-            continue
-        if stmt.startswith("$'", i):
-            stack.append(["ansi", 0])
-            i += 2
-            continue
-        if ch == "'":
-            stack.append(["sq", 0])
-        elif ch == '"':
-            stack.append(["dq", 0])
-        elif ch == "#" and i > 0 and stmt[i - 1] in " \t" and stmt[:i].strip():
-            blank(i, n)
-            break
-        elif ctx == "cmd":
-            if ch == "(":
-                stack[-1][1] += 1
-            elif ch == ")":
-                stack[-1][1] -= 1
-                if stack[-1][1] == 0:
-                    stack.pop()
-        i += 1
-    return "".join(out)
-
-
-def heredoc_start(code):
-    """The terminator word of a heredoc opened by this statement, or None."""
-    shadow = mask_quotes(code)
-    for op in HEREDOC_OP_RE.finditer(shadow):
-        before = shadow[: op.start()]
-        if before.count("((") > before.count("))"):
-            continue  # a shift inside arithmetic
-        hit = HEREDOC_WORD_RE.match(code, op.start())
-        if hit:
-            return hit.group(2)
-    return None
-
-
-def continues(line):
-    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
-
-
-def split_statements(lines):
-    """Return (statements, skipped).
-
-    statements: (start, end, text) with 0-based physical line indexes.
-    skipped: indexes of whole-line comments and heredoc body lines.
-    """
-    statements = []
-    skipped = set()
-    word = None
-    i = 0
-    while i < len(lines):
-        raw = lines[i]
-        if word is not None:
-            skipped.add(i)
-            if raw.strip() == word:
-                word = None
-            i += 1
-            continue
-        stripped = raw.lstrip()
-        if stripped.startswith("#"):
-            skipped.add(i)
-            i += 1
-            continue
-        start = i
-        parts = []
-        while continues(lines[i]) and i + 1 < len(lines):
-            parts.append(lines[i][:-1])
-            i += 1
-        parts.append(lines[i])
-        code = " ".join(parts)
-        word = heredoc_start(code)
-        statements.append((start, i, code))
-        i += 1
-    return statements, skipped
-
-
 def compare_pattern(value):
     """A regex for a comparison against this limit value, or None."""
     if value.isdigit():
@@ -243,7 +91,8 @@ def has_count_check(lines, skipped, start, end, value):
     if cmp_re is None:
         return False
     for i in range(start, min(end + WINDOW + 1, len(lines))):
-        if i in skipped:
+        # A heredoc body is text, except the lines of the call itself: Bash runs those.
+        if i in skipped and i > end:
             continue
         code = lines[i]
         if COUNT_TOKEN_RE.search(code) and cmp_re.search(code):
@@ -269,44 +118,98 @@ def marker_in_block_above(lines, start):
     return False
 
 
-def clean_value(raw):
-    return raw.replace('"', "").replace("'", "").rstrip(");|&")
+def gh_list_kind(words):
+    """'pr' or 'issue' when these command words are a gh list call, else None."""
+    if words and words[0].value in ("gh_retry", "run"):
+        words = words[1:]
+    if len(words) < 3:
+        return None
+    head = words[0].raw if words[0].dynamic else words[0].value
+    if not GH_WORD_RE.fullmatch(head):
+        return None
+    if words[1].value not in ("pr", "issue") or words[2].value != "list":
+        return None
+    return words[1].value
 
 
-def scan_text(rel, lines):
+def has_head_filter(words):
+    return any(w.value == "--head" or w.value.startswith("--head=") for w in words)
+
+
+def limit_value(words):
+    """The --limit value as written, without quotes, or None when there is none."""
+    for i, word in enumerate(words):
+        raw = None
+        if word.value in ("--limit", "-L"):
+            raw = words[i + 1].raw if i + 1 < len(words) else ""
+        elif word.value.startswith(("--limit=", "-L=")):
+            raw = word.raw.partition("=")[2]
+        if raw is not None:
+            return raw.replace('"', "").replace("'", "")
+    return None
+
+
+def continues(lines, i):
+    """Line i ends in a backslash that joins it to the next line."""
+    if not 0 <= i < len(lines) - 1 or lines[i].lstrip().startswith("#"):
+        return False
+    return (len(lines[i]) - len(lines[i].rstrip("\\"))) % 2 == 1
+
+
+def run_start(lines, i):
+    while continues(lines, i - 1):
+        i -= 1
+    return i
+
+
+def run_end(lines, i):
+    while continues(lines, i):
+        i += 1
+    return i
+
+
+def text_lines(script, lines):
+    """0-based indexes of whole-line comments and heredoc body lines."""
+    found = {n - 1 for n, _ in script.comments if lines[n - 1].lstrip().startswith("#")}
+    after = 0
+    for word in script.heredoc_words:
+        i = max(run_end(lines, word.line - 1) + 1, after)
+        while i < len(lines):
+            found.add(i)
+            i += 1
+            if lines[i - 1].strip() == word.value:
+                break
+        after = i
+    return found
+
+
+def scan_text(rel, lines, script):
     findings = []
-    statements, skipped = split_statements(lines)
-    for start, end, stmt in statements:
-        masked = mask_quotes(stmt)
-        calls = list(CALL_RE.finditer(masked))
-        for idx, call in enumerate(calls):
-            stop = calls[idx + 1].start() if idx + 1 < len(calls) else len(masked)
-            segment = masked[call.end():stop]
-            if HEAD_RE.search(segment):
+    skipped = text_lines(script, lines)
+    # An array such as args=(gh pr list ...) is run later, so its elements count too.
+    commands = shell_gate.commands(script)
+    calls = (words for cmd in commands for words in (cmd.words, *cmd.arrays))
+    for words in calls:
+        kind = gh_list_kind(words)
+        if kind is None or has_head_filter(words):
+            continue
+        start = run_start(lines, words[0].line - 1)
+        end = run_end(lines, words[-1].end_line - 1)
+        value = limit_value(words)
+        if value is not None:
+            if value == "1" or has_count_check(lines, skipped, start, end, value):
                 continue
-            kind = call.group(1)
-            limit = LIMIT_RE.search(segment)
-            if limit:
-                # Read the value from the raw text: masking blanks quoted digits.
-                lo = call.end() + limit.start(1)
-                tail = stmt[lo:stop].split()
-                value = clean_value(tail[0]) if tail else ""
-                if value == "1":
-                    continue
-                if has_count_check(lines, skipped, start, end, value):
-                    continue
-                message = (
-                    f"gh {kind} list --limit {value} has no row-count check "
-                    f"within {WINDOW} lines"
-                )
-            else:
-                if not FLAG_DEFAULT_LIMIT:
-                    continue
-                message = f"gh {kind} list has no --limit (gh returns at most 30 rows)"
-            marker_above = marker_in_block_above(lines, start)
-            if marker_above or marker_ok(lines[end]):
+            message = (
+                f"gh {kind} list --limit {value} has no row-count check "
+                f"within {WINDOW} lines"
+            )
+        else:
+            if not FLAG_DEFAULT_LIMIT:
                 continue
-            findings.append(f"{rel}:{start + 1}: {message}")
+            message = f"gh {kind} list has no --limit (gh returns at most 30 rows)"
+        if marker_in_block_above(lines, start) or marker_ok(lines[end]):
+            continue
+        findings.append(f"{rel}:{start + 1}: {message}")
     return findings
 
 
@@ -355,9 +258,20 @@ def main(argv):
     if not os.path.isdir(os.path.join(root, "bin")):
         sys.stderr.write(f"anchor missing: bin/ under {root}\n")
         return 2
+    files = shell_files(root)
+    try:
+        scripts = shell_gate.read_scripts([path for _, path in files], heredocs="substs")
+    except shell_gate.GateError as error:
+        sys.stderr.write(f"check-gh-list-limit: {error}\n")
+        return 2
+    broken = [(rel, s.error) for (rel, _), s in zip(files, scripts) if s.error]
+    if broken:
+        for rel, error in broken:
+            sys.stderr.write(f"check-gh-list-limit: cannot parse {rel}: {error}\n")
+        return 2
     findings = []
-    for rel, path in shell_files(root):
-        findings.extend(scan_text(rel, read_lines(path)))
+    for (rel, path), script in zip(files, scripts):
+        findings.extend(scan_text(rel, read_lines(path), script))
     if not findings:
         return 0
     for finding in findings:

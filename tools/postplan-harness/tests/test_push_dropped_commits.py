@@ -6,6 +6,7 @@ worktree that is ready to push and names the verdict before and after the guard.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 
@@ -14,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
+from harness import secret_scan
 from harness.adapters.gitad import LiveGit, is_stale_lease
 from harness.state import HarnessError
 
@@ -44,6 +46,8 @@ class Fx:
         for name in ("a", "b", "c"):
             body = "".join(f"{name}{i}\n" for i in range(1, 13))
             (self.main / f"{name}.txt").write_text(body)
+        # the push scan reads it at HEAD
+        shutil.copy(secret_scan.DEFAULT_CONFIG, self.main / ".gitleaks.toml")
         self.commit(self.main, "base")
         _sh(self.main, "push", "-u", "origin", "master")
         _sh(self.main, "worktree", "add", "-b", "feat", str(self.wt))

@@ -448,6 +448,22 @@ def test_parser_none_is_a_clean_reply(text):
     assert seats.parse_seat_output(text, "A") == []
 
 
+@pytest.mark.parametrize("label", [
+    "- Bug detection:", "- **Git history:**", "Section 2 (Bug detection):",
+    "**Bug detection** \u2014", "- Git history, Code comments:"])
+def test_parser_none_after_a_section_name_is_clean(label):
+    assert seats.parse_seat_output(f"{label} none. `bin/foo:42` handles it.\n", "A") == []
+    for bug in ("none of the callers check `bin/foo:42`.", "none, but `bin/foo:42` leaks."):
+        with pytest.raises(rev.EvalUsageError):
+            seats.parse_seat_output(f"{label} {bug}\n", "A")
+
+
+def test_parser_none_on_a_section_line_covers_that_line_only():
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(
+            "- Bug detection: none.\n\nThe loop at `bin/b:3` breaks on empty input.\n", "A")
+
+
 @pytest.mark.parametrize("text", [
     "### Cast lost\nNone of the callers of `a/c.php:3` cast it.\n",
     "### Cast lost\nTests: none. The sum at `a/c.php:3` is a string.\n",
@@ -508,6 +524,32 @@ def test_parser_finding_without_a_place_takes_none_from_the_evidence():
     [found] = seats.parse_seat_output(
         f"Checked:\n- `bin/a.sh:1` \u2014 quoted.\n\nThe PR has no test.\n{META}\n", "A")
     assert (found.path, found.line) == ("", 0)
+
+
+@pytest.mark.parametrize("head", [
+    "**1. Cast is wrong**\n\n**Evidence:**", "### 1. Cast is wrong\n\nEvidence:",
+    "### 1. Cast is wrong\n\n#### Evidence"], ids=["bold", "plain", "heading"])
+@pytest.mark.parametrize("items", [
+    "- `B.php:40` drops the cast.\n- `A.php:12` calls it.",
+    "- `B.php:40` \u2014 drops the cast.\n- `A.php:12` \u2014 calls it.",
+    "1. `B.php:40` drops the cast.\n2. `A.php:12` calls it.",
+], ids=["bullets", "contract", "numbered"])
+@pytest.mark.parametrize("tail", ["", "**Fix:** cast it.\n"], ids=["last", "fix-below"])
+def test_parser_evidence_label_inside_a_finding_keeps_its_place(head, items, tail):
+    [found] = seats.parse_seat_output(f"{head}\n{items}\n\n{tail}{META}\n", "A")
+    assert (found.path, found.line) == ("B.php", 40)
+
+
+def test_parser_evidence_list_ends_where_the_next_finding_starts():
+    lost = "**1. Cast is wrong**\n\n**Evidence:**\n- `B.php:40` drops the cast.\n"
+    for text in (lost, f"{lost}\n2. `C.php:9` leaks\n{META}\n"):
+        with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+            seats.parse_seat_output(text, "A")
+
+
+def test_parser_evidence_under_a_section_title_is_no_finding():
+    assert seats.parse_seat_output(
+        "### Architecture\n**Evidence:**\n- `B.php:40` is fine.\n", "A") == []
 
 
 @pytest.mark.parametrize("title", ["**Cast lost**", "### Cast lost", "- **Cast lost**"])

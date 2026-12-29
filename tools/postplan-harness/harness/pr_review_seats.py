@@ -146,9 +146,14 @@ _NONE_FOUND_RE = re.compile(
     rf"{_SCOPE}?\W*$", re.I)
 _SENTENCE_END_RE = re.compile(r"(?<=[.;:!?])[*`]*\s+|\s+[\u2014\u2013-]\s+")
 # "None." as the whole answer, the way the prompt asks for it, or after a title such as
-# "Findings:". "None of the callers" is not. "Important findings: none" leaves room for a nit.
-_NONE_RE = re.compile(r"^[\s*#-]*(?:(?:(?:the|my|new|all|review|code) )*"
-                      rf"{_PROBLEM}s\**:[\s*]*)?none(?: found)?\**(?:[.!]\**(?:\s|$)|\s*$)", re.I)
+# "Findings:", or after the name of a section: "Bug detection: none." "None of the callers" is
+# not. "Important findings: none" leaves room for a nit.
+_SECTION_LABEL = (rf"(?:\d+[.)][\s*]+)?(?:section \d+\b(?:[\s:(*\u2014\u2013-]+{_SECTION_NAME})?"
+                  rf"|{_SECTION_NAME}(?:(?:,? and |, ){_SECTION_NAME})*)(?:\s*\([^()]*\))?")
+_NONE_RE = re.compile(
+    rf"^[\s*#-]*(?:(?:(?:(?:the|my|new|all|review|code) )*{_PROBLEM}s\**:"
+    rf"|{_SECTION_LABEL}[)*]*(?::|\s*[\u2014\u2013]|\s+-))[\s*]*)?"
+    r"none(?: found)?\**(?:[.!]\**(?:\s|$)|\s*$)", re.I)
 # The places a sentence says are clean: "in `x.sh:3` and `y.sh:9`".
 _PLACE = r"(?:`[^`\s]+:\d[^`\s]*`|[^`\s]+:\d+(?:[-\u2013]\d+)?\b)"
 _AT_PLACES_RE = re.compile(rf" (?:in|at|with|within|for|on) {_PLACE}(?:(?:,? and |, ){_PLACE})*")
@@ -538,6 +543,45 @@ def _drop_evidence(block):
     return kept, [] if above else owner
 
 
+def _join_evidence(block, breaks, lost=False):
+    """`block` with each "Evidence:" label under a finding's title taken out, so the list under
+    it reads as that finding's own text. Its items are indented: a numbered one opens no entry.
+
+    The title must name a finding and neither it nor the text under it can state a place yet.
+    Any other list of evidence says what the seat checked, and _drop_evidence takes it out.
+    With `lost`, no metadata line follows, and only a numbered title is sure to be a finding.
+    `breaks` gets the lines that this puts at the start of a paragraph."""
+    out, title, first, last, joined = [], None, None, None, False
+    for ln in block:
+        text = ln[_MARKER_RE.match(ln).end():].replace("*", "").strip()
+        item = _list_style(ln)
+        if joined and (item or ln[:1].isspace()):
+            if item and first and item[0] <= first[0] and (
+                    bool(item[1]) != bool(first[1]) or (item[1] and item[1] <= last[1])):
+                joined = False               # another list: its items are findings
+            else:
+                new = f"    {ln}"
+                if ln in breaks or first is None:
+                    breaks.add(new)
+                if item:
+                    first, last = first or item, item if not first or item[0] <= first[0] else last
+                out.append(new)
+                continue
+        heading = _HEADING_RE.match(ln)
+        if (title is not None and _opens_evidence(ln) and re.match(r"evidence\W*$", text, re.I)
+                and (not heading or _style(ln)[0] < _style(out[title])[0])
+                and not _states_place(out[title:]) and not any(map(_says_clean, out[title:]))):
+            joined, first, last = True, None, None
+            continue
+        joined = False
+        if heading or _NUMBERED_RE.match(ln) or _bold_title(ln):
+            finding = not (_names_a_part(ln) or _EVIDENCE_TITLE_RE.match(text)
+                           or (lost and not _NUMBERED_RE.match(ln.lstrip("# "))))
+            title = len(out) if finding else None
+        out.append(ln)
+    return out
+
+
 def _holds_entry(block, prose):
     """True when a finding is open at the end of `block`: a title that is not about evidence,
     with a place in it or under it. With `prose`, a place in any text counts."""
@@ -856,6 +900,7 @@ def parse_seat_output(text, agent):
             continue
         if clean[:m.start()].strip(" -\u2022"):
             block.append(line[:line.lower().rfind("severity")])
+        block = _join_evidence(block, breaks)
         trimmed, owner = _drop_evidence(_drop_clean_sections(block, last=False))
         block = owner or trimmed
         entry = block[_entry_start(block, breaks):]
@@ -869,6 +914,7 @@ def parse_seat_output(text, agent):
             other_instances=[] if others.lower().rstrip(".") == "none"
             else [x.strip() for x in others.split(",")]))
         block, breaks, after_blank = [], set(), False
+    block = _join_evidence(block, breaks, lost=True)
     rest, _ = _drop_evidence(_drop_clean_sections(block, last=True))
     lost = set(_entry_starts(rest))
     for i, ln in enumerate(rest):

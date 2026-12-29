@@ -1758,3 +1758,37 @@ def test_parser_reply_that_claims_a_bug_needs_metadata(reply):
     "I could not reproduce a failure."])
 def test_parser_reply_that_claims_no_bug_stays_clean(reply):
     assert seats.parse_seat_output(reply + "\n", "A") == []
+
+
+@pytest.mark.parametrize("summary", [
+    "## Other sections\nArchitectural fitness: the query stays in `a/c.php:3`.",
+    "**Evidence summary for sections with no issues:**\n"
+    "- Architecture: `a/c.php:3` keeps the query in the repository.",
+    "**Evidence summary for the remaining sections:**\n"
+    "Architecture: `a/c.php:3` keeps the query in the repository."])
+def test_parser_section_evidence_after_a_finding_is_not_a_lost_finding(summary):
+    [found] = seats.parse_seat_output(f"{REAL}\n{summary}\n", "A")
+    assert (found.path, found.line) == ("a.js", 10)
+
+
+@pytest.mark.parametrize("sentence", [
+    "The query at `a/c.php:3` uses the primary key.",
+    "The filter is indexed at `a/c.php:3`.",
+    "The query stays in the repository at `a/c.php:3`."])
+def test_parser_clean_section_that_cites_its_evidence_is_clean(sentence):
+    assert seats.parse_seat_output(f"## Section 3: Database performance\n{sentence}\n", "A") == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "The loop at `a/c.php:3` runs a query per row.",
+    "The query at `a/c.php:3` uses the index and drops a row.",
+    "The query at `a/c.php:3` no longer uses the index.",
+    "The query is in the loop at `a/c.php:3`.",
+    "The token is in the log at `a/c.php:3`.",
+    "The index at `a/c.php:3` is right.\n\nThe loop at `a/c.php:9` then skips the last row."])
+def test_parser_section_sentence_that_can_be_a_bug_needs_metadata(sentence):
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(f"## Section 3: Database performance\n{sentence}\n", "A")
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(
+            f"{REAL}\n## Other sections\nArchitectural fitness: {sentence}\n", "A")

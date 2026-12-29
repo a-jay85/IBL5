@@ -73,10 +73,15 @@ _PART_TITLE_RE = re.compile(
     r"^(?:section \d+\b.*|" + _SECTION_NAME + r"(?:\s*\([^()]*\))?"
     r"|(?:(?:the|my|new|all|code|pr|review|important|confirmed|agent \w)\s+)*"
     rf"(?:{_PROBLEM}s?|nits?|results?|review|report)(?: found)?)\W*$", re.I)
+# "sections with no issues", "files that had nothing to report"
+_WITH_NONE = (r"(?:with(?:out| no)|that (?:have|had) no)(?: any)? " + _PROBLEM + "s?(?: found)?"
+              r"|(?:with|that (?:have|had)) nothing(?: to report)?")
 # A short title over lines that say what the seat looked at, not what it found.
 _EVIDENCE_TITLE_RE = re.compile(
     r"^(?:(?:(?:section |evidence )?summar(?:y|ies)|(?:section )?evidence)"
-    r"(?: (?:by|per|for each)(?: enabled)? section)?|unconfirmed|unverified"
+    r"(?: (?:by|per|for|of|on)(?: (?:the|each|every|all|other|remaining|enabled|clean)){0,3}"
+    rf" (?:sections?|areas?|parts|files)(?: (?:{_WITH_NONE}))?)?"
+    r"|unconfirmed|unverified"
     r"|(?:outside|beyond|not (?:in|part of)) (?:this|the) (?:diff|pr|change)"
     r"|(?:(?:other|additional|further|review(?:er)?) )?(?:notes?|observations?|remarks?)"
     r"(?: \(?(?:on|about|outside|beyond|not (?:in|part of)) (?:this|the) (?:diff|pr|change)\)?)?"
@@ -88,7 +93,7 @@ _EVIDENCE_TITLE_RE = re.compile(
     r"|(?:other |additional )?(?:things|places|areas|paths|code) (?:i |that were )?(?:checked|read|verified)"
     r"|(?:considered|checked)(?:,? (?:and|but))? (?:not reported|rejected|dropped|dismissed|clean|fine)"
     r"|ruled out|dismissed|not reported|(?:other )?clean (?:sections|areas|files)"
-    rf"|(?:the )?(?:other )?(?:sections|areas|files) (?:with(?:out| no)|that (?:have|had) no)(?: any)? {_PROBLEM}s?"
+    rf"|(?:the )?(?:other |remaining )?(?:sections|areas|files) (?:{_WITH_NONE})"
     r"|what was (?:not )?(?:checked|read|reviewed|verified|tested|traced)(?: \w+){0,4}"
     r"|verdict|conclusion|overall|overview"
     r"|(?:files )?(?:checked|read)"
@@ -220,6 +225,35 @@ _CLAIMS_BUG_RE = re.compile(
 
 # The name of one numbered section, as a title or as the label of a line: "- Git history: none."
 _NAMES_SECTION_RE = re.compile(rf"^[\W\d]*(?:section \d+|{_SECTION_NAME})\b", re.I)
+
+
+# A sentence that says the code at a place is right: "The query at `x.php:3` uses the primary
+# key." It must end there. More text, as in "uses the index and drops a row", can be a bug.
+_HOLDS_RE = re.compile(
+    r"^[^;\u2014]*\b(?:(?:still |already )?(?:stays?|lives?) in(?: the)?(?: \w+){0,3}"
+    r"|(?:is|are) (?:still |already )?in(?: (?:the|a|its|their))?(?: (?:repository|service|class|helper))?"
+    r"|(?:still |already )?uses? (?:the|an?)(?: (?:primary|unique|covering|existing|composite|foreign"
+    r"|new|same|shared|prepared))? (?:index|key|statement|repository|helper|transaction)"
+    r"|(?:still |already )?keeps? the split"
+    r"|(?:still |already )?(?:follows?|match(?:es)?) the(?: (?:same|existing|repository|service"
+    r"|naming|project|usual))* (?:patterns?|conventions?|rules?|callers?|schema)"
+    r"|(?:is|are)(?: still| already)? (?:right|correct|fine|safe|sound|valid|indexed|quoted|escaped"
+    r"|bound|unchanged)"
+    r"|runs? (?:one|a single) query)"
+    r"(?: (?:in|at|on) (?:the )?)?"
+    rf"\s*(?:{_PLACE})?[\s.*`]*$", re.I)
+_DOUBT_RE = re.compile(
+    r"\b(?:no|not|never|nothing|only|without|wrong|once|twice|after|before|until|bug|broken|unsafe"
+    r"|raw|unescaped|unquoted|stale|missing|loop)\b|n['\u2019]t\b", re.I)
+
+
+def _says_holds(line):
+    """True when each sentence of the line says the code is right, or that the seat looked."""
+    parts = [p for p in re.split(r"(?<=[.!?])[*`]*\s+", line) if p.strip()]
+    return bool(parts) and all(
+        _LOOKED_AT_RE.match(p)
+        or (_HOLDS_RE.match(p) and not _BUT_RE.search(p) and not _DOUBT_RE.search(p))
+        for p in parts)
 
 
 def _only_looked(line):
@@ -725,6 +759,9 @@ def _raise_lost_titles(block, headings):
             if (_CHECKED_ITEM_RE.match(ln) and _HEADING_RE.match(title)
                     and not _NUMBERED_RE.match(title.lstrip("# ")) and not _BUT_RE.search(ln)):
                 continue
+            # "Architectural fitness: the query stays in `x.php:3`." is a section's evidence.
+            if _HEADING_RE.match(title) and _NAMES_SECTION_RE.match(ln) and _says_holds(ln):
+                continue
             _raise_lost(title)
 
 
@@ -972,6 +1009,10 @@ def parse_seat_output(text, agent):
             _raise_lost(ln)
     _raise_lost_titles(rest, headings=True)
     if not out:                              # no metadata at all: only a word that it is clean helps
+        if any(map(_says_holds, block)) and all(
+                _says_holds(ln) or (_SECTION_TITLE_RE.match(ln) and not _first_loc(ln))
+                for ln in block):
+            return out                       # every line says that what it cites is right
         lines, said = _not_covered(block)
         for ln in [*filter(_first_loc, rest), *filter(_before_no_other, block)]:
             if ln in lines and not _says_places_clean(ln):

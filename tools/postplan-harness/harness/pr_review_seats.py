@@ -55,7 +55,6 @@ _LED_ITEM_RE = re.compile(r"^-\s+`?[^\s`]+:\d+(?:[-\u2013]\d+)?`?(?::|\s+\u2014)
 _TITLE_LOC_RE = re.compile(
     r"`(?P<path>(?:[\w.@+~-]+/)+[\w.@+~-]*\w|[\w.@+~-]*\.[A-Za-z]\w*)`"
     r".*?\b[Ll]ines?\s+(?P<line>\d+)\b")
-# A short title over lines that say what the seat looked at, not what it found.
 # "Section 3: ..." or a title that is the name of a section in the seat's agent file. A seat
 # can leave the number out, shorten the name or add a note in brackets.
 SECTION_NAMES = ("Architectural fitness", "Bug detection", "Database performance",
@@ -74,6 +73,7 @@ _PART_TITLE_RE = re.compile(
     r"^(?:section \d+\b.*|" + _SECTION_NAME + r"(?:\s*\([^()]*\))?"
     r"|(?:(?:the|my|new|all|code|pr|review|important|confirmed|agent \w)\s+)*"
     rf"(?:{_PROBLEM}s?|nits?|results?|review|report)(?: found)?)\W*$", re.I)
+# A short title over lines that say what the seat looked at, not what it found.
 _EVIDENCE_TITLE_RE = re.compile(
     r"^(?:(?:section |evidence )?summar(?:y|ies)|(?:section )?evidence|unconfirmed|unverified"
     r"|(?:other |review(?:er)? )?notes|verification|method(?:ology)?"
@@ -116,9 +116,15 @@ _QUALIFIER = r"(?:new|other|further|real|important|critical|significant|blocking
 _OPEN_KIND = r"(?!(?:one|longer|matter)\b)[\w+.-]+"
 # Where the seat looked: "with the query", "in the changed code". A verb or a condition in it
 # can make the sentence a finding, so neither fits.
-_SCOPE = (r"(?: (?:in|with|within|from|for|on) (?:the|this|these|any of the)"
-          r"(?: (?!(?:is|are|was|were|be|has|have|had|get|gets|when|while|if|unless|until|after"
-          r"|before|because|so|that|which)\b)[\w`./+-]+){1,4})")
+_SCOPE_WORD = (r"(?: (?!(?:is|are|was|were|be|has|have|had|get|gets|when|while|if|unless"
+               r"|until|after|before|because|so|that|which)\b)[\w`./+-]+)")
+# "in any section", "in either of the two files". After these words only a part of the review
+# or of the diff fits: "in any caller" can go on to say what the caller does.
+_ANY_PART = (r"(?:any|either|each|every|all|both)(?: of (?:the|these|my))?"
+             rf"{_SCOPE_WORD}{{0,2}} (?:sections?|areas?|parts?|categor(?:y|ies)|files?|hunks?)"
+             rf"{_SCOPE_WORD}{{0,3}}")
+_SCOPE = (r"(?: (?:in|with|within|from|for|on|across|under)"
+          rf" (?:(?:the|this|these|any of the){_SCOPE_WORD}{{1,4}}|{_ANY_PART}))")
 # "I found", "there were". The negated form takes "any" where the others take "no".
 _FOUND = r"(?:(?:i|we)(?: have)? |have )?(?:found|see|saw|spotted|identified|noted)"
 _NOT_FOUND = (r"(?:(?:i|we) )?(?:did not|didn['\u2019]t|do not|don['\u2019]t|could not|couldn['\u2019]t)"

@@ -767,6 +767,11 @@ def test_parser_reply_with_no_metadata_at_all_is_not_clean(reply):
     "New issues: None\n\nNot confirmed: `bin/x.sh:12` on Linux.",
     "I found no issues in `bin/a:10`.",
     "I found no issues in `bin/a.sh:10`, `bin/b.sh:3-9` and bin/c.sh:4. The callers match.",
+    "No findings in any section.\n\n- Architecture: `a/A.php:10` keeps the split.",
+    "No findings in either section.\n\n- Architecture: `a/A.php:10` keeps the split.",
+    "I found no issues in any of these three sections. `a/A.php:10` keeps the split.",
+    "No findings across all five sections. `a/A.php:10` keeps the split.",
+    "No bugs in any changed file of this diff. `a/A.php:10` keeps the split.",
 ])
 def test_parser_clean_reply_that_cites_a_place_stays_clean(reply):
     assert seats.parse_seat_output(reply + "\n", "A") == []
@@ -780,6 +785,10 @@ def test_parser_clean_reply_that_cites_a_place_stays_clean(reply):
     "I found no other issues in `bin/a:10`.",
     "Important findings: none.\n\nThe loop at `bin/b:3` breaks on empty input.",
     "**Findings:** none of the callers of `bin/b:3` quote the argument.",
+    "No findings in any section but one. The loop at `bin/b:3` breaks on empty input.",
+    "No other findings in any section. The loop at `bin/b:3` breaks on empty input.",
+    "No conflict in any caller stops the write. The loop at `bin/b:3` runs twice.",
+    "No regression in any file is caught. The loop at `bin/b:3` runs twice.",
 ])
 def test_parser_clean_place_does_not_clear_the_rest_of_the_reply(reply):
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):

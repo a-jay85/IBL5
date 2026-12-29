@@ -1,6 +1,6 @@
 ---
 description: A pull_request CI job diffs from HEAD^1, the parent of the merge commit it checked out, and never from github.event.pull_request.base.sha; bin/ diffs from origin/<base> narrow with three-dot or merge-base; bin/check-two-dot-diff-base enforces both.
-last_verified: 2026-12-13
+last_verified: 2026-12-27
 ---
 
 # ADR-0349: CI PR diffs use the merge commit's parent as the base
@@ -37,3 +37,9 @@ In a workflow, a PR job resolves its diff base as `$(git rev-parse HEAD^1)`, and
 - `.github/workflows/pr-meta-checks.yml`
 - `.github/workflows/migration-safety.yml`
 - `.github/workflows/e2e-tests.yml`
+
+## Addendum 2026-12-27
+
+The Consequences section says `bin/check-rules-byte-budget` stopped charging master's newer files to a branch. That held only in a checkout with full history. The `static-guards` job uses a shallow checkout, so the gate found no merge-base and still diffed from the tip of the base branch (a-jay85/IBL5-backlog#2451).
+
+The gate now follows this decision in a shallow `pull_request` checkout. It diffs from `HEAD^1`, and fetches `$GITHUB_SHA` at depth 2 first when the checkout holds only one commit. It exits 2 when it cannot find that parent. Push runs and local runs keep the base they had. `bin/test-rules-byte-budget-ci-base` builds the shallow checkout and covers each path.

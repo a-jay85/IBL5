@@ -125,8 +125,18 @@ regex = '''(?i)\bidentified[ \t]+(?:with[ \t]+["']?\w+["']?[ \t]+)?(?:by|as)[ \t
 
 [[rules]]
 id = "public-post-escaped"
-description = "Assignment inside an escaped string, as in JSON held in JSON"
-regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)\\["'][ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*\\["']([^"'\\\n]{4,})\\["']'''
+description = "Assignment with an escaped quoted value, as in code or JSON held in JSON"
+regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)(?:\\?["'])?\]?[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*[a-z]{0,2}(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
+
+[[rules]]
+id = "public-post-escaped-call"
+description = "define(), env() or ->password() with escaped quotes"
+regex = '''(?i)(?:\b(?:define|env|getenv|setenv|config)[ \t]*\([ \t]*\\["'](?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)\\["'][ \t]*,|(?:->|::)[ \t]*(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)[ \t]*\()[ \t]*(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
+
+[[rules]]
+id = "public-post-escaped-db-connect"
+description = "PDO or mysqli password by position, with escaped quotes"
+regex = '''(?i)\b(?:PDO::connect|PDO|mysqli_real_connect|mysqli_connect|mysqli|real_connect)\b(?:[ \t]*\()?[ \t]*(?:(?:\\["'][^\n]*?\\["']|[^,()"'\\\n]+)[ \t]*,[ \t]*){2}(?:\\"((?:[^"\\\n]|\\[^"\n]){4,}?)\\"|\\'((?:[^'\\\n]|\\[^'\n]){4,}?)\\')'''
 
 [[rules]]
 id = "public-post-discord-webhook"

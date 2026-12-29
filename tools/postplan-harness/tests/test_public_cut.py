@@ -138,3 +138,19 @@ def test_a_found_value_cannot_rewrite_a_classifier_phrase():
     assert public_cut.mask(text) == f"{_ASSIGN}***'\n! [remote ***] main -> main"
     kept = public_cut.mask(text, keep=(f"remote {_VALUE}",))
     assert kept == f"{_ASSIGN}***'\n! [remote {_VALUE}] main -> main"
+
+
+@pytest.mark.parametrize("template", [
+    r'$password = \"{}\";',
+    r'DB_PASSWORD=\"{}\"',
+    r"DB_PASSWORD=\'{}\'",
+    r'$_ENV[\"DB_PASS\"] = \"{}\";',
+    r'{{\"password\": \"{}\"}}',
+    r'define(\"DB_PASS\", \"{}\");',
+    r'$db->password(\"{}\");',
+    r'new PDO(\"mysql:host=db\", \"root\", \"{}\");',
+    r'mysqli_connect($host, $user, \"{}\");',
+], ids=["var", "env", "single", "index", "json", "define", "setter", "pdo", "mysqli"])
+def test_mask_hides_a_value_in_escaped_quotes(template):
+    fake = "fake" + "Horse" + "battery"
+    assert public_cut.mask(template.format(fake)) == template.format("***")

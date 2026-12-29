@@ -868,8 +868,16 @@ def render_close_calls(items: list[tuple[str, str, str]]) -> str:
     return "\n".join(lines)
 
 
+_CC_LEADING_BLANK_RE = re.compile(r"\A(?:[ \t]*(?:\r\n|\r|\n))+")
+
+
 def _cc_join(*parts: str) -> str:
-    kept = [p.strip() for p in parts if p.strip()]
+    """Join the non-blank parts with one blank line between them.
+
+    Only blank lines go from the top of a part. Its first text line keeps its indent,
+    because four columns of indent decide whether a fence run is code text or an open fence.
+    """
+    kept = [_CC_LEADING_BLANK_RE.sub("", p).rstrip() for p in parts if p.strip()]
     return "\n\n".join(kept) + "\n" if kept else ""
 
 

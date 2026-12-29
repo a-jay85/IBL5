@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-24
+last_verified: 2026-12-28
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -300,3 +300,29 @@ The verdict reads one label, `human-approved`. Every other label event still ran
 The build rejected a switch to `types: [completed]`. The drop-hold check needs the approving gate run to exist while its stub is still queued.
 
 The trust check compares the stub's blob on the PR head with master's. A branch that predates this change therefore holds for a human until it picks up master.
+
+## Update 2026-12-28: the job that decides the verdict posts it
+
+Run 52317420543 decided its verdict and then waited 39 minutes for a runner before `post-status` put the status on the PR head. The evaluate job had checked out the PR head, so it could not hold a write token, and a second job had to post every verdict (backlog#2990).
+
+The evaluate job now posts each verdict that needs no other write. Its `poster` output names who posts, and `hs_status_poster` in `bin/lib/human-signoff-classifier.sh` decides it.
+
+| Verdict | Who posts the status |
+|---------|----------------------|
+| `pass`, `hold`, `keep` | evaluate |
+| none, because the evaluate step crashed | evaluate, as `failure` |
+| `record`, `drop` | `post-status`, after the write job |
+| none, because evaluate's runner died | `post-status`, as `error`, unless this run's own verdict is already on the head |
+| `superseded`, `skip-merged` | nobody |
+
+**Token and checkout.** Evaluate holds `statuses: write` and four read scopes. It has no PR-head working tree. `.hs-base`, the checkout of master, is the only tree in its workspace. Three reads replace the old checkout:
+
+- `hs_fetch_head` fetches the head commit into the object store of `.hs-base`. The token travels in the environment, so git never writes it to `.git/config`.
+- `hs_trigger_trusted` reads the stub's blob from that commit with `git ls-tree`.
+- `hs_head_data` writes the four dependency manifests under `ibl5/` to a new temp directory for the Dependabot exemptions. It copies regular files only, so a symlink never reaches a reader.
+
+**Unreadable head.** A head commit that the job cannot fetch now holds the PR. Before this change, a failed head checkout ended the job with no verdict.
+
+**Patch-id.** `git diff` now runs in the checkout of master, so it reads master's `.gitattributes`. An approved PR that edits `.gitattributes` can get a new patch-id. That PR drops its label once and needs a fresh approval.
+
+**Jobs that stay separate.** `mark-pending` keeps its own job because evaluate's concurrency group reads its outputs. The settle and merge-line steps stay in `post-status`, so evaluate gets no `actions: write`.

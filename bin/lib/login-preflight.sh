@@ -79,7 +79,7 @@ login_probe() {
 login_session_check() {
     local claude_bin=$1 perl_bin="${LOGIN_PROBE_PERL_BIN:-/usr/bin/perl}"
     local t="${LOGIN_PROBE_TIMEOUT_S:-}" out rc
-    case "$t" in ''|*[!0-9]*|0) t=30 ;; esac
+    case "$t" in ''|*[!0-9]*|0*) t=30 ;; esac
     if [ ! -x "$perl_bin" ]; then
         # Never run the call unbounded: a dead proxy hangs it forever.
         echo "unknown:session-no-timeout"

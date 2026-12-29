@@ -129,17 +129,20 @@ fi
 
 # --- (f) Rename out of a rendered path (backlog 2446) ---
 # Rename detection makes a plain name listing print only the new name, so a move
-# out of a rendered path reads as a test-only diff. The workflow case evals the
+# out of a rendered path reads as a test-only diff. The workflow cases eval each
 # listing line as it stands in the file. The bin/wt-up case calls the shared rule it
 # asks, wt_build_skippable. Turning rename detection on in either turns them red.
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LISTING_RE='^[[:space:]]*CHANGED=\$\(.*diff .*--name-only'
+# The Visual Regression coverage step pipes its listing straight to
+# bin/vr-changed-coverage, so it has no assignment to anchor on.
+VR_LISTING_RE='^[[:space:]]*git diff .*--name-only .*"\$VRCTX_BASE_SHA"\.\.\.HEAD'
 
-# listing_line <file>: print the one CHANGED= listing line, or return 1 when the
-# file holds none or more than one.
+# listing_line <file> [regex]: print the one line that matches (the CHANGED= listing
+# by default), or return 1 when the file holds none or more than one.
 listing_line() {
     local hits
-    hits="$(grep -E "$LISTING_RE" "$1")" || return 1
+    hits="$(grep -E "${2:-$LISTING_RE}" "$1")" || return 1
     case "$hits" in *$'\n'*) return 1 ;; esac
     printf '%s\n' "$hits"
 }
@@ -155,6 +158,18 @@ run_listing() {
         CHANGED=""
         eval "$line"
         printf '%s\n' "$CHANGED"
+    )
+}
+
+# run_vr_listing <workflow-file> <repo>: eval the coverage step's listing line in
+# <repo>. The trailing backslash that continues the pipe to the next line is dropped.
+run_vr_listing() {
+    local line
+    line="$(listing_line "$1" "$VR_LISTING_RE")" || { printf 'no single coverage listing line\n'; return 0; }
+    (
+        cd "$2" || exit 1
+        VRCTX_BASE_SHA="$(git rev-parse HEAD^1)"
+        eval "${line%\\}"
     )
 }
 
@@ -189,6 +204,10 @@ listed="$(run_listing "$REPO_ROOT/$consumer" "$RENAME_TMP/within")"
 h_eq "rename-within-tests lists both names: $consumer" \
     $'ibl5/tests/new.php\nibl5/tests/old.php' "$listed"
 assert_exit "rename-within-tests still skips: $consumer" 1 "$listed"
+
+h_eq "rename-out lists both names: VR coverage step" \
+    $'ibl5/scripts/foo.php\nibl5/tests/foo.php' \
+    "$(run_vr_listing "$REPO_ROOT/$consumer" "$RENAME_TMP/out")"
 
 # skip_rc <repo>: exit status of the skip rule bin/wt-up asks (0 = skip, 1 = build).
 skip_rc() {

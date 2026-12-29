@@ -3,7 +3,7 @@
 #
 # bin/reviewer-eval — score the pr-slim-reviewer seat against a corpus of known bugs.
 #
-# Usage: bin/reviewer-eval <run|validate|mine|hash|check-claim|bar|grow|compare|weekly> [flags]
+# Usage: bin/reviewer-eval <run|validate|mine|hash|check-claim|bar|grow|compare|weekly|seat> [flags]
 #   run          review each corpus case offline with the live seat and print the score
 #   validate     check the corpus schema, its blame claims and the category floor offline
 #   mine         print bug or clean corpus candidates from history (writes no file)

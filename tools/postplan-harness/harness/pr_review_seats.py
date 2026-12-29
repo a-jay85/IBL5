@@ -78,7 +78,9 @@ _EVIDENCE_TITLE_RE = re.compile(
     r"^(?:(?:(?:section |evidence )?summar(?:y|ies)|(?:section )?evidence)"
     r"(?: (?:by|per|for each)(?: enabled)? section)?|unconfirmed|unverified"
     r"|(?:outside|beyond|not (?:in|part of)) (?:this|the) (?:diff|pr|change)"
-    r"|(?:other |review(?:er)? )?notes|verification|method(?:ology)?"
+    r"|(?:(?:other|additional|further|review(?:er)?) )?(?:notes?|observations?|remarks?)"
+    r"(?: \(?(?:on|about|outside|beyond|not (?:in|part of)) (?:this|the) (?:diff|pr|change)\)?)?"
+    r"|verification|method(?:ology)?"
     r"|how i (?:checked|verified|tested|reviewed)(?: \w+){0,4}"
     r"|(?:i )?(?:could not|did not|not) (?:confirm(?:ed)?|check(?:ed)?|verif(?:y|ied)|test(?:ed)?)"
     r"|gaps|limitations|caveats|(?:other |additional |further |remaining )?checks"
@@ -317,14 +319,15 @@ _LABELLED_WORDS_RE = re.compile(
     rf"{_LINE_WORDS}\b(?P<rest>.*)$", re.I)
 _LINE_LINE_RE = re.compile(rf"^\s*(?:[-\u2022]\s+)?[*`]*{_LINE_WORDS}\s*$", re.I)
 # A bold, bulleted or numbered title that ends with its place: "**Cast lost** (`x.php:3`)".
+# In backticks the place needs nothing in front of it.
 _PLACED_TITLE_RE = re.compile(
     r"^(?:(?:[-\u2022]|\d+[a-z]?[.)])\s+)?"
-    r"(?:\*\*(?P<bold>[^*]+)\*\*\s*(?:\(|[\u2014\u2013-]\s|(?:at|in|on)\s)|(?P<plain>[^*(]+)\()\s*"
+    r"(?:\*\*(?P<bold>[^*]+)\*\*\s*(?:\(|[\u2014\u2013-]\s|(?:at|in|on)\s|(?=`))|(?P<plain>[^*(]+)\()\s*"
     r"`?(?P<loc>[^\s`()]+:\d+(?:[-\u2013]\d+)?)`?\)?(?:[.:]?\s*$|[.:]\s|\s+[\u2014\u2013-]\s)")
 _BOLD_LINE_RE = re.compile(r"^(?:[-\u2022]\s+)?\*\*(?P<bold>[^*]+)\*\*[.:]?\s*$")
 # A bold label on a detail of the entry above. It titles no finding of its own.
 _DETAIL_RE = re.compile(
-    r"^(?:callers?|causes?|conflicts with|example|evidence|failing input|files?|fix|impact|input"
+    r"^(?:also|callers?|causes?|compare(?: with)?|conflicts with|example|evidence|failing input|files?|fix|impact|input"
     r"|line|locations?|path|rule matched|same bug|see(?: also)?|suggested fix|user impact"
     r"|what happens|what is wrong|where|why)\W*$", re.I)
 
@@ -814,6 +817,27 @@ def _with_changed_path(f, files, tree):
     return f
 
 
+# A path whose file has no extension, and that file's name.
+_BARE_FILE_RE = re.compile(
+    r"(?<![\w:/.@+~-])(?P<path>/?(?:[\w.@+~-]+/)+(?P<name>[\w@+~-]*[A-Za-z][\w@+~-]*))(?![\w/]|\.\w)")
+
+
+def _with_full_names(text):
+    """`text` with the whole path in place of a short script name that a line number follows.
+    `post-merge-run:198` reads as a word, unless the reply gives `bin/post-merge-run` too. A
+    name that fits two paths stays."""
+    paths: dict[str, set] = {}
+    for m in _BARE_FILE_RE.finditer(text):
+        paths.setdefault(m["name"], set()).add(m["path"])
+    for name, whole in paths.items():
+        if len(whole) == 1:
+            path = next(iter(whole))
+            text = re.sub(rf"(?<![\w:/.@+~-]){re.escape(name)}"
+                          r"(?=:\d|`[,:]?\s+\(?(?:(?:at|on|about|around)\s+)?[Ll]ines?\s+\d)",
+                          lambda _, path=path: path, text)
+    return text
+
+
 def _number_worded_places(lines):
     """`lines` with each place that has a line of its own, and its line number in words, in the
     `path:line` form that the rest of the parser reads. The number can be on the next line."""
@@ -880,7 +904,7 @@ def parse_seat_output(text, agent):
     """Every finding in a seat reply. A malformed or missing metadata line raises EvalUsageError."""
     out, block, in_item = [], [], False
     breaks, after_blank = set(), False       # breaks: the lines with a blank line above them
-    for line in _number_worded_places(_unfence(text.splitlines())):
+    for line in _number_worded_places(_unfence(_with_full_names(text).splitlines())):
         if in_item and line[:1].isalnum() and not (
                 _LIST_ITEM_RE.match(line) or _is_located_start(line) or _bare_loc(line)
                 or _META_LEAD_RE.match(line)):
@@ -1387,6 +1411,15 @@ def _finding_json(f: Finding) -> dict:
             "preexisting": f.preexisting_hint, "class": f.bug_class, "counts": counts(f)}
 
 
+def _unplaced(findings, hit, hit_any) -> str:
+    """Why a bug case that missed cannot be scored: a finding that gives no place could be the
+    hit, or be the lower-ranked one that `recall_any` counts."""
+    for f in findings:
+        if not f.path and not (hit if counts(f) else hit_any):
+            return f"finding without a readable place: {f.body[:120]}"
+    return ""
+
+
 def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
              case_ids=(), json_out=None, err: TextIO | None = None) -> int:
     """Score one seat over the corpus, one case at a time. 1 when a case degraded.
@@ -1438,6 +1471,7 @@ def run_seat(root: Path, corpus: dict, seat: str, llm: object, out: TextIO, *,
                 ranges = rev.accepted_ranges(case)
                 hit = not degraded and rev.case_hit(counted, ranges)
                 hit_any = not degraded and rev.case_hit(findings, ranges)
+                degraded = degraded or _unplaced(findings, hit, hit_any)
                 any_hits += bool(hit_any)
             if degraded:
                 errored.append((cid, degraded))

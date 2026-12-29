@@ -1381,6 +1381,62 @@ def test_run_temp_tree_path_is_stripped(tmp_path):
     assert _fields(out)["recall"] == "1/1"
 
 
+@pytest.mark.parametrize("title, line", [
+    ("## Note outside the diff", "The helper at `bin/y.sh:9` has the same shape."),
+    ("## Observations (not in the diff)", "- `bin/y.sh:9` does it too."),
+    ("### Additional remarks", "`bin/y.sh:9` is worth a look."),
+])
+def test_notes_after_a_finding_keep_it(title, line):
+    text = f"**`a/F.php:22`** \u2014 wrong type\n{META}\n\n{title}\n{line}\n"
+    assert [(f.path, f.line) for f in seats.parse_seat_output(text, "A")] == [("a/F.php", 22)]
+
+
+def test_notes_title_does_not_hide_a_second_finding():
+    text = f"`a/F.php:22` \u2014 wrong type\n{META}\n\n## Notes\n`b/G.php:3` \u2014 also broken\n"
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(text, "A")
+
+
+@pytest.mark.parametrize("tail", ["", ":", " \u2014 binds as a string"])
+def test_title_place_without_a_separator_beats_a_later_citation(tail):
+    text = (f"**Wrong type char** `a/F.php:22`{tail}\n\nThe bind uses 's'.\n\n"
+            f"The schema at `a/G.sql:400` declares it INT.\n**Also** `a/H.php:7`.\n{META}")
+    assert [(f.path, f.line) for f in seats.parse_seat_output(text, "A")] == [("a/F.php", 22)]
+
+
+@pytest.mark.parametrize("intro, title, want", [
+    ("I read `bin/post-merge-run`.", "`post-merge-run:198-199` \u2014 trap lost",
+     ("bin/post-merge-run", 198)),
+    ("I read bin/post-merge-run.", "### 1. Trap lost in `post-merge-run` (line 198)",
+     ("bin/post-merge-run", 198)),
+    ("I read `bin/run` and `lib/run`.", "`run:198` \u2014 trap lost", ("", 0)),
+    ("Ran 10/12 at 12:30.", "`a/F.php:22` \u2014 wrong type", ("a/F.php", 22)),
+], ids=["place", "line-in-words", "two-paths", "clock-time"])
+def test_short_script_name_takes_the_path_given_elsewhere(intro, title, want):
+    found = seats.parse_seat_output(f"{intro}\n\n{title}\n{META}", "E")
+    assert [(f.path, f.line) for f in found] == [want]
+
+
+@pytest.mark.parametrize("severity, with_hit, degraded", [
+    ("important", False, "1"), ("nit", False, "1"), ("important", True, "0")])
+def test_run_bug_case_with_an_unplaced_finding(tmp_path, severity, with_hit, degraded):
+    r = _repo(tmp_path)
+    lost = f"### 3. A case is never read (line 799)\nText.\n{META.replace('important', severity)}\n"
+    reply = f"{HIT}\n{lost}" if with_hit else f"I read `{SCRIPT}`.\n\n{lost}"
+    rc, out, err = _run(r, _vcorpus([_bug_case(r)]), _SeatLlm(reply))
+    f = _fields(out)
+    assert (rc, f["degraded"]) == (int(degraded), degraded)
+    assert ("degraded bug-one: finding without a readable place: " in err) == (degraded == "1")
+
+
+def test_run_clean_case_counts_an_unplaced_finding(tmp_path):
+    r = _repo(tmp_path)
+    reply = f"### 1. A case is never read (line 799)\n{META}\n"
+    _, out, _ = _run(r, _vcorpus([_bug_case(r)], [_clean_case(r)]), _SeatLlm(reply))
+    f = _fields(out)
+    assert (f["degraded"], f["false_alarms"]) == ("1", "1")
+
+
 def test_run_unparseable_reply_degrades_and_keeps_raw(tmp_path):
     r = _repo(tmp_path)
     reply = f"1. `{PHP}:2`: guard inverted.\n"

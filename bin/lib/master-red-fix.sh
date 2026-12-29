@@ -255,6 +255,15 @@ mr_unlabel() {
     mr_gh pr edit "$1" --repo "$MR_REPO" --remove-label hotfix > /dev/null 2>&1
 }
 
+# mr_withdraw <pr>: take the label off and forget that its head earned one. If the same head
+# needs the label again, mr_next judges it again. A close needs no second check of that head.
+mr_withdraw() {
+    mr_unlabel "$1" || return 1
+    [[ "$(mr_p '.tries[-1].judged_sha // ""')" != "" ]] || return 0
+    mr_set '.tries[-1].closing_sha = .tries[-1].judged_sha | .tries[-1].judged_sha = null' || return 1
+    mr_save
+}
+
 # mr_reject <pr> <reasons>: no label, no auto-merge, and a draft, which cannot
 # merge once master is green again. The owner decides from there.
 mr_reject() {
@@ -292,8 +301,13 @@ mr_judge() {
     main=$(ew_main_dir)
     perl -e "$EW_RUN_LIMITED" 60 git -C "$main" fetch --quiet --no-tags origin \
         "+refs/pull/$pr/head:refs/master-red/pr-$pr" "+refs/heads/master:refs/master-red/master" || return 1
-    # A push since the listing: the next tick reads the new head.
-    [[ "$(git -C "$main" rev-parse "refs/master-red/pr-$pr")" == "$head" ]] || return 0
+    # A push since the listing: the next tick reads the new head. A label from an older head
+    # comes off now, since nobody checked the head that is there.
+    if [[ "$(git -C "$main" rev-parse "refs/master-red/pr-$pr")" != "$head" ]]; then
+        MR_WHAT="could not take the hotfix label off a fix PR with a new head"
+        mr_withdraw "$pr"
+        return
+    fi
     base=$(git -C "$main" merge-base refs/master-red/master "$head") || return 1
     mapfile -t ranges < <(mr_p '.reds[] | select(.green_sha != null) | "--range=\(.green_sha)..\(.sha)"')
     out=$(python3 -I "$SELF_DIR/lib/master_red_fix.py" judge --repo "$main" --base "$base" --head "$head" ${ranges[@]+"${ranges[@]}"}) || rc=$?
@@ -334,7 +348,7 @@ mr_finish() {
             pr=$(jq -r .number <<< "$MR_PR")
             head=$(jq -r .headRefOid <<< "$MR_PR")
             # The label lets a PR merge into a red master. This one is not for the new break.
-            if [[ -n "$MR_MISSED" ]] && ! mr_unlabel "$pr"; then
+            if [[ -n "$MR_MISSED" ]] && ! mr_withdraw "$pr"; then
                 MR_WHAT="could not take the hotfix label off the fix PR of an older break"
                 return 1
             fi
@@ -474,7 +488,7 @@ mr_tick() {
 mr_post() {
     local id="$1" ts="$2" text why="the Mac cannot read GitHub"
     text=$(jq -r '.fields.content // ""' "$EW_STATE/spool/$id.json") || text=""
-    if [[ "$text" == *"IBL5 master red 4h:"* ]]; then ew_owner_posts "master is still red after 4 h" "$id"; return 0; fi
+    if [[ "$text" == *"IBL5 master red 4h:"* && "$MR_SEEN" != none ]]; then ew_owner_posts "master is still red after 4 h" "$id"; return 0; fi
     case "$MR_SEEN" in
         period)
             if mr_set --arg id "$id" '.posts = (.posts + [$id] | unique)' && mr_save; then

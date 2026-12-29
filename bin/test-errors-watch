@@ -1798,12 +1798,26 @@ red_post_no_generic_session() {
 }
 
 red_4h_post_reaches_owner() {
+    export FAKE_RED_STATE
+    FAKE_RED_STATE=$(red_state red)
+    mkdir -p "$STATE/master-red"
+    printf '{"id":"100","opened_at":1,"reds":{},"posts":[],"notified":[],"gave_up":true,"tries":[]}\n' > "$STATE/master-red/period.json"
     posts "$(plain "$T0" "IBL5 master red 4h: Tests and Analysis is still red")"
     export EW_NOW=$((T0 + 600)); tick
     h_eq "red_4h_post_reaches_owner: no job" 0 "$(handles)"
     h_eq "red_4h_post_reaches_owner: one message" 1 "$(dm_calls)"
     h_contains "red_4h_post_reaches_owner: says so" "$(text_of "$ROOT/calls.dm")" "master is still red after 4 h"
     h_eq "red_4h_post_reaches_owner: marked" "owner 1" "$(mark_of "$T0")"
+}
+
+red_4h_post_closed_on_green() {
+    export FAKE_RED_STATE
+    FAKE_RED_STATE=$(red_state green)
+    posts "$(plain "$T0" "IBL5 master red 4h: Tests and Analysis is still red")"
+    export EW_NOW=$((T0 + 600)); tick
+    h_eq "red_4h_post_closed_on_green: no job, no message" "0 0" "$(handles) $(dm_calls)"
+    h_eq "red_4h_post_closed_on_green: marked" "done 1" "$(mark_of "$T0")"
+    h_contains "red_4h_post_closed_on_green: with the reason" "$(text_of "$STATE/gone.log")" "master is not red now"
 }
 
 red_post_kept_while_unread() {
@@ -1875,7 +1889,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env
     started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped
     emoji_dead_caused emoji_dead_caused_late emoji_delete_400 emoji_put_rejected
-    red_post_no_generic_session red_4h_post_reaches_owner red_post_kept_while_unread red_post_names_corrupt_period red_post_kept_while_unsettled rerun_failure_gets_handler red_key_near_miss live_claude_roundtrip)
+    red_post_no_generic_session red_4h_post_reaches_owner red_4h_post_closed_on_green red_post_kept_while_unread red_post_names_corrupt_period red_post_kept_while_unsettled rerun_failure_gets_handler red_key_near_miss live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")
 REAL_HOME="$HOME"

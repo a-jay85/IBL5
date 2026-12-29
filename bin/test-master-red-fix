@@ -1613,6 +1613,24 @@ new_head_judged_again() {
     h_eq "new_head_judged_again: the PR is a draft" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
 }
 
+# The branch moved after the PR list was read, so the listed head cannot be judged.
+moved_head_loses_label() {
+    local listed
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    h_eq "moved_head_loses_label: the first head is labeled" hotfix "$(labels)"
+    printf 'note\n' > "$REPO/note.txt"; git -C "$REPO" add note.txt; listed=$(snap "add a note")
+    bad_head
+    jq --arg h "$listed" '.[0].headRefOid = $h' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+    later 180; tick
+    h_eq "moved_head_loses_label: the label is gone" "" "$(labels)"
+    h_eq "moved_head_loses_label: nothing is judged yet" false "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+    jq --arg h "$BAD" '.[0].headRefOid = $h' "$ROOT/gh/prs.json" > "$ROOT/gh/prs.new" && mv "$ROOT/gh/prs.new" "$ROOT/gh/prs.json"
+    later 180; tick
+    h_eq "moved_head_loses_label: the next tick judges the new head" true "$(jq -r '.[0].isDraft' "$ROOT/gh/prs.json")"
+}
+
 # The master runs cannot be read, so no head is judged. A label from an older head comes off.
 unread_master_drops_stale_label() {
     fix_scene
@@ -2063,6 +2081,22 @@ missed_green_open_pr_other_break() {
     h_eq "missed_green_open_pr_other_break: the old PR stays unlabeled" "" "$(labels)"
 }
 
+# E2E broke, so the label came off. Then E2E passes and Tests is red again on the same fix.
+missed_green_red_again_relabels() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261223-010101-42\n' "$BRANCH" > "$ROOT/launchctl.list"
+    other_red
+    later 180; tick
+    h_eq "missed_green_red_again_relabels: the label comes off" "" "$(labels)"
+    runs tests.yml "$(run 140 failure 2 "$RED")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED")"
+    runs e2e-tests.yml "$(run 141 success 1 "$RED")" "$(run 131 failure 2 "$RED2_SHA")" "$(run 121 success 1 "$GREEN_SHA")"
+    later 180; tick
+    h_eq "missed_green_red_again_relabels: the same head gets it back" hotfix "$(labels)"
+    h_eq "missed_green_red_again_relabels: the pass is told once" 1 "$(count 'passed my diff check' "$ROOT/calls.dm")"
+}
+
 missed_green_unjudged_pr_other_break() {
     fix_scene
     pr 900 "$BRANCH" "$FIX"
@@ -2137,12 +2171,12 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     first_failure_starts_none second_failure_starts_one repeat_tick_starts_none new_red_joins hotfix_pr_holds green_clears
     older_green_keeps_period removed_workflow_closes removed_workflow_keeps_red cap_gives_up merged_fix_waits merged_fix_goes_green needs_owner_gives_up closed_fix_gives_up dead_handler_ends_try gh_unreadable_starts_none
     corrupt_period_starts_none state_bin_empty handle_flag_usage start_and_brief
-    label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
+    label_after_pass reject_gets_no_label new_head_judged_again moved_head_loses_label unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms closed_fix_loses_label close_drops_label_of_closed_pr close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_names_the_real_branch dry_run_sees_green dry_run_usage
     missed_green_starts_new_period missed_green_while_fixing missed_green_keeps_new_post missed_green_post_skips_old_period
-    missed_green_other_workflow missed_green_open_pr_other_break missed_green_unjudged_pr_other_break
+    missed_green_other_workflow missed_green_open_pr_other_break missed_green_red_again_relabels missed_green_unjudged_pr_other_break
     missed_green_merged_pr_other_break missed_green_held_post_reaches_owner)
 
 [[ $# -gt 0 ]] && cases=("$@")

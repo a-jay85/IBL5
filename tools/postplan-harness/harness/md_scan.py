@@ -170,7 +170,7 @@ def _closes_fence(run: str, text: str) -> bool:
 # that backtick out of a `[text][label]` anywhere.
 _UNSURE_RE = re.compile(r"^[ \t>]*(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)*"
                         r"\[(?:\^[^\]\n]*|[^\]\n]*`[^\n]*)\]:", re.M)
-_TABLE_RULE_RE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+TABLE_RULE_RE = re.compile(r"[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
 _CELL_RE = re.compile(r"(?:\\.|[^|\n\\]|\\(?=\n))+")
 _CODE_TAG_RE = re.compile(r"<code>[^<>`$\\]*</code>", re.I)
 # A tag or `<url>` that ends before any backtick, so it can hide none. The text of these
@@ -231,7 +231,7 @@ def code_ranges(text: str) -> list[tuple[int, int]]:
 
         # a definition takes its title's backticks along, and it may end on any line
         spans = [] if _DEFINITION_RE.match(joined) else _code_spans(joined)
-        if spans and any(_TABLE_RULE_RE.match(line) for _, line in para[1:]):
+        if spans and any(TABLE_RULE_RE.match(line) for _, line in para[1:]):
             # a table cell ends at its `|`, even between two backticks
             cells = {(cell.start() + s, cell.start() + e)
                      for cell in _CELL_RE.finditer(joined)

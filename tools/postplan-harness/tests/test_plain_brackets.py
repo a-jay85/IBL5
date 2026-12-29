@@ -20,7 +20,8 @@ from harness.plain_brackets import plain_brackets, plain_summary
 from harness.state import UsageLedger
 
 from tests.test_owner_intent import BRANCH, _forge, _turn, home  # noqa: F401
-from tests.test_runner_replay import CANNED, _INLINE_FIXTURE, _AUTOMATED_PLAN, _actions, _phase6_body
+from tests.test_runner_replay import (CANNED, _INLINE_FIXTURE, _AUTOMATED_PLAN, _actions, _capture_git,
+                                      _phase6_body)
 
 SECTION = f"## Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
 BODY = f"## Summary\n\nDoes the thing.\n\n{SECTION}"
@@ -47,16 +48,22 @@ def _owner_body(home, text, body=BODY):  # noqa: F811
     ("- [ ] do x", "- ( ) do x"),
     ("> * [x] did x", "> * (x) did x"),
     ("1. [X] did x", "1. (X) did x"),
-    ("| [] | [ ] | [x] |", "| () | ( ) | (x) |"),
+    ("| [] | [ ] | [x] |\n|---|---|---|\n| a | [] | [x] |",
+     "| () | ( ) | [x] |\n|---|---|---|\n| a | () | [x] |"),
     ("[]\n[][]", "()\n()()"),
-    ("returns [] here, and [].", "returns () here, and ()."),
+    ("returns [] here, and [ ].", "returns [] here, and ( )."),
     ("code `- [ ] x` and [ ]", "code `- [ ] x` and ( )"),
-    ("[&emsp;] [&#8195;] [&#x2003;]", "(&emsp;) (&#8195;) (&#x2003;)"),
-    (r"\[ \] and \[x\]", r"\( \) and \(x\)"),
-    ("&#91; &#93; and &lbrack;&nbsp;&rbrack;", "( ) and (&nbsp;)"),
+    ("[&emsp;] a\n[&#8195;] b\n[&#x2003;] c", "(&emsp;) a\n(&#8195;) b\n(&#x2003;) c"),
+    (r"\[ \] and \[x\]", r"\( \) and \[x\]"),
+    (r"- \[x\] did x", r"- \(x\) did x"),
+    ("&#91; &#93; and\n\n&lbrack;&nbsp;&rbrack; b", "( ) and\n\n(&nbsp;) b"),
     ("[\u00a0] [\t] [   ]", "(\u00a0) (\t) (   )"),
+    ("<!-- c -->[](u)", "<!-- c -->()(u)"),   # an HTML block draws no link
+    (r"\[ ](u) and &#91; ](u)", r"\( )(u) and ( )(u)"),   # an escaped bracket makes no link
+    ("a [&#32;] b [&Tab;]", "a (&#32;) b (&Tab;)"),
+    ("foo[][ ]", "foo()( )"),   # `[]( )` would be a link, and the pair would be gone
     ("<br>[] a", "<br>() a"),
-    ("glued[ ]box, [ ](url)", "glued( )box, ( )(url)"),
+    ("glued[ ]box, [ ](two words)", "glued( )box, ( )(two words)"),
 ])
 def test_boxes_become_round_and_a_second_pass_changes_nothing(text, want):
     assert plain_brackets(text) == want
@@ -69,6 +76,56 @@ def test_boxes_become_round_and_a_second_pass_changes_nothing(text, want):
 ])
 def test_other_brackets_stay(text):
     assert plain_brackets(text) == text
+
+
+# Text the gate counts no box in, wherever it sits in the body.
+UNCOUNTED = [
+    "The method now returns [] instead of null.",  # the reviewer's two inputs
+    "$rows = [];",
+    "Before: \"[]\". After: ([]), *not* []!", "\"[]\" is what it returns", "-> [] comes back",
+    "`rows()` [] and null", "{\"rows\": [], \"next\": null}", "string | [] | null",
+    "Array<string>[] and Map<int, T>[]", "says <b>[]</b> in bold", "a pattern of [x] or [X]",
+    "| a \\| [] |\n|---|\n| b \\| [] |", "mark it [&emsp;] there", "- it returns [] now",
+    "![](https://example.com/a.png)", "[ ](https://example.com) and [](https://example.com)",
+]
+
+
+@pytest.mark.parametrize("text", UNCOUNTED)
+def test_text_the_gate_does_not_count_stays(text):
+    assert manual_testing_verdict(f"{SECTION}\n## Notes\n\n{text}\n") == "CLEARED"
+    assert plain_brackets(text) == text
+    assert plain_summary(text) == text
+
+
+# An empty pair counts after the Manual Testing section, where it opens a line on the page.
+COUNTED_EMPTY = [
+    "[] a", "- [] a", "1) [] a", "> [] a", "- > [] a", "# [] a", "**[]** a", "~~[]~~ a", "\\[] a",
+    "&#91;] a", "&gt; [] a", "\\- [] a", "| a |\n|---|\n| [] |", "[] | b\n---|---\n1 | c",
+    "> | a |\n> |---|\n> | [] |", "a <br>[] b", "a<br />**[]** b", "<td\nclass=\"a\">[] b",
+    "<div>[] a</div>", "a &#10;[] b", "<!-- c --> [] a", "<b>[]</b> a", "[](two words) a",
+    "![shot](https://example.com/a.png) [] a", "[^1]\n\n[^1]: [] a", "text\n[] a second line",
+]
+
+
+@pytest.mark.parametrize("text", COUNTED_EMPTY)
+def test_empty_pair_that_opens_a_line_is_rewritten(text):
+    def after(t):
+        return manual_testing_verdict(f"{SECTION}\n## Notes\n\n{t}\n")
+    out = plain_brackets(text)
+    assert after(text) == "HELD"
+    assert after(out) == "CLEARED"
+    assert plain_brackets(out) == out
+
+
+@pytest.mark.parametrize("text", [
+    "- [x] **Row 1** a", "- \\[x] **Row 1** a", "- &#91;x] **Row 1** a", "-\n  [x] **Row 1** a",
+    "<ul><li>[x] <strong>Row 1</strong></li></ul>",
+])
+def test_copied_tick_cannot_clear_a_section_with_no_rows(text):
+    def inside(t):
+        return manual_testing_verdict(f"## Manual Testing\n\n{t}\n")
+    assert inside(text) == "CLEARED"
+    assert inside(plain_brackets(text)) == "HELD"
 
 
 # --- Each writer, end to end -------------------------------------------------
@@ -176,7 +233,7 @@ def test_golden_change_line_with_a_box_clears(monkeypatch):
     monkeypatch.setattr(runner, "_golden_change_reason", lambda inputs, branch: "[] new [ ] capture")
     gh = Gh()
     assert runner._write_golden_change_line(gh, Git(), None, 1, lambda m: None)
-    assert gh.body.endswith("Golden-change: () new ( ) capture\n")
+    assert gh.body.endswith("Golden-change: [] new ( ) capture\n")
     assert manual_testing_verdict(gh.body) == "CLEARED"
 
 
@@ -195,9 +252,18 @@ def test_summary_table_cell_and_quote_with_a_box_clear():
                "> The owner asked about [ ] rows.\n\nA mid-line [ ] box.\n\n```\n- [ ] sample\n```\n")
     body = plain_summary(summary) + "\n" + SECTION
     assert manual_testing_verdict(body) == "CLEARED"
-    assert "| () | held |\n| ( ) | held |" in body
+    assert "| [] | held |\n| ( ) | held |" in body   # the gate counts no `[]` before the section
     assert "```\n- [ ] sample\n```" in body
     assert plain_summary(plain_summary(summary)) == plain_summary(summary)
+
+
+def test_commit_and_pr_text_keep_an_empty_array(tmp_path, monkeypatch):
+    git = _capture_git(monkeypatch)
+    line = "The method now returns [] instead of null."
+    out = _run(tmp_path, f"## Summary\n\n{line}\n", pr_number=None, pr_meta=None)
+    created = [a for a in _actions(out) if a.get("action") == "pr_create"]
+    assert line in json.dumps(created)
+    assert line in git[0].commit_messages[0]
 
 
 @pytest.mark.parametrize("row,want", [

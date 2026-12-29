@@ -413,6 +413,8 @@ def test_skill_named_when_its_fail_line_is_past_the_kept_head(tmp_path):
 
 
 DEAD_GLOB_FAIL = "FAIL  zz-dead.md  paths: glob matches no tracked file: no/such/dir/**"
+UNCOVERED_FAIL = ("FAIL  .claude/rules/x.md:7  now names bin/foo, which this change also edits, "
+                  "but no paths: glob matches it")
 STUB_FAIL = ("FAIL  prose-style.md is path-scoped but .claude/rules/auto-commit.md no longer "
              "names it — payload unreachable")
 UNLISTED_FAIL = ("FAIL  always-loaded rule NOT in allowlist (add a paths: key to scope it, or "
@@ -425,6 +427,9 @@ AGGREGATE_FAIL = "FAIL  aggregate path-unscoped rules: 16000 bytes  (total budge
     pytest.param(DEAD_GLOB_FAIL, "fix or remove each dead paths: glob",
                  "A rule's paths: glob matches no tracked file.",
                  "Fix or remove each dead paths: glob", id="dead-glob"),
+    pytest.param(UNCOVERED_FAIL, "add each changed file a rule newly names to that rule's paths:",
+                 "none of the rule's paths: globs match it.",
+                 "Add each file that bin/check-rules-byte-budget lists", id="uncovered"),
     pytest.param(STUB_FAIL, "restore each missing stub pointer",
                  "no longer names a path-scoped rule", "Name each unreachable file", id="stub"),
     pytest.param(UNLISTED_FAIL, "add a paths: key to each unlisted rule",
@@ -451,6 +456,12 @@ def test_mixed_denial_gives_every_action(tmp_path):
     assert "Name each unreachable file" in text
     for message in (line, text):
         assert _SKILL_ADVICE not in message
+
+
+def test_over_cap_rule_and_uncovered_file_denial_gives_both_actions(tmp_path):
+    line, text = _byte_budget_messages(tmp_path, RULE_FAIL, UNCOVERED_FAIL)
+    assert "trim the rule (or move detail" in line and "newly names to that rule's paths:" in line
+    assert "Trim the rule file(s) above" in text and "paths-ok:" in text
 
 
 def test_fallback_names_stage_when_no_command():

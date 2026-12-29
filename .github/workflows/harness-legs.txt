@@ -119,6 +119,7 @@
 1 bin/test-automouse-escalation
 1 bin/test-merge-line-watch
 1 bin/test-check-pr-collisions
+1 bin/test-rule-paths-coverage
 1 bin/test-test
 1 bin/test-ci-image-mirror
 2 bin/test-post-plan-fleet

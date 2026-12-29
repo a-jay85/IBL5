@@ -1,0 +1,388 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-rule-paths-coverage: regression test for Check 3b (paths coverage) in
+# bin/check-rules-byte-budget. Cases pr4712 and pr4657 rebuild the two misses
+# reported in a-jay85/IBL5-backlog#2407.
+#
+# Run: bin/test-rule-paths-coverage [case ...]   (exit 0 pass, 1 fail, 2 unknown case)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-rules-byte-budget"
+CI_YML=.github/workflows/tests.yml
+
+h_tmp TMP
+REPO="$TMP/repo"
+h_git_repo "$REPO"
+
+g() { git -C "$REPO" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false "$@"; }
+# _doc <name> <line...>: write a rules file from its lines.
+_doc() { local n="$1"; shift; printf '%s\n' "$@" > "$REPO/.claude/rules/$n.md"; }
+_add() { local n="$1"; shift; printf '%s\n' "$@" >> "$REPO/.claude/rules/$n.md"; }
+_edit() { printf 'edited\n' >> "$REPO/$1"; }
+
+mkdir -p "$REPO/.claude/rules" "$REPO/.github/workflows" "$REPO/bin" "$REPO/ibl5/design" "$REPO/ibl5/tests/e2e"
+# Always-loaded rules whose bodies name each stub, so Checks 1-4 pass.
+_doc agent-tiering --- 'description: f' --- agent-tiering-detail.md agent-tiering-fable.md agent-tiering-bounded-checklist.md
+_doc auto-commit --- 'description: f' --- prose-style.md
+_doc work-triage --- 'description: f' --- work-triage-detail.md
+_doc workflow-continuity --- 'description: f' --- worktree-hostname.md linear-history-squash-merge.md workflow-continuity-detail.md
+# Scalar paths: form, and list form.
+_doc shell-pipefail-grep --- 'description: f' 'paths: "bin/**"' --- '# Grep' 'See .github/workflows/e2e.yml.'
+_doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-now`.'
+for f in "$CI_YML" .github/workflows/e2e.yml bin/plan bin/plan-now bin/notes.md ibl5/design/a.css; do
+    printf 'base\n' > "$REPO/$f"
+done
+g add -A
+g commit -q -m base
+BASE="$(g rev-parse HEAD)"
+
+_reset() {
+    g reset -q --hard "$BASE"
+    g clean -fdq
+    mkdir -p "$REPO/ibl5/tests/e2e"
+    g update-ref refs/remotes/origin/master "$BASE"
+}
+# _run [VAR=value ...]: run the gate in the fixture; sets OUT and RC.
+_run() {
+    OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
+        -u GITHUB_ACTIONS -u GITHUB_EVENT_NAME -u GITHUB_BASE_REF -u GITHUB_REF "$@" "$GATE" 2>&1)"
+    RC=$?
+}
+# _flagged <label> <doc> <file>: exit 1 and one finding for that doc and file.
+_flagged() {
+    local hit
+    hit="$(grep -F "now names $3, which this change also edits" <<< "$OUT")"
+    if [ "$RC" = 1 ] && [[ "$hit" == "FAIL  .claude/rules/$2.md:"* ]]; then h_pass "$1"
+    else h_fail "$1" "rc=$RC out=$OUT"; fi
+}
+_clean() {
+    if [ "$RC" = 0 ] && ! grep -qF 'now names' <<< "$OUT"; then h_pass "$1"
+    else h_fail "$1" "rc=$RC out=$OUT"; fi
+}
+
+case_pr4712() {
+    _add shell-pipefail-grep 'The `static-guards` job in `.github/workflows/tests.yml` runs it.'
+    _edit "$CI_YML"; _run
+    _flagged "PR 4712: scalar bin/** misses tests.yml" shell-pipefail-grep "$CI_YML"
+    if grep -qF 'shell-pipefail-grep.md:7  ' <<< "$OUT"; then h_pass "finding names line 7"
+    else h_fail "finding names line 7" "$OUT"; fi
+}
+case_pr4657() {
+    _add visual-review-prs '## Compare page' '`ibl5/tests/e2e/vr-compare-page.ts` builds it.'
+    printf 'new\n' > "$REPO/ibl5/tests/e2e/vr-compare-page.ts"; _run
+    _flagged "PR 4657: untracked new file" visual-review-prs ibl5/tests/e2e/vr-compare-page.ts
+}
+case_glob_fix() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' '  - ".github/workflows/*.yml"' --- "\`$CI_YML\`"
+    _edit "$CI_YML"; _run
+    _clean "a matching glob clears the finding"
+}
+case_unchanged_file() { _add visual-review-prs "\`$CI_YML\`"; _run; _clean "file the change leaves alone"; }
+case_named_before() {
+    _add shell-pipefail-grep '`.github/workflows/e2e.yml:12` runs it.'
+    _edit .github/workflows/e2e.yml; _run
+    _clean "base doc already names the file"
+}
+case_renamed_rule() {
+    g mv .claude/rules/visual-review-prs.md .claude/rules/visual-review.md
+    _edit bin/plan-now; _run
+    _clean "a renamed rule keeps the names it had"
+    _add visual-review "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "a renamed rule that names one more file" visual-review "$CI_YML"
+}
+case_moved_section() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'See visual-detail.md.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _clean "a section moved into a new detail rule"
+}
+case_reworded_line() {
+    # The old rule still names the file, so the name was copied and not moved.
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-now --fast`.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _flagged "a name copied from a rule whose line was reworded" visual-detail bin/plan-now
+}
+case_copied_name() {
+    _add visual-review-prs 'One more line.'
+    _doc visual-detail --- 'description: f' 'paths: "ibl5/design/**"' --- 'Run `bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _flagged "a new rule that repeats a name another rule keeps" visual-detail bin/plan-now
+}
+case_prefix_name() {
+    _add visual-review-prs '`bin/plan`'; _edit bin/plan; _run
+    _flagged "bin/plan-now in the base does not count as bin/plan" visual-review-prs bin/plan
+}
+case_opt_out() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fifteen char ok -->"; _edit "$CI_YML"; _run
+    _clean "marker with a 15-character reason"
+}
+case_opt_out_spelling() {
+    local ok='<!-- paths-ok: fifteen char ok -->'
+    _add shell-pipefail-grep "\`design/a.css\` $ok" 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a marker on the short name covers the ibl5/ name"
+    _reset
+    _add shell-pipefail-grep "\`ibl5/design/a.css\` $ok" 'And `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a marker on the ibl5/ name covers the short name"
+    _reset
+    mkdir -p "$REPO/design"; printf 'x\n' > "$REPO/design/a.css"
+    _add shell-pipefail-grep "\`design/a.css\` $ok" 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _flagged "a marker on a repo-root file leaves the ibl5/ file flagged" shell-pipefail-grep ibl5/design/a.css
+}
+case_short_reason() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: fourteen chars -->"; _edit "$CI_YML"; _run
+    _flagged "marker with a 14-character reason" visual-review-prs "$CI_YML"
+}
+case_arrow_reason() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: old name -> new name mention -->"; _edit "$CI_YML"; _run
+    _clean "marker reason that contains a >"
+}
+case_quoted_marker() {
+    _add visual-review-prs "\`$CI_YML\` takes \`<!-- paths-ok: <reason, 15+ characters> -->\` at the line end."
+    _edit "$CI_YML"; _run
+    _flagged "a marker quoted in a code span exempts nothing" visual-review-prs "$CI_YML"
+}
+case_marker_beside_quote() {
+    _add visual-review-prs "\`$CI_YML\` takes \`<!-- paths-ok: x -->\` <!-- paths-ok: only \`named\` in passing -->"
+    _edit "$CI_YML"; _run
+    _clean "a real marker after a quoted one still counts, code span in its reason included"
+}
+case_dot_slash() {
+    _add visual-review-prs "See \`./$CI_YML\`."; _edit "$CI_YML"; _run
+    _flagged "a leading ./ names the same file" visual-review-prs "$CI_YML"
+}
+case_dot_slash_named_before() {
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `./bin/plan-now`.'
+    _edit bin/plan-now; _run
+    _clean "adding ./ to a file the rule already named is not a new name"
+    _add shell-pipefail-grep 'Read `./ibl5/design/a.css`.'; g add -A; g commit -q -m named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'And `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "dropping ./ from a file the rule already named is not a new name"
+}
+case_app_relative() {
+    _add shell-pipefail-grep 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _flagged "a name relative to ibl5/ names that file" shell-pipefail-grep ibl5/design/a.css
+}
+case_app_bare_name() {
+    printf 'x\n' > "$REPO/ibl5/phpunit.xml"
+    _add shell-pipefail-grep 'See `phpunit.xml`.'; _run
+    _flagged "a bare name of a file directly in ibl5/ names that file" shell-pipefail-grep ibl5/phpunit.xml
+}
+case_app_bare_name_named_before() {
+    printf 'x\n' > "$REPO/ibl5/phpunit.xml"
+    _add shell-pipefail-grep 'See `phpunit.xml`.'; g add -A; g commit -q -m named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'See `ibl5/phpunit.xml`.'; _edit ibl5/phpunit.xml; _run
+    _clean "spelling out ibl5/ for a bare name already there is not a new name"
+}
+case_app_relative_covered() {
+    _add visual-review-prs 'See `design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "a glob that covers the ibl5/ file covers its short name"
+}
+case_app_relative_named_before() {
+    _add shell-pipefail-grep 'See `design/a.css`.'; g commit -q -am named
+    g update-ref refs/remotes/origin/master HEAD
+    _add shell-pipefail-grep 'See `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _run
+    _clean "spelling out ibl5/ for a file already named is not a new name"
+}
+case_root_name_wins() {
+    mkdir -p "$REPO/ibl5/bin"; printf 'x\n' > "$REPO/ibl5/bin/plan"
+    _add visual-review-prs 'See `bin/plan`.'; _run
+    _clean "a repo-root file by that name is the one meant"
+}
+case_marker_ends_first() {
+    _add visual-review-prs "\`$CI_YML\` <!-- paths-ok: short --> some longer text <!-- note -->"; _edit "$CI_YML"; _run
+    _flagged "reason stops at the first closing marker" visual-review-prs "$CI_YML"
+}
+case_double_backtick() {
+    _add visual-review-prs "\`\`$CI_YML\`\` runs it."; _edit "$CI_YML"; _run
+    _flagged "double-backtick code span" visual-review-prs "$CI_YML"
+}
+case_inline_triple() {
+    _add visual-review-prs '```bin/tool``` is inline' "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "line after an inline triple-backtick span" visual-review-prs "$CI_YML"
+}
+case_fence_skip() {
+    _add visual-review-prs '````' '```' "\`$CI_YML\`" '```' '````'; _edit "$CI_YML"; _run
+    _clean "nested fenced block is skipped"
+}
+case_fence_close() {
+    _add visual-review-prs '```bash' 'x' '```' "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "line after a closed fence is read" visual-review-prs "$CI_YML"
+}
+# A code span may wrap onto the next line.
+# _read_after <what> <line...>: a file named after those lines is still flagged.
+_read_after() {
+    local what="$1"; shift
+    _reset; _add visual-review-prs "$@" "\`$CI_YML\`"; _edit "$CI_YML"; _run
+    _flagged "text after $what is read" visual-review-prs "$CI_YML"
+}
+# _skipped_in <what> <line...>: those lines name the file only inside a fence.
+_skipped_in() {
+    local what="$1"; shift
+    _reset; _add visual-review-prs "$@"; _edit "$CI_YML"; _run
+    _clean "$what is skipped"
+}
+case_fence_in_list() {
+    _read_after "a fence that opens on a bullet" '- ```bash' '  x' '  ```' ''
+    _read_after "a fence that opens on a numbered item" '1. ~~~' '   x' '   ~~~' ''
+    _read_after "a fence that opens on a nested bullet" '- - ```' '    x' '    ```' ''
+    _read_after "a fence its list item ended" '- ```' '  x' ''
+    _skipped_in "a fence that opens on a bullet" '- ```' "  \`$CI_YML\`" '  ```'
+    _skipped_in "a fence under a nested bullet" '- a' '  - b' '' '    ```' "    \`$CI_YML\`" '    ```'
+}
+case_fence_indented_code() {
+    _read_after "backticks in indented code" 'Text.' '' '    ```' ''
+    _read_after "backticks in indented code after a list" '- a' '' 'Text.' '' '    ```' ''
+    _read_after "backticks in a list item's indented code" '- a' '' '      ```' ''
+    _skipped_in "a fence holding a deeper fence line" '```' '    ```' "\`$CI_YML\`" '```'
+}
+case_wrapped_span() {
+    _add visual-review-prs '' 'Set `A=1' 'B=2` and then edit `bin/plan` by hand.'; _edit bin/plan; _run
+    _flagged "a span after a wrapped one is read" visual-review-prs bin/plan
+}
+case_wrapped_span_prose() {
+    _add visual-review-prs '' 'Set `A=1' 'B=2` and then edit bin/plan in `design` by hand.'; _edit bin/plan; _run
+    _clean "a path after a wrapped span is prose"
+}
+case_wrapped_span_holds() {
+    _add visual-review-prs '' 'Run `A=1' 'bin/plan` by hand.'; _edit bin/plan; _run
+    local n; n="$(grep -n '^bin/plan` by hand' "$REPO/.claude/rules/visual-review-prs.md" | cut -d: -f1)"
+    _flagged "a path on a wrapped span's second line" visual-review-prs bin/plan
+    h_contains "the finding names that second line" "$OUT" "visual-review-prs.md:$n "
+}
+case_wrapped_span_marker() {
+    _add visual-review-prs '' 'Run `A=1' 'bin/plan` by hand. <!-- paths-ok: fifteen char ok -->'; _edit bin/plan; _run
+    _clean "a marker on a wrapped span's second line counts for that line"
+    _reset
+    _add visual-review-prs '' 'Run `bin/plan` first, <!-- paths-ok: fifteen char ok -->' "then \`$CI_YML\`."; _edit "$CI_YML"; _run
+    _flagged "a marker does not reach the next line of its paragraph" visual-review-prs "$CI_YML"
+}
+# An unclosed backtick stays in its own block: <label> <line...> then the named path.
+_unclosed_before() {
+    local label="$1"; shift
+    _reset
+    _add visual-review-prs '' "$@"; _edit bin/plan; _run
+    _flagged "$label" visual-review-prs bin/plan
+}
+case_unclosed_stays() {
+    _unclosed_before "blank line" 'One ` here.' '' 'Run `bin/plan`.'
+    _unclosed_before "heading" '## One ` here' 'Run `bin/plan`.'
+    _unclosed_before "list item" '- One ` here.' '- Run `bin/plan`.'
+    _unclosed_before "numbered item" '1. One ` here.' '2. Run `bin/plan`.'
+    _unclosed_before "table row" '| One ` here |' '| Run `bin/plan` |'
+    _unclosed_before "quote" 'One ` here.' '> Run `bin/plan`.'
+    _unclosed_before "comment line" '<!-- One ` here -->' 'Run `bin/plan`.'
+    _unclosed_before "fence" 'One ` here.' '```' 'x' '```' 'Run `bin/plan`.'
+}
+case_quoted_wrap() {
+    _add visual-review-prs '' '> Set `A=1' '> B=2` and then edit `bin/plan` by hand.'; _edit bin/plan; _run
+    _flagged "a span wrapped inside a quote" visual-review-prs bin/plan
+}
+case_md_file() { _add visual-review-prs '`bin/notes.md`'; _edit bin/notes.md; _run; _clean "markdown target is skipped"; }
+case_resident_rule() { _add auto-commit "\`$CI_YML\`"; _edit "$CI_YML"; _run; _clean "always-loaded rule is skipped"; }
+case_plain_prose() {
+    _add visual-review-prs "Edit $CI_YML by hand." "an unclosed \`$CI_YML"; _edit "$CI_YML"; _run
+    _clean "path outside a closed code span"
+}
+case_outside_glob() {
+    _doc home-only --- 'description: f' 'paths: "~/.claude/hooks/x.sh"' --- '`bin/plan`'; _edit bin/plan; _run
+    _flagged "new doc with only an out-of-repo glob" home-only bin/plan
+}
+case_missing_base_ci() {
+    g update-ref -d refs/remotes/origin/master; _run GITHUB_ACTIONS=true
+    if [ "$RC" = 1 ] && grep -qF 'FAIL  paths coverage: cannot diff against origin/master' <<< "$OUT"; then
+        h_pass "CI fails without a base"
+    else h_fail "CI fails without a base" "rc=$RC out=$OUT"; fi
+}
+case_missing_base_local() {
+    local v
+    g update-ref -d refs/remotes/origin/master
+    for v in X=unset GITHUB_ACTIONS=; do
+        _run "$v"
+        _clean "local run passes without a base ($v)"
+        if grep -qF 'NOTE: skipped paths coverage' <<< "$OUT"; then h_pass "local skip is printed ($v)"
+        else h_fail "local skip is printed ($v)" "$OUT"; fi
+    done
+}
+# _merge_ref: HEAD becomes a PR merge ref on BASE whose master has since moved on, with
+# no shared history left: a shallow depth-2 checkout after a depth-1 fetch.
+_merge_ref() {
+    local pr tip
+    g commit -q -am pr
+    pr="$(g rev-parse HEAD)"
+    g reset -q --hard "$BASE"
+    g mv bin/plan-now bin/plan-later
+    _doc visual-review-prs --- 'description: f' 'paths:' '  - "ibl5/design/**"' --- '# Visual' 'Run `bin/plan-later`.'
+    g add -A
+    tip="$(g commit-tree "$(g write-tree)" -m tip </dev/null)"
+    g update-ref refs/remotes/origin/master "$tip"
+    g reset -q --hard "$BASE"
+    g merge -q --no-ff -m merge "$pr"
+    printf '%s\n' "$BASE" "$pr" > "$(g rev-parse --absolute-git-dir)/shallow"
+}
+case_moved_master() {
+    _edit bin/plan; _merge_ref
+    _run GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=master
+    _clean "master's later rename is not this PR's edit"
+}
+case_moved_master_flags() {
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"; _merge_ref
+    _run GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=master
+    _flagged "the PR's own edit is still found" visual-review-prs "$CI_YML"
+}
+# A push run on master whose tip has since moved on, with no shared history left.
+case_moved_master_push() {
+    _add visual-review-prs 'Run `bin/plan`.'; _edit bin/plan; g commit -q -am first
+    local tip
+    tip="$(g commit-tree "$BASE^{tree}" -m tip </dev/null)"
+    g update-ref refs/remotes/origin/master "$tip"
+    _run GITHUB_ACTIONS=true GITHUB_REF=refs/heads/master
+    _clean "a push run does not read a later master commit backwards"
+    _run GITHUB_ACTIONS=true GITHUB_REF=refs/heads/other
+    _flagged "a run on another branch still compares with the tip" visual-review-prs bin/plan
+}
+# _merging: stop inside a merge of master, whose new commit edits a rule and the file it names.
+_merging() {
+    g commit -q -am pr
+    local pr; pr="$(g rev-parse HEAD)"
+    g reset -q --hard "$BASE"
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
+    g commit -q -am master
+    g update-ref refs/remotes/origin/master HEAD
+    g reset -q --hard "$pr"
+    g merge -q --no-ff --no-commit origin/master >/dev/null
+}
+case_merging_master() {
+    _edit bin/plan; _merging
+    _run; _clean "master's edits are not this branch's while its merge is being committed"
+}
+case_merging_master_flags() {
+    _add shell-pipefail-grep 'See `ibl5/design/a.css`.'; _edit ibl5/design/a.css; _merging
+    _run; _flagged "the branch's own edit is still found during a merge" shell-pipefail-grep ibl5/design/a.css
+}
+case_base_ref() {
+    _add visual-review-prs "\`$CI_YML\`"; _edit "$CI_YML"
+    g commit -q -am parent
+    g update-ref refs/remotes/origin/parent HEAD
+    _run GITHUB_BASE_REF=parent; _clean "stacked branch, empty range against its own base"
+    _run; _flagged "same tree against master" visual-review-prs "$CI_YML"
+}
+
+ALL=(pr4712 pr4657 glob_fix unchanged_file named_before renamed_rule moved_section reworded_line copied_name prefix_name opt_out opt_out_spelling short_reason arrow_reason
+    quoted_marker marker_beside_quote dot_slash dot_slash_named_before app_relative app_relative_covered app_bare_name app_bare_name_named_before
+    app_relative_named_before root_name_wins moved_master_push marker_ends_first double_backtick inline_triple fence_skip fence_close fence_in_list fence_indented_code wrapped_span wrapped_span_prose
+    wrapped_span_holds wrapped_span_marker unclosed_stays quoted_wrap md_file resident_rule plain_prose outside_glob missing_base_ci missing_base_local
+    moved_master moved_master_flags base_ref merging_master merging_master_flags)
+if [ $# -gt 0 ]; then CASES=("$@"); else CASES=("${ALL[@]}"); fi
+for c in "${CASES[@]}"; do
+    [[ " ${ALL[*]} " == *" $c "* ]] || { echo "unknown case: $c" >&2; exit 2; }
+    _reset
+    "case_$c"
+done
+h_done

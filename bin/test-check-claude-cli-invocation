@@ -123,7 +123,7 @@ _pf_timeout_argv() {  # <secs>
     HR_ARGV=(claude -p --model claude-sonnet-5-6 --max-turns "$HR_MAX_TURNS"
         --max-budget-usd "$HR_MAX_BUDGET_USD"
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
-        --disallowedTools "$DENIED") # claude-perm-ok: shape fixture; the grant is a variable
+        --disallowedTools "$DENIED") # claude-perm-ok(--permission-prompts,--allowedTools,--tools): shape fixture; the grant is a variable
     _pf_timeout_argv "$HR_TIMEOUT_SECS"
     REPLY="$(printf '%s\n' "$HR_PROMPT" | CLAUDE_HEADLESS=1 PYTHONDONTWRITEBYTECODE=1 ${TMO[@]+"${TMO[@]}"} "${HR_ARGV[@]}" 2>"$HR_TMP/stderr")" || true
 FIX
@@ -140,7 +140,7 @@ _pf_timeout_argv() {  # <secs>
 }
     ARGV=(claude -p --model claude-sonnet-5-6 --max-turns 100 --max-budget-usd 5
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
-        --disallowedTools "$DENIED") # claude-perm-ok: shape fixture; the grant is a variable
+        --disallowedTools "$DENIED") # claude-perm-ok(--permission-prompts,--allowedTools,--tools): shape fixture; the grant is a variable
     FIX_TIMEOUT=1500
     _pf_timeout_argv "$FIX_TIMEOUT"
     REPLY="$(printf '%s\n' "$PROMPT" | ${TMO[@]+"${TMO[@]}"} "${ARGV[@]}" 2>"$ERRLOG")" || true
@@ -173,7 +173,7 @@ expect "[good_prompt_before_variadic]" "$T/good_prompt_before_variadic.sh" 0
 
 cat > "$T/good_splat.sh" <<'FIX'
 #!/bin/bash
-timeout --foreground "$secs" claude -p "$p" --tools Read "$@" # claude-perm-ok: shape fixture; caller flags pass through
+timeout --foreground "$secs" claude -p "$p" --tools Read "$@" # claude-perm-ok(--tools,argv): shape fixture; caller flags pass through
 FIX
 expect "[good_splat]" "$T/good_splat.sh" 0
 
@@ -182,7 +182,7 @@ cat > "$T/good_perl_alarm.sh" <<'FIX'
 #!/bin/bash
 {
     printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s perl -e "alarm shift; exec @ARGV or exit 127" 7200 claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-6 --session-id %s --effort low --name %s\n' \
-        "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" "$SESSION_ID" "$(shq "$LABEL")" # claude-perm-ok: shape fixture; unattended runner
+        "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" "$SESSION_ID" "$(shq "$LABEL")" # claude-perm-ok(--dangerously-skip-permissions): shape fixture; unattended runner
 } > "$RUNNER"
 FIX
 expect "[good_perl_alarm]" "$T/good_perl_alarm.sh" 0
@@ -730,14 +730,14 @@ timeout --foreground 600 claude -p "$p"
 FIX
 expect "perm_comment_mention_pass" "$T/perm_comment_mention_pass.sh" 0
 
-perm_pass perm_marker_reason_pass "--dangerously-skip-permissions # claude-perm-ok: unattended run in a throwaway worktree"
+perm_pass perm_marker_reason_pass "--dangerously-skip-permissions # claude-perm-ok(--dangerously-skip-permissions): unattended run in a throwaway worktree"
 # A marker on the redirect line after a subshell's closing paren belongs to the statement.
 cat > "$T/perm_subshell_redirect_marker_pass.sh" <<'FIX'
 #!/bin/bash
 ( cd "$W" && \
     timeout --foreground 9 claude -p "$p" \
         --permission-mode acceptEdits ) \
-    > "$W/out.json" 2>&1 # claude-perm-ok: scratch fixture runs in a temp dir
+    > "$W/out.json" 2>&1 # claude-perm-ok(--permission-mode): scratch fixture runs in a temp dir
 FIX
 expect "perm_subshell_redirect_marker_pass" "$T/perm_subshell_redirect_marker_pass.sh" 0
 # The redirect-line rule is for claude-perm-ok only. A claude-cli-ok on that line does not
@@ -756,7 +756,7 @@ cat > "$T/perm_ok_subshell_redirect_no_timeout_fail.sh" <<'FIX'
 ( cd "$W" && \
     claude -p "$p" \
         --permission-mode acceptEdits ) \
-    > "$W/out.json" 2>&1 # claude-perm-ok: scratch fixture runs in a temp dir
+    > "$W/out.json" 2>&1 # claude-perm-ok(--permission-mode): scratch fixture runs in a temp dir
 FIX
 expect_class "perm_ok_subshell_redirect_keeps_no_timeout" "$T/perm_ok_subshell_redirect_no_timeout_fail.sh" no-timeout
 expect_no_class "perm_ok_subshell_redirect_silences_permission" "$T/perm_ok_subshell_redirect_no_timeout_fail.sh" permission
@@ -767,7 +767,7 @@ cat > "$T/perm_marker_multiline_pass.sh" <<'FIX'
 #!/bin/bash
 timeout --foreground 600 claude -p "$p" \
     --dangerously-skip-permissions \
-    --model m # claude-perm-ok: unattended run in a throwaway worktree
+    --model m # claude-perm-ok(--dangerously-skip-permissions): unattended run in a throwaway worktree
 FIX
 expect "perm_marker_multiline_pass" "$T/perm_marker_multiline_pass.sh" 0
 
@@ -775,7 +775,7 @@ cat > "$T/perm_printf_runner_marker_pass.sh" <<'FIX'
 #!/bin/bash
 {
     printf 'cd %s && timeout --foreground 600 claude -p %s --dangerously-skip-permissions --model m\n' \
-        "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" # claude-perm-ok: runner runs in a throwaway worktree
+        "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" # claude-perm-ok(--dangerously-skip-permissions): runner runs in a throwaway worktree
 } > "$RUNNER"
 FIX
 expect "perm_printf_runner_marker_pass" "$T/perm_printf_runner_marker_pass.sh" 0
@@ -788,7 +788,7 @@ expect_no_class "perm_variadic_words_no_permission" "$T/perm_variadic_words.sh" 
 # The permission marker is scoped: the other four checks stay on.
 cat > "$T/perm_marker_scoped_keeps_no_timeout.sh" <<'FIX'
 #!/bin/bash
-claude -p "$p" --dangerously-skip-permissions # claude-perm-ok: reason here
+claude -p "$p" --dangerously-skip-permissions # claude-perm-ok(--dangerously-skip-permissions): reason here
 FIX
 expect_class "perm_marker_scoped_keeps_no_timeout" "$T/perm_marker_scoped_keeps_no_timeout.sh" no-timeout
 # A perm-only marker must not be read as a claude-cli-ok marker with an empty reason.
@@ -879,7 +879,7 @@ perm_fix tools_eq_default "--tools=default"
 expect_class perm_tools_eq_default_fail "$T/perm_tools_eq_default.sh" permission
 perm_fix marker_no_colon "--dangerously-skip-permissions # claude-perm-ok reason without colon"
 expect_class perm_marker_no_colon_fail "$T/perm_marker_no_colon.sh" permission
-perm_fix marker_empty_reason "--dangerously-skip-permissions # claude-perm-ok:"
+perm_fix marker_empty_reason "--dangerously-skip-permissions # claude-perm-ok(--dangerously-skip-permissions):"
 expect_class perm_marker_empty_reason_fail "$T/perm_marker_empty_reason.sh" permission
 # Only judged once the gate has reported (rc 1); the expect_class line above owns an rc mismatch.
 if grep -q "claude-perm-ok marker needs a non-empty reason" <<< "$OUT"; then
@@ -1279,7 +1279,7 @@ perm_hit perm_plugin_url_fail '--plugin-url http://x/p' 'permission: --plugin-ur
 perm_hit perm_agents_fail '--agents "$J"' 'permission: --agents can widen'
 perm_hit perm_setting_sources_fail '--setting-sources user' 'permission: --setting-sources can widen'
 perm_pass perm_mixed_neutral_pass '--model m --output-format json --max-turns 3 --verbose'
-perm_pass perm_plugin_dir_marked_pass '--plugin-dir ./p  # claude-perm-ok: fixture plugin dir for the marker case'
+perm_pass perm_plugin_dir_marked_pass '--plugin-dir ./p  # claude-perm-ok(--plugin-dir): fixture plugin dir for the marker case'
 # Phase 6: an empty --setting-sources value loads no settings file.
 perm_pass perm_setting_sources_empty_pass '--setting-sources ""'
 perm_pass perm_setting_sources_empty_single_pass "--setting-sources ''"
@@ -1445,7 +1445,7 @@ for perm_dup in 'var:$F*' 'at:"$@"*' 'cmd:$(echo m)*'; do
 done
 # --allow-account-switch (backlog 2378) is allowed but off both permission lists. These cases run in CI, where help_flags_allowlisted skips.
 perm_hit perm_allow_account_switch_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
-perm_pass perm_allow_account_switch_marker_pass '--allow-account-switch # claude-perm-ok: resume a session started under another account'
+perm_pass perm_allow_account_switch_marker_pass '--allow-account-switch # claude-perm-ok(--allow-account-switch): resume a session started under another account'
 perm_hit perm_allow_account_switc_typo_fail '--allow-account-switc' 'unknown-flag: --allow-account-switc'
 
 # The neutral and by-name lists must be subsets of ALLOWED_FLAGS, and the partition is checked
@@ -1763,11 +1763,69 @@ fx m_narrow_argv_pass <<'FIX'
 timeout --foreground 600 claude -p x "$@"  # claude-perm-ok(argv): fixture
 FIX
 expect "[m_narrow_argv_pass]" "$T/m_narrow_argv_pass.sh" 0
-fx m_bare_whole_pass <<'FIX'
+# keys_are NAME FILE KEY...  -- the scan of FILE reports exactly these perm-keys (sorted, unique)
+keys_are() {
+    local name="$1" file="$2" got want; shift 2
+    run_gate "$file"
+    got=$(printf '%s\n' "$OUT" | sed -n 's/.*\[perm-key: \([^]]*\)\].*/\1/p' | LC_ALL=C sort -u)
+    want=$(printf '%s\n' "$@" | LC_ALL=C sort -u)
+    if [ "$RC" -eq 1 ] && [ "$got" = "$want" ]; then pass "$name"; else fail "$name (rc=$RC; keys: $got; output: $OUT)"; fi
+}
+# backlog#1999: a bare marker silences nothing, and every finding prints with its key.
+fx m_bare_silences_nothing_hit <<'FIX'
 #!/bin/bash
 timeout --foreground 600 claude -p x --dangerously-skip-permissions --add-dir /  # claude-perm-ok: fixture
 FIX
-expect "[m_bare_whole_pass]" "$T/m_bare_whole_pass.sh" 0
+keys_are "[m_bare_silences_nothing_hit]" "$T/m_bare_silences_nothing_hit.sh" --dangerously-skip-permissions --add-dir
+if grep -qF -- 'a bare claude-perm-ok marker silences nothing; name the perm-key' <<< "$OUT"; then
+    pass "[m_bare_silences_nothing_hit] says why"
+else
+    fail "[m_bare_silences_nothing_hit] says why (output: $OUT)"
+fi
+# Pass 2 of the permission check (quoted flag words) ignores a bare marker too.
+fx m_bare_quoted_flag_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "--dangerously-skip-permissions"  # claude-perm-ok: fixture
+FIX
+keys_are "[m_bare_quoted_flag_hit]" "$T/m_bare_quoted_flag_hit.sh" --dangerously-skip-permissions
+# A printf runner payload is checked later from saved marker state; a bare marker there fails too.
+fx m_bare_printf_runner_hit <<'FIX'
+#!/bin/bash
+{
+    printf 'cd %s && timeout 600 claude -p %s --dangerously-skip-permissions --model m\n' \
+        "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" # claude-perm-ok: fixture
+} > "$RUNNER"
+FIX
+keys_are "[m_bare_printf_runner_hit]" "$T/m_bare_printf_runner_hit.sh" --dangerously-skip-permissions
+if grep -qF -- 'a bare claude-perm-ok marker silences nothing; name the perm-key' <<< "$OUT"; then
+    pass "[m_bare_printf_runner_hit] says why"
+else
+    fail "[m_bare_printf_runner_hit] says why (output: $OUT)"
+fi
+# A bare marker beside a keyed one adds nothing and takes nothing away.
+fx m_bare_beside_keyed_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir / "$(  # claude-perm-ok: fixture
+  echo q)"  # claude-perm-ok(--add-dir): x
+FIX
+keys_are "[m_bare_beside_keyed_hit]" "$T/m_bare_beside_keyed_hit.sh" --dangerously-skip-permissions
+# The backlog#1999 scenario: a wide flag added later to a site with a key list.
+fx m_wide_flag_added_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir "$HOME"  # claude-perm-ok(--dangerously-skip-permissions): fixture
+FIX
+keys_are "[m_wide_flag_added_hit]" "$T/m_wide_flag_added_hit.sh" --add-dir
+# Near misses of the key-list form silence nothing.
+fx m_space_before_keys_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok (--add-dir): fixture
+FIX
+keys_are "[m_space_before_keys_hit]" "$T/m_space_before_keys_hit.sh" --add-dir
+fx m_empty_key_list_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok(): fixture
+FIX
+keys_are "[m_empty_key_list_hit]" "$T/m_empty_key_list_hit.sh" --add-dir
 fx m_narrow_empty_reason_hit <<'FIX'
 #!/bin/bash
 timeout --foreground 600 claude -p x --add-dir /  # claude-perm-ok(--add-dir):
@@ -1814,7 +1872,7 @@ bash <<'EOF'
 echo hi
 EOF
 timeout --foreground 600 claude -p x --add-dir / \
-  --model haiku  # claude-perm-ok: fixture
+  --model haiku  # claude-perm-ok(--add-dir): fixture
 FIX
 expect "[m_marker_after_runner_pass]" "$T/m_marker_after_runner_pass.sh" 0
 fx m_cli_ok_after_runner_pass <<'FIX'

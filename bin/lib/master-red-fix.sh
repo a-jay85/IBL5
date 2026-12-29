@@ -53,7 +53,7 @@ mr_fold() {
         [[ "$MR_RED" != "[]" ]] || return 0
         MR_PERIOD=$(jq -ce --argjson now "$EW_NOW" '{id: (.[0].run_id | tostring), opened_at: $now, reds: {}, tries: [], posts: [], notified: [], gave_up: false}' <<< "$MR_RED") || return 1
     fi
-    if [[ "$MR_RED" != "[]" && "$(mr_p '.reds | length')" != 0 ]] && mr_all_passed '"green", "red"'; then MR_MISSED=1; return 0; fi
+    if [[ "$MR_RED" != "[]" && "$(mr_p '.reds | length')" != 0 ]] && mr_all_passed '"green", "red", "unsettled"'; then MR_MISSED=1; return 0; fi
     mr_set --argjson red "$MR_RED" 'reduce $red[] as $r (.; .reds[$r.file] = ($r + {green_sha: (.reds[$r.file].green_sha // $r.green_sha)}))' || return 1
     if mr_all_passed '"green"'; then MR_CLOSED=1; fi
     return 0
@@ -368,6 +368,7 @@ mr_close() {
         fi
     fi
     MR_PERIOD="" MR_SEEN=none
+    if [[ "$MR_RED" != "[]" ]]; then MR_SEEN=next; fi
     return 0
 }
 
@@ -400,6 +401,7 @@ mr_step() {
         return 0
     fi
     MR_SEEN=period
+    if [[ -n "$MR_MISSED" ]]; then MR_SEEN=next; fi
     MR_WHAT="could not save the red period"
     mr_save || return 1
     sid=$(mr_live_sid)
@@ -465,6 +467,8 @@ mr_post() {
                 mr_mark_posts
                 ew_retire "$id"
             fi ;;
+        # The post is about a new break. It stays in the spool until that break has its period.
+        next) ew_mark waiting "$id" ;;
         none) ew_close_gone ci-master-red "master is not red now" "$id" ;;
         *)
             if (( EW_NOW - ts >= 1800 )); then

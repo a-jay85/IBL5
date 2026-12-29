@@ -118,6 +118,12 @@ report() { printf 'work\nERRORS_SUMMARY: %s\nERRORS_NEXT: look at it\nERRORS_TOU
 
 # ---- actions and readers -------------------------------------------------------
 tick() { "$EW" > "$ROOT/tick.out" 2> "$ROOT/tick.err"; RC=$?; }
+# spool_post <id>: a red master post that waits for a tick, as ew_fetch_pages stores it.
+spool_post() {
+    jq -nc --arg id "$1" --argjson ts "$EW_NOW" '"IBL5 master red: Tests failed twice" as $c | {id: $id, ts: $ts, key: "ci-master-red",
+        owner_direct: false, handler_prefix: false, first60: $c, fields: {content: $c}}' > "$STATE/spool/$1.json"
+}
+mark_of() { cut -d' ' -f1 "$STATE/marks/$1" 2>/dev/null || true; }
 later() { export EW_NOW=$((EW_NOW + $1)); }
 period() { jq -r "$1" "$STATE/master-red/period.json" 2>/dev/null || true; }
 sid() { period '.tries[-1].sid'; }
@@ -1976,6 +1982,61 @@ missed_green_while_fixing() {
     h_eq "missed_green_while_fixing: counted from one" 1 "$(period '.tries | length')"
 }
 
+missed_green_keeps_new_post() {
+    red
+    tick; session NOT_FIXED "first idea failed"
+    later 780; tick; session NOT_FIXED "second idea failed"
+    later 780; tick
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    spool_post 7001
+    # The Mac slept, so the post is older than the limit for an unreadable master.
+    later 3600; tick
+    h_eq "missed_green_keeps_new_post: the old period closes" 1 "$(closed_n)"
+    h_eq "missed_green_keeps_new_post: the new break's post waits" waiting "$(mark_of 7001)"
+    h_absent "missed_green_keeps_new_post: nobody closes it as not red" "$STATE/gone.log"
+    later 180; tick
+    h_eq "missed_green_keeps_new_post: the new period holds it" "130 7001" "$(period '"\(.id) \(.posts | join(","))"')"
+    h_eq "missed_green_keeps_new_post: it shows the new session" working "$(mark_of 7001)"
+    h_absent "missed_green_keeps_new_post: it leaves the spool" "$STATE/spool/7001.json"
+}
+
+missed_green_post_skips_old_period() {
+    # The open fix PR keeps the old period. A post on the new break must not close with it.
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    spool_post 7002
+    later 180; tick
+    h_eq "missed_green_post_skips_old_period: the old period is open" 100 "$(period .id)"
+    h_eq "missed_green_post_skips_old_period: and does not hold the post" "" "$(period '.posts | join(",")')"
+    h_eq "missed_green_post_skips_old_period: which waits" waiting "$(mark_of 7002)"
+    pr 900 "$BRANCH" "$FIX" '.state = "CLOSED"'
+    later 180; tick
+    h_eq "missed_green_post_skips_old_period: the old period closes" 1 "$(closed_n)"
+    h_eq "missed_green_post_skips_old_period: the post still waits" waiting "$(mark_of 7002)"
+    later 180; tick
+    h_eq "missed_green_post_skips_old_period: the new period holds it" "130 7002" "$(period '"\(.id) \(.posts | join(","))"')"
+}
+
+missed_green_other_workflow() {
+    # Tests passed unseen and failed once more. It has no second result yet, and E2E is red.
+    red
+    tick; session NOT_FIXED "first idea failed"
+    later 780; tick; session NOT_FIXED "second idea failed"
+    later 780; tick
+    runs tests.yml "$(run 130 failure 1 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    runs e2e-tests.yml "$(run 131 failure 2 "$RED2_SHA")" "$(run 121 success 1 "$GREEN_SHA")"
+    later 180; tick
+    h_eq "missed_green_other_workflow: the old period closes" 1 "$(closed_n)"
+    later 180; tick
+    h_eq "missed_green_other_workflow: the new break has its own id" 131 "$(period .id)"
+    h_eq "missed_green_other_workflow: a session starts" 1 "$(files "$ROOT"/jobs/com.ibl5.errors-master-red-131-*.sh)"
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    later 180; tick
+    h_eq "missed_green_other_workflow: a second red result joins it" "130 131" "$(period '[.reds[].run_id] | sort | map(tostring) | join(" ")')"
+}
+
 dry_run_names_the_real_branch() {
     red
     tick
@@ -2019,7 +2080,8 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     reject_stuck_label_still_disarms closed_fix_loses_label close_drops_label_of_closed_pr close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_names_the_real_branch dry_run_sees_green dry_run_usage
-    missed_green_starts_new_period missed_green_while_fixing)
+    missed_green_starts_new_period missed_green_while_fixing missed_green_keeps_new_post missed_green_post_skips_old_period
+    missed_green_other_workflow)
 
 [[ $# -gt 0 ]] && cases=("$@")
 for CASE in "${cases[@]}"; do

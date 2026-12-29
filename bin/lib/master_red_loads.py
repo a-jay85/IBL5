@@ -266,10 +266,24 @@ def spans_py(text):
     return out
 
 
+# What may stand between the parts of a shell function definition, and what its body starts with.
+GAP_SH = r"(?:\s|\\\n|#[^\n]*\n)*"
+BODY_SH = r"(?:[{(]|\[\[|(?:if|for|while|until|case|select)\b)"
+# `function` starts a definition only where a command can start, so "one test function per case" is prose.
+START_SH = r"(?:^|[;&|(){}!`\"']|\b(?:then|do|else|elif|if|while|until|time|coproc)\s)[ \t]*"
+DEFINES_SH = re.compile(rf"\({GAP_SH}\){GAP_SH}{BODY_SH}|{START_SH}function(?:\s|\\\n)+[^\s(){{}}]+{GAP_SH}{BODY_SH}|^[ \t]*[^\s(){{}}]+[ \t]*\(\s*\)", re.M)
+
+
 def spans_sh(text):
-    if not re.search(r"\(\s*\)|\bfunction\b", text):
+    if not re.search(rf"\({GAP_SH}\)|\bfunction\b", text):
         return []  # A prompt or a list in bin/ is no shell, and it can not define a function.
-    found = shape.shape_sh(text, re.compile(r"(?!)"))
+    try:
+        found = shape.shape_sh(text, re.compile(r"(?!)"))
+    except shape.ShapeError:
+        # A prompt can name `f()` or the word function in its prose. Shell that can not be read stays refused.
+        if text.startswith("#!") or DEFINES_SH.search(text):
+            raise
+        return []
     out = []
     for start, end, name in found.funcs:
         # `f() { cat; } <<EOF`: the text after the function is part of it.

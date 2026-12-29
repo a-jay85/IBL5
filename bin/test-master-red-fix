@@ -1944,6 +1944,50 @@ dry_run_writes_nothing() {
     h_eq "dry_run_writes_nothing: a failed read exits 1" 1 "$RC"
 }
 
+missed_green_starts_new_period() {
+    # The Mac slept through a green: run 120 passed, then run 130 broke master in a new way.
+    red
+    tick; session NOT_FIXED "first idea failed"
+    later 780; tick; session NOT_FIXED "second idea failed"
+    later 780; tick
+    h_eq "missed_green_starts_new_period: the old break is given up" true "$(period .gave_up)"
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    dry --master-red-dry-run
+    h_contains "missed_green_starts_new_period: the dry run closes first" "$OUT" "action: finish"
+    h_contains "missed_green_starts_new_period: and names no branch" "$OUT" "branch: none"
+    later 180; tick
+    h_eq "missed_green_starts_new_period: the old period closes" 1 "$(closed_n)"
+    h_absent "missed_green_starts_new_period: no period is left" "$STATE/master-red/period.json"
+    h_not_contains "missed_green_starts_new_period: nobody is told master is green" "$(dms)" "master is green again"
+    h_contains "missed_green_starts_new_period: the notice says it is red again" "$(dms)" "master went green after 2 fix session(s) and is red again"
+    later 180; tick
+    h_eq "missed_green_starts_new_period: the new break has its own id" 130 "$(period .id)"
+    h_eq "missed_green_starts_new_period: with its own tries" 1 "$(period '.tries | length')"
+    h_eq "missed_green_starts_new_period: not given up" false "$(period .gave_up)"
+    h_eq "missed_green_starts_new_period: a session starts" 1 "$(files "$ROOT"/jobs/com.ibl5.errors-master-red-130-*.sh)"
+}
+
+missed_green_while_fixing() {
+    red
+    tick; session NOT_FIXED
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    later 780; tick; later 180; tick
+    h_eq "missed_green_while_fixing: the first try is on the new break" 130 "$(period .id)"
+    h_eq "missed_green_while_fixing: counted from one" 1 "$(period '.tries | length')"
+}
+
+dry_run_names_the_real_branch() {
+    red
+    tick
+    dry --master-red-dry-run
+    h_contains "dry_run_names_the_real_branch: a live try keeps its branch" "$OUT" "branch: fix-master-red-100-a1"
+    session NOT_FIXED
+    later 780; tick; session NOT_FIXED
+    later 780; tick
+    dry --master-red-dry-run
+    h_contains "dry_run_names_the_real_branch: none after the last try" "$OUT" "branch: none"
+}
+
 dry_run_sees_green() {
     fix_scene
     pr 900 "$BRANCH" "$FIX"
@@ -1974,7 +2018,8 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     label_after_pass reject_gets_no_label new_head_judged_again unread_master_drops_stale_label unread_master_stuck_label_told fork_pr_ignored judge_error_no_label judge_crash_is_no_refusal session_report_with_pr session_report_on_close judge_error_alerts close_drops_label
     reject_stuck_label_still_disarms closed_fix_loses_label close_drops_label_of_closed_pr close_judges_unseen_head close_passes_good_head_unlabeled red_again_labels_checked_head close_judge_error_keeps_period
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
-    replay_2026_12_22 dry_run_writes_nothing dry_run_sees_green dry_run_usage)
+    replay_2026_12_22 dry_run_writes_nothing dry_run_names_the_real_branch dry_run_sees_green dry_run_usage
+    missed_green_starts_new_period missed_green_while_fixing)
 
 [[ $# -gt 0 ]] && cases=("$@")
 for CASE in "${cases[@]}"; do

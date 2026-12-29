@@ -19,7 +19,7 @@ MR_STALL_S=5400
 MR_DIR="$EW_STATE/master-red"
 MR_FILE="$MR_DIR/period.json"
 MR_PROMPT_FILE="$SELF_DIR/lib/master-red-fix-prompt.txt"
-MR_PERIOD="" MR_STATE="" MR_RED="[]" MR_PR="" MR_ACT="" MR_WHY="" MR_CLOSED="" MR_SEEN=unread
+MR_PERIOD="" MR_STATE="" MR_RED="[]" MR_PR="" MR_ACT="" MR_WHY="" MR_CLOSED="" MR_MISSED="" MR_SEEN=unread
 MR_WHAT="" MR_TMP=""
 
 
@@ -43,20 +43,28 @@ mr_read_state() {
 
 # mr_fold: open a period on red, add new red runs, and set MR_CLOSED when every workflow
 # that went red has a success at or after its red run. A workflow that is gone blocks nothing.
+# When all of them went green and master is red again, MR_MISSED is set and the period keeps
+# its old runs. Its fix PR can still land. Once none can, mr_next closes the period, and the
+# next tick opens one with its own tries.
 mr_fold() {
-    MR_CLOSED=""
+    MR_CLOSED="" MR_MISSED=""
     MR_RED=$(jq -c '[.workflows[] | select(.state == "red")]' <<< "$MR_STATE") || return 1
     if [[ -z "$MR_PERIOD" ]]; then
         [[ "$MR_RED" != "[]" ]] || return 0
         MR_PERIOD=$(jq -ce --argjson now "$EW_NOW" '{id: (.[0].run_id | tostring), opened_at: $now, reds: {}, tries: [], posts: [], notified: [], gave_up: false}' <<< "$MR_RED") || return 1
     fi
+    if [[ "$MR_RED" != "[]" && "$(mr_p '.reds | length')" != 0 ]] && mr_all_passed '"green", "red"'; then MR_MISSED=1; return 0; fi
     mr_set --argjson red "$MR_RED" 'reduce $red[] as $r (.; .reds[$r.file] = ($r + {green_sha: (.reds[$r.file].green_sha // $r.green_sha)}))' || return 1
-    if jq -e --argjson s "$MR_STATE" '($s.workflows | map({key: .file, value: .}) | from_entries) as $w
-        | [.reds[] | . as $r | $w[$r.file] | values
-           | .state == "green" and .green_run_id >= $r.run_id] | all' <<< "$MR_PERIOD" > /dev/null; then
-        MR_CLOSED=1
-    fi
+    if mr_all_passed '"green"'; then MR_CLOSED=1; fi
     return 0
+}
+
+# mr_all_passed <states>: every workflow the period holds has a success at or after its red
+# run, and is in one of these states now.
+mr_all_passed() {
+    jq -e --argjson s "$MR_STATE" --argjson in "[$1]" '($s.workflows | map({key: .file, value: .}) | from_entries) as $w
+        | [.reds[] | . as $r | $w[$r.file] | values
+           | (.state | IN($in[])) and .green_run_id >= $r.run_id] | all' <<< "$MR_PERIOD" > /dev/null
 }
 
 # mr_pr_of <branch>: MR_PR = our PR for that branch, open one first. A fork can use the same
@@ -83,9 +91,10 @@ mr_next() {
     MR_ACT=none MR_WHY="master is not red" MR_PR=""
     [[ -n "$MR_PERIOD" ]] || return 0
     MR_ACT="wait"
-    if [[ "$(mr_p .gave_up)" != false ]]; then MR_WHY="gave up on this red period"; return 0; fi
     n=$(mr_p '.tries | length')
-    if (( n > 0 )); then
+    if [[ "$(mr_p .gave_up)" != false ]]; then
+        if [[ -z "$MR_MISSED" ]]; then MR_WHY="gave up on this red period"; return 0; fi
+    elif (( n > 0 )); then
         IFS=$'\t' read -r branch ended verdict <<< "$(mr_p '.tries[-1] | [.branch, (.ended_at // 0), .verdict] | @tsv')"
         if (( ended == 0 )); then MR_ACT=live; MR_WHY="try $n is running"; return 0; fi
         mr_pr_of "$branch" || { MR_WHY="cannot read the fix PR"; return 1; }
@@ -104,14 +113,15 @@ mr_next() {
                     return 0
                 fi ;;
             # Someone closed it without a merge. A second session would write the same fix again.
-            CLOSED) MR_ACT=giveup; MR_WHY="$(jq -r .url <<< "$MR_PR") was closed without a merge"; return 0 ;;
+            CLOSED) if [[ -z "$MR_MISSED" ]]; then MR_ACT=giveup; MR_WHY="$(jq -r .url <<< "$MR_PR") was closed without a merge"; return 0; fi ;;
             "")
                 if ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$(ljob_snapshot)" > /dev/null; then MR_WHY="post-plan is shipping $branch"; return 0; fi
                 if mr_ship_paused "$branch"; then MR_WHY="the usage gate paused post-plan on $branch"; return 0; fi
                 if [[ "$verdict" == FIXED ]] && (( EW_NOW - ended < MR_SHIP_GRACE_S )); then MR_WHY="waiting for the PR of $branch"; return 0; fi
-                if [[ "$verdict" == NEEDS_OWNER ]]; then MR_ACT=giveup; MR_WHY="the session needs the owner"; return 0; fi ;;
+                if [[ "$verdict" == NEEDS_OWNER && -z "$MR_MISSED" ]]; then MR_ACT=giveup; MR_WHY="the session needs the owner"; return 0; fi ;;
         esac
     fi
+    if [[ -n "$MR_MISSED" ]]; then MR_ACT=finish; MR_WHY="master went green and is red again, so the old period closes first"; return 0; fi
     if [[ "$MR_RED" == "[]" ]]; then MR_WHY="the newest master run has not settled"; return 0; fi
     out=$(mr_gh pr list --repo "$MR_REPO" --state open --base master --label hotfix --limit 20 --json isDraft,url 2>/dev/null) || { MR_WHY="cannot read the open PRs"; return 1; }
     out=$(jq -r '[.[] | select(.isDraft == false)][0].url // empty' <<< "$out") || { MR_WHY="cannot read the open PRs"; return 1; }
@@ -329,9 +339,9 @@ mr_finish() {
     mr_close
 }
 
-# mr_close: master is green again. A label we cannot remove keeps the period for the next tick.
+# mr_close: master went green. A label we cannot remove keeps the period for the next tick.
 mr_close() {
-    local n pr id
+    local n pr id said
     local -a ids=()
     id=$(mr_p .id)
     [[ "$id" =~ ^[0-9]+$ ]] || return 1
@@ -348,11 +358,13 @@ mr_close() {
     ew_mark "done" ${ids[@]+"${ids[@]}"}
     mv "$MR_FILE" "$MR_DIR/closed/$id.json" || return 1
     if (( n > 0 )); then
+        said="master is green again after $n fix session(s)"
+        if [[ "$MR_RED" != "[]" ]]; then said="master went green after $n fix session(s) and is red again, so the next try is for a new break"; fi
         # The label message or the give-up already carried the session's report.
         if [[ "$(mr_p '.gave_up or .tries[-1].judged_at != null')" == true ]]; then
-            ew_send "" --notice "errors-watch: master is green again after $n fix session(s)."
+            ew_send "" --notice "errors-watch: $said."
         else
-            mr_tell_pr "master is green again after $n fix session(s)."
+            mr_tell_pr "$said."
         fi
     fi
     MR_PERIOD="" MR_SEEN=none
@@ -397,6 +409,7 @@ mr_step() {
     case "$MR_ACT" in
         start) mr_start || return 1 ;;
         live) mr_red_now "$sid" || return 1 ;;
+        finish) mr_finish; return ;;
         judge)
             # No verdict on a new head: the label from an older head comes off until there is one.
             if ! mr_judge "$(jq -r .number <<< "$MR_PR")" "$(jq -r .headRefOid <<< "$MR_PR")"; then
@@ -555,7 +568,7 @@ mr_dry_rows() {
 # mr_dry_run [run id]: print the decision, and the brief when there is one. It writes only to
 # a temp folder.
 mr_dry_run() {
-    local rows
+    local rows branch=none
     if [[ -n "${1:-}" ]]; then
         rows=$(mr_dry_rows "$1") || mr_dry_die "cannot read finished run $1 from GitHub"
         echo "action: preview"
@@ -570,8 +583,13 @@ mr_dry_run() {
         fi
         rows="$MR_RED"
         printf 'state: %s\naction: %s\nwhy: %s\n' "$(jq -r .state <<< "$MR_STATE")" "$MR_ACT" "$MR_WHY"
-        if [[ -n "$MR_PERIOD" && "$MR_ACT" != finish ]]; then echo "branch: $(mr_branch $(( $(mr_p '.tries | length') + 1 )))"; else echo "branch: none"; fi
-        [[ "$rows" != "[]" ]] || return 0
+        # Only a start opens the next branch. The other named ones already exist.
+        case "$MR_ACT" in
+            start) branch=$(mr_branch $(( $(mr_p '.tries | length') + 1 ))) ;;
+            live|pr|judge|merged) branch=$(mr_p '.tries[-1].branch') ;;
+        esac
+        echo "branch: $branch"
+        [[ "$rows" != "[]" && "$MR_ACT" != finish ]] || return 0
     fi
     MR_TMP=$(mktemp -d) || mr_dry_die "no temp folder"
     trap 'rm -rf "$MR_TMP"' EXIT

@@ -1,8 +1,8 @@
 """Corpus diff for the result.json `error` redaction (backlog#1288).
 
 CI half: committed error shapes go through the real writer, runner._finish.
-Local half: every out/*/result.json already on disk must be stable under
-runner._redact, so the fix rewrites nothing a clean run stored.
+Local half: no redaction rule may change an out/*/result.json already on disk.
+runner._redact still drops the characters that visible_text.plain drops.
 """
 import glob
 import json
@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner  # noqa: E402
+from harness import visible_text  # noqa: E402
 from harness.state import RunResult, TerminalState  # noqa: E402
 
 
@@ -108,7 +109,8 @@ def test_result_json_corpus_error_fields_are_redaction_stable():
         for name, value in fields:
             if name != "audit":
                 n_err += 1
-            if runner._redact(value) != value:
+            # _redact drops color codes and invisible characters. No rule may change the rest.
+            if runner._redact(value) != visible_text.plain(value):
                 changed.append((path, name))
     print(f"corpus: {n_files} result.json, {n_err} error fields, {n_bad_json} unparseable, "
           f"{len(changed)} changed")

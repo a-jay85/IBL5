@@ -3079,6 +3079,15 @@ git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
 # Another repo borrows the objects of this clone.
 git clone -q "$ENV_MAIN" "$R/lender" 2>/dev/null; mkdir -p "$R/lender/ibl5/classes"
 git clone -q --shared "$R/lender" "$R/borrow" 2>/dev/null || note_err "borrow setup failed"
+git clone -q "$ENV_MAIN" "$R/lendpkg" 2>/dev/null; mkdir -p "$R/lendpkg/ibl5/classes" "$R/app/vendor/acme"
+git clone -q --shared "$R/lendpkg" "$R/app/vendor/acme/pkg" 2>/dev/null || note_err "package setup failed"
+# A find that reports an error for the borrower search only, after its real output.
+mkdir -p "$CD/findwrap"; FIND_BIN="$(command -v find)"
+{
+    printf '#!/bin/sh\n"%s" "$@"; rc=$?\n' "$FIND_BIN"
+    printf 'case "$*" in *info/alternates*) ;; *) exit "$rc" ;; esac\n'
+    printf '[ -z "$STUB_FIND_MSG" ] || printf "%%s\\n" "$STUB_FIND_MSG" >&2\nexit 1\n'
+} > "$CD/findwrap/find"; chmod +x "$CD/findwrap/find"
 # Only an archive ref, which expires, holds this file's content.
 mkdir -p "$R/archived/ibl5/classes"; printf 'archived\n' > "$R/archived/ibl5/classes/A.php"
 git -C "$ENV_MAIN" update-ref refs/wt-gc-archive/1/a \
@@ -3108,6 +3117,17 @@ same || note_err "a bad age deleted something"
 rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
 log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "no DRY-RUN rm line"
 same || note_err "dry run deleted something"
+# A borrower search that could not finish keeps every copy.
+for msg in "find: $R/shut: Permission denied" "find: $R/shut: Input/output error" ""; do
+    rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="$msg" STUB_LSOF_OUT="$CD/lsof-none" -- --force
+    log_has "tmp-copies keep $R/bare: probe error" || note_err "failed borrower search not kept: $msg"
+    log_has "tmp-copies: borrower search failed: ${msg:-find exited 1}" || note_err "search error not named: $msg"
+    same || note_err "a failed borrower search deleted something: $msg"
+done
+# macOS protects some Apple folders from every search, so that error alone is no failure.
+rt "${TC[@]}" PATH="$CD/findwrap:$STUBBIN:$PATH" STUB_FIND_MSG="find: $R/apple: Operation not permitted" \
+    STUB_LSOF_OUT="$CD/lsof-none" -- --dry-run --force
+log_has "DRY-RUN would: rm -rf -- $R/bare" || note_err "a protected Apple folder blocked every delete"
 rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
 chk_rc TC1 0
 for c in bare notes/repo jsb known cprepo; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
@@ -3115,7 +3135,7 @@ for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 name
     mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
     draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
     ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5 \
-    lender/ibl5 archived/ibl5; do
+    lender/ibl5 lendpkg/ibl5 archived/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3141,6 +3161,7 @@ for c in linkedwt barerepo reset unref leftwt; do
     log_has "tmp-copies keep $R/$c: commits found nowhere else" || note_err "$c commits not named"
 done
 log_has "tmp-copies keep $R/lender: $R/borrow/.git borrows its objects" || note_err "borrower not named"
+log_has "tmp-copies keep $R/lendpkg: $R/app/vendor/acme/pkg/.git borrows its objects" || note_err "borrower in vendor not named"
 log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
 log_has 'tmp-copies done deleted=5' || note_err "count is not 5"
 # A failing sort must read as "cannot tell", never as "no own commits".

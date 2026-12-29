@@ -1624,20 +1624,30 @@ _gc_tmp_stored_object() {
 # from one inside it (git clone --shared or --reference) and would break without
 # it (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). Only repos below the temp
 # roots are searched. The search takes seconds, so it runs once, for the first copy
-# that every other check cleared. GC_TMP_LENT holds "<borrower>TAB<object dir>" lines.
+# that every other check cleared. GC_TMP_LENT holds "<borrower>TAB<object dir>" lines,
+# or "failed" when the search could not finish, which keeps every copy of this run.
 _gc_tmp_lends() {
-    local copy="$1" list f line dir
+    local copy="$1" list f line dir err rc=0
     shift
     GC_TMP_WHY=""
     if [ -z "$GC_TMP_LENT" ]; then
-        # find exits 1 on Apple folders it may not read.
-        list="$(find "$@" \( -name node_modules -o -name vendor -o -path '*/objects/pack' \
-            -o -path '*/objects/??' \) -prune -o -type f -path '*/objects/info/alternates' -print 2>/dev/null)" || true
+        GC_TMP_LENT=failed
+        err="$(mktemp "${TMPDIR:-/tmp}/wt-gc-find.XXXXXX")" || return 2
+        # vendor/ and node_modules/ are searched too: a package installed from
+        # source can be a clone that borrows.
+        list="$(LC_ALL=C find "$@" \( -path '*/objects/pack' -o -path '*/objects/??' \) -prune \
+            -o -type f -path '*/objects/info/alternates' -print 2>"$err")" || rc=$?
+        # find exits 1 on Apple folders that macOS protects ("Operation not
+        # permitted"). Any other error may hide a borrower.
+        line="$(sed '/: Operation not permitted$/d' "$err")" || line="cannot read its errors"
+        if [ "$rc" != 0 ] && [ ! -s "$err" ]; then line="find exited $rc"; fi
+        rm -f "$err"
+        if [ -n "$line" ]; then log "tmp-copies: borrower search failed: ${line%%$'\n'*}"; return 2; fi
         GC_TMP_LENT=$'\n'
         while IFS= read -r f; do
             # A borrower that is gone by now needs nothing.
             [ -f "$f" ] || continue
-            if [ ! -r "$f" ]; then GC_TMP_LENT=""; return 2; fi
+            if [ ! -r "$f" ]; then GC_TMP_LENT=failed; return 2; fi
             while IFS= read -r line || [ -n "$line" ]; do
                 case "$line" in ''|'#'*) continue ;; /*) ;; *) line="${f%/info/alternates}/$line" ;; esac
                 # A source that does not resolve is already gone.
@@ -1646,6 +1656,7 @@ _gc_tmp_lends() {
             done < "$f"
         done <<< "$list"
     fi
+    [ "$GC_TMP_LENT" != failed ] || return 2
     while IFS=$'\t' read -r f dir; do
         case "$dir" in "$copy"/*) ;; *) continue ;; esac
         case "$f" in "$copy"/*) continue ;; esac

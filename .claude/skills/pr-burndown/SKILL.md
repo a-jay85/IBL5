@@ -825,8 +825,9 @@ else bm_post "$n" complaint "$sha" "$text"; fi
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
   Use the flattened branch slug for `<branch>`: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`.
-  A foreground run has no launchd job, so also check the worktree lock, with the real branch name:
-  `bash -c '. "$1/bin/lib/worktree-lock.sh" || exit 3; wtlock_branch_live "$2" "$1"' _ <worktree> <branch>`.
+  A foreground run has no launchd job, so also check the worktree lock, with the real branch name.
+  Load the library from the main checkout, because an older worktree's copy may lack the function:
+  `bash -c '. "$1/bin/lib/worktree-lock.sh" || exit 3; wtlock_branch_live "$3" "$2"' _ <main checkout> <worktree> <branch>`.
   Exit 1 means no run holds it. Any other exit means a run may be live.
   If a job is listed or the lock check does not exit 1, don't touch the worktree. Wait for the run to end.
 

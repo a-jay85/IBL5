@@ -1,6 +1,6 @@
 ---
 description: Index of shared library files sourced by bin/ scripts.
-last_verified: 2026-12-27
+last_verified: 2026-12-29
 ---
 
 # bin/lib — Shared Library Files

@@ -1,0 +1,9 @@
+## Verification Matrix
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |
+```
+| 2 | check 2 | CLI-executable | post-impl | `false` |
+
+## Out of Scope
+text

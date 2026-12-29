@@ -183,13 +183,13 @@ def test_ghstore_list_argv_uses_state_all_without_search():
 
     GhStore(run).list_all()
     argv = seen[0]
-    for tok in ("--state", "all", "--limit", "3000"):
+    for tok in ("--state", "all", "--limit", "10000"):
         assert tok in argv
     assert "--search" not in argv
 
 
 def test_ghstore_list_at_limit_fails_closed():
-    rows = [{"number": k, "title": "t", "body": "b", "state": "OPEN", "labels": []} for k in range(3000)]
+    rows = [{"number": k, "title": "t", "body": "b", "state": "OPEN", "labels": []} for k in range(10000)]
     with pytest.raises(FollowcapError):
         GhStore(lambda *a: json.dumps(rows)).list_all()
 

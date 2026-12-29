@@ -82,7 +82,8 @@ jobs:
   pytest:
     name: pytest (stdlib harness)
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # Green runs took 567 to 579 s once #5232 added more real gitleaks scans, and three others were cut off at 10 minutes.
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

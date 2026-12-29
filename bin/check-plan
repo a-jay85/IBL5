@@ -706,7 +706,9 @@ awk '
 # every matrix row sits inside a code fence, or below an unclosed fence, passed
 # it while every gate reading $GATEP_MATRIX saw zero rows (backlog#1626).
 _g1_data_re='^[[:space:]]*\|[[:space:]]*[^-:|[:space:]]'
+_g1_all_hidden=0
 if grep -qE "$_g1_data_re" "$MATRIX_FILE" && ! grep -qE "$_g1_data_re" "$GATEP_MATRIX"; then  # fence-blind-ok: compares raw rows against fence-stripped rows to fail closed
+    _g1_all_hidden=1
     viol "[1] every Verification Matrix row sits inside a code fence, or an unclosed fence above the matrix swallows it; close the fence with a bare backtick line at least as long as its opener and keep the real matrix outside any fence"
 fi
 
@@ -2759,6 +2761,28 @@ while IFS=$'\t' read -r _cw_num _cw_cmd; do
         fi
     done <<< "$_cw_src"
 done < <(plan_matrix_rows "$PLAN_FILE" 2>/dev/null || true)
+
+# Gate 1 (partial swallow): a fence that hides some rows and leaves others
+# visible, or a matrix wholly inside ~~~. plan_matrix_visible owns the rule, so
+# this gate and the row runners refuse the same plans (backlog#2310).
+if [ "$_g1_all_hidden" -eq 0 ]; then
+    if ! _g1_sw="$(plan_matrix_visible "$PLAN_FILE" 2>&1 >/dev/null)"; then
+        # Only an unclosed or a nested opener is cured by a closing run.
+        _g1_fix="keep the real matrix outside any fence"
+        case "$_g1_sw" in
+            *"is never closed"*|*"holds another fence opener"*)
+                _g1_fix="close the fence with a bare run of its own character, at least as long as the opener, and $_g1_fix" ;;
+        esac
+        viol "[1] $_g1_sw; $_g1_fix"
+    fi
+    # A fence around the heading too leaves plan_matrix_visible nothing to call
+    # hidden, but plan_matrix_rows then finds no matrix and refuses the plan.
+    _g1_raw_head="$(grep -c '^## Verification Matrix' "$PLAN_FILE" || true)"  # fence-blind-ok: only compared with the visible heading count below
+    if [ -z "$_g1_sw" ] && [ "$_g1_raw_head" -gt 0 ] \
+        && [ "$(plan_matrix_visible "$PLAN_FILE" 2>/dev/null | grep -c '^## Verification Matrix')" -eq 0 ]; then  # fence-aware: compares raw headings against plan_matrix_visible output
+        viol "[1] every Verification Matrix heading sits inside a code fence; keep the real matrix outside any fence"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # Gate N: each Verification Matrix row's structural pipe count must match its

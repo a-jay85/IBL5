@@ -3,8 +3,9 @@
 # check-fence-aware-matrix: every Verification Matrix reader in the plan gates
 # states how it treats markdown code fences (a-jay85/IBL5-backlog#1626).
 # A reader is a non-comment line that reads $MATRIX_FILE, matches a matrix
-# header with a regex (a bracket class or \s right after the header words), or
-# compares against "what to verify". It needs a marker on the same line or on a
+# header with a regex (a bracket class or \s right after the header words),
+# compares against "what to verify", or is keyed on the section heading (a ^##
+# regex, or the section name as a whole quoted string). It needs a marker on the same line or on a
 # comment-only line directly above (a trailing marker covers only its own line):
 #   # fence-aware: <where fences are stripped before this read>
 #   # fence-blind-ok: <why a fenced row cannot let a bad plan pass>
@@ -14,21 +15,26 @@ MIN_REASON=15
 MIN_AWARE=10
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE_DIR="$ROOT/bin/fixtures/fence-aware-matrix"
-SITE_RE='\$[{]?MATRIX_FILE|hat to verify(\[|\\s)|"what to verify"'
+SITE_RE='\$[{]?MATRIX_FILE|hat to verify(\[|\\s)|"what to verify"'  # fence-blind-ok: the gate's own pattern, applied to source code and never to a plan
+# Heading-keyed readers: a ^## regex, or the section name as a whole quoted string.
+SITE_RE+="|\\^##[^\"/|]{0,20}Verification Matrix|['\"](## )?Verification Matrix['\"]"
 WRITE_RE='>[[:space:]]*"?\$[{]?MATRIX_FILE'
-# Readers this PR may not edit (follow-up: a-jay85/IBL5-backlog#2194).
-EXCLUDE_RE='^bin/lib/(plan-matrix-rows\.sh|burndown\.sh)$'
 # Text that reads no matrix: fixture data and headless prompt prose. Either may
 # quote "What to verify" as words, and neither can carry a shell comment marker.
 # Matches repo-relative paths only, as the default scan lists them.
 NONCODE_RE='^(bin|tools)/([^/]+/)*fixtures/|^bin/automouse/prompt-[^/]*$'
+# bin/* also matches subdirectories. Harnesses hold sample plans as data. Outside
+# this set: ~/.claude/hooks is not in the repo, so CI cannot see it, and
+# .claude/hooks and .claude/skills hold prose about the matrix and no reader.
+SCAN_SPECS=('bin/*' ':(exclude)bin/test-*' 'tools/postplan-harness/harness/*.py' 'tools/postplan-harness/bench/*.py')
+list_files() { git -C "$ROOT" ls-files -z -- "${SCAN_SPECS[@]}"; }
 
 usage() {
     cat <<'USAGE'
 Usage: bin/check-fence-aware-matrix [--self-test] [FILE...]
-With no FILE, scans bin/check-plan, bin/lib/*, bin/automouse/* and
-tools/postplan-harness/harness/*.py, skipping fixtures/ files and
-bin/automouse/prompt-* prompts. Exit 0 clean, 1 findings, 2 usage error
+With no FILE, scans all of bin/ except the bin/test-* harnesses, plus
+tools/postplan-harness/harness/*.py and tools/postplan-harness/bench/*.py,
+skipping fixtures/ files and bin/automouse/prompt-* prompts. Exit 0 clean, 1 findings, 2 usage error
 or a FILE that is missing or unreadable.
 USAGE
 }
@@ -50,6 +56,10 @@ scan_file() {
         printf 'check-fence-aware-matrix: cannot read %s (missing, not a regular file, or unreadable)\n' "$label" >&2
         return 2
     fi
+    local pre=0
+    grep -aqiE -- "$SITE_RE" "$path" || pre=$?
+    if [ "$pre" -eq 1 ]; then return 0; fi
+    if [ "$pre" -ne 0 ]; then printf 'check-fence-aware-matrix: cannot read %s (grep exited %d)\n' "$label" "$pre" >&2; return 2; fi
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         trimmed="${line#"${line%%[![:space:]]*}"}"
@@ -70,7 +80,6 @@ scan_file() {
 run_scan() {
     local rc=0 f p src
     for f in "$@"; do
-        if [[ $f =~ $EXCLUDE_RE ]]; then printf 'NOTE: skipped %s (owned by an open PR; see the follow-up issue)\n' "$f"; continue; fi
         if [[ $f =~ $NONCODE_RE ]]; then continue; fi
         p="$f"; [[ $p == /* ]] || p="$ROOT/$f"
         src=0; scan_file "$p" "$f" || src=$?
@@ -78,6 +87,25 @@ run_scan() {
         if [ "$src" -ne 0 ]; then rc=1; fi
     done
     return "$rc"
+}
+
+# A marker is only a claim. This runs the shared row parser on fenced plans.
+rows_self_test() {
+    local plan name got want rc nrows=0 fails=0
+    # shellcheck source=bin/lib/plan-matrix-rows.sh
+    source "$ROOT/bin/lib/plan-matrix-rows.sh"
+    for plan in "$FIXTURE_DIR"/rows-*.plan.txt; do
+        [ -e "$plan" ] || continue
+        nrows=$((nrows + 1)); name="$(basename "$plan" .plan.txt)"; rc=0
+        # The scan sets nocasematch, and no caller of the shared parser does.
+        got="$(shopt -u nocasematch; plan_matrix_rows "$plan" 2>/dev/null)" || rc=$?
+        got="rc=$rc${got:+$'\n'$got}"
+        want="$(cat "${plan%.plan.txt}.want.txt" 2>/dev/null)" || want="missing want file"
+        if [ "$got" = "$want" ]; then printf 'ok %s\n' "$name"
+        else printf 'SELF-TEST FAIL %s: want:\n%s\ngot:\n%s\n' "$name" "$want" "$got"; fails=$((fails + 1)); fi
+    done
+    if [ "$nrows" -lt 10 ]; then printf 'SELF-TEST FAIL: %d rows-* fixtures, expected 10\n' "$nrows"; fails=$((fails + 1)); fi
+    [ "$fails" -eq 0 ]
 }
 
 self_test() {
@@ -94,7 +122,8 @@ self_test() {
                     else printf 'ok %s\n' "$name"; fi ;;
         esac
     done
-    for name in fail-occ1-pem-awk.txt fail-occ2-xm-matrix-file.txt; do
+    for name in fail-occ1-pem-awk.txt fail-occ2-xm-matrix-file.txt fail-heading-case-arm.txt \
+            fail-heading-regex.txt fail-section-named.txt; do
         if [ ! -e "$FIXTURE_DIR/$name" ]; then printf 'SELF-TEST FAIL %s: occurrence fixture missing\n' "$name"; fails=$((fails + 1)); fi
     done
     rc=0; out="$(run_scan "$FIXTURE_DIR/does-not-exist.txt" 2>&1)" || rc=$?
@@ -105,6 +134,21 @@ self_test() {
     if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
         printf 'SELF-TEST FAIL noncode-skip: expected fixture and prompt paths skipped unread, got rc=%d: %s\n' "$rc" "$out"; fails=$((fails + 1))
     else printf 'ok noncode-skip\n'; fi
+    # Paths the gate once skipped are scanned: an unmarked reader there must fail.
+    local tmp; tmp="$(mktemp -d)"; mkdir -p "$tmp/bin/lib"
+    for name in plan-matrix-rows.sh burndown.sh; do
+        cp "$FIXTURE_DIR/fail-heading-case-arm.txt" "$tmp/bin/lib/$name"
+        rc=0; out="$(ROOT="$tmp"; run_scan "bin/lib/$name" 2>&1)" || rc=$?
+        if [ "$rc" -ne 1 ] || ! grep -q '^FAIL ' <<< "$out"; then
+            printf 'SELF-TEST FAIL no-exclusion %s: expected a finding, got rc=%d: %s\n' "$name" "$rc" "$out"; fails=$((fails + 1))
+        else printf 'ok no-exclusion %s\n' "$name"; fi
+    done
+    rm -rf "$tmp"
+    out="$(list_files | tr '\0' '\n')"
+    for name in bin/check-plan bin/cloud-build bin/lib/plan-matrix-rows.sh bin/lib/burndown.sh tools/postplan-harness/bench/manual_rows_corpus_diff.py; do
+        if ! grep -qxF -- "$name" <<< "$out"; then printf 'SELF-TEST FAIL scan-set: %s is not scanned\n' "$name"; fails=$((fails + 1)); fi
+    done
+    rows_self_test || fails=$((fails + 1))
     if [ "$npass" -lt 1 ]; then printf 'SELF-TEST FAIL: no pass-* fixture\n'; fails=$((fails + 1)); fi
     [ "$fails" -eq 0 ]
 }
@@ -125,8 +169,7 @@ if [ "$SELF_TEST" -eq 1 ]; then if self_test; then exit 0; fi; exit 1; fi
 if [ "${#FILES[@]}" -eq 0 ]; then
     LIST_TMP="$(mktemp)"
     trap 'rm -f "$LIST_TMP"' EXIT
-    if ! git -C "$ROOT" ls-files -z -- bin/check-plan 'bin/lib/*' 'bin/automouse/*' \
-            'tools/postplan-harness/harness/*.py' > "$LIST_TMP"; then
+    if ! list_files > "$LIST_TMP"; then
         echo "check-fence-aware-matrix: git ls-files failed" >&2; exit 2
     fi
     mapfile -d '' -t FILES < "$LIST_TMP"

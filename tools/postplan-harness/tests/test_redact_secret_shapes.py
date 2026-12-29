@@ -1728,3 +1728,37 @@ def test_public_text_cli_masks_when_runner_cannot_be_imported(tmp_path):
                           env=dict(os.environ, PYTHONPATH=str(tmp_path)))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == b"MYSQL_PWD=***\nlast line\n"
+
+
+_FAKE = "Zq8vN" + "3xLw7Rt2"
+
+
+@pytest.mark.parametrize("template", [
+    "https://discord.com/api/webhooks/123456789012345678/{}" + "abcDEF123456",
+    "password for root is {}",
+    "SET PASSWORD = PASSWORD('{}');",
+    "mysqladmin -u root password '{}'",
+    "redis-cli -h db -a {} ping",
+    "docker login -u bob -p {}",
+    "echo 'root:{}' | chpasswd",
+    "htpasswd -b /etc/.htpasswd bob {}",
+    "htpasswd -nb bob {}",
+    "pwd: {}",
+    "lftp -u bob,{} ftp.example.test",
+])
+def test_common_credential_shapes_masked(template):
+    out = secret_scan.mask_secrets(template.format(_FAKE))
+    assert _FAKE not in out
+    assert secret_scan.MASK in out
+
+
+@pytest.mark.parametrize("text", [
+    "the password for root is required",
+    "pwd: /var/www/html",
+    "redis-cli -a $REDIS_PASS ping",
+    "docker login -u bob --password-stdin",
+    "htpasswd -c /etc/.htpasswd bob",
+    "lftp -u bob ftp.example.test",
+])
+def test_common_credential_near_misses_are_unchanged(text):
+    assert secret_scan.mask_secrets(text) == text

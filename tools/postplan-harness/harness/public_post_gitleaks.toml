@@ -127,3 +127,50 @@ regex = '''(?i)\bidentified[ \t]+(?:with[ \t]+["']?\w+["']?[ \t]+)?(?:by|as)[ \t
 id = "public-post-escaped"
 description = "Assignment inside an escaped string, as in JSON held in JSON"
 regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption)[_-]?key)[\w-]*|[\w-]*pass)\\["'][ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*\\["']([^"'\\\n]{4,})\\["']'''
+
+[[rules]]
+id = "public-post-discord-webhook"
+description = "Discord webhook URL token"
+regex = '''(?i)\bdiscord(?:app)?\.com/api(?:/v[0-9]+)?/webhooks/[0-9]+/([\w-]{16,})'''
+
+# As in the prose rules, a bare word here needs a digit or symbol, so `password for root is required` stays.
+[[rules]]
+id = "public-post-password-for"
+description = "password for USER is value"
+regex = '''(?i)\b(?:password|passphrase)[ \t]+for[ \t]+[^\s:=]{1,60}(?:[ \t]+(?:is|was):?|[ \t]*[:=])[ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|`([^`\n]{4,})`|([^\s"'`$<>{}()]*[0-9@#%^+~$&*][^\s"'`<>{}()]*[^\s"'`<>{}(),.;:]))'''
+
+[[rules]]
+id = "public-post-sql-password"
+description = "SQL PASSWORD('value')"
+regex = '''(?i)\bpassword[ \t]*\([ \t]*(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})')'''
+
+[[rules]]
+id = "public-post-mysqladmin-password"
+description = "mysqladmin password NEW"
+regex = '''\b(?:mysqladmin|mariadb-admin)\b[^\n|;&]*?[ \t]password[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+[[rules]]
+id = "public-post-client-flag"
+description = "redis-cli -a and docker login -p"
+regex = '''\b(?:redis-cli\b[^\n|;&]*?[ \t]-a|docker[ \t]+login\b[^\n|;&]*?[ \t]-p)[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+[[rules]]
+id = "public-post-chpasswd"
+description = "user:value piped or fed to chpasswd"
+regex = '''\b(?:echo|printf)[ \t]+(?:-[a-zA-Z]+[ \t]+)?(?:"[\w.-]+:((?:\\.|[^"\\\n$]){4,}?)(?:\\n)?"|'[\w.-]+:((?:\\.|[^'\\\n]){4,}?)(?:\\n)?'|[\w.-]+:([^\s"'`$|]{4,}))[ \t]*\|[^\n|;&]*?\bchpasswd\b'''
+
+[[rules]]
+id = "public-post-htpasswd"
+description = "htpasswd -b FILE USER value, or -nb USER value"
+regex = '''\bhtpasswd[ \t]+(?:-[a-zA-Z0-9]+[ \t]+)*?(?:-[a-zA-Z]*n[a-zA-Z]*b[a-zA-Z]*|-[a-zA-Z]*b[a-zA-Z]*n[a-zA-Z]*|-[a-mo-zA-Z]*b[a-mo-zA-Z]*(?:[ \t]+-[a-zA-Z0-9]+)*[ \t]+[^\s-]\S*)[ \t]+(?:-[a-zA-Z0-9]+[ \t]+)*[^\s-]\S*[ \t]+(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()-][^\s"'`]{3,}))'''
+
+# `pwd:` often names a folder, so a value that starts like a path or a variable stays.
+[[rules]]
+id = "public-post-pwd-colon"
+description = "pwd: value"
+regex = '''(?im)\bpwd[ \t]*:[ \t]+(?:"([^"/~$\\\n.][^"\\\n]{3,})"|'([^'/~$\\\n.][^'\\\n]{3,})'|([^\s"'`$<>{}()/~.\[\\-][^\s"'`/]{3,})(?:[ \t\r]|$))'''
+
+[[rules]]
+id = "public-post-lftp"
+description = "lftp -u user,value"
+regex = '''\blftp\b[^\n|;&]*?[ \t]-u[ \t]*(?:"[^",\n]+,((?:\\.|[^"\\\n]){4,})"|'[^',\n]+,((?:\\.|[^'\\\n]){4,})'|[^\s,"']+,(?:"((?:\\.|[^"\\\n]){4,})"|'((?:\\.|[^'\\\n]){4,})'|([^\s"'`$<>{}()][^\s"'`]{3,})))'''

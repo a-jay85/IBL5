@@ -278,6 +278,9 @@ SH
 
 chmod +x "$STUBBIN"/*
 
+# The caller's value would override the fake HOME.
+unset AUTOMOUSE_STATE_DIR
+
 # ── Case plumbing ─────────────────────────────────────────────────────────────
 begin_case() {
     CASE="$1"

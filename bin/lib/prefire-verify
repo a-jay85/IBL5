@@ -393,7 +393,7 @@ stage_matrix() {
 
     rows=$(plan_matrix_rows "$PLAN"); rows_rc=$?
     if [ "$rows_rc" -eq 2 ]; then
-        say "FAIL plan has no Verification Matrix; no evidence to check" >&2
+        say "FAIL plan has no Verification Matrix, or a code fence hides its rows; no evidence to check" >&2
         return 1
     fi
     # row_runs_in_ci reads the whole row set to tell whether another row reads

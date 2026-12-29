@@ -57,6 +57,7 @@ PLAN_SURFACE_ENTRIES = (
     ".claude/skills/plan/",
     ".claude/review-shared/_plan-verification.md",
     ".claude/review-shared/_plan-verification-detail.md",
+    ".claude/review-shared/_engineering-principles.md",
     ".claude/agents/plan-architect.md",
     ".claude/agents/plan-architect-sonnet.md",
     ".claude/agents/plan-architect-xhigh.md",
@@ -66,6 +67,25 @@ PLAN_SURFACE_ENTRIES = (
     "bin/lib/plan-",
     "bin/lib/critical-files.sh",
     "bin/lib/deleted-guards",
+    "bin/lib/post-merge-rows.sh",
+    "bin/lib/workflow-wiring.sh",
+    "bin/lib/vr-closed-modules.tsv",
+    "bin/lib/worktree-lock.sh",
+    "bin/lib/claim-file.sh",
+    "bin/outcome-verdict",
+    "bin/lib/outcome-exempt.txt",
+    "tools/postplan-harness/harness/outcome_verdict.py",
+    # bin/check-plan gate [JCL] imports jsb_proof, which imports the rest.
+    "tools/postplan-harness/harness/armable.py",
+    "tools/postplan-harness/harness/classify.py",
+    "tools/postplan-harness/harness/jsb_proof.py",
+    "tools/postplan-harness/harness/manual_html.py",
+    "tools/postplan-harness/harness/manual_rows.py",
+    "tools/postplan-harness/harness/planfile.py",
+    "tools/postplan-harness/harness/sql_comments.py",
+    "tools/postplan-harness/harness/sql_equivalence.py",
+    "tools/postplan-harness/harness/state.py",
+    "tools/postplan-harness/harness/trace_pinned.py",
 )
 
 
@@ -504,7 +524,7 @@ class PlanScore:
 
 
 def has_required_sections(plan_text: str) -> bool:
-    return (re.search(r"^## Verification Matrix\b", plan_text, re.M) is not None
+    return (re.search(r"^## Verification Matrix\b", plan_text, re.M) is not None  # fence-blind-ok: eval score only; gates no plan
             and re.search(r"^## Critical Files\b", plan_text, re.M) is not None
             and _PHASE_HEADING_RE.search(plan_text) is not None)
 
@@ -776,23 +796,39 @@ def _tail(text: str, n: int = 5) -> str:
     return " | ".join(text.strip().splitlines()[-n:])
 
 
-def overlay_probe(root: Path, corpus: dict) -> list[str]:
-    """Clone at the first case's base, overlay today's surface, run both gates on a canned plan."""
-    if not corpus["cases"]:
-        return []
-    first = sorted(corpus["cases"], key=lambda c: c["id"])[0]
+# Bash prints "<script>: line <n>: ..." for a failed source, an unset variable or a
+# missing command, and the script can still exit 0 afterwards.
+_SHELL_ERROR_RE = re.compile(
+    r"^\S*bin/\S+: line \d+: .+$|^.*can(?:'t|not) open (?:source )?file.*$|^Traceback .*$", re.M)
+
+
+def shell_errors(stderr: str) -> list[str]:
+    return _SHELL_ERROR_RE.findall(stderr)
+
+
+def probe_base(root: Path, base_sha: str) -> list[str]:
+    """Clone at base_sha, overlay today's surface, run both gates on a canned plan."""
     errors: list[str] = []
-    with ReplayClone(root, first["base_sha"]) as rc:
+    with ReplayClone(root, base_sha) as rc:
         overlay_surface(root, rc.root)
         plan = rc.plans_dir / "canned-plan.md"
         shutil.copy2(root / CANNED_PLAN, plan)
         for tool in ("bin/check-plan", "bin/check-plan-staleness"):
             r = subprocess.run([str(rc.root / tool), str(plan)], cwd=str(rc.root),
                                capture_output=True, text=True, env=_base_env())
-            if r.returncode != 0:
-                errors.append(f"overlay probe: {tool} rc={r.returncode}: "
-                              f"{_tail(r.stderr or r.stdout)}")
+            bad = shell_errors(r.stderr)
+            if r.returncode != 0 or bad:
+                detail = " | ".join(bad[:5]) if bad else _tail(r.stderr or r.stdout)
+                errors.append(f"overlay probe: {tool} rc={r.returncode}: {detail}")
     return errors
+
+
+def overlay_probe(root: Path, corpus: dict) -> list[str]:
+    """Probe the first case's base. A shell error fails it even when the gate exits 0."""
+    if not corpus["cases"]:
+        return []
+    first = sorted(corpus["cases"], key=lambda c: c["id"])[0]
+    return probe_base(root, first["base_sha"])
 
 
 # ---------------------------------------------------------------------------

@@ -843,6 +843,10 @@ OUT=$(cd "$R" && "$LIB" local "$NMX_PLAN" 2>"$TMP/nmx.err"); RC=$?
 chk "exits 3 (got $RC)" eq "$RC" 3
 chk "stderr names the missing matrix" has "$(cat "$TMP/nmx.err")" "FAIL plan has no Verification Matrix"
 chk "stdout is empty" eq "$OUT" ""
+cp "$REPO_ROOT/bin/fixtures/fence-aware-matrix/rows-unclosed.plan.txt" "$NMX_PLAN"
+OUT=$(cd "$R" && "$LIB" local "$NMX_PLAN" 2>"$TMP/nmx.err"); RC=$?
+chk "a plan with fenced rows exits 3 (got $RC)" eq "$RC" 3
+chk "stderr says a fence hides the rows" has "$(cat "$TMP/nmx.err")" "or a code fence hides its rows"
 end_case
 
 # A stub curl on PATH logs the arguments it got and exits 0, so ci can run

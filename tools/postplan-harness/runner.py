@@ -42,8 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, gatefix, gitutil, history_shape, holdrepeat, how_to_revert, llm_calls,
-                     manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, rebase_cause, rules_budget_carveout,
-                     same_run_threads, schemas, scope_conformance, statefile, usage_pause)
+                     manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, public_cut, rebase_cause, rules_budget_carveout,
+                     same_run_threads, schemas, scope_conformance, secret_scan, statefile, usage_pause)
 from harness import labels
 from harness.labels import NON_HOLDING_LABELS
 from harness import conflict_report
@@ -90,6 +90,7 @@ from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
 from harness import slim_reuse, slim_review
+from harness import sticky_mask
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import golden_reason_usable, locate_plan, plan_candidates
@@ -97,13 +98,13 @@ from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import visible_text
 from harness import baseline_guard
-from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
+from harness.state import (OUTPUT_KEEP, PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
 from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, RULE_OVER_MARKER, SKILL_OVER_MARKER,
                                     ReplayGit, classify_local_gate_denial,
-                                    is_stale_base, is_stale_lease,
+                                    cut_output, is_stale_base, is_stale_lease,
                                     DEAD_GLOB_MARKER, STUB_POINTER_MARKER,
                                     UNCOVERED_FILE_MARKER,
                                     UNLISTED_RULE_MARKER, MISSING_RULE_MARKER)
@@ -261,7 +262,7 @@ def _recheck_manual_rows(llm, probe, plan, cls, log, res) -> list:
             log(f"phase6 recheck: row {n} demoted via {argv}")
             res.manual_demotions.append({"row": n, "argv": argv, "exit_ok": True})
         else:
-            log(f"phase6 recheck: row {n} held via {argv} ({detail[:80]})")
+            log(f"phase6 recheck: row {n} held via {argv} ({cut_output(detail, 80)})")
             surviving.append(row)
     return surviving
 
@@ -288,8 +289,9 @@ def _record_failure_context(res: RunResult, e: HarnessError) -> None:
     """Copy the failing command and its output tail from a HarnessError onto the result.
     Both fields are redacted before storage. res.error stays raw in memory for the
     classifiers; _finish redacts it when writing result.json."""
-    res.error_cmd = _redact(e.cmd) or None
-    res.error_output_tail = _redact(e.output) or None
+    res.error_cmd = public_cut.stored(e.cmd) or None
+    # Mask the whole output, then keep its tail: a cut can leave half a secret behind.
+    res.error_output_tail = public_cut.stored(e.full_output, OUTPUT_KEEP) or None
 
 
 
@@ -674,7 +676,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # ---- Phase 4.5: pre-existing trusted review threads --------------
         # Runs first, so Phase 5, 5.0 and 5.5 all read the fixed tree.
-        # Never blocks the run: only gate-path-edit, push-failed and remote-unreachable propagate.
+        # Never blocks the run: only gate-path-edit, secret-scan, push-failed and
+        # remote-unreachable propagate.
         head_before_45 = git.head()
         res.thread_ingestion = _run_thread_ingestion_phase(
             gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, res,
@@ -1197,7 +1200,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.final_pr_state = "MERGED"
             why = merged.get("why") or "diff vs origin/master is empty"
             log(f"already-shipped: {why} and PR #{res.pr_number} is MERGED; "
-                f"suppressing {e.kind} ({(e.detail or '')[:120]})")
+                f"suppressing {e.kind} ({cut_output(e.detail, 120)})")
         else:
             res.terminal = TerminalState.FAILED
             res.error = f"{e.kind}: {e.detail}"
@@ -1456,7 +1459,8 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
     """Phase 4.5 wrapper: same commit/push injection as the Phase 5.5 remediation.
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
-    disagree; nothing downstream can reason about the head) and remote-unreachable
+    disagree; nothing downstream can reason about the head), secret-scan (the refused
+    commit stays local) and remote-unreachable
     (GitHub is down; the run must reach exit 76). With `before_push` (the thread rescue)
     any other push error also becomes push-failed: auto-merge is already off and the local
     fix commit is not on the remote, so a swallowed error would read as a pushed fix.
@@ -1476,7 +1480,8 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
                 pushed["head"] = head or git.head()
             return head
         except HarnessError as e:
-            if before_push is None or e.kind in ("push-failed", "remote-unreachable"):
+            if before_push is None or e.kind in ("push-failed", "remote-unreachable",
+                                                 "secret-scan"):
                 raise
             raise HarnessError("push-failed", f"thread-rescue push {e.kind}: {e.detail}") from e
         except Exception as e:
@@ -1493,18 +1498,20 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
             include_outdated=True,   # Phase 4.5 re-runs drain outdated trusted threads left by earlier runs
             commit=lambda msg: _commit_with_gate_fix(
                 git, worktree, msg, log, phase="phase4.5", llm=llm, res=res, ledger=True),
+            scan=lambda pre: (secret_scan.scan_commits(worktree or ".", pre)
+                              if isinstance(git, LiveGit) else ""),
             push=_push)
     except HarnessError as e:
-        if e.kind in ("gate-path-edit", "push-failed", "remote-unreachable"):
+        if e.kind in ("gate-path-edit", "push-failed", "remote-unreachable", "secret-scan"):
             raise
         log(f"phase4.5: thread ingestion failed ({e.kind}: {e.detail}); continuing, "
             "condition (11) keeps the hold")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
-               "error": _redact(f"{e.kind}: {e.detail}")}
+               "error": public_cut.stored(f"{e.kind}: {e.detail}")}
     except Exception as e:  # noqa: BLE001 - never block the run on this step
         log(f"phase4.5: thread ingestion failed ({e!r}); continuing")
         out = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None,
-               "error": _redact(repr(e))}
+               "error": public_cut.stored(repr(e))}
     if outcome_log_path:
         try:
             rows = gh.review_threads_all(pr)
@@ -1558,6 +1565,7 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                 log(f"{phase}: {r.evidence}; nothing to push")
                 return r.remote_sha
     for attempt in range(1, _MAX_PUSH_RETRIES + 1):
+        _scan_unpublished(git, phase, worktree)
         try:
             git.push()
             return git.head()
@@ -1575,7 +1583,7 @@ def _push_with_lease_retry(git, log, phase: str, *, pr=None, worktree=None,
                 raise HarnessError(
                     "push-retry-cap",
                     f"{phase}: {why} after {_MAX_PUSH_RETRIES} push attempts: "
-                    f"{(e.detail or '')[:300]}")
+                    f"{cut_output(e.detail, 300)}")
             log(f"{phase}: {why} (attempt {attempt}/{_MAX_PUSH_RETRIES}) — "
                 "refetch, re-rebase, re-prove")
             snap = (_lease_snapshot(git, run_git=run_git)
@@ -1601,7 +1609,7 @@ def _commit_with_adr_draft(git, log, phase: str, *, llm, worktree, out_dir, res)
     # Synthesised to carry the hook's marker, so classify_local_gate_denial() reads
     # "adr" on it exactly as it would on the real bin/pre-commit-hook denial.
     denial = HarnessError("local-gate",
-                          f"{phase}: pre-commit-adr-gate: {out.strip()[:300]}")
+                          f"{phase}: pre-commit-adr-gate: {cut_output(out.strip(), 300)}")
     if res.adr_drafted:
         log(f"{phase}: ADR denial after this run's one draft ({res.adr_path}) "
             "- failing closed")
@@ -1615,14 +1623,14 @@ def _commit_with_adr_draft(git, log, phase: str, *, llm, worktree, out_dir, res)
                                   commit=False)
     except HarnessError as e2:
         if e2.kind in (SUBPROCESS_TIMEOUT, PRECOMMIT_HANG):
-            log(f"{phase}: ADR draft step timed out: {(e2.detail or '')[:300]}")
+            log(f"{phase}: ADR draft step timed out: {cut_output(e2.detail, 300)}")
             raise
         if e2.kind == "adr-draft-gate" and "|" in (e2.detail or ""):
             # staged, then adr-check still failed: record the path for the DM
             rel, _sha, _ = e2.detail.split("|", 2)
             res.adr_drafted, res.adr_path = True, rel
             res.adr_draft_model = adr_draft.MODEL_MAP[adr_draft.ADR_DRAFT_MODEL]
-        log(f"{phase}: ADR draft failed ({e2.kind}): {(e2.detail or '')[:300]} "
+        log(f"{phase}: ADR draft failed ({e2.kind}): {cut_output(e2.detail, 300)} "
             "- failing closed")
         raise denial from e2
     res.adr_drafted, res.adr_path, res.adr_draft_model = (
@@ -1653,25 +1661,29 @@ def _push_with_adr_draft(git, log, phase: str, *, llm, worktree, out_dir, res,
         log(f"{phase}: local-gate denial classified as adr - drafting ADR "
             f"(model={adr_draft.MODEL_MAP[adr_draft.ADR_DRAFT_MODEL]})")
         plan_path = res.plan.path if (res.plan and res.plan.found) else None
+        pre_draft = git.head() if isinstance(git, LiveGit) else ""
         try:
             drafted = adr_draft.draft(llm, git, worktree, out_dir, log,
                                       phase=phase, plan_path=plan_path)
         except HarnessError as e2:
             if e2.kind in (SUBPROCESS_TIMEOUT, PRECOMMIT_HANG):
-                log(f"{phase}: ADR draft step timed out: {(e2.detail or '')[:300]}")
+                log(f"{phase}: ADR draft step timed out: {cut_output(e2.detail, 300)}")
                 raise
             if e2.kind == "adr-draft-gate" and "|" in (e2.detail or ""):
                 # committed, then adr-check still failed: record the path for the DM
                 rel, sha, _ = e2.detail.split("|", 2)
                 res.adr_drafted, res.adr_path = True, rel
                 res.adr_draft_model = adr_draft.MODEL_MAP[adr_draft.ADR_DRAFT_MODEL]
-            log(f"{phase}: ADR draft failed ({e2.kind}): {(e2.detail or '')[:300]} "
+                # The draft is committed and the outer gate fixer may still push it.
+                _scan_before_push(git, phase, pre_draft, worktree)
+            log(f"{phase}: ADR draft failed ({e2.kind}): {cut_output(e2.detail, 300)} "
                 "- failing closed")
             raise e from e2
         res.adr_drafted, res.adr_path, res.adr_draft_model = (
             True, drafted.path, drafted.model)
         log(f"{phase}: ADR drafted at {drafted.path} model={drafted.model} "
             f"commit={drafted.sha[:12]} - re-pushing once")
+        _scan_before_push(git, phase, pre_draft, worktree)
         try:
             return _push_with_lease_retry(git, log, phase, pr=pr, worktree=worktree)
         except HarnessError as e3:
@@ -1683,6 +1695,46 @@ def _push_with_adr_draft(git, log, phase: str, *, llm, worktree, out_dir, res,
 
 
 _GATE_FIX_PUSH_SUBJECT = "chore: auto-fix local pre-push gate denial"
+
+
+def _scan_before_push(git, phase: str, base: str, worktree) -> None:
+    """Secret-scan base..HEAD before pushing a commit the harness wrote on its own.
+    Raises HarnessError("secret-scan"), which every caller lets end the run."""
+    if not isinstance(git, LiveGit):
+        return
+    problem = secret_scan.scan_commits(worktree or ".", base)
+    if problem:
+        raise HarnessError("secret-scan", f"{phase}: {problem}; the commit stays local")
+
+
+_DOC_STALENESS_SUBJECT = "chore: auto-remediate doc staleness"
+
+# Every commit subject the harness uses for agent or remediation edits. A new one goes here.
+_AGENT_SUBJECT = re.compile("|".join((
+    r"fix\(review\): address thread ",
+    re.escape(_GATE_FIX_PUSH_SUBJECT),
+    r"docs: add ADR-\S+ .*\(drafted by the post-plan harness\)",
+    re.escape(cifix.CI_FIX_COMMIT_MSG).replace(re.escape("{n}"), r"\d+"),
+    re.escape(conformance_fix.COMMIT_MSG),
+    re.escape(metafix.META_FIX_COMMIT_MSG),
+    re.escape(prosefix.PROSE_FIX_COMMIT_MSG),
+    re.escape(_DOC_STALENESS_SUBJECT),
+)))
+
+
+def _scan_unpublished(git, phase: str, worktree) -> None:
+    """Secret-scan every commit this push would publish. A refused commit stays on the local
+    branch, so this check, which every push goes through, is what stops the next run from
+    pushing it. Raises HarnessError("secret-scan")."""
+    if not isinstance(git, LiveGit) or not git.push_remote:
+        return
+    problem = secret_scan.scan_unpublished(worktree or git.worktree, git.branch(),
+                                           remote=git.push_remote,
+                                           agent_subject=_AGENT_SUBJECT)
+    if problem:
+        raise HarnessError("secret-scan",
+                           f"{phase}: {problem}; nothing was pushed. Take it out of every "
+                           "unpushed commit on this branch, then re-run")
 
 
 def _publish_gate_fix(gh, pr, res, log) -> None:
@@ -1721,7 +1773,9 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
             log(f"{phase}: gate fixer {outcome.status} - failing closed")
             raise
         try:
+            pre_fix = git.head() if isinstance(git, LiveGit) else ""
             fix_commit = git.commit_all(f"{_GATE_FIX_PUSH_SUBJECT}\n\n{_GATE_FIX_NOTE}")
+            _scan_before_push(git, phase, pre_fix, worktree)
             pushed = _push_with_lease_retry(git, log, phase, pr=pr, worktree=worktree)
         except HarnessError as e2:
             res.gate_fix = gatefix.record_of(outcome, phase=phase, retry="denied")
@@ -1923,12 +1977,14 @@ def _phase7_stop(log, trail: list[str], attempt: int, sha, stage: str,
     "llm", "commit" or "push". `local_sha` is the local ci-fix commit, named in
     the unpushed-commit line. Returns the `last` outcome token."""
     last = f"error:{e.kind}"
-    tail = " | ".join(_error_tail(e.output or e.detail))
+    tail = " | ".join(_error_tail(e.full_output or e.detail))
     log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
         f"outcome={last} stage={stage} sha={str(sha)[:8]}")
     log(f"phase7 ci-fix {stage}-time denial: {tail or '(no output captured)'}")
     trail.append(f"attempt {attempt}: {last} ({stage}-time): {tail or 'no output captured'}")
-    if stage in ("commit", "push"):
+    if stage == "commit":
+        log("ci-fix: no commit was made; the edits are uncommitted in the worktree")
+    elif stage == "push":
         log("ci-fix commit is LOCAL and unpushed; "
             "the next bin/post-plan-now run ships it"
             + (f" ({str(local_sha)[:12]})" if local_sha else ""))
@@ -2550,7 +2606,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
                 except HarnessError as e:
-                    if e.kind in gitutil.REMOTE_HEAD_KINDS:
+                    if e.kind in (*gitutil.REMOTE_HEAD_KINDS, "secret-scan"):
                         raise
                     if _cifix_plan_rows_refused(e, log):
                         last = "plan-rows"
@@ -2669,7 +2725,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     cifix.CI_FIX_COMMIT_MSG.format(n=attempt), log, phase="phase7",
                     llm=llm, res=res, ledger=True)
         except HarnessError as e:
-            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX):
+            if e.kind in (*gitutil.REMOTE_HEAD_KINDS, _PR_MERGED_MID_FIX, "secret-scan"):
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
@@ -2753,7 +2809,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         sha = pushed if pushed and pushed != head_before else pre_push_head
                         _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
                 except HarnessError as push_err:
-                    if push_err.kind in gitutil.REMOTE_HEAD_KINDS:
+                    if push_err.kind in (*gitutil.REMOTE_HEAD_KINDS, "secret-scan"):
                         raise
                     if _cifix_plan_rows_refused(push_err, log):
                         last = "plan-rows"
@@ -3168,7 +3224,21 @@ def _sticky_review_key(gh, pr, reviewed_tree, log) -> tuple[str, str] | None:
 def _write_sticky(gh, pr, body: str, log) -> str:
     """Write the sticky, then re-run All checks settled for the PR (ADR-0328 addendum
     2026-12-15). A write error propagates as before. A failed dispatch is logged only.
-    Returns what `gh.pr_sticky_verdict` returned."""
+    Returns what `gh.pr_sticky_verdict` returned.
+
+    The whole body is masked here, because callers add reasons and review text of any length.
+    The harness's own marker text is scanned and kept (harness/sticky_mask.py).
+    A scan that ran masks every finding it can place, also when another one has no place.
+    Only when the scan did not run at all is the body posted with just the token patterns
+    masked: withholding it would drop the hold lines that keep a held PR from merging."""
+    try:
+        body = sticky_mask.mask(body)
+    except secret_scan.SecretNotLocated as exc:
+        body = exc.masked
+        log(f"sticky: one finding has no place in the text for PR #{pr}; every other one is masked")
+    except secret_scan.ScanUnavailable as exc:
+        body = sticky_mask.redact(body)
+        log(f"sticky: secret scan could not run for PR #{pr} ({exc}); token patterns masked only")
     result = gh.pr_sticky_verdict(pr, body)
     dispatch = getattr(gh, "dispatch_settle", None)
     if dispatch is None:
@@ -3790,7 +3860,7 @@ def _pr_copy(llm, git, gh, fixture, slug, cls, plan, log, files=None,
     except HarnessError as e:
         if e.kind != "llm-invalid-output":
             raise
-        log(f"phase2: pr-copy DEGRADED ({(e.detail or '')[:200]}) — using commit subject")
+        log(f"phase2: pr-copy DEGRADED ({cut_output(e.detail, 200)}) — using commit subject")
     subject = git.branch_head_subject()
     if not re.match(r"^[a-z]+(\([^)]*\))?!?:", subject):
         # No conventional subject to borrow. feat: is the fail-closed type: it trips the
@@ -3910,7 +3980,7 @@ def _check_backlog_closes(gh, pr, plan, log, res=None) -> None:
             res.backlog_closes = ", ".join(f"backlog#{n}" for n in nums) or "none"
             log(f"phase6: backlog closes on merge: {res.backlog_closes}")
     except Exception as e:
-        log(f"phase2: backlog-closes self-check skipped ({str(e)[:120]})")
+        log(f"phase2: backlog-closes self-check skipped ({cut_output(str(e), 120)})")
         return
 
 
@@ -4315,7 +4385,7 @@ def run_meta_checks_local(git, repo_root, base, log, *, body_file=None, live=Tru
     rc = result.returncode
     if rc == 3:
         raise HarnessError("local-gate",
-                           f"meta-checks filter-parse failure: {(result.stderr or '').strip()[:200]}",
+                           f"meta-checks filter-parse failure: {cut_output((result.stderr or '').strip(), 200)}",
                            cmd=" ".join(argv), output=(result.stderr or ""))
     if rc == 0:
         try:
@@ -4327,13 +4397,13 @@ def run_meta_checks_local(git, repo_root, base, log, *, body_file=None, live=Tru
     # os.path.exists (not isdir) because .git is a regular file in bin/wt-new worktrees
     worktree = repo_root if os.path.exists(os.path.join(repo_root, ".git")) else None
     if worktree and _remediate_doc_staleness(worktree, git, log) > 0:
-        git.commit_all(f"chore: auto-remediate doc staleness\n\n{_REMEDIATION_NOTE}")
+        git.commit_all(f"{_DOC_STALENESS_SUBJECT}\n\n{_REMEDIATION_NOTE}")
         result2 = subprocess.run(argv, cwd=repo_root, capture_output=True, text=True)
         last_result = result2
         rc2 = result2.returncode
         if rc2 == 3:
             raise HarnessError("local-gate",
-                               f"meta-checks filter-parse failure: {(result2.stderr or '').strip()[:200]}",
+                               f"meta-checks filter-parse failure: {cut_output((result2.stderr or '').strip(), 200)}",
                                cmd=" ".join(argv), output=(result2.stderr or ""))
         if rc2 == 0:
             try:
@@ -4366,7 +4436,7 @@ def run_meta_checks_local(git, repo_root, base, log, *, body_file=None, live=Tru
     if failures_out is not None:
         # bin/run-meta-checks-local prints one interleaved stream, so every failing
         # name carries the same tail excerpt -- the same thing a human reads.
-        excerpt = output[-META_CHECK_OUTPUT_CAP:]
+        excerpt = cut_output(output, META_CHECK_OUTPUT_CAP, tail=True)
         failures_out.extend({"name": n, "output": excerpt} for n in (names or ["unknown"]))
     try:
         with open(flag, "w") as fh:
@@ -4448,8 +4518,8 @@ def _attempt_gate_fix(e, *, llm, worktree, res, log, phase):
         return None
     log(f"{phase}: local-gate denial at {e.cmd or 'git'} - running one headless "
         f"gate fixer (model={gatefix.GATEFIX_MODEL})")
-    return gatefix.attempt_gate_fix(llm, worktree, gate_text=e.detail or "",
-                                    failed_cmd=e.cmd or "git", log=log, redact=_redact)
+    return gatefix.attempt_gate_fix(llm, worktree, gate_text=e.full_output or e.detail or "",
+                                    failed_cmd=e.cmd or "git", log=log)
 
 
 def _head_sha(worktree) -> str:
@@ -4487,6 +4557,13 @@ def _commit_with_gate_fix_unrecorded(git, worktree, message, log, phase="phase2"
             res.gate_fix = gatefix.record_of(outcome, phase=phase, retry="not-run")
             log(f"{phase}: gate fixer {outcome.status} - failing closed")
             raise
+        # This retry keeps the caller's subject, which _AGENT_SUBJECT may not match.
+        config = sorted(set(outcome.files) & set(secret_scan.SCAN_CONFIG_FILES))
+        if config:
+            res.gate_fix = gatefix.record_of(outcome, phase=phase, retry="not-run")
+            raise HarnessError("secret-scan",
+                               f"{phase}: the gate fixer changed the secret-scan config "
+                               f"({', '.join(config)}). Revert that edit before you re-run")
         try:
             retried = git.commit_all(f"{message}\n\n{_GATE_FIX_NOTE}")
         except HarnessError as e2:
@@ -4543,7 +4620,7 @@ def _commit_with_gate_remediation(git, worktree: str | None, message: str, log,
             if e2.kind != "local-gate":
                 raise
             log("phase2: doc-staleness remediation did not clear the gate "
-                f"(retry denial: {(e2.detail or '')[:200]}) - failing closed")
+                f"(retry denial: {cut_output(e2.detail, 200)}) - failing closed")
             raise e from None
 
 
@@ -4679,7 +4756,7 @@ def _finish(res: RunResult, out_dir: str) -> RunResult:
 _FAIL_CLOSED_KINDS = ("rebase-conflict", "local-gate", *gitutil.REMOTE_HEAD_KINDS,
                       "llm-usage-limit", "llm-auth-expired",
                       "usage-pause-unconfirmed", "usage-pause-dirty", "base-resolve",
-                      SUBPROCESS_TIMEOUT, PRECOMMIT_HANG)
+                      "secret-scan", SUBPROCESS_TIMEOUT, PRECOMMIT_HANG)
 PAUSE_EXIT = 75   # ADR-0143 reserved pause exit; only with an S marker on disk
 REMOTE_UNREACHABLE_EXIT = 76   # remote-unreachable: GitHub unreachable; no skill fallback
 
@@ -4869,41 +4946,17 @@ _TAIL_LINE_LEN = 160
 _TAIL_MAX = 300
 _CMD_MAX = 160
 
-# A character of a value after `bearer`, and what may stand between the two.
-_VALUE = r"""(?:[^\s"'`<>\[\](){}\\,]|\\/)"""
-_GLUE = r"""(?:\\(?:u[0-9a-f]{4}|[nrt])|[\s:\\"'`<\[({]|=>?|[\])}](?=\s*[:=]))"""
-
-# No rule needs a word edge: in JSON a line break is `\n`, so an `n` stands before the
-# secret. `*` counts as a part of a value, so one the scan masked only in part goes whole.
-_REDACT_RULES = (
-    (re.compile(r"(:(?:\\?/){2})[^/\s]+@"), r"\1***@"),
-    # After a letter, as in `highs_leaderboard_pagination`, the rest must hold a capital, a digit
-    # or a `*`. Every token does. The letter of an escape such as `\n` does not count.
-    (re.compile(r"(?:(?<![A-Za-z])|(?<=\\[A-Za-z])|(?=gh[pousr]_[a-z_.-]{0,200}[A-Z0-9*]))"
-                r"gh[pousr]_[A-Za-z0-9_.*-]{20,}"), "***"),
-    (re.compile(r"github_pat_[A-Za-z0-9_*]{20,}"), "***"),
-    # The word `token` stays when a value follows it: gitleaks needs it as a key name. After
-    # only blanks, the next word counts as a value if it has a digit or 20 characters.
-    (re.compile(rf"""(?i)(bearer(?:(?:{_GLUE}+|[_-]?)tokens?(?:\s*(?!\s){_GLUE}+"""
-                rf"""|\s+(?={_VALUE}*\d|{_VALUE}{{20}}))|{_GLUE}+"""
-                rf"""|(?={_VALUE}{{0,30}}\d)(?={_VALUE}{{20}}))){_VALUE}+"""), r"\1***"),
-)
 _STAGE_RE = re.compile(r"\b(phase\d+(?:\.\d+)?[a-z]?|rebase-only)\b")
 
 
-def _redact(text: str) -> str:
-    """Strip credentials from text that is about to reach the RESULT line, block, or DM.
-    Invisible characters go first, because a rule cannot see a value past one."""
-    text = visible_text.plain(text)
-    for pattern, repl in _REDACT_RULES:
-        text = pattern.sub(repl, text)
-    return text
+_redact = public_cut.redact
 
 
 def _error_tail(text: str | None) -> list[str]:
-    """Last few non-empty lines of `text`, redacted and bounded. Hooks and git print
-    the deciding line last, so the tail (not the head) is what a reader needs."""
-    lines = [" ".join(ln.split()) for ln in _redact(text or "").splitlines()]
+    """Last few non-empty lines of `text`, masked and bounded. Hooks and git print
+    the deciding line last, so the tail (not the head) is what a reader needs.
+    The mask reads the whole text first: a cut or joined line can hide a secret from it."""
+    lines = [" ".join(ln.split()) for ln in public_cut.mask(text).splitlines()]
     lines = [ln for ln in lines if ln][-_TAIL_LINES:]
     lines = [ln if len(ln) <= _TAIL_LINE_LEN else "…" + ln[-(_TAIL_LINE_LEN - 1):]
              for ln in lines]
@@ -4915,8 +4968,8 @@ def _error_tail(text: str | None) -> list[str]:
 
 
 def _cmd_text(cmd: str | None) -> str:
-    """Redacted, flattened command, cut to its head (the subcommand comes first)."""
-    flat = " ".join(_redact(cmd or "").split())
+    """Masked, flattened command, cut to its head (the subcommand comes first)."""
+    flat = " ".join(public_cut.mask(cmd).split())
     return flat if len(flat) <= _CMD_MAX else flat[:_CMD_MAX - 1] + "…"
 
 
@@ -5134,7 +5187,7 @@ def human_block(res: RunResult, rc: int, worktree: str, log_path: str) -> str:
         if res.error_kind == "rebase-conflict" and res.block_cause:
             lines.append("Cause: " + " ".join(res.block_cause.split()))
         if res.error_kind == "rebase-conflict" and res.conflict_fix_summary:
-            clean = "".join(ch for ch in " ".join(res.conflict_fix_summary.split()) if ch.isprintable())[:300]
+            clean = "".join(ch for ch in " ".join(public_cut.mask(res.conflict_fix_summary).split()) if ch.isprintable())[:300]
             lines.append("Headless Sonnet fix: tried once for this head and master tip; the lost-work proof still failed.")
             lines.append("Session summary (untrusted model text): " + clean)
         lines.append(f"Log: {log}")
@@ -5221,7 +5274,7 @@ def _phase2_rebase(git, res, log) -> tuple[str, str]:
         # and merely confirms it in step 7.
         log(f"phase2: CONFLICT_FLAG=set (rebase conflict detected on {git.branch()}) "
             "-- attempting stacked --onto auto-resolution")
-        log(f"phase2: plain-path decline -- {(e.detail or '')[:600]}")
+        log(f"phase2: plain-path decline -- {cut_output(e.detail, 600)}")
         plain_conflicted = getattr(git, "last_conflict_files", ())
         log(f"phase2: conflicted paths (plain rebase) = {', '.join(plain_conflicted) or '-'}")
         if base != "origin/master":
@@ -5899,27 +5952,42 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         return end("not-eligible: thread query failed")  # the tick reads this as "retry"
     head0 = git.head()
     pushed: dict = {"n": 0, "head": None}
+    disarm_tried: list[bool] = []
+
+    def _disarm():
+        disarm_tried.append(True)
+        return _disarm_for_push(gh, pr, log)
+
+    def _report_partial(then):
+        # An earlier thread's fix reached GitHub before this failure. Say so, and get
+        # that head reviewed; auto-merge is already off.
+        info["fixed"] = pushed["n"]
+        info["pushed_head"] = pushed["head"]
+        _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                         state_dir=state_dir, slug=slug)
+        _plan_guard_hold_now(gh, pr, log)
+        _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), then {then}")
+
     try:
         res.thread_ingestion = _run_thread_ingestion_phase(
             gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, res,
             outcome_log_path=os.path.join(_state_dir(out_dir, live, state_dir),
                                           outcome_log.LOG_BASENAME),
             hold_important_declines=True,
-            before_push=lambda: _disarm_for_push(gh, pr, log), pushed=pushed)
+            before_push=_disarm, pushed=pushed)
     except HarnessError as e:
+        if e.kind == "secret-scan" and disarm_tried:
+            # The run still ends on the scan. Tell the owner on the PR first.
+            if pushed["n"]:
+                _report_partial("the secret scan stopped a later commit")
+            else:
+                _decline_arm(gh, pr, log, "the secret scan stopped a thread-rescue commit "
+                             "after auto-merge was turned off")
         if e.kind != "push-failed":
             raise
         log(f"thread rescue: push failed ({e.detail})")
         if pushed["n"]:
-            # An earlier thread's fix reached GitHub before this failure. Say so, and get
-            # that head reviewed; auto-merge is already off.
-            info["fixed"] = pushed["n"]
-            info["pushed_head"] = pushed["head"]
-            _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
-                             state_dir=state_dir, slug=slug)
-            _plan_guard_hold_now(gh, pr, log)
-            _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), "
-                         "then a later push failed")
+            _report_partial("a later push failed")
             return end("partial-push")
         if "disarm" in (e.detail or ""):
             return end("disarm-unconfirmed")
@@ -5993,7 +6061,7 @@ def _hold_reasons_note(res: RunResult) -> str:
     if arm is None or arm.armed or not arm.holds:
         return ""
     text = "; ".join(f"({c.number}) {c.reason or c.name}" for c in arm.holds)
-    text = " ".join(_redact(text).split())
+    text = " ".join(public_cut.mask(text).split())
     if len(text) > HOLD_REASONS_CAP:
         text = text[:HOLD_REASONS_CAP - 1] + "…"
     return f" hold={text}"
@@ -6042,7 +6110,7 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
     # stay ONE line — a watcher reads it with `head -1`, and each newline would
     # otherwise become its own Monitor event.
     def _flat(s: str, limit: int = 300) -> str:
-        s = " ".join((s or "").split())
+        s = " ".join(public_cut.mask(s).split())   # masked first, while its lines are whole
         return s[:limit] + "…" if len(s) > limit else s
 
     if rc == PAUSE_EXIT:
@@ -6116,6 +6184,9 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
                     f"is missing; ERROR terminal=failed kind=usage-pause-unconfirmed. "
                     + (f"{detail} " if detail else "")
                     + "Re-run bin/post-plan-now after the limit resets.")
+        if res.error_kind == "secret-scan":
+            return (f"RESULT: post-plan BLOCKED — the secret scan refused a commit; "
+                    f"ERROR terminal=failed kind=secret-scan. {_flat(res.error or '')}")
         if res.error_kind == "usage-pause-dirty":
             detail = _flat(res.error or "")
             return (f"RESULT: post-plan BLOCKED — usage gate paused a tooled edit mid-run; "
@@ -6335,7 +6406,7 @@ def _note_incomplete_review(res: RunResult, rc: int, gh) -> bool:
         return False
     heads = (res.ci_head, res.slim_review.get("head"))
     head = next((h for h in heads if h and re.fullmatch(r"[0-9a-f]{40}", h)), "unknown")
-    reason = " ".join(_redact(str(why)).split()).replace("<!--", "").replace("-->", "")[:200]
+    reason = " ".join(public_cut.mask(str(why)).split()).replace("<!--", "").replace("-->", "")[:200]
     try:
         gh.post_incomplete_review(
             res.pr_number, f"<!-- slim-review-incomplete: v1 head={head} -->\n"

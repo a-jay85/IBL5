@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Shared Verification Matrix row parser. Sourced by bin/check-plan,
-# bin/cloud-build and bin/lib/prefire-verify. A matrix row is `| N | what | type | timing | location |`.
+# Shared Verification Matrix row parser. Sourced by bin/check-plan, bin/cloud-build,
+# bin/lib/prefire-verify, bin/lib/plan-checks-block and bin/lib/plan-scope-conformance. A matrix row is `| N | what | type | timing | location |`.
 # A pipe inside a cell is written `\|`; it is swapped for a sentinel before the
 # split and restored afterward, so the restored cell is the runnable command.
 
@@ -35,31 +35,131 @@ matrix_split() {
     return 0
 }
 
+# plan_matrix_visible <plan-file | -> prints the plan without its fenced lines.
+# Closer rule is gate T's (_FENCE_STRIP_AWK in bin/check-plan), for ``` and ~~~:
+# a bare run of the opener's character, at least as long as the opener.
+# Opener rule is FENCE_AWK's in bin/cloud-build: an opener may follow list or
+# quote marks, a backtick opener has no other backtick on its line, and a fence
+# opened in a quote ends with that quote.
+# Returns 3, with one reason line on stderr, when a fence hides a real row:
+#   - a fence that hides a matrix row never closes, holds another opener of its
+#     own kind, or runs over the heading that follows the matrix;
+#   - every row under the matrix heading is fenced.
+# A closed fence that holds an example row beside visible rows is dropped, unless it also
+# covers a `## ` line: that text reads the same as an unclosed fence that a later block
+# closes, so it is refused and the reason names the line.
+_PMR_VISIBLE_AWK='
+    function fence_run(s,   t) {
+        run_char = ""
+        if (match(s, /^[ \t]*`+/) || match(s, /^[ \t]*~+/)) {
+            t = substr(s, RSTART, RLENGTH); gsub(/[ \t]/, "", t)
+            run_char = substr(t, 1, 1); return length(t)
+        }
+        return 0
+    }
+    function is_heading(s) { return s ~ /^## / }
+    function is_matrix_heading(s) { return s ~ /^## Verification Matrix/ }  # fence-aware: this walk tracks fences itself
+    function is_matrix_header(s) { return tolower(s) ~ /\|[ \t]*what to verify[ \t]*\|/ }  # fence-aware: this walk tracks fences itself
+    function is_row(s) { return s ~ /^[ \t]*\|[ \t]*[^-:|# \t]/ && !is_matrix_header(s) }
+    # A row with the five cells plan_matrix_rows needs. Under the matrix heading that
+    # function runs it whatever precedes it: a sub-heading, prose or another header.
+    function is_full_row(s) { gsub(/\\[|]/, "", s); sub(/[|][ \t]*$/, "", s); return s ~ /^[|]/ && gsub(/[|]/, "", s) >= 5 }
+    # The first thing wrong with the open fence is the one to report.
+    function spoil(reason) { if (!broken) why = reason; broken = 1 }
+    function judge() { if (!bad_line && hidden > 0 && broken) { bad_line = open_line; bad_rows = hidden; bad_why = why } }
+    # The first row can sit below a blank or comment line, or outside the table. A | line
+    # there is a row of the matrix unless a |---| line follows, which makes it the header
+    # of another table.
+    function settle(s) {
+        if (!pend) return
+        if (s ~ /^[ \t]*\|[ \t:|]*-[ \t:|-]*$/) in_tab = 0
+        else sec_visible++
+        pend = 0
+    }
+    {
+        text = $0
+        if (in_fence && quoted) {
+            if (text ~ /^[ \t]*>/) { quoted = 2; sub(/^[ \t]*>([ \t]*>)*/, "", text) }
+            else if (text ~ /^[ \t]*$/ || (quoted == 2 && text !~ /^[ \t]*(```+|~~~+)[ \t]*$/)) { judge(); in_fence = 0 }
+        }
+        if (!in_fence) {
+            quoted = 0
+            if (match(text, /^[ \t]*(([-*+]|[0-9]+[.)])[ \t]+|>[ \t]*)+/)) {
+                quoted = (substr(text, 1, RLENGTH) ~ />/)
+                text = substr(text, RLENGTH + 1)
+            }
+        }
+        n = fence_run(text)
+        if (!in_fence && run_char == "`" && text ~ /^[ \t]*`+[^`]+`/) n = 0  # a code span
+        if (in_fence) {
+            if (run_char == open_char && n >= fence_len) {
+                if (text ~ /^[ \t]*(`+|~+)[ \t]*$/) { judge(); in_fence = 0; next }
+                spoil("holds another fence opener at line " NR ". Close the fence before that line")
+            }
+            if (is_matrix_heading($0) || is_matrix_header($0)) f_tab = 1
+            else if (is_heading($0)) { if (tab && hidden > 0) spoil("covers the heading at line " NR ". Close the fence before that heading, or move the example out of the matrix section"); f_tab = 0 }
+            if (f_tab && is_row($0)) { hidden++; if (sec) sec_hidden++ }
+            next
+        }
+        if (n >= 3) {
+            in_fence = 1; fence_len = n; open_char = run_char; open_line = NR
+            hidden = 0; broken = 0; f_tab = tab; settle(""); in_tab = 0; next
+        }
+        settle($0)
+        if (is_matrix_heading($0)) { sec = 1; tab = 1; in_tab = 0 }
+        else if (is_heading($0)) { sec = 0; tab = 0 }
+        else if (is_matrix_header($0)) { tab = 1; in_tab = 1; gap = 0; note = 0 }
+        else if (in_tab && (note || $0 ~ /^[ \t]*(<!--|$)/)) { gap = 1; note = ($0 !~ /-->/ && (note || $0 ~ /<!--/)) }
+        else if ($0 !~ /^[ \t]*\|/) in_tab = 0
+        else if (sec && in_tab && is_row($0)) { if (gap) pend = 1; else sec_visible++ }  # a legend table holds no matrix row
+        else if (sec && is_row($0) && is_full_row($0)) pend = 1
+        print
+    }
+    END {
+        settle("")
+        if (in_fence) { broken = 0; spoil("is never closed. Add its closing line"); judge() }
+        if (bad_line) {
+            printf "a code fence opened at line %d hides %d matrix row(s) and %s\n", bad_line, bad_rows, bad_why > "/dev/stderr"
+            exit 3
+        }
+        if (sec_hidden > 0 && sec_visible == 0) {
+            printf "every row under the matrix heading sits inside a code fence\n" > "/dev/stderr"
+            exit 3
+        }
+    }
+'
+plan_matrix_visible() {
+    if [ "$1" = - ]; then awk "$_PMR_VISIBLE_AWK"; else awk "$_PMR_VISIBLE_AWK" < "$1"; fi
+}
+
 # plan_matrix_rows <plan-file> — prints "<num><TAB><command>" for each runnable
 # row of the plan's `## Verification Matrix` section. Runnable means: a real
 # data row, whole-cell CLI-executable type, post-impl timing, not a one-time
 # check, and not a post-merge location. Returns 2 when the plan has no
-# Verification Matrix heading, 0 otherwise (zero runnable rows is valid).
+# unfenced Verification Matrix heading, or when plan_matrix_visible reports a
+# hidden row (its reason is on stderr). Returns 0 otherwise (zero runnable rows
+# is valid).
 plan_matrix_rows() {
-    local plan="$1" in_matrix=0 found=0 line type_lc
+    local plan="$1" in_matrix=0 found=0 line type_lc body
     [ -f "$plan" ] || return 2
+    body=$(plan_matrix_visible "$plan") || return 2
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
-            '## Verification Matrix'*) in_matrix=1; found=1; continue ;;
+            '## Verification Matrix'*) in_matrix=1; found=1; continue ;;  # fence-aware: body comes from plan_matrix_visible, which drops fenced lines
             '## '*) in_matrix=0; continue ;;
         esac
         [ "$in_matrix" -eq 1 ] || continue
         case "$line" in '|'*) : ;; *) continue ;; esac
         matrix_split "$line" || continue
         case "$MC_NUM" in ''|'#') continue ;; esac
-        type_lc=$(printf '%s' "$MC_TYPE" | tr '[:upper:]' '[:lower:]')
+        type_lc="${MC_TYPE,,}"
         # whole-cell match, optional parenthesized annotation
         [[ "$type_lc" =~ ^cli[-\ ]executable(\ *\([^\)]*\))?$ ]] || continue
         case "$MC_TIME" in *post-impl*) : ;; *) continue ;; esac
         case "$MC_WHAT" in *'(one-time-check:'*) continue ;; esac
         case "$MC_LOC" in *'post-merge:'*) continue ;; esac
         printf '%s\t%s\n' "$MC_NUM" "$MC_LOC"
-    done < "$plan"
+    done <<< "$body"
     [ "$found" -eq 1 ] || return 2
     return 0
 }

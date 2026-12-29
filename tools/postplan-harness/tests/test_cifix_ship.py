@@ -203,14 +203,24 @@ def _trail_text(gh):
 # Characterization: today's Phase 7 commit and push failure paths
 # ---------------------------------------------------------------------------
 
-def test_char_commit_error_breaks_with_local_unpushed_log(monkeypatch, tmp_path):
+def test_secret_scan_stop_at_commit_ends_the_run(monkeypatch, tmp_path):
+    git, gh, llm = CiFixGit(), CiFixGh(), ScriptedLlm()
+    with pytest.raises(HarnessError) as exc:
+        _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"],
+             commit=(HarnessError("secret-scan", "the fixer edited .gitleaks.toml"),))
+    assert exc.value.kind == "secret-scan"
+    assert git.pushes == 0
+
+
+def test_char_commit_error_breaks_without_claiming_a_commit(monkeypatch, tmp_path):
     git, gh, llm = CiFixGit(), CiFixGh(), ScriptedLlm()
     r = _run(monkeypatch, tmp_path, git, gh, llm, failed=["PHPUnit"],
              commit=(HarnessError("local-gate", "pre-commit-hook: denied"),))
     assert len(llm.calls) == 1
     assert git.pushes == 0
     assert _has(r.lines, "outcome=error:local-gate")
-    assert _has(r.lines, "ci-fix commit is LOCAL and unpushed")
+    assert _has(r.lines, "ci-fix: no commit was made")
+    assert not _has(r.lines, "ci-fix commit is LOCAL")
     assert "attempt 1: error:local-gate" in _trail_text(gh)
 
 

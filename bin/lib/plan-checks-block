@@ -206,7 +206,7 @@ load_records() {
     local plan="$1" tmp="$2" rows_rc recs_rc rrow rfile rcheck rmatch rrepl
     MATRIX_ROWS=$(plan_matrix_rows "$plan"); rows_rc=$?
     if [ "$rows_rc" -eq 2 ]; then
-        echo "FAIL plan has no Verification Matrix" >&2
+        echo "FAIL plan has no Verification Matrix, or a code fence hides its rows" >&2
         return 3
     fi
     PLAN_ROW_ALL_CMDS="$MATRIX_ROWS"

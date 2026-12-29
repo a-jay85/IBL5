@@ -181,6 +181,83 @@ impl_model: opus
 ## Critical Files
 
 - `bin/bug-pipeline-tick`'
+    # Gate 1, partial swallow (backlog#2310). Bodies come from the shared fixtures.
+    FF_FIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/fence-aware-matrix"
+    for _ff_n in unclosed nested-opener swallowed-heading; do
+        ff_count "ff-gate1-partial-$_ff_n" "[1] a code fence opened" 1 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
+    # The reason says what is wrong with the fence: a closed one is not called unclosed.
+    ff_count "ff-gate1-why-unclosed" "and is never closed" 1 "$FF_FM
+$(cat "$FF_FIX/rows-unclosed.plan.txt")"
+    ff_count "ff-gate1-why-nested-opener" "and holds another fence opener at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-nested-opener.plan.txt")"
+    ff_count "ff-gate1-why-heading" "and covers the heading at line" 1 "$FF_FM
+$(cat "$FF_FIX/rows-swallowed-heading.plan.txt")"
+    ff_count "ff-gate1-why-closed-over-heading" "and covers the heading at line" 1 "$FF_FM
+## Verification Matrix
+
+$FF_REAL
+~~~markdown
+$FF_CLEAR
+## Phase 2
+~~~"
+    ff_count "ff-gate1-tilde-all-fenced" "[1] every row under the matrix heading" 1 "$FF_FM
+$(cat "$FF_FIX/rows-all-fenced.plan.txt")"
+    # The closing-run advice goes only to a fence that a closing run would cure.
+    for _ff_n in unclosed:1 nested-opener:1 swallowed-heading:0 all-fenced:0; do
+        ff_count "ff-gate1-fix-${_ff_n%:*}" "close the fence with a bare run" "${_ff_n#*:}" "$FF_FM
+$(cat "$FF_FIX/rows-${_ff_n%:*}.plan.txt")"
+    done
+    # A visible legend table under the heading is no matrix row, so it cannot stand in for one.
+    ff_count "ff-gate1-legend-above-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-above-visible-matrix" "[1]" 0 "$FF_FM
+## Verification Matrix
+
+| Code | Meaning |
+|---|---|
+| CI | runs in CI |
+
+$FF_REAL
+~~~
+$FF_REAL~~~"
+    ff_count "ff-gate1-legend-below-fenced-matrix" "[1] every row under the matrix heading" 1 "$FF_FM
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+
+~~~
+$FF_REAL~~~
+
+| CI | runs in CI |"
+    # The heading is inside the fence as well, so the row runners find no matrix.
+    ff_count "ff-gate1-tilde-heading-fenced" "[1] every Verification Matrix heading" 1 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~"
+    ff_count "ff-gate1-tilde-heading-example-plus-real" "[1]" 0 "$FF_FM
+~~~
+## Verification Matrix
+
+$FF_REAL~~~
+
+## Verification Matrix
+
+$FF_REAL"
+    for _ff_n in plain tilde-example backtick-example closer-rule; do
+        ff_count "ff-gate1-clean-$_ff_n" "[1] a code fence opened" 0 "$FF_FM
+$(cat "$FF_FIX/rows-$_ff_n.plan.txt")"
+    done
     # Gate P (Phase 2). The backtick original is [P]-fenced-matrix-row-does-not-clear,
     # which prints one [P] line; each variant must print the same one line.
     ff_count "ff-gatep-tilde-fenced-row-cannot-clear" "[P]" 1 "$FF_FM$FF_REAL
@@ -6903,6 +6980,32 @@ ${_li_h} Verification Matrix
 | # | What to verify | Test type | Timing | Test file / location |
 |---|---|---|---|---|
 | 1 | mutation score | CLI-executable | post-impl | bin/mutation-diff origin/master |"
+# A heading inside a ~~~ block does not end the matrix section, and a backtick
+# line inside that block opens no fence.
+if h_shard_primary; then
+_li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '~~~' "${_li_h} Notes" "$_li_f3" '~~~' \
+    '| 1 | a | CLI-executable | post-impl | bin/mutation-diff |' \
+    | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+case "$_li_out" in
+    *'M'*'bin/mutation-diff'*) h_pass gate-LI-tilde-heading-keeps-section ;;
+    *) h_fail gate-LI-tilde-heading-keeps-section "no hit for the row below the ~~~ block: '$_li_out'" ;;
+esac
+fi
+# A fence that opens on a list item or a quote line closes on its own closing line,
+# so the section after it is still judged.
+if h_shard_primary; then
+for _li_open in "1. ~~~" "- ${_li_f3}bash" "> ${_li_f3}"; do
+    _li_pre='   '; case "$_li_open" in '>'*) _li_pre='> ' ;; esac
+    _li_fence="${_li_open#* }"; _li_fence="${_li_fence%bash}"
+    _li_out="$(printf '%s\n' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" "${_li_h} Phase 1" \
+        'Run bin/mutation-diff now.' "$_li_open" "${_li_pre}true" "$_li_pre$_li_fence" \
+        | awk -f "$(dirname "$GUARD")/lib/plan-local-infection.awk")"
+    case "$_li_out" in
+        *'P'*'bin/mutation-diff'*) h_pass "gate-LI-item-fence [$_li_open]" ;;
+        *) h_fail "gate-LI-item-fence [$_li_open]" "no hit for the Phase 1 line: '$_li_out'" ;;
+    esac
+done
+fi
 # Matrix location cell running the harness: no hit from the helper.
 if h_shard_primary; then
 _li_out="$(printf '%s\n' "${_li_h} Verification Matrix" '| 1 | a | CLI-executable | post-impl | bin/test-mutation-diff |' \

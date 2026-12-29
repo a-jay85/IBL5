@@ -21,6 +21,8 @@
 #      must match at least one tracked file (out-of-repo globs are SKIPped, not
 #      FAILed). Untouched files are swept repo-wide by --report-mode instead —
 #      nightly, not per-PR. See Check 3 below.
+#   3b. Paths coverage: a source file this change edits and a touched path-scoped
+#      rule newly names must match one of that rule's globs (opt-out: paths-ok)
 #   4. Resident stub references: every path-scoped rule must be named by some
 #      always-on file, so its payload is reachable without a prior Read
 #   5. Capped non-rule files: each file in CAPPED_FILES stays within its own cap
@@ -48,6 +50,7 @@ Checks:
                    lazy (has paths:)    <= RULES_LAZY_BUDGET (default 16000 B).
   2. Aggregate cap: total path-unscoped bytes <= RULES_TOTAL_BUDGET (default 15500 B).
   3. Glob reachability: every paths: glob in a touched rules file matches a tracked file.
+  3b. Paths coverage: a changed file newly named by a touched path-scoped rule matches its paths:.
   4. Resident stub references: every path-scoped rule is named by an always-on file.
   5. Capped non-rule files: .claude/skills/reset-ready/SKILL.md <= 28000 B (skipped when absent).
 
@@ -55,6 +58,8 @@ Env vars:
   RULES_RESIDENT_BUDGET  per-file cap for always-loaded rules (default 5200)
   RULES_LAZY_BUDGET      per-file cap for path-scoped rules (default 16000)
   RULES_TOTAL_BUDGET     aggregate cap for path-unscoped rules (default 15500)
+  GITHUB_EVENT_NAME      set by Actions; "pull_request" makes Check 3 diff from HEAD^1
+  GITHUB_SHA             set by Actions; the merge commit to deepen in a shallow checkout
 EOF
     exit 0
 fi
@@ -280,16 +285,50 @@ fi
 # Locally origin/<base> already exists, so the fetch is unnecessary anyway; if it
 # somehow doesn't, the elif fetches it at FULL depth.
 _BASE_BRANCH="${GITHUB_BASE_REF:-master}"
+_PR_BASE=""
 if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
   git fetch --depth=1 origin "$_BASE_BRANCH" 2>/dev/null || true  # shallow-ok
+  # A PR job checks out the merge commit, and its first parent is the base the PR
+  # is tested against (ADR-0349). The branch tip fetched above can be newer, and a
+  # diff from it charges the base branch's later rule edits to this PR. HEAD^2
+  # proves HEAD is that merge commit. Stop when it is missing: a guessed base
+  # either blames this PR for another change or skips Check 3 without a word.
+  if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+    git rev-parse -q --verify 'HEAD^2' >/dev/null \
+      || git fetch --no-tags --depth=2 origin "${GITHUB_SHA:-}" 2>/dev/null || true  # shallow-ok
+    if ! _PR_BASE="$(git rev-parse -q --verify 'HEAD^2' >/dev/null && git rev-parse 'HEAD^1')"; then
+      echo "check-rules-byte-budget: cannot resolve the pull request base (HEAD^1) in this shallow checkout" >&2
+      exit 2  # no pull request base
+    fi
+  fi
 elif ! git rev-parse --verify --quiet "origin/$_BASE_BRANCH" >/dev/null 2>&1; then
   git fetch origin "$_BASE_BRANCH" 2>/dev/null || true
 fi
-# Narrow to the merge-base so master's newer rules are not read as this branch's.
-# A shallow CI checkout has no merge-base; it falls back to the tip fetched above.
-_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
+# Outside a shallow PR checkout, narrow to the merge-base so master's newer rules
+# are not read as this branch's.
+# While a merge is being committed the tree already holds the other side, so that side
+# counts too: with several commits, merge-base answers for the merge of all but the first.
+_DIFF_BASE="$_PR_BASE"
+if [ -z "$_DIFF_BASE" ]; then
+  _HEADS=(HEAD)
+  if git rev-parse --verify --quiet MERGE_HEAD >/dev/null 2>&1; then _HEADS+=(MERGE_HEAD); fi
+  _DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" "${_HEADS[@]}" 2>/dev/null || true)"
+fi
+# A shallow push checkout has no merge-base once master moves on. Its HEAD is already on
+# the base branch, so its merge-base is HEAD itself: the PR run checked that commit.
+# Without a merge-base in any other run it falls back to the tip fetched above.
+if [ -z "$_DIFF_BASE" ] && [ -n "${GITHUB_ACTIONS:-}" ] && [ "${GITHUB_REF:-}" = "refs/heads/$_BASE_BRANCH" ]; then
+  _DIFF_BASE="$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+fi
 [ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
-_CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n' || true)"
+if ! _CHANGED_RULES="$(git -C "$ROOT" diff -z --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null | tr '\0' '\n')"; then
+  if [ -n "$_PR_BASE" ]; then
+    echo "check-rules-byte-budget: cannot diff against the pull request base $_PR_BASE" >&2
+    exit 2  # diff failed
+  fi
+  echo "NOTE: skipped glob reachability (Check 3): cannot diff against $_DIFF_BASE" >&2
+  _CHANGED_RULES=""
+fi
 
 glob_fail=0
 for f in "$RULES_DIR"/*.md; do
@@ -321,6 +360,217 @@ for f in "$RULES_DIR"/*.md; do
   done <<< "$globs"
 done
 (( glob_fail )) && fail=1 || true
+
+# ─── Check 3b: paths coverage (CHANGESET-SCOPED) ───────────────────────────────
+# A path-scoped rule that describes a file none of its globs match never loads
+# when that file is edited. Flags a file when this change edits it, the rule body
+# names it in a code span, the base version of the rule did not name it, no line this
+# change removes from a rule named it (a renamed rule or a moved section), and no
+# paths: glob matches it. "New to the doc" stands in for "on an added line". Uses
+# Check 3's _DIFF_BASE, so both read one changeset. Untracked files count.
+#
+# _named_files <doc>: one TAB row per distinct path-like word inside a code span
+# of the body, outside fenced blocks: word, first line number, ok|no. "ok" means a
+# line naming the word carries a paths-ok marker with a reason of 15+ characters. A
+# marker that opens inside a code span is an example of the syntax, so it exempts nothing.
+_named_files() {
+  awk '
+    # Split a paragraph into seg[]: even entries are code spans, odd ones the text around
+    # them. Returns the entry count, always odd. A span closes at the next backtick
+    # run of the same length, so ``x`` is read like `x`.
+    function split_spans(s,   n, len, text, rest, pos) {
+      n = 0; text = ""
+      while (match(s, /`+/)) {
+        len = RLENGTH; text = text substr(s, 1, RSTART + len - 1)
+        s = substr(s, RSTART + len); rest = s; pos = 0
+        while (match(rest, /`+/)) {
+          if (RLENGTH == len) {
+            seg[++n] = text; text = ""
+            seg[++n] = substr(s, 1, pos + RSTART - 1)
+            s = substr(s, pos + RSTART + len)
+            break
+          }
+          pos += RSTART + RLENGTH - 1
+          rest = substr(rest, RSTART + RLENGTH)
+        }
+      }
+      seg[++n] = text s
+      return n
+    }
+    # Read the held paragraph. Spans are paired over all of it, since a span may wrap onto
+    # the next line; words, line numbers and the marker are still taken line by line.
+    function flush(   n, i, j, m, p, at, part, piece, start, txt, ok, good, why, w, word) {
+      if (held == 0) return
+      n = split_spans(block); at = first; txt[at] = ""
+      # txt[]: each line with every "<" inside a code span blanked, so a quoted marker cannot match.
+      for (i = 1; i <= n; i++) {
+        start[i] = at
+        m = split(seg[i], piece, "\n")
+        for (p = 1; p <= m; p++) {
+          if (p > 1) txt[++at] = ""
+          part = piece[p]
+          if (i % 2 == 0) gsub(/</, " ", part)
+          txt[at] = txt[at] part
+        }
+      }
+      for (i = first; i <= at; i++) {
+        if (match(txt[i], /<!-- paths-ok:.*-->/)) {
+          why = substr(txt[i], RSTART + 14)
+          why = substr(why, 1, index(why, "-->") - 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", why)
+          ok = (length(why) >= 15)
+          if (ok) good[i] = 1
+        }
+      }
+      for (i = 2; i < n; i += 2) {
+        m = split(seg[i], piece, "\n")
+        for (p = 1; p <= m; p++) {
+          part = piece[p]; gsub(/[^A-Za-z0-9_.\/@+-]+/, " ", part)
+          at = split(part, word, " ")
+          for (j = 1; j <= at; j++) {
+            w = word[j]; sub(/[.]+$/, "", w); sub(/^([.]\/)+/, "", w)
+            if (w == "" || w ~ /[.]md$/) continue
+            if (!(w in line)) { line[w] = start[i] + p - 1; order[++total] = w }
+            if ((start[i] + p - 1) in good) exempt[w] = 1
+          }
+        }
+      }
+      held = 0
+    }
+    # Columns of blanks at the start of s, which itself starts at column c. Sets lead, their
+    # length in characters.
+    function blanks(s, c,   w, ch) {
+      w = 0
+      for (lead = 0; (ch = substr(s, lead + 1, 1)) == " " || ch == "\t"; lead++)
+        w += (ch == "\t") ? 4 - (c + w) % 4 : 1
+      return w
+    }
+    # True when a line opens a fence, alone or after list markers. Sets run (the fence
+    # characters) and base (the column its container starts at). item[] holds the content
+    # column of each open list item. A line 4 or more columns past its container is indented
+    # code or paragraph text, so backticks there open nothing.
+    function opens_fence(s,   col, w, size, marker) {
+      marker = "^([-*+]|[0-9]+[.)])([ \t]|$)"
+      col = blanks(s, 0); s = substr(s, lead + 1)
+      if (s ~ /^[[:space:]]*$/) return 0
+      # Plain text under an open paragraph continues it, so it closes no list item.
+      if (held == 0 || s ~ /^[#`~]/ || s ~ marker) while (depth > 0 && item[depth] > col) depth--
+      while (1) {
+        base = (depth > 0) ? item[depth] : 0
+        if (col - base > 3) return 0
+        if (!match(s, marker)) break
+        size = match(s, /[ \t]/) ? RSTART - 1 : length(s)
+        col += size; s = substr(s, size + 1)
+        w = blanks(s, col); s = substr(s, lead + 1)
+        if (s ~ /^[[:space:]]*$/ || w > 4) { item[++depth] = col + 1; return 0 }
+        col += w; item[++depth] = col
+      }
+      if (!match(s, /^(```+|~~~+)/)) return 0
+      run = substr(s, 1, RLENGTH)
+      # A backtick fence has no backtick after it; with one, the line is inline code.
+      return run ~ /^~/ || substr(s, RLENGTH + 1) !~ /`/
+    }
+    /^---$/ && fm < 2 { fm++; next }
+    fm < 2 { next }
+    open != "" {
+      edge = blanks($0, 0); body = substr($0, lead + 1)
+      # Text left of the list item that holds the fence ends the item and the fence.
+      if (body !~ /^[[:space:]]*$/ && edge < open_base) open = ""
+      else {
+        if (edge - open_base <= 3 && match(body, /^(```+|~~~+)/)) {
+          run = substr(body, 1, RLENGTH); rest = substr(body, RLENGTH + 1)
+          if (index(run, open) == 1 && rest ~ /^[[:space:]]*$/) open = ""
+        }
+        next
+      }
+    }
+    opens_fence($0) { flush(); open = run; open_base = base; next }
+    {
+      line_text = $0
+      quoted = sub(/^[ \t]*>[> \t]*/, "", line_text)
+      if (line_text ~ /^[ \t]*$/) { flush(); next }
+      # A heading, a table row, a rule and a fence inside a quote each stand alone.
+      alone = (line_text ~ /^[ \t]*(#+([ \t]|$)|[|]|(---+|===+|[*][*][*]+|___+)[ \t]*$|~~~|```[^`]*$)/)
+      if (alone || (quoted && !in_quote) || line_text ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ || line_text ~ /^[ \t]*<!--/) flush()
+      if (held == 0) { first = FNR; block = line_text } else block = block "\n" line_text
+      held++; in_quote = quoted
+      if (alone || (block ~ /^[ \t]*<!--/ && line_text ~ /-->/)) flush()
+    }
+    END { flush(); for (k = 1; k <= total; k++) { w = order[k]; printf "%s\t%d\t%s\n", w, line[w], (w in exempt) ? "ok" : "no" } }
+  ' "$1"
+}
+
+# _path_words: stdin split into path-like words, one per line, no trailing dots or leading ./.
+_path_words() { tr -c 'A-Za-z0-9_./@+-' '\n' | sed -e 's/[.]*$//' -e 's|^\(\./\)*||'; }
+
+cov_fail=0
+if _cov_changed="$(git -C "$ROOT" diff -z --name-only --no-renames --diff-filter=AMT "$_DIFF_BASE" -- 2>/dev/null | tr '\0' '\n')"; then
+  _cov_new="$(git -C "$ROOT" ls-files -z --others --exclude-standard | tr '\0' '\n')" || _cov_new=''
+  _cov_changed="$_cov_changed"$'\n'"$_cov_new"
+  # A word moved out of a rule only when that rule now holds fewer of it, so a
+  # reworded line moves nothing. --no-renames shows a renamed rule as all removed.
+  _moved_words="$(git -C "$ROOT" diff -U0 --no-renames --no-color --no-ext-diff "$_DIFF_BASE" -- ':(glob).claude/rules/*.md' 2>/dev/null \
+    | awk '
+      function flush(  w) { for (w in lost) if (lost[w] > 0) print w; split("", lost) }
+      /^diff --git / { flush(); hunk = 0 }
+      /^@@/ { hunk = 1; next }
+      hunk && /^[-+]/ {
+        step = (substr($0, 1, 1) == "-") ? 1 : -1
+        text = substr($0, 2); gsub(/[^A-Za-z0-9_.\/@+-]/, " ", text)
+        n = split(text, word, " ")
+        for (i = 1; i <= n; i++) {
+          w = word[i]; sub(/[.]+$/, "", w); while (index(w, "./") == 1) w = substr(w, 3)
+          if (w != "") lost[w] += step
+        }
+      }
+      END { flush() }')" || _moved_words=''
+  while IFS= read -r _rel; do
+    [[ "$_rel" =~ ^\.claude/rules/[^/]+\.md$ ]] || continue
+    _globs="$(_rule_globs "$ROOT/$_rel")"
+    [ -n "$_globs" ] || continue
+    _specs=()
+    while IFS= read -r g; do
+      case "$g" in ""|"~"*|/*) continue ;; esac
+      _specs+=(":(glob)$g")
+    done <<< "$_globs"
+    # An empty pathspec list would make ls-files print the whole repo.
+    _covered=''
+    if (( ${#_specs[@]} )); then
+      _covered="$(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${_specs[@]}" | tr '\0' '\n')" || _covered=''
+    fi
+    # A rule that is new in this change has only the words that moved out of a rule.
+    _base_words="$(git -C "$ROOT" show "$_DIFF_BASE:$_rel" 2>/dev/null | _path_words)" || _base_words=''
+    _base_words="$_base_words"$'\n'"$_moved_words"
+    _named="$(_named_files "$ROOT/$_rel")"
+    # A marker covers the file under either spelling, with ibl5/ in front or without.
+    _marked="$(awk -F'\t' '$3 == "ok" { print $1 }' <<< "$_named")"
+    while IFS=$'\t' read -r _word _line _exempt; do
+      [ "$_exempt" = no ] || continue
+      # A path relative to ibl5/ names that file when the repo root has none by that name.
+      # _short is that form, so a base version that used either form counts as naming it.
+      _short=''
+      if [[ "$_word" != ibl5/* && ! -e "$ROOT/$_word" && -e "$ROOT/ibl5/$_word" ]]; then
+        _word="ibl5/$_word"
+      fi
+      if [[ "$_word" == ibl5/?* && ! -e "$ROOT/${_word#ibl5/}" ]]; then _short="${_word#ibl5/}"; fi
+      if grep -qxF -- "$_word" <<< "$_marked"; then continue; fi
+      if [ -n "$_short" ] && grep -qxF -- "$_short" <<< "$_marked"; then continue; fi
+      grep -qxF -- "$_word" <<< "$_cov_changed" || continue
+      if grep -qxF -- "$_word" <<< "$_base_words"; then continue; fi
+      if [ -n "$_short" ] && grep -qxF -- "$_short" <<< "$_base_words"; then continue; fi
+      if grep -qxF -- "$_word" <<< "$_covered"; then continue; fi
+      printf 'FAIL  %s:%s  now names %s, which this change also edits, but no paths: glob matches it\n' \
+        "$_rel" "$_line" "$_word" >&2
+      cov_fail=1
+    done <<< "$_named"
+  done <<< "$_cov_changed"
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+  printf 'FAIL  paths coverage: cannot diff against %s\n' "$_DIFF_BASE" >&2
+  cov_fail=1
+else
+  printf 'NOTE: skipped paths coverage, cannot diff against %s\n' "$_DIFF_BASE"
+fi
+(( cov_fail )) && fail=1 || true
 
 # ─── Check 4: resident stub references ─────────────────────────────────────────
 # Left: a path-scoped rule. Right: the always-on file that MUST still name it, so
@@ -386,6 +636,9 @@ One or more checks failed:
        Override only deliberately, and only to diagnose:
        RULES_RESIDENT_BUDGET=<n> RULES_LAZY_BUDGET=<n> RULES_TOTAL_BUDGET=<n>
   3.   A paths: glob matches no tracked file (rule can never load). Fix or remove it.
+  3b.  A rule describes a changed file that its paths: globs miss, so editing that file
+       never loads the rule. Add the file or its directory to paths:. For a passing
+       mention, end the line with <!-- paths-ok: <reason, 15+ characters> -->
   4.   A path-scoped rule is no longer named by its always-on referrer (payload
        unreachable), or that referrer is now path-scoped. Restore the stub pointer
        in an always-on file.

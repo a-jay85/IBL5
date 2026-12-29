@@ -56,6 +56,37 @@ def test_scope_notes_flags_unplanned_path(tmp_path):
     assert unplanned[0].startswith("unplanned ibl5/rogue.php (")
 
 
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+def test_scope_notes_fenced_matrix_row_declares_nothing(tmp_path, fence):
+    """An example row inside a fence must not widen the declared scope; a visible row must."""
+    plan = _plan(tmp_path, ["ibl5/a.php"])
+    header = "| # | What to verify | Test type | Timing | Test file / location |"
+    row = "| {} | x | PHPUnit | post-impl | `ibl5/tests/{}Test.php` |"
+    with open(plan.path, "a") as f:
+        f.write("\n".join(["", "## Verification Matrix", "", header, "|---|---|---|---|---|",
+                           row.format(1, "Real"), "", fence, header, row.format(2, "Example"),
+                           fence, ""]))
+    notes = scope_notes(plan, ["ibl5/a.php", "ibl5/tests/RealTest.php",
+                               "ibl5/tests/ExampleTest.php"], "", "")
+    assert [n.split(" (")[0] for n in _unplanned(notes)] == ["unplanned ibl5/tests/ExampleTest.php"]
+
+
+@pytest.mark.parametrize("fence", ["~~~", "```"])
+def test_scope_notes_fenced_matrix_heading_keeps_the_real_rows(tmp_path, fence):
+    """A fenced example that carries its own matrix heading must not hide the real table."""
+    plan = _plan(tmp_path, ["ibl5/a.php"])
+    header = "| # | What to verify | Test type | Timing | Test file / location |"
+    row = "| {} | x | PHPUnit | post-impl | `ibl5/tests/{}Test.php` |"
+    heading = "## Verification Matrix"
+    with open(plan.path, "a") as f:
+        f.write("\n".join(["", "## Notes", "", fence, heading, "", header, row.format(1, "Example"),
+                           fence, "", heading, "", header, "|---|---|---|---|---|",
+                           row.format(1, "Real"), ""]))
+    notes = scope_notes(plan, ["ibl5/a.php", "ibl5/tests/RealTest.php",
+                               "ibl5/tests/ExampleTest.php"], "", "")
+    assert [n.split(" (")[0] for n in _unplanned(notes)] == ["unplanned ibl5/tests/ExampleTest.php"]
+
+
 def test_scope_notes_renders_claude_path_as_unplanned(tmp_path):
     plan = _plan(tmp_path, ["ibl5/a.php"])
     notes = scope_notes(plan, ["ibl5/a.php", ".claude/rules/new.md"], "", "")

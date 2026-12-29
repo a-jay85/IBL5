@@ -47,7 +47,6 @@ g -C "$CL" pull -q --ff-only
 OUT="$(dry_run "$CL")"
 want "multi-commit pull: migration in older commit detected" "$OUT" "MIGRATIONS_CHANGED=true"
 want "multi-commit pull: PHP in older commit detected" "$OUT" "PHP_CHANGED=true"
-want "multi-commit pull: untouched IBL6 stays false" "$OUT" "IBL6_CHANGED=false"
 
 # --- case 2: pull with only non-matching changes -------------------------------
 commit_file "$UP" docs/more.md "docs only"

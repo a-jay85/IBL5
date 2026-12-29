@@ -1938,6 +1938,34 @@ grep -qF 'runner exited rc=' "$_DM_CAPTURE" \
 end_case dm-links-pr-and-title-and-bail-fix
 fi
 
+# --- case 51b1: dm-behind-dirty-keeps-fix-lines ------------------------------------------
+# post-plan-now stops before the harness on BEHIND-DIRTY, so no verdict comment exists.
+if should_run "dm-behind-dirty-keeps-fix-lines"; then
+begin_case
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE"
+_cs51b1="$SCRATCH/.local/bin/dm-cs-51b1"
+cat > "$_cs51b1" <<'STUB'
+#!/usr/bin/env bash
+echo "post-plan-now: worktree 'x' needs manual resolution (BEHIND-DIRTY)."
+echo "post-plan-now: origin/x has commits this worktree lacks, and your uncommitted edits touch the same files."
+echo "post-plan-now: commit the edits, run 'git rebase origin/x', then re-run. Nothing was changed."
+echo "RESULT: post-plan BLOCKED — dirty worktree (presync BEHIND-DIRTY) kind=presync-dirty; nothing was changed"
+exit 1
+STUB
+chmod +x "$_cs51b1"
+POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
+    POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_cs51b1" \
+    run_dm_driver --go >/dev/null 2>&1
+HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
+grep -qF "run 'git rebase origin/x'" "$_DM_CAPTURE" \
+    || fail "dm-behind-dirty: rebase step missing from Fix: ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+! grep -qF 'NOT READY' "$_DM_CAPTURE" \
+    || fail "dm-behind-dirty: presync RESULT line turned the DM into NOT READY"
+! grep -qF 'read the verdict comment' "$_DM_CAPTURE" \
+    || fail "dm-behind-dirty: DM points at a verdict comment that does not exist"
+end_case dm-behind-dirty-keeps-fix-lines
+fi
+
 # --- case 51b2: dm-bail-skips-closes-notes -------------------------------------------------
 # The --closes notes are information, so they must not crowd the real error out of Fix:.
 if should_run "dm-bail-skips-closes-notes"; then

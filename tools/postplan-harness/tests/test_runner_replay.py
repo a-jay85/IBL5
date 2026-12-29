@@ -18,7 +18,7 @@ import runner
 from harness.adapters.llm import FixtureLlm, extract_json
 from harness.state import HarnessError, TerminalState, UsageLedger
 from harness import cifix, ciwatch, schemas
-from harness.armable import manual_testing_clearance
+from harness.armable import manual_testing_clearance, manual_testing_verdict
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
 from tests.arming_scenarios import (docs_only_fixture, run_scenario, visual_manual_fixture)
 
@@ -751,6 +751,35 @@ def test_phase6_failed_render_keeps_an_existing_section(monkeypatch):
     assert body.count("## Manual Testing") == 1
     assert "Eyeball the widget" not in body
     assert "phase6: PR body already carries clearance state HELD" in _audit(out)
+
+
+# --- An open box outside the section Phase 6 writes ---------------------------
+
+
+def _run_automated_with_body(body):
+    """_run_inline on the fully automated plan, with a starting PR body."""
+    fixture = dict(_INLINE_FIXTURE, plan_content=_AUTOMATED_PLAN,
+                   pr_meta=dict(_INLINE_FIXTURE["pr_meta"], body=body))
+    out = tempfile.mkdtemp(prefix="postplan-test-inline-")
+    from harness.adapters.probe import FixtureProbe
+    llm = FixtureLlm(UsageLedger(), dict(CANNED))
+    runner.run(fixture, out, llm, mode="replay", headless=True, probe=FixtureProbe(fixture))
+    return out
+
+
+@pytest.mark.parametrize("lead", ["### Manual Testing", "## manual testing", "## Testing by hand"])
+def test_phase6_open_box_under_near_miss_heading_holds(lead):
+    out = _run_automated_with_body(f"{lead}\n\n- [ ] open\n")
+    body = _phase6_body(out)
+    assert MANUAL_TESTING_SENTINEL in body
+    assert manual_testing_verdict(body) == "HELD"
+    assert "outside Manual Testing — state kept HELD" in _audit(out)
+
+
+def test_phase6_ticked_box_under_near_miss_heading_clears():
+    out = _run_automated_with_body("### Manual Testing\n\n- [x] open\n")
+    assert manual_testing_verdict(_phase6_body(out)) == "CLEARED"
+    assert "outside Manual Testing — state kept HELD" not in _audit(out)
 
 
 # --- Phase 5: the sticky verdict comment, end to end -------------------------
@@ -1640,10 +1669,9 @@ def test_phase7_rerun_probe_runs_at_most_once(monkeypatch, tmp_path):
     )
     audit = _audit(out)
     assert audit.count("rerun probe") == 1
-    for attempt in (1, 2):
-        assert re.search(
-            rf"phase7 ci-fix attempt {attempt}: .*outcome=no-change", audit), \
-            f"attempt {attempt} did not log outcome=no-change"
+    assert re.search(r"phase7 ci-fix attempt 1: .*outcome=no-change", audit)
+    assert "phase7 ci-fix attempt 2: model=" not in audit
+    assert "ci-fix stopped - attempt 1 changed nothing" in audit
     acts = _actions(out)
     rerun_count = sum(1 for a in acts if a.get("action") == "run_rerun_failed")
     assert rerun_count == 2

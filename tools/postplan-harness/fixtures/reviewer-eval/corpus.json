@@ -211,6 +211,61 @@
       "fix_commit": "c601334c8aec85587fe0bc6083417230b1262537",
       "expected": [{"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 73, "end": 73}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 83, "end": 83}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 96, "end": 96}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 121, "end": 121}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 131, "end": 131}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 134, "end": 134}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 137, "end": 137}],
       "description": "Fixed by: fix(updater): stop re-importing empty prior-season archive files nightly (#4002)"
+    },
+    {
+      "id": "bug-pr3073-teamrecordrepository",
+      "kind": "bug",
+      "status": "unconfirmed",
+      "pr": 3073,
+      "commit": "9fddac6d61fbd7191b6923d0d4a8bec92315d89b",
+      "fix_pr": 4283,
+      "fix_commit": "94f2ff1bd279a4753c38d9eb2c2201dd3b963e99",
+      "expected": [{"path": "ibl5/classes/RecordHolders/TeamRecordRepository.php", "start": 90, "end": 90}],
+      "description": "Fixed by: fix(stats): correct scores and half records for NULL-quarter games (#4283). Half scores already lacked the IS NOT NULL filter before this PR. It only split the string to add a sort column."
+    },
+    {
+      "id": "bug-pr4320-jsbexportrepository",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 4320,
+      "commit": "6f12d975ff243b5f04b3fd94c534a207b07deab1",
+      "fix_pr": 4382,
+      "fix_commit": "e3e3a62ddda4797d0f4fbede8c733de292577c64",
+      "expected": [{"path": "ibl5/classes/JsbParser/JsbExportRepository.php", "start": 23, "end": 23}, {"path": "ibl5/classes/PlrParser/Contracts/PlrExportRepositoryInterface.php", "start": 39, "end": 39}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 12, "end": 15}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 26, "end": 26}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 34, "end": 34}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 93, "end": 95}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 97, "end": 97}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 101, "end": 101}, {"path": "ibl5/classes/PlrParser/PlrDepthChartSelector.php", "start": 107, "end": 108}, {"path": "ibl5/classes/PlrParser/PlrExportService.php", "start": 183, "end": 183}],
+      "description": "Fixed by: fix(jsb-export): stop exporting a waived player's old depth chart (#4382)"
+    },
+    {
+      "id": "bug-pr2945-teamqueryrepository",
+      "kind": "bug",
+      "status": "unconfirmed",
+      "pr": 2945,
+      "commit": "da3b02552aafab38f8661ad5a29e7984adccaf4c",
+      "fix_pr": 4379,
+      "fix_commit": "2e389455d3cd9dfa0a15e7f1e6dae74e1a9b06aa",
+      "expected": [{"path": "ibl5/classes/Team/TeamQueryRepository.php", "start": 257, "end": 257}],
+      "description": "Fixed by: fix(depth-chart): keep old-team charts out of Next Sim and engine (#4379). The fix filters on dc_teamid, which did not exist yet at this commit."
+    },
+    {
+      "id": "bug-pr2988-teamrepository",
+      "kind": "bug",
+      "status": "unconfirmed",
+      "pr": 2988,
+      "commit": "21fd331d1371770451954fca8ad011e30b606fad",
+      "fix_pr": 4495,
+      "fix_commit": "11a2267359edf1163446fb517063ad6095cd0b49",
+      "expected": [{"path": "ibl5/classes/Team/TeamRepository.php", "start": 85, "end": 85}, {"path": "ibl5/classes/Team/TeamRepository.php", "start": 107, "end": 107}],
+      "description": "Fixed by: fix(team): match Standings tie order on Team page division and conference (#4495). The tie order already differed from Standings before this PR. It only added teamid to the end of the sort."
+    },
+    {
+      "id": "bug-pr4379-enginebundlerepository",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 4379,
+      "commit": "2e389455d3cd9dfa0a15e7f1e6dae74e1a9b06aa",
+      "fix_pr": 4541,
+      "fix_commit": "f3b48708959e4bf20e94a2c79faf5f44be494b30",
+      "expected": [{"path": "ibl5/classes/EngineBundle/EngineBundleRepository.php", "start": 22, "end": 22}, {"path": "ibl5/classes/EngineBundle/EngineBundleRepository.php", "start": 60, "end": 60}, {"path": "ibl5/classes/Team/TeamQueryRepository.php", "start": 249, "end": 249}],
+      "description": "Fixed by: fix(depth-chart): keep old charts stale for waived and released players (#4541)"
     }
   ],
   "clean": [

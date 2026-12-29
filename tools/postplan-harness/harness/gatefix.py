@@ -15,7 +15,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fidelity, rules_budget_carveout
+from . import fidelity, public_cut, rules_budget_carveout
 from .adapters import gitad
 from .adapters.llm import MODEL_MAP
 from .state import HarnessError
@@ -378,11 +378,12 @@ def _ledger_cost(llm, n0: int):
 
 
 def attempt_gate_fix(llm, worktree, *, gate_text: str, failed_cmd: str, log,
-                     home=None, run=subprocess.run, redact=None) -> FixOutcome:
+                     home=None, run=subprocess.run) -> FixOutcome:
     """One headless fixer attempt. Every non-`fixed` outcome leaves the tree as it was."""
-    redact = redact or (lambda t: t)
     gate_class = gitad.classify_local_gate_denial(gate_text)
-    excerpt = redact((gate_text or "")[-GATE_EXCERPT_LIMIT:])
+    # The PR body shows the excerpt. The mask reads the whole text, because a cut could leave
+    # a value without the key name or prefix that a rule needs.
+    excerpt = public_cut.mask(gate_text)[-GATE_EXCERPT_LIMIT:]
 
     def _outcome(status, reason, cost=None, files=()):
         out = FixOutcome(status, reason, GATEFIX_MODEL, cost, tuple(files), gate_class,

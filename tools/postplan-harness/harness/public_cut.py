@@ -1,9 +1,9 @@
 """Mask text before any cut, so a cut never leaves half a secret that no rule can match.
 
-`public_text` uses `redact` from here. No other harness module calls this one yet, so length
-limits elsewhere still cut unmasked text. `cut` returns text that fits as it is, unmasked:
-the caller must mask it before a public post. Never imports runner (circular), and loads the
-scanner late because `state` and `gitutil` sit below it.
+`redact` is the one set of token rules: runner, `public_text`, `sticky_mask` and
+`thread_ingestion` all use it. `cut` returns text that fits as it is, unmasked: the caller
+must mask it before a public post. Never imports runner (circular), and loads the scanner
+late because `state` and `gitutil` sit below it.
 """
 from __future__ import annotations
 
@@ -63,6 +63,20 @@ def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
     `keep`, so no mask replaces them. When the scan cannot run, the result is a note plus
     each string of `keep` that `text` holds."""
     return _mask(text, keep)[0]
+
+
+def stored(text: str | None, limit: int | None = None) -> str:
+    """`text`, or its last `limit` characters, for a field that is scanned again and may then
+    be posted. The scan comes before `redact`, which drops hidden characters and so glues a
+    secret to the word before it. When the scan cannot run, only text with nothing hidden
+    that fits in `limit` is kept, with just the token rules applied."""
+    text = text or ""
+    masked, scanned = _mask(text, ())
+    if scanned:
+        return masked[-limit:] if limit else masked
+    if visible_text.plain(text) == text and (limit is None or len(text) <= limit):
+        return redact(text)
+    return masked
 
 
 def mask_lines(lines: list[str]) -> list[str]:

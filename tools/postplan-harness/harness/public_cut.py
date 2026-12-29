@@ -65,6 +65,20 @@ def mask(text: str | None, *, keep: tuple[str, ...] = ()) -> str:
     return _mask(text, keep)[0]
 
 
+def stored(text: str | None, limit: int | None = None) -> str:
+    """`text`, or its last `limit` characters, for a field that is scanned again and may then
+    be posted. The scan comes before `redact`, which drops hidden characters and so glues a
+    secret to the word before it. When the scan cannot run, only text with nothing hidden
+    that fits in `limit` is kept, with just the token rules applied."""
+    text = text or ""
+    masked, scanned = _mask(text, ())
+    if scanned:
+        return masked[-limit:] if limit else masked
+    if visible_text.plain(text) == text and (limit is None or len(text) <= limit):
+        return redact(text)
+    return masked
+
+
 def mask_lines(lines: list[str]) -> list[str]:
     """Each of `lines` with secrets masked, read as one text so that a key over many lines is
     found. When the scan cannot run, every line is the note."""

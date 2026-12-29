@@ -1507,6 +1507,43 @@ def test_failure_context_masks_before_the_output_cut():
     assert res.error_output_tail.endswith("last line")
 
 
+# A key after a hidden character. Without that character the key is glued to the word `key`.
+_GLUED_KEYS = [f"see the key{hidden}ibl_{'0f1e2d3c' * 4} in the log"
+               for hidden in ("\u200b", "\x1b[31m", "\x00")]
+
+
+@pytest.mark.parametrize("text", _GLUED_KEYS)
+def test_a_hidden_character_before_a_key_does_not_keep_it_in_the_sticky(text):
+    posted = []
+
+    class Gh:
+        def pr_sticky_verdict(self, pr, body):
+            posted.append(body)
+
+    runner._write_sticky(Gh(), 7, text, lambda m: None)
+    assert "0f1e2d3c" not in posted[0]
+    assert posted[0].endswith(" in the log")
+
+
+@pytest.mark.parametrize("text", _GLUED_KEYS)
+def test_a_hidden_character_before_a_key_does_not_keep_it_in_the_failure_note(text):
+    res = _result()
+    runner._record_failure_context(
+        res, runner.HarnessError("git", "d", output=text, cmd=text))
+    assert "0f1e2d3c" not in res.error_output_tail + res.error_cmd
+    assert "0f1e2d3c" not in " ".join(runner._error_tail(res.error_output_tail))
+    assert res.error_output_tail.endswith(" in the log")
+
+
+def test_stored_text_with_a_hidden_character_is_withheld_when_the_scan_cannot_run(monkeypatch):
+    """A later scan can work again, and it would then read the glued key."""
+    monkeypatch.setattr(secret_scan, "resolve_gitleaks", lambda *a, **k: None)
+    cut = runner.public_cut
+    assert cut.stored(_GLUED_KEYS[0]) == cut.WITHHELD
+    assert cut.stored("plain words") == "plain words"
+    assert cut.stored("plain words", 5) == cut.WITHHELD
+
+
 def test_runner_text_is_withheld_when_the_scan_cannot_run(monkeypatch):
     monkeypatch.setattr(secret_scan, "resolve_gitleaks", lambda *a, **k: None)
     assert runner._error_tail("password='" + _WORDY + "'") == [runner.public_cut.WITHHELD]

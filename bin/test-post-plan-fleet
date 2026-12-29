@@ -3681,6 +3681,500 @@ else
     end_case runner-timeout-run-dir-none-unchanged
     fi
 
+    # A run that timed out in the phase 7 wait. The gh stub answers the head read and the
+    # check-runs read. Only a plain wait (same head, full read, no red) leaves #errors.
+    _ci_wait_arm() {  # $1 arm id, $2 head sha, $3 check-runs pages JSON ("" = read fails), $4 extra audit line,
+                      # $5 human-signoff commit status ("" = pending, "unreadable" = read fails),
+                      # $6 PR state and mergeable, $7 workflow-runs pages JSON.
+                      # $_cw_view overrides fields of the PR view, $_cw_status replaces the whole
+                      # status answer, $_cw_threads is the review-thread answer ("" = read fails).
+        local gh="$SCRATCH/.local/bin/gh-$1"
+        rm -f "$_DM_ARGV"
+        printf '%s' "$3" > "$SCRATCH/checks-$1.json"
+        # The real shape: human-signoff is a commit status, never a check-run.
+        case "${5:-}" in
+            unreadable) : > "$SCRATCH/status-$1.json" ;;
+            *)  printf '{"total_count":2,"statuses":[%s,{"context":"human-signoff","state":"%s"}]}' \
+                    "$_st_wait" "${5:-pending}" > "$SCRATCH/status-$1.json" ;;
+        esac
+        [ -z "$_cw_status" ] || printf '%s' "$_cw_status" > "$SCRATCH/status-$1.json"
+        printf '%s' "$_cw_threads" > "$SCRATCH/threads-$1.json"
+        jq -nc --arg h "$2" --argjson o "$_cw_view" '{headRefOid: $h, state: "", mergeable: "", isDraft: false,
+            autoMergeRequest: null, headRefName: "feat-x", labels: [{name: "plan-checks"}]} + $o' > "$SCRATCH/view-$1.json"
+        {   printf '#!/usr/bin/env bash\ncase "$*" in\n'
+            # Each read takes the next "|" part of $6 and the last part repeats.
+            printf '*headRefOid*) n=$(cat %q 2>/dev/null || echo 0); echo $((n + 1)) > %q\n' "$SCRATCH/reads-$1" "$SCRATCH/reads-$1"
+            printf '  IFS="|" read -r -a s <<< %q; [ "$n" -lt "${#s[@]}" ] || n=$((${#s[@]} - 1))\n' "${6-OPEN MERGEABLE}"
+            printf '  read -r st mg <<< "${s[$n]}"; jq -c --arg s "$st" --arg m "$mg" ".state=\\$s | .mergeable=\\$m" %q ;;\n' "$SCRATCH/view-$1.json"
+            printf '*reviewThreads*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/threads-$1.json" "$SCRATCH/threads-$1.json"
+            printf '*actions/runs*) printf %%s %q ;;\n' "${7-$_no_dead}"
+            printf '*check-runs*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/checks-$1.json" "$SCRATCH/checks-$1.json"
+            printf '*/status\\?*) [ -s %q ] && cat %q ;;\n' "$SCRATCH/status-$1.json" "$SCRATCH/status-$1.json"
+            # The run's own failure comment: bin/post-plan-now posts it, the runner deletes it.
+            printf 'pr\\ comment*) [ -z %q ] || echo %q ;;\n' "$_cw_url" "$_cw_url"
+            printf '*DELETE*issues/comments/*) echo "$*" >> %q; %s ;;\n' "$SCRATCH/deletes-$1" "$_cw_delete"
+            printf '*) exit 1 ;;\nesac\n'
+        } > "$gh"
+        chmod +x "$gh"
+        POST_PLAN_FLEET_MERGEABLE_WAIT=0 POST_PLAN_FLEET_GH="$gh" _HOLD_DM_STUB="$_DM_STUB" _dm_timeout_arm "$1" \
+            'd="$HOME/run'"$1"'"; mkdir -p "$d"; printf "[11:30:05] phase2: starting commit (pre-commit hook)\n[11:40:00] phase7: reusing background CI watch for aaaaaaaa\n'"${4:-}"'" > "$d/audit.log"; echo "post-plan-now: postplan-rc=143 harness-rc=0 harness-run-dir=$d"; '"$_cw_tail"
+        grep -qxF 'post-plan-fleet: outcome=timed-out' "$_DM_LOG" 2>/dev/null \
+            || fail "$1: log lacks outcome=timed-out ($(cat "$_DM_LOG" 2>/dev/null))"
+    }
+    _ci_wait_loud() {  # $1 arm id, $2 text the DM must carry
+        [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "--error -" ]] \
+            || fail "$1: DM must go to #errors, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
+        grep -qF 'RESULT TIMED OUT' "$_DM_CAPTURE" 2>/dev/null || fail "$1: DM lacks RESULT TIMED OUT"
+        grep -qF -- "$2" "$_DM_CAPTURE" 2>/dev/null \
+            || fail "$1: DM lacks '$2' ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+        _assert_paste_line "$1"
+    }
+    _SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    # $_cw_tail ends the stub run. $_cw_url is what `gh pr comment` prints, $_cw_delete the
+    # stub's answer to a comment delete.
+    _cw_tail='exec sleep 30' _cw_url='' _cw_delete='exit 0'
+    _no_threads='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true,"comments":{"nodes":[{"databaseId":1}]}}]}}}}}'
+    _st_wait='{"context":"All checks settled","state":"pending","description":"WAIT: anchors not reported/completed: Tests and Analysis"}'
+    _cw_view='{}' _cw_status='' _cw_threads="$_no_threads" _auto_on='{"autoMergeRequest":{"mergeMethod":"SQUASH"}}'
+    _cw_trap() { # $1 arm id: source the real functions and post through this arm's gh stub
+        _cw_tail="source '$SCRIPT_DIR/post-plan-now'; export GH_CMD='$SCRATCH/.local/bin/gh-$1'; trap 'conclude_status_badge 143 9901; exit 143' TERM; sleep 30 & wait"
+    }
+    _wf_ok='{"id":5,"workflow_id":1,"event":"pull_request","name":"Tests","conclusion":"success"}'
+    _wf_dead='{"id":6,"workflow_id":2,"event":"pull_request","name":"Plan checks","conclusion":"startup_failure"}'
+    # The merge gate's four required checks, each with a run that has not ended.
+    _wf_tests='{"id":11,"workflow_id":11,"event":"pull_request","name":"Tests and Analysis","path":".github/workflows/tests.yml","status":"in_progress","conclusion":null}'
+    _wf_e2e='{"id":12,"workflow_id":12,"event":"pull_request","name":"E2E Tests","path":".github/workflows/e2e-tests.yml","status":"queued","conclusion":null}'
+    _wf_meta='{"id":13,"workflow_id":13,"event":"pull_request","name":"PR meta checks","path":".github/workflows/pr-meta-checks.yml","status":"queued","conclusion":null}'
+    _wf_mut='{"id":14,"workflow_id":14,"event":"pull_request","name":"Mutation Testing (per-PR diff)","path":".github/workflows/mutation-pr.yml","status":"queued","conclusion":null}'
+    _wf_anchors="$_wf_tests,$_wf_e2e,$_wf_meta,$_wf_mut"
+    _no_dead="[{\"total_count\":5,\"workflow_runs\":[$_wf_ok,$_wf_anchors]}]"
+    _run_ok='{"name":"lint","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z"}'
+    _run_wait='{"name":"tests","status":"queued","conclusion":null,"started_at":"2026-01-01T00:00:00Z","completed_at":null}'
+    _run_red='{"name":"phpstan","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z"}'
+    _run_cancel="${_run_red/\"failure\"/\"cancelled\"}"
+
+    if should_run "runner-timeout-ci-wait-stays-out-of-errors"; then
+    begin_case
+    # Two pages, so the count check covers paging.
+    _ci_wait_arm 65w "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_run_ok]},{\"total_count\":2,\"check_runs\":[$_run_wait]}]"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] \
+        || fail "ci-wait: DM must stay out of #errors, argv was '$(cat "$_DM_ARGV" 2>/dev/null)'"
+    grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null \
+        || fail "ci-wait: DM lacks RESULT STILL WAITING ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    grep -qF 'nothing to fix' "$_DM_CAPTURE" 2>/dev/null || fail "ci-wait: DM lacks 'nothing to fix'"
+    ! grep -qE 're-run|postplan-fix|TIMED OUT' "$_DM_CAPTURE" 2>/dev/null \
+        || fail "ci-wait: DM asks for work ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    grep -qF "last step: phase7: reusing background CI watch for aaaaaaaa" "$_DM_LOG" 2>/dev/null \
+        || fail "ci-wait: log does not name the phase 7 wait"
+    # The wait line the harness writes when it has no background watch for this head.
+    _ci_wait_arm 65w2 "$_SHA_A" "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]" \
+        '[11:41:00] phase7: watching CI for aaaaaaaa (gh pr checks --watch)…\n'
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65w2: a 'watching CI' wait must stay out of #errors"
+    grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null || fail "65w2: DM lacks RESULT STILL WAITING"
+    # Another head on that line is not this PR's wait.
+    _ci_wait_arm 65w3 "$_SHA_A" "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]" \
+        '[11:41:00] phase7: watching CI for cccccccc (gh pr checks --watch)…\n'
+    _ci_wait_loud 65w3 'the PR head moved to aaaaaaaa'
+    end_case runner-timeout-ci-wait-stays-out-of-errors
+    fi
+
+    # No check is red, yet the PR can never merge by waiting.
+    if should_run "runner-timeout-ci-wait-never-green-stays-loud"; then
+    begin_case
+    _never="[{\"total_count\":1,\"check_runs\":[$_run_wait]}]"
+    # A workflow that ends in startup_failure makes no check-run.
+    _ci_wait_arm 65sa "$_SHA_A" "$_never" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":3,\"workflow_runs\":[$_wf_ok,$_wf_dead]},{\"total_count\":3,\"workflow_runs\":[${_wf_dead/pull_request/push}]}]"
+    _ci_wait_loud 65sa 'workflow could not start: Plan checks'
+    ! grep -qF 'Plan checks, Plan checks' "$_DM_CAPTURE" 2>/dev/null || fail "65sa: DM names one workflow twice"
+    _ci_wait_arm 65sb "$_SHA_A" "$_never" "" "" "OPEN MERGEABLE" ""
+    _ci_wait_loud 65sb 'could not read the workflow runs'
+    # One page of two is a partial read.
+    _ci_wait_arm 65sg "$_SHA_A" "$_never" "" "" "OPEN MERGEABLE" "[{\"total_count\":2,\"workflow_runs\":[$_wf_ok]}]"
+    _ci_wait_loud 65sg 'could not read the workflow runs'
+    # A newer run of the same workflow started fine.
+    _ci_wait_arm 65sh "$_SHA_A" "$_never" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":6,\"workflow_runs\":[$_wf_anchors,{\"id\":9,\"workflow_id\":2,\"event\":\"pull_request\",\"name\":\"Plan checks\",\"conclusion\":null},$_wf_dead]}]"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65sh: a start failure that a newer run cleared must stay out of #errors"
+    _ci_wait_arm 65sc "$_SHA_A" "$_never" "" "" "OPEN CONFLICTING"
+    _ci_wait_loud 65sc 'the PR conflicts with its base branch'
+    _ci_wait_arm 65sd "$_SHA_A" "$_never" "" "" "CLOSED MERGEABLE"
+    _ci_wait_loud 65sd 'the PR is closed'
+    _ci_wait_arm 65se "$_SHA_A" "$_never" "" "" "OPEN UNKNOWN"
+    _ci_wait_loud 65se 'could not read whether the PR conflicts'
+    # GitHub answers UNKNOWN until it has worked the conflict out: a later read settles it.
+    _ci_wait_arm 65sf "$_SHA_A" "$_never" "" "" "OPEN UNKNOWN|OPEN MERGEABLE"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65sf: a settled mergeable read must stay out of #errors"
+    grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null || fail "65sf: DM lacks RESULT STILL WAITING"
+    end_case runner-timeout-ci-wait-never-green-stays-loud
+    fi
+
+    # A required check that never started holds the merge for good, and no check is red.
+    if should_run "runner-timeout-ci-wait-anchor-never-started"; then
+    begin_case
+    _green="[{\"total_count\":1,\"check_runs\":[$_run_ok]}]"
+    _runs3="$_wf_ok,$_wf_e2e,$_wf_meta,$_wf_mut"
+    # No run at all: GitHub dropped the event.
+    _cw_url='https://github.com/a-jay85/IBL5/pull/9901#issuecomment-781'
+    _cw_tail="source '$SCRIPT_DIR/post-plan-now'; export GH_CMD='$SCRATCH/.local/bin/gh-65na'; trap 'conclude_status_badge 143 9901; exit 143' TERM; sleep 30 & wait"
+    _ci_wait_arm 65na "$_SHA_A" "$_green" "" "" "OPEN MERGEABLE" "[{\"total_count\":4,\"workflow_runs\":[$_runs3]}]"
+    _ci_wait_loud 65na 'required check never started: Tests and Analysis (tests.yml). It has no run on this head. Push a new commit to start one'
+    grep -qF 're-run with' "$_DM_CAPTURE" 2>/dev/null || fail "65na: DM lacks the re-run hint"
+    ! grep -qE 'E2E Tests|Meta checks|Infection' "$_DM_CAPTURE" 2>/dev/null || fail "65na: DM names a check whose run is queued"
+    grep -qF 'failure-comment=https' "$_DM_LOG" 2>/dev/null || fail "65na: precondition: the run posted no failure comment"
+    [[ ! -e "$SCRATCH/deletes-65na" ]] || fail "65na: a check that never started must keep the failure comment"
+    _cw_tail='exec sleep 30' _cw_url=''
+    # Every required check is only queued: a plain wait.
+    _ci_wait_arm 65nb "$_SHA_A" "$_green" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":5,\"workflow_runs\":[$_runs3,${_wf_tests/in_progress/queued}]}]"
+    grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null || fail "65nb: a queued required check is a plain wait ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    # The run ended before any job: cancelled, waiting for a person, or a status GitHub adds later.
+    _ended="${_wf_tests/\"in_progress\",\"conclusion\":null/\"completed\",\"conclusion\":\"cancelled\"}"
+    _ci_wait_arm 65nc "$_SHA_A" "$_green" "" "" "OPEN MERGEABLE" "[{\"total_count\":5,\"workflow_runs\":[$_runs3,$_ended]}]"
+    _ci_wait_loud 65nc 'required check never started: Tests and Analysis (tests.yml). Re-run it: `gh run rerun 11`'
+    _ci_wait_arm 65nd "$_SHA_A" "$_green" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":5,\"workflow_runs\":[$_runs3,${_ended/cancelled/action_required}]}]"
+    _ci_wait_loud 65nd 'required check never started: Tests and Analysis'
+    _ci_wait_arm 65ne "$_SHA_A" "$_green" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":5,\"workflow_runs\":[$_runs3,${_wf_tests/in_progress/some_new_status}]}]"
+    _ci_wait_loud 65ne 'required check never started: Tests and Analysis'
+    # The same ended run is fine once its check-run is on the head.
+    _ci_wait_arm 65nf "$_SHA_A" "[{\"total_count\":1,\"check_runs\":[${_run_ok/lint/Tests and Analysis}]}]" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":5,\"workflow_runs\":[$_runs3,${_ended/cancelled/success}]}]"
+    grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null || fail "65nf: a required check that reported is a plain wait ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    # No readable list of required checks: loud, even with nothing red.
+    POST_PLAN_FLEET_GATE_WORKFLOW="$SCRATCH/no-such.yml" _ci_wait_arm 65ng "$_SHA_A" "$_green"
+    _ci_wait_loud 65ng "could not read the merge gate's list of required checks"
+    end_case runner-timeout-ci-wait-anchor-never-started
+    fi
+
+    # The run had already held its PR, or could not arm it, before the wait. Green checks do
+    # not merge that PR, so the DM stays loud and carries the arm line.
+    _pages="[{\"total_count\":1,\"check_runs\":[$_run_wait]}]"
+    _wait_line='[11:41:00] phase7: reusing background CI watch for aaaaaaaa\n'
+    _held_line='[11:40:30] arm: HELD PR #1: 1 important finding; auto-merge not armed, owner review needed\n'
+    if should_run "runner-timeout-ci-wait-held-stays-loud"; then
+    begin_case
+    _ci_wait_arm 65i "$_SHA_A" "$_pages" "$_held_line$_wait_line"
+    _ci_wait_loud 65i 'arm: HELD PR #1: 1 important finding'
+    grep -qF 'needs you before it can merge' "$_DM_CAPTURE" 2>/dev/null || fail "65i: DM does not say the PR needs the owner"
+    # A failed sticky write after the hold does not hide the hold.
+    _ci_wait_arm 65j "$_SHA_A" "$_pages" \
+        "$_held_line"'[11:40:40] arm: sticky hold mark FAILED for PR #1 (OSError)\n'"$_wait_line"
+    _ci_wait_loud 65j 'arm: HELD PR #1: 1 important finding'
+    _ci_wait_arm 65k "$_SHA_A" "$_pages" \
+        '[11:40:30] phase7 final arm: FAILED for PR #1 (OSError)\n'"$_wait_line"
+    _ci_wait_loud 65k 'phase7 final arm: FAILED for PR #1'
+    end_case runner-timeout-ci-wait-held-stays-loud
+    fi
+
+    # Negative control: a run that armed, or left arming to /pr-review, is still a plain wait.
+    if should_run "runner-timeout-ci-wait-armed-stays-quiet"; then
+    begin_case
+    _cw_view="$_auto_on" _ci_wait_arm 65l "$_SHA_A" "$_pages" \
+        "$_held_line"'[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_wait_line"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65l: an armed PR's wait must stay out of #errors"
+    # The review is already over, so the DM must not promise one.
+    grep -qF 'Auto-merge is on' "$_DM_CAPTURE" 2>/dev/null || fail "65l: DM does not say auto-merge is on"
+    ! grep -qF 'or the review' "$_DM_CAPTURE" 2>/dev/null || fail "65l: DM names a review that already ran"
+    # The audit log says armed, but someone has turned auto-merge off since.
+    _ci_wait_arm 65lo "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_wait_line"
+    _ci_wait_loud 65lo 'this run turned auto-merge on, and it is off now'
+    _ci_wait_arm 65m "$_SHA_A" "$_pages" \
+        '[11:40:30] arm: WAITING PR #1: no marker; the /pr-review runner arms it\n'"$_wait_line"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65m: a wait for /pr-review must stay out of #errors"
+    grep -qF 'Auto-merge is not on yet' "$_DM_CAPTURE" 2>/dev/null || fail "65m: DM does not say auto-merge is off"
+    # The line the harness writes when auto-merge was already on.
+    _cw_view="$_auto_on" _ci_wait_arm 65n "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 already; auto-merge was on before this step (slim-review)\n'"$_wait_line"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65n: an armed PR's wait must stay out of #errors"
+    grep -qF 'Auto-merge is on' "$_DM_CAPTURE" 2>/dev/null || fail "65n: DM does not say auto-merge is on"
+    # A CI-fix push turned auto-merge off after the arm, so the DM must not say it is on.
+    _off_line='[11:40:50] phase7 armed recheck: disarmed before a fix push\n'
+    _ci_wait_arm 65q "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_off_line$_wait_line"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65q: a wait after a CI-fix push must stay out of #errors"
+    ! grep -qF 'Auto-merge is on' "$_DM_CAPTURE" 2>/dev/null || fail "65q: DM says auto-merge is on after the disarm"
+    grep -qF 'Auto-merge is not on yet' "$_DM_CAPTURE" 2>/dev/null || fail "65q: DM does not say auto-merge is off"
+    # The same push does not lift a hold.
+    _ci_wait_arm 65v "$_SHA_A" "$_pages" "$_held_line$_off_line$_wait_line"
+    _ci_wait_loud 65v 'arm: HELD PR #1: 1 important finding'
+    # A red-CI rescue works on a PR an earlier run held, and writes no arm line while it waits.
+    _rescue_line='[11:39:00] phase2 red-ci-rescue: prior hold {ui-paths} is owner-only or human-only; rebasing, no review\n'
+    _ci_wait_arm 65ra "$_SHA_A" "$_pages" "$_rescue_line$_wait_line"
+    _ci_wait_loud 65ra 'phase2 red-ci-rescue: prior hold {ui-paths}'
+    # Once the rescue has armed the PR, a later wait is a plain one.
+    _cw_view="$_auto_on" _ci_wait_arm 65rb "$_SHA_A" "$_pages" \
+        "$_rescue_line"'[11:40:40] arm: ARMED PR #1 on review verdict READY (red-CI rescue interdiff review)\n'"$_wait_line"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65rb: a rescue that armed the PR must stay out of #errors"
+    end_case runner-timeout-ci-wait-armed-stays-quiet
+    fi
+
+    # A UI PR waits for the owner's label. human-signoff is a required check, so this is no plain wait.
+    if should_run "runner-timeout-ci-wait-signoff-named"; then
+    begin_case
+    _cw_view="$_auto_on" _ci_wait_arm 65x "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_wait_line" failure
+    _ci_wait_loud 65x 'the PR needs your `human-approved` label'
+    ! grep -qE 'nothing to fix|re-run with' "$_DM_CAPTURE" 2>/dev/null || fail "65x: DM hides that only the owner can unblock the PR"
+    _ci_wait_arm 65y "$_SHA_A" "$_pages" "$_wait_line" error
+    _ci_wait_loud 65y 'the PR needs your `human-approved` label'
+    # A passed sign-off asks for nothing.
+    _ci_wait_arm 65z "$_SHA_A" "$_pages" "$_wait_line" success
+    grep -qF 'nothing to fix' "$_DM_CAPTURE" 2>/dev/null || fail "65z: DM lacks 'nothing to fix'"
+    ! grep -qF 'human-approved' "$_DM_CAPTURE" 2>/dev/null || fail "65z: DM asks for a label the PR does not need"
+    # A red check, a hold or an unreadable status still stays loud.
+    _ci_wait_arm 65xr "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_run_red,$_run_wait]}]" "$_wait_line" failure
+    _ci_wait_loud 65xr 'red check: phpstan (failure)'
+    _ci_wait_arm 65xh "$_SHA_A" "$_pages" "$_held_line$_wait_line" failure
+    _ci_wait_loud 65xh 'arm: HELD PR #1: 1 important finding'
+    grep -qF 'also needs your `human-approved` label' "$_DM_CAPTURE" 2>/dev/null || fail "65xh: DM does not ask for the label"
+    _ci_wait_arm 65xu "$_SHA_A" "$_pages" "$_wait_line" unreadable
+    _ci_wait_loud 65xu 'could not read the commit statuses'
+    # The missing label does not hide another thing the owner has to settle.
+    _ci_wait_arm 65xa "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_wait_line" failure
+    _ci_wait_loud 65xa 'this run turned auto-merge on, and it is off now; the PR needs your `human-approved` label'
+    end_case runner-timeout-ci-wait-signoff-named
+    fi
+
+    if should_run "runner-timeout-ci-wait-red-stays-loud"; then
+    begin_case
+    _ci_wait_arm 65r "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_run_red,$_run_wait]}]"
+    _ci_wait_loud 65r 'red check: phpstan (failure)'
+    grep -qF 're-run with' "$_DM_CAPTURE" 2>/dev/null || fail "65r: DM lacks the re-run hint"
+    _ci_wait_arm 65c "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_run_cancel,$_run_wait]}]"
+    _ci_wait_loud 65c 'red check: phpstan (cancelled)'
+    # GitHub left the check in_progress with its red conclusion already set.
+    _ci_wait_arm 65s2 "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[${_run_red/\"completed\"/\"in_progress\"},$_run_wait]}]"
+    _ci_wait_loud 65s2 'red check: phpstan (failure)'
+    end_case runner-timeout-ci-wait-red-stays-loud
+    fi
+
+    # A red check that the merge gate skips does not stop the merge, so it raises no alert.
+    if should_run "runner-timeout-ci-wait-advisory-red"; then
+    begin_case
+    _adv="${_run_red/phpstan/Aggregate MSI}"
+    _adv2="${_run_red/phpstan/auto-mergeable label}"
+    _ci_wait_arm 65aa "$_SHA_A" "[{\"total_count\":3,\"check_runs\":[$_adv,$_adv2,$_run_wait]}]"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] \
+        || fail "65aa: red checks the merge gate skips must stay out of #errors ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    grep -qF 'no red check that blocks the merge' "$_DM_CAPTURE" 2>/dev/null \
+        || fail "65aa: DM does not say that no blocking check is red"
+    # A real red check next to them is still named, and only that one.
+    _ci_wait_arm 65ab "$_SHA_A" "[{\"total_count\":3,\"check_runs\":[$_adv,$_run_red,$_run_wait]}]"
+    _ci_wait_loud 65ab 'red check: phpstan (failure)'
+    ! grep -qF 'Aggregate MSI' "$_DM_CAPTURE" 2>/dev/null || fail "65ab: DM names a check that does not block"
+    # No list, or one the reader cannot parse: every red check counts.
+    POST_PLAN_FLEET_GATE_WORKFLOW="$SCRATCH/no-such.yml" \
+        _ci_wait_arm 65ac "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_adv,$_run_wait]}]"
+    _ci_wait_loud 65ac 'red check: Aggregate MSI (failure)'
+    grep -qF "could not read the merge gate's ignore list" "$_DM_LOG" 2>/dev/null \
+        || fail "65ac: log does not say the ignore list was unreadable"
+    printf -- "  --self='A' \\\\\n  --ignore=\"\$IGNORE\"\n" > "$SCRATCH/odd-gate.yml"
+    POST_PLAN_FLEET_GATE_WORKFLOW="$SCRATCH/odd-gate.yml" \
+        _ci_wait_arm 65ad "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_adv,$_run_wait]}]"
+    _ci_wait_loud 65ad 'red check: Aggregate MSI (failure)'
+    end_case runner-timeout-ci-wait-advisory-red
+    fi
+
+    # The timeout's SIGTERM makes bin/post-plan-now post its failure comment. The stub runs the
+    # real conclude_status_badge in a TERM trap, so these cases cover the writer and the reader
+    # of the logged URL. bin/pr-next-step counts that comment as a failed run.
+    if should_run "runner-timeout-ci-wait-failure-comment"; then
+    begin_case
+    _cw_base='https://github.com/a-jay85/IBL5/pull'
+    _cw_url="$_cw_base/9901#issuecomment-777"
+    _cw_trap 65fa
+    _ci_wait_arm 65fa "$_SHA_A" "$_pages"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65fa: a plain wait must stay out of #errors ($(cat "$_DM_CAPTURE" "$_DM_LOG" 2>/dev/null))"
+    [[ "$(cat "$SCRATCH/deletes-65fa" 2>/dev/null)" == "api --method DELETE repos/a-jay85/IBL5/issues/comments/777" ]] \
+        || fail "65fa: want exactly the run's own comment deleted, got '$(cat "$SCRATCH/deletes-65fa" 2>/dev/null)'"
+    # A UI PR that needs the owner's label is no plain wait.
+    _cw_trap 65fb
+    _ci_wait_arm 65fb "$_SHA_A" "$_pages" "$_wait_line" failure
+    _ci_wait_loud 65fb 'the PR needs your `human-approved` label'
+    [[ ! -e "$SCRATCH/deletes-65fb" ]] || fail "65fb: a PR that needs the owner must keep the failure comment"
+    # Every run the DM calls TIMED OUT keeps its comment.
+    _cw_trap 65fc
+    _ci_wait_arm 65fc "$_SHA_A" "[{\"total_count\":2,\"check_runs\":[$_run_red,$_run_wait]}]"
+    _ci_wait_loud 65fc 'red check: phpstan (failure)'
+    [[ ! -e "$SCRATCH/deletes-65fc" ]] || fail "65fc: a red check must keep the failure comment"
+    _cw_trap 65fd
+    _ci_wait_arm 65fd "$_SHA_A" "$_pages" "$_held_line$_wait_line"
+    _ci_wait_loud 65fd 'arm: HELD PR #1'
+    [[ ! -e "$SCRATCH/deletes-65fd" ]] || fail "65fd: a held PR must keep the failure comment"
+    # The comment may still be on the PR: the DM must not say there is nothing to fix.
+    _cw_delete='echo "HTTP 502" >&2; exit 1'
+    _cw_trap 65fe
+    _ci_wait_arm 65fe "$_SHA_A" "$_pages"
+    _ci_wait_loud 65fe 'could not delete its own failure comment'
+    _cw_delete='echo "gh: Not Found (HTTP 404)" >&2; exit 1'
+    _cw_trap 65ff
+    _ci_wait_arm 65ff "$_SHA_A" "$_pages"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65ff: a comment that is already gone is a plain wait"
+    _cw_delete='exit 0'
+    # gh printed no URL, or one for another PR: nothing is deleted and the DM stays loud.
+    _cw_url=''
+    _cw_trap 65fg
+    _ci_wait_arm 65fg "$_SHA_A" "$_pages"
+    _ci_wait_loud 65fg 'could not delete its own failure comment'
+    _cw_url="$_cw_base/99012#issuecomment-778"
+    _cw_trap 65fh
+    _ci_wait_arm 65fh "$_SHA_A" "$_pages"
+    _ci_wait_loud 65fh 'could not delete its own failure comment'
+    [[ ! -e "$SCRATCH/deletes-65fg" && ! -e "$SCRATCH/deletes-65fh" ]] || fail "65fg/65fh: a comment this run cannot name was deleted"
+    # The sweep's comment is about an earlier run, so it stays.
+    _cw_url="$_cw_base/9901#issuecomment-779"
+    _cw_tail="source '$SCRIPT_DIR/post-plan-now'; export GH_CMD='$SCRATCH/.local/bin/gh-65fi'; postplan_failure_comment 9901 stale '' unknown; exec sleep 30"
+    _ci_wait_arm 65fi "$_SHA_A" "$_pages"
+    [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] || fail "65fi: a plain wait must stay out of #errors"
+    [[ ! -e "$SCRATCH/deletes-65fi" ]] || fail "65fi: another run's comment was deleted"
+    _cw_tail='exec sleep 30' _cw_url=''
+    end_case runner-timeout-ci-wait-failure-comment
+    fi
+
+    # The quiet DM is a positive list. Each arm breaks exactly one item of it.
+    _ci_wait_quiet() {  # $1 arm id
+        [[ "$(cat "$_DM_ARGV" 2>/dev/null)" == "-" ]] && grep -qF 'RESULT STILL WAITING' "$_DM_CAPTURE" 2>/dev/null \
+            || fail "$1: want the quiet DM ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+    }
+    if should_run "runner-timeout-ci-wait-open-thread"; then
+    begin_case
+    _cw_url='https://github.com/a-jay85/IBL5/pull/9901#issuecomment-790'
+    _cw_trap 65ta
+    _cw_threads="${_no_threads/true/false}" _ci_wait_arm 65ta "$_SHA_A" "$_pages"
+    _ci_wait_loud 65ta '1 review thread(s) still open'
+    ! grep -qE 'nothing to fix|re-run with' "$_DM_CAPTURE" 2>/dev/null || fail "65ta: DM hides the open thread"
+    [[ ! -e "$SCRATCH/deletes-65ta" ]] || fail "65ta: an open thread must keep the failure comment"
+    _cw_tail='exec sleep 30' _cw_url=''
+    # The run had armed the PR: the thread still blocks the merge.
+    _cw_view="$_auto_on" _cw_threads="${_no_threads/true/false}" _ci_wait_arm 65tb "$_SHA_A" "$_pages" \
+        '[11:40:40] arm: ARMED PR #1 on review verdict READY (sticky)\n'"$_wait_line"
+    _ci_wait_loud 65tb '1 review thread(s) still open'
+    # A failed read, an error answer, and a full page that may hide more threads.
+    _cw_threads='' _ci_wait_arm 65tc "$_SHA_A" "$_pages"
+    _ci_wait_loud 65tc 'could not read the review threads'
+    _cw_threads=$(jq -c '.errors = [{}]' <<< "$_no_threads") _ci_wait_arm 65td "$_SHA_A" "$_pages"
+    _ci_wait_loud 65td 'could not read the review threads'
+    _cw_threads=$(jq -c '.data.repository.pullRequest.reviewThreads.nodes |= [range(100) as $i | .[0]]' <<< "$_no_threads") \
+        _ci_wait_arm 65te "$_SHA_A" "$_pages"
+    _ci_wait_loud 65te 'could not read the review threads'
+    end_case runner-timeout-ci-wait-open-thread
+    fi
+
+    if should_run "runner-timeout-ci-wait-pr-state"; then
+    begin_case
+    _cw_view='{"isDraft":true}' _ci_wait_arm 65da "$_SHA_A" "$_pages"
+    _ci_wait_loud 65da 'the PR is a draft'
+    _cw_view='{"isDraft":null}' _ci_wait_arm 65db "$_SHA_A" "$_pages"
+    _ci_wait_loud 65db 'could not read whether the PR is a draft'
+    # A label nobody put on the harmless list counts as a hold.
+    for _l in auto-merge-held-by-plan needs-a-human some-new-label; do
+        _cw_view="{\"labels\":[{\"name\":\"auto-mergeable\"},{\"name\":\"$_l\"}]}" _ci_wait_arm "65lb-$_l" "$_SHA_A" "$_pages"
+        _ci_wait_loud "65lb-$_l" "the PR carries the label $_l"
+    done
+    _cw_view='{"labels":null}' _ci_wait_arm 65lc "$_SHA_A" "$_pages"
+    _ci_wait_loud 65lc 'could not read the PR labels'
+    _cw_view='{"labels":[]}' _ci_wait_arm 65ld "$_SHA_A" "$_pages"
+    _ci_wait_quiet 65ld
+    _cw_view='{"headRefName":"bug-12-fix"}' _ci_wait_arm 65le "$_SHA_A" "$_pages"
+    _ci_wait_loud 65le 'bug-12-fix is a bug-pipeline branch'
+    end_case runner-timeout-ci-wait-pr-state
+    fi
+
+    if should_run "runner-timeout-ci-wait-required-status"; then
+    begin_case
+    _sts() { printf '{"total_count":%s,"statuses":[%s]}' "$1" "$2"; }
+    _so='{"context":"human-signoff","state":"success"}'
+    _agg() { printf '{"context":"All checks settled","state":"%s","description":"%s"}' "$1" "$2"; }
+    _n=0
+    for _d in 'pending|REVIEW-HOLD: post-plan review holds' 'pending|MASTER-RED: master is red at abc1234' \
+        'pending|OVERLAP: master abc1234 changed a file' 'pending|some new text' 'failure|FAIL: checks failed: x'; do
+        _n=$((_n + 1))
+        _cw_status=$(_sts 2 "$(_agg "${_d%%|*}" "${_d#*|}"),$_so") _ci_wait_arm "65ga$_n" "$_SHA_A" "$_pages"
+        _ci_wait_loud "65ga$_n" "status is ${_d%%|*}: ${_d#*|}"
+    done
+    _cw_status=$(_sts 2 "$(_agg pending 'REVIEW-WAIT: no /pr-review done marker for tree abc'),$_so") _ci_wait_arm 65gb "$_SHA_A" "$_pages"
+    _ci_wait_quiet 65gb
+    # Everything passed. With auto-merge off, nothing is left to wait for.
+    _cw_status=$(_sts 2 "$(_agg success 'PASS: ok'),$_so") _ci_wait_arm 65gc "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gc 'every check and the review passed, but auto-merge is off'
+    _cw_view="$_auto_on" _cw_status=$(_sts 2 "$(_agg success 'PASS: ok'),$_so") _ci_wait_arm 65gd "$_SHA_A" "$_pages"
+    _ci_wait_quiet 65gd
+    # These two clear by themselves, so the DM does not say that waiting will not help.
+    for _d in 'MASTER-RED: master is red at abc1234' 'OVERLAP: master abc1234 changed a file'; do
+        _cw_status=$(_sts 2 "$(_agg pending "$_d"),$_so") _ci_wait_arm "65gm${_d%%[-:]*}" "$_SHA_A" "$_pages"
+        _ci_wait_loud "65gm${_d%%[-:]*}" 'That clears by itself.'
+        ! grep -qF 'will not settle it' "$_DM_CAPTURE" 2>/dev/null || fail "65gm: DM says that waiting will not help: $_d"
+    done
+    # Every blocker is in one DM, and a status that clears by itself does not hide one.
+    _so_no='{"context":"human-signoff","state":"failure"}'
+    _cw_status=$(_sts 2 "$(_agg pending 'MASTER-RED: master is red at abc1234'),$_so_no") _ci_wait_arm 65gn "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gn 'the PR needs your `human-approved` label'
+    grep -qF 'MASTER-RED: master is red at abc1234. That part clears by itself.' "$_DM_CAPTURE" 2>/dev/null || fail "65gn: DM does not name the status"
+    _cw_status=$(_sts 2 "$(_agg pending 'REVIEW-HOLD: post-plan review holds'),$_so_no") _ci_wait_arm 65go "$_SHA_A" "$_pages"
+    _ci_wait_loud 65go 'REVIEW-HOLD: post-plan review holds; the PR needs your `human-approved` label'
+    _cw_status=$(_sts 2 "$(_agg success 'PASS: ok'),$_so_no") _ci_wait_arm 65gp "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gp 'auto-merge is off; the PR needs your `human-approved` label'
+    _lbl=$(jq -c '.labels = [{"name":"needs-a-human"}] | .headRefName = "bug-12-x"' <<< "$_auto_on")
+    _cw_view="$_lbl" _cw_status=$(_sts 2 "$_st_wait,$_so_no") _ci_wait_arm 65gq "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gq 'the PR carries the label needs-a-human'
+    grep -qF 'bug-12-x is a bug-pipeline branch' "$_DM_CAPTURE" 2>/dev/null || fail "65gq: DM does not name the branch"
+    grep -qF 'the PR needs your `human-approved` label' "$_DM_CAPTURE" 2>/dev/null || fail "65gq: DM does not ask for the label"
+    # A full read of no checks names what never started.
+    _ci_wait_arm 65gr "$_SHA_A" '[{"total_count":0,"check_runs":[]}]' "" "" "OPEN MERGEABLE" \
+        "$(jq -c '.[0].workflow_runs |= map(.status = "completed" | .conclusion = "success")' <<< "[{\"total_count\":1,\"workflow_runs\":[$_wf_ok]}]")"
+    _ci_wait_loud 65gr 'required check never started: '
+    # One status of three is a partial read.
+    _cw_status=$(_sts 3 "$_st_wait,$_so") _ci_wait_arm 65gf "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gf 'could not read the commit statuses'
+    # A status that is not posted needs a live run that will post it.
+    _done5="[{\"total_count\":5,\"workflow_runs\":[$_wf_ok,$_wf_anchors]}]"
+    _done5=$(jq -c '.[0].workflow_runs |= map(.status = "completed" | .conclusion = "success")' <<< "$_done5")
+    _anchors_ok=$(jq -c --argjson r "$_run_ok" -n '["Tests and Analysis","E2E Tests","Meta checks","Infection PHP (per-PR diff)"]
+        | map(. as $n | $r | .name = $n) | [{total_count: length, check_runs: .}]')
+    _cw_status=$(_sts 1 "$_so") _ci_wait_arm 65gg "$_SHA_A" "$_anchors_ok" "" "" "OPEN MERGEABLE" "$_done5"
+    _ci_wait_loud 65gg '"All checks settled" status was never posted'
+    _cw_status=$(_sts 1 "$_so") _ci_wait_arm 65gh "$_SHA_A" "$_pages"
+    _ci_wait_quiet 65gh
+    _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gi "$_SHA_A" "$_pages"
+    _ci_wait_loud 65gi 'the human-signoff status was never posted'
+    _wf_sign='{"id":15,"workflow_id":15,"event":"pull_request","name":"Human Sign-off trigger","path":".github/workflows/human-signoff-trigger.yml","status":"queued","conclusion":null}'
+    _cw_status=$(_sts 1 "$_st_wait") _ci_wait_arm 65gj "$_SHA_A" "$_pages" "" "" "OPEN MERGEABLE" \
+        "[{\"total_count\":5,\"workflow_runs\":[$_wf_anchors,$_wf_sign]}]"
+    _ci_wait_quiet 65gj
+    _ci_wait_arm 65gk "$_SHA_A" "$_pages" "" some_new_state
+    _ci_wait_loud 65gk 'the human-signoff status is some_new_state'
+    # A required check that reported, but waits for a person or has a status nobody knows.
+    _ci_wait_arm 65gl "$_SHA_A" "${_pages/\"queued\"/\"waiting\"}"
+    _ci_wait_loud 65gl 'a check is neither running nor done: tests (waiting)'
+    end_case runner-timeout-ci-wait-required-status
+    fi
+
+    if should_run "runner-timeout-ci-wait-unsure-stays-loud"; then
+    begin_case
+    _ci_wait_arm 65h "${_SHA_A//a/b}" "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]"
+    _ci_wait_loud 65h 'the PR head moved to bbbbbbbb'
+    _ci_wait_arm 65e "$_SHA_A" ''
+    _ci_wait_loud 65e 'could not read the checks'
+    _ci_wait_arm 65p "$_SHA_A" "[{\"total_count\":9,\"check_runs\":[$_run_wait]}]"
+    _ci_wait_loud 65p 'could not read the checks'
+    _ci_wait_arm 65o "$_SHA_A" '[{"total_count":0,"check_runs":[]}]'
+    _ci_wait_loud 65o 'could not read the checks'
+    _ci_wait_arm 65u '' "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]"
+    _ci_wait_loud 65u 'could not read the PR head'
+    # The wait had already ended when the run hung, so this is not a plain wait.
+    _ci_wait_arm 65ea "$_SHA_A" "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]" \
+        '[11:50:00] phase7 ci: exit=0 failed=[]\n'
+    _ci_wait_loud 65ea 'last step reached: phase7 ci: exit=0 failed=[]'
+    _ci_wait_arm 65eb "$_SHA_A" "[{\"total_count\":1,\"check_runs\":[$_run_wait]}]" \
+        '[11:50:00] phase7 ci: exit=8 failed=[phpstan]\n[11:50:02] phase7 ci-fix attempt 1: model=m\n'
+    _ci_wait_loud 65eb 'last step reached: phase7 ci-fix attempt 1: model=m'
+    end_case runner-timeout-ci-wait-unsure-stays-loud
+    fi
+
     # Negative control: the same audit.log as 65s, but the stub exits 1 at once, so there is no
     # timeout and no step line. The step is named only on rc 124.
     if should_run "runner-fast-fail-with-audit-no-step"; then

@@ -501,7 +501,7 @@ AUDIT
 mkdir -p "$OUT/live-demo-slug-20260910-120000-4242"
 cat > "$OUT/live-demo-slug-20260910-120000-4242/audit.log" <<'AUDIT'
 [12:00:01] phase0: preflight ok
-[12:03:11] phase7: watching CI (gh pr checks --watch)…
+[12:03:11] phase7: watching CI for aaaaaaaa (gh pr checks --watch)…
 outputs: /some/path/that/is/not/progress
 AUDIT
 
@@ -1516,14 +1516,19 @@ assert_lacks "no-jq: renders no tool line"          "$OUT_NOJQ" '↳'
 OUT_UNSET="$(run_fleet -u FLEET_STATUS_TRANSCRIPT_ROOT)"
 assert_lacks "root unset: fixture transcript not read" "$OUT_UNSET" 'Phase 4 — rebasing onto master'
 
-# Case 8b — FLEET_STATUS_TRANSCRIPT_ROOT empty: must not scan from '/', must finish fast.
+# Case 8b — FLEET_STATUS_TRANSCRIPT_ROOT empty: reads the default under $HOME, never scans from '/'.
+# The fixture sits at the default path of a scratch HOME, so its text renders only when the
+# empty value falls back to that default. A root of '' or '/' finds no fixture and fails here
+# at any speed. The 60s limit only stops a hang, so a busy machine does not trip it.
+mkdir -p "$TMP/home-empty-root/.claude"
+ln -s "$TX" "$TMP/home-empty-root/.claude/projects"
 T0=$(date +%s)
-OUT_EMPTY="$(run_fleet FLEET_STATUS_TRANSCRIPT_ROOT=)"
-T1=$(date +%s)
-assert_lacks "root empty: fixture transcript not read"  "$OUT_EMPTY" 'Phase 4 — rebasing onto master'
+OUT_EMPTY="$(run_fleet FLEET_STATUS_TRANSCRIPT_ROOT= HOME="$TMP/home-empty-root")"
+EMPTY_SECS=$(( $(date +%s) - T0 ))
+assert_has   "root empty: reads the default under HOME" "$OUT_EMPTY" 'Phase 4 — rebasing onto master'
 assert_lacks "root empty: no filesystem-root scan"      "$OUT_EMPTY" 'Permission denied'
-if [ "$(( T1 - T0 ))" -lt 5 ]; then pass "root empty: completes under 5s"
-else fail "root empty: completes under 5s (took $(( T1 - T0 ))s)"; fi
+if [ "$EMPTY_SECS" -lt 60 ]; then pass "root empty: completes under 60s"
+else fail "root empty: completes under 60s (took ${EMPTY_SECS}s)"; fi
 
 # Case 8c — FLEET_STATUS_JQ unset: real jq resolves, transcript text renders.
 OUT_JQ_UNSET="$(run_fleet -u FLEET_STATUS_JQ)"

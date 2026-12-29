@@ -189,6 +189,21 @@ def test_behind_once_then_clean(monkeypatch):
     assert gh.disarms == 0
 
 
+def test_behind_rewatch_logs_the_wait_last(monkeypatch):
+    """bin/post-plan-fleet reads a killed run as a plain wait only from the last line."""
+    git = FakeGit(head_shas=["old" + "0" * 37, "new" + "0" * 37])
+    gh = FakeGh(states=["BEHIND", "CLEAN"], strict=True)
+    logs, seen = [], []
+    watched = _make_ci_patches(monkeypatch, outcomes=[CiOutcome(0, [])])
+    inner = runner.ciwatch.watch_or_reuse
+    monkeypatch.setattr(runner.ciwatch, "watch_or_reuse",
+                        lambda *a, **kw: seen.append(logs[-1]) or inner(*a, **kw))
+    runner._resolve_behind(git, gh, logs.append, RunResult(terminal=TerminalState.SHIPPED_ARMED),
+                           "/wt", 1, "old" + "0" * 37, CiOutcome(0, []), "/out")
+    assert len(watched) == 1
+    assert seen[0].startswith("phase7: ") and seen[0].split(" for ")[1][:8] == watched[0][:8]
+
+
 def test_behind_three_times_cap(monkeypatch):
     """At the cap the PR stays armed: no disarm, no retry_cap, three re-rebases,
     and the hand-off line naming update-behind-prs / ADR-0081 is logged."""

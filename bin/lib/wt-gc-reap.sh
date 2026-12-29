@@ -1701,6 +1701,10 @@ reap_tmp_copies() {
                     1) ;;
                     *) log "tmp-copies keep $top: probe error"; continue ;;
                 esac
+                # lsof and ps can print a non-ASCII byte or a backslash escaped, by
+                # locale, so a search for the real name would miss a live process.
+                rc=0; LC_ALL=C grep -q '[^] -[^-~]' <<< "$top" || rc=$?
+                if [ "$rc" != 1 ]; then log "tmp-copies keep $top: lsof may print its name escaped"; continue; fi
                 rc=0; _gc_tmp_in_use "$top" || rc=$?
                 case "$rc" in
                     0) log "tmp-copies keep $top: in use"; continue ;;

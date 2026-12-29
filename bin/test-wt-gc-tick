@@ -3077,7 +3077,10 @@ git -C "$CD/orig" worktree add -q --detach "$R/leftwt" 2>/dev/null; mkdir -p "$R
 git -C "$R/leftwt" "${TCG[@]}" commit -q --allow-empty -m mine; git -C "$R/leftwt" checkout -q --detach HEAD~1
 git clone -q --bare "$R/own" "$R/barerepo/ibl5/r" 2>/dev/null
 printf 'p1\nn/dev/null\n' > "$CD/lsof-none"
-printf 'p1\nn%s\n' "$R/held/x" > "$CD/lsof-held"
+# lsof escapes a byte that its locale cannot print, so this open file never
+# matches the folder's real name.
+UNI="$R/$(printf 'caf\303\251')"; mkdir -p "$UNI/ibl5/classes" "$R/back\\slash/ibl5/classes"
+{ printf 'p1\nn%s\n' "$R/held/x"; printf 'n%s/ibl5/classes\n' "$R/caf\\xc3\\xa9"; } > "$CD/lsof-held"
 tail -f "$R/named/run.sh" > /dev/null 2>&1 & SLEEPER_PID=$!
 TC=(WT_GC_REAP_TMP_COPIES=1 WT_GC_TMP_NOW="$(( $(date +%s) + 3 * 86400 ))")
 ALL_TC="$(cd "$R" && find . | sort)"
@@ -3110,6 +3113,9 @@ done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
 log_has "tmp-copies keep $R/held: in use" || note_err "open file not named"
 log_has "tmp-copies keep $R/named: in use" || note_err "process argument not named"
+[ -e "$UNI/ibl5" ] || note_err "a copy in use under a non-ASCII name was deleted"
+[ -e "$R/back\\slash/ibl5" ] || note_err "a copy under a name with a backslash was deleted"
+log_has "tmp-copies keep $UNI: lsof may print its name escaped" || note_err "non-ASCII name not named"
 log_has "tmp-copies keep $R/reg: registered worktree" || note_err "registered worktree not named"
 log_has "tmp-copies keep $R/own: commits found nowhere else" || note_err "own commits not named"
 log_has "tmp-copies keep $R/mixed: holds corpus.txt" || note_err "stray note not named"

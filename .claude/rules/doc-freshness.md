@@ -1,6 +1,6 @@
 ---
-description: Operative rules for the frontmatter schema (including `paths:` residency semantics, repo-relative only, never glob an always-loaded rule), 60-day staleness policy, on-touch verification rule, dead-reference rule, and retired-figure rule, the engine lint-pin rule, and required-status claims enforced by bin/check-docs. Rationale, history, and gate mechanics live in doc-freshness-detail.md (Read on demand). Decision-record append-only rule moved to .claude/rules/adr-append-only.md.
-last_verified: 2026-11-30
+description: Operative rules for the frontmatter schema (including `paths:` residency semantics, repo-relative only, never glob an always-loaded rule, paths coverage and its opt-out), 60-day staleness policy, on-touch verification rule, dead-reference rule, and retired-figure rule, the engine lint-pin rule, and required-status claims enforced by bin/check-docs. Rationale, history, and gate mechanics live in doc-freshness-detail.md (Read on demand). Decision-record append-only rule moved to .claude/rules/adr-append-only.md.
+last_verified: 2026-12-27
 paths:
   - "**/README.md"
   - ".claude/rules/*.md"
@@ -10,6 +10,7 @@ paths:
   - ".github/*.md"
   - "ibl5/docs/**/*.md"
   - "engine/**/*.md"
+  - "bin/check-rules-byte-budget"
 ---
 
 # Doc Freshness Rule
@@ -39,6 +40,12 @@ The vendored Chrome skill at `.claude/skills/modern-web-guidance/` is exempt fro
 - **Never glob an always-loaded rule's own path.** Point the glob at the **source surface** the doc explains instead. A deliberately broad glob aimed at a real surface (this doc's list of doc directories) is fine.
 
 A companion with no live trigger is **Read-on-demand only**. That is legitimate when the always-loaded parent cites it by name at each decision point. Say so in its `description`. Rationale and evidence: `doc-freshness-detail.md` § `paths:` residency rationale.
+
+### Paths coverage (`.claude/rules/*` only)
+
+Check 3b in `bin/check-rules-byte-budget` fails a change that edits a source file and newly names that file in a path-scoped rule whose globs miss it. Such a rule never loads for the file it describes. The check reads the words inside backticks in the rule body and skips fenced blocks. It ignores markdown targets, always-loaded rules, files that the base version of the rule already names, and files named on a line that the change removes from a rule, such as a moved section.
+
+To fix a hit, add the file or its directory to `paths:`. For a passing mention, end the line with `<!-- paths-ok: <reason, 15+ characters> -->`. One marker covers that file for the whole rule.
 
 ## On-Touch Rule
 

@@ -656,6 +656,30 @@ def test_password_prose_is_unchanged(text):
     assert secret_scan.mask_secrets(text) == text
 
 
+@pytest.mark.parametrize("text", [
+    "Missing authorization: ibl5/classes/Trading/TradeController.php",
+    "Missing authorization: ibl5/classes/Trading/TradeController.php:42 has no check",
+    "Missing authorization: `.claude/rules/workflow-continuity.md`",
+    "tests pass: confirmed",
+    "tests pass: confirmed.",
+])
+def test_review_prose_is_not_over_masked(text):
+    assert secret_scan.mask_secrets(text) == text
+
+
+@pytest.mark.parametrize("template,value", [
+    ("Authorization: {}", _PW),
+    ("Authorization: {}.", _PW),
+    ('"Authorization": "{}"', _PW),
+    ("Authorization: {}", _PW + "." + _PW),
+    ("pass: {}", _WORDY),
+    ("  - pass: {}", _WORDY),
+    ("login with pass: {}", _SUN),
+])
+def test_authorization_and_pass_values_still_masked(template, value):
+    _assert_masked(template.format(value), [value])
+
+
 def test_kept_text_survives_and_the_rest_of_an_overlapping_secret_is_masked():
     out = secret_scan.mask_secrets("MYSQL_PWD=" + _PW + "\n", keep=re.compile(_PW[4:8]))
     assert out == f"MYSQL_PWD=***{_PW[4:8]}***\n"
@@ -1728,3 +1752,37 @@ def test_public_text_cli_masks_when_runner_cannot_be_imported(tmp_path):
                           env=dict(os.environ, PYTHONPATH=str(tmp_path)))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == b"MYSQL_PWD=***\nlast line\n"
+
+
+_FAKE = "Zq8vN" + "3xLw7Rt2"
+
+
+@pytest.mark.parametrize("template", [
+    "https://discord.com/api/webhooks/123456789012345678/{}" + "abcDEF123456",
+    "password for root is {}",
+    "SET PASSWORD = PASSWORD('{}');",
+    "mysqladmin -u root password '{}'",
+    "redis-cli -h db -a {} ping",
+    "docker login -u bob -p {}",
+    "echo 'root:{}' | chpasswd",
+    "htpasswd -b /etc/.htpasswd bob {}",
+    "htpasswd -nb bob {}",
+    "pwd: {}",
+    "lftp -u bob,{} ftp.example.test",
+])
+def test_common_credential_shapes_masked(template):
+    out = secret_scan.mask_secrets(template.format(_FAKE))
+    assert _FAKE not in out
+    assert secret_scan.MASK in out
+
+
+@pytest.mark.parametrize("text", [
+    "the password for root is required",
+    "pwd: /var/www/html",
+    "redis-cli -a $REDIS_PASS ping",
+    "docker login -u bob --password-stdin",
+    "htpasswd -c /etc/.htpasswd bob",
+    "lftp -u bob ftp.example.test",
+])
+def test_common_credential_near_misses_are_unchanged(text):
+    assert secret_scan.mask_secrets(text) == text

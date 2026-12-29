@@ -34,7 +34,7 @@ _rule workflow-continuity worktree-hostname.md linear-history-squash-merge.md wo
 # _run [subdir]: run the gate in the fixture, from its root or <subdir>; sets OUT and RC.
 _run() {
     OUT="$(cd "$REPO/${1:-}" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF "$GATE" 2>&1)"
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF "$GATE" 2>&1)"
     RC=$?
 }
 _skill_of() { head -c "$1" /dev/zero | tr '\0' x > "$REPO/$SKILL"; }
@@ -82,7 +82,7 @@ chmod +x "$REPO/bin/check-docs"
 _hook() {
     git -C "$REPO" add .claude
     OUT="$(cd "$REPO" && env -u RULES_RESIDENT_BUDGET -u RULES_LAZY_BUDGET -u RULES_TOTAL_BUDGET \
-        -u GITHUB_ACTIONS -u GITHUB_BASE_REF bin/pre-commit-hook 2>&1)"
+        -u GITHUB_ACTIONS -u GITHUB_BASE_REF -u GITHUB_REF bin/pre-commit-hook 2>&1)"
     RC=$?
 }
 RULE_ADVICE="Trim the rule(s) above"
@@ -151,6 +151,15 @@ _rule zz-extra
 _other "unlisted rule" "rule NOT in allowlist" "Scope the unlisted rule(s) above"
 rm "$REPO/.claude/rules/zz-extra.md"
 git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-extra.md
+
+# A path-scoped rule that newly names a changed file its globs miss (Check 3b).
+printf 'new\n' > "$REPO/zz-changed.txt"
+printf '%s\n' '---' 'paths: ".claude/rules/agent-tiering.md"' '---' '# cov' '`zz-changed.txt`' \
+    > "$REPO/.claude/rules/zz-cov.md"
+_other "uncovered named file" "now names zz-changed.txt, which this change also edits" \
+    "Add each changed file named above"
+rm "$REPO/.claude/rules/zz-cov.md" "$REPO/zz-changed.txt"
+git -C "$REPO" rm -q --cached --ignore-unmatch .claude/rules/zz-cov.md
 
 printf '%s\n' '---' 'paths: "bin/**"' '---' '# scoped' prose-style.md > "$REPO/.claude/rules/auto-commit.md"
 git -C "$REPO" add bin

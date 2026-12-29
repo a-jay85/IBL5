@@ -4158,6 +4158,12 @@ def _copy_inputs(git, cls, files, diff, log):
     unstacked branch, a double without copy_base, an empty parent-scoped diff or a git
     error gets the master objects back unchanged. res.classification, merge-danger and
     every arming input keep the master diff."""
+    refresh = getattr(git, "refresh_copy_parent", None)
+    if callable(refresh):
+        try:
+            refresh()
+        except (HarnessError, OSError) as e:
+            log(f"phase2: parent refresh failed ({e}); pr-copy base uses the local origin refs")
     try:
         fn = getattr(git, "copy_base", None)
         rb = fn() if callable(fn) else MASTER_REVIEW_BASE

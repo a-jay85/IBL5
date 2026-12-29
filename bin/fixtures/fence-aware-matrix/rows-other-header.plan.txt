@@ -1,0 +1,9 @@
+## Verification Matrix
+
+| # | Check | Type | When | Where |
+|---|---|---|---|---|
+| 1 | check 1 | CLI-executable | post-impl | `true` |
+
+```
+| 2 | check 2 | CLI-executable | post-impl | `false` |
+```

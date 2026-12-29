@@ -36,8 +36,9 @@ review_size_tree() { # <worktree root> <base ref>: prints bytes, uncommitted and
   mb=$(git -C "$1" merge-base "$2" HEAD 2>/dev/null) || return 1
   idx=$(mktemp) || return 1
   # A scratch index with intent-to-add entries shows new files and leaves the real index alone.
+  # -p keeps the index mtime: git uses it to spot a same-size edit made in the second it was written.
   n=$(set -o pipefail; exec 2>/dev/null
-    cp "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" &&
+    cp -p "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" &&
     export GIT_INDEX_FILE="$idx" &&
     git -C "$1" add -N -- . &&
     git -C "$1" diff "$mb" | wc -c) || rc=1

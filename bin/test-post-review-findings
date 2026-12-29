@@ -9,16 +9,20 @@
 #   • mixed partition → each finding lands in the right channel
 #   • no-issues path → evidence comment with footer, no review POST
 #   • score marker <!-- score: N --> encoded in every finding body
-#   • empty findings array → complete no-op
-#   • all 3 callers reference post-review-findings.sh (structural)
+#   • empty findings array → no findings posted
+#   • both skill callers (/pr-review and /security-audit) reference post-review-findings.sh (structural)
 #   • /pr-review & /security-audit Step 1 guards check PR reviews (structural)
 #   • list_open_review_findings lists only UNRESOLVED threads, with score/line
 #   • resolve_review_finding replies in-thread AND resolves the owning thread
 #   • resolve_review_finding refuses an unknown / malformed comment id
 #   • reply_review_thread replies in-thread WITHOUT resolving
-#   • all 3 callers document the disposition step (structural)
+#   • both skill callers document the disposition step (structural)
 #   • sourcing under zsh installs a working cleanup trap and leaks no temp dir
 #   • 4b-probe.sh's helper-envelope regex still matches what this lib actually emits
+#   • dup group: a finding an open trusted thread already carries opens no second thread
+#   • rollup group: a repeat of a class the PR already answered becomes a reply, and every
+#     doubtful case still posts as important
+#   • PRF_ONLY=dup|rollup stops after that group; empty or unset runs everything
 #
 # Run: bin/test-post-review-findings  (exit 0 = all pass, 1 = some failed)
 
@@ -34,6 +38,11 @@ LIB="$REPO_ROOT/bin/lib/post-review-findings.sh"
 
 h_tmp BASE_TMP
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/usage-test-isolation.sh"; usage_test_isolate "$BASE_TMP/usage"
+
+case "${PRF_ONLY:-}" in
+    ''|dup|rollup) ;;
+    *) echo "unknown PRF_ONLY" >&2; exit 2 ;;
+esac
 
 # ── gh shim ───────────────────────────────────────────────────────────────────
 SHIMD="$BASE_TMP/shim"
@@ -82,6 +91,7 @@ if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ] && [[ "$*" == 
     exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
+    if [ "$4" = "--body" ]; then printf '%s\n' "$5" >> "${DONE_OUT:-/dev/null}"; exit 0; fi
     body_file=""
     for ((i=1; i<=$#; i++)); do
         if [ "${!i}" = "--body-file" ]; then j=$((i+1)); body_file="${!j}"; fi
@@ -105,7 +115,12 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
         [ "${GH_MUTATION_FAIL:-}" = 1 ] && exit 1
         printf '%s\n' "$tid" > "$RESOLVE_OUT"
         fixture="$GH_MUTATION_FIXTURE"
+    elif printf '%s' "$query" | grep -q 'reviewHistory'; then
+        printf 'reviewHistory\n' >> "${HIST_LOG:-/dev/null}"
+        [ "${HIST_FAIL:-}" = 1 ] && exit 1
+        fixture="$HIST_JSON"
     else
+        [ -n "${GH_THREADS_FAIL:-}" ] && exit 1
         fixture="$GH_THREADS_FIXTURE"
     fi
     if [ -n "$jqf" ]; then jq -rc "$jqf" "$fixture"; else cat "$fixture"; fi
@@ -122,6 +137,8 @@ if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ]; then
             *)     [ -z "$endpoint" ] && endpoint="${!i}" ;;
         esac
     done
+    [ -n "${GH_REPLY_FAIL:-}" ] && exit 1
+    printf '%s\n' "$endpoint" >> "${REPLY_LOG:-/dev/null}"
     printf '%s\n%s\n' "$endpoint" "$body" > "$REPLY_OUT"
     echo '{"id":2}'
     exit 0
@@ -190,6 +207,89 @@ REPLY_OUT="$BASE_TMP/reply.txt"
 RESOLVE_OUT="$BASE_TMP/resolved-thread.txt"
 DISPATCH_OUT="$BASE_TMP/dispatch.txt"
 
+# ── dup: an open trusted thread already carries the finding ───────────────────
+# `PRF_ONLY=dup` runs this group alone.
+DUP_SHA=1212121212121212121212121212121212121212
+dup_finding() { # LINE CLASS BODY
+    jq -cn --argjson l "$1" --arg c "$2" --arg b "$3" \
+        '{path: "classes/Foo.php", line: $l, score: 85, label: "important", agent: "bug-hunter",
+          bug_class: $c, other_instances: ["a.php:1"], body: $b}'
+}
+dup_node() { # RESOLVED LINE LOGIN BODY: one thread in the raw GraphQL shape
+    jq -cn --argjson r "$1" --argjson l "$2" --arg u "$3" --arg b "$4" \
+        '{id: "PRRT_dup", isResolved: $r, isOutdated: false, path: "classes/Foo.php", line: $l,
+          comments: {nodes: [{databaseId: 901, body: $b, author: {login: $u, __typename: "User"}}]}}'
+}
+dup_run() { # NODES FINDINGS [VAR=value...]: sets DUP_RC, DUP_DONE, DUP_LINES
+    local nodes="$1" findings="$2"; shift 2
+    rm -f "$REVIEW_OUT" "$COMMENT_OUT" "$BASE_TMP/dup-done"
+    jq -s '{data: {repository: {pullRequest: {reviewThreads: {nodes: .}}}}}' \
+        <<< "$nodes" > "$BASE_TMP/dup-threads.json"
+    jq -s '.' <<< "$findings" > "$BASE_TMP/dup-findings.json"
+    DUP_RC=0
+    (
+        # shellcheck disable=SC2163  # "$@" holds NAME=value words
+        export GH_THREADS_FIXTURE="$BASE_TMP/dup-threads.json" GH_DIFF_FIXTURE REVIEW_OUT COMMENT_OUT "$@"
+        GH_CMD="$SHIMD/gh"
+        # shellcheck source=bin/lib/post-review-findings.sh
+        source "$LIB"
+        _prf_done_maybe() { printf '%s %s %s\n' "$4" "$5" "$6" > "$BASE_TMP/dup-done"; }
+        post_review_findings 42 "$DUP_SHA" "Code review" "$BASE_TMP/dup-findings.json"
+    ) > /dev/null 2> "$BASE_TMP/dup-err" || DUP_RC=$?
+    DUP_DONE="$(cat "$BASE_TMP/dup-done" 2>/dev/null)"
+    DUP_LINES="$(jq -c '[.comments[].line]' "$REVIEW_OUT" 2>/dev/null || echo none)"
+}
+# The first run writes the thread body that the rerun has to recognize.
+DUP_CLASS='unchecked <!-- return'
+dup_run "" "$(dup_finding 12 "$DUP_CLASS" 'first text')"
+h_eq "dup: the first run opens a thread" "[12]" "$DUP_LINES"
+DUP_BODY="$(jq -r '.comments[0].body' "$REVIEW_OUT")"
+DUP_NODE="$(dup_node false 12 a-jay85 "$DUP_BODY")"
+
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" 'second text')"
+h_eq "dup: the rerun opens no second thread" "none" "$DUP_LINES"
+h_eq "dup: still counted as important and anchored" "1 0 0" "$DUP_DONE"
+DUP_COMMENT="$(cat "$COMMENT_OUT" 2>/dev/null)"
+h_contains "dup: the plain comment keeps the text" "$DUP_COMMENT" "second text"
+h_contains "dup: the plain comment marks the head reviewed" "$DUP_COMMENT" "<!-- reviewed-head: $DUP_SHA -->"
+# bin/pr-burndown-read counts entries by this `N. `path:line` — ` shape.
+h_contains "dup: the entry has the shape the digest reader counts" "$DUP_COMMENT" '1. `classes/Foo.php:12` — **Important** · bug class:'
+h_eq "dup: the plain comment carries no label marker" "0" "$(grep -c '<!-- label:' <<< "$DUP_COMMENT")"
+
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" x | jq -c '.other_instances = ["a.php:1", "b.php:99"]')"
+h_eq "dup: other instances alone open no second thread" "none" "$DUP_LINES"
+h_contains "dup: the plain comment lists the other instances" "$(cat "$COMMENT_OUT")" 'other instances: `a.php:1`, `b.php:99`'
+
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" again; dup_finding 13 "$DUP_CLASS" new)"
+h_eq "dup: a new finding beside a duplicate still posts" "[13]" "$DUP_LINES"
+h_eq "dup: both count" "2 0 0" "$DUP_DONE"
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" again; dup_finding 13 "$DUP_CLASS" new)" GH_REVIEW_POST_FAIL=1
+h_eq "dup: a failed POST leaves only the new finding unanchored" "1/2 1 1" "$DUP_RC/$DUP_DONE"
+h_eq "dup: a failed POST does not mark the head reviewed" "0" "$(grep -c 'reviewed-head' "$COMMENT_OUT")"
+
+# Near misses: each one differs from the open thread in one way, so each one posts.
+dup_run "$DUP_NODE" "$(dup_finding 11 "$DUP_CLASS" x)"
+h_eq "dup: another line posts" "[11]" "$DUP_LINES"
+dup_run "$DUP_NODE" "$(dup_finding 12 'unchecked' x)"
+h_eq "dup: a class that starts the same posts" "[12]" "$DUP_LINES"
+DUP_BARE="$(printf '<!-- label: important -->\n<!-- score: 85 -->\n**Important**\n\nold text')"
+dup_run "$(dup_node false 12 a-jay85 "$DUP_BARE")" "$(dup_finding 12 '' x)"
+h_eq "dup: a finding with no class posts" "[12]" "$DUP_LINES"
+dup_run "$(dup_node true 12 a-jay85 "$DUP_BODY")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: a resolved thread does not count" "[12]" "$DUP_LINES"
+dup_run "$(dup_node false 12 stranger "$DUP_BODY")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: an untrusted author does not count" "[12]" "$DUP_LINES"
+dup_run "$(dup_node false 12 a-jay85 "bug class: $DUP_CLASS")" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: a hand-written comment does not count" "[12]" "$DUP_LINES"
+
+# The thread list is unusable: every finding posts.
+dup_run "$DUP_NODE" "$(dup_finding 12 "$DUP_CLASS" x)" GH_THREADS_FAIL=1
+h_eq "dup: a failed lookup posts the finding" "0/[12]" "$DUP_RC/$DUP_LINES"
+h_contains "dup: a failed lookup warns" "$(cat "$BASE_TMP/dup-err")" "posting every inline finding"
+dup_run "$(for _ in {1..100}; do printf '%s\n' "$DUP_NODE"; done)" "$(dup_finding 12 "$DUP_CLASS" x)"
+h_eq "dup: 100 threads is a full page, so the finding posts" "[12]" "$DUP_LINES"
+if [ "${PRF_ONLY:-}" = dup ]; then h_done; exit $?; fi
+
 # Export all vars the shim and lib need to see from child processes
 export GH_CMD="$SHIMD/gh"
 export REPO_SLUG="a-jay85/IBL5"
@@ -250,6 +350,305 @@ assert_not_contains() { # label file text
         ok "$1 correctly omits '$3'"
     fi
 }
+
+# ── rollup: a repeat of a class this PR already answered ──────────────────────
+# `PRF_ONLY=rollup` runs this group (and the dup group above) and then stops.
+# Both thread readers get the same file, as they would get the same data from GitHub.
+RU_SHA=3434343434343434343434343434343434343434
+RU_FIX_SHA=5656565656565656565656565656565656565656
+RU_QUOTE="the parser now fails closed on a tab after the run"
+RU_TEXT="A tab after the run hides the heading"
+HIST_JSON="$BASE_TMP/rollup-threads.json"
+HIST_LOG="$BASE_TMP/rollup-hist.log"
+REPLY_LOG="$BASE_TMP/rollup-reply.log"
+DONE_OUT="$BASE_TMP/rollup-done.txt"
+
+ru_root_body() { # CLASS: the header post_review_findings writes, plus a text line
+    printf '<!-- label: important -->\n<!-- score: 85 -->\n<!-- agent: bug-hunter -->\n**Important** · bug class: `%s`\n\nold finding' "$1"
+}
+ru_node() { # COMMENT_ID REVIEW_ID RESOLVED LINE CLASS [REPLY...]: one raw thread
+    local cid="$1" rid="$2" resolved="$3" line="$4" class="$5"; shift 5
+    jq -cn --argjson cid "$cid" --argjson rid "$rid" --argjson r "$resolved" --argjson l "$line" \
+        --arg b "$(ru_root_body "$class")" '
+        def c($id; $body): {databaseId: $id, body: $body, author: {login: "a-jay85", __typename: "User"},
+                            pullRequestReview: {databaseId: $rid}};
+        {id: "PRRT_\($cid)", isResolved: $r, isOutdated: false, path: "classes/Foo.php", line: $l,
+         comments: {pageInfo: {hasNextPage: false},
+                    nodes: ([c($cid; $b)] + [$ARGS.positional | to_entries[] | c($cid * 100 + .key; .value)])}}' \
+        --args -- "$@"
+}
+ru_finding() { # LINE CLASS BODY: a finding that asks for a roll-up
+    jq -cn --argjson l "$1" --arg c "$2" --arg b "$3" --arg q "$RU_QUOTE" \
+        '{path: "classes/Foo.php", line: $l, score: 85, label: "important", agent: "bug-hunter",
+          bug_class: $c, other_instances: [], body: $b,
+          rollup: {earlier_fix_broken: false, answer_quote: $q}}'
+}
+rollup_threads() { # NODES [PAGE_FLAG]: wraps the nodes as the GraphQL answer
+    jq -s --argjson more "${2:-false}" \
+        '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: $more}, nodes: .}}}}}' \
+        <<< "$1" > "$HIST_JSON"
+}
+rollup_run() { # NODES FINDINGS [VAR=value...]: sets RU_RC, RU_DONE, RU_LINES, RU_REPLIES
+    local nodes="$1" findings="$2"; shift 2
+    rm -f "$REVIEW_OUT" "$COMMENT_OUT" "$REPLY_OUT" "$REPLY_LOG" "$HIST_LOG" "$DONE_OUT"
+    rollup_threads "$nodes" "${RU_MORE:-false}"
+    jq -s '.' <<< "$findings" > "$BASE_TMP/rollup-findings.json"
+    RU_RC=0
+    (
+        # shellcheck disable=SC2163  # "$@" holds NAME=value words
+        export GH_THREADS_FIXTURE="$HIST_JSON" HIST_JSON HIST_LOG REPLY_LOG DONE_OUT \
+            GH_TREE=7878787878787878787878787878787878787878 "$@"
+        post_review_findings 42 "$RU_SHA" "${RU_TITLE:-Code review}" "$BASE_TMP/rollup-findings.json"
+    ) > /dev/null 2> "$BASE_TMP/rollup-err" || RU_RC=$?
+    RU_DONE="$(sed -n 's/^<!-- pr-review-done: v1 tree=[0-9a-f]* \(.*\) -->$/\1/p' "$DONE_OUT" 2>/dev/null)"
+    RU_LINES="$(jq -c '[.comments[].line]' "$REVIEW_OUT" 2>/dev/null || echo none)"
+    RU_REPLIES="$(sed 's|.*/comments/\([0-9]*\)/replies|\1|' "$REPLY_LOG" 2>/dev/null | tr '\n' ' ')"
+}
+ru_posts() { # LABEL: the finding posted as an important inline thread, with no reply
+    h_eq "$1" "lines=[12] replies= done=important=1 unanchored=0 degraded=0" \
+        "lines=$RU_LINES replies=$RU_REPLIES done=$RU_DONE"
+}
+RU_HIST="$BASE_TMP/rollup-history.json"
+export HIST_JSON HIST_LOG
+ru_history() { # NODES [PAGE_FLAG]: writes prf_review_history output to RU_HIST
+    rollup_threads "$1" "${2:-false}"
+    prf_review_history 42 > "$RU_HIST"
+}
+
+RU_ANS1="Fixed in \`$RU_FIX_SHA\` — $RU_QUOTE."
+RU_ANS2="Fixed in abc1234 — a longer closing run now ends the block."
+RU_OLD="$(ru_node 701 500 true 10 fence-parse "$RU_ANS1")"
+RU_NEW="$(ru_node 702 501 true 11 fence-parse "$RU_ANS2")"
+RU_BASE="$RU_NEW"$'\n'"$RU_OLD"
+RU_F="$(ru_finding 12 fence-parse "$RU_TEXT")"
+
+# hist-1: answers are read wherever they sit in the thread.
+RU_DEFER="Deferred to a-jay85/IBL5-backlog#12 because nested lists need a real parser."
+ru_history "$(ru_node 701 500 true 10 fence-parse "Looking." "$RU_DEFER" "Thanks.")"$'\n'"$(ru_node 702 501 true 11 quote-escape "$RU_ANS2")"
+assert_jq "hist-1: the read is complete" '.complete == true and (.threads | length) == 2' "$RU_HIST"
+assert_jq "hist-1: both answer kinds are read" '[.threads[].answers[] | [.kind, .ref]] == [["deferred", "12"], ["fixed", "abc1234"]]' "$RU_HIST"
+assert_jq "hist-1: a deferral is quotable after its opening" '.threads[0].answers[0].evidence == " because nested lists need a real parser."' "$RU_HIST"
+assert_jq "hist-1: both classes are read" '[.threads[] | [.label, .bugClass, .reviewId]] == [["important", "fence-parse", 500], ["important", "quote-escape", 501]]' "$RU_HIST"
+
+# hist-2: only trusted authors count.
+RU_STRANGER_ROOT="$(jq -c '.comments.nodes[0].author.login = "stranger"' <<< "$RU_OLD")"
+RU_STRANGER_REPLY="$(jq -c '.comments.nodes[1].author.login = "stranger"' <<< "$RU_NEW")"
+ru_history "$RU_STRANGER_ROOT"$'\n'"$RU_STRANGER_REPLY"
+assert_jq "hist-2: a thread a stranger opened is dropped" '[.threads[].commentId] == [702]' "$RU_HIST"
+assert_jq "hist-2: a stranger's reply is no answer" '.threads[0].answers == []' "$RU_HIST"
+
+# hist-3: a truncated read says so.
+ru_history "$RU_BASE" true
+assert_jq "hist-3: more threads than one page is incomplete" '.complete == false' "$RU_HIST"
+ru_history "$RU_NEW"$'\n'"$(jq -c '.comments.pageInfo.hasNextPage = true' <<< "$RU_OLD")"
+assert_jq "hist-3: more comments than one page is incomplete" '.complete == false' "$RU_HIST"
+
+# hist-4: a failed or empty read is an error, never an empty history.
+rollup_threads "$RU_BASE"
+RU_RC=0; RU_STDOUT="$(HIST_FAIL=1 prf_review_history 42)" || RU_RC=$?
+h_eq "hist-4: a failed call returns 1 and prints nothing" "1/" "$RU_RC/$RU_STDOUT"
+printf '%s\n' '{"data":{"repository":{"pullRequest":null}}}' > "$HIST_JSON"
+RU_RC=0; RU_STDOUT="$(prf_review_history 42 2>/dev/null)" || RU_RC=$?
+[ "$RU_RC" -eq 0 ] || RU_RC=nonzero
+h_eq "hist-4: a null pull request is an error too" "nonzero/" "$RU_RC/$RU_STDOUT"
+
+# hist-5: near misses are no answers.
+RU_NOTE="$(printf '<!-- review-rollup: v1 class=fence-parse head=%s -->\n**Roll-up** · bug class: `fence-parse`\n\nEarlier answer: "Fixed in abc1234"' "$RU_SHA")"
+ru_history "$(ru_node 701 500 true 10 fence-parse \
+    "Fixed in the next PR" "Fixed in defaced-mode" "Not deferred to a-jay85/IBL5-backlog#12" \
+    "Deferred to a-jay85/IBL5-backlog" "$RU_NOTE")"
+assert_jq "hist-5: near misses give no answer" '(.threads | length) == 1 and .threads[0].answers == []' "$RU_HIST"
+
+# rollup-0: a roll-up beside a finding that still posts shows in the finish line.
+rollup_run "$RU_BASE" "$RU_F"$'\n'"$(ru_finding 12 quote-escape "$RU_TEXT")"
+h_eq "rollup-0: one rolls up and one posts" "rc=0 lines=[12] replies=702 " "rc=$RU_RC lines=$RU_LINES replies=$RU_REPLIES"
+assert_contains "rollup-0: the finish line counts the roll-up" "$DONE_OUT" "not on a diff line, 1 answered on earlier threads"
+rollup_run "$RU_BASE" "$(ru_finding 12 quote-escape "$RU_TEXT")"
+assert_not_contains "rollup-0: no roll-up, no count" "$DONE_OUT" "answered on earlier threads"
+
+# rollup-1: an answered repeat becomes one reply on the newest earlier thread.
+rollup_run "$RU_BASE" "$RU_F"
+h_eq "rollup-1: one reply on the newest thread, no inline thread" "rc=0 lines=none replies=702 " "rc=$RU_RC lines=$RU_LINES replies=$RU_REPLIES"
+h_eq "rollup-1: one marker, nothing important" "important=0 unanchored=0 degraded=0" "$RU_DONE"
+assert_contains "rollup-1: the finish line counts it" "$DONE_OUT" "0 important, 0 not on a diff line, 1 answered on earlier threads"
+assert_contains "rollup-1: pr-burndown-read reads the summary as clean" "$COMMENT_OUT" "No issues found"
+assert_contains "rollup-1: the note" "$REPLY_OUT" "**Roll-up** · bug class: \`fence-parse\`"
+assert_contains "rollup-1: the note keeps the finding" "$REPLY_OUT" "$RU_TEXT"
+assert_contains "rollup-1: the note quotes the answer" "$REPLY_OUT" "Earlier answer: \"$RU_QUOTE\""
+assert_contains "rollup-1: the head is marked reviewed" "$COMMENT_OUT" "<!-- reviewed-head: $RU_SHA -->"
+if command -v zsh >/dev/null 2>&1; then
+    # /pr-review sources this lib from zsh.
+    rm -f "$REVIEW_OUT" "$REPLY_LOG" "$DONE_OUT"
+    GH_THREADS_FIXTURE="$HIST_JSON" REPLY_LOG="$REPLY_LOG" DONE_OUT="$DONE_OUT" \
+        GH_TREE=7878787878787878787878787878787878787878 \
+        zsh -f -c "source '$LIB'; post_review_findings 42 $RU_SHA 'Code review' '$BASE_TMP/rollup-findings.json'" \
+        > /dev/null 2> "$BASE_TMP/rollup-zsh-err"
+    h_eq "rollup-1: zsh rolls up the same way" "1 reply, 1 marker, rolled up 1" \
+        "$(grep -c '/702/replies' "$REPLY_LOG") reply, $(grep -c 'pr-review-done.*important=0' "$DONE_OUT") marker, $(grep -o 'rolled up [0-9]*' "$BASE_TMP/rollup-zsh-err")"
+    assert_absent "rollup-1: zsh inline review" "$REVIEW_OUT"
+else
+    ok "rollup-1: zsh not installed, so its variant is skipped"
+fi
+
+# rollup-2: only an explicit false says the earlier fix holds.
+rollup_run "$RU_BASE" "$(jq -c '.rollup.earlier_fix_broken = true' <<< "$RU_F")"
+ru_posts "rollup-2: a broken earlier fix posts"
+rollup_run "$RU_BASE" "$(jq -c 'del(.rollup.earlier_fix_broken)' <<< "$RU_F")"
+ru_posts "rollup-2: a missing flag posts"
+rollup_run "$RU_BASE" "$(jq -c '.rollup.earlier_fix_broken = "false"' <<< "$RU_F")"
+ru_posts "rollup-2: the string false posts"
+
+# rollup-3: the class name must match exactly.
+rollup_run "$RU_BASE" "$(jq -c 'del(.bug_class)' <<< "$RU_F")"
+ru_posts "rollup-3: no class posts"
+rollup_run "$RU_BASE" "$(ru_finding 12 fence-parsing "$RU_TEXT")"
+ru_posts "rollup-3: a similar class posts"
+
+# rollup-4: two separate review rounds are needed.
+rollup_run "$RU_OLD" "$RU_F"
+ru_posts "rollup-4: one earlier thread posts"
+rollup_run "$RU_OLD"$'\n'"$(ru_node 702 500 true 11 fence-parse "$RU_ANS2")" "$RU_F"
+ru_posts "rollup-4: two threads from one review post"
+
+# rollup-5 and rollup-6: every matching thread is resolved and answered.
+rollup_run "$RU_BASE"$'\n'"$(ru_node 703 502 false 13 fence-parse "$RU_ANS2")" "$RU_F"
+ru_posts "rollup-5: a matching thread still open posts"
+rollup_run "$RU_BASE"$'\n'"$(ru_node 703 502 true 13 fence-parse)" "$RU_F"
+ru_posts "rollup-6: a matching thread with no answer posts"
+
+# rollup-7: the quote must be long enough and come from an answer.
+rollup_run "$RU_BASE" "$(jq -c '.rollup.answer_quote |= .[0:19]' <<< "$RU_F")"
+ru_posts "rollup-7: a 19-character quote posts"
+rollup_run "$RU_BASE" "$(jq -c '.rollup.answer_quote |= .[0:20]' <<< "$RU_F")"
+h_eq "rollup-7: a 20-character quote is enough" "none/702 " "$RU_LINES/$RU_REPLIES"
+rollup_run "$RU_BASE" "$(jq -c '.rollup.answer_quote = "this text is in no earlier answer"' <<< "$RU_F")"
+ru_posts "rollup-7: a quote found in no answer posts"
+rollup_run "$RU_BASE" "$(jq -c --arg q "Fixed in $RU_FIX_SHA" '.rollup.answer_quote = $q' <<< "$RU_F")"
+ru_posts "rollup-7: the sha line alone is no evidence"
+# The opening of a deferral names a backlog item and states no limit.
+RU_LINKED="Deferred to [a-jay85/IBL5-backlog#12](https://github.com/a-jay85/IBL5-backlog/issues/12) because nested lists need a real parser."
+for ru_reply in "$RU_DEFER" "$RU_LINKED"; do
+    RU_DEFER_BASE="$RU_OLD"$'\n'"$(ru_node 702 501 true 11 fence-parse "$ru_reply")"
+    for ru_q in "${ru_reply:0:34}" "${ru_reply%% because*}" "IBL5-backlog/issues/12"; do
+        rollup_run "$RU_DEFER_BASE" "$(jq -c --arg q "$ru_q" '.rollup.answer_quote = $q' <<< "$RU_F")"
+        ru_posts "rollup-7: a deferral opening posts: $ru_q"
+    done
+    rollup_run "$RU_DEFER_BASE" "$(jq -c '.rollup.answer_quote = "nested lists need a real parser"' <<< "$RU_F")"
+    h_eq "rollup-7: the reason of a deferral is enough: ${ru_reply:0:15}" "none/702 " "$RU_LINES/$RU_REPLIES"
+done
+
+# rollup-8 and rollup-9: one file only.
+rollup_run "$(jq -c '.path = "classes/Bar.php"' <<< "$RU_BASE")" "$RU_F"
+ru_posts "rollup-8: the same class in another file posts"
+rollup_run "$RU_BASE" "$(jq -c '.other_instances = ["classes/Bar.php:3"]' <<< "$RU_F")"
+ru_posts "rollup-9: another instance in another file posts"
+for ru_oi in '[{"path":"classes/Bar.php","line":3}]' '["classes/Foo.php:40, classes/Bar.php:3"]' \
+    '["classes/Foo.php:40", null]' '["classes/Foo.php:"]' '["classes/Foo.php:40\nclasses/Bar.php:3"]'; do
+    rollup_run "$RU_BASE" "$(jq -c --argjson oi "$ru_oi" '.other_instances = $oi' <<< "$RU_F")"
+    ru_posts "rollup-9: an unreadable instance list posts: $ru_oi"
+done
+rollup_run "$RU_BASE" "$(jq -c '.other_instances = ["classes/Foo.php:40", "classes/Foo.php:50-52"]' <<< "$RU_F")"
+h_eq "rollup-9: other instances in the same file roll up" "none/702 " "$RU_LINES/$RU_REPLIES"
+assert_contains "rollup-9: the note lists the other instances" "$REPLY_OUT" \
+    "other instances: \`classes/Foo.php:40\`, \`classes/Foo.php:50-52\`"
+rollup_run "$RU_BASE" "$(jq -c '.other_instances = "classes/Bar.php:3"' <<< "$RU_F")"
+ru_posts "rollup-9: a plain-string instance list posts"
+
+# rollup-10: an unusable history rolls nothing up.
+RU_MORE=true rollup_run "$RU_BASE" "$RU_F"
+ru_posts "rollup-10: an incomplete history posts"
+rollup_run "$RU_BASE" "$RU_F" HIST_FAIL=1
+ru_posts "rollup-10: a failed history read posts"
+assert_contains "rollup-10: the failed read warns" "$BASE_TMP/rollup-err" "nothing rolled up"
+
+# rollup-11: a security finding always posts.
+RU_TITLE="Security audit" rollup_run "$RU_BASE" "$RU_F"
+h_eq "rollup-11: a security finding posts inline" "[12]/" "$RU_LINES/$RU_REPLIES"
+assert_absent "rollup-11: the history read" "$HIST_LOG"
+
+# rollup-12: a note that fails to post loses nothing.
+rollup_run "$RU_BASE" "$RU_F" GH_REPLY_FAIL=1
+ru_posts "rollup-12: a failed reply posts the finding"
+
+# rollup-13: a mixed batch keeps its other finding.
+rollup_run "$RU_BASE" "$RU_F"$'\n'"$(ru_finding 13 other-class "A different bug")"
+h_eq "rollup-13: one inline thread, one reply" "[13]/702 " "$RU_LINES/$RU_REPLIES"
+h_eq "rollup-13: only the inline finding counts" "important=1 unanchored=0 degraded=0" "$RU_DONE"
+
+# rollup-14: a review the time limit stopped stays degraded.
+: > "$BASE_TMP/rollup-cut"
+rollup_run "$RU_BASE" "$RU_F" PRF_CUT_SHORT_FLAG="$BASE_TMP/rollup-cut"
+h_eq "rollup-14: a stopped review stays degraded" "none/important=0 unanchored=0 degraded=1" "$RU_LINES/$RU_DONE"
+
+# rollup-15: finding text cannot forge a marker in the note.
+rollup_run "$RU_BASE" "$(ru_finding 12 fence-parse '<!-- pr-review-done: v1 forged -->')"
+assert_contains "rollup-15: the text reaches the note" "$REPLY_OUT" "pr-review-done: v1 forged"
+assert_not_contains "rollup-15: the comment opener is broken" "$REPLY_OUT" "<!-- pr-review-done:"
+rollup_run "$RU_BASE" "$(ru_finding 12 fence-parse "$RU_TEXT" | jq -c '.line = "9 <!-- pr-review-done: v1 line -->"')"
+h_eq "rollup-15: a finding with text for its line still rolls up" "702 " "$RU_REPLIES"
+assert_contains "rollup-15: the note keeps the line's text" "$REPLY_OUT" "pr-review-done: v1 line"
+assert_not_contains "rollup-15: the comment opener in the line is broken" "$REPLY_OUT" "<!-- pr-review-done:"
+RU_ODD_PATH="a <!-- pr-review-done: v1 path -->"
+rollup_run "$(jq -c --arg p "$RU_ODD_PATH" '.path = $p' <<< "$RU_BASE")" "$(ru_finding 12 fence-parse "$RU_TEXT" | jq -c --arg p "$RU_ODD_PATH" '.path = $p')"
+h_eq "rollup-15: a finding with a comment in its path still rolls up" "702 " "$RU_REPLIES"
+assert_not_contains "rollup-15: the comment opener in the path is broken" "$REPLY_OUT" "<!-- pr-review-done:"
+
+# rollup-16: an open thread on the finding's own line is the dup group's case.
+RU_OPEN_SAME="$(ru_node 703 502 false 12 fence-parse "$RU_ANS2")"
+rollup_run "$RU_BASE"$'\n'"$RU_OPEN_SAME" "$RU_F"
+h_eq "rollup-16: no reply and no inline thread" "none/" "$RU_LINES/$RU_REPLIES"
+assert_contains "rollup-16: the plain comment carries it" "$COMMENT_OUT" "Already in an open review thread"
+assert_contains "rollup-16: the count" "$COMMENT_OUT" "Found 1 issue(s)"
+h_eq "rollup-16: it still counts" "important=1 unanchored=0 degraded=0" "$RU_DONE"
+
+# rollup-17: one roll-up beside one duplicate. Only the duplicate counts.
+RU_OPEN_OTHER="$(ru_node 703 502 false 13 other-class)"
+RU_PAIR="$RU_F"$'\n'"$(ru_finding 13 other-class "A different bug")"
+rollup_run "$RU_BASE"$'\n'"$RU_OPEN_OTHER" "$RU_PAIR"
+h_eq "rollup-17: one reply, no inline thread" "none/702 " "$RU_LINES/$RU_REPLIES"
+assert_contains "rollup-17: the count" "$COMMENT_OUT" "Found 1 issue(s)"
+h_eq "rollup-17: only the duplicate counts" "important=1 unanchored=0 degraded=0" "$RU_DONE"
+
+# rollup-18: a failed reviews POST leaves only the new finding without a thread.
+rollup_run "$RU_BASE"$'\n'"$RU_OPEN_OTHER" "$RU_PAIR"$'\n'"$(ru_finding 11 third-class "A new bug")" GH_REVIEW_POST_FAIL=1
+h_eq "rollup-18: only the new finding is unanchored" "1/important=2 unanchored=1 degraded=1" "$RU_RC/$RU_DONE"
+
+# skill-rollup: /pr-review reads the history in Step 2 and decides in Step 4.
+RU_SKILL="$REPO_ROOT/.claude/skills/pr-review/SKILL.md"
+awk '/^## Step 2/,/^## Step 3/' "$RU_SKILL" > "$BASE_TMP/rollup-step2"
+awk '/^## Step 4/,/^## Step 5/' "$RU_SKILL" > "$BASE_TMP/rollup-step4"
+assert_contains "skill-rollup: Step 2 collects the history" "$BASE_TMP/rollup-step2" "prf_review_history"
+assert_contains "skill-rollup: Step 4 asks about the earlier fix" "$BASE_TMP/rollup-step4" '"earlier_fix_broken": false'
+assert_contains "skill-rollup: Step 4 asks for the quote" "$BASE_TMP/rollup-step4" "answer_quote"
+
+# api-list: the Public API list holds exactly the functions other files name.
+RU_GHAD="$REPO_ROOT/tools/postplan-harness/harness/adapters/ghad.py"
+RU_POSTING="$REPO_ROOT/.claude/review-shared/_posting-procedure.md"
+RU_AUDIT="$REPO_ROOT/.claude/skills/security-audit/SKILL.md"
+api_names() { awk '/^# Public API:$/{f=1; next} f && /^#$/{exit} f{print $2}' "$1" | sort; }
+RU_CALLED="$(sed -nE 's/^([a-z][a-z0-9_]*)\(\).*/\1/p' "$LIB" | while IFS= read -r fn; do
+    if grep -qwF -- "$fn" "$RU_GHAD" "$RU_SKILL" "$RU_AUDIT" "$RU_POSTING"; then printf '%s\n' "$fn"; fi
+done | sort)"
+if [ -n "$RU_CALLED" ]; then ok "api-list: callers name some functions"; else fail "api-list: no caller names any function"; fi
+h_eq "api-list: the list equals what callers name" "$RU_CALLED" "$(api_names "$LIB")"
+printf '%s\n' '# Public API: see below' '#   too_early X' '# Public API:' '#   listed_fn PR' '#' '# prose_after the list' > "$BASE_TMP/rollup-api"
+h_eq "api-list-near-miss: only the listed name" "listed_fn" "$(api_names "$BASE_TMP/rollup-api")"
+
+# doc-pointers: the docs name no removed file and no removed phase.
+for f in "$RU_POSTING" "$REPO_ROOT/tools/postplan-harness/README.md"; do
+    if [ -f "$f" ]; then ok "doc-pointers: ${f##*/} exists"; else fail "doc-pointers: ${f##*/} is missing"; fi
+    assert_not_contains "doc-pointers: ${f##*/}" "$f" "4.5b"
+done
+assert_not_contains "doc-pointers: _posting-procedure.md" "$RU_POSTING" "harness/review.py"
+# A decline has its own opening, or the reply claims a fix that never happened (PR #5320 review).
+assert_contains "doc-pointers: a decline has its own opening" "$RU_POSTING" 'declined finding with `Declined: <reason>`'
+
+# header-callers: this file's own header has the right caller count.
+sed '/^# Run:/q' "$SCRIPT_DIR/${0##*/}" > "$BASE_TMP/rollup-header"
+assert_contains "header-callers: the header" "$BASE_TMP/rollup-header" "both skill callers"
+assert_not_contains "header-callers: the header" "$BASE_TMP/rollup-header" "3 callers"
+if [ "${PRF_ONLY:-}" = rollup ]; then h_done; exit $?; fi
+unset HIST_JSON HIST_LOG
 
 # ── case 1: on-diff ───────────────────────────────────────────────────────────
 # Finding anchored on a line that IS in the diff (line 12).

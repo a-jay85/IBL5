@@ -337,7 +337,7 @@ def test_every_other_failure_dms_with_the_rerun_command(tmp_path):
 def test_generated_cmd_captures_the_harness_result_line(tmp_path):
     cmd = _generate_cmd(tmp_path)
     assert "HARNESS_RESULT=$(grep -m1 '^RESULT:'" in cmd
-    assert "HARNESS_RESULT=${HARNESS_RESULT:0:1200}" in cmd
+    assert "HARNESS_RESULT=${HARNESS_RESULT:" not in cmd   # cut happens after masking
     assert (cmd.index(" isolated ") < cmd.index("HARNESS_RESULT=$(grep")
             < cmd.index(_OUTCOME_START))
 
@@ -460,12 +460,17 @@ def test_harness_seg_exports_log_path(tmp_path):
         assert 'POSTPLAN_LOG_PATH=\\"$LOG\\" caffeinate' in ln
 
 
+def _masking_env():
+    """The default harness path does not exist in CI, so point the mask at this checkout."""
+    return dict(os.environ, POSTPLAN_HARNESS_DIR=str(pathlib.Path(__file__).resolve().parents[1]))
+
+
 def test_failure_body_rc3_carries_the_captured_result():
     r = subprocess.run(["bash", "-c",
         f'source "{PPN}" >/dev/null 2>&1; '
         'HARNESS_RESULT="RESULT: pre-push-adr-hook denied the push"; '
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r.returncode == 0, r.stderr
     assert "pre-push-adr-hook denied the push" in r.stdout
 
@@ -488,7 +493,7 @@ def test_failure_body_rc3_percent_is_safe_and_falls_back():
         f'source "{PPN}" >/dev/null 2>&1; '
         "HARNESS_RESULT='RESULT: 100% of gates %s %d denied'; "
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r.returncode == 0, r.stderr
     assert "100% of gates %s %d denied" in r.stdout
     assert "(null)" not in r.stdout
@@ -498,7 +503,7 @@ def test_failure_body_rc3_percent_is_safe_and_falls_back():
         f'source "{PPN}" >/dev/null 2>&1; '
         'unset HARNESS_RESULT; '
         'postplan_failure_body 3 lbl "some time"'],
-        capture_output=True, text=True)
+        capture_output=True, text=True, env=_masking_env())
     assert r2.returncode == 0, r2.stderr
     assert "rebase conflict" in r2.stdout
     assert "gate denial" in r2.stdout
@@ -1384,14 +1389,14 @@ def test_detached_cmd_carries_postplan_force(tmp_path):
     """The detached HARNESS_SEG carries POSTPLAN_FORCE too, not only the foreground one."""
     cmd = _generate_cmd(tmp_path, args=("--force",))
     assert ("POSTPLAN_FORCE=1 POSTPLAN_FIRED_BY='post-plan-now' "
-            "POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in cmd
+            "POSTPLAN_CLOSES='' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in cmd
     plain = _generate_cmd(tmp_path / "plain")
     assert ("POSTPLAN_FORCE=0 POSTPLAN_FIRED_BY='post-plan-now' "
-            "POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in plain
+            "POSTPLAN_CLOSES='' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in plain
     fleet = _generate_cmd(tmp_path / "fleet",
                           extra_env={"POSTPLAN_FIRED_BY": "post-plan-fleet"})
     assert ("POSTPLAN_FORCE=0 POSTPLAN_FIRED_BY='post-plan-fleet' "
-            "POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in fleet
+            "POSTPLAN_CLOSES='' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH=") in fleet
 
 
 _STATE_CHANGED_PROBE_HARNESS = (
@@ -1431,7 +1436,7 @@ def test_no_state_changed_passes_zero_not_ambient(tmp_path, monkeypatch):
 def test_detached_cmd_carries_postplan_state_changed(tmp_path):
     """Both HARNESS_SEG lines carry the var; the detached one is checked here, FORCE order intact."""
     cmd = _generate_cmd(tmp_path, args=("--state-changed",))
-    tail = "POSTPLAN_FIRED_BY='post-plan-now' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH="
+    tail = "POSTPLAN_FIRED_BY='post-plan-now' POSTPLAN_CLOSES='' POSTPLAN_CONFORMANCE_FIX='' POSTPLAN_FIX_ROUND='' POSTPLAN_LOG_PATH="
     assert f"POSTPLAN_STATE_CHANGED=1 POSTPLAN_FORCE=0 {tail}" in cmd
     rebase = _generate_cmd(tmp_path / "rebase", args=("--rebase-only",))
     assert f"POSTPLAN_STATE_CHANGED=1 POSTPLAN_FORCE=0 {tail}" in rebase

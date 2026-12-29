@@ -1,6 +1,6 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-24
+last_verified: 2026-12-26
 ---
 
 # /fix-and-prevent remediation procedure
@@ -135,11 +135,7 @@ corpus case: pending — append after the fix PR merges
     that only removes or changes lines elsewhere, such as in a test, fails);
     (3) the defect is visible in the introducing PR's diff alone.
     Otherwise set status to unconfirmed and name the failed test in
-    description. For a confirmed case, also update
-    test_real_corpus_expected_ranges_pinned in
-    tools/postplan-harness/tests/test_reviewer_eval.py (count and
-    PINNED_EXPECTED) in the same change; an unconfirmed case leaves it
-    unchanged. Run bin/reviewer-eval validate.
+    description. Run bin/reviewer-eval validate.
 ```
 
 ## Step 3: Select the backlog label

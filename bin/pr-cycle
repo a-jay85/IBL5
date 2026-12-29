@@ -669,7 +669,7 @@ _auth_probe() {
     set +e
     # Run from /tmp with no tools, settings or MCP: in a repo cwd the model picks up project
     # context and may not answer OK. --max-turns 1 is wrong here: it errors on a plain reply.
-    _ap_out="$(cd /tmp && timeout 90 claude -p 'Reply with the single word OK.' \
+    _ap_out="$(cd /tmp && timeout --foreground 90 claude -p 'Reply with the single word OK.' \
         --model claude-haiku-5-5 --tools "" --setting-sources "" \
         --strict-mcp-config --system-prompt 'You reply with exactly the word OK.' 2>/dev/null)"
     _ap_rc=$?
@@ -724,7 +724,7 @@ _sticky_body() {
     set -e
     [ "$_sbrc" -ne 0 ] && return 1
     _sbody="$(jq -r \
-        '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
+        '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // "" | sub("\\s*<!-- claude-attribution --><sub>[^\\n]*</sub>\\s*\\z"; "")' \
         "$RUNDIR/verdict-$_sb_n.json" 2>/dev/null || true)"
     [ -n "$_sbody" ] || return 1
     printf '%s\n' "$_sbody" | tr -d '\r' > "$RUNDIR/verdict-body-$_sb_n.md"

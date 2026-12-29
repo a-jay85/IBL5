@@ -320,6 +320,37 @@ if should_run fg-status; then
     unset FAKE_HARNESS_RC
 fi
 
+# A cloud plan's claim hears how the run ended, also when no bin/cloud-build job started it.
+# The first claim is what a paused wait job leaves (bin/test-cloud-build poll-paused).
+if should_run cloud-claim; then
+    CN="$TMP/nightly"; CS="$CN/skipped"
+    mkdir -p "$CN/queue" "$CS"
+    export NIGHTLY_DIR="$CN"
+    cloud_run() {  # <marker state or -> <claim text> <harness rc>
+        setup_ppn; dirty_wt; reset_ppn
+        rm -f "${CS:?}"/*
+        [ "$1" = - ] || printf 'state=%s\n' "$1" > "$CS/feat-lock.md.cloud"
+        [ -z "$2" ] || printf '%b' "$2" > "$CS/feat-lock.md.cloud-shipped"
+        export FAKE_HARNESS_RC=$3
+        run_ppn --foreground
+        unset FAKE_HARNESS_RC
+    }
+    cloud_run fired 'pr=7\npaused=1\n' 0
+    h_eq "cloud-claim good end: exit 0" 0 "$PRC"
+    h_eq "cloud-claim good end: recorded" $'pr=7\npaused=1\nstarted=1' "$(cat "$CS/feat-lock.md.cloud-shipped")"
+    cloud_run fired 'pr=7\npaused=1\n' 1
+    h_eq "cloud-claim bad end: not recorded" $'pr=7\npaused=1' "$(cat "$CS/feat-lock.md.cloud-shipped")"
+    cloud_run failed '' 0
+    h_eq "cloud-claim after a failed wait: recorded" "started=1" "$(cat "$CS/feat-lock.md.cloud-shipped" 2>/dev/null || true)"
+    # A plan sent again waits for a new PR, so this run says nothing about it.
+    cloud_run fired '' 0
+    h_absent "cloud-claim waiting plan: no claim made up" "$CS/feat-lock.md.cloud-shipped"
+    cloud_run - '' 0
+    h_eq "cloud-claim no cloud plan: nothing written" "" "$(ls -A "$CS")"
+    h_absent "cloud-claim: queue lock released" "$CN/queue/.normalize.lock"
+    unset NIGHTLY_DIR
+fi
+
 if should_run release-exit; then
     setup_ppn; dirty_wt; reset_ppn
     run_ppn --foreground

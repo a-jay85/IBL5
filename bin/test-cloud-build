@@ -82,7 +82,12 @@ f="$T/gh.json"
 cat "$f"
 EOF
     printf '0' > "$T/launchctl.rc"
+    # `list` only reads the job table, so it is neither logged nor failed by launchctl.rc.
     write_stub "$B/launchctl" <<'EOF'
+if [ "${1:-}" = list ]; then
+    [ ! -f "$T/launchctl.list" ] || cat "$T/launchctl.list"
+    exit "$(cat "$T/launchctl.list.rc" 2>/dev/null || echo 0)"
+fi
 printf '%s\n' "$*" >> "$T/logs/launchctl.argv"
 exit "$(cat "$T/launchctl.rc")"
 EOF
@@ -734,7 +739,7 @@ case_interrupt() {
     } > "$T/curl.hook"
     run_cb demo
     h_eq "queue during send: the send finishes" 0 "$RC"
-    h_eq "queue during send: queue refuses" 1 "$(slurp "$T/requeue.rc")"
+    h_eq "queue during send: queue refuses" 3 "$(slurp "$T/requeue.rc")"
     h_contains "queue during send: says why" "$(slurp "$T/requeue.out")" "is sending demo.md to a cloud session right now"
     h_absent "queue during send: not in the queue" "$N/queue/010-demo.md"
     h_contains "queue during send: status" "$(slurp "$T/live.status")" "bin/cloud-build is sending it now"
@@ -1078,42 +1083,180 @@ EOF
     h_exists "poll-killed: live claim kept" "$N/skipped/demo.md.cloud-shipped"
 }
 
-case_poll_paused() {
+# The branch "demo" checked out in a worktree of a scratch repo, as bin/post-plan-now leaves it.
+mk_demo_worktree() {
+    git init -q -b master "$T/repo"
+    git -C "$T/repo" -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m init
+    git -C "$T/repo" worktree add -q -b demo "$T/wt"
+    mkdir -p "$T/wt/bin"
+    write_stub "$T/wt/bin/post-plan-now" <<< 'exit 0'
+    export CLOUD_CLAIM_REPO="$T/repo"
+}
+
+PAUSE_SID=0a1b2c3d-1111-4222-8333-444455556666
+gate_lib() { # <function> [args]: run one function of the usage gate against this case's state
+    env IBL5_USAGE_GATE_STATE_DIR="$T/gate" "$BASH" -c '. "$1"; shift; "$@"' _ "$REPO/bin/lib/usage-gate.sh" "$@"
+}
+
+# Drives the first half for real: the wait job claims the PR, and post-plan pauses. The pause
+# marker comes from the usage gate's own writer.
+pause_demo() {
     mk_sent fired
+    mk_demo_worktree
+    export IBL5_USAGE_GATE_STATE_DIR="$T/gate"
+    mkdir -p "$T/gate"
     pr_json 77 false > "$T/gh.json"
     printf '75' > "$T/pp.rc"
     poll_cb
+    gate_lib usage_marker_write "$PAUSE_SID" post-plan-now "$T/wt/bin/post-plan-now" \
+        usage-pause drain 94 five_hour ''
+    h_exists "pause: marker written" "$T/gate/markers/$PAUSE_SID.json"
+}
+
+case_poll_paused() {
+    local gate_was=${IBL5_USAGE_GATE_STATE_DIR-}
+    pause_demo
     h_eq "poll-paused: exit 0" 0 "$RC"
     h_contains "poll-paused: says it resumes" "$OUT" "resumes by itself"
     h_contains "poll-paused: claim says paused" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
     h_not_contains "poll-paused: claim is not an end" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "started=1"
-    status_next "poll-paused: status" "post-plan paused for the usage limit and resumes by itself; if its PR shows no post-plan comment after that, run bin/cloud-build --wait demo"
     h_eq "poll-paused: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-paused: status" "nothing; post-plan paused for the usage limit on its cloud PR and resumes by itself"
     run_cb --wait demo
-    h_eq "poll-paused: wait accepted once the job is gone" 0 "$RC"
+    h_eq "poll-paused: a wait during the pause is refused" 3 "$RC"
+    h_contains "poll-paused: it says why" "$OUT" "post-plan is paused for the usage limit on its PR and resumes by itself"
+    h_exists "poll-paused: claim kept" "$N/skipped/demo.md.cloud-shipped"
 
-    # The paused run resumed by itself, so post-plan-now refuses a second one with exit 6.
-    printf '6' > "$T/pp.rc"
-    OUT=$(cb_env -- bash "$H/.claude/cloud-build/jobs"/demo-* 2>&1)
-    RC=$?
-    h_eq "poll-paused: a resumed run is no failure" 0 "$RC"
-    h_contains "poll-paused: says the run resumed" "$OUT" "already resumed"
-    h_eq "poll-paused: no DM for a resumed run" 0 "$(calls dm.argv)"
-    h_contains "poll-paused: claim still says paused" "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
-
-    # launchd refuses the wait job: the claim must still say that a run is paused.
-    printf '1' > "$T/launchctl.rc"
+    # A pause record that cannot be read could be this one.
+    printf '{"runner":' > "$T/gate/markers/$PAUSE_SID.json"
+    status_next "poll-paused unreadable: status" "cannot tell whether post-plan still runs"
     run_cb --wait demo
-    h_eq "poll-paused: launchd refused the wait" 6 "$RC"
-    h_contains "poll-paused: a refused wait keeps the claim" \
-        "$(slurp "$N/skipped/demo.md.cloud-shipped")" "paused=1"
+    h_eq "poll-paused unreadable: refused" 3 "$RC"
+    h_contains "poll-paused unreadable: says so" "$OUT" "cannot tell whether post-plan still runs"
+    h_exists "poll-paused unreadable: claim kept" "$N/skipped/demo.md.cloud-shipped"
 
-    # Any other status is still a failure.
-    printf '0' > "$T/launchctl.rc"
+    # The coordinator resumed it. The marker is gone and the run is a launchd job.
+    gate_lib usage_marker_clear "$PAUSE_SID"
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    status_next "poll-paused resumed: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-paused resumed: wait refused" 3 "$RC"
+    h_contains "poll-paused resumed: says so" "$OUT" "post-plan is running on its PR now"
+    rm "$T/launchctl.list"
+
+    # Next its worktree lock is the sign.
+    sleep 60 &
+    local live=$!
+    mkdir "$T/repo/.git/worktrees/wt/post-plan-now.lock"
+    printf '%s\n' "$live" > "$T/repo/.git/worktrees/wt/post-plan-now.lock/pid"
+    status_next "poll-paused locked: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-paused locked: wait refused" 3 "$RC"
+    kill "$live"; wait "$live" 2>/dev/null || true
+    rm -r "$T/repo/.git/worktrees/wt/post-plan-now.lock"
+
+    printf '1' > "$T/launchctl.list.rc"
+    status_next "poll-paused no job table: status" "cannot tell whether post-plan still runs"
+    run_cb --wait demo
+    h_eq "poll-paused no job table: refused" 3 "$RC"
+    rm "$T/launchctl.list.rc"
+
+    # The resumed run ended badly: no marker, no run, no end in the claim.
+    h_eq "poll-paused: no wait job so far" 0 "$(calls launchctl.argv)"
+    status_next "poll-paused resumed and failed: status" "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait demo"
+    run_cb --wait demo
+    h_eq "poll-paused resumed and failed: wait accepted" 0 "$RC"
+    h_eq "poll-paused resumed and failed: one wait job" 1 "$(calls launchctl.argv)"
+    h_absent "poll-paused resumed and failed: claim cleared" "$N/skipped/demo.md.cloud-shipped"
     printf '1' > "$T/pp.rc"
-    run_cb --wait demo
-    poll_cb CLOUD_BUILD_PAUSED=1
+    poll_cb
     h_eq "poll-paused: a real failure still fails" 8 "$RC"
+
+    # The resumed run ended well. bin/post-plan-now records that with this call;
+    # bin/test-post-plan-now-worktree-lock --case cloud-claim drives the real script.
+    pause_demo
+    gate_lib usage_marker_clear "$PAUSE_SID"
+    "$BASH" -c '. "$1"; cloud_claim_finish "$2" demo.md' _ "$REPO/bin/lib/automouse-queue-order.sh" "$N/skipped"
+    status_next "poll-paused resumed and done: status" "nothing; a cloud session built it and post-plan has its PR"
+    run_cb --wait demo
+    h_eq "poll-paused resumed and done: wait refused" 3 "$RC"
+    h_contains "poll-paused resumed and done: says so" "$OUT" "post-plan already ran for this plan"
+    h_eq "poll-paused resumed and done: no wait job" 0 "$(calls launchctl.argv)"
+    unset CLOUD_CLAIM_REPO
+    if [ -n "$gate_was" ]; then export IBL5_USAGE_GATE_STATE_DIR=$gate_was; else unset IBL5_USAGE_GATE_STATE_DIR; fi
+}
+
+case_poll_other_run() {
+    # Somebody started post-plan by hand before the wait job saw the PR.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    poll_cb
+    h_eq "poll-other-run: exit 0" 0 "$RC"
+    h_eq "poll-other-run: no second run" 0 "$(calls postplan.log)"
+    h_eq "poll-other-run: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-other-run: status" "nothing; post-plan is running on its cloud PR"
+    rm "$T/launchctl.list"
+    status_next "poll-other-run: status once it died" "post-plan stopped before it finished on its cloud PR"
+
+    # It started after the look: post-plan-now refuses with exit 6.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    write_stub "$M/bin/post-plan-now" <<'STUB'
+printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+exit 6
+STUB
+    poll_cb
+    h_eq "poll-other-run late: exit 0" 0 "$RC"
+    h_eq "poll-other-run late: no DM" 0 "$(calls dm.argv)"
+    status_next "poll-other-run late: status" "nothing; post-plan is running on its cloud PR"
+
+    # The job table cannot be read: run nothing, and say so.
+    mk_sent fired
+    mk_demo_worktree
+    pr_json 77 false > "$T/gh.json"
+    printf '1' > "$T/launchctl.list.rc"
+    poll_cb
+    h_eq "poll-other-run unreadable: exit 8" 8 "$RC"
+    h_eq "poll-other-run unreadable: nothing run" 0 "$(calls postplan.log)"
+    h_contains "poll-other-run unreadable: DM says so" "$(slurp "$L/dm.msg")" "cannot tell whether post-plan still runs"
+    h_absent "poll-other-run unreadable: no claim" "$N/skipped/demo.md.cloud-shipped"
+
+    # A wait that failed, then a run by hand: the failed record must not outlive that run.
+    # Hand-built marker: only the readers are under test.
+    mk_sent failed
+    mk_demo_worktree
+    printf '41\t0\tcom.ibl5.postplan-now-demo-20260101-000000-99\n' > "$T/launchctl.list"
+    status_next "poll-other-run after a failure: status" "nothing; post-plan is running on its cloud PR"
+    run_cb --wait demo
+    h_eq "poll-other-run after a failure: wait refused" 3 "$RC"
+    rm "$T/launchctl.list"
+    "$BASH" -c '. "$1"; cloud_claim_finish "$2" demo.md' _ "$REPO/bin/lib/automouse-queue-order.sh" "$N/skipped"
+    status_next "poll-other-run after a failure: status at the end" "nothing; a cloud session built it"
+    unset CLOUD_CLAIM_REPO
+}
+
+case_poll_locked() {
+    # bin/automouse/queue holds the queue lock from its last look at the markers to their
+    # delete, so the wait job may not claim the PR in between.
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    sleep 60 &
+    local holder=$!
+    mkdir "$N/queue/.normalize.lock"
+    printf '%s\n' "$holder" > "$N/queue/.normalize.lock/owner"
+    ( sleep 4; rm -f "$N/skipped/demo.md.cloud"; rm -r "$N/queue/.normalize.lock" ) &
+    local releaser=$!
+    poll_cb
+    wait "$releaser" || true
+    kill "$holder"; wait "$holder" 2>/dev/null || true
+    h_eq "poll-locked: exit 0" 0 "$RC"
+    h_contains "poll-locked: sees the queued plan" "$OUT" "the plan was queued, sent or cleared again"
+    h_eq "poll-locked: nothing run" 0 "$(calls postplan.log)"
+    h_absent "poll-locked: no claim" "$N/skipped/demo.md.cloud-shipped"
+    h_absent "poll-locked: lock released" "$N/queue/.normalize.lock"
 }
 
 case_poll_env() {
@@ -2343,7 +2486,7 @@ case_shared_stack() {  # a shared context file that tells the reader to start a 
 ALL_CASES=(usage rules gh-flags gh-words matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-wordings stack-e2e-order large-plan many-steps stack-pw-flags stack-unexplained stack-unreadable-host unreadable stack-review-wordings stack-row-cells stack-slips cloud-notes
     model state state-gh dry-run creds payload shared-stack shared-stack-unreadable fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
-    wait-twice park-date poll-fail poll-killed poll-paused
+    wait-twice park-date poll-fail poll-killed poll-paused poll-other-run poll-locked
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"

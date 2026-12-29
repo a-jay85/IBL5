@@ -333,7 +333,7 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
             rm "$NDIR/queue/"*plan-r1.md
             ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
         else
-            h_eq "cloud-readd-live-send: refused" 1 "$RC"
+            h_eq "cloud-readd-live-send: refused" 3 "$RC"
         fi
         kill "$(cat "$NDIR/child")" "$_pid" 2>/dev/null
         wait "$_pid" 2>/dev/null
@@ -380,15 +380,15 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
             [ ! -f "$f" ] || cat "$f"
         done)
     }
-    _refuse_shipped="Error: a cloud session already built plan-r1, and post-plan has its PR. Nothing was changed. See bin/automouse/queue status. To drop that record and build the plan here, add --force."
-    _refuse_failed="Error: the cloud PR for plan-r1 may still be open, and post-plan has not finished on it. Nothing was changed. To finish that PR, run bin/cloud-build --wait plan-r1. To drop that record and build the plan here, add --force."
-    _refuse_merged="Error: the cloud PR for plan-r1 already merged. Nothing was changed. To drop that record and build the plan again, add --force."
+    _refuse_shipped="Error: a cloud session already built plan-r1, and post-plan has its PR. Nothing was changed. See bin/automouse/queue status. To drop that record and build the plan here, run: bin/automouse/queue plan-r1 --force"
+    _refuse_failed="Error: the cloud PR for plan-r1 may still be open, and post-plan has not finished on it. Nothing was changed. To finish that PR, run bin/cloud-build --wait plan-r1. To drop that record and build the plan here, run: bin/automouse/queue plan-r1 --force"
+    _refuse_merged="Error: the cloud PR for plan-r1 already merged. Nothing was changed. To drop that record and build the plan again, run: bin/automouse/queue plan-r1 --force"
     for _state in shipped failed merged; do
         mk_cloud_plan "$_state"
         _before=$(cloud_state)
         rq plan-r1
         _want="_refuse_$_state"
-        h_eq "cloud re-add refused $_state: exit 1" 1 "$RC"
+        h_eq "cloud re-add refused $_state: exit 3" 3 "$RC"
         h_contains "cloud re-add refused $_state: sentence" "$OUT" "${!_want}"
         h_eq "cloud re-add refused $_state: nothing changed" "$_before" "$(cloud_state)"
 
@@ -403,6 +403,50 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
         h_not_contains "cloud re-add forced $_state: no remove advice" "$OUT" "queue remove"
         h_not_contains "cloud re-add forced $_state: force is not called useless" "$OUT" "--force had no effect"
     done
+
+    # The wait job claims the PR while the slow plan check runs. The plan was sent, and
+    # nothing had its PR yet, so the first look lets the add go on.
+    for _race in cloud-shipped cloud; do
+        setup
+        mkplan plan-r1.md
+        ln -s "$PDIR/plan-r1.md" "$NDIR/skipped/plan-r1.md"
+        printf 'state=fired\n' > "$NDIR/skipped/plan-r1.md.cloud"
+        if [ "$_race" = cloud-shipped ]; then
+            _write="printf 'pr=77\\npid=1\\n'"; _want=$_refuse_shipped
+        else
+            _write="printf 'state=merged\\n'"; _want=$_refuse_merged
+        fi
+        printf '#!/bin/bash\n%s > "%s"\necho "OK (stub)"\n' "$_write" \
+            "$NDIR/skipped/plan-r1.md.$_race" > "$TMP/cp-race"
+        chmod +x "$TMP/cp-race"
+        OUT=$(AUTOMOUSE_CHECK_PLAN="$TMP/cp-race" run_queue plan-r1 2>&1) && RC=0 || RC=$?
+        h_eq "cloud claim during the check ($_race): exit 3" 3 "$RC"
+        h_contains "cloud claim during the check ($_race): sentence" "$OUT" "$_want"
+        assert_present "cloud claim during the check ($_race): marker kept" "$NDIR/skipped/plan-r1.md.cloud"
+        assert_present "cloud claim during the check ($_race): record kept" "$NDIR/skipped/plan-r1.md.$_race"
+        assert_present "cloud claim during the check ($_race): skipped entry kept" "$NDIR/skipped/plan-r1.md"
+        h_eq "cloud claim during the check ($_race): not queued" "" "$(ls -A "$NDIR/queue")"
+        assert_absent "cloud claim during the check ($_race): no queue time" "$NDIR/queued-at/plan-r1.md"
+    done
+
+    # The printed command works for a plan outside PLANS_DIR too.
+    mk_cloud_plan shipped
+    mkdir -p "$TMP/else where"
+    mv "$PDIR/plan-r1.md" "$TMP/else where/plan-r1.md"
+    rq "$TMP/else where/plan-r1.md"
+    h_eq "cloud refusal by path: exit 3" 3 "$RC"
+    _cmd=${OUT##*run: bin/automouse/queue }
+    eval "rq $_cmd"
+    h_eq "cloud refusal by path: the printed command works" 0 "$RC"
+    assert_queued "cloud refusal by path: queued" plan-r1
+
+    # requeue keeps a plan whose PR post-plan has.
+    mk_cloud_plan shipped
+    printf 'state=parked\n' > "$NDIR/skipped/plan-r1.md.cloud"
+    _before=$(cloud_state)
+    rq requeue
+    h_contains "cloud requeue shipped: skipped" "$OUT" "skip: plan-r1.md (post-plan has its cloud PR"
+    h_eq "cloud requeue shipped: nothing changed" "$_before" "$(cloud_state)"
 
     for _state in fired sending no-pr; do
         setup
@@ -438,7 +482,7 @@ if [ -z "$AQ_ONLY" ] || [ "$AQ_ONLY" = cloud ]; then
     # The sequence from the issue: the refused add leaves nothing for remove to drop.
     mk_cloud_plan shipped
     rq plan-r1
-    h_eq "cloud refused then remove: add exit 1" 1 "$RC"
+    h_eq "cloud refused then remove: add exit 3" 3 "$RC"
     rq remove plan-r1
     h_eq "cloud refused then remove: remove exit 1" 1 "$RC"
     h_contains "cloud refused then remove: not queued" "$OUT" "is not in the queue."
@@ -1996,8 +2040,10 @@ claim_status "row-status-cloud-running" "pr=7\npid=$_pid\n" \
     "nothing; post-plan is running on its cloud PR"
 kill "$(cat "$NDIR/child")" "$_pid" 2>/dev/null
 wait "$_pid" 2>/dev/null
-claim_status "row-status-cloud-paused" "pr=7\npid=$_pid\npaused=1\n" \
-    "post-plan paused for the usage limit and resumes by itself; if its PR shows no post-plan comment after that, run bin/cloud-build --wait plan-c1"
+# paused=1 is a note that the run paused once. bin/test-cloud-build poll-paused covers the pause
+# itself; with no pause record left and no run, that run is over.
+claim_status "row-status-cloud-paused-over" "pr=7\npid=$_pid\npaused=1\n" \
+    "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait plan-c1"
 claim_status "row-status-cloud-stopped" "pr=7\npid=$_pid\n" \
     "post-plan stopped before it finished on its cloud PR; run bin/cloud-build --wait plan-c1"
 

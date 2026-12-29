@@ -755,10 +755,15 @@ if [ "${1:-}" = "plan" ]; then
         # Not already queued — queue it now, reusing automouse-queue's
         # resolution (INPUT / $PLANS_DIR/$INPUT / $PLANS_DIR/$INPUT.md) and its
         # evict_dispositions() cleanup of stale skipped/ + done/ sidecars.
-        if ! NIGHTLY_DIR="$NIGHTLY_DIR" PLANS_DIR="$PLANS_DIR" \
-                "$REPO/bin/automouse/queue" "$slug"; then
-            echo "automouse-run plan: cannot resolve or queue '$slug' — " \
-                 "no such plan under $PLANS_DIR" >&2
+        # It prints the reason for every refusal, so name no cause here. Exit 3 is a cloud
+        # refusal, whose text already says what to run next.
+        queue_rc=0
+        NIGHTLY_DIR="$NIGHTLY_DIR" PLANS_DIR="$PLANS_DIR" \
+            "$REPO/bin/automouse/queue" "$slug" || queue_rc=$?
+        if [ "$queue_rc" -ne 0 ]; then
+            if [ "$queue_rc" -ne 3 ]; then
+                echo "automouse-run plan: '$slug' was not queued, so nothing ran. The reason is above." >&2
+            fi
             exit 1
         fi
     fi

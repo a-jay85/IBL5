@@ -110,7 +110,6 @@ SKIPPED_DIR="$NIGHTLY_DIR/skipped"
 PLAN="$PLANS_DIR/$SLUG.md"
 MARKER="$SKIPPED_DIR/$SLUG.md.cloud"
 SHIPPED="$SKIPPED_DIR/$SLUG.md.cloud-shipped"
-PAUSED_CLAIM=""  # the text of a claim that --wait cleared while its post-plan run was paused
 
 REFUSALS=()
 PLAN_TEXT=""  # plan_text's output, set once by check_text
@@ -120,12 +119,27 @@ STAGE=start
 WORK=""
 ENTRY=""
 HELD_LOCK=""
+STATE_LOCKED=0
 SENT=""
 WAIT_ID=""
 
 refuse_now() {
     printf 'refuse: %s\n' "$1"
     exit 3
+}
+
+# bin/automouse/queue deletes the marker and the claim under this lock. Every step here that
+# reads one of them and then writes holds it too, so neither script acts on an old look.
+lock_state() {
+    [ "$STATE_LOCKED" -eq 0 ] || return 0
+    queue_lock "$QUEUE_DIR" || return 1
+    STATE_LOCKED=1
+}
+
+unlock_state() {
+    [ "$STATE_LOCKED" -eq 1 ] || return 0
+    STATE_LOCKED=0
+    queue_unlock "$QUEUE_DIR"
 }
 
 marker_get() {  # <key>: its value in the marker file, empty when absent
@@ -1308,12 +1322,17 @@ park() {
     # The first check is a few gh calls old by now. A run may have tried the plan since.
     if queue_entry_tried "$QUEUE_DIR" "$SLUG.md"; then refuse_now 'automouse already started it'; fi
     mkdir -p "$SKIPPED_DIR"
+    if ! lock_state; then
+        release_plan_lock
+        refuse_now "another queue change holds $QUEUE_DIR/.normalize.lock; try again"
+    fi
     if ! claim_file "$MARKER" printf 'state=parked\nentry=%s\ntime=%s\npid=%s\n' \
             "$ENTRY" "$(date -u +%FT%TZ)" "$$"; then
         release_plan_lock
         refuse_now 'already sent to the cloud'
     fi
     STAGE=parked
+    unlock_state
     if ! "$ROOT/bin/automouse/queue" dispose "$SLUG" skipped; then
         put_back
         echo 'cloud-build: could not take the plan out of the queue. Nothing was sent.' >&2
@@ -1406,8 +1425,6 @@ submit_wait() {  # write a runner and hand it to launchd; sets JOB_LOG
     path="/opt/homebrew/bin:/usr/local/bin:$PATH"
     if gh_path=$(command -v gh); then path="${gh_path%/*}:$path"; fi
     vars="PATH=$(shq "$path") NOTIFY=1 NIGHTLY_DIR=$(shq "$NIGHTLY_DIR") PLANS_DIR=$(shq "$PLANS_DIR")"
-    # The new wait job must know that a paused run can hold this PR again by now.
-    [ -z "$PAUSED_CLAIM" ] || vars+=" CLOUD_BUILD_PAUSED=1"
     vars+=" CLOUD_BUILD_MAIN_ROOT=$(shq "$MAIN_ROOT")"
     vars+=" CLOUD_BUILD_POLL_SECS=$(shq "$POLL_SECS") CLOUD_BUILD_WAIT_SECS=$(shq "$WAIT_SECS")"
     [ -z "${DISCORD_DM:-}" ] || vars+=" DISCORD_DM=$(shq "$DISCORD_DM")"
@@ -1430,13 +1447,12 @@ submit_or_exit() {
         echo "waiting for the PR in the background. Log: $JOB_LOG"
         exit 0
     fi
-    [ -z "$PAUSED_CLAIM" ] || claim_file "$SHIPPED" printf '%s\n' "$PAUSED_CLAIM" || true
     printf 'cloud-build: the session started but launchd refused the wait job. Run:\n  bin/cloud-build --wait %s\n' "$SLUG" >&2
     exit 6
 }
 
 require_sent() {
-    local state pid
+    local state run
     [ -f "$MARKER" ] || refuse_now "no cloud session is recorded for $SLUG"
     state=$(marker_get state)
     # A wait taken over mid-send would drop the pid that keeps the plan out of the queue.
@@ -1449,27 +1465,49 @@ require_sent() {
         merged) refuse_now 'its PR already merged; there is nothing to wait for' ;;
         *) refuse_now "the plan was not sent (state ${state:-unknown}); bin/automouse/queue $SLUG queues it again" ;;
     esac
-    [ -e "$SHIPPED" ] || return 0
-    if grep -q '^started=1$' "$SHIPPED"; then refuse_now 'post-plan already ran for this plan'; fi
-    pid=$(awk -F= '$1 == "pid" { print $2 }' "$SHIPPED")
-    if [ "$MODE" != wait ] || cloud_build_pid "$pid"; then
-        refuse_now 'post-plan is running on its PR now'
+    run=$(cloud_claim_state "$SKIPPED_DIR" "$SLUG.md")
+    if [ "$MODE" != wait ]; then  # the wait job itself claims the PR later, so any claim ends it here
+        case "$run" in
+            none) return 0 ;;
+            ended) refuse_now 'post-plan already ran for this plan' ;;
+            *) refuse_now 'post-plan is running on its PR now' ;;
+        esac
     fi
-    if grep -q '^paused=1$' "$SHIPPED"; then PAUSED_CLAIM=$(cat "$SHIPPED"); fi
-    # The job that claimed the PR ended before post-plan did, so its claim is void.
-    rm -f "$SHIPPED"
+    # The owner may have started post-plan on the PR by hand, which leaves no claim.
+    [ "$run" != none ] || run=$(cloud_run_state "$SLUG.md")
+    case "$run" in
+        none) ;;
+        stopped) rm -f "$SHIPPED" ;;  # its run ended before it finished, so the claim is void
+        ended) refuse_now 'post-plan already ran for this plan' ;;
+        running) refuse_now 'post-plan is running on its PR now' ;;
+        paused) refuse_now 'post-plan is paused for the usage limit on its PR and resumes by itself' ;;
+        *) refuse_now "$RUN_UNKNOWN" ;;
+    esac
 }
+
+RUN_UNKNOWN="cannot tell whether post-plan still runs or is paused on its PR, so nothing was started. Check that launchctl list, git worktree list and the files in ~/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/usage-gate can be read, then try again"
 
 end_wait() {  # <state>: record how the wait ended, unless the plan was queued or sent again
-    [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] || return 0
-    ENTRY=$(marker_get entry)
-    write_marker "$1" "$(marker_get url)"
+    lock_state || true  # after 65 tries, a late record beats none
+    if [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ]; then
+        ENTRY=$(marker_get entry)
+        write_marker "$1" "$(marker_get url)"
+        # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        [ "$1" != failed ] || rm -f "$SHIPPED"
+    fi
+    unlock_state
 }
 
-mark_started() {  # post-plan has the PR; an owner who queued the plan again already cleared the claim
-    [ -e "$SHIPPED" ] || return 0
-    # dry-run-ok: only --poll gets here, and it refuses --dry-run
-    printf 'started=1\n' >> "$SHIPPED"
+note_claim() {  # <line>: add it to the claim; an owner who queued the plan again already cleared that
+    lock_state || true
+    if [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] && [ -e "$SHIPPED" ]; then
+        # dry-run-ok: only --poll gets here, and it refuses --dry-run
+        case "$1" in
+            paused) printf 'paused=1\n' >> "$SHIPPED" ;;
+            started) printf 'started=1\n' >> "$SHIPPED" ;;
+        esac
+    fi
+    unlock_state
 }
 
 reopen_wait() {  # hand the wait to a new job; an older job sees the new id and stops
@@ -1506,7 +1544,7 @@ stop_if_replaced() {  # <marker text at the start>: end the wait when the send w
 }
 
 poll_and_ship() {
-    local deadline json prs merged late_fails=0 rc=0
+    local deadline json prs merged run late_fails=0 rc=0
     SENT=$(cat "$MARKER")
     deadline=$(( $(date +%s) + WAIT_SECS ))
     while :; do
@@ -1540,14 +1578,27 @@ poll_and_ship() {
         end_wait failed
         exit 8
     fi
+    if ! lock_state; then
+        notify "cloud-build: could not lock the queue, so post-plan did not run on PR $prs for $SLUG. Run: bin/cloud-build --wait $SLUG"
+        end_wait failed
+        exit 8
+    fi
     stop_if_replaced "$SENT"
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
+    # A run that somebody else started may already have the PR. The claim then stays without a
+    # pid, and that run records its own end in it.
+    run=$(cloud_run_state "$SLUG.md")
+    case "$run" in
+        none) ;;
+        running|paused) echo "post-plan is already $run on PR $prs. Nothing was run."; exit 0 ;;
+        *)
+            end_wait failed
+            notify "cloud-build: PR $prs for $SLUG is open, but $RUN_UNKNOWN: bin/cloud-build --wait $SLUG"
+            exit 8 ;;
+    esac
     # dry-run-ok: only --poll gets here, and it refuses --dry-run
     printf 'pid=%s\n' "$$" >> "$SHIPPED"
-    if [ "${CLOUD_BUILD_PAUSED:-}" = 1 ]; then
-        # dry-run-ok: only --poll gets here, and it refuses --dry-run
-        echo 'paused=1' >> "$SHIPPED"
-    fi
+    unlock_state
     echo "PR $prs found. Running post-plan."
     # A PR that changes only tests ships too, so skip post-plan-now's test-only refusal.
     # --foreground: this job stays until post-plan ends, so its claim holds for the whole
@@ -1555,23 +1606,25 @@ poll_and_ship() {
     # POSTPLAN_NOT_FLEET=1: refuse, with exit 6, while a fleet rescue holds this PR.
     ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS POSTPLAN_NOT_FLEET=1 "$MAIN_ROOT/bin/post-plan-now" --allow-test-only --foreground --auto --pr "$prs" ) || rc=$?
     if [ "$rc" -eq 75 ]; then  # the usage gate paused it, and it resumes by itself
-        # An owner who queued the plan again already cleared the claim.
-        # dry-run-ok: only --poll gets here, and it refuses --dry-run
-        [ ! -e "$SHIPPED" ] || printf 'paused=1\n' >> "$SHIPPED"
+        note_claim paused
         echo "post-plan is paused for the usage limit and resumes by itself."
         exit 0
     fi
-    if [ "$rc" -eq 6 ] && [ "${CLOUD_BUILD_PAUSED:-}" = 1 ]; then
-        echo "post-plan-now refused a second run: the paused one has already resumed."
-        exit 0
+    if [ "$rc" -eq 6 ]; then  # post-plan-now refused a second run
+        # A paused run can resume, or somebody can start one, after the look above. That run
+        # records its own end in the claim, so leave the claim to it.
+        run=$(cloud_run_state "$SLUG.md")
+        if grep -qs '^started=1$' "$SHIPPED"; then run='done'; fi
+        case "$run" in
+            running|paused|done) echo "another post-plan run has PR $prs ($run). Nothing more to do here."; exit 0 ;;
+        esac
     fi
     if [ "$rc" -ne 0 ]; then
         notify "cloud-build: post-plan-now failed (exit $rc) for $SLUG, PR $prs. Fix the cause, then run: bin/cloud-build --wait $SLUG. Commit a code fix in the PR's worktree on this laptop, or pull it there first, because the checks run on that copy."
         end_wait failed
-        rm -f "$SHIPPED"
         exit 8
     fi
-    mark_started
+    note_claim started
     exit 0
 }
 
@@ -1580,6 +1633,7 @@ poll_and_ship() {
 on_exit() {
     local rc=$?
     trap '' INT TERM
+    unlock_state
     case "$STAGE" in
         parked) put_back || true; rc=4 ;;
         sending) unknown_message; rc=5 ;;
@@ -1593,7 +1647,12 @@ trap 'exit 143' TERM
 trap on_exit EXIT
 
 case "$MODE" in
-    wait) require_sent; reopen_wait; submit_or_exit ;;
+    wait)
+        lock_state || refuse_now "another queue change holds $QUEUE_DIR/.normalize.lock; try again"
+        require_sent
+        reopen_wait
+        unlock_state
+        submit_or_exit ;;
     poll) require_sent; poll_and_ship ;;
 esac
 

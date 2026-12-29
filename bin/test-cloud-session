@@ -452,6 +452,18 @@ run_guard() {
     esac
     OUT="$(printf '%s' "$3" | "${cmd[@]}" "$hook" 2>/dev/null)"
 }
+# guard_all <command>...: runs bash-guard on each one, four at a time, into $SB/guard.<index>.
+guard_all() {
+    local c i=0
+    for c in "$@"; do
+        ( run_guard unset "$HOOKS/bash-guard.sh" "$(payload "$c")"; printf '%s' "$OUT" > "$SB/guard.$i" ) &
+        i=$((i + 1))
+        if [ $((i % 4)) = 0 ]; then wait; fi
+    done
+    wait
+}
+# guard_out <index>: sets OUT. A run that left no file fails a deny check and an allow check alike.
+guard_out() { OUT="$(cat "$SB/guard.$1")" || OUT='no result, so neither allow nor "deny"'; }
 denied() { h_contains "$1" "$OUT" '"deny"'; }
 allowed() { h_not_contains "$1" "$OUT" '"deny"'; }
 
@@ -559,9 +571,54 @@ case_bash_guard_for_split_denies() {
         # The loop sits inside an open scope, and a later eval does not hide it.
         'g() { F="a b"; for f in $F; do eval "$f"; done }'
         'F="a b"; if true; then for f in $F; do eval "$f"; done; fi'
+        # The command looks like an assignment but leaves this shell's F alone.
+        'F="a b"; noglob F=z; for f in $F; do :; done'
+        'F="a b"; - F=z; for f in $F; do :; done'
+        'F="a b"; noglob echo F=z; for f in $F; do :; done'
+        'F="a b"; F=z :; for f in $F; do :; done'
+        'F="a b"; print -vF x | cat; for f in $F; do :; done'
+        'F="a b"; read F <<< z | cat; for f in $F; do :; done'
+        'F="a b"; read F <<< z & wait; for f in $F; do :; done'
+        'F="a b"; : ${F::=z} | cat; for f in $F; do :; done'
+        'F="a b"; n=F; export $n=z | cat; for f in $F; do :; done'
+        'F="a b"; X=$(n=F; export $n=z); for f in $F; do :; done'
+        'F="a b"; (n=F; export $n=z); for f in $F; do :; done'
+        'F="a b"; n=F; export $n=z; F="c d"; for f in $F; do :; done'
+        'F="a b"; print -- -vF; for f in $F; do :; done'
+        'F="a b"; print x -vF; for f in $F; do :; done'
+        'F="a b"; printf "%s\n" F=3; for f in $F; do :; done'
+        'F="a b"; cat <<< ${F::=z}; for f in $F; do :; done'
+        $'F="a b"; cat <<E\n${F::=z}\nE\n:; for f in $F; do :; done'
+        $'F="a b"; : <<\'E\'\n${F::=z}\nE\n:; for f in $F; do :; done'
+        'F="a b"; integer G=3; for f in $F; do :; done'
+        'F="a b"; integer F=3; unset F; F="a b"; for f in $F; do :; done'
+        'F="a b"; g() { integer G=3; }; g; for f in $F; do :; done'
+        'F="a b"; read "G?F: " <<< z; for f in $F; do :; done'
+        'F="a b"; read -t $n G <<< z; for f in $F; do :; done'
+        'F="a b"; read -r G <<< "$F"; for f in $F; do :; done'
+        'F="a b"; print -v G "$F"; for f in $F; do :; done'
+        'F="a b"; print -r -- "$F"; for f in $F; do :; done'
+        'F="a b"; unset G; for f in $F; do :; done'
+        'F="a b"; set -- $F; for f in $F; do :; done'
+        'F="a b"; set -e; for f in $F; do :; done'
+        'F="a b"; export PATH="$PATH"; for f in $F; do :; done'
+        'F="a b"; export "G=$HOME"; for f in $F; do :; done'
+        'F="a b"; : ${F: -1}; for f in $F; do :; done'
+        'F="a b"; : $(( ${#F} <= 1 )); for f in $F; do :; done'
+        'F="a b"; G=${F/a=/b}; for f in $F; do :; done'
+        'F="a b"; G=${(j:,:)F}; for f in $F; do :; done'
+        'F="a b"; G=${(s:e:)F}; for f in $F; do :; done'
+        'F="a b"; [[ ${#F} -gt 2 ]]; for f in $F; do :; done'
+        'F="a b"; let "G = $n + 1"; for f in $F; do :; done'
+        'F="a b"; g() { local "$1=x"; }; F="a b"; g G; for f in $F; do :; done'
+        $'F="a b"; trap \'F=z\' EXIT; for f in $F; do :; done'
+        'F="a b"; typeset -F G; for f in $F; do :; done'
+        'F="a b"; git config x.y F=z; for f in $F; do :; done'
+        'F="a b"; grep -F x /dev/null; for f in $F; do :; done'
     )
-    for c in "${deny[@]}"; do
-        run_guard unset "$HOOKS/bash-guard.sh" "$(payload "$c")"
+    guard_all "${deny[@]}"
+    for c in "${!deny[@]}"; do
+        guard_out "$c"; c="${deny[$c]}"
         h_contains "bash-guard denies the unsplit loop [$c]" "$OUT" 'runs once'
     done
     run_guard empty "$HOOKS/bash-guard.sh" "$(payload "${deny[0]}")"
@@ -675,7 +732,78 @@ case_bash_guard_for_split_allows() {
         'F="a b"; let F=1; for f in $F; do :; done'
         'F="a b"; integer F=3; for f in $F; do :; done'
         'F="a b"; builtin typeset F=z; for f in $F; do :; done'
+        'F="a b"; noglob typeset F=z; for f in $F; do :; done'
+        'F="a b"; nocorrect F=z; for f in $F; do :; done'
+        'F="a b"; nocorrect noglob typeset F=z; for f in $F; do :; done'
+        'F="a b"; : ${F::=single}; for f in $F; do :; done'
+        'F="a b"; : "${F::=single}"; for f in $F; do :; done'
+        'F="a b"; print -vF x; for f in $F; do :; done'
+        'F="a b"; print -rvF x; for f in $F; do :; done'
         'set -y; F="a b"; for f in $F; do :; done'
+        # Another way to set F, or one the scanner cannot read. Each was run in real zsh 5.9.
+        'F="a b"; - typeset F=z; for f in $F; do :; done'
+        'F="a b"; \typeset F=z; for f in $F; do :; done'
+        $'F="a b"; \'typeset\' F=z; for f in $F; do :; done'
+        'F="a b"; \eval F=z; for f in $F; do :; done'
+        'F="a b"; X=typeset; $X F=z; for f in $F; do :; done'
+        'F="a b"; F=z $X; for f in $F; do :; done'
+        'F="a b"; F=z $(true); for f in $F; do :; done'
+        'F="a b"; print -v"F" x; for f in $F; do :; done'
+        'F="a b"; n=F; print -v $n x; for f in $F; do :; done'
+        'F="a b"; n=F; printf -v $n x; for f in $F; do :; done'
+        'F="a b"; n=F; read $n <<< z; for f in $F; do :; done'
+        'F="a b"; n=F; typeset $n=z; for f in $F; do :; done'
+        'F="a b"; n=F; export "$n"=z; for f in $F; do :; done'
+        'F="a b"; n=F; unset $n; for f in $F; do :; done'
+        'F="a b"; n=F; let $n=3; for f in $F; do :; done'
+        'F="a b"; export $(echo F=z); for f in $F; do :; done'
+        'F="a b"; n=F; : ${(P)n::=z}; for f in $F; do :; done'
+        $'F="a b"; G=\'${F::=z}\'; : ${(e)G}; for f in $F; do :; done'
+        'F="a b"; : ${G:=${F::=z}}; for f in $F; do :; done'
+        'F="a b"; : $[F=1]; for f in $F; do :; done'
+        'F="a b"; : "$[F=1]"; for f in $F; do :; done'
+        'F="a b"; : $(( ++F )); for f in $F; do :; done'
+        'F="a b"; a=(1 2); : ${a[F=1]}; for f in $F; do :; done'
+        'F="a b"; a=(1 2); : "$a[F=1]"; for f in $F; do :; done'
+        'F="a b"; a=(1 2); a[F=1]=3; for f in $F; do :; done'
+        'F="a b"; G=abc; : ${G: F=1}; for f in $F; do :; done'
+        'F="a b"; [[ F=1 -eq 1 ]]; for f in $F; do :; done'
+        'F="a b"; integer G=F=3; for f in $F; do :; done'
+        'F="a b"; typeset -i G="F=3"; for f in $F; do :; done'
+        'F="a b"; printf "%d\n" F=3; for f in $F; do :; done'
+        'F="a b"; print -f "%d\n" F=3; for f in $F; do :; done'
+        'F="a b"; shift F=0; for f in $F; do :; done'
+        'F="a b"; exec {F}>/dev/null; for f in $F; do :; done'
+        $'F="a b"; a=(*(e:\'F=z\':)); for f in $F; do :; done'
+        'F="a b"; set -AF x y; for f in $F; do :; done'
+        'F="a b"; n=F; set -A $n x; for f in $F; do :; done'
+        'F="a b"; set "-y"; for f in $F; do :; done'
+        'F="a b"; setopt -y; for f in $F; do :; done'
+        'F="a b"; x=-y; set $x; for f in $F; do :; done'
+        'F="a b"; x=shwordsplit; setopt $x; for f in $F; do :; done'
+        $'F="a b"; unset -m \'F*\'; for f in $F; do :; done'
+        $'F="a b"; read \'F[1,3]\' <<< z; for f in $F; do :; done'
+        'F="a b"; typeset {F,G}=z; for f in $F; do :; done'
+        'F="a b"; read {F,G} <<< "x y"; for f in $F; do :; done'
+        'F="a b"; typeset F{,2}=z; for f in $F; do :; done'
+        'F="a b"; zparseopts v=F; for f in $F; do :; done'
+        'F="a b"; zparseopts -aF v; for f in $F; do :; done'
+        'F="a b"; strftime -sF %Y 0; for f in $F; do :; done'
+        'F="a b"; zstat -AF +size /etc/hosts; for f in $F; do :; done'
+        'F="a b"; sysopen -uF /etc/hosts; for f in $F; do :; done'
+        'F="a b"; : <<< ${F::=z}; for f in $F; do :; done'
+        $'F="a b"; : <<E\n${F::=z}\nE\n:; for f in $F; do :; done'
+        'F="a b"; integer F=3; F="1 + 2"; for f in $F; do :; done'
+        'F="a b"; typeset -i F; F="1 + 2"; for f in $F; do :; done'
+        'F="a b"; typeset -T F f; F="a b"; f=(x); for f in $F; do :; done'
+        'F="a b"; g() { print -vF x; }; g; for f in $F; do :; done'
+        'F="a b"; g() { n=F; typeset -g $n=z; }; g; for f in $F; do :; done'
+        $'F="a b"; functions[g]=\'F=z\'; g; for f in $F; do :; done'
+        $'F="a b"; trap \'F=z\' DEBUG; for f in $F; do :; done'
+        'F="a b"; echo z | print -vF x; for f in $F; do :; done'
+        'REPLY="a b"; read <<< z; for f in $REPLY; do :; done'
+        'OPTARG="a b"; getopts a: o; for f in $OPTARG; do :; done'
+        'MATCH="a b"; [[ xy =~ x ]]; for f in $MATCH; do :; done'
         'F="a b"; set -A F x y; for f in $F; do :; done'
         'F="a b"; g() { F=(x y); }; g; for f in $F; do :; done'
         'F="a b"; case $1 in (x) F=(x y);; esac; for f in $F; do :; done'
@@ -694,8 +822,9 @@ case_bash_guard_for_split_allows() {
         'F="a b"; F=$(echo $F | wc -w); for f in $F; do :; done'
         'F="a b"; F=$(echo $F | tr -d " "); for f in $F; do :; done'
     )
-    for c in "${allow[@]}"; do
-        run_guard unset "$HOOKS/bash-guard.sh" "$(payload "$c")"
+    guard_all "${allow[@]}"
+    for c in "${!allow[@]}"; do
+        guard_out "$c"; c="${allow[$c]}"
         allowed "bash-guard allows [$c]"
     done
     run_guard true "$HOOKS/bash-guard.sh" "$(payload 'F="a b"; for f in $F; do :; done')"

@@ -132,6 +132,7 @@ refuse_now() {
 # reads one of them and then writes holds it too, so neither script acts on an old look.
 lock_state() {
     [ "$STATE_LOCKED" -eq 0 ] || return 0
+    # dry-run-ok: a dry run exits before park, and --wait and --poll refuse --dry-run
     queue_lock "$QUEUE_DIR" || return 1
     STATE_LOCKED=1
 }
@@ -1501,10 +1502,9 @@ end_wait() {  # <state>: record how the wait ended, unless the plan was queued o
 note_claim() {  # <line>: add it to the claim; an owner who queued the plan again already cleared that
     lock_state || true
     if [ "$(cat "$MARKER" 2>/dev/null)" = "$SENT" ] && [ -e "$SHIPPED" ]; then
-        # dry-run-ok: only --poll gets here, and it refuses --dry-run
         case "$1" in
-            paused) printf 'paused=1\n' >> "$SHIPPED" ;;
-            started) printf 'started=1\n' >> "$SHIPPED" ;;
+            paused) printf 'paused=1\n' >> "$SHIPPED" ;;  # dry-run-ok: only --poll gets here, and it refuses --dry-run
+            started) printf 'started=1\n' >> "$SHIPPED" ;;  # dry-run-ok: only --poll gets here, and it refuses --dry-run
         esac
     fi
     unlock_state

@@ -1473,9 +1473,38 @@ _gc_not_saved_in_main() {
     LC_ALL=C comm -23 - "$GC_TMP_SAVED" <<< "$ids" || return 2
 }
 
+# _gc_tmp_git <git args>... — git on a repo in a temp copy. Its config is not ours,
+# so the settings that would run a command, fetch or write are off. Filters cannot be
+# switched off this way: _gc_tmp_uncommitted checks them first.
+_gc_tmp_git() {
+    GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 \
+        git -c core.fsmonitor=false -c log.showSignature=false "$@"
+}
+
+# _gc_tmp_filters <git args>... — print the filter commands that git status would
+# run there, as "key value" lines. Returns 2 when git cannot read the config.
+_gc_tmp_filters() {
+    local out rc=0
+    out="$(_gc_tmp_git "$@" config --get-regexp '^filter\..*\.(clean|process)$' 2>/dev/null)" || rc=$?
+    # 1 = no such setting.
+    [ "$rc" -le 1 ] || return 2
+    LC_ALL=C sort -u <<< "$out" || return 2
+}
+
 # _gc_tmp_git_dirs <copy> — print every .git entry and every HEAD file in <copy>.
+# The nightly macOS cleanup of /tmp deletes old files and leaves the folders, so a
+# .git folder with no file in it is not a repo and is left out.
 _gc_tmp_git_dirs() {
-    find "$1" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null
+    local list g any
+    list="$(find "$1" \( -name .git -prune -o -type f -name HEAD \) -print 2>/dev/null)" || return 1
+    while IFS= read -r g; do
+        [ -n "$g" ] || continue
+        if [ -d "$g" ]; then
+            any="$(find "$g" ! -type d -print -quit 2>/dev/null)" || return 1
+            [ -n "$any" ] || continue
+        fi
+        printf '%s\n' "$g"
+    done <<< "$list"
 }
 
 # _gc_tmp_other_repo <worktree> <git dir> — 0 = <worktree> belongs to a repo other
@@ -1513,15 +1542,15 @@ _gc_tmp_own_git() {
             case "$gd" in /*) ;; *) gd="${g%/*}/$gd" ;; esac
             # The repo it pointed at is gone, so no commit is left to lose.
             [ -e "$gd" ] || continue
-            ids="$(git --git-dir="$gd" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
+            ids="$(_gc_tmp_git --git-dir="$gd" rev-parse --verify -q HEAD 2>/dev/null)" || return 2
             # A commit that a detached HEAD left behind is only in this reflog.
-            part="$(git --git-dir="$gd" reflog show --format=%H HEAD 2>/dev/null)" || return 2
+            part="$(_gc_tmp_git --git-dir="$gd" reflog show --format=%H HEAD 2>/dev/null)" || return 2
             ids="$ids"$'\n'"$part"
         else
             [ ! -d "$g/modules" ] || return 2
-            ids="$(git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
-            part="$(git --git-dir="$g" reflog show --all --format=%H 2>/dev/null)" || return 2
-            wts="$(git --git-dir="$g" worktree list --porcelain 2>/dev/null)" || return 2
+            ids="$(_gc_tmp_git --git-dir="$g" for-each-ref --format='%(objectname)' 2>/dev/null)" || return 2
+            part="$(_gc_tmp_git --git-dir="$g" reflog show --all --format=%H 2>/dev/null)" || return 2
+            wts="$(_gc_tmp_git --git-dir="$g" worktree list --porcelain 2>/dev/null)" || return 2
             ids="$ids"$'\n'"$part"
             part="$(sed -n 's/^HEAD //p' <<< "$wts")" || return 2
             ids="$ids"$'\n'"$part"
@@ -1578,11 +1607,26 @@ for root, dirs, files in os.walk(os.fsencode(sys.argv[1]), onerror=fail):
 # _gc_tmp_uncommitted <copy> — 0 = a repo inside <copy> has uncommitted changes
 # (GC_TMP_WHY), 1 = none, 2 = cannot tell (keep). A delete, a rename, a mode
 # change, a new file that repeats an old one or a return to an old version adds
-# no new content, so only git status shows it.
+# no new content, so only git status shows it. git status runs the filter commands
+# that the repo's config names, and status in one repo can enter a repo below it. So
+# every repo is checked first, and a filter that the main checkout lacks is a keep.
 _gc_tmp_uncommitted() {
-    local found g gd out
+    local found g gd out ours
     GC_TMP_WHY=""
     found="$(_gc_tmp_git_dirs "$1")" || return 2
+    ours="$(_gc_tmp_filters -C "$WT_GC_REPO_ROOT")" || return 2
+    while IFS= read -r g; do
+        case "$g" in */.git) ;; *) continue ;; esac
+        gd="$g"
+        if [ -f "$g" ]; then
+            gd="$(sed -n 's/^gitdir: //p' "$g")" && [ -n "$gd" ] || return 2
+            case "$gd" in /*) ;; *) gd="${g%/*}/$gd" ;; esac
+            [ -e "$gd" ] || continue
+        fi
+        out="$(_gc_tmp_filters --git-dir="$gd")" || return 2
+        out="$(LC_ALL=C comm -23 <(printf '%s\n' "$out") <(printf '%s\n' "$ours"))" || return 2
+        if [ -n "$out" ]; then GC_TMP_WHY="its git config names a filter command"; return 0; fi
+    done <<< "$found"
     while IFS= read -r g; do
         case "$g" in */.git) ;; *) continue ;; esac
         if [ -f "$g" ]; then
@@ -1592,8 +1636,7 @@ _gc_tmp_uncommitted() {
         else
             gd="$g"
         fi
-        out="$(GIT_OPTIONAL_LOCKS=0 git -C "${g%/*}" --git-dir="$gd" --work-tree="${g%/*}" \
-            -c core.fsmonitor=false -c core.fileMode=true \
+        out="$(_gc_tmp_git -C "${g%/*}" --git-dir="$gd" --work-tree="${g%/*}" -c core.fileMode=true \
             status --porcelain --untracked-files=normal --ignore-submodules=none 2>/dev/null)" || return 2
         if [ -n "$out" ]; then GC_TMP_WHY="uncommitted changes"; return 0; fi
     done <<< "$found"
@@ -1614,7 +1657,7 @@ _gc_tmp_stored_object() {
         # A .git file points at a repo that _gc_tmp_git_dirs lists by itself, or
         # at one outside <copy> that the delete does not touch.
         [ -d "$g/objects" ] || continue
-        ids="$(git --git-dir="$g" cat-file --batch-all-objects --unordered \
+        ids="$(_gc_tmp_git --git-dir="$g" cat-file --batch-all-objects --unordered \
             --batch-check='%(objectname)' 2>/dev/null)" || return 2
         ids="$(_gc_not_in_main "$ids")" || return 2
         if [ -n "$ids" ]; then GC_TMP_WHY="stores objects found nowhere else"; return 0; fi

@@ -3089,6 +3089,13 @@ mkdir -p "$CD/findwrap"; FIND_BIN="$(command -v find)"
     printf '[ -z "$STUB_FIND_HOOK" ] || { sh "$STUB_FIND_HOOK"; exit "$rc"; }\n'
     printf '[ -z "$STUB_FIND_MSG" ] || printf "%%s\\n" "$STUB_FIND_MSG" >&2\nexit "${STUB_FIND_RC:-1}"\n'
 } > "$CD/findwrap/find"; chmod +x "$CD/findwrap/find"
+# macOS empties old .git folders in /tmp and leaves the folders.
+mkdir -p "$R/hollow/ibl5/classes" "$R/hollow/.git/objects/pack" "$R/hollow/.git/refs/heads"
+# git status would run this filter. The main checkout has the "same" filter, so that one is fine.
+git clone -q "$ENV_MAIN" "$R/filter" 2>/dev/null; mkdir -p "$R/filter/ibl5/classes"
+git -C "$R/filter" config filter.x.clean "touch '$CD/filter-ran'; cat"
+printf 'ibl5/x filter=x\n' > "$R/filter/.git/info/attributes"; touch -t 202001010000 "$R/filter/ibl5/x"
+for c in "$ENV_MAIN" "$R/known"; do git -C "$c" config filter.same.clean cat; done
 # Only an archive ref, which expires, holds this file's content.
 mkdir -p "$R/archived/ibl5/classes"; printf 'archived\n' > "$R/archived/ibl5/classes/A.php"
 git -C "$ENV_MAIN" update-ref refs/wt-gc-archive/1/a \
@@ -3153,12 +3160,12 @@ for c in write open; do
 done
 rt "${TC[@]}" STUB_LSOF_OUT="$CD/lsof-held" -- --force
 chk_rc TC1 0
-for c in bare notes/repo jsb known cprepo; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
+for c in bare notes/repo jsb known cprepo hollow; do [ -e "$R/$c" ] && note_err "$c not deleted"; done
 for c in notes/report.md plain/src ibl5/classes held/ibl5 reg/ibl5 own/ibl5 named/ibl5 link \
     mixed/ibl5 mixed/corpus.txt linked/ibl5 linkedwt/ibl5 barerepo/ibl5/r \
     draft/ibl5 capture/parity outer/jsb-native outer-x/ibl5 edited/ibl5 reset/ibl5 hub/ibl5 \
     ignored/ibl5 staged/ibl5 moved/ibl5 dropped/ibl5 unref/ibl5 moverepo/ibl5 leftwt/ibl5 \
-    lender/ibl5 lendpkg/ibl5 archived/ibl5; do
+    lender/ibl5 lendpkg/ibl5 archived/ibl5 filter/ibl5; do
     [ -e "$R/$c" ] || note_err "$c deleted"
 done
 [ -d "$CD/outside/ibl5/classes" ] || note_err "followed a symlink out of the root"
@@ -3186,7 +3193,9 @@ done
 log_has "tmp-copies keep $R/lender: $R/borrow/.git borrows its objects" || note_err "borrower not named"
 log_has "tmp-copies keep $R/lendpkg: $R/app/vendor/acme/pkg/.git borrows its objects" || note_err "borrower in vendor not named"
 log_has "tmp-copies keep $R: not in a scratch folder" || note_err "root-level copy not refused"
-log_has 'tmp-copies done deleted=5' || note_err "count is not 5"
+log_has "tmp-copies keep $R/filter: its git config names a filter command" || note_err "filter not named"
+[ ! -e "$CD/filter-ran" ] || note_err "a filter command from a temp copy ran"
+log_has 'tmp-copies done deleted=6' || note_err "count is not 6"
 # A failing sort must read as "cannot tell", never as "no own commits".
 mkdir -p "$CD/sortwrap"; printf '#!/bin/sh\n[ "${LC_ALL:-}" = C ] && exec /usr/bin/sort "$@"\nexit 1\n' > "$CD/sortwrap/sort"; chmod +x "$CD/sortwrap/sort"
 rt "${TC[@]}" PATH="$CD/sortwrap:$STUBBIN:$PATH" STUB_LSOF_OUT="$CD/lsof-held" -- --force

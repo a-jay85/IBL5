@@ -138,6 +138,7 @@ A stopped stack's containers are exited containers. The stopped-container step r
 - A file in it has content that no ref in the main checkouts reaches. This covers new or edited files, files that `.gitignore` hides, and folders that only look like a copy. A ref under `refs/wt-gc-archive/` does not count, because it expires.
 - A repo in it has uncommitted changes, including deletes, renames, mode changes and new files.
 - A repo in it stores an object that the main checkouts lack, such as an edit that was staged and then dropped.
+- A repo in it has a git config that names a filter command the main checkout lacks. `git status` would run that command.
 - Another repo in the temp dirs borrows its objects (`git clone --shared` or `--reference`). If the search for borrowers fails, every copy is kept. A folder that disappears during the search does not count as a failure. A borrower outside the temp dirs, or in a folder that macOS protects, is not detected.
 - It sits inside a copy that the step keeps.
 - Its top level holds an entry that neither repo tracks, such as a report.

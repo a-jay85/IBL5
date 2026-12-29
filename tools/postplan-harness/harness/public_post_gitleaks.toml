@@ -27,7 +27,7 @@ regex = '''(?i)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase|pwd|secret|token|credenti
 [[rules]]
 id = "public-post-authorization"
 description = "Authorization header with a known scheme, or a long bare value"
-regex = '''(?i)\bauthorization["'\]]{0,2}[ \t]*(?:=>|:=|=|:|,)[ \t]*["']?(?:(?:bot|api-?key|token|basic|key|sso-key|bearer)[ \t]+([^\s"']{4,})|([\w.~+/=-]{16,}))'''
+regex = '''(?im)\bauthorization["'\]]{0,2}[ \t]*(?:=>|:=|=|:|,)[ \t]*["']?(?:(?:bot|api-?key|token|basic|key|sso-key|bearer)[ \t]+([^\s"']{4,})|([\w~+/=-]{16,}(?:\.[\w~+/=-]{6,})*|(?:[\w~+/=-]+\.)+[\w~+/=-]{16,})(?:\.?(?:[ \t\r"'`,;:)\]}<>|*\\]|$)))'''
 
 [[rules]]
 id = "public-post-flag"
@@ -63,8 +63,20 @@ regex = '''(?i)\b[\w-]*_pwd["'\]]{0,2}[ \t]*(?:[!=]==?|=>|:=|=|:)[ \t]*(?:"((?:\
 # `$ & ; ,` and a quote with more value after it stay part of it. A value that starts with one of `$ < { (` is a reference or a slot and is left alone.
 [[rules]]
 id = "public-post-bare-password"
-description = "Unquoted password: NAME=value with no spaces, or name: value ending the line"
-regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|(?:[\w-]*_)?pass)(?:[_-][\w-]*|[0-9]+)?(?:=(?:([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[\s"'`]|$)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}[0-9])\)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[()][^\s"'`()](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){5,}))|["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[ \t\r]*$|[ \t]+#|`))'''
+description = "Unquoted password: NAME=value with no spaces"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|(?:[\w-]*_)?pass)(?:[_-][\w-]*|[0-9]+)?(?:=(?:([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[\s"'`]|$)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`()]|["'`]+[^\s"'`,;:.)\]}<>|]){6,}[0-9])\)|([^\s"'`$<>{}()|\\=&;,](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|])*[()][^\s"'`()](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){5,})))'''
+
+[[rules]]
+id = "public-post-colon-password"
+description = "Unquoted password: name: value ending the line"
+regex = '''(?im)\b(?:[\w.-]*(?:passw(?:or)?d|passphrase)|[\w-]*_pass)(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[ \t\r]*$|[ \t]+#|`)'''
+
+# `tests pass: confirmed` is prose. After other words, a bare `pass:` needs a value that is
+# not a plain lower-case word.
+[[rules]]
+id = "public-post-colon-pass"
+description = "pass: value ending the line"
+regex = '''(?im)(?:^[ \t+>-]*["']?pass(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+([^\s"'`$<>{}()|\\=&;,\[](?:[^\s"'`]|["'`]+[^\s"'`,;:.)\]}<>|]){7,})(?:[ \t\r]*$|[ \t]+#|`)|\bpass(?:[_-][\w-]*|[0-9]+)?["']?:[ \t]+((?-i:[^a-z\s"'`$<>{}()|\\=&;,\[][^\s"'`]{7,}|[a-z]{1,6}[A-Z0-9@#%^+~$&!*][^\s"'`]{6,}|[a-z]{7,}[A-Z0-9@#%^+~$&!*][^\s"'`]*))(?:[ \t\r]*$|[ \t]+#|`))'''
 
 # Prose gives no sign of where a value ends or whether it is one. These rules mask a word only
 # when it looks made up: 7 or more characters with a digit or symbol, or case that goes up

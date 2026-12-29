@@ -656,6 +656,30 @@ def test_password_prose_is_unchanged(text):
     assert secret_scan.mask_secrets(text) == text
 
 
+@pytest.mark.parametrize("text", [
+    "Missing authorization: ibl5/classes/Trading/TradeController.php",
+    "Missing authorization: ibl5/classes/Trading/TradeController.php:42 has no check",
+    "Missing authorization: `.claude/rules/workflow-continuity.md`",
+    "tests pass: confirmed",
+    "tests pass: confirmed.",
+])
+def test_review_prose_is_not_over_masked(text):
+    assert secret_scan.mask_secrets(text) == text
+
+
+@pytest.mark.parametrize("template,value", [
+    ("Authorization: {}", _PW),
+    ("Authorization: {}.", _PW),
+    ('"Authorization": "{}"', _PW),
+    ("Authorization: {}", _PW + "." + _PW),
+    ("pass: {}", _WORDY),
+    ("  - pass: {}", _WORDY),
+    ("login with pass: {}", _SUN),
+])
+def test_authorization_and_pass_values_still_masked(template, value):
+    _assert_masked(template.format(value), [value])
+
+
 def test_kept_text_survives_and_the_rest_of_an_overlapping_secret_is_masked():
     out = secret_scan.mask_secrets("MYSQL_PWD=" + _PW + "\n", keep=re.compile(_PW[4:8]))
     assert out == f"MYSQL_PWD=***{_PW[4:8]}***\n"

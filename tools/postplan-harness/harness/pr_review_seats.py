@@ -935,7 +935,13 @@ _SECTION_RE = re.compile(r"^### Section (?P<num>\d+): (?P<title>.+?)\s*$")
 _PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
 _CODE_SUFFIXES = frozenset(
     ".php .go .js .mjs .ts .tsx .css .py .sh .sql .yml .yaml".split())
-_COMMENT_RE = re.compile(r"^[ +]\s*(?://|/\*|\*\s|#(?![!\[])|<!--|--\s)|\s//\s")
+_COMMENT_RE = re.compile(r"^[ +]\s*(?://|/\*|\*\s|#(?![!\[])|<!--|--\s)")
+# A comment after code, by language: `#` is no comment in CSS, `--` is an operator in PHP and an
+# argument in a shell call, and `//` is a division in Python.
+_HASH_SUFFIXES = frozenset(("", ".py", ".sh", ".yml", ".yaml"))  # "" is a bin/ script
+_HASH_TAIL_RE = re.compile(r"\s#")
+_SQL_TAIL_RE = re.compile(r"\s(?:--\s|/\*|#)")
+_SLASH_TAIL_RE = re.compile(r"\s(?://|/\*|<!--)")
 
 
 class SeatPromptError(rev.EvalUsageError):
@@ -1022,6 +1028,16 @@ def _is_code(path: str) -> bool:
     return p.suffix in _CODE_SUFFIXES or (not p.suffix and "bin" in p.parts[:-1])
 
 
+def _has_comment(path: str, line: str) -> bool:
+    """True when an added or context line of a diff carries a code comment."""
+    if line[:1] not in (" ", "+"):
+        return False
+    suffix = PurePosixPath(path).suffix
+    tail = (_HASH_TAIL_RE if suffix in _HASH_SUFFIXES
+            else _SQL_TAIL_RE if suffix == ".sql" else _SLASH_TAIL_RE)
+    return bool(_COMMENT_RE.search(line) or tail.search(line[1:]))
+
+
 def pick_sections(files: list[str], diff: str) -> set[int]:
     """Agent A's sections for a diff, by the rules in SKILL.md. Section 4 is always off."""
     code = {f for f in files if _is_code(f)}
@@ -1033,8 +1049,7 @@ def pick_sections(files: list[str], diff: str) -> set[int]:
         if any(f.endswith(".php") for f in files):
             picked.add(3)
     for path, section in sql_comments.diff_sections(diff) or []:
-        if path in code and any(
-                ln[:1] in (" ", "+") and _COMMENT_RE.search(ln) for ln in section.splitlines()):
+        if path in code and any(_has_comment(path, ln) for ln in section.splitlines()):
             picked.add(5)
             break
     return picked

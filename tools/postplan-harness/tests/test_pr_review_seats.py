@@ -1066,12 +1066,25 @@ def _diff_of(files):
     ({PHP: ["-// gone", "+$a = 1;"]}, {1, 2, 3}),
     ({"bin/x.sh": ["+#!/bin/sh", "+echo"]}, {1, 2}),
     ({SCRIPT: ["+# why", "+echo"]}, {1, 2, 5}),
+    ({SCRIPT: ["+x=1  # keep in step with y"]}, {1, 2, 5}),
+    ({"bin/x.sh": [" x=1 #why", "+echo"]}, {1, 2, 5}),
+    ({"bin/x.sh": ["-x=1  # gone", "+x=1"]}, {1, 2}),
+    ({"bin/x.sh": ['+[ "$#" -gt 0 ] && n=${#a}', "+git diff -- a"]}, {1, 2}),
+    ({"a/x.py": ["+half = n // 2"]}, {1, 2}),
+    ({"a/x.py": ["+half = n // 2  # rounds down"]}, {1, 2, 5}),
+    ({"a/x.yml": ["+  uses: a/b@0123  # v4"]}, {1, 2, 5}),
+    ({"a/x.sql": ["+  id INT, -- the key"]}, {1, 2, 5}),
+    ({"a/x.js": ["+go(); // why"]}, {1, 2, 5}),
+    ({"a/x.js": ["+go(); /* why */"]}, {1, 2, 5}),
+    ({"a/x.css": ["+  color: #fff;"]}, {1, 2}),
     ({"engine/a.go": ["+// why"]}, {5}),
     ({"engine/a.go": ["+x := 1"]}, set()),
     ({"ibl5/docs/a.md": ["+# Heading"]}, set()),
     ({PHP: ["+$a = 1;"], "ibl5/docs/a.md": ["+<!-- note -->"]}, {1, 2, 3}),
 ], ids=["php-comment", "php-trailing-comment", "php-bare", "removed-comment", "shell-shebang",
-        "bin-script-comment", "engine-comment", "engine-bare", "docs-only", "docs-comment-ignored"])
+        "bin-script-comment", "bin-script-trailing", "shell-trailing-context", "shell-trailing-removed",
+        "shell-hash-and-dashes-in-code", "python-division", "python-trailing", "yaml-trailing",
+        "sql-trailing", "js-trailing", "js-trailing-block", "css-colour", "engine-comment", "engine-bare", "docs-only", "docs-comment-ignored"])
 def test_sections_rules(files, expected):
     diff = _diff_of(files)
     assert seats.pick_sections(list(files), diff) == expected

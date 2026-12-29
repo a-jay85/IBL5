@@ -221,7 +221,6 @@ PASS_LINES = re.compile("|".join((
     r"  \S+ -- candidate \(", r"=== Candidates for review: \d+ ===$",
     r"ok   \S+ \(allowlisted: ",  # check-gitignore-negated-data-files
     r"SKIP  \S+  out-of-repo glob: ",  # check-rules-byte-budget
-    r"NOTE: skipped ",  # check-fence-aware-matrix
     r"composite-contracts: (?:WARN |K1 OK |D1 n/a )",
     r"(?:check-docs-symbol-refs: )?note: ")))
 

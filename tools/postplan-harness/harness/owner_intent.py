@@ -233,7 +233,7 @@ def _scan_blocks(body: str) -> tuple[list[tuple[int, int]], bool]:
     An unclosed one gives no span. A comment block opens only on a line that starts with
     `<!--` outside a fence, and a fence marker inside a comment opens nothing. A list item
     ends at the first line indented less than its text, and so does a fence or comment
-    inside it. `PR_MARKER` alone on a line closes no comment: it belongs to a section that
+    inside it. A fence can open on the line of the item's own marker. `PR_MARKER` alone on a line closes no comment: it belongs to a section that
     was written below an unclosed one.
     """
     spans: list[tuple[int, int]] = []
@@ -248,6 +248,7 @@ def _scan_blocks(body: str) -> tuple[list[tuple[int, int]], bool]:
         end = offset + len(line)
         text = line.expandtabs(4)
         indent = len(text) - len(text.lstrip())
+        lead = 0            # column where a fence may open: past the marker of a new item
         if text.strip() and indent < base:
             opener, in_comment, base = None, False, 0
         if not in_comment and opener is None and text.strip():
@@ -258,11 +259,17 @@ def _scan_blocks(body: str) -> tuple[list[tuple[int, int]], bool]:
             block = opens or rule or _ANY_HEADING_RE.match(text)
             if not para or block or item or text.lstrip().startswith(">"):
                 items = [c for c in items if c <= indent]
-            code = not para and not item and indent >= (items[-1] if items else 0) + 4
+            deep = indent >= (items[-1] if items else 0) + 4
+            code = not para and not item and deep
             rest = (text[item.end():] if item else text).lstrip("> ")
             para = not block and not code and bool(rest) and not _ANY_HEADING_RE.match(rest)
             if item:
                 items.append(item.end())
+                while inner_item := _LIST_ITEM_RE.match(text[items[-1]:]):
+                    items.append(items[-1] + inner_item.end())
+                if not deep and _FENCE_RE.match(text[items[-1]:]):
+                    base = lead = items[-1]
+                    para = False
             elif opens:
                 base = items[-1] if items else 0
         else:
@@ -282,7 +289,7 @@ def _scan_blocks(body: str) -> tuple[list[tuple[int, int]], bool]:
             if inner and inner.group(1).startswith(opener) and (
                     inner.group(1) != opener or inner.group(2).strip()):
                 clean = False
-            is_fence, opener = _fence_step(text[base:] if opener is not None else text, opener)
+            is_fence, opener = _fence_step(text[lead if opener is None else base:], opener)
             if is_fence and opener is not None:
                 start = offset
             elif is_fence:

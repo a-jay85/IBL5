@@ -717,6 +717,38 @@ def test_closed_fence_in_list_item_leaves_later_fence_alone(home):
     assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
 
 
+LIST_FENCES = ["- ```\n  code\n  ```\n", "1. ~~~sh\n   code\n   ~~~\n",
+               "- step\n  - ```\n    code\n    ```\n", "- 1. ```\n     code\n     ```\n"]
+
+
+@pytest.mark.parametrize("fence", LIST_FENCES)
+def test_fence_on_a_list_marker_line_pairs_with_its_closing_line(home, fence):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head = "## Summary\n\n```\n## Notes\n```\ntext\n\n"
+    assert owner_intent.upsert_owner_request(head + section + "\n" + fence, "").count(
+        owner_intent.PR_MARKER) == 0
+    tail = "## Testing\n\n" + CODE
+    assert owner_intent.upsert_owner_request(head + fence + "\n" + tail, section) == (
+        head + fence + "\n" + section + "\n" + tail)
+
+
+@pytest.mark.parametrize("fence", LIST_FENCES)
+def test_replace_below_a_stray_fence_with_a_later_list_fence(home, fence):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    once = owner_intent.upsert_owner_request("## Summary\n\n```\nx\n", section)
+    again = owner_intent.upsert_owner_request(once + "\n" + fence, section)
+    assert again.count(owner_intent.PR_MARKER) == 1
+
+
+def test_fence_after_an_indented_marker_is_code(home):
+    _capture(home, ["the ask"])
+    section = owner_intent.pr_section(BRANCH)
+    head, tail = "## Summary\n\nx\n\n    - ```\n\n", "## Testing\n\n" + CODE
+    assert owner_intent.upsert_owner_request(head + tail, section) == head + section + "\n" + tail
+
+
 def test_empty_comment_is_closed(home):
     _capture(home, ["the ask"])
     section = owner_intent.pr_section(BRANCH)

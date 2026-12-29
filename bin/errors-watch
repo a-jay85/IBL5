@@ -1157,7 +1157,7 @@ ew_handle() { # <key>
     ew_rc=0
     perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
       --session-id "$sid" --name "errors-watch: $key" --dangerously-skip-permissions \
-      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok(--dangerously-skip-permissions): same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
     unset IBL5_ERRORS_HANDLER_RUN
     last=$(ew_plain "$run/out.txt" | awk 'NF {l = $0} END {print l}') || last=""
     verdict="NO_VERDICT"

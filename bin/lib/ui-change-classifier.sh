@@ -152,7 +152,7 @@ if ($b | length) != 1 or ($h | length) != 1 then false else
   end'
 # Dependabot dev-dependency patch or minor exemption (ADR-0062 Updates 2026-11-13 and 2026-11-27).
 # ui_dev_patch_exempt compares ibl5/package.json and ibl5/bun.lock between the
-# base checkout (UI_BASE_DIR) and the PR head checkout (UI_HEAD_DIR). One regex
+# base checkout (UI_BASE_DIR) and the PR head's files (UI_HEAD_DIR). One regex
 # validates and splits a version: an optional ^ or ~, then three numbers.
 # UI_DEVPATCH_JQ accepts a version that keeps the prefix and major and raises
 # the minor (major above 0 only), or keeps the minor and raises the patch.
@@ -324,8 +324,9 @@ _ui_lock_ok() {
 
 # ui_dev_patch_exempt <paths_file> <pr_author>: rc 0 when the PR is a Dependabot
 # patch or minor bump of ibl5 devDependencies that may skip the ui-paths verdict.
-# Env: UI_BASE_DIR (trusted base checkout root), UI_HEAD_DIR (PR head root).
-# The head tree is data only. rc 1 on every other input and on any failure.
+# Env: UI_BASE_DIR (trusted base checkout root), UI_HEAD_DIR (a directory that holds
+# the PR head's four manifest and lock files, written by hs_head_data).
+# The head files are data only. rc 1 on every other input and on any failure.
 ui_dev_patch_exempt() {
     local paths="$1" author="$2" base="${UI_BASE_DIR:-}" head="${UI_HEAD_DIR:-}"
     local line has_pkg=0 names name n=0 changes

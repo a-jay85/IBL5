@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 #
 # bin/check-loop-stdin-consumed-by-child — keep stdin-reading commands out of fed
 # while-read loops.
@@ -18,56 +18,55 @@
 # docker-compose mysql mariadb claude) inside a fed while/until-read loop.
 #
 # A command passes when:
-#   - its own segment redirects descriptor 0 (< file, 0<, <<<, <<, < <(...), <&N);
-#   - it follows a pipe (`x | ssh h` reads the pipe, not the loop);
+#   - it, or a compound command between it and the loop, redirects descriptor 0
+#     (< file, 0<, <<<, <<, < <(...), <&N) or follows a pipe (`x | ssh h` reads the
+#     pipe, not the loop). A redirect on the command that holds a $( ) or <( ) does not
+#     count: bash expands the substitution first, so it still reads the loop;
 #   - it is a form that cannot read stdin: ssh -n, mysql -e, bash -n, an assignment
-#     eval, docker with no exec/run plus -i/-it/-ti/--interactive in its segment;
-#   - its line ends with `# loop-stdin-ok: <reason>` (the reason must be non-empty).
+#     eval, docker with no exec/run plus -i/-it/-ti/--interactive in its words;
+#   - its line, the first line of its && / || list (the line a hit names), or the line
+#     that closes the $( ) around it, ends with
+#     `# loop-stdin-ok: <reason>` (the reason must be non-empty).
 #
-# Scope: loops fed on descriptor 0 (`done <`, `done <<<`, `done < <(...)`, or a pipe
-# into `while`), within one file. An unfed `while read` reads the script's own stdin
-# and is not flagged. Readers reached through a function call are not traced, and a
-# command substitution inside double quotes is not scanned, though its quotes are
-# tracked so the scanner stays in sync after it. The options of sudo/env/time/exec/
-# command/nohup are skipped to reach the wrapped command; a reader behind any other
-# wrapper (for example `timeout 5 bash x`) is missed. A backgrounded command is
-# flagged: only an explicit </dev/null is certain.
+# Scope: loops fed on descriptor 0 (`done <`, `done <<<`, `done < <(...)`, a pipe into
+# `while`, or either one on a ( ), { }, if, case or loop around it), within one file. An unfed `while read` reads the script's own stdin
+# and is not flagged. Readers reached through a function call are not traced. The
+# options of sudo/env/time/exec/command/nohup are skipped to reach the wrapped command;
+# a reader behind any other wrapper (for example `timeout 5 bash x`) is missed. A
+# backgrounded command is flagged: only an explicit </dev/null is certain.
 #
-# Case statements are followed across lines. A pattern list (after in, ;;, ;& or ;;&) is
-# read up to its closing ), so a | between labels is never taken for a pipe, with or
-# without blanks, and a case may follow do, then, else, {, ! or an earlier arm. A pattern
-# list that holds a bare reader name (a label, or a command substitution that runs one)
-# or any $( or backtick is scanned unchanged; the other lists on that line are still
-# read as pattern lists. Even then the arm's first command starts its own segment, so
-# a | in that list never hides it. A case that follows a pipe reads that pipe, and so
-# does every command in its arms, except inside a loop opened in the case. A (( that
-# does not close with )) at its own depth is a nested subshell, not arithmetic. A case
-# word written in backticks is not followed and falls back to the one-word label checks.
-#
-# docker is checked over its whole segment, so an -i that belongs to the inner command
+# docker is checked over all its words, so an -i that belongs to the inner command
 # (`docker exec c grep -i x`) is a false positive; add </dev/null or the marker.
 #
-# A group that opens mid-line and closes with `) </dev/null` on a later line is a false
-# positive; the hit is loud and the marker silences it.
-#
 # Scan: the whole tree. With no file arguments it reads every shell script under bin/
-# and every .github/workflows/*.yml. The awk scanner is POSIX only so BSD awk (macOS)
-# and mawk (Ubuntu) agree. See bin/lib/prefire-verify for the fixed forms and
+# and the `run:` steps of every .github/workflows/*.yml. Shell in any other workflow key
+# (such as `script:` of an ssh action) is not read. See bin/lib/prefire-verify for the fixed forms and
 # bin/check-shell-portability for the sibling whole-tree gate.
 #
 # Usage: bin/check-loop-stdin-consumed-by-child [--stats] [file ...]
 #
-# Exit codes: 0 = clean, 1 = violation found, 2 = usage error.
+# Exit codes: 0 = clean, 1 = violation found, 2 = usage error, no pinned shfmt (run
+# bin/install-shfmt) or a script that does not parse.
 
-[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
-set -euo pipefail
+# Commands come from the shfmt syntax tree through bin/lib/shell_gate.py (ADR-0326).
+# Runs on Python 3.9, the macOS system interpreter.
 
-here="$(cd "$(dirname "$0")" && pwd)"
+import os
+import re
+import subprocess
+import sys
 
-die() { echo "check-loop-stdin-consumed-by-child: $*" >&2; exit 2; }
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
+try:
+    import shell_gate
+except ImportError as err:
+    print(f"{os.path.basename(__file__)}: cannot load bin/lib/shell_gate.py: {err}", file=sys.stderr)
+    sys.exit(2)
 
-usage() {
-    cat <<'EOF'
+NAME = "check-loop-stdin-consumed-by-child"
+USAGE = """\
 Usage: bin/check-loop-stdin-consumed-by-child [--stats] [file ...]
 
 Flags a stdin-reading command (bash, sh, zsh, eval, ssh, docker, docker-compose,
@@ -81,537 +80,343 @@ Arguments:
   [file ...]   files to scan (default: shell scripts under bin/ and .github/workflows/*.yml)
   --stats      print a one-line scan summary to stderr
 
-Exit codes: 0 = clean, 1 = violation found, 2 = usage error
-EOF
+Exit codes: 0 = clean, 1 = violation found, 2 = usage error"""
+
+SHELLS = ("bash", "sh", "zsh")
+SQL_CLIENTS = ("mysql", "mariadb")
+READERS = SHELLS + SQL_CLIENTS + ("eval", "ssh", "docker", "docker-compose", "claude")
+MARKER_RE = re.compile(r"# loop-stdin-ok: *[^ ]")
+
+# Each wrapper's options that take a separate value.
+WRAPPERS = {
+    "sudo": ("-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-T", "-U", "-R"),
+    "env": ("-u", "-C", "-S", "-P"),
+    "time": ("-f", "-o"),
+    "exec": ("-a",),
+    "command": (),
+    "nohup": (),
 }
+ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+LOOKUP_RE = re.compile(r"-[A-Za-z]*[vV]")
+# ssh options that take a value, as letters inside a bundle such as -tn.
+SSH_VALUE_OPTS = "BbcDEeFIiJLlmOopPQRSWw"
+SHELL_VALUE_OPTS = "oO"
+READ_FD_RE = re.compile(r"-[ers]*u")
+ASSIGN_EVAL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_${}]*=")
+# Eval text that sets variables and does nothing else may hold these pieces too.
+EVAL_NO_READ = ("true", ":")
+# Compound commands that hand their own stdin to the commands inside them.
+GROUPS = ("paren", "brace", "case", "if", "loop")
+INTERACTIVE_RE = re.compile(r"-[dtPq]*i[dtPq]*[euw]?|--interactive(?:=true)?")
 
-stats=0
-files=()
-for arg in "$@"; do
-    case "$arg" in
-        -h | --help) usage; exit 0 ;;
-        --stats) stats=1 ;;
-        -*) die "unknown option: $arg" ;;
-        *) files+=("$arg") ;;
-    esac
-done
 
-if [ "${#files[@]}" -gt 0 ]; then
-    for f in "${files[@]}"; do
-        [ -f "$f" ] || die "no such file: $f"
-    done
-else
-    cd "$(git rev-parse --show-toplevel)"
-    list=$({ git ls-files -z -- bin | tr '\0' '\n' | "$here/lib/shell-scripts.sh" --filter; git ls-files -z -- '.github/workflows/*.yml' | tr '\0' '\n'; })  # pipefail-ok: no grep stage; shell-scripts.sh --filter always exits 0
-    while IFS= read -r f; do
-        if [ -f "$f" ]; then files+=("$f"); fi
-    done <<< "$list"
-fi
+def die(message):
+    print(f"{NAME}: {message}", file=sys.stderr)
+    sys.exit(2)
 
-if [ "${#files[@]}" -eq 0 ]; then
-    echo "check-loop-stdin-consumed-by-child: no files to scan" >&2
-    exit 0
-fi
 
-read -r -d '' AWK_PROG <<'AWK' || true
-function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-function xs(k,    r) { r = ""; while (k > 1024) { r = r XS; k -= 1024 } return r substr(XS, 1, k) }
-function sp(k,    r) { r = ""; while (k > 1024) { r = r SPC; k -= 1024 } return r substr(SPC, 1, k) }
-function skip_ws(s, p) { while (substr(s, p, 1) == " " || substr(s, p, 1) == "\t") p++; return p }
-function word_at(s, p,    rest) {
-    rest = substr(s, p)
-    if (match(rest, /^[^ \t<>]+/)) return substr(rest, 1, RLENGTH)
-    return ""
-}
-
-# mask_line: same-length copy of s where everything inside quotes is x. Quote state qs
-# carries across physical lines: "" none, "s" single, "d" double, "a" dollar-single.
-# A $( inside double quotes opens a nested level (nest > 0) where quotes start afresh;
-# its text stays masked, but its quotes are tracked so a " inside '...' in it cannot
-# flip the outer state. npar[nest] counts open parens; the matching ) returns to "d".
-function mask_line(s,    n, i, out, rest, c, j, prev) {
-    if (qs == "" && nest == 0 && s !~ /["'#\\`]/) return s
-    n = length(s); out = ""; i = 1
-    while (i <= n) {
-        rest = substr(s, i)
-        if (qs == "s") {
-            j = index(rest, sq)
-            if (j == 0) { out = out xs(n - i + 1); i = n + 1 }
-            else { out = out xs(j - 1) (nest > 0 ? "x" : sq); i += j; qs = "" }
-        } else if (qs == "a" || qs == "d") {
-            if (!match(rest, qs == "a" ? RE_A : RE_D)) { out = out xs(n - i + 1); i = n + 1; continue }
-            out = out xs(RSTART - 1); i += RSTART - 1
-            c = substr(s, i, 1)
-            if (c == "\\") { out = out (i == n ? "x" : "xx"); i += 2 }
-            else if (c == "$") {
-                if (qs == "d" && substr(s, i + 1, 1) == "(") { nest++; npar[nest] = 0; qs = ""; out = out "xx"; i += 2 }
-                else { out = out "x"; i++ }
-            }
-            else { out = out (nest > 0 ? "x" : c); i++; qs = "" }
-        } else if (nest > 0) {
-            if (!match(rest, /["'\\$()]/)) { out = out xs(n - i + 1); i = n + 1; continue }
-            out = out xs(RSTART - 1); i += RSTART - 1
-            c = substr(s, i, 1)
-            if (c == "\\") { out = out (i == n ? "x" : "xx"); i += 2 }
-            else if (c == sq) { qs = "s"; out = out "x"; i++ }
-            else if (c == "\"") { qs = "d"; out = out "x"; i++ }
-            else if (c == "$") {
-                if (substr(s, i + 1, 1) == sq) { qs = "a"; out = out "xx"; i += 2 }
-                else if (substr(s, i + 1, 1) == "(") { npar[nest]++; out = out "xx"; i += 2 }
-                else { out = out "x"; i++ }
-            }
-            else if (c == "(") { npar[nest]++; out = out "x"; i++ }
-            else if (npar[nest] > 0) { npar[nest]--; out = out "x"; i++ }
-            else { nest--; qs = "d"; out = out "x"; i++ }
-        } else {
-            if (!match(rest, /["'#\\$]/)) { out = out rest; i = n + 1; continue }
-            out = out substr(rest, 1, RSTART - 1); i += RSTART - 1
-            c = substr(s, i, 1)
-            if (c == "\\") { out = out (i == n ? "\\" : "xx"); i += 2 }
-            else if (c == sq) { out = out sq; qs = "s"; i++ }
-            else if (c == "\"") { out = out c; qs = "d"; i++ }
-            else if (c == "$") {
-                if (substr(s, i + 1, 1) == sq) { out = out "$" sq; qs = "a"; i += 2 }
-                else { out = out "$"; i++ }
-            } else if (c == "#") {
-                prev = (i > 1) ? substr(s, i - 1, 1) : " "
-                if (prev == " " || prev == "\t") { out = out sp(n - i + 1); i = n + 1 }
-                else { out = out "#"; i++ }
-            } else { out = out c; i++ }
-        }
-    }
-    return out
-}
-
-# heredoc_word: the terminator word of a << heredoc on this logical line, or "".
-function heredoc_word(m, r,    p, q, pos, rest, w) {
-    p = 1
-    while ((q = index(substr(m, p), "<<")) > 0) {
-        pos = p + q - 1
-        if (substr(m, pos + 2, 1) == "<" || (pos > 1 && substr(m, pos - 1, 1) == "<")) { p = pos + 3; continue }
-        rest = substr(r, pos + 2)
-        sub(/^-/, "", rest)
-        sub(/^[ \t]+/, "", rest)
-        if (substr(m, 1, pos - 1) ~ /\(\([^)]*$/) { p = pos + 2; continue }   # arithmetic shift, not a heredoc
-        if (rest !~ /^["'\\A-Za-z_]/) { p = pos + 2; continue }
-        if (!match(rest, /^[^ \t;&|<>()]+/)) { p = pos + 2; continue }
-        w = substr(rest, 1, RLENGTH)
-        gsub(/["'\\]/, "", w)
-        return w
-    }
-    return ""
-}
-
-# seg_has_stdin_redirect: the segment feeds descriptor 0. Matches < file, 0<, <<<, <<,
-# < <(...) and <&N. A 3< style redirect and a bare <(...) argument do not match.
-function seg_has_stdin_redirect(s) {
-    return (s ~ /(^|[^0-9<])0?<[^(]/ || s ~ /(^|[^0-9<])0?<$/)
-}
-function done_feeds_stdin(s) { return seg_has_stdin_redirect(s) }
-
-# word_glued: the character at offset q of the masked line m continues the word before
-# it, so a done or do that ends there is an ordinary word. That holds for $( and $((,
-# for <( and >(, and for a backtick that opens a substitution. A backtick opens when an
-# even count of backticks precedes it on the line. bt_unbalanced is set once an earlier
-# line of the file held an odd count: a backtick may then close a substitution, so it
-# keeps today's reading.
-function word_glued(m, q,    c, pre) {
-    c = substr(m, q, 1)
-    if ((c == "$" || c == "<" || c == ">") && substr(m, q + 1, 1) == "(") return 1
-    if (c != "`" || bt_unbalanced) return 0
-    pre = substr(m, 1, q - 1)
-    return gsub(/`/, "`", pre) % 2 == 0
-}
-
-function add_seg(m, r, from, to, sep) {
-    nseg++
-    sm[nseg] = substr(m, from, to - from + 1)
-    sr[nseg] = substr(r, from, to - from + 1)
-    sb[nseg] = sep
-    sst[nseg] = from
-}
-
-# split_segments: cut the masked logical line on command separators. sb[k] holds the
-# separator before segment k; "|" means the segment's stdin is a pipe. sst[k] is the
-# segment's start offset. mark_case puts in brkat[] the offset where each arm starts after
-# a pattern list it kept unblanked; a new segment starts there.
-function split_segments(m, r,    n, i, c, nx, pv, start, sep, nsep, adv) {
-    nseg = 0; n = length(m); start = 1; sep = ""; i = 1
-    while (i <= n) {
-        if ((i in brkat) && i > start) { add_seg(m, r, start, i - 1, sep); sep = ";"; start = i }
-        c = substr(m, i, 1); nx = substr(m, i + 1, 1); pv = (i > 1) ? substr(m, i - 1, 1) : ""
-        adv = 0; nsep = ""
-        if (c == ";") { nsep = ";"; adv = 1 }
-        else if (c == "|") {
-            if (nx == "|") { nsep = "||"; adv = 2 }
-            else if (nx == "&") { nsep = "|"; adv = 2 }
-            # a|b) cmd: the | joins case-label alternatives; it is not a pipe.
-            else if (sep != "$(" && sep != "`" && substr(m, start, i - start) ~ CASE_PRE_RE && substr(m, i + 1) ~ CASE_POST_RE) adv = 0
-            else { nsep = "|"; adv = 1 }
-        } else if (c == "&") {
-            if (nx == "&") { nsep = "&&"; adv = 2 }
-            else if (pv != ">" && pv != "<" && nx != ">") { nsep = "&"; adv = 1 }
-        } else if (c == "`") { nsep = "`"; adv = 1 }
-        else if (c == "$" && nx == "(") { nsep = "$("; adv = 2 }
-        else if (c == "(") {
-            if (substr(m, start, i - start) ~ /^[ \t]*$/) { nsep = ";"; adv = 1 }
-        }
-        if (adv > 0) { add_seg(m, r, start, i - 1, sep); sep = nsep; start = i + adv; i += adv }
-        else i++
-    }
-    add_seg(m, r, start, n, sep)
-}
-
-# mark_case: same-length copy of the masked line m with each case pattern list blanked
-# and its closing ) turned into ;. A | between labels then never reads as a pipe, and
-# the arm's first command starts its own segment. ncase and cmode[] carry across lines:
-# "subj" wants the case word, "in" wants in, "pat" is before a pattern list, "body" runs
-# to ;; ;& ;;& or esac. A shape it cannot follow drops that case, so the older label
-# checks in split_segments and cmd_word still apply.
-# It must never hide a reader name. A pattern list can run one ($( ) or backticks) or use
-# one as a label, so a list that holds a reader name, $( or a backtick is copied through
-# unchanged. Its labels then get the older label checks, and brkat[] still starts the
-# arm's first command as its own segment, so a | in that list cannot hide the arm.
-# Every other list on that line is still blanked.
-# A case that opens right after a | (past blanks, { or (, and do/then/if/!) reads that
-# pipe, and so does every command in it. pdepth is the level of the outermost such case
-# (0 when none); it carries across lines. PC marks with p each offset inside one, and
-# process_line skips a segment that starts there unless a loop opened inside the case.
-function mark_case(m,    n, i, c, out, last, tok, j, pd, keep, k, t, pw, pon, prs, npr, a, ps, pe, s2, i0) {
-    PC = ""; split("", brkat)
-    if (ncase == 0 && m !~ /case/) return m
-    n = length(m); out = ""; i = 1; last = 0; keep = 0
-    npr = 0; pon = (pdepth > 0); prs = 1
-    while (i <= n) {
-        if (pon && pdepth > ncase) { npr++; ps[npr] = prs; pe[npr] = length(out); pon = 0; pdepth = 0 }
-        c = substr(m, i, 1)
-        if (c == " " || c == "\t") { out = out c; i++; continue }
-        if (ncase > 0 && cmode[ncase] == "pat") {
-            if (substr(m, i, 4) == "esac" && substr(m, i + 4, 1) !~ /[^ \t;&|)]/) { ncase--; out = out "esac"; i += 4; last = i - 1; continue }
-            j = i; pd = 0
-            if (c == "(") j++
-            while (j <= n) {
-                c = substr(m, j, 1)
-                if (c == ";") break
-                if (c == "(") pd++
-                else if (c == ")") { if (pd == 0) break; pd-- }
-                j++
-            }
-            if (j > n || c != ")") { ncase--; continue }   # no ) before ; or the line end: not a pattern list
-            keep = (index(substr(m, i, j - i), "$(") > 0 || index(substr(m, i, j - i), "`") > 0)
-            k = split(substr(m, i, j - i), pw, /[ \t|()`;&<>]+/)
-            for (t = 1; t <= k; t++) { sub(/^.*\//, "", pw[t]); if (pw[t] in rd) keep = 1 }
-            if (keep) { out = out substr(m, i, j - i + 1); i = j + 1; last = j; cmode[ncase] = "body"; brkat[i] = 1; continue }
-            out = out sp(j - i) ";"; i = j + 1; last = j; cmode[ncase] = "body"
+def command_name(cmd):
+    """(name, following words) of the command that runs, past any wrapper."""
+    words = [word.value for word in cmd.words]
+    i = 0
+    while i < len(words):
+        name = os.path.basename(words[i])
+        i += 1
+        if name == "builtin":
             continue
-        }
-        if (ncase > 0 && cmode[ncase] == "subj") {
-            j = i; pd = 0   # blanks inside $( ) and ${ } belong to the word
-            while (j <= n) {
-                c = substr(m, j, 1)
-                if (pd == 0 && index(" \t;<>", c) > 0) break
-                if (c == "(" || c == "{") pd++
-                else if (c == ")" || c == "}") pd--
-                j++
-            }
-            if (j == i) j = i + 1
-            out = out substr(m, i, j - i); i = j; cmode[ncase] = "in"
+        if name not in WRAPPERS:
+            return name, words[i:]
+        while i < len(words) and words[i].startswith("-"):
+            option = words[i]
+            i += 1
+            if option == "--":
+                break
+            # command -v/-V only looks a name up; it runs nothing.
+            if name == "command" and LOOKUP_RE.match(option):
+                return "command", words[i:]
+            if option in WRAPPERS[name]:
+                i += 1
+        if name in ("env", "sudo"):
+            while i < len(words) and ASSIGN_WORD_RE.match(words[i]):
+                i += 1
+    return "", []
+
+
+def leading_options(args, value_opts):
+    """The options before the first other word, so a -n that belongs to the remote or
+    inner command is never read as this command's own."""
+    options = []
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        options.append(args[i])
+        i += 2 if len(args[i]) == 2 and args[i][1] in value_opts else 1
+    return options
+
+
+def ssh_has_n(options):
+    """A leading bundle carries -n. Letters after one that takes a value (-ladmin) are
+    that value."""
+    for option in options:
+        for letter in option[1:]:
+            if letter == "n":
+                return True
+            if not letter.isalpha() or letter in SSH_VALUE_OPTS:
+                break
+    return False
+
+
+def eval_pieces(text):
+    """The words of an eval text, cut at blanks, `;`, `&`, `|` and newlines that sit
+    outside quotes, `( )` and `{ }`."""
+    pieces, piece, quote, depth, i = [], "", "", 0, 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            piece += text[i:i + 2]
+            i += 2
             continue
-        }
-        if (ncase > 0 && cmode[ncase] == "in") {
-            if (substr(m, i, 2) == "in" && substr(m, i + 2, 1) !~ /[^ \t(]/) { out = out "in"; i += 2; last = i - 1; cmode[ncase] = "pat"; continue }
-            ncase--; continue
-        }
-        if (c == "(" && substr(m, i + 1, 1) == "(") {   # (( ... )): its ;; is arithmetic
-            # It is arithmetic only when it ends in )) at its own depth. A ) at depth 0 that
-            # is not followed by ) closes a nested subshell, as in ((cd x; true) | cat).
-            j = i + 2; pd = 0
-            while (j <= n) {
-                t = substr(m, j, 1)
-                if (t == "(") pd++
-                else if (t == ")") { if (pd > 0) pd--; else break }
-                j++
-            }
-            if (j < n && substr(m, j + 1, 1) == ")") {
-                i0 = i; out = out substr(m, i, j + 2 - i); i = j + 2
-                if (i0 == 1 || substr(m, i0 - 1, 1) != "$") last = i - 1   # (( )) is a command, so then may follow
-                continue
-            }
-        }
-        if (index(";&|`(){}", c) > 0) {
-            if (c == ";" && ncase > 0 && cmode[ncase] == "body" && (substr(m, i + 1, 1) == ";" || substr(m, i + 1, 1) == "&")) {
-                j = (substr(m, i, 3) == ";;&") ? 3 : 2
-                out = out substr(m, i, j); i += j; last = i - 1; cmode[ncase] = "pat"; continue
-            }
-            out = out c; last = i; i++; continue
-        }
-        tok = substr(m, i); match(tok, /^[^ \t;&|`(){}]+/); tok = substr(tok, 1, RLENGTH)
-        if (substr(m, last + 1, i - last - 1) ~ CMDPOS_RE) {
-            if (tok == "case") {
-                ncase++; cmode[ncase] = "subj"
-                s2 = substr(out, 1, last); while (s2 ~ /[ \t{(]$/) s2 = substr(s2, 1, length(s2) - 1)
-                if (pdepth == 0 && s2 ~ /(^|[^|])\|&?$/) { pdepth = ncase; pon = 1; prs = length(out) + 1 }
-            }
-            else if (tok == "esac" && ncase > 0 && cmode[ncase] == "body") ncase--
-        }
-        out = out tok; i += length(tok)
-    }
-    if (pon) { npr++; ps[npr] = prs; pe[npr] = length(out); if (pdepth > ncase) pdepth = 0 }
-    if (npr > 0) {
-        PC = sp(length(out))
-        for (a = 1; a <= npr; a++) {
-            if (pe[a] < ps[a]) continue
-            s2 = sp(pe[a] - ps[a] + 1); gsub(/ /, "p", s2)
-            PC = substr(PC, 1, ps[a] - 1) s2 substr(PC, pe[a] + 1)
-        }
-    }
-    return out
-}
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "({":
+            depth += 1
+        elif char in ")}":
+            depth -= 1
+        elif depth <= 0 and char in " \t\n;&|":
+            pieces.append(piece)
+            piece, char = "", ""
+        piece += char
+        i += 1
+    return [piece for piece in pieces + [piece] if piece]
 
-# cmd_word: the command word of the segment from offset p, after keywords, assignments
-# and wrappers (sudo env time exec command nohup) with their options. WRAP[w] lists the
-# wrapper's options that take a separate value. Sets cw_end to the offset just past that word.
-function cmd_word(s, p,    w, bn, o) {
-    for (;;) {
-        p = skip_ws(s, p)
-        w = word_at(s, p)
-        if (w == "") { cw_end = p; return "" }
-        if (w in KW) { p += length(w); continue }
-        if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { p += length(w); continue }
-        if (w ~ LABEL_RE) { p += length(w); continue }   # case pattern: a) "b") [cd]) e|f) cmd ;;
-        if (w == "case") {   # one-line case: skip `case WORD in` to reach the first label
-            p = skip_ws(s, p + 4); p += length(word_at(s, p)); p = skip_ws(s, p)
-            if (word_at(s, p) == "in") p += 2
+
+def eval_only_assigns(words):
+    """The eval sets variables and runs nothing. `rc=0; ssh host` starts with an
+    assignment too, but the command after it reads stdin. A `$( )` that eval itself
+    expands (single-quoted or escaped) counts as a command."""
+    text = " ".join(word.value for word in words)
+    late = "".join(word.raw if word.dynamic else word.value.replace("$(", "\\$(").replace("`", "\\`")
+                   for word in words)
+    if re.search(r"\\(?:\$\((?!\()|`)", late):
+        return False
+    pieces = eval_pieces(text)
+    return bool(pieces) and ASSIGN_EVAL_RE.match(pieces[0]) is not None and all(
+        ASSIGN_EVAL_RE.match(piece) or piece in EVAL_NO_READ for piece in pieces
+    )
+
+
+def compose_runs(args):
+    """`docker compose` runs exec or run, past any of its own options and their values."""
+    for i, arg in enumerate(args):
+        if arg != "compose":
             continue
-        }
-        if (w in WRAP) {
-            p += length(w)
-            for (;;) {
-                p = skip_ws(s, p)
-                o = word_at(s, p)
-                if (o !~ /^-/) break
-                p += length(o)
-                if (o == "--") break
-                # command -v/-V only looks a name up; it runs nothing.
-                if (w == "command" && o ~ /^-[A-Za-z]*[vV]/) { cw_end = p; return "command" }
-                if (index(WRAP[w], " " o " ") > 0) { p = skip_ws(s, p); p += length(word_at(s, p)) }
-            }
+        after_option = False
+        for word in args[i + 1:]:
+            if word in ("exec", "run"):
+                return True
+            option = word.startswith(("-", "$"))
+            if not option and not after_option:
+                break  # another subcommand
+            after_option = option and "=" not in word
+    return False
+
+
+def reader_is_safe(name, args, words):
+    """This use of a reader cannot read stdin. words holds args with their source text."""
+    if name == "ssh":
+        return ssh_has_n(leading_options(args, SSH_VALUE_OPTS))
+    if name in SHELLS:
+        return "-n" in leading_options(args, SHELL_VALUE_OPTS)
+    if name in SQL_CLIENTS:
+        return any(arg.split("=")[0] in ("-e", "--execute") for arg in args)
+    if name == "eval":
+        return eval_only_assigns(words)
+    runs = "exec" in args or "run" in args
+    if name == "docker":
+        if compose_runs(args):
+            return False
+        # All words, no option parsing: exec or run plus an interactive flag anywhere.
+        return not (runs and any(INTERACTIVE_RE.fullmatch(arg) for arg in args))
+    if name == "docker-compose":
+        return not runs
+    return False
+
+
+def read_loops(script):
+    """{loop: its `read` uses the loop's own stdin} for each while and until loop whose
+    test runs `read`. `read -u 3` and `read <&3` take their lines from elsewhere."""
+    loops = {}
+    for cmd in shell_gate.commands(script):
+        name, args = command_name(cmd)
+        if name != "read":
             continue
-        }
-        bn = w; sub(/^.*\//, "", bn)
-        cw_end = p + length(w)
-        return bn
-    }
-}
+        unit, region = cmd, None
+        while unit is not None and unit.kind != "loop":
+            region, unit = unit.region, unit.parent
+        if unit is not None and region == "cond" and unit.keyword in ("while", "until"):
+            other = shell_gate.stdin_fed(cmd) or any(READ_FD_RE.match(arg) for arg in args)
+            loops[unit] = loops.get(unit, False) or not other
+    return loops
 
-# lead_seg: the leading options of rr (the text after the command word), as one
-# space-led string. Scanning stops at the first word that is not an option, so a -n
-# or -i that belongs to the remote or inner command never reaches the safe-flag
-# tests. argflags lists options that take a separate value, as " -p -i ".
-function lead_seg(rr, argflags,    n, t, i, out) {
-    n = split(rr, t, /[ \t]+/)
-    out = ""
-    for (i = 1; i <= n; i++) {
-        if (t[i] == "") continue
-        if (t[i] !~ /^-/) break
-        out = out " " t[i]
-        if (index(argflags, " " t[i] " ") > 0 && i < n) { i++; out = out " " t[i] }
-    }
-    return out " "
-}
 
-# ssh_has_n: 1 when a leading ssh option bundle carries -n. In a bundle such as -tn the
-# letters are flags only up to the first option that takes a value (-ladmin, -Jhost):
-# the rest of that word is the value, so its letters are not flags.
-function ssh_has_n(seg,    n, t, i, j, c) {
-    n = split(seg, t, /[ \t]+/)
-    for (i = 1; i <= n; i++) {
-        if (t[i] !~ /^-[A-Za-z]/) continue
-        for (j = 2; j <= length(t[i]); j++) {
-            c = substr(t[i], j, 1)
-            if (c == "n") return 1
-            if (index(SSH_VALUE_OPTS, c) > 0) break
-        }
-    }
-    return 0
-}
+def scan_script(script):
+    """(fed read-loop count, [(line, reader, loop line)]) for one parsed script."""
+    loops = read_loops(script)
 
-# reader_is_safe: 1 when this use of a reader cannot read stdin.
-function reader_is_safe(word, seg, rr,    d) {
-    if (word == "ssh") seg = lead_seg(rr, " -p -i -o -l -F -J -L -R -D -b -c -E -e -m -O -P -Q -S -W -w -B -I ")
-    if (word == "bash" || word == "sh" || word == "zsh") seg = lead_seg(rr, " -o -O ")
-    if (word == "ssh") return ssh_has_n(seg)
-    if (word == "mysql" || word == "mariadb") return (seg ~ /[[:space:]](-e|--execute)([[:space:]=]|$)/)
-    if (word == "bash" || word == "sh" || word == "zsh") return (seg ~ /[[:space:]]-n([[:space:]]|$)/)
-    if (word == "eval") return (rr ~ /^[[:space:]]*"?[A-Za-z_][A-Za-z0-9_${}]*=/)
-    if (word == "docker") {
-        if (seg ~ /[[:space:]]compose[[:space:]]+(exec|run)([[:space:]]|$)/) return 0
-        # Whole segment, no option parsing: exec or run plus an interactive flag anywhere.
-        if (seg ~ /[[:space:]](exec|run)([[:space:]]|$)/ && seg ~ /[[:space:]](-i|-it|-ti|--interactive)([[:space:]]|$)/) return 0
-        return 1
-    }
-    if (word == "docker-compose") return !(seg ~ /[[:space:]](exec|run)([[:space:]]|$)/)
-    return 0
-}
+    def is_read_loop(unit):
+        return unit in loops
 
-function emit(b, hdr,    arr, n, i) {
-    n = split(b, arr, "\n")
-    for (i = 1; i <= n; i++) {
-        printf "%s reads stdin inside the while-read loop at line %d; it drains the loop's input\n", arr[i], hdr
-        hits++
-    }
-}
+    def is_fed(unit):
+        """Its own pipe or redirect feeds it. A read loop also reads what feeds the
+        compound commands around it: `(while read -r f; do ...; done) < list`. The climb
+        stops at an outer read loop, which draining_loop judges on its own."""
+        group = unit
+        while loops.get(unit) and not shell_gate.stdin_fed(group):
+            group = group.parent
+            if group is None or group.kind not in GROUPS or is_read_loop(group):
+                return False
+        return shell_gate.stdin_fed(group)
 
-function push_frame(kind, hdr, piped) {
-    depth++
-    fkind[depth] = kind; fhdr[depth] = hdr; frame_piped[depth] = piped; fbuf[depth] = ""
-    fpc[depth] = (depth > 1 ? fpc[depth - 1] : 0)
-}
+    def draining_loop(cmd):
+        """The fed while-read loop whose input cmd would drain, or None."""
+        unit, region, inside = cmd, None, None
+        while unit is not None:
+            if unit.reads_pipe:
+                return None
+            # Bash expands a substitution before it applies the redirects of the simple
+            # command that holds it, or the redirect that it is part of. Only a pipe
+            # comes earlier.
+            early = inside in ("subst", "procsubst") and (
+                unit.kind == "cmd" or region == "redir"
+            )
+            if unit.piped_in if early else is_fed(unit):
+                if region == "body" and is_read_loop(unit):
+                    return unit
+                return None
+            region, inside = unit.region, unit.kind
+            unit = unit.parent
+        return None
 
-# close_frame: pop the top frame. A fed read-loop emits its buffered hits; a frame whose
-# closing segment redirects descriptor 0 drops them; otherwise they move to the parent.
-function close_frame(fed, redir,    b) {
-    b = fbuf[depth]
-    if (fkind[depth] == "readloop" && fed) { nfed++; emit(b, fhdr[depth]); b = "" }
-    else if (redir) b = ""
-    depth--
-    if (b != "" && depth > 0) fbuf[depth] = (fbuf[depth] == "" ? b : fbuf[depth] "\n" b)
-}
+    def is_marked(cmd):
+        """A marker sits on the line the hit names, on the command's first or last line,
+        or closes its $( )."""
+        lines, unit = {cmd.list_start, cmd.line, cmd.end_line}, cmd
+        while unit.parent is not None and unit.parent.kind == "subst":
+            lines.add(unit.parent.end_line)
+            unit = unit.parent.parent
+        return not lines.isdisjoint(marked)
 
-function process_line(m, r, ln,    t, c1, k, seg, rseg, p, fw, word, fed, redir, rr, entry) {
-    raw_line = r
-    m = mark_case(m)
-    t = trim(m)
-    if (t == "") return
-    if (depth == 0 && !pending && m !~ /(while|until|for|select|do|done)/) return
-    if (t == "(" || t == "{") { push_frame("group", ln, 0); return }
-    c1 = substr(t, 1, 1)
-    if ((c1 == ")" || c1 == "}") && depth > 0 && fkind[depth] == "group") {
-        close_frame(0, seg_has_stdin_redirect(t))
-        return
-    }
-    split_segments(m, r)
-    for (k = 1; k <= nseg; k++) {
-        seg = sm[k]; rseg = sr[k]
-        p = skip_ws(seg, 1)
-        fw = word_at(seg, p)
-        while (fw == "then" || fw == "else" || fw == "{") { p = skip_ws(seg, p + length(fw)); fw = word_at(seg, p) }
-        # done) / done} close the loop; a case label `done) cmd ;;` has a command after it.
-        # done=1, done-x, done.sh, done[0]=1, done$x, done"$x", done@x and done}x are ordinary
-        # words and leave the loop open: the keyword ends only at a blank, ( ) or }. A cut at
-        # $( or a backtick, or word_at stopping at < or >, can split one word: done$(x),
-        # done`x`, done<(x), done>(x) and done}$(x) are ordinary words too (word_glued).
-        if (fw ~ /^done([()}]|$)/ && fw !~ /^done}[^)}]/ &&
-            !((fw == "done" || fw == "done}") && word_glued(m, sst[k] + p - 1 + length(fw))) &&
-            !(fw ~ /^done\)/ && substr(seg, skip_ws(seg, p + length(fw))) ~ /^[A-Za-z_$]/)) {
-            while (depth > 0 && fkind[depth] == "group") close_frame(0, 0)
-            if (depth > 0) {
-                fed = done_feeds_stdin(seg) || frame_piped[depth]
-                close_frame(fed, done_feeds_stdin(seg))
-            }
+    marked = [line for line, text in script.comments if MARKER_RE.search(text)]
+    hits = []
+    for cmd in shell_gate.commands(script):
+        name, args = command_name(cmd)
+        if name not in READERS or reader_is_safe(name, args, cmd.words[len(cmd.words) - len(args):]):
             continue
-        }
-        if (fw == "for" || fw == "select") { pending = 1; hdr_kind = "for"; hdr_read = 0; hdr_line = ln; hdr_piped = 0; continue }
-        if (fw == "while" || fw == "until") {
-            pending = 1; hdr_kind = "while"; hdr_read = 0; hdr_line = ln; hdr_piped = (sb[k] == "|" || substr(PC, sst[k], 1) == "p")
-            p += length(fw)
-        } else if (fw == "do" && !word_glued(m, sst[k] + p - 1 + length(fw))) {
-            push_frame((pending && hdr_read && hdr_kind == "while") ? "readloop" : "loop", hdr_line, hdr_piped)
-            if (substr(PC, sst[k], 1) == "p") fpc[depth] = 1   # a loop inside a piped case has its own stdin
-            pending = 0
-            p += 2
-        }
-        word = cmd_word(seg, p)
-        if (pending && word == "read") hdr_read = 1
-        if (depth == 0) continue
-        if (sb[k] == "|") continue
-        if (substr(PC, sst[k], 1) == "p" && !fpc[depth]) continue   # inside a case fed by a pipe
-        if (seg_has_stdin_redirect(seg)) continue
-        if (raw_line ~ ok_re) continue
-        if (!(word in rd)) continue
-        rr = substr(rseg, cw_end)
-        if (reader_is_safe(word, seg, rr)) continue
-        entry = FILENAME ":" ln ": '" word "'"
-        fbuf[depth] = (fbuf[depth] == "" ? entry : fbuf[depth] "\n" entry)
-    }
-}
+        loop = draining_loop(cmd)
+        if loop is None or is_marked(cmd):
+            continue
+        hits.append((cmd.list_start, name, loop.list_start))
+    return sum(1 for loop in loops if is_fed(loop)), hits
 
-BEGIN {
-    sq = sprintf("%c", 39)
-    RE_A = "[" sq "\\\\]"
-    RE_D = "[\"\\\\$]"
-    readers = "bash sh zsh eval ssh docker docker-compose mysql mariadb claude"
-    ok_re = "# loop-stdin-ok: *[^ ]"
-    n = split(readers, ra, " ")
-    for (i = 1; i <= n; i++) rd[ra[i]] = 1
-    n = split("do then else elif if ! { ( builtin", ka, " ")
-    for (i = 1; i <= n; i++) KW[ka[i]] = 1
-    WRAP["sudo"] = " -u -g -h -p -C -D -r -t -T -U -R "
-    WRAP["env"] = " -u -C -S -P "
-    WRAP["time"] = " -f -o "
-    WRAP["exec"] = " -a "
-    WRAP["command"] = " "
-    WRAP["nohup"] = " "
-    SSH_VALUE_OPTS = "BbcDEeFIiJLlmOopPQRSWw"
-    # One case-label word as masking leaves it: quotes stay, quoted text is x.
-    LBL = "[][A-Za-z0-9_*.?!@+:,=/~$" sq "\"-]+"
-    LABEL_RE = "^\\(?" LBL "(\\|" LBL ")*\\)$"
-    CASE_PRE_RE = "^[ \t]*(case[ \t]+[^ \t]+[ \t]+in[ \t]+)?\\(?" LBL "$"
-    CASE_POST_RE = "^" LBL "(\\|" LBL ")*\\)([ \t;]|$)"
-    # Text that may sit between a separator and a command word that opens a case.
-    CMDPOS_RE = "^([ \t]*(do|then|else|elif|if|!))*[ \t]*$"
-    XS = "x"; SPC = " "
-    for (i = 0; i < 10; i++) { XS = XS XS; SPC = SPC SPC }
-}
 
-{
-    raw = $0
-    if (FNR == 1) {
-        nfiles++
-        isyml = (FILENAME ~ /\.ya?ml$/)
-        depth = 0; qs = ""; nest = 0; in_heredoc = 0; pending = 0; lraw = ""; lmask = ""; ncase = 0; pdepth = 0; bt_unbalanced = 0
-    }
-    if (in_heredoc) { if (trim(raw) == heredoc_end) in_heredoc = 0; next }
-    if (isyml && raw ~ /^[[:space:]]*(- )?[A-Za-z0-9_.-]+:/) {
-        lraw = ""; lmask = ""; qs = ""; nest = 0; ncase = 0; pdepth = 0
-        # A one-line run: step carries its script on the key line; scan that value.
-        if (raw !~ /^[[:space:]]*(- )?run:[[:space:]]*[^|> \t]/) next
-        sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", raw)
-    }
-    phys = mask_line(raw)
-    rj = raw
-    cont = 0
-    if (qs == "" && nest == 0 && substr(phys, length(phys), 1) == "\\") {
-        phys = substr(phys, 1, length(phys) - 1) " "
-        rj = substr(raw, 1, length(raw) - 1) " "
-        cont = 1
-    }
-    if (lraw == "") { lraw = rj; lmask = phys; lstart = FNR }
-    else { lraw = lraw " " rj; lmask = lmask " " phys }
-    if (qs != "" || nest > 0 || cont) next
-    tail = phys; sub(/[ \t]+$/, "", tail)
-    if (tail ~ /(\||&&)$/) next
-    process_line(lmask, lraw, lstart)
-    bt_line = lmask; if (gsub(/`/, "`", bt_line) % 2) bt_unbalanced = 1
-    hw = heredoc_word(lmask, lraw)
-    if (hw != "") { in_heredoc = 1; heredoc_end = hw }
-    lraw = ""; lmask = ""
-}
+def default_files():
+    """The shell scripts under bin/ and the workflows, from the repo top."""
 
-END {
-    if (stats + 0 == 1) printf "check-loop-stdin-consumed-by-child: scanned %d files, %d fed read-loops, %d hits\n", nfiles, nfed, hits > "/dev/stderr"
-    exit (hits > 0 ? 1 : 0)
-}
-AWK
+    def run(argv, **kwargs):
+        return subprocess.run(argv, stdout=subprocess.PIPE, check=True, **kwargs).stdout
 
-rc=0
-awk -v stats="$stats" "$AWK_PROG" "${files[@]}" || rc=$?
-case "$rc" in
-    0) exit 0 ;;
-    1)
-        echo "check-loop-stdin-consumed-by-child: a stdin-reading command drains a fed while-read loop's input." >&2
-        echo "fix: add </dev/null to the flagged command, or end its line with # loop-stdin-ok: <reason>" >&2
-        exit 1
-        ;;
-    *) die "awk failed (exit $rc)" ;;
-esac
+    def tracked(pathspec):
+        names = run(["git", "ls-files", "-z", "--", pathspec]).split(b"\0")
+        return [os.fsdecode(name) for name in names if name]
+
+    os.chdir(os.fsdecode(run(["git", "rev-parse", "--show-toplevel"]).rstrip(b"\n")))
+    listing = "".join(f"{name}\n" for name in tracked("bin"))
+    picked = run(
+        [os.path.join(HERE, "lib/shell-scripts.sh"), "--filter"],
+        input=os.fsencode(listing),
+    )
+    names = os.fsdecode(picked).split("\n") + tracked(".github/workflows/*.yml")
+    return [name for name in names if os.path.isfile(name)]
+
+
+def scan_files(files):
+    """(fed read-loop count, [(path, line, reader, loop line)]) in file order."""
+    workflows = [path for path in files if path.endswith((".yml", ".yaml"))]
+    scripts = [path for path in files if not path.endswith((".yml", ".yaml"))]
+    texts = []
+    for path in workflows:
+        with open(path, encoding="utf-8") as handle:
+            texts.append((path, handle.read()))
+    # Per path: the parsed scripts, each with a map from its own lines to file lines.
+    parsed = {}
+    for path, script in zip(scripts, shell_gate.read_scripts(scripts, heredocs="substs")):
+        if script.error is not None:
+            raise shell_gate.GateError(f"{path}:{script.error}")
+        parsed[path] = [(script, None)]
+    for path, steps in zip(workflows, shell_gate.read_workflows(texts, heredocs="substs")):
+        parsed[path] = [(step.script, step.numbers) for step in steps if step.script]
+
+    fed, results = 0, []
+    for path in files:
+        for script, numbers in parsed[path]:
+            count, hits = scan_script(script)
+            fed += count
+            for line, name, loop_line in hits:
+                if numbers is not None:
+                    line, loop_line = numbers[line - 1], numbers[loop_line - 1]
+                results.append((path, line, name, loop_line))
+    return fed, results
+
+
+def main(argv):
+    stats = False
+    files = []
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        if arg == "--stats":
+            stats = True
+        elif arg.startswith("-"):
+            die(f"unknown option: {arg}")
+        else:
+            files.append(arg)
+    for path in files:
+        if not os.path.isfile(path):
+            die(f"no such file: {path}")
+    try:
+        files = files or default_files()
+        if not files:
+            print(f"{NAME}: no files to scan", file=sys.stderr)
+            return 0
+        fed, results = scan_files(files)
+    except (shell_gate.GateError, subprocess.CalledProcessError, OSError, UnicodeError) as error:
+        die(error)
+
+    for path, line, name, loop_line in results:
+        print(
+            f"{path}:{line}: '{name}' reads stdin inside the while-read loop at line "
+            f"{loop_line}; it drains the loop's input"
+        )
+    if stats:
+        print(
+            f"{NAME}: scanned {len(files)} files, {fed} fed read-loops, {len(results)} hits",
+            file=sys.stderr,
+        )
+    if not results:
+        return 0
+    print(
+        f"{NAME}: a stdin-reading command drains a fed while-read loop's input.",
+        file=sys.stderr,
+    )
+    print(
+        "fix: add </dev/null to the flagged command, or end its line with "
+        "# loop-stdin-ok: <reason>",
+        file=sys.stderr,
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

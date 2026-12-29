@@ -2,8 +2,9 @@
 # shellcheck shell=bash
 #
 # bin/lib/worktree-lock.sh: a per-worktree mkdir + pid lock (backlog#1827).
-# post-plan-now holds <git-dir>/post-plan-now.lock for the whole run; post-plan-fleet and
-# pcw_inflight probe it; plan-exec-mutations holds <git-dir>/exec-mutations/run.lock.
+# post-plan-now holds <git-dir>/post-plan-now.lock for the whole run, detached or --foreground.
+# Every tool that asks "is a post-plan run live?" probes it beside the launchd labels
+# (wtlock_wt_live, wtlock_branch_live); plan-exec-mutations holds <git-dir>/exec-mutations/run.lock.
 # A lock is stale when its recorded pid is provably dead (kill -0 fails and ps -p finds
 # nothing), or when it has no pid file and is older than WTLOCK_GRACE_SECS (default 30): a
 # holder killed between mkdir and the pid write must not wedge the lock. Mtime is read only
@@ -154,15 +155,50 @@ wtlock_release() {
 }
 
 # wtlock_wt_for_branch <branch> [repo-dir]: prints the worktree path checked out on
-# <branch>; rc 1 when none. repo-dir defaults to the checkout this file lives in.
+# <branch>; rc 1 when none, rc 2 when git cannot list the worktrees. repo-dir defaults to the
+# checkout this file lives in. A worktree in the middle of a rebase is listed as detached, so
+# the rebase's own head-name file names its branch.
 wtlock_wt_for_branch() {
-    local branch="$1" repo="${2:-$WTLOCK_SELF_REPO}" listing line wt=""
-    listing=$(git -C "$repo" worktree list --porcelain 2>/dev/null) || return 1
+    local branch="$1" repo="${2:-$WTLOCK_SELF_REPO}" listing line wt="" gd f head
+    local -a detached=()
+    listing=$(git -C "$repo" worktree list --porcelain 2>/dev/null) || return 2
     while IFS= read -r line; do
         case "$line" in
             "worktree "*) wt="${line#worktree }" ;;
             "branch refs/heads/$branch") printf '%s\n' "$wt"; return 0 ;;
+            detached) detached+=("$wt") ;;
         esac
     done <<< "$listing"
+    for wt in ${detached[@]+"${detached[@]}"}; do
+        gd=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || continue
+        for f in "$gd/rebase-merge/head-name" "$gd/rebase-apply/head-name"; do
+            [ -r "$f" ] || continue
+            head=""
+            IFS= read -r head < "$f" || [ -n "$head" ] || continue
+            if [ "$head" = "refs/heads/$branch" ]; then printf '%s\n' "$wt"; return 0; fi
+        done
+    done
     return 1
+}
+
+# wtlock_wt_live <worktree-dir>: rc 0 and prints the holder pid (or "unknown") when a
+# post-plan-now run holds that worktree; rc 1 when none does or the dir is gone; rc 2 when git
+# cannot resolve the dir. A `post-plan-now --foreground` run (bin/cloud-build) has no launchd
+# label, so this lock is its only sign.
+wtlock_wt_live() {
+    local lock
+    [ -d "$1" ] || return 1
+    lock=$(wtlock_path "$1") || return 2
+    wtlock_live "$lock"
+}
+
+# wtlock_branch_live <branch> [repo-dir]: rc 0 and prints the holder pid when a post-plan-now
+# run holds the worktree of <branch>; rc 1 when none does. Fail closed: a failed git read
+# prints "unknown" and reads as held, because callers push or rebase on a "no".
+wtlock_branch_live() {
+    local wt rc=0
+    wt=$(wtlock_wt_for_branch "$@") || rc=$?
+    if [ "$rc" -eq 0 ]; then wtlock_wt_live "$wt" || rc=$?; fi
+    if [ "$rc" -gt 1 ]; then echo unknown; return 0; fi
+    return "$rc"
 }

@@ -142,6 +142,8 @@ REPO_ROOT="$SCRIPT_DIR/.."
 . "$SCRIPT_DIR/lib/claim-file.sh"
 # shellcheck source=bin/lib/automouse-queue-order.sh
 . "$SCRIPT_DIR/lib/automouse-queue-order.sh"
+# shellcheck source=lib/worktree-lock.sh
+. "$SCRIPT_DIR/lib/worktree-lock.sh"
 MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT:-$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-parity-integration}"
 # The clone where an open PR's loop-path content is compared with origin/master.
@@ -880,12 +882,13 @@ pr_paths() {
 }
 
 # loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
-# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff), a queued
+# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff),
+# a post-plan run that only a worktree lock shows, a queued
 # or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
 # 3: a PR's paged files list could not be read, none.
 loop_hold_scan() {
     trap - ERR
-    local own out label ident islug lf brief f slug hit line num files sha err=""
+    local own out label ident islug lf brief f slug hit line num files sha wt err=""
     own=$(foreign_own_names "")
     if out=$(launchctl list 2>/dev/null); then
         while IFS=$'\t' read -r _ _ label; do
@@ -907,6 +910,15 @@ loop_hold_scan() {
     else
         err="launchctl list"
     fi
+    # post-plan-now --foreground (bin/cloud-build, a fleet rescue, a hand run) has no
+    # label. The lock in its worktree is the only sign of it.
+    for wt in "$LOOP_WT_ROOT"/*/; do
+        wt="${wt%/}"
+        wtlock_wt_live "$wt" >/dev/null || continue
+        slug=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || slug="${wt##*/}"
+        loop_is_own "$own" "$slug" && continue
+        if hit=$(loop_target_hit "$PLANS_DIR/$slug.md") || hit=$(loop_worktree_hit "$wt"); then echo "post-plan $slug $hit"; return 0; fi
+    done
     for f in "$AUTOMOUSE_DIR"/queue/*.md; do
         [ -f "$f" ] || continue
         slug="${f##*/}"; slug=$(sed -E 's/^[0-9]+-//' <<< "${slug%.md}")

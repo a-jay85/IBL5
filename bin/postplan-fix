@@ -506,6 +506,10 @@ LAST line of the final message."
     . "$SELF_ROOT/bin/post-plan-now"
     HR_LIVE="$(postplan_inflight_label "$safe")"
     if [ -n "$HR_LIVE" ]; then _hr_finish "$HR_RC_SKIP" skip-live-postplan-now; fi
+    # A --foreground run has no label, only the worktree lock. rc 2 (unreadable) skips too.
+    HR_LOCK_RC=0
+    wtlock_wt_live "$WT" >/dev/null || HR_LOCK_RC=$?
+    if [ "$HR_LOCK_RC" != 1 ]; then _hr_finish "$HR_RC_SKIP" skip-live-postplan-now; fi
     # 4. Clean tree, synced with its remote. The push guard compares against this HEAD.
     if [ -n "$(git -C "$WT" status --porcelain)" ]; then _hr_finish "$HR_RC_SKIP" skip-dirty-worktree; fi
     git -C "$WT" fetch -q origin "$branch" master >/dev/null 2>&1 || _hr_finish "$HR_RC_SKIP" skip-not-synced

@@ -1,7 +1,7 @@
 Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
 @@PLAN_LINE@@
 1. @@WORKTREE@@
-   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)', the post-plan-running label on the PR@@PGREP@@.
+   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)', the post-plan-running label on the PR@@PGREP@@@@LOCK@@.
    Then read <PR head sha>, all 40 characters: gh pr view @@N@@ --json headRefOid --jq .headRefOid.
    If a run is live, do not touch the worktree. Write "blocked: post-plan run live, head <PR head sha>" to @@RESULT@@ and stop.
    The launch already posted this job's "pr-burndown fix round" comment on the PR. Do not post another one.

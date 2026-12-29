@@ -98,6 +98,7 @@ lines_are() { [ "$(wc -l < "$2" 2>/dev/null | tr -d ' ')" = "$1" ]; }
 md_line() { printf '**Merge danger:** %s\n' "$1"; } # md_line <rest of the line>
 mkwt() { # fake PR worktree: post-plan-now logs to $FX/fired.log, discord-dm to $FX/dm.log
   mkdir -p "$FX/wt/bin"
+  git init -q -b prra-wt "$FX/wt" # a real repo: a dir git cannot read counts as a live run
   printf '#!/usr/bin/env bash\necho "fired $*" >> "$FX/fired.log"\nexit "$(cat "$FX/ppn-rc" 2>/dev/null || echo 0)"\n' > "$FX/wt/bin/post-plan-now"
   printf '#!/usr/bin/env bash\necho "$1" >> "$FX/dm.log"\n' > "$FX/wt/bin/discord-dm"
   chmod +x "$FX/wt/bin/post-plan-now" "$FX/wt/bin/discord-dm"
@@ -321,17 +322,38 @@ skips_with 'left no result (exit code 1)'
 for live in postplan-now-prra-live-20261210-120000-77 post-plan-fleet-101; do
   setup_case "waiter_live_run_skips_$live"
   passed_job
-  git init -q -b prra-live "$FX/wt"
+  git -C "$FX/wt" symbolic-ref HEAD refs/heads/prra-live
   printf '123\t0\tcom.ibl5.%s\n' "$live" > "$FX/live"
   rc_waiter 999999
   check "does not fire" test ! -e "$FX/fired.log"
   check "no DM" test ! -e "$FX/dm.log"
 done
 
+# waiter_live_run_skips_lock: a --foreground run has no label, only the worktree lock.
+setup_case waiter_live_run_skips_lock
+passed_job
+: > "$FX/live"
+mkdir -p "$FX/wt/.git/post-plan-now.lock"
+printf '%s\n' "$$" > "$FX/wt/.git/post-plan-now.lock/pid"
+rc_waiter 999999
+check "does not fire" test ! -e "$FX/fired.log"
+check "no DM" test ! -e "$FX/dm.log"
+
+# waiter_stale_lock_fires: a dead holder does not count.
+setup_case waiter_stale_lock_fires
+passed_job
+: > "$FX/live"
+sleep 0 & dead_pid=$!
+wait "$dead_pid"
+mkdir -p "$FX/wt/.git/post-plan-now.lock"
+printf '%s\n' "$dead_pid" > "$FX/wt/.git/post-plan-now.lock/pid"
+rc_waiter 999999
+check "fires post-plan once" lines_are 1 "$FX/fired.log"
+
 # waiter_other_branch_run_fires: near-miss. A run on a branch that only starts with this name does not count.
 setup_case waiter_other_branch_run_fires
 passed_job
-git init -q -b prra-live "$FX/wt"
+git -C "$FX/wt" symbolic-ref HEAD refs/heads/prra-live
 printf '123\t0\tcom.ibl5.%s\n' postplan-now-prra-live-followup-20261210-120000-77 post-plan-fleet-1012 > "$FX/live"
 rc_waiter 999999
 check "fires post-plan once" lines_are 1 "$FX/fired.log"
@@ -409,7 +431,7 @@ run_branch_plan() { # <PLAN_DIR>
 }
 setup_case drifted-plan-name-now-fires
 passed_job
-git init -q -b prra-case "$FX/wt"
+git -C "$FX/wt" symbolic-ref HEAD refs/heads/prra-case
 mkdir -p "$FX/plans"
 printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plans/other-prra-case.md"
 printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plans/prra-case-2.md"
@@ -615,7 +637,7 @@ skips_with 'Door: one-way'
 setup_case live_run_started_during_wait_skips
 passed_job
 one_way_body
-git init -q -b prra-live "$FX/wt"
+git -C "$FX/wt" symbolic-ref HEAD refs/heads/prra-live
 printf '%s\n' pending failure > "$FX/gh-signoff"
 printf '123\t0\tcom.ibl5.post-plan-fleet-101\n' > "$FX/gh-start-run"
 export PRRA_SIGNOFF_WAIT=30

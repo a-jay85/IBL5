@@ -75,7 +75,9 @@ _PART_TITLE_RE = re.compile(
     rf"(?:{_PROBLEM}s?|nits?|results?|review|report)(?: found)?)\W*$", re.I)
 # A short title over lines that say what the seat looked at, not what it found.
 _EVIDENCE_TITLE_RE = re.compile(
-    r"^(?:(?:section |evidence )?summar(?:y|ies)|(?:section )?evidence|unconfirmed|unverified"
+    r"^(?:(?:(?:section |evidence )?summar(?:y|ies)|(?:section )?evidence)"
+    r"(?: (?:by|per|for each)(?: enabled)? section)?|unconfirmed|unverified"
+    r"|(?:outside|beyond|not (?:in|part of)) (?:this|the) (?:diff|pr|change)"
     r"|(?:other |review(?:er)? )?notes|verification|method(?:ology)?"
     r"|how i (?:checked|verified|tested|reviewed)(?: \w+){0,4}"
     r"|(?:i )?(?:could not|did not|not) (?:confirm(?:ed)?|check(?:ed)?|verif(?:y|ied)|test(?:ed)?)"
@@ -123,8 +125,11 @@ _SCOPE_WORD = (r"(?: (?!(?:is|are|was|were|be|has|have|had|get|gets|when|while|i
 _ANY_PART = (r"(?:any|either|each|every|all|both)(?: of (?:the|these|my))?"
              rf"{_SCOPE_WORD}{{0,2}} (?:sections?|areas?|parts?|categor(?:y|ies)|files?|hunks?)"
              rf"{_SCOPE_WORD}{{0,3}}")
+# "in my scope", "in Agent E's sections".
+_OWN_PART = (r"(?:my|our|(?:this|the) (?:agent|seat)['\u2019]s|(?:agent|seat) \w['\u2019]s)"
+             r"(?: (?:own|assigned|enabled))? (?:scope|remit|sections?|areas?|parts?|files?)")
 _SCOPE = (r"(?: (?:in|with|within|from|for|on|across|under)"
-          rf" (?:(?:the|this|these|any of the){_SCOPE_WORD}{{1,4}}|{_ANY_PART}))")
+          rf" (?:(?:the|this|these|any of the){_SCOPE_WORD}{{1,4}}|{_ANY_PART}|{_OWN_PART}))")
 # "I found", "there were". The negated form takes "any" where the others take "no".
 _FOUND = r"(?:(?:i|we)(?: have)? |have )?(?:found|see|saw|spotted|identified|noted)"
 _NOT_FOUND = (r"(?:(?:i|we) )?(?:did not|didn['\u2019]t|do not|don['\u2019]t|could not|couldn['\u2019]t)"
@@ -133,7 +138,7 @@ _NONE_FOUND_RE = re.compile(
     rf"^\W*(?:(?:{_FOUND} )?nothing(?: (?:new|else|further|more))?"
     r" (?:to (?:report|flag|raise|add|note)|(?:was )?found|stood out|of note)"
     rf"|(?:(?:{_FOUND}|there (?:are|were|is|was))? ?no|{_NOT_FOUND} any)"
-    rf" (?:(?:{_KIND}(?:,? (?:and|or) |, | |/))*"
+    rf" (?P<kinds>(?:{_KIND}(?:,? (?:and|or) |, | |/))*"
     rf"|(?:{_QUALIFIER} )*{_OPEN_KIND}(?:(?:,? (?:and|or) |, |/){_OPEN_KIND})* )"
     rf"(?:{_PROBLEM}s?|concerns?|conflicts?|regressions?|violations?)"
     r"(?: (?:(?:were|was|have been|has been) )?"
@@ -148,21 +153,49 @@ _NONE_RE = re.compile(r"^[\s*#-]*(?:(?:(?:the|my|new|all|review|code) )*"
 _PLACE = r"(?:`[^`\s]+:\d[^`\s]*`|[^`\s]+:\d+(?:[-\u2013]\d+)?\b)"
 _AT_PLACES_RE = re.compile(rf" (?:in|at|with|within|for|on) {_PLACE}(?:(?:,? and |, ){_PLACE})*")
 _OTHER_RE = re.compile(r"\b(?:other|further|else|more)\b", re.I)
-_BUT_RE = re.compile(r"\b(?:but|however|except|although|though)\b", re.I)
+_BUT_RE = re.compile(r"\b(?:but|however|except|although|though|apart from|aside from|besides"
+                     r"|other than|unless)\b", re.I)
+# "No issues (`x.php:3` uses the index)." The note in brackets says what was checked.
+_CLEAN_NOTE_RE = re.compile(r"\s+\([^()]*(?:\([^()]*\)[^()]*)*\)(?=[*`]*[.;:!?]?[*`]*(?:\s|$))")
+# "I traced `x.php:3`": what the seat looked at and nothing more. A verb after it can state a bug.
+_LOOKED_AT = (
+    r"^\W*(?:(?:i|we)(?: have|'ve|\u2019ve)?(?: also| then| first)? )?"
+    r"(?:traced|checked|read|reviewed|followed|compared|searched|tested|inspected)"
+    r"(?:,? (?!(?:is|are|was|were|be|has|have|had|get|gets|when|while|if|until|after|before"
+    r"|because|so|that|which|can|could|does|do|not|no|never|it|they|this|these)\b)"
+    r"[\w`./+:()-]+){1,12}?")
+_LOOKED_AT_RE = re.compile(rf"{_LOOKED_AT}\W*$", re.I)
+# The same in front of "found no bugs".
+_DID_AND_RE = re.compile(
+    rf"{_LOOKED_AT},? and (?=(?:(?:i|we) )?(?:found|saw|spotted|identified|did not|didn))", re.I)
+
+
+def _clean_matches(line):
+    """The match of each sentence of the line that says nothing was found."""
+    parts = _SENTENCE_END_RE.split(_CLEAN_NOTE_RE.sub("", line))
+    found = (_NONE_FOUND_RE.match(_DID_AND_RE.sub("", part, count=1)) for part in parts)
+    return [m for m in found if m]
 
 
 def _says_clean(line):
     """True when a sentence of the line says nothing was found and no "but" takes it back."""
-    return not _BUT_RE.search(line) and (_NONE_RE.match(line) is not None or any(
-        _NONE_FOUND_RE.match(part) for part in _SENTENCE_END_RE.split(line)))
+    return not _BUT_RE.search(line) and (
+        _NONE_RE.match(line) is not None or bool(_clean_matches(line)))
 
 
 def _says_all_clean(line):
     """True when the line says nothing was found at all. "No other issues." does not say that:
     it follows something that was found."""
     return _says_clean(line) and (_NONE_RE.match(line) is not None or any(
-        _NONE_FOUND_RE.match(part) and not _OTHER_RE.search(part)
-        for part in _SENTENCE_END_RE.split(line)))
+        not _OTHER_RE.search(m[0]) for m in _clean_matches(line)))
+
+
+def _says_one_kind_clean(line):
+    """True when the line rules out only one kind of problem: "No performance issues found."
+    A bug of another kind can stand next to it."""
+    return _NONE_RE.match(line) is None and all(
+        re.sub(rf"\b{_QUALIFIER}\b|\W", "", m["kinds"] or "", flags=re.I)
+        for m in _clean_matches(line) if not _OTHER_RE.search(m[0]))
 
 
 _NOT_REVIEWED_RE = re.compile(
@@ -175,12 +208,19 @@ _NOT_REVIEWED_RE = re.compile(
 _NAMES_SECTION_RE = re.compile(rf"^[\W\d]*(?:section \d+|{_SECTION_NAME})\b", re.I)
 
 
+def _only_looked(line):
+    """True when each sentence of the line that names a place only says the seat looked there."""
+    return all(_LOOKED_AT_RE.match(p) for p in re.split(r"(?<=[.!?])[*`]*\s+", line)
+               if _first_loc(p))
+
+
 def _not_covered(block):
     """(lines, said): the lines of a reply that no "nothing found" covers, and whether it says
     that anywhere. Under the title of a numbered section, or on a line with the name of one,
-    it covers that section only. Anywhere else it covers the whole reply."""
+    it covers that section only. Anywhere else it covers the whole reply, or only its own line
+    when it rules out one kind of problem."""
     parts, level = [[]], 0                   # level: of the open section's title, 0 for none
-    clean = set()
+    clean, one_kind = set(), False
     for ln in block:
         heading = re.match(r"#{1,6}(?=\s)", ln)
         rank = len(heading[0]) if heading else 7
@@ -192,14 +232,19 @@ def _not_covered(block):
             level = rank if named and titled else 0
         parts[-1].append(ln)
         if _says_all_clean(ln):
-            if not level and not named:
+            if level or named:
+                clean.add(len(parts) - 1)
+            elif _says_one_kind_clean(ln):
+                parts[-1].pop()
+                one_kind = True
+            else:
                 return [], True
-            clean.add(len(parts) - 1)
         if named and not level:
             parts.append([])                 # a label names its own line only
     # Text about what the seat did is no finding next to a clean section.
+    did = _DID_RE.match if clean else _only_looked if one_kind else lambda _: False
     return [ln for i, part in enumerate(parts) if i not in clean for ln in part
-            if not clean or not _DID_RE.match(ln)], bool(clean)
+            if not did(ln)], bool(clean) or one_kind
 
 
 def _says_places_clean(line):
@@ -935,7 +980,17 @@ _SECTION_RE = re.compile(r"^### Section (?P<num>\d+): (?P<title>.+?)\s*$")
 _PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
 _CODE_SUFFIXES = frozenset(
     ".php .go .js .mjs .ts .tsx .css .py .sh .sql .yml .yaml".split())
-_COMMENT_RE = re.compile(r"^[ +]\s*(?://|/\*|\*\s|#(?![!\[])|<!--|--\s)")
+# A line that is a comment, by language. `#main {` and `* {` are selectors in CSS, `#name` is a
+# private field in JS, and `* FROM` is a column list in SQL. A bin/ script has no suffix and can
+# be shell, Python or PHP.
+_HASH_LINE = r"#(?![!\[])"
+_SLASH_LINE = r"//|/\*|\*\s|<!--"
+_COMMENT_LINES = {
+    ".css": r"/\*|\*\s(?!\s*[>+~.#:\[{]|.*[{,]\s*(?:/\*.*)?$|.*\{.*\})",
+    ".sql": rf"--\s|/\*|\*\s(?!\s*from\b)|{_HASH_LINE}",
+    **dict.fromkeys((".py", ".sh", ".yml", ".yaml"), _HASH_LINE),
+    **dict.fromkeys((".php", ""), rf"{_SLASH_LINE}|{_HASH_LINE}"),
+}
 # A comment after code, by language: `#` is no comment in CSS, `--` is an operator in PHP and an
 # argument in a shell call, and `//` is a division in Python.
 _HASH_SUFFIXES = frozenset(("", ".py", ".sh", ".yml", ".yaml"))  # "" is a bin/ script
@@ -1035,7 +1090,8 @@ def _has_comment(path: str, line: str) -> bool:
     suffix = PurePosixPath(path).suffix
     tail = (_HASH_TAIL_RE if suffix in _HASH_SUFFIXES
             else _SQL_TAIL_RE if suffix == ".sql" else _SLASH_TAIL_RE)
-    return bool(_COMMENT_RE.search(line) or tail.search(line[1:]))
+    whole = _COMMENT_LINES.get(suffix, _SLASH_LINE)
+    return bool(re.match(rf"\s*(?:{whole})", line[1:], re.I) or tail.search(line[1:]))
 
 
 def pick_sections(files: list[str], diff: str) -> set[int]:

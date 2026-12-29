@@ -576,6 +576,28 @@ def test_parser_reply_that_did_no_review_is_not_clean(text):
         seats.parse_seat_output(text, "a")
 
 
+@pytest.mark.parametrize("title", [
+    "## Evidence by section", "## Evidence summary by section", "## Summary for each enabled section",
+    "## Outside this diff"])
+def test_parser_evidence_per_section_is_not_a_lost_finding(title):
+    text = (f"{REAL}\n{title}\n\n1. **Architectural fitness.** `b/Caller.php:2` keeps the split.\n"
+            "2. **Bug detection.** Finding 1. `b/Caller.php:5` passes null.\n")
+    assert seats.parse_seat_output(text, "a") == seats.parse_seat_output(REAL, "a")
+
+
+@pytest.mark.parametrize("path, line, want", [
+    ("a.css", "+#main-nav {", False), ("a.css", "+* { margin:0 }", False),
+    ("a.css", "+* .row,", False), ("a.css", "+* > li {", False),
+    ("a.css", "+/* the nav */", True), ("a.css", "+ * wraps on phones", True),
+    ("a.js", "+  #count = 0;", False), ("a.js", "+ * the total", True), ("a.js", "+// x", True),
+    ("a.sql", "+ * FROM ibl_plr", False), ("a.sql", "+-- old rows", True),
+    ("a.php", "+# x", True), ("a.php", "+#[Override]", False), ("a.php", "+-- $n;", False),
+    ("a.py", "+# x", True), ("a.py", "+  * rate", False), ("bin/x", "+# x", True),
+    ("bin/x", "+// x", True)])
+def test_comment_line_follows_the_language(path, line, want):
+    assert seats._has_comment(path, line) is want
+
+
 def test_parser_clean_reply_can_say_what_it_skipped():
     assert seats.parse_seat_output("No findings.\n\nI did not read the vendor files.", "a") == []
 
@@ -772,6 +794,14 @@ def test_parser_reply_with_no_metadata_at_all_is_not_clean(reply):
     "I found no issues in any of these three sections. `a/A.php:10` keeps the split.",
     "No findings across all five sections. `a/A.php:10` keeps the split.",
     "No bugs in any changed file of this diff. `a/A.php:10` keeps the split.",
+    "No findings in Agent E's scope.\n\nI did not review the Python files, per the scope clause.",
+    "No findings in my scope.\n\nI did not review the Python files, per the scope clause.",
+    "No issues (`c/R.php:30` uses the index).",
+    "No issues (`run()` at `c/R.php:30` uses the index).",
+    "I traced `c/R.php:30` and found no bugs.",
+    "I traced `c/R.php:30`, `c/S.php:4` and the callers, and I did not find any bugs.",
+    "No performance issues found. `c/R.php:30` uses the index.",
+    "I checked `c/R.php:30`.\n\nNo performance issues found.",
 ])
 def test_parser_clean_reply_that_cites_a_place_stays_clean(reply):
     assert seats.parse_seat_output(reply + "\n", "A") == []
@@ -789,6 +819,13 @@ def test_parser_clean_reply_that_cites_a_place_stays_clean(reply):
     "No other findings in any section. The loop at `bin/b:3` breaks on empty input.",
     "No conflict in any caller stops the write. The loop at `bin/b:3` runs twice.",
     "No regression in any file is caught. The loop at `bin/b:3` runs twice.",
+    "In `bin/x:3` the variable is unquoted, so a path with a space breaks the script.\n\n"
+    "No performance issues found.",
+    "No performance issues found.\n\nThe loop at `bin/b:3` breaks on empty input.",
+    "I traced `bin/b:3` and it drops the id.\n\nNo performance issues found.",
+    "No issues (apart from `bin/b:3`, which drops the id).",
+    "I traced `bin/b:3`, which drops the id, and found no tests.",
+    "I traced `bin/b:3` and found no other bugs.",
 ])
 def test_parser_clean_place_does_not_clear_the_rest_of_the_reply(reply):
     with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):

@@ -1645,6 +1645,63 @@ def test_positional_and_short_flag_near_misses_are_unchanged(text):
     assert _quote(text) == "~~~\n" + text + "\n~~~"
 
 
+@pytest.mark.parametrize("template", [
+    "mysql -e 'select 1;' -u root -p'{}'",
+    'mysql -e "select 1 | 2 & 3;" -p{} db',
+    "mysql -e 'select 1;\n  select 2;' -p{} db",
+    "mysql -u root \\\n  -p{} db",
+    "mysql -u root \\\n-p'{}'",
+    "mysql -e select\\; -p{}",
+    "new mysqli($cfg['host'], $cfg['user'], '{}')",
+    "mysqli_connect(getenv('DB_HOST'), 'root', '{}', 'db')",
+    "new PDO(dsn(env('A', 'b'), \"c\"), $c['u'], '{}')",
+    "mysqli_real_connect($this->db['x'], env('h'), 'u', '{}')",
+    "$db->real_connect('h', 'u', '{}')",
+    "mysqli_connect('h', 'u', '{}'), 'a', 'words'",
+], ids=["quoted_semicolon", "quoted_pipe", "quoted_lines", "continued", "continued_no_indent",
+        "escaped_semicolon", "array_args", "call_args", "nested_call", "real_connect_link",
+        "real_connect_method", "list_after_call"])
+def test_password_after_an_argument_with_quotes_or_separators_masked(template):
+    value = "hunter" + "twoabc"
+    _assert_masked(template.format(value), [value])
+
+
+@pytest.mark.parametrize("quote", ["'", '"', "`"], ids=["single", "double", "backtick"])
+@pytest.mark.parametrize("template", [
+    "DB_PASSWORD={}", "db_password={}", "password: {}", "API_TOKEN={}", "mysql -p{} db",
+    "sshpass -p{} ssh host", "the password is {} for now", "| DB_PASSWORD | {} |",
+    "| password | {} |",
+], ids=["env", "lower", "colon", "token", "mysql", "sshpass", "prose", "table_env", "table"])
+def test_bare_value_that_contains_a_quote_masked_whole(template, quote):
+    for head, tail in (("Fak3", "2Xw9Rt4Pk"), ("Fak3Longer9", "2Xw9Rt4Pk")):
+        _assert_masked(template.format(head + quote + tail), [head, tail])
+
+
+@pytest.mark.parametrize("text", [
+    "mysql -e 'select 1;' -p iblhoops", "mysql -u root; mkdir -parents x",
+    "new PDO(env('a'), env('b'), $password)", "new PDO($cfg['a'], $cfg['b'], getenv('X'))",
+])
+def test_quoted_argument_near_misses_are_unchanged(text):
+    assert _quote(text) == "~~~\n" + text + "\n~~~"
+
+
+def test_a_quote_that_ends_the_word_ends_the_value():
+    out = secret_scan.mask_secrets('["DB_PASSWORD=' + _SUN + '","NEXT=1"]')
+    assert _SUN not in out
+    assert out.endswith('","NEXT=1"]')
+
+
+@pytest.mark.parametrize("agent", [True, False], ids=["push", "range"])
+def test_scan_reads_a_commit_with_an_empty_message(tmp_path, agent):
+    repo = _published_repo(tmp_path)
+    with open(os.path.join(repo, "a"), "wb") as f:
+        f.write(_LEAK)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty-message", "-m", "")
+    out = _scan_push(repo) if agent else secret_scan.scan_commits(repo, "master")
+    assert out == "secret scan found a secret"
+
+
 def test_commit_gate_fix_refuses_a_scan_config_edit(monkeypatch):
     """The retry keeps a person's subject, so the push scan would not flag it."""
     commits = []

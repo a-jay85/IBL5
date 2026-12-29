@@ -501,9 +501,9 @@ def _commit_text(run, worktree: str, revs: list[str]) -> list[str]:
     """Messages, then the added lines of each file in each commit of `revs`. Commit by commit,
     because a push publishes the whole history: a secret that a later commit removes still
     leaks. Empty when `revs` holds no commit."""
-    messages = _git_out(run, ["log", "--format=%B", *revs, "--"], worktree)
-    if not messages.strip():
+    if not _git_out(run, ["rev-list", "--max-count=1", *revs, "--"], worktree).strip():
         return []
+    messages = _git_out(run, ["log", "--format=%B", *revs, "--"], worktree)
     patches = _git_out(run, [*_LOG_PATCH, *revs, "--"], worktree)
     # gitleaks skips input that looks binary, and a committed image is full of NULs.
     return [piece.replace("\0", "") for piece in (messages, *_added_lines(patches))]

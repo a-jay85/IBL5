@@ -2037,6 +2037,67 @@ missed_green_other_workflow() {
     h_eq "missed_green_other_workflow: a second red result joins it" "130 131" "$(period '[.reds[].run_id] | sort | map(tostring) | join(" ")')"
 }
 
+# other_red: Tests passed at run 120, and E2E is red on a run made before any merge.
+other_red() {
+    runs tests.yml "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    runs e2e-tests.yml "$(run 131 failure 2 "$RED2_SHA")" "$(run 121 success 1 "$GREEN_SHA")"
+}
+
+missed_green_open_pr_other_break() {
+    # The labeled PR fixes Tests. It may not merge into a master that E2E broke.
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    h_eq "missed_green_open_pr_other_break: the PR has the label" hotfix "$(labels)"
+    printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261223-010101-42\n' "$BRANCH" > "$ROOT/launchctl.list"
+    other_red
+    later 180; tick
+    h_eq "missed_green_open_pr_other_break: the label comes off at once" "" "$(labels)"
+    h_eq "missed_green_open_pr_other_break: the period waits for post-plan" 0 "$(closed_n)"
+    : > "$ROOT/launchctl.list"
+    later 180; tick
+    h_eq "missed_green_open_pr_other_break: then it closes" 1 "$(closed_n)"
+    later 180; tick
+    h_eq "missed_green_open_pr_other_break: the new break has its own id" 131 "$(period .id)"
+    h_eq "missed_green_open_pr_other_break: and its own session" 2 "$(jobs_n)"
+    h_eq "missed_green_open_pr_other_break: the old PR stays unlabeled" "" "$(labels)"
+}
+
+missed_green_unjudged_pr_other_break() {
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    other_red
+    tick
+    h_eq "missed_green_unjudged_pr_other_break: no label call" 0 "$(count '--add-label' "$ROOT/calls.gh")"
+    h_eq "missed_green_unjudged_pr_other_break: the period closes" 1 "$(closed_n)"
+}
+
+missed_green_merged_pr_other_break() {
+    # E2E has a path filter, so this merge never ran it again.
+    fix_scene
+    pr 900 "$BRANCH" "$FIX" '.state = "MERGED" | .mergedAt = "'"$(jq -nr --argjson t "$T0" '$t | todateiso8601')"'"'
+    other_red
+    tick
+    h_eq "missed_green_merged_pr_other_break: the old period closes" 1 "$(closed_n)"
+    later 180; tick
+    h_eq "missed_green_merged_pr_other_break: the new break has its own id" 131 "$(period .id)"
+    h_eq "missed_green_merged_pr_other_break: and its own session" 2 "$(jobs_n)"
+}
+
+missed_green_held_post_reaches_owner() {
+    # The same workflow is red again and the old fix PR is stuck open, so no session starts.
+    fix_scene
+    pr 900 "$BRANCH" "$FIX"
+    tick
+    runs tests.yml "$(run 130 failure 2 "$RED2_SHA")" "$(run 120 success 1 "$GREEN_SHA")" "$(run 100 failure 2 "$RED_SHA")"
+    spool_post 7003
+    later 1200; tick
+    h_eq "missed_green_held_post_reaches_owner: it waits at first" waiting "$(mark_of 7003)"
+    later 660; tick
+    h_contains "missed_green_held_post_reaches_owner: the owner hears of it" "$(dms)" "no new fix session has started: fix PR https://github.com/a-jay85/IBL5/pull/900 is open"
+    h_absent "missed_green_held_post_reaches_owner: it leaves the spool" "$STATE/spool/7003.json"
+}
+
 dry_run_names_the_real_branch() {
     red
     tick
@@ -2081,7 +2142,8 @@ cases=(judge_deleted_test judge_skip_marker judge_gate_path judge_check_library 
     close_waits_for_ship paused_ship_holds paused_ship_keeps_period other_paused_ship_ignored root_does_not_nest job_prefix_registered
     replay_2026_12_22 dry_run_writes_nothing dry_run_names_the_real_branch dry_run_sees_green dry_run_usage
     missed_green_starts_new_period missed_green_while_fixing missed_green_keeps_new_post missed_green_post_skips_old_period
-    missed_green_other_workflow)
+    missed_green_other_workflow missed_green_open_pr_other_break missed_green_unjudged_pr_other_break
+    missed_green_merged_pr_other_break missed_green_held_post_reaches_owner)
 
 [[ $# -gt 0 ]] && cases=("$@")
 for CASE in "${cases[@]}"; do

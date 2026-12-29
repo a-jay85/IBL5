@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -96,7 +96,7 @@ The bot keeps one emoji on each webhook post in #errors:
 
 Every tick first runs `bin/master-red-watch --state`. When a gating workflow is red, meaning its newest master run failed on attempt 2 or later, the tick starts a fix session. That session has its own slot beside the 1-session limit below. Decision: `ibl5/docs/decisions/0370-master-red-auto-fix.md`.
 
-- A red period gets 2 sessions at most, 600 s apart. When master went green unseen and is red again, the old period closes first, unless its fix PR can still land. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
+- A red period gets 2 sessions at most, 600 s apart. When master went green unseen and is red again, the old period closes first, unless its fix PR can still land and only its own workflows are red. A new red commit during a session reaches it through `runs/<sid>/red-now.json`. `NEEDS_OWNER` with no PR ends the tries at once.
 - Nothing starts while our fix PR is open or shipping, a ready PR already carries `hotfix`, the newest master commit is under 10 minutes old with no result, or Claude is blocked. The owner hears once per period about a `hotfix` hold or a blocked Claude.
 - The tick judges the pushed head of our fix PR with `bin/lib/master_red_fix.py`, then adds `hotfix`. In an existing test file the check passes only comments, blank space and expected literals (`bin/lib/master_red_literals.py`). A library, class, Go file or data file passes only when production loads it (`bin/lib/master_red_loads.py`). It judges each new head again. A refused PR loses the label, becomes a draft and goes to the owner.
 - The owner hears about each start, a give-up, a PR open 90 minutes after its check, the third failed step in a row, and the return to green after a session ran. What the session said comes with the label message.

@@ -44,8 +44,8 @@ mr_read_state() {
 # mr_fold: open a period on red, add new red runs, and set MR_CLOSED when every workflow
 # that went red has a success at or after its red run. A workflow that is gone blocks nothing.
 # When all of them went green and master is red again, MR_MISSED is set and the period keeps
-# its old runs. Its fix PR can still land. Once none can, mr_next closes the period, and the
-# next tick opens one with its own tries.
+# its old runs. Its fix PR can still land when the same workflow is red. Once none can, or when
+# another workflow is red, the period closes, and the next tick opens one with its own tries.
 mr_fold() {
     MR_CLOSED="" MR_MISSED=""
     MR_RED=$(jq -c '[.workflows[] | select(.state == "red")]' <<< "$MR_STATE") || return 1
@@ -65,6 +65,11 @@ mr_all_passed() {
     jq -e --argjson s "$MR_STATE" --argjson in "[$1]" '($s.workflows | map({key: .file, value: .}) | from_entries) as $w
         | [.reds[] | . as $r | $w[$r.file] | values
            | (.state | IN($in[])) and .green_run_id >= $r.run_id] | all' <<< "$MR_PERIOD" > /dev/null
+}
+
+# mr_other_break: a workflow this period never held is red now, so its fix PR is for another break.
+mr_other_break() {
+    jq -e --argjson red "$MR_RED" '(.reds | keys) as $k | any($red[].file; . as $f | $k | index($f) == null)' <<< "$MR_PERIOD" > /dev/null
 }
 
 # mr_pr_of <branch>: MR_PR = our PR for that branch, open one first. A fork can use the same
@@ -92,6 +97,10 @@ mr_next() {
     [[ -n "$MR_PERIOD" ]] || return 0
     MR_ACT="wait"
     n=$(mr_p '.tries | length')
+    if [[ -n "$MR_MISSED" && -z "$(mr_live_sid)" ]] && mr_other_break; then
+        MR_ACT=finish; MR_WHY="another workflow is red now, so the old period closes first"
+        return 0
+    fi
     if [[ "$(mr_p .gave_up)" != false ]]; then
         if [[ -z "$MR_MISSED" ]]; then MR_WHY="gave up on this red period"; return 0; fi
     elif (( n > 0 )); then
@@ -324,6 +333,11 @@ mr_finish() {
         OPEN)
             pr=$(jq -r .number <<< "$MR_PR")
             head=$(jq -r .headRefOid <<< "$MR_PR")
+            # The label lets a PR merge into a red master. This one is not for the new break.
+            if [[ -n "$MR_MISSED" ]] && ! mr_unlabel "$pr"; then
+                MR_WHAT="could not take the hotfix label off the fix PR of an older break"
+                return 1
+            fi
             if [[ "$head" != "$(mr_p '.tries[-1].judged_sha')" && "$head" != "$(mr_p '.tries[-1].closing_sha')" && "$(mr_p '.tries[-1].rejected_sha // ""')" == "" ]]; then
                 if ! mr_judge "$pr" "$head" closing; then
                     mr_unlabel "$pr" || MR_WHAT="the check of the fix PR failed and its hotfix label is still on"
@@ -468,7 +482,13 @@ mr_post() {
                 ew_retire "$id"
             fi ;;
         # The post is about a new break. It stays in the spool until that break has its period.
-        next) ew_mark waiting "$id" ;;
+        # While the old period stays open no session starts for it, so the owner hears of it.
+        next)
+            if [[ -n "$MR_PERIOD" ]] && (( EW_NOW - ts >= 1800 )); then
+                ew_owner_posts "master is red again after a green, and no new fix session has started: ${MR_WHY:-$MR_WHAT}" "$id"
+            else
+                ew_mark waiting "$id"
+            fi ;;
         none) ew_close_gone ci-master-red "master is not red now" "$id" ;;
         *)
             if (( EW_NOW - ts >= 1800 )); then

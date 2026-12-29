@@ -1557,6 +1557,38 @@ case_loop_hold_postplan_planless_worktree() {
     held "planless post-plan, untracked" "post-plan wt-new bin/jsb-"
 }
 
+# wt_lock <worktree> <pid>: the lock a post-plan-now --foreground run holds. No label is made.
+wt_lock() { mkdir "$1/.git/post-plan-now.lock"; echo "$2" > "$1/.git/post-plan-now.lock/pid"; }
+
+case_loop_hold_postplan_foreground() {
+    local w dead
+    hold_sandbox hold_fg_live
+    w=$(planless_wt fg-fix)
+    git -C "$w" symbolic-ref HEAD refs/heads/fg-branch
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    wt_lock "$w" "$$"
+    run_wt_watch
+    held "foreground post-plan, no label" "post-plan fg-branch bin/jsb-"
+    hold_sandbox hold_fg_dead
+    w=$(planless_wt fg-fix)
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    ( : ) & dead=$!
+    wait "$dead"
+    wt_lock "$w" "$dead"
+    run_wt_watch
+    fires "foreground post-plan that died"
+    hold_sandbox hold_fg_own
+    w=$(planless_wt own-dir)
+    git -C "$w" symbolic-ref HEAD refs/heads/jsb-port-pl-0005
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    wt_lock "$w" "$$"
+    run_wt_watch
+    fires "foreground post-plan of the loop's own branch"
+}
+
 case_loop_hold_postplan_planless_no_hold() {
     local w
     hold_sandbox hold_planless_near

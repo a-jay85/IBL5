@@ -3912,6 +3912,25 @@ rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
 finish_case
 fi
 
+if should_run PRA5b-postplan-lock-suppresses; then
+# A --foreground run has no launchd label, only the worktree lock.
+fx PRA5b-postplan-lock-suppresses
+pra_setup pra-wt pra-br
+pra_lock="$(git -C "$PRA_WT" rev-parse --absolute-git-dir)/post-plan-now.lock"
+mkdir -p "$pra_lock"
+printf '%s\n' "$$" > "$pra_lock/pid"
+: > "$CD/lctl"
+rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
+log_has "PR-ALERT live-run pra-br \(post-plan-now.lock \(pid $$\)\)" || note_err "leg 1: no lock live-run line"
+[ "$(dm_calls)" = 0 ] || note_err "leg 1: a locked worktree still sent a DM"
+sleep 0 & pra_dead=$!
+wait "$pra_dead"
+printf '%s\n' "$pra_dead" > "$pra_lock/pid"
+rt STUB_LAUNCHCTL_LIST="$CD/lctl" -- --force
+[ "$(dm_calls)" = 1 ] || note_err "leg 2: a stale lock suppressed the alert (dm_calls=$(dm_calls))"
+finish_case
+fi
+
 if should_run PRA6-fleet-live-suppresses; then
 fx PRA6-fleet-live-suppresses
 pra_setup pra-wt pra-br

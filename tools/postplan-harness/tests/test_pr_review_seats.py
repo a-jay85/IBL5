@@ -1721,3 +1721,40 @@ def test_cli_seat_run_never_wired_into_ci():
     workflows = list((CHECKOUT / ".github" / "workflows").glob("*.yml"))
     assert workflows
     assert [w.name for w in workflows if "reviewer-eval seat run" in w.read_text()] == []
+
+
+@pytest.mark.parametrize("label", [
+    "**Checked:**", "Checked:", "**Verification:**", "**Notes:**", "**Method:**", "#### Checked"])
+@pytest.mark.parametrize("title", [
+    "### 1. Null deref in the repository", "**Null deref in the repository**",
+    "1. **Null deref in the repository**"])
+def test_parser_title_with_no_file_does_not_take_an_evidence_place(title, label):
+    text = (f"{title}\nThe row can be missing.\n\n{label}\n- `a/C.php:9` passes the id.\n"
+            f"- `a/R.php:5` reads the row.\n\n{META}\n")
+    [found] = seats.parse_seat_output(text, "A")
+    assert (found.path, found.line) == ("", 0)
+    assert "Null deref in the repository" in found.body
+
+
+@pytest.mark.parametrize("reply", [
+    "Unable to review the diff: the agent file was missing.",
+    "Could not open the agent file.", "The tool failed. Unable to load the diff."])
+def test_parser_failed_review_without_a_subject_is_not_clean(reply):
+    with pytest.raises(rev.EvalUsageError, match="review was not done"):
+        seats.parse_seat_output(reply + "\n", "A")
+
+
+@pytest.mark.parametrize("reply", [
+    "I found one important bug: the cast in `getRecord()` was removed.",
+    "There are two issues with the new query.", "Found 3 problems.",
+    "I\u2019ve found a high-severity regression in the loader."])
+def test_parser_reply_that_claims_a_bug_needs_metadata(reply):
+    with pytest.raises(rev.EvalUsageError, match="entry without a metadata line"):
+        seats.parse_seat_output(reply + "\n", "A")
+
+
+@pytest.mark.parametrize("reply", [
+    "I found no bugs.", "I found the callers and read them.", "There are two callers.",
+    "I could not reproduce a failure."])
+def test_parser_reply_that_claims_no_bug_stays_clean(reply):
+    assert seats.parse_seat_output(reply + "\n", "A") == []

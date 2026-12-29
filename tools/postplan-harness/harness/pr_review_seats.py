@@ -206,9 +206,16 @@ def _says_one_kind_clean(line):
 
 
 _NOT_REVIEWED_RE = re.compile(
-    r"\b(?:i|we) (?:could not|couldn['\u2019]t|cannot|can['\u2019]t|did not|didn['\u2019]t"
-    r"|was(?: not|n['\u2019]t) able to|(?:was|am) unable to|were unable to)"
-    r"(?: \w+)? (?:review|read|open|access|load|complete|finish)\b", re.I)
+    r"(?:\b(?:i|we) |^\W*|(?<=[.!?]) )(?:could not|couldn['\u2019]t|cannot|can['\u2019]t"
+    r"|did not|didn['\u2019]t|was(?: not|n['\u2019]t) able to|(?:(?:was|am|were) )?unable to"
+    r"|not able to)(?: \w+)? (?:review|read|open|access|load|complete|finish)\b", re.I)
+# "I found one important bug: the cast was removed." A count is needed: "I found the callers"
+# claims no bug.
+_CLAIMS_BUG_RE = re.compile(
+    r"\b(?:(?:i|we)(?: have|['\u2019]ve)?(?: also)? (?:found|saw|see|spotted|identified)"
+    r"|there(?: is|['\u2019]s| are)|^\W*found)"
+    r" (?:an?|one|two|three|four|five|some|several|multiple|\d+)(?: [\w-]+){0,3}"
+    r" (?:bug|issue|problem|defect|flaw|error|regression|finding|concern)s?\b", re.I)
 
 
 # The name of one numbered section, as a title or as the label of a line: "- Git history: none."
@@ -517,7 +524,8 @@ def _drop_evidence(block):
         item = _list_style(ln)
         if _opens_evidence(ln):
             if not under:
-                above = _holds_entry(kept, prose=not _HEADING_RE.match(ln))
+                above = (_holds_entry(kept, prose=not _HEADING_RE.match(ln))
+                         or _open_title(kept) is not None)
             under, first, titled = True, None, False
         elif under and ln.startswith("**") and _NUMBERED_RE.match(ln) and not _placed_title(ln):
             titled = not _says_clean(ln)
@@ -583,6 +591,19 @@ def _join_evidence(block, breaks, lost=False):
             title = len(out) if finding else None
         out.append(ln)
     return out
+
+
+def _open_title(block):
+    """The index of the last title in `block` when it names a finding: no part of the review,
+    no evidence title, and no text under it that says the section is clean."""
+    for i in range(len(block) - 1, -1, -1):
+        ln = block[i]
+        if _HEADING_RE.match(ln) or _NUMBERED_RE.match(ln) or _bold_title(ln):
+            text = ln[_MARKER_RE.match(ln).end():].replace("*", "").strip()
+            finding = not (_names_a_part(ln) or _EVIDENCE_TITLE_RE.match(text)
+                           or any(map(_says_clean, block[i:])))
+            return i if finding else None
+    return None
 
 
 def _holds_entry(block, prose):
@@ -760,6 +781,8 @@ def _entry_start(block, breaks=frozenset()):
     if starts:
         _raise_lost_titles(block[:starts[0]], headings=False)
         return starts[0]
+    if not _states_place(block):
+        return _open_title(block) or 0       # it names no file, so its title says what it is
     part = _last_part(block)
     for opens in (_HEADING_RE.match, _NUMBERED_RE.match, _bold_title, _led_by_loc):
         for i in range(len(block) - 1, part - 1, -1):
@@ -956,6 +979,8 @@ def parse_seat_output(text, agent):
         for ln in () if said else rest:
             if _NOT_REVIEWED_RE.search(ln):
                 raise rev.EvalUsageError(f"reply says the review was not done: {ln[:120]}")
+            if _CLAIMS_BUG_RE.search(ln):
+                _raise_lost(ln)
     return out
 
 

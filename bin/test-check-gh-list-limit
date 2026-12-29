@@ -236,14 +236,82 @@ done
 
 # A gate copy narrowed to r'(?:gh)' misses all four spellings, so the cases
 # above depend on the wider GH_RE.
-sed "s/^GH_RE = .*/GH_RE = r'(?:gh)'/" "$GATE" > "$T/narrow-gate"
+mkdir -p "$T/narrow/lib" && cp "$REPO_ROOT"/bin/lib/{shell_gate.py,shell-words.py,shfmt.pin} "$T/narrow/lib/"
+sed "s/^GH_RE = .*/GH_RE = r'(?:gh)'/" "$GATE" > "$T/narrow/narrow-gate"
 narrow_rc=0
-python3 "$T/narrow-gate" --root "$r" > /dev/null 2>&1 || narrow_rc=$?
+python3 "$T/narrow/narrow-gate" --root "$r" > /dev/null 2>&1 || narrow_rc=$?
 if [ "$narrow_rc" -ne 0 ]; then
     echo "FAIL: narrow_matcher_misses_spellings — want rc 0, got $narrow_rc"
     fail=1
 else
     echo "ok: narrow_matcher_misses_spellings"
+fi
+
+# Quoting inside the subcommand does not hide the call.
+mk quoted_subcommand_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr "list" --state open
+EOF
+run_case quoted_subcommand_flagged 1 "$T/quoted_subcommand_flagged" "bin/x:2: gh pr list has no --limit"
+
+mk escaped_subcommand_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr l\ist --state open
+EOF
+run_case escaped_subcommand_flagged 1 "$T/escaped_subcommand_flagged" "bin/x:2: gh pr list has no --limit"
+
+mk two_line_string_not_call bin/x <<'EOF'
+#!/usr/bin/env bash
+echo "first line
+gh pr list --state open"
+EOF
+run_case two_line_string_not_call 0 "$T/two_line_string_not_call"
+
+mk echo_words_not_call bin/x <<'EOF'
+#!/usr/bin/env bash
+echo gh pr list
+EOF
+run_case echo_words_not_call 0 "$T/echo_words_not_call"
+
+mk pr_view_list_not_call bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr view list
+EOF
+run_case pr_view_list_not_call 0 "$T/pr_view_list_not_call"
+
+mk quoted_limit_value_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit "$limit" --json n > "$f"
+[ "$count" -lt "$limit" ] || exit 1
+EOF
+run_case quoted_limit_value_ok 0 "$T/quoted_limit_value_ok"
+
+# A comparison in a heredoc body is text, so it proves nothing about the call.
+mk check_in_heredoc_rejected bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list --limit 200 --json n > "$f"
+cat <<A <<'B'
+one
+A
+[ "$count" -ge 200 ]
+B
+EOF
+run_case check_in_heredoc_rejected 1 "$T/check_in_heredoc_rejected" "--limit 200"
+
+mk unparsable_exit2 bin/broken <<'EOF'
+#!/usr/bin/env bash
+if true; then
+EOF
+run_case unparsable_exit2 2 "$T/unparsable_exit2" "bin/broken"
+
+mkdir -p "$T/nobin" "$T/nohome"
+nofmt_rc=0
+nofmt_out="$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" HOME="$T/nohome" PATH="$T/nobin" "$(command -v python3)" "$GATE" --root "$T/echo_words_not_call" 2>&1)" || nofmt_rc=$?
+if [ "$nofmt_rc" -eq 2 ] && grep -qF 'bin/install-shfmt' <<< "$nofmt_out"; then
+    echo "ok: missing_shfmt_exit2"
+else
+    echo "FAIL: missing_shfmt_exit2 — want rc 2 naming bin/install-shfmt, got $nofmt_rc: $nofmt_out"
+    fail=1
 fi
 
 for rel in bin/test-foo bin/lib/a-test-b.sh bin/fixtures/x.sh; do
@@ -269,6 +337,90 @@ mkdir -p "$T/unknown_flag_exit2/bin" "$T/x/bin" "$T/empty"
 run_argv unknown_flag_exit2 2 "$T/unknown_flag_exit2" --bogus
 run_argv root_equals_form_exit2 2 "$T/unknown_flag_exit2" "--root=$T/x"
 run_argv missing_bin_exit2 2 "$T/empty" --root "$T/empty"
+
+mk array_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+args=(gh pr list --state open --json number)
+"${args[@]}"
+EOF
+run_case array_flagged 1 "$T/array_flagged" "bin/x:2: gh pr list has no --limit"
+
+mk array_second_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+f() {
+    local -a a=(x y) b=(
+        gh issue list --limit 10
+    )
+}
+EOF
+run_case array_second_flagged 1 "$T/array_second_flagged" "bin/x:4: gh issue list --limit 10"
+
+mk array_head_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+args=(gh pr list --head "$branch")
+other=(gh pr view 1) more=(list)
+EOF
+run_case array_head_ok 0 "$T/array_head_ok"
+
+# The word reader sends a `glued` record before a word like "$e"--limit. The gate reads on.
+mk glued_flag_read_past bin/x <<'EOF'
+#!/usr/bin/env bash
+gh pr list "$e"--state open --limit 300
+gh pr list "$e"--state open
+EOF
+run_case glued_flag_read_past 1 "$T/glued_flag_read_past" "bin/x:3: gh pr list"
+
+# Bash runs a $( ) in an unquoted heredoc body. The rest of the body is text.
+mk heredoc_subst_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+gh pr list
+open: $(gh pr list --state open)
+MSG
+EOF
+run_case heredoc_subst_flagged 1 "$T/heredoc_subst_flagged" "bin/x:4: gh pr list has no --limit"
+
+# The call's own --jq count check sits in the heredoc body too, and Bash runs it.
+mk heredoc_subst_own_check_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+rows: $(gh pr list --limit 100 --json number --jq 'if length >= 100 then "too many" else length end')
+MSG
+EOF
+run_case heredoc_subst_own_check_ok 0 "$T/heredoc_subst_own_check_ok"
+
+# Text that follows the call in the heredoc body checks nothing.
+mk heredoc_subst_text_check_flagged bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<MSG
+rows: $(gh pr list --limit 100 --json number)
+if length >= 100 the list is cut short
+MSG
+EOF
+run_case heredoc_subst_text_check_flagged 1 "$T/heredoc_subst_text_check_flagged" "bin/x:3: gh pr list"
+
+mk heredoc_text_ok bin/x <<'EOF'
+#!/usr/bin/env bash
+cat <<'MSG'
+open: $(gh pr list --state open)
+MSG
+cat <<MSG
+open: \$(gh pr list --state open)
+MSG
+EOF
+run_case heredoc_text_ok 0 "$T/heredoc_text_ok"
+
+# A missing library is an error, not a finding.
+mkdir -p "$T/nolib/bin"
+cp "$GATE" "$T/nolib/gate"
+rc=0
+out="$("$T/nolib/gate" --root "$T/array_head_ok" 2>&1)" || rc=$?
+if [ "$rc" -eq 2 ] && [[ "$out" == *bin/lib/shell_gate.py* ]]; then
+    echo "ok: missing_library_exit2"
+else
+    echo "FAIL: missing_library_exit2 — want rc 2 and the library's path, got $rc: $out"
+    fail=1
+fi
 
 run_case real_tree_clean 0 "$REPO_ROOT"
 

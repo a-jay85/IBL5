@@ -83,12 +83,13 @@
 #
 # A site passes when its statement ends with `# claude-cli-ok: <reason>` (a non-empty
 # reason is required).
-# A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
-# permission class; the other four checks still run on that site.
-# '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
-# [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
-# name is not static). A tool or mode value that can split into more words is also
-# reported under argv, so the flag's key alone does not silence it. An ANSI-C escaped flag word is reported under argv and again under
+# A '# claude-perm-ok(<key>,...): <reason>' marker on any line of the statement silences only
+# the permission findings whose key it lists; the other checks still run on that site. A bare
+# '# claude-perm-ok: <reason>' silences nothing. A key names a flag, so a wider value on a
+# listed flag stays silent, unless that tool or mode value can split into more words: then it
+# is also reported under argv. The argv key covers every argv expansion on that statement.
+# Each finding prints its key as [perm-key: <key>] (a flag name, argv, brace, or flagname for a flag word whose
+# name is not static). An ANSI-C escaped flag word is reported under argv and again under
 # its decoded flag name, so an argv key alone does not silence it.
 # unrecognized-call: a claude call with a print flag that the checks above cannot read
 # (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
@@ -155,7 +156,7 @@ case "$WALKER" in *"'"*) die "the walker path holds a single quote: $WALKER" ;; 
 ALLOWED_FLAGS="--add-dir --agent --agents --all --allow-account-switch --allow-dangerously-skip-permissions --allowed-tools --allowedTools --append-system-prompt --autocompact --ax-screen-reader --background --bare --betas --bg --brief --chrome --cloud --continue --dangerously-skip-permissions --debug --debug-file --desktop --disable-slash-commands --disallowed-tools --disallowedTools --effort --environment --exclude-dynamic-system-prompt-sections --fallback-model --file --fork-session --forward-subagent-text --from-pr --help --ide --include-hook-events --include-partial-messages --input-format --json-schema --max-budget-usd --mcp-config --model --name --no-chrome --no-session-persistence --output-format --permission-mode --permission-prompt-tool --permission-prompts --plugin-dir --plugin-url --print --prompt-suggestions --remote-control --remote-control-session-name-prefix --replay-user-messages --restricted --resume --safe-mode --session-id --setting-sources --settings --strict-mcp-config --system-prompt --system-prompt-snapshot --teleport --tmux --tools --verbose --version --worktree -c -d -h -n -p -r -v -w --max-turns"
 # captured from claude --help (claude --version: 2.1.327 (Claude Code)) on 2026-11-20
 VARIADIC_FLAGS="--add-dir --allowed-tools --allowedTools --betas --disallowed-tools --disallowedTools --file --mcp-config --tools"
-# permission class: a marker that silences only this class; the other four keep running
+# the bare marker: it silences nothing and only changes the text of the finding
 PERM_MARKER='# claude-perm-ok:'
 # Bash(...) rules may name these binaries with no marker. A repo script under bin or bin/lib matches by its path.
 PERM_SAFE_BINS="gh"
@@ -186,6 +187,7 @@ Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/
 
 Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
 For a permission finding only, use # claude-perm-ok(<perm-key>): <reason>; the other checks stay on.
+A bare # claude-perm-ok: <reason> with no key list silences nothing.
 
 Arguments:
   [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/)
@@ -568,20 +570,12 @@ function mk_range(lo, hi, phi,    l, r) {
             r = trim(substr(cmt[l], length(MARKER) + 1))
             if (length(r) > reason_len) reason_len = length(r)
         }
-        if ((l in cmt) && index(cmt[l], PERM_MARKER) == 1) {
-            perm_marker = 1; perm_bare = 1
-            r = trim(substr(cmt[l], length(PERM_MARKER) + 1))
-            if (length(r) > perm_brl) perm_brl = length(r)
-        }
+        if ((l in cmt) && index(cmt[l], PERM_MARKER) == 1) perm_bare = 1
         if ((l in cmt) && cmt[l] ~ /^# claude-perm-ok\([^)]*\):/) perm_narrow_scan(cmt[l])
     }
-    # A bare marker with a reason wins. An empty one never borrows a keyed marker's reason.
-    if (perm_bare && perm_brl > 0) { perm_narrow = 0; perm_rl = perm_brl }
-    else if (perm_keyed) { perm_narrow = 1; perm_rl = perm_nrl }
-    else { perm_narrow = 0; perm_rl = 0 }
 }
 # perm_narrow_scan: a "# claude-perm-ok(<key>,...): reason" comment. One bad or missing key
-# makes the marker count as absent. A bare marker on the same statement wins.
+# makes the marker count as absent. A bare marker on the same statement changes nothing.
 function perm_narrow_scan(c,    list, parts, n, i, key, r) {
     list = substr(c, index(c, "(") + 1, index(c, ")") - index(c, "(") - 1)
     n = split(list, parts, ",")
@@ -590,13 +584,18 @@ function perm_narrow_scan(c,    list, parts, n, i, key, r) {
         key = trim(parts[i])
         if (key !~ /^(--[A-Za-z][A-Za-z0-9-]*|-[A-Za-z]|argv|brace|flagname)$/) return
     }
-    perm_marker = 1; perm_keyed = 1
+    perm_keyed = 1
     for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
     r = trim(substr(c, index(c, "):") + 2))
     if (length(r) > perm_nrl) perm_nrl = length(r)
 }
-function perm_reset() { perm_marker = 0; perm_bare = 0; perm_keyed = 0; perm_brl = 0; perm_nrl = 0; perm_narrow = 0; perm_rl = 0; perm_keys = ""; split("", pkeys) }
-function perm_report(f, ln, key, d) { if (perm_narrow && perm_rl > 0 && (key in pkeys)) return; report(f, ln, "permission", d " [perm-key: " key "]") }
+function perm_reset() { perm_bare = 0; perm_keyed = 0; perm_nrl = 0; perm_keys = ""; split("", pkeys) }
+# perm_sfx: why the marker on this statement did not silence a permission finding.
+function perm_sfx() {
+    if (perm_keyed) return (perm_nrl > 0) ? "" : " (claude-perm-ok marker needs a non-empty reason)"
+    return perm_bare ? " (a bare claude-perm-ok marker silences nothing; name the perm-key)" : ""
+}
+function perm_report(f, ln, key, d) { if (perm_keyed && perm_nrl > 0 && (key in pkeys)) return; report(f, ln, "permission", d " [perm-key: " key "]") }
 function cli_ok_line(l) { return ((l in cmt) && index(cmt[l], MARKER) == 1 && trim(substr(cmt[l], length(MARKER) + 1)) != "") }
 function range_hi(e) { return (e + 1 <= ntk) ? tl[e + 1] : tl[e] }
 # perm_range_hi: last line a claude-perm-ok marker may sit on. Redirects after a closing ")"
@@ -1088,10 +1087,7 @@ function perm_value(f, ln, fl, v, dv, sfx) {
     perm_rules(f, ln, dv, sfx)
 }
 function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
-    if (perm_marker && !perm_narrow) { if (perm_rl > 0) return
-        sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
-    }
-    if (perm_narrow && perm_rl == 0) sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
+    sfx = sfx perm_sfx()
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
@@ -1188,8 +1184,7 @@ function perm_brace_raw(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
 # for each glued flag. The argv is restored after both.
 # Pass 1 (perm_check over the argv as written) is unchanged, so passes 2 and 3 only add findings.
 function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
-    if (perm_marker && !perm_narrow && perm_rl > 0) return
-    psfx = (perm_marker && perm_rl == 0) ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
+    psfx = sfx perm_sfx()
     n = 0
     for (a = 1; a <= nav; a++) {
         ot[a] = avt[a]; ox[a] = avx[a]; ov[a] = avv[a]
@@ -1354,8 +1349,8 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         pf_reps[npf] = index(t, "claude") ? pf_rounds : 1   # rounds that repeat a call the format spells
         site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
-        pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
-        pf_pnar[npf] = perm_narrow; pf_pkeys[npf] = perm_keys
+        pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pbare[npf] = perm_bare; pf_prl[npf] = perm_nrl
+        pf_pkeyed[npf] = perm_keyed; pf_pkeys[npf] = perm_keys
     }
 }
 
@@ -1674,8 +1669,8 @@ function pf_walk(p, txt,    pfn, cmd, rec, n, fld) {
 }
 # pf_marks: the markers that cover printf p, for the calls in its payload.
 function pf_marks(p,    nk, kl, q) {
-    site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
-    perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_bare = pf_pbare[p]; perm_nrl = pf_prl[p]
+        perm_keyed = pf_pkeyed[p]; perm_keys = pf_pkeys[p]
     nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
 }
 # pf_extra: how many of n repeats a format written in r rounds adds to its first round.

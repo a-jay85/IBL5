@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+#
+# Keep a harness case from inheriting an env var from whoever runs it.
+#
+# Scans every top-level bin/ file named test-* with two rules.
+#   set   A command sets NAME (NAME=v cmd, env NAME=v cmd, or arr+=(NAME=v)), but
+#         the file never unsets it, drops it with env -u, or exports it. An arm that
+#         wants NAME unset then reads the caller's value (PR 4463).
+#   home  A command fakes HOME, and the file names a bin/ script that reads
+#         ${NAME:-$HOME...}. The caller's NAME still wins over the fake HOME, so the
+#         command must name NAME, or the file must unset or export it at column 0
+#         (PR 4601).
+# A column-0 usage_test_isolate call (also after a ";" on the column-0 line that sources
+# the library), or a column-0 source of bin/lib/harness.sh (which makes that call),
+# clears every NAME that bin/lib/usage-test-isolation.sh exports or unsets, for both rules.
+# NAME must start with IBL5_, IBL_, AUTOMOUSE_, POSTPLAN_, CLAUDE_ or PLAN_.
+# Known limits: text matching only. It reads heredoc bodies and quoted prose as code,
+# it misses env "NAME=v", and an unset anywhere in the file clears the set rule.
+# It misses an array entry on a later line than the "(", or after a $(...) in the array,
+# and a HOME=v that is the last argument of a helper function.
+# BASELINE is keyed by harness, rule and NAME, so a new case that repeats a listed key
+# passes.
+# Waive one statement with a trailing "# ambient-env-ok: <reason of 15+ chars>".
+# BASELINE holds the hits that existed when the gate landed. Delete lines from it as
+# harnesses get fixed. A line that no longer matches a hit fails the gate.
+# Exit codes: 0 = pass, 1 = violation or stale baseline line, 2 = usage error.
+# gate-backtest-argv:
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+# "<harness> <rule> <NAME>" per line. Never add a line: fix the case or waive it.
+BASELINE = """
+test-automouse-canary set AUTOMOUSE_SKIP_CANARY
+test-automouse-cost-rows set AUTOMOUSE_PRICER_TODAY
+test-automouse-depends-on set AUTOMOUSE_GH
+test-automouse-depends-on set AUTOMOUSE_SKIP_CANARY
+test-automouse-depends-on set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
+test-automouse-depends-on set CLAUDE_HEADLESS
+test-automouse-env-breaker set CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
+test-automouse-env-breaker set CLAUDE_HEADLESS
+test-automouse-postplan-disposition set AUTOMOUSE_CHECK_PLAN
+test-automouse-queue set AUTOMOUSE_LOGIN_PROBE_CMD
+test-automouse-queue set AUTOMOUSE_ORPHAN_ARGV_RE
+test-automouse-queue set AUTOMOUSE_ORPHAN_PPID
+test-automouse-queue set PLAN_FILE
+test-automouse-self-heal set AUTOMOUSE_CHECK_PLAN
+test-automouse-self-heal set AUTOMOUSE_GH
+test-automouse-single home AUTOMOUSE_STATE_DIR
+test-automouse-single set AUTOMOUSE_ORPHAN_ARGV_RE
+test-automouse-single set AUTOMOUSE_SKIP_CANARY
+test-automouse-skip-fixer home AUTOMOUSE_STATE_DIR
+test-automouse-skip-fixer set CLAUDE_HEADLESS
+test-automouse-skip-fixer set PLAN_FILE
+test-bug-pipeline-hunt set CLAUDE_BIN
+test-burndown home AUTOMOUSE_STATE_DIR
+test-burndown set IBL5_GH_RETRY_DELAYS
+test-burndown-loop set IBL5_BURNDOWN_EMPTY_SENTINEL
+test-burndown-loop set IBL5_BURNDOWN_REEXEC_FUTURE
+test-check-claude-cli-invocation home AUTOMOUSE_STATE_DIR
+test-check-claude-cli-invocation set CLAUDE_HEADLESS
+test-cloud-session set CLAUDE_PROJECT_DIR
+test-docfix-poll set IBL5_MAIN
+test-docfix-run home PLAN_FILE
+test-docfix-run set CLAUDE_HEADLESS
+test-docfix-run set CLAUDE_STUB_RC
+test-docfix-run set IBL5_MAIN
+test-hand-pr-create-guard set IBL5_HAND_PR_OK
+test-harness-lib home AUTOMOUSE_STATE_DIR
+test-harness-lib set IBL5_USAGE_CLAUDE_PROJECTS
+test-harness-lib set IBL5_USAGE_DRAIN_PCT
+test-jsb-parity-watch home AUTOMOUSE_STATE_DIR
+test-jsb-parity-watch set CLAUDE_HEADLESS
+test-launchd-sched home AUTOMOUSE_STATE_DIR
+test-launchd-sched home IBL5_DB_BACKUP_DIR
+test-matrix-assertion-check set PLAN_PATH
+test-matrix-assertion-check set POSTPLAN_CORPUS_DIFF
+test-merge-line-select set IBL5_GH_RETRY_DELAYS
+test-mutation-diff set CLAUDE_HEADLESS_OFF
+test-plan-now set PLAN_NOW_AUTOMOUSE_QUEUE
+test-plan-now set PLAN_NOW_CLAUDE
+test-plan-now set PLAN_NOW_DISCORD_DM
+test-plan-now set PLAN_NOW_DRY_RUN
+test-plan-now set PLAN_NOW_PLANS_DIR
+test-plan-now set PLAN_NOW_TEST_JUDGE_ARGV
+test-plan-tier-hint home AUTOMOUSE_STATE_DIR
+test-plan-tier-hint set PLAN_TIER_HINT_TIMEOUT
+test-plans-dir home AUTOMOUSE_STATE_DIR
+test-post-merge-agent-row set CLAUDE_HEADLESS
+test-post-merge-hook set IBL5_POST_MERGE_DRY_RUN
+test-post-merge-run set CLAUDE_HEADLESS
+test-post-plan-fail-dm set POSTPLAN_FAILDM_OWNER
+test-post-plan-fleet set CLAUDE_HEADLESS
+test-post-plan-now-pr-creates-worktree set CLAUDE_HEADLESS
+test-pr-cycle-tick home AUTOMOUSE_STATE_DIR
+test-pr-refire-after-job set PLAN_DIR
+test-prefire-verify home IBL5_SHFMT_CACHE
+test-review-late-push-starter set IBL5_GH_RETRY_DELAYS
+test-review-time-guard set CLAUDE_PROJECT_DIR
+test-usage-gate home AUTOMOUSE_STATE_DIR
+test-usage-gate home IBL5_USAGE_CLAUDE_PROJECTS
+test-usage-gate home IBL5_USAGE_GATE_STATE_DIR
+test-watch-automouse-plan set AUTOMOUSE_DIR
+test-wt-sync-tick set CLAUDE_PROJECT_DIR
+"""
+
+# Its fixtures are bad harness text, so the gate's own harness is not scanned.
+SELF_TEST = "test-check-bin-test-ambient-env"
+NAME = r"(?:IBL5|IBL|AUTOMOUSE|POSTPLAN|CLAUDE|PLAN)_[A-Z0-9_]+"
+SQUOTE = r"'[^']*'"
+# A command substitution may hold quotes, and a double-quoted string may hold a substitution.
+SUBST = r"""\$\((?:[^()"']|"(?:[^"\\]|\\.)*"|""" + SQUOTE + r"""|\([^()]*\))*\)"""
+DQUOTE = r'"(?:[^"\\$]|\\.|' + SUBST + r'|\$(?!\())*"'
+BACKTICK = r"`[^`]*`"
+VALUE = r"(?:" + DQUOTE + "|" + SQUOTE + "|" + SUBST + "|" + BACKTICK + r"""|[^\s"'();&|`])*"""
+BEFORE = r'(?<![\w$"{\-.])'
+THEN_CMD = r"(?=\s+[^\s#;&|)])"
+SET_CMD = re.compile(BEFORE + "(" + NAME + ")=" + VALUE + THEN_CMD)
+ARRAY = re.compile(r"\w+\+?=\(([^)]*)\)?")
+IN_ARRAY = re.compile(r"(?<![\w$])(" + NAME + ")=")
+# The words of a declaration. declared_commands() keeps the commands its values run, and
+# anything after ; && or | stays scanned too.
+# Where a command starts: the line, a separator, a keyword, or a case arm. An array is no command.
+CMD_START = r"((?:^|[;&|{]|(?<!=)\(|\b(?:then|do|else)\s|^\s*[^\s()]+\))\s*)"
+DECL = re.compile(
+    CMD_START + r"(?:export|local|declare|readonly|typeset)\b(?:\s+-\w+)*"
+    r"(?:\s+\w+(?:\+?=(?!\()" + VALUE + r")?(?=\s|$|[;&|]))*"
+)
+# The parts of a value: a single-quoted string runs nothing, the others may run a command.
+VALUE_PART = re.compile(SQUOTE + "|" + DQUOTE + "|" + SUBST + "|" + BACKTICK)
+RUNS = re.compile(SUBST + "|" + BACKTICK)
+# A command that is only assignments sets nothing for another command.
+ASSIGN = re.compile(r"\w+\+?=(" + VALUE + ")")
+ASSIGN_ONLY = re.compile(
+    CMD_START + r"(\w+\+?=" + VALUE + r"(?:\s+\w+\+?=" + VALUE + r")*)(?=\s*(?:$|[;&|)])|\s+(?:\}|#))"
+)
+# HOME=v before a command, as a statement of its own (also in a case arm), in a declaration, or in an array.
+# HOME is already exported, so a bare HOME=v fakes it for every later command.
+FAKE_HOME = re.compile(
+    BEFORE + "HOME=" + VALUE + THEN_CMD
+    + r"|(?:^|[;&|({]|\b(?:then|do|else)\s|^\s*\(?[^()]*\))\s*(?:\w+=" + VALUE + r"\s+)*HOME="
+    + r"|\b(?:export|local|declare)\s(?:[^;&|\n]*\s)?HOME="
+    + r"|\w\+?=\((?:[^)]*\s)?HOME="
+)
+HOME_DEFAULT = re.compile(r"\$\{(" + NAME + r"):?[-=]\$\{?HOME\b")
+PATH_TOKEN = re.compile(r"[\w$./{}-]*/[\w.-]+")
+# A tail with a quote in it may be string text, so it stays unless every quote before it is closed.
+TRAILING_COMMENT = re.compile(r"""(?:\s|(?<=;))#[^"'\n]*$""", re.M)
+CLOSED_THEN_COMMENT = re.compile(
+    r"""(?m)^((?:[^"'\\#\s]|(?<![\s;])#|[^\S\n](?!#)|\\.|""" + DQUOTE + r"""|'[^'\n]*')*)(?:\s|(?<=;))#.*$"""
+)
+# One command run by env -i, up to the separator that ends it. A quote left open runs to the end.
+CLEAN_ENV = re.compile(
+    r"\benv -i\b(?:" + DQUOTE + "|" + SQUOTE + "|" + SUBST + r"""|[^"'();&|]|"[^"]*$|'[^']*$)*"""
+)
+READ = re.compile(r"\$\{?[!#]?" + NAME)
+ISOLATES = re.compile(
+    r"(?m)^(?:usage_test_isolate\s|(?:\.|source)\s[^\n]*/lib/harness\.sh\b"
+    # The one-line source-then-call form. A "#" before the call makes it a comment.
+    r"""|(?:\.|source)\s(?:(?![\s;]#)[^\n])*?/lib/usage-test-isolation\.sh["']?[ \t]*;[ \t]*usage_test_isolate\s)"""
+)
+SOURCES_HARNESS_LIB = re.compile(r"(?m)^(?:\.|source)\s[^\n]*/lib/harness\.sh\b")
+WAIVER = re.compile(r"#\s*ambient-env-ok:\s*\S.{14,}")
+
+
+def die(msg):
+    print(f"check-bin-test-ambient-env: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def statements(text):
+    """(first line number, text) with backslash continuations joined, comment lines dropped."""
+    out, buf, start = [], "", 0
+    for n, line in enumerate(text.split("\n"), 1):
+        if not buf:
+            start = n
+            if line.lstrip().startswith("#"):
+                continue
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        out.append((start, buf + line))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def strip_comments(text):
+    return TRAILING_COMMENT.sub("", CLOSED_THEN_COMMENT.sub(r"\1", text))
+
+
+def word_of(command, name):
+    """Match NAME as a word of its own after command. A read such as $NAME is no match.
+
+    A $(...) or `...` in between is crossed whole: a word inside it belongs to another command.
+    """
+    skipped = r"(?:" + SUBST + r"|`[^`]*`|\$(?!\()|[^;&|\n$`])*"
+    return rf"\b{command}\b(?:{skipped}[ \t])?(?<=[ \t])[\"']?{name}\b"
+
+
+def covered(body, name):
+    patterns = (
+        word_of("unset", name),
+        rf"(?<!\w)-u[ =]?{name}\b",
+        rf"--unset={name}\b",
+        word_of("export", name),
+    )
+    return any(re.search(p, body) for p in patterns)
+
+
+def isolated_names(lib, indent=r"\s*"):
+    """Names that a sourced bin/lib file exports or unsets for its caller."""
+    if not lib.is_file():
+        return set()
+    names = set()
+    for _, stmt in statements(lib.read_text(errors="replace")):
+        m = re.match(indent + r"(?:export|unset)\s+(.*)", strip_comments(stmt))
+        if m:
+            names.update(re.findall(r"(?:^|\s)(" + NAME + r")(?==|\s|$)", m.group(1)))
+    return names
+
+
+def declared_commands(m):
+    """What is left of a declaration: the commands that its values run."""
+    runs = []
+    for part in VALUE_PART.findall(m[0]):
+        if not part.startswith("'"):
+            runs += (DECL.sub(declared_commands, run) for run in RUNS.findall(part))
+    return m[1] + " ".join(runs)
+
+
+def set_hits(stmts, body):
+    hits = {}
+    for n, stmt in stmts:
+        if WAIVER.search(stmt):
+            continue
+        stmt = CLEAN_ENV.sub("", strip_comments(stmt))
+        stmt = DECL.sub(declared_commands, stmt)
+        # The values stay: a $(...) in one may set a name for a command of its own.
+        stmt = ASSIGN_ONLY.sub(lambda m: m[1] + ASSIGN.sub(r"\1", m[2]), stmt)
+        names = SET_CMD.findall(stmt)
+        for arr in ARRAY.findall(stmt):
+            names += IN_ARRAY.findall(arr)
+        for name in names:
+            if not covered(body, name):
+                hits.setdefault(name, n)
+    return hits
+
+
+def home_readers(bin_dir):
+    """NAME -> paths of the non-test bin/ files that default NAME from HOME."""
+    readers = {}
+    for folder, dirs, files in os.walk(bin_dir):
+        dirs[:] = [d for d in dirs if d not in ("fixtures", "__pycache__")]
+        for f in files:
+            path = Path(folder, f)
+            if f.startswith("test-") or path.is_symlink():
+                continue
+            code = "\n".join(s for _, s in statements(path.read_text(errors="replace")))
+            for name in HOME_DEFAULT.findall(code):
+                readers.setdefault(name, set()).add(path)
+    return readers
+
+
+def mentions(tokens, path):
+    """True when a path token names this script. A one-word name such as run also needs its folder."""
+    generic = re.fullmatch(r"[a-z]+", path.name)
+    tail = f"/{path.parent.name}/{path.name}" if generic else f"/{path.name}"
+    return any(("/" + t).endswith(tail) for t in tokens)
+
+
+def home_hits(stmts, body, text, readers):
+    tokens = set(PATH_TOKEN.findall(text))
+    names = [n for n, paths in readers.items() if any(mentions(tokens, p) for p in paths)]
+    hits = {}
+    for n, stmt in stmts:
+        if WAIVER.search(stmt):
+            continue
+        stmt = CLEAN_ENV.sub("", strip_comments(stmt))
+        if not FAKE_HOME.search(stmt):
+            continue
+        # Reading a variable does not clear it.
+        stmt = READ.sub("", stmt)
+        for name in names:
+            if re.search(rf"\b{name}\b", stmt):
+                continue
+            if re.search("(?m)^" + word_of("(?:unset|export)", name), body):
+                continue
+            hits.setdefault(name, n)
+    return hits
+
+
+def scan(path, readers, isolated, unset_by_harness):
+    stmts = statements(path.read_text(errors="replace"))
+    # A word in a comment neither clears a hit nor names a script.
+    body = text = strip_comments("\n".join(s for _, s in stmts))
+    found = [("set", name, n) for name, n in set_hits(stmts, body).items()]
+    found += [("home", name, n) for name, n in home_hits(stmts, body, text, readers).items()]
+    if ISOLATES.search(body):
+        found = [hit for hit in found if hit[1] not in isolated]
+    if SOURCES_HARNESS_LIB.search(body):
+        found = [hit for hit in found if hit[1] not in unset_by_harness]
+    return found
+
+
+def parse_baseline(text):
+    keys = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = tuple(line.split())
+        if len(parts) != 3 or parts[1] not in ("set", "home"):
+            die(f"bad baseline line: {line}")
+        keys.add(parts)
+    return keys
+
+
+def main():
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Fail when a bin/ harness case inherits an env var from the caller.")
+    ap.add_argument("--root", type=Path, help="scan this tree with an empty baseline (for the harness)")
+    ap.add_argument("--baseline", type=Path, help="read the baseline from this file (for the harness)")
+    ap.add_argument("--print-hits", action="store_true", help="print every hit in baseline format and exit 0")
+    args = ap.parse_args()
+
+    bin_dir = (args.root or Path(__file__).resolve().parent.parent) / "bin"
+    harnesses = sorted(p for p in bin_dir.glob("test-*") if p.is_file() and p.name != SELF_TEST)
+    if not harnesses:
+        die(f"no test-* files under {bin_dir}")
+    if args.baseline:
+        try:
+            baseline = parse_baseline(args.baseline.read_text())
+        except OSError as e:
+            die(f"cannot read baseline: {e}")
+    else:
+        baseline = parse_baseline("" if args.root else BASELINE)
+
+    readers = home_readers(bin_dir)
+    isolated = isolated_names(bin_dir / "lib" / "usage-test-isolation.sh")
+    # Only a line at column 0 runs when the file is sourced. The rest sits in functions.
+    unset_by_harness = isolated_names(bin_dir / "lib" / "harness.sh", indent="")
+    hits = {(p.name, rule, name): n for p in harnesses for rule, name, n in scan(p, readers, isolated, unset_by_harness)}
+    if args.print_hits:
+        for key in sorted(hits):
+            print(*key)
+        return 0
+
+    fresh = sorted(k for k in hits if k not in baseline)
+    stale = sorted(baseline - set(hits))
+    for harness, rule, name in fresh:
+        where = f"bin/{harness}:{hits[(harness, rule, name)]}"
+        if rule == "set":
+            print(f"{where}: [set] {name} is set for one command, but nothing in the file clears a value the caller exported")
+        else:
+            src = ", ".join(sorted(f"bin/{p.relative_to(bin_dir)}" for p in readers[name]))
+            print(f"{where}: [home] HOME is faked, but the caller's {name} still overrides the path (read in {src})")
+    for key in stale:
+        print("stale baseline line, delete it from BASELINE: " + " ".join(key))
+    if fresh:
+        print("fix: put `unset NAME` at the top of the harness, or run the command under `env -u NAME`"
+              " (waive one statement: # ambient-env-ok: <reason of 15+ chars>)")
+    if fresh or stale:
+        return 1
+    print(f"check-bin-test-ambient-env: OK ({len(harnesses)} harnesses scanned, {len(baseline)} baseline hits left)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

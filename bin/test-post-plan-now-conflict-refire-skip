@@ -362,6 +362,98 @@ case_early_exit_result_pins() {
     [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] || { echo "pause order: $a $b $c"; exit 1; }
 }
 
+# --- BEHIND-DIRTY launch stop (backlog#2685) ---
+
+# Builds $TMP/bd/{origin.git,main,wt,other}: a linked worktree on `feat`, one pushed commit.
+_mk_behind_fixture() {
+    BD="$TMP/bd"; mkdir -p "$BD"
+    g init -q --bare "$BD/origin.git"
+    g clone -q "$BD/origin.git" "$BD/main" 2>/dev/null
+    g -C "$BD/main" symbolic-ref HEAD refs/heads/master
+    printf 'one\ntwo\nthree\n' > "$BD/main/f.txt"
+    g -C "$BD/main" add f.txt; g -C "$BD/main" commit -qm base
+    g -C "$BD/main" push -q origin master
+    g -C "$BD/main" worktree add -q -b feat "$BD/wt"
+    echo parent > "$BD/wt/p.txt"; g -C "$BD/wt" add p.txt; g -C "$BD/wt" commit -qm parent
+    g -C "$BD/wt" push -q -u origin feat
+    g clone -q "$BD/origin.git" "$BD/other"
+}
+
+# Runs the launcher's call-site block for $BD/wt. Prints LAUNCHED when the block lets the
+# run go on. Sets BLOCK_RC; output lands in $TMP/out and $TMP/err.
+_run_behind_block() { # <verdict>
+    local ppn="$REPO/bin/post-plan-now" block marker
+    for marker in begin end; do
+        [ "$(grep -c "^# presync-behind-dirty-stop:$marker" "$ppn" || true)" = 1 ] \
+            || { echo "want exactly one presync-behind-dirty-stop:$marker marker"; exit 1; }
+    done
+    block="$(sed -n '/^# presync-behind-dirty-stop:begin/,/^# presync-behind-dirty-stop:end/p' "$ppn")"
+    echo started > "$TMP/l.log"
+    set +e
+    (
+        set -euo pipefail
+        # shellcheck source=bin/post-plan-now
+        . "$ppn"
+        ROOT="$BD/wt"; SLUG=feat; PP_VERDICT="$1"; LOG="$TMP/l.log"
+        eval "$block"
+        echo LAUNCHED
+    ) >"$TMP/out" 2>"$TMP/err"
+    BLOCK_RC=$?
+    set -e
+}
+
+_launched() {
+    [ "$BLOCK_RC" = 0 ] && grep -qxF LAUNCHED "$TMP/out" \
+        || { echo "want a launch, rc=$BLOCK_RC"; cat "$TMP/out" "$TMP/err"; exit 1; }
+}
+
+case_behind_dirty_child_stops() {
+    local verdict head_before edit_before
+    _mk_behind_fixture
+    g -C "$BD/other" fetch -q origin feat
+    g -C "$BD/other" switch -q -c feat origin/feat
+    printf 'one\ntwo\nfrom the child\n' > "$BD/other/f.txt"
+    g -C "$BD/other" commit -qam child
+    g -C "$BD/other" push -q origin feat
+    printf 'uncommitted\ntwo\nthree\n' > "$BD/wt/f.txt"
+    head_before="$(g -C "$BD/wt" rev-parse HEAD)"
+    edit_before="$(cat "$BD/wt/f.txt")"
+    # The verdict comes from the real sync script.
+    verdict="$(_fn ppn_presync_verdict "$BD/wt" feat "" "$REPO/bin/wt-sync-tick")"
+    [ "$verdict" = BEHIND-DIRTY ] || { echo "verdict: $verdict"; exit 1; }
+    _run_behind_block "$verdict"
+    [ "$BLOCK_RC" = 1 ] || { echo "want rc 1, got $BLOCK_RC"; cat "$TMP/out" "$TMP/err"; exit 1; }
+    if grep -qxF LAUNCHED "$TMP/out"; then echo "the run launched"; exit 1; fi
+    [ "$(grep -c '^RESULT:' "$TMP/l.log" || true)" = 1 ] || { echo "log:"; cat "$TMP/l.log"; exit 1; }
+    [ "$(g -C "$BD/wt" rev-parse HEAD)" = "$head_before" ] || { echo "HEAD moved"; exit 1; }
+    [ "$(cat "$BD/wt/f.txt")" = "$edit_before" ] || { echo "uncommitted edit changed"; exit 1; }
+}
+
+case_behind_dirty_equal_tip_launches() {
+    _mk_behind_fixture
+    [ "$(g -C "$BD/wt" rev-parse HEAD)" = "$(g -C "$BD/wt" rev-parse refs/remotes/origin/feat)" ] \
+        || { echo "fixture: origin/feat != HEAD"; exit 1; }
+    _run_behind_block BEHIND-DIRTY
+    _launched
+}
+
+case_behind_dirty_no_remote_branch_launches() {
+    _mk_behind_fixture
+    g -C "$BD/wt" update-ref -d refs/remotes/origin/feat
+    _run_behind_block BEHIND-DIRTY
+    _launched
+}
+
+case_behind_dirty_result_line() {
+    local line
+    line="$(_fn ppn_presync_result BEHIND-DIRTY)"
+    [ "$line" = 'RESULT: post-plan BLOCKED — dirty worktree (presync BEHIND-DIRTY) kind=presync-dirty; nothing was changed' ] \
+        || { echo "line: $line"; exit 1; }
+    if grep -qE 'rebase conflict|rebase-conflict:' <<< "$line"; then
+        echo "dirty line matches the conflict regex: $line"; exit 1
+    fi
+}
+
 ALL_CASES="skip_when_head0_matches origin_moved_runs_real_sync env_var_not_read
 flag_accepts_valid_sha flag_rejects_bad_forms resume_argv_keeps_head0
 empty_head0_is_silent malformed_head0_length malformed_head0_charset ls_remote_failed
@@ -371,7 +463,8 @@ no_feature_branch call_site_pins presync_result_conflict_matches_fleet_regex
 presync_result_dirty_misses_fleet_regex presync_result_dirty_carries_kind
 presync_result_other_verdict_empty emit_result_writes_stdout_and_log_once
 emit_result_unwritable_log_still_prints pause_result_prefix_and_zone
-early_exit_result_pins"
+early_exit_result_pins behind_dirty_child_stops behind_dirty_equal_tip_launches
+behind_dirty_no_remote_branch_launches behind_dirty_result_line"
 
 if [ "$#" -eq 0 ]; then
     # shellcheck disable=SC2086  # the case list splits on whitespace on purpose
